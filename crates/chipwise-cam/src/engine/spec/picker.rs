@@ -474,6 +474,16 @@ pub fn picker_info(client_id: &str) -> Option<&'static PickerInfo> {
         .map(|(_, info)| info)
 }
 
+/// The toolpath that cleans up one place another left material: rest
+/// roughing after a toolpath that clears stock (or when none is known),
+/// pencil after any other, since a finishing toolpath leaves only what its
+/// cutter could not reach into.
+pub fn follow_up(after: Option<&str>) -> &'static str {
+    let clearing =
+        after.is_none_or(|id| picker_info(id).is_some_and(|info| info.stage == Stage::Clearing));
+    if clearing { "restRough" } else { "pencil" }
+}
+
 /// Picker order: by stage, then by the order in the table above.
 pub fn picker_order(client_id: &str) -> usize {
     TABLE
@@ -485,6 +495,18 @@ pub fn picker_order(client_id: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stock_left_follows_clearing_with_rest_roughing_and_finishing_with_pencil() {
+        assert_eq!(follow_up(None), "restRough");
+        assert_eq!(follow_up(Some("adaptive")), "restRough");
+        assert_eq!(follow_up(Some("restRough")), "restRough");
+        assert_eq!(follow_up(Some("slot")), "pencil");
+        assert_eq!(follow_up(Some("parallel")), "pencil");
+        for kind in [follow_up(None), follow_up(Some("slot"))] {
+            assert!(picker_info(kind).is_some(), "{kind}");
+        }
+    }
 
     #[test]
     fn table_is_grouped_by_stage_in_stage_order() {

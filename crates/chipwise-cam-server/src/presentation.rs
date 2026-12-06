@@ -486,7 +486,14 @@ pub(crate) fn snapshot(
                     if let Some(motion) = motion {
                         let share = if job_seconds > 0. { rounded(100. * seconds / job_seconds, 10.) } else { 0. };
                         view["timeBreakdown"] = motion.time_breakdown(profile["toolChangeSeconds"].as_f64());
-                        view["playbackTime"] = json!(motion.last_move_end - motion.first_move_start.unwrap_or_default());
+                        let playback = motion.last_move_end - motion.first_move_start.unwrap_or_default();
+                        view["playbackTime"] = json!(playback);
+                        // Each collision's seconds from the toolpath's start on its clock.
+                        for error in view["errors"].as_array_mut().into_iter().flatten() {
+                            if let Some(fraction) = error["fraction"].as_f64() {
+                                error["t"] = json!(playback * fraction);
+                            }
+                        }
                         view["timeSharePct"] = json!(share);
                         view["dominatesTime"] = json!(share >= 35.);
                     }

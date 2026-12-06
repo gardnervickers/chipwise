@@ -60,6 +60,7 @@ const boundary = {
     return wrap(field.key, body, error);
   },
   read(changed, state, ctx) {
+    if (changed.__op === 'clear') return state.value == null ? {same:true} : {reset:true};
     // Parts the old mode did not show start from the saved value or the part.
     const parts = {...this.parts(state, ctx), ...changed};
     const saved = state.value;
@@ -78,7 +79,32 @@ const boundary = {
     const value = {source, mode:parts.cutter, offset};
     return same(value, saved) ? {same:true} : {value};
   },
+  // As a pick list: the loop round one picked region keeps the cutter inside.
+  title:'Stay inside',
+  has(state, feature, geo) {
+    const edges = state?.value?.source?.edges;
+    const loop = geo?.outline(feature);
+    return Boolean(edges && loop && same([...edges].sort(), [...loop].sort()));
+  },
+  toggle(state, feature, name, geo) {
+    if (this.has(state, feature, geo)) return null;
+    const edges = geo?.outline(feature);
+    if (!edges) return undefined;
+    return {source:{kind:'edgeLoop', edges}, mode:'inside', offset:0};
+  },
+  chips(field, state, {editable, geo}) {
+    const source = state.value?.source;
+    if (!source) return '';
+    const named = source.kind === 'edgeLoop' ? geo?.loopName(source.edges ?? []) : null;
+    const label = named ? geo.label(named) : source.kind === 'edgeLoop' ? `Edge loop · ${source.edges?.length ?? 0} edges`
+      : source.kind === 'rectangle' ? `Box · ${num(source.maxX - source.minX, 1)} × ${num(source.maxY - source.minY, 1)} mm` : 'Silhouette of the part';
+    return pickChip(field, label, 'clear', editable);
+  },
 };
+
+// One chip in a pick list, with its ✕ when it can change.
+const pickChip = (field, label, op, editable) => `<span class="chip"><button tabindex="-1">${h(label)}</button>${editable
+  ? `<button class="x" data-cmp-op="${h(op)}" aria-label="Remove ${h(label)}" title="Remove ${h(label)}">×</button>` : ''}</span>`;
 
 const height = {
   parts(state) { return {bottom:state.value?.bottom ?? '', top:state.value?.top ?? ''}; },
@@ -109,10 +135,26 @@ const containment = {
     return wrap(field.key, `<div class="fields">${RECT.map(([k, l]) => input(k, l, p[k], {disabled:!editable, placeholder:b[k]})).join('')}</div>`, error);
   },
   read(parts, state) {
+    if (parts.__op === 'clear') return state.value == null ? {same:true} : {reset:true};
     if (RECT.every(([k]) => String(parts[k] ?? '').trim() === '')) return state.value == null ? {same:true} : {reset:true};
     const {rect, incomplete} = rectangle(parts);
     if (!rect) return {draft:parts, error:incomplete};
     return same(rect, state.value) ? {same:true} : {value:rect};
+  },
+  // As a pick list: the plan-view box round one picked region.
+  title:'Stay inside',
+  has(state, feature, geo) {
+    const box = geo?.box(feature);
+    return Boolean(box && state?.value && RECT.every(([k]) => Math.abs(box[k] - state.value[k]) < 1e-3));
+  },
+  toggle(state, feature, name, geo) {
+    if (this.has(state, feature, geo)) return null;
+    const box = geo?.box(feature);
+    return box ? Object.fromEntries(RECT.map(([k]) => [k, Math.round(box[k]*1e4)/1e4])) : undefined;
+  },
+  chips(field, state, {editable}) {
+    const r = state.value;
+    return r ? pickChip(field, `Box · ${num(r.maxX - r.minX, 1)} × ${num(r.maxY - r.minY, 1)} mm`, 'clear', editable) : '';
   },
 };
 
@@ -149,6 +191,11 @@ const avoid = {
     if (removed != null) zones.splice(Number(removed), 1);
     if (!zones.length) return {reset:true};
     return same(zones, state.value) ? {same:true} : {value:zones};
+  },
+  title:'Stay off',
+  chips(field, state, {editable}) {
+    const zones = Array.isArray(state.value) ? state.value : [];
+    return zones.map((z, i) => pickChip(field, z.name || `Zone ${i + 1}`, `remove.${i}`, editable)).join('');
   },
   // Whether a feature already has a zone, by its faces.
   has(state, feature) {

@@ -381,6 +381,7 @@ function apply(job) {
   // plan itself: it would start the sim waiting for a plan that is done.
   if (S.job?.jobId === job.jobId && S.published >= job.rev && !(job.planRevision === job.rev && !job.planning)) return;
   S.job = job;
+  syncLeft();
   if (job.planRevision === job.rev && !job.planning && !(S.progress?.rev > job.rev)) S.progress = null;
   api.setRevision(job.jobId, job.rev);
   S.doc = buildDocument(S.manifest, job);
@@ -718,7 +719,9 @@ function renderTree() {
 function leaveAdding() {
   if (!S.adding) return false;
   S.adding = null;
-  S.selected = null;
+  // Switching a toolpath's kind and backing out goes back to that toolpath.
+  S.selected = S.switching && S.doc?.ops.has(S.switching) ? S.switching : null;
+  S.switching = null;
   viewport.setHighlight([]);
   hideKindCard();
   renderTree();
@@ -728,19 +731,23 @@ function leaveAdding() {
   return true;
 }
 
-// "Add a toolpath" takes over the settings pane for one setup.
-function openAdder(setupId) {
+// "Add a toolpath" takes over the settings pane for one setup. With a
+// toolpath to switch, the same picker changes that toolpath's kind.
+function openAdder(setupId, switching = null) {
   if (S.stage !== 'toolpaths') { S.stage = 'toolpaths'; renderRoute(); }
   if (S.focus && setupId !== S.focus) setFocus(setupId);
   S.sel?.abort.abort();
   S.sel = null;
   S.adding = setupId;
+  S.switching = switching;
   S.addFilter = '';
   S.selected = `add:${setupId}`;
   showSetup(setupId);
   renderTree();
   renderInspector();
   $('#kindfilter')?.focus({preventScroll:true});
+  // Switching starts at the kind it is now.
+  if (switching) $('#rbody .kindrow.current')?.scrollIntoView({block:'center'});
 }
 
 function renderAdder() {
@@ -748,7 +755,8 @@ function renderAdder() {
   if (!setup) { S.adding = null; inspector.close(); return; }
   const index = S.job.setups.indexOf(setup);
   inspector.target = {type:'adder', id:S.selected};
-  inspector.title(`Add a toolpath · Setup ${index + 1}`);
+  const switching = S.switching && S.doc.ops.get(S.switching);
+  inspector.title(switching ? `Change ${switching.name}` : `Add a toolpath · Setup ${index + 1}`);
   hideKindCard();
   inspector.render(adderHtml(adderArgs(setup)));
   inspector.open();
@@ -763,7 +771,9 @@ function saveAddView() {
 }
 
 function adderArgs(setup) {
-  return {manifest:S.manifest, job:S.job, setup, features:S.features.get(setup.id), filter:S.addFilter, view:S.addView, lab:S.addLab};
+  const switching = S.switching && S.doc.ops.get(S.switching);
+  return {manifest:S.manifest, job:S.job, setup, features:S.features.get(setup.id), filter:S.addFilter, view:S.addView, lab:S.addLab,
+    current:switching ? kindChoice(S.manifest, switching) : null};
 }
 
 // The card beside the pane for the toolpath row under the pointer or focus.
@@ -817,6 +827,10 @@ function addToSetup(setup, kind, features = []) {
     const result = await api.commands(id, [{action:'add', body}]);
     const added = result?.op?.id;
     if (added) { S.selected = added; S.fresh = added; }
+    // Which way the tool points carries over where the new kind can tilt.
+    if (added && op.orientation) {
+      try { result = await api.editOp(id, added, {orientation:op.orientation}); carried = [...carried, 'its tool direction']; } catch { /* the new kind stays on setup Z */ }
+    }
     return result;
   });
 }
@@ -842,6 +856,12 @@ $('#rbody').addEventListener('change', (e) => {
 $('#rbody').addEventListener('click', (e) => {
   const b = e.target.closest('[data-item-op]');
   if (b) changeItems(null, {op:b.dataset.itemOp, id:b.closest('[data-item]')?.dataset.item});
+});
+
+// The pencil by a toolpath's name reopens the picker to change its kind.
+$('#rkind').addEventListener('click', () => {
+  const op = S.doc?.ops.get(S.selected);
+  if (op) openAdder(S.doc.opSetup.get(op.id), op.id);
 });
 
 $('#addbtn').addEventListener('click', () => {
@@ -900,6 +920,16 @@ $('#rbody').addEventListener('click', (e) => {
   const b = e.target.closest('[data-add-kind]');
   if (!b || b.disabled) return;
   hideKindCard();
+  const switching = S.switching && S.doc.ops.get(S.switching);
+  if (switching) {
+    S.adding = null;
+    S.switching = null;
+    S.selected = switching.id;
+    switchKind(switching, b.dataset.addKind);
+    renderTree();
+    renderInspector();
+    return;
+  }
   const fits = (b.dataset.addFits ?? '').split(' ').filter(Boolean).map(featureById).filter(Boolean);
   addToSetup(S.adding, b.dataset.addKind, fits);
 });
@@ -969,7 +999,7 @@ function renderPane() {
   const op = S.doc.ops.get(S.selected);
   const ctx = {manifest:S.manifest, job:S.job, items:S.items, features:S.features.get(S.doc.opSetup.get(S.selected) ?? viewport.active),
     focus:S.focus, live:S.live?.op === S.selected ? S.live.key : null, liveSlot:S.live?.op === S.selected ? S.live.slot : null,
-    grow:op && growOffer(op), orientPick:S.orientPick};
+    grow:op && growOffer(op), orientPick:S.orientPick, geo:geoOf(S.doc.opSetup.get(S.selected) ?? viewport.active)};
   if (op) return inspector.showOp(ctx, withPending(op));
   const entity = findEntity(S.doc, S.selected);
   if (entity) inspector.showEntity(ctx, entity);
@@ -1071,17 +1101,23 @@ function pickOrientation(opId, aim) {
   const body = edge ? {edge} : face ? {face:face.startsWith('face-') ? face : `face-${face}`} : null;
   if (!body) return;
   S.orientPick = null;
-  enqueue('Set the tool orientation', async (id) => {
+  orient(opId, body, 'Set the tool direction');
+}
+
+// Checks a tool direction against the machine's reach, then keeps it. A
+// request is a pick ({face} or {edge}) or a whole orientation.
+function orient(opId, request, label) {
+  const body = request.kind ? {orientation:request} : request;
+  enqueue(label, async (id) => {
     const preview = await api.axisPreview(id, opId, body);
-    const angles = Object.entries(preview.angles ?? {}).map(([axis, v]) => `${axis} ${Math.round(v * 10) / 10}°`).join(', ');
     if (!preview.inTravel) {
-      toast(preview.codes?.includes('rotary_required') ? 'This orientation needs a rotary axis.'
-        : `The machine can't point the tool that way. The nearest it reaches is ${Math.round(preview.errorDeg)}° off, at ${angles}.`, true, 8000);
+      const angles = Object.entries(preview.angles ?? {}).map(([axis, v]) => `${axis} ${Math.round(v * 10) / 10}°`).join(', ');
+      toast(preview.codes?.includes('rotary_required') ? 'Out of reach: this machine has no rotary axis.'
+        : `Out of reach: the nearest is ${Math.round(preview.errorDeg)}° off, at ${angles}.`, true, 8000);
+      renderInspector();
       return preview;
     }
-    const result = await api.editOp(id, opId, {orientation:preview.orientation});
-    toast(`Tool points along the pick, at ${angles}. Undo takes it back.`, false, 6000);
-    return result;
+    return api.editOp(id, opId, {orientation:preview.orientation});
   });
   renderInspector();
 }
@@ -1397,11 +1433,82 @@ async function loadIssues() {
   try {
     const result = await api.issues(S.jobId);
     if (S.job?.rev !== rev) return;
-    S.issues = {issues:result.issues, rev:result.rev};
+    S.issues = {issues:result.issues, rev:result.rev, asked:rev};
   } catch (error) {
-    S.issues = {issues:[], error:error.message};
+    S.issues = {issues:[], error:error.message, asked:rev};
   }
   if (S.menu === 'issues') renderMenu();
+  syncLeft();
+}
+
+// ---------- stock left ----------
+
+// Places a toolpath leaves material, from the issues once the check is
+// done: a solid amber mark at each. A click on one adds a rest toolpath
+// kept to that place, after the toolpath that left it.
+function leftPatches() {
+  if (!S.issues?.issues || S.issues.asked !== S.job?.rev) return [];
+  const out = [];
+  for (const issue of S.issues.issues) {
+    if (issue.kind !== 'left') continue;
+    for (const item of issue.items?.length ? issue.items : [issue]) {
+      const at = item.at ?? issue.at;
+      if (!at?.xyz || !at.setup) continue;
+      out.push({key:`${at.setup}:${at.xyz.join()}`, setup:at.setup, xyz:at.xyz, op:item.target?.op ?? issue.op?.id ?? null,
+        text:item.text ?? issue.title, title:issue.title});
+    }
+  }
+  return out;
+}
+
+function syncLeft() {
+  const v = S.job?.verification;
+  if (v?.current && v.pct >= 100 && S.issues?.asked !== S.job.rev && !S.issues?.loading) void loadIssues();
+  S.patches = leftPatches();
+  for (const {id} of S.job?.setups ?? []) {
+    viewport.setLeft(id, S.patches.filter((p) => p.setup === id).map((p) => ({xyz:p.xyz, hot:S.hotLeft === p.key})));
+  }
+}
+
+// The stock-left mark under the cursor on the setup in view, if any.
+function patchAt(detail) {
+  const here = (S.patches ?? []).filter((p) => p.setup === viewport.active);
+  if (!here.length) return null;
+  const r = viewport.canvas.getBoundingClientRect();
+  const x = detail.x - r.left, y = detail.y - r.top;
+  let best = null;
+  viewport.projectAll(here.map((p) => p.xyz)).forEach((at, i) => {
+    const d = Math.hypot(at.x - x, at.y - y);
+    if (!at.behind && d <= 12 && (!best || d < best.d)) best = {d, patch:here[i]};
+  });
+  return best?.patch ?? null;
+}
+
+function hoverPatch(detail, patch) {
+  if (S.hotLeft !== patch?.key) { S.hotLeft = patch?.key ?? null; syncLeft(); }
+  if (!patch) return;
+  const lens = $('#lens');
+  const r = viewport.canvas.getBoundingClientRect();
+  lens.hidden = false;
+  lens.className = '';
+  lens.innerHTML = `<div class="left"><b>${h(patch.text)}</b></div><div class="what"><span class="rung">${h(patch.title)}</span></div>`;
+  lens.style.left = `${detail.x - r.left + 16}px`;
+  lens.style.top = `${detail.y - r.top + 14}px`;
+  viewport.setHighlight(selectionFaces());
+  viewport.setLines();
+  viewport.canvas.style.cursor = 'pointer';
+}
+
+function fixLeft(patch) {
+  enqueue('Add a rest toolpath', async (id) => {
+    const {proposals} = await api.proposals(id, {setup:patch.setup, left:{xyz:patch.xyz, op:patch.op}});
+    const pick = proposals.find((p) => p.available);
+    if (!pick) { toast(proposals[0]?.why ?? 'No toolpath can reach it.', true); return null; }
+    const result = await api.commands(id, pick.commands);
+    const added = result?.op?.id;
+    if (added) { S.selected = added; S.fresh = added; }
+    return result;
+  });
 }
 
 // Turns the view to a setup: the playhead moves to its first toolpath, so
@@ -1503,6 +1610,35 @@ function edit(target, field, value, reset) {
   }
 }
 
+// A toolpath becomes another kind, carrying over its tool, what it cuts and
+// every setting the new kind takes.
+function switchKind(op, kind) {
+  if (!kind || kind === kindChoice(S.manifest, op)) return;
+  const setup = S.doc.opSetup.get(op.id);
+  const {commands, kept, reset, dropped} = changeKind(S.manifest, setup, op, kind, S.features.get(setup));
+  const to = S.manifest.kindLabel(kind);
+  enqueue(`Change to ${to}`, async (id) => {
+    let result, carried = kept, lost = '';
+    try { result = await api.commands(id, commands); } catch (error) {
+      // The new kind cannot reach what the old one cut: it keeps the kind
+      // and cuts what it would by default, rather than the change failing.
+      const bare = error.status === 422 && withoutCarriedTargets(commands);
+      if (!bare) throw error;
+      result = await api.commands(id, bare);
+      carried = kept.filter((k) => !/^what it/.test(k));
+      lost = ` It can't cut what ${op.name} cut, so it cuts what it would by default.`;
+    }
+    const added = result?.op?.id;
+    if (added) { S.selected = added; S.fresh = added; }
+    // Which way the tool points carries over where the new kind can tilt.
+    if (added && op.orientation) {
+      try { result = await api.editOp(id, added, {orientation:op.orientation}); carried = [...carried, 'its tool direction']; } catch { /* the new kind stays on setup Z */ }
+    }
+    toast(`Now ${to}.${lost}${carried.length ? ` Kept ${list(carried)}.` : ''}${dropped.length && !lost ? ` ${to} doesn't cut ${list(dropped)}, so it leaves them out.` : ''}${reset.length ? ` Back to defaults: ${list(reset)}.` : ''}`, false, 9000);
+    return result;
+  });
+}
+
 function action(target, name, data) {
   if (target.type === 'setup') return setupAction(target.entity.record, name, data);
   if (target.type !== 'toolpath') return;
@@ -1515,42 +1651,32 @@ function action(target, name, data) {
   }
   if (name === 'section') { syncPlanes(); return; }
   if (name === 'height-hover') { S.heightHover = data.key || null; syncPlanes(); return; }
-  if (name === 'grow') { grow(op); return; }
-  if (name === 'change-kind') {
-    if (!data.kind || data.kind === kindChoice(S.manifest, op)) return;
-    const setup = S.doc.opSetup.get(op.id);
-    const {commands, kept, reset, dropped} = changeKind(S.manifest, setup, op, data.kind, S.features.get(setup));
-    const to = S.manifest.kindLabel(data.kind);
-    enqueue(`Change to ${to}`, async (id) => {
-      let result, carried = kept, lost = '';
-      try { result = await api.commands(id, commands); } catch (error) {
-        // The new kind cannot reach what the old one cut: it keeps the kind
-        // and cuts what it would by default, rather than the change failing.
-        const bare = error.status === 422 && withoutCarriedTargets(commands);
-        if (!bare) throw error;
-        result = await api.commands(id, bare);
-        carried = kept.filter((k) => !/^what it/.test(k));
-        lost = ` It can't cut what ${op.name} cut, so it cuts what it would by default.`;
-      }
-      const added = result?.op?.id;
-      if (added) { S.selected = added; S.fresh = added; }
-      toast(`Now ${to}.${lost}${carried.length ? ` Kept ${list(carried)}.` : ''}${dropped.length && !lost ? ` ${to} doesn't cut ${list(dropped)}, so it leaves them out.` : ''}${reset.length ? ` Back to defaults: ${list(reset)}.` : ''}`, false, 9000);
-      return result;
-    });
-    return;
-  }
+  if (name === 'grow') { grow(op, Number(data.index ?? 0)); return; }
+  if (name === 'change-kind') { switchKind(op, data.kind); return; }
   if (name === 'toggle') enqueue('Switch', (id) => api.editOp(id, op.id, {enabled:op.enabled === false}));
   else if (name === 'duplicate') enqueue('Duplicate', async (id) => {
     const result = await api.duplicateOp(id, op.id);
     if (result?.op) S.selected = result.op.id ?? result.op;
     return result;
   });
-  else if (name === 'orientation-pick') {
-    S.orientPick = S.orientPick === op.id ? null : op.id;
+  else if (name === 'direction') {
+    const o = op.orientation;
+    S.orientPick = data.value === 'part' && S.orientPick !== op.id ? op.id : null;
+    if (data.value === 'setup' && o) enqueue('Use setup Z', (id) => api.editOp(id, op.id, {orientation:null}));
+    // Angles start from where the plan already turns the part.
+    if (data.value === 'angles' && o?.kind !== 'rotary') {
+      const index = op.readouts?.rotaryIndex ?? {};
+      const angles = Object.fromEntries((S.job.rotaryAxes ?? []).map((axis) => [axis.toLowerCase(), Number(index[axis] ?? 0)]));
+      orient(op.id, {kind:'rotary', ...angles}, 'Set rotary angles');
+    }
     renderInspector();
-  } else if (name === 'orientation-setup') {
-    S.orientPick = null;
-    enqueue('Use setup Z', (id) => api.editOp(id, op.id, {orientation:null}));
+  } else if (name === 'direction-flip' && op.orientation?.axis) {
+    orient(op.id, {...op.orientation, axis:op.orientation.axis.map((v) => -v + 0)}, 'Flip the tool direction');
+  } else if (name === 'direction-angle') {
+    const value = Number(String(data.value).replace(',', '.').trim() || 0);
+    if (!Number.isFinite(value)) { renderInspector(); return; }
+    const was = op.orientation?.kind === 'rotary' ? op.orientation : {kind:'rotary'};
+    orient(op.id, {...was, [data.axis.toLowerCase()]:value}, `Set ${data.axis}`);
   } else if (name === 'auto-index') {
     const setup = S.doc.opSetup.get(op.id);
     const faces = facesOf(setup, targetsOf(op)).map((f) => Number(String(f).replace(/^face-/, '')));
@@ -1672,6 +1798,24 @@ function stepRung(back) {
   return true;
 }
 
+// What pick lists need from the part: a pick's outline loop and plan-view
+// box, the region a face belongs to, and names for them.
+function geoOf(setup) {
+  const ladder = setup && ladderOf(setup);
+  if (!ladder) return null;
+  // Feature points are already in the setup's frame.
+  return {
+    outline:(f) => ladder.outline(f), box:(f) => ladder.box(f), loopName:(ids) => ladder.loopName(ids),
+    region:(face) => ladder.group(face), label:(f) => pickName(f),
+  };
+}
+
+// A pick's name as the tag and chips show it.
+function pickName(feature) {
+  const {name, dims} = featureLabel(S.manifest, feature);
+  return feature.count ? `${name} ×${feature.count}` : dims ? `${name} ${dims}` : name;
+}
+
 function featureById(id) {
   if (S.made.has(id)) return S.made.get(id);
   for (const list of S.features.values()) {
@@ -1705,41 +1849,34 @@ function selectionFaces() {
   return S.sel ? S.sel.ids.flatMap((id) => featureById(id)?.faces ?? []) : [];
 }
 
-// The words at the cursor: what it is, and what a click will do.
-function tagFor(feature, shift) {
-  const {name, dims} = featureLabel(S.manifest, feature);
-  const what = feature.count ? `${name} ×${feature.count}` : dims ? `${name} ${dims}` : name;
+// The words at the cursor: what a click takes (its name and rung), and
+// whether the open toolpath can take it. State only, no instructions.
+function tagFor(feature, rung) {
   const op = openOp();
   const live = op && liveField(op);
-  if (live?.control.pick) return {text:`Click to set the ${live.field.label.toLowerCase()} here`, light:true};
-  if (live) {
-    const on = live.control.has(live.state, feature);
-    return {text:`${what} · ${on ? `Click to stop keeping ${op.name} away from it` : `Click to keep ${op.name} away from it`}`, light:true};
+  if (live?.control.pick) return {text:'', light:true};
+  const word = RUNG_WORDS[rung] ?? '';
+  if (op && !live && !accepts(S.manifest, op.kind, feature) && !cutsFeature(targetsOf(op), feature)) {
+    return {text:pickName(feature), word, no:`Not for ${S.manifest.kindLabel(op.kind)}`, light:false};
   }
-  if (op) {
-    if (cutsFeature(targetsOf(op), feature)) return {text:`${what} · Click to take it out of ${op.name}`, light:true};
-    if (!accepts(S.manifest, op.kind, feature)) return {text:`${what} · ${S.manifest.kindLabel(op.kind)} doesn't cut this`, light:false};
-    return {text:`${what} · Click to add to ${op.name}`, light:true};
-  }
-  const picked = S.sel?.ids.includes(feature.id);
-  if (shift) return {text:`${what} · ${picked ? 'Click to take it out' : 'Click to add to the selection'}`, light:true};
-  return {text:`${what} · ${S.sel ? 'Click to select · Shift-click to add' : 'Click for toolpaths that cut it'}`, light:true};
+  const on = op ? (live ? live.control.has(live.state, feature, geoOf(S.doc.opSetup.get(op.id))) : cutsFeature(targetsOf(op), feature))
+    : S.sel?.ids.includes(feature.id);
+  return {text:pickName(feature), word, on, light:true};
 }
 
 function showTag(detail, aim) {
   const {feature, hit} = aim;
   const lens = $('#lens');
-  const tag = feature && tagFor(feature, detail.shift);
-  if (tag && aim.rungs?.length > 1) {
-    const next = aim.rungs[(aim.index + 1) % aim.rungs.length];
-    tag.next = `Tab: ${RUNG_WORDS[next.rung]}`;
-  }
+  const live = openOp() && liveField(openOp());
+  const tag = feature && !live?.control.pick ? tagFor(feature, aim.rung) : null;
+  // Where it sits on the ladder, when Tab has somewhere to go.
+  const step = aim.rungs?.length > 1 ? `${aim.index + 1}/${aim.rungs.length}` : '';
   const left = hit && viewport.layers.lens && viewport.layers.stock ? viewport.stockLeft(hit.point, hit.normal) : null;
-  if (!tag && left == null) { lens.hidden = true; return tag; }
+  if (!tag && left == null) { lens.hidden = true; return feature ? {light:true} : null; }
   const r = viewport.canvas.getBoundingClientRect();
   lens.hidden = false;
   lens.className = '';
-  lens.innerHTML = (tag ? `<div class="what${tag.light ? '' : ' no'}">${h(tag.text)}${tag.next ? ` <span class="rung">· ${h(tag.next)}</span>` : ''}</div>` : '') +
+  lens.innerHTML = (tag ? `<div class="what${tag.on ? ' on' : ''}"><b>${h(tag.text)}</b>${tag.word ? ` <span class="rung">${h(tag.word)}${step ? ` ${step}` : ''}</span>` : ''}${tag.no ? `<span class="no">${h(tag.no)}</span>` : ''}</div>` : '') +
     (left == null ? '' : left > .05 ? `<div class="left"><b>${left.toFixed(1)} mm</b> of stock left</div>` : '<div>Finished surface</div>');
   lens.style.left = `${detail.x - r.left + 16}px`;
   lens.style.top = `${detail.y - r.top + 14}px`;
@@ -1758,6 +1895,7 @@ function hover(detail) {
   if (!detail) {
     $('#lens').hidden = true;
     if (S.heightGhost) { S.heightGhost = null; syncPlanes(); }
+    if (S.hotLeft) { S.hotLeft = null; syncLeft(); }
     if (S.hover) { S.hover = null; viewport.setHighlight(selectionFaces()); viewport.setLines(); lightChips([]); viewport.canvas.style.cursor = 'grab'; }
     return;
   }
@@ -1781,6 +1919,9 @@ function hover(detail) {
     viewport.canvas.style.cursor = text ? 'crosshair' : 'grab';
     return;
   }
+  const patch = patchAt(detail);
+  hoverPatch(detail, patch);
+  if (patch) { S.hover = null; return; }
   const aim = aimAtCursor(detail);
   const {feature} = aim;
   const tag = showTag(detail, aim);
@@ -1811,6 +1952,8 @@ function click(detail) {
   if (S.axisPick && S.stage === 'setup') { pickAxis(S.axisPick, aimAtCursor(detail)); return; }
   if (S.orientPick && S.stage !== 'setup') { pickOrientation(S.orientPick, aimAtCursor(detail)); return; }
   if (zeroPicking()) { pickZero(detail); return; }
+  const patch = patchAt(detail);
+  if (patch) { fixLeft(patch); return; }
   const {hit, feature} = aimAtCursor(detail);
   const op = openOp();
   const live = op && liveField(op);
@@ -1829,8 +1972,10 @@ function click(detail) {
   if (live && feature) { toggleLive(op, live, feature); return; }
   if (op) {
     if (!feature) return;
+    // What the open toolpath can't cut closes it and is selected on the part.
     if (!accepts(S.manifest, op.kind, feature) && !cutsFeature(targetsOf(op), feature)) {
-      toast(`${S.manifest.kindLabel(op.kind)} doesn't cut ${featureLabel(S.manifest, feature).name.toLowerCase()}.`);
+      select(null);
+      pickFree(feature, false);
       return;
     }
     togglePick(op, feature);
@@ -1851,9 +1996,9 @@ function togglePick(op, feature) {
   setTargets(op, (removing ? withoutTarget : withTarget)(S.manifest, before, feature));
 }
 
-// Accept the grow line: everything it offers joins what the toolpath cuts.
-function grow(op) {
-  const offer = growOffer(op);
+// Accept a grow offer: everything it offers joins what the toolpath cuts.
+function grow(op, index = 0) {
+  const offer = growOffer(op)[index];
   if (!offer) return;
   let next = targetsOf(op);
   for (const f of offer.features) next = withTarget(S.manifest, next, f);
@@ -1862,8 +2007,8 @@ function grow(op) {
 }
 
 function growOffer(op) {
-  if (S.grown?.op !== op.id) return null;
-  return ladderOf(S.doc.opSetup.get(op.id))?.grow(op.kind, targetsOf(op), S.grown.feature) ?? null;
+  if (S.grown?.op !== op.id) return [];
+  return ladderOf(S.doc.opSetup.get(op.id))?.grow(op.kind, targetsOf(op), S.grown.feature) ?? [];
 }
 
 function setTargets(op, next) {
@@ -1923,7 +2068,9 @@ function pickFrom(op, live, from) {
 }
 
 function toggleLive(op, live, feature) {
-  const value = live.control.toggle(live.state, feature, featureLabel(S.manifest, feature).name);
+  const value = live.control.toggle(live.state, feature, pickName(feature), geoOf(S.doc.opSetup.get(op.id)));
+  // A pick the list can't use (a stay-inside pick with no closed outline).
+  if (value === undefined) return;
   const key = `${op.id}:${live.field.key}`;
   const entry = S.pending.get(key);
   if (entry && !entry.sent) { entry.value = value; renderInspector(); return; }
