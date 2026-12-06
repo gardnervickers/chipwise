@@ -647,6 +647,9 @@ static SPECS: &[StrategySpec] = &[
         ],
         inspector_fields: client::ROUGHING_FIELDS,
         overrides: client::ROUGHING,
+        // Adaptive Wavefront roughs along the setup's tool axis only; it
+        // refuses an indexed orientation, so the app does not offer one.
+        app_supported: capabilities::SETUP_FIXED,
         chain: Chain::Custom(plan_roughing),
         coolant: CoolantLookup::ParamsFirst,
         targets: targets::ROUGHING_TARGETS,
