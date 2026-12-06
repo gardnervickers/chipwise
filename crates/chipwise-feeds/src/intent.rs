@@ -72,6 +72,18 @@ fn preset(intent: CutIntent) -> &'static Preset {
     })[&intent]
 }
 
+/// A profiled cut's intent: the speed and chipload windows and the spindle
+/// power cap of its preset. The profiled solver applies these to its own
+/// resolved ranges, so Normal leaves a cut exactly as it was.
+pub(crate) fn profiled_windows(intent: CutIntent) -> (Option<Range>, Option<Range>, Option<f64>) {
+    let preset = preset(intent);
+    (
+        preset.speed_window,
+        preset.chipload_window,
+        preset.spindle_power_fraction,
+    )
+}
+
 fn preset_windows(
     options: &CalculationOptions,
     intent: CutIntent,

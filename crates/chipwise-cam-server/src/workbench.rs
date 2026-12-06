@@ -26,6 +26,7 @@ use crate::{ApiError, JsonInput, draft::Draft, presentation, sessions::App};
 
 #[path = "workbench/issues.rs"]
 mod issues;
+pub(crate) use issues::round_numbers;
 #[path = "workbench/proposals.rs"]
 mod proposals;
 #[path = "workbench/shop.rs"]
@@ -276,6 +277,16 @@ fn entity_kinds() -> Value {
                     "choices":choices(&[("auto","Auto"),("flood","Flood (M8)"),("mist","Mist (M7)"),("air","Air blast"),("off","Off")])})),
                 with(field("wcs","First work offset","choice","wcs",settings("wcs")), json!({"scope":"job",
                     "choices":choices(&[("G54","G54"),("G55","G55"),("G56","G56"),("G57","G57"),("G58","G58"),("G59","G59")])})),
+            ],
+        },
+        // The job as a whole: how hard its automatic feeds push.
+        "job": {
+            "label": "Job",
+            "summary": "Feeds {feedsFeel}",
+            "fields": [
+                with(field("feedsFeel","Feeds","choice","prefs.feedsFeel",settings("prefs.feedsFeel")), json!({"scope":"job",
+                    "default":"normal",
+                    "choices":choices(&[("gentle","Gentle"),("normal","Normal"),("push","Push")])})),
             ],
         },
         "fixture": {
@@ -593,6 +604,7 @@ fn with_operation_steps(mut kinds: Value) -> Value {
         let id = kind["id"].as_str().unwrap_or_default().to_owned();
         if let Some(fields) = kind["schema"]["fields"].as_array_mut() {
             feed_rows(&id, fields);
+            linking_rows(fields);
         }
         for field in kind["schema"]["fields"]
             .as_array_mut()
@@ -626,6 +638,25 @@ fn with_operation_steps(mut kinds: Value) -> Value {
         }
     }
     kinds
+}
+
+/// Linking has three controls: stay down within, entry and ramp angle, each
+/// shown only where the toolpath has it. The rest of its leads and links
+/// are automatic, so they are left out rather than tucked away.
+fn linking_rows(fields: &mut Vec<Value>) {
+    use chipwise_cam::spec::settings::{ENTRY, RAMP_ANGLE, STAY_DOWN};
+    let linking = [SettingFamily::Leads.as_str(), SettingFamily::Links.as_str()];
+    fields.retain(|field| {
+        !linking.contains(&field["family"].as_str().unwrap_or_default())
+            || [&STAY_DOWN, &ENTRY, &RAMP_ANGLE]
+                .iter()
+                .any(|setting| field["key"] == setting.client)
+    });
+    for field in fields.iter_mut() {
+        if linking.contains(&field["family"].as_str().unwrap_or_default()) {
+            field["tier"] = json!("essential");
+        }
+    }
 }
 
 /// Keeps only the feeds a toolpath really uses. A feed the toolpath can't
@@ -830,6 +861,33 @@ mod tests {
             }
         }
         assert_eq!(seen, [true; 4]);
+    }
+
+    /// Linking shows at most stay down within, entry and ramp angle, always
+    /// shown; the other
+    /// leads and links are automatic.
+    #[test]
+    fn linking_shows_only_stay_down_entry_and_ramp_angle() {
+        use chipwise_cam::spec::settings::{ENTRY, RAMP_ANGLE, STAY_DOWN};
+        let manifest = manifest();
+        let mut seen = 0;
+        for kind in manifest["toolpathKinds"].as_array().unwrap() {
+            for field in kind["schema"]["fields"].as_array().unwrap() {
+                if field["step"] != "linking" {
+                    continue;
+                }
+                assert!(
+                    [STAY_DOWN.client, ENTRY.client, RAMP_ANGLE.client]
+                        .contains(&field["key"].as_str().unwrap()),
+                    "{} {}",
+                    kind["id"],
+                    field["key"]
+                );
+                assert_eq!(field["core"], true, "{} {}", kind["id"], field["key"]);
+                seen += 1;
+            }
+        }
+        assert!(seen > 0);
     }
 
     /// Every toolpath the picker lists says what it is for, and its stage is

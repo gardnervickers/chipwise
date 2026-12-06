@@ -481,6 +481,8 @@ const AXIS_OFFSET_MM: f64 = 1e-3;
 const FLAT_FACING: f64 = 0.5;
 /// Holes wider than this are milled rather than drilled, in mm.
 const MILLED_ABOVE_MM: f64 = 10.0;
+/// Flats on at least this many sides make a bar's outside prismatic.
+const PRISMATIC_SIDES: usize = 3;
 /// How far the two halves of a hole cut from both ends overlap, in mm.
 const HALF_OVERLAP_MM: f64 = 0.5;
 /// How far below the part's outermost reach a flat may lie, in mm.
@@ -598,9 +600,71 @@ pub(crate) fn carries_bar(job: &Job, part: &Part) -> Result<bool, String> {
 
 /// A roughing template for each flat face of a bar that faces across the
 /// rotary rather than up, cut at the index that turns it toward the
-/// spindle. Its floor finish waits on #58: on a bar blank the finishing
-/// depth check cannot yet certify the stock the roughing leaves.
+/// spindle. Its floor finish waits on #59.
 pub(crate) fn indexed_flats(job: &Job, part: &Part, up: [f64; 3]) -> Result<Vec<Value>, String> {
+    let dot = |a: [f64; 3], b: [f64; 3]| (0..3).map(|i| a[i] * b[i]).sum::<f64>();
+    Ok(outer_flats(job, part)?
+        .into_iter()
+        .filter(|(_, normal)| dot(*normal, up) < 1.0 - AXIS_TOLERANCE)
+        .map(|(id, normal)| {
+            json!({
+                "kind": targets::ROUGHING,
+                "orientation": {"kind":"tool_axis", "axis": normal},
+                "picked_faces": [id],
+                "target_key": format!("indexed-flat-{id}"),
+            })
+        })
+        .collect())
+}
+
+/// A rotary finish around the outside of a bar machined to a prismatic
+/// shape: its outermost flats on at least three sides, with the rounded
+/// corners between them, finished in one continuous pass as the bar turns
+/// rather than flat by flat at its indexes. None for other bars.
+pub(crate) fn outer_finish(job: &Job, part: &Part) -> Result<Vec<Value>, String> {
+    let Some(bar) = bar_line(job, part)? else {
+        return Ok(Vec::new());
+    };
+    let flats = outer_flats(job, part)?;
+    if flats.len() < PRISMATIC_SIDES {
+        return Ok(Vec::new());
+    }
+    let vector = |value: &Value| serde_json::from_value::<[f64; 3]>(value.clone()).ok();
+    let distance = |point: [f64; 3]| {
+        let on = bar.nearest(point);
+        (0..3)
+            .map(|i| (point[i] - on[i]).powi(2))
+            .sum::<f64>()
+            .sqrt()
+    };
+    // A corner rounds off the outside when it runs along the bar and its
+    // surface lies farther from the bar's axis than its own axis does.
+    let corners = part.analysis["faces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|face| face["kind"] == "cylinder")
+        .filter_map(|face| {
+            let id = face["id"].as_u64()?;
+            let direction = vector(&face["direction"])?;
+            let parallel: f64 = (0..3).map(|i| direction[i] * bar.direction[i]).sum();
+            let origin = vector(&face["origin"])?;
+            let centroid = vector(&face["centroid"])?;
+            (parallel.abs() >= 1.0 - AXIS_TOLERANCE
+                && distance(origin) > AXIS_OFFSET_MM
+                && distance(centroid) > distance(origin))
+            .then_some(id)
+        });
+    let faces: Vec<u64> = flats.iter().map(|(id, _)| *id).chain(corners).collect();
+    Ok(vec![json!({
+        "kind": targets::ROTARY_FINISH,
+        "faces": faces,
+        "target_faces": faces,
+        "target_key": "rotary-outside",
+    })])
+}
+
+fn outer_flats(job: &Job, part: &Part) -> Result<Vec<(u64, [f64; 3])>, String> {
     let Some(bar) = bar_line(job, part)? else {
         return Ok(Vec::new());
     };
@@ -672,22 +736,13 @@ pub(crate) fn indexed_flats(job: &Job, part: &Part, up: [f64; 3]) -> Result<Vec<
             let outward = crate::RotaryLine::new(on, std::array::from_fn(|i| centroid[i] - on[i]))
                 .ok()?
                 .direction;
-            // Across the rotary, facing out from it, the outermost face that
-            // way rather than a seat or step sunk into it, and not already
-            // facing the spindle.
+            // Across the rotary, facing out from it, and the outermost face
+            // that way rather than a seat or step sunk into it.
             let out = dot(std::array::from_fn(|i| centroid[i] - bar.point[i]), normal);
             (dot(normal, bar.direction).abs() <= AXIS_TOLERANCE
                 && dot(normal, outward) >= FLAT_FACING
-                && reach(id, normal).is_none_or(|reach| out >= reach - FLAT_DEPTH_MM)
-                && dot(normal, up) < 1.0 - AXIS_TOLERANCE)
-                .then(|| {
-                    json!({
-                        "kind": targets::ROUGHING,
-                        "orientation": {"kind":"tool_axis", "axis": normal},
-                        "picked_faces": [id],
-                        "target_key": format!("indexed-flat-{id}"),
-                    })
-                })
+                && reach(id, normal).is_none_or(|reach| out >= reach - FLAT_DEPTH_MM))
+            .then_some((id, normal))
         })
         .collect())
 }

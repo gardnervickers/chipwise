@@ -363,7 +363,6 @@ impl LevelFamily for PlanarLevels<'_> {
                 &[],
                 z,
                 0.0,
-                0.0,
                 OffsetOptions { tolerance_mm },
             )
             .map_err(|error| geometry_error(ctx, z, error.to_string()))?;
@@ -601,30 +600,9 @@ impl PlanarLevels<'_> {
             floors,
             level.depth,
             params.bottom_allowance,
-            0.0,
             options,
         )
         .map_err(|err| geometry(format!("Building the retained part shadow: {err}")))?;
-        // The floor allowance also holds on sloping faces just below the tip,
-        // which the tip-plane shadow leaves out. Keep the flat cutter end off
-        // the part that rises within the allowance below it.
-        let below = params.bottom_allowance - 1e-6;
-        let band = if below > 0.0 {
-            Some(
-                projected_shadow(
-                    self.part,
-                    frame,
-                    floors,
-                    level.depth,
-                    params.bottom_allowance,
-                    below,
-                    options,
-                )
-                .map_err(|err| geometry(format!("Building the floor allowance shadow: {err}")))?,
-            )
-        } else {
-            None
-        };
         let shadow_time = started.elapsed() - stock_time;
         // Keep construction of the protected boundary conservative relative
         // to the projected facets and to the operation's tessellation share.
@@ -671,19 +649,10 @@ impl PlanarLevels<'_> {
             )
             .map_err(|err| geometry(format!("Reserving stock for the bore operations: {err}")))
         };
-        let with_band = |region: Region2, distance| match &band {
-            Some(band) => combine(&region, &expand(band, distance)?, BooleanOp::Union),
-            None => Ok(region),
-        };
-        let part_reserved = reserve_bores(
-            with_band(expand(&shadow, params.radial_allowance + reserve)?, reserve)?,
-            0.0,
-        )?;
+        let part_reserved =
+            reserve_bores(expand(&shadow, params.radial_allowance + reserve)?, 0.0)?;
         let cutter_keep_out = reserve_bores(
-            with_band(
-                expand(&shadow, radius + params.radial_allowance + reserve)?,
-                radius + reserve,
-            )?,
+            expand(&shadow, radius + params.radial_allowance + reserve)?,
             radius,
         )?;
         if let Some(extent) = picked_floor.or(ctx.region)
@@ -892,7 +861,6 @@ fn projected_shadow(
     floors: &[PlanarFloor],
     depth: f64,
     bottom_allowance: f64,
-    below: f64,
     options: OffsetOptions,
 ) -> Result<Region2, Plane2dError> {
     let inverse = frame.inverse();
@@ -924,13 +892,12 @@ fn projected_shadow(
             triangles.push(points.map(|p| p.truncate()));
             continue;
         }
-        // Intersect only the sloping facets with the plane `below` the tip.
-        // A horizontal face on that plane has no positive-height material.
+        // Intersect only the sloping facets with the plane. A horizontal
+        // face at tool-tip level has no positive-height protected material.
         clip.clear();
-        let cut = axial_roundoff - below;
         for (a, b) in points.into_iter().zip(points.into_iter().cycle().skip(1)) {
-            let above_a = a.z > cut;
-            let above_b = b.z > cut;
+            let above_a = a.z > axial_roundoff;
+            let above_b = b.z > axial_roundoff;
             if above_a {
                 clip.push(a.truncate());
             }
@@ -940,7 +907,7 @@ fn projected_shadow(
                 let (lo, hi) = if above_a { (b, a) } else { (a, b) };
                 clip.push(
                     lo.truncate()
-                        .lerp(hi.truncate(), (cut - lo.z) / (hi.z - lo.z)),
+                        .lerp(hi.truncate(), (axial_roundoff - lo.z) / (hi.z - lo.z)),
                 );
             }
         }

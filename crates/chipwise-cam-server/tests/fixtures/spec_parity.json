@@ -685,6 +685,12 @@
       "finish": false,
       "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
     },
+    "max_stay_down_mm": {
+      "client": "stayDown",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
     "max_tilt_deg": {
       "client": "maxTilt",
       "unit": "",
@@ -1884,6 +1890,10 @@
           null,
           "TTTTTT"
         ],
+        "max_stay_down_mm": [
+          null,
+          "TTTTTT"
+        ],
         "max_tilt_deg": [
           null,
           "TTTTTT"
@@ -2903,6 +2913,10 @@
           "linking",
           "FFFFFF"
         ],
+        "max_stay_down_mm": [
+          "max_stay_down_mm",
+          "FFFFFF"
+        ],
         "passAngle": [
           "pass_angle_deg",
           "FFFFFF"
@@ -3191,6 +3205,10 @@
           "radial_allowance_mm",
           "FFFFFF"
         ],
+        "max_stay_down_mm": [
+          "max_stay_down_mm",
+          "FFFFFF"
+        ],
         "plunge": [
           "plunge_mm_min",
           "FFFFFF"
@@ -3376,6 +3394,10 @@
           "heights",
           "FFFFFF"
         ],
+        "max_stay_down_mm": [
+          "max_stay_down_mm",
+          "FFFFFF"
+        ],
         "plunge": [
           "plunge_mm_min",
           "FFFFFF"
@@ -3483,6 +3505,10 @@
         ],
         "heights": [
           "heights",
+          "FFFFFF"
+        ],
+        "max_stay_down_mm": [
+          "max_stay_down_mm",
           "FFFFFF"
         ],
         "minRestVolume": [
@@ -3737,6 +3763,10 @@
           "heights",
           "FFFFFF"
         ],
+        "max_stay_down_mm": [
+          "max_stay_down_mm",
+          "FFFFFF"
+        ],
         "minRestVolume": [
           "minimum_rest_volume_mm3",
           "FFFFFF"
@@ -3936,6 +3966,10 @@
         ],
         "heights": [
           "heights",
+          "FFFFFF"
+        ],
+        "max_stay_down_mm": [
+          "max_stay_down_mm",
           "FFFFFF"
         ],
         "minRestVolume": [
@@ -4358,6 +4392,10 @@
           "heights",
           "FFFFFF"
         ],
+        "max_stay_down_mm": [
+          "max_stay_down_mm",
+          "FFFFFF"
+        ],
         "plunge": [
           "plunge_mm_min",
           "FFFFFF"
@@ -4467,6 +4505,10 @@
         ],
         "leaveWalls": [
           "radial_allowance_mm",
+          "FFFFFF"
+        ],
+        "max_stay_down_mm": [
+          "max_stay_down_mm",
           "FFFFFF"
         ],
         "plunge": [
@@ -4962,6 +5004,10 @@
           "radial_allowance_mm",
           "FFFFFF"
         ],
+        "max_stay_down_mm": [
+          "max_stay_down_mm",
+          "FFFFFF"
+        ],
         "plunge": [
           "plunge_mm_min",
           "FFFFFF"
@@ -5077,6 +5123,10 @@
         ],
         "heights": [
           "heights",
+          "FFFFFF"
+        ],
+        "max_stay_down_mm": [
+          "max_stay_down_mm",
           "FFFFFF"
         ],
         "plunge": [
@@ -5398,6 +5448,7 @@
       "name": "3D parallel finishing",
       "nativeKind": "parallel_finish",
       "editableParams": [
+        "stayDown",
         "rpm",
         "feed",
         "stickout",
@@ -5422,6 +5473,7 @@
       "name": "3D waterline finishing",
       "nativeKind": "waterline_finish",
       "editableParams": [
+        "stayDown",
         "rpm",
         "feed",
         "stickout",
@@ -5469,6 +5521,7 @@
       "name": "3D scallop finishing",
       "nativeKind": "scallop_finish",
       "editableParams": [
+        "stayDown",
         "rpm",
         "feed",
         "stickout",
@@ -5493,6 +5546,7 @@
       "name": "Finish flat faces",
       "nativeKind": "flat_finish",
       "editableParams": [
+        "stayDown",
         "rpm",
         "feed",
         "stickout",
@@ -5518,6 +5572,7 @@
       "name": "Outside profile",
       "nativeKind": "outside_profile",
       "editableParams": [
+        "stayDown",
         "rpm",
         "feed",
         "stickout",
@@ -5722,6 +5777,7 @@
       "name": "Mill slot",
       "nativeKind": "slot",
       "editableParams": [
+        "stayDown",
         "rpm",
         "feed",
         "stickout",
@@ -5762,6 +5818,7 @@
       "name": "Finish walls",
       "nativeKind": "wall_finish",
       "editableParams": [
+        "stayDown",
         "rpm",
         "feed",
         "stickout",
@@ -5800,6 +5857,7 @@
       "name": "Rest finishing",
       "nativeKind": "rest",
       "editableParams": [
+        "stayDown",
         "rpm",
         "feed",
         "stickout",
@@ -5833,6 +5891,7 @@
       "name": "Rest roughing",
       "nativeKind": "rest_rough",
       "editableParams": [
+        "stayDown",
         "rpm",
         "feed",
         "stickout",
@@ -5863,6 +5922,7 @@
       "name": "Pencil finishing",
       "nativeKind": "pencil",
       "editableParams": [
+        "stayDown",
         "rpm",
         "feed",
         "stickout",

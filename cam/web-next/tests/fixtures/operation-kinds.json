@@ -3877,6 +3877,7 @@
     "name": "3D parallel finishing",
     "nativeKind": "parallel_finish",
     "editableParams": [
+      "stayDown",
       "rpm",
       "feed",
       "stickout",
@@ -4039,6 +4040,19 @@
           "tier": "standard",
           "editable": false,
           "family": "coolant"
+        },
+        {
+          "key": "stayDown",
+          "native": "max_stay_down_mm",
+          "label": "Stay down within",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "links"
         },
         {
           "key": "stepover",
@@ -4582,6 +4596,7 @@
     "name": "3D waterline finishing",
     "nativeKind": "waterline_finish",
     "editableParams": [
+      "stayDown",
       "rpm",
       "feed",
       "stickout",
@@ -4744,6 +4759,19 @@
           "tier": "standard",
           "editable": false,
           "family": "coolant"
+        },
+        {
+          "key": "stayDown",
+          "native": "max_stay_down_mm",
+          "label": "Stay down within",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "links"
         },
         {
           "key": "stepover",
@@ -5892,6 +5920,7 @@
     "name": "3D scallop finishing",
     "nativeKind": "scallop_finish",
     "editableParams": [
+      "stayDown",
       "rpm",
       "feed",
       "stickout",
@@ -6054,6 +6083,19 @@
           "tier": "standard",
           "editable": false,
           "family": "coolant"
+        },
+        {
+          "key": "stayDown",
+          "native": "max_stay_down_mm",
+          "label": "Stay down within",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "links"
         },
         {
           "key": "stepover",
@@ -6582,6 +6624,7 @@
     "name": "Finish flat faces",
     "nativeKind": "flat_finish",
     "editableParams": [
+      "stayDown",
       "rpm",
       "feed",
       "stickout",
@@ -6745,6 +6788,19 @@
           "tier": "standard",
           "editable": false,
           "family": "coolant"
+        },
+        {
+          "key": "stayDown",
+          "native": "max_stay_down_mm",
+          "label": "Stay down within",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "links"
         },
         {
           "key": "ra",
@@ -7265,6 +7321,7 @@
     "name": "Outside profile",
     "nativeKind": "outside_profile",
     "editableParams": [
+      "stayDown",
       "rpm",
       "feed",
       "stickout",
@@ -7443,6 +7500,19 @@
           "tier": "standard",
           "editable": true,
           "family": "feeds"
+        },
+        {
+          "key": "stayDown",
+          "native": "max_stay_down_mm",
+          "label": "Stay down within",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "links"
         },
         {
           "key": "side",
@@ -13958,6 +14028,7 @@
     "name": "Mill slot",
     "nativeKind": "slot",
     "editableParams": [
+      "stayDown",
       "rpm",
       "feed",
       "stickout",
@@ -14131,6 +14202,19 @@
           "tier": "standard",
           "editable": true,
           "family": "feeds"
+        },
+        {
+          "key": "stayDown",
+          "native": "max_stay_down_mm",
+          "label": "Stay down within",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "links"
         },
         {
           "key": "stepdown",
@@ -15185,6 +15269,7 @@
     "name": "Finish walls",
     "nativeKind": "wall_finish",
     "editableParams": [
+      "stayDown",
       "rpm",
       "feed",
       "stickout",
@@ -15344,6 +15429,19 @@
           "tier": "standard",
           "editable": false,
           "family": "coolant"
+        },
+        {
+          "key": "stayDown",
+          "native": "max_stay_down_mm",
+          "label": "Stay down within",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "links"
         },
         {
           "key": "cutDirection",
@@ -16302,6 +16400,7 @@
     "name": "Rest finishing",
     "nativeKind": "rest",
     "editableParams": [
+      "stayDown",
       "rpm",
       "feed",
       "stickout",
@@ -16551,6 +16650,19 @@
           "tier": "standard",
           "editable": true,
           "family": "rest"
+        },
+        {
+          "key": "stayDown",
+          "native": "max_stay_down_mm",
+          "label": "Stay down within",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "links"
         },
         {
           "key": "restSource",
@@ -17092,6 +17204,7 @@
     "name": "Rest roughing",
     "nativeKind": "rest_rough",
     "editableParams": [
+      "stayDown",
       "rpm",
       "feed",
       "stickout",
@@ -17286,6 +17399,19 @@
           "tier": "essential",
           "editable": true,
           "family": "cut"
+        },
+        {
+          "key": "stayDown",
+          "native": "max_stay_down_mm",
+          "label": "Stay down within",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "links"
         },
         {
           "key": "restSource",
@@ -17802,6 +17928,7 @@
     "name": "Pencil finishing",
     "nativeKind": "pencil",
     "editableParams": [
+      "stayDown",
       "rpm",
       "feed",
       "stickout",
@@ -17996,6 +18123,19 @@
           "tier": "standard",
           "editable": true,
           "family": "rest"
+        },
+        {
+          "key": "stayDown",
+          "native": "max_stay_down_mm",
+          "label": "Stay down within",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "links"
         },
         {
           "key": "restSource",

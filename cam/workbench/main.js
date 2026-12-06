@@ -7,8 +7,8 @@ import { buildDocument, findEntity, valueOf } from './contracts/document.js';
 import { Timeline, loadSimulations } from './contracts/timeline.js';
 import { loadSimulationManifest, loadSimulationVolume } from './sim.js';
 import { firstChanged, pathPrint, planningIsNews } from './contracts/replan.js';
-import { pill, rechecking, subscribe } from './contracts/status.js';
-import { jobSummary, summaryHtml } from './ui/jobsum.js';
+import { collisions, pill, rechecking, stopBetween, subscribe } from './contracts/status.js';
+import { jobControlsHtml, jobSummary, summaryHtml } from './ui/jobsum.js';
 import { accepts, aimAt, changeKind, kindChoice, withoutCarriedTargets, cutsFeature, featurePlans, machineFeature, machinedBy, withTarget, withoutTarget } from './contracts/proposals.js';
 import { Ladder, RUNG_WORDS } from './contracts/ladder.js';
 import { Viewport } from './view/viewport.js';
@@ -620,8 +620,37 @@ viewport.addEventListener('tick', ({detail:{dt}}) => {
   // At the fence playback waits for the next toolpath, then carries on.
   if (S.timeline.fence != null) t = Math.min(t, S.timeline.limit);
   else if (t >= S.timeline.total) { t = S.timeline.total; S.playing = false; }
+  // Playback stops at each collision, on the move that makes it.
+  const stop = stopBetween(collisionStops(), S.t, t);
+  if (stop) { S.playing = false; showCollision(stop); return; }
   seek(t);
 });
+
+// The job's collisions on the current clock, worked out once per clock.
+function collisionStops() {
+  if (S.stops?.timeline !== S.timeline || S.stops.doc !== S.doc) S.stops = {timeline:S.timeline, doc:S.doc, list:collisions(S.doc, S.timeline)};
+  return S.stops.list;
+}
+
+// Red marks at every collision, the one being looked at larger.
+function renderErrors() {
+  if (!S.doc) return;
+  const marks = new Map((S.job?.setups ?? []).map((s) => [s.id, []]));
+  for (const c of collisionStops()) {
+    if (c.at?.xyz) marks.get(c.setup)?.push({xyz:c.at.xyz, hot:S.hotError === `${c.op}:${c.index}`});
+  }
+  for (const [id, list] of marks) viewport.setErrors(id, list);
+}
+
+// Puts the playhead on a collision, opens its toolpath and lights its mark.
+function showCollision(stop) {
+  S.hotError = `${stop.op}:${stop.index}`;
+  if (stop.setup && stop.setup !== viewport.active) viewport.activate(stop.setup, true);
+  if (stop.t != null) seek(stop.t, false, false);
+  if (S.selected !== stop.op) { S.selected = stop.op; renderTree(); }
+  renderInspector();
+  renderErrors();
+}
 
 // ---------- selection ----------
 
@@ -674,8 +703,10 @@ function renderTree() {
   const features = [...S.features.values()];
   if (S.jobLine?.job !== S.job || S.jobLine.features.some((f, i) => f !== features[i]) || S.jobLine.features.length !== features.length) {
     S.jobLine = {job:S.job, features};
-    $('#jobsum').innerHTML = summaryHtml(jobSummary({manifest:S.manifest, job:S.job, features:S.features}), h);
+    $('#jobsum').innerHTML = summaryHtml(jobSummary({manifest:S.manifest, job:S.job, features:S.features}), h,
+      S.job ? jobControlsHtml(S.manifest, S.job.settings, h) : '');
     for (const {id} of S.job?.setups ?? []) viewport.setOpen(id, openWork(S.manifest, S.job, S.features.get(id), id).flatMap(({feature}) => feature.faces ?? []));
+    renderErrors();
   }
   tree.render(S.doc, {selected:S.selected, current:S.selected && !S.doc.ops.has(S.selected) ? null : S.current, done, total:S.timeline.total,
     planning:planning(), focus:S.focus, experimental:(op) => opIsExperimental(S.manifest, op),
@@ -820,6 +851,17 @@ $('#addbtn').addEventListener('click', () => {
 // "N not machined yet" opens Add a toolpath on the first setup with open
 // features, showing the toolpaths that fit them.
 $('#jobsum').addEventListener('click', (e) => {
+  const choice = e.target.closest('[data-job-field]');
+  if (choice && S.job) {
+    const field = S.manifest.entity('job').fields.find((f) => f.key === choice.dataset.jobField);
+    // Shown at once; the plan catches up in the background.
+    for (const b of choice.parentElement.querySelectorAll('button')) {
+      b.classList.toggle('on', b === choice);
+      b.setAttribute('aria-pressed', String(b === choice));
+    }
+    edit({type:'job'}, field, choice.dataset.value);
+    return;
+  }
   const b = e.target.closest('[data-unmachined]');
   if (!b || !S.job) return;
   S.addView = 'fits';
@@ -1540,6 +1582,14 @@ function action(target, name, data) {
   } else if (name === 'patch') {
     const patch = op.refusal?.actions?.[Number(data.index)]?.patch;
     if (patch) enqueue(op.refusal.actions[Number(data.index)].label, (id) => api.editOp(id, op.id, patch));
+  } else if (name === 'collision') {
+    const stop = collisionStops().find((c) => c.op === op.id && c.index === Number(data.index));
+    if (stop) { S.playing = false; showCollision(stop); }
+  } else if (name === 'refusal-where') {
+    const at = op.refusal?.at;
+    const setup = at?.setup ?? S.doc.opSetup.get(op.id);
+    if (setup && setup !== viewport.active) viewport.activate(setup, true);
+    if (at?.xyz) viewport.setMarker(at.xyz);
   }
 }
 

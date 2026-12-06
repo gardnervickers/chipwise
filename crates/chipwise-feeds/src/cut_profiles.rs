@@ -136,7 +136,15 @@ pub struct ProfiledOptions {
     pub pilot_diameter_mm: Option<f64>,
     pub seed: i64,
     pub restarts: usize,
+    /// How hard to push automatic speeds and feeds; Normal changes nothing.
+    #[serde(skip_serializing_if = "is_normal")]
+    pub intent: CutIntent,
 }
+
+fn is_normal(intent: &CutIntent) -> bool {
+    *intent == CutIntent::Normal
+}
+
 impl Default for ProfiledOptions {
     fn default() -> Self {
         Self {
@@ -164,6 +172,7 @@ impl Default for ProfiledOptions {
             pilot_diameter_mm: None,
             seed: 0,
             restarts: 16,
+            intent: CutIntent::Normal,
         }
     }
 }
@@ -395,6 +404,31 @@ fn calculate_profiled_adjusted(
     speed_scale: f64,
     chipload_scale: f64,
 ) -> Result<ProfiledOutcome, FeedsError> {
+    let cut = solve_profiled(profiles, options, speed_scale, chipload_scale);
+    let valid = cut.as_ref().is_ok_and(|cut| {
+        cut.calculation
+            .result
+            .as_ref()
+            .is_some_and(|result| result.valid)
+    });
+    if valid || options.intent == CutIntent::Normal {
+        return cut;
+    }
+    // A feel narrows the ranges the solver may use. Where that leaves no
+    // valid cut, the cut runs as Normal rather than not at all.
+    let normal = ProfiledOptions {
+        intent: CutIntent::Normal,
+        ..options.clone()
+    };
+    solve_profiled(profiles, &normal, speed_scale, chipload_scale)
+}
+
+fn solve_profiled(
+    profiles: &ProfileSnapshot,
+    options: &ProfiledOptions,
+    speed_scale: f64,
+    chipload_scale: f64,
+) -> Result<ProfiledOutcome, FeedsError> {
     let fraction = cut_load_fraction(options.cut_load_percent)?;
     for (name, value) in [
         ("min_doc_mm", options.min_doc_mm),
@@ -428,6 +462,11 @@ fn calculate_profiled_adjusted(
     let mut profiles = profiles.clone();
     if let Some(cap) = options.rpm_cap {
         profiles.machine.max_rpm = profiles.machine.max_rpm.min(cap);
+    }
+    let (speed_window, chip_window, power_fraction) =
+        crate::intent::profiled_windows(options.intent);
+    if let Some(fraction) = power_fraction {
+        profiles.machine.power_scale = profiles.machine.power_scale.min(fraction);
     }
     let strategy = profiles.strategy.as_ref().ok_or_else(|| {
         FeedsError::new("profiled calculation requires an explicit strategy snapshot")
@@ -579,9 +618,24 @@ fn calculate_profiled_adjusted(
         defaults.get_mut("surface_speed").unwrap().final_range = adjusted.source;
         adjusted.effective?
     };
+    // An intent keeps automatic speed in its preset's part of the range.
+    if let Some(window) = speed_window.filter(|_| options.surface_speed.is_none()) {
+        surface = RangeAdjustment {
+            window: Some(window),
+            scale: 1.0,
+        }
+        .apply(surface);
+    }
     // Insert chipload limits are physical limits, including for a dry cut.
     let mut chip =
         chipload.unwrap_or_else(|| defaults["chipload"].final_range.scaled(chipload_scale));
+    if let Some(window) = chip_window.filter(|_| chipload.is_none()) {
+        chip = RangeAdjustment {
+            window: Some(window),
+            scale: 1.0,
+        }
+        .apply(chip);
+    }
     defaults.get_mut("chipload").unwrap().final_range = chip;
     if process == "drilling" {
         let derating = deep_hole_derating(doc.maximum, diameter)?;

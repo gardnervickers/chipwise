@@ -534,3 +534,139 @@ impl PoseClearance for AssemblyClearance<'_> {
             .map(|tool| tool as &dyn PoseClearance)
     }
 }
+
+/// Plan rotary roughing, merging runs of samples that lie on a line within
+/// the fitting budget before linking. Contact sampling resolves each ring
+/// at micron steps where a flat cutter's rim rides the part; the merged
+/// chords stay within the fitting share of the tolerance, which is the
+/// stage for arc fitting and smoothing, so linking, stock commits and the
+/// posted program handle a fraction of the moves.
+pub(crate) fn plan_rotary_rough(
+    operation: &OpInput<'_>,
+    input: PlanInput<'_, '_>,
+    backend: ContactBackend,
+) -> Result<PlannedOperation, NextPlanError> {
+    let options = chipwise_gate::chain::planning_options(&input.link_options);
+    let (planned, _) = chipwise_gate::chain::with_planning_environment_with_backend(
+        operation,
+        input,
+        backend,
+        |op, env, linker| {
+            let mut resolved = pipeline::resolve_with_options(op, env, &options)?;
+            let fitting = env.tolerance.share(ToleranceStage::Fitting)
+                - resolved.tolerance.used(ToleranceStage::Fitting);
+            let gauge = env.assembly.reach().max(1.0);
+            if fitting > 0.0 {
+                for pass in &mut resolved.passes {
+                    merge_collinear(pass, fitting, gauge);
+                }
+                resolved
+                    .tolerance
+                    .record(
+                        ToleranceStage::Fitting,
+                        env.tolerance.share(ToleranceStage::Fitting),
+                    )
+                    .map_err(|error| {
+                        chipwise_camcore::pipeline::PlanError::new(
+                            &op.op,
+                            chipwise_camcore::pipeline::Stage::Linking,
+                            None,
+                            chipwise_camcore::pipeline::PlanErrorKind::ToleranceNotAchievable,
+                            error.to_string(),
+                        )
+                    })?;
+            }
+            let path = pipeline::link_resolved(op, env, linker, &resolved)?;
+            let mut planned = PlannedOperation::with_path(path, op.allowance);
+            planned.fixture_leftovers = resolved.fixture_leftovers;
+            planned.avoidance = resolved.avoidance;
+            Ok(planned)
+        },
+    )
+    .map_err(|failure| plan_error(operation, failure))?;
+    Ok(planned)
+}
+
+/// Largest run of samples merged into one chord, which bounds the work.
+const MERGE_WINDOW: usize = 256;
+
+/// Drop the interior samples of runs that a single chord follows within
+/// `tolerance` mm at the tip and, for the axis, at `gauge` mm up the tool.
+/// A run shares one move kind, feed and tag and stays on contact; a pass
+/// with explicit curves is left as it is.
+fn merge_collinear(pass: &mut pipeline::ResolvedPass, tolerance: f64, gauge: f64) {
+    let samples = &pass.samples;
+    let n = samples.len();
+    let parallel = |len: usize| len == 0 || len == n;
+    if n < 3
+        || !pass.curves.is_empty()
+        || !parallel(pass.axis_decisions.len())
+        || !parallel(pass.off_contact.len())
+        || pass.guide_parameters.as_ref().is_some_and(|g| g.len() != n)
+    {
+        return;
+    }
+    let lifted = |i: usize| pass.off_contact.get(i).is_some_and(Option::is_some);
+    let same = |a: usize, b: usize| {
+        samples[a].kind == samples[b].kind
+            && samples[a].feed == samples[b].feed
+            && samples[a].tag == samples[b].tag
+    };
+    let fits = |a: usize, j: usize| {
+        let (from, to) = (&samples[a], &samples[j]);
+        let chord = to.tip - from.tip;
+        let length = chord.length();
+        let angle = from.axis.get().angle_between(to.axis.get());
+        if length <= 0.0 || angle > std::f64::consts::FRAC_PI_2 {
+            return false;
+        }
+        (a + 1..j).all(|k| {
+            let at = samples[k].tip;
+            let t = ((at - from.tip).dot(chord) / (length * length)).clamp(0.0, 1.0);
+            let off = at.distance(from.tip + chord * t);
+            let axis = from.axis.get().lerp(to.axis.get(), t).normalize_or_zero();
+            let tilt = axis.angle_between(samples[k].axis.get());
+            off <= tolerance && tilt * gauge <= tolerance
+        })
+    };
+    let mut keep = vec![0];
+    let mut anchor = 0;
+    let mut end = 1;
+    while end < n {
+        let next = end + 1;
+        let extend = next < n
+            && next - anchor <= MERGE_WINDOW
+            && same(end, next)
+            && !lifted(end)
+            && !lifted(next)
+            && fits(anchor, next);
+        if extend {
+            end = next;
+        } else {
+            keep.push(end);
+            anchor = end;
+            end += 1;
+        }
+    }
+    if keep.len() == n {
+        return;
+    }
+    pick(&mut pass.samples, &keep, n);
+    pick(&mut pass.axis_decisions, &keep, n);
+    pick(&mut pass.off_contact, &keep, n);
+    if let Some(parameters) = pass.guide_parameters.as_mut() {
+        pick(parameters, &keep, n);
+    }
+}
+
+/// Keep the listed indices of a per-sample vector of `n` entries.
+fn pick<T>(items: &mut Vec<T>, keep: &[usize], n: usize) {
+    if items.len() == n {
+        let mut index = 0;
+        items.retain(|_| {
+            let kept = keep.binary_search(&index).is_ok();
+            index += 1;
+            kept
+        });
+    }
+}

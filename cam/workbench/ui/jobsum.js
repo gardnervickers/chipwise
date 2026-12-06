@@ -1,6 +1,8 @@
 // The job in one line: how many tools it uses, how often the machine changes
 // them, and how many features of each setup no toolpath cuts yet. State only.
 import { openWork } from './adder.js';
+import { get } from '../format.js';
+import { valueOf } from '../contracts/document.js';
 
 export function jobSummary({manifest, job, features = new Map()}) {
   const tools = new Set();
@@ -26,9 +28,24 @@ export function jobSummary({manifest, job, features = new Map()}) {
 
 const s = (n) => n === 1 ? '' : 's';
 
-export function summaryHtml({tools, changes, unmachined, open}, h) {
-  if (!tools && !unmachined) return '';
+export function summaryHtml({tools, changes, unmachined, open}, h, controls = '') {
+  if (!tools && !unmachined) return controls;
   const parts = [`<span>${tools} tool${s(tools)} · ${changes} change${s(changes)}</span>`];
   if (unmachined) parts.push(`<button class="left" data-unmachined="${h(open[0].setup)}">${unmachined} not machined yet</button>`);
+  if (controls) parts.push(controls);
   return parts.join('');
+}
+
+// The job's own choices (how hard automatic feeds push) as segmented
+// buttons on the job line. The manifest names the fields; the job's
+// settings hold their values.
+export function jobControlsHtml(manifest, settings, h) {
+  return manifest.entity('job').fields.filter((field) => field.choices?.length && field.editable !== false).map((field) => {
+    const value = valueOf(get(settings ?? {}, field.read)) ?? field.default;
+    const buttons = field.choices.map((choice) => {
+      const on = choice.value === value;
+      return `<button class="${on ? 'on' : ''}" aria-pressed="${on}" data-job-field="${h(field.key)}" data-value="${h(choice.value)}">${h(choice.label)}</button>`;
+    }).join('');
+    return `<span class="seg" role="group" aria-label="${h(field.label)}"><span>${h(field.label)}</span>${buttons}</span>`;
+  }).join('');
 }
