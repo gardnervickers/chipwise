@@ -560,5 +560,4 @@ mod tests {
             assert!(region.signed_clearance(Point2::new(-0.01, -0.01)) < 0.0);
         }
     }
-
 }
