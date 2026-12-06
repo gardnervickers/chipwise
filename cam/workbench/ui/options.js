@@ -14,8 +14,7 @@ export function optionButton(p) {
 // suggestions for it, best first. Replaces the old pop-out feature card.
 export function selectionHtml({picked, by, options, checking}) {
   let out = `<div class="sec cuts live"><span class="label">Selected</span><div class="chips">${picked.map(({id, name}) =>
-    `<span class="chip" data-ids="${h(id)}"><button data-feature="${h(id)}">${h(name)}</button><button class="x" data-unpick="${h(id)}" aria-label="Take ${h(name)} out" title="Take it out">×</button></span>`).join('')}</div>
-    <p class="note">Shift-click adds more. Esc clears.</p></div>`;
+    `<span class="chip" data-ids="${h(id)}"><button data-feature="${h(id)}">${h(name)}</button><button class="x" data-unpick="${h(id)}" aria-label="Take ${h(name)} out" title="Take it out">×</button></span>`).join('')}</div></div>`;
   if (by.length) {
     out += `<div class="sec"><span class="label">Machined by</span><div class="stack">${by.map((op) => `<button class="opt" data-pick="go" data-op="${h(op.id)}">
       <span class="n">${h(op.n)}</span><span><b>${h(op.name)}</b><small>${h(op.toolDescription ?? '')}</small></span></button>`).join('')}</div></div>`;
@@ -26,6 +25,6 @@ export function selectionHtml({picked, by, options, checking}) {
   out += `<div class="sec"><span class="label">${by.length ? 'Add a toolpath' : 'Not machined yet · add a toolpath'}</span><div class="stack">${suggested.map(optionButton).join('')}</div>`;
   if (fits.length) out += `<details data-id="fits"${suggested.length ? '' : ' open'}><summary>${suggested.length ? 'Other toolpaths' : 'Choose a toolpath'}</summary><div class="stack">${fits.map(optionButton).join('')}</div></details>`;
   if (unfit.length && !checking) out += `<details data-id="unfit"><summary>Won't fit (${unfit.length})</summary><div class="stack">${unfit.map(optionButton).join('')}</div></details>`;
-  out += `<p class="note">${checking ? 'Checking which toolpaths fit…' : 'Adding plans it right away. Undo takes it back.'}</p></div>`;
+  out += `${checking ? '<p class="note">Checking which toolpaths fit…</p>' : ''}</div>`;
   return out;
 }

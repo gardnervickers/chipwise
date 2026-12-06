@@ -173,7 +173,7 @@ function axisHtml(entity, axis, editable, picking) {
   const id = h(entity.record.id);
   const waiting = !inUse(axis);
   const notes = [waiting ? 'Suggested, and not used until you set it.' : '', axis?.zeroNote ?? ''].filter(Boolean);
-  return `<p class="note">${h(describeAxis(axis))}.${picking ? ' Click a round face or an edge on the part.' : ''}</p>
+  return `<p class="note">${h(describeAxis(axis))}</p>
     ${notes.map((n) => `<p class="note${waiting ? ' warn' : ''}">${h(n)}</p>`).join('')}
     ${editable ? `<div class="acts">${waiting && !picking ? `<button class="btn primary" data-axis-use="${id}">Use this axis</button>` : ''}
     <button class="btn${picking ? ' primary' : ''}" data-axis-pick="${id}" aria-pressed="${picking}">${picking ? 'Picking… (Esc to stop)' : 'Pick from the part'}</button>
@@ -198,12 +198,6 @@ function placementCard(setup) {
 // corner, edge middle or centre of the stock or model box, or a point on
 // the part.
 const SNAP_FROM = [['stock', 'Stock box'], ['part', 'Model box'], ['point', 'Point on part']];
-const SNAP_HELP = {
-  stock:'Click a corner, edge middle or centre of the <span class="sw stock"></span>stock box.',
-  part:'Click a corner, edge middle or centre of the <span class="sw part"></span>model box.',
-  point:'Click an <span class="sw model"></span>edge end, edge middle or hole centre, or anywhere on the part; the zero stays at that point of the model.',
-};
-
 function pickCard(setup, picking, snapBox) {
   const record = setup.record;
   const origin = record.origin;
@@ -218,7 +212,6 @@ function pickCard(setup, picking, snapBox) {
       <button class="btn${picking ? ' primary' : ''}" data-zero-pick="${id}" aria-pressed="${picking}">${picking ? 'Picking… (Esc)' : 'Pick in the view'}</button></div>
     <div class="seg snapfrom" role="group" aria-label="Pick from">${SNAP_FROM.map(([value, label]) =>
       `<button class="${picking && snapBox === value ? 'on' : ''}" data-snap-box="${value}" data-snap-setup="${id}" aria-pressed="${picking && snapBox === value}">${label}</button>`).join('')}</div>
-    ${picking ? `<p class="note">${SNAP_HELP[snapBox] ?? ''} Esc stops.</p>` : ''}
   </div>`;
 }
 
@@ -226,10 +219,10 @@ function zeroCard(manifest, setup) {
   const zero = zeroOf(setup?.record);
   const notes = zeroNotes(manifest, setup?.record).map((n) => `<p class="note">${h(n)}</p>`).join('');
   // Every setup starts on the default zero; it reads as what it is.
-  if (zero.set && !zero.chosen) return `<div class="sec">${notes}<p class="note">Using the default zero: ${h(describeZero(manifest, zero.suggested, setup.record.wcs))}. Change it above.</p></div>`;
+  if (zero.set && !zero.chosen) return `<div class="sec">${notes}<p class="note">Default zero: ${h(describeZero(manifest, zero.suggested, setup.record.wcs))}</p></div>`;
   if (zero.set) return `<div class="sec">${notes}</div>`;
   return `<div class="sec gate">${notes}<span class="label">Suggestion</span>
-    <p class="note">${h(describeZero(manifest, zero.suggested, setup.record.wcs))}. Change it above, or set it as it is.</p>
+    <p class="note">${h(describeZero(manifest, zero.suggested, setup.record.wcs))}</p>
     <div class="acts"><button class="btn primary" data-zero-suggest="${h(setup.id)}">Use the suggested zero</button></div></div>`;
 }
 

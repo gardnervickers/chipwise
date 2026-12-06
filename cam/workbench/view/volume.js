@@ -6,8 +6,10 @@ import { volumeBrickSize } from '../sim.js';
 
 const UPLOAD_BYTES = 2*1024*1024;
 const AMBER = new THREE.Color(0xffa424);
-// Classification planes: 0 air, 1 uncut stock, 2 model, 3 gouge, 4 collision.
+// Classification planes: 0 air, 1 uncut stock, 2 model, 3 gouge, 4 collision,
+// 6 stock thinner than a voxel that its centre misses (a roughing allowance).
 const MODEL = 2;
+const THIN = 6;
 
 let queue = Promise.resolve();
 const nextFrame = () => new Promise((resolve) => requestAnimationFrame(resolve));
@@ -152,12 +154,14 @@ export class StockVolume {
   thicknessAt(point, normal) {
     if (!this.removal || !this.pitch) return null;
     const step = Math.min(this.pitch.x,this.pitch.y,this.pitch.z)/2;
-    // Start just outside the surface so its own boundary voxel does not count.
+    // Start just outside the surface so its own boundary voxel does not count,
+    // unless that voxel holds stock thinner than itself.
     let first = -1, last = -1;
-    for (let d = step; d < 200; d += step) {
+    for (let d = step/4; d < 200; d += d < step ? step/4 : step) {
       const p = point.clone().addScaledVector(normal,d);
       const index = this.cell(p.x,p.y,p.z);
       if (index < 0 && d > step*4) break;
+      if (d < step && this.classification[index] !== THIN) continue;
       if (this.stockAt(index)) { if (first < 0) first = d; last = d; }
       else if (first >= 0) break;
       else if (d > step*6) break;
@@ -229,6 +233,7 @@ const fragmentShader = `
   bool inGrid(ivec3 c) { return all(greaterThanEqual(c, ivec3(0))) && all(lessThan(c, ivec3(dims))); }
   bool hasStock(uint code) { return code == 65535u || (code != 0u && playhead < float(code) * timeScale); }
 
+  bool thin(ivec3 c) { return inGrid(c) && texelFetch(classification, c, 0).r == ${THIN}u; }
   float solid(ivec3 c) {
     if (!inGrid(c)) return 0.0;
     if (!hasStock(texelFetch(removal, c, 0).r)) return 0.0;
@@ -303,8 +308,11 @@ const fragmentShader = `
     float light = 0.62 + 0.22 * (0.5 + 0.5 * n.z) + 0.3 * max(0.0, dot(n, normalize(vec3(1.0, -3.0, 5.0))));
     fragColor = linearToOutputTexel(vec4(amber * light, opacity));
     // Sit just behind the true surface so material within a voxel of the part
-    // never shows through the part's own faces.
-    vec3 behind = hv + dir * 0.9;
+    // never shows through the part's own faces. Thin stock already lies
+    // outside the part, so draw it where it is.
+    bool skin = thin(c) || thin(c + ivec3(1,0,0)) || thin(c + ivec3(0,1,0)) || thin(c + ivec3(1,1,0))
+      || thin(c + ivec3(0,0,1)) || thin(c + ivec3(1,0,1)) || thin(c + ivec3(0,1,1)) || thin(c + ivec3(1,1,1));
+    vec3 behind = hv + dir * (skin ? 0.05 : 0.9);
     vec4 clip = clipFromLocal * vec4(boundsMin + behind * pitch, 1.0);
     gl_FragDepth = 0.5 * (clip.z / clip.w) + 0.5;
   }

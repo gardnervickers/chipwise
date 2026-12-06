@@ -28,6 +28,41 @@ export function opIsExperimental(manifest, op) {
   return false;
 }
 
+// How many axes a toolpath works with, read from the cells the server says
+// the app plans: a fixed axis on a plane is 3-axis, on a tilted plane 3+2
+// (indexed), on a cylinder 4-axis (wrapped), and a tool that leans while it
+// cuts is 5-axis.
+const MODES = [
+  {tag:'3', words:'3-axis', when:(c) => c.chart === 'plane' && c.axis === 'fixed'},
+  {tag:'3+2', words:'3+2 indexed', when:(c) => c.chart === 'tilted' && c.axis === 'fixed'},
+  {tag:'4', words:'4-axis wrapped', when:(c) => c.chart === 'cylinder' && c.axis === 'fixed'},
+  {tag:'5', words:'5-axis', when:(c) => c.axis === 'lead-lean'},
+];
+const MACHINE_AXES = {'xyz':3, 'xyza-table':4, 'xyzac-table-table':5};
+const cellsOf = (kind) => kind?.schema?.app_supported ?? kind?.schema?.appSupported ?? [];
+
+export function axisModes(kind) {
+  const cells = cellsOf(kind);
+  return MODES.filter((m) => cells.some(m.when));
+}
+
+// Whether the job's machine can run it: a machine with n rotary axes runs
+// toolpaths the server plans for that many. Null when it can.
+export function machineNeed(kind, rotaryAxes = []) {
+  const cells = cellsOf(kind);
+  if (!cells.length) return null;
+  const axes = 3 + rotaryAxes.length;
+  const counts = cells.map((c) => MACHINE_AXES[c.machine]).filter(Boolean);
+  if (!counts.length || counts.includes(axes)) return null;
+  const more = counts.filter((n) => n > axes);
+  return `Needs a ${more.length ? Math.min(...more) : Math.max(...counts)}-axis machine.`;
+}
+
+const axesHtml = (kind) => {
+  const modes = axisModes(kind);
+  return modes.length ? `<span class="axes" title="${h(modes.map((m) => m.words).join(', '))}">${modes.map((m) => `<i>${m.tag}</i>`).join('')}</span>` : '';
+};
+
 // Features of the setup that no toolpath cuts yet, each with the kinds that
 // declare they cut it.
 export function openWork(manifest, job, features, setupId) {
@@ -110,7 +145,9 @@ export function adderModel({manifest, job, setup, features, filter = '', view = 
     const fit = fits.get(kind.id) ?? [];
     if (view === 'fits' && !fit.length) continue;
     if (!lab && isExperimental(kind)) { hiddenLab++; continue; }
-    group.rows.push({kind, fit, rank, ...manifest.availability(kind.id)});
+    const avail = manifest.availability(kind.id);
+    const need = avail.available ? machineNeed(kind, job.rotaryAxes) : null;
+    group.rows.push({kind, fit, rank, ...(need ? {available:false, why:need} : avail)});
   }
   return {groups:groups.filter((g) => g.rows.length), fits, rank, hiddenLab};
 }
@@ -124,7 +161,7 @@ function rowHtml(manifest, {kind, fit, rank, available, why}) {
   return `<div class="kindrow${exp ? ' exp' : ''}" data-kind-card="${h(kind.id)}">
     <button class="kindpick" data-add-kind="${h(kind.id)}" ${available ? '' : `disabled title="${h(why)}"`}>
       ${glyphSvg(kind.picker?.glyph)}
-      <span><b>${h(pickerName(kind))}</b>${exp ? badgeHtml() : ''}<small>${h(kind.picker?.summary ?? '')}</small></span>
+      <span><b>${h(pickerName(kind))}</b>${axesHtml(kind)}${exp ? badgeHtml() : ''}<small>${h(available ? kind.picker?.summary ?? '' : why)}</small></span>
     </button>
     ${words && available ? `<button class="fitchip" data-add-kind="${h(kind.id)}" data-add-fits="${h(fit.map((f) => f.id).join(' '))}" title="${h(`Add it cutting ${names}`)}">${h(words)}</button>` : ''}
   </div>`;
@@ -138,9 +175,8 @@ export function adderHtml({manifest, job, setup, features, filter = '', view = '
     <div class="addchips">${chip('data-add-view="all"', view !== 'fits', 'All')}${chip('data-add-view="fits"', view === 'fits', 'Fits this part')}${chip('data-add-lab', lab, `${FLASK}Experimental`, ' lab')}</div></div>`;
   out += groups.map(({stage, rows}) => `<div class="sec addgroup"><div class="grouphead"><span class="label">${h(stage.label)}</span>${stage.note ? `<small>${h(stage.note)}</small>` : ''}</div>
     ${rows.map((row) => rowHtml(manifest, row)).join('')}</div>`).join('');
-  if (!groups.length) out += `<div class="sec"><p class="note">${view === 'fits' ? 'Nothing left on this setup fits a toolpath. Choose All to see every toolpath.' : 'No toolpath matches.'}</p></div>`;
+  if (!groups.length) out += `<div class="sec"><p class="note">${view === 'fits' ? 'Nothing left on this setup fits a toolpath.' : 'No toolpath matches.'}</p></div>`;
   if (hiddenLab) out += `<div class="sec"><p class="note">${hiddenLab} experimental hidden.</p></div>`;
-  out += `<div class="sec"><p class="note">Or click a pocket, hole or face on the part to see what fits it.</p></div>`;
   return out;
 }
 
@@ -149,7 +185,8 @@ export function kindCardHtml(manifest, kind, fit = [], rank) {
   const p = kind.picker ?? {};
   const exp = isExperimental(kind);
   const here = fit.length ? `${fitSentence(manifest, fit, rank)} not cut yet` : '';
-  const rows = [['Good for', p.goodFor], ['Avoid', p.avoid], ['Here', here]]
+  const axes = axisModes(kind).map((m) => m.words).join(', ');
+  const rows = [['Good for', p.goodFor], ['Avoid', p.avoid], ['Axes', axes], ['Here', here]]
     .filter(([, v]) => v).map(([k, v]) => `<dt>${k}</dt><dd>${h(v)}</dd>`).join('');
   return `<h3>${h(pickerName(kind))}${exp ? badgeHtml() : ''}</h3>
     <div class="big">${glyphSvg(p.glyph)}</div>

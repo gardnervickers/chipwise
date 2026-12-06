@@ -5,6 +5,7 @@ import { $, $$, get, h, set, template } from './format.js';
 import { Manifest } from './contracts/manifest.js';
 import { buildDocument, findEntity, valueOf } from './contracts/document.js';
 import { Timeline, loadSimulations } from './contracts/timeline.js';
+import { loadSimulationManifest, loadSimulationVolume } from './sim.js';
 import { firstChanged, pathPrint, planningIsNews } from './contracts/replan.js';
 import { pill, rechecking, subscribe } from './contracts/status.js';
 import { accepts, aimAt, changeKind, withoutCarriedTargets, cutsFeature, machineFeature, machinedBy, withTarget, withoutTarget } from './contracts/proposals.js';
@@ -251,6 +252,7 @@ function beginGen(rev) {
   S.playing = false;
   S.planKey = null;
   S.controller?.abort();
+  stopSimulatingBuilt();
   for (const id of viewport.setups.keys()) { viewport.setPaths(id, []); viewport.setStale(id); }
   rebuildTimeline();
   void builtSoFar(rev);
@@ -262,6 +264,7 @@ async function builtSoFar(rev) {
     const ops = await api.built(S.jobId, rev);
     for (const op of ops) addBuilt(rev, op);
     rebuildTimeline();
+    if (ops.length) simulateBuiltSoon(0);
   } catch { /* the plan moved on */ }
 }
 
@@ -271,8 +274,59 @@ async function built(event) {
   if (S.gen?.rev !== event.rev) return;
   try {
     const [op] = await api.built(S.jobId, event.rev, event.op);
-    if (op && addBuilt(event.rev, op)) rebuildTimeline();
+    if (op && addBuilt(event.rev, op)) { rebuildTimeline(); simulateBuiltSoon(); }
   } catch { /* the plan moved on or was published */ }
+}
+
+// While the plan is being made, the toolpaths made so far are simulated as
+// they come, so each one plays with the stock being cut as soon as it is
+// done. The published plan's simulations replace these.
+const partial = {timer:0, busy:false, again:false, controller:null};
+function simulateBuiltSoon(ms = 600) {
+  clearTimeout(partial.timer);
+  partial.timer = setTimeout(simulateBuilt, ms);
+}
+
+function stopSimulatingBuilt() {
+  clearTimeout(partial.timer);
+  partial.controller?.abort();
+  partial.again = false;
+}
+
+async function simulateBuilt() {
+  const gen = S.gen;
+  if (!gen || !S.doc || !gen.paths.size) return;
+  if (partial.busy) { partial.again = true; return; }
+  partial.busy = true;
+  const controller = partial.controller = new AbortController();
+  const {signal} = controller;
+  const rev = gen.rev, jobId = S.jobId;
+  const current = () => !signal.aborted && S.gen === gen && S.jobId === jobId && !(S.published >= rev);
+  const setups = [...new Set([...gen.paths.keys()].map((id) => S.doc.opSetup.get(id)).filter(Boolean))];
+  try {
+    for (const id of setups) {
+      if (!current()) break;
+      try {
+        const url = `${api.simUrl(jobId, rev, id, 192)}&built=0`;
+        const result = await loadSimulationManifest(url, {rev, setup:id, timeline:true}, signal);
+        if (result.empty || !current()) continue;
+        const decoded = result.volume && viewport.canRenderVolume
+          ? await loadSimulationVolume(new URL(result.volume.url, url).href, result.volume, signal) : null;
+        if (!current()) break;
+        result.timeline.partial = true;
+        S.sims.set(id, {timeline:result.timeline, rev, partial:true});
+        viewport.setTimeline(id, result.timeline);
+        if (decoded) await viewport.setVolume(id, result.volume, decoded, signal);
+        rebuildTimeline();
+        seek(S.t, S.t > S.timeline.limit, false);
+      } catch (error) {
+        if (current() && error.status !== 409) console.warn('simulation so far', id, error);
+      }
+    }
+  } finally {
+    partial.busy = false;
+  }
+  if (partial.again && current()) { partial.again = false; simulateBuiltSoon(0); }
 }
 
 function addBuilt(rev, op) {
@@ -392,6 +446,7 @@ async function loadPlan(job) {
   if (key === S.planKey) return;
   S.planKey = key;
   S.published = Math.max(S.published ?? -1, job.rev);
+  stopSimulatingBuilt();
   S.controller?.abort();
   const controller = S.controller = new AbortController();
   const {signal} = controller;
@@ -426,7 +481,12 @@ async function loadPlan(job) {
   if (gen) {
     S.gen = null;
     // A setup with nothing to simulate has no new timeline to end its wait.
-    for (const id of setups) if (!S.sims.has(id) || S.sims.get(id).rev !== job.rev) viewport.setTimeline(id, null);
+    for (const id of setups) {
+      const sim = S.sims.get(id);
+      if (sim?.rev === job.rev && !sim.partial) continue;
+      if (sim?.partial) S.sims.delete(id);
+      viewport.setTimeline(id, null);
+    }
     rebuildTimeline();
   }
   restartAtChange(prints, gen?.playing);
@@ -1702,7 +1762,7 @@ function click(detail) {
   if (op) {
     if (!feature) return;
     if (!accepts(S.manifest, op.kind, feature) && !cutsFeature(targetsOf(op), feature)) {
-      toast(`${S.manifest.kindLabel(op.kind)} doesn't cut ${featureLabel(S.manifest, feature).name.toLowerCase()}. Press Esc to close it and see what does.`);
+      toast(`${S.manifest.kindLabel(op.kind)} doesn't cut ${featureLabel(S.manifest, feature).name.toLowerCase()}.`);
       return;
     }
     togglePick(op, feature);

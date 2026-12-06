@@ -228,8 +228,7 @@ export class Inspector {
     const grow = !ctx.live && ctx.grow ? `<div class="acts"><button class="btn quiet" data-action="grow">${h(ctx.grow.text)}</button></div>` : '';
     let targets = `<div class="sec cuts${ctx.live ? '' : ' live'}"><span class="label">Cuts</span>${cuts ? `<div class="chips">${cuts}</div>` : ''}${grow}
       ${ctx.live ? '<div class="acts"><button class="btn quiet" data-action="live-field" data-key="">Pick what it cuts</button></div>'
-        : `<p class="note${needs ? ' warn' : ''}">${cuts ? `Click ${what} on the part to add them, or a picked one to take it away. Tab picks a bigger or smaller piece.`
-        : needs ? `Click the ${what} it should cut on the part.` : `Whatever the plan needs. Click ${what} on the part to aim it.`}</p>`}</div>`;
+        : cuts ? '' : `<p class="note${needs ? ' warn' : ''}">${needs ? `No ${what} picked` : 'Whatever the plan needs'}</p>`}</div>`;
     // Where the plan stopped short of what the settings ask for, and why.
     const stops = op.readouts?.limitNotes ?? [];
     if (stops.length) targets += `<div class="sec">${stops.map((n) => `<p class="note warn">${h(n)}</p>`).join('')}</div>`;
@@ -239,11 +238,10 @@ export class Inspector {
     if (job.rotaryAxes?.length && indexes(kind)) {
       const picking = ctx.orientPick === op.id;
       targets += `<div class="sec"><span class="label">Tool orientation</span><p class="note">${h(orientationText(op))}</p>
-        ${picking ? '<p class="note">Click a face for its normal (a round face for its axis), or an edge for its direction. Esc stops.</p>' : ''}
+        ${picking ? '<p class="note">Click a face or an edge. Esc stops.</p>' : ''}
         <div class="acts"><button class="btn quiet" data-action="orientation-pick" aria-pressed="${picking}">${picking ? 'Stop picking' : 'Point along a face or edge'}</button>
         ${op.orientation ? '<button class="btn quiet" data-action="orientation-setup">Use setup Z</button>' : ''}
-        ${cuts ? '<button class="btn quiet" data-action="auto-index">Choose rotary positions</button>' : ''}</div>
-        ${cuts ? '<p class="note">Choose rotary positions turns the part to reach what it cuts: one toolpath per rotary position, visited in the order with the least turning.</p>' : ''}</div>`;
+        ${cuts ? '<button class="btn quiet" data-action="auto-index">Choose rotary positions</button>' : ''}</div></div>`;
     }
     // The settings, as stacked steps.
     const hasBoundary = fields.some((f) => widgetOf(f) === 'boundary' && f.editable);

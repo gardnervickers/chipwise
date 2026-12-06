@@ -1198,6 +1198,9 @@ struct SimulationQuery {
     rev: Option<u64>,
     setup: Option<String>,
     resolution: Option<i64>,
+    /// While the revision is still being planned: simulate the toolpaths made
+    /// so far. 0 asks for the latest; a volume names the one its manifest had.
+    built: Option<u64>,
 }
 
 impl SimulationQuery {
@@ -1319,12 +1322,115 @@ async fn with_simulation<T: Send + 'static>(
         .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "Simulation revision was superseded"))?
 }
 
+/// Whether this asks for the toolpaths made so far of a revision that is
+/// still being planned. Once the plan is published the whole one is served.
+fn wants_partial(job: &Session, query: &SimulationQuery) -> Result<bool, ApiError> {
+    let state = job.lock()?;
+    check_rev(&state, query.rev)?;
+    Ok(query.built.is_some() && state.require_plan().is_err())
+}
+
+/// Run `response` on the simulation of the toolpaths made so far.
+async fn with_partial_simulation<T: Send + 'static>(
+    app: &Arc<App>,
+    job: Arc<Session>,
+    query: SimulationQuery,
+    response: impl FnOnce(u64, &str, u64, &SetupSimulation, &Planned, &AtomicBool) -> Result<T, String>
+    + Send
+    + 'static,
+) -> Result<Option<T>, ApiError> {
+    let (rev, version, setup, planned, simulations, part, run) = {
+        let mut state = job.lock()?;
+        check_rev(&state, query.rev)?;
+        let rev = state.rev;
+        let part = state
+            .part
+            .clone()
+            .ok_or_else(|| ApiError::new(StatusCode::TOO_EARLY, "The part is still being read"))?;
+        let run = state.verification_run();
+        let partial = state.partial_simulation()?;
+        if query
+            .built
+            .is_some_and(|built| built != 0 && built != partial.version)
+        {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "More toolpaths were made since this simulation",
+            ));
+        }
+        let setup = simulation_setup(&partial.planned, &query)?.to_owned();
+        if !setup_has_toolpaths(&partial.planned, &setup) {
+            return Ok(None);
+        }
+        (
+            rev,
+            partial.version,
+            setup,
+            partial.planned.clone(),
+            partial.simulations.clone(),
+            part,
+            run,
+        )
+    };
+    let result = app
+        .run_simulation_work(&run, move || {
+            let simulation = simulations
+                .get(rev, &setup, &part, &planned)
+                .map_err(|error| ApiError::invalid(error.to_string()))?;
+            response(
+                rev,
+                &setup,
+                version,
+                &simulation,
+                &planned,
+                simulations.canceled(),
+            )
+            .map_err(ApiError::invalid)
+        })
+        .await;
+    check_rev(&*job.lock()?, Some(rev))?;
+    result
+        .map_err(ApiError::internal)?
+        .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "Simulation revision was superseded"))?
+        .map(Some)
+}
+
+async fn partial_simulation(
+    app: &Arc<App>,
+    id: &str,
+    job: Arc<Session>,
+    query: SimulationQuery,
+) -> Result<Response, ApiError> {
+    let resolution = query.resolution();
+    let draft = job.lock()?.draft.clone();
+    let id = id.to_owned();
+    let bytes = with_partial_simulation(app, job, query, move |rev, setup, version, simulation, planned, _| {
+        let url = format!(
+            "/api/jobs/{id}/sim/volume?rev={rev}&setup={setup}&resolution={resolution}&built={version}"
+        );
+        let labels = presentation::DiagnosticLabels::new(Some(&draft), Some(planned));
+        let mut manifest = simulation.manifest(rev, setup, url, resolution, &[], &labels);
+        manifest["partial"] = json!(true);
+        manifest["built"] = json!(version);
+        serde_json::to_vec(&manifest).map_err(|error| error.to_string())
+    })
+    .await?;
+    Ok(match bytes {
+        Some(bytes) => ([(header::CONTENT_TYPE, "application/json")], bytes).into_response(),
+        None => Json(json!({"programEmpty":true, "programMessage":NO_TOOLPATHS, "partial":true}))
+            .into_response(),
+    })
+}
+
 async fn simulation(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
     Query(query): Query<SimulationQuery>,
 ) -> Result<Response, ApiError> {
     let job = app.find(&id)?;
+    if wants_partial(&job, &query)? {
+        return partial_simulation(&app, &id, job, query).await;
+    }
     {
         let state = job.lock()?;
         check_rev(&state, query.rev)?;
@@ -1368,14 +1474,25 @@ async fn simulation_volume(
 ) -> Result<Response, ApiError> {
     let job = app.find(&id)?;
     let resolution = query.resolution();
-    let bytes = with_simulation(
-        &app,
-        job,
-        query,
-        move |rev, _, simulation, _, canceled| simulation.volume(rev, resolution, canceled),
-        false,
-    )
-    .await?;
+    let bytes = if wants_partial(&job, &query)? {
+        with_partial_simulation(
+            &app,
+            job,
+            query,
+            move |rev, _, _, simulation, _, canceled| simulation.volume(rev, resolution, canceled),
+        )
+        .await?
+        .ok_or_else(|| ApiError::invalid(NO_TOOLPATHS))?
+    } else {
+        with_simulation(
+            &app,
+            job,
+            query,
+            move |rev, _, simulation, _, canceled| simulation.volume(rev, resolution, canceled),
+            false,
+        )
+        .await?
+    };
     Ok(([(header::CONTENT_TYPE, "application/octet-stream")], bytes).into_response())
 }
 
