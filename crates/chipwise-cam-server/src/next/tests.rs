@@ -39,6 +39,8 @@ mod flat_finish_limits;
 mod indexed;
 #[path = "tests/picked_facing.rs"]
 mod picked_facing;
+// Roughing plans only with Adaptive Wavefront.
+#[cfg(feature = "prepared-native")]
 #[path = "tests/picked_roughing.rs"]
 mod picked_roughing;
 #[path = "tests/workbench_preview.rs"]

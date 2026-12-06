@@ -13,7 +13,7 @@ async fn bracket_roughing_picks_can_be_added_and_taken_away() {
     let (job, initial) = bracket().await;
     let rough = ops(&initial)
         .find(|op| {
-            op["kind"] == "rough3d" && op["status"] == "generated" && op["name"] == "Rough stock"
+            op["kind"] == "adaptive" && op["status"] == "generated" && op["name"] == "Rough stock"
         })
         .expect("bracket roughing")
         .clone();
@@ -46,6 +46,11 @@ async fn suggested_targets_are_accepted_back(sample: &str) {
         .collect();
     assert!(!offered.is_empty(), "{sample}");
     for op in offered {
+        // Taking one set back can replan the rest roughing a plan suggests
+        // after it; a suggestion it no longer makes is not offered any more.
+        if !ops(&get(&job.route).await).any(|now| now["id"] == op["id"]) {
+            continue;
+        }
         let path = format!("/ops/{}", op["id"].as_str().unwrap());
         current = json_request(
             "PATCH",

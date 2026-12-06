@@ -179,36 +179,6 @@
       ]
     ]
   ],
-  "rough3d": [
-    [
-      [
-        "rough3d: no operation cuts it, so the edge stays sharp",
-        null,
-        1
-      ]
-    ],
-    [
-      [
-        "2 rough3d notes",
-        "rough3d: no operation cuts it, so the edge stays sharp",
-        2
-      ]
-    ],
-    [
-      [
-        "2 rough3d notes",
-        null,
-        2
-      ]
-    ],
-    [
-      [
-        "2 rough3d notes",
-        "Same reason",
-        2
-      ]
-    ]
-  ],
   "adaptive": [
     [
       [
@@ -234,6 +204,36 @@
     [
       [
         "2 adaptive notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
+  "rough3d": [
+    [
+      [
+        "rough3d: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 rough3d notes",
+        "rough3d: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 rough3d notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 rough3d notes",
         "Same reason",
         2
       ]

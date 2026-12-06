@@ -1,8 +1,8 @@
 //! HTTP API tests for the CAM workbench server. One binary keeps the shared
 //! planner throttles in `common` global across every area.
 
-#[path = "api/adaptive_experimental.rs"]
-mod adaptive_experimental;
+#[path = "api/adaptive_wavefront.rs"]
+mod adaptive_wavefront;
 #[path = "api/common.rs"]
 mod common;
 #[path = "api/coolant.rs"]

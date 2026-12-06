@@ -17,6 +17,8 @@ use serde_json::{Value, json};
 
 use crate::{geometry, output, presentation::DiagnosticLabels, program::LoweredSetup};
 
+// Roughing plans only with Adaptive Wavefront.
+#[cfg(feature = "prepared-native")]
 #[test]
 #[ignore = "saved smoke job settings and whole-stock posted replay"]
 fn smoke_roughing_clearance_posted_replay() {
@@ -155,6 +157,8 @@ fn smoke_roughing_clearance_posted_replay() {
     }
 }
 
+// Roughing plans only with Adaptive Wavefront.
+#[cfg(feature = "prepared-native")]
 #[test]
 #[ignore = "whole-stock posted replay of both manifold setups"]
 fn manifold_bottom_roughing_posted_replay() {

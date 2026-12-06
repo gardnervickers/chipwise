@@ -372,7 +372,7 @@ async fn fixture_put_preserves_operation_scope_and_geometry() {
     let job = Job::cube().await;
     let snapshot = job.plan(1).await;
     let roughing_op = ops(&snapshot)
-        .find(|op| op["kind"] == "rough3d")
+        .find(|op| op["kind"] == "adaptive")
         .expect("automatic roughing");
     assert_eq!(roughing_op["status"], "generated", "{roughing_op}");
     let roughing = roughing_op["id"].as_str().unwrap();
@@ -1049,11 +1049,11 @@ async fn keep_outs_add_to_the_automatic_vise_and_parallels() {
     );
 }
 
-/// A block over a datum pad at the stock corner costs a detour, not the job:
-/// roughing and finishing plan around it, transfers pass over it, and the
-/// material it protects is reported (issue 49).
+/// A block over a datum pad at the stock corner: Adaptive Wavefront does not
+/// rough around setup keep-outs yet, so roughing says so rather than cutting
+/// through it. (The old roughing planned around it, issue 49.)
 #[tokio::test]
-async fn keep_out_over_a_datum_pad_plans_around_it() {
+async fn keep_out_over_a_datum_pad_stops_roughing_with_a_reason() {
     let job = Job::sample("bracket").await;
     let initial = job.plan(1).await;
     // The setup origin is the stock's low corner; the pad guards the part's
@@ -1062,26 +1062,20 @@ async fn keep_out_over_a_datum_pad_plans_around_it() {
         "size":[20,20],"zMin":26.1,"zMax":36,"frame":"model","appliesTo":"all","setup":"top"}]});
     let edit = job.edit("PUT", "/fixtures", pad, rev(&initial)).await;
     let guarded = job.plan(rev(&edit)).await;
-    assert_eq!(
-        guarded["readiness"]["blockers"],
-        json!([]),
-        "{}",
-        guarded["readiness"]
-    );
     let ops = guarded["setups"][0]["ops"].as_array().unwrap();
-    for kind in ["facing", "rough3d", "flatFinish"] {
-        for op in ops.iter().filter(|op| op["kind"] == kind) {
-            assert_eq!(op["status"], "generated", "{kind}: {op}");
-        }
+    for op in ops.iter().filter(|op| op["kind"] == "facing") {
+        assert_eq!(op["status"], "generated", "{op}");
     }
-    let notes = guarded["readiness"]["notes"].as_array().unwrap();
-    assert!(
-        notes
-            .iter()
-            .any(|note| note["kind"] == "left" && note["target"]["fixture"] == "pad"),
-        "{}",
-        guarded["readiness"]
-    );
+    let roughing: Vec<_> = ops.iter().filter(|op| op["kind"] == "adaptive").collect();
+    assert!(!roughing.is_empty());
+    for op in roughing {
+        assert!(
+            op["reason"].as_str().is_some_and(|reason| reason
+                .contains("Adaptive Wavefront does not rough around setup keep-outs yet.")),
+            "{op}"
+        );
+        assert_ne!(op["status"], "generated", "{op}");
+    }
 }
 
 /// Each setup starts on the default zero, the planner's own origin, and

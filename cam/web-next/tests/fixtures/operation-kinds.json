@@ -1022,16 +1022,6 @@
           "chart": "plane",
           "axis": "fixed",
           "machine": "xyzac-table-table"
-        },
-        {
-          "chart": "tilted",
-          "axis": "fixed",
-          "machine": "xyza-table"
-        },
-        {
-          "chart": "tilted",
-          "axis": "fixed",
-          "machine": "xyzac-table-table"
         }
       ],
       "targets": {

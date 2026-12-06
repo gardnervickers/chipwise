@@ -507,7 +507,7 @@ async fn mold_default_job_posts_planned_cross_finish_spindle_speed() {
     let posted = json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
     assert_eq!(posted["checks"][0]["status"], "pass", "{posted}");
     let adaptive = ops(&plan)
-        .find(|op| op["kind"] == "rough3d")
+        .find(|op| op["kind"] == "adaptive")
         .expect("default adaptive roughing operation");
     let rough = posted["sections"]
         .as_array()

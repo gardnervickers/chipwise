@@ -300,18 +300,21 @@ test('a rotary draft preserves the other machine angle and can restore setup Z',
 });
 
 test('the strategy catalog, not the workbench, decides which operations can be tilted', () => {
-  for (const kind of ['adaptive','drilling','facing','waterline']) {
+  for (const kind of ['drilling','facing','waterline']) {
     const op = makeOp(1,kind), state = jobState(op);
     state.machines = [{...state.machines[0],rotaryAxes:['A','C']}];
     assert.equal(geometryRows(state,op,kind).find(({key}) => key === 'axis')?.editable,true,kind);
   }
-  const swarf = makeOp(1,'swarf'), state = jobState(swarf);
-  state.machines = [{...state.machines[0],rotaryAxes:['A','C']}];
-  assert.equal(geometryRows(state,swarf,'swarf').find(({key}) => key === 'axis'),undefined);
+  // These keep the setup's tool axis.
+  for (const kind of ['swarf','adaptive']) {
+    const op = makeOp(1,kind), state = jobState(op);
+    state.machines = [{...state.machines[0],rotaryAxes:['A','C']}];
+    assert.equal(geometryRows(state,op,kind).find(({key}) => key === 'axis'),undefined,kind);
+  }
 });
 
 test('an edge pick sets the tool axis along the edge and starts afresh on a mode change', () => {
-  const op = makeOp(1,'adaptive'), s = jobState(op);
+  const op = makeOp(1,'facing'), s = jobState(op);
   s.machines = [{...s.machines[0],rotaryAxes:['A','C']}];
   const panel = s.panel = startPanel(s,op,selectionRows(s,op).find(({key}) => key === 'axis'));
   assert.match(geometryControls(s,op,'axis',panel.draft),/data-value="edge"/);

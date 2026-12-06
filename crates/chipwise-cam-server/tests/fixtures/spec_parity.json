@@ -2410,19 +2410,7 @@
     },
     "adaptive": {
       "native": "roughing",
-      "display": "rough3d",
-      "supported": false,
-      "params": {}
-    },
-    "adaptive_classic": {
-      "native": "roughing",
-      "display": "rough3d",
-      "supported": false,
-      "params": {}
-    },
-    "adaptive_experimental": {
-      "native": "roughing",
-      "display": "rough3d",
+      "display": "adaptive",
       "supported": false,
       "params": {}
     },
@@ -3635,13 +3623,13 @@
     },
     "pocket": {
       "native": "roughing",
-      "display": "rough3d",
+      "display": "adaptive",
       "supported": false,
       "params": {}
     },
     "pocket_roughing": {
       "native": "roughing",
-      "display": "rough3d",
+      "display": "adaptive",
       "supported": false,
       "params": {}
     },
@@ -4206,13 +4194,13 @@
     },
     "rough3d": {
       "native": "roughing",
-      "display": "rough3d",
+      "display": "adaptive",
       "supported": false,
       "params": {}
     },
     "roughing": {
       "native": "roughing",
-      "display": "rough3d",
+      "display": "adaptive",
       "supported": true,
       "params": {
         "bottom_allowance_mm": [
@@ -5324,104 +5312,8 @@
       ]
     },
     {
-      "id": "rough3d",
-      "name": "3D roughing",
-      "nativeKind": "roughing",
-      "editableParams": [
-        "rpm",
-        "feed",
-        "stickout",
-        "toolId",
-        "plunge",
-        "ramp",
-        "stepdown",
-        "stepover",
-        "floorZ",
-        "leaveWalls",
-        "leaveFloors",
-        "radialEngagementPct",
-        "strategy",
-        "cutDirection",
-        "rampAngle",
-        "clearance",
-        "heights"
-      ]
-    },
-    {
       "id": "adaptive",
-      "name": "Adaptive pocket",
-      "nativeKind": "roughing",
-      "editableParams": [
-        "rpm",
-        "feed",
-        "stickout",
-        "toolId",
-        "plunge",
-        "ramp",
-        "stepdown",
-        "stepover",
-        "floorZ",
-        "leaveWalls",
-        "leaveFloors",
-        "radialEngagementPct",
-        "strategy",
-        "cutDirection",
-        "rampAngle",
-        "clearance",
-        "heights"
-      ]
-    },
-    {
-      "id": "adaptive_experimental",
-      "name": "Wavefront Adaptive",
-      "nativeKind": "roughing",
-      "editableParams": [
-        "rpm",
-        "feed",
-        "stickout",
-        "toolId",
-        "plunge",
-        "ramp",
-        "stepdown",
-        "stepover",
-        "floorZ",
-        "leaveWalls",
-        "leaveFloors",
-        "radialEngagementPct",
-        "strategy",
-        "cutDirection",
-        "rampAngle",
-        "clearance",
-        "heights"
-      ]
-    },
-    {
-      "id": "adaptive_classic",
-      "name": "Classic Adaptive",
-      "nativeKind": "roughing",
-      "editableParams": [
-        "rpm",
-        "feed",
-        "stickout",
-        "toolId",
-        "plunge",
-        "ramp",
-        "stepdown",
-        "stepover",
-        "floorZ",
-        "leaveWalls",
-        "leaveFloors",
-        "radialEngagementPct",
-        "strategy",
-        "cutDirection",
-        "rampAngle",
-        "clearance",
-        "heights"
-      ]
-    },
-    {
-      "id": "pocket",
-      "name": "Pocket",
+      "name": "Adaptive Wavefront",
       "nativeKind": "roughing",
       "editableParams": [
         "rpm",
