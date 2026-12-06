@@ -123,12 +123,13 @@ impl Strokes {
             }
         }
         // Circumscribe the cutter so the prism covers every point it reaches.
-        let outer = radius / (std::f64::consts::PI / VERTEX_SIDES as f64).cos();
+        let outer = radius / chipwise_trig::cos(std::f64::consts::PI / VERTEX_SIDES as f64);
         for &point in points {
             let corners: Vec<_> = (0..VERTEX_SIDES)
                 .map(|i| {
                     let angle = std::f64::consts::TAU * i as f64 / VERTEX_SIDES as f64;
-                    point + Point2::new(angle.cos(), angle.sin()) * outer
+                    let (sin, cos) = chipwise_trig::sin_cos(angle);
+                    point + Point2::new(cos, sin) * outer
                 })
                 .collect();
             if let Some(cell) = prism(&corners)? {
