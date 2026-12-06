@@ -26,6 +26,7 @@ use crate::{ApiError, JsonInput, draft::Draft, presentation, sessions::App};
 
 #[path = "workbench/issues.rs"]
 mod issues;
+pub(crate) use issues::round_numbers;
 #[path = "workbench/proposals.rs"]
 mod proposals;
 #[path = "workbench/shop.rs"]
@@ -633,11 +634,11 @@ fn with_operation_steps(mut kinds: Value) -> Value {
 /// shown only where the toolpath has it. The rest of its leads and links
 /// are automatic, so they are left out rather than tucked away.
 fn linking_rows(fields: &mut Vec<Value>) {
-    use chipwise_cam::spec::settings::{ENTRY, RAMP_ANGLE};
+    use chipwise_cam::spec::settings::{ENTRY, RAMP_ANGLE, STAY_DOWN};
     let linking = [SettingFamily::Leads.as_str(), SettingFamily::Links.as_str()];
     fields.retain(|field| {
         !linking.contains(&field["family"].as_str().unwrap_or_default())
-            || [&ENTRY, &RAMP_ANGLE]
+            || [&STAY_DOWN, &ENTRY, &RAMP_ANGLE]
                 .iter()
                 .any(|setting| field["key"] == setting.client)
     });
@@ -852,11 +853,12 @@ mod tests {
         assert_eq!(seen, [true; 4]);
     }
 
-    /// Linking shows at most entry and ramp angle, always shown; the other
+    /// Linking shows at most stay down within, entry and ramp angle, always
+    /// shown; the other
     /// leads and links are automatic.
     #[test]
-    fn linking_shows_only_entry_and_ramp_angle() {
-        use chipwise_cam::spec::settings::{ENTRY, RAMP_ANGLE};
+    fn linking_shows_only_stay_down_entry_and_ramp_angle() {
+        use chipwise_cam::spec::settings::{ENTRY, RAMP_ANGLE, STAY_DOWN};
         let manifest = manifest();
         let mut seen = 0;
         for kind in manifest["toolpathKinds"].as_array().unwrap() {
@@ -865,7 +867,8 @@ mod tests {
                     continue;
                 }
                 assert!(
-                    [ENTRY.client, RAMP_ANGLE.client].contains(&field["key"].as_str().unwrap()),
+                    [STAY_DOWN.client, ENTRY.client, RAMP_ANGLE.client]
+                        .contains(&field["key"].as_str().unwrap()),
                     "{} {}",
                     kind["id"],
                     field["key"]
