@@ -180,14 +180,9 @@ impl Slot {
                     .find(|r| r.slot() == Some(other))
             })
             .collect();
-        refs.extend([
-            StockTop,
-            StockBottom,
-            ModelTop,
-            ModelBottom,
-            Selection,
-            Origin,
-        ]);
+        refs.extend([StockTop, StockBottom, ModelTop, ModelBottom, Selection]);
+        // Heights are picks plus an offset. A saved absolute (`origin`)
+        // height still resolves, but it is no longer offered.
         if support.holes {
             refs.extend([HoleTop, HoleBottom]);
         }
@@ -892,7 +887,7 @@ impl Resolved {
                 Some(Level::Hole { .. } | Level::Chamfer { .. })
             ) {
                 return Err(format!(
-                    "{} must be one plane for all holes. Measure it from the stock, model, a selection or the origin.",
+                    "{} must be one plane for all holes. Measure it from the stock, model or a selection.",
                     slot.label()
                 ));
             }

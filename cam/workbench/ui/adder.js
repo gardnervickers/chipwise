@@ -175,9 +175,8 @@ export function adderHtml({manifest, job, setup, features, filter = '', view = '
     <div class="addchips">${chip('data-add-view="all"', view !== 'fits', 'All')}${chip('data-add-view="fits"', view === 'fits', 'Fits this part')}${chip('data-add-lab', lab, `${FLASK}Experimental`, ' lab')}</div></div>`;
   out += groups.map(({stage, rows}) => `<div class="sec addgroup"><div class="grouphead"><span class="label">${h(stage.label)}</span>${stage.note ? `<small>${h(stage.note)}</small>` : ''}</div>
     ${rows.map((row) => rowHtml(manifest, row)).join('')}</div>`).join('');
-  if (!groups.length) out += `<div class="sec"><p class="note">${view === 'fits' ? 'Nothing left on this setup fits a toolpath. Choose All to see every toolpath.' : 'No toolpath matches.'}</p></div>`;
+  if (!groups.length) out += `<div class="sec"><p class="note">${view === 'fits' ? 'Nothing left on this setup fits a toolpath.' : 'No toolpath matches.'}</p></div>`;
   if (hiddenLab) out += `<div class="sec"><p class="note">${hiddenLab} experimental hidden.</p></div>`;
-  out += `<div class="sec"><p class="note">Or click a pocket, hole or face on the part to see what fits it.</p></div>`;
   return out;
 }
 

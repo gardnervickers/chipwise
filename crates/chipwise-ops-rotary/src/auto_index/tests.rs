@@ -193,7 +193,7 @@ fn five_pockets_cover_only_normals_reachable_by_each_profile() {
         let mut found = BTreeSet::new();
         let mut near = [0.0; 6];
         for suggestion in &report.suggestions {
-            let Orientation::ToolAxis { axis } = suggestion.orientation else {
+            let Orientation::ToolAxis { axis, .. } = suggestion.orientation else {
                 panic!("a fixed-axis suggestion must return a tool axis");
             };
             let axis = Unit3::new(Vec3::from_array(axis)).unwrap();
@@ -216,6 +216,7 @@ fn five_pockets_cover_only_normals_reachable_by_each_profile() {
                     &setup,
                     Some(Orientation::ToolAxis {
                         axis: FLOOR_AXES[face].get().to_array(),
+                        from: None,
                     }),
                     [0.0; 6],
                 ),
@@ -389,7 +390,8 @@ fn mount_rotates_axes_and_area_ranking_is_thread_independent() {
     assert_eq!(
         first.orientation,
         Orientation::ToolAxis {
-            axis: [1.0, 0.0, 0.0]
+            axis: [1.0, 0.0, 0.0],
+            from: None,
         }
     );
     assert_eq!(first.orientation, second.orientation);

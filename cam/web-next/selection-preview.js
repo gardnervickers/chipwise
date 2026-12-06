@@ -265,7 +265,7 @@ export function drawPanelPreview(layer, part, fixtureLayer, panel, op, setup, fe
   if (panel?.draft.invalid) return;
   if (panel.key === 'axis') {
     const {result} = panel.axisPreview || {};
-    if (panel.draft.mode !== 'face' || !panel.pickPoint || !setup?.frame) return;
+    if (!['face','edge'].includes(panel.draft.mode) || !panel.pickPoint || !setup?.frame) return;
     const origin = vector(panel.pickPoint);
     const model = modelToFrame(setup.frame);
     const color = result?.inTravel === false ? avoidColour : boundaryColour;
@@ -273,7 +273,7 @@ export function drawPanelPreview(layer, part, fixtureLayer, panel, op, setup, fe
     const bounds = new THREE.Box3();
     triangles(part,new THREE.Matrix4(),(a,b,c,id) => {
       bounds.expandByPoint(a); bounds.expandByPoint(b); bounds.expandByPoint(c);
-      if (id === panel.draft.face) positions.push(a.x,a.y,a.z,b.x,b.y,b.z,c.x,c.y,c.z);
+      if (id === panel.draft.pick) positions.push(a.x,a.y,a.z,b.x,b.y,b.z,c.x,c.y,c.z);
     });
     fill(layer,positions,color,.55);
     if (!result?.axis || bounds.isEmpty()) return;

@@ -148,6 +148,8 @@ export class Viewport extends EventTarget {
     this.workingMaterial.color.set(0xffb547);
     this.working = [];
     this.lit = [[], []];
+    // Features no toolpath cuts yet: their faces outlined, dashed amber.
+    this.openMaterial = new THREE.LineDashedMaterial({color:0xf5a524,dashSize:1.4,gapSize:1,transparent:true,opacity:.95});
     this.grid = new THREE.GridHelper(1200,48,0x9fc4f5,0x9fc4f5);
     this.grid.rotation.x = Math.PI/2;
     this.grid.material.transparent = true;
@@ -341,6 +343,7 @@ export class Viewport extends EventTarget {
     const s = this.setup(id);
     const scene = await this.loadMesh(bytes);
     if (s.part) { s.group.remove(s.part); dispose(s.part); }
+    for (const face of s.faces?.values() ?? []) if (face.outline) { s.group.remove(face.outline); face.outline.geometry.dispose(); }
     const part = new THREE.Group();
     s.faces = new Map();
     scene.updateMatrixWorld(true);
@@ -356,7 +359,7 @@ export class Viewport extends EventTarget {
     dispose(scene);
     s.part = part;
     s.group.add(part);
-    this.dirty();
+    this.applyOpen(s);
   }
 
   // One highlight mesh per STEP face, built lazily from the triangle face ids.
@@ -467,6 +470,38 @@ export class Viewport extends EventTarget {
     this.dirty();
   }
 
+  // Outlines the faces of features no toolpath cuts yet on one setup; they
+  // show with that setup. An empty list clears them.
+  setOpen(id, faces = []) {
+    const s = this.setup(id);
+    if (faces.join() === (s.openFaces ?? []).join()) return;
+    s.openFaces = faces;
+    this.applyOpen(s);
+  }
+
+  // Shows a setup's open outlines; again once its part mesh arrives.
+  applyOpen(s) {
+    for (const face of s.faces?.values() ?? []) if (face.outline) face.outline.visible = false;
+    for (const id of s.openFaces ?? []) { const line = this.faceOutline(s, id); if (line) line.visible = true; }
+    this.dirty();
+  }
+
+  faceOutline(s, id) {
+    const face = s.faces.get(id);
+    if (!face) return null;
+    if (!face.outline) {
+      const mesh = this.faceMesh(s, id);
+      if (!mesh) return null;
+      // Edges of the face's own triangles: its boundary and any sharp crease.
+      face.outline = new THREE.LineSegments(new THREE.EdgesGeometry(mesh.geometry, 60), this.openMaterial);
+      face.outline.computeLineDistances();
+      face.outline.renderOrder = 5;
+      face.outline.visible = false;
+      s.group.add(face.outline);
+    }
+    return face.outline;
+  }
+
   // Marks the faces the planner is working on; an empty list clears them.
   setWorking(faces = []) {
     if (faces.join() === this.working.join()) return;
@@ -545,7 +580,9 @@ export class Viewport extends EventTarget {
     if (!s.oldVolume) s.volume?.setTime(t);
     s.paths.focus(op,t);
     const timeline = s.timeline;
-    if (s.stale) this.showTool(null);
+    // Past what a simulation of the toolpaths made so far covers, only
+    // their paths play.
+    if (s.stale || timeline?.partial && t > timeline.total) this.showTool(null);
     else if (timeline?.count) {
       const head = atTime(timeline,t);
       const joints = jointsAt(timeline,head);

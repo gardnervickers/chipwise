@@ -53,7 +53,6 @@ const boundary = {
       .map(([k, l]) => [k, k === 'edgeLoop' ? `${l} · ${saved.edges?.length ?? 0} edges` : l]);
     let body = select('mode', 'Cut inside', p.mode, sources, !editable);
     if (p.mode === 'rectangle') body += `<div class="fields">${RECT.map(([k, l]) => input(k, l, p[k], {disabled:!editable})).join('')}</div>`;
-    if (p.mode === 'silhouette') body += `<p class="note">The outline of the part seen from above, or of the faces this toolpath cuts.</p>`;
     if (p.mode !== 'whole') {
       body += select('cutter', 'At the boundary', p.cutter, CUTTER, !editable);
       body += `<div class="fields">${input('offset', 'Offset, + outward', p.offset, {disabled:!editable})}</div>`;
@@ -87,8 +86,7 @@ const height = {
     const p = draft ?? this.parts(state);
     const b = ctx.bounds;
     return wrap(field.key, `<div class="fields">${input('bottom', 'Lowest Z', p.bottom, {disabled:!editable, placeholder:b?.min[2]})}
-      ${input('top', 'Highest Z', p.top, {disabled:!editable, placeholder:b?.max[2]})}</div>
-      <p class="note">Leave a side empty to cut all the way.</p>`, error);
+      ${input('top', 'Highest Z', p.top, {disabled:!editable, placeholder:b?.max[2]})}</div>`, error);
   },
   read(parts, state) {
     const value = {};
@@ -108,8 +106,7 @@ const containment = {
   render(field, state, {editable, draft, error, ctx}) {
     const p = draft ?? state.value ?? {};
     const b = fromBounds(ctx.bounds);
-    return wrap(field.key, `<div class="fields">${RECT.map(([k, l]) => input(k, l, p[k], {disabled:!editable, placeholder:b[k]})).join('')}</div>
-      <p class="note">Leave empty to cut the whole part.</p>`, error);
+    return wrap(field.key, `<div class="fields">${RECT.map(([k, l]) => input(k, l, p[k], {disabled:!editable, placeholder:b[k]})).join('')}</div>`, error);
   },
   read(parts, state) {
     if (RECT.every(([k]) => String(parts[k] ?? '').trim() === '')) return state.value == null ? {same:true} : {reset:true};
@@ -135,7 +132,7 @@ const avoid = {
       ${editable ? `<button class="x" data-cmp-op="remove.${i}" aria-label="Remove ${h(z.name)}" title="Remove this zone">×</button>` : ''}</div>`).join('');
     const live = ctx?.live === field.key;
     const pick = !editable ? '' : live
-      ? '<p class="note"><b>Click features on the part to keep away from them.</b> Click one again to stop. Esc goes back to what it cuts.</p>'
+      ? '<p class="note">Picking what to keep away from…</p>'
       : `<div class="acts"><button class="btn" data-action="live-field" data-key="${h(field.key)}">Pick on the part</button></div>`;
     return `<div class="${live ? 'live' : ''}">${wrap(field.key, `${rows || '<p class="note">Nothing to avoid besides the fixtures.</p>'}${pick}`, error)}</div>`;
   },
@@ -218,6 +215,9 @@ const heights = {
         <summary><i class="sw"></i><b>${h(row.label)}</b><span class="num">${h(levelText(row))}</span><small>${h(row.source)}</small></summary></details>`;
       const from = p[`${slot.key}.from`];
       const refs = [['', 'Automatic'], ...slot.references.map((r) => [r.value, r.label])];
+      // A saved job may hold a reference no longer offered, such as an
+      // absolute Z; it still reads as what it is until changed.
+      if (from && !refs.some(([v]) => v === from)) refs.push([from, 'Fixed Z']);
       const point = state.value?.[slot.key]?.point;
       const picking = live && ctx.liveSlot === slot.key;
       const shown = row.z == null && row.set ? resolved(now[slot.key]) || '—' : levelText(row);
@@ -229,8 +229,7 @@ const heights = {
       return `<details class="hrow${row.set ? ' set' : ''}${picking ? ' live' : ''}" data-id="h-${h(slot.key)}" data-height="${h(slot.key)}" style="--hc:${row.color}"${picking ? ' open' : ''}>
         <summary><i class="sw"></i><b>${h(slot.label)}</b><span class="num">${h(shown)}</span><small>${h(row.source)}</small></summary>
         <div class="fields">${select(`${slot.key}.from`, 'From', from, refs, !editable)}
-        ${from ? input(`${slot.key}.offset`, 'Offset', p[`${slot.key}.offset`], {disabled:!editable, placeholder:0}) : ''}${extra}${pick}</div>
-        ${picking ? `<p class="note"><b>Click the part where the ${h(slot.label.toLowerCase())} should be</b>, or a corner or centre of the stock or model box. The plane follows the cursor. Esc stops picking.</p>` : ''}</details>`;
+        ${from ? input(`${slot.key}.offset`, 'Offset', p[`${slot.key}.offset`], {disabled:!editable, placeholder:0}) : ''}${extra}${pick}</div></details>`;
     }).join('');
     let body = `<div class="hrows">${rows}</div>`;
     if (block.retraction) body += select('retraction', 'Moves between passes', p.retraction, RETRACTION, !editable);
@@ -238,10 +237,8 @@ const heights = {
       body += `<label class="check"><input type="checkbox" data-part="tip" ${p.tip ? 'checked' : ''} ${editable ? '' : 'disabled'}> Drill tip through bottom</label>`;
       if (p.tip) body += `<div class="fields">${input('breakThrough', 'Break-through depth', p.breakThrough, {disabled:!editable, placeholder:0})}</div>`;
     }
-    body += radial(now.chart)
-      ? '<p class="note">This toolpath turns the part while it cuts, so its levels are radii from the rotary axis. A positive offset moves away from the part.</p>'
-      : '<p class="note">Levels are along this toolpath\'s own axis, up from its work zero. A positive offset moves away from the part.</p>';
-    if (now.used?.between) body += '<p class="note">Turn clearance is where the tool waits while the part turns to this toolpath\'s orientation.</p>';
+    // A radial chart's levels are radii from the rotary axis.
+    if (radial(now.chart)) body += '<p class="note">Levels are radii from the rotary axis.</p>';
     return `<div class="${live ? 'live' : ''}">${wrap(field.key, body, error)}</div>`;
   },
   read(changed, state, ctx) {

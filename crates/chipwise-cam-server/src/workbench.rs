@@ -171,6 +171,8 @@ workbench_assets!(
     "ui/tree.js",
     "ui/inspector.js",
     "ui/fields.js",
+    "ui/feedtable.js",
+    "ui/jobsum.js",
     "ui/compound.js",
     "ui/planes.js",
     "ui/adder.js",
@@ -588,13 +590,18 @@ const DEPTH_FIELDS: &[&str] = &[
 /// of the few always shown (the rest sit behind More in their step).
 fn with_operation_steps(mut kinds: Value) -> Value {
     for kind in kinds.as_array_mut().into_iter().flatten() {
+        let id = kind["id"].as_str().unwrap_or_default().to_owned();
+        if let Some(fields) = kind["schema"]["fields"].as_array_mut() {
+            feed_rows(&id, fields);
+        }
         for field in kind["schema"]["fields"]
             .as_array_mut()
             .into_iter()
             .flatten()
         {
             let name = field["family"].as_str().unwrap_or_default();
-            let key = field["key"].as_str().unwrap_or_default();
+            let key = field["key"].as_str().unwrap_or_default().to_owned();
+            let key = key.as_str();
             let family = FAMILIES
                 .into_iter()
                 .find(|family| family.as_str() == name)
@@ -607,9 +614,66 @@ fn with_operation_steps(mut kinds: Value) -> Value {
             let core = matches!(field["tier"].as_str(), Some("essential" | "panel"));
             field["step"] = json!(step);
             field["core"] = json!(core);
+            // Feeds read as one table under the cutter, always shown; next
+            // to the spindle, the plain feed is the cutting feed.
+            if family == SettingFamily::Feeds {
+                field["table"] = json!("feeds");
+                field["core"] = json!(true);
+                if key == "feed" && field["label"] == "Feed" {
+                    field["label"] = json!("Cutting");
+                }
+            }
         }
     }
     kinds
+}
+
+/// Keeps only the feeds a toolpath really uses. A feed the toolpath can't
+/// take is dropped rather than shown off. A drill cycle feeds straight down,
+/// so its feed is its plunge and it has no separate plunge or ramp.
+fn feed_rows(kind: &str, fields: &mut Vec<Value>) {
+    use chipwise_cam::spec::{HoleCycle, operation_report};
+    let cycle = matches!(
+        operation_report(kind).hole_cycle,
+        HoleCycle::Drill | HoleCycle::Peck | HoleCycle::Spot | HoleCycle::Ream
+    );
+    fields.retain(|field| {
+        field["family"] != SettingFamily::Feeds.as_str()
+            || field["editable"] == true && !(cycle && field["key"] == "plunge")
+    });
+    if cycle {
+        for field in fields.iter_mut().filter(|field| field["key"] == "feed") {
+            field["label"] = json!("Plunge");
+        }
+    }
+    // Next to a cutting feed, a typed share of a ramp or plunge row is a
+    // share of the cutting feed.
+    if !cycle && fields.iter().any(|field| field["key"] == "feed") {
+        for field in fields
+            .iter_mut()
+            .filter(|field| matches!(field["key"].as_str(), Some("ramp" | "plunge")))
+        {
+            field["shareOf"] = json!("feed");
+        }
+    }
+    // With its own Ramp row, the plunge feed is only the plunge, and the rows
+    // read spindle, the cutting feeds, then ramp and plunge.
+    if fields.iter().any(|field| field["key"] == "ramp") {
+        for field in fields.iter_mut().filter(|field| field["key"] == "plunge") {
+            field["label"] = json!("Plunge");
+        }
+        let mut entry = Vec::new();
+        for key in ["ramp", "plunge"] {
+            if let Some(at) = fields.iter().position(|field| field["key"] == key) {
+                entry.push(fields.remove(at));
+            }
+        }
+        let after = fields
+            .iter()
+            .rposition(|field| field["family"] == SettingFamily::Feeds.as_str())
+            .map_or(0, |at| at + 1);
+        fields.splice(after..after, entry);
+    }
 }
 
 /// Adds what the "Add a toolpath" picker shows for each kind: its stage,
@@ -698,6 +762,74 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Feeds are one table in the Tool step, always shown, and every
+    /// toolpath has its spindle and cutting feed there.
+    #[test]
+    fn feeds_are_a_table_in_the_tool_step() {
+        let manifest = manifest();
+        for kind in manifest["toolpathKinds"].as_array().unwrap() {
+            let rows: Vec<&Value> = kind["schema"]["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|field| field["table"] == "feeds")
+                .collect();
+            for row in &rows {
+                assert_eq!(row["step"], "tool", "{} {}", kind["id"], row["key"]);
+                assert_eq!(row["core"], true, "{} {}", kind["id"], row["key"]);
+            }
+            let labels: Vec<&str> = rows
+                .iter()
+                .filter_map(|row| row["label"].as_str())
+                .collect();
+            assert_eq!(labels.first(), Some(&"Spindle"), "{}", kind["id"]);
+            for row in &rows {
+                assert_eq!(row["editable"], true, "{} {}", kind["id"], row["key"]);
+            }
+        }
+    }
+
+    /// A drill cycle shows its spindle and its plunge; a tap only its
+    /// spindle, since its feed follows the pitch; milling shows cutting and
+    /// plunge.
+    #[test]
+    fn each_toolpath_shows_only_the_feeds_it_uses() {
+        use chipwise_cam::spec::{HoleCycle, operation_report};
+        let manifest = manifest();
+        let mut seen = [false; 4];
+        for kind in manifest["toolpathKinds"].as_array().unwrap() {
+            let id = kind["id"].as_str().unwrap();
+            let labels: Vec<&str> = kind["schema"]["fields"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|field| field["table"] == "feeds")
+                .filter_map(|field| field["label"].as_str())
+                .collect();
+            match operation_report(id).hole_cycle {
+                HoleCycle::Drill | HoleCycle::Peck | HoleCycle::Spot | HoleCycle::Ream => {
+                    assert_eq!(labels, ["Spindle", "Plunge"], "{id}");
+                    seen[0] = true;
+                }
+                HoleCycle::Tap => {
+                    assert_eq!(labels, ["Spindle"], "{id}");
+                    seen[1] = true;
+                }
+                HoleCycle::None if labels.contains(&"Ramp") => {
+                    assert_eq!(labels.first(), Some(&"Spindle"), "{id}");
+                    assert!(labels.ends_with(&["Ramp", "Plunge"]), "{id}: {labels:?}");
+                    seen[2] = true;
+                }
+                HoleCycle::None if labels.contains(&"Cutting") => {
+                    assert!(labels.contains(&"Plunge / ramp"), "{id}: {labels:?}");
+                    seen[3] = true;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(seen, [true; 4]);
     }
 
     /// Every toolpath the picker lists says what it is for, and its stage is

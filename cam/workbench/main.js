@@ -5,14 +5,16 @@ import { $, $$, get, h, set, template } from './format.js';
 import { Manifest } from './contracts/manifest.js';
 import { buildDocument, findEntity, valueOf } from './contracts/document.js';
 import { Timeline, loadSimulations } from './contracts/timeline.js';
+import { loadSimulationManifest, loadSimulationVolume } from './sim.js';
 import { firstChanged, pathPrint, planningIsNews } from './contracts/replan.js';
 import { pill, rechecking, subscribe } from './contracts/status.js';
-import { accepts, aimAt, changeKind, withoutCarriedTargets, cutsFeature, machineFeature, machinedBy, withTarget, withoutTarget } from './contracts/proposals.js';
+import { jobSummary, summaryHtml } from './ui/jobsum.js';
+import { accepts, aimAt, changeKind, kindChoice, withoutCarriedTargets, cutsFeature, featurePlans, machineFeature, machinedBy, withTarget, withoutTarget } from './contracts/proposals.js';
 import { Ladder, RUNG_WORDS } from './contracts/ladder.js';
 import { Viewport } from './view/viewport.js';
 import { Tree } from './ui/tree.js';
 import { Inspector, featureLabel } from './ui/inspector.js';
-import { adderHtml, adderModel, kindCardHtml, opIsExperimental, pickerName } from './ui/adder.js';
+import { adderHtml, adderModel, kindCardHtml, openWork, opIsExperimental, pickerName } from './ui/adder.js';
 import { itemsAfter, itemsHtml, toModel, toWork } from './ui/items.js';
 import { heightLevels, heightSurface, indexTurn, levelAt, levelText, radial } from './ui/planes.js';
 import { setupSettingsBody } from './contracts/setup.js';
@@ -251,6 +253,7 @@ function beginGen(rev) {
   S.playing = false;
   S.planKey = null;
   S.controller?.abort();
+  stopSimulatingBuilt();
   for (const id of viewport.setups.keys()) { viewport.setPaths(id, []); viewport.setStale(id); }
   rebuildTimeline();
   void builtSoFar(rev);
@@ -262,6 +265,7 @@ async function builtSoFar(rev) {
     const ops = await api.built(S.jobId, rev);
     for (const op of ops) addBuilt(rev, op);
     rebuildTimeline();
+    if (ops.length) simulateBuiltSoon(0);
   } catch { /* the plan moved on */ }
 }
 
@@ -271,8 +275,59 @@ async function built(event) {
   if (S.gen?.rev !== event.rev) return;
   try {
     const [op] = await api.built(S.jobId, event.rev, event.op);
-    if (op && addBuilt(event.rev, op)) rebuildTimeline();
+    if (op && addBuilt(event.rev, op)) { rebuildTimeline(); simulateBuiltSoon(); }
   } catch { /* the plan moved on or was published */ }
+}
+
+// While the plan is being made, the toolpaths made so far are simulated as
+// they come, so each one plays with the stock being cut as soon as it is
+// done. The published plan's simulations replace these.
+const partial = {timer:0, busy:false, again:false, controller:null};
+function simulateBuiltSoon(ms = 600) {
+  clearTimeout(partial.timer);
+  partial.timer = setTimeout(simulateBuilt, ms);
+}
+
+function stopSimulatingBuilt() {
+  clearTimeout(partial.timer);
+  partial.controller?.abort();
+  partial.again = false;
+}
+
+async function simulateBuilt() {
+  const gen = S.gen;
+  if (!gen || !S.doc || !gen.paths.size) return;
+  if (partial.busy) { partial.again = true; return; }
+  partial.busy = true;
+  const controller = partial.controller = new AbortController();
+  const {signal} = controller;
+  const rev = gen.rev, jobId = S.jobId;
+  const current = () => !signal.aborted && S.gen === gen && S.jobId === jobId && !(S.published >= rev);
+  const setups = [...new Set([...gen.paths.keys()].map((id) => S.doc.opSetup.get(id)).filter(Boolean))];
+  try {
+    for (const id of setups) {
+      if (!current()) break;
+      try {
+        const url = `${api.simUrl(jobId, rev, id, 192)}&built=0`;
+        const result = await loadSimulationManifest(url, {rev, setup:id, timeline:true}, signal);
+        if (result.empty || !current()) continue;
+        const decoded = result.volume && viewport.canRenderVolume
+          ? await loadSimulationVolume(new URL(result.volume.url, url).href, result.volume, signal) : null;
+        if (!current()) break;
+        result.timeline.partial = true;
+        S.sims.set(id, {timeline:result.timeline, rev, partial:true});
+        viewport.setTimeline(id, result.timeline);
+        if (decoded) await viewport.setVolume(id, result.volume, decoded, signal);
+        rebuildTimeline();
+        seek(S.t, S.t > S.timeline.limit, false);
+      } catch (error) {
+        if (current() && error.status !== 409) console.warn('simulation so far', id, error);
+      }
+    }
+  } finally {
+    partial.busy = false;
+  }
+  if (partial.again && current()) { partial.again = false; simulateBuiltSoon(0); }
 }
 
 function addBuilt(rev, op) {
@@ -392,6 +447,7 @@ async function loadPlan(job) {
   if (key === S.planKey) return;
   S.planKey = key;
   S.published = Math.max(S.published ?? -1, job.rev);
+  stopSimulatingBuilt();
   S.controller?.abort();
   const controller = S.controller = new AbortController();
   const {signal} = controller;
@@ -426,7 +482,12 @@ async function loadPlan(job) {
   if (gen) {
     S.gen = null;
     // A setup with nothing to simulate has no new timeline to end its wait.
-    for (const id of setups) if (!S.sims.has(id) || S.sims.get(id).rev !== job.rev) viewport.setTimeline(id, null);
+    for (const id of setups) {
+      const sim = S.sims.get(id);
+      if (sim?.rev === job.rev && !sim.partial) continue;
+      if (sim?.partial) S.sims.delete(id);
+      viewport.setTimeline(id, null);
+    }
     rebuildTimeline();
   }
   restartAtChange(prints, gen?.playing);
@@ -608,6 +669,14 @@ function renderTree() {
   $('#left').classList.remove('routing');
   const done = new Set();
   for (const s of S.timeline.spans) if (s.t1 <= S.t + 1e-6) done.add(s.op);
+  // The job line and the outlines of what no toolpath cuts change only with
+  // the job or its features, not as playback moves along.
+  const features = [...S.features.values()];
+  if (S.jobLine?.job !== S.job || S.jobLine.features.some((f, i) => f !== features[i]) || S.jobLine.features.length !== features.length) {
+    S.jobLine = {job:S.job, features};
+    $('#jobsum').innerHTML = summaryHtml(jobSummary({manifest:S.manifest, job:S.job, features:S.features}), h);
+    for (const {id} of S.job?.setups ?? []) viewport.setOpen(id, openWork(S.manifest, S.job, S.features.get(id), id).flatMap(({feature}) => feature.faces ?? []));
+  }
   tree.render(S.doc, {selected:S.selected, current:S.selected && !S.doc.ops.has(S.selected) ? null : S.current, done, total:S.timeline.total,
     planning:planning(), focus:S.focus, experimental:(op) => opIsExperimental(S.manifest, op),
     chips:(id) => setupChips({manifest:S.manifest, doc:S.doc, job:S.job, setupId:id})});
@@ -748,6 +817,15 @@ $('#addbtn').addEventListener('click', () => {
   if (S.job) openAdder(S.focus ?? viewport.active ?? S.job.setups[0]?.id);
 });
 
+// "N not machined yet" opens Add a toolpath on the first setup with open
+// features, showing the toolpaths that fit them.
+$('#jobsum').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-unmachined]');
+  if (!b || !S.job) return;
+  S.addView = 'fits';
+  openAdder(b.dataset.unmachined);
+});
+
 // ---------- working in one setup ----------
 
 // Locks the workbench onto one setup: only it plays, the add button and the
@@ -849,7 +927,7 @@ function renderPane() {
   const op = S.doc.ops.get(S.selected);
   const ctx = {manifest:S.manifest, job:S.job, items:S.items, features:S.features.get(S.doc.opSetup.get(S.selected) ?? viewport.active),
     focus:S.focus, live:S.live?.op === S.selected ? S.live.key : null, liveSlot:S.live?.op === S.selected ? S.live.slot : null,
-    grow:op && growOffer(op)};
+    grow:op && growOffer(op), orientPick:S.orientPick};
   if (op) return inspector.showOp(ctx, withPending(op));
   const entity = findEntity(S.doc, S.selected);
   if (entity) inspector.showEntity(ctx, entity);
@@ -938,6 +1016,31 @@ function pickAxis(setupId, aim) {
   if (!body) return;
   S.axisPick = null;
   enqueue('Set the rotary axis', (id) => api.commands(id, [{action:'setupSettings', target:setupId, body:{rotaryAxis:body}}]));
+  renderInspector();
+}
+
+// Points a toolpath's tool the way a clicked face or edge points: an edge
+// near the cursor gives its direction, otherwise the face its normal or, when
+// round, its axis. The server orients a line toward setup Z and says whether
+// the rotary axes can turn the part that way.
+function pickOrientation(opId, aim) {
+  const edge = aim.feature && S.manifest.feature(aim.feature.kind).address === 'edges' ? aim.feature.id : null;
+  const face = aim.hit?.face != null ? String(aim.hit.face) : null;
+  const body = edge ? {edge} : face ? {face:face.startsWith('face-') ? face : `face-${face}`} : null;
+  if (!body) return;
+  S.orientPick = null;
+  enqueue('Set the tool orientation', async (id) => {
+    const preview = await api.axisPreview(id, opId, body);
+    const angles = Object.entries(preview.angles ?? {}).map(([axis, v]) => `${axis} ${Math.round(v * 10) / 10}°`).join(', ');
+    if (!preview.inTravel) {
+      toast(preview.codes?.includes('rotary_required') ? 'This orientation needs a rotary axis.'
+        : `The machine can't point the tool that way. The nearest it reaches is ${Math.round(preview.errorDeg)}° off, at ${angles}.`, true, 8000);
+      return preview;
+    }
+    const result = await api.editOp(id, opId, {orientation:preview.orientation});
+    toast(`Tool points along the pick, at ${angles}. Undo takes it back.`, false, 6000);
+    return result;
+  });
   renderInspector();
 }
 
@@ -1372,7 +1475,7 @@ function action(target, name, data) {
   if (name === 'height-hover') { S.heightHover = data.key || null; syncPlanes(); return; }
   if (name === 'grow') { grow(op); return; }
   if (name === 'change-kind') {
-    if (!data.kind || data.kind === op.kind) return;
+    if (!data.kind || data.kind === kindChoice(S.manifest, op)) return;
     const setup = S.doc.opSetup.get(op.id);
     const {commands, kept, reset, dropped} = changeKind(S.manifest, setup, op, data.kind, S.features.get(setup));
     const to = S.manifest.kindLabel(data.kind);
@@ -1389,7 +1492,7 @@ function action(target, name, data) {
       }
       const added = result?.op?.id;
       if (added) { S.selected = added; S.fresh = added; }
-      toast(`Now ${to}.${lost}${carried.length ? ` Kept ${list(carried)}.` : ''}${dropped.length && !lost ? ` ${to} doesn't cut ${list(dropped)}, so it leaves them out.` : ''}${reset.length ? ` Back to defaults: ${list(reset)}.` : ''} Undo takes it back.`, false, 9000);
+      toast(`Now ${to}.${lost}${carried.length ? ` Kept ${list(carried)}.` : ''}${dropped.length && !lost ? ` ${to} doesn't cut ${list(dropped)}, so it leaves them out.` : ''}${reset.length ? ` Back to defaults: ${list(reset)}.` : ''}`, false, 9000);
       return result;
     });
     return;
@@ -1400,7 +1503,13 @@ function action(target, name, data) {
     if (result?.op) S.selected = result.op.id ?? result.op;
     return result;
   });
-  else if (name === 'auto-index') {
+  else if (name === 'orientation-pick') {
+    S.orientPick = S.orientPick === op.id ? null : op.id;
+    renderInspector();
+  } else if (name === 'orientation-setup') {
+    S.orientPick = null;
+    enqueue('Use setup Z', (id) => api.editOp(id, op.id, {orientation:null}));
+  } else if (name === 'auto-index') {
     const setup = S.doc.opSetup.get(op.id);
     const faces = facesOf(setup, targetsOf(op)).map((f) => Number(String(f).replace(/^face-/, '')));
     enqueue('Choose rotary positions', async (id) => {
@@ -1603,7 +1712,7 @@ function hover(detail) {
     return;
   }
   // Picking a rotary axis: any face or edge will do, so no feature tags.
-  if (S.axisPick && S.stage === 'setup') { $('#lens').hidden = true; S.hover = null; viewport.canvas.style.cursor = 'crosshair'; return; }
+  if (S.axisPick && S.stage === 'setup' || S.orientPick && S.stage !== 'setup') { $('#lens').hidden = true; S.hover = null; viewport.canvas.style.cursor = 'crosshair'; return; }
   if (zeroPicking()) { zeroHover(detail); return; }
   const open = S.live?.slot && openOp();
   if (open && S.live.op === open.id) {
@@ -1650,6 +1759,7 @@ viewport.addEventListener('click', ({detail}) => {
 
 function click(detail) {
   if (S.axisPick && S.stage === 'setup') { pickAxis(S.axisPick, aimAtCursor(detail)); return; }
+  if (S.orientPick && S.stage !== 'setup') { pickOrientation(S.orientPick, aimAtCursor(detail)); return; }
   if (zeroPicking()) { pickZero(detail); return; }
   const {hit, feature} = aimAtCursor(detail);
   const op = openOp();
@@ -1670,7 +1780,7 @@ function click(detail) {
   if (op) {
     if (!feature) return;
     if (!accepts(S.manifest, op.kind, feature) && !cutsFeature(targetsOf(op), feature)) {
-      toast(`${S.manifest.kindLabel(op.kind)} doesn't cut ${featureLabel(S.manifest, feature).name.toLowerCase()}. Press Esc to close it and see what does.`);
+      toast(`${S.manifest.kindLabel(op.kind)} doesn't cut ${featureLabel(S.manifest, feature).name.toLowerCase()}.`);
       return;
     }
     togglePick(op, feature);
@@ -1803,8 +1913,10 @@ function setSelection(setup, ids = []) {
     return;
   }
   const lead = featureById(ids.at(-1));
-  const local = machineFeature(S.manifest, S.job, S.features.get(setup) ?? [], lead, setup);
-  const sel = S.sel = {setup, ids, lead:lead.id, options:[...local.suggested, ...local.others], checking:true, abort:new AbortController()};
+  const features = S.features.get(setup) ?? [];
+  const local = machineFeature(S.manifest, S.job, features, lead, setup);
+  const plans = featurePlans(S.manifest, S.job, features, lead, setup);
+  const sel = S.sel = {setup, ids, lead:lead.id, options:[...plans, ...local.suggested, ...local.others], checking:true, abort:new AbortController()};
   S.selected = null;
   S.adding = null;
   viewport.setHighlight(selectionFaces());
@@ -1914,6 +2026,7 @@ window.addEventListener('keydown', (e) => {
   // On an open toolpath, keys 1 to 5 jump to its steps.
   if (S.stage !== 'setup' && /^[1-9]$/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey && inspector.openStepAt(e.key - 1)) return;
   if (e.key === 'Escape' && S.axisPick) { S.axisPick = null; renderInspector(); return; }
+  if (e.key === 'Escape' && S.orientPick) { S.orientPick = null; renderInspector(); return; }
   if (e.key === 'Escape' && S.zeroPick) { S.zeroPick = null; S.snapHot = null; $('#lens').hidden = true; renderInspector(); return; }
   if (e.key === 'Escape' && S.stage === 'setup' && S.step && $('#menu').hidden) { S.step = null; renderTree(); renderInspector(); return; }
   if (e.key === 'Escape') {
@@ -1927,6 +2040,8 @@ window.addEventListener('keydown', (e) => {
   }
   if (e.key === 'a' && !e.ctrlKey && !e.metaKey && S.job) { e.preventDefault(); openAdder(S.focus ?? viewport.active ?? S.job.setups[0]?.id); return; }
   if (e.target.closest('button')) return;
+  // Enter takes the selection's first plan or toolpath.
+  if (e.key === 'Enter' && S.sel && !S.selected) { $('#rbody .opt[data-pick="add"]:not(:disabled)')?.click(); return; }
   if (e.key === ' ') { e.preventDefault(); togglePlay(); }
   else if (e.key === 'f') viewport.fit();
 });

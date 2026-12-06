@@ -5,6 +5,8 @@
 // by the spec's declared targets when the manifest carries them, otherwise by
 // what this job already uses on features of the same kind. No kind id is named.
 
+import { get } from '../format.js';
+
 // How a toolpath addresses a feature comes from the manifest: by its id, by
 // its faces, or by the edge id.
 export function featureTargets(manifest, feature) {
@@ -65,6 +67,43 @@ export function machineFeature(manifest, job, features, feature, setupId) {
   return {suggested, others};
 }
 
+// Plans for a feature: each run of toolpath kinds that machines other
+// features of its kind in this setup, in machining order, offered as one
+// proposal that adds them all. Only runs of two or more kinds (one kind is an
+// option of its own). Runs on features of the same size come first, then the
+// most common. A generic face or edge is cut by too many kinds of toolpath for
+// a run to mean anything.
+export function featurePlans(manifest, job, features, feature, setupId) {
+  const spec = manifest.feature(feature.kind);
+  if (spec?.generic !== false) return [];
+  const sizes = [...(spec.dimensions ?? '').matchAll(/\{([\w.]+)\}/g)].map((m) => m[1]);
+  const near = (a, b) => typeof a === 'number' && typeof b === 'number' ? Math.abs(a - b) < 0.05 : a === b;
+  const sameSize = (other) => sizes.length > 0 && sizes.every((path) => near(get(other, path), get(feature, path)));
+  const ops = job.setups.find((s) => s.id === setupId)?.ops.filter((op) => op.enabled !== false) ?? [];
+  const runs = new Map();
+  for (const other of features) {
+    if (other.kind !== feature.kind || other.id === feature.id) continue;
+    const run = [...new Set(ops.filter((op) => machinedBy({setups:[{ops:[op]}]}, other).length).map((op) => op.kind))];
+    if (run.length < 2) continue;
+    const key = run.join('+');
+    const seen = runs.get(key) ?? {run, count:0, like:0};
+    seen.count += 1;
+    if (sameSize(other)) seen.like += 1;
+    runs.set(key, seen);
+  }
+  const plans = [];
+  for (const {run, count, like} of runs.values()) {
+    const kinds = run.map((id) => manifest.kind(id));
+    if (kinds.some((k) => !k || manifest.availability(k.id).available === false || declares(manifest, k, feature) === false)) continue;
+    plans.push({
+      id:`plan:${run.join('+')}:${feature.id}`, provider:'plan', kinds:run, label:kinds.map((k) => k.name).join(' + '),
+      available:true, score:200 + 1000 * like + count,
+      commands:run.map((kind) => ({action:'add', body:{kind, setup:setupId, targets:featureTargets(manifest, feature)}})),
+    });
+  }
+  return plans.sort((a, b) => b.score - a.score || a.label.localeCompare(b.label));
+}
+
 // A toolpath's targets with a feature added or taken away, addressed the way
 // the manifest says. Lists stay unique; empty lists are dropped.
 export function withTarget(manifest, targets, feature) {
@@ -88,11 +127,18 @@ export function withoutTarget(manifest, targets, feature) {
 // Changing a toolpath's kind: a toolpath of the new kind takes its place in
 // the order, cutting the same things it can (features its spec leaves out are
 // dropped and named), with the tool you chose and every setting the new kind
-// also has. The rest go back to the new kind's defaults. One batch, so it is
-// one undo step.
-export function changeKind(manifest, setupId, op, kind, features = []) {
-  const takes = new Set(manifest.fields(kind).filter((f) => f.editable).map((f) => f.key));
-  const label = (key) => manifest.fields(op.kind).find((f) => f.key === key)?.label ?? key;
+// also has, meaning the same thing (a mill's cutting feed is not a drill's
+// plunge, though both are its feed). The rest go back to the new kind's
+// defaults. A preset is its kind with its own settings on top. One batch, so
+// it is one undo step.
+export function changeKind(manifest, setupId, op, choice, features = []) {
+  const preset = manifest.kind(choice)?.create;
+  // What made the old toolpath a preset stays with that preset.
+  const own = new Set(Object.keys(manifest.kind(kindChoice(manifest, op))?.create?.params ?? {}));
+  const kind = preset?.kind ?? choice;
+  const was = new Map(manifest.fields(op.kind).map((f) => [f.key, f]));
+  const takes = new Set(manifest.fields(kind).filter((f) => f.editable && (!was.has(f.key) || was.get(f.key).label === f.label)).map((f) => f.key));
+  const label = (key) => was.get(key)?.label ?? key;
   const body = {kind, setup:setupId, after:op.id};
   const kept = [], reset = [], params = {}, left = new Map();
   let aimed = structuredClone(op.targets ?? {});
@@ -112,12 +158,25 @@ export function changeKind(manifest, setupId, op, kind, features = []) {
     kept.push('its tool');
   }
   for (const [key, raw] of Object.entries(op.params ?? {})) {
-    if (raw?.source !== 'override') continue;
+    if (raw?.source !== 'override' || own.has(key)) continue;
     if (takes.has(key)) { params[key] = raw.value; kept.push(label(key)); } else reset.push(label(key));
   }
+  for (const [key, value] of Object.entries(preset?.params ?? {})) params[key] = value;
   if (Object.keys(params).length) body.params = params;
   const dropped = [...left].map(([name, n]) => n > 1 ? `${name} ×${n}` : name);
   return {commands:[{action:'add', body}, {action:'delete', target:op.id}], kept, reset, dropped};
+}
+
+// The entry a toolpath reads as in the list of kinds: a preset whose
+// settings it holds, else its own kind.
+export function kindChoice(manifest, op) {
+  const value = (raw) => raw && typeof raw === 'object' && 'value' in raw ? raw.value : raw;
+  for (const k of manifest.kinds.values()) {
+    const create = k.create;
+    if (create?.kind !== op.kind || !Object.keys(create.params ?? {}).length) continue;
+    if (Object.entries(create.params).every(([key, v]) => value(op.params?.[key]) === v)) return k.id;
+  }
+  return op.kind;
 }
 
 // The same change of kind without the carried picks, for when the new kind

@@ -165,23 +165,6 @@ pub(crate) fn face_id(index: usize) -> String {
     format!("face-{index}")
 }
 
-pub(crate) fn face_axis(part: &Part, id: &str, flip: bool) -> Result<Vec3, String> {
-    let face = id
-        .strip_prefix("face-")
-        .and_then(|index| index.parse::<usize>().ok())
-        .and_then(|index| {
-            values(&part.analysis["faces"])
-                .iter()
-                .find(|face| face["id"] == index)
-        })
-        .ok_or_else(|| format!("Unknown STEP face {id}"))?;
-    if face["kind"] != "plane" {
-        return Err("Pick a planar face for a single tool-axis direction".into());
-    }
-    let normal: Vec3 = read(&face["direction"], "STEP face normal")?;
-    Ok(if flip { normal.map(|v| -v) } else { normal })
-}
-
 pub(crate) fn face_name(face: &Value) -> &str {
     face["name"]
         .as_str()

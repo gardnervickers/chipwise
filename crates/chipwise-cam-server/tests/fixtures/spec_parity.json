@@ -949,6 +949,12 @@
       "finish": false,
       "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
     },
+    "ramp_mm_min": {
+      "client": "ramp",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 9 1 1 1 1"
+    },
     "raster": {
       "client": "raster",
       "unit": "",
@@ -2051,6 +2057,10 @@
           "TTTTTT"
         ],
         "ramp_angle_deg": [
+          null,
+          "TTTTTT"
+        ],
+        "ramp_mm_min": [
           null,
           "TTTTTT"
         ],
@@ -3203,6 +3213,10 @@
         ],
         "ramp_angle_deg": [
           "ramp_angle_deg",
+          "FFFFFF"
+        ],
+        "ramp_mm_min": [
+          "ramp_mm_min",
           "FFFFFF"
         ],
         "roughingFeed": [
@@ -4467,6 +4481,10 @@
           "ramp_angle_deg",
           "FFFFFF"
         ],
+        "ramp_mm_min": [
+          "ramp_mm_min",
+          "FFFFFF"
+        ],
         "rpm": [
           "spindle_rpm",
           "FFFFFF"
@@ -5496,6 +5514,7 @@
         "stickout",
         "toolId",
         "plunge",
+        "ramp",
         "stepdown",
         "stepover",
         "roughingStepdown",
@@ -5699,6 +5718,7 @@
         "stickout",
         "toolId",
         "plunge",
+        "ramp",
         "stepdown",
         "stepover",
         "leaveWalls",

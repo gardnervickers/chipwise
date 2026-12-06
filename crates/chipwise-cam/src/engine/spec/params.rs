@@ -84,6 +84,9 @@ impl Param<bool> {
 
 pub const FEED: Param<f64> = Param::new(&settings::FEED);
 pub const PLUNGE: Param<f64> = Param::new(&settings::PLUNGE);
+/// Ramped entry feed; a toolpath that takes it ramps at its plunge feed
+/// when it is not set.
+pub const RAMP: Param<f64> = Param::new(&settings::RAMP);
 pub const RAMP_ANGLE: Param<f64> = Param::new(&settings::RAMP_ANGLE);
 pub const SPINDLE_RPM: Param<f64> = Param::new(&settings::SPINDLE_RPM);
 pub const FLOOR_Z: Param<f64> = Param::new(&settings::FLOOR_Z);

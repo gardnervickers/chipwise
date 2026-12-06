@@ -46,9 +46,14 @@ async fn feature_proposals_apply_as_one_undo_step() {
     let proposals = report["proposals"].as_array().unwrap();
     assert!(!proposals.is_empty());
     for proposal in proposals {
-        assert_eq!(proposal["provider"], "machine-feature");
-        assert_eq!(proposal["commands"][0]["action"], "add");
-        assert_eq!(proposal["commands"][0]["body"]["setup"], setup.as_str());
+        assert!(matches!(
+            proposal["provider"].as_str(),
+            Some("machine-feature" | "plan")
+        ));
+        for command in proposal["commands"].as_array().unwrap() {
+            assert_eq!(command["action"], "add");
+            assert_eq!(command["body"]["setup"], setup.as_str());
+        }
     }
     json_request(
         "POST",
@@ -70,13 +75,14 @@ async fn feature_proposals_apply_as_one_undo_step() {
         .find(|p| p["available"] == true)
         .expect("a toolpath that fits the feature");
     let mut commands = chosen["commands"].as_array().unwrap().clone();
+    let adds = commands.len();
     commands.push(json!({"action":"settings", "body":{"coolant":"flood"}}));
     let applied = job
         .edit("POST", "/commands", json!({"commands": commands}), 1)
         .await;
     let added = applied["op"]["id"].as_str().expect("the added toolpath");
     let planned = job.plan(2).await;
-    assert_eq!(ops(&planned).count(), before + 1);
+    assert_eq!(ops(&planned).count(), before + adds);
     assert!(ops(&planned).any(|op| op["id"] == added));
     assert_eq!(planned["settings"]["coolant"], "flood");
     assert_eq!(planned["history"]["undo"], "Apply changes");

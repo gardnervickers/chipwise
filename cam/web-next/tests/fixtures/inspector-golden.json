@@ -2486,6 +2486,15 @@
     },
     {
       "section": "More parameters / Strategy",
+      "key": "ramp",
+      "label": "Ramp",
+      "unit": "mm/min",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
+    },
+    {
+      "section": "More parameters / Strategy",
       "key": "cutDirection",
       "label": "Cut direction",
       "unit": "",
@@ -4267,6 +4276,15 @@
     },
     {
       "section": "Cutting parameters",
+      "key": "ramp",
+      "label": "Ramp",
+      "unit": "mm/min",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
+    },
+    {
+      "section": "Cutting parameters",
       "key": "stepdown",
       "label": "Stepdown",
       "unit": "mm",
@@ -4278,15 +4296,6 @@
       "section": "Cutting parameters",
       "key": "stepover",
       "label": "Stepover",
-      "unit": "mm",
-      "type": "number",
-      "value": "",
-      "placeholder": "Unset"
-    },
-    {
-      "section": "Cutting parameters",
-      "key": "leaveWalls",
-      "label": "Leave on walls",
       "unit": "mm",
       "type": "number",
       "value": "",
@@ -4317,6 +4326,15 @@
       "unit": "",
       "type": "text",
       "value": "slot"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "leaveWalls",
+      "label": "Leave on walls",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
     },
     {
       "section": "More parameters / Strategy",
@@ -6363,6 +6381,15 @@
     },
     {
       "section": "More parameters / Strategy",
+      "key": "ramp",
+      "label": "Ramp",
+      "unit": "mm/min",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
+    },
+    {
+      "section": "More parameters / Strategy",
       "key": "cutDirection",
       "label": "Cut direction",
       "unit": "",
@@ -7813,6 +7840,15 @@
     },
     {
       "section": "Cutting parameters",
+      "key": "ramp",
+      "label": "Ramp",
+      "unit": "mm/min",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
+    },
+    {
+      "section": "Cutting parameters",
       "key": "stepdown",
       "label": "Stepdown",
       "unit": "mm",
@@ -7824,15 +7860,6 @@
       "section": "Cutting parameters",
       "key": "stepover",
       "label": "Stepover",
-      "unit": "mm",
-      "type": "number",
-      "value": "",
-      "placeholder": "Unset"
-    },
-    {
-      "section": "Cutting parameters",
-      "key": "leaveWalls",
-      "label": "Leave on walls",
       "unit": "mm",
       "type": "number",
       "value": "",
@@ -7863,6 +7890,15 @@
       "unit": "",
       "type": "text",
       "value": "slot"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "leaveWalls",
+      "label": "Leave on walls",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
     },
     {
       "section": "More parameters / Strategy",
@@ -8199,6 +8235,15 @@
       "type": "number",
       "column": "Y (mm)",
       "value": "7.25"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "ramp",
+      "label": "Ramp",
+      "unit": "mm/min",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
     },
     {
       "section": "More parameters / Strategy",
@@ -8571,6 +8616,15 @@
       "unit": "",
       "type": "checkbox",
       "value": false
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "ramp",
+      "label": "Ramp",
+      "unit": "mm/min",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
     },
     {
       "section": "More parameters / Strategy",

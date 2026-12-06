@@ -31,7 +31,24 @@ pub enum Orientation {
     ToolAxis {
         /// Finite nonzero vector, normalized during resolution.
         axis: [f64; 3],
+        /// The part geometry the direction was taken from, when it was
+        /// picked. Applications derive `axis` from it again when the part
+        /// changes; resolution reads only `axis`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<AxisPick>,
     },
+}
+
+/// A picked face or edge of the part, by its index in the part's analysis.
+/// A planar face gives its normal; a round face, a straight edge or a round
+/// edge gives a line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum AxisPick {
+    /// A face of the part.
+    Face(usize),
+    /// An edge of the part.
+    Edge(usize),
 }
 
 /// One resolved operation frame and its physical rotary solution.
@@ -105,7 +122,7 @@ pub fn resolve(
         return Err(IndexError::InvalidDirection);
     }
     let desired = match orientation {
-        Some(Orientation::ToolAxis { axis }) => axis,
+        Some(Orientation::ToolAxis { axis, .. }) => axis,
         Some(Orientation::Rotary { a, b, c }) => {
             let mut angles = [0.0; 6];
             for (offset, value) in [a, b, c].into_iter().enumerate() {
@@ -314,6 +331,7 @@ mod tests {
                 &Setup::default(),
                 Some(Orientation::ToolAxis {
                     axis: axis.to_array(),
+                    from: None,
                 }),
                 [0.0; 6],
             );
