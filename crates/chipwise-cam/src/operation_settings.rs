@@ -33,6 +33,8 @@ impl FinishAllowance {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct OperationPreferences {
+    /// Read from jobs of earlier builds so they load. Roughing has one
+    /// strategy now, so it chooses nothing.
     pub pocket_roughing: Option<String>,
     pub max_engagement_pct: Option<f64>,
     pub finish_allowance: FinishAllowance,
