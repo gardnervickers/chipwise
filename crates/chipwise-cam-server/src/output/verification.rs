@@ -49,6 +49,9 @@ pub(crate) fn simulation_evidence(
         .filter(|setup| !setup.toolpaths.is_empty())
         .collect();
     let mut setups = Vec::new();
+    // Each setup's key covers what its findings consumed, including the
+    // stock it received from the setup before.
+    let mut incoming: Option<String> = None;
     for (index, setup) in programs.iter().enumerate() {
         if !simulations.is_current() {
             return None;
@@ -89,13 +92,26 @@ pub(crate) fn simulation_evidence(
         let evidence = match result {
             Ok(simulation) => {
                 problems.extend(simulation.issues.iter().cloned());
+                let key = evidence_key(
+                    part,
+                    planned,
+                    &setup.setup,
+                    &simulation,
+                    simulation
+                        .transferred
+                        .then_some(incoming.as_deref())
+                        .flatten(),
+                );
+                incoming = Some(key.clone());
                 json!({
                     "setup":setup.setup, "problems":problems, "program":simulation.program,
+                    "evidenceKey":key,
                     "leftover":{"tolerance_mm":simulation.tolerance},
                     "finalStock":simulation.flip_stock,
                 })
             }
             Err(error) => {
+                incoming = None;
                 problems.push(match &error {
                     SimulationError::MissingPredecessorStock { predecessor } => json!({
                         "kind":"missing_predecessor_stock", "severity":"error", "t":0.,
@@ -116,6 +132,29 @@ pub(crate) fn simulation_evidence(
     simulations
         .is_current()
         .then_some(json!({"setups": setups}))
+}
+
+/// Identity of one setup's replay evidence: the part, the resolved setup
+/// (frame, stock, fixtures), machine, post, tolerance, the replayed program
+/// and the key of the setup whose stock it received. Evidence whose key
+/// differs was not produced from these inputs.
+fn evidence_key(
+    part: &Part,
+    planned: &Planned,
+    setup: &str,
+    simulation: &crate::simulation::SetupSimulation,
+    incoming: Option<&str>,
+) -> String {
+    let resolved = geometry::display_setup(planned, Some(setup))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let inputs = json!({
+        "build": env!("CARGO_PKG_VERSION"), "part": part.sha256, "setup": resolved,
+        "stock": planned.job.stock, "machine": planned.job.machine,
+        "post": planned.job.postprocessor, "toleranceMm": simulation.tolerance,
+        "program": simulation.program, "incoming": incoming,
+    });
+    format!("{:x}", Sha256::digest(inputs.to_string()))
 }
 
 #[cfg(test)]
@@ -297,10 +336,14 @@ pub(crate) fn format_verification(
     let mut problems = Vec::new();
     // The replayed program of each setup. Export releases only these.
     let mut programs = serde_json::Map::new();
+    let mut evidence = serde_json::Map::new();
     for setup in values(&simulation["setups"]) {
         let setup_id = setup["setup"].as_str().unwrap_or_default();
         if let Some(program) = setup["program"].as_str() {
             programs.insert(setup_id.to_owned(), json!(program));
+        }
+        if let Some(key) = setup["evidenceKey"].as_str() {
+            evidence.insert(setup_id.to_owned(), json!(key));
         }
         if Some(&setup["setup"]) == display_setup {
             deviation_tolerance = setup["leftover"]["tolerance_mm"].as_f64();
@@ -509,7 +552,7 @@ pub(crate) fn format_verification(
     let mut report = json!({
         "rev":rev, "current":true, "pct":100, "problems":problems,
         "deviationMesh":deviation_mesh, "deviationTolerance":deviation_tolerance,
-        "programs":programs,
+        "programs":programs, "evidence":evidence,
     });
     if let Some(final_stock) = final_stock {
         report["finalStock"] = final_stock.clone();
@@ -729,7 +772,7 @@ pub(crate) fn verification_response(report: &Value) -> Value {
     }
     let mut response = json!({
         "rev":report["rev"], "current":report["current"], "pct":report["pct"], "deviationMesh":report["deviationMesh"],
-        "deviationTolerance":report["deviationTolerance"], "programs":report["programs"],
+        "deviationTolerance":report["deviationTolerance"], "programs":report["programs"], "evidence":report["evidence"],
         "problems":summaries, "problemGroups":groups, "leftoverCount":leftover_count(problems),
     });
     if let Some(final_stock) = report.get("finalStock") {

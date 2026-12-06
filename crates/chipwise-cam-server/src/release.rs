@@ -155,4 +155,206 @@ mod tests {
             "{error}\n{blocker}"
         );
     }
+
+    /// The decision classes a report gives, without display ids.
+    fn decision(report: &Value) -> Vec<Value> {
+        let mut classes: Vec<_> = report["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|problem| {
+                json!([
+                    problem["setup"],
+                    problem["op"],
+                    problem["kind"],
+                    problem["severity"],
+                    problem["text"],
+                    output::blocks_post(problem)
+                ])
+            })
+            .collect();
+        classes.sort_by_key(Value::to_string);
+        classes
+    }
+
+    fn checked(part: &Part, planner: &mut Planner, job: chipwise_cam::Job) -> Value {
+        let draft = Draft::new("cube.step", "");
+        let planned = planner.plan_preview(part, job).unwrap();
+        verify(
+            part,
+            &planned,
+            &draft,
+            &Simulations::default(),
+            ONE_SHOT_REV,
+            "",
+            |_| {},
+        )
+        .unwrap()
+    }
+
+    /// Changing the blank from a box to a bar in a warm planner gives the
+    /// same evidence and decisions as planning the bar from scratch.
+    #[test]
+    fn a_warm_box_to_bar_replay_matches_a_fresh_one() {
+        let cube = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
+        let part = analyse_step(cube).unwrap();
+        let job = Draft::new("cube.step", "").prepare(&part).unwrap();
+        let mut warm = Planner::default();
+        let boxed = checked(&part, &mut warm, job.clone());
+        assert_eq!(boxed, checked(&part, &mut Planner::default(), job.clone()));
+
+        let mut bar = job;
+        let size: [f64; 3] = std::array::from_fn(|i| part.bbox.max[i] - part.bbox.min[i]);
+        bar.stock = chipwise_cam::Stock::Bar {
+            axis: chipwise_cam::BarAxis::Z,
+            // 1.5 × the wider side exceeds the diagonal of the square section.
+            diameter: 1.5 * size[0].max(size[1]),
+            ends: 1.,
+        };
+        let warm_bar = checked(&part, &mut warm, bar.clone());
+        let fresh_bar = checked(&part, &mut Planner::default(), bar);
+        assert_eq!(warm_bar["evidence"], fresh_bar["evidence"]);
+        assert_eq!(warm_bar["programs"], fresh_bar["programs"]);
+        assert_eq!(decision(&warm_bar), decision(&fresh_bar));
+        assert_ne!(warm_bar["evidence"], boxed["evidence"]);
+    }
+
+    /// The flip's evidence depends on the stock the first setup left, so a
+    /// change to the first setup invalidates the flip's findings even when
+    /// the flip's own program is unchanged.
+    #[test]
+    fn a_changed_first_setup_invalidates_the_flip_evidence() {
+        let bracket = include_bytes!("../../../cam/samples/bracket.step");
+        let part = analyse_step(bracket).unwrap();
+        let draft = Draft::new("bracket.step", "");
+        let mut planner = Planner::default();
+        let job = draft.prepare(&part).unwrap();
+        let before = planner.plan_preview(&part, job.clone()).unwrap();
+        let [first, flip] = [0, 1].map(|i| before.programs[i].setup.clone());
+        let report = |planned: &Planned| {
+            verify(
+                &part,
+                planned,
+                &draft,
+                &Simulations::default(),
+                ONE_SHOT_REV,
+                "",
+                |_| {},
+            )
+            .unwrap()
+        };
+        let original = report(&before);
+
+        // Switch off the first setup's last toolpath. The flip receives
+        // different stock, so its evidence changes although its program does not.
+        let mut changed = before.job.clone();
+        let last = changed
+            .operations
+            .iter_mut()
+            .rev()
+            .find(|op| op.setup == first && op.enabled)
+            .expect("the first setup has a toolpath");
+        last.enabled = false;
+        let after = planner.plan_preview(&part, changed).unwrap();
+        let replayed = report(&after);
+        assert_ne!(original["programs"][&first], replayed["programs"][&first]);
+        assert!(replayed["evidence"][&flip].is_string(), "{replayed}");
+        assert_ne!(original["evidence"][&flip], replayed["evidence"][&flip]);
+        assert_eq!(original["programs"][&flip], replayed["programs"][&flip]);
+
+        // Same plan, same keys: nothing stale is reported as new.
+        assert_eq!(report(&before)["evidence"], original["evidence"]);
+    }
+
+    /// Move the finish's motion at the face height to `z` in the planned
+    /// program, as a planner or post defect would.
+    fn move_face_cuts(mut planned: Planned, op: &str, face: f64, z: f64) -> Planned {
+        use chipwise_geom::Curve3;
+        use chipwise_toolpath::Span;
+        let lower = |point: &mut chipwise_geom::Point3| {
+            if (point.z - face).abs() < 1e-6 {
+                point.z = z;
+            }
+        };
+        for program in &mut planned.programs {
+            for path in program.toolpaths.iter_mut().filter(|path| path.op.0 == op) {
+                for span in &mut path.spans {
+                    let Span::ConstantAxis { moves, .. } = span else {
+                        continue;
+                    };
+                    for movement in moves.iter_mut() {
+                        if let Curve3::Line { from, to } = &mut movement.curve {
+                            lower(from);
+                            lower(to);
+                        }
+                    }
+                }
+            }
+        }
+        planned
+    }
+
+    /// From #64 slice G, on the cube's top-face finish at a 0.05 mm
+    /// tolerance: a 0.20 mm overcut is found and located (or marked
+    /// unresolved) and is not released.
+    #[test]
+    fn an_overcut_beyond_tolerance_is_located_and_blocks_release() {
+        let cube = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
+        let part = analyse_step(cube).unwrap();
+        let draft = Draft::new("cube.step", "");
+        let mut planner = Planner::default();
+        let mut job = draft.prepare(&part).unwrap();
+        job.finish_tolerance_mm = 0.05;
+        let mut plan = || planner.plan_preview(&part, job.clone()).unwrap();
+        let planned = plan();
+        let id = planned
+            .job
+            .operations
+            .iter()
+            .find(|op| op.kind == chipwise_cam::spec::targets::FLAT_FINISH)
+            .expect("the cube finishes its top face")
+            .id
+            .clone();
+        let face = part.bbox.max[2];
+        let report = |planned: &Planned| {
+            verify(
+                &part,
+                planned,
+                &draft,
+                &Simulations::default(),
+                ONE_SHOT_REV,
+                "",
+                |_| {},
+            )
+            .unwrap()
+        };
+        let finding = |report: &Value, kind: &str| {
+            report["problems"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|problem| problem["kind"] == kind)
+                .cloned()
+                .unwrap_or_else(|| panic!("no {kind} finding: {report:#}"))
+        };
+        assert!(
+            !report(&planned)["problems"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|problem| matches!(problem["kind"].as_str(), Some("gouge" | "left"))),
+            "the unchanged finish is clean"
+        );
+
+        let overcut = move_face_cuts(plan(), &id, face, face - 0.2);
+        let gouge = finding(&report(&overcut), "gouge");
+        assert_eq!(gouge["op"], id.as_str(), "{gouge}");
+        assert!(gouge["xyz"].is_array(), "{gouge}");
+        assert!(gouge["depth"].as_f64().unwrap() > 0.1, "{gouge}");
+        assert!(
+            output::blocks_post(&gouge) || gouge["contactStatus"] == "unresolved",
+            "{gouge}"
+        );
+        assert!(release(&part, &overcut, &draft).is_err());
+    }
 }

@@ -395,7 +395,10 @@ with an error finding, so it stays viewable but cannot export. Each
 verification report lists `programs`: the identity of every replayed setup
 program, a SHA-256 of its NC without comments. `POST /post` returns each
 file's `programIdentity` and blocks a file whose identity differs from the
-verified one, for example after changing post options. `chipwise-cam post`
+verified one, for example after changing post options. Reports also list
+`evidence`: per setup, a key over the part, resolved setup, stock, machine,
+post, tolerance, replayed program and the key of the setup whose stock it
+received, so a change to an earlier setup changes every later key. `chipwise-cam post`
 makes the same release decision. The setup's part,
 fixture and initial stock meshes remain independently available. The
 standalone G-code checker and simulator can still read existing controller
