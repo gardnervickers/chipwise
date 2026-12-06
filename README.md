@@ -23,7 +23,7 @@ nix develop -c cargo build --release -p chipwise-cam-server
 target/release/chipwise-cam serve --host 127.0.0.1 --port 8737 --workspace ./jobs
 ```
 
-Open `http://127.0.0.1:8737`, or add `--open` on a desktop. Upload a STEP to inspect the part, define stock and fixtures, edit the operation list and review calculated cutting data or the setup sheet. The CLI accepts the saved workbench job payload as well as standalone native job JSON.
+Open `http://127.0.0.1:8737`, or add `--open` on a desktop. Upload a STEP to inspect the part, define stock and fixtures, edit the operation list and review calculated cutting data or the setup sheet. The CLI accepts the saved workbench job payload as well as standalone native job JSON. `chipwise-cam post` replays each setup program and makes the same release decision as the workbench: a finding that blocks export there, including an unaccepted reviewable one, stops the CLI with the same reasons.
 
 ```sh
 target/release/chipwise-cam plan cam/samples/bracket.step --out bracket-plan.json

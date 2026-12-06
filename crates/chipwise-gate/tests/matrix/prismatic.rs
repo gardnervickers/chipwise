@@ -275,6 +275,7 @@ fn floor(probe: &Probe<'_>) -> Observation {
         boundary_cleanup: false,
         direction: FloorDirection::Climb,
         detect_z: Some(0.0),
+        cut_over_holes_mm: 0.0,
     });
     probe.plan(&pattern, FLAT, pattern.link_options(0.30, 0.27), |op| {
         op.region = None;

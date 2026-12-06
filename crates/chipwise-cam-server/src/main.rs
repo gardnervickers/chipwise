@@ -77,8 +77,9 @@ enum Action {
     },
     /// Export a checked file or one file per setup to a directory.
     #[command(
-        long_about = "Plan and check a STEP machining job, then export controller programs \
-            using the selected postprocessor.",
+        long_about = "Plan a STEP machining job, replay each setup program and export \
+            controller programs with the selected postprocessor. Findings that block \
+            export in the workbench block it here, with the same reasons.",
         after_long_help = "Examples:\n  chipwise-cam post bracket.step --out bracket.ngc\n  \
             chipwise-cam post bracket.step --job bracket.job.json --post linuxcnc --out ./programs/"
     )]

@@ -181,6 +181,7 @@ pub const DEPTH_Z: Param<f64> = Param::new(&settings::DEPTH_Z);
 pub const PILOT_DIAMETER: Param<f64> = Param::new(&settings::PILOT_DIAMETER);
 
 pub const BOUNDARY_CLEANUP: Param<bool> = Param::new(&settings::BOUNDARY_CLEANUP);
+pub const CUT_OVER_HOLES: Param<f64> = Param::new(&settings::CUT_OVER_HOLES);
 pub const FLOOR_SKIN: Param<f64> = Param::new(&settings::FLOOR_SKIN);
 
 pub const FINISH_OPERATION_KIND: Param<str> = Param::new(&settings::FINISH_OPERATION_KIND);

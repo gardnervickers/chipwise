@@ -69,6 +69,12 @@ pub struct FloorOptions {
     pub direction: FloorDirection,
     /// Optional setup-local Z at which to detect flats.
     pub detect_z: Option<f64>,
+    /// Treat openings inside a flat (holes, bores, lower pockets) up to this
+    /// width as filled, so passes run straight across them at the floor
+    /// height instead of breaking, tracing their edges or linking around
+    /// them. Zero keeps every opening. Material that stands above the floor
+    /// is still avoided.
+    pub cut_over_holes_mm: f64,
 }
 
 /// Plan on a plane chart normal to the setup's fixed tool axis. Use zero
@@ -128,7 +134,9 @@ impl FloorFinish {
             && [options.wall_allowance_mm, options.floor_allowance_mm]
                 .into_iter()
                 .all(|allowance| allowance.is_finite() && allowance >= 0.0)
-            && options.detect_z.is_none_or(f64::is_finite))
+            && options.detect_z.is_none_or(f64::is_finite)
+            && options.cut_over_holes_mm.is_finite()
+            && options.cut_over_holes_mm >= 0.0)
         {
             return Err(invalid(
                 ctx,
@@ -198,6 +206,7 @@ impl FloorFinish {
                 depth,
                 corner,
                 options.wall_allowance_mm,
+                options.cut_over_holes_mm,
                 geom_options,
             )?;
             if region.components().is_empty() {
@@ -460,6 +469,10 @@ impl Pattern for FloorFinish {
         h.write_f64(options.floor_allowance_mm);
         h.write_value(&options.detect_z);
         h.write_value(&options.boundary_cleanup);
+        if options.cut_over_holes_mm != 0.0 {
+            h.write_str("cut-over-holes");
+            h.write_f64(options.cut_over_holes_mm);
+        }
         h.write_str(match options.direction {
             FloorDirection::Climb => "climb",
             FloorDirection::Conventional => "conventional",
@@ -660,6 +673,7 @@ mod tests {
                 boundary_cleanup: false,
                 direction,
                 detect_z: None,
+                cut_over_holes_mm: 0.0,
             })
             .fill(&ctx, &region, OffsetOptions::default(), &mut passes)
             .unwrap();
