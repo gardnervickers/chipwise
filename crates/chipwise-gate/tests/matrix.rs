@@ -42,8 +42,6 @@ use coupon::Coupon;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum Strategy {
     Facing,
-    Adaptive,
-    Pocket,
     Contour,
     StockContour,
     Trace,
@@ -60,10 +58,8 @@ enum Strategy {
     Swarf,
 }
 
-const STRATEGIES: [Strategy; 17] = [
+const STRATEGIES: [Strategy; 15] = [
     Strategy::Facing,
-    Strategy::Adaptive,
-    Strategy::Pocket,
     Strategy::Contour,
     Strategy::StockContour,
     Strategy::Trace,
@@ -354,8 +350,6 @@ impl<'scene> Probe<'scene> {
     fn run(&self) -> Observation {
         match self.strategy {
             Strategy::Facing
-            | Strategy::Adaptive
-            | Strategy::Pocket
             | Strategy::Contour
             | Strategy::StockContour
             | Strategy::Trace

@@ -13,13 +13,11 @@ use chipwise_geom::{
     TriMesh,
 };
 use chipwise_ops_prismatic::{
-    adaptive::{self, Adaptive, DEFAULT_RAMP_ANGLE, PlanarLevels, RoughingParams},
     chamfer::{Bevel, Chamfer, Edge, Settings},
     contour::{Boundary, Compensation, Contour, Direction, Lead, Ordering, Side, StockCutting},
     facing::{self, CutDirection, Facing, FacingParams},
     floor::{FloorDirection, FloorFinish, FloorOptions, FloorPattern},
     holes::{Hole, HoleKind, Holes},
-    pocket::Pocket,
     trace::{self, Trace, TracePath},
     wall::{WallBand, WallFinish, WallOptions},
 };
@@ -34,7 +32,6 @@ const BEVEL_WIDTH: f64 = 0.24;
 pub(super) fn run(strategy: Strategy, probe: &Probe<'_>) -> Observation {
     match strategy {
         Strategy::Facing => facing(probe),
-        Strategy::Adaptive | Strategy::Pocket => roughing(strategy, probe),
         Strategy::Contour => contour(probe, false),
         Strategy::StockContour => contour(probe, true),
         Strategy::Trace => trace(probe),
@@ -73,50 +70,6 @@ fn facing(probe: &Probe<'_>) -> Observation {
             op.region = None;
         },
     )
-}
-
-fn roughing(strategy: Strategy, probe: &Probe<'_>) -> Observation {
-    let levels = PlanarLevels { part: probe.part };
-    let params = RoughingParams {
-        floor: 0.12,
-        stepdown: 0.40,
-        stepover: 0.53,
-        radial_allowance: 0.0,
-        bottom_allowance: 0.0,
-        max_engagement: 120.0_f64.to_radians(),
-        cut_direction: CutDirection::Climb,
-    };
-    let config = |op: &mut OpInput<'_>| {
-        op.region = None;
-        op.depth = params.floor;
-    };
-    match strategy {
-        Strategy::Adaptive => probe.plan(
-            &Adaptive {
-                params,
-                levels: &levels,
-                feed_mm_min: FEED,
-                entry_feed_mm_min: FEED / 2.0,
-                ramp_angle: DEFAULT_RAMP_ANGLE,
-            },
-            FLAT,
-            adaptive::link_options(),
-            config,
-        ),
-        Strategy::Pocket => probe.plan(
-            &Pocket {
-                params,
-                levels: &levels,
-                feed_mm_min: FEED,
-                entry_feed_mm_min: FEED / 2.0,
-                ramp_angle: DEFAULT_RAMP_ANGLE,
-            },
-            FLAT,
-            adaptive::link_options(),
-            config,
-        ),
-        _ => unreachable!("non-roughing strategy {strategy:?}"),
-    }
 }
 
 fn contour(probe: &Probe<'_>, stock_aware: bool) -> Observation {
