@@ -483,7 +483,8 @@ async fn changing_to_an_unknown_or_unplanned_method_is_refused() {
     for body in [
         json!({"command": "face_stock", "method": "nonesuch"}),
         json!({"command": "nonesuch", "method": "face"}),
-        json!({"command": "trace", "method": "planar"}),
+        // A real method under a command that does not own it.
+        json!({"command": "trace", "method": "face"}),
     ] {
         let refused = json_request(
             "POST",
