@@ -3,8 +3,9 @@
 //! itself, so accepting one is a `POST /commands` at the proposal's revision.
 //!
 //! Providers here: `plan` (the runs of toolpaths that machine features like
-//! a picked one), `machine-feature` (toolpaths for a picked feature) and
-//! `fix-issue` (a refused toolpath's repair actions).
+//! a picked one), `machine-feature` (toolpaths for a picked feature),
+//! `fix-issue` (a refused toolpath's repair actions) and `stock-left` (a rest
+//! toolpath kept to one place a toolpath leaves material).
 
 use std::{collections::BTreeMap, collections::BTreeSet, sync::Arc};
 
@@ -55,6 +56,16 @@ pub(super) async fn proposals(
     let mut existing = Vec::new();
     if let Some(op) = body["op"].as_str() {
         out.extend(fix_issue(&snapshot, op));
+    }
+    if body["left"].is_object() {
+        let mut proposals = stock_left(&snapshot, &setup, &body["left"], super::manifest());
+        for proposal in proposals.iter_mut() {
+            if let Err(why) = trial(&draft, &proposal["commands"], prior.as_deref(), &part) {
+                proposal["available"] = json!(false);
+                proposal["why"] = json!(why);
+            }
+        }
+        out.extend(proposals);
     }
     if let Some(feature) = body["feature"].as_str().map(str::to_owned) {
         let wanted = setup.clone();
@@ -395,6 +406,81 @@ fn declares(manifest: &Value, kind: &Value, feature: &Value) -> Option<bool> {
     })
 }
 
+/// Half the side of the square a stock-left rest toolpath stays inside,
+/// round the place the material is left.
+const LEFT_REACH_MM: f64 = 6.0;
+
+/// Toolpath kinds that clear bulk material. What they leave is roughed again;
+/// what a finishing toolpath leaves (corners it can't reach) is penciled.
+const ROUGHING: &[&str] = &[
+    "adaptive",
+    "adaptive_experimental",
+    "adaptive_classic",
+    "rough3d",
+    "pocket",
+    "restRough",
+];
+
+/// A rest toolpath kept to a square round one place a toolpath leaves
+/// material, placed after that toolpath: rest roughing after roughing, pencil
+/// after finishing.
+pub(crate) fn stock_left(
+    snapshot: &Value,
+    setup: &str,
+    left: &Value,
+    manifest: &Value,
+) -> Vec<Value> {
+    let source = left["op"].as_str().and_then(|id| {
+        ops(snapshot)
+            .find(|(s, op)| s["id"] == setup && op["id"] == id)
+            .map(|(_, op)| op)
+    });
+    let rough = source.is_none_or(|op| {
+        op["kind"]
+            .as_str()
+            .is_some_and(|kind| ROUGHING.contains(&kind))
+    });
+    let wanted = if rough { "restRough" } else { "pencil" };
+    let Some(kind) = manifest["toolpathKinds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|kind| kind["id"] == wanted)
+    else {
+        return Vec::new();
+    };
+    let xyz: Vec<f64> = left["xyz"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_f64)
+        .collect();
+    let [x, y, _] = xyz[..] else {
+        return Vec::new();
+    };
+    let reach = left["reach"]
+        .as_f64()
+        .filter(|r| r.is_finite() && *r > 0.0)
+        .unwrap_or(LEFT_REACH_MM);
+    let round = |v: f64| (v * 1e4).round() / 1e4;
+    let box_ = json!({"minX":round(x - reach),"maxX":round(x + reach),"minY":round(y - reach),"maxY":round(y + reach)});
+    let after = source.and_then(|op| op["id"].as_str());
+    let mut body = json!({"kind":kind["id"],"setup":setup,"params":{"containment":box_},
+        "name":format!("{} X{} Y{}", kind["name"].as_str().unwrap_or("Rest"), round(x), round(y))});
+    if let Some(after) = after {
+        body["after"] = json!(after);
+    }
+    vec![json!({
+        "id": format!("stock-left:{}:{}", round(x), round(y)),
+        "provider": "stock-left",
+        "label": kind["name"],
+        "available": kind["available"] != false,
+        "suggested": true,
+        "score": 0,
+        "commands": [{"action":"add","body":body}],
+    })]
+}
+
 /// A refused toolpath's repair actions, as proposals.
 pub(crate) fn fix_issue(snapshot: &Value, op_id: &str) -> Vec<Value> {
     let Some((_, op)) = ops(snapshot).find(|(_, op)| op["id"] == op_id) else {
@@ -566,6 +652,44 @@ mod tests {
         let out = machine_feature(&snap, std::slice::from_ref(&face), &face, "s1", &m);
         assert_eq!(out[0]["kind"], "k2");
         assert_eq!(out[0]["suggested"], true);
+    }
+
+    #[test]
+    fn stock_left_adds_a_rest_toolpath_kept_round_the_place_after_its_toolpath() {
+        let manifest = json!({"toolpathKinds":[
+            {"id":"restRough","name":"Rest roughing"},
+            {"id":"pencil","name":"Pencil"},
+        ]});
+        let mut snap = snapshot();
+        snap["setups"][0]["ops"][0]["kind"] = json!("adaptive");
+        let left = json!({"xyz":[33.0, 36.0, -11.0], "op":"a"});
+        let out = stock_left(&snap, "s1", &left, &manifest);
+        assert_eq!(out.len(), 1);
+        assert_eq!(out[0]["provider"], "stock-left");
+        let body = &out[0]["commands"][0]["body"];
+        assert_eq!(body["kind"], "restRough");
+        assert_eq!(body["after"], "a");
+        assert_eq!(body["name"], "Rest roughing X33 Y36");
+        assert_eq!(
+            body["params"]["containment"],
+            json!({"minX":27.0,"maxX":39.0,"minY":30.0,"maxY":42.0})
+        );
+        // What a finishing toolpath leaves is penciled, right after it.
+        let finish = stock_left(
+            &snap,
+            "s1",
+            &json!({"xyz":[1.0, 2.0, 0.0], "op":"b"}),
+            &manifest,
+        );
+        let body = &finish[0]["commands"][0]["body"];
+        assert_eq!(body["kind"], "pencil");
+        assert_eq!(body["after"], "b");
+        // A toolpath on another setup, or none, adds rest roughing at the end.
+        let elsewhere = stock_left(&snap, "s2", &left, &manifest);
+        assert_eq!(elsewhere[0]["commands"][0]["body"]["kind"], "restRough");
+        assert!(elsewhere[0]["commands"][0]["body"].get("after").is_none());
+        assert!(stock_left(&snap, "s1", &json!({"xyz":[1.0]}), &manifest).is_empty());
+        assert!(stock_left(&snap, "s1", &left, &json!({})).is_empty());
     }
 
     #[test]

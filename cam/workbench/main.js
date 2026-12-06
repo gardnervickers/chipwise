@@ -381,6 +381,7 @@ function apply(job) {
   // plan itself: it would start the sim waiting for a plan that is done.
   if (S.job?.jobId === job.jobId && S.published >= job.rev && !(job.planRevision === job.rev && !job.planning)) return;
   S.job = job;
+  syncLeft();
   if (job.planRevision === job.rev && !job.planning && !(S.progress?.rev > job.rev)) S.progress = null;
   api.setRevision(job.jobId, job.rev);
   S.doc = buildDocument(S.manifest, job);
@@ -1426,11 +1427,82 @@ async function loadIssues() {
   try {
     const result = await api.issues(S.jobId);
     if (S.job?.rev !== rev) return;
-    S.issues = {issues:result.issues, rev:result.rev};
+    S.issues = {issues:result.issues, rev:result.rev, asked:rev};
   } catch (error) {
-    S.issues = {issues:[], error:error.message};
+    S.issues = {issues:[], error:error.message, asked:rev};
   }
   if (S.menu === 'issues') renderMenu();
+  syncLeft();
+}
+
+// ---------- stock left ----------
+
+// Places a toolpath leaves material, from the issues once the check is
+// done: a solid amber mark at each. A click on one adds a rest toolpath
+// kept to that place, after the toolpath that left it.
+function leftPatches() {
+  if (!S.issues?.issues || S.issues.asked !== S.job?.rev) return [];
+  const out = [];
+  for (const issue of S.issues.issues) {
+    if (issue.kind !== 'left') continue;
+    for (const item of issue.items?.length ? issue.items : [issue]) {
+      const at = item.at ?? issue.at;
+      if (!at?.xyz || !at.setup) continue;
+      out.push({key:`${at.setup}:${at.xyz.join()}`, setup:at.setup, xyz:at.xyz, op:item.target?.op ?? issue.op?.id ?? null,
+        text:item.text ?? issue.title, title:issue.title});
+    }
+  }
+  return out;
+}
+
+function syncLeft() {
+  const v = S.job?.verification;
+  if (v?.current && v.pct >= 100 && S.issues?.asked !== S.job.rev && !S.issues?.loading) void loadIssues();
+  S.patches = leftPatches();
+  for (const {id} of S.job?.setups ?? []) {
+    viewport.setLeft(id, S.patches.filter((p) => p.setup === id).map((p) => ({xyz:p.xyz, hot:S.hotLeft === p.key})));
+  }
+}
+
+// The stock-left mark under the cursor on the setup in view, if any.
+function patchAt(detail) {
+  const here = (S.patches ?? []).filter((p) => p.setup === viewport.active);
+  if (!here.length) return null;
+  const r = viewport.canvas.getBoundingClientRect();
+  const x = detail.x - r.left, y = detail.y - r.top;
+  let best = null;
+  viewport.projectAll(here.map((p) => p.xyz)).forEach((at, i) => {
+    const d = Math.hypot(at.x - x, at.y - y);
+    if (!at.behind && d <= 12 && (!best || d < best.d)) best = {d, patch:here[i]};
+  });
+  return best?.patch ?? null;
+}
+
+function hoverPatch(detail, patch) {
+  if (S.hotLeft !== patch?.key) { S.hotLeft = patch?.key ?? null; syncLeft(); }
+  if (!patch) return;
+  const lens = $('#lens');
+  const r = viewport.canvas.getBoundingClientRect();
+  lens.hidden = false;
+  lens.className = '';
+  lens.innerHTML = `<div class="left"><b>${h(patch.text)}</b></div><div class="what"><span class="rung">${h(patch.title)}</span></div>`;
+  lens.style.left = `${detail.x - r.left + 16}px`;
+  lens.style.top = `${detail.y - r.top + 14}px`;
+  viewport.setHighlight(selectionFaces());
+  viewport.setLines();
+  viewport.canvas.style.cursor = 'pointer';
+}
+
+function fixLeft(patch) {
+  enqueue('Add a rest toolpath', async (id) => {
+    const {proposals} = await api.proposals(id, {setup:patch.setup, left:{xyz:patch.xyz, op:patch.op}});
+    const pick = proposals.find((p) => p.available);
+    if (!pick) { toast(proposals[0]?.why ?? 'No toolpath can reach it.', true); return null; }
+    const result = await api.commands(id, pick.commands);
+    const added = result?.op?.id;
+    if (added) { S.selected = added; S.fresh = added; }
+    return result;
+  });
 }
 
 // Turns the view to a setup: the playhead moves to its first toolpath, so
@@ -1805,6 +1877,7 @@ function hover(detail) {
   if (!detail) {
     $('#lens').hidden = true;
     if (S.heightGhost) { S.heightGhost = null; syncPlanes(); }
+    if (S.hotLeft) { S.hotLeft = null; syncLeft(); }
     if (S.hover) { S.hover = null; viewport.setHighlight(selectionFaces()); viewport.setLines(); lightChips([]); viewport.canvas.style.cursor = 'grab'; }
     return;
   }
@@ -1828,6 +1901,9 @@ function hover(detail) {
     viewport.canvas.style.cursor = text ? 'crosshair' : 'grab';
     return;
   }
+  const patch = patchAt(detail);
+  hoverPatch(detail, patch);
+  if (patch) { S.hover = null; return; }
   const aim = aimAtCursor(detail);
   const {feature} = aim;
   const tag = showTag(detail, aim);
@@ -1858,6 +1934,8 @@ function click(detail) {
   if (S.axisPick && S.stage === 'setup') { pickAxis(S.axisPick, aimAtCursor(detail)); return; }
   if (S.orientPick && S.stage !== 'setup') { pickOrientation(S.orientPick, aimAtCursor(detail)); return; }
   if (zeroPicking()) { pickZero(detail); return; }
+  const patch = patchAt(detail);
+  if (patch) { fixLeft(patch); return; }
   const {hit, feature} = aimAtCursor(detail);
   const op = openOp();
   const live = op && liveField(op);
