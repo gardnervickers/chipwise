@@ -299,13 +299,35 @@ test('a rotary draft preserves the other machine angle and can restore setup Z',
   assert.deepEqual(op.orientation,{kind:'tool_axis',axis:[0,0.6,0.8]});
 });
 
+test('the strategy catalog, not the workbench, decides which operations can be tilted', () => {
+  for (const kind of ['adaptive','pocket','drilling','facing','waterline']) {
+    const op = makeOp(1,kind), state = jobState(op);
+    state.machines = [{...state.machines[0],rotaryAxes:['A','C']}];
+    assert.equal(geometryRows(state,op,kind).find(({key}) => key === 'axis')?.editable,true,kind);
+  }
+  const swarf = makeOp(1,'swarf'), state = jobState(swarf);
+  state.machines = [{...state.machines[0],rotaryAxes:['A','C']}];
+  assert.equal(geometryRows(state,swarf,'swarf').find(({key}) => key === 'axis'),undefined);
+});
+
+test('an edge pick sets the tool axis along the edge and starts afresh on a mode change', () => {
+  const op = makeOp(1,'adaptive'), s = jobState(op);
+  s.machines = [{...s.machines[0],rotaryAxes:['A','C']}];
+  const panel = s.panel = startPanel(s,op,selectionRows(s,op).find(({key}) => key === 'axis'));
+  assert.match(geometryControls(s,op,'axis',panel.draft),/data-value="edge"/);
+  Object.assign(panel.draft,{mode:'edge',pick:'edge-9',flip:true});
+  assert.equal(geometryPickMode(panel),'Edges');
+  assert.deepEqual(axisRequest(s,op,panel.draft),{edge:'edge-9',flip:true});
+  assert.equal(axisRequest(s,op,{...panel.draft,pick:null}),null);
+});
+
 test('face picking previews one direction, suppresses old drafts and revisions and applies only a reachable preview', async () => {
   const op = makeOp(1,'contour');
   const s = jobState(op);
   s.job.rev = 7;
   s.machines = [{...s.machines[0],rotaryAxes:['B']}];
   const panel = s.panel = startPanel(s,op,selectionRows(s,op).find(({key}) => key === 'axis'));
-  Object.assign(panel.draft,{mode:'face',face:'face-3'});
+  Object.assign(panel.draft,{mode:'face',pick:'face-3'});
   assert.equal(geometryPickMode(panel),'Faces');
   const calls = [];
   const request = (body) => new Promise((resolve) => calls.push({body,resolve}));
@@ -327,7 +349,7 @@ test('face picking previews one direction, suppresses old drafts and revisions a
   assert.match(opPanel(s),/Nearest rotary B/);
   assert.match(opPanel(s),/data-action="apply-panel"[^>]*disabled/);
   assert.equal(panelPatch(s,op,panel),null);
-  panel.draft.face = 'face-4';
+  panel.draft.pick = 'face-4';
   const next = refresh();
   assert.doesNotMatch(opPanel(s),/Nearest machine axis/);
   calls[2].resolve(reachable);

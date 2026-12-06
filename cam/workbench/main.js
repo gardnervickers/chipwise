@@ -927,7 +927,7 @@ function renderPane() {
   const op = S.doc.ops.get(S.selected);
   const ctx = {manifest:S.manifest, job:S.job, items:S.items, features:S.features.get(S.doc.opSetup.get(S.selected) ?? viewport.active),
     focus:S.focus, live:S.live?.op === S.selected ? S.live.key : null, liveSlot:S.live?.op === S.selected ? S.live.slot : null,
-    grow:op && growOffer(op)};
+    grow:op && growOffer(op), orientPick:S.orientPick};
   if (op) return inspector.showOp(ctx, withPending(op));
   const entity = findEntity(S.doc, S.selected);
   if (entity) inspector.showEntity(ctx, entity);
@@ -1016,6 +1016,31 @@ function pickAxis(setupId, aim) {
   if (!body) return;
   S.axisPick = null;
   enqueue('Set the rotary axis', (id) => api.commands(id, [{action:'setupSettings', target:setupId, body:{rotaryAxis:body}}]));
+  renderInspector();
+}
+
+// Points a toolpath's tool the way a clicked face or edge points: an edge
+// near the cursor gives its direction, otherwise the face its normal or, when
+// round, its axis. The server orients a line toward setup Z and says whether
+// the rotary axes can turn the part that way.
+function pickOrientation(opId, aim) {
+  const edge = aim.feature && S.manifest.feature(aim.feature.kind).address === 'edges' ? aim.feature.id : null;
+  const face = aim.hit?.face != null ? String(aim.hit.face) : null;
+  const body = edge ? {edge} : face ? {face:face.startsWith('face-') ? face : `face-${face}`} : null;
+  if (!body) return;
+  S.orientPick = null;
+  enqueue('Set the tool orientation', async (id) => {
+    const preview = await api.axisPreview(id, opId, body);
+    const angles = Object.entries(preview.angles ?? {}).map(([axis, v]) => `${axis} ${Math.round(v * 10) / 10}°`).join(', ');
+    if (!preview.inTravel) {
+      toast(preview.codes?.includes('rotary_required') ? 'This orientation needs a rotary axis.'
+        : `The machine can't point the tool that way. The nearest it reaches is ${Math.round(preview.errorDeg)}° off, at ${angles}.`, true, 8000);
+      return preview;
+    }
+    const result = await api.editOp(id, opId, {orientation:preview.orientation});
+    toast(`Tool points along the pick, at ${angles}. Undo takes it back.`, false, 6000);
+    return result;
+  });
   renderInspector();
 }
 
@@ -1478,7 +1503,13 @@ function action(target, name, data) {
     if (result?.op) S.selected = result.op.id ?? result.op;
     return result;
   });
-  else if (name === 'auto-index') {
+  else if (name === 'orientation-pick') {
+    S.orientPick = S.orientPick === op.id ? null : op.id;
+    renderInspector();
+  } else if (name === 'orientation-setup') {
+    S.orientPick = null;
+    enqueue('Use setup Z', (id) => api.editOp(id, op.id, {orientation:null}));
+  } else if (name === 'auto-index') {
     const setup = S.doc.opSetup.get(op.id);
     const faces = facesOf(setup, targetsOf(op)).map((f) => Number(String(f).replace(/^face-/, '')));
     enqueue('Choose rotary positions', async (id) => {
@@ -1681,7 +1712,7 @@ function hover(detail) {
     return;
   }
   // Picking a rotary axis: any face or edge will do, so no feature tags.
-  if (S.axisPick && S.stage === 'setup') { $('#lens').hidden = true; S.hover = null; viewport.canvas.style.cursor = 'crosshair'; return; }
+  if (S.axisPick && S.stage === 'setup' || S.orientPick && S.stage !== 'setup') { $('#lens').hidden = true; S.hover = null; viewport.canvas.style.cursor = 'crosshair'; return; }
   if (zeroPicking()) { zeroHover(detail); return; }
   const open = S.live?.slot && openOp();
   if (open && S.live.op === open.id) {
@@ -1728,6 +1759,7 @@ viewport.addEventListener('click', ({detail}) => {
 
 function click(detail) {
   if (S.axisPick && S.stage === 'setup') { pickAxis(S.axisPick, aimAtCursor(detail)); return; }
+  if (S.orientPick && S.stage !== 'setup') { pickOrientation(S.orientPick, aimAtCursor(detail)); return; }
   if (zeroPicking()) { pickZero(detail); return; }
   const {hit, feature} = aimAtCursor(detail);
   const op = openOp();
@@ -1992,6 +2024,7 @@ window.addEventListener('keydown', (e) => {
   // On an open toolpath, keys 1 to 5 jump to its steps.
   if (S.stage !== 'setup' && /^[1-9]$/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey && inspector.openStepAt(e.key - 1)) return;
   if (e.key === 'Escape' && S.axisPick) { S.axisPick = null; renderInspector(); return; }
+  if (e.key === 'Escape' && S.orientPick) { S.orientPick = null; renderInspector(); return; }
   if (e.key === 'Escape' && S.zeroPick) { S.zeroPick = null; S.snapHot = null; $('#lens').hidden = true; renderInspector(); return; }
   if (e.key === 'Escape' && S.stage === 'setup' && S.step && $('#menu').hidden) { S.step = null; renderTree(); renderInspector(); return; }
   if (e.key === 'Escape') {
