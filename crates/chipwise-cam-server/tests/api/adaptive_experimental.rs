@@ -6,7 +6,7 @@ use crate::common::*;
 async fn experimental_adaptive_is_preview_only() {
     let manifest = get("/api/manifest").await;
     let kinds = manifest["toolpathKinds"].as_array().unwrap();
-    // Front Adaptive and Classic Adaptive are toolpaths of their own, not
+    // Wavefront Adaptive and Classic Adaptive are toolpaths of their own, not
     // choices inside 3D roughing's strategy.
     for id in [adaptive::EXPERIMENTAL, adaptive::CLASSIC] {
         let kind = kinds
@@ -152,4 +152,44 @@ async fn experimental_adaptive_is_preview_only() {
     .await;
     assert_eq!(response["error"], adaptive::EXPERIMENTAL_EXPORT_BLOCKER);
     assert!(response.get("files").is_none(), "{response}");
+}
+
+#[tokio::test]
+async fn front_and_classic_adaptive_are_added_as_their_own_toolpaths() {
+    let job = Job::sample("bracket").await;
+    let initial = job.plan(1).await;
+    let setup = initial["setups"][0]["id"].clone();
+    let mut revision = rev(&initial);
+    for (kind, label) in [
+        (adaptive::EXPERIMENTAL, adaptive::EXPERIMENTAL_LABEL),
+        (adaptive::CLASSIC, adaptive::CLASSIC_LABEL),
+    ] {
+        let added = job
+            .edit("POST", "/ops", json!({"kind": kind, "setup": setup}), revision)
+            .await;
+        revision = rev(&added);
+        // Shown as that toolpath from the moment it is added, and named
+        // for it, not as 3D roughing with a strategy.
+        assert_eq!(added["op"]["kind"], kind, "{}", added["op"]);
+        assert_eq!(added["op"]["name"], label, "{}", added["op"]);
+        // It goes ahead of the roughing the job already had, where there
+        // is stock to cut, so it plans a path.
+        if cfg!(feature = "prepared-native") {
+            assert_eq!(added["op"]["status"], "generated", "{}", added["op"]);
+        }
+    }
+    // Changing one to 3D roughing re-adds it carrying the old strategy as
+    // an override. That strategy belongs to no other toolpath and is dropped.
+    let changed = job
+        .edit(
+            "POST",
+            "/ops",
+            json!({"kind": "rough3d", "setup": setup, "params": {"strategy": adaptive::CLASSIC}}),
+            revision,
+        )
+        .await;
+    assert_eq!(changed["op"]["kind"], "rough3d", "{}", changed["op"]);
+    let strategy = &changed["op"]["params"]["strategy"];
+    assert_ne!(strategy["value"], adaptive::CLASSIC, "{strategy}");
+    assert_ne!(*strategy, json!(adaptive::CLASSIC), "{strategy}");
 }

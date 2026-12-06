@@ -3,7 +3,7 @@
 use crate::{Job, Operation};
 
 pub const EXPERIMENTAL: &str = "adaptive_experimental";
-pub const EXPERIMENTAL_LABEL: &str = "Front Adaptive";
+pub const EXPERIMENTAL_LABEL: &str = "Wavefront Adaptive";
 /// FreeCAD's adaptive, ported, kept beside the new planner for comparison.
 pub const CLASSIC: &str = "adaptive_classic";
 pub const CLASSIC_LABEL: &str = "Classic Adaptive";

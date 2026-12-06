@@ -5299,7 +5299,7 @@
     },
     {
       "id": "adaptive_experimental",
-      "name": "Front Adaptive",
+      "name": "Wavefront Adaptive",
       "nativeKind": "roughing",
       "editableParams": [
         "rpm",
@@ -5318,13 +5318,7 @@
         "rampAngle",
         "clearance",
         "heights"
-      ],
-      "create": {
-        "kind": "rough3d",
-        "params": {
-          "strategy": "adaptive_experimental"
-        }
-      }
+      ]
     },
     {
       "id": "adaptive_classic",
@@ -5347,13 +5341,7 @@
         "rampAngle",
         "clearance",
         "heights"
-      ],
-      "create": {
-        "kind": "rough3d",
-        "params": {
-          "strategy": "adaptive_classic"
-        }
-      }
+      ]
     },
     {
       "id": "pocket",

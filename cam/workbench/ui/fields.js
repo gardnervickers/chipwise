@@ -16,7 +16,8 @@ export function stateOf(raw) {
 }
 
 function options(field, manifest, current) {
-  const list = field.library ? manifest.library(field.library).map((r) => ({value:r.id, label:r.name})) : field.choices ?? [];
+  // A copy: the current value added below must not stay in the manifest's own list.
+  const list = field.library ? manifest.library(field.library).map((r) => ({value:r.id, label:r.name})) : [...(field.choices ?? [])];
   if (current != null && current !== '' && !list.some((o) => o.value === current)) list.unshift({value:current, label:String(current)});
   return list;
 }

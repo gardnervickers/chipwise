@@ -114,12 +114,12 @@ const fn info(
 }
 
 const EXPERIMENTAL_ADAPTIVE: PickerInfo = PickerInfo {
-    name: Some("Front Adaptive"),
+    name: Some("Wavefront Adaptive"),
     maturity: Maturity::Experimental,
     ..info(
         Stage::Clearing,
         "trochoid",
-        "Same jobs as Adaptive pocket. Follows the cut front at a steady tool load.",
+        "Same jobs as Adaptive pocket. Each pass follows the advancing edge of the cleared area at a steady tool load.",
         "Pockets, bosses and open sides",
         Some("Anything you need to post today: posting is blocked until it is proven"),
         "rough roughing clear hsm trochoidal pocket boss",
@@ -133,7 +133,7 @@ const CLASSIC_ADAPTIVE: PickerInfo = PickerInfo {
         Stage::Clearing,
         "trochoid",
         "Same jobs as Adaptive pocket, planned by a port of FreeCAD's adaptive.",
-        "Comparing against Front Adaptive on the same part",
+        "Comparing against Wavefront Adaptive on the same part",
         Some("Anything you need to post today: posting is blocked until it is proven"),
         "rough roughing clear hsm trochoidal pocket boss classic freecad",
     )

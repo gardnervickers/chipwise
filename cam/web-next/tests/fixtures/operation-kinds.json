@@ -1992,7 +1992,7 @@
   },
   {
     "id": "adaptive_experimental",
-    "name": "Front Adaptive",
+    "name": "Wavefront Adaptive",
     "nativeKind": "roughing",
     "editableParams": [
       "rpm",
@@ -2012,12 +2012,6 @@
       "clearance",
       "heights"
     ],
-    "create": {
-      "kind": "rough3d",
-      "params": {
-        "strategy": "adaptive_experimental"
-      }
-    },
     "schema": {
       "fields": [
         {
@@ -2649,12 +2643,6 @@
       "clearance",
       "heights"
     ],
-    "create": {
-      "kind": "rough3d",
-      "params": {
-        "strategy": "adaptive_classic"
-      }
-    },
     "schema": {
       "fields": [
         {

@@ -1134,6 +1134,12 @@ fn operation_view(
     let calculated_kind = calculated["operation_kind"].as_str();
     let kind = edit
         .and_then(|edit| edit.kind.as_deref())
+        // A strategy edit that has not been planned yet already decides
+        // which toolpath this is.
+        .or_else(|| {
+            edit.and_then(|edit| edit.params.get("strategy")?.as_str())
+                .and_then(spec::adaptive::kind_strategy)
+        })
         .unwrap_or_else(|| display_kind(op, calculated));
     let client_display = spec::client_display(kind);
     let strategy = spec::native_spec(&op.kind);
@@ -2025,7 +2031,7 @@ fn geometry_targets(geometry: &Value) -> Value {
 }
 
 fn display_kind<'a>(op: &'a Operation, calculated: &Value) -> &'a str {
-    // Front Adaptive and Classic Adaptive are roughing with a fixed
+    // Wavefront Adaptive and Classic Adaptive are roughing with a fixed
     // strategy, shown as toolpaths of their own.
     if let Some(kind) = spec::adaptive::display_kind(op) {
         return kind;

@@ -321,6 +321,8 @@ impl ClientKind {
         self
     }
 
+    // No kind is a preset at present; the picker still supports them.
+    #[allow(dead_code)]
     const fn creating(mut self, create: ClientCreate) -> Self {
         self.creates = Some(create);
         self
@@ -641,19 +643,16 @@ static SPECS: &[StrategySpec] = &[
                 client::ADAPTIVE_FIELDS,
                 client::ADAPTIVE_STRATEGY,
             ),
-            // The new adaptive planner is a toolpath of its own. It adds 3D
-            // roughing, which cuts the whole stock until something is
-            // picked, with its strategy fixed and not shown.
+            // Wavefront Adaptive is a toolpath of its own: roughing with its
+            // strategy fixed and not shown. Like 3D roughing it cuts the
+            // whole stock until something is picked.
             ClientKind::choice(
                 adaptive::EXPERIMENTAL,
                 adaptive::EXPERIMENTAL_LABEL,
                 client::FIXED_ROUGHING_FIELDS,
                 client::FIXED_STRATEGY,
             )
-            .creating(ClientCreate {
-                kind: "rough3d",
-                params: &[(&settings::STRATEGY, adaptive::EXPERIMENTAL)],
-            }),
+            .with_display(ClientDisplay::named(adaptive::EXPERIMENTAL_LABEL)),
             // FreeCAD's adaptive, ported: the benchmark the new one is
             // judged against, offered beside it so both can be tried on the
             // same part.
@@ -663,10 +662,7 @@ static SPECS: &[StrategySpec] = &[
                 client::FIXED_ROUGHING_FIELDS,
                 client::FIXED_STRATEGY,
             )
-            .creating(ClientCreate {
-                kind: "rough3d",
-                params: &[(&settings::STRATEGY, adaptive::CLASSIC)],
-            }),
+            .with_display(ClientDisplay::named(adaptive::CLASSIC_LABEL)),
             ClientKind::choice("pocket", "Pocket", client::POCKET_FIELDS, &[]),
             ClientKind::alias("pocket_roughing"),
         ],
