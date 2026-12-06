@@ -851,6 +851,7 @@ static SPECS: &[StrategySpec] = &[
             fields!(
                 COMMON_CUT,
                 TOOL_PLUNGE,
+                &[&RAMP],
                 &[
                     &STEPDOWN,
                     &STEPOVER,
@@ -1053,6 +1054,7 @@ static SPECS: &[StrategySpec] = &[
             fields!(
                 COMMON_CUT,
                 TOOL_PLUNGE,
+                &[&RAMP],
                 &[
                     &STEPDOWN,
                     &STEPOVER,

@@ -6529,6 +6529,19 @@
           "family": "coolant"
         },
         {
+          "key": "ramp",
+          "native": "ramp_mm_min",
+          "label": "Ramp",
+          "unit": "mm/min",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "feeds"
+        },
+        {
           "key": "side",
           "native": null,
           "label": "Side",
@@ -13043,6 +13056,19 @@
           "tier": "standard",
           "editable": false,
           "family": "coolant"
+        },
+        {
+          "key": "ramp",
+          "native": "ramp_mm_min",
+          "label": "Ramp",
+          "unit": "mm/min",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "stepdown",

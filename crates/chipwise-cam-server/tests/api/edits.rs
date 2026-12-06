@@ -968,3 +968,43 @@ async fn adaptive_ramp_angle_is_a_user_setting() {
     let op = op_by_id(&plan, &id);
     assert_ne!(op["status"], "generated", "{op}");
 }
+
+#[tokio::test]
+async fn a_slot_ramps_at_its_own_ramp_feed() {
+    let (job, snapshot) = bracket().await;
+    let slot = ops(&snapshot)
+        .find(|op| op["kind"] == "slot" && op["name"] == "Mill 6 mm slot")
+        .unwrap();
+    assert_eq!(slot["status"], "generated", "{slot}");
+    let id = slot["id"].as_str().unwrap().to_owned();
+    // Unset, it ramps at the plunge feed, and its Ramp row says so.
+    let plunge = slot["params"]["plunge"]["value"].as_f64().unwrap();
+    assert_eq!(slot["params"]["ramp"]["value"].as_f64(), Some(plunge), "{slot}");
+    assert_eq!(slot["params"]["ramp"]["source"], "calc");
+    let ramps = |op: &Value| op["timeBreakdown"]["ramps"].as_f64().unwrap();
+    let before = ramps(slot);
+    assert!(before > 0.0, "{slot}");
+
+    let half = (plunge / 2.0).round();
+    let params = json!({"ramp": half});
+    let edit = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{id}"),
+            json!({"params":params}),
+            rev(&snapshot),
+        )
+        .await;
+    let snapshot = job.plan(rev(&edit)).await;
+    let slot = op_by_id(&snapshot, &id);
+    assert_eq!(slot["status"], "generated", "{slot}");
+    assert_eq!(slot["params"]["ramp"]["value"].as_f64(), Some(half), "{slot}");
+    assert_eq!(slot["params"]["ramp"]["source"], "override");
+    assert_eq!(slot["params"]["plunge"]["value"].as_f64(), Some(plunge));
+    let after = ramps(slot);
+    assert!(
+        // Ramps slow to half speed; the few straight plunges keep theirs.
+        after > before * 1.8 && after <= before * plunge / half + 0.05,
+        "ramp time {before:.2} s -> {after:.2} s at half the feed"
+    );
+}

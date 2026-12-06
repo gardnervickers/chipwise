@@ -6616,6 +6616,7 @@
       "stickout",
       "toolId",
       "plunge",
+      "ramp",
       "stepdown",
       "stepover",
       "roughingStepdown",
@@ -6775,6 +6776,19 @@
           "tier": "standard",
           "editable": false,
           "family": "coolant"
+        },
+        {
+          "key": "ramp",
+          "native": "ramp_mm_min",
+          "label": "Ramp",
+          "unit": "mm/min",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "side",
@@ -13295,6 +13309,7 @@
       "stickout",
       "toolId",
       "plunge",
+      "ramp",
       "stepdown",
       "stepover",
       "leaveWalls",
@@ -13449,6 +13464,19 @@
           "tier": "standard",
           "editable": false,
           "family": "coolant"
+        },
+        {
+          "key": "ramp",
+          "native": "ramp_mm_min",
+          "label": "Ramp",
+          "unit": "mm/min",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "feeds"
         },
         {
           "key": "stepdown",

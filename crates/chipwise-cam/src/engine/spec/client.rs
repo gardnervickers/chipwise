@@ -85,6 +85,7 @@ pub(super) const ADAPTIVE_FIELDS: &[&Setting] = &[
     &TOOL,
 ];
 pub(super) const SLOT_FIELDS: &[&Setting] = &[
+    &RAMP,
     &STEPDOWN,
     &STEPOVER,
     &LEAVE_WALLS,
@@ -121,6 +122,7 @@ pub(super) const FLAT_FINISH_FIELDS: &[&Setting] = &[
     &CONTAINMENT,
 ];
 pub(super) const PROFILE_FIELDS: &[&Setting] = &[
+    &RAMP,
     &SIDE,
     &CUT_DIRECTION,
     &STEPDOWN,

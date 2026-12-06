@@ -8,6 +8,7 @@ import { Timeline, loadSimulations } from './contracts/timeline.js';
 import { loadSimulationManifest, loadSimulationVolume } from './sim.js';
 import { firstChanged, pathPrint, planningIsNews } from './contracts/replan.js';
 import { pill, rechecking, subscribe } from './contracts/status.js';
+import { jobSummary, summaryHtml } from './ui/jobsum.js';
 import { accepts, aimAt, changeKind, kindChoice, withoutCarriedTargets, cutsFeature, machineFeature, machinedBy, withTarget, withoutTarget } from './contracts/proposals.js';
 import { Ladder, RUNG_WORDS } from './contracts/ladder.js';
 import { Viewport } from './view/viewport.js';
@@ -668,6 +669,7 @@ function renderTree() {
   $('#left').classList.remove('routing');
   const done = new Set();
   for (const s of S.timeline.spans) if (s.t1 <= S.t + 1e-6) done.add(s.op);
+  $('#jobsum').innerHTML = summaryHtml(jobSummary({manifest:S.manifest, job:S.job, features:S.features}), h);
   tree.render(S.doc, {selected:S.selected, current:S.selected && !S.doc.ops.has(S.selected) ? null : S.current, done, total:S.timeline.total,
     planning:planning(), focus:S.focus, experimental:(op) => opIsExperimental(S.manifest, op),
     chips:(id) => setupChips({manifest:S.manifest, doc:S.doc, job:S.job, setupId:id})});
@@ -806,6 +808,15 @@ $('#rbody').addEventListener('click', (e) => {
 
 $('#addbtn').addEventListener('click', () => {
   if (S.job) openAdder(S.focus ?? viewport.active ?? S.job.setups[0]?.id);
+});
+
+// "N not machined yet" opens Add a toolpath on the first setup with open
+// features, showing the toolpaths that fit them.
+$('#jobsum').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-unmachined]');
+  if (!b || !S.job) return;
+  S.addView = 'fits';
+  openAdder(b.dataset.unmachined);
 });
 
 // ---------- working in one setup ----------
