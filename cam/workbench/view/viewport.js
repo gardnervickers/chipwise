@@ -491,26 +491,6 @@ export class Viewport extends EventTarget {
     this.dirty();
   }
 
-  // Places a setup's toolpaths leave material: a solid amber mark at each,
-  // the one under the pointer larger. Marks are [{xyz, hot}] in the setup frame.
-  setLeft(id, marks = []) {
-    const s = this.setup(id);
-    const key = JSON.stringify(marks);
-    if (key === s.leftKey) return;
-    s.leftKey = key;
-    if (s.left) { s.group.remove(s.left); dispose(s.left); }
-    s.left = new THREE.Group();
-    for (const mark of marks) {
-      const dot = new THREE.Mesh(new THREE.SphereGeometry(mark.hot ? 2.2 : 1.6, 16, 10),
-        new THREE.MeshBasicMaterial({color:0xf5a524, depthTest:false, transparent:true, opacity:mark.hot ? 1 : .85}));
-      dot.position.fromArray(mark.xyz);
-      dot.renderOrder = 12;
-      s.left.add(dot);
-    }
-    s.group.add(s.left);
-    this.dirty();
-  }
-
   // Outlines the faces of features no toolpath cuts yet on one setup; they
   // show with that setup. An empty list clears them.
   setOpen(id, faces = []) {
