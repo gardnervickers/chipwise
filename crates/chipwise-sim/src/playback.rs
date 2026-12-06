@@ -207,7 +207,11 @@ fn feed_per_minute(motion: &JointMove) -> f64 {
         (_, Some(Feed::PerMin(feed))) => feed,
         (_, Some(Feed::PerRev(feed))) => feed * rpm,
     };
-    if feed.is_finite() { (feed * 10.).round() / 10. } else { 0. }
+    if feed.is_finite() {
+        (feed * 10.).round() / 10.
+    } else {
+        0.
+    }
 }
 
 pub fn segments(moves: &[JointMove], joints: &[JointName]) -> Segments {
@@ -261,7 +265,12 @@ pub fn segments(moves: &[JointMove], joints: &[JointName]) -> Segments {
         out.line.push(motion.line);
         out.move_type.push(move_code(motion));
         out.feed.push(feed_per_minute(motion));
-        out.rpm.push(motion.spindle_rpm.filter(|rpm| rpm.is_finite()).map_or(0., f64::round));
+        out.rpm.push(
+            motion
+                .spindle_rpm
+                .filter(|rpm| rpm.is_finite())
+                .map_or(0., f64::round),
+        );
         out.from
             .extend(joints.iter().map(|joint| motion.from[joint.index()]));
         out.to
