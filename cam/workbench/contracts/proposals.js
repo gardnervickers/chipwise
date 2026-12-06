@@ -5,6 +5,8 @@
 // by the spec's declared targets when the manifest carries them, otherwise by
 // what this job already uses on features of the same kind. No kind id is named.
 
+import { get } from '../format.js';
+
 // How a toolpath addresses a feature comes from the manifest: by its id, by
 // its faces, or by the edge id.
 export function featureTargets(manifest, feature) {
@@ -63,6 +65,43 @@ export function machineFeature(manifest, job, features, feature, setupId) {
   const suggested = options.filter((o) => o.score > 0 && o.available);
   const others = options.filter((o) => !suggested.includes(o));
   return {suggested, others};
+}
+
+// Plans for a feature: each run of toolpath kinds that machines other
+// features of its kind in this setup, in machining order, offered as one
+// proposal that adds them all. Only runs of two or more kinds (one kind is an
+// option of its own). Runs on features of the same size come first, then the
+// most common. A generic face or edge is cut by too many kinds of toolpath for
+// a run to mean anything.
+export function featurePlans(manifest, job, features, feature, setupId) {
+  const spec = manifest.feature(feature.kind);
+  if (spec?.generic !== false) return [];
+  const sizes = [...(spec.dimensions ?? '').matchAll(/\{([\w.]+)\}/g)].map((m) => m[1]);
+  const near = (a, b) => typeof a === 'number' && typeof b === 'number' ? Math.abs(a - b) < 0.05 : a === b;
+  const sameSize = (other) => sizes.length > 0 && sizes.every((path) => near(get(other, path), get(feature, path)));
+  const ops = job.setups.find((s) => s.id === setupId)?.ops.filter((op) => op.enabled !== false) ?? [];
+  const runs = new Map();
+  for (const other of features) {
+    if (other.kind !== feature.kind || other.id === feature.id) continue;
+    const run = [...new Set(ops.filter((op) => machinedBy({setups:[{ops:[op]}]}, other).length).map((op) => op.kind))];
+    if (run.length < 2) continue;
+    const key = run.join('+');
+    const seen = runs.get(key) ?? {run, count:0, like:0};
+    seen.count += 1;
+    if (sameSize(other)) seen.like += 1;
+    runs.set(key, seen);
+  }
+  const plans = [];
+  for (const {run, count, like} of runs.values()) {
+    const kinds = run.map((id) => manifest.kind(id));
+    if (kinds.some((k) => !k || manifest.availability(k.id).available === false || declares(manifest, k, feature) === false)) continue;
+    plans.push({
+      id:`plan:${run.join('+')}:${feature.id}`, provider:'plan', kinds:run, label:kinds.map((k) => k.name).join(' + '),
+      available:true, score:200 + 1000 * like + count,
+      commands:run.map((kind) => ({action:'add', body:{kind, setup:setupId, targets:featureTargets(manifest, feature)}})),
+    });
+  }
+  return plans.sort((a, b) => b.score - a.score || a.label.localeCompare(b.label));
 }
 
 // A toolpath's targets with a feature added or taken away, addressed the way
