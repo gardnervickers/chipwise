@@ -13,7 +13,8 @@ mod tool_library;
 
 use chipwise_cam::{
     BarAxis, Bounds, Coolant, Fixtures, GeneratedSetup, Job, Operation, OperationTargets, Origin,
-    OriginXY, OriginZ, Part, Planned, Reference, Setup, SetupFixture, Stock, TargetFilter, cutting,
+    OriginXY, OriginZ, Part, Planned, Reference, Setup, SetupFixture, Stock, TargetFilter,
+    authoring, cutting,
     spec::{self, Unit, ValueKind, settings as fields},
 };
 use chipwise_post::WorkOffset;
@@ -79,6 +80,23 @@ fn saved_params<'de, D: serde::Deserializer<'de>>(
     let mut params = Map::deserialize(deserializer)?;
     params.remove(fields::STRATEGY.client);
     Ok(params)
+}
+
+/// Read a saved workbench draft of any supported job version. Its engine
+/// job goes through the same reader as a standalone job file.
+pub fn read_draft(mut file: Value) -> Result<Draft, authoring::JobFileError> {
+    let engine = file
+        .get_mut("engine")
+        .filter(|engine| engine.is_object())
+        .map(Value::take)
+        .ok_or_else(|| authoring::JobFileError::Malformed("missing engine job".into()))?;
+    let engine = authoring::read_job_value(engine)?;
+    file["engine"] = serde_json::to_value(&engine)
+        .map_err(|error| authoring::JobFileError::Malformed(error.to_string()))?;
+    let mut draft: Draft = serde_json::from_value(file)
+        .map_err(|error| authoring::JobFileError::Malformed(error.to_string()))?;
+    draft.stamp_authoring();
+    Ok(draft)
 }
 
 impl Draft {
@@ -300,6 +318,7 @@ impl Draft {
             }
             if let Some(edit) = self.ops.get(&op.id) {
                 apply_op_edit(op, edit, settings)?;
+                carry_refused_options(op, edit);
             }
             chipwise_cam::finish_selection::normalize_slopes(&mut op.overrides);
         }
@@ -348,6 +367,10 @@ impl Draft {
                     if self.is_deleted(&op.id) {
                         op.enabled = before.enabled;
                     }
+                } else {
+                    // A suggested operation has no pins yet. What the planner
+                    // left in its overrides (resolved heights) was computed.
+                    op.overrides = Map::new();
                 }
                 op
             })
@@ -373,6 +396,87 @@ impl Draft {
         self.settings["machine"]["profileId"] = json!(engine.machine);
         self.settings["prefs"]["keepOperationOrder"] = json!(engine.prefs.keep_operation_order);
         self.engine = engine;
+        self.stamp_authoring();
+    }
+
+    /// Record each operation's command and method from the workbench kind
+    /// chosen for it, or from its dispatch kind.
+    pub fn stamp_authoring(&mut self) {
+        for op in &mut self.engine.operations {
+            let chosen = self.ops.get(&op.id).and_then(|edit| edit.kind.as_deref());
+            authoring::stamp(op, chosen);
+        }
+    }
+
+    /// The command and method an operation is edited as, after a kind
+    /// chosen in this edit.
+    fn authored_method(
+        &self,
+        op_id: &str,
+        chosen: Option<&str>,
+    ) -> Option<(authoring::CommandId, &'static authoring::Method)> {
+        let op = self.engine.operations.iter().find(|op| op.id == op_id)?;
+        let chosen = chosen.or_else(|| self.ops.get(op_id)?.kind.as_deref());
+        authoring::derive_method_with(op, chosen)
+    }
+
+    /// Check the options an add or edit request pins against the declared
+    /// settings of the operation's method. Only fields the request touches
+    /// are reported, so an earlier saved value never blocks another edit.
+    pub fn check_options(
+        &self,
+        action: &str,
+        op_id: Option<&str>,
+        body: &Value,
+    ) -> Result<(), Vec<authoring::OptionError>> {
+        let Some(params) = body.get("params").and_then(Value::as_object) else {
+            return Ok(());
+        };
+        let chosen = body.get("kind").and_then(Value::as_str);
+        let method = match action {
+            "add" => chosen.and_then(authoring::method_for_client),
+            "edit" => op_id.and_then(|id| self.authored_method(id, chosen)),
+            _ => None,
+        };
+        let Some((command, method)) = method else {
+            return Ok(());
+        };
+        let mut pinned = op_id
+            .and_then(|id| self.ops.get(id))
+            .filter(|_| chosen.is_none())
+            .map(|edit| edit.params.clone())
+            .unwrap_or_default();
+        let mut touched = BTreeSet::new();
+        for (stored, value) in params {
+            let key = client_param(stored);
+            let setting = value.get("value").unwrap_or(value);
+            // A calculated value or a cleared finish limit removes the pin.
+            if value["source"] == "calc" && value.get("value").is_none()
+                || is_finish_setting(key) && setting.is_null()
+            {
+                pinned.remove(key);
+                continue;
+            }
+            touched.insert(key.to_owned());
+            touched.insert(stored.clone());
+            pinned.insert(key.into(), setting.clone());
+        }
+        let slopes = [fields::SLOPE_MIN.client, fields::SLOPE_MAX.client];
+        let errors: Vec<_> = authoring::validate_options(command, method.id, &pinned)
+            .err()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|error| {
+                touched.contains(&error.field)
+                    || slopes.contains(&error.field.as_str())
+                        && slopes.iter().any(|slope| touched.contains(*slope))
+            })
+            .collect();
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors)
+        }
     }
 
     pub fn edit(
@@ -1765,6 +1869,22 @@ fn apply_op_edit(op: &mut Operation, edit: &OpEdit, settings: &Value) -> Result<
         }
     }
     Ok(())
+}
+
+/// Pass saved options the operation's method refuses on to the planner,
+/// which refuses that operation alone and names the field.
+fn carry_refused_options(op: &mut Operation, edit: &OpEdit) {
+    let Some((command, method)) = authoring::derive_method_with(op, edit.kind.as_deref()) else {
+        return;
+    };
+    let Err(errors) = authoring::value_problems(command, method.id, &edit.params) else {
+        return;
+    };
+    for error in errors {
+        let key = native_param(&op.kind, &error.field).unwrap_or(&error.field);
+        op.overrides
+            .insert(key.to_owned(), edit.params[&error.field].clone());
+    }
 }
 
 pub(crate) fn awaiting_param(

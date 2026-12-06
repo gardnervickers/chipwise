@@ -12,6 +12,7 @@ use crate::chain::{PlanInput, plan_roughing};
 
 pub mod adaptive;
 mod capabilities;
+pub mod commands;
 mod cutting;
 mod display;
 pub mod heights;
@@ -817,6 +818,7 @@ static SPECS: &[StrategySpec] = &[
                     &PASS_ANGLE,
                     &LINKING,
                     &BOUNDARY_CLEANUP,
+                    &CUT_OVER_HOLES,
                     &CUT_DIRECTION,
                     &CONTAINMENT,
                 ],

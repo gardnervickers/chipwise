@@ -1122,3 +1122,70 @@ fn cli_post_refuses_operations_without_a_strategy() {
     assert!(String::from_utf8_lossy(&result.stderr).contains("has no strategy yet"));
     assert!(!program.exists());
 }
+
+/// Post the saved job through the web workbench and the CLI library entry
+/// and require one decision: the same blocked reasons, or the same NC.
+async fn assert_web_and_cli_release_agree(job: &Job, revision: u64) -> Value {
+    job.verify(revision).await;
+    let web = json_request(
+        "POST",
+        &job.path("/post"),
+        json!({}),
+        Some(revision),
+        StatusCode::OK,
+    )
+    .await;
+    let saved = serde_json::to_vec(&get(&job.path("/file")).await).unwrap();
+    let part = chipwise_cam::analyse_step(CUBE).unwrap();
+    let cli = chipwise_cam_server::post_job_file_for_part(&part, "test-cube.step", &saved, None);
+    let export = &web["export"];
+    if export["eligible"] == true {
+        let cli = cli.unwrap_or_else(|error| panic!("CLI blocked what the web posted: {error}"));
+        let names: Vec<_> = cli.files.iter().map(|file| file.name.as_str()).collect();
+        let web_names: Vec<_> = web["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| file["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, web_names);
+        for file in &cli.files {
+            let response = request(
+                "GET",
+                &job.path(&format!(
+                    "/posted/{}/{}",
+                    web["postKey"].as_str().unwrap(),
+                    file.name
+                )),
+                "application/json",
+                Vec::new(),
+                None,
+            )
+            .await;
+            let text = response_bytes(response, StatusCode::OK).await;
+            assert_eq!(file.text, String::from_utf8(text).unwrap(), "{}", file.name);
+        }
+    } else {
+        let error = match cli {
+            Ok(_) => panic!("CLI posted what the web blocked: {export}"),
+            Err(error) => error,
+        };
+        let reasons = export["blockedReasons"].as_array().unwrap();
+        assert!(!reasons.is_empty(), "{export}");
+        for reason in reasons {
+            assert!(
+                error.contains(reason.as_str().unwrap()),
+                "CLI error lacks {reason}: {error}"
+            );
+        }
+    }
+    web
+}
+
+#[tokio::test]
+async fn web_and_cli_export_share_one_release_decision() {
+    let job = Job::cube().await;
+    job.plan(1).await;
+    let posted = assert_web_and_cli_release_agree(&job, 1).await;
+    assert_eq!(posted["export"]["eligible"], true, "{}", posted["export"]);
+}

@@ -352,6 +352,7 @@ pub(super) const WALL_FINISH: &[(&str, SettingOverride)] = &[
 pub(super) const FLAT_FINISH: &[(&str, SettingOverride)] = &[
     // Rendered for parallel or zig-zag fills with one-way linking.
     ("boundaryCleanup", STANDARD),
+    ("cutOverHoles", STANDARD),
     (
         "pattern",
         SettingOverride {

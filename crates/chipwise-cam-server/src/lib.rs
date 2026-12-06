@@ -29,6 +29,7 @@ mod plan_cache;
 mod plan_queue;
 mod presentation;
 mod program;
+mod release;
 mod sessions;
 mod setup_context;
 mod simulation;
@@ -63,6 +64,36 @@ impl ApiError {
 
     fn internal_json(error: serde_json::Error) -> Self {
         Self::invalid(error.to_string())
+    }
+
+    /// A job file this build cannot open, with what the reader found.
+    fn job_file(error: chipwise_cam::authoring::JobFileError) -> Self {
+        use chipwise_cam::authoring::JobFileError;
+        let details = match &error {
+            JobFileError::UnsupportedVersion { found, supported } => json!({
+                "code": "unsupported_job_version", "found": found, "supported": supported,
+            }),
+            JobFileError::Malformed(_) => json!({"code": "malformed_job"}),
+        };
+        Self {
+            status: StatusCode::UNPROCESSABLE_ENTITY,
+            message: error.to_string(),
+            details: Some(details),
+        }
+    }
+
+    /// Pinned options the operation's method refuses, one per field.
+    fn options(errors: Vec<chipwise_cam::authoring::OptionError>) -> Self {
+        let message = errors
+            .iter()
+            .map(|error| format!("{}: {}", error.field, error.reason))
+            .collect::<Vec<_>>()
+            .join(" ");
+        Self {
+            status: StatusCode::UNPROCESSABLE_ENTITY,
+            message,
+            details: Some(json!({"code": "invalid_options", "fields": errors})),
+        }
     }
 
     fn internal(error: impl std::fmt::Display) -> Self {
@@ -127,14 +158,20 @@ pub fn read_job_file(part: &Part, bytes: &[u8]) -> Result<Job, String> {
     read_job_with_draft(part, bytes).map(|(job, _)| job)
 }
 
+/// Read a saved workbench draft upload through the versioned job reader.
+fn read_saved_draft(bytes: &[u8]) -> Result<draft::Draft, ApiError> {
+    let file: Value = serde_json::from_slice(bytes).map_err(ApiError::internal_json)?;
+    draft::read_draft(file).map_err(ApiError::job_file)
+}
+
 fn read_job_with_draft(part: &Part, bytes: &[u8]) -> Result<(Job, Option<draft::Draft>), String> {
     let file: Value = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
     if !file["engine"].is_object() {
-        return serde_json::from_value(file)
+        return chipwise_cam::authoring::read_job_value(file)
             .map(|job| (job, None))
             .map_err(|error| error.to_string());
     }
-    let draft: draft::Draft = serde_json::from_value(file).map_err(|error| error.to_string())?;
+    let draft = draft::read_draft(file).map_err(|error| error.to_string())?;
     let limitations = draft.limitations_details();
     if !limitations.is_empty() {
         return Err(limitations
@@ -174,78 +211,41 @@ fn post_job(
     draft: Option<&draft::Draft>,
 ) -> Result<PostResult, ApiError> {
     let job = prepare_job(part, filename, job).map_err(ApiError::invalid)?;
-    // Post what the application plans: roughing is Adaptive Wavefront.
+    // Plan, replay and decide exactly as the workbench does before it posts.
     let planned = Planner::default()
-        .plan_with_final_stock_with_registry(part, job, sessions::application_registry())
+        .plan_preview_with_registry(part, job, sessions::application_registry())
         .map_err(ApiError::invalid)?;
     if !planned.has_toolpaths() {
         return Err(ApiError::invalid(NO_TOOLPATHS));
     }
-    let labels = presentation::DiagnosticLabels::new(draft, Some(&planned));
-    if !planned.export.eligible {
-        let mut blocked = ApiError::invalid("Export is blocked by the plan");
-        blocked.details = Some(json!(
-            planned
-                .export
-                .blocking_reasons
-                .iter()
-                .map(|reason| labels.text(reason))
-                .collect::<Vec<_>>()
-        ));
-        return Err(blocked);
-    }
-    write_posts(part, &planned, &labels).map_err(ApiError::invalid)
-}
-
-fn write_posts(
-    part: &Part,
-    planned: &Planned,
-    labels: &presentation::DiagnosticLabels,
-) -> Result<PostResult, String> {
-    let post = output::lookup(&planned.job.postprocessor)?;
-    let mut result = PostResult {
-        files: Vec::new(),
-        warnings: planned
-            .warnings
-            .iter()
-            .map(|warning| labels.text(warning))
-            .collect(),
-        checks: Vec::new(),
+    let draft = draft.cloned().unwrap_or_else(|| {
+        let mut draft = draft::Draft::new(&planned.job.step.filename, &part.sha256);
+        draft.engine = planned.job.clone();
+        draft
+    });
+    let released = release::release(part, &planned, &draft).map_err(ApiError::invalid)?;
+    let export = &released.response["export"];
+    let strings = |value: &Value| -> Vec<String> {
+        value
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect()
     };
-    let stem = Path::new(&planned.job.step.filename)
-        .file_stem()
-        .and_then(|name| name.to_str())
-        .unwrap_or("part");
-    let stem = output::clean_stem(stem);
-    let options = output::tcp_options(planned, None)?;
-    for setup in planned
-        .programs
-        .iter()
-        .filter(|setup| !setup.toolpaths.is_empty())
-    {
-        let index = output::setup_index(planned, setup);
-        let number = output::program_number(planned.effective_post_options.program_number, index)?;
-        let posted = output::post_setup(
-            part,
-            planned,
-            setup,
-            post.as_ref(),
-            &options,
-            number,
-            labels,
-            &[],
-        )?;
-        let name = output::program_file_name(&stem, post.file_extension(), Some(index));
-        result.files.push(File {
-            name,
-            text: posted.text,
-        });
-        result.warnings.extend(posted.warnings);
-        result
-            .checks
-            .push(json!({"setup":setup.setup, "checks":posted.checks}));
-    }
-    Ok(result)
+    Ok(PostResult {
+        files: released
+            .files
+            .into_iter()
+            .map(|(name, text)| File { name, text })
+            .collect(),
+        warnings: strings(&export["limitations"]),
+        checks: released.response["checks"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default(),
+    })
 }
 
 pub fn post_for_part(part: &Part, filename: &str, job: Job) -> Result<PostResult, String> {

@@ -133,6 +133,7 @@ impl<'a> Floors<'a> {
         tip: f64,
         corner: f64,
         wall: f64,
+        max_opening: f64,
         options: OffsetOptions,
     ) -> Result<Region2, PlanError> {
         let mut region = Region2::from_projected_triangles(
@@ -142,6 +143,9 @@ impl<'a> Floors<'a> {
             options.tolerance_mm,
         )
         .map_err(|error| planar_at(ctx, "selected floor outline", error))?;
+        if max_opening > 0.0 {
+            region = fill_openings_in(ctx, &region, max_opening, options)?;
+        }
 
         // Free edges stay open: only the part that stands above the tip
         // gets a cutter offset. Vertical faces have zero projected area.
@@ -265,6 +269,63 @@ impl<'a> Floors<'a> {
     }
 }
 
+/// Openings in the flat no wider than `max_width` become tool-centre area:
+/// first close any gap or notch the cutter straddles (a hole that breaks into
+/// a slot or the edge), then fill each enclosed opening that disappears when
+/// shrunk by half the limit. Anything standing above the floor is subtracted
+/// after this, so only air below the floor is crossed.
+fn fill_openings_in(
+    ctx: &PatternCtx<'_>,
+    region: &Region2,
+    max_width: f64,
+    options: OffsetOptions,
+) -> Result<Region2, PlanError> {
+    if region.components().is_empty() {
+        return Ok(region.clone());
+    }
+    let radius = ctx.cutter.profile().max_radius().min(max_width / 2.0);
+    let closed = region
+        .offset(radius, options)
+        .and_then(|grown| grown.region.offset(-radius, options))
+        .map_err(|error| planar_at(ctx, "closed floor outline", error))?
+        .region;
+    let closed = combine(ctx, &closed, region, BooleanOp::Union, options)?;
+    let mut filled: Option<Region2> = None;
+    for component in closed.components() {
+        ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+        let outer = Region2::from_contours(vec![component.outer.clone()], options.tolerance_mm)
+            .map_err(|error| planar_at(ctx, "filled floor outline", error))?;
+        filled = Some(match filled {
+            None => outer,
+            Some(acc) => combine(ctx, &acc, &outer, BooleanOp::Union, options)?,
+        });
+    }
+    let Some(mut filled) = filled else {
+        return Ok(closed);
+    };
+    // Openings wider than the limit keep their edges.
+    let openings = combine(ctx, &filled, &closed, BooleanOp::Difference, options)?;
+    for opening in openings.components() {
+        ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+        let contours = std::iter::once(&opening.outer)
+            .chain(&opening.holes)
+            .cloned()
+            .collect();
+        let opening = Region2::from_contours(contours, options.tolerance_mm)
+            .map_err(|error| planar_at(ctx, "floor opening", error))?;
+        let wide = !opening
+            .offset(-(max_width / 2.0 + options.tolerance_mm), options)
+            .map_err(|error| planar_at(ctx, "floor opening width", error))?
+            .region
+            .components()
+            .is_empty();
+        if wide {
+            filled = combine(ctx, &filled, &opening, BooleanOp::Difference, options)?;
+        }
+    }
+    Ok(filled)
+}
+
 fn has_area([a, b, c]: [Point2; 3]) -> bool {
     (b - a).perp_dot(c - a).abs()
         > 64.0 * f64::EPSILON * (b - a).length_squared().max((c - a).length_squared())
@@ -350,7 +411,7 @@ mod tests {
                 .unwrap()
                 .remove(0);
             let region = geometry
-                .region(&ctx, level, axial, 0.5, 0.15, OffsetOptions::default())
+                .region(&ctx, level, axial, 0.5, 0.15, 0.0, OffsetOptions::default())
                 .unwrap();
             assert!(region.signed_clearance(Point2::new(x_boundary - 0.002, 5.0)) > 0.0);
             assert!(region.signed_clearance(Point2::new(x_boundary + 0.002, 5.0)) < 0.0);
@@ -358,6 +419,167 @@ mod tests {
                 region.signed_clearance(Point2::new(0.01, 5.0)) > 0.0,
                 "Free edge stays accessible"
             );
+        }
+    }
+
+    #[test]
+    fn cut_over_holes_fills_openings_but_still_avoids_material_above() {
+        // A 20 mm square flat with a 4 mm square opening in the middle.
+        let ring = vec![
+            Point3::new(0.0, 0.0, 0.0),
+            Point3::new(20.0, 0.0, 0.0),
+            Point3::new(20.0, 20.0, 0.0),
+            Point3::new(0.0, 20.0, 0.0),
+            Point3::new(8.0, 8.0, 0.0),
+            Point3::new(12.0, 8.0, 0.0),
+            Point3::new(12.0, 12.0, 0.0),
+            Point3::new(8.0, 12.0, 0.0),
+        ];
+        let ring_triangles = vec![
+            [0, 1, 5],
+            [0, 5, 4],
+            [1, 2, 6],
+            [1, 6, 5],
+            [2, 3, 7],
+            [2, 7, 6],
+            [3, 0, 4],
+            [3, 4, 7],
+        ];
+        let mesh = |island: bool| {
+            let mut vertices = ring.clone();
+            let mut triangles = ring_triangles.clone();
+            let mut face_of = vec![FaceId(1); triangles.len()];
+            let mut faces = vec![FaceId(1)];
+            if island {
+                // The opening is the foot of a boss whose top stands 5 mm up.
+                vertices.extend([
+                    Point3::new(8.0, 8.0, 5.0),
+                    Point3::new(12.0, 8.0, 5.0),
+                    Point3::new(12.0, 12.0, 5.0),
+                    Point3::new(8.0, 12.0, 5.0),
+                ]);
+                triangles.extend([[8, 9, 10], [8, 10, 11]]);
+                face_of.extend([FaceId(2), FaceId(2)]);
+                faces.push(FaceId(2));
+            }
+            TriMesh::new(
+                vertices,
+                triangles,
+                face_of,
+                faces
+                    .into_iter()
+                    .map(|id| FaceInfo {
+                        id,
+                        hint: SurfaceHint::Freeform,
+                    })
+                    .collect(),
+                Default::default(),
+            )
+            .unwrap()
+        };
+        let frame = Rigid::from_rotation_translation(DQuat::IDENTITY, Point3::ZERO).unwrap();
+        let chart = PlaneChart::new(frame);
+        let cutter = Cutter::new(CutterShape::Flat { diameter: 2.0 }, 3.0).unwrap();
+        let budget = ToleranceBudget::finishing();
+        let ctx = PatternCtx {
+            op: &OpId("test-floor-holes".into()),
+            chart: &chart,
+            region: None,
+            cutter: &cutter,
+            tolerance: &budget,
+            stock: None,
+            depth: 0.0,
+            cancellation: &Default::default(),
+        };
+        let centre = Point2::new(10.0, 10.0);
+        // (boss above the opening, widest opening crossed, centre reachable)
+        for (island, fill, open) in [
+            (false, 0.0, false),
+            (false, 10.0, true),
+            (false, 3.0, false),
+            (true, 10.0, false),
+        ] {
+            let mesh = mesh(island);
+            let geometry = Floors::new(&mesh, frame.inverse());
+            let level = geometry
+                .levels(&ctx, &Target::Faces(vec![FaceId(1)]), None)
+                .unwrap()
+                .remove(0);
+            let region = geometry
+                .region(&ctx, level, 0.0, 0.0, 0.0, fill, OffsetOptions::default())
+                .unwrap();
+            assert_eq!(
+                region.signed_clearance(centre) > 0.0,
+                open,
+                "island {island}, fill {fill}"
+            );
+            assert!(region.signed_clearance(Point2::new(4.0, 10.0)) > 0.0);
+            if open {
+                assert!(region.components().iter().all(|c| c.holes.is_empty()));
+            }
+        }
+    }
+
+    #[test]
+    fn cut_over_holes_bridges_a_notch_the_cutter_straddles() {
+        // A 2 mm slot runs in from the front edge: the 2 mm cutter spans it.
+        let rect = |x0: f64, x1: f64, y0: f64, y1: f64| {
+            [
+                Point3::new(x0, y0, 0.0),
+                Point3::new(x1, y0, 0.0),
+                Point3::new(x1, y1, 0.0),
+                Point3::new(x0, y1, 0.0),
+            ]
+        };
+        let vertices = [
+            rect(0.0, 9.0, 0.0, 20.0),
+            rect(11.0, 20.0, 0.0, 20.0),
+            rect(9.0, 11.0, 10.0, 20.0),
+        ]
+        .concat();
+        let triangles = (0..3u32)
+            .flat_map(|r| [[4 * r, 4 * r + 1, 4 * r + 2], [4 * r, 4 * r + 2, 4 * r + 3]])
+            .collect();
+        let mesh = TriMesh::new(
+            vertices,
+            triangles,
+            vec![FaceId(1); 6],
+            vec![FaceInfo {
+                id: FaceId(1),
+                hint: SurfaceHint::Freeform,
+            }],
+            Default::default(),
+        )
+        .unwrap();
+        let frame = Rigid::from_rotation_translation(DQuat::IDENTITY, Point3::ZERO).unwrap();
+        let chart = PlaneChart::new(frame);
+        let cutter = Cutter::new(CutterShape::Flat { diameter: 2.0 }, 3.0).unwrap();
+        let budget = ToleranceBudget::finishing();
+        let ctx = PatternCtx {
+            op: &OpId("test-floor-notch".into()),
+            chart: &chart,
+            region: None,
+            cutter: &cutter,
+            tolerance: &budget,
+            stock: None,
+            depth: 0.0,
+            cancellation: &Default::default(),
+        };
+        let geometry = Floors::new(&mesh, frame.inverse());
+        for fill in [0.0, 10.0] {
+            let level = geometry
+                .levels(&ctx, &Target::Faces(vec![FaceId(1)]), None)
+                .unwrap()
+                .remove(0);
+            let region = geometry
+                .region(&ctx, level, 0.0, 0.0, 0.0, fill, OffsetOptions::default())
+                .unwrap();
+            assert_eq!(
+                region.signed_clearance(Point2::new(10.0, 5.0)) > 0.0,
+                fill > 0.0
+            );
+            // Closing does not grow the outline past its convex corners.
+            assert!(region.signed_clearance(Point2::new(-0.01, -0.01)) < 0.0);
         }
     }
 }

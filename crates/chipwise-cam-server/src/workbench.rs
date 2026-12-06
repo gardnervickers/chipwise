@@ -168,6 +168,7 @@ workbench_assets!(
     "ui/snaps.js",
     "view/viewport.js",
     "view/volume.js",
+    "view/moves.js",
     "view/paths.js",
     "ui/tree.js",
     "ui/inspector.js",
@@ -738,6 +739,12 @@ fn feed_rows(kind: &str, fields: &mut Vec<Value>) {
 fn with_picker(mut kinds: Value) -> Value {
     for kind in kinds.as_array_mut().into_iter().flatten() {
         let id = kind["id"].as_str().unwrap_or_default().to_owned();
+        // The authored command and method the kind carries out, so the
+        // picker and inspector group kinds by command.
+        if let Some((command, method)) = chipwise_cam::authoring::method_for_client(&id) {
+            kind["command"] = json!(command);
+            kind["method"] = json!(method.id);
+        }
         let Some(info) = picker::picker_info(&id) else {
             continue;
         };
@@ -766,6 +773,27 @@ fn toolpath_stages() -> Value {
         .collect()
 }
 
+/// The nine authored commands and the methods that carry each out.
+fn authored_commands() -> Value {
+    chipwise_cam::authoring::commands()
+        .iter()
+        .map(|command| {
+            json!({
+                "id": command.id,
+                "label": command.label,
+                "search": command.search,
+                "methods": command.methods.iter().map(|method| json!({
+                    "id": method.id,
+                    "label": method.label,
+                    "kind": method.kind,
+                    "search": method.search,
+                    "available": method.available(),
+                })).collect::<Vec<_>>(),
+            })
+        })
+        .collect()
+}
+
 pub(crate) fn manifest() -> &'static Value {
     static MANIFEST: OnceLock<Value> = OnceLock::new();
     MANIFEST.get_or_init(|| {
@@ -774,6 +802,7 @@ pub(crate) fn manifest() -> &'static Value {
             "version": 1,
             "toolpathKinds": with_picker(with_operation_steps(libraries["operationKinds"].clone())),
             "toolpathStages": toolpath_stages(),
+            "commands": authored_commands(),
             "operationRoute": operation_route(),
             "entityKinds": with_steps(entity_kinds()),
             "setupRoute": setup_route(),
@@ -816,6 +845,31 @@ mod tests {
                     kind["id"],
                     field["key"]
                 );
+            }
+        }
+    }
+
+    /// Every listed kind names the command and method it carries out, and
+    /// every available method's kind is in the list.
+    #[test]
+    fn toolpath_kinds_name_their_command_and_method() {
+        let manifest = manifest();
+        let kinds = manifest["toolpathKinds"].as_array().unwrap();
+        for kind in kinds {
+            assert!(kind["command"].is_string(), "{}", kind["id"]);
+            assert!(kind["method"].is_string(), "{}", kind["id"]);
+        }
+        let commands = manifest["commands"].as_array().unwrap();
+        assert_eq!(commands.len(), 9);
+        for command in commands {
+            for method in command["methods"].as_array().unwrap() {
+                if method["available"] != true {
+                    continue;
+                }
+                let kind = kinds.iter().find(|kind| kind["id"] == method["kind"]);
+                let kind = kind.unwrap_or_else(|| panic!("{}", method["kind"]));
+                assert_eq!(kind["command"], command["id"]);
+                assert_eq!(kind["method"], method["id"]);
             }
         }
     }

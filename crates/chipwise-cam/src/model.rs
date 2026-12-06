@@ -577,7 +577,13 @@ pub struct GeometryFrame {
 pub struct Operation {
     pub id: String,
     pub setup: String,
+    /// In-memory dispatch name. Job files from schema version 2 also carry
+    /// the authored command and method, from which it can be derived.
     pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<crate::authoring::CommandId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub method: Option<String>,
     pub name: String,
     pub enabled: bool,
     pub order: Option<u32>,
@@ -598,6 +604,10 @@ pub struct Operation {
     pub legacy_engine: (),
     #[serde(skip_serializing_if = "Option::is_none")]
     pub targets: Option<crate::OperationTargets>,
+    /// Picks kept from a method change that the new method cannot use. They
+    /// wait to be picked again and are never widened to automatic targets.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unresolved_targets: Option<crate::OperationTargets>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub calculated: Option<Value>,
     #[serde(default, skip_serializing_if = "Value::is_null")]
@@ -625,6 +635,8 @@ impl Default for Operation {
             id: String::new(),
             setup: String::new(),
             kind: String::new(),
+            command: None,
+            method: None,
             name: String::new(),
             enabled: true,
             order: None,
@@ -633,6 +645,7 @@ impl Default for Operation {
             overrides: Map::new(),
             legacy_engine: (),
             targets: None,
+            unresolved_targets: None,
             calculated: None,
             params: Value::Null,
             readouts: Value::Null,
@@ -683,6 +696,13 @@ pub enum Coolant {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Job {
+    /// Read as 1 when absent. Always written as the current version.
+    #[serde(
+        default = "crate::authoring::legacy_schema_version",
+        serialize_with = "crate::authoring::serialize_schema_version",
+        deserialize_with = "crate::authoring::deserialize_schema_version"
+    )]
+    pub schema_version: u32,
     pub step: StepReference,
     pub units: String,
     pub material: String,
@@ -729,6 +749,7 @@ pub struct Job {
 impl Default for Job {
     fn default() -> Self {
         Self {
+            schema_version: crate::authoring::SCHEMA_VERSION,
             step: StepReference::default(),
             units: "mm".into(),
             material: DEFAULT_MATERIAL.into(),

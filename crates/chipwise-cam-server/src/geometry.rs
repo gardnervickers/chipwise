@@ -518,7 +518,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .all(|m| m["feed"] == 240.0)
+                .all(|m| m["feed"] == 240.0 && m["move"] == "link")
         );
     }
 
@@ -615,6 +615,9 @@ pub(crate) fn write_built_toolpaths<'a>(
 #[derive(Serialize)]
 struct PlaybackMotion<'a> {
     segments: usize,
+    /// Move type, one of the names in chipwise_sim::playback::MOVE_TYPES.
+    #[serde(rename = "move")]
+    move_type: &'static str,
     feed: Option<f64>,
     tool: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -731,7 +734,7 @@ fn write_display_operation(
         .collect_seq(std::iter::repeat_n(None::<u64>, counts.iter().sum()))?;
     writer.write_all(br#","motions":"#)?;
     serde_json::Serializer::new(&mut *writer).collect_seq(strokes().map(
-        |((curve, _, feed), parts)| {
+        |((curve, kind, feed), parts)| {
             let arc = match curve {
                 Curve3::Arc { center, normal, .. } | Curve3::Helix { center, normal, .. } => {
                     curve.sweep().map(|sweep| PlaybackArc {
@@ -744,6 +747,15 @@ fn write_display_operation(
             };
             PlaybackMotion {
                 segments: parts,
+                move_type: match kind {
+                    MoveKind::Rapid => "rapid",
+                    MoveKind::Lead => "lead",
+                    MoveKind::Plunge => "plunge",
+                    MoveKind::Ramp => "ramp",
+                    MoveKind::Cut => "cut",
+                    MoveKind::Link => "link",
+                    MoveKind::Retract => "retract",
+                },
                 feed: match feed {
                     Feed::PerMinute(value) => Some(*value),
                     _ => None,

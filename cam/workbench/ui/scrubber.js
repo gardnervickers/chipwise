@@ -2,6 +2,9 @@
 // segment (width grows with the square root of its time so short ones stay
 // visible); the amber line is material still to remove.
 import { $, $$, clock, h } from '../format.js';
+import { moveCss, moveLabel } from '../view/moves.js';
+
+const whole = new Intl.NumberFormat('en-US', {maximumFractionDigits:0});
 
 const W = 1000;
 
@@ -94,7 +97,8 @@ export class Scrubber {
     return spans[k].t0 + f*(spans[k].t1-spans[k].t0);
   }
 
-  sync(t, {label, playing}) {
+  sync(t, {label, playing, motion}) {
+    this.showMotion(motion);
     this.t = t;
     const tl = this.timeline;
     const x = this.xAt(t);
@@ -110,5 +114,16 @@ export class Scrubber {
     this.track.setAttribute('aria-valuenow', String(Math.round(x/10)));
     $('#playp', this.bar).setAttribute('d', playing ? 'M4 2.5h3v11H4zM9 2.5h3v11H9z' : 'M4 2.5v11l9-5.5z');
     $('#play', this.bar).setAttribute('aria-label', playing ? 'Pause' : 'Play the job');
+  }
+
+  // The move at the playhead: its type, commanded feed and spindle speed.
+  showMotion(motion) {
+    const box = $('#motion', this.bar);
+    box.hidden = !motion;
+    if (!motion) return;
+    box.style.setProperty('--mc', moveCss(motion.move));
+    $('b', box).textContent = moveLabel(motion.move) || 'Feed';
+    $('#feed', box).textContent = motion.feed > 0 ? `${whole.format(motion.feed)} mm/min` : '';
+    $('#rpm', box).textContent = motion.rpm > 0 ? `${whole.format(motion.rpm)} rpm` : '';
   }
 }

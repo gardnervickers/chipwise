@@ -3,7 +3,7 @@
 // (meshes, segments, volumes) and never what kind of toolpath it draws.
 import * as THREE from 'three';
 import { GLTFLoader } from '../vendor/GLTFLoader.js';
-import { atTime, cutterProfile, jointsAt, poseAt, revolvedSections } from '../sim.js';
+import { atTime, cutterProfile, jointsAt, motionAt, poseAt, revolvedSections } from '../sim.js';
 import { StockVolume } from './volume.js';
 import { PathLayer } from './paths.js';
 
@@ -210,6 +210,7 @@ export class Viewport extends EventTarget {
     this.raycaster.params.Line.threshold = 0;
     this.lastFrame = performance.now();
     this.pose = {tip:[0,0,0], axis:[0,0,1]};
+    this.motion = null;   // the move at the playhead: {move, feed, rpm}
     this.bindInput(cube);
     new ResizeObserver(() => this.resize()).observe(canvas);
     this.resize();
@@ -614,6 +615,7 @@ export class Viewport extends EventTarget {
 
   // t is the setup clock in seconds; op the display op id whose path is in focus.
   setPlayhead(id, t, op) {
+    this.motion = null;
     const s = this.setups.get(id);
     if (!s) return;
     if (id !== this.active) this.activate(id,true);
@@ -625,6 +627,8 @@ export class Viewport extends EventTarget {
     if (s.stale || timeline?.partial && t > timeline.total) this.showTool(null);
     else if (timeline?.count) {
       const head = atTime(timeline,t);
+      // Between moves (a dwell, a tool change) nothing is moving.
+      if (t <= timeline.t1[head.index] + 1e-6) this.motion = motionAt(timeline,head);
       const joints = jointsAt(timeline,head);
       this.pose = poseAt(timeline,joints,'part',head.index);
       const toolIndex = timeline.tool[head.index];

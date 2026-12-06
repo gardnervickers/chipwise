@@ -1,5 +1,5 @@
-// The add-toolpath picker: grouped by the manifest's stages, filtered by
-// what toolpaths are for, with fit counts and experimental marks.
+// The add-toolpath picker: the manifest's commands, each opening to its
+// methods, with search, fit counts and experimental marks.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
@@ -9,11 +9,25 @@ import { adderHtml, adderModel, fitWords, kindCardHtml, opIsExperimental } from 
 const targets = (featureKinds) => ({featureKinds, faces:[], edges:[]});
 const manifest = new Manifest({
   toolpathStages: [{id:'first', label:'Clear stock', note:'run first'}, {id:'second', label:'Holes', note:''}],
+  commands: [
+    {id:'c1', label:'Clear material', search:['rough', 'clear'], methods:[
+      {id:'m1', label:'Clear', kind:'k1', search:['hsm'], available:true},
+      {id:'m2', label:'Clear (new planner)', kind:'k2', search:['wave'], available:true},
+      {id:'m0', label:'Not built', kind:null, search:['nothing'], available:false},
+    ]},
+    {id:'c2', label:'Machine holes', search:['hole', 'drill'], methods:[
+      {id:'m3', label:'Helical bore', kind:'k3', search:['bore', 'helical'], available:true},
+      {id:'m4', label:'Peck drill', kind:'k4', search:['peck', 'deep'], available:true},
+    ]},
+    {id:'c3', label:'Trace', search:['engrave'], methods:[{id:'m5', label:'Planar', kind:null, search:[], available:false}]},
+    {id:'c4', label:'Wrap', search:['wrap'], methods:[{id:'m6', label:'Wrapped', kind:'k6', search:[], available:true}]},
+  ],
   toolpathKinds: [
-    {id:'k1', name:'Clear', schema:{targets:targets(['f1'])}, picker:{stage:'first', summary:'Pockets and bosses.', glyph:'trochoid', maturity:'stable', keywords:'rough hsm'}},
-    {id:'k2', name:'Clear (new)', schema:{targets:targets(['f1'])}, picker:{stage:'first', name:'Clear (new planner)', summary:'Same jobs.', glyph:'trochoid', maturity:'experimental'}},
-    {id:'k3', name:'Bore', schema:{targets:targets(['f2'])}, picker:{stage:'second', summary:'Holes bigger than the tool.', goodFor:'Large holes', glyph:'helix', maturity:'stable'}},
-    {id:'k4', name:'Odd one', schema:{targets:targets([])}},
+    {id:'k1', name:'Clear', command:'c1', method:'m1', schema:{targets:targets(['f1'])}, picker:{stage:'first', summary:'Pockets and bosses.', glyph:'trochoid', maturity:'stable', keywords:'rough hsm'}},
+    {id:'k2', name:'Clear (new)', command:'c1', method:'m2', schema:{targets:targets(['f1'])}, picker:{stage:'first', name:'Clear (new planner)', summary:'Same jobs.', glyph:'trochoid', maturity:'experimental'}},
+    {id:'k3', name:'Bore', command:'c2', method:'m3', schema:{targets:targets(['f2'])}, picker:{stage:'second', summary:'Holes bigger than the tool.', goodFor:'Large holes', glyph:'helix', maturity:'stable'}},
+    {id:'k4', name:'Peck', command:'c2', method:'m4', schema:{targets:targets([])}, picker:{stage:'second', summary:'Deep holes.', glyph:'drill', maturity:'stable'}},
+    {id:'k6', name:'Wrapped', command:'c4', method:'m6', schema:{targets:targets([]), app_supported:[{chart:'cylinder', axis:'fixed', machine:'xyza-table'}]}, picker:{stage:'second', summary:'On a cylinder.', glyph:'wrap', maturity:'stable'}},
   ],
   featureKinds: [
     {id:'f1', label:'Pocket', plural:'pockets', dimensions:'{depth} deep', address:'features', generic:false},
@@ -26,36 +40,56 @@ const features = [
   {id:'p1', kind:'f1', faces:['a'], depth:5}, {id:'p2', kind:'f1', faces:['b'], depth:5},
   {id:'h1', kind:'f2', faces:['c'], dia:6},
 ];
+const model = (args = {}) => adderModel({manifest, job, setup, features, ...args});
+const listed = (args) => model(args).commands.map((c) => [c.command.id, c.shown.map((r) => r.kind.id)]);
 
-test('kinds group by stage in manifest order, unknown stages last', () => {
-  const {groups} = adderModel({manifest, job, setup, features});
-  assert.deepEqual(groups.map((g) => [g.stage.label, g.rows.map((r) => r.kind.id)]),
-    [['Clear stock', ['k1', 'k2']], ['Holes', ['k3']], ['Other', ['k4']]]);
+test('the picker lists the commands, each adding the method that fits the most', () => {
+  const {commands} = model();
+  // A command with no method that has a planner is left out; one this
+  // machine can't run stays, off, saying why.
+  assert.deepEqual(commands.map((c) => c.command.id), ['c1', 'c2', 'c4']);
+  assert.deepEqual(commands.map((c) => c.best.kind.id), ['k1', 'k3', 'k6']);
+  assert.deepEqual(commands.map((c) => c.shown.length), [0, 0, 0]);
+  assert.equal(commands[2].best.available, false);
+  assert.match(adderHtml({manifest, job, setup, features}), /data-add-kind="k6" disabled title="Needs a 4-axis machine."/);
+  // A method with no planner is never a row.
+  assert.deepEqual(commands[0].rows.map((r) => r.kind.id), ['k1', 'k2']);
 });
 
 test('fit counts come from the features nothing cuts yet', () => {
-  const {fits} = adderModel({manifest, job, setup, features});
+  const {fits} = model();
   assert.equal(fitWords(manifest, fits.get('k1')), '2 pockets');
   assert.equal(fitWords(manifest, fits.get('k3')), '1 hole');
   const cut = {setups:[{id:'s1', ops:[{id:'o', kind:'k1', targets:{features:['p1']}}]}]};
   assert.equal(fitWords(manifest, adderModel({manifest, job:cut, setup:cut.setups[0], features}).fits.get('k1')), '1 pocket');
 });
 
-test('the filter matches what a toolpath is for, and views narrow the list', () => {
-  const ids = (args) => adderModel({manifest, job, setup, features, ...args}).groups.flatMap((g) => g.rows.map((r) => r.kind.id));
-  assert.deepEqual(ids({filter:'hsm'}), ['k1']);
-  assert.deepEqual(ids({filter:'bigger than'}), ['k3']);
-  assert.deepEqual(ids({view:'fits'}), ['k1', 'k2', 'k3']);
-  assert.deepEqual(ids({lab:false}), ['k1', 'k3', 'k4']);
-  assert.equal(adderModel({manifest, job, setup, features, lab:false}).hiddenLab, 1);
+test('a search names a command, or opens the methods it names under their command', () => {
+  assert.deepEqual(listed({filter:'rough'}), [['c1', []]]);
+  assert.deepEqual(listed({filter:'peck'}), [['c2', ['k4']]]);
+  assert.deepEqual(listed({filter:'peck drill'}), [['c2', ['k4']]]);
+  assert.deepEqual(listed({filter:'bigger than'}), [['c2', ['k3']]]);
+  assert.deepEqual(listed({filter:'nothing'}), []);
+  assert.deepEqual(listed({view:'fits'}).map(([id]) => id), ['c1', 'c2']);
+  assert.deepEqual(model({lab:false}).commands[0].rows.map((r) => r.kind.id), ['k1']);
+  assert.equal(model({lab:false}).hiddenLab, 1);
 });
 
-test('experimental toolpaths carry the mark in the list and on their card', () => {
-  const html = adderHtml({manifest, job, setup, features});
-  assert.match(html, /kindrow exp" data-kind-card="k2"/);
+test('an opened command, or the one a toolpath being changed belongs to, shows its methods', () => {
+  assert.deepEqual(listed({open:new Set(['c2'])}), [['c1', []], ['c2', ['k3', 'k4']], ['c4', []]]);
+  assert.deepEqual(listed({current:'k2'}), [['c1', ['k1', 'k2']], ['c2', []], ['c4', []]]);
+  const html = adderHtml({manifest, job, setup, features, current:'k2'});
+  assert.match(html, /kindrow method exp current" data-kind-card="k2"/);
+  assert.doesNotMatch(html, /data-add-fits/);
+});
+
+test('experimental methods carry the mark in the list and on their card', () => {
+  const html = adderHtml({manifest, job, setup, features, open:new Set(['c1'])});
+  assert.match(html, /kindrow method exp" data-kind-card="k2"/);
   assert.equal((html.match(/class="labmark"/g) ?? []).length, 1);
   assert.match(html, /Clear \(new planner\)/);
-  assert.match(html, /data-add-fits="p1 p2"/);
+  assert.match(html, /<b>Clear material<\/b><small>Clear · Clear \(new planner\)<\/small>/);
+  assert.match(html, /data-add-kind="k1" data-add-fits="p1 p2"/);
   assert.match(kindCardHtml(manifest, manifest.kind('k2')), /may change between builds/);
   assert.doesNotMatch(kindCardHtml(manifest, manifest.kind('k3'), [features[2]]), /may change between builds/);
 });

@@ -3,6 +3,8 @@
 
 #[path = "api/adaptive_wavefront.rs"]
 mod adaptive_wavefront;
+#[path = "api/authoring.rs"]
+mod authoring;
 #[path = "api/common.rs"]
 mod common;
 #[path = "api/coolant.rs"]

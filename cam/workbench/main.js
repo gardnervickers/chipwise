@@ -567,7 +567,8 @@ function seek(t, keep = false, follow = true) {
   const op = S.doc?.ops.get(S.current);
   const waiting = at?.span.pending ? at.span : tl.fence != null && S.t >= tl.limit - 1e-3 ? tl.spans.find((s) => s.pending) : null;
   const next = waiting && S.doc?.ops.get(waiting.op);
-  scrubber.sync(S.t, {label:next ? `Making ${next.n} · ${next.name}…` : op ? `${op.n} · ${op.name}` : '', playing:S.playing});
+  scrubber.sync(S.t, {label:next ? `Making ${next.n} · ${next.name}…` : op ? `${op.n} · ${op.name}` : '', playing:S.playing,
+    motion:at && !waiting ? viewport.motion : null});
   if (S.current !== previous) {
     const selectedIsOp = !S.selected || S.doc?.ops.has(S.selected);
     const moves = follow && selectedIsOp && S.selected && S.selected !== S.current;
@@ -741,6 +742,7 @@ function openAdder(setupId, switching = null) {
   S.adding = setupId;
   S.switching = switching;
   S.addFilter = '';
+  S.addOpen = new Set();
   S.selected = `add:${setupId}`;
   showSetup(setupId);
   renderTree();
@@ -773,7 +775,7 @@ function saveAddView() {
 function adderArgs(setup) {
   const switching = S.switching && S.doc.ops.get(S.switching);
   return {manifest:S.manifest, job:S.job, setup, features:S.features.get(setup.id), filter:S.addFilter, view:S.addView, lab:S.addLab,
-    current:switching ? kindChoice(S.manifest, switching) : null};
+    open:S.addOpen ?? new Set(), current:switching ? kindChoice(S.manifest, switching) : null};
 }
 
 // The card beside the pane for the toolpath row under the pointer or focus.
@@ -917,6 +919,16 @@ $('#rbody').addEventListener('click', (e) => {
   const view = e.target.closest('[data-add-view]');
   if (view) { S.addView = view.dataset.addView; saveAddView(); renderAdder(); return; }
   if (e.target.closest('[data-add-lab]')) { S.addLab = !S.addLab; saveAddView(); renderAdder(); return; }
+  // A command opens to its methods, or closes again.
+  const expand = e.target.closest('[data-add-expand]');
+  if (expand) {
+    const id = expand.dataset.addExpand;
+    S.addOpen = new Set(S.addOpen);
+    if (!S.addOpen.delete(id)) S.addOpen.add(id);
+    renderAdder();
+    $(`#rbody [data-add-expand="${CSS.escape(id)}"]`)?.focus({preventScroll:true});
+    return;
+  }
   const b = e.target.closest('[data-add-kind]');
   if (!b || b.disabled) return;
   hideKindCard();

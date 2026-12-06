@@ -8,7 +8,7 @@ use chipwise_tools::{LinearAxis, Machine, RotarySide};
 use serde::Serialize;
 
 use crate::{
-    motion::{JointMove, MotionProgram, MoveKind},
+    motion::{Feed, JointMove, MotionProgram, MoveKind, MoveSemantic},
     tool::Tool,
 };
 
@@ -111,6 +111,16 @@ pub struct Segments {
     op: Vec<i64>,
     tool: Vec<i64>,
     line: Vec<usize>,
+    /// Index into [MOVE_TYPES], or -1 where the move carries no type.
+    #[serde(rename = "move")]
+    move_type: Vec<i8>,
+    /// Names of the `move` codes, in code order.
+    moves: [&'static str; MOVE_TYPES.len()],
+    /// Commanded feed in mm/min (per-revolution feeds times the spindle
+    /// speed); 0 for rapids and feeds the playback cannot express per minute.
+    feed: Vec<f64>,
+    /// Programmed spindle speed in rpm; 0 when the spindle has none.
+    rpm: Vec<f64>,
     from: Vec<f64>,
     to: Vec<f64>,
     arc: Arcs,
@@ -169,6 +179,41 @@ pub fn bind_tools(
     Ok(tools.into_values().collect())
 }
 
+/// Move type names in the order of their `move` codes.
+pub const MOVE_TYPES: [&str; 7] = ["rapid", "lead", "plunge", "ramp", "cut", "link", "retract"];
+
+fn move_code(motion: &JointMove) -> i8 {
+    let semantic = match (motion.semantic, motion.kind) {
+        (Some(semantic), _) => semantic,
+        (None, MoveKind::Rapid) => MoveSemantic::Rapid,
+        (None, _) => return -1,
+    };
+    match semantic {
+        MoveSemantic::Rapid => 0,
+        MoveSemantic::Lead => 1,
+        MoveSemantic::Plunge => 2,
+        MoveSemantic::Ramp => 3,
+        MoveSemantic::Cut => 4,
+        MoveSemantic::Link => 5,
+        MoveSemantic::Retract => 6,
+    }
+}
+
+/// Commanded feed of one move in mm/min, rounded to 0.1.
+fn feed_per_minute(motion: &JointMove) -> f64 {
+    let rpm = motion.spindle_rpm.unwrap_or(0.);
+    let feed = match (motion.kind, motion.feed) {
+        (MoveKind::Rapid, _) | (_, None | Some(Feed::InverseTime(_))) => 0.,
+        (_, Some(Feed::PerMin(feed))) => feed,
+        (_, Some(Feed::PerRev(feed))) => feed * rpm,
+    };
+    if feed.is_finite() {
+        (feed * 10.).round() / 10.
+    } else {
+        0.
+    }
+}
+
 pub fn segments(moves: &[JointMove], joints: &[JointName]) -> Segments {
     let count = moves.len();
     let mut out = Segments {
@@ -180,6 +225,10 @@ pub fn segments(moves: &[JointMove], joints: &[JointName]) -> Segments {
         op: Vec::with_capacity(count),
         tool: Vec::with_capacity(count),
         line: Vec::with_capacity(count),
+        move_type: Vec::with_capacity(count),
+        moves: MOVE_TYPES,
+        feed: Vec::with_capacity(count),
+        rpm: Vec::with_capacity(count),
         from: Vec::with_capacity(count * joints.len()),
         to: Vec::with_capacity(count * joints.len()),
         arc: Arcs::default(),
@@ -214,6 +263,14 @@ pub fn segments(moves: &[JointMove], joints: &[JointName]) -> Segments {
         out.op.push(motion.op.map_or(-1, |op| op as i64));
         out.tool.push(motion.tool.map_or(-1, |tool| tool as i64));
         out.line.push(motion.line);
+        out.move_type.push(move_code(motion));
+        out.feed.push(feed_per_minute(motion));
+        out.rpm.push(
+            motion
+                .spindle_rpm
+                .filter(|rpm| rpm.is_finite())
+                .map_or(0., f64::round),
+        );
         out.from
             .extend(joints.iter().map(|joint| motion.from[joint.index()]));
         out.to
