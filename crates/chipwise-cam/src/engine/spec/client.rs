@@ -15,6 +15,11 @@ const PANEL: SettingOverride = SettingOverride {
     ..SettingOverride::EMPTY
 };
 
+const HIDDEN: SettingOverride = SettingOverride {
+    tier: Some(Tier::Hidden),
+    ..SettingOverride::EMPTY
+};
+
 // Order the fixed inspector slots independently of the engine catalog.
 pub(super) const COMMON: &[&Setting] = &[
     &SPINDLE_RPM,
@@ -61,6 +66,19 @@ pub(super) const ROUGHING_FIELDS: &[&Setting] = &[
     &RAMP_ANGLE,
     &TOOL,
 ];
+// Front Adaptive and Classic Adaptive are roughing with the strategy fixed,
+// so the strategy is not one of their settings.
+pub(super) const FIXED_ROUGHING_FIELDS: &[&Setting] = &[
+    &ENGAGEMENT,
+    &STEPDOWN,
+    &STEPOVER,
+    &CUT_DIRECTION,
+    &LEAVE_WALLS,
+    &LEAVE_FLOORS,
+    &RAMP_ANGLE,
+    &TOOL,
+];
+pub(super) const FIXED_STRATEGY: &[(&str, SettingOverride)] = &[("strategy", HIDDEN)];
 pub(super) const POCKET_FIELDS: &[&Setting] = &[
     &ENGAGEMENT,
     &STEPDOWN,

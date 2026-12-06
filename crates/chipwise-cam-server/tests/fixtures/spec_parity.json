@@ -2394,6 +2394,12 @@
       "supported": false,
       "params": {}
     },
+    "adaptive_classic": {
+      "native": "roughing",
+      "display": "rough3d",
+      "supported": false,
+      "params": {}
+    },
     "adaptive_experimental": {
       "native": "roughing",
       "display": "rough3d",
@@ -5293,7 +5299,7 @@
     },
     {
       "id": "adaptive_experimental",
-      "name": "Adaptive (new, experimental)",
+      "name": "Front Adaptive",
       "nativeKind": "roughing",
       "editableParams": [
         "rpm",
@@ -5317,6 +5323,35 @@
         "kind": "rough3d",
         "params": {
           "strategy": "adaptive_experimental"
+        }
+      }
+    },
+    {
+      "id": "adaptive_classic",
+      "name": "Classic Adaptive",
+      "nativeKind": "roughing",
+      "editableParams": [
+        "rpm",
+        "feed",
+        "stickout",
+        "toolId",
+        "plunge",
+        "stepdown",
+        "stepover",
+        "floorZ",
+        "leaveWalls",
+        "leaveFloors",
+        "radialEngagementPct",
+        "strategy",
+        "cutDirection",
+        "rampAngle",
+        "clearance",
+        "heights"
+      ],
+      "create": {
+        "kind": "rough3d",
+        "params": {
+          "strategy": "adaptive_classic"
         }
       }
     },

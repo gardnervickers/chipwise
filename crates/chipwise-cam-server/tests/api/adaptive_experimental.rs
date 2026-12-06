@@ -5,9 +5,22 @@ use crate::common::*;
 #[tokio::test]
 async fn experimental_adaptive_is_preview_only() {
     let manifest = get("/api/manifest").await;
-    let strategy = manifest["toolpathKinds"]
-        .as_array()
-        .unwrap()
+    let kinds = manifest["toolpathKinds"].as_array().unwrap();
+    // Front Adaptive and Classic Adaptive are toolpaths of their own, not
+    // choices inside 3D roughing's strategy.
+    for id in [adaptive::EXPERIMENTAL, adaptive::CLASSIC] {
+        let kind = kinds
+            .iter()
+            .find(|kind| kind["id"] == id)
+            .unwrap_or_else(|| panic!("{id} is not a toolpath kind"));
+        // Their strategy is fixed, so it is not a setting they show.
+        for field in kind["schema"]["fields"].as_array().unwrap() {
+            if field["key"] == "strategy" {
+                assert_eq!(field["tier"], "hidden", "{field}");
+            }
+        }
+    }
+    let strategy = kinds
         .iter()
         .find(|kind| kind["id"] == "rough3d")
         .unwrap()["schema"]["fields"]
@@ -18,12 +31,9 @@ async fn experimental_adaptive_is_preview_only() {
         .expect("roughing strategy field");
     assert_eq!(strategy["editable"], true);
     assert!(
-        strategy["choices"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|choice| choice["value"] == adaptive::EXPERIMENTAL
-                && choice["label"] == adaptive::EXPERIMENTAL_LABEL),
+        !strategy["choices"].as_array().unwrap().iter().any(|choice| {
+            choice["value"] == adaptive::EXPERIMENTAL || choice["value"] == adaptive::CLASSIC
+        }),
         "{strategy}"
     );
 

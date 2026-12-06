@@ -222,8 +222,10 @@ mod tests {
     }
 
     #[test]
-    fn the_experimental_adaptive_is_marked_experimental() {
-        let info = picker_info(adaptive::EXPERIMENTAL).unwrap();
-        assert_eq!(info.maturity, Maturity::Experimental);
+    fn the_experimental_adaptives_are_marked_experimental() {
+        for kind in [adaptive::EXPERIMENTAL, adaptive::CLASSIC] {
+            let info = picker_info(kind).unwrap();
+            assert_eq!(info.maturity, Maturity::Experimental);
+        }
     }
 }

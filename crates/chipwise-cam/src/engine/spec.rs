@@ -647,8 +647,8 @@ static SPECS: &[StrategySpec] = &[
             ClientKind::choice(
                 adaptive::EXPERIMENTAL,
                 adaptive::EXPERIMENTAL_LABEL,
-                client::ROUGHING_FIELDS,
-                &[],
+                client::FIXED_ROUGHING_FIELDS,
+                client::FIXED_STRATEGY,
             )
             .creating(ClientCreate {
                 kind: "rough3d",
@@ -660,8 +660,8 @@ static SPECS: &[StrategySpec] = &[
             ClientKind::choice(
                 adaptive::CLASSIC,
                 adaptive::CLASSIC_LABEL,
-                client::ROUGHING_FIELDS,
-                &[],
+                client::FIXED_ROUGHING_FIELDS,
+                client::FIXED_STRATEGY,
             )
             .creating(ClientCreate {
                 kind: "rough3d",
