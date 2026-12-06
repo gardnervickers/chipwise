@@ -38,6 +38,17 @@ mod bore_stock;
 mod efficiency;
 mod oracles;
 
+/// The built-in strategies with this old roughing planner, which the app no
+/// longer registers. These tests cover it until it is removed.
+pub(super) fn old_registry() -> &'static NextRegistry {
+    static REGISTRY: std::sync::OnceLock<NextRegistry> = std::sync::OnceLock::new();
+    REGISTRY.get_or_init(|| {
+        let mut registry = NextRegistry::with_builtin_strategies();
+        registry.register("roughing", super::Planner::default());
+        registry
+    })
+}
+
 const REPLAY_SPACING: f64 = 0.25;
 
 struct ParameterFixture {
@@ -385,7 +396,7 @@ fn roughing_mold_stock_commit() {
     let part = analyse_step(include_bytes!("../../../../../cam/samples/mold.step")).unwrap();
     let (job, id) = sample_job("mold", &part);
     let planned = Planner::default()
-        .plan_with_final_stock(&part, job)
+        .plan_with_final_stock_with_registry(&part, job, old_registry())
         .unwrap();
     let stock = planned.committed_stock().expect("mold roughing committed");
     let record = stock.last_commit().unwrap();
@@ -407,10 +418,10 @@ fn roughing_mold_bytes_by_thread_count() {
         let sample = "mold";
         let part = analyse_step(include_bytes!("../../../../../cam/samples/mold.step")).unwrap();
         let (job, id) = sample_job(sample, &part);
-        let planned = Planner::default().plan_preview(&part, job).unwrap();
-        let path = NextRegistry::production()
-            .plan_operation(&planned, &id)
+        let planned = Planner::default()
+            .plan_preview_with_registry(&part, job, old_registry())
             .unwrap();
+        let path = old_registry().plan_operation(&planned, &id).unwrap();
         let operation = planned
             .job
             .operations
@@ -472,7 +483,11 @@ fn check_sample(sample: &str, step: &[u8], limit_s: f64, fit_trial: bool) {
     let mut reference_digest = None;
     let (planned, timings) = cold_plan_trials(
         &format!("WP-22 {sample}:"),
-        || Planner::default().plan_preview(&part, job.clone()).unwrap(),
+        || {
+            Planner::default()
+                .plan_preview_with_registry(&part, job.clone(), old_registry())
+                .unwrap()
+        },
         |planned| {
             let digest = Sha256::digest(serde_json::to_vec(planned).unwrap());
             assert_eq!(
@@ -517,7 +532,7 @@ fn check_sample(sample: &str, step: &[u8], limit_s: f64, fit_trial: bool) {
         .unwrap();
         panic!("{sample} {stage}: {message}");
     };
-    let raw = NextRegistry::production()
+    let raw = old_registry()
         .plan_operation(&planned, &id)
         .unwrap_or_else(|error| record_failure("planning", error.to_string()));
     assert!(
@@ -1070,8 +1085,10 @@ fn adaptive_clears_only_a_picked_pocket() {
     for op in &mut job.operations {
         op.enabled = op.id == id;
     }
-    let planned = Planner::default().plan_preview(&part, job).unwrap();
-    let path = NextRegistry::production()
+    let planned = Planner::default()
+        .plan_preview_with_registry(&part, job, old_registry())
+        .unwrap();
+    let path = old_registry()
         .plan_operation(&planned, &id)
         .unwrap_or_else(|error| panic!("{error}"));
     let cuts: Vec<_> = oracles::moves(path)

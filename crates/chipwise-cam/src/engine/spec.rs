@@ -5,8 +5,8 @@ use chipwise_contact::ContactBackend;
 
 use super::{
     NextPlanError, NextPlanner, PlannedOperation, chamfer, contour, facing, holes, next_floor,
-    next_slot, next_surface, next_swarf, next_wall, rest, rotary_finish, rotary_rough, roughing,
-    trace, wrapped_pocket, wrapped_trace,
+    next_slot, next_surface, next_swarf, next_wall, rest, rotary_finish, rotary_rough, trace,
+    wrapped_pocket, wrapped_trace,
 };
 use crate::chain::{PlanInput, plan_roughing};
 
@@ -634,59 +634,39 @@ static SPECS: &[StrategySpec] = &[
         )
     },
     StrategySpec {
+        // Adaptive Wavefront is the one roughing toolpath. The roughing
+        // toolpaths of earlier builds load as it.
         client_kinds: &[
             ClientKind::choice(
-                "rough3d",
-                "3D roughing",
+                adaptive::KIND,
+                adaptive::LABEL,
                 client::ROUGHING_FIELDS,
-                client::ROUGH3D_STRATEGY,
+                &[],
             )
-            .with_display(ClientDisplay::named("3D roughing")),
-            ClientKind::choice(
-                "adaptive",
-                "Adaptive pocket",
-                client::ADAPTIVE_FIELDS,
-                client::ADAPTIVE_STRATEGY,
-            ),
-            // Wavefront Adaptive is a toolpath of its own: roughing with its
-            // strategy fixed and not shown. Like 3D roughing it cuts the
-            // whole stock until something is picked.
-            ClientKind::choice(
-                adaptive::EXPERIMENTAL,
-                adaptive::EXPERIMENTAL_LABEL,
-                client::FIXED_ROUGHING_FIELDS,
-                client::FIXED_STRATEGY,
-            )
-            .with_display(ClientDisplay::named(adaptive::EXPERIMENTAL_LABEL)),
-            // FreeCAD's adaptive, ported: the benchmark the new one is
-            // judged against, offered beside it so both can be tried on the
-            // same part.
-            ClientKind::choice(
-                adaptive::CLASSIC,
-                adaptive::CLASSIC_LABEL,
-                client::FIXED_ROUGHING_FIELDS,
-                client::FIXED_STRATEGY,
-            )
-            .with_display(ClientDisplay::named(adaptive::CLASSIC_LABEL)),
-            ClientKind::choice("pocket", "Pocket", client::POCKET_FIELDS, &[]),
+            .with_display(ClientDisplay::named(adaptive::LABEL)),
+            ClientKind::alias("rough3d"),
+            ClientKind::alias("adaptive_experimental"),
+            ClientKind::alias("adaptive_classic"),
+            ClientKind::alias("pocket"),
             ClientKind::alias("pocket_roughing"),
         ],
         inspector_fields: client::ROUGHING_FIELDS,
         overrides: client::ROUGHING,
+        // Adaptive Wavefront roughs along the setup's tool axis only; it
+        // refuses an indexed orientation, so the app does not offer one.
+        app_supported: capabilities::SETUP_FIXED,
         chain: Chain::Custom(plan_roughing),
         coolant: CoolantLookup::ParamsFirst,
         targets: targets::ROUGHING_TARGETS,
         cutting: cutting::ROUGHING,
         naming: naming::ROUGHING,
-        display: DisplaySpec::params(CalculatedParams::Roughing),
         template: Some(TemplateSpec::ROUGHING_FLOOR),
         ..StrategySpec::new(
-            ui_kinds!("3D roughing", Roughing, targets::ROUGHING),
+            ui_kinds!("Adaptive Wavefront", Roughing, targets::ROUGHING),
             fields!(
                 COMMON_CUT,
                 TOOL_PLUNGE,
-                // Read by Wavefront and Classic Adaptive, whose helix and
-                // ramp entries are fed at it.
+                // Adaptive Wavefront feeds its helix and ramp entries at it.
                 &[&RAMP],
                 &[
                     &STEPDOWN,
@@ -702,7 +682,8 @@ static SPECS: &[StrategySpec] = &[
                 CLEARANCE_LAST,
             ),
             capabilities::ADAPTIVE,
-            || Box::new(roughing::Planner::default()),
+            // The application registers Adaptive Wavefront for roughing.
+            || Box::new(adaptive::Unavailable),
         )
     },
     StrategySpec {
@@ -1473,7 +1454,7 @@ mod tests {
             ("rest_rough", type_name::<rest::RestPlanner>()),
             ("rotary_finish", type_name::<rotary_finish::Planner>()),
             ("rotary_rough", type_name::<rotary_rough::Planner>()),
-            ("roughing", type_name::<roughing::Planner>()),
+            ("roughing", type_name::<adaptive::Unavailable>()),
             (
                 "scallop_finish",
                 type_name::<next_surface::FinishingPlanner>(),

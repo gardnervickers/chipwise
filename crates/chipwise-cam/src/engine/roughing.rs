@@ -71,6 +71,8 @@ pub fn picked_scope(input: &NextPlanInput<'_>, region: Option<&Region2>) -> Resu
     Ok(())
 }
 
+/// The roughing planner before Adaptive Wavefront. The app no longer plans
+/// with it; it is kept, with its tests, until the old kernel is removed.
 #[derive(Default)]
 pub(super) struct Planner {
     #[cfg(test)]
@@ -345,7 +347,7 @@ mod parameter_tests {
 
     use super::{
         CUT_DIRECTION, ENGAGEMENT, FLOOR_Z, LEAVE_FLOORS, LEAVE_WALLS, SPINDLE_RPM, STEPDOWN,
-        STEPOVER, STRATEGY, parameter,
+        STEPOVER, parameter,
     };
 
     #[test]
@@ -393,10 +395,6 @@ mod parameter_tests {
             .find(|op| op.id == pocket)
             .unwrap();
         assert_eq!(operation.kind, "roughing");
-        assert_eq!(
-            STRATEGY.decode(STRATEGY.get_resolved(&operation.params)),
-            Some("pocket")
-        );
         assert!(
             SPINDLE_RPM
                 .decode(parameter(operation, &SPINDLE_RPM))

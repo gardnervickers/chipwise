@@ -90,8 +90,8 @@ test('experimental methods carry the mark in the list and on their card', () => 
   assert.match(html, /Clear \(new planner\)/);
   assert.match(html, /<b>Clear material<\/b><small>Clear · Clear \(new planner\)<\/small>/);
   assert.match(html, /data-add-kind="k1" data-add-fits="p1 p2"/);
-  assert.match(kindCardHtml(manifest, manifest.kind('k2')), /posting is blocked/);
-  assert.doesNotMatch(kindCardHtml(manifest, manifest.kind('k3'), [features[2]]), /posting is blocked/);
+  assert.match(kindCardHtml(manifest, manifest.kind('k2')), /may change between builds/);
+  assert.doesNotMatch(kindCardHtml(manifest, manifest.kind('k3'), [features[2]]), /may change between builds/);
 });
 
 test('a fit chip leads with the feature kind fewest toolpaths cut', () => {

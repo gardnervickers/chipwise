@@ -12,7 +12,7 @@
   {"file": "crates/chipwise-cam-server/src/draft.rs", "literal": "start_point", "count": 1, "reason": "Convert a saved XY profile start from text into the native point."},
   {"file": "crates/chipwise-cam-server/src/draft.rs", "literal": "stepdown", "count": 3, "reason": "Select and report the flat-finish stepdown limit during edit validation."},
   {"file": "crates/chipwise-cam-server/src/draft.rs", "literal": "stepover", "count": 3, "reason": "Select and validate the tool-dependent flat-finish stepover limit."},
-  {"file": "crates/chipwise-cam-server/src/draft.rs", "literal": "strategy", "count": 2, "reason": "Seed the new pocket operation strategy and translate the zigzag value for the planner."},
+  {"file": "crates/chipwise-cam-server/src/draft.rs", "literal": "strategy", "count": 1, "reason": "Translate a saved zigzag value for the planner."},
   {"file": "crates/chipwise-cam-server/src/draft.rs", "literal": "tool", "count": 8, "reason": "Route tool edits and resolve, clear, or apply the native tool override."},
   {"file": "crates/chipwise-cam-server/src/draft.rs", "literal": "toolId", "count": 5, "reason": "Read and reset the workbench tool selection, including for flat-finish validation."}
 ]

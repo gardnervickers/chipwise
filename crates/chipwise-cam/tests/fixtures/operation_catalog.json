@@ -28,7 +28,7 @@
   },
   {
     "id": "roughing",
-    "display_name": "3D roughing",
+    "display_name": "Adaptive Wavefront",
     "editable_params": [
       "spindle_rpm",
       "feed_mm_min",

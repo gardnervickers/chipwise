@@ -250,11 +250,14 @@ pub(crate) fn keep_out_meshes(
     setup: &Value,
     operation: &str,
 ) -> Result<Vec<ResolvedFixture>, String> {
-    collect_fixture_meshes(setup, |item| {
-        item["source"] == "job"
-            && item["kind"] != "vise"
-            && crate::fixtures::applies_to(item, operation)
-    })
+    collect_fixture_meshes(setup, |item| is_keep_out(item, operation))
+}
+
+/// Whether a setup fixture is an authored keep-out that applies to `operation`.
+pub(crate) fn is_keep_out(item: &Value, operation: &str) -> bool {
+    item["source"] == "job"
+        && item["kind"] != "vise"
+        && crate::fixtures::applies_to(item, operation)
 }
 
 pub(crate) fn collect_fixture_meshes(

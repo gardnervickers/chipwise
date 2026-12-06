@@ -58,20 +58,6 @@ fn target_strategy(kind: &str) -> Option<&'static StrategySpec> {
         .filter(|strategy| strategy.targets.supports_selection())
 }
 
-pub(crate) fn roughing_alias(kind: &str, overrides: &mut Map<String, Value>) {
-    // These create aliases supply a cutting method, while all three resolve
-    // targets through the same roughing strategy.
-    let strategy = match kind {
-        "adaptive" => "adaptive",
-        "pocket" | "pocket_roughing" => "pocket",
-        other => match spec::adaptive::kind_strategy(other) {
-            Some(strategy) => strategy,
-            None => return,
-        },
-    };
-    overrides.entry("strategy").or_insert(json!(strategy));
-}
-
 impl Job {
     /// Create an operation for a selected setup. Geometry and calculated values
     /// are resolved from the current part the next time the job is planned.
@@ -91,7 +77,6 @@ impl Job {
         if !self.setups.iter().any(|candidate| candidate.id == setup) {
             return Err(format!("unknown setup {setup}"));
         }
-        roughing_alias(kind, &mut overrides);
         // The create alias supplies a cutting method for the shared hole planner.
         if kind == "bore" {
             overrides.entry("hole_method").or_insert(json!("bore"));

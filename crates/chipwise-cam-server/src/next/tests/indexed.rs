@@ -833,10 +833,15 @@ async fn turned_floor_picks_resolve_at_their_index() {
     let paths = session.lock().unwrap().require_plan().unwrap().programs[0]
         .toolpaths
         .clone();
-    // The pocket resolves its floor at the index; the skin is within its
-    // floor allowance, so the finish does the cutting.
+    // Adaptive Wavefront does not rough at an index yet, and says so. The
+    // skin is within the floor allowance, so the finish does the cutting.
     let pocket = ops.iter().find(|op| op["id"] == ids[0].as_str()).unwrap();
-    assert_ne!(pocket["status"], "refused", "{pocket}");
+    assert_eq!(pocket["status"], "refused", "{pocket}");
+    assert!(
+        pocket["reason"].as_str().is_some_and(|reason| reason
+            .contains("Adaptive Wavefront does not rough at an indexed tool orientation yet.")),
+        "{pocket}"
+    );
     for id in &ids[1..] {
         let op = ops.iter().find(|op| op["id"] == id.as_str()).unwrap();
         assert_eq!(op["status"], "generated", "{op}");

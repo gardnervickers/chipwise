@@ -645,10 +645,21 @@ fn default_bracket_switches_no_chamfer_off() {
     let planned = AppPlanner::default()
         .plan_with_final_stock(&part, Job::default())
         .unwrap();
+    // Without Adaptive Wavefront, which the application registers, the
+    // roughing suggestions are switched off here; no chamfer may be.
+    let chamfers: Vec<_> = planned
+        .job
+        .operations
+        .iter()
+        .filter(|op| op.kind == "edge_chamfer")
+        .map(|op| op.id.as_str())
+        .collect();
+    assert!(!chamfers.is_empty());
     let disabled: Vec<_> = planned
         .operation_outcomes
         .iter()
         .filter(|outcome| outcome["status"] == "disabled")
+        .filter(|outcome| chamfers.iter().any(|id| outcome["id"] == *id))
         .map(|outcome| outcome["id"].clone())
         .collect();
     assert!(disabled.is_empty(), "{disabled:?}");

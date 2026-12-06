@@ -195,18 +195,6 @@ fn calculated_cases(capture: &mut Capture) {
         ),
         ("roughing-default", "roughing", "roughing", json!({})),
         (
-            "roughing-raster",
-            "roughing",
-            "roughing",
-            json!({"effective_strategy":"raster"}),
-        ),
-        (
-            "roughing-adaptive",
-            "roughing",
-            "roughing",
-            json!({"effective_strategy":"adaptive"}),
-        ),
-        (
             "parallel",
             "parallel_finish",
             "parallel",

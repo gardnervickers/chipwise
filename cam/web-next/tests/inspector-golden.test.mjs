@@ -39,7 +39,7 @@ function cases() {
   add('flatFinish / one-way parallel cleanup', makeOp(1, 'flatFinish', undefined, {
     pattern: 'parallel', linking: 'oneWay', boundaryCleanup: true,
   }));
-  for (const kind of ['adaptive', 'rough3d', 'pocket', 'slot']) {
+  for (const kind of ['adaptive', 'slot']) {
     add(`${kind} / chip clearance`, makeOp(1, kind, undefined, {chipClearance: true}));
   }
   add('contour / saved tab positions', makeOp(1, 'contour', undefined, {

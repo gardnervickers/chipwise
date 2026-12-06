@@ -258,10 +258,6 @@ pub struct Planned {
 pub const PLAN_CANCELED: &str = "Planning was canceled.";
 pub const NO_TOOLPATHS: &str = "no toolpaths yet: no strategies are available";
 
-fn experimental_preview(op: &Operation) -> bool {
-    op.enabled && engine::spec::adaptive::selected(op)
-}
-
 impl Planned {
     /// This plan's job, setups and settings with other toolpaths in each
     /// setup's program: a preview of a plan still being made, from the
@@ -303,11 +299,6 @@ impl Planned {
         self.programs
             .iter()
             .any(|setup| !setup.toolpaths.is_empty())
-    }
-
-    /// A non-overridable refusal that applies to every application post path.
-    pub fn experimental_export_blocker(&self) -> Option<&'static str> {
-        engine::spec::adaptive::export_blocker(&self.job)
     }
 
     /// Resolve an edited target selection against the same setup geometry as this plan.
@@ -502,7 +493,17 @@ impl Planner {
     /// Plan and replay through the last operation. A failed final sweep is
     /// reflected in the operation outcome and the returned last good stock.
     pub fn plan_with_final_stock(&mut self, part: &Part, job: Job) -> Result<Planned, String> {
-        plan_inner(part, job, self, engine::NextRegistry::production(), true)
+        self.plan_with_final_stock_with_registry(part, job, engine::NextRegistry::production())
+    }
+
+    /// [Planner::plan_with_final_stock] with the application's planners.
+    pub fn plan_with_final_stock_with_registry(
+        &mut self,
+        part: &Part,
+        job: Job,
+        registry: &engine::NextRegistry,
+    ) -> Result<Planned, String> {
+        plan_inner(part, job, self, registry, true)
     }
 
     fn check_canceled(&self) -> Result<(), String> {
@@ -1297,13 +1298,6 @@ fn plan_with_assemblies(
                     outcome["reason"] = target["refusal"].clone();
                     None
                 }
-                Err(error) if engine::spec::adaptive::selected(operation) => {
-                    if operation.enabled {
-                        outcome["status"] = json!("refused");
-                        outcome["reason"] = json!(error.to_string());
-                    }
-                    None
-                }
                 Err(error) => {
                     if operation.enabled && !suggested {
                         outcome["status"] = json!("unavailable");
@@ -1955,14 +1949,6 @@ fn plan_with_assemblies(
         blocking_reasons.push(blocker["text"].as_str().unwrap_or_default().to_owned());
         blockers.push(blocker);
     }
-    for op in job.operations.iter().filter(|op| experimental_preview(op)) {
-        let reason = engine::spec::adaptive::EXPERIMENTAL_EXPORT_BLOCKER;
-        blocking_reasons.push(format!("{}: {reason}", op.id));
-        blockers.push(json!({
-            "kind":"experimental_adaptive_preview", "severity":"error", "text":reason,
-            "target":{"op":op.id, "setup":op.setup},
-        }));
-    }
     for outcome in &operation_outcomes {
         let count = outcome.collision_errors().count();
         if count == 0 {
@@ -2167,7 +2153,6 @@ fn normalize_operations(
                 && operation_targets::canonical_kind(&operation.kind)
                     .is_some_and(operation_targets::rest_kind)
         {
-            operation_targets::roughing_alias(&operation.kind, &mut operation.overrides);
             if let Some(kind) = operation_targets::canonical_kind(&operation.kind) {
                 operation.kind = kind.into();
             }

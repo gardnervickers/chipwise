@@ -93,24 +93,10 @@ static COMMANDS: &[Command] = &[
         methods: &[
             method(
                 "adaptive",
-                "Adaptive pocket",
-                "adaptive",
-                &["adaptive", "hsm"],
+                super::adaptive::LABEL,
+                super::adaptive::KIND,
+                &["adaptive", "wavefront", "hsm", "trochoidal", "pocket", "3d"],
             ),
-            method(
-                "wavefront",
-                super::adaptive::EXPERIMENTAL_LABEL,
-                super::adaptive::EXPERIMENTAL,
-                &["wavefront", "adaptive", "trochoidal"],
-            ),
-            method(
-                "classic_adaptive",
-                super::adaptive::CLASSIC_LABEL,
-                super::adaptive::CLASSIC,
-                &["classic", "adaptive", "freecad"],
-            ),
-            method("rough3d", "3D roughing", "rough3d", &["3d", "rough"]),
-            method("pocket", "Pocket", "pocket", &["pocket"]),
             method("rest", "Rest roughing", "restRough", &["rest", "leftover"]),
             method(
                 "wrapped_pocket",
@@ -254,11 +240,7 @@ static COMMANDS: &[Command] = &[
 ];
 
 /// Workbench aliases whose strategy's first kind is not their method.
-const CANONICAL: &[(&str, &str)] = &[
-    ("pocket_roughing", "pocket"),
-    ("holes", "drill"),
-    ("drilling", "drill"),
-];
+const CANONICAL: &[(&str, &str)] = &[("holes", "drill"), ("drilling", "drill")];
 
 /// Dispatch kinds with no workbench kind of their own.
 const UNLISTED: &[(&str, CommandId, &str)] = &[("bore", CommandId::MachineHoles, "bore")];
@@ -275,6 +257,13 @@ pub fn command(id: CommandId) -> &'static Command {
 }
 
 pub fn find_method(command: CommandId, id: &str) -> Option<&'static Method> {
+    // The roughing methods of earlier builds are Adaptive Wavefront now.
+    let id = match (command, id) {
+        (CommandId::ClearMaterial, "wavefront" | "classic_adaptive" | "rough3d" | "pocket") => {
+            "adaptive"
+        }
+        _ => id,
+    };
     self::command(command)
         .methods
         .iter()
@@ -338,22 +327,9 @@ pub fn kind_for(command: CommandId, method: &str) -> Option<&'static str> {
 }
 
 /// The workbench kind an operation's authored choice selects among the
-/// methods its dispatch kind can carry out: the roughing strategy or the
-/// hole cycle.
+/// methods its dispatch kind can carry out: the hole cycle.
 pub(crate) fn chosen_client(op: &Operation) -> Option<&'static str> {
-    let strategy = op
-        .overrides
-        .get(settings::STRATEGY.native)
-        .and_then(Value::as_str)
-        .or_else(|| {
-            super::params::STRATEGY.decode(super::params::STRATEGY.get_resolved(&op.params))
-        });
-    super::adaptive::display_kind(op)
-        .or(match strategy {
-            Some("adaptive") => Some("adaptive"),
-            Some("pocket") => Some("pocket"),
-            _ => None,
-        })
+    None::<&'static str>
         .or_else(|| {
             (op.overrides.get("hole_method").and_then(Value::as_str) == Some("bore"))
                 .then_some("bore")
@@ -441,7 +417,7 @@ mod tests {
         assert_eq!(resolved("face"), Some((CommandId::FaceStock, "face")));
         assert_eq!(
             resolved("pocket_roughing"),
-            Some((CommandId::ClearMaterial, "pocket"))
+            Some((CommandId::ClearMaterial, "adaptive"))
         );
         assert_eq!(resolved("holes"), Some((CommandId::MachineHoles, "drill")));
         assert_eq!(
@@ -490,21 +466,17 @@ mod tests {
             };
             derive_method(&op).map(|(command, method)| (command.as_str(), method.id))
         };
-        assert_eq!(
-            derive("roughing", json!({})),
-            Some(("clear_material", "rough3d"))
-        );
-        assert_eq!(
-            derive("roughing", json!({"strategy": "adaptive"})),
-            Some(("clear_material", "adaptive"))
-        );
-        assert_eq!(
-            derive(
-                "roughing",
-                json!({"strategy": spec::adaptive::EXPERIMENTAL})
-            ),
-            Some(("clear_material", "wavefront"))
-        );
+        for overrides in [
+            json!({}),
+            json!({"strategy": "adaptive"}),
+            json!({"strategy": "pocket"}),
+            json!({"strategy": "adaptive_experimental"}),
+        ] {
+            assert_eq!(
+                derive("roughing", overrides),
+                Some(("clear_material", "adaptive"))
+            );
+        }
         assert_eq!(derive("holes", json!({})), Some(("machine_holes", "drill")));
         assert_eq!(
             derive("holes", json!({"peck_mm": 2})),

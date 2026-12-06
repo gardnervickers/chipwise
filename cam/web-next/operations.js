@@ -7,10 +7,10 @@ import { wearControls, wearPatch, wearSummary } from './wear.js';
 import { isTargetPanel, matchesFilter, targetControls, targetDraft, targetPatch, targetRow, targetSummary } from './target-panel.js';
 
 export const operationGroups = {
-  '2D': choices(['facing','Facing'],['adaptive','Adaptive pocket'],['pocket','Pocket'],['contour','Contour'],
+  '2D': choices(['facing','Facing'],['adaptive','Adaptive Wavefront'],['contour','Contour'],
     ['slot','Slot'],['chamfer','Chamfer/deburr'],['flatFinish','Flat finish'],['wallFinish','Wall finish']),
   Holes: choices(['spot','Spot drill'],['drill','Drill'],['peck','Peck drill'],['tap','Tap'],['threadMill','Thread mill'],['bore','Bore/Helical'],['counterbore','Counterbore']),
-  '3D': choices(['rough3d','3D rough'],['restRough','Rest roughing'],['rest','Rest finishing'],['parallel','Parallel'],['waterline','Waterline'],['scallop','Scallop'],['pencil','Pencil']),
+  '3D': choices(['restRough','Rest roughing'],['rest','Rest finishing'],['parallel','Parallel'],['waterline','Waterline'],['scallop','Scallop'],['pencil','Pencil']),
 };
 
 export function selectionRows(s, op) {

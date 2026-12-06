@@ -507,7 +507,7 @@ async fn mold_default_job_posts_planned_cross_finish_spindle_speed() {
     let posted = json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
     assert_eq!(posted["checks"][0]["status"], "pass", "{posted}");
     let adaptive = ops(&plan)
-        .find(|op| op["kind"] == "rough3d")
+        .find(|op| op["kind"] == "adaptive")
         .expect("default adaptive roughing operation");
     let rough = posted["sections"]
         .as_array()
@@ -975,7 +975,13 @@ async fn playback_and_cycle_times_reconcile_for_each_operation_and_setup() {
     assert_eq!(setup["toolChangeTime"], tool_changes);
     let total = manifest["total"].as_f64().unwrap();
     assert!((setup["playbackTime"].as_f64().unwrap() - total).abs() < 1e-4 * total);
-    assert!((total + tool_changes - setup["time"].as_f64().unwrap()).abs() < 0.01);
+    // The setup's time sums planned operation times; playback sums posted
+    // ones, so the rounding allowed per operation adds up here.
+    assert!(
+        (total + tool_changes - setup["time"].as_f64().unwrap()).abs() < 0.01 + 1e-4 * total,
+        "{total} + {tool_changes} against {}",
+        setup["time"]
+    );
 }
 
 #[tokio::test]

@@ -1,4 +1,4 @@
-//! Stock certification and prepared native preview for experimental adaptive.
+//! Adaptive Wavefront: stock certification and the prepared native roughing planner.
 #![cfg(feature = "prepared-native")]
 
 mod certification;

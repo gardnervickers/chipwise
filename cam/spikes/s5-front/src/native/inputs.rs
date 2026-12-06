@@ -2,7 +2,9 @@ use chipwise_cam::{
     Part,
     engine::{
         NextPlanInput, OperationFrame,
-        roughing_picks::{extend_open_mouth, picked_levels, picked_scope},
+        roughing_picks::{
+            extend_open_mouth, has_keep_outs, min_bore_diameter, picked_levels, picked_scope,
+        },
     },
     fixtures::lowest_side_depth,
 };
@@ -55,8 +57,17 @@ impl<'a> Recipe<'a> {
     pub(super) fn resolve(input: &'a NextPlanInput<'a>) -> Result<Self, String> {
         if input.operation.orientation.is_some() {
             return Err(
-                "Wavefront and Classic Adaptive do not rough an indexed tool orientation yet. \
-                 Clear the operation's orientation or select Adaptive."
+                "Adaptive Wavefront does not rough at an indexed tool orientation yet. \
+                 Clear the operation's orientation to rough from the setup's tool axis."
+                    .into(),
+            );
+        }
+        // Keep-outs are not part of its stock model yet, so it would cut
+        // through one rather than around it.
+        if has_keep_outs(input) {
+            return Err(
+                "Adaptive Wavefront does not rough around setup keep-outs yet. \
+                 Remove the setup's keep-outs or exclude this toolpath from them."
                     .into(),
             );
         }
@@ -78,7 +89,9 @@ impl<'a> Recipe<'a> {
                 .ok_or_else(|| format!("Missing finite roughing setting {key}"))
         };
         if parameter("cut_direction") != "climb" {
-            return Err("This adapter requires climb cutting".into());
+            return Err(
+                "Adaptive Wavefront cuts climb only. Set the cut direction to climb.".into(),
+            );
         }
         let engagement = number("max_engagement_pct")?;
         if !(engagement > 0.0 && engagement <= 100.0) {
@@ -93,6 +106,14 @@ impl<'a> Recipe<'a> {
             max_engagement: 2.0 * (engagement / 100.0).sqrt().asin(),
             cut_direction: CutDirection::Climb,
         };
+        if let Some(bore) = min_bore_diameter(input.geometry)
+            && let Some(diameter) = input.tool.and_then(|tool| tool["diameter"].as_f64())
+            && diameter + 2.0 * params.radial_allowance >= bore
+        {
+            return Err(format!(
+                "The selected tool cannot fit the picked Ø{bore} mm bore with the programmed radial allowance. Select a smaller tool or reduce the allowance."
+            ));
+        }
         let cut_feed = number("feed_mm_min")?;
         let entry_feed = number("plunge_mm_min")?;
         if cut_feed <= 0.0 || entry_feed <= 0.0 {

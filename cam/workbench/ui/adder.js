@@ -227,5 +227,5 @@ export function kindCardHtml(manifest, kind, fit = [], rank) {
     <div class="big">${glyphSvg(p.glyph)}</div>
     ${p.summary ? `<p>${h(p.summary)}</p>` : ''}
     ${rows ? `<dl>${rows}</dl>` : ''}
-    ${exp ? '<div class="labnote">Experimental: you can plan and simulate it, but posting is blocked until it is proven, and it may change between builds.</div>' : ''}`;
+    ${exp ? '<div class="labnote">Experimental: it may change between builds.</div>' : ''}`;
 }

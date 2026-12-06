@@ -1,6 +1,7 @@
 // The bottom bar: the job clock as a stock burn-down. Each toolpath gets a
 // segment (width grows with the square root of its time so short ones stay
-// visible); the amber line is material still to remove.
+// visible); the amber line is material still to remove; red marks are the
+// dangers the replay found, each a click away.
 import { $, $$, clock, h } from '../format.js';
 import { moveCss, moveLabel } from '../view/moves.js';
 
@@ -9,10 +10,15 @@ const whole = new Intl.NumberFormat('en-US', {maximumFractionDigits:0});
 const W = 1000;
 
 export class Scrubber {
-  constructor(bar, {onSeek, onPlay}) {
+  constructor(bar, {onSeek, onPlay, onMark = () => {}}) {
     this.bar = bar;
     this.track = $('#track', bar);
     this.layout = [];
+    this.marks = [];
+    // A mark is not a drag on the track: it puts the playhead on its danger.
+    const marks = $('#marks', bar);
+    marks.addEventListener('pointerdown', (e) => { if (e.target.closest('button')) e.stopPropagation(); });
+    marks.addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) onMark(b.dataset.key); });
     $('#play', bar).addEventListener('click', onPlay);
     let dragging = false;
     const at = (e) => {
@@ -43,6 +49,9 @@ export class Scrubber {
     $('#segs', this.bar).innerHTML = '';
     $('#burn', this.bar).setAttribute('d', '');
     $('#ticks', this.bar).innerHTML = '';
+    $('#marks', this.bar).innerHTML = '';
+    this.marks = [];
+    this.marksKey = null;
     this.track.querySelector('.empty')?.remove();
     this.track.classList.remove('fenced');
     if (empty) {
@@ -77,6 +86,28 @@ export class Scrubber {
       if (mid - last < MIN) return '';
       last = mid;
       return `<span style="left:${(mid/W*100).toFixed(2)}%">${h(names.get(s.op)?.n ?? k+1)}</span>`;
+    }).join('');
+  }
+
+  // Red marks at each danger on the clock: [{key, t, text}]; the one being
+  // looked at is lit. Marks closer than a few pixels draw as one.
+  setMarks(stops, hot = null) {
+    const shown = [];
+    if (this.layout.length) {
+      for (const stop of stops) {
+        if (stop.t == null) continue;
+        const x = this.xAt(stop.t), last = shown.at(-1);
+        if (last && x - last.x < 6) { last.count++; if (stop.key === hot) last.hot = true; continue; }
+        shown.push({x, key:stop.key, text:stop.text, count:1, hot:stop.key === hot});
+      }
+    }
+    const key = JSON.stringify(shown);
+    if (key === this.marksKey) return;
+    this.marksKey = key;
+    this.marks = shown;
+    $('#marks', this.bar).innerHTML = shown.map((m) => {
+      const label = m.count > 1 ? `${m.text} (+${m.count-1} more here)` : m.text;
+      return `<button class="${m.hot ? 'hot' : ''}" data-key="${h(m.key)}" style="left:${(m.x/W*100).toFixed(2)}%" title="${h(label)}" aria-label="${h(label)}"></button>`;
     }).join('');
   }
 
