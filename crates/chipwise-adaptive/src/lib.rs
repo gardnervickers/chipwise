@@ -37,6 +37,15 @@ const CUT_TOLERANCE: f64 = 0.008;
 const LINK_TOLERANCE: f64 = 0.02;
 /// Length (mm) over which a pass rolls in from, and out to, its guide.
 const ROLL_LENGTH: f64 = 2.0;
+/// Smallest round entry orbit, in tool radii.
+const MIN_ORBIT: f64 = 0.25;
+/// Smallest half-width of a racetrack entry, mm.
+const MIN_SLOT_HALF: f64 = 0.1;
+/// How far a racetrack entry runs each way from its centre, in tool radii.
+const SLOT_REACH: f64 = 2.0;
+/// A spiral runs on past its last lap for at least this much material, mm^2.
+/// It costs no link, so the bar is lower than for a pass.
+const MIN_CLOSE_AREA: f64 = 0.05;
 /// Link resampling, mm.
 const LINK_SPACING: f64 = 0.5;
 /// Material the tool can cut less than this many coarse cells into is out of
@@ -122,6 +131,8 @@ struct Planner {
     cw: usize,
     ch: usize,
     helix_discs: Vec<(P, f64)>,
+    /// Where the latest entry's discs start in `helix_discs`.
+    entry_from: usize,
     scratch: link::Scratch,
     /// Roll-out of the last closed pass, held until the next pass is known.
     rollout: Option<Vec<P>>,
@@ -235,6 +246,7 @@ pub fn plan(input: &Input) -> Output {
         cw,
         ch,
         helix_discs: Vec::new(),
+        entry_from: 0,
         scratch: link::Scratch::default(),
         rollout: None,
         out: Output {
@@ -272,6 +284,13 @@ pub fn plan(input: &Input) -> Output {
         motion.points = simplify(&motion.points, tolerance);
     }
     planner.out
+}
+
+/// The closed pass just cut, kept so the spiral can be closed off.
+struct Lap {
+    samples: Vec<Sample>,
+    lambda: f64,
+    at: P,
 }
 
 impl Planner {
@@ -420,6 +439,7 @@ impl Planner {
             values: vec![0.0; self.cw * self.ch],
         };
         let mut dirty = Some([0, self.cw - 1, 0, self.ch - 1]);
+        let mut last_lap: Option<Lap> = None;
         let mut clock = [std::time::Duration::ZERO; 5];
         let mut lap = std::time::Instant::now();
         let mut tick = |slot: usize, lap: &mut std::time::Instant| {
@@ -441,11 +461,16 @@ impl Planner {
             .map(|g| guide::smooth(&g, GUIDE_SPACING / self.cg))
             .collect();
             if guides.is_empty() {
+                if let Some(at) = self.close_lap(&mut last_lap, &mut dirty) {
+                    pos = Some(at);
+                    continue;
+                }
                 pos = self.flush_rollout().or(pos);
                 match self.helix(dm, free_level, pos) {
                     Some(at) => {
-                        let (centre, reach) = *self.helix_discs.last().expect("a helix");
-                        self.touch(&mut dirty, &[centre], reach);
+                        let discs = self.helix_discs[self.entry_from..].to_vec();
+                        let centres: Vec<P> = discs.iter().map(|d| d.0).collect();
+                        self.touch(&mut dirty, &centres, discs[0].1);
                         pos = Some(at);
                         continue;
                     }
@@ -483,6 +508,11 @@ impl Planner {
             }
             tick(1, &mut lap);
             let (cost, n, start, carry) = best.expect("guides are not empty");
+            if !carry && let Some(at) = self.close_lap(&mut last_lap, &mut dirty) {
+                pos = Some(at);
+                continue;
+            }
+            last_lap = None;
             let chosen = &guides[n];
             if std::env::var_os("ADAPTIVE_DEBUG").is_some() {
                 let s = self.world(chosen.points[start]);
@@ -566,6 +596,13 @@ impl Planner {
                 free_level,
                 &keep,
             );
+            if self.rollout.is_some() && engaged.last() == Some(&true) {
+                last_lap = Some(Lap {
+                    lambda: *marched.lambdas.last().expect("a marched pass"),
+                    at: *marched.points.last().expect("a marched pass"),
+                    samples,
+                });
+            }
             tick(3, &mut lap);
         }
         self.flush_rollout();
@@ -579,6 +616,62 @@ impl Planner {
                 clock[4].as_secs_f64() * 1e3,
             );
         }
+    }
+
+    /// Where a spiral stops, its last lap leaves the wedge its own start
+    /// ramped over. Runs on round the same guide until that is cut, so the
+    /// spiral ends on an even skin. Returns where the tool ends up.
+    fn close_lap(&mut self, last: &mut Option<Lap>, dirty: &mut Option<[usize; 4]>) -> Option<P> {
+        let lap = last.take()?;
+        self.rollout.as_ref()?;
+        let keep = self.material.clone();
+        let trial = self.march(&lap.samples, lap.lambda, Some(lap.at));
+        self.material = keep.clone();
+        let eps = (2.0 * self.c * self.c).max(0.03 * self.w * STEP);
+        // The engaged stretch from the start, across short gaps of air.
+        let (mut end, mut air, mut area) = (None, 0.0, 0.0);
+        for k in 1..trial.removed.len() {
+            if trial.removed[k] > eps {
+                end = Some(k);
+                air = 0.0;
+                area += trial.removed[k];
+            } else {
+                air += trial.advance[k];
+                if air > self.r {
+                    break;
+                }
+            }
+        }
+        // More than a wedge is a pass in its own right and is planned as one.
+        let end = end.filter(|_| (MIN_CLOSE_AREA..2.0 * MIN_PASS_AREA).contains(&area))?;
+        let marched = self.march(&lap.samples[..=end], lap.lambda, Some(lap.at));
+        if marched.points != trial.points[..=end] {
+            self.material = keep;
+            return None;
+        }
+        self.out.passes += 1;
+        self.touch(dirty, &marched.points, self.r);
+        let roll = (ROLL_LENGTH / STEP) as usize;
+        let count = lap.samples.len();
+        let tail: Vec<P> = (1..=roll)
+            .map(|j| {
+                let i = (end + j) % (count - 1);
+                let depth = marched.lambdas[end] * (1.0 - j as f64 / roll as f64);
+                let s = &lap.samples[i];
+                let depth = depth.min(trial.lambdas[i]);
+                [s.g[0] + depth * s.n[0], s.g[1] + depth * s.n[1]]
+            })
+            .collect();
+        let at = marched.points[end];
+        if let Some(Motion {
+            kind: Kind::Cut,
+            points,
+        }) = self.out.motions.last_mut()
+        {
+            points.extend_from_slice(&marched.points[1..]);
+        }
+        self.rollout = Some(tail);
+        Some(at)
     }
 
     /// Pass samples along a guide, from `start` (closed guides go once round).
@@ -1037,6 +1130,71 @@ impl Planner {
         }
     }
 
+    /// Entry loop for a pocket too narrow for a round orbit: a racetrack
+    /// along the longest clear line through `centre`. Returns the loop and
+    /// the discs it clears.
+    #[allow(clippy::type_complexity)]
+    fn slot_entry(&self, centre: P, room: f64, inset: f64) -> Option<(Vec<P>, Vec<(P, f64)>)> {
+        // Narrower than the room at the centre, so the line can run on
+        // where the pocket is not quite as wide.
+        let half = (0.75 * room).min(MIN_ORBIT * self.r);
+        if half < MIN_SLOT_HALF {
+            return None;
+        }
+        let clear = |p: P| self.domain.clearance(self.coarse(p)) * self.cg >= inset + half;
+        if !clear(centre) {
+            return None;
+        }
+        let reach = |dir: P| {
+            let mut run = 0.0;
+            while run < SLOT_REACH * self.r {
+                let next = run + 0.5 * self.cg;
+                if !clear([centre[0] + next * dir[0], centre[1] + next * dir[1]]) {
+                    break;
+                }
+                run = next;
+            }
+            run
+        };
+        let mut best: Option<(f64, P, f64, f64)> = None;
+        for k in 0..24 {
+            let a = k as f64 / 24.0 * std::f64::consts::PI;
+            let dir = [chipwise_trig::cos(a), chipwise_trig::sin(a)];
+            let (ahead, behind) = (reach(dir), reach([-dir[0], -dir[1]]));
+            if best.is_none_or(|b| ahead + behind > b.0) {
+                best = Some((ahead + behind, dir, ahead, behind));
+            }
+        }
+        let (span, dir, ahead, behind) = best?;
+        // The loop must be at least as long as the smallest round orbit.
+        if 2.0 * span + std::f64::consts::TAU * half < std::f64::consts::TAU * MIN_ORBIT * self.r {
+            return None;
+        }
+        let normal = [-dir[1], dir[0]];
+        let end = |t: f64| [centre[0] + t * dir[0], centre[1] + t * dir[1]];
+        let (a, b) = (end(-behind), end(ahead));
+        // Counterclockwise: out along the right side, round `b`, back along
+        // the left side, round `a`.
+        let mut points = Vec::new();
+        for (at, turn) in [(b, 0.0), (a, std::f64::consts::PI)] {
+            for k in 0..=12 {
+                let angle =
+                    turn - std::f64::consts::FRAC_PI_2 + k as f64 / 12.0 * std::f64::consts::PI;
+                let (c, s) = (chipwise_trig::cos(angle), chipwise_trig::sin(angle));
+                points.push([
+                    at[0] + half * (c * dir[0] + s * normal[0]),
+                    at[1] + half * (c * dir[1] + s * normal[1]),
+                ]);
+            }
+        }
+        points.push(points[0]);
+        let count = (span / (0.5 * self.cg)).ceil().max(1.0) as usize;
+        let discs = (0..=count)
+            .map(|k| (end(-behind + span * k as f64 / count as f64), self.r + half))
+            .collect();
+        Some((points, discs))
+    }
+
     /// Helix entry into a pocket the tool cannot reach from cleared space.
     fn helix(&mut self, dm: &Field, free_level: f32, pos: Option<P>) -> Option<P> {
         let (w, h) = (self.cw, self.ch);
@@ -1063,8 +1221,23 @@ impl Planner {
         // check of the descent sees the pocket the level above cut and not
         // the uncut skin on the wall.
         let inset = self.wall_clearance.max(WALL_MARGIN + self.cg);
-        let orbit = (0.9 * self.r).min(f64::from(clearance) * self.cg - inset);
-        if orbit < 0.25 * self.r {
+        let room = f64::from(clearance) * self.cg - inset;
+        let centre = self.world([(n % w) as f64 + 0.5, (n / w) as f64 + 0.5]);
+        let orbit = (0.9 * self.r).min(room);
+        let (points, discs) = if orbit >= MIN_ORBIT * self.r {
+            let points: Vec<P> = (0..=72)
+                .map(|k| {
+                    let a = k as f64 / 72.0 * std::f64::consts::TAU;
+                    [
+                        centre[0] + orbit * chipwise_trig::cos(a),
+                        centre[1] + orbit * chipwise_trig::sin(a),
+                    ]
+                })
+                .collect();
+            (points, vec![(centre, self.r + orbit)])
+        } else if let Some(entry) = self.slot_entry(centre, room, inset) {
+            entry
+        } else {
             // Too tight to enter. Block it so the level can finish.
             let component = self.components[n];
             for m in 0..w * h {
@@ -1073,21 +1246,13 @@ impl Planner {
                 }
             }
             return self.helix(dm, free_level, pos);
+        };
+        self.entry_from = self.helix_discs.len();
+        for &(at, reach) in &discs {
+            let f = self.fine(at);
+            self.material.disc_clear(f[0], f[1], reach / self.c);
         }
-        let centre = self.world([(n % w) as f64 + 0.5, (n / w) as f64 + 0.5]);
-        let f = self.fine(centre);
-        self.material
-            .disc_clear(f[0], f[1], (self.r + orbit) / self.c);
-        self.helix_discs.push((centre, self.r + orbit));
-        let points: Vec<P> = (0..=72)
-            .map(|k| {
-                let a = k as f64 / 72.0 * std::f64::consts::TAU;
-                [
-                    centre[0] + orbit * chipwise_trig::cos(a),
-                    centre[1] + orbit * chipwise_trig::sin(a),
-                ]
-            })
-            .collect();
+        self.helix_discs.extend(discs);
         let end = *points.last().expect("helix points");
         if let Some(at) = pos {
             self.out.motions.push(Motion {
