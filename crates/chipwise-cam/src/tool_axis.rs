@@ -124,7 +124,7 @@ mod tests {
 
     #[test]
     fn a_picked_face_moves_its_direction_and_keeps_a_flip() {
-        let (s, c) = 20_f64.to_radians().sin_cos();
+        let (s, c) = (0.6, 0.8);
         let moved = part([0., -s, c]);
         for sense in [1., -1.] {
             let mut job = picked([0., 0., sense], AxisPick::Face(3));
