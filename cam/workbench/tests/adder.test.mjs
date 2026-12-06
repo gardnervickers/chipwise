@@ -56,8 +56,8 @@ test('experimental toolpaths carry the mark in the list and on their card', () =
   assert.equal((html.match(/class="labmark"/g) ?? []).length, 1);
   assert.match(html, /Clear \(new planner\)/);
   assert.match(html, /data-add-fits="p1 p2"/);
-  assert.match(kindCardHtml(manifest, manifest.kind('k2')), /posting is blocked/);
-  assert.doesNotMatch(kindCardHtml(manifest, manifest.kind('k3'), [features[2]]), /posting is blocked/);
+  assert.match(kindCardHtml(manifest, manifest.kind('k2')), /may change between builds/);
+  assert.doesNotMatch(kindCardHtml(manifest, manifest.kind('k3'), [features[2]]), /may change between builds/);
 });
 
 test('a fit chip leads with the feature kind fewest toolpaths cut', () => {

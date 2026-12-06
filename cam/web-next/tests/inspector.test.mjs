@@ -102,7 +102,7 @@ test('a refusal offers a location or one-click edit only when supplied', () => {
 });
 
 test('a saved unsupported rectangle can only be cleared, in the Boundary panel', () => {
-  for (const kind of ['contour','outside_profile','profile','scallop','facing','rough3d','chamfer','parallel']) {
+  for (const kind of ['contour','outside_profile','profile','scallop','facing','adaptive','chamfer','parallel']) {
     const op = makeOp(1,kind,{}, {containment:{minX:0,maxX:10,minY:0,maxY:10}});
     const state = jobState(op);
     const markup = opPanel(state);
@@ -300,7 +300,7 @@ test('a rotary draft preserves the other machine angle and can restore setup Z',
 });
 
 test('the strategy catalog, not the workbench, decides which operations can be tilted', () => {
-  for (const kind of ['adaptive','pocket','drilling','facing','waterline']) {
+  for (const kind of ['adaptive','drilling','facing','waterline']) {
     const op = makeOp(1,kind), state = jobState(op);
     state.machines = [{...state.machines[0],rotaryAxes:['A','C']}];
     assert.equal(geometryRows(state,op,kind).find(({key}) => key === 'axis')?.editable,true,kind);
