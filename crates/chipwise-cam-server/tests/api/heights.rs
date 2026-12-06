@@ -36,7 +36,6 @@ fn level(op: &Value, height: &str) -> f64 {
 }
 
 #[tokio::test]
-#[ignore = "Adaptive Wavefront rapids down below the authored feed height (to Z-0.8 under a Z5 retract)"]
 async fn bracket_heights_follow_each_setups_own_axis_through_the_flip() {
     let (job, initial) = bracket().await;
     let setups = initial["setups"].as_array().unwrap();

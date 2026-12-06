@@ -84,6 +84,17 @@ use environment::{
 };
 use stock::{JobStock, Sweep};
 
+/// Heights set on an operation, in its chart. Unset ones are the planner's.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct AuthoredHeights {
+    /// Transfers between passes run at or above this.
+    pub retract: Option<f64>,
+    /// No rapid descends below this.
+    pub feed: Option<f64>,
+    /// Every transfer goes up to the retract height.
+    pub full_retraction: bool,
+}
+
 /// Resolved job inputs for one operation's canonical toolpath.
 pub struct NextPlanInput<'a> {
     /// Shared job settings. Planning must use the resolved operation and
@@ -127,6 +138,25 @@ impl NextPlanInput<'_> {
     /// Whether earlier operations in the chain have already removed stock.
     pub fn has_prior_cuts(&self) -> bool {
         self.chain.stock.is_some()
+    }
+
+    /// The heights authored on this operation, as levels along its own
+    /// axis, for a planner that links its own motion.
+    pub fn authored_heights(&self) -> Result<AuthoredHeights, String> {
+        use spec::heights::{HeightSurface, Retraction, Slot};
+        let resolved = spec::heights::resolve_for(
+            &self.operation.kind,
+            &self.operation.overrides,
+            self.operation_setup,
+        )?
+        .filter(|resolved| resolved.surface != HeightSurface::Cylinder);
+        Ok(
+            resolved.map_or_else(AuthoredHeights::default, |resolved| AuthoredHeights {
+                retract: resolved.at(Slot::Retract),
+                feed: resolved.at(Slot::Feed),
+                full_retraction: resolved.retraction == Some(Retraction::Full),
+            }),
+        )
     }
 
     /// Setup clearance for a fixed-axis roughing strategy, in work Z.

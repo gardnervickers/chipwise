@@ -115,6 +115,7 @@ impl NextPlanner for NativeAdapter {
             tool: ToolId(tool.into()),
             clearance_margin,
             rapid_floor,
+            heights: input.authored_heights().map_err(invalid)?,
             gaps: Mutex::new(None),
         };
         let operation = OpInput {
@@ -172,6 +173,7 @@ struct LivePattern<'a> {
     tool: ToolId,
     clearance_margin: f64,
     rapid_floor: f64,
+    heights: chipwise_cam::engine::AuthoredHeights,
     // The synchronous chain receives motion through Pattern and hands the
     // operation's certified level sidecars back to the caller here.
     gaps: Mutex<Option<GapReport>>,
@@ -288,6 +290,9 @@ impl LivePattern<'_> {
                 let heights = drive::Heights {
                     above_blank: model.blank_max[2] + self.clearance_margin,
                     rapid_floor: self.rapid_floor,
+                    retract: self.heights.retract,
+                    feed: self.heights.feed,
+                    full_retraction: self.heights.full_retraction,
                 };
                 let (passes, entries, proposed) = plan.into_passes()?;
                 let driven = drive::level(
@@ -377,6 +382,9 @@ impl LivePattern<'_> {
             let heights = drive::Heights {
                 above_blank: model.blank_max[2] + self.clearance_margin,
                 rapid_floor: self.rapid_floor,
+                retract: self.heights.retract,
+                feed: self.heights.feed,
+                full_retraction: self.heights.full_retraction,
             };
             if let Some(path) = drive::retract(tail, heights) {
                 prepared
