@@ -269,18 +269,27 @@ impl<'a> Floors<'a> {
     }
 }
 
-/// Each component's outer boundary, filled. Openings in the flat become
-/// tool-centre area; anything standing above the floor is subtracted after.
+/// Openings in the flat become tool-centre area: first close any gap or
+/// notch the cutter straddles (a hole that breaks into a slot or the edge),
+/// then fill every enclosed opening. Anything standing above the floor is
+/// subtracted after this, so only air below the floor is crossed.
 fn fill_openings_in(
     ctx: &PatternCtx<'_>,
     region: &Region2,
     options: OffsetOptions,
 ) -> Result<Region2, PlanError> {
-    if region.components().iter().all(|c| c.holes.is_empty()) {
+    if region.components().is_empty() {
         return Ok(region.clone());
     }
+    let radius = ctx.cutter.profile().max_radius();
+    let closed = region
+        .offset(radius, options)
+        .and_then(|grown| grown.region.offset(-radius, options))
+        .map_err(|error| planar_at(ctx, "closed floor outline", error))?
+        .region;
+    let closed = combine(ctx, &closed, region, BooleanOp::Union, options)?;
     let mut filled: Option<Region2> = None;
-    for component in region.components() {
+    for component in closed.components() {
         ctx.cancellation.check(ctx.op, Stage::Pattern)?;
         let outer = Region2::from_contours(vec![component.outer.clone()], options.tolerance_mm)
             .map_err(|error| planar_at(ctx, "filled floor outline", error))?;
@@ -289,7 +298,7 @@ fn fill_openings_in(
             Some(acc) => combine(ctx, &acc, &outer, BooleanOp::Union, options)?,
         });
     }
-    Ok(filled.unwrap_or_else(|| region.clone()))
+    Ok(filled.unwrap_or(closed))
 }
 
 fn has_area([a, b, c]: [Point2; 3]) -> bool {
@@ -491,4 +500,65 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn cut_over_holes_bridges_a_notch_the_cutter_straddles() {
+        // A 2 mm slot runs in from the front edge: the 2 mm cutter spans it.
+        let rect = |x0: f64, x1: f64, y0: f64, y1: f64| {
+            [
+                Point3::new(x0, y0, 0.0),
+                Point3::new(x1, y0, 0.0),
+                Point3::new(x1, y1, 0.0),
+                Point3::new(x0, y1, 0.0),
+            ]
+        };
+        let vertices = [
+            rect(0.0, 9.0, 0.0, 20.0),
+            rect(11.0, 20.0, 0.0, 20.0),
+            rect(9.0, 11.0, 10.0, 20.0),
+        ]
+        .concat();
+        let triangles = (0..3u32)
+            .flat_map(|r| [[4 * r, 4 * r + 1, 4 * r + 2], [4 * r, 4 * r + 2, 4 * r + 3]])
+            .collect();
+        let mesh = TriMesh::new(
+            vertices,
+            triangles,
+            vec![FaceId(1); 6],
+            vec![FaceInfo {
+                id: FaceId(1),
+                hint: SurfaceHint::Freeform,
+            }],
+            Default::default(),
+        )
+        .unwrap();
+        let frame = Rigid::from_rotation_translation(DQuat::IDENTITY, Point3::ZERO).unwrap();
+        let chart = PlaneChart::new(frame);
+        let cutter = Cutter::new(CutterShape::Flat { diameter: 2.0 }, 3.0).unwrap();
+        let budget = ToleranceBudget::finishing();
+        let ctx = PatternCtx {
+            op: &OpId("test-floor-notch".into()),
+            chart: &chart,
+            region: None,
+            cutter: &cutter,
+            tolerance: &budget,
+            stock: None,
+            depth: 0.0,
+            cancellation: &Default::default(),
+        };
+        let geometry = Floors::new(&mesh, frame.inverse());
+        for fill in [false, true] {
+            let level = geometry
+                .levels(&ctx, &Target::Faces(vec![FaceId(1)]), None)
+                .unwrap()
+                .remove(0);
+            let region = geometry
+                .region(&ctx, level, 0.0, 0.0, 0.0, fill, OffsetOptions::default())
+                .unwrap();
+            assert_eq!(region.signed_clearance(Point2::new(10.0, 5.0)) > 0.0, fill);
+            // Closing does not grow the outline past its convex corners.
+            assert!(region.signed_clearance(Point2::new(-0.01, -0.01)) < 0.0);
+        }
+    }
+
 }
