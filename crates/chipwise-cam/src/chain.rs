@@ -170,6 +170,31 @@ pub(crate) fn plan_finishing(
     .map_err(|failure| plan_error(operation, failure))
 }
 
+/// Resolve and link once with the standard environment, keeping the
+/// resolved record of fixture trims and collision avoidance.
+pub(crate) fn plan_resolved(
+    operation: &OpInput<'_>,
+    input: PlanInput<'_, '_>,
+    backend: ContactBackend,
+) -> Result<(Toolpath, pipeline::ResolvedOperation), NextPlanError> {
+    let options = pipeline::PlanOptions {
+        trim_setup_fixtures: true,
+        ..chipwise_gate::chain::planning_options(&input.link_options)
+    };
+    chipwise_gate::chain::with_planning_environment_with_backend(
+        operation,
+        input,
+        backend,
+        |op, env, linker| {
+            let resolved = pipeline::resolve_with_options(op, env, &options)?;
+            let path = pipeline::link_resolved(op, env, linker, &resolved)?;
+            Ok((path, resolved))
+        },
+    )
+    .map(|(planned, _)| planned)
+    .map_err(|failure| plan_error(operation, failure))
+}
+
 fn plan_error(operation: &OpInput<'_>, failure: chipwise_gate::Failure) -> NextPlanError {
     if let Some(source) = failure.plan_error {
         NextPlanError::Pipeline {

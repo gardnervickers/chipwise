@@ -169,6 +169,15 @@ impl OperationOutcome {
             .filter_map(Value::as_str)
     }
 
+    /// Collisions left out of the published path. Each blocks posting.
+    pub fn collision_errors(&self) -> impl Iterator<Item = &Value> {
+        self.value["errors"]
+            .as_array()
+            .into_iter()
+            .filter(move |_| self.value["status"] == "planned")
+            .flatten()
+    }
+
     /// Trimmed or lifted stretches of the published cutting path.
     pub fn avoidance_leftovers(&self) -> impl Iterator<Item = &Value> {
         self.value["avoidance"]
@@ -1423,8 +1432,23 @@ fn plan_with_assemblies(
                                 if !result.avoidance.is_empty()
                                     && let Ok(to_setup) = plan::setup_transform(setup)
                                 {
-                                    outcome["avoidance"] =
-                                        avoidance_json(&result.avoidance, &to_setup);
+                                    // Collisions kept on the path are errors;
+                                    // everything else is a note.
+                                    let (errors, rest): (Vec<_>, Vec<_>) =
+                                        result.avoidance.iter().cloned().partition(|entry| {
+                                            result.collisions_kept
+                                                && entry.action
+                                                    == chipwise_camcore::pipeline::AvoidanceAction::Trimmed
+                                        });
+                                    if !rest.is_empty() {
+                                        outcome["avoidance"] = avoidance_json(&rest, &to_setup);
+                                    }
+                                    if let (false, Some(path)) =
+                                        (errors.is_empty(), result.path.as_ref())
+                                    {
+                                        outcome["errors"] =
+                                            collision_errors(&errors, path, &to_setup);
+                                    }
                                 }
                                 allowances.insert(id.clone(), result.allowance);
                             } else {
@@ -1921,6 +1945,27 @@ fn plan_with_assemblies(
         blockers.push(json!({
             "kind":"experimental_adaptive_preview", "severity":"error", "text":reason,
             "target":{"op":op.id, "setup":op.setup},
+        }));
+    }
+    for outcome in &operation_outcomes {
+        let count = outcome.collision_errors().count();
+        if count == 0 {
+            continue;
+        }
+        let text = format!(
+            "{}: {} where the tool would collide. Change the toolpath or the setup before posting.",
+            outcome["name"].as_str().unwrap_or("Toolpath"),
+            if count == 1 {
+                "one stretch was left out".to_owned()
+            } else {
+                format!("{count} stretches were left out")
+            }
+        );
+        blocking_reasons.push(text.clone());
+        blockers.push(json!({
+            "kind":"collision", "severity":"error", "text":text,
+            "target":{"op":outcome["id"], "setup":outcome["setup"]},
+            "safetyCritical":true, "postDisposition":"resolve",
         }));
     }
     let export = ExportEligibility {
@@ -3260,6 +3305,78 @@ fn avoidance_json(
     )
 }
 
+/// Collisions the planner cut out of a path it kept, as the workbench's
+/// errors: where in the setup, and how far through the path by feed time,
+/// which the presentation turns into seconds on the toolpath's clock.
+fn collision_errors(
+    entries: &[chipwise_camcore::pipeline::Avoidance],
+    path: &chipwise_toolpath::Toolpath,
+    to_setup: &dyn Fn([f64; 3]) -> [f64; 3],
+) -> Value {
+    let published = avoidance_json(entries, to_setup);
+    let mut errors: Vec<Value> = entries
+        .iter()
+        .zip(published.as_array().into_iter().flatten())
+        .map(|(entry, value)| {
+            json!({
+                "code":"collision",
+                "text":value["text"],
+                "at":value["at"],
+                "fraction":path_fraction(path, entry.start),
+            })
+        })
+        .collect();
+    // Cut pieces the linker could not reach once the collisions were cut out.
+    for span in &path.spans {
+        if let chipwise_toolpath::Span::Event(chipwise_toolpath::MachineEvent::Comment(note)) = span
+            && let Some(rest) = note.strip_prefix(chipwise_camcore::link::PARTIAL_COVERAGE_NOTE)
+        {
+            errors.push(json!({
+                "code":"no_entry",
+                "text":format!("Cuts left out:{}", rest.trim_start_matches('.')),
+            }));
+        }
+    }
+    Value::Array(errors)
+}
+
+/// The share of a path's feed time spent before the point nearest `at`.
+/// Rapids count at a nominal 5 m/min; only the order of stops matters here.
+fn path_fraction(path: &chipwise_toolpath::Toolpath, at: chipwise_geom::Point3) -> f64 {
+    use chipwise_toolpath::{Feed, Span};
+    let seconds = |length: f64, feed: Feed| {
+        let speed = match feed {
+            Feed::PerMinute(speed) if speed > 0.0 => speed,
+            _ => 5000.0,
+        };
+        60.0 * length / speed
+    };
+    let mut elapsed = 0.0;
+    let mut nearest = (f64::INFINITY, 0.0);
+    for span in &path.spans {
+        let Span::ConstantAxis { moves, .. } = span else {
+            continue;
+        };
+        for motion in moves {
+            let length = motion.curve.length();
+            let duration = seconds(length, motion.feed);
+            for k in 0..=8 {
+                let f = f64::from(k) / 8.0;
+                let distance = motion.curve.point_at(length * f).distance(at);
+                if distance < nearest.0 {
+                    nearest = (distance, elapsed + duration * f);
+                }
+            }
+            elapsed += duration;
+        }
+    }
+    if elapsed > 0.0 {
+        (nearest.1 / elapsed).clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
 #[cfg(test)]
 mod avoidance_tests {
     use chipwise_camcore::{
@@ -3311,5 +3428,66 @@ mod avoidance_tests {
         // Tilting cuts everything; only trims and lifts leave material.
         let left: Vec<&Value> = outcome.avoidance_leftovers().collect();
         assert_eq!(left.len(), 2);
+    }
+
+    #[test]
+    fn kept_collisions_become_errors_placed_by_feed_time() {
+        use chipwise_geom::{Curve3, Unit3};
+        use chipwise_toolpath::{Feed, MachineEvent, Move, MoveKind, OpId, Span, ToolId, Toolpath};
+        let line = |from: Point3, to: Point3, feed: f64| Move {
+            curve: Curve3::Line { from, to },
+            kind: MoveKind::Cut,
+            feed: Feed::PerMinute(feed),
+            tag: Default::default(),
+        };
+        // The second line takes three times as long as the first.
+        let path = Toolpath {
+            op: OpId("op".into()),
+            tool: ToolId("t".into()),
+            spans: vec![
+                Span::Event(MachineEvent::Comment(format!(
+                    "{}. No clear entry for 2 cutting pieces.",
+                    chipwise_camcore::link::PARTIAL_COVERAGE_NOTE
+                ))),
+                Span::ConstantAxis {
+                    axis: Unit3::Z,
+                    moves: vec![
+                        line(
+                            Point3::new(0.0, 0.0, 0.0),
+                            Point3::new(10.0, 0.0, 0.0),
+                            600.0,
+                        ),
+                        line(
+                            Point3::new(10.0, 0.0, 0.0),
+                            Point3::new(20.0, 0.0, 0.0),
+                            200.0,
+                        ),
+                    ],
+                },
+            ],
+            tolerance: Default::default(),
+        };
+        let mut trimmed = entry(AvoidanceAction::Trimmed, Some(ObstacleKind::Machine));
+        trimmed.start = Point3::new(10.0, 0.0, 0.0);
+        let errors = super::collision_errors(&[trimmed], &path, &|xyz| xyz);
+        assert_eq!(errors[0]["code"], "collision");
+        assert!(
+            (errors[0]["fraction"].as_f64().unwrap() - 0.25).abs() < 1e-9,
+            "{errors}"
+        );
+        assert_eq!(
+            errors[0]["at"],
+            json!({"frame":"setup","xyz":[10.0, 0.0, 0.0]})
+        );
+        assert_eq!(errors[1]["code"], "no_entry");
+        assert_eq!(
+            errors[1]["text"],
+            "Cuts left out: No clear entry for 2 cutting pieces."
+        );
+        let outcome: OperationOutcome = serde_json::from_value(json!({
+            "id":"op", "setup":"top", "status":"planned", "errors": errors,
+        }))
+        .unwrap();
+        assert_eq!(outcome.collision_errors().count(), 2);
     }
 }
