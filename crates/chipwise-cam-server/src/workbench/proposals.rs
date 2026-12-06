@@ -410,20 +410,9 @@ fn declares(manifest: &Value, kind: &Value, feature: &Value) -> Option<bool> {
 /// round the place the material is left.
 const LEFT_REACH_MM: f64 = 6.0;
 
-/// Toolpath kinds that clear bulk material. What they leave is roughed again;
-/// what a finishing toolpath leaves (corners it can't reach) is penciled.
-const ROUGHING: &[&str] = &[
-    "adaptive",
-    "adaptive_experimental",
-    "adaptive_classic",
-    "rough3d",
-    "pocket",
-    "restRough",
-];
-
 /// A rest toolpath kept to a square round one place a toolpath leaves
-/// material, placed after that toolpath: rest roughing after roughing, pencil
-/// after finishing.
+/// material, placed after that toolpath. Which rest toolpath follows which
+/// comes from the spec registry.
 pub(crate) fn stock_left(
     snapshot: &Value,
     setup: &str,
@@ -435,12 +424,7 @@ pub(crate) fn stock_left(
             .find(|(s, op)| s["id"] == setup && op["id"] == id)
             .map(|(_, op)| op)
     });
-    let rough = source.is_none_or(|op| {
-        op["kind"]
-            .as_str()
-            .is_some_and(|kind| ROUGHING.contains(&kind))
-    });
-    let wanted = if rough { "restRough" } else { "pencil" };
+    let wanted = chipwise_cam::spec::picker::follow_up(source.and_then(|op| op["kind"].as_str()));
     let Some(kind) = manifest["toolpathKinds"]
         .as_array()
         .into_iter()
@@ -656,18 +640,23 @@ mod tests {
 
     #[test]
     fn stock_left_adds_a_rest_toolpath_kept_round_the_place_after_its_toolpath() {
+        // Rest roughing follows a toolpath that clears stock (itself one),
+        // pencil anything else.
+        let rough = chipwise_cam::spec::picker::follow_up(None);
+        let pencil = chipwise_cam::spec::picker::follow_up(Some("k2"));
+        assert_ne!(rough, pencil);
         let manifest = json!({"toolpathKinds":[
-            {"id":"restRough","name":"Rest roughing"},
-            {"id":"pencil","name":"Pencil"},
+            {"id":rough,"name":"Rest roughing"},
+            {"id":pencil,"name":"Pencil"},
         ]});
         let mut snap = snapshot();
-        snap["setups"][0]["ops"][0]["kind"] = json!("adaptive");
+        snap["setups"][0]["ops"][0]["kind"] = json!(rough);
         let left = json!({"xyz":[33.0, 36.0, -11.0], "op":"a"});
         let out = stock_left(&snap, "s1", &left, &manifest);
         assert_eq!(out.len(), 1);
         assert_eq!(out[0]["provider"], "stock-left");
         let body = &out[0]["commands"][0]["body"];
-        assert_eq!(body["kind"], "restRough");
+        assert_eq!(body["kind"], rough);
         assert_eq!(body["after"], "a");
         assert_eq!(body["name"], "Rest roughing X33 Y36");
         assert_eq!(
@@ -682,11 +671,11 @@ mod tests {
             &manifest,
         );
         let body = &finish[0]["commands"][0]["body"];
-        assert_eq!(body["kind"], "pencil");
+        assert_eq!(body["kind"], pencil);
         assert_eq!(body["after"], "b");
         // A toolpath on another setup, or none, adds rest roughing at the end.
         let elsewhere = stock_left(&snap, "s2", &left, &manifest);
-        assert_eq!(elsewhere[0]["commands"][0]["body"]["kind"], "restRough");
+        assert_eq!(elsewhere[0]["commands"][0]["body"]["kind"], rough);
         assert!(elsewhere[0]["commands"][0]["body"].get("after").is_none());
         assert!(stock_left(&snap, "s1", &json!({"xyz":[1.0]}), &manifest).is_empty());
         assert!(stock_left(&snap, "s1", &left, &json!({})).is_empty());

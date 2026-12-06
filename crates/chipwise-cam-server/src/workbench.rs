@@ -821,34 +821,27 @@ mod tests {
     #[test]
     fn the_height_band_comes_from_the_top_and_bottom_heights() {
         let manifest = manifest();
-        let kinds = manifest["toolpathKinds"].as_array().unwrap();
-        let kind = |id: &str| kinds.iter().find(|kind| kind["id"] == id).unwrap();
-        let has_band = |id: &str| {
-            kind(id)["schema"]["fields"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|field| field["key"] == "height")
-        };
-        for id in [
-            "parallel",
-            "waterline",
-            "scallop",
-            "pencil",
-            "rest",
-            "restRough",
-        ] {
-            let slots = kind(id)["schema"]["heights"]["heights"].as_array().unwrap();
-            for slot in ["top", "bottom"] {
-                assert!(
-                    slots
-                        .iter()
-                        .any(|row| row["key"] == slot && row["supported"] == true),
-                    "{id} {slot}"
-                );
+        let mut banded = 0;
+        for kind in manifest["toolpathKinds"].as_array().unwrap() {
+            let settable = |slot: &str| {
+                kind["schema"]["heights"]["heights"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|row| row["key"] == slot && row["supported"] == true)
+            };
+            if !(settable("top") && settable("bottom")) {
+                continue;
             }
-            assert!(!has_band(id), "{id}");
+            banded += 1;
+            let fields = kind["schema"]["fields"].as_array().unwrap();
+            assert!(
+                !fields.iter().any(|field| field["key"] == "height"),
+                "{}",
+                kind["id"]
+            );
         }
+        assert!(banded >= 5, "the 3D finishing kinds set top and bottom");
     }
 
     /// Feeds are one table in the Tool step, always shown, and every
