@@ -154,12 +154,14 @@ export function adderModel({manifest, job, setup, features, filter = '', view = 
 
 export const badgeHtml = () => `<span class="labmark">${FLASK}Experimental</span>`;
 
-function rowHtml(manifest, {kind, fit, rank, available, why}) {
+function rowHtml(manifest, {kind, fit, rank, available, why}, current) {
   const exp = isExperimental(kind);
-  const words = fit.length ? fitWords(manifest, fit, rank) : '';
+  // Switching a toolpath: no fit chips, and the kind it is now is marked.
+  const words = fit.length && current == null ? fitWords(manifest, fit, rank) : '';
   const names = fitSentence(manifest, fit, rank);
-  return `<div class="kindrow${exp ? ' exp' : ''}" data-kind-card="${h(kind.id)}">
-    <button class="kindpick" data-add-kind="${h(kind.id)}" ${available ? '' : `disabled title="${h(why)}"`}>
+  const now = kind.id === current;
+  return `<div class="kindrow${exp ? ' exp' : ''}${now ? ' current' : ''}" data-kind-card="${h(kind.id)}">
+    <button class="kindpick" data-add-kind="${h(kind.id)}" ${now ? 'aria-current="true"' : ''} ${available ? '' : `disabled title="${h(why)}"`}>
       ${glyphSvg(kind.picker?.glyph)}
       <span><b>${h(pickerName(kind))}</b>${axesHtml(kind)}${exp ? badgeHtml() : ''}<small>${h(available ? kind.picker?.summary ?? '' : why)}</small></span>
     </button>
@@ -167,14 +169,14 @@ function rowHtml(manifest, {kind, fit, rank, available, why}) {
   </div>`;
 }
 
-export function adderHtml({manifest, job, setup, features, filter = '', view = 'all', lab = true}) {
+export function adderHtml({manifest, job, setup, features, filter = '', view = 'all', lab = true, current = null}) {
   const {groups, hiddenLab} = adderModel({manifest, job, setup, features, filter, view, lab});
   const chip = (attr, on, label, cls = '') => `<button class="addchip${on ? ' on' : ''}${cls}" ${attr} aria-pressed="${on}">${label}</button>`;
   let out = `<div class="sec addhead">
     <div class="fld wide"><div class="box"><input type="search" id="kindfilter" placeholder="Filter by name or what it's for" value="${h(filter)}" autocomplete="off"></div></div>
     <div class="addchips">${chip('data-add-view="all"', view !== 'fits', 'All')}${chip('data-add-view="fits"', view === 'fits', 'Fits this part')}${chip('data-add-lab', lab, `${FLASK}Experimental`, ' lab')}</div></div>`;
   out += groups.map(({stage, rows}) => `<div class="sec addgroup"><div class="grouphead"><span class="label">${h(stage.label)}</span>${stage.note ? `<small>${h(stage.note)}</small>` : ''}</div>
-    ${rows.map((row) => rowHtml(manifest, row)).join('')}</div>`).join('');
+    ${rows.map((row) => rowHtml(manifest, row, current)).join('')}</div>`).join('');
   if (!groups.length) out += `<div class="sec"><p class="note">${view === 'fits' ? 'Nothing left on this setup fits a toolpath.' : 'No toolpath matches.'}</p></div>`;
   if (hiddenLab) out += `<div class="sec"><p class="note">${hiddenLab} experimental hidden.</p></div>`;
   return out;

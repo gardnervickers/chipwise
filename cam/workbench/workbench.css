@@ -196,13 +196,13 @@ input::-webkit-outer-spin-button,input::-webkit-inner-spin-button{-webkit-appear
 input::placeholder{color:var(--ink-2);opacity:.85}
 .fields{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 /* The job in one line, in a fixed slot so it never pushes the tree. */
-#jobsum{display:flex;gap:10px;align-items:center;min-height:22px;padding:0 14px 6px;font-size:12px;color:var(--ink-2);white-space:nowrap;overflow:hidden}
+#jobsum{flex-shrink:0;display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;min-height:22px;padding:0 14px 6px;font-size:12px;color:var(--ink-2);white-space:nowrap}
 #jobsum:empty{visibility:hidden}
 #jobsum .left{color:#f5a524;font-size:12px;padding:1px 8px;border:1px dashed rgba(245,165,36,.6);border-radius:99px}
 #jobsum .left:hover{background:rgba(245,165,36,.12)}
-#jobsum .seg{display:inline-flex;align-items:center;gap:2px;margin-left:auto}
+#jobsum .seg{display:inline-flex;align-items:center;gap:2px}
 #jobsum .seg>span{margin-right:6px}
-#jobsum .seg button{font-size:12px;padding:1px 8px;border:1px solid var(--hair);border-radius:99px;color:var(--ink-2)}
+#jobsum .seg button{font-size:12px;padding:1px 7px;border:1px solid var(--hair);border-radius:99px;color:var(--ink-2)}
 #jobsum .seg button.on{color:var(--ink);border-color:rgba(143,214,255,.55);background:rgba(143,214,255,.1)}
 .fld{min-width:0}
 .fld.wide{grid-column:1/-1}
@@ -280,10 +280,19 @@ details>.fields,details>.stack{margin-top:10px}
 #lens .left{color:var(--amber-ink)}
 #lens .what{color:var(--ink)}
 #lens .what.no{color:var(--ink-2)}
-#lens .rung{color:var(--ink-2)}
+#lens .rung{color:var(--ink-2);margin-left:4px}
+#lens .what.on b{color:var(--cyan)}
+#lens .no{display:block;color:var(--bad);font-size:12px}
 #lens .what + div{margin-top:2px}
 /* the live field: clicks on the part add to it */
 .sec.cuts.live{box-shadow:inset 2px 0 var(--cyan);padding-left:10px}
+/* Pick lists: Cuts, Stay off, Stay inside. The active one takes clicks on the part. */
+.sec.pick{cursor:pointer;padding-left:10px;box-shadow:inset 2px 0 var(--hair)}
+.sec.pick.live{box-shadow:inset 2px 0 var(--cyan)}
+.sec.pick .chips{min-height:26px;align-items:center}
+.sec.pick .empty{color:var(--ink-2);font-size:12.5px}
+.sec.pick .empty.warn{color:var(--amber-ink)}
+.sec.pick .cmp{box-shadow:none;padding-left:0}
 .live > .cmp{box-shadow:inset 2px 0 var(--cyan);padding-left:10px}
 /* operation heights: one row per height, its resolved level beside it */
 /* Heights: one row per height, its colour matching its plane in the viewport. */
@@ -560,6 +569,7 @@ summary i.dot{display:inline-block;width:6px;height:6px;border-radius:50%;backgr
 .kindrow{display:flex;align-items:center;gap:4px;border-radius:9px;margin:0 -6px}
 .kindrow:hover,.kindrow:focus-within{background:rgba(143,214,255,.11)}
 .kindrow.exp{background:var(--lab-bg);box-shadow:inset 2px 0 0 var(--lab)}
+.kindrow.current{background:rgba(143,214,255,.09);box-shadow:inset 2px 0 0 var(--cyan)}
 .kindpick{flex:1;display:grid;grid-template-columns:34px 1fr;gap:9px;align-items:center;text-align:left;padding:6px 4px 6px 6px;border-radius:9px;min-width:0}
 .kindpick b{font-weight:600;font-size:13.5px}
 .kindpick small{display:block;color:var(--ink-2);font-size:12px;line-height:1.3;margin-top:1px}

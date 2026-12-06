@@ -94,7 +94,7 @@ export class Ladder {
       }
     }
     const faces = [...seen].sort(byNumber);
-    const group = faces.length > 1 ? {id:`tangent:${faces[0]}`, kind:this.faceOf.get(face).kind, name:'Tangent faces', faces, count:faces.length, synthetic:true} : null;
+    const group = faces.length > 1 ? {id:`tangent:${faces[0]}`, kind:this.faceOf.get(face).kind, name:'Region', faces, count:faces.length, synthetic:true} : null;
     for (const id of faces) this.groups.set(id, group);
     return group;
   }
@@ -160,39 +160,107 @@ export class Ladder {
     return best?.edge ?? null;
   }
 
-  // At most one quiet way to grow what a toolpath cuts from its latest pick:
-  // more features the same size, or the rest of a face's tangent faces.
-  grow(kind, targets, pick) {
-    if (!pick) return null;
-    const cut = new Set([...targets.features ?? [], ...targets.edges ?? [], ...targets.faces ?? []]);
-    const takes = (f) => !kind || accepts(this.manifest, kind, f);
-    const kindOf = this.manifest.feature(pick.kind);
-    if (!kindOf.generic) {
-      const {dimensions} = kindOf;
-      const label = (f) => dimensions.replace(/\{(\w+)\}/g, (_, k) => f[k] ?? '');
-      const like = this.features.filter((f) => f.kind === pick.kind && f.id !== pick.id && !cut.has(f.id) &&
-        label(f) === label(pick) && takes(f));
-      if (!like.length) return null;
-      const dims = label(pick).split(' · ')[0];
-      const name = kindOf.label.toLowerCase();
-      return {features:like, text:`+ ${like.length} more ${dims ? `${dims} ` : ''}${name}${like.length > 1 ? 's' : ''}`};
-    }
-    if (kindOf.address === 'faces') {
-      const group = this.group(pick.faces?.[0]);
-      const rest = group?.faces.filter((f) => !cut.has(f)) ?? [];
-      const spec = kind && this.manifest.kind(kind)?.schema?.targets;
-      if (!rest.length || !takes(group) || spec && !(spec.faces ?? []).some((f) => /surface/i.test(f))) return null;
-      return {features:[{...group, faces:rest}], text:`+ ${rest.length} tangent face${rest.length > 1 ? 's' : ''}`};
-    }
-    if (kindOf.address === 'edges') {
-      const chain = this.chain(pick);
-      const rest = chain?.edges.filter((e) => !cut.has(e)) ?? [];
-      if (!rest.length || !takes(chain)) return null;
-      return {features:[{...chain, edges:rest}], text:`+ ${rest.length} edge${rest.length > 1 ? 's' : ''} of its tangent chain`};
+  // The edges round a pick's outside: for a closed edge chain, its own
+  // edges; for faces, the closed loop of edges that border them, the widest
+  // one where there are several (holes inside a face border it too).
+  outline(feature) {
+    if (!feature) return null;
+    const own = feature.edges ?? (feature.points ? [feature.id] : null);
+    if (own) return closedLoops(own.map((id) => this.edges.find((e) => e.id === id)).filter(Boolean))[0]?.ids ?? null;
+    const faces = new Set(feature.faces ?? []);
+    if (!faces.size) return null;
+    const border = this.edges.filter((e) => (e.faces ?? []).filter((f) => faces.has(f)).length === 1);
+    const loops = closedLoops(border);
+    loops.sort((a, b) => area(b.box) - area(a.box));
+    return loops[0]?.ids ?? null;
+  }
+
+  // The plan-view box round a pick's outline, or round its edges when they
+  // close no loop; none for a pick that stands upright (a wall has no area
+  // in plan view). Points are in the setup's frame.
+  box(feature) {
+    const ids = this.outline(feature);
+    const faces = new Set(feature?.faces ?? []);
+    const edges = ids ? ids.map((id) => this.edges.find((e) => e.id === id)) : this.edges.filter((e) => (e.faces ?? []).some((f) => faces.has(f)));
+    const points = edges.filter(Boolean).flatMap((e) => e.points);
+    if (!points.length) return null;
+    const box = boxOf(points);
+    return box.maxX - box.minX > 1e-6 && box.maxY - box.minY > 1e-6 ? box : null;
+  }
+
+  // A name for a picked loop: the feature or tangent faces it runs round.
+  loopName(ids) {
+    const key = [...ids].sort().join();
+    for (const f of this.features) {
+      const kind = this.manifest.feature(f.kind);
+      if (kind.address === 'edges') continue;
+      const candidates = kind.generic ? [this.group(f.faces?.[0]), f] : [f];
+      for (const c of candidates) if (c && this.outline(c)?.slice().sort().join() === key) return c;
     }
     return null;
   }
+
+  // Ways to grow what a toolpath cuts from its latest pick, for holes only:
+  // every other hole of the same size, and those of them that start at the
+  // same height. Nothing else grows by matching.
+  grow(kind, targets, pick) {
+    if (!pick || pick.dia == null) return [];
+    const cut = new Set([...targets.features ?? [], ...targets.edges ?? [], ...targets.faces ?? []]);
+    const takes = (f) => !kind || accepts(this.manifest, kind, f);
+    const kindOf = this.manifest.feature(pick.kind);
+    if (kindOf.generic) return [];
+    const {dimensions} = kindOf;
+    const label = (f) => dimensions.replace(/\{(\w+)\}/g, (_, k) => f[k] ?? '');
+    const like = this.features.filter((f) => f.kind === pick.kind && f.id !== pick.id && !cut.has(f.id) &&
+      f.dia === pick.dia && label(f) === label(pick) && takes(f));
+    if (!like.length) return [];
+    const dims = label(pick).split(' · ')[0];
+    const level = like.filter((f) => f.z != null && pick.z != null && Math.abs(f.z - pick.z) < 1e-3);
+    const name = (n) => `${kindOf.label.toLowerCase()}${n > 1 ? 's' : ''}`;
+    const offers = [{features:like, text:`+ ${like.length} more ${dims ? `${dims} ` : ''}${name(like.length)}`}];
+    if (level.length && level.length < like.length) offers.push({features:level, text:`+ ${level.length} at this start height`});
+    return offers;
+  }
 }
+
+// Edges joined end to end by their B-rep vertices into closed loops, each
+// with its plan-view box. Edges that branch or dangle close no loop.
+function closedLoops(edges) {
+  const at = new Map();
+  for (const e of edges) for (const v of e.vertices ?? []) {
+    if (!at.has(v)) at.set(v, []);
+    at.get(v).push(e);
+  }
+  const seen = new Set();
+  const loops = [];
+  for (const start of edges) {
+    if (seen.has(start.id) || (start.vertices ?? []).length !== 2) continue;
+    const members = [];
+    const queue = [start];
+    seen.add(start.id);
+    let closed = true;
+    while (queue.length) {
+      const e = queue.pop();
+      members.push(e);
+      for (const v of e.vertices) {
+        const next = at.get(v) ?? [];
+        if (next.length !== 2) closed = false;
+        for (const n of next) if (!seen.has(n.id)) { seen.add(n.id); queue.push(n); }
+      }
+    }
+    // A single edge closes on itself when both its ends are one vertex.
+    if (members.length === 1 && start.vertices[0] !== start.vertices[1]) closed = false;
+    if (closed) loops.push({ids:members.map((e) => e.id).sort(byNumber), box:boxOf(members.flatMap((e) => e.points))});
+  }
+  return loops;
+}
+
+function boxOf(points) {
+  const xs = points.map((p) => p[0]), ys = points.map((p) => p[1]);
+  return {minX:Math.min(...xs), maxX:Math.max(...xs), minY:Math.min(...ys), maxY:Math.max(...ys)};
+}
+
+const area = (b) => (b.maxX - b.minX) * (b.maxY - b.minY);
 
 function byNumber(a, b) { return Number(String(a).replace(/\D+/g, '')) - Number(String(b).replace(/\D+/g, '')); }
 function sub(a, b) { return a.map((v, i) => v - b[i]); }
