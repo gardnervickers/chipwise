@@ -12,7 +12,10 @@ use std::{
     },
 };
 
-use chipwise_camcore::{link::LinkOptions, pipeline::OpInput};
+use chipwise_camcore::{
+    link::LinkOptions,
+    pipeline::{AvoidanceAction, CollisionResponse, OpInput, PlanErrorKind, Stage},
+};
 use chipwise_feeds::MachineProfile;
 use chipwise_ops_rotary::indexed::Index;
 use chipwise_stockview::StockView;
@@ -283,6 +286,10 @@ pub struct PlannedOperation {
     /// Stretches where a collision tilted, lifted or trimmed the path.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) avoidance: Vec<chipwise_camcore::pipeline::Avoidance>,
+    /// The path was kept around collisions the operation would otherwise
+    /// refuse. Each trimmed stretch is an error that blocks posting.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) collisions_kept: bool,
     #[serde(
         default,
         skip_serializing_if = "chipwise_geom::removal::RemovalVolumes::is_empty"
@@ -688,40 +695,84 @@ pub(crate) fn run(
                 .link(&mut link_options)
                 .map_err(|message| input_error(operation, message))?;
         }
-        let planned = operation_chain.with_input(op, link_options, |input| {
-            if op.pattern.prepared_posted_step().is_some() {
-                let planned = chain::plan_and_link_with_backend(op, input, inputs.contact_backend)?;
-                return Ok(PlannedOperation::with_path(planned.path, op.allowance));
-            }
-            #[cfg(test)]
-            if tests::stock_timing::measure_rest(operation) {
-                return tests::stock_timing::plan_measured(op, input, inputs.contact_backend);
-            }
-            match dispatch {
-                Chain::Custom(plan) => plan(op, input, inputs.contact_backend),
-                Chain::Finishing => {
-                    let (path, resolved) =
-                        chain::plan_finishing(op, input, inputs.contact_backend)?;
-                    let trimmed = resolved.trimmed;
-                    let mut planned = PlannedOperation::with_path(path, op.allowance);
-                    planned.fixture_leftovers = resolved.fixture_leftovers;
-                    planned.avoidance = resolved.avoidance;
-                    planned.execution = Some(OperationExecution {
-                        readouts: serde_json::json!({ "trimmed": trimmed }),
-                        notes: Vec::new(),
-                    });
-                    Ok(planned)
-                }
-                Chain::Standard => {
+        let attempt = |op: &OpInput<'_>, link_options| {
+            operation_chain.with_input(op, link_options, |input| {
+                if op.pattern.prepared_posted_step().is_some() {
                     let planned =
                         chain::plan_and_link_with_backend(op, input, inputs.contact_backend)?;
-                    Ok(PlannedOperation {
-                        fixture_leftovers: planned.fixture_leftovers,
-                        ..PlannedOperation::with_path(planned.path, op.allowance)
-                    })
+                    return Ok(PlannedOperation::with_path(planned.path, op.allowance));
                 }
+                #[cfg(test)]
+                if tests::stock_timing::measure_rest(operation) {
+                    return tests::stock_timing::plan_measured(op, input, inputs.contact_backend);
+                }
+                match dispatch {
+                    Chain::Custom(plan) => plan(op, input, inputs.contact_backend),
+                    Chain::Finishing => {
+                        let (path, resolved) =
+                            chain::plan_finishing(op, input, inputs.contact_backend)?;
+                        let trimmed = resolved.trimmed;
+                        let mut planned = PlannedOperation::with_path(path, op.allowance);
+                        planned.fixture_leftovers = resolved.fixture_leftovers;
+                        planned.avoidance = resolved.avoidance;
+                        planned.execution = Some(OperationExecution {
+                            readouts: serde_json::json!({ "trimmed": trimmed }),
+                            notes: Vec::new(),
+                        });
+                        Ok(planned)
+                    }
+                    Chain::Standard if op.collision_response == CollisionResponse::Trim => {
+                        let (path, resolved) =
+                            chain::plan_resolved(op, input, inputs.contact_backend)?;
+                        Ok(PlannedOperation {
+                            fixture_leftovers: resolved.fixture_leftovers,
+                            avoidance: resolved.avoidance,
+                            ..PlannedOperation::with_path(path, op.allowance)
+                        })
+                    }
+                    Chain::Standard => {
+                        let planned =
+                            chain::plan_and_link_with_backend(op, input, inputs.contact_backend)?;
+                        Ok(PlannedOperation {
+                            fixture_leftovers: planned.fixture_leftovers,
+                            ..PlannedOperation::with_path(planned.path, op.allowance)
+                        })
+                    }
+                }
+            })
+        };
+        // A collision never rejects the whole toolpath: plan the operation
+        // again, trimming what collides, and report each trim as an error
+        // that blocks posting. Clean plans keep the faster refusing mode.
+        let first = attempt(op, link_options.clone());
+        let collided = matches!(
+            &first,
+            Err(NextPlanError::Pipeline { source, .. })
+                if source.kind == PlanErrorKind::CollisionUnresolved
+                    && source.stage == Stage::Clearance
+        );
+        let planned = if collided && op.collision_response == CollisionResponse::Fail {
+            let trimming = OpInput {
+                collision_response: CollisionResponse::Trim,
+                ..op.clone()
+            };
+            let retried = attempt(&trimming, link_options);
+            match retried {
+                Ok(mut kept)
+                    if kept.path.is_some()
+                        && kept
+                            .avoidance
+                            .iter()
+                            .any(|entry| entry.action == AvoidanceAction::Trimmed) =>
+                {
+                    kept.collisions_kept = true;
+                    Ok(kept)
+                }
+                _ => first,
             }
-        });
+        } else {
+            first
+        };
         match (planned, &milling_heights) {
             (Ok(mut planned), Some(heights)) if op.pattern.prepared_posted_step().is_none() => {
                 if let Some(path) = &mut planned.path {
