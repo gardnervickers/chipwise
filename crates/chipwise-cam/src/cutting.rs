@@ -18,6 +18,8 @@ use std::{collections::BTreeMap, sync::OnceLock};
 pub const DEFAULT_MATERIAL: &str = "aluminum";
 pub const DEFAULT_MACHINE: &str = "generic-mill";
 pub(crate) const DEFAULT_FLOOR_SKIN_MM: f64 = 0.2;
+/// Flat finishing runs straight over holes and pockets up to this width.
+pub(crate) const DEFAULT_CUT_OVER_HOLES_MM: f64 = 50.0;
 /// Largest authored stepdown for a flat finish, before stock-query tolerance.
 pub const FLAT_FINISH_MAX_STEPDOWN_MM: f64 = 0.6;
 

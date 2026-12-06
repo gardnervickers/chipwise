@@ -133,7 +133,7 @@ impl<'a> Floors<'a> {
         tip: f64,
         corner: f64,
         wall: f64,
-        fill_openings: bool,
+        max_opening: f64,
         options: OffsetOptions,
     ) -> Result<Region2, PlanError> {
         let mut region = Region2::from_projected_triangles(
@@ -143,8 +143,8 @@ impl<'a> Floors<'a> {
             options.tolerance_mm,
         )
         .map_err(|error| planar_at(ctx, "selected floor outline", error))?;
-        if fill_openings {
-            region = fill_openings_in(ctx, &region, options)?;
+        if max_opening > 0.0 {
+            region = fill_openings_in(ctx, &region, max_opening, options)?;
         }
 
         // Free edges stay open: only the part that stands above the tip
@@ -269,19 +269,21 @@ impl<'a> Floors<'a> {
     }
 }
 
-/// Openings in the flat become tool-centre area: first close any gap or
-/// notch the cutter straddles (a hole that breaks into a slot or the edge),
-/// then fill every enclosed opening. Anything standing above the floor is
-/// subtracted after this, so only air below the floor is crossed.
+/// Openings in the flat no wider than `max_width` become tool-centre area:
+/// first close any gap or notch the cutter straddles (a hole that breaks into
+/// a slot or the edge), then fill each enclosed opening that disappears when
+/// shrunk by half the limit. Anything standing above the floor is subtracted
+/// after this, so only air below the floor is crossed.
 fn fill_openings_in(
     ctx: &PatternCtx<'_>,
     region: &Region2,
+    max_width: f64,
     options: OffsetOptions,
 ) -> Result<Region2, PlanError> {
     if region.components().is_empty() {
         return Ok(region.clone());
     }
-    let radius = ctx.cutter.profile().max_radius();
+    let radius = ctx.cutter.profile().max_radius().min(max_width / 2.0);
     let closed = region
         .offset(radius, options)
         .and_then(|grown| grown.region.offset(-radius, options))
@@ -298,7 +300,30 @@ fn fill_openings_in(
             Some(acc) => combine(ctx, &acc, &outer, BooleanOp::Union, options)?,
         });
     }
-    Ok(filled.unwrap_or(closed))
+    let Some(mut filled) = filled else {
+        return Ok(closed);
+    };
+    // Openings wider than the limit keep their edges.
+    let openings = combine(ctx, &filled, &closed, BooleanOp::Difference, options)?;
+    for opening in openings.components() {
+        ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+        let contours = std::iter::once(&opening.outer)
+            .chain(&opening.holes)
+            .cloned()
+            .collect();
+        let opening = Region2::from_contours(contours, options.tolerance_mm)
+            .map_err(|error| planar_at(ctx, "floor opening", error))?;
+        let wide = !opening
+            .offset(-(max_width / 2.0 + options.tolerance_mm), options)
+            .map_err(|error| planar_at(ctx, "floor opening width", error))?
+            .region
+            .components()
+            .is_empty();
+        if wide {
+            filled = combine(ctx, &filled, &opening, BooleanOp::Difference, options)?;
+        }
+    }
+    Ok(filled)
 }
 
 fn has_area([a, b, c]: [Point2; 3]) -> bool {
@@ -475,10 +500,12 @@ mod tests {
             cancellation: &Default::default(),
         };
         let centre = Point2::new(10.0, 10.0);
+        // (boss above the opening, widest opening crossed, centre reachable)
         for (island, fill, open) in [
-            (false, false, false),
-            (false, true, true),
-            (true, true, false),
+            (false, 0.0, false),
+            (false, 10.0, true),
+            (false, 3.0, false),
+            (true, 10.0, false),
         ] {
             let mesh = mesh(island);
             let geometry = Floors::new(&mesh, frame.inverse());
@@ -495,7 +522,7 @@ mod tests {
                 "island {island}, fill {fill}"
             );
             assert!(region.signed_clearance(Point2::new(4.0, 10.0)) > 0.0);
-            if fill && !island {
+            if open {
                 assert!(region.components().iter().all(|c| c.holes.is_empty()));
             }
         }
@@ -547,7 +574,7 @@ mod tests {
             cancellation: &Default::default(),
         };
         let geometry = Floors::new(&mesh, frame.inverse());
-        for fill in [false, true] {
+        for fill in [0.0, 10.0] {
             let level = geometry
                 .levels(&ctx, &Target::Faces(vec![FaceId(1)]), None)
                 .unwrap()
@@ -555,7 +582,10 @@ mod tests {
             let region = geometry
                 .region(&ctx, level, 0.0, 0.0, 0.0, fill, OffsetOptions::default())
                 .unwrap();
-            assert_eq!(region.signed_clearance(Point2::new(10.0, 5.0)) > 0.0, fill);
+            assert_eq!(
+                region.signed_clearance(Point2::new(10.0, 5.0)) > 0.0,
+                fill > 0.0
+            );
             // Closing does not grow the outline past its convex corners.
             assert!(region.signed_clearance(Point2::new(-0.01, -0.01)) < 0.0);
         }
