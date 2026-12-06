@@ -3,29 +3,9 @@ use tower::ServiceExt;
 
 use crate::common::*;
 
-#[tokio::test]
-async fn operation_kind_schemas_match_the_golden() {
-    let response = get("/api/operation-kinds").await;
-    let schemas = response
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|choice| json!({"id":choice["id"],"schema":choice["schema"]}))
-        .collect::<Vec<_>>();
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/operation_schema.json");
-    let actual = serde_json::to_string_pretty(&schemas).unwrap() + "\n";
-    if std::env::var("UPDATE_GOLDEN").as_deref() == Ok("1") {
-        std::fs::write(&path, &actual).unwrap();
-    }
-    let expected = std::fs::read_to_string(&path).unwrap();
-    assert!(
-        actual == expected,
-        "operation kind schemas changed; diff against {}",
-        path.display()
-    );
-}
-
+// The one golden for /api/operation-kinds: names, editable params and every
+// setting schema. The web-next and workbench JS tests read the same file, and
+// spec_parity no longer repeats it.
 #[tokio::test]
 async fn operation_kinds_match_the_workbench_fixture() {
     let response = get("/api/operation-kinds").await;

@@ -71,16 +71,9 @@ pub(crate) struct Released {
 /// override in the workbench.
 pub(crate) fn release(part: &Part, planned: &Planned, draft: &Draft) -> Result<Released, String> {
     let rev = ONE_SHOT_REV;
-    let verification = verify(
-        part,
-        planned,
-        draft,
-        &Simulations::default(),
-        rev,
-        "",
-        |_| {},
-    )
-    .ok_or("Verification was canceled")?;
+    let simulations = Simulations::default();
+    let verification = verify(part, planned, draft, &simulations, rev, "", |_| {})
+        .ok_or("Verification was canceled")?;
     let snapshot = snapshot(part, planned, draft, &verification, rev);
     let request = json!({"post": planned.job.postprocessor});
     let posted = output::post(
@@ -92,6 +85,7 @@ pub(crate) fn release(part: &Part, planned: &Planned, draft: &Draft) -> Result<R
         "",
         Some(&verification),
         None,
+        &|setup| simulations.completed(setup)?.lowering.clone(),
     )?;
     let export = &posted.response["export"];
     if export["eligible"] != true {
