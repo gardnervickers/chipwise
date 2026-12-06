@@ -975,7 +975,13 @@ async fn playback_and_cycle_times_reconcile_for_each_operation_and_setup() {
     assert_eq!(setup["toolChangeTime"], tool_changes);
     let total = manifest["total"].as_f64().unwrap();
     assert!((setup["playbackTime"].as_f64().unwrap() - total).abs() < 1e-4 * total);
-    assert!((total + tool_changes - setup["time"].as_f64().unwrap()).abs() < 0.01);
+    // The setup's time sums planned operation times; playback sums posted
+    // ones, so the rounding allowed per operation adds up here.
+    assert!(
+        (total + tool_changes - setup["time"].as_f64().unwrap()).abs() < 0.01 + 1e-4 * total,
+        "{total} + {tool_changes} against {}",
+        setup["time"]
+    );
 }
 
 #[tokio::test]
