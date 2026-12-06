@@ -882,21 +882,19 @@ impl App {
                     let started = Instant::now();
                     let progress = |pct| progress_job.verify_progress(rev, pct);
                     progress(5);
-                    let evidence =
-                        output::simulation_evidence(&part, &plan, &simulations, rev, progress)?;
-                    if !worker_run.is_current() {
-                        return None;
-                    }
-                    let formatting = Instant::now();
-                    let result = output::format_verification(
+                    // The same replay and findings the CLI release uses.
+                    let result = crate::release::verify(
                         &part,
                         &plan,
                         &draft,
+                        &simulations,
                         rev,
                         &progress_job.deviation_url(rev),
-                        &evidence,
-                    );
-                    log_timing(rev, "verification report formatting", formatting);
+                        progress,
+                    )?;
+                    if !worker_run.is_current() {
+                        return None;
+                    }
                     log_timing(rev, "verification", started);
                     if let Some((cache, keys)) = cache_write
                         && worker_run.is_current()
@@ -1267,37 +1265,7 @@ impl JobState {
     }
 
     pub fn apply_acceptances(&self, verification: &mut Value) {
-        for problem in verification["problems"]
-            .as_array_mut()
-            .into_iter()
-            .flatten()
-        {
-            if !output::can_accept(problem) {
-                continue;
-            }
-            let reviews = problem["setup"]
-                .as_str()
-                .and_then(|setup| self.draft.stock_reviews.get(setup));
-            if output::region_review_key(problem)
-                .is_some_and(|key| reviews.is_some_and(|known| known.contains(&key)))
-            {
-                problem["accepted"] = json!(true);
-            } else if let Some(review) = output::stock_review(problem) {
-                if reviews.is_some_and(|known| known.contains(review))
-                    || self.draft.accepted.contains(&format!("stock:{review}"))
-                {
-                    problem["accepted"] = json!(true);
-                } else if reviews
-                    .is_some_and(|known| known.iter().any(|key| !key.starts_with("region:")))
-                {
-                    problem["stockReviewChanged"] = json!(true);
-                }
-            } else if self.draft.accepted.contains(&problem_key(problem))
-                || self.draft.accepted.contains(&legacy_note_key(problem))
-            {
-                problem["accepted"] = json!(true);
-            }
-        }
+        apply_acceptances(&self.draft, verification);
     }
 
     fn retain_stock_reviews(
@@ -1335,6 +1303,41 @@ impl JobState {
             !reviews.is_empty()
         });
         (retained != self.draft.stock_reviews).then_some(retained)
+    }
+}
+
+/// Mark findings the operator has already reviewed in this draft as accepted.
+pub(crate) fn apply_acceptances(draft: &Draft, verification: &mut Value) {
+    for problem in verification["problems"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+    {
+        if !output::can_accept(problem) {
+            continue;
+        }
+        let reviews = problem["setup"]
+            .as_str()
+            .and_then(|setup| draft.stock_reviews.get(setup));
+        if output::region_review_key(problem)
+            .is_some_and(|key| reviews.is_some_and(|known| known.contains(&key)))
+        {
+            problem["accepted"] = json!(true);
+        } else if let Some(review) = output::stock_review(problem) {
+            if reviews.is_some_and(|known| known.contains(review))
+                || draft.accepted.contains(&format!("stock:{review}"))
+            {
+                problem["accepted"] = json!(true);
+            } else if reviews
+                .is_some_and(|known| known.iter().any(|key| !key.starts_with("region:")))
+            {
+                problem["stockReviewChanged"] = json!(true);
+            }
+        } else if draft.accepted.contains(&problem_key(problem))
+            || draft.accepted.contains(&legacy_note_key(problem))
+        {
+            problem["accepted"] = json!(true);
+        }
     }
 }
 

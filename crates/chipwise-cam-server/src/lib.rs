@@ -29,6 +29,7 @@ mod plan_cache;
 mod plan_queue;
 mod presentation;
 mod program;
+mod release;
 mod sessions;
 mod setup_context;
 mod simulation;
@@ -177,77 +178,41 @@ fn post_job(
     if let Some(reason) = chipwise_cam::spec::adaptive::export_blocker(&job) {
         return Err(ApiError::invalid(reason));
     }
+    // Plan, replay and decide exactly as the workbench does before it posts.
     let planned = Planner::default()
-        .plan_with_final_stock(part, job)
+        .plan_preview_with_registry(part, job, sessions::application_registry())
         .map_err(ApiError::invalid)?;
     if !planned.has_toolpaths() {
         return Err(ApiError::invalid(NO_TOOLPATHS));
     }
-    let labels = presentation::DiagnosticLabels::new(draft, Some(&planned));
-    if !planned.export.eligible {
-        let mut blocked = ApiError::invalid("Export is blocked by the plan");
-        blocked.details = Some(json!(
-            planned
-                .export
-                .blocking_reasons
-                .iter()
-                .map(|reason| labels.text(reason))
-                .collect::<Vec<_>>()
-        ));
-        return Err(blocked);
-    }
-    write_posts(part, &planned, &labels).map_err(ApiError::invalid)
-}
-
-fn write_posts(
-    part: &Part,
-    planned: &Planned,
-    labels: &presentation::DiagnosticLabels,
-) -> Result<PostResult, String> {
-    let post = output::lookup(&planned.job.postprocessor)?;
-    let mut result = PostResult {
-        files: Vec::new(),
-        warnings: planned
-            .warnings
-            .iter()
-            .map(|warning| labels.text(warning))
-            .collect(),
-        checks: Vec::new(),
+    let draft = draft.cloned().unwrap_or_else(|| {
+        let mut draft = draft::Draft::new(&planned.job.step.filename, &part.sha256);
+        draft.engine = planned.job.clone();
+        draft
+    });
+    let released = release::release(part, &planned, &draft).map_err(ApiError::invalid)?;
+    let export = &released.response["export"];
+    let strings = |value: &Value| -> Vec<String> {
+        value
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect()
     };
-    let stem = Path::new(&planned.job.step.filename)
-        .file_stem()
-        .and_then(|name| name.to_str())
-        .unwrap_or("part");
-    let stem = output::clean_stem(stem);
-    let options = output::tcp_options(planned, None)?;
-    for setup in planned
-        .programs
-        .iter()
-        .filter(|setup| !setup.toolpaths.is_empty())
-    {
-        let index = output::setup_index(planned, setup);
-        let number = output::program_number(planned.effective_post_options.program_number, index)?;
-        let posted = output::post_setup(
-            part,
-            planned,
-            setup,
-            post.as_ref(),
-            &options,
-            number,
-            labels,
-            &[],
-        )?;
-        let name = output::program_file_name(&stem, post.file_extension(), Some(index));
-        result.files.push(File {
-            name,
-            text: posted.text,
-        });
-        result.warnings.extend(posted.warnings);
-        result
-            .checks
-            .push(json!({"setup":setup.setup, "checks":posted.checks}));
-    }
-    Ok(result)
+    Ok(PostResult {
+        files: released
+            .files
+            .into_iter()
+            .map(|(name, text)| File { name, text })
+            .collect(),
+        warnings: strings(&export["limitations"]),
+        checks: released.response["checks"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default(),
+    })
 }
 
 pub fn post_for_part(part: &Part, filename: &str, job: Job) -> Result<PostResult, String> {
