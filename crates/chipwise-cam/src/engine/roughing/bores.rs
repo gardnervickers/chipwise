@@ -22,13 +22,13 @@ struct PickedRegion {
     region: Region2,
 }
 
-pub(super) struct PickedLevels<'a> {
+pub struct PickedLevels<'a> {
     planar: &'a PlanarLevels<'a>,
     bores: Vec<PickedRegion>,
     pocket: Option<PickedRegion>,
 }
 
-pub(super) fn picked_levels<'a>(
+pub fn picked_levels<'a>(
     planar: &'a PlanarLevels<'a>,
     geometry: &Value,
     params: &RoughingParams,
@@ -71,6 +71,11 @@ pub(super) fn picked_levels<'a>(
 impl PickedLevels<'_> {
     fn regions(&self) -> impl Iterator<Item = &PickedRegion> {
         self.bores.iter().chain(self.pocket.iter())
+    }
+
+    /// Depths, allowance included, where a picked bore or pocket ends.
+    pub fn floors(&self) -> impl Iterator<Item = f64> + '_ {
+        self.regions().map(|pick| pick.floor)
     }
 }
 
