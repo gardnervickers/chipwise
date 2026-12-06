@@ -9,7 +9,7 @@ import { loadSimulationManifest, loadSimulationVolume } from './sim.js';
 import { firstChanged, pathPrint, planningIsNews } from './contracts/replan.js';
 import { pill, rechecking, subscribe } from './contracts/status.js';
 import { jobSummary, summaryHtml } from './ui/jobsum.js';
-import { accepts, aimAt, changeKind, kindChoice, withoutCarriedTargets, cutsFeature, machineFeature, machinedBy, withTarget, withoutTarget } from './contracts/proposals.js';
+import { accepts, aimAt, changeKind, kindChoice, withoutCarriedTargets, cutsFeature, featurePlans, machineFeature, machinedBy, withTarget, withoutTarget } from './contracts/proposals.js';
 import { Ladder, RUNG_WORDS } from './contracts/ladder.js';
 import { Viewport } from './view/viewport.js';
 import { Tree } from './ui/tree.js';
@@ -1913,8 +1913,10 @@ function setSelection(setup, ids = []) {
     return;
   }
   const lead = featureById(ids.at(-1));
-  const local = machineFeature(S.manifest, S.job, S.features.get(setup) ?? [], lead, setup);
-  const sel = S.sel = {setup, ids, lead:lead.id, options:[...local.suggested, ...local.others], checking:true, abort:new AbortController()};
+  const features = S.features.get(setup) ?? [];
+  const local = machineFeature(S.manifest, S.job, features, lead, setup);
+  const plans = featurePlans(S.manifest, S.job, features, lead, setup);
+  const sel = S.sel = {setup, ids, lead:lead.id, options:[...plans, ...local.suggested, ...local.others], checking:true, abort:new AbortController()};
   S.selected = null;
   S.adding = null;
   viewport.setHighlight(selectionFaces());
@@ -2038,6 +2040,8 @@ window.addEventListener('keydown', (e) => {
   }
   if (e.key === 'a' && !e.ctrlKey && !e.metaKey && S.job) { e.preventDefault(); openAdder(S.focus ?? viewport.active ?? S.job.setups[0]?.id); return; }
   if (e.target.closest('button')) return;
+  // Enter takes the selection's first plan or toolpath.
+  if (e.key === 'Enter' && S.sel && !S.selected) { $('#rbody .opt[data-pick="add"]:not(:disabled)')?.click(); return; }
   if (e.key === ' ') { e.preventDefault(); togglePlay(); }
   else if (e.key === 'f') viewport.fit();
 });

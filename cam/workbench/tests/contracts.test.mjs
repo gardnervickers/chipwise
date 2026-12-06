@@ -10,7 +10,7 @@ import { Manifest } from '../contracts/manifest.js';
 import { buildDocument, findEntity } from '../contracts/document.js';
 import { Timeline } from '../contracts/timeline.js';
 import { issues, pill, rechecking } from '../contracts/status.js';
-import { featureTargets, machineFeature, machinedBy } from '../contracts/proposals.js';
+import { featurePlans, featureTargets, machineFeature, machinedBy } from '../contracts/proposals.js';
 import { clock, template } from '../format.js';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -173,6 +173,26 @@ test('proposals address features the way the manifest says', () => {
   assert.deepEqual(suggested[0].commands, [{action:'add', body:{kind:'k1', setup:'s1', targets:{features:['h2']}}}]);
   const off = others.find((p) => p.kind === 'k3');
   assert.equal(off.available, false);
+});
+
+test('a feature is offered the runs of toolpaths that machine its kind, same size first', () => {
+  const at = {setups:[{id:'s1', ops:[
+    {id:'a', kind:'k2', targets:{features:['h1', 'h2', 'h3']}},
+    {id:'b', kind:'k1', targets:{features:['h1', 'h2']}},
+    {id:'c', kind:'k3', targets:{features:['h3']}},
+    {id:'d', kind:'k1', enabled:false, targets:{features:['h3']}},
+    {id:'e', kind:'k1', targets:{features:['h5']}},
+    {id:'f', kind:'k2', targets:{features:['h5']}},
+  ]}]};
+  const features = [['h1', 5], ['h2', 5], ['h3', 9], ['h4', 9], ['h5', 9]].map(([id, dia]) => ({id, kind:'f1', faces:[], dia}));
+  const plans = featurePlans(manifest, at, features, features[3], 's1');
+  assert.deepEqual(plans.map((p) => [p.label, p.score]), [['Spiral + Contour', 1201], ['Contour + Spiral', 202]]);
+  assert.deepEqual(plans[1].commands, [
+    {action:'add', body:{kind:'k2', setup:'s1', targets:{features:['h4']}}},
+    {action:'add', body:{kind:'k1', setup:'s1', targets:{features:['h4']}}},
+  ]);
+  assert.deepEqual(featurePlans(manifest, at, features.slice(0, 1), features[0], 's1'), []);
+  assert.deepEqual(featurePlans(manifest, at, features, {id:'x', kind:'f2', faces:[1]}, 's1'), []);
 });
 
 // The hard rule: the workbench draws whatever the manifest describes and

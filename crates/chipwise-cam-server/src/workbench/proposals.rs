@@ -2,7 +2,8 @@
 //! commands are exactly what the workbench would send to make the edit
 //! itself, so accepting one is a `POST /commands` at the proposal's revision.
 //!
-//! Providers here: `machine-feature` (toolpaths for a picked feature) and
+//! Providers here: `plan` (the runs of toolpaths that machine features like
+//! a picked one), `machine-feature` (toolpaths for a picked feature) and
 //! `fix-issue` (a refused toolpath's repair actions).
 
 use std::{collections::BTreeMap, collections::BTreeSet, sync::Arc};
@@ -64,7 +65,14 @@ pub(super) async fn proposals(
                 return Ok((None, Vec::new()));
             };
             let mut proposals =
-                machine_feature(&snapshot, &features, picked, &wanted, super::manifest());
+                feature_plans(&snapshot, &features, picked, &wanted, super::manifest());
+            proposals.extend(machine_feature(
+                &snapshot,
+                &features,
+                picked,
+                &wanted,
+                super::manifest(),
+            ));
             for proposal in proposals.iter_mut().filter(|p| p["available"] == true) {
                 if let Err(why) = trial(&draft, &proposal["commands"], prior.as_deref(), &part) {
                     proposal["available"] = json!(false);
@@ -170,16 +178,134 @@ pub(crate) fn targets_for(manifest: &Value, feature: &Value) -> Value {
 
 /// Toolpaths that already cut this feature, by id, face or edge.
 pub(crate) fn machined_by(snapshot: &Value, feature: &Value) -> Vec<Value> {
+    ops(snapshot)
+        .filter(|(_, op)| cuts(op, feature))
+        .map(|(setup, op)| json!({"op":op["id"], "setup":setup["id"], "n":op["n"], "name":op["name"]}))
+        .collect()
+}
+
+fn cuts(op: &Value, feature: &Value) -> bool {
     let id = feature["id"].as_str().unwrap_or_default();
     let owned = faces(&feature["faces"]);
-    ops(snapshot)
-        .filter(|(_, op)| {
-            let t = &op["targets"];
-            strings(&t["features"]).any(|f| f == id)
-                || strings(&t["edges"]).any(|e| e == id)
-                || faces(&t["faces"]).iter().any(|f| owned.contains(f))
+    let t = &op["targets"];
+    strings(&t["features"]).any(|f| f == id)
+        || strings(&t["edges"]).any(|e| e == id)
+        || faces(&t["faces"]).iter().any(|f| owned.contains(f))
+}
+
+/// Plans for a feature: each run of toolpath kinds that machines other
+/// features of its kind in this setup, in machining order, as one proposal
+/// that adds them all. Only runs of two or more kinds (one kind is an option
+/// of its own). Runs on features of the same size come first, then the most
+/// common. A generic face or edge is cut by too many kinds of toolpath for a
+/// run to mean anything, so it gets none.
+pub(crate) fn feature_plans(
+    snapshot: &Value,
+    features: &[Value],
+    feature: &Value,
+    setup: &str,
+    manifest: &Value,
+) -> Vec<Value> {
+    let Some(spec) = manifest["featureKinds"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|kind| kind["id"] == feature["kind"])
+        .filter(|kind| kind["generic"] == false)
+    else {
+        return Vec::new();
+    };
+    let sizes = size_paths(spec["dimensions"].as_str().unwrap_or_default());
+    let same_size = |other: &Value| {
+        !sizes.is_empty()
+            && sizes.iter().all(|path| {
+                let (a, b) = (other.pointer(path), feature.pointer(path));
+                match (a.and_then(Value::as_f64), b.and_then(Value::as_f64)) {
+                    (Some(a), Some(b)) => (a - b).abs() < 0.05,
+                    _ => a == b,
+                }
+            })
+    };
+    let here: Vec<&Value> = ops(snapshot)
+        .filter(|(s, op)| s["id"] == setup && op["enabled"] != false)
+        .map(|(_, op)| op)
+        .collect();
+    // Each run with how many features it machines and how many of the same size.
+    let mut runs: Vec<(Vec<&str>, u64, u64)> = Vec::new();
+    for other in features
+        .iter()
+        .filter(|f| f["kind"] == feature["kind"] && f["id"] != feature["id"])
+    {
+        let mut run: Vec<&str> = Vec::new();
+        for kind in here
+            .iter()
+            .filter(|op| cuts(op, other))
+            .filter_map(|op| op["kind"].as_str())
+        {
+            if !run.contains(&kind) {
+                run.push(kind);
+            }
+        }
+        if run.len() < 2 {
+            continue;
+        }
+        let like = u64::from(same_size(other));
+        match runs.iter_mut().find(|(seen, ..)| *seen == run) {
+            Some((_, count, alike)) => {
+                *count += 1;
+                *alike += like;
+            }
+            None => runs.push((run, 1, like)),
+        }
+    }
+    let kinds = manifest["toolpathKinds"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let targets = targets_for(manifest, feature);
+    let feature_id = feature["id"].as_str().unwrap_or_default();
+    let mut plans: Vec<Value> = runs
+        .into_iter()
+        .filter_map(|(run, count, like)| {
+            let specs = run
+                .iter()
+                .map(|id| kinds.iter().find(|k| k["id"] == *id))
+                .collect::<Option<Vec<_>>>()?;
+            if specs
+                .iter()
+                .any(|k| k["available"] == false || declares(manifest, k, feature) == Some(false))
+            {
+                return None;
+            }
+            let label = specs
+                .iter()
+                .filter_map(|k| k["name"].as_str())
+                .collect::<Vec<_>>()
+                .join(" + ");
+            Some(json!({
+                "id": format!("plan:{}:{feature_id}", run.join("+")),
+                "provider": "plan",
+                "kinds": run,
+                "label": label,
+                "available": true,
+                "suggested": true,
+                "score": 200 + 1000 * like + count,
+                "commands": run.iter().map(|kind| json!({"action":"add", "body":{"kind":kind, "setup":setup, "targets":targets}})).collect::<Vec<_>>(),
+            }))
         })
-        .map(|(setup, op)| json!({"op":op["id"], "setup":setup["id"], "n":op["n"], "name":op["name"]}))
+        .collect();
+    sort(&mut plans);
+    plans
+}
+
+/// The feature fields a kind's dimensions line reads, as JSON pointers:
+/// "Ø{dia} · {depth} deep" reads /dia and /depth.
+fn size_paths(dimensions: &str) -> Vec<String> {
+    dimensions
+        .split('{')
+        .skip(1)
+        .filter_map(|part| part.split_once('}'))
+        .map(|(path, _)| format!("/{}", path.replace('.', "/")))
         .collect()
 }
 
@@ -301,9 +427,9 @@ mod tests {
     fn manifest() -> Value {
         json!({
             "featureKinds": [
-                {"id":"f1","address":"features"},
-                {"id":"f2","address":"faces"},
-                {"id":"f3","address":"edges"},
+                {"id":"f1","address":"features","generic":false,"dimensions":"Ø{dia}"},
+                {"id":"f2","address":"faces","generic":true},
+                {"id":"f3","address":"edges","generic":true},
             ],
             "toolpathKinds": [
                 {"id":"k1","name":"Spiral"},
@@ -321,6 +447,54 @@ mod tests {
             {"id":"b","n":2,"name":"B","kind":"k2","targets":{"faces":[3]},
              "refusal":{"actions":[{"label":"Use a longer tool","patch":{"toolId":"t9"}},{"label":"Read more"}]}},
         ]}]})
+    }
+
+    #[test]
+    fn plans_follow_the_runs_that_machine_features_of_the_same_kind() {
+        let m = manifest();
+        let snapshot = json!({"setups":[{"id":"s1","ops":[
+            {"id":"a","kind":"k2","targets":{"features":["h1","h2","h3"]}},
+            {"id":"b","kind":"k1","targets":{"features":["h1","h2"]}},
+            {"id":"c","kind":"k5","targets":{"features":["h3","h5"]}},
+            {"id":"d","kind":"k3","targets":{"features":["h3"]}},
+            {"id":"e","kind":"k1","enabled":false,"targets":{"features":["h3"]}},
+            {"id":"g","kind":"k1","targets":{"features":["h5"]}},
+        ]},{"id":"s2","ops":[
+            {"id":"f","kind":"k5","targets":{"features":["h2"]}},
+        ]}]});
+        let features = [
+            json!({"id":"h1","kind":"f1","dia":5.0}),
+            json!({"id":"h2","kind":"f1","dia":5.0}),
+            json!({"id":"h3","kind":"f1","dia":9.0}),
+            json!({"id":"h4","kind":"f1","dia":9.0}),
+            json!({"id":"g1","kind":"f2","faces":[1]}),
+            json!({"id":"h5","kind":"f1","dia":9.0}),
+        ];
+        let plans = feature_plans(&snapshot, &features, &features[3], "s1", &m);
+        // h5's run is on a hole of the same size, so it leads the more common
+        // run of h1 and h2; h3's run takes an unavailable kind.
+        let ranked: Vec<_> = plans
+            .iter()
+            .map(|p| (p["label"].clone(), p["score"].clone()))
+            .collect();
+        assert_eq!(
+            ranked,
+            [
+                (json!("Declared + Spiral"), json!(1201)),
+                (json!("Contour + Spiral"), json!(202)),
+            ]
+        );
+        assert_eq!(
+            plans[1]["commands"],
+            json!([
+                {"action":"add","body":{"kind":"k2","setup":"s1","targets":{"features":["h4"]}}},
+                {"action":"add","body":{"kind":"k1","setup":"s1","targets":{"features":["h4"]}}},
+            ])
+        );
+        // A feature is not offered a plan from itself alone, nor a generic face.
+        assert!(feature_plans(&snapshot, &features[..1], &features[0], "s1", &m).is_empty());
+        assert!(feature_plans(&snapshot, &features, &features[4], "s1", &m).is_empty());
+        assert_eq!(size_paths("Ø{dia} · {size.0} deep"), ["/dia", "/size/0"]);
     }
 
     #[test]
