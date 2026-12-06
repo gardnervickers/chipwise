@@ -72,11 +72,12 @@ export function renderField(field, state, ctx) {
     control = `<input type="text" id="${id}" data-field="${h(field.key)}" data-kind="${field.type === 'compound' ? 'json' : 'text'}"
       value="${h(text)}" ${editable ? '' : 'disabled'}>`;
   }
-  return `<div class="${cls}"><label for="${id}" title="${h(field.label)}">${h(field.label)}${field.scope === 'job' && ctx.setupScoped ? ' <span class="note">· all setups</span>' : ''}</label>${control}${extras(field, state, unit)}</div>`;
+  return `<div class="${cls}"><label for="${id}" title="${h(field.hint ?? field.label)}">${h(field.label)}${field.scope === 'job' && ctx.setupScoped ? ' <span class="note">· all setups</span>' : ''}</label>${control}${extras(field, state, unit)}</div>`;
 }
 
 function extras(field, state, unit) {
-  let out = field.hint ? `<p class="note">${h(field.hint)}</p>` : '';
+  // A field's hint is its label's tooltip, not text in the pane.
+  let out = '';
   const off = state.unsupported?.[state.value];
   if (off) out += `<div class="msg">${h(off)}. Choose a supported option.</div>`;
   if (state.valid === false) {

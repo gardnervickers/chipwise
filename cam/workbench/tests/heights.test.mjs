@@ -32,7 +32,7 @@ test('a row picks its own height on the part, keeping its offset', () => {
   const parts = {...control.parts({value:null}, ctx), 'bottom.offset':'-0.5'};
   assert.deepEqual(control.pick(parts, {value:null}, ctx, [1, 2, -12], 'bottom').value, {bottom:{from:'selection', offset:-0.5, point:[1, 2, -12]}});
   const html = control.render(field, {value:null}, {editable:true, ctx:{...ctx, live:'heights', liveSlot:'bottom'}});
-  assert.match(html, /Click the part where the bottom should be/);
+  assert.match(html, /Picking the bottom…/);
 });
 
 test('a box snap sets a row from the named level there, keeping its offset', () => {
