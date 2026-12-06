@@ -29,9 +29,41 @@ pub(super) struct State {
     pub(super) reports: Vec<PieceLinkReport>,
     pub(super) skipped_entries: usize,
     pub(super) first_entry_refusal: Option<PlanError>,
+    /// Pieces left out by `skip_unlinkable`, with the refusal for each.
+    pub(super) left_out: Vec<PlanError>,
     end: Option<Endpoint>,
     recent_cuts: VecDeque<(ToolPose, ToolPose)>,
     section: Option<PassSection>,
+}
+
+/// Linker state before a piece, so `skip_unlinkable` can take it back.
+pub(super) struct Checkpoint {
+    spans: usize,
+    reports: usize,
+    end: Option<Endpoint>,
+    recent_cuts: VecDeque<(ToolPose, ToolPose)>,
+    section: Option<PassSection>,
+}
+
+impl State {
+    pub(super) fn checkpoint(&self) -> Checkpoint {
+        Checkpoint {
+            spans: self.spans.len(),
+            reports: self.reports.len(),
+            end: self.end,
+            recent_cuts: self.recent_cuts.clone(),
+            section: self.section,
+        }
+    }
+
+    /// Drop everything linked since the checkpoint.
+    pub(super) fn restore(&mut self, checkpoint: Checkpoint) {
+        self.spans.truncate(checkpoint.spans);
+        self.reports.truncate(checkpoint.reports);
+        self.end = checkpoint.end;
+        self.recent_cuts = checkpoint.recent_cuts;
+        self.section = checkpoint.section;
+    }
 }
 
 #[derive(Clone, Copy)]
