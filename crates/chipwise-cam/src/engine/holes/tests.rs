@@ -120,7 +120,8 @@ fn blind_drill_depth_measures_full_diameter_or_tip_without_a_breakthrough() {
         .tip_depth
         .unwrap()
     };
-    let point = 3.0 / 59_f64.to_radians().tan();
+    // Point length of a 6 mm, 118 degree drill: 3 / tan(59 degrees).
+    let point = 1.802_581_857_082_680_8;
     // 12 mm of full diameter takes about 13.80 mm of tip travel.
     let full = tip_travel(true);
     assert!((full - 13.80).abs() < 0.005, "{full}");
