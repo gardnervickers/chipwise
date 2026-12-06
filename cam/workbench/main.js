@@ -1626,29 +1626,49 @@ function edit(target, field, value, reset) {
 // every setting the new kind takes.
 function switchKind(op, kind) {
   if (!kind || kind === kindChoice(S.manifest, op)) return;
+  const from = S.manifest.kind(kindChoice(S.manifest, op));
+  const to = S.manifest.kind(kind);
+  // Another method of the same command changes in place.
+  if (to?.command && to.command === from?.command) {
+    enqueue(`Change to ${to.name}`, async (id) => {
+      let result;
+      try { result = await api.changeMethod(id, op.id, {command:to.command, method:to.method}); } catch (error) {
+        if (error.status !== 404) throw error;
+        return replaceKind(op, kind, id);
+      }
+      const labels = (result?.removed ?? []).map((key) => from.schema?.fields?.find((f) => f.key === key)?.label ?? key);
+      toast(`Now ${to.name}.${labels.length ? ` Back to defaults: ${list(labels)}.` : ''}`, false, 9000);
+      return result;
+    });
+    return;
+  }
+  enqueue(`Change to ${S.manifest.kindLabel(kind)}`, (id) => replaceKind(op, kind, id));
+}
+
+// A toolpath replaced by one of another kind: added in its place with what
+// they share, then the old one removed, in one batch.
+async function replaceKind(op, kind, id) {
   const setup = S.doc.opSetup.get(op.id);
   const {commands, kept, reset, dropped} = changeKind(S.manifest, setup, op, kind, S.features.get(setup));
   const to = S.manifest.kindLabel(kind);
-  enqueue(`Change to ${to}`, async (id) => {
-    let result, carried = kept, lost = '';
-    try { result = await api.commands(id, commands); } catch (error) {
-      // The new kind cannot reach what the old one cut: it keeps the kind
-      // and cuts what it would by default, rather than the change failing.
-      const bare = error.status === 422 && withoutCarriedTargets(commands);
-      if (!bare) throw error;
-      result = await api.commands(id, bare);
-      carried = kept.filter((k) => !/^what it/.test(k));
-      lost = ` It can't cut what ${op.name} cut, so it cuts what it would by default.`;
-    }
-    const added = result?.op?.id;
-    if (added) { S.selected = added; S.fresh = added; }
-    // Which way the tool points carries over where the new kind can tilt.
-    if (added && op.orientation) {
-      try { result = await api.editOp(id, added, {orientation:op.orientation}); carried = [...carried, 'its tool direction']; } catch { /* the new kind stays on setup Z */ }
-    }
-    toast(`Now ${to}.${lost}${carried.length ? ` Kept ${list(carried)}.` : ''}${dropped.length && !lost ? ` ${to} doesn't cut ${list(dropped)}, so it leaves them out.` : ''}${reset.length ? ` Back to defaults: ${list(reset)}.` : ''}`, false, 9000);
-    return result;
-  });
+  let result, carried = kept, lost = '';
+  try { result = await api.commands(id, commands); } catch (error) {
+    // The new kind cannot reach what the old one cut: it keeps the kind
+    // and cuts what it would by default, rather than the change failing.
+    const bare = error.status === 422 && withoutCarriedTargets(commands);
+    if (!bare) throw error;
+    result = await api.commands(id, bare);
+    carried = kept.filter((k) => !/^what it/.test(k));
+    lost = ` It can't cut what ${op.name} cut, so it cuts what it would by default.`;
+  }
+  const added = result?.op?.id;
+  if (added) { S.selected = added; S.fresh = added; }
+  // Which way the tool points carries over where the new kind can tilt.
+  if (added && op.orientation) {
+    try { result = await api.editOp(id, added, {orientation:op.orientation}); carried = [...carried, 'its tool direction']; } catch { /* the new kind stays on setup Z */ }
+  }
+  toast(`Now ${to}.${lost}${carried.length ? ` Kept ${list(carried)}.` : ''}${dropped.length && !lost ? ` ${to} doesn't cut ${list(dropped)}, so it leaves them out.` : ''}${reset.length ? ` Back to defaults: ${list(reset)}.` : ''}`, false, 9000);
+  return result;
 }
 
 function action(target, name, data) {
