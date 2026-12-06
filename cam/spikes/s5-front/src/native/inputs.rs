@@ -4,7 +4,7 @@ use chipwise_cam::{
 };
 use chipwise_camcore::pattern::PatternCtx;
 use chipwise_cutter::CutterShape;
-use chipwise_geom::{Point3, PointIn, Region2, Unit3, Vec3, VecIn};
+use chipwise_geom::{Point2, Point3, PointIn, Region2, Rigid, Unit3, Vec3, VecIn};
 use chipwise_ops_prismatic::{
     adaptive::{
         AdaptiveSection, LevelFamily, PlanarBore, PlanarFloor, PlanarLevels, RoughingLevel,
@@ -27,6 +27,8 @@ pub(super) struct Recipe<'a> {
     pub params: RoughingParams,
     pub cut_feed: f64,
     pub entry_feed: f64,
+    /// Feed for helix and ramp entries.
+    pub ramp_feed: f64,
     part: &'a chipwise_geom::TriMesh,
     floors: Vec<PlanarFloor>,
     bores: Vec<PlanarBore>,
@@ -76,6 +78,12 @@ impl<'a> Recipe<'a> {
         if cut_feed <= 0.0 || entry_feed <= 0.0 {
             return Err("Cut and entry feed must be positive".into());
         }
+        // A ramp feed set on the toolpath; without one it ramps at the
+        // plunge feed, as before.
+        let ramp_feed = parameter("ramp_mm_min")
+            .as_f64()
+            .filter(|feed| feed.is_finite() && *feed > 0.0)
+            .unwrap_or(entry_feed);
         let floors = input
             .geometry
             .get("flat_floor_levels")
@@ -89,6 +97,7 @@ impl<'a> Recipe<'a> {
             params,
             cut_feed,
             entry_feed,
+            ramp_feed,
             part,
             floors,
             bores,
@@ -104,9 +113,10 @@ impl<'a> Recipe<'a> {
         }
         let planar = PlanarLevels { part: self.part };
         let family = planar.with_features(&self.bores, &self.floors, None);
-        let base = family
+        let stepped = family
             .levels(ctx, &self.params)
             .map_err(|e| e.to_string())?;
+        let base = self.levels_through_floors(ctx, &stepped);
         let mut schedule = Vec::new();
         for level in base.iter().copied() {
             let section = family
@@ -129,14 +139,6 @@ impl<'a> Recipe<'a> {
             section,
             source: "additional",
         }));
-        let floors = family
-            .floor_sections(ctx, &self.params, &base)
-            .map_err(|e| e.to_string())?;
-        schedule.extend(floors.into_iter().map(|(level, section)| Scheduled {
-            level,
-            section,
-            source: "floor",
-        }));
         schedule.sort_by(|a, b| {
             b.level
                 .depth
@@ -145,6 +147,57 @@ impl<'a> Recipe<'a> {
                 .then_with(|| b.level.top.total_cmp(&a.level.top))
         });
         Ok(schedule)
+    }
+
+    /// Axial levels that land on every flat floor, with even steps of at
+    /// most the stepdown between one floor and the next.
+    ///
+    /// Stepping evenly from top to bottom and then adding a cut at each
+    /// floor puts two levels a hair apart whenever a step happens to fall
+    /// just past a floor, and the floor is cut twice. Floors are levels the
+    /// part demands, so they are fixed first and the steps fitted between.
+    fn levels_through_floors(
+        &self,
+        ctx: &PatternCtx<'_>,
+        stepped: &[RoughingLevel],
+    ) -> Vec<RoughingLevel> {
+        let (Some(first), Some(last)) = (stepped.first(), stepped.last()) else {
+            return Vec::new();
+        };
+        let (top, bottom) = (first.top, last.depth);
+        let tolerance = ctx.tolerance.total();
+        let merge = (tolerance / 5.0)
+            .min(self.params.bottom_allowance / 4.0)
+            .max(1e-6);
+        let mut stops: Vec<f64> = self
+            .floors
+            .iter()
+            .map(|floor| floor.z + self.params.bottom_allowance)
+            .filter(|depth| *depth < top - merge && *depth > bottom + merge)
+            .collect();
+        stops.sort_by(|a, b| b.total_cmp(a));
+        stops.dedup_by(|deeper, shallower| *shallower - *deeper <= merge);
+        stops.push(bottom);
+        let mut levels = Vec::new();
+        let mut from = top;
+        for stop in stops {
+            let steps = ((from - stop) / self.params.stepdown - 1e-9)
+                .ceil()
+                .max(1.0);
+            for k in 1..=steps as usize {
+                let depth = if k == steps as usize {
+                    stop
+                } else {
+                    from - (from - stop) * k as f64 / steps
+                };
+                let top = levels
+                    .last()
+                    .map_or(top, |level: &RoughingLevel| level.depth);
+                levels.push(RoughingLevel { depth, top });
+            }
+            from = stop;
+        }
+        levels
     }
 
     pub(super) fn stock_model(&self, ctx: &PatternCtx<'_>) -> Result<PostedModel, String> {
@@ -187,6 +240,28 @@ impl<'a> Recipe<'a> {
             entry_feed_mm_min: self.entry_feed,
             flute_length_mm: ctx.cutter.flute_length(),
         })
+    }
+
+    /// Everything the incoming stock holds above the plane at `depth`,
+    /// projected onto it, with the outline's sampling error.
+    pub(super) fn stock_above(
+        &self,
+        ctx: &PatternCtx<'_>,
+        depth: f64,
+    ) -> Result<(Polylines, f64), String> {
+        let stock = ctx
+            .stock
+            .ok_or("Native roughing requires incoming StockView")?;
+        let lift = |at| ctx.chart.lift(at, depth).map_err(|err| err.to_string());
+        let centre = lift(Point2::ZERO)?;
+        let x = Unit3::new(lift(Point2::X)?.point - centre.point).ok_or("Invalid chart X axis")?;
+        let y = Unit3::new(lift(Point2::Y)?.point - centre.point).ok_or("Invalid chart Y axis")?;
+        let frame = Rigid::from_axes(centre.point, x, y, 1e-8).map_err(|err| err.to_string())?;
+        let pitch = ctx.tolerance.total().min(0.1);
+        let above = stock
+            .section_above(&frame, pitch)
+            .map_err(|err| err.to_string())?;
+        Ok((polylines(&above.region)?, pitch))
     }
 
     pub(super) fn level(

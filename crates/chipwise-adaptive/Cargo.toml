@@ -1,0 +1,9 @@
+[package]
+name = "chipwise-adaptive"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Guided-front adaptive clearing on a raster stock."
+
+[dependencies]
+chipwise-trig = { path = "../chipwise-trig" }

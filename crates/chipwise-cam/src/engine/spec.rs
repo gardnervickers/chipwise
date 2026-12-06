@@ -321,6 +321,8 @@ impl ClientKind {
         self
     }
 
+    // No kind is a preset at present; the picker still supports them.
+    #[allow(dead_code)]
     const fn creating(mut self, create: ClientCreate) -> Self {
         self.creates = Some(create);
         self
@@ -641,20 +643,26 @@ static SPECS: &[StrategySpec] = &[
                 client::ADAPTIVE_FIELDS,
                 client::ADAPTIVE_STRATEGY,
             ),
-            // The new adaptive is a strategy of 3D roughing and Adaptive
-            // pocket; it is listed on its own so it can be found where
-            // toolpaths are added. It adds 3D roughing, which cuts the whole
-            // stock until something is picked.
+            // Wavefront Adaptive is a toolpath of its own: roughing with its
+            // strategy fixed and not shown. Like 3D roughing it cuts the
+            // whole stock until something is picked.
             ClientKind::choice(
                 adaptive::EXPERIMENTAL,
                 adaptive::EXPERIMENTAL_LABEL,
-                client::ROUGHING_FIELDS,
-                client::ROUGH3D_STRATEGY,
+                client::FIXED_ROUGHING_FIELDS,
+                client::FIXED_STRATEGY,
             )
-            .creating(ClientCreate {
-                kind: "rough3d",
-                params: &[(&settings::STRATEGY, adaptive::EXPERIMENTAL)],
-            }),
+            .with_display(ClientDisplay::named(adaptive::EXPERIMENTAL_LABEL)),
+            // FreeCAD's adaptive, ported: the benchmark the new one is
+            // judged against, offered beside it so both can be tried on the
+            // same part.
+            ClientKind::choice(
+                adaptive::CLASSIC,
+                adaptive::CLASSIC_LABEL,
+                client::FIXED_ROUGHING_FIELDS,
+                client::FIXED_STRATEGY,
+            )
+            .with_display(ClientDisplay::named(adaptive::CLASSIC_LABEL)),
             ClientKind::choice("pocket", "Pocket", client::POCKET_FIELDS, &[]),
             ClientKind::alias("pocket_roughing"),
         ],
@@ -672,6 +680,9 @@ static SPECS: &[StrategySpec] = &[
             fields!(
                 COMMON_CUT,
                 TOOL_PLUNGE,
+                // Read by Wavefront and Classic Adaptive, whose helix and
+                // ramp entries are fed at it.
+                &[&RAMP],
                 &[
                     &STEPDOWN,
                     &STEPOVER,

@@ -4,6 +4,10 @@ chipwise-trig = { rank = 5, tier = "foundation" }
 chipwise-tools = { rank = 10, tier = "foundation" }
 chipwise-feeds = { rank = 10, tier = "foundation" }
 chipwise-gcode = { rank = 10, tier = "foundation" }
+# Guided-front adaptive clearing kernel; depends only on chipwise-trig.
+chipwise-adaptive = { rank = 10, tier = "foundation" }
+# LGPL-2.1-or-later translation of FreeCAD's 2D adaptive clearing; depends only on chipwise-trig.
+chipwise-adaptive-classic = { rank = 10, tier = "foundation" }
 
 chipwise-geom = { rank = 20, tier = "library" }
 chipwise-cutter = { rank = 30, tier = "library" }

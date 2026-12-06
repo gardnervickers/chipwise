@@ -1,0 +1,1104 @@
+//! Guided-front adaptive clearing of one level. See `DESIGN.md`.
+
+mod bitmap;
+mod field;
+mod guide;
+mod link;
+
+use bitmap::Bitmap;
+pub use field::P;
+use field::{Domain, Field, distance};
+use guide::Guide;
+
+/// Coarse cells are this many fine cells wide.
+const COARSE: usize = 4;
+/// Stay-down links keep at least this many coarse cells clear of the
+/// material, and guides stand one cell further off.
+const LINK_CLEAR_CELLS: f64 = 1.5;
+/// Guide nodes keep this many coarse cells inside the domain.
+const GUIDE_MARGIN_CELLS: f32 = 0.75;
+/// Tool centres keep this far (mm) inside the domain.
+const WALL_MARGIN: f64 = 0.03;
+/// Step along a pass, mm.
+const STEP: f64 = 0.25;
+/// Guide resampling, mm.
+const GUIDE_SPACING: f64 = 0.5;
+/// How fast a pass may roll in to, and out of, the material.
+const ROLL_IN: f64 = 2.0;
+const ROLL_OUT: f64 = 1.0;
+/// Engagement may exceed the target by this factor before the pass backs off.
+const OVER: f64 = 1.25;
+/// A pass must remove this much (mm^2) over this engaged length (mm).
+const MIN_PASS_AREA: f64 = 0.5;
+const MIN_PASS_LENGTH: f64 = 3.0;
+const MAX_PASSES: usize = 20_000;
+/// Output chords stay this close (mm) to the marched path.
+const CUT_TOLERANCE: f64 = 0.008;
+const LINK_TOLERANCE: f64 = 0.02;
+/// Length (mm) over which a pass rolls in from, and out to, its guide.
+const ROLL_LENGTH: f64 = 2.0;
+/// Link resampling, mm.
+const LINK_SPACING: f64 = 0.5;
+/// Material the tool can cut less than this many coarse cells into is out of
+/// reach.
+const REACH_CELLS: f64 = 1.0;
+
+pub struct Input {
+    pub radius: f64,
+    /// Target radial width of cut.
+    pub width_of_cut: f64,
+    /// Legal tool centres: even-odd rings.
+    pub domain: Vec<Vec<P>>,
+    /// Removable material: even-odd rings.
+    pub material: Vec<Vec<P>>,
+    /// Fine cell size; `None` picks `radius / 128`.
+    pub cell: Option<f64>,
+    /// Free width below which the domain is not entered; `None` picks
+    /// `max(0.5 * radius, 3 mm)`.
+    pub min_clearing_width: Option<f64>,
+    /// Clearance (mm) stay-down link routes keep from the domain boundary;
+    /// `None` picks three quarters of a coarse cell. Raise it to what the
+    /// caller's own check demands of travel beside a wall.
+    pub link_clearance: Option<f64>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Cut,
+    /// Stay-down travel through cleared space.
+    Link,
+    /// Travel that must lift clear of the stock.
+    Lift,
+    Helix,
+}
+
+pub struct Motion {
+    pub kind: Kind,
+    pub points: Vec<P>,
+}
+
+#[derive(Default)]
+pub struct Output {
+    pub motions: Vec<Motion>,
+    pub target_area: f64,
+    pub left_area: f64,
+    pub passes: usize,
+    pub rejected_passes: usize,
+    /// Width of cut over target at each engaged step.
+    pub load: Vec<f32>,
+    /// Material cells a stay-down link would have touched (it was lifted).
+    pub lifted_for_contact: usize,
+    pub cell: f64,
+}
+
+struct Sample {
+    g: P,
+    n: P,
+    /// Path length from the previous sample, at full depth.
+    step: f64,
+}
+
+struct Marched {
+    points: Vec<P>,
+    lambdas: Vec<f64>,
+    removed: Vec<f64>,
+    advance: Vec<f64>,
+}
+
+struct Planner {
+    r: f64,
+    w: f64,
+    /// How far (mm) guides stand off the material.
+    standoff: f64,
+    /// How far (mm) link routes keep inside the domain.
+    wall_clearance: f64,
+    c: f64,
+    cg: f64,
+    origin: P,
+    material: Bitmap,
+    domain: Domain,
+    blocked: Vec<bool>,
+    components: Vec<u32>,
+    cw: usize,
+    ch: usize,
+    helix_discs: Vec<(P, f64)>,
+    scratch: link::Scratch,
+    /// Roll-out of the last closed pass, held until the next pass is known.
+    rollout: Option<Vec<P>>,
+    out: Output,
+}
+
+fn sub(a: P, b: P) -> P {
+    [a[0] - b[0], a[1] - b[1]]
+}
+
+fn dist(a: P, b: P) -> f64 {
+    chipwise_trig::hypot(a[0] - b[0], a[1] - b[1])
+}
+
+fn unit(v: P) -> P {
+    let l = chipwise_trig::hypot(v[0], v[1]);
+    if l > 0.0 {
+        [v[0] / l, v[1] / l]
+    } else {
+        [0.0, 0.0]
+    }
+}
+
+/// Drops points that lie within `tolerance` of the line through their kept
+/// neighbours (Ramer, Douglas and Peucker).
+fn simplify(points: &[P], tolerance: f64) -> Vec<P> {
+    if points.len() < 3 {
+        return points.to_vec();
+    }
+    let mut keep = vec![false; points.len()];
+    keep[0] = true;
+    keep[points.len() - 1] = true;
+    let mut stack = vec![(0usize, points.len() - 1)];
+    while let Some((a, b)) = stack.pop() {
+        let (pa, pb) = (points[a], points[b]);
+        let e = sub(pb, pa);
+        let len2 = e[0] * e[0] + e[1] * e[1];
+        let mut worst = (0.0f64, a);
+        for (k, p) in points.iter().enumerate().take(b).skip(a + 1) {
+            let d = sub(*p, pa);
+            let t = if len2 > 0.0 {
+                ((d[0] * e[0] + d[1] * e[1]) / len2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let off = chipwise_trig::hypot(d[0] - t * e[0], d[1] - t * e[1]);
+            if off > worst.0 {
+                worst = (off, k);
+            }
+        }
+        if worst.0 > tolerance {
+            keep[worst.1] = true;
+            stack.push((a, worst.1));
+            stack.push((worst.1, b));
+        }
+    }
+    points
+        .iter()
+        .zip(&keep)
+        .filter(|(_, k)| **k)
+        .map(|(p, _)| *p)
+        .collect()
+}
+
+pub fn plan(input: &Input) -> Output {
+    let r = input.radius;
+    let c = input.cell.unwrap_or(r / 128.0);
+    let cg = c * COARSE as f64;
+    let pad = 2.0 * cg;
+    let all = input.domain.iter().chain(&input.material).flatten();
+    let mut lo = [f64::INFINITY; 2];
+    let mut hi = [f64::NEG_INFINITY; 2];
+    for p in all {
+        for k in 0..2 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+    }
+    if !lo[0].is_finite() {
+        return Output::default();
+    }
+    let origin = [lo[0] - pad, lo[1] - pad];
+    let cw = ((hi[0] - lo[0] + 2.0 * pad) / cg).ceil() as usize + 1;
+    let ch = ((hi[1] - lo[1] + 2.0 * pad) / cg).ceil() as usize + 1;
+    let scale = |rings: &[Vec<P>], cell: f64| -> Vec<Vec<P>> {
+        rings
+            .iter()
+            .map(|ring| {
+                ring.iter()
+                    .map(|p| [(p[0] - origin[0]) / cell, (p[1] - origin[1]) / cell])
+                    .collect()
+            })
+            .collect()
+    };
+    let mut material = Bitmap::new(cw * COARSE, ch * COARSE);
+    material.fill_even_odd(&scale(&input.material, c));
+    let min_width = input.min_clearing_width.unwrap_or((0.5 * r).max(3.0));
+    let domain = Domain::new(cw, ch, &scale(&input.domain, cg), 0.5 * min_width / cg);
+    let mut planner = Planner {
+        r,
+        w: input.width_of_cut,
+        standoff: (LINK_CLEAR_CELLS + 1.0) * cg,
+        wall_clearance: input.link_clearance.unwrap_or(0.0),
+        c,
+        cg,
+        origin,
+        material,
+        domain,
+        blocked: vec![false; cw * ch],
+        components: Vec::new(),
+        cw,
+        ch,
+        helix_discs: Vec::new(),
+        scratch: link::Scratch::default(),
+        rollout: None,
+        out: Output {
+            cell: c,
+            ..Output::default()
+        },
+    };
+    planner.out.target_area = planner.material.count() as f64 * c * c;
+    let mut whole = planner.material.clone();
+    planner.drop_unreachable();
+    planner.label_components();
+    planner.run();
+    // Account against the whole target, including what was set aside as out
+    // of reach, by replaying the cuts.
+    let rc = r / c;
+    for motion in &planner.out.motions {
+        if motion.kind == Kind::Cut {
+            for p in &motion.points {
+                let f = planner.fine(*p);
+                whole.disc_clear(f[0], f[1], rc);
+            }
+        }
+    }
+    for (centre, reach) in &planner.helix_discs {
+        let f = planner.fine(*centre);
+        whole.disc_clear(f[0], f[1], reach / c);
+    }
+    planner.out.left_area = whole.count() as f64 * c * c;
+    for motion in &mut planner.out.motions {
+        let tolerance = match motion.kind {
+            Kind::Cut => CUT_TOLERANCE,
+            Kind::Link | Kind::Lift => LINK_TOLERANCE,
+            Kind::Helix => continue,
+        };
+        motion.points = simplify(&motion.points, tolerance);
+    }
+    planner.out
+}
+
+impl Planner {
+    fn fine(&self, p: P) -> P {
+        [
+            (p[0] - self.origin[0]) / self.c,
+            (p[1] - self.origin[1]) / self.c,
+        ]
+    }
+
+    fn coarse(&self, p: P) -> P {
+        [
+            (p[0] - self.origin[0]) / self.cg,
+            (p[1] - self.origin[1]) / self.cg,
+        ]
+    }
+
+    fn world(&self, p: P) -> P {
+        [
+            p[0] * self.cg + self.origin[0],
+            p[1] * self.cg + self.origin[1],
+        ]
+    }
+
+    fn guide_valid(&self, i: usize, j: usize) -> bool {
+        self.domain.field.at(i, j) >= GUIDE_MARGIN_CELLS && self.domain.open_at(i, j)
+    }
+
+    /// Sets aside material no legal tool centre can cut at least
+    /// `REACH_CELLS` coarse cells into. A rasterised wall leaves such skins,
+    /// and they would otherwise read as fronts along every wall.
+    fn drop_unreachable(&mut self) {
+        let (w, h) = (self.cw, self.ch);
+        let legal = WALL_MARGIN / self.cg;
+        let field = &self.domain.field;
+        let to_domain = distance(w, h, |i, j| f64::from(field.at(i, j)) >= legal);
+        let limit = (self.r / self.cg - REACH_CELLS) as f32;
+        for j in 0..h {
+            for i in 0..w {
+                if to_domain.at(i, j) > limit {
+                    for k in 0..COARSE {
+                        self.material.clear_span(
+                            (j * COARSE + k) as i64,
+                            (i * COARSE) as i64,
+                            (i * COARSE + COARSE - 1) as i64,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// Connected components of the nodes guides may use.
+    fn label_components(&mut self) {
+        let (w, h) = (self.cw, self.ch);
+        self.components = vec![0; w * h];
+        let mut next = 0u32;
+        let mut stack = Vec::new();
+        for start in 0..w * h {
+            if self.components[start] != 0 || !self.guide_valid(start % w, start / w) {
+                continue;
+            }
+            next += 1;
+            self.components[start] = next;
+            stack.push(start);
+            while let Some(n) = stack.pop() {
+                let (i, j) = (n % w, n / w);
+                let mut visit = |i: usize, j: usize, this: &mut Self| {
+                    let m = j * w + i;
+                    if this.components[m] == 0 && this.guide_valid(i, j) {
+                        this.components[m] = next;
+                        stack.push(m);
+                    }
+                };
+                if i > 0 {
+                    visit(i - 1, j, self);
+                }
+                if i + 1 < w {
+                    visit(i + 1, j, self);
+                }
+                if j > 0 {
+                    visit(i, j - 1, self);
+                }
+                if j + 1 < h {
+                    visit(i, j + 1, self);
+                }
+            }
+        }
+    }
+
+    /// Brings `dm`, the distance in coarse cells from each node to the nearest
+    /// coarse cell holding material (capped at `cap`), up to date inside
+    /// `dirty`. Returns whether any material is left.
+    fn refresh(&self, dm: &mut Field, dirty: &mut Option<[usize; 4]>, cap: f32) -> bool {
+        if self.material.count() == 0 {
+            return false;
+        }
+        let (w, h) = (self.cw, self.ch);
+        let Some([i0, i1, j0, j1]) = dirty.take() else {
+            return true;
+        };
+        // Values up to `cap` inside the window depend only on material
+        // within `cap` of it.
+        let pad = cap.ceil() as usize + 1;
+        let (a0, a1) = (i0.saturating_sub(pad), (i1 + pad).min(w - 1));
+        let (b0, b1) = (j0.saturating_sub(pad), (j1 + pad).min(h - 1));
+        let (c0, c1) = (a0.saturating_sub(pad), (a1 + pad).min(w - 1));
+        let (d0, d1) = (b0.saturating_sub(pad), (b1 + pad).min(h - 1));
+        let local = distance(c1 - c0 + 1, d1 - d0 + 1, |i, j| {
+            self.material.block_any(i + c0, j + d0, COARSE)
+        });
+        for j in b0..=b1 {
+            for i in a0..=a1 {
+                dm.values[j * w + i] = local.at(i - c0, j - d0).min(cap);
+            }
+        }
+        true
+    }
+
+    /// Marks the coarse cells within the tool radius of `points` as changed.
+    fn touch(&self, dirty: &mut Option<[usize; 4]>, points: &[P], reach: f64) {
+        for p in points {
+            let c = self.coarse(*p);
+            let r = reach / self.cg + 1.0;
+            let i0 = (c[0] - r).floor().max(0.0) as usize;
+            let i1 = ((c[0] + r).ceil().max(0.0) as usize).min(self.cw - 1);
+            let j0 = (c[1] - r).floor().max(0.0) as usize;
+            let j1 = ((c[1] + r).ceil().max(0.0) as usize).min(self.ch - 1);
+            *dirty = Some(match *dirty {
+                None => [i0, i1, j0, j1],
+                Some(d) => [d[0].min(i0), d[1].max(i1), d[2].min(j0), d[3].max(j1)],
+            });
+        }
+    }
+
+    fn run(&mut self) {
+        let standoff = self.standoff;
+        // Node distances are roots of integers; an off-lattice level keeps the
+        // contour from passing exactly through nodes.
+        let level = ((self.r + self.standoff) / self.cg + 0.5) as f32 + 0.013_7;
+        let free_level = ((self.r + self.standoff) / self.cg - 0.5) as f32;
+        let mut pos: Option<P> = None;
+        let mut dm = Field {
+            width: self.cw,
+            height: self.ch,
+            values: vec![0.0; self.cw * self.ch],
+        };
+        let mut dirty = Some([0, self.cw - 1, 0, self.ch - 1]);
+        let mut clock = [std::time::Duration::ZERO; 5];
+        let mut lap = std::time::Instant::now();
+        let mut tick = |slot: usize, lap: &mut std::time::Instant| {
+            clock[slot] += lap.elapsed();
+            *lap = std::time::Instant::now();
+        };
+        for _ in 0..MAX_PASSES {
+            tick(4, &mut lap);
+            if !self.refresh(&mut dm, &mut dirty, level + 3.0) {
+                break;
+            }
+            let dm = &dm;
+            tick(0, &mut lap);
+            let guides: Vec<Guide> = guide::contours(dm, level, |i, j| {
+                self.guide_valid(i, j) && !self.blocked[j * self.cw + i]
+            })
+            .into_iter()
+            .filter(|g| guide::length(&g.points, g.closed) * self.cg >= 1.0)
+            .map(|g| guide::smooth(&g, GUIDE_SPACING / self.cg))
+            .collect();
+            if guides.is_empty() {
+                pos = self.flush_rollout().or(pos);
+                match self.helix(dm, free_level, pos) {
+                    Some(at) => {
+                        let (centre, reach) = *self.helix_discs.last().expect("a helix");
+                        self.touch(&mut dirty, &[centre], reach);
+                        pos = Some(at);
+                        continue;
+                    }
+                    None => break,
+                }
+            }
+            // Pick the guide: carry on round a closed front, else the nearest
+            // start. Round a part with several bays this circulates, so the
+            // link is the short hop to the next bay, not a return along the
+            // pass just cut.
+            let mut best: Option<(f64, usize, usize, bool)> = None;
+            for (n, g) in guides.iter().enumerate() {
+                let (cost, start, carry) = match pos {
+                    None => (-guide::length(&g.points, g.closed), 0, false),
+                    Some(at) => {
+                        let at = self.coarse(at);
+                        if g.closed {
+                            let (start, d) = g
+                                .points
+                                .iter()
+                                .enumerate()
+                                .map(|(k, p)| (k, dist(*p, at) * self.cg))
+                                .min_by(|a, b| a.1.total_cmp(&b.1))
+                                .expect("a guide has points");
+                            let carry = d <= self.w + standoff + 2.0 * self.cg;
+                            (if carry { -1.0 } else { d }, start, carry)
+                        } else {
+                            (dist(g.points[0], at) * self.cg, 0, false)
+                        }
+                    }
+                };
+                if best.is_none_or(|b| cost < b.0) {
+                    best = Some((cost, n, start, carry));
+                }
+            }
+            tick(1, &mut lap);
+            let (cost, n, start, carry) = best.expect("guides are not empty");
+            let chosen = &guides[n];
+            if std::env::var_os("ADAPTIVE_DEBUG").is_some() {
+                let s = self.world(chosen.points[start]);
+                let e = self.world(*chosen.points.last().expect("points"));
+                let ec = chosen.points.last().expect("points");
+                let (ei, ej) = (ec[0] as usize, ec[1] as usize);
+                eprintln!(
+                    "  end=({:.2},{:.2}) valid={} open={} clr={:.2} blocked={} dm={:.2} level={level:.2}",
+                    e[0],
+                    e[1],
+                    self.guide_valid(ei, ej),
+                    self.domain.open_at(ei, ej),
+                    self.domain.field.at(ei, ej),
+                    self.blocked[ej * self.cw + ei],
+                    dm.at(ei, ej),
+                );
+                eprintln!(
+                    "pass guides={} closed={} carry={carry} cost={cost:.2} len={:.1} start=({:.1},{:.1}) pos={pos:?}",
+                    guides.len(),
+                    chosen.closed,
+                    guide::length(&chosen.points, chosen.closed) * self.cg,
+                    s[0],
+                    s[1],
+                );
+            }
+            let samples = self.samples(chosen, start);
+            let lambda0 = match (carry, pos) {
+                (true, Some(at)) => {
+                    let s = &samples[0];
+                    let d = sub(at, s.g);
+                    (d[0] * s.n[0] + d[1] * s.n[1]).max(0.0)
+                }
+                _ => 0.0,
+            };
+            let keep = self.material.clone();
+            let marched = self.march(&samples, lambda0, if carry { pos } else { None });
+            tick(2, &mut lap);
+            let eps = (2.0 * self.c * self.c).max(0.03 * self.w * STEP);
+            let engaged: Vec<bool> = marched.removed.iter().map(|a| *a > eps).collect();
+            let area: f64 = marched.removed.iter().sum();
+            let cut_length: f64 = marched
+                .advance
+                .iter()
+                .zip(&engaged)
+                .filter(|(_, e)| **e)
+                .map(|(d, _)| *d)
+                .sum();
+            if area < MIN_PASS_AREA || cut_length < MIN_PASS_LENGTH {
+                self.material = keep;
+                self.out.rejected_passes += 1;
+                if std::env::var_os("ADAPTIVE_DEBUG").is_some() {
+                    eprintln!(
+                        "  rejected area={area:.2} cut_length={cut_length:.2} samples={}",
+                        samples.len()
+                    );
+                }
+                for p in &chosen.points {
+                    let (i, j) = ((p[0] - 0.5).round() as i64, (p[1] - 0.5).round() as i64);
+                    for dj in -1..=1 {
+                        for di in -1..=1 {
+                            let (i, j) = (i + di, j + dj);
+                            if i >= 0 && j >= 0 && (i as usize) < self.cw && (j as usize) < self.ch
+                            {
+                                self.blocked[j as usize * self.cw + i as usize] = true;
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            self.out.passes += 1;
+            self.touch(&mut dirty, &marched.points, self.r);
+            pos = self.emit(
+                &samples,
+                chosen.closed,
+                &marched,
+                &engaged,
+                pos,
+                carry,
+                dm,
+                free_level,
+                &keep,
+            );
+            tick(3, &mut lap);
+        }
+        self.flush_rollout();
+        if std::env::var_os("ADAPTIVE_DEBUG").is_some() {
+            eprintln!(
+                "time ms: distance {:.0} guides {:.0} march {:.0} emit+links {:.0} other {:.0}",
+                clock[0].as_secs_f64() * 1e3,
+                clock[1].as_secs_f64() * 1e3,
+                clock[2].as_secs_f64() * 1e3,
+                clock[3].as_secs_f64() * 1e3,
+                clock[4].as_secs_f64() * 1e3,
+            );
+        }
+    }
+
+    /// Pass samples along a guide, from `start` (closed guides go once round).
+    fn samples(&self, guide: &Guide, start: usize) -> Vec<Sample> {
+        let n = guide.points.len();
+        let mut points: Vec<P> = (0..n)
+            .map(|k| self.world(guide.points[(start + k) % n]))
+            .collect();
+        if guide.closed {
+            points.push(points[0]);
+        }
+        let segments = points.len() - 1;
+        let right = |k: usize| {
+            let t = unit(sub(points[k + 1], points[k]));
+            [t[1], -t[0]]
+        };
+        let vertex_normal = |k: usize| -> P {
+            let before = if k > 0 {
+                Some(right(k - 1))
+            } else if guide.closed {
+                Some(right(segments - 1))
+            } else {
+                None
+            };
+            let after = if k < segments {
+                Some(right(k))
+            } else if guide.closed {
+                Some(right(0))
+            } else {
+                None
+            };
+            match (before, after) {
+                (Some(a), Some(b)) => unit([a[0] + b[0], a[1] + b[1]]),
+                (Some(a), None) | (None, Some(a)) => a,
+                (None, None) => [0.0, 0.0],
+            }
+        };
+        let reach = self.standoff + 2.0 * self.w;
+        let mut out = Vec::new();
+        for k in 0..segments {
+            let (a, b) = (points[k], points[k + 1]);
+            let (na, nb) = (vertex_normal(k), vertex_normal(k + 1));
+            let turn = chipwise_trig::acos((na[0] * nb[0] + na[1] * nb[1]).clamp(-1.0, 1.0));
+            let len = dist(a, b);
+            let pieces = ((len / STEP).ceil().max((turn * reach / STEP).ceil()) as usize).max(1);
+            for q in 0..pieces {
+                if q == 0 && k > 0 {
+                    continue;
+                }
+                let t = q as f64 / pieces as f64;
+                out.push(Sample {
+                    g: [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])],
+                    n: unit([na[0] + t * (nb[0] - na[0]), na[1] + t * (nb[1] - na[1])]),
+                    step: (len / pieces as f64).max(turn * reach / pieces as f64),
+                });
+            }
+            if k + 1 == segments {
+                out.push(Sample {
+                    g: b,
+                    n: nb,
+                    step: len / pieces as f64,
+                });
+            }
+        }
+        out
+    }
+
+    fn clear_at(&self, p: P) -> bool {
+        self.domain.clearance(self.coarse(p)) * self.cg >= WALL_MARGIN
+    }
+
+    fn march(&mut self, samples: &[Sample], lambda0: f64, from: Option<P>) -> Marched {
+        let cap = self.standoff + 2.5 * self.w;
+        let rc = self.r / self.c;
+        let cell_area = self.c * self.c;
+        let mut out = Marched {
+            points: Vec::with_capacity(samples.len()),
+            lambdas: Vec::with_capacity(samples.len()),
+            removed: Vec::with_capacity(samples.len()),
+            advance: Vec::with_capacity(samples.len()),
+        };
+        let mut lambda = lambda0.min(cap);
+        let mut prev = from;
+        for sample in samples {
+            let at = |l: f64| [sample.g[0] + l * sample.n[0], sample.g[1] + l * sample.n[1]];
+            let mut lo = (lambda - ROLL_OUT * sample.step).max(0.0);
+            let mut hi = (lambda + ROLL_IN * sample.step).min(cap);
+            if prev.is_none() {
+                (lo, hi) = (lambda, lambda);
+            }
+            // Wall clamp: the deepest legal depth at or below `hi`.
+            if !self.clear_at(at(hi)) {
+                let (mut ok, mut bad) = if self.clear_at(at(lo)) {
+                    (lo, hi)
+                } else {
+                    (0.0, lo)
+                };
+                for _ in 0..8 {
+                    let mid = 0.5 * (ok + bad);
+                    if self.clear_at(at(mid)) {
+                        ok = mid;
+                    } else {
+                        bad = mid;
+                    }
+                }
+                hi = ok;
+                lo = lo.min(ok);
+            }
+            let chosen = match prev {
+                None => hi,
+                Some(prev) => {
+                    let excess = |l: f64, factor: f64, this: &Self| {
+                        let p = at(l);
+                        this.material
+                            .crescent_count(this.fine(p), this.fine(prev), rc)
+                            as f64
+                            * cell_area
+                            - factor * this.w * dist(p, prev)
+                    };
+                    // Width of cut is within 2% under target: good enough.
+                    let slack = 0.02 * self.w * STEP;
+                    // False position between an under-target and an
+                    // over-target depth, halving a stale end (Illinois).
+                    let solve = |mut a: f64, mut fa: f64, mut b: f64, mut fb: f64, this: &Self| {
+                        let mut side = 0i8;
+                        for _ in 0..8 {
+                            let mid = (a * fb - b * fa) / (fb - fa);
+                            let f = excess(mid, 1.0, this);
+                            if f <= 0.0 {
+                                (a, fa) = (mid, f);
+                                if f >= -slack {
+                                    break;
+                                }
+                                if side == -1 {
+                                    fb *= 0.5;
+                                }
+                                side = -1;
+                            } else {
+                                (b, fb) = (mid, f);
+                                if side == 1 {
+                                    fa *= 0.5;
+                                }
+                                side = 1;
+                            }
+                        }
+                        a
+                    };
+                    let guess = lambda.clamp(lo, hi);
+                    let at_guess = excess(guess, 1.0, self);
+                    if (-slack..=0.0).contains(&at_guess) {
+                        guess
+                    } else if at_guess < 0.0 {
+                        let at_hi = if guess < hi {
+                            excess(hi, 1.0, self)
+                        } else {
+                            at_guess
+                        };
+                        if at_hi <= 0.0 {
+                            hi
+                        } else {
+                            solve(guess, at_guess, hi, at_hi, self)
+                        }
+                    } else {
+                        let at_lo = if guess > lo {
+                            excess(lo, 1.0, self)
+                        } else {
+                            at_guess
+                        };
+                        if at_lo < 0.0 {
+                            solve(lo, at_lo, guess, at_guess, self)
+                        } else if lo > 0.0 && excess(lo, OVER, self) > 0.0 {
+                            // Over the engagement bound even at the
+                            // shallowest rate-limited depth: back off further.
+                            let at_zero = excess(0.0, 1.0, self);
+                            if at_zero < 0.0 {
+                                solve(0.0, at_zero, lo, at_lo, self)
+                            } else {
+                                0.0
+                            }
+                        } else {
+                            lo
+                        }
+                    }
+                }
+            };
+            lambda = chosen;
+            let p = at(lambda);
+            let f = self.fine(p);
+            let removed = match prev {
+                Some(q) => self.material.crescent_clear(f, self.fine(q), rc),
+                None => self.material.disc_clear(f[0], f[1], rc),
+            } as f64
+                * cell_area;
+            out.points.push(p);
+            out.lambdas.push(lambda);
+            out.removed.push(removed);
+            out.advance.push(prev.map_or(0.0, |q| dist(p, q)));
+            prev = Some(p);
+        }
+        out
+    }
+
+    /// Emits a held roll-out, returning where it leaves the tool.
+    fn flush_rollout(&mut self) -> Option<P> {
+        let tail = self.rollout.take()?;
+        let end = tail.last().copied();
+        if let Some(Motion {
+            kind: Kind::Cut,
+            points,
+        }) = self.out.motions.last_mut()
+        {
+            points.extend(tail);
+        }
+        end
+    }
+
+    /// Appends the pass to the output and returns where the tool ends up.
+    ///
+    /// Each engaged run is emitted with a roll-in from the guide and a
+    /// roll-out back to it, so every link starts and ends standing clear of
+    /// the stock.
+    #[allow(clippy::too_many_arguments)]
+    fn emit(
+        &mut self,
+        samples: &[Sample],
+        closed: bool,
+        marched: &Marched,
+        engaged: &[bool],
+        pos: Option<P>,
+        carry: bool,
+        dm: &Field,
+        free_level: f32,
+        before: &Bitmap,
+    ) -> Option<P> {
+        let roll = (ROLL_LENGTH / STEP) as usize;
+        let air_gap = 3.0 * self.r;
+        // Engaged runs, merged across short stretches of air.
+        let mut runs: Vec<(usize, usize)> = Vec::new();
+        let mut k = 0;
+        while k < engaged.len() {
+            if !engaged[k] {
+                k += 1;
+                continue;
+            }
+            let first = k;
+            while k < engaged.len() && engaged[k] {
+                k += 1;
+            }
+            let last = k - 1;
+            match runs.last_mut() {
+                Some(run) if marched.advance[run.1 + 1..first].iter().sum::<f64>() <= air_gap => {
+                    run.1 = last;
+                }
+                _ => runs.push((first, last)),
+            }
+        }
+        let mut pos = pos;
+        // A closed pass keeps its roll-out back until it is known whether the
+        // next pass carries straight on.
+        match self.rollout.take() {
+            Some(tail) if !carry => {
+                pos = tail.last().copied();
+                if let Some(Motion {
+                    kind: Kind::Cut,
+                    points,
+                }) = self.out.motions.last_mut()
+                {
+                    points.extend(tail);
+                }
+            }
+            _ => {}
+        }
+        let at = |i: usize, l: f64| {
+            let s = &samples[i];
+            [s.g[0] + l * s.n[0], s.g[1] + l * s.n[1]]
+        };
+        let count = samples.len();
+        let mut resume = pos;
+        let mut previous_tail = 0usize;
+        for (n, &(first, last)) in runs.iter().enumerate() {
+            for (i, &a) in engaged[first..=last].iter().enumerate() {
+                if a && marched.advance[first + i] > 0.0 {
+                    let load = marched.removed[first + i] / marched.advance[first + i] / self.w;
+                    self.out.load.push(load as f32);
+                }
+            }
+            let carried = n == 0 && carry;
+            let mut points = Vec::with_capacity(last - first + 2 * roll + 2);
+            let head = if carried {
+                0
+            } else {
+                first.saturating_sub(roll)
+            };
+            if carried {
+                points.extend_from_slice(&marched.points[..first]);
+            } else {
+                for j in 0..roll {
+                    let i = first.saturating_sub(roll - j);
+                    let depth = marched.lambdas[first] * j as f64 / roll as f64;
+                    points.push(at(i, depth.min(marched.lambdas[i])));
+                }
+            }
+            points.extend_from_slice(&marched.points[first..=last]);
+            let tail: Vec<P> = (1..=roll)
+                .map(|j| {
+                    let i = if closed {
+                        (last + j) % (count - 1)
+                    } else {
+                        (last + j).min(count - 1)
+                    };
+                    let depth = marched.lambdas[last] * (1.0 - j as f64 / roll as f64);
+                    at(i, depth.min(marched.lambdas[i]))
+                })
+                .collect();
+            if carried
+                && let Some(Motion {
+                    kind: Kind::Cut,
+                    points: cut,
+                }) = self.out.motions.last_mut()
+            {
+                cut.append(&mut points);
+            } else {
+                if n > 0 {
+                    // Air between two engaged runs of one pass: travel along
+                    // the guide, which stands clear by construction.
+                    let mut travel = vec![resume.expect("a previous run")];
+                    if previous_tail < head {
+                        travel.extend((previous_tail..=head).map(|i| at(i, 0.0)));
+                    }
+                    travel.push(points[0]);
+                    if guide::length(&travel, false) < MIN_PASS_LENGTH {
+                        travel.pop();
+                        travel.append(&mut points);
+                        points = travel;
+                    } else {
+                        self.out.motions.push(Motion {
+                            kind: Kind::Link,
+                            points: travel,
+                        });
+                    }
+                } else if let Some(from) = pos {
+                    let link = self.link(from, points[0], dm, free_level, before);
+                    if link.kind == Kind::Link
+                        && guide::length(&link.points, false) < MIN_PASS_LENGTH
+                    {
+                        // A hop this short reads as a stray move. Fold it
+                        // into the pass as its approach.
+                        let mut approach = link.points;
+                        approach.pop();
+                        approach.append(&mut points);
+                        points = approach;
+                    } else {
+                        self.out.motions.push(link);
+                    }
+                }
+                self.out.motions.push(Motion {
+                    kind: Kind::Cut,
+                    points,
+                });
+            }
+            // The last run of a closed pass may carry straight on into the
+            // next lap, so its roll-out waits.
+            if closed && n + 1 == runs.len() {
+                resume = Some(marched.points[last]);
+                self.rollout = Some(tail);
+            } else {
+                resume = tail.last().copied();
+                previous_tail = (last + roll).min(count - 1);
+                if let Some(Motion { points, .. }) = self.out.motions.last_mut() {
+                    points.extend(tail);
+                }
+            }
+        }
+        resume
+    }
+
+    fn link(&mut self, from: P, to: P, dm: &Field, free_level: f32, stock: &Bitmap) -> Motion {
+        let inside = GUIDE_MARGIN_CELLS.max((self.wall_clearance / self.cg) as f32);
+        let free =
+            |i: usize, j: usize| dm.at(i, j) >= free_level && self.domain.field.at(i, j) >= inside;
+        let mut scratch = std::mem::take(&mut self.scratch);
+        let route = link::route(
+            &mut scratch,
+            self.cw,
+            self.ch,
+            self.coarse(from),
+            self.coarse(to),
+            free,
+        );
+        self.scratch = scratch;
+        let Some(route) = route else {
+            return Motion {
+                kind: Kind::Lift,
+                points: vec![from, to],
+            };
+        };
+        let mut raw = vec![from];
+        raw.extend(route.into_iter().map(|p| self.world(p)));
+        raw.push(to);
+        // The grid route hugs free space in stair steps. Resample and relax
+        // them; the check below still judges the result.
+        let total = guide::length(&raw, false);
+        let count = ((total / LINK_SPACING).ceil() as usize).max(1);
+        let mut points = Vec::with_capacity(count + 1);
+        let (mut k, mut walked) = (0usize, 0.0f64);
+        for n in 0..=count {
+            let target = total * n as f64 / count as f64;
+            while k + 2 < raw.len() && walked + dist(raw[k], raw[k + 1]) < target {
+                walked += dist(raw[k], raw[k + 1]);
+                k += 1;
+            }
+            let seg = dist(raw[k], raw[k + 1]);
+            let t = if seg > 0.0 {
+                ((target - walked) / seg).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            points.push([
+                raw[k][0] + t * (raw[k + 1][0] - raw[k][0]),
+                raw[k][1] + t * (raw[k + 1][1] - raw[k][1]),
+            ]);
+        }
+        for _ in 0..12 {
+            let old = points.clone();
+            for i in 1..points.len() - 1 {
+                points[i] = [
+                    0.25 * old[i - 1][0] + 0.5 * old[i][0] + 0.25 * old[i + 1][0],
+                    0.25 * old[i - 1][1] + 0.5 * old[i][1] + 0.25 * old[i + 1][1],
+                ];
+            }
+        }
+        // Independent check on the fine stock: a link must touch nothing.
+        let rc = self.r / self.c - 1.0;
+        let mut touched = 0u64;
+        for pair in points.windows(2) {
+            let steps = (dist(pair[0], pair[1]) / 0.5).ceil().max(1.0) as usize;
+            for s in 0..=steps {
+                let t = s as f64 / steps as f64;
+                let f = self.fine([
+                    pair[0][0] + t * (pair[1][0] - pair[0][0]),
+                    pair[0][1] + t * (pair[1][1] - pair[0][1]),
+                ]);
+                touched += stock.disc_count(f[0], f[1], rc);
+            }
+        }
+        if touched > 0 {
+            self.out.lifted_for_contact += 1;
+            return Motion {
+                kind: Kind::Lift,
+                points: vec![from, to],
+            };
+        }
+        Motion {
+            kind: Kind::Link,
+            points,
+        }
+    }
+
+    /// Helix entry into a pocket the tool cannot reach from cleared space.
+    fn helix(&mut self, dm: &Field, free_level: f32, pos: Option<P>) -> Option<P> {
+        let (w, h) = (self.cw, self.ch);
+        let mut reachable = std::collections::HashSet::new();
+        for n in 0..w * h {
+            if self.components[n] != 0 && dm.values[n] >= free_level {
+                reachable.insert(self.components[n]);
+            }
+        }
+        let touch = (self.r / self.cg) as f32;
+        let mut best: Option<(f32, usize)> = None;
+        for n in 0..w * h {
+            let component = self.components[n];
+            if component == 0 || reachable.contains(&component) || dm.values[n] > touch {
+                continue;
+            }
+            let clearance = self.domain.field.values[n];
+            if best.is_none_or(|b| clearance > b.0) {
+                best = Some((clearance, n));
+            }
+        }
+        let (clearance, n) = best?;
+        // Keep the orbit inside the wall by the caller's clearance, so its
+        // check of the descent sees the pocket the level above cut and not
+        // the uncut skin on the wall.
+        let inset = self.wall_clearance.max(WALL_MARGIN + self.cg);
+        let orbit = (0.9 * self.r).min(f64::from(clearance) * self.cg - inset);
+        if orbit < 0.25 * self.r {
+            // Too tight to enter. Block it so the level can finish.
+            let component = self.components[n];
+            for m in 0..w * h {
+                if self.components[m] == component {
+                    self.components[m] = 0;
+                }
+            }
+            return self.helix(dm, free_level, pos);
+        }
+        let centre = self.world([(n % w) as f64 + 0.5, (n / w) as f64 + 0.5]);
+        let f = self.fine(centre);
+        self.material
+            .disc_clear(f[0], f[1], (self.r + orbit) / self.c);
+        self.helix_discs.push((centre, self.r + orbit));
+        let points: Vec<P> = (0..=72)
+            .map(|k| {
+                let a = k as f64 / 72.0 * std::f64::consts::TAU;
+                [
+                    centre[0] + orbit * chipwise_trig::cos(a),
+                    centre[1] + orbit * chipwise_trig::sin(a),
+                ]
+            })
+            .collect();
+        let end = *points.last().expect("helix points");
+        if let Some(at) = pos {
+            self.out.motions.push(Motion {
+                kind: Kind::Lift,
+                points: vec![at, points[0]],
+            });
+        }
+        self.out.motions.push(Motion {
+            kind: Kind::Helix,
+            points,
+        });
+        Some(end)
+    }
+}

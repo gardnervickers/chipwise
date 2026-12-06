@@ -24,6 +24,18 @@ use serde_json::Value;
 
 use crate::{clearance::ClearedColumns, plan::Planned, section::Level};
 
+/// How far below a plane the incoming stock must end before the enclosure
+/// treats a column as open down to that plane.
+const OPEN_GUARD_MM: f64 = 0.25;
+
+fn open_guard() -> f64 {
+    // Diagnostic override, for reproducing what the guard prevents.
+    std::env::var("CHIPWISE_CAM_OPEN_GUARD_MM")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(OPEN_GUARD_MM)
+}
+
 /// One chronological level in physical chart millimetres. The adapter
 /// validates links and commits the certified swept output after each level.
 pub trait LevelPlanner: Send + Sync {
@@ -46,6 +58,8 @@ pub struct Settings {
 
 pub struct NativeAdapter {
     planner: Box<dyn LevelPlanner>,
+    /// Plans operations whose strategy asks for Classic Adaptive.
+    classic: Option<Box<dyn LevelPlanner>>,
     settings: Settings,
 }
 
@@ -53,8 +67,14 @@ impl NativeAdapter {
     pub fn new(planner: impl LevelPlanner + 'static, settings: Settings) -> Self {
         Self {
             planner: Box::new(planner),
+            classic: None,
             settings,
         }
+    }
+
+    pub fn with_classic(mut self, planner: impl LevelPlanner + 'static) -> Self {
+        self.classic = Some(Box::new(planner));
+        self
     }
 }
 
@@ -98,7 +118,10 @@ impl NextPlanner for NativeAdapter {
         let clearance_margin = options.safe_distance + options.retract_distance;
         let pattern = LivePattern {
             recipe: &recipe,
-            planner: self.planner.as_ref(),
+            planner: match &self.classic {
+                Some(classic) if chipwise_cam::spec::adaptive::classic(op) => classic.as_ref(),
+                _ => self.planner.as_ref(),
+            },
             tool: ToolId(tool.into()),
             clearance_margin,
             rapid_floor,
@@ -120,7 +143,7 @@ impl NextPlanner for NativeAdapter {
                 cut: recipe.cut_feed,
                 lead: recipe.cut_feed,
                 plunge: recipe.entry_feed,
-                ramp: recipe.entry_feed,
+                ramp: recipe.ramp_feed,
                 link: recipe.cut_feed,
                 retract: recipe.cut_feed,
                 rapid: None,
@@ -223,6 +246,21 @@ impl LivePattern<'_> {
             let stock = incoming
                 .as_mut()
                 .ok_or("Live stock enclosure exceeds adapter limits")?;
+            // The enclosure starts as a full box. Open the columns the real
+            // stock leaves empty at this level's top and floor: the corners
+            // round a bar, and what earlier operations cut away. Without
+            // the projection the box stands, which is safe.
+            //
+            // A column is opened down to a plane only when the stock ends a
+            // guard below it. A plane that coincides with a stock face (the
+            // level top on a faced blank) has a skin of real stock within
+            // the stock model's tolerance of it; the projection at the plane
+            // itself can miss that skin, and travel placed on it grazes.
+            for plane in [level.top, level.depth] {
+                if let Ok((above, error)) = self.recipe.stock_above(ctx, plane - open_guard()) {
+                    stock.open_above(&above, plane, error);
+                }
+            }
             let mut plan = self.planner.plan(&level, stock)?;
             let gaps = plan.take_gaps().filter(|gap| {
                 // Refinement limits the centre domain to the selected pocket.

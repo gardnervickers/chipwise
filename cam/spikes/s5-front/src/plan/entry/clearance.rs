@@ -202,6 +202,81 @@ impl ClearedColumns {
         })
     }
 
+    /// Lowers to `depth` every column that no stock stands above.
+    ///
+    /// `above` is the projection onto the plane at `depth` of all stock
+    /// above it, overhangs included, as nonzero rings; `error` bounds how far
+    /// that outline may sit inside the true one. A column is lowered only
+    /// when its whole cell misses the outline grown by that error and the
+    /// link margin, so the enclosure still never claims air it cannot show.
+    pub(crate) fn open_above(&mut self, above: &[Vec<Point>], depth: f64, error: f64) {
+        use clipper2_rust::{EndType, FillRule, JoinType, Path64, Paths64, Point64};
+        const SCALE: f64 = 100_000.0;
+        let rings: Paths64 = above
+            .iter()
+            .map(|ring| {
+                ring.iter()
+                    .map(|p| {
+                        Point64::new((p[0] * SCALE).round() as i64, (p[1] * SCALE).round() as i64)
+                    })
+                    .collect::<Path64>()
+            })
+            .filter(|ring| ring.len() >= 3)
+            .collect();
+        let grown = clipper2_rust::inflate_paths_64(
+            &clipper2_rust::union_subjects_64(&rings, FillRule::NonZero),
+            (self.pad + MARGIN + error + POSTED_TOLERANCE_MM) * SCALE,
+            JoinType::Round,
+            EndType::Polygon,
+            2.0,
+            0.01 * SCALE,
+        );
+        let mut crossings: Vec<f64> = Vec::new();
+        for row in 0..self.height {
+            let y = (self.origin[1] + (row as f64 + 0.5) * self.pitch) * SCALE;
+            crossings.clear();
+            for ring in &grown {
+                for (k, a) in ring.iter().enumerate() {
+                    let b = ring[(k + 1) % ring.len()];
+                    let (ay, by) = (a.y as f64, b.y as f64);
+                    if (ay <= y) != (by <= y) {
+                        let x = a.x as f64 + (y - ay) / (by - ay) * (b.x as f64 - a.x as f64);
+                        crossings.push(x / SCALE);
+                    }
+                }
+            }
+            crossings.sort_by(f64::total_cmp);
+            // Clipper output is properly nested, so the stock outline is the
+            // even-odd fill of its rings. Lower the cells between fills.
+            let index = |x: f64| (x - self.origin[0]) / self.pitch - 0.5;
+            let mut next = 0usize;
+            let lower = |from: usize, to: usize, surface: &mut [f64]| {
+                for z in &mut surface[from..to] {
+                    if *z > depth {
+                        *z = depth;
+                    }
+                }
+            };
+            let cells = &mut self.surface[row * self.width..(row + 1) * self.width];
+            for pair in crossings.chunks_exact(2) {
+                // Cells whose centres fall in [pair[0], pair[1]] stay.
+                let first = index(pair[0]).ceil().clamp(0.0, self.width as f64) as usize;
+                let last = (index(pair[1]).floor() + 1.0).clamp(0.0, self.width as f64) as usize;
+                if first > next {
+                    lower(next, first, cells);
+                }
+                next = next.max(last);
+            }
+            if next < self.width {
+                lower(next, self.width, cells);
+            }
+        }
+        // Columns only open, so cached refusals may now be stale.
+        let mut cache = self.axial_cache.borrow_mut();
+        cache.pending.clear();
+        cache.posted.clear();
+    }
+
     /// Height from which the whole inflated tip capsule can descend in air.
     /// Include each cell that could intersect the capsule, including at a
     /// tangency. A cell carries a depth only when its entire area was swept.
@@ -1026,6 +1101,43 @@ fn swept_segment_contains(a: Point, b: Point, from: Point, to: Point) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_above_clears_only_columns_the_stock_outline_misses() {
+        let depth = -4.0;
+        let model = PostedModel {
+            cut_feed_mm_min: 1_200.0,
+            entry_feed_mm_min: 300.0,
+            flute_length_mm: 12.0,
+            blank_min: [-20.0, -20.0, -8.0],
+            blank_max: [20.0, 20.0, 0.0],
+        };
+        let mut stock = ClearedColumns::from_radius(2.0, model).unwrap();
+        // The box starts full: nowhere inside it is an arrival clear.
+        assert!(!stock.clear_arrival([12.0, 0.0], depth));
+
+        // Stock above the plane fills only x <= 0.
+        let above = vec![vec![
+            [-20.0, -20.0],
+            [0.0, -20.0],
+            [0.0, 20.0],
+            [-20.0, 20.0],
+        ]];
+        stock.open_above(&above, depth, 0.1);
+
+        // Well clear of the outline the column is open down to the plane,
+        // and no further.
+        assert!(stock.clear_arrival([12.0, 0.0], depth));
+        assert!(!stock.clear_arrival([12.0, 0.0], depth - 1.0));
+        // Over the stock, and with the tool still overlapping its edge, the
+        // box stands.
+        assert!(!stock.clear_arrival([-10.0, 0.0], depth));
+        assert!(!stock.clear_arrival([1.5, 0.0], depth));
+        // The tool edge needs the grid pad, the link margin and the outline
+        // error beyond the stock before the column counts as open.
+        assert!(!stock.clear_arrival([2.05, 0.0], depth));
+        assert!(stock.clear_arrival([2.5, 0.0], depth));
+    }
 
     #[test]
     fn oblique_floor_link_requires_interior_coverage_on_a_tangent_replay_ray() {

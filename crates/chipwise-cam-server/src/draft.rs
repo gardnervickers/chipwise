@@ -419,6 +419,22 @@ impl Draft {
             "tool" => self.save_tool(op_id.ok_or("missing tool ID")?, body)?,
             "add" => {
                 let kind = string(&body["kind"], "kind")?;
+                // A toolpath changed from Wavefront or Classic Adaptive to
+                // another kind arrives carrying their fixed strategy. It is
+                // not a strategy of any other toolpath, so it is dropped.
+                let carried;
+                let body = match chipwise_cam::spec::adaptive::without_carried_strategy(
+                    kind,
+                    &body["params"],
+                ) {
+                    Some(params) => {
+                        let mut without = body.clone();
+                        without["params"] = params;
+                        carried = without;
+                        &carried
+                    }
+                    None => body,
+                };
                 let native_kind = native_kind(kind);
                 if !supports_kind(native_kind) {
                     return Err(chipwise_cam::unavailable_operation_reason(native_kind)
@@ -429,6 +445,24 @@ impl Draft {
                 }
                 let setup = self.setup(string(&body["setup"], "setup")?)?.id.clone();
                 let after = optional_text(body, "after")?;
+                // Wavefront and Classic Adaptive rough the stock. Added
+                // without a place, they go ahead of the setup's first
+                // roughing toolpath, so they meet the stock it would and not
+                // what is left once everything else has run.
+                let lead = (after.is_none()
+                    && chipwise_cam::spec::adaptive::kind_strategy(kind).is_some())
+                .then(|| {
+                    let order = self.visible_in_setup(&setup);
+                    let first = order.iter().position(|id| {
+                        self.engine
+                            .operations
+                            .iter()
+                            .any(|op| op.id == *id && self::native_kind(&op.kind) == native_kind)
+                    })?;
+                    first.checked_sub(1).map(|before| order[before].clone())
+                })
+                .flatten();
+                let after = after.or(lead.as_deref());
                 let id = Uuid::new_v4().to_string();
                 let base = crate::presentation::operation_name(kind, &Value::Null);
                 let existing: BTreeSet<_> = self
@@ -470,7 +504,7 @@ impl Draft {
                 if let Some(strategy) = match kind {
                     "adaptive" => Some("adaptive"),
                     "pocket" | "pocket_roughing" => Some("pocket"),
-                    _ => None,
+                    other => chipwise_cam::spec::adaptive::kind_strategy(other),
                 } {
                     self.ops
                         .get_mut(&id)

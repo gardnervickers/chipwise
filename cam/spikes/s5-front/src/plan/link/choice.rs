@@ -168,6 +168,37 @@ impl Request<'_> {
     }
 }
 
+/// Certifies a planner's own floor route, returning it with its duration.
+pub(super) fn proposed(query: Request<'_>, route: &[Point]) -> Option<(Vec<PathPoint>, f64)> {
+    if query.from.z_chart_depth != query.depth || query.to.z_chart_depth != query.depth {
+        return None;
+    }
+    let choice = query.floor_route(route, false);
+    if choice.is_none() && std::env::var_os("CHIPWISE_CAM_LINK_DEBUG").is_some() {
+        // Report the first hop that fails, and which check refuses it.
+        let mut a = query.from.xy();
+        for (i, &b) in route.iter().enumerate() {
+            if a != b && !query.fed_air(a, b) {
+                eprintln!(
+                    "proposed-link refused hop={i}/{} len={:.3} legal={} section={} clear_link={} strip={} exterior={} retrace={}",
+                    route.len(),
+                    distance(a, b),
+                    query.domain.legal(a, b),
+                    query.section.fed_travel_clear_at_true_radius(a, b),
+                    query.stock.clear_link(a, b, query.depth),
+                    query.stock.clear_fed_strip(a, b, query.depth),
+                    query.stock.exterior_leg(a, b, query.depth),
+                    query.stock.retraces_cut(a, b, query.depth),
+                );
+                break;
+            }
+            a = b;
+        }
+    }
+    let choice = choice?;
+    Some((choice.points, choice.seconds))
+}
+
 /// Prefer a certified floor transfer for nearby pocket stretches, using the
 /// same floor-route budget as the ordinary motion-time choice.
 /// At equal cost, keep the earlier candidate: floor, minimum lift, full retract.

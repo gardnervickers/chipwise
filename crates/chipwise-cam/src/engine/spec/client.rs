@@ -15,6 +15,11 @@ const PANEL: SettingOverride = SettingOverride {
     ..SettingOverride::EMPTY
 };
 
+const HIDDEN: SettingOverride = SettingOverride {
+    tier: Some(Tier::Hidden),
+    ..SettingOverride::EMPTY
+};
+
 // Order the fixed inspector slots independently of the engine catalog.
 pub(super) const COMMON: &[&Setting] = &[
     &SPINDLE_RPM,
@@ -61,6 +66,20 @@ pub(super) const ROUGHING_FIELDS: &[&Setting] = &[
     &RAMP_ANGLE,
     &TOOL,
 ];
+// Wavefront Adaptive and Classic Adaptive are roughing with the strategy fixed,
+// so the strategy is not one of their settings.
+pub(super) const FIXED_ROUGHING_FIELDS: &[&Setting] = &[
+    &RAMP,
+    &ENGAGEMENT,
+    &STEPDOWN,
+    &STEPOVER,
+    &CUT_DIRECTION,
+    &LEAVE_WALLS,
+    &LEAVE_FLOORS,
+    &RAMP_ANGLE,
+    &TOOL,
+];
+pub(super) const FIXED_STRATEGY: &[(&str, SettingOverride)] = &[("strategy", HIDDEN)];
 pub(super) const POCKET_FIELDS: &[&Setting] = &[
     &ENGAGEMENT,
     &STEPDOWN,
@@ -282,28 +301,18 @@ pub(super) const ROUGH3D_STRATEGY: &[(&str, SettingOverride)] = &[(
     SettingOverride {
         choices: Some(&[
             super::SettingChoice::new("adaptive", "Adaptive"),
-            super::SettingChoice::new(
-                super::adaptive::EXPERIMENTAL,
-                super::adaptive::EXPERIMENTAL_LABEL,
-            ),
             super::SettingChoice::new("pocket", "Pocket"),
         ]),
         ..ESSENTIAL
     },
 )];
 
-// Adaptive pocket chooses between the adaptive it always had (the default)
-// and the new one, which is preview only.
+// The new adaptive planner and Classic Adaptive are toolpaths of their own,
+// not strategies offered inside Adaptive pocket or 3D roughing.
 pub(super) const ADAPTIVE_STRATEGY: &[(&str, SettingOverride)] = &[(
     "strategy",
     SettingOverride {
-        choices: Some(&[
-            super::SettingChoice::new("adaptive", "Adaptive"),
-            super::SettingChoice::new(
-                super::adaptive::EXPERIMENTAL,
-                super::adaptive::EXPERIMENTAL_LABEL,
-            ),
-        ]),
+        choices: Some(&[super::SettingChoice::new("adaptive", "Adaptive")]),
         ..ESSENTIAL
     },
 )];

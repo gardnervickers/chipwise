@@ -79,6 +79,10 @@ pub(crate) fn lifted_path(
     path
 }
 
+/// Cutting air beats retracting: a stay-down route may take this much
+/// longer than a lift and still be chosen.
+const STAY_DOWN_BIAS: f64 = 1.5;
+
 pub(crate) fn path_seconds(from: PathPoint, path: &[PathPoint], stock: &ClearedColumns) -> f64 {
     std::iter::once(from)
         .chain(path.iter().copied())
@@ -135,6 +139,19 @@ impl<'a> Connections<'a> {
         stock: &ClearedColumns,
         pocket_shortcut: bool,
     ) -> bool {
+        self.connect_pass_proposed(output, target, stock, pocket_shortcut, None)
+    }
+
+    /// As `connect_pass`, but a certified `proposed` floor route wins unless
+    /// the ordinary choice is more than `STAY_DOWN_BIAS` times faster.
+    pub(super) fn connect_pass_proposed(
+        &mut self,
+        output: &mut Vec<PathPoint>,
+        target: PathPoint,
+        stock: &ClearedColumns,
+        pocket_shortcut: bool,
+        proposed: Option<&[Point]>,
+    ) -> bool {
         for chord in output[self.cursor..].windows(2) {
             self.section.stamp(chord[0], chord[1]);
         }
@@ -144,7 +161,7 @@ impl<'a> Connections<'a> {
         if same_pose(from, target) {
             return true;
         }
-        let request = choice::Request {
+        let request = || choice::Request {
             from,
             to: target,
             depth: self.level.depth,
@@ -154,10 +171,35 @@ impl<'a> Connections<'a> {
             section: &self.section,
             domain: self.domain,
         };
-        let Some(path) =
-            choice::choose(request, &mut self.router, pocket_shortcut, self.field_links)
-        else {
-            return false;
+        let stay_down = proposed.and_then(|route| choice::proposed(request(), route));
+        let chosen = choice::choose(
+            request(),
+            &mut self.router,
+            pocket_shortcut,
+            self.field_links,
+        );
+        if std::env::var_os("CHIPWISE_CAM_LINK_DEBUG").is_some() {
+            eprintln!(
+                "proposed-link level={} offered={} certified={} seconds={:?} other={:?}",
+                self.level.level,
+                proposed.is_some(),
+                stay_down.is_some(),
+                stay_down.as_ref().map(|s| s.1),
+                chosen
+                    .as_ref()
+                    .map(|other| path_seconds(from, other, stock)),
+            );
+        }
+        let path = match (stay_down, chosen) {
+            (Some((route, seconds)), other)
+                if other.as_ref().is_none_or(|other| {
+                    seconds <= STAY_DOWN_BIAS * path_seconds(from, other, stock)
+                }) =>
+            {
+                route
+            }
+            (_, Some(other)) => other,
+            (_, None) => return false,
         };
         output.extend(path);
         true

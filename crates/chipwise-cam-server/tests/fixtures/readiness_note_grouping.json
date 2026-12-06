@@ -269,6 +269,36 @@
       ]
     ]
   ],
+  "adaptive_classic": [
+    [
+      [
+        "adaptive_classic: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 adaptive classic notes",
+        "adaptive_classic: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 adaptive classic notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 adaptive classic notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
   "pocket": [
     [
       [
