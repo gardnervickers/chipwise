@@ -319,7 +319,7 @@ impl Adaptive2d {
                 let dy = (st.clp.y - tool_pos.y) as f64;
                 let dx = (st.clp.x - tool_pos.x) as f64;
                 let len = (dx * dx + dy * dy).sqrt();
-                st.angle = ((dy * tool_dir.x - dx * tool_dir.y) / len).asin();
+                st.angle = chipwise_trig::asin((dy * tool_dir.x - dx * tool_dir.y) / len);
             } else if !found_area {
                 // if the previous iteration didn't cut area then nothing will; exit early
                 st.angle = 0.0;
@@ -449,8 +449,8 @@ impl Adaptive2d {
             let mut rotate_step: i64 = 0;
             let rotate_increment;
             {
-                let boundary_angle = boundary_dir.y.atan2(boundary_dir.x);
-                let tool_angle = new_tool_dir.y.atan2(new_tool_dir.x);
+                let boundary_angle = chipwise_trig::atan2(boundary_dir.y, boundary_dir.x);
+                let tool_angle = chipwise_trig::atan2(new_tool_dir.y, new_tool_dir.x);
                 let mut delta = boundary_angle - tool_angle;
                 if delta > PI {
                     delta -= 2.0 * PI;
@@ -727,8 +727,8 @@ impl Adaptive2d {
         // Area of a segment of a circle: A = R^2 / 2 * (theta - sin(theta))
         // 2nd order Taylor expansion: A = R^2 / 2 * (theta^3/6) = R^2 * theta^3 / 12
         // Solve for theta: theta = (12 * A / R^2)^(1/3)
-        let theta = (12.0 * target_area / trs / trs).powf(1.0 / 3.0);
-        let protrusion = trs - (theta / 2.0).cos() * trs;
+        let theta = chipwise_trig::powf(12.0 * target_area / trs / trs, 1.0 / 3.0);
+        let protrusion = trs - chipwise_trig::cos(theta / 2.0) * trs;
         let engagement_protrusion = cmin(
             protrusion,
             self.step_over_scaled * Self::FINISHING_THICKNESS_SCALE,
@@ -939,7 +939,7 @@ impl Adaptive2d {
                     // to update cleared paths
                     if st.last_expand_tool_dir.x * it_result.new_tool_dir.x
                         + st.last_expand_tool_dir.y * it_result.new_tool_dir.y
-                        < (PI / 4.0).cos()
+                        < chipwise_trig::cos(PI / 4.0)
                     {
                         st.cleared.expand_cleared(&st.to_clear_path);
                         st.to_clear_path.clear();

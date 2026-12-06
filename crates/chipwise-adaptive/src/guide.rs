@@ -127,11 +127,11 @@ pub fn contours(field: &Field, level: f32, valid: impl Fn(usize, usize) -> bool)
 pub fn length(points: &[P], closed: bool) -> f64 {
     let mut total: f64 = points
         .windows(2)
-        .map(|s| (s[1][0] - s[0][0]).hypot(s[1][1] - s[0][1]))
+        .map(|s| chipwise_trig::hypot(s[1][0] - s[0][0], s[1][1] - s[0][1]))
         .sum();
     if closed && points.len() > 1 {
         let (a, b) = (points[points.len() - 1], points[0]);
-        total += (b[0] - a[0]).hypot(b[1] - a[1]);
+        total += chipwise_trig::hypot(b[0] - a[0], b[1] - a[1]);
     }
     total
 }
@@ -150,7 +150,7 @@ pub fn smooth(guide: &Guide, spacing: f64) -> Guide {
     for n in 0..=count {
         let target = n as f64 * step;
         loop {
-            let seg = (source[k + 1][0] - source[k][0]).hypot(source[k + 1][1] - source[k][1]);
+            let seg = chipwise_trig::hypot(source[k + 1][0] - source[k][0], source[k + 1][1] - source[k][1]);
             if walked + seg >= target || k + 2 >= source.len() {
                 let t = if seg > 0.0 {
                     ((target - walked) / seg).clamp(0.0, 1.0)

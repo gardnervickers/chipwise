@@ -133,11 +133,11 @@ fn sub(a: P, b: P) -> P {
 }
 
 fn dist(a: P, b: P) -> f64 {
-    (a[0] - b[0]).hypot(a[1] - b[1])
+    chipwise_trig::hypot(a[0] - b[0], a[1] - b[1])
 }
 
 fn unit(v: P) -> P {
-    let l = v[0].hypot(v[1]);
+    let l = chipwise_trig::hypot(v[0], v[1]);
     if l > 0.0 {
         [v[0] / l, v[1] / l]
     } else {
@@ -167,7 +167,7 @@ fn simplify(points: &[P], tolerance: f64) -> Vec<P> {
             } else {
                 0.0
             };
-            let off = (d[0] - t * e[0]).hypot(d[1] - t * e[1]);
+            let off = chipwise_trig::hypot(d[0] - t * e[0], d[1] - t * e[1]);
             if off > worst.0 {
                 worst = (off, k);
             }
@@ -621,7 +621,7 @@ impl Planner {
         for k in 0..segments {
             let (a, b) = (points[k], points[k + 1]);
             let (na, nb) = (vertex_normal(k), vertex_normal(k + 1));
-            let turn = (na[0] * nb[0] + na[1] * nb[1]).clamp(-1.0, 1.0).acos();
+            let turn = chipwise_trig::acos((na[0] * nb[0] + na[1] * nb[1]).clamp(-1.0, 1.0));
             let len = dist(a, b);
             let pieces = ((len / STEP).ceil().max((turn * reach / STEP).ceil()) as usize).max(1);
             for q in 0..pieces {
@@ -1082,7 +1082,10 @@ impl Planner {
         let points: Vec<P> = (0..=72)
             .map(|k| {
                 let a = k as f64 / 72.0 * std::f64::consts::TAU;
-                [centre[0] + orbit * a.cos(), centre[1] + orbit * a.sin()]
+                [
+                    centre[0] + orbit * chipwise_trig::cos(a),
+                    centre[1] + orbit * chipwise_trig::sin(a),
+                ]
             })
             .collect();
         let end = *points.last().expect("helix points");

@@ -232,7 +232,7 @@ impl Domain {
                     let t = (((p[0] - a[0]) * e[0] + (p[1] - a[1]) * e[1])
                         / (e[0] * e[0] + e[1] * e[1]))
                         .clamp(0.0, 1.0);
-                    let d = (p[0] - a[0] - t * e[0]).hypot(p[1] - a[1] - t * e[1]);
+                    let d = chipwise_trig::hypot(p[0] - a[0] - t * e[0], p[1] - a[1] - t * e[1]);
                     best = best.min(d);
                 }
             }

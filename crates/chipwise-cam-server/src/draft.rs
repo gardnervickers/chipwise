@@ -419,23 +419,21 @@ impl Draft {
             "tool" => self.save_tool(op_id.ok_or("missing tool ID")?, body)?,
             "add" => {
                 let kind = string(&body["kind"], "kind")?;
-                // A toolpath changed from Front or Classic Adaptive to
+                // A toolpath changed from Wavefront or Classic Adaptive to
                 // another kind arrives carrying their fixed strategy. It is
                 // not a strategy of any other toolpath, so it is dropped.
-                let mut carried;
-                let body = if chipwise_cam::spec::adaptive::kind_strategy(kind).is_none()
-                    && body["params"]["strategy"]
-                        .as_str()
-                        .is_some_and(|s| chipwise_cam::spec::adaptive::kind_strategy(s).is_some())
-                {
-                    carried = body.clone();
-                    carried["params"]
-                        .as_object_mut()
-                        .expect("params holding a strategy")
-                        .remove("strategy");
-                    &carried
-                } else {
-                    body
+                let carried;
+                let body = match chipwise_cam::spec::adaptive::without_carried_strategy(
+                    kind,
+                    &body["params"],
+                ) {
+                    Some(params) => {
+                        let mut without = body.clone();
+                        without["params"] = params;
+                        carried = without;
+                        &carried
+                    }
+                    None => body,
                 };
                 let native_kind = native_kind(kind);
                 if !supports_kind(native_kind) {

@@ -164,8 +164,8 @@ pub(crate) fn average_dv(vec: &[f64]) -> f64 {
 
 #[inline]
 pub(crate) fn rotate(inp: &PointD, rad: f64) -> PointD {
-    let c = rad.cos();
-    let s = rad.sin();
+    let c = chipwise_trig::cos(rad);
+    let s = chipwise_trig::sin(rad);
     pd(c * inp.x - s * inp.y, s * inp.x + c * inp.y)
 }
 

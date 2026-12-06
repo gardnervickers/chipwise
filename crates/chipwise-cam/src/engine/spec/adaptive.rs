@@ -44,6 +44,24 @@ pub fn kind_strategy(kind: &str) -> Option<&'static str> {
     }
 }
 
+/// The settings for a new operation of `kind`, without a strategy carried
+/// over from Wavefront or Classic Adaptive. A toolpath changed from one of
+/// them to another kind arrives with their fixed strategy, which no other
+/// toolpath offers. `None` when there is nothing to drop.
+pub fn without_carried_strategy(
+    kind: &str,
+    params: &serde_json::Value,
+) -> Option<serde_json::Value> {
+    let key = super::settings::STRATEGY.client;
+    let carried = params.get(key)?.as_str().and_then(kind_strategy)?;
+    if kind_strategy(kind) == Some(carried) {
+        return None;
+    }
+    let mut params = params.clone();
+    params.as_object_mut()?.remove(key);
+    Some(params)
+}
+
 /// Whether the operation asks for Classic Adaptive, not the new planner.
 pub fn classic(op: &Operation) -> bool {
     strategy(op) == Some(CLASSIC)

@@ -39,7 +39,7 @@ fn snap(
             if i < 0 || j < 0 || i >= w as i64 || j >= h as i64 || !free(i as usize, j as usize) {
                 continue;
             }
-            let d = (i as f64 + 0.5 - p[0]).hypot(j as f64 + 0.5 - p[1]);
+            let d = chipwise_trig::hypot(i as f64 + 0.5 - p[0], j as f64 + 0.5 - p[1]);
             if best.is_none_or(|b| d < b.0) {
                 best = Some((d, j as usize * w + i as usize));
             }
@@ -49,7 +49,7 @@ fn snap(
 }
 
 fn sight(w: usize, a: P, b: P, free: &impl Fn(usize, usize) -> bool) -> bool {
-    let steps = ((a[0] - b[0]).hypot(a[1] - b[1]) * 2.0).ceil().max(1.0) as usize;
+    let steps = (chipwise_trig::hypot(a[0] - b[0], a[1] - b[1]) * 2.0).ceil().max(1.0) as usize;
     (0..=steps).all(|s| {
         let t = s as f64 / steps as f64;
         let x = a[0] + t * (b[0] - a[0]) - 0.5;
@@ -102,7 +102,7 @@ pub fn route(
     let mut open = BinaryHeap::new();
     let estimate = |n: usize| {
         let p = centre(n);
-        (p[0] - target[0]).hypot(p[1] - target[1]) as f32
+        chipwise_trig::hypot(p[0] - target[0], p[1] - target[1]) as f32
     };
     cost[start] = 0.0;
     stamp[start] = generation;

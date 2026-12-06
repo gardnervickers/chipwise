@@ -86,9 +86,9 @@ impl Adaptive2d {
 
         // 0.5) Rotate all geometry so the vector from c1 to c2 points up (y+)
         {
-            let angle = PI / 2.0 - ((c2.y - c1.y) as f64).atan2((c2.x - c1.x) as f64);
-            let ca = angle.cos();
-            let sa = angle.sin();
+            let angle = PI / 2.0 - chipwise_trig::atan2((c2.y - c1.y) as f64, (c2.x - c1.x) as f64);
+            let ca = chipwise_trig::cos(angle);
+            let sa = chipwise_trig::sin(angle);
             c1 = p64(
                 (ca * c1.x as f64 - sa * c1.y as f64) as i64,
                 (sa * c1.x as f64 + ca * c1.y as f64) as i64,
@@ -247,8 +247,8 @@ impl Adaptive2d {
                         // first, compute area of sector - area of triangle = area of segment
                         // clamp is required only because of floating point rounding errors
                         let clamp = |a: f64| cmax(-1.0, cmin(1.0, a));
-                        let phi0 = clamp((x0 - c.x) / r).acos() * circle_sign;
-                        let phi1 = clamp((x1 - c.x) / r).acos() * circle_sign;
+                        let phi0 = chipwise_trig::acos(clamp((x0 - c.x) / r)) * circle_sign;
+                        let phi1 = chipwise_trig::acos(clamp((x1 - c.x) / r)) * circle_sign;
                         let area_sector = r_sq_half * (phi1 - phi0).abs();
 
                         let y0 = c.y + circle_sign * (r_sq - (x0 - c.x) * (x0 - c.x)).sqrt();

@@ -7,8 +7,9 @@ A function-by-function Rust translation of FreeCAD's 2D adaptive clearing algori
 - Copyright (c) 2018 Kresimir Tusek <kresimir.tusek@gmail.com>; translated to Rust for
   Chipwise.
 - License: LGPL-2.1-or-later (see `LICENSE`). This crate is the only LGPL component in
-  the Chipwise workspace; the rest of the repository is Apache-2.0. It depends on nothing
-  in the workspace, only `clipper2-rust` (=1.2.0, with its `using_z` feature) and `std`.
+  the Chipwise workspace; the rest of the repository is Apache-2.0. It depends on
+  `clipper2-rust` (=1.2.0, with its `using_z` feature), on `chipwise-trig` for
+  transcendental functions, and on `std`.
 
 The translation keeps upstream behaviour, constants, control flow and function names
 (snake_cased), so it can be diffed against the C++:
@@ -45,6 +46,11 @@ timing source is changed:
   and with the same budget) instead of `clock()`, falling back to `clock()` where the
   thread clock is unavailable. `clock()` is process CPU time, so inside a multithreaded
   host the output depended on how busy the other threads were.
+- Sines, cosines, arctangents, arcsines, arccosines and the one cube root are taken
+  from `chipwise-trig`, not the platform's maths library, as the workspace requires of
+  all planning code. The platform's give different last bits on different machines, and
+  a toolpath has to come out the same on each. Against the C++ reference this moves
+  results by rounding only; `conform.py` reports how many levels stay identical.
 
 Notes on equivalences that are not one-line-for-one-line:
 
