@@ -1101,17 +1101,23 @@ function pickOrientation(opId, aim) {
   const body = edge ? {edge} : face ? {face:face.startsWith('face-') ? face : `face-${face}`} : null;
   if (!body) return;
   S.orientPick = null;
-  enqueue('Set the tool orientation', async (id) => {
+  orient(opId, body, 'Set the tool direction');
+}
+
+// Checks a tool direction against the machine's reach, then keeps it. A
+// request is a pick ({face} or {edge}) or a whole orientation.
+function orient(opId, request, label) {
+  const body = request.kind ? {orientation:request} : request;
+  enqueue(label, async (id) => {
     const preview = await api.axisPreview(id, opId, body);
-    const angles = Object.entries(preview.angles ?? {}).map(([axis, v]) => `${axis} ${Math.round(v * 10) / 10}°`).join(', ');
     if (!preview.inTravel) {
-      toast(preview.codes?.includes('rotary_required') ? 'This orientation needs a rotary axis.'
-        : `The machine can't point the tool that way. The nearest it reaches is ${Math.round(preview.errorDeg)}° off, at ${angles}.`, true, 8000);
+      const angles = Object.entries(preview.angles ?? {}).map(([axis, v]) => `${axis} ${Math.round(v * 10) / 10}°`).join(', ');
+      toast(preview.codes?.includes('rotary_required') ? 'Out of reach: this machine has no rotary axis.'
+        : `Out of reach: the nearest is ${Math.round(preview.errorDeg)}° off, at ${angles}.`, true, 8000);
+      renderInspector();
       return preview;
     }
-    const result = await api.editOp(id, opId, {orientation:preview.orientation});
-    toast(`Tool points along the pick, at ${angles}. Undo takes it back.`, false, 6000);
-    return result;
+    return api.editOp(id, opId, {orientation:preview.orientation});
   });
   renderInspector();
 }
@@ -1653,12 +1659,24 @@ function action(target, name, data) {
     if (result?.op) S.selected = result.op.id ?? result.op;
     return result;
   });
-  else if (name === 'orientation-pick') {
-    S.orientPick = S.orientPick === op.id ? null : op.id;
+  else if (name === 'direction') {
+    const o = op.orientation;
+    S.orientPick = data.value === 'part' && S.orientPick !== op.id ? op.id : null;
+    if (data.value === 'setup' && o) enqueue('Use setup Z', (id) => api.editOp(id, op.id, {orientation:null}));
+    // Angles start from where the plan already turns the part.
+    if (data.value === 'angles' && o?.kind !== 'rotary') {
+      const index = op.readouts?.rotaryIndex ?? {};
+      const angles = Object.fromEntries((S.job.rotaryAxes ?? []).map((axis) => [axis.toLowerCase(), Number(index[axis] ?? 0)]));
+      orient(op.id, {kind:'rotary', ...angles}, 'Set rotary angles');
+    }
     renderInspector();
-  } else if (name === 'orientation-setup') {
-    S.orientPick = null;
-    enqueue('Use setup Z', (id) => api.editOp(id, op.id, {orientation:null}));
+  } else if (name === 'direction-flip' && op.orientation?.axis) {
+    orient(op.id, {...op.orientation, axis:op.orientation.axis.map((v) => -v + 0)}, 'Flip the tool direction');
+  } else if (name === 'direction-angle') {
+    const value = Number(String(data.value).replace(',', '.').trim() || 0);
+    if (!Number.isFinite(value)) { renderInspector(); return; }
+    const was = op.orientation?.kind === 'rotary' ? op.orientation : {kind:'rotary'};
+    orient(op.id, {...was, [data.axis.toLowerCase()]:value}, `Set ${data.axis}`);
   } else if (name === 'auto-index') {
     const setup = S.doc.opSetup.get(op.id);
     const faces = facesOf(setup, targetsOf(op)).map((f) => Number(String(f).replace(/^face-/, '')));
