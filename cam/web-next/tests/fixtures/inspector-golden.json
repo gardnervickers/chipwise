@@ -2005,14 +2005,6 @@
           "label": "G81"
         },
         {
-          "value": "G83",
-          "label": "G83 peck"
-        },
-        {
-          "value": "G73",
-          "label": "G73 chipbreak"
-        },
-        {
           "value": "G82",
           "label": "G82 dwell"
         }
@@ -2206,20 +2198,16 @@
       "type": "select",
       "choices": [
         {
+          "value": "floating",
+          "label": "floating"
+        },
+        {
           "value": "rigid",
           "label": "Rigid tapping (G33.1)"
         },
         {
-          "value": "floating",
-          "label": "Floating holder (G84)"
-        },
-        {
           "value": "threadMill",
           "label": "Thread mill"
-        },
-        {
-          "value": "manual",
-          "label": "Manual"
         }
       ],
       "value": "floating",
@@ -5972,16 +5960,8 @@
           "label": "Rigid tapping (G33.1)"
         },
         {
-          "value": "floating",
-          "label": "Floating holder (G84)"
-        },
-        {
           "value": "threadMill",
           "label": "Thread mill"
-        },
-        {
-          "value": "manual",
-          "label": "Manual"
         }
       ],
       "value": "threadMill"

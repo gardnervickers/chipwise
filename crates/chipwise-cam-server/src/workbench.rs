@@ -788,6 +788,37 @@ fn authored_commands() -> Value {
                     "kind": method.kind,
                     "search": method.search,
                     "available": method.available(),
+                    "cycles": method.cycles().iter().map(|choice| json!({
+                        "value": choice.value,
+                        "label": choice.label,
+                    })).collect::<Vec<_>>(),
+                })).collect::<Vec<_>>(),
+            })
+        })
+        .collect()
+}
+
+/// Multi-tool hole processes. Each step adds an ordinary toolpath.
+fn hole_recipes() -> Value {
+    chipwise_cam::authoring::recipes()
+        .iter()
+        .map(|recipe| {
+            json!({
+                "id": recipe.id,
+                "label": recipe.label,
+                "featureKind": crate::geometry::feature_kind("hole").unwrap_or("hole"),
+                "threads": recipe.threads(),
+                "reamerPilot": recipe.reamer_pilot().map(|pilot| json!({
+                    "drillStep": pilot.drill,
+                    "drillTool": pilot.drill_tool,
+                    "reamStep": pilot.ream,
+                    "reamTool": pilot.ream_tool,
+                    "maxStockMm": 2.0 * chipwise_cam::authoring::MAX_REAM_STOCK_MM,
+                })),
+                "steps": recipe.steps.iter().zip(recipe.kinds()).map(|((command, method), kind)| json!({
+                    "command": command,
+                    "method": method,
+                    "kind": kind,
                 })).collect::<Vec<_>>(),
             })
         })
@@ -803,6 +834,7 @@ pub(crate) fn manifest() -> &'static Value {
             "toolpathKinds": with_picker(with_operation_steps(libraries["operationKinds"].clone())),
             "toolpathStages": toolpath_stages(),
             "commands": authored_commands(),
+            "recipes": hole_recipes(),
             "operationRoute": operation_route(),
             "entityKinds": with_steps(entity_kinds()),
             "setupRoute": setup_route(),

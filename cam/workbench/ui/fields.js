@@ -47,7 +47,9 @@ export function renderField(field, state, ctx) {
   const override = state.source === 'override';
   const invalid = state.valid === false;
   const widget = widgetOf(field);
-  const cls = ['fld', field.wide || widget || field.type === 'compound' || field.type === 'text' && (value?.length ?? 0) > 18 ? 'wide' : '',
+  // A menu whose labels would be cut off at half width takes the full row.
+  const longChoice = field.type === 'choice' && (field.choices ?? []).some((o) => (o.label?.length ?? 0) > 16);
+  const cls = ['fld', field.wide || widget || longChoice || field.type === 'compound' || field.type === 'text' && (value?.length ?? 0) > 18 ? 'wide' : '',
     override ? 'override' : '', invalid ? 'invalid' : ''].filter(Boolean).join(' ');
   let control;
   if (widget && ctx.widgets?.[widget]) control = ctx.widgets[widget](field, state, {id, editable});

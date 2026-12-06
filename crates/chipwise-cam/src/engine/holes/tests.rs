@@ -85,6 +85,89 @@ fn a_pointed_drill_honors_the_detected_cone_and_usable_exit() {
 }
 
 #[test]
+fn blind_drill_depth_measures_full_diameter_or_tip_without_a_breakthrough() {
+    // #64: a 6 mm, 118 degree drill in a 20 mm deep blind hole.
+    let setup = json!({
+        "origin_model": [0.0, 0.0, 0.0],
+        "rotation": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        "stock": {"min": [-50.0, -50.0, -30.0], "max": [50.0, 50.0, 2.0]},
+        "part_bounds": {"min": [-45.0, -45.0, -25.0], "max": [45.0, 45.0, 0.0]},
+    });
+    let kind = crate::engine::spec::targets::HOLES;
+    let tip_travel = |full_diameter_at_bottom: bool| {
+        let mut operation = Operation {
+            kind: kind.into(),
+            ..Default::default()
+        };
+        operation.overrides.insert(
+            heights::KEY.into(),
+            json!({"bottom": {"from": "holeTop", "offset": -12},
+                "drillTipThroughBottom": full_diameter_at_bottom}),
+        );
+        let resolved = heights::resolve_for(kind, &operation.overrides, &setup).unwrap();
+        Dimensions::read(
+            &json!({"diameter": 6.0, "top_z": 0.0, "bottom_z": -20.0, "bottom": "flat"}),
+            &operation,
+            HoleKind::Drilling,
+            -30.,
+            Some(-25.),
+            6.,
+            Some(118_f64.to_radians()),
+            1.,
+            resolved.as_ref(),
+        )
+        .unwrap()
+        .tip_depth
+        .unwrap()
+    };
+    // Point length of a 6 mm, 118 degree drill: 3 / tan(59 degrees).
+    let point = 1.802_581_857_082_680_8;
+    // 12 mm of full diameter takes about 13.80 mm of tip travel.
+    let full = tip_travel(true);
+    assert!((full - 13.80).abs() < 0.005, "{full}");
+    // 12 mm of tip travel leaves about 10.20 mm of full diameter.
+    let tip = tip_travel(false);
+    assert!((tip - 12.0).abs() < 1e-9, "{tip}");
+    assert!((tip - point - 10.20).abs() < 0.005);
+}
+
+#[test]
+fn only_rigid_tapping_and_thread_milling_run_a_tap() {
+    let thread_mill = crate::engine::spec::settings::TAP_MODE
+        .choices
+        .iter()
+        .find(|choice| choice.label == "Thread mill")
+        .unwrap()
+        .value;
+    let tap = |mode: Option<&str>| {
+        let mut operation = Operation {
+            kind: crate::engine::spec::targets::TAP_KIND.into(),
+            ..Default::default()
+        };
+        if let Some(mode) = mode {
+            operation
+                .overrides
+                .insert(params::TAP_MODE.key().into(), json!(mode));
+        }
+        kind(&operation, &json!({}))
+    };
+    assert_eq!(tap(None), Ok(HoleKind::Tapping));
+    assert_eq!(tap(Some("rigid")), Ok(HoleKind::Tapping));
+    assert_eq!(tap(Some(thread_mill)), Ok(HoleKind::ThreadMill));
+    for (mode, process) in [
+        ("floating", "floating holder"),
+        ("floating_holder", "floating holder"),
+        ("manual", "Manual tapping"),
+    ] {
+        let refusal = tap(Some(mode)).unwrap_err();
+        assert!(
+            refusal.contains(process) && refusal.contains("rigid tapping or thread milling"),
+            "{refusal}"
+        );
+    }
+}
+
+#[test]
 fn through_drill_extends_from_the_exit_instead_of_the_stock_floor() {
     let drill = |exit| {
         Dimensions::read(
@@ -867,9 +950,13 @@ fn replay(
                 let thread = &group["thread"];
                 let pilot_level = if operation.kind == "holes" && thread["optional_thread"] == false
                 {
-                    // The finished thread has replaced the pilot wall above
-                    // its floor. Measure the remaining pilot at the tap lead.
-                    Some(thread["bottom_z"].as_f64().unwrap() - thread["pitch"].as_f64().unwrap())
+                    // The finished thread and the tap's one-pitch lead have
+                    // replaced the pilot wall above the tap tip. Measure the
+                    // remaining pilot just below it.
+                    Some(
+                        thread["bottom_z"].as_f64().unwrap()
+                            - 1.25 * thread["pitch"].as_f64().unwrap(),
+                    )
                 } else {
                     None
                 };
@@ -910,7 +997,17 @@ fn replay(
                         }
                         "tap" | "thread" => {
                             let pilot = group["start_diameter"].as_f64().unwrap();
-                            (q + Point2::new(radius.midpoint(pilot / 2.0), 0.0), floor)
+                            // A plain cylindrical tap model cuts its lead at
+                            // the major diameter, one pitch past the thread.
+                            let lead = if operation.kind == crate::engine::spec::targets::TAP_KIND {
+                                group["pitch"].as_f64().unwrap()
+                            } else {
+                                0.0
+                            };
+                            (
+                                q + Point2::new(radius.midpoint(pilot / 2.0), 0.0),
+                                floor - lead,
+                            )
                         }
                         _ => (q, floor),
                     };

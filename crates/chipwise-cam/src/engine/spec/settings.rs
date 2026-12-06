@@ -58,14 +58,19 @@ pub(super) const FLOOR_PATTERNS: &[SettingChoice] = options!(
     "offset" => "Offset, inside out", "offset-outside-in" => "Offset, outside in",
 );
 const PROFILE_LEADS: &[SettingChoice] = options!("line" => "Line", "arc" => "Arc", "arc_with_line" => "Arc with line", "none" => "None");
-const TAP_MODES: &[SettingChoice] = options!(
-    "rigid" => "Rigid tapping (G33.1)", "floating" => "Floating holder (G84)",
-    "threadMill" => "Thread mill", "manual" => "Manual",
-);
+// Only implemented processes are offered. Saved floating or manual modes
+// still read, and planning refuses them.
+const TAP_MODES: &[SettingChoice] =
+    options!("rigid" => "Rigid tapping (G33.1)", "threadMill" => "Thread mill");
 pub(super) const REST_PATTERNS: &[SettingChoice] =
     options!("automatic" => "Automatic", "parallel" => "Parallel", "waterline" => "Waterline");
 const DRILL_CYCLES: &[SettingChoice] =
     options!("G81" => "G81", "G83" => "G83 peck", "G73" => "G73 chipbreak", "G82" => "G82 dwell");
+/// Spot drills and counterbores do not peck.
+pub(super) const PLUNGE_CYCLES: &[SettingChoice] = options!("G81" => "G81", "G82" => "G82 dwell");
+/// A reamer feeds out of the finished bore.
+pub(super) const REAM_CYCLES: &[SettingChoice] =
+    options!("G85" => "G85 feed out", "G89" => "G89 dwell, feed out");
 
 const BOUNDARY_CLEANUP_VISIBLE: VisibleWhen = VisibleWhen::All(&[
     VisibleWhen::In {

@@ -230,6 +230,7 @@ fn operation_schema(choice: &Value) -> Value {
             let mut tier = field.tier;
             let mut choices = field.choices;
             let mut default = field.default;
+            let mut visible = None;
             // A field outside the fixed inspector rows stays hidden unless the
             // spec names the tier the workbench renders it at.
             let mut named_tier = None;
@@ -240,6 +241,7 @@ fn operation_schema(choice: &Value) -> Value {
                     named_tier = setting.tier.or(named_tier);
                     choices = setting.choices.unwrap_or(choices);
                     default = setting.default.or(default);
+                    visible = setting.visible_when.or(visible);
                 }
             }
             let (value_kind, input_type) = schema_value_kind(field.kind);
@@ -306,7 +308,7 @@ fn operation_schema(choice: &Value) -> Value {
             if let Some(widget) = field.widget {
                 schema_field["widget"] = json!(widget.as_str());
             }
-            if let Some(predicate) = strategy.visibility(field) {
+            if let Some(predicate) = visible.or_else(|| strategy.visibility(field)) {
                 schema_field["visibleWhen"] = schema_visibility(predicate);
             }
             schema_field

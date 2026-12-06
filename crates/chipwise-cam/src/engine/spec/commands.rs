@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{StrategySpec, settings};
+use super::{Setting, SettingChoice, StrategySpec, settings};
 use crate::Operation;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Deserialize, Serialize)]
@@ -55,6 +55,37 @@ impl Method {
     /// The strategy that plans this method.
     pub fn strategy(&self) -> Option<&'static StrategySpec> {
         super::spec_for_client(self.kind?)
+    }
+
+    /// The machine cycles this method offers. Empty when its toolpath has
+    /// no cycle choice.
+    pub fn cycles(&self) -> &'static [SettingChoice] {
+        self.offered(&settings::CYCLE)
+    }
+
+    /// The values this method's inspector offers for a choice setting, after
+    /// its kind's overrides. Empty when the inspector does not show it.
+    pub fn offered(&self, setting: &Setting) -> &'static [SettingChoice] {
+        let Some((strategy, client)) = self.kind.and_then(super::client_kind) else {
+            return &[];
+        };
+        let fields = client.inspector_fields.unwrap_or(strategy.inspector_fields);
+        if !strategy
+            .inspector_common
+            .iter()
+            .chain(fields)
+            .any(|field| field.client == setting.client)
+        {
+            return &[];
+        }
+        strategy
+            .overrides
+            .iter()
+            .chain(client.overrides)
+            .filter(|(key, _)| *key == setting.client)
+            .filter_map(|(_, change)| change.choices)
+            .last()
+            .unwrap_or(setting.choices)
     }
 }
 
@@ -239,6 +270,111 @@ static COMMANDS: &[Command] = &[
         ],
     },
 ];
+
+/// A multi-tool hole process. Applying one adds an ordinary, separately
+/// editable operation per step, in order, as one edit.
+pub struct Recipe {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub steps: &'static [(CommandId, &'static str)],
+}
+
+impl Recipe {
+    fn methods(&self) -> impl Iterator<Item = &'static Method> {
+        self.steps.iter().map(|(command, method)| {
+            find_method(*command, method).expect("recipe steps name declared methods")
+        })
+    }
+
+    /// The workbench kind each step adds.
+    pub fn kinds(&self) -> impl Iterator<Item = &'static str> {
+        self.methods()
+            .map(|method| method.kind.expect("recipe steps name available methods"))
+    }
+
+    /// Whether the process cuts a thread: it fits threaded holes only.
+    pub fn threads(&self) -> bool {
+        self.steps
+            .iter()
+            .any(|(command, _)| *command == CommandId::Thread)
+    }
+
+    /// A reamer's step and the drill step before it that opens its pilot,
+    /// each with the tool type it takes.
+    pub fn reamer_pilot(&self) -> Option<RecipeStep> {
+        let model = |method: &Method| method.strategy().map(|strategy| strategy.cutting.model);
+        let tool = |method: &Method| {
+            method
+                .strategy()
+                .and_then(|strategy| strategy.cutting.tool_preferences.first().copied())
+        };
+        let methods: Vec<_> = self.methods().collect();
+        let ream = methods
+            .iter()
+            .position(|method| model(method) == Some(super::CutModel::Reaming))?;
+        let drill = methods[..ream].iter().rposition(|method| {
+            matches!(
+                model(method),
+                Some(super::CutModel::Drilling | super::CutModel::Holes)
+            )
+        })?;
+        Some(RecipeStep {
+            drill,
+            drill_tool: tool(methods[drill])?,
+            ream,
+            ream_tool: tool(methods[ream])?,
+        })
+    }
+}
+
+/// The drill that opens a reamer's pilot within a recipe.
+pub struct RecipeStep {
+    pub drill: usize,
+    pub drill_tool: &'static str,
+    pub ream: usize,
+    pub ream_tool: &'static str,
+}
+
+/// Whether a dispatch kind cuts a thread.
+pub fn threads_kind(kind: &str) -> bool {
+    methods_for_kind(kind)
+        .iter()
+        .any(|(command, _)| *command == CommandId::Thread)
+        || method_for_client(kind).is_some_and(|(command, _)| command == CommandId::Thread)
+}
+
+static RECIPES: &[Recipe] = &[
+    Recipe {
+        id: "spot_drill",
+        label: "Spot, drill",
+        steps: &[
+            (CommandId::MachineHoles, "spot"),
+            (CommandId::MachineHoles, "drill"),
+        ],
+    },
+    Recipe {
+        id: "spot_drill_ream",
+        label: "Spot, drill, ream",
+        steps: &[
+            (CommandId::MachineHoles, "spot"),
+            (CommandId::MachineHoles, "drill"),
+            (CommandId::MachineHoles, "ream"),
+        ],
+    },
+    Recipe {
+        id: "spot_drill_tap",
+        label: "Spot, drill, tap",
+        steps: &[
+            (CommandId::MachineHoles, "spot"),
+            (CommandId::MachineHoles, "drill"),
+            (CommandId::Thread, "tap"),
+        ],
+    },
+];
+
+pub fn recipes() -> &'static [Recipe] {
+    RECIPES
+}
 
 /// Workbench aliases whose strategy's first kind is not their method.
 const CANONICAL: &[(&str, &str)] = &[("holes", "drill"), ("drilling", "drill")];
@@ -442,6 +578,53 @@ mod tests {
             resolved("rest_pocket"),
             Some((CommandId::FinishFaces, "rest"))
         );
+    }
+
+    #[test]
+    fn recipes_add_available_hole_methods_in_order() {
+        for recipe in recipes() {
+            assert_eq!(recipe.kinds().count(), recipe.steps.len());
+        }
+        let ream = recipes()
+            .iter()
+            .find(|recipe| recipe.id == "spot_drill_ream")
+            .unwrap();
+        assert_eq!(
+            ream.kinds().collect::<Vec<_>>(),
+            ["spot", "drill", "reaming"]
+        );
+        let pilot = ream.reamer_pilot().unwrap();
+        assert_eq!((pilot.drill, pilot.ream), (1, 2));
+        assert_eq!((pilot.drill_tool, pilot.ream_tool), ("drill", "reamer"));
+        let tap = recipes().iter().find(|recipe| recipe.threads()).unwrap();
+        assert!(tap.reamer_pilot().is_none());
+        assert!(threads_kind("tap") && threads_kind("thread") && !threads_kind("holes"));
+    }
+
+    #[test]
+    fn hole_methods_offer_only_their_own_cycles() {
+        let cycles = |command, method| {
+            find_method(command, method)
+                .unwrap()
+                .cycles()
+                .iter()
+                .map(|choice| choice.value)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            cycles(CommandId::MachineHoles, "drill"),
+            ["G81", "G83", "G73", "G82"]
+        );
+        assert_eq!(cycles(CommandId::MachineHoles, "spot"), ["G81", "G82"]);
+        assert_eq!(cycles(CommandId::MachineHoles, "ream"), ["G85", "G89"]);
+        assert!(cycles(CommandId::MachineHoles, "bore").is_empty());
+        let modes = find_method(CommandId::Thread, "tap")
+            .unwrap()
+            .offered(&settings::TAP_MODE)
+            .iter()
+            .map(|choice| choice.value)
+            .collect::<Vec<_>>();
+        assert_eq!(modes, ["rigid", "threadMill"]);
     }
 
     #[test]
