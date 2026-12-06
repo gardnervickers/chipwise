@@ -567,7 +567,8 @@ function seek(t, keep = false, follow = true) {
   const op = S.doc?.ops.get(S.current);
   const waiting = at?.span.pending ? at.span : tl.fence != null && S.t >= tl.limit - 1e-3 ? tl.spans.find((s) => s.pending) : null;
   const next = waiting && S.doc?.ops.get(waiting.op);
-  scrubber.sync(S.t, {label:next ? `Making ${next.n} · ${next.name}…` : op ? `${op.n} · ${op.name}` : '', playing:S.playing});
+  scrubber.sync(S.t, {label:next ? `Making ${next.n} · ${next.name}…` : op ? `${op.n} · ${op.name}` : '', playing:S.playing,
+    motion:at && !waiting ? viewport.motion : null});
   if (S.current !== previous) {
     const selectedIsOp = !S.selected || S.doc?.ops.has(S.selected);
     const moves = follow && selectedIsOp && S.selected && S.selected !== S.current;

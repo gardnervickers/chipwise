@@ -70,6 +70,10 @@ function prepareTimeline(manifest) {
     op:Int32Array.from(segments.op),
     tool:Int32Array.from(segments.tool),
     line:Uint32Array.from(segments.line),
+    move:segments.move ? Int8Array.from(segments.move) : new Int8Array(count).fill(-1),
+    moves:segments.moves ?? [],
+    feed:segments.feed ? Float64Array.from(segments.feed) : new Float64Array(count),
+    rpm:segments.rpm ? Float64Array.from(segments.rpm) : new Float64Array(count),
     from, to, arcSlots, curves, splineSlots, splineSteps, splineControls,
   };
 }
@@ -114,6 +118,14 @@ export function atTime({ count, t0, t1, total }, value) {
   const start = t0[index], end = t1[index];
   const fraction = time >= end ? 1 : clamp((time-start)/(end-start), 0, 1);
   return { index, fraction, time };
+}
+
+// What the machine is doing at a playhead: the move type's name (null when
+// the move has none), the commanded feed in mm/min (0 for a rapid) and the
+// spindle speed in rpm.
+export function motionAt({ count, move, moves, feed, rpm }, { index }) {
+  if (index < 0 || index >= count) return null;
+  return { move:moves[move[index]] ?? null, feed:feed[index], rpm:rpm[index] };
 }
 
 export function jointsAt(timeline, { index, fraction }, result = new Float64Array(timeline.joints.length)) {

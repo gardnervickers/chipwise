@@ -325,6 +325,11 @@ details>.fields,details>.stack{margin-top:10px}
 #speed:hover{color:var(--cyan)}
 #now{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #clock{color:var(--ink-2);white-space:nowrap}
+#motion{display:inline-flex;align-items:baseline;gap:8px;white-space:nowrap;color:var(--ink-2);font-size:12px;flex:none}
+#motion i{width:8px;height:8px;border-radius:50%;align-self:center;background:var(--mc,var(--scribe))}
+#motion b{font-weight:500;color:var(--ink);min-width:5.5em}
+#feed{min-width:7.5em;text-align:right}
+#rpm{min-width:5.5em;text-align:right}
 #track{position:relative;height:50px;cursor:ew-resize;touch-action:none}
 #track svg{position:absolute;inset:0;width:100%;height:100%;overflow:visible}
 #head{position:absolute;top:-3px;bottom:11px;width:2px;margin-left:-1px;background:var(--scribe);border-radius:1px;pointer-events:none}
