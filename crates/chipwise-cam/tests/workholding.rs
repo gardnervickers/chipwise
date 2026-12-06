@@ -1,5 +1,23 @@
-use chipwise_cam::{Job, Planner, Stock, Workholding, analyse_step, plan};
+use chipwise_cam::{
+    Job, Part, Planned, Planner, Stock, Workholding, analyse_step, engine::NextRegistry,
+    spec::targets::ROUGHING,
+};
 use serde_json::json;
+
+/// Plan as the application does, with Adaptive Wavefront for roughing.
+fn plan(part: &Part, job: Job) -> Result<Planned, String> {
+    use chipwise_s5_adapter::{NativeAdapter, PolygonFlow, Settings};
+    static REGISTRY: std::sync::OnceLock<NextRegistry> = std::sync::OnceLock::new();
+    let registry = REGISTRY.get_or_init(|| {
+        let mut registry = NextRegistry::with_builtin_strategies();
+        registry.register(
+            ROUGHING,
+            NativeAdapter::new(PolygonFlow, Settings::default()),
+        );
+        registry
+    });
+    Planner::default().plan_preview_with_registry(part, job, registry)
+}
 
 const BRACKET: &[u8] = include_bytes!("../../../cam/samples/bracket.step");
 
@@ -42,7 +60,6 @@ fn job_workholding_defaults_to_visible_vise_and_explicit_modes_remove_its_limit(
 
     let mut job = checked.job;
     job.fixtures = serde_json::from_value(json!({"vise":{"gripDepth":6.}})).unwrap();
-    let mut planner = Planner::default();
     for (mode, value) in [
         (Workholding::None, "none"),
         (Workholding::Clamps, "clamps"),
@@ -50,7 +67,7 @@ fn job_workholding_defaults_to_visible_vise_and_explicit_modes_remove_its_limit(
     ] {
         job.workholding = Some(mode);
         assert_eq!(serde_json::to_value(&job).unwrap()["workholding"], value);
-        let changed = planner.plan_preview(&part, job.clone()).unwrap();
+        let changed = plan(&part, job.clone()).unwrap();
         let setup = &changed.plan["setups"][0];
         assert_eq!(setup["workholding"], json!({"value":value,"source":"job"}));
         assert!(setup["vise"].is_null() && setup["vise_lowest_side_z"].is_null());
@@ -177,7 +194,7 @@ fn tiny_vise_workholding_refuses_facing() {
     for op in &mut job.operations {
         op.enabled = op.kind == "facing";
     }
-    let planned = planner.plan_preview(&part, job).unwrap();
+    let planned = plan(&part, job).unwrap();
     let assessment = &planned.plan["setups"][0]["workholding_adequacy"];
     assert_eq!(assessment["classification"], "REFUSE", "{assessment}");
     assert!(assessment["safetyFactor"].as_f64().unwrap() < 1.);

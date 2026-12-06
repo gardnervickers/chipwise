@@ -50,14 +50,35 @@ pub struct Draft {
 #[serde(default, rename_all = "camelCase")]
 pub struct OpEdit {
     pub name: Option<String>,
+    #[serde(deserialize_with = "saved_kind")]
     pub kind: Option<String>,
     pub targets: Option<Value>,
+    #[serde(deserialize_with = "saved_params")]
     pub params: Map<String, Value>,
     pub tool_id: Option<String>,
     pub duplicate_of: Option<String>,
     ordered: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) enabled_edited: bool,
+}
+
+/// A saved toolpath kind as this build shows it: the roughing toolpaths of
+/// earlier builds load, and save again, as Adaptive Wavefront.
+fn saved_kind<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    let kind = Option::<String>::deserialize(deserializer)?;
+    Ok(kind.map(|kind| chipwise_cam::spec::adaptive::client_kind(&kind).to_owned()))
+}
+
+/// Saved settings without the roughing strategy of earlier builds, which no
+/// longer chooses anything.
+fn saved_params<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Map<String, Value>, D::Error> {
+    let mut params = Map::deserialize(deserializer)?;
+    params.remove(fields::STRATEGY.client);
+    Ok(params)
 }
 
 impl Draft {
@@ -418,23 +439,9 @@ impl Draft {
             }
             "tool" => self.save_tool(op_id.ok_or("missing tool ID")?, body)?,
             "add" => {
-                let kind = string(&body["kind"], "kind")?;
-                // A toolpath changed from Wavefront or Classic Adaptive to
-                // another kind arrives carrying their fixed strategy. It is
-                // not a strategy of any other toolpath, so it is dropped.
-                let carried;
-                let body = match chipwise_cam::spec::adaptive::without_carried_strategy(
-                    kind,
-                    &body["params"],
-                ) {
-                    Some(params) => {
-                        let mut without = body.clone();
-                        without["params"] = params;
-                        carried = without;
-                        &carried
-                    }
-                    None => body,
-                };
+                // The roughing toolpaths of earlier builds add Adaptive Wavefront.
+                let kind =
+                    chipwise_cam::spec::adaptive::client_kind(string(&body["kind"], "kind")?);
                 let native_kind = native_kind(kind);
                 if !supports_kind(native_kind) {
                     return Err(chipwise_cam::unavailable_operation_reason(native_kind)
@@ -445,24 +452,6 @@ impl Draft {
                 }
                 let setup = self.setup(string(&body["setup"], "setup")?)?.id.clone();
                 let after = optional_text(body, "after")?;
-                // Wavefront and Classic Adaptive rough the stock. Added
-                // without a place, they go ahead of the setup's first
-                // roughing toolpath, so they meet the stock it would and not
-                // what is left once everything else has run.
-                let lead = (after.is_none()
-                    && chipwise_cam::spec::adaptive::kind_strategy(kind).is_some())
-                .then(|| {
-                    let order = self.visible_in_setup(&setup);
-                    let first = order.iter().position(|id| {
-                        self.engine
-                            .operations
-                            .iter()
-                            .any(|op| op.id == *id && self::native_kind(&op.kind) == native_kind)
-                    })?;
-                    first.checked_sub(1).map(|before| order[before].clone())
-                })
-                .flatten();
-                let after = after.or(lead.as_deref());
                 let id = Uuid::new_v4().to_string();
                 let base = crate::presentation::operation_name(kind, &Value::Null);
                 let existing: BTreeSet<_> = self
@@ -501,18 +490,6 @@ impl Draft {
                     after,
                 )?;
                 self.edit_op(Some(part), &id, body)?;
-                if let Some(strategy) = match kind {
-                    "adaptive" => Some("adaptive"),
-                    "pocket" | "pocket_roughing" => Some("pocket"),
-                    other => chipwise_cam::spec::adaptive::kind_strategy(other),
-                } {
-                    self.ops
-                        .get_mut(&id)
-                        .unwrap()
-                        .params
-                        .entry("strategy")
-                        .or_insert(json!(strategy));
-                }
                 // Automatic filters remain authorable and resolve with the plan.
                 // Check explicit geometry picks before committing the new operation.
                 if has_explicit_targets(&body["targets"])
@@ -831,6 +808,11 @@ impl Draft {
             }
             for (stored, value) in params {
                 let key = client_param(stored);
+                // Roughing has one strategy now. A choice sent by an earlier
+                // client is ignored.
+                if key == fields::STRATEGY.client {
+                    continue;
+                }
                 if key != stored
                     && is_finish_setting(key)
                     && params.get(key).is_some_and(|other| {

@@ -64,7 +64,9 @@ impl Stage {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Maturity {
     Stable,
-    /// Plans and simulates, but posting is blocked and it may change.
+    /// Plans and simulates, but may change between builds. No toolpath is
+    /// experimental at present; the picker still supports it.
+    #[allow(dead_code)]
     Experimental,
 }
 
@@ -113,32 +115,6 @@ const fn info(
     }
 }
 
-const EXPERIMENTAL_ADAPTIVE: PickerInfo = PickerInfo {
-    name: Some("Wavefront Adaptive"),
-    maturity: Maturity::Experimental,
-    ..info(
-        Stage::Clearing,
-        "trochoid",
-        "Same jobs as Adaptive pocket. Each pass follows the advancing edge of the cleared area at a steady tool load.",
-        "Pockets, bosses and open sides",
-        Some("Anything you need to post today: posting is blocked until it is proven"),
-        "rough roughing clear hsm trochoidal pocket boss",
-    )
-};
-
-const CLASSIC_ADAPTIVE: PickerInfo = PickerInfo {
-    name: Some("Classic Adaptive"),
-    maturity: Maturity::Experimental,
-    ..info(
-        Stage::Clearing,
-        "trochoid",
-        "Same jobs as Adaptive pocket, planned by a port of FreeCAD's adaptive.",
-        "Comparing against Wavefront Adaptive on the same part",
-        Some("Anything you need to post today: posting is blocked until it is proven"),
-        "rough roughing clear hsm trochoidal pocket boss classic freecad",
-    )
-};
-
 /// Picker presentation for a client kind id, in picker order.
 const TABLE: &[(&str, PickerInfo)] = &[
     (
@@ -153,39 +129,18 @@ const TABLE: &[(&str, PickerInfo)] = &[
         ),
     ),
     (
-        "adaptive",
-        info(
-            Stage::Clearing,
-            "trochoid",
-            "Pockets, bosses and open sides. Steady tool load at full flute depth.",
-            "Pockets, bosses, open sides, hard metals",
-            Some("Slots narrower than about 1.5 tool widths: they are left and reported"),
-            "rough roughing clear hsm trochoidal pocket boss",
-        ),
-    ),
-    (adaptive::EXPERIMENTAL, EXPERIMENTAL_ADAPTIVE),
-    (adaptive::CLASSIC, CLASSIC_ADAPTIVE),
-    (
-        "rough3d",
-        info(
-            Stage::Clearing,
-            "terraces",
-            "Molds and curved parts. Steps down through sculpted shapes.",
-            "Molds, dies and curved 3D parts",
-            Some("Plain prismatic pockets: Adaptive pocket leaves a cleaner skin"),
-            "rough roughing clear mold 3d sculpted z-level",
-        ),
-    ),
-    (
-        "pocket",
-        info(
-            Stage::Clearing,
-            "offset-rings",
-            "Simple flat-floored pockets. Quick to plan, heavier in the corners.",
-            "Shallow pockets in soft material",
-            Some("Deep pockets or hard metals: tool load spikes in corners"),
-            "rough clear offset zigzag",
-        ),
+        adaptive::KIND,
+        PickerInfo {
+            name: Some(adaptive::LABEL),
+            ..info(
+                Stage::Clearing,
+                "trochoid",
+                "Clears stock at a steady tool load: pockets, bosses, open sides, or the whole stock of a mold or 3D part when nothing is picked.",
+                "Pockets, bosses, open sides, molds and curved 3D parts",
+                Some("Slots narrower than its minimum width: they are left and reported"),
+                "rough roughing clear hsm trochoidal adaptive wavefront pocket boss mold 3d sculpted z-level",
+            )
+        },
     ),
     (
         "restRough",
@@ -534,10 +489,12 @@ mod tests {
     }
 
     #[test]
-    fn the_experimental_adaptives_are_marked_experimental() {
-        for kind in [adaptive::EXPERIMENTAL, adaptive::CLASSIC] {
-            let info = picker_info(kind).unwrap();
-            assert_eq!(info.maturity, Maturity::Experimental);
+    fn adaptive_wavefront_is_the_one_roughing_toolpath() {
+        let info = picker_info(adaptive::KIND).unwrap();
+        assert_eq!(info.name, Some(adaptive::LABEL));
+        assert_eq!(info.maturity, Maturity::Stable);
+        for kind in adaptive::FORMER_KINDS {
+            assert!(picker_info(kind).is_none(), "{kind}");
         }
     }
 }

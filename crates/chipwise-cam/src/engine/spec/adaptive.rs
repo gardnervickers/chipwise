@@ -1,76 +1,64 @@
-//! Stable experimental adaptive strategy and application export policy.
+//! Adaptive Wavefront: the one roughing toolpath.
+//!
+//! Every roughing operation plans on the Wavefront planner, which the
+//! application registers for the roughing kind. A build without it reports
+//! roughing as unavailable instead of planning it some other way.
 
-use crate::{Job, Operation};
+use crate::engine::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation};
 
-pub const EXPERIMENTAL: &str = "adaptive_experimental";
-pub const EXPERIMENTAL_LABEL: &str = "Wavefront Adaptive";
-/// FreeCAD's adaptive, ported, kept beside the new planner for comparison.
-pub const CLASSIC: &str = "adaptive_classic";
-pub const CLASSIC_LABEL: &str = "Classic Adaptive";
-pub const EXPERIMENTAL_EXPORT_BLOCKER: &str =
-    "Experimental adaptive is preview only. Select Adaptive or disable this operation to post.";
+/// The roughing toolpath's client kind.
+pub const KIND: &str = "adaptive";
+pub const LABEL: &str = "Adaptive Wavefront";
+pub const UNAVAILABLE: &str = "Adaptive Wavefront is not available in this build.";
 
-fn strategy(op: &Operation) -> Option<&str> {
-    if !super::targets::is_roughing(&op.kind) {
-        return None;
-    }
-    let strategy = &super::params::STRATEGY;
-    let resolved = strategy.decode(strategy.get_resolved(&op.params));
-    let authored = strategy.decode(op.overrides.get(strategy.key()));
-    authored.or(resolved)
-}
+/// Roughing toolpaths of earlier builds. Jobs and requests that name one
+/// load as Adaptive Wavefront.
+pub const FORMER_KINDS: &[&str] = &[
+    "rough3d",
+    "adaptive_experimental",
+    "adaptive_classic",
+    "pocket",
+    "pocket_roughing",
+];
 
-/// Whether the operation uses either preview-only adaptive.
-pub(crate) fn selected(op: &Operation) -> bool {
-    matches!(strategy(op), Some(EXPERIMENTAL | CLASSIC))
-}
-
-/// The toolpath a roughing operation is shown as when its strategy is one of
-/// the two that are toolpaths of their own.
-pub fn display_kind(op: &Operation) -> Option<&'static str> {
-    match strategy(op)? {
-        EXPERIMENTAL => Some(EXPERIMENTAL),
-        CLASSIC => Some(CLASSIC),
-        _ => None,
+/// The client kind to show and save for `kind`: Adaptive Wavefront for any
+/// former roughing toolpath, otherwise `kind` itself.
+pub fn client_kind(kind: &str) -> &str {
+    if FORMER_KINDS.contains(&kind) {
+        KIND
+    } else {
+        kind
     }
 }
 
-/// The strategy a toolpath kind fixes, for the two kinds that fix one.
-pub fn kind_strategy(kind: &str) -> Option<&'static str> {
-    match kind {
-        EXPERIMENTAL => Some(EXPERIMENTAL),
-        CLASSIC => Some(CLASSIC),
-        _ => None,
+/// The roughing planner of a registry the application has not given
+/// Adaptive Wavefront.
+pub(crate) struct Unavailable;
+
+impl NextPlanner for Unavailable {
+    fn plan(
+        &self,
+        input: NextPlanInput<'_>,
+        _: &PlanChain<'_>,
+    ) -> Result<PlannedOperation, NextPlanError> {
+        Err(crate::engine::input_error(input.operation, UNAVAILABLE))
     }
 }
 
-/// The settings for a new operation of `kind`, without a strategy carried
-/// over from Wavefront or Classic Adaptive. A toolpath changed from one of
-/// them to another kind arrives with their fixed strategy, which no other
-/// toolpath offers. `None` when there is nothing to drop.
-pub fn without_carried_strategy(
-    kind: &str,
-    params: &serde_json::Value,
-) -> Option<serde_json::Value> {
-    let key = super::settings::STRATEGY.client;
-    let carried = params.get(key)?.as_str().and_then(kind_strategy)?;
-    if kind_strategy(kind) == Some(carried) {
-        return None;
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn former_roughing_kinds_load_as_adaptive_wavefront() {
+        for kind in FORMER_KINDS {
+            assert_eq!(client_kind(kind), KIND);
+            assert_eq!(
+                super::super::spec_for_client(kind).map(|spec| spec.native_kind),
+                Some(super::super::targets::ROUGHING),
+                "{kind}"
+            );
+        }
+        assert_eq!(client_kind("restRough"), "restRough");
     }
-    let mut params = params.clone();
-    params.as_object_mut()?.remove(key);
-    Some(params)
-}
-
-/// Whether the operation asks for Classic Adaptive, not the new planner.
-pub fn classic(op: &Operation) -> bool {
-    strategy(op) == Some(CLASSIC)
-}
-
-/// Reject posting any application job that enables the preview-only setting.
-pub fn export_blocker(job: &Job) -> Option<&'static str> {
-    job.operations
-        .iter()
-        .any(|op| op.enabled && selected(op))
-        .then_some(EXPERIMENTAL_EXPORT_BLOCKER)
 }

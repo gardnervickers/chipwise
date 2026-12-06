@@ -55,20 +55,9 @@ pub(super) const FACING_FIELDS: &[&Setting] = &[
     &CUT_DIRECTION,
     &TOOL,
 ];
+// Adaptive Wavefront's settings. Its strategy is fixed, and it reads no ramp
+// angle, entry or rest source, so those are not offered.
 pub(super) const ROUGHING_FIELDS: &[&Setting] = &[
-    &STRATEGY,
-    &ENGAGEMENT,
-    &STEPDOWN,
-    &STEPOVER,
-    &CUT_DIRECTION,
-    &LEAVE_WALLS,
-    &LEAVE_FLOORS,
-    &RAMP_ANGLE,
-    &TOOL,
-];
-// Wavefront Adaptive and Classic Adaptive are roughing with the strategy fixed,
-// so the strategy is not one of their settings.
-pub(super) const FIXED_ROUGHING_FIELDS: &[&Setting] = &[
     &RAMP,
     &ENGAGEMENT,
     &STEPDOWN,
@@ -76,31 +65,6 @@ pub(super) const FIXED_ROUGHING_FIELDS: &[&Setting] = &[
     &CUT_DIRECTION,
     &LEAVE_WALLS,
     &LEAVE_FLOORS,
-    &RAMP_ANGLE,
-    &TOOL,
-];
-pub(super) const FIXED_STRATEGY: &[(&str, SettingOverride)] = &[("strategy", HIDDEN)];
-pub(super) const POCKET_FIELDS: &[&Setting] = &[
-    &ENGAGEMENT,
-    &STEPDOWN,
-    &CUT_DIRECTION,
-    &LEAVE_WALLS,
-    &LEAVE_FLOORS,
-    &ENTRY,
-    &RAMP_ANGLE,
-    &REST_FROM,
-    &TOOL,
-];
-pub(super) const ADAPTIVE_FIELDS: &[&Setting] = &[
-    &STRATEGY,
-    &ENGAGEMENT,
-    &STEPDOWN,
-    &CUT_DIRECTION,
-    &LEAVE_WALLS,
-    &LEAVE_FLOORS,
-    &ENTRY,
-    &RAMP_ANGLE,
-    &REST_FROM,
     &TOOL,
 ];
 pub(super) const SLOT_FIELDS: &[&Setting] = &[
@@ -296,28 +260,10 @@ pub(super) const FACING: &[(&str, SettingOverride)] = &[
     ("cutDirection", STANDARD),
 ];
 
-pub(super) const ROUGH3D_STRATEGY: &[(&str, SettingOverride)] = &[(
-    "strategy",
-    SettingOverride {
-        choices: Some(&[
-            super::SettingChoice::new("adaptive", "Adaptive"),
-            super::SettingChoice::new("pocket", "Pocket"),
-        ]),
-        ..ESSENTIAL
-    },
-)];
-
-// The new adaptive planner and Classic Adaptive are toolpaths of their own,
-// not strategies offered inside Adaptive pocket or 3D roughing.
-pub(super) const ADAPTIVE_STRATEGY: &[(&str, SettingOverride)] = &[(
-    "strategy",
-    SettingOverride {
-        choices: Some(&[super::SettingChoice::new("adaptive", "Adaptive")]),
-        ..ESSENTIAL
-    },
-)];
-
 pub(super) const ROUGHING: &[(&str, SettingOverride)] = &[
+    // Kept so earlier jobs load, but never offered.
+    ("strategy", HIDDEN),
+    ("rampAngle", HIDDEN),
     ("radialEngagementPct", ESSENTIAL),
     ("cutDirection", STANDARD),
     ("leaveWalls", STANDARD),

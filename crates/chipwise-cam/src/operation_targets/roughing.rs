@@ -21,7 +21,8 @@ pub(crate) struct PickedBore {
     pub(crate) faces: Vec<u64>,
 }
 
-pub(crate) fn min_bore_diameter(geometry: &Value) -> Option<f64> {
+/// The narrowest picked bore, in mm.
+pub fn min_bore_diameter(geometry: &Value) -> Option<f64> {
     geometry["roughing_bores"]
         .as_array()?
         .iter()

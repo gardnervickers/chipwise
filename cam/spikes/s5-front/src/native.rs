@@ -60,8 +60,6 @@ pub struct Settings {
 
 pub struct NativeAdapter {
     planner: Box<dyn LevelPlanner>,
-    /// Plans operations whose strategy asks for Classic Adaptive.
-    classic: Option<Box<dyn LevelPlanner>>,
     settings: Settings,
 }
 
@@ -69,14 +67,8 @@ impl NativeAdapter {
     pub fn new(planner: impl LevelPlanner + 'static, settings: Settings) -> Self {
         Self {
             planner: Box::new(planner),
-            classic: None,
             settings,
         }
-    }
-
-    pub fn with_classic(mut self, planner: impl LevelPlanner + 'static) -> Self {
-        self.classic = Some(Box::new(planner));
-        self
     }
 }
 
@@ -93,15 +85,14 @@ impl NextPlanner for NativeAdapter {
         };
         if self.settings.load_control != LoadControl::SteadyEngagement {
             return Err(invalid(
-                "Only constant-feed steady engagement is available for experimental adaptive."
-                    .into(),
+                "Adaptive Wavefront only cuts at a constant feed with steady engagement.".into(),
             ));
         }
         let rpm = resolved(op, "spindle_rpm")
             .as_f64()
             .filter(|rpm| rpm.is_finite() && *rpm > 0.0)
             .ok_or_else(|| {
-                invalid("Experimental adaptive requires a positive spindle speed.".into())
+                invalid("Adaptive Wavefront requires a positive spindle speed.".into())
             })?;
         let recipe = inputs::Recipe::resolve(&input).map_err(invalid)?;
         // Leave one output step for work-frame transformation and NC rounding.
@@ -120,10 +111,7 @@ impl NextPlanner for NativeAdapter {
         let clearance_margin = options.safe_distance + options.retract_distance;
         let pattern = LivePattern {
             recipe: &recipe,
-            planner: match &self.classic {
-                Some(classic) if chipwise_cam::spec::adaptive::classic(op) => classic.as_ref(),
-                _ => self.planner.as_ref(),
-            },
+            planner: self.planner.as_ref(),
             tool: ToolId(tool.into()),
             clearance_margin,
             rapid_floor,
@@ -196,7 +184,7 @@ impl Pattern for LivePattern<'_> {
             Stage::Pattern,
             None,
             PlanErrorKind::InvalidInput,
-            "Experimental adaptive requires the prepared connector audit.",
+            "Adaptive Wavefront requires the prepared connector audit.",
         ))
     }
 

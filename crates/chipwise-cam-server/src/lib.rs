@@ -174,11 +174,9 @@ fn post_job(
     draft: Option<&draft::Draft>,
 ) -> Result<PostResult, ApiError> {
     let job = prepare_job(part, filename, job).map_err(ApiError::invalid)?;
-    if let Some(reason) = chipwise_cam::spec::adaptive::export_blocker(&job) {
-        return Err(ApiError::invalid(reason));
-    }
+    // Post what the application plans: roughing is Adaptive Wavefront.
     let planned = Planner::default()
-        .plan_with_final_stock(part, job)
+        .plan_with_final_stock_with_registry(part, job, sessions::application_registry())
         .map_err(ApiError::invalid)?;
     if !planned.has_toolpaths() {
         return Err(ApiError::invalid(NO_TOOLPATHS));

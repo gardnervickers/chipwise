@@ -58,7 +58,7 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
             if matches!(kind, "parallel" | "waterline" | "contour") {
                 actions.push(field("Change depth limit…", "floorZ"));
             } else {
-                if kind == "rough3d" {
+                if kind == chipwise_cam::spec::adaptive::KIND {
                     actions.push(field("Reduce stepdown…", "stepdown"));
                     if detail.is_empty() {
                         detail =
@@ -279,7 +279,7 @@ mod tests {
     fn roughing_entry_refusal_keeps_the_witness_and_offers_stepdown() {
         let at = json!({"frame":"setup","xyz":[81.83,20.0,-0.59]});
         let outcome = json!({"diagnostic":{"code":"entry_blocked","stage":"Linking","at":at}});
-        let info = refusal(&outcome, "rough3d", &DiagnosticLabels::new(None, None));
+        let info = refusal(&outcome, "adaptive", &DiagnosticLabels::new(None, None));
         assert_eq!(info["at"], at);
         assert_eq!(info["actions"][0]["field"], "stepdown");
         assert!(info["detail"].as_str().unwrap().contains("shallower entry"));
@@ -292,11 +292,9 @@ mod tests {
             "code":"tool_clearance", "stage":"Clearance", "at":at,
             "detail":"The tool assembly cannot clear the retained part at this point.",
         }});
-        for kind in ["rough3d", "adaptive", "pocket"] {
-            let info = refusal(&outcome, kind, &DiagnosticLabels::new(None, None));
-            assert_eq!(info["at"], at);
-            assert_eq!(info["actions"][0]["field"], "toolId");
-            assert_eq!(info["actions"][1]["field"], "targets");
-        }
+        let info = refusal(&outcome, "adaptive", &DiagnosticLabels::new(None, None));
+        assert_eq!(info["at"], at);
+        assert_eq!(info["actions"][0]["field"], "toolId");
+        assert_eq!(info["actions"][1]["field"], "targets");
     }
 }

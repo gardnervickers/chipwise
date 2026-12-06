@@ -1547,9 +1547,6 @@ async fn post_program(
         );
         check_rev(&state, requested_rev)?;
         let planned = state.require_plan()?;
-        if let Some(reason) = planned.experimental_export_blocker() {
-            return Err(ApiError::invalid(reason));
-        }
         if !planned.has_toolpaths() {
             return Err(ApiError::invalid(NO_TOOLPATHS));
         }
