@@ -107,6 +107,15 @@ impl Simulations {
         }
     }
 
+    /// The replay of a setup, if it has finished without error.
+    pub(crate) fn completed(&self, setup_id: &str) -> Option<Arc<SetupSimulation>> {
+        let setups = self.setups.lock().ok()?;
+        match setups.get(setup_id)?.get()? {
+            Ok(simulation) => Some(Arc::clone(simulation)),
+            Err(_) => None,
+        }
+    }
+
     pub(crate) fn get(
         &self,
         rev: u64,
@@ -199,6 +208,9 @@ pub(crate) struct SetupSimulation {
     /// [output::program_identity] of the replayed NC; `None` when the setup
     /// could not be posted and its planned motion was replayed instead.
     pub(crate) program: Option<String>,
+    /// The replayed program's lowering, which an export with the same post
+    /// options reuses.
+    pub(crate) lowering: Option<output::Lowering>,
     transferred: bool,
     motion: MotionProgram,
     machine: Box<dyn Kinematics>,
@@ -255,8 +267,9 @@ impl SetupSimulation {
         // Lowered moves carry part-frame tips, while setup meshes and stock
         // volumes are in the setup work frame. Transform all geometry once.
         let frame = geometry::display_frame(planned, Some(setup_id))?;
-        let (lowered, mut motion, program_identity) = match replay {
-            Ok((posted, lowered)) => {
+        let (lowered, mut motion, program_identity, lowering) = match replay {
+            Ok((posted, lowering)) => {
+                let lowered = Arc::clone(&lowering.setup);
                 let machine = lowered
                     .lowering
                     .machine
@@ -298,6 +311,7 @@ impl SetupSimulation {
                     lowered,
                     motion,
                     Some(output::program_identity(&posted.text)),
+                    Some(lowering),
                 )
             }
             Err(reason) => {
@@ -305,9 +319,10 @@ impl SetupSimulation {
                     "kind":"limit", "severity":"error", "t":0., "line":null,
                     "message":format!("The setup program could not be posted: {reason}"),
                 }));
-                let lowered = LoweredSetup::build(part, planned, program, Some(canceled))?;
+                let lowered =
+                    Arc::new(LoweredSetup::build(part, planned, program, Some(canceled))?);
                 let motion = lowered_motion(&lowered, &frame);
-                (lowered, motion, None)
+                (lowered, motion, None, None)
             }
         };
         let machine = lowered
@@ -443,6 +458,7 @@ impl SetupSimulation {
             issues,
             flip_stock,
             program: program_identity,
+            lowering,
             transferred,
             motion,
             machine,

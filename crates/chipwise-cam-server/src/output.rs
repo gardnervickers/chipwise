@@ -10,6 +10,7 @@ use chipwise_report::program_facts::{ProgramFacts, extract_program_facts};
 use chipwise_toolpath::MAX_WEAR_RADIUS_MM;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use crate::{
     presentation::{self, DiagnosticLabels},
@@ -68,6 +69,7 @@ pub fn post(
     file_base: &str,
     verification: Option<&Value>,
     confirmation_key: Option<&str>,
+    replayed: &dyn Fn(&str) -> Option<Lowering>,
 ) -> Result<Posted, String> {
     if let Some(reason) = planned.experimental_export_blocker() {
         return Err(reason.into());
@@ -159,15 +161,19 @@ pub fn post(
         let index = setup_index(planned, setup);
         let number = program_number(base_number, index)?;
         let name = program_file_name(&stem, extension, (!single).then_some(index));
-        match post_setup(
+        let reuse = replayed(&setup.setup);
+        match post_setup_reusing(
             part,
             planned,
             setup,
             processor.as_ref(),
             &options,
-            number,
-            &labels,
-            &override_comments,
+            PostHeader {
+                number,
+                labels: &labels,
+                override_comments: &override_comments,
+            },
+            reuse.as_ref(),
         ) {
             Ok(posted) => {
                 let identity = program_identity(&posted.text);
@@ -338,6 +344,7 @@ pub(crate) fn post_work_offset(
         .ok_or_else(|| format!("Unknown work offset {}", program.work_offset))
 }
 
+#[cfg(test)]
 pub(crate) fn post_setup(
     part: &Part,
     planned: &Planned,
@@ -348,7 +355,7 @@ pub(crate) fn post_setup(
     labels: &DiagnosticLabels,
     override_comments: &[String],
 ) -> Result<tcp::Posted, String> {
-    post_setup_with_lowering(
+    post_setup_reusing(
         part,
         planned,
         program,
@@ -359,8 +366,38 @@ pub(crate) fn post_setup(
             labels,
             override_comments,
         },
+        None,
+    )
+}
+
+/// [post_setup] that reuses the replay's lowering when its options match.
+fn post_setup_reusing(
+    part: &Part,
+    planned: &Planned,
+    program: &SetupProgram,
+    dialect: &dyn tcp::Dialect,
+    options: &tcp::Options,
+    header: PostHeader<'_>,
+    replayed: Option<&Lowering>,
+) -> Result<tcp::Posted, String> {
+    if let Some(reason) = planned.experimental_export_blocker() {
+        return Err(reason.into());
+    }
+    post_lowered_setup(
+        part, planned, program, dialect, options, header, None, replayed,
     )
     .map(|(posted, _)| posted)
+}
+
+/// A setup lowered and certified for one post and its requested options.
+/// Lowering certifies blends against the stock, the slowest part of posting,
+/// so an export with the replay's options reuses the replay's lowering.
+#[derive(Clone)]
+pub(crate) struct Lowering {
+    pub(crate) setup: Arc<LoweredSetup>,
+    dialect: &'static str,
+    requested: Value,
+    certified: tcp::Options,
 }
 
 pub(crate) struct PostHeader<'a> {
@@ -376,11 +413,12 @@ pub(crate) fn post_setup_with_lowering(
     dialect: &dyn tcp::Dialect,
     options: &tcp::Options,
     header: PostHeader<'_>,
-) -> Result<(tcp::Posted, LoweredSetup), String> {
+) -> Result<(tcp::Posted, Arc<LoweredSetup>), String> {
     if let Some(reason) = planned.experimental_export_blocker() {
         return Err(reason.into());
     }
-    post_lowered_setup(part, planned, program, dialect, options, header, None)
+    post_lowered_setup(part, planned, program, dialect, options, header, None, None)
+        .map(|(posted, lowering)| (posted, lowering.setup))
 }
 
 /// Post a setup program for replay with the default export options. Preview
@@ -390,7 +428,7 @@ pub(crate) fn post_setup_for_replay(
     planned: &Planned,
     program: &SetupProgram,
     canceled: &std::sync::atomic::AtomicBool,
-) -> Result<(tcp::Posted, LoweredSetup), String> {
+) -> Result<(tcp::Posted, Lowering), String> {
     let dialect = lookup(&planned.job.postprocessor)?;
     let options = tcp_options(planned, None)?;
     let number = program_number(
@@ -410,6 +448,7 @@ pub(crate) fn post_setup_for_replay(
             override_comments: &[],
         },
         Some(canceled),
+        None,
     )
 }
 
@@ -451,17 +490,46 @@ fn post_lowered_setup(
         override_comments,
     }: PostHeader<'_>,
     canceled: Option<&std::sync::atomic::AtomicBool>,
-) -> Result<(tcp::Posted, LoweredSetup), String> {
+    replayed: Option<&Lowering>,
+) -> Result<(tcp::Posted, Lowering), String> {
     let mut options = options.clone();
     if dialect.id() != "linuxcnc-tcp" && options.path_mode == Some(chipwise_post::PathMode::Blend) {
         options.path_mode = Some(chipwise_post::PathMode::Off);
     }
-    let lowered = match canceled {
-        Some(canceled) => {
-            LoweredSetup::build_for_post_until(part, planned, program, &mut options, canceled)?
+    let requested = serde_json::to_value(&options).map_err(|error| error.to_string())?;
+    let lowering = match replayed
+        .filter(|lowering| lowering.dialect == dialect.id() && lowering.requested == requested)
+    {
+        Some(lowering) => {
+            if std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some() {
+                eprintln!(
+                    "chipwise-cam server timing: {} reuses its replay lowering",
+                    program.setup
+                );
+            }
+            lowering.clone()
         }
-        None => LoweredSetup::build_for_post(part, planned, program, &mut options)?,
+        None => {
+            let setup = match canceled {
+                Some(canceled) => LoweredSetup::build_for_post_until(
+                    part,
+                    planned,
+                    program,
+                    &mut options,
+                    canceled,
+                )?,
+                None => LoweredSetup::build_for_post(part, planned, program, &mut options)?,
+            };
+            Lowering {
+                setup: Arc::new(setup),
+                dialect: dialect.id(),
+                requested,
+                certified: options,
+            }
+        }
     };
+    let options = lowering.certified.clone();
+    let lowered = &*lowering.setup;
     let work_offset = post_work_offset(planned, program)?;
     let names = program
         .toolpaths
@@ -498,7 +566,7 @@ fn post_lowered_setup(
             header_comments: &comments,
         },
     )?;
-    Ok((posted, lowered))
+    Ok((posted, lowering))
 }
 
 fn parse_program_number(value: &Value) -> Result<u32, String> {

@@ -1599,6 +1599,7 @@ async fn post_program(
         .as_ref()
         .and_then(|value| value["key"].as_str())
         .map(str::to_owned);
+    let replayed = app.replayed(&id, rev);
     let mut posted = tokio::task::spawn_blocking(move || {
         output::post(
             &part,
@@ -1609,6 +1610,7 @@ async fn post_program(
             &base,
             post_verification.as_ref(),
             confirmed_key.as_deref(),
+            &|setup| replayed.as_ref()?.completed(setup)?.lowering.clone(),
         )
     })
     .await

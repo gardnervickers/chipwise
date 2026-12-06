@@ -206,6 +206,19 @@ impl App {
         result
     }
 
+    /// Finished replays of this job revision, if any are still held.
+    pub(crate) fn replayed(&self, id: &str, rev: u64) -> Option<Arc<Simulations>> {
+        let cache = self.simulations.lock().ok()?;
+        let key = (id.to_owned(), rev);
+        cache.active.get(&key).and_then(Weak::upgrade).or_else(|| {
+            cache
+                .retained
+                .iter()
+                .find(|(cached, _, _)| *cached == key)
+                .map(|(_, _, simulations)| Arc::clone(simulations))
+        })
+    }
+
     #[cfg(test)]
     pub(crate) fn open_with_registry(
         workspace: Option<PathBuf>,
