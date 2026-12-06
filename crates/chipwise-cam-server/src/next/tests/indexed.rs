@@ -102,18 +102,33 @@ async fn axis_preview_uses_the_planned_mount_and_winding_without_editing() {
     };
     let side = format!("{job}/ops/{}", OPERATIONS[1].0);
     let url = format!("{side}/axis-preview");
-    let body = json!({"face":face(Vec3::Y), "rev":rev});
+    // A face pick request, with extra fields such as a flip or a revision.
+    let pick = |id: &str, extra: Value| {
+        let mut body = json!({"face":id});
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        body
+    };
+    let back = face(Vec3::Y);
+    let body = pick(&back, json!({"rev":rev}));
     let reachable = call(&app, "POST", &url, body.clone(), StatusCode::OK).await;
     assert_eq!(reachable["rev"], *rev);
     assert_eq!(reachable["inTravel"], true);
     assert_eq!(reachable["codes"], json!([]));
     assert!(reachable["errorDeg"].as_f64().unwrap() < 1e-6);
     assert!((reachable["angles"]["A"].as_f64().unwrap() - 90.).abs() < 1e-6);
+    // The pick is kept with the direction, so a replan follows the face.
+    let picked = chipwise_cam::tool_axis::parse_pick(&back).unwrap();
+    assert_eq!(
+        reachable["orientation"]["from"],
+        serde_json::to_value(picked).unwrap()
+    );
     let flipped = call(
         &app,
         "POST",
         &url,
-        json!({"face":body["face"],"flip":true}),
+        pick(&back, json!({"flip":true})),
         StatusCode::OK,
     )
     .await;
@@ -125,7 +140,7 @@ async fn axis_preview_uses_the_planned_mount_and_winding_without_editing() {
         &app,
         "POST",
         &url,
-        json!({"face":face(Vec3::X)}),
+        pick(&face(Vec3::X), json!({})),
         StatusCode::OK,
     )
     .await;
@@ -134,6 +149,63 @@ async fn axis_preview_uses_the_planned_mount_and_winding_without_editing() {
     assert!((refused["errorDeg"].as_f64().unwrap() - 90.).abs() < 1e-6);
     assert!(refused["angles"]["A"].is_number());
     assert!(refused["nearestAxis"][0].as_f64().unwrap().abs() < 1e-6);
+    // A line pick points the way nearest setup Z, whichever way the edge runs.
+    let vertical = part.mesh["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|edge| {
+            let p: Vec<f64> = edge
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_f64().unwrap())
+                .collect();
+            let n = p.len();
+            n >= 6
+                && p[..n - 3]
+                    .chunks_exact(3)
+                    .zip(p[3..].chunks_exact(3))
+                    .all(|(a, b)| (a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9)
+                && (p[2] - p[n - 1]).abs() > 1.
+        })
+        .unwrap();
+    for (flip, z) in [(false, 1.), (true, -1.)] {
+        let picked = call(
+            &app,
+            "POST",
+            &url,
+            json!({"edge":format!("edge-{vertical}"),"flip":flip}),
+            StatusCode::OK,
+        )
+        .await;
+        let axis: [f64; 3] = serde_json::from_value(picked["axis"].clone()).unwrap();
+        assert!(
+            Vec3::from_array(axis).distance(Vec3::Z * z) < 1e-6,
+            "{picked}"
+        );
+    }
+    let round = part.analysis["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["kind"] == "cylinder")
+        .unwrap();
+    let picked = call(
+        &app,
+        "POST",
+        &url,
+        pick(&format!("face-{}", round["id"]), json!({})),
+        StatusCode::OK,
+    )
+    .await;
+    let line: [f64; 3] = serde_json::from_value(round["direction"].clone()).unwrap();
+    let axis: [f64; 3] = serde_json::from_value(picked["axis"].clone()).unwrap();
+    let along = Vec3::from_array(axis).dot(Vec3::from_array(line));
+    assert!(
+        (along.abs() - 1.).abs() < 1e-6 && axis[2] >= -1e-9,
+        "{picked}"
+    );
     let wrapped = call(
         &app,
         "POST",
@@ -150,7 +222,7 @@ async fn axis_preview_uses_the_planned_mount_and_winding_without_editing() {
         &app,
         "POST",
         &url,
-        json!({"face":body["face"],"rev":0}),
+        pick(&back, json!({"rev":0})),
         StatusCode::CONFLICT,
     )
     .await;

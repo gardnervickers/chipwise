@@ -25,6 +25,7 @@ mod settings;
 mod stickout;
 mod ties;
 pub mod timing;
+pub mod tool_axis;
 pub mod verification;
 mod workholding;
 
@@ -624,6 +625,7 @@ fn plan_with_assemblies(
     for op in &mut job.operations {
         finish_selection::normalize_slopes(&mut op.overrides);
     }
+    tool_axis::relink(part, &mut job);
     job.validate(&part.sha256)?;
     // A saved automatic flip keeps its origin and work offset when replanned.
     let saved_flips: Vec<Setup> = job

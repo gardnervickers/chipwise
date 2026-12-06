@@ -67,6 +67,7 @@ impl Planned {
             }) => {
                 let index = resolve(Some(Orientation::ToolAxis {
                     axis: nearest.get().to_array(),
+                    from: None,
                 }))
                 .map_err(|error| error.to_string())?;
                 (axis, index, error_rad.to_degrees(), vec!["unreachable"])

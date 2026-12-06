@@ -709,7 +709,7 @@ function pick(hit, extend) {
     const id = geometryHit(hit,key);
     if (!id) return;
     if (s.panel.key === 'axis') {
-      Object.assign(s.panel.draft,{face:id,flip:false});
+      Object.assign(s.panel.draft,{pick:id,flip:false});
       s.panel.pickPoint = hit.xyz;
       refreshAxisPanel();
     } else if (s.panel.key === 'boundary') toggleBoundaryEdge(id);
@@ -1323,6 +1323,8 @@ function setAxisMode(mode) {
   if (mode === 'rotary' && draft.mode !== mode && axisPreview?.result) {
     Object.assign(draft.angles,axisPreview.result.angles);
   }
+  // A face id does not name an edge, and the other way round.
+  if (draft.mode !== mode) Object.assign(draft,{pick:null,flip:false});
   draft.mode = mode;
   refreshAxisPanel();
   render();
@@ -1534,8 +1536,8 @@ const actions = {
   'open-panel':openPanel,
   'axis-mode':setAxisMode,
   'pick-axis':() => {
-    Object.assign(s.panel.draft,{face:null,flip:false});
-    setAxisMode('face');
+    Object.assign(s.panel.draft,{pick:null,flip:false});
+    setAxisMode(s.panel.draft.mode === 'edge' ? 'edge' : 'face');
   },
   'flip-axis':() => {
     s.panel.draft.flip = !s.panel.draft.flip;

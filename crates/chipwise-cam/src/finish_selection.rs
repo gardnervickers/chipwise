@@ -500,6 +500,7 @@ mod tests {
                 3,
                 Some(crate::Orientation::ToolAxis {
                     axis: [1.0, 0.0, 0.0],
+                    from: None,
                 }),
                 true,
             ),

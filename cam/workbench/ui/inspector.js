@@ -235,9 +235,15 @@ export class Inspector {
     if (stops.length) targets += `<div class="sec">${stops.map((n) => `<p class="note warn">${h(n)}</p>`).join('')}</div>`;
     // On a machine that turns the part, what it cuts can be divided among
     // the fewest fixed rotary positions that reach it.
-    if (cuts && job.rotaryAxes?.length && indexes(kind)) {
-      targets += `<div class="sec"><span class="label">Rotary</span><p class="note">Turn the part to reach what it cuts: one toolpath per rotary position, visited in the order with the least turning.</p>
-        <div class="acts"><button class="btn quiet" data-action="auto-index">Choose rotary positions</button></div></div>`;
+    // Or it is pointed one way: setup Z, or the way a picked face or edge points.
+    if (job.rotaryAxes?.length && indexes(kind)) {
+      const picking = ctx.orientPick === op.id;
+      targets += `<div class="sec"><span class="label">Tool orientation</span><p class="note">${h(orientationText(op))}</p>
+        ${picking ? '<p class="note">Click a face for its normal (a round face for its axis), or an edge for its direction. Esc stops.</p>' : ''}
+        <div class="acts"><button class="btn quiet" data-action="orientation-pick" aria-pressed="${picking}">${picking ? 'Stop picking' : 'Point along a face or edge'}</button>
+        ${op.orientation ? '<button class="btn quiet" data-action="orientation-setup">Use setup Z</button>' : ''}
+        ${cuts ? '<button class="btn quiet" data-action="auto-index">Choose rotary positions</button>' : ''}</div>
+        ${cuts ? '<p class="note">Choose rotary positions turns the part to reach what it cuts: one toolpath per rotary position, visited in the order with the least turning.</p>' : ''}</div>`;
     }
     // The settings, as stacked steps.
     const hasBoundary = fields.some((f) => widgetOf(f) === 'boundary' && f.editable);
@@ -351,6 +357,19 @@ function setupActions({manifest, job}, entity) {
       `<button class="chip" data-action="add-setup" data-value="${h(c.value)}">${h(c.label)}</button>`).join('')}</div></div>`;
   }
   return out;
+}
+
+// Which way the tool points while this toolpath cuts.
+function orientationText(op) {
+  const index = op.readouts?.rotaryIndex;
+  const angles = index ? Object.entries(index).map(([axis, v]) => `${axis} ${Math.round(v * 1000) / 1000}°`).join(', ') : '';
+  const o = op.orientation;
+  const vector = o?.axis?.map((v) => Math.round(v * 1000) / 1000 + 0).join(', ');
+  // A picked face or edge stays linked: the direction follows the part.
+  const [picked, id] = Object.entries(o?.from ?? {})[0] ?? [];
+  const how = !o ? 'Setup Z' : o.kind !== 'tool_axis' ? 'Set by rotary angles'
+    : picked ? `Along picked ${picked} ${id} [${vector}]` : `Along [${vector}]`;
+  return angles ? `${how} · ${angles}` : how;
 }
 
 // Whether the app plans this kind at a fixed rotary index away from the setup's axis.
