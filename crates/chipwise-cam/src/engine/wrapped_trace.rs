@@ -11,7 +11,7 @@ use chipwise_ops_rotary::wrapped::WrapFrame;
 use chipwise_toolpath::{OpId, ToolId};
 use serde_json::Value;
 
-use super::spec::params::{FEED, PLUNGE, Param, SPINDLE_RPM, STEPDOWN};
+use super::spec::params::{FEED, PLUNGE, Param, SPINDLE_RPM, STEPDOWN, TRACE_DEPTH};
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, environment};
 
 /// Depth below the bar's surface when none is given, in millimetres.
@@ -100,7 +100,18 @@ impl NextPlanner for Planner {
             .map_err(|error| invalid(error.to_string()))?;
         // Authored chart points, or picked edges on the bar's surface unrolled.
         let stepdown = number(&STEPDOWN)?;
-        let given = geometry["depth_mm"].as_f64();
+        let given = operation
+            .overrides
+            .get(TRACE_DEPTH.key())
+            .or_else(|| TRACE_DEPTH.get_resolved(&operation.params))
+            .or_else(|| geometry.get("depth_mm"))
+            .filter(|value| !value.is_null())
+            .map(|value| {
+                value
+                    .as_f64()
+                    .ok_or_else(|| invalid("Wrapped engraving depth must be a number".into()))
+            })
+            .transpose()?;
         if given.is_some_and(|depth| !(depth.is_finite() && depth >= 0.0)) {
             return Err(invalid("The engraving depth must not be negative".into()));
         }
@@ -111,6 +122,7 @@ impl NextPlanner for Planner {
             stepdown,
             cut_feed_mm_min: feed,
             plunge_entry_mm_min: None,
+            ramp_angle_rad: None,
         };
         // Authored chart points are cut to a depth below the bar's surface.
         // A picked edge is traced where it lies, at its own distance from the
@@ -127,34 +139,38 @@ impl NextPlanner for Planner {
             }
             vec![trace(path, -depth)]
         } else {
-            let edges: Vec<u64> = geometry["edges"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|edge| match edge {
-                    Value::String(id) => id.strip_prefix("edge-").unwrap_or(id).parse().ok(),
-                    other => other.as_u64(),
-                })
-                .collect();
-            if edges.is_empty() {
+            let paths: Vec<Vec<Point3>> = if let Some(paths) = geometry.get("part_chains") {
+                serde_json::from_value(paths.clone())
+                    .map_err(|error| invalid(format!("Wrapped engraving chains: {error}")))?
+            } else {
+                let edges = geometry["edges"]
+                    .as_array()
+                    .ok_or_else(|| invalid("Pick the edges on the bar to engrave along".into()))?;
+                edges
+                    .iter()
+                    .map(|edge| {
+                        let id = edge
+                            .as_u64()
+                            .or_else(|| {
+                                edge.as_str()
+                                    .and_then(|s| s.strip_prefix("edge-").unwrap_or(s).parse().ok())
+                            })
+                            .ok_or_else(|| invalid(format!("Invalid engraving edge {edge}")))?;
+                        let flat: Vec<f64> =
+                            serde_json::from_value(input.part.mesh["edges"][id as usize].clone())
+                                .map_err(|_| invalid(format!("Edge {id} is not in the part")))?;
+                        let (points, tail) = flat.as_chunks::<3>();
+                        if !tail.is_empty() || points.len() < 2 {
+                            return Err(invalid(format!("Edge {id} has an invalid polyline")));
+                        }
+                        Ok(points.iter().copied().map(Point3::from_array).collect())
+                    })
+                    .collect::<Result<_, _>>()?
+            };
+            if paths.is_empty() {
                 return Err(invalid("Pick the edges on the bar to engrave along".into()));
             }
-            edges
-                .into_iter()
-                .map(|edge| {
-                    let points: Vec<Point3> = input.part.mesh["edges"]
-                        .get(edge as usize)
-                        .and_then(Value::as_array)
-                        .ok_or_else(|| invalid(format!("Edge {edge} is not in the part")))?
-                        .chunks_exact(3)
-                        .map(|p| {
-                            Point3::new(
-                                p[0].as_f64().unwrap_or(f64::NAN),
-                                p[1].as_f64().unwrap_or(f64::NAN),
-                                p[2].as_f64().unwrap_or(f64::NAN),
-                            )
-                        })
-                        .collect();
+            paths.into_iter().enumerate().map(|(index, points)| {
                     let at = points
                         .iter()
                         .map(|&point| frame.cylindrical(point).1)
@@ -164,7 +180,7 @@ impl NextPlanner for Planner {
                         .map_err(|error| invalid(error.to_string()))?;
                     let unrolled = own.unroll(&points, EDGE_TOLERANCE_MM).map_err(|error| {
                         invalid(format!(
-                            "Edge {edge} does not lie at one distance from the rotary axis: {error}"
+                            "Engraving path {index} does not lie at one distance from the rotary axis: {error}"
                         ))
                     })?;
                     // Arc length at the reference radius.
@@ -180,7 +196,7 @@ impl NextPlanner for Planner {
                     let level = at - radius - given.unwrap_or(0.0);
                     if level >= 0.0 {
                         return Err(invalid(format!(
-                            "Edge {edge} is on the bar's surface; give a depth to engrave it"
+                            "Engraving path {index} is on the bar's surface; give a depth to engrave it"
                         )));
                     }
                     Ok(trace(path, level))

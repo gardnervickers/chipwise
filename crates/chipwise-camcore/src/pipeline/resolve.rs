@@ -744,7 +744,28 @@ pub(super) fn resolve_passes(
                 ),
             ));
         }
-        return Err(empty(job));
+        let mut error = empty(job);
+        if let Some(witness) = avoidance.first() {
+            error.location = Some(witness.start);
+            let component = witness
+                .component
+                .map(|c| format!("{c:?}"))
+                .unwrap_or_else(|| "Tool sweep".into());
+            let obstacle = if !witness.obstacle_name.is_empty() {
+                witness.obstacle_name.clone()
+            } else {
+                witness
+                    .obstacle
+                    .map(|o| format!("{o:?}"))
+                    .unwrap_or_else(|| "the clearance boundary".into())
+            };
+            error.message = format!(
+                "Cut clearance: {component} could not be certified clear of {obstacle} on pass {} ({} affected samples).",
+                witness.pass + 1,
+                witness.samples
+            );
+        }
+        return Err(error);
     }
     tolerance.check(&env.tolerance).map_err(|err| {
         let stage = match err.stage {

@@ -1,0 +1,579 @@
+//! Project ordered STEP chains into the operation's planar cutting chart.
+use chipwise_geom::{BooleanOp, OffsetOptions, Point2, Region2, Seg2, plane2d::Contour2};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+
+use super::{Operation, SurfaceTargets, geometry_without_chains, spec::Resolution};
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OpenClosure {
+    #[default]
+    Tangent,
+    Closest,
+    Parallel,
+}
+
+const TOL: f64 = 1e-6;
+
+pub(super) fn geometry(
+    op: &Operation,
+    templates: &[Value],
+    surface: &SurfaceTargets<'_>,
+    resolution: Resolution,
+) -> Result<Value, String> {
+    let targets = op.targets.as_ref().ok_or("Missing area targets.")?;
+    let open = targets.chains.iter().any(|chain| !chain.closed);
+    let mut original = op.clone();
+    let base = original.targets.as_mut().unwrap();
+    let floor_strategy = matches!(resolution, Resolution::Flat | Resolution::Roughing);
+    let standalone = base.faces.is_empty()
+        && base.features.is_empty()
+        && base.edges.is_empty()
+        && base.filter.is_none();
+    let floors = if floor_strategy && (standalone || !open) {
+        matching_floors(surface, &base.chains)?
+    } else {
+        Vec::new()
+    };
+    if floor_strategy && standalone {
+        base.faces.clone_from(&floors);
+        let bottom_set = op
+            .overrides
+            .get("floor_z_mm")
+            .and_then(Value::as_f64)
+            .is_some_and(f64::is_finite)
+            || op
+                .overrides
+                .get("heights")
+                .and_then(|h| h["bottom"]["from"].as_str())
+                .is_some_and(|from| !from.is_empty());
+        if resolution == Resolution::Roughing && base.faces.is_empty() && !bottom_set {
+            return Err("Pick the pocket floor or set Bottom height. These roughing chains do not identify a floor.".into());
+        }
+    }
+    base.chains.clear();
+    let mut geometry = geometry_without_chains(&original, templates, surface)?;
+    // A complete floor pick retains its native wall/open-mouth classification.
+    // A second geometric fence would turn the stock opening into a wall.
+    let same_floor = !open && !floors.is_empty() && {
+        let selected: BTreeSet<_> = geometry["target_faces"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_u64)
+            .collect();
+        selected == floors.into_iter().collect()
+    };
+    if same_floor {
+        for chain in &targets.chains {
+            surface.part.resolve_chain(chain)?;
+        }
+    } else {
+        let area = region(
+            surface,
+            &targets.chains,
+            targets.open_closure.unwrap_or_default(),
+        )?;
+        restrict(
+            &mut geometry,
+            &area,
+            resolution,
+            open.then_some(surface.setup),
+        )?;
+    }
+    geometry["resolved_chains"] = json!(targets.chains);
+    Ok(geometry)
+}
+
+// Infer depth only when the selection names all the trimming loops of a
+// qualified floor. The rim at the top of a pocket does not establish its bottom.
+fn matching_floors(
+    surface: &SurfaceTargets<'_>,
+    chains: &[crate::GeometryChain],
+) -> Result<Vec<u64>, String> {
+    let rotation: [[f64; 3]; 3] = serde_json::from_value(surface.setup["rotation"].clone())
+        .map_err(|e| format!("Setup rotation: {e}"))?;
+    let ids = |chain: &crate::GeometryChain| chain.edges.iter().cloned().collect::<BTreeSet<_>>();
+    let wanted: BTreeSet<_> = chains.iter().map(ids).collect();
+    let wanted_edges: BTreeSet<_> = chains
+        .iter()
+        .flat_map(|c| &c.edges)
+        .filter_map(|e| e.strip_prefix("edge-")?.parse::<u64>().ok())
+        .collect();
+    let open = chains.iter().any(|c| !c.closed);
+    let mut matched = BTreeSet::new();
+    let mut faces = Vec::new();
+    for face in surface.part.analysis["faces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let Some(id) = face["id"].as_u64() else {
+            continue;
+        };
+        let Ok(n) = serde_json::from_value::<[f64; 3]>(face["direction"].clone()) else {
+            continue;
+        };
+        if face["kind"] != "plane"
+            || n.iter().zip(rotation[2]).map(|(a, b)| a * b).sum::<f64>() < 0.999999
+        {
+            continue;
+        }
+        let wires = &surface.part.mesh["face_wires"][id as usize];
+        if open {
+            let edges: BTreeSet<_> = wires
+                .as_array()
+                .into_iter()
+                .flatten()
+                .flat_map(|wire| wire.as_array().into_iter().flatten())
+                .filter_map(|coedge| coedge[0].as_u64())
+                .collect();
+            if wanted_edges.is_subset(&edges) {
+                faces.push(id);
+            }
+            continue;
+        }
+        let first_edge = wires[0][0][0].as_u64();
+        if !first_edge.is_some_and(|id| wanted_edges.contains(&id)) {
+            continue;
+        }
+        let Ok(rings) = surface.part.face_chains(id as usize) else {
+            continue;
+        };
+        let key: BTreeSet<_> = rings.iter().map(ids).collect();
+        if !key.is_empty() && key.is_subset(&wanted) {
+            if !key.is_disjoint(&matched) {
+                return Err(
+                    "Several floor faces share these chains. Pick the intended floor face.".into(),
+                );
+            }
+            matched.extend(key);
+            faces.push(id);
+        }
+    }
+    if open {
+        return if faces.len() <= 1 {
+            Ok(faces)
+        } else {
+            Err("Several floors share the open chain. Pick the intended pocket floor.".into())
+        };
+    }
+    Ok(if matched == wanted { faces } else { Vec::new() })
+}
+
+pub(super) fn region(
+    surface: &SurfaceTargets<'_>,
+    chains: &[crate::GeometryChain],
+    method: OpenClosure,
+) -> Result<Region2, String> {
+    let project = crate::plan::setup_transform(surface.setup)?;
+    let mut contours = Vec::new();
+    for chain in chains {
+        let mut points: Vec<Point2> = surface
+            .part
+            .resolve_chain(chain)?
+            .into_iter()
+            .map(|p| {
+                let [x, y, _] = project(p);
+                Point2::new(x, y)
+            })
+            .collect();
+        points.dedup_by(|a, b| a.distance(*b) < TOL);
+        if !chain.closed {
+            let stock: crate::Bounds = serde_json::from_value(surface.setup["stock"].clone())
+                .map_err(|_| "Open pocket closure requires setup stock bounds.")?;
+            close_to_stock(&mut points, stock, method)?;
+        }
+        contours.push(contour(&points)?);
+    }
+    Region2::from_contours(contours, TOL)
+        .map_err(|e| format!("Invalid or intersecting selected area loops: {e}"))
+}
+
+fn restrict(
+    geometry: &mut Value,
+    area: &Region2,
+    resolution: Resolution,
+    open_setup: Option<&Value>,
+) -> Result<(), String> {
+    if resolution == Resolution::Roughing {
+        let intersect = |existing: &Value| -> Result<Region2, String> {
+            if existing.is_null() {
+                return Ok(area.clone());
+            }
+            let old: Region2 =
+                serde_json::from_value(existing.clone()).map_err(|e| e.to_string())?;
+            let old = match open_setup {
+                Some(setup) => {
+                    super::roughing::extend_open_mouth(old, setup).map_err(|e| e.to_string())?
+                }
+                None => old,
+            };
+            Ok(old
+                .boolean(
+                    area,
+                    BooleanOp::Intersection,
+                    OffsetOptions { tolerance_mm: TOL },
+                )
+                .map_err(|e| e.to_string())?
+                .region)
+        };
+        let region = intersect(&geometry["roughing_region"])?;
+        if region.components().is_empty() {
+            return Err(
+                "The selected chains have no area in common with the roughing targets.".into(),
+            );
+        }
+        // An explicit machining boundary also limits an open floor's approach.
+        geometry["chain_bounded_roughing"] = json!(true);
+        geometry["roughing_region"] = json!(region);
+        if geometry["roughing_pocket"].is_object() {
+            geometry["roughing_pocket"]["region"] =
+                json!(intersect(&geometry["roughing_pocket"]["region"])?);
+        }
+    } else {
+        geometry["area_region"] = json!(area);
+    }
+    if let Some(regions) = geometry["regions"].as_array_mut() {
+        for region in regions {
+            restrict(region, area, resolution, open_setup)?;
+        }
+    }
+    Ok(())
+}
+
+fn contour(points: &[Point2]) -> Result<Contour2, String> {
+    if points.len() < 4 || points[0].distance(*points.last().unwrap()) > TOL {
+        return Err("The selected chain needs a closed, nonzero projected area.".into());
+    }
+    Contour2::new(
+        points
+            .windows(2)
+            .map(|p| Seg2::Line {
+                from: p[0],
+                to: p[1],
+            })
+            .collect(),
+        true,
+        TOL,
+    )
+    .map_err(|e| format!("Invalid projected chain: {e}"))
+}
+
+// Station runs counterclockwise along the setup stock rectangle. Traversing
+// that perimeter counterclockwise keeps stock on the left of each segment.
+fn close_to_stock(
+    points: &mut Vec<Point2>,
+    stock: crate::Bounds,
+    method: OpenClosure,
+) -> Result<(), String> {
+    if points.len() < 2 {
+        return Err("Open pocket has no projected length.".into());
+    }
+    let min = Point2::new(stock.min[0], stock.min[1]);
+    let max = Point2::new(stock.max[0], stock.max[1]);
+    let corners = [
+        min,
+        Point2::new(max.x, min.y),
+        max,
+        Point2::new(min.x, max.y),
+    ];
+    if max.x <= min.x
+        || max.y <= min.y
+        || points.iter().any(|p| {
+            p.x < min.x - TOL || p.y < min.y - TOL || p.x > max.x + TOL || p.y > max.y + TOL
+        })
+    {
+        return Err("Open pocket must lie within a nonempty stock rectangle.".into());
+    }
+    let last = points.len() - 1;
+    let directions = [
+        (points[0] - points[1]).normalize(),
+        (points[last] - points[last - 1]).normalize(),
+    ];
+    let ends = [points[0], points[last]];
+    let hits = |dirs: [Point2; 2]| -> Result<[(f64, Point2); 2], String> {
+        let hit = |p: Point2, d: Point2| {
+            let mut candidates = Vec::new();
+            for side in 0..4 {
+                let a = corners[side];
+                let edge = corners[(side + 1) % 4] - a;
+                // Only outward crossings, including one at an endpoint already on the stock.
+                let cross = d.perp_dot(edge);
+                if cross <= TOL {
+                    continue;
+                }
+                let t = (a - p).perp_dot(edge) / cross;
+                let u = (a - p).perp_dot(d) / cross;
+                if t >= -TOL && (-TOL..=1. + TOL).contains(&u) {
+                    candidates.push((
+                        t,
+                        (
+                            (side as f64 + u.clamp(0., 1.)) % 4.,
+                            a + edge * u.clamp(0., 1.),
+                        ),
+                    ));
+                }
+            }
+            candidates
+                .into_iter()
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, x)| x)
+                .ok_or_else(|| "The open pocket extension misses the stock perimeter.".to_owned())
+        };
+        Ok([hit(ends[0], dirs[0])?, hit(ends[1], dirs[1])?])
+    };
+    let route =
+        |[(start_s, start), (end_s, end)]: [(f64, Point2); 2]| -> Result<Vec<Point2>, String> {
+            if start.distance(end) < TOL {
+                return Err(
+                    "Both open ends reach the same stock point; choose another closure.".into(),
+                );
+            }
+            let mut closed = points.clone();
+            closed.push(end);
+            let walk = (start_s - end_s).rem_euclid(4.);
+            for i in 1..=4 {
+                let s = end_s.floor() + f64::from(i);
+                if s - end_s < walk - TOL {
+                    closed.push(corners[(s as usize) % 4]);
+                }
+            }
+            closed.push(start);
+            closed.push(points[0]);
+            closed.dedup_by(|a, b| a.distance(*b) < TOL);
+            let ring = contour(&closed)?;
+            if ring.signed_area() <= TOL || Region2::from_contours(vec![ring], TOL).is_err() {
+                return Err("The open chain crosses its proposed stock closure; change its route or closure method.".into());
+            }
+            Ok(closed)
+        };
+    let closed = match method {
+        OpenClosure::Tangent => route(hits(directions)?)?,
+        OpenClosure::Closest => {
+            let closest = |p: Point2| -> Result<Point2, String> {
+                let mut sides = [
+                    (p.y - min.y, -Point2::Y),
+                    (max.x - p.x, Point2::X),
+                    (max.y - p.y, Point2::Y),
+                    (p.x - min.x, -Point2::X),
+                ];
+                sides.sort_by(|a, b| a.0.total_cmp(&b.0));
+                if (sides[1].0 - sides[0].0).abs() < TOL && sides[0].0 > TOL {
+                    return Err("Two stock sides are equally close; choose tangent closure or change the chain.".into());
+                }
+                Ok(sides[0].1)
+            };
+            route(hits([closest(ends[0])?, closest(ends[1])?])?)?
+        }
+        OpenClosure::Parallel => match route(hits(directions)?) {
+            Ok(closed) => closed,
+            Err(_) => {
+                let d = (directions[0] + directions[1]).try_normalize().ok_or(
+                    "Open ends face opposite ways; a parallel stock extension is ambiguous.",
+                )?;
+                route(hits([d, d])?)?
+            }
+        },
+    };
+    *points = closed;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Bounds, Job, OperationTargets, Planner, Workholding, analyse_step};
+    use chipwise_toolpath::{MoveKind, Span};
+
+    fn blank() -> Bounds {
+        Bounds {
+            min: [0.; 3],
+            max: [10., 10., 2.],
+        }
+    }
+
+    #[test]
+    fn open_area_closes_to_stock_and_respects_material_side() {
+        let path = vec![
+            Point2::new(2., 4.),
+            Point2::new(5., 4.),
+            Point2::new(5., 7.),
+            Point2::new(2., 7.),
+        ];
+        for method in [
+            OpenClosure::Tangent,
+            OpenClosure::Closest,
+            OpenClosure::Parallel,
+        ] {
+            for reversed in [false, true] {
+                let mut points = path.clone();
+                if reversed {
+                    points.reverse();
+                }
+                close_to_stock(&mut points, blank(), method).unwrap();
+                let region = Region2::from_contours(vec![contour(&points).unwrap()], TOL).unwrap();
+                assert_eq!(region.signed_clearance(Point2::new(3., 5.)) > 0., !reversed);
+                assert_eq!(region.signed_clearance(Point2::new(8., 5.)) > 0., reversed);
+            }
+        }
+    }
+
+    #[test]
+    fn intersecting_tangents_need_a_different_open_pocket_closure() {
+        let original = vec![
+            Point2::new(4., 4.),
+            Point2::new(6., 2.),
+            Point2::new(8., 5.),
+            Point2::new(6., 8.),
+            Point2::new(4., 6.),
+        ];
+        let mut tangent = original.clone();
+        assert!(close_to_stock(&mut tangent, blank(), OpenClosure::Tangent).is_err());
+        let mut closest = original.clone();
+        assert!(
+            close_to_stock(&mut closest, blank(), OpenClosure::Closest)
+                .unwrap_err()
+                .contains("equally close")
+        );
+        let mut parallel = original;
+        close_to_stock(&mut parallel, blank(), OpenClosure::Parallel).unwrap();
+        let area = Region2::from_contours(vec![contour(&parallel).unwrap()], TOL).unwrap();
+        assert!(area.signed_clearance(Point2::new(1., 5.)) > 0.);
+        assert!(area.signed_clearance(Point2::new(1., 2.)) < 0.);
+    }
+
+    #[test]
+    fn closed_roughing_chain_without_floor_cannot_use_automatic_template_depth() {
+        let sample = include_bytes!("../../../../cam/fixtures/step-units/cube-mm.step");
+        let part = analyse_step(sample).unwrap();
+        // The cube's underside is a closed loop projected in XY. None of its
+        // edges belongs to an upward-facing floor in this setup.
+        let face = part.analysis["faces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|face| {
+                face["centroid"][2]
+                    .as_f64()
+                    .is_some_and(|z| (z - part.bbox.min[2]).abs() < TOL)
+            })
+            .unwrap();
+        let chains = part
+            .face_chains(face["id"].as_u64().unwrap() as usize)
+            .unwrap();
+        let setup = json!({"rotation":[[1,0,0],[0,1,0],[0,0,1]], "origin_model":[0,0,0], "stock":part.bbox});
+        let surface = SurfaceTargets::new(&part, &setup);
+        let templates = [json!({"kind":crate::spec::targets::ROUGHING,"floor_z":-500.})];
+        let mut op = Operation {
+            kind: crate::spec::targets::ROUGHING.into(),
+            targets: Some(OperationTargets {
+                chains,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        for heights in [
+            Value::Null,
+            json!({"bottom":{}}),
+            json!({"bottom":{"offset":-10.}}),
+        ] {
+            op.overrides.insert("heights".into(), heights);
+            assert!(
+                geometry(&op, &templates, &surface, Resolution::Roughing)
+                    .unwrap_err()
+                    .contains("set Bottom height")
+            );
+        }
+        op.overrides.insert(
+            "heights".into(),
+            json!({"bottom":{"from":"modelBottom","offset":1.}}),
+        );
+        assert!(geometry(&op, &templates, &surface, Resolution::Roughing).is_ok());
+    }
+
+    #[test]
+    fn facing_with_chain_limits_generated_cut_motion_to_selected_face() {
+        let sample = include_bytes!("../../../../cam/fixtures/step-units/cube-mm.step");
+        let part = analyse_step(sample).unwrap();
+        let face = part.analysis["faces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| {
+                f["direction"][2].as_f64().is_some_and(|n| n > 0.999)
+                    && f["centroid"][2]
+                        .as_f64()
+                        .is_some_and(|z| (z - part.bbox.max[2]).abs() < TOL)
+            })
+            .unwrap();
+        let chains = part
+            .face_chains(face["id"].as_u64().unwrap() as usize)
+            .unwrap();
+        let mut planner = Planner::default();
+        let mut job = planner
+            .plan_preview_with_registry(
+                &part,
+                Job {
+                    workholding: Some(Workholding::None),
+                    ..Job::default()
+                },
+                &crate::engine::NextRegistry::default(),
+            )
+            .unwrap()
+            .job;
+        let setup = job.setups[0].id.clone();
+        for op in &mut job.operations {
+            op.enabled = false;
+        }
+        let params = serde_json::from_value(json!({"tool":"em10","stepover_mm":2.0})).unwrap();
+        let id = job
+            .add_operation(
+                crate::spec::targets::FACING,
+                &setup,
+                OperationTargets {
+                    chains,
+                    ..Default::default()
+                },
+                None,
+                params,
+            )
+            .unwrap();
+        let planned = planner.plan_preview(&part, job).unwrap();
+        let path = planned
+            .programs
+            .iter()
+            .flat_map(|p| &p.toolpaths)
+            .find(|p| p.op.0 == id)
+            .unwrap_or_else(|| panic!("Missing facing motion: {:?}", planned.operation_outcomes));
+        let mut cuts = 0;
+        let mut ramps = 0;
+        for span in &path.spans {
+            if let Span::ConstantAxis { moves, .. } = span {
+                for m in moves.iter().filter(|m| m.kind.is_cutting()) {
+                    for p in [m.curve.start(), m.curve.end()] {
+                        assert!(
+                            p.x >= part.bbox.min[0] + 5. - 0.03
+                                && p.x <= part.bbox.max[0] - 5. + 0.03,
+                            "{p:?}"
+                        );
+                        assert!(
+                            p.y >= part.bbox.min[1] + 5. - 0.03
+                                && p.y <= part.bbox.max[1] - 5. + 0.03,
+                            "{p:?}"
+                        );
+                    }
+                    cuts += usize::from(m.kind == MoveKind::Cut);
+                    ramps += usize::from(m.kind == MoveKind::Ramp);
+                }
+            }
+        }
+        assert!(cuts > 1);
+        assert!(
+            ramps > 0,
+            "the bounded end mill needs an entry inside the blank"
+        );
+    }
+}

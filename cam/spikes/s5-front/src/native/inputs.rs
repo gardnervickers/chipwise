@@ -46,6 +46,7 @@ pub(super) struct Recipe<'a> {
     region: Option<Region2>,
     /// The picked footprint joined to air through its open ends.
     approach: Option<Region2>,
+    centre_limit: Option<Region2>,
 }
 
 pub(super) struct Scheduled {
@@ -73,6 +74,21 @@ impl<'a> Recipe<'a> {
             .transpose()
             .map_err(|error| format!("Invalid roughing footprint: {error}"))?;
         picked_scope(input, region.as_ref())?;
+        let centre_limit = input
+            .operation
+            .overrides
+            .get("containment")
+            .filter(|value| !value.is_null())
+            .map(|value| {
+                let [Some(x0), Some(y0), Some(x1), Some(y1)] =
+                    ["minX", "minY", "maxX", "maxY"].map(|key| value[key].as_f64())
+                else {
+                    return Err("Containment needs four finite chart coordinates.".to_owned());
+                };
+                Region2::rectangle(Point2::new(x0, y0), Point2::new(x1, y1))
+                    .map_err(|error| format!("Invalid roughing containment: {error}"))
+            })
+            .transpose()?;
         let frame = input.frame.clone()?;
         // The stock audit that decides its links needs the tool along a
         // part axis, which a rotary index gives and a free tilt does not.
@@ -160,6 +176,7 @@ impl<'a> Recipe<'a> {
         let approach = match &region {
             Some(region)
                 if input.has_prior_cuts()
+                    && input.geometry["chain_bounded_roughing"] != true
                     && input.geometry["generated_rest"] != true
                     && input.geometry["roughing_bores"].is_null() =>
             {
@@ -183,6 +200,7 @@ impl<'a> Recipe<'a> {
             side_floor: lowest_side_depth(input.operation_setup),
             region,
             approach,
+            centre_limit,
         })
     }
 
@@ -211,6 +229,7 @@ impl<'a> Recipe<'a> {
         let bounded = self.clearing_region().map(|region| RegionBound {
             inner: unbounded,
             region,
+            centre_limit: self.centre_limit.as_ref(),
         });
         let family: &dyn LevelFamily = match &bounded {
             Some(bounded) => bounded,

@@ -1,14 +1,192 @@
-//! Stitch one picked STEP cycle using B-rep vertex identity in the part frame.
+//! Stitch picked STEP edges by B-rep vertex identity in the part frame.
 use std::collections::BTreeMap;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::Part;
 
+/// A connected path on the part. The default direction starts at the
+/// lowest-numbered endpoint (lowest vertex, then edge, for a closed loop).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GeometryChain {
+    pub edges: Vec<String>,
+    pub closed: bool,
+    #[serde(default)]
+    pub reversed: bool,
+    #[serde(rename = "startExtension", default, skip_serializing_if = "is_zero")]
+    pub start_extension: f64,
+    #[serde(rename = "endExtension", default, skip_serializing_if = "is_zero")]
+    pub end_extension: f64,
+}
+
+fn is_zero(value: &f64) -> bool {
+    *value == 0.0
+}
+
+impl GeometryChain {
+    pub fn has_extensions(&self) -> bool {
+        self.start_extension != 0.0 || self.end_extension != 0.0
+    }
+
+    fn validate_extensions(&self) -> Result<(), String> {
+        if [self.start_extension, self.end_extension]
+            .iter()
+            .any(|v| !v.is_finite() || *v < 0.0)
+        {
+            return Err("Chain extensions must be finite, nonnegative distances in mm.".into());
+        }
+        if self.closed && self.has_extensions() {
+            return Err("A closed chain has no ends to extend.".into());
+        }
+        Ok(())
+    }
+
+    /// Extend the already-directed guide once at each requested end by its
+    /// endpoint segment tangent. Matching the original wall/rim precedes this step.
+    pub fn extend_ends(&self, points: &mut Vec<[f64; 3]>) -> Result<(), String> {
+        self.validate_extensions()?;
+        if !self.has_extensions() {
+            return Ok(());
+        }
+        if points.len() < 2 {
+            return Err("An extension needs a guide with a resolved tangent.".into());
+        }
+        let endpoint = |end: [f64; 3],
+                        near: Option<&[f64; 3]>,
+                        length: f64|
+         -> Result<Option<[f64; 3]>, String> {
+            if length == 0.0 {
+                return Ok(None);
+            }
+            let near = near.ok_or("The end of this guide has no resolved tangent.")?;
+            let delta: [f64; 3] = std::array::from_fn(|i| end[i] - near[i]);
+            let norm = chipwise_trig::hypot(chipwise_trig::hypot(delta[0], delta[1]), delta[2]);
+            if !norm.is_finite() || norm == 0.0 {
+                return Err("The end of this guide has no resolved tangent.".into());
+            }
+            let point: [f64; 3] = std::array::from_fn(|i| end[i] + delta[i] / norm * length);
+            if !point.iter().all(|v| v.is_finite()) {
+                return Err("Guide extension is outside the coordinate range.".into());
+            }
+            Ok(Some(point))
+        };
+        let first = points[0];
+        let last = points[points.len() - 1];
+        let start = endpoint(
+            first,
+            points.iter().find(|p| **p != first),
+            self.start_extension,
+        )?;
+        let end = endpoint(
+            last,
+            points.iter().rev().find(|p| **p != last),
+            self.end_extension,
+        )?;
+        if let Some(p) = start {
+            points.insert(0, p);
+        }
+        if let Some(p) = end {
+            points.push(p);
+        }
+        Ok(())
+    }
+}
+
+const LOOP_HELP: &str = "Select the edges of one closed loop without branches or gaps.";
+const CHAIN_HELP: &str = "Select one connected chain without gaps or branches.";
+
+struct Walk {
+    // Display edge ID and whether the walk traverses its native samples forwards.
+    edges: Vec<(usize, bool)>,
+    closed: bool,
+    vertices: Vec<[f64; 3]>,
+}
+
+impl Walk {
+    fn chain(&self, reversed: bool) -> GeometryChain {
+        GeometryChain {
+            edges: self
+                .edges
+                .iter()
+                .map(|(id, _)| format!("edge-{id}"))
+                .collect(),
+            closed: self.closed,
+            reversed,
+            start_extension: 0.0,
+            end_extension: 0.0,
+        }
+    }
+}
+
 impl Part {
-    /// Resolve unordered workbench edge IDs to a closed polyline, including the repeated start.
+    /// Resolve unordered workbench IDs to one closed polyline, including its repeated start.
     pub fn edge_loop(&self, ids: &[String]) -> Result<Vec<[f64; 3]>, String> {
-        let invalid = "Select the edges of one closed loop without branches or gaps.";
+        let walk = self.walk_edges(ids, LOOP_HELP)?;
+        if !walk.closed {
+            return Err(LOOP_HELP.into());
+        }
+        Ok(walk.vertices)
+    }
+
+    /// Order a connected pick set and detect whether it is an open path or a cycle.
+    pub fn geometry_chain(&self, ids: &[String], reversed: bool) -> Result<GeometryChain, String> {
+        Ok(self.walk_edges(ids, CHAIN_HELP)?.chain(reversed))
+    }
+
+    /// Return directed polyline vertices without silently accepting a changed open/closed shape.
+    pub fn resolve_chain(&self, chain: &GeometryChain) -> Result<Vec<[f64; 3]>, String> {
+        chain.validate_extensions()?;
+        let walk = self.walk_edges(&chain.edges, CHAIN_HELP)?;
+        if walk.closed != chain.closed {
+            return Err(
+                "The selected edges do not have the requested open or closed topology.".into(),
+            );
+        }
+        let mut points = walk.vertices;
+        if chain.reversed {
+            points.reverse();
+        }
+        Ok(points)
+    }
+
+    /// One face's complete trimming wires, outer first and then all holes.
+    /// A full cylindrical side yields both physical rim wires. Its doubled
+    /// parametric seam is interior in 3D. Refuse any unresolved boundary.
+    pub fn face_chains(&self, face: usize) -> Result<Vec<GeometryChain>, String> {
+        let wires = self
+            .mesh
+            .get("face_wires")
+            .and_then(|v| v.as_array())
+            .ok_or("Reimport the STEP part to pick its face trimming loops.")?;
+        let raw = wires
+            .get(face)
+            .ok_or_else(|| format!("Unknown face-{face}."))?;
+        let wires = Vec::<Vec<(usize, bool)>>::deserialize(raw)
+            .map_err(|_| format!("Face-{face} has an unresolved or unpickable trimming loop."))?;
+        if wires.is_empty() {
+            return Err(format!("Face-{face} has no pickable trimming loops."));
+        }
+        wires
+            .into_iter()
+            .map(|wire| {
+                let ids = wire
+                    .iter()
+                    .map(|(id, _)| format!("edge-{id}"))
+                    .collect::<Vec<_>>();
+                let walk = self.walk_edges(&ids, CHAIN_HELP)?;
+                if !walk.closed {
+                    return Err(format!("Face-{face} has an open trimming loop."));
+                }
+                // Align the canonical walk to the use of its first edge on this face.
+                let (first, forward) = walk.edges[0];
+                let trim_forward = wire.iter().find(|(id, _)| *id == first).unwrap().1;
+                Ok(walk.chain(forward != trim_forward))
+            })
+            .collect()
+    }
+
+    fn walk_edges(&self, ids: &[String], invalid: &str) -> Result<Walk, String> {
         let mut segments = BTreeMap::new();
         let mut incidence = BTreeMap::<usize, Vec<usize>>::new();
         for id in ids {
@@ -33,39 +211,54 @@ impl Part {
             }
             segments.insert(index, (ends, points.to_vec()));
         }
-        if incidence.values().any(|edges| edges.len() != 2) {
+        if incidence.values().any(|edges| edges.len() > 2) {
             return Err(invalid.into());
         }
-        let (&start, _) = incidence.first_key_value().ok_or(invalid)?;
+        let endpoints: Vec<_> = incidence
+            .iter()
+            .filter(|(_, edges)| edges.len() == 1)
+            .map(|(v, _)| *v)
+            .collect();
+        let (start, closed) = match endpoints.as_slice() {
+            [] => (*incidence.keys().next().ok_or(invalid)?, true),
+            [first, _] => (*first, false),
+            _ => return Err(invalid.into()),
+        };
         let mut cursor = start;
-        let mut polyline = Vec::new();
+        let mut vertices = Vec::new();
+        let mut edges = Vec::with_capacity(ids.len());
         while let Some(&next) = incidence[&cursor]
             .iter()
             .filter(|i| segments.contains_key(*i))
             .min()
         {
             let (ends, mut points) = segments.remove(&next).expect("indexed edge");
-            if ends[0] != cursor {
+            let forward = ends[0] == cursor;
+            if !forward {
                 points.reverse();
             }
-            cursor = if ends[0] == cursor { ends[1] } else { ends[0] };
-            if let Some(previous) = polyline.last() {
+            cursor = if forward { ends[1] } else { ends[0] };
+            if let Some(previous) = vertices.last() {
                 if previous != &points[0] {
                     return Err(invalid.into());
                 }
-                polyline.extend_from_slice(&points[1..]);
+                vertices.extend_from_slice(&points[1..]);
             } else {
-                polyline = points;
+                vertices = points;
             }
+            edges.push((next, forward));
         }
-        if cursor != start
-            || !segments.is_empty()
-            || polyline.len() < 4
-            || polyline.first() != polyline.last()
+        if !segments.is_empty()
+            || (closed
+                && (cursor != start || vertices.len() < 4 || vertices.first() != vertices.last()))
         {
             return Err(invalid.into());
         }
-        Ok(polyline)
+        Ok(Walk {
+            edges,
+            closed,
+            vertices,
+        })
     }
 }
 
@@ -78,6 +271,7 @@ mod tests {
     #[test]
     fn picks_join_in_part_coordinates_and_require_one_topologically_closed_loop() {
         let part = Part {
+            chamfer_surface: None,
             sha256: String::new(),
             bbox: Bounds {
                 min: [0.; 3],
@@ -114,6 +308,105 @@ mod tests {
     }
 
     #[test]
+    fn open_closed_and_reversed_chain_picks_keep_topological_identity() {
+        let part = Part {
+            chamfer_surface: None,
+            sha256: String::new(),
+            bbox: Bounds {
+                min: [0.; 3],
+                max: [6.; 3],
+            },
+            analysis: Value::Null,
+            mesh: json!({
+                "edges":[[1,0,0,0,0,0],[2,0,0,1,0,0],[1,0,0,1,1,0],
+                         [0,0,0,1,1,0,2,0,0,0,0,0],[1,0,0,2,0,0]],
+                "edge_vertices":[[1,0],[2,1],[1,3],[4,4],[8,9]]
+            }),
+        };
+        let ids = |v: &[usize]| v.iter().map(|i| format!("edge-{i}")).collect::<Vec<_>>();
+        let path = part.geometry_chain(&ids(&[1, 0]), false).unwrap();
+        assert_eq!(path.edges, ids(&[0, 1]));
+        assert!(!path.closed);
+        let forward = vec![[0., 0., 0.], [1., 0., 0.], [2., 0., 0.]];
+        assert_eq!(part.resolve_chain(&path).unwrap(), forward);
+        let reverse = GeometryChain {
+            reversed: true,
+            ..path.clone()
+        };
+        assert_eq!(
+            part.resolve_chain(&reverse).unwrap(),
+            forward.into_iter().rev().collect::<Vec<_>>()
+        );
+        assert!(
+            part.resolve_chain(&GeometryChain {
+                closed: true,
+                ..path
+            })
+            .is_err()
+        );
+        let circle = part.geometry_chain(&ids(&[3]), true).unwrap();
+        assert!(circle.closed);
+        assert_eq!(part.resolve_chain(&circle).unwrap()[1], [2., 0., 0.]);
+        for bad in [&[0, 1, 2][..], &[0, 4], &[0, 0], &[3, 0]] {
+            assert!(part.geometry_chain(&ids(bad), false).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn directed_guide_extensions_follow_each_endpoint_tangent() {
+        let json = json!({"edges":["edge-1"],"closed":false});
+        let mut chain: GeometryChain = serde_json::from_value(json).unwrap();
+        assert_eq!(
+            serde_json::to_value(&chain).unwrap().get("startExtension"),
+            None
+        );
+        chain.start_extension = 5.0;
+        chain.end_extension = 2.0;
+        let mut points = vec![[0., 0., 0.], [0., 0., 0.], [0., 3., 4.], [1., 3., 4.]];
+        chain.extend_ends(&mut points).unwrap();
+        assert_eq!(points.first(), Some(&[0., -3., -4.]));
+        assert_eq!(points.last(), Some(&[3., 3., 4.]));
+        let mut reversed = vec![[1., 3., 4.], [0., 3., 4.], [0., 0., 0.]];
+        chain.extend_ends(&mut reversed).unwrap();
+        assert_eq!(reversed.first(), Some(&[6., 3., 4.]));
+        let last = reversed.last().unwrap();
+        assert!((last[1] + 1.2).abs() < 1e-14 && (last[2] + 1.6).abs() < 1e-14);
+        chain.closed = true;
+        assert!(chain.extend_ends(&mut points).is_err());
+        chain.closed = false;
+        let mut degenerate = vec![[0.; 3]; 2];
+        assert!(chain.extend_ends(&mut degenerate).is_err());
+        for value in [-1.0, f64::NAN, f64::INFINITY] {
+            chain.end_extension = value;
+            assert!(chain.extend_ends(&mut points).is_err());
+        }
+    }
+
+    #[test]
+    fn face_wires_preserve_order_and_direction_and_refuse_incomplete_faces() {
+        let part = Part {
+            chamfer_surface: None,
+            sha256: String::new(),
+            bbox: Bounds {
+                min: [0.; 3],
+                max: [6.; 3],
+            },
+            analysis: Value::Null,
+            mesh: json!({
+                "edges":[[1,1,0,2,1,0,1,2,0,1,1,0],[0,0,0,5,0,0,0,5,0,0,0,0]],
+                "edge_vertices":[[1,1],[0,0]], "face_wires":[[[[1,true]],[[0,false]]],null]
+            }),
+        };
+        let loops = part.face_chains(0).unwrap();
+        assert_eq!(loops[0].edges, ["edge-1"]);
+        assert!(!loops[0].reversed);
+        assert_eq!(loops[1].edges, ["edge-0"]);
+        assert!(loops[1].reversed);
+        assert!(part.face_chains(1).is_err());
+        assert!(part.face_chains(2).is_err());
+    }
+
+    #[test]
     fn imported_cube_edges_bound_each_face_and_normals_have_right_angles() {
         let part = crate::analyse_step(include_bytes!(
             "../../../../cam/fixtures/step-units/cube-mm.step"
@@ -132,6 +425,9 @@ mod tests {
                 .filter(|(_, fs)| fs.contains(&face))
                 .map(|(i, _)| format!("edge-{i}"))
                 .collect::<Vec<_>>();
+            let chains = part.face_chains(face).unwrap();
+            assert_eq!(chains.len(), 1);
+            assert_eq!(part.resolve_chain(&chains[0]).unwrap().len(), 5);
             assert_eq!(picked.len(), 4);
             assert_eq!(part.edge_loop(&picked).unwrap().len(), 5);
             let neighbors = adjacency.as_array().unwrap();
@@ -142,6 +438,46 @@ mod tests {
                     .all(|n| (n["angleDeg"].as_f64().unwrap() - 90.).abs() < 1e-8)
             );
         }
+    }
+
+    #[test]
+    fn imported_bracket_face_has_a_separate_outer_wire_and_hole() {
+        let part =
+            crate::analyse_step(include_bytes!("../../../../cam/samples/bracket.step")).unwrap();
+        let face_count = part.mesh["faces"].as_array().unwrap().len();
+        let wires = (0..face_count)
+            .filter_map(|face| part.face_chains(face).ok())
+            .find(|wires| wires.len() > 1)
+            .expect("a bracket face with an editable hole");
+        for wire in &wires {
+            let points = part.resolve_chain(wire).unwrap();
+            assert!(wire.closed);
+            assert_eq!(points.first(), points.last());
+        }
+        for hole in &wires[1..] {
+            assert!(hole.edges.iter().all(|edge| !wires[0].edges.contains(edge)));
+        }
+    }
+
+    #[test]
+    fn imported_full_cylindrical_face_preserves_both_rim_chains() {
+        let part =
+            crate::analyse_step(include_bytes!("../../../../cam/samples/bracket.step")).unwrap();
+        let cylinders = part.analysis["faces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["kind"] == "cylinder");
+        let has_two_rims = cylinders
+            .filter_map(|f| part.face_chains(f["id"].as_u64()? as usize).ok())
+            .any(|wires| {
+                wires.len() == 2
+                    && wires.iter().all(|wire| {
+                        let points = part.resolve_chain(wire).unwrap();
+                        points.len() >= 8 && points.first() == points.last()
+                    })
+            });
+        assert!(has_two_rims, "one complete bore wall has two true 3D rims");
     }
 
     #[test]

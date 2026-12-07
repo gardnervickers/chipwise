@@ -1,0 +1,186 @@
+//! Operation links share STEP curve identities. Selection roles, setup, projection,
+//! stock, and cut depth are always resolved by the receiving strategy.
+use super::{GeometryChain, Job, Operation, OperationTargets, Part, job, normalize_geometry};
+use crate::operation_targets::WORKBENCH_TARGETS;
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+
+impl Operation {
+    /// Authored source operation, including a generated operation’s workbench selection.
+    pub fn chain_source(&self) -> Option<&str> {
+        if let Some(selection) = self
+            .overrides
+            .get(WORKBENCH_TARGETS)
+            .and_then(|v| v.get("selection"))
+        {
+            selection["chainSource"].as_str()
+        } else {
+            self.targets.as_ref()?.chain_source.as_deref()
+        }
+    }
+}
+
+// The part hash is already validated on job load. Source chain IDs are in the
+// part frame and survive a change to either setup frame.
+pub(super) fn normalize_operations(
+    plan: &mut Value,
+    job: &mut Job,
+    part: &Part,
+    tools: Option<&job::Library<'_>>,
+) -> Result<(HashMap<String, Value>, HashSet<String>), String> {
+    let links: HashMap<_, _> = job
+        .operations
+        .iter()
+        .filter_map(|op| Some((op.id.clone(), op.chain_source()?.to_owned())))
+        .collect();
+    if links.is_empty() {
+        return normalize_geometry(plan, job, part, tools);
+    }
+
+    // Explicit source chains need no setup traversal. For feature-derived
+    // donors, expand the feature in its own setup before passing curve IDs to
+    // the receiver. Only geometry is normalized twice in that case.
+    let roots: HashSet<_> = links
+        .keys()
+        .filter_map(|id| root_source(id, &links).ok())
+        .collect();
+    let mut donors = HashMap::new();
+    for op in job
+        .operations
+        .iter()
+        .filter(|op| roots.contains(op.id.as_str()))
+    {
+        let chains = if let Some(raw) = op.overrides.get(WORKBENCH_TARGETS) {
+            raw["selection"].get("chains").cloned()
+        } else {
+            op.targets
+                .as_ref()
+                .filter(|t| !t.chains.is_empty())
+                .map(|t| json!(t.chains))
+        };
+        if let Some(chains) = chains {
+            donors.insert(op.id.clone(), chains);
+        }
+    }
+    if roots.iter().any(|id| !donors.contains_key(*id)) {
+        let mut donor_plan = plan.clone();
+        normalize_geometry(&mut donor_plan, &mut job.clone(), part, tools)?;
+        for (id, geometry) in geometries(&donor_plan) {
+            if roots.contains(id)
+                && geometry.get("refusal").is_none()
+                && let Some(chains) = geometry.get("resolved_chains")
+            {
+                donors.insert(id.to_owned(), chains.clone());
+            }
+        }
+    }
+    let mut saved = HashMap::new();
+    let mut failures = HashMap::new();
+    for op in &mut job.operations {
+        if !links.contains_key(&op.id) {
+            continue;
+        }
+        let saved_targets = op.targets.clone();
+        let saved_override = op.overrides.get(WORKBENCH_TARGETS).cloned();
+        let resolve = || -> Result<Vec<GeometryChain>, String> {
+            let source = root_source(&op.id, &links)?;
+            let chains = donors.get(source)
+                .filter(|v| v.as_array().is_some_and(|a| !a.is_empty()))
+                .ok_or_else(|| format!("Chain source {source} is missing or has no resolved chains. Select another operation."))?;
+            serde_json::from_value(chains.clone()).map_err(|e| e.to_string())
+        };
+        let apply = |targets: &mut OperationTargets| -> Result<(), String> {
+            if !targets.chains.is_empty() {
+                return Err("Choose linked chains or explicit chains for this operation.".into());
+            }
+            targets.chains = resolve()?;
+            targets.chain_source = None;
+            Ok(())
+        };
+        let mut targets = match &saved_override {
+            Some(raw) => {
+                serde_json::from_value(raw["selection"].clone()).map_err(|e| e.to_string())?
+            }
+            None => saved_targets
+                .clone()
+                .ok_or("Missing operation chain reference")?,
+        };
+        if let Err(reason) = apply(&mut targets) {
+            failures.insert(op.id.clone(), reason);
+        } else if saved_override.is_some() {
+            op.overrides
+                .insert(WORKBENCH_TARGETS.into(), json!({"selection":targets}));
+        } else {
+            op.targets = Some(targets);
+        }
+        saved.insert(op.id.clone(), (saved_targets, saved_override));
+    }
+    let result = normalize_geometry(plan, job, part, tools)?;
+
+    // Preserve the authored links when writing the job, including on failure.
+    for op in &mut job.operations {
+        if let Some((targets, raw)) = saved.remove(&op.id) {
+            op.targets = targets;
+            if let Some(raw) = raw {
+                op.overrides.insert(WORKBENCH_TARGETS.into(), raw);
+            }
+        }
+    }
+    // A chain can become unusable in an intermediate receiver's setup. Its
+    // dependents must also require repair, even if their own projection fits.
+    let resolved = geometries(plan);
+    for id in links.keys() {
+        let mut current = id;
+        let mut seen = HashSet::new();
+        while let Some(source) = links.get(current) {
+            if !seen.insert(source) {
+                break;
+            }
+            let refusal = failures.get(source).map(String::as_str).or_else(|| {
+                match resolved.get(source.as_str()) {
+                    Some(geometry) => geometry["refusal"].as_str(),
+                    None => Some("this operation no longer exists in its setup"),
+                }
+            });
+            if let Some(reason) = refusal {
+                let reason = format!("Chain source {source} is unresolved: {reason}");
+                failures.entry(id.clone()).or_insert(reason);
+                break;
+            }
+            current = source;
+        }
+    }
+    for setup in plan["setups"].as_array_mut().into_iter().flatten() {
+        for geometry in setup["operations"].as_array_mut().into_iter().flatten() {
+            if let Some(reason) = geometry["id"].as_str().and_then(|id| failures.remove(id)) {
+                geometry["refusal"] = json!(reason);
+                geometry.as_object_mut().unwrap().remove("resolved_chains");
+            }
+        }
+    }
+    Ok(result)
+}
+
+fn geometries(plan: &Value) -> HashMap<&str, &Value> {
+    plan["setups"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|s| s["operations"].as_array().into_iter().flatten())
+        .filter_map(|g| Some((g["id"].as_str()?, g)))
+        .collect()
+}
+
+fn root_source<'a>(id: &'a str, links: &'a HashMap<String, String>) -> Result<&'a str, String> {
+    let mut source = id;
+    let mut seen = HashSet::new();
+    while let Some(next) = links.get(source) {
+        if !seen.insert(source) {
+            return Err(format!(
+                "Chain references form a cycle through operation {source}."
+            ));
+        }
+        source = next;
+    }
+    Ok(source)
+}

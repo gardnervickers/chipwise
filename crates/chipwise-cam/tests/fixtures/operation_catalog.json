@@ -45,6 +45,7 @@
       "strategy",
       "cut_direction",
       "ramp_angle_deg",
+      "containment",
       "clearance_z_mm",
       "heights"
     ]
@@ -62,6 +63,7 @@
       "stepover_mm",
       "pass_angle_deg",
       "linking",
+      "ramp_angle_deg",
       "surface_finish_ra",
       "floor_z_mm",
       "cut_direction",
@@ -86,6 +88,7 @@
       "tool",
       "plunge_mm_min",
       "stepdown_mm",
+      "ramp_angle_deg",
       "surface_finish_ra",
       "floor_z_mm",
       "cut_direction",
@@ -132,6 +135,7 @@
       "tool",
       "plunge_mm_min",
       "stepover_mm",
+      "ramp_angle_deg",
       "surface_finish_ra",
       "floor_z_mm",
       "cut_direction",
@@ -182,6 +186,7 @@
       "tool",
       "plunge_mm_min",
       "ramp_mm_min",
+      "side",
       "stepdown_mm",
       "stepover_mm",
       "roughing_stepdown_mm",
@@ -333,6 +338,9 @@
       "tool",
       "plunge_mm_min",
       "ramp_mm_min",
+      "slot_width_mm",
+      "slot_start_end",
+      "slot_finish_end",
       "stepdown_mm",
       "stepover_mm",
       "radial_allowance_mm",
@@ -503,7 +511,8 @@
       "floor_z_mm",
       "stepdown_mm",
       "depth_from",
-      "trace_depth_mm"
+      "trace_depth_mm",
+      "ramp_angle_deg"
     ]
   },
   {
@@ -530,7 +539,8 @@
       "tool",
       "plunge_mm_min",
       "stepdown_mm",
-      "heights"
+      "heights",
+      "trace_depth_mm"
     ]
   },
   {

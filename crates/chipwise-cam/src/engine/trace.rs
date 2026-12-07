@@ -14,7 +14,8 @@ use chipwise_toolpath::{OpId, ToolId};
 use serde_json::Value;
 
 use super::spec::params::{
-    FEED, FLOOR_Z, PLUNGE, Param, SPINDLE_RPM, STEPDOWN, TRACE_DEPTH, TRACE_DEPTH_FROM,
+    FEED, FLOOR_Z, PLUNGE, Param, RAMP_ANGLE, SPINDLE_RPM, STEPDOWN, TRACE_DEPTH, TRACE_DEPTH_FROM,
+    ramp_angle_deg,
 };
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation};
 use crate::chain::PlanInput;
@@ -25,6 +26,8 @@ const EDGE_LEVEL_TOLERANCE_MM: f64 = 0.05;
 const CHAIN_GAP_MM: f64 = 1e-3;
 /// Depth below the stock top when none is given, in millimetres.
 const DEFAULT_STOCK_TOP_DEPTH_MM: f64 = 0.2;
+/// Angle a picked-edge trace ramps down each level along its stroke, in degrees.
+const DEFAULT_RAMP_ANGLE_DEG: f64 = 2.0;
 
 pub(super) struct Planner;
 
@@ -216,6 +219,10 @@ impl NextPlanner for Planner {
             ));
         }
         let stepdown = number(&STEPDOWN)?;
+        let ramp_angle = ramp_angle_deg(parameter(operation, &RAMP_ANGLE))
+            .map_err(invalid)?
+            .unwrap_or(DEFAULT_RAMP_ANGLE_DEG)
+            .to_radians();
         let stroke = |path: Polyline2, start_level: f64, final_level: f64, plunge_entry| Trace {
             path: TracePath::Continuous(path),
             start_level,
@@ -223,6 +230,8 @@ impl NextPlanner for Planner {
             stepdown,
             cut_feed_mm_min: feed,
             plunge_entry_mm_min: plunge_entry,
+            // Picked edges enter along their stroke on the setup plane.
+            ramp_angle_rad: plunge_entry.map(|_| ramp_angle),
         };
         let strokes = if input.geometry.get("points").is_some() {
             // Authored chart points from a template.
@@ -323,7 +332,12 @@ impl NextPlanner for Planner {
                 clearance_margin: 2.0,
                 parameters: Default::default(),
             },
-            link_options(),
+            chipwise_camcore::link::LinkOptions {
+                full_retract_between_pieces: input.geometry["trace_chains"]
+                    .as_array()
+                    .is_some_and(|v| v.len() > 1),
+                ..link_options()
+            },
         )?;
         planned.spindle_rpm = Some(rpm);
         Ok(planned)
@@ -348,6 +362,24 @@ fn edge_chains(
     part: &crate::Part,
     to_chart: impl Fn(Point3) -> Point3,
 ) -> Result<Vec<(String, Vec<Point3>)>, String> {
+    if let Some(chains) = geometry["trace_chains"].as_array() {
+        return chains
+            .iter()
+            .map(|chain| {
+                let points: Vec<[f64; 3]> = serde_json::from_value(chain["model_points"].clone())
+                    .map_err(|err| format!("Trace guide: {err}"))?;
+                let edges: Vec<String> = serde_json::from_value(chain["edges"].clone())
+                    .map_err(|err| err.to_string())?;
+                Ok((
+                    edges.join(", "),
+                    points
+                        .into_iter()
+                        .map(|p| to_chart(Point3::from_array(p)))
+                        .collect(),
+                ))
+            })
+            .collect();
+    }
     let edges: Vec<u64> = geometry["edges"]
         .as_array()
         .into_iter()

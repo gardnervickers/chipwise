@@ -207,3 +207,142 @@ fn a_closed_loop_of_picked_edges_traces_all_the_way_round() {
     assert!((levels.last().unwrap() - (part.bbox.max[2] - 0.3)).abs() < 1e-6);
     assert!((length - 4.0 * side).abs() < 1e-6, "{length}");
 }
+
+#[test]
+fn guide_chains_trace_opposite_cube_edges_without_cutting_across() {
+    let part = analyse_step(SAMPLE).unwrap();
+    let edges = top_loop_edges(&part);
+    let picks = [0, 2].map(|i| {
+        part.geometry_chain(&[format!("edge-{}", edges[i])], i == 2)
+            .unwrap()
+    });
+    let expected = picks.each_ref().map(|c| part.resolve_chain(c).unwrap());
+    let mut planner = AppPlanner::default();
+    let mut job = planner
+        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+        .unwrap()
+        .job;
+    let setup = job.setups[0].id.clone();
+    let id = job
+        .add_operation(
+            TRACE,
+            &setup,
+            OperationTargets {
+                chains: picks.to_vec(),
+                ..Default::default()
+            },
+            None,
+            Default::default(),
+        )
+        .unwrap();
+    let planned = planner.plan_preview(&part, job).unwrap();
+    let path = NextRegistry::production()
+        .plan_operation(&planned, &id)
+        .unwrap();
+    let cuts: Vec<_> = path
+        .spans
+        .iter()
+        .filter_map(|span| match span {
+            Span::ConstantAxis { moves, .. } => Some(moves),
+            _ => None,
+        })
+        .flatten()
+        .filter(|m| {
+            m.kind == MoveKind::Cut
+                && m.curve
+                    .start()
+                    .truncate()
+                    .distance(m.curve.end().truncate())
+                    > 1e-5
+        })
+        .collect();
+    assert!(!cuts.is_empty());
+    let mut seen = [false; 2];
+    for motion in cuts {
+        let (a, b) = (
+            motion.curve.start().truncate(),
+            motion.curve.end().truncate(),
+        );
+        let i = expected
+            .iter()
+            .position(|points| {
+                let p = chipwise_geom::Point2::new(points[0][0], points[0][1]);
+                let q = points.last().unwrap();
+                let seg = chipwise_geom::plane2d::Seg2::Line {
+                    from: p,
+                    to: chipwise_geom::Point2::new(q[0], q[1]),
+                };
+                seg.closest_point(a).distance(a) < 0.001
+                    && seg.closest_point(b).distance(b) < 0.001
+                    && (b - a).dot(seg.to() - p) > 0.
+            })
+            .expect("each cut must stay on one directed picked edge");
+        seen[i] = true;
+    }
+    assert_eq!(seen, [true, true]);
+}
+
+/// Picked edges enter each level along their stroke at the ramp angle
+/// instead of plunging (#79). A steeper angle ramps over a shorter run.
+#[test]
+fn picked_edges_ramp_into_each_level_along_the_stroke() {
+    let part = analyse_step(SAMPLE).unwrap();
+    let ramps = |angle: f64| {
+        let mut planner = AppPlanner::default();
+        let mut job = planner
+            .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+            .unwrap()
+            .job;
+        let setup = job.setups[0].id.clone();
+        let targets = OperationTargets {
+            edges: top_corner_edges(&part),
+            ..Default::default()
+        };
+        let id = job
+            .add_operation(TRACE, &setup, targets, None, Default::default())
+            .unwrap();
+        let op = job.operations.iter_mut().find(|op| op.id == id).unwrap();
+        for (key, value) in [
+            ("depth_from", json!("stock_top")),
+            ("trace_depth_mm", json!(1.0)),
+            ("stepdown_mm", json!(0.5)),
+            ("ramp_angle_deg", json!(angle)),
+        ] {
+            op.overrides.insert(key.into(), value);
+        }
+        let planned = planner.plan_preview(&part, job).unwrap();
+        let path = NextRegistry::production()
+            .plan_operation(&planned, &id)
+            .unwrap_or_else(|error| panic!("{angle}°: {error}"));
+        path.spans
+            .iter()
+            .filter_map(|span| match span {
+                Span::ConstantAxis { moves, .. } => Some(moves),
+                _ => None,
+            })
+            .flatten()
+            .filter(|motion| motion.kind == MoveKind::Ramp)
+            .map(|motion| (motion.curve.start(), motion.curve.end()))
+            .collect::<Vec<_>>()
+    };
+    let run = |ramps: &[(chipwise_geom::Point3, chipwise_geom::Point3)], angle: f64| {
+        let slope = chipwise_trig::tan(angle.to_radians());
+        let mut run = 0.0;
+        for (from, to) in ramps {
+            let across = from.truncate().distance(to.truncate());
+            assert!(
+                across > 0.0 || (from.z - to.z).abs() < 1e-9,
+                "{angle}°: a plunge {from} {to}"
+            );
+            assert!(
+                from.z - to.z <= slope * across + 1e-6,
+                "{angle}°: too steep {from} {to}"
+            );
+            run += across;
+        }
+        run
+    };
+    let (gentle, steep) = (ramps(2.0), ramps(10.0));
+    assert!(!gentle.is_empty() && !steep.is_empty());
+    assert!(run(&gentle, 2.0) > run(&steep, 10.0));
+}

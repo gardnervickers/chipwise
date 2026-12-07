@@ -61,10 +61,16 @@ pub(super) const FACING_FIELDS: &[&Setting] = &[
     &FACE_OVERLAP,
     &TOOL,
 ];
-pub(super) const TRACE_FIELDS: &[&Setting] = &[&TRACE_DEPTH_FROM, &TRACE_DEPTH, &STEPDOWN, &TOOL];
+pub(super) const TRACE_FIELDS: &[&Setting] = &[
+    &TRACE_DEPTH_FROM,
+    &TRACE_DEPTH,
+    &STEPDOWN,
+    &RAMP_ANGLE,
+    &TOOL,
+];
 // The rotary methods: radial steps, the picked band and its offsets.
 pub(super) const WRAPPED_POCKET_FIELDS: &[&Setting] = &[&STEPDOWN, &STEPOVER, &TOOL];
-pub(super) const WRAPPED_TRACE_FIELDS: &[&Setting] = &[&STEPDOWN, &TOOL];
+pub(super) const WRAPPED_TRACE_FIELDS: &[&Setting] = &[&TRACE_DEPTH, &STEPDOWN, &TOOL];
 pub(super) const ROTARY_ROUGH_FIELDS: &[&Setting] =
     &[&STEPDOWN, &STEPOVER, &LEAVE, &BAND_START, &BAND_END, &TOOL];
 pub(super) const ROTARY_FINISH_FIELDS: &[&Setting] =
@@ -79,9 +85,13 @@ pub(super) const ROUGHING_FIELDS: &[&Setting] = &[
     &CUT_DIRECTION,
     &LEAVE_WALLS,
     &LEAVE_FLOORS,
+    &CONTAINMENT,
     &TOOL,
 ];
 pub(super) const SLOT_FIELDS: &[&Setting] = &[
+    &SLOT_WIDTH,
+    &SLOT_START_END,
+    &SLOT_FINISH_END,
     &RAMP,
     &STAY_DOWN,
     &STEPDOWN,
@@ -101,6 +111,7 @@ pub(super) const FINISH_3D_FIELDS: &[&Setting] = &[
     &SLOPE_MIN,
     &SLOPE_MAX,
     &CUT_DIRECTION,
+    &RAMP_ANGLE,
     &TOOL,
     &BOUNDARY,
     &CONTAINMENT,
@@ -117,6 +128,7 @@ pub(super) const PARALLEL_FIELDS: &[&Setting] = &[
     &SLOPE_MIN,
     &SLOPE_MAX,
     &CUT_DIRECTION,
+    &RAMP_ANGLE,
     &TOOL,
     &BOUNDARY,
     &CONTAINMENT,
@@ -398,6 +410,18 @@ pub(super) const FLAT_FINISH: &[(&str, SettingOverride)] = &[
     ("leaveFloors", STANDARD),
 ];
 
+// Surface finishes enter the skin roughing leaves at a steeper default
+// than the linker's solid-stock ramp.
+const SURFACE_RAMP_ANGLE: (&str, SettingOverride) = (
+    "rampAngle",
+    SettingOverride {
+        default: Some(DefaultValue::Number(
+            super::super::next_surface::FINISH_ENTRY_RAMP_DEG,
+        )),
+        ..STANDARD
+    },
+);
+
 pub(super) const FINISH_3D: &[(&str, SettingOverride)] = &[
     (
         "floorZ",
@@ -411,6 +435,7 @@ pub(super) const FINISH_3D: &[(&str, SettingOverride)] = &[
     ("stepdown", STANDARD),
     ("ra", STANDARD),
     ("cutDirection", STANDARD),
+    SURFACE_RAMP_ANGLE,
 ];
 
 pub(super) const PARALLEL: &[(&str, SettingOverride)] = &[
@@ -442,6 +467,7 @@ pub(super) const PARALLEL: &[(&str, SettingOverride)] = &[
             ..STANDARD
         },
     ),
+    SURFACE_RAMP_ANGLE,
 ];
 
 pub(super) const DRILL: &[(&str, SettingOverride)] = &[
