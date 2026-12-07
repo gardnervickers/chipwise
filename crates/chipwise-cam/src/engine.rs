@@ -42,7 +42,7 @@ mod next_surface;
 mod next_swarf;
 pub(crate) mod next_wall;
 pub(crate) mod operation_cache;
-mod ramp_feed;
+pub mod ramp_feed;
 pub(crate) mod refusal;
 mod rest;
 pub mod roughing_picks;
