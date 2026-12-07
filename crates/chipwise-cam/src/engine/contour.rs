@@ -213,7 +213,7 @@ impl NextPlanner for Planner {
                     .iter()
                     .all(|boundary| boundary.side == Side::Outside && boundary.contour.is_closed());
             let bottom = if flip {
-                let incoming = input.chain.job_stock.query_view().ok_or_else(|| {
+                let incoming = input.chain.job_stock().query_view().ok_or_else(|| {
                     tab_error("Holding tabs on a flip need a carried stock snapshot.".into())
                 })?;
                 flip_web_bottom(&incoming, frame.frame, &boundaries, radial_stock, tolerance)

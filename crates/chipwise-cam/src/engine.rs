@@ -32,6 +32,7 @@ pub mod environment;
 mod facing;
 mod frame;
 pub(crate) mod heights;
+pub(crate) mod stock_reads;
 pub use frame::OperationFrame;
 mod holes;
 pub(crate) use holes::{breakthroughs, hole_notes};
@@ -581,6 +582,7 @@ pub(crate) fn run(
     geometry: &Value,
     inputs: JobInputs<'_>,
     stock: &JobStock,
+    reads: &stock_reads::Reads,
 ) -> Result<PlannedOperation, NextPlanError> {
     let JobInputs {
         part,
@@ -632,6 +634,14 @@ pub(crate) fn run(
     let machine_definition = crate::catalogs::machine_profile(&job.machine)
         .map_err(|message| input_error(operation, message))?;
     let stock_view = stock.query_view();
+    // The planner reads incoming stock through this recorder only.
+    let recorder = stock_view.as_ref().map(|stock| stock_reads::Recorder {
+        inner: stock as &dyn StockView,
+        reads,
+    });
+    if recorder.is_none() {
+        reads.opaque();
+    }
     // A replacement planner for a built-in kind uses that kind's chain.
     let strategy = spec::spec(&operation.kind);
     let dispatch = strategy.map_or(Chain::Standard, |strategy| strategy.chain);
@@ -639,8 +649,9 @@ pub(crate) fn run(
         inputs,
         operation,
         job_stock: stock,
+        reads,
         seeds_rolling_stock: strategy.is_some_and(|strategy| strategy.seeds_rolling_stock),
-        stock: stock_view.as_ref().map(|stock| stock as &dyn StockView),
+        stock: recorder.as_ref().map(|stock| stock as &dyn StockView),
     };
     let operation_setup = inputs.operation_setup.unwrap_or(resolved_setup);
     let frame = frame::resolve(&frame::FrameSources {
@@ -829,11 +840,19 @@ struct OperationChain<'a> {
     inputs: JobInputs<'a>,
     operation: &'a Operation,
     job_stock: &'a JobStock,
+    reads: &'a stock_reads::Reads,
     seeds_rolling_stock: bool,
     stock: Option<&'a dyn StockView>,
 }
 
 impl OperationChain<'_> {
+    /// The job's stock outside the recorded view. Reading it makes the
+    /// operation's stock reads unreplayable.
+    fn job_stock(&self) -> &JobStock {
+        self.reads.opaque();
+        self.job_stock
+    }
+
     fn with_input<T>(
         &self,
         op: &OpInput<'_>,
@@ -897,7 +916,7 @@ impl OperationChain<'_> {
                         == chipwise_camcore::link::StockLinking::Rolling) =>
             {
                 rolling_blank = self
-                    .job_stock
+                    .job_stock()
                     .initial_query_view(env.stock.blank(), env.tolerance.total())
                     .map_err(invalid)?;
                 &rolling_blank

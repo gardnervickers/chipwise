@@ -18,6 +18,7 @@ use super::{
     run,
     spec::targets,
     stock::{Committed, JobStock, StockKey, Sweep, SweepFailure},
+    stock_reads::{ReadLog, Reads},
 };
 use crate::{Job, Operation, OperationPlanning, Part};
 
@@ -112,8 +113,14 @@ impl<K: PartialEq, V> Lru<K, V> {
     }
 }
 
+type CachedResult = Result<CachedOperation, NextPlanError>;
+
 pub(crate) struct OperationCache {
-    paths: Lru<Key, Result<CachedOperation, NextPlanError>>,
+    paths: Lru<Key, CachedResult>,
+    /// Results keyed without incoming stock, with the stock questions their
+    /// planner asked. A result is reused when the incoming stock answers
+    /// them all as before.
+    reads: Lru<Key, (ReadLog, CachedResult)>,
     path_store: Option<Arc<dyn OperationPathStore>>,
     pub(crate) commits: CommitCache,
 }
@@ -122,6 +129,7 @@ impl Default for OperationCache {
     fn default() -> Self {
         Self {
             paths: Lru::new(MAX_PATH_ENTRIES, MAX_PATH_BYTES),
+            reads: Lru::new(MAX_PATH_ENTRIES, MAX_PATH_BYTES),
             path_store: None,
             commits: CommitCache::default(),
         }
@@ -307,6 +315,22 @@ impl OperationCache {
             self.paths.insert(key, result.clone(), bytes);
             return (publish(result, stock), OperationPlanning::REUSED);
         }
+        // Cuts elsewhere changed the stock. Reuse the result if the stock
+        // still answers every question its planner asked.
+        let local = local_key(&inputs, &setup, operation, target);
+        if let Some(local) = local
+            && let Some(((log, result), bytes)) = self.reads.take(local)
+        {
+            let holds = result.as_ref().map_or(true, |cached| cached.valid())
+                && stock.query_view().is_some_and(|view| log.holds(&view));
+            if holds {
+                self.reads.insert(local, (log, result.clone()), bytes);
+                if let Some(key) = key {
+                    self.paths.insert(key, result.clone(), bytes);
+                }
+                return (publish(result, stock), OperationPlanning::REUSED);
+            }
+        }
         let inputs = JobInputs {
             setup: &setup,
             ..inputs
@@ -324,7 +348,10 @@ impl OperationCache {
             (cached.planned.allowance.is_finite() && cached.sweep.as_ref()?.validates(path))
                 .then_some(cached)
         });
+        let reads = Reads::new();
         let (result, activity) = if let Some(cached) = persisted {
+            // A persisted path carries no record of its stock reads.
+            reads.opaque();
             (Ok(cached), OperationPlanning::REUSED)
         } else {
             let start = Instant::now();
@@ -336,7 +363,7 @@ impl OperationCache {
             }
             let label = crate::timing::enabled().then(|| format!("{} plan", operation.id));
             let timing = label.as_deref().map(crate::timing::stage);
-            let mut result = run(planner, operation, target, inputs, stock);
+            let mut result = run(planner, operation, target, inputs, stock, &reads);
             // A canceled plan can surface as any refusal. None of it is kept.
             if inputs.cancellation.is_cancelled() {
                 let result = result.and_then(|_| {
@@ -360,18 +387,22 @@ impl OperationCache {
                     .get("lead_in_type")
                     .is_some_and(|kind| kind == "arc")
             {
+                // The retry and its trial commit read stock outside the record.
+                reads.opaque();
                 let mut candidate = operation.clone();
                 candidate
                     .overrides
                     .insert("lead_in_type".into(), "line".into());
                 candidate.overrides.insert("lead_in_mm".into(), 2.0.into());
                 *linear_lead_proven =
-                    run(planner, &candidate, target, inputs, stock).is_ok_and(|planned| {
-                        planned.path.as_ref().is_some_and(|path| {
-                            prepare_sweep(&inputs, &candidate, path)
-                                .is_ok_and(|sweep| stock.commit(path, &sweep).is_ok())
-                        })
-                    });
+                    run(planner, &candidate, target, inputs, stock, &Reads::new()).is_ok_and(
+                        |planned| {
+                            planned.path.as_ref().is_some_and(|path| {
+                                prepare_sweep(&inputs, &candidate, path)
+                                    .is_ok_and(|sweep| stock.commit(path, &sweep).is_ok())
+                            })
+                        },
+                    );
             }
             if inputs.cancellation.is_cancelled()
                 && let Err(error) = result
@@ -405,12 +436,11 @@ impl OperationCache {
                 Err(error) => Some(error.to_string().len()),
             };
             if let Some(payload_bytes) = payload_bytes {
-                self.paths.insert(
-                    key,
-                    result.clone(),
-                    size_of::<(Key, Result<CachedOperation, NextPlanError>, usize)>()
-                        + payload_bytes,
-                );
+                let bytes = size_of::<(Key, CachedResult, usize)>() + payload_bytes;
+                self.paths.insert(key, result.clone(), bytes);
+                if let (Some(local), Some(log)) = (local, reads.finish()) {
+                    self.reads.insert(local, (log, result.clone()), bytes);
+                }
             }
         }
         (publish(result, stock), activity)
@@ -461,12 +491,45 @@ impl CachedOperation {
 mod tests;
 
 // TODO(WP-14d): Use the stable camcore OpInput fingerprint when it is available.
+/// The operation's key without its incoming stock.
+fn local_key(
+    inputs: &JobInputs<'_>,
+    setup: &Value,
+    operation: &Operation,
+    target: &Value,
+) -> Option<Key> {
+    // Custom planners can inspect the full replay history.
+    inputs
+        .production
+        .then(|| operation_inputs_key(inputs, setup, operation, target, None))
+        .flatten()
+}
+
 fn operation_key(
     inputs: &JobInputs<'_>,
     setup: &Value,
     operation: &Operation,
     target: &Value,
     stock: &JobStock,
+) -> Option<Key> {
+    let finish_stock = targets::checks_finish_stock(&operation.kind);
+    let stock_key = if !inputs.production {
+        // Custom planners can inspect the full replay history.
+        digest(stock.key()?)?
+    } else if finish_stock {
+        stock.finishing_key()?
+    } else {
+        stock.material_key()?
+    };
+    operation_inputs_key(inputs, setup, operation, target, Some(stock_key))
+}
+
+fn operation_inputs_key(
+    inputs: &JobInputs<'_>,
+    setup: &Value,
+    operation: &Operation,
+    target: &Value,
+    stock_key: Option<Key>,
 ) -> Option<Key> {
     // Native planners use the resolved mounting below. Workbench drafts can
     // persist equivalent defaults explicitly after a first plan (e.g. X/Y
@@ -481,15 +544,6 @@ fn operation_key(
                 .iter()
                 .find(|setup| setup.id == operation.setup)?,
         )
-    };
-    let finish_stock = targets::checks_finish_stock(&operation.kind);
-    let stock_key = if !inputs.production {
-        // Custom planners can inspect the full replay history.
-        digest(stock.key()?)?
-    } else if finish_stock {
-        stock.finishing_key()?
-    } else {
-        stock.material_key()?
     };
     digest((
         inputs.cache_scope?,
