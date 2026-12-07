@@ -38,12 +38,16 @@ async fn manifold_outside_profile_uses_its_arc_leads() {
         .find(|op| op["name"] == "Mill outside profile")
         .expect("default top outside profile");
     let id = contour["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        crate::draft::native_param(chipwise_cam::spec::targets::OUTSIDE_PROFILE, "side"),
+        Some("side")
+    );
     let edited = call(
         &app,
         "PATCH",
         &format!("{job}/ops/{id}"),
         json!({"rev":snapshot["rev"], "params":{
-            "leadInType":"arc", "leadInSize":4.0, "leadOutType":"arc", "leadOutSize":4.0,
+            "side":"outside", "leadInType":"arc", "leadInSize":4.0, "leadOutType":"arc", "leadOutSize":4.0,
         }}),
         StatusCode::OK,
     )
@@ -52,6 +56,16 @@ async fn manifold_outside_profile_uses_its_arc_leads() {
 
     let session = state.find(job.rsplit('/').next().unwrap()).unwrap();
     let planned = session.lock().unwrap().require_plan().unwrap();
+    let authored = planned
+        .job
+        .operations
+        .iter()
+        .find(|op| op.id == id)
+        .unwrap();
+    assert_eq!(
+        authored.overrides["side"], "outside",
+        "The inspector side must reach the native planner."
+    );
     let path = planned
         .programs
         .iter()

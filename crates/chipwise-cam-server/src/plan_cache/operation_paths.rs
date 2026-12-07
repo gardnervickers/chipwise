@@ -115,11 +115,11 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "Adaptive Wavefront leaves stock that switches off four manifold finishes, which plan without a path to cache"]
     fn manifold_paths_survive_restart_and_corruption_is_a_miss() {
         // Both setups include the floor and wall finishes and their stock
         // preparation, in addition to the facing, roughing and hole paths.
-        const EXPECTED_PATHS: usize = 28;
+        // The top setup has a floor rest for its narrow pocket at Z-7.
+        const EXPECTED_PATHS: usize = 29;
         let workspace = tempfile::tempdir().unwrap();
         let part = analyse_step(include_bytes!("../../../../cam/samples/manifold.step")).unwrap();
         let saved_inputs = serde_json::to_vec(&Job::default()).unwrap();

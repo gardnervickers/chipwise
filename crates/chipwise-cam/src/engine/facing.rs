@@ -1,6 +1,7 @@
 //! Facing inputs in the authored setup frame and canonical spindle control.
 
 use chipwise_camcore::{
+    link::EntryStyle,
     pattern::LineDirection,
     pipeline::{CollisionResponse, MoveFeeds, OpInput},
 };
@@ -142,6 +143,14 @@ impl NextPlanner for Planner {
             assembly: Some(&assembly),
         };
         let mut links = link_options(direction);
+        let bounded = input.geometry.get("area_region").is_some();
+        if bounded && tool["type"] == "end_mill" {
+            // A trimmed row can start inside the blank. Descend along that
+            // same row so the cutter remains within the selected footprint.
+            links.entry.push(EntryStyle::RampFollowingPass {
+                ramp_angle: 3.0_f64.to_radians(),
+            });
+        }
         if input.resolved_setup["automatic_flip"].is_object()
             && input
                 .chain
@@ -152,40 +161,46 @@ impl NextPlanner for Planner {
             // boundary cannot be materialized.
             links.local_stock_clearance = true;
         }
-        let planned = chain(
-            &OpInput {
-                op: OpId(op.id.clone()),
-                tool: ToolId(tool_id.into()),
-                chart: &chart,
-                region: None,
-                pattern: &pattern,
-                policy: &resolved.policy(),
-                projection: Default::default(),
-                fit_located_arcs: false,
-                collision_response: CollisionResponse::Fail,
-                allowance: 0.0,
-                depth: floor,
-                feeds: MoveFeeds {
-                    cut: feed,
-                    lead: feed,
+        let job = OpInput {
+            op: OpId(op.id.clone()),
+            tool: ToolId(tool_id.into()),
+            chart: &chart,
+            region: None,
+            pattern: &pattern,
+            policy: &resolved.policy(),
+            projection: Default::default(),
+            fit_located_arcs: false,
+            collision_response: CollisionResponse::Fail,
+            allowance: 0.0,
+            depth: floor,
+            feeds: MoveFeeds {
+                cut: feed,
+                lead: feed,
+                plunge,
+                ramp: super::ramp_feed::entry_ramp_feed(
+                    op.calculated.as_ref().unwrap_or(&serde_json::Value::Null),
+                    Some(rpm),
                     plunge,
-                    ramp: super::ramp_feed::entry_ramp_feed(
-                        op.calculated.as_ref().unwrap_or(&serde_json::Value::Null),
-                        Some(rpm),
-                        plunge,
-                        feed,
-                        input.machine.max_feed_mm_min,
-                        3.0,
-                    ),
-                    link: feed,
-                    retract: feed,
-                    rapid: None,
-                },
-                clearance_margin: CLEARANCE_MARGIN,
-                parameters: Default::default(),
+                    feed,
+                    input.machine.max_feed_mm_min,
+                    3.0,
+                ),
+                link: feed,
+                retract: feed,
+                rapid: None,
             },
-            links,
-        );
+            clearance_margin: CLEARANCE_MARGIN,
+            parameters: Default::default(),
+        };
+        let planned = if bounded {
+            let selection = super::next_surface::selection_for_target(
+                &input,
+                chipwise_camcore::select::Target::WholePart,
+            )?;
+            chain(&job.with_selection(&selection).as_input(), links)
+        } else {
+            chain(&job, links)
+        };
         let names = || {
             resolved_keep_outs
                 .iter()

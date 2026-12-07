@@ -13,15 +13,15 @@ mod stable_json;
 /// flat-finish investigation). Only their summary `sum` and `absSum` are
 /// skipped.
 const KNOWN_CROSS_PLATFORM: &[&str] = &[
-    "mold/default/top/template/5/top-flat_finish-c4c5dd7eb1aa8c2b",
+    "mold/default/top/template/3/top-flat_finish-c4c5dd7eb1aa8c2b",
     "mold/default/top/normalized/top-flat_finish-c4c5dd7eb1aa8c2b",
-    "mold/auto-chamfer/top/template/5/top-flat_finish-c4c5dd7eb1aa8c2b",
+    "mold/auto-chamfer/top/template/3/top-flat_finish-c4c5dd7eb1aa8c2b",
     "mold/auto-chamfer/top/normalized/top-flat_finish-c4c5dd7eb1aa8c2b",
-    "mold/rigid-tap-on/top/template/5/top-flat_finish-c4c5dd7eb1aa8c2b",
+    "mold/rigid-tap-on/top/template/3/top-flat_finish-c4c5dd7eb1aa8c2b",
     "mold/rigid-tap-on/top/normalized/top-flat_finish-c4c5dd7eb1aa8c2b",
-    "mold/rigid-tap-off/top/template/5/top-flat_finish-c4c5dd7eb1aa8c2b",
+    "mold/rigid-tap-off/top/template/3/top-flat_finish-c4c5dd7eb1aa8c2b",
     "mold/rigid-tap-off/top/normalized/top-flat_finish-c4c5dd7eb1aa8c2b",
-    "mold/explicit-setups/top/template/5/top-flat_finish-c4c5dd7eb1aa8c2b",
+    "mold/explicit-setups/top/template/3/top-flat_finish-c4c5dd7eb1aa8c2b",
     "mold/explicit-setups/top/normalized/top-flat_finish-c4c5dd7eb1aa8c2b",
 ];
 

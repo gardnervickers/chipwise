@@ -16,6 +16,7 @@ use chipwise_ops_prismatic::adaptive::{
 pub(super) struct RegionBound<'a> {
     pub inner: &'a dyn LevelFamily,
     pub region: &'a Region2,
+    pub centre_limit: Option<&'a Region2>,
 }
 
 impl RegionBound<'_> {
@@ -79,11 +80,23 @@ impl LevelFamily for RegionBound<'_> {
             )
             .map_err(geometry)?
             .region;
+        let domain = combine(&open.centre_domain, &keep_out, BooleanOp::Difference)?;
+        let (centre_domain, removable) = match self.centre_limit {
+            Some(limit) => limit_centres(
+                limit,
+                &domain,
+                &bounded.removable,
+                ctx.cutter.profile().max_radius(),
+                options,
+            )
+            .map_err(geometry)?,
+            None => (domain, bounded.removable),
+        };
         Ok(AdaptiveSection {
             stock: open.stock,
             approach_stock: open.approach_stock,
-            removable: bounded.removable,
-            centre_domain: combine(&open.centre_domain, &keep_out, BooleanOp::Difference)?,
+            removable,
+            centre_domain,
             edges: bounded.edges,
             protected: combine(&open.protected, &outside, BooleanOp::Union)?,
             wall_offset: combine(&open.wall_offset, &keep_out, BooleanOp::Union)?,
@@ -109,5 +122,47 @@ impl LevelFamily for RegionBound<'_> {
 
     fn lift(&self, ctx: &PatternCtx<'_>, at: Point2, depth: f64) -> Result<ChartPoint, PlanError> {
         self.inner.lift(ctx, at, depth)
+    }
+}
+
+/// The roughing pocket limits the cutter footprint at real walls. The
+/// additional rectangle limits the centre, allowing one radius of overhang.
+fn limit_centres(
+    limit: &Region2,
+    domain: &Region2,
+    stock: &Region2,
+    radius: f64,
+    options: OffsetOptions,
+) -> Result<(Region2, Region2), Plane2dError> {
+    let reach = limit.offset(radius, options)?.region;
+    Ok((
+        domain
+            .boolean(limit, BooleanOp::Intersection, options)?
+            .region,
+        stock
+            .boolean(&reach, BooleanOp::Intersection, options)?
+            .region,
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rectangle_limits_centres_but_allows_one_radius_of_material_reach() {
+        let rect = |max_x| Region2::rectangle(Point2::ZERO, Point2::new(max_x, 10.)).unwrap();
+        let (domain, material) = limit_centres(
+            &rect(5.),
+            &rect(10.),
+            &rect(10.),
+            1.,
+            OffsetOptions::default(),
+        )
+        .unwrap();
+        assert!(domain.signed_clearance(Point2::new(4.9, 5.)) > 0.);
+        assert!(domain.signed_clearance(Point2::new(5.1, 5.)) < 0.);
+        assert!(material.signed_clearance(Point2::new(5.9, 5.)) > 0.);
+        assert!(material.signed_clearance(Point2::new(6.1, 5.)) < 0.);
     }
 }

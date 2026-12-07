@@ -180,7 +180,10 @@ impl NextPlanner for Planner {
         let tolerance = input.job.finish_tolerance_mm;
         let mut boundaries = boundaries(
             input.geometry,
-            params::SIDE.get(&settings).unwrap_or(&Value::Null),
+            params::SIDE
+                .get(&settings)
+                .or_else(|| params::SIDE.get_resolved(&operation.params))
+                .unwrap_or(&Value::Null),
             tolerance,
         )
         .map_err(invalid)?;
@@ -263,6 +266,12 @@ impl NextPlanner for Planner {
             lead_in,
             lead(&settings, profile_entry, LEAD_OUT, wear).map_err(invalid)?,
         );
+        if input.geometry["regions"]
+            .as_array()
+            .is_some_and(|r| r.len() > 1 && r.iter().any(|r| r.get("guide_profile").is_some()))
+        {
+            links.full_retract_between_pieces = true;
+        }
         // When the horizontal lead cannot start in air, feed from outside the
         // blank or ramp along a checked straight portion of the contour.
         let span = Vec3::from_array(stock.max) - Vec3::from_array(stock.min);
@@ -305,7 +314,7 @@ impl NextPlanner for Planner {
         let stock_profile = pattern
             .boundaries
             .iter()
-            .all(|boundary| boundary.side == Side::Outside);
+            .all(|boundary| boundary.side == Side::Outside && boundary.contour.is_closed());
         let mut rough_rpm = rpm;
         let mut finish_feed = feed;
         let cutting = if stock_profile {
@@ -582,6 +591,19 @@ fn boundaries(target: &Value, side: &Value, tolerance: f64) -> Result<Vec<Bounda
         .map_or(std::slice::from_ref(target), Vec::as_slice);
     let mut result = Vec::new();
     for region in regions {
+        if let Some(guide) = region.get("guide_profile") {
+            let profile: Vec<[f64; 3]> = serde_json::from_value(guide.clone())
+                .map_err(|err| format!("Profile guide: {err}"))?;
+            let contour = Contour2::from_bulges(&profile, region["closed"] == true, tolerance)
+                .map_err(|err| err.to_string())?;
+            let material_side=side.or_else(||match region["guide_side"].as_str(){Some("inside")=>Some(Side::Inside),Some("outside")=>Some(Side::Outside),_=>None})
+                .ok_or("Choose a cutter side for this profile. On an open chain, inside is left and outside is right along the picked direction.")?;
+            result.push(Boundary {
+                contour,
+                side: material_side,
+            });
+            continue;
+        }
         let start = result.len();
         let mut add = |value: &Value, default_side| {
             let vertices: Vec<[f64; 3]> = serde_json::from_value(value.clone())

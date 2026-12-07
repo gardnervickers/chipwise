@@ -34,6 +34,52 @@ pub(super) struct SharpSide {
     pub forward: bool,
 }
 
+// A cylinder's parametric rectangle may use the same longitudinal seam twice
+// in opposite directions. In part space those uses cancel; the two remaining
+// closed rim wires are the actual boundaries. Other missing edges must refuse
+// the whole face, including any holes.
+fn display_wires(
+    uses: &[(usize, bool)],
+    ids: &[Vec<usize>],
+    cylindrical: bool,
+) -> Option<Vec<Vec<(usize, bool)>>> {
+    let display = |&(native, forward): &(usize, bool)| {
+        let [display] = ids.get(native)?.as_slice() else {
+            return None;
+        };
+        Some((*display, forward))
+    };
+    if uses.is_empty() {
+        return None;
+    }
+    if !cylindrical
+        || uses
+            .iter()
+            .all(|(id, _)| ids.get(*id).is_some_and(|v| v.len() == 1))
+    {
+        return Some(vec![uses.iter().map(display).collect::<Option<_>>()?]);
+    }
+    let mut counts = BTreeMap::<usize, [usize; 2]>::new();
+    for &(native, forward) in uses {
+        counts.entry(native).or_default()[usize::from(forward)] += 1;
+    }
+    let seam =
+        |native: usize| counts[&native] == [1, 1] && ids.get(native).is_some_and(Vec::is_empty);
+    let cut = uses.iter().position(|&(id, _)| seam(id))?;
+    let mut wires = Vec::new();
+    let mut current = Vec::new();
+    for edge in uses[cut + 1..].iter().chain(&uses[..=cut]) {
+        if seam(edge.0) {
+            if !current.is_empty() {
+                wires.push(std::mem::take(&mut current));
+            }
+        } else {
+            current.push(display(edge)?);
+        }
+    }
+    (wires.len() >= 2).then_some(wires)
+}
+
 /// Preserve display edge IDs while capturing the actual B-rep curve and its
 /// incident faces, before any setup transforms or mesh-based recognition.
 pub(crate) fn edge_data(loaded: &LoadedPart, mesh: &mut Value) {
@@ -70,6 +116,8 @@ pub(crate) fn edge_data(loaded: &LoadedPart, mesh: &mut Value) {
                 .push(i);
         }
     }
+    // A native edge must map to exactly one display ID before it can be picked.
+    let mut display_ids = vec![Vec::new(); part.edges.len()];
     let mut face_ids = Vec::new();
     let mut vertices = Vec::new();
     let mut chamfers = Vec::new();
@@ -99,6 +147,9 @@ pub(crate) fn edge_data(loaded: &LoadedPart, mesh: &mut Value) {
             matches.next().is_none().then_some(i)
         };
         let id = lookup();
+        if let Some(native) = id {
+            display_ids[native].push(vertices.len());
+        }
         vertices.push(id.map(|i| part.edges[i].vertices));
         face_ids.push(id.map(|i| incidence[i].as_slice()).unwrap_or_default());
         chamfers.push(id.and_then(|i| geometry(part, i, &incidence[i])));
@@ -124,6 +175,31 @@ pub(crate) fn edge_data(loaded: &LoadedPart, mesh: &mut Value) {
             }
         }
     }
+    // Retain the native trim grouping, including inner wires. Reconstructing a
+    // face from selectable edges alone could silently drop an unresolved island.
+    let face_wires: Vec<_> = part
+        .faces
+        .iter()
+        .enumerate()
+        .map(|(id, face)| {
+            let outer = match face.loops.len() {
+                0 => return None,
+                1 => 0,
+                _ => part.outer_loop(id)?,
+            };
+            let mut wires = Vec::new();
+            for i in std::iter::once(outer).chain((0..face.loops.len()).filter(|&i| i != outer)) {
+                let cylindrical = matches!(face.surface, Surface::Cylinder { .. });
+                wires.extend(display_wires(
+                    &face.loops[i].edges,
+                    &display_ids,
+                    cylindrical,
+                )?);
+            }
+            Some(wires)
+        })
+        .collect();
+    mesh["face_wires"] = json!(face_wires);
     mesh["edge_face_ids"] = json!(face_ids);
     mesh["edge_vertices"] = json!(vertices);
     mesh["chamfer_edges"] = json!(chamfers);

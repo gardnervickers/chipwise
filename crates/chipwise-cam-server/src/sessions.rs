@@ -468,7 +468,7 @@ impl App {
         }
         // All misses run under the analysis permit, so two imports never analyze the same STEP.
         let workspace = self.workspace.as_deref();
-        let part = if let Some(part) = workspace.and_then(|dir| part_cache::load(dir, sha)) {
+        let part = if let Some(part) = workspace.and_then(|dir| part_cache::load(dir, sha, bytes)) {
             log_timing(rev, "STEP disk hit", started);
             part
         } else {

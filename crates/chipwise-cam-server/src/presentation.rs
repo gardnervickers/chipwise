@@ -315,11 +315,15 @@ fn operation_schema(choice: &Value) -> Value {
             schema_field
         })
         .collect::<Vec<_>>();
+    let mut targets = json!(strategy.targets);
+    targets["chainKinds"] = json!(spec::targets::chain_kinds(strategy.native_kind));
+    targets["chainExtensions"] = json!(spec::targets::chain_extensions(strategy.native_kind));
+    targets["chainClosures"] = json!(spec::targets::chain_closures(strategy.native_kind));
     json!({
         "fields":fields,
         "capabilities":schema_capabilities(&strategy.capabilities),
         "app_supported":schema_cells(strategy.app_supported),
-        "targets":strategy.targets,
+        "targets":targets,
         "heights":spec::heights::HeightSupport::for_spec(strategy).describe(),
     })
 }
@@ -1168,10 +1172,9 @@ fn operation_view(
             geometry_targets(geometry)
         }
     });
-    let resolved_targets = targets
-        .get("filter")
-        .filter(|_| !geometry.is_null())
-        .map(|_| geometry_targets(geometry));
+    let resolved_targets = (!geometry.is_null()
+        && (targets.get("filter").is_some() || geometry.get("resolved_chains").is_some()))
+    .then(|| geometry_targets(geometry));
     let tool_id = edit
         .and_then(|edit| edit.tool_id.as_deref())
         .or_else(|| op.overrides.get("tool").and_then(Value::as_str))
@@ -2032,6 +2035,15 @@ fn saved_targets(op: &Operation) -> Option<Value> {
     let mut value = geometry_targets(&json!({
         "faces":targets.faces, "edge_ids":targets.edges, "features":targets.features
     }));
+    if let Some(source) = &targets.chain_source {
+        value["chainSource"] = json!(source);
+    }
+    if !targets.chains.is_empty() {
+        value["chains"] = json!(targets.chains);
+    }
+    if let Some(closure) = &targets.open_closure {
+        value["openClosure"] = json!(closure);
+    }
     if let Some(filter) = &targets.filter {
         value["filter"] = json!(filter);
     }
@@ -2079,6 +2091,9 @@ fn geometry_targets(geometry: &Value) -> Value {
     edges.sort_unstable();
     edges.dedup();
     let mut targets = json!({});
+    if let Some(chains) = geometry["resolved_chains"].as_array() {
+        targets["chains"] = json!(chains);
+    }
     if !features.is_empty() {
         targets["features"] = json!(features);
     }

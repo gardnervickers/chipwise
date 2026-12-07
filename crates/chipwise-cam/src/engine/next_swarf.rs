@@ -69,15 +69,18 @@ impl NextPlanner for Planner {
         let z = resolved.axis;
         let chart = resolved.chart();
         let geometry = input.geometry;
-        let (source, target) = if geometry["target_faces"].is_array() {
-            (
-                SwarfInput::Faces { toward_spindle: z },
-                Target::Faces(
-                    serde_json::from_value(geometry["target_faces"].clone())
-                        .map_err(|err| error(format!("Swarf target faces: {err}")))?,
-                ),
+        let target = if geometry["target_faces"].is_array() {
+            Target::Faces(
+                serde_json::from_value(geometry["target_faces"].clone())
+                    .map_err(|err| error(format!("Swarf target faces: {err}")))?,
             )
         } else {
+            Target::WholePart
+        };
+        let source = if geometry.get("lower_guide").is_some()
+            || geometry.get("upper_guide").is_some()
+            || target == Target::WholePart
+        {
             let guide = |key: &str| {
                 serde_json::from_value::<Vec<[f64; 3]>>(geometry[key].clone())
                     .map(|points| points.into_iter().map(Point3::from_array).collect())
@@ -85,13 +88,12 @@ impl NextPlanner for Planner {
                         error(format!("Swarf {key} must contain part-frame points: {err}"))
                     })
             };
-            (
-                SwarfInput::Guides {
-                    lower: guide("lower_guide")?,
-                    upper: guide("upper_guide")?,
-                },
-                Target::WholePart,
-            )
+            SwarfInput::Guides {
+                lower: guide("lower_guide")?,
+                upper: guide("upper_guide")?,
+            }
+        } else {
+            SwarfInput::Faces { toward_spindle: z }
         };
         let selection = selection_for_target(&input, target)?;
         let defaults = SwarfOptions::default();

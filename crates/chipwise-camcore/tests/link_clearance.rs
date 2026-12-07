@@ -93,6 +93,31 @@ fn hole_cycles_link_at_r_then_above_an_obstructed_traverse() {
     assert_eq!(moves[1].curve.start(), Point3::new(-3.0, 0.0, 4.0));
     assert_eq!(moves[1].curve.end(), Point3::new(5.0, 0.0, 4.0));
 
+    // A transfer floor above the R plane keeps every move between holes at
+    // the initial plane: no hole returns to R. One at the R plane changes
+    // nothing.
+    let floored = |z: f64| {
+        StandardLinker::new(
+            LinkOptions {
+                cycle_transfer_floor_point: Some(Point3::new(0.0, 0.0, z)),
+                ..LinkOptions::default()
+            },
+            Some(&stock),
+        )
+        .link_cycles(Unit3::Z, &holes, None, &job, &env)
+        .unwrap()
+    };
+    let raised = floored(2.0);
+    let returns: Vec<f64> = raised
+        .iter()
+        .flat_map(|span| match span {
+            Span::Cycle { holes, .. } => holes.iter().map(|hole| hole.retract).collect(),
+            _ => Vec::new(),
+        })
+        .collect();
+    assert_eq!(returns, [3.5, 3.5, 3.5], "{raised:?}");
+    assert_eq!(floored(0.5), spans);
+
     holes[0].1.top.z = -1.1;
     holes[0].1.depth = 0.9;
     holes[0].1.retract = 5.1;
