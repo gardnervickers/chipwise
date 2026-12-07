@@ -192,6 +192,43 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
         Ok(result)
     }
 
+    /// Whether no stock stands more than `depth` above the tip within
+    /// `radius` of it along `curve`. An unresolved sweep is tried again a
+    /// tolerance further in, then on each half of a line.
+    fn clear_within(
+        &self,
+        curve: Curve3,
+        axis: Unit3,
+        depth: f64,
+        radius: f64,
+        tolerance: f64,
+        splits: u8,
+    ) -> Result<bool, PlanError> {
+        for radius in [radius, radius - tolerance] {
+            match self.axial_stock(curve, axis, depth, radius, splits)? {
+                StockAbove::Clear { .. } => return Ok(true),
+                StockAbove::Occupied { .. } => return Ok(false),
+                StockAbove::Unresolved => {}
+            }
+        }
+        let Curve3::Line { from, to } = curve else {
+            return Ok(false);
+        };
+        if splits == 0 || from.distance(to) <= MIN_SPLIT_LENGTH_MM {
+            return Ok(false);
+        }
+        let mid = from.lerp(to, 0.5);
+        for half in [
+            Curve3::Line { from, to: mid },
+            Curve3::Line { from: mid, to },
+        ] {
+            if !self.clear_within(half, axis, depth, radius, tolerance, splits - 1)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     fn curve(&self, curve: Curve3, axis: Unit3) -> Result<(), PlanError> {
         self.env.cancellation.check(&self.job.op, Stage::Linking)?;
         let tool = self.env.assembly.cutter();
@@ -279,6 +316,24 @@ impl<'a, 'job, 'env> Check<'a, 'job, 'env> {
             }
         };
         if self.wall || top_bound <= skin || width >= 2.0 * radius {
+            return Ok(());
+        }
+
+        // A skin on a wall beside the cut is engaged over a long arc however
+        // thin it is. Stock no deeper than a quarter of the width limit
+        // loads the cutter less than that limit even from both sides, so
+        // the arc is measured only where stock stands deeper than that.
+        let thin = width / 4.0;
+        if floor_radius > thin + tolerance
+            && self.clear_within(
+                curve,
+                axis,
+                skin,
+                floor_radius - thin,
+                tolerance,
+                MAX_AXIAL_SWEEP_SPLITS,
+            )?
+        {
             return Ok(());
         }
 
