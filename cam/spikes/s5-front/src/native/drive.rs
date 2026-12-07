@@ -16,10 +16,12 @@ use crate::{
 
 /// Cutting air beats retracting: a floor route may take this much longer
 /// than a retract and still be tried first.
-const STAY_DOWN_BIAS: f64 = 1.25;
+const STAY_DOWN_BIAS: f64 = 2.0;
 /// A floor route no longer than this many tool radii is a hop: it is
 /// tried first whatever a retract would take.
 const HOP_RADII: f64 = 4.0;
+/// Two chart points closer than this are the same point.
+const SAME_POINT_MM: f64 = 1e-6;
 /// Acceleration assumed when timing a move, mm/s^2.
 const ACCELERATION: f64 = 1000.0;
 
@@ -227,19 +229,30 @@ fn arrivals(
     let floor = stay_down
         .filter(|_| !heights.full_retraction)
         .zip(from)
-        .filter(|(route, from)| from.z_chart_depth == depth && route.last() == Some(&to))
+        // The route ends at the pass start to rounding; it is made to end
+        // exactly there.
+        .filter(|(route, from)| {
+            from.z_chart_depth == depth
+                && route.last().is_some_and(|end| {
+                    (end[0] - to[0]).abs().max((end[1] - to[1]).abs()) <= SAME_POINT_MM
+                })
+        })
         .map(|(route, _)| {
-            route
+            let mut path: Vec<_> = route
                 .iter()
                 .map(|&point| at(point, depth, MoveKind::Link))
-                .collect::<Vec<_>>()
+                .collect();
+            if let Some(last) = path.last_mut() {
+                *last = at(to, depth, MoveKind::Link);
+            }
+            path
         });
     if std::env::var_os("CHIPWISE_CAM_LINK_DEBUG").is_some() {
         eprintln!(
-            "arrival level={} proposed={} ends_at_start={:?} from_depth={:?} floor_s={:?} retract_s={retract:.2}",
+            "arrival level={} proposed={} floor={} from_depth={:?} floor_s={:?} retract_s={retract:.2}",
             level.level,
             stay_down.is_some(),
-            stay_down.map(|route| route.last() == Some(&to)),
+            floor.is_some(),
             from.map(|from| from.z_chart_depth == depth),
             floor.as_deref().map(seconds),
         );
