@@ -68,7 +68,6 @@
       },
       "cutDirection": "climb",
       "autoChamfer": false,
-      "autoFlip": true,
       "plasticFinish": false,
       "keepOperationOrder": false
     },
@@ -111,8 +110,7 @@
           "x": "min",
           "y": "min"
         },
-        "secondary_roughing": false,
-        "generated": "flip_primary"
+        "secondary_roughing": false
       },
       {
         "id": "bottom",
@@ -124,8 +122,7 @@
           "xy": "min_min",
           "z": "bottom"
         },
-        "secondary_roughing": false,
-        "generated": "flip"
+        "secondary_roughing": false
       }
     ],
     "fixtures": {
@@ -378,7 +375,6 @@
     "prefs": {
       "cutDirection": "climb",
       "autoChamfer": false,
-      "autoFlip": true,
       "plasticFinish": false,
       "keepOperationOrder": false,
       "finishAllowance": {

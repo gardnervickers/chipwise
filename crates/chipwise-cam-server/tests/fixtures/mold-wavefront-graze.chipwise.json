@@ -68,7 +68,6 @@
       },
       "cutDirection": "climb",
       "autoChamfer": false,
-      "autoFlip": true,
       "plasticFinish": false,
       "keepOperationOrder": false
     },
@@ -111,8 +110,7 @@
           "x": "min",
           "y": "min"
         },
-        "secondary_roughing": false,
-        "generated": "flip_primary"
+        "secondary_roughing": false
       }
     ],
     "workholding": "plate",
@@ -3114,7 +3112,6 @@
     "prefs": {
       "cutDirection": "climb",
       "autoChamfer": false,
-      "autoFlip": true,
       "plasticFinish": false,
       "keepOperationOrder": false,
       "finishAllowance": {

@@ -47,7 +47,6 @@ chipwise-cam default_bracket_job_chamfers_after_the_outside_profile  # 113
 chipwise-cam-server setup_sheet_names_work_frame_and_planned_operations  # 111
 chipwise-cam-server manifold_deep_pocket_chip_evacuation_posts_and_replays  # 110
 chipwise-cam-server slot_strategy_reports_corners_and_accepts_allowance_edits  # 99
-chipwise-cam-server bracket_adaptive_bore_stock_warnings_are_grouped  # 94
 chipwise-cam-server bracket_default_bore_skips_after_adaptive_clears_it  # 83
 chipwise-cam slot_strategy_plans_default_step_slots_on_default_stock  # 82
 chipwise-cam-server operations_the_user_disables_are_not_reported_as_switched_off  # 81

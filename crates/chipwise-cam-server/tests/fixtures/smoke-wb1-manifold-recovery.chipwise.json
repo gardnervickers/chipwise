@@ -80,7 +80,6 @@
     "prefs": {
       "cutDirection": "climb",
       "autoChamfer": false,
-      "autoFlip": true,
       "plasticFinish": true,
       "keepOperationOrder": false,
       "finishAllowance": {

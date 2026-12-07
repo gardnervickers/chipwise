@@ -483,7 +483,6 @@ async fn setup_settings_round_trip_the_snapshot_origin() {
         }
         expected = planned["setups"].clone();
     }
-    assert_eq!(initial["setups"][1]["origin"]["reference"], "part");
 }
 
 fn readiness(plan: &Value) -> (Value, usize, Vec<Value>) {
