@@ -313,7 +313,9 @@ impl NextPlanner for FinishingPlanner {
                 selection,
             )
         };
-        let waterline = |selection: &Selection| -> Result<PlannedOperation, NextPlanError> {
+        let waterline = |selection: &Selection,
+                         stepdown: f64|
+         -> Result<PlannedOperation, NextPlanError> {
             let mesh = input.part_mesh().map_err(error)?;
             let part = Bvh::new(mesh).with_simd_candidates(
                 input.contact_backend == chipwise_contact::ContactBackend::Simd,
@@ -321,7 +323,7 @@ impl NextPlanner for FinishingPlanner {
             let pattern = Waterline {
                 part: &part,
                 allowance,
-                stepdown: positive(&STEPDOWN)?,
+                stepdown,
                 detect_flats: true,
                 flat_angle_tolerance: 0.1_f64.to_radians(),
                 stepover: positive(&STEPOVER)?,
@@ -477,7 +479,7 @@ impl NextPlanner for FinishingPlanner {
         } else if kind == FinishKind::Parallel {
             parallel(&selection)?
         } else if kind == FinishKind::Waterline {
-            waterline(&selection)?
+            waterline(&selection, positive(&STEPDOWN)?)?
         } else {
             // Steep first, then the shallow rows, each over its own band
             // of the slopes the selection allows.
@@ -493,7 +495,19 @@ impl NextPlanner for FinishingPlanner {
                 ));
             }
             let (steep, shallow) = slope_bands(&selection, crossover, overlap);
-            let steep = waterline(&steep);
+            // Levels as far apart as the rows' cusp allows on the shallowest
+            // slope of the steep band: there a level spacing s along the
+            // axis leaves the same cusp as rows s / sin(slope) apart. A
+            // stepdown set on the toolpath wins.
+            let stepdown = match wanted(&STEPDOWN)? {
+                Some(stepdown) if stepdown > 0.0 => stepdown,
+                _ => {
+                    let shallowest = steep.slope.map_or(0.0, |(low, _)| low);
+                    let matched = positive(&STEPOVER)? * chipwise_trig::sin(shallowest);
+                    matched.max(positive(&STEPDOWN)?)
+                }
+            };
+            let steep = waterline(&steep, stepdown);
             let shallow = parallel(&shallow);
             match (steep, shallow) {
                 (Ok(steep), Ok(shallow)) => followed_by(steep, shallow),
