@@ -347,9 +347,8 @@ async fn hole_recipe_adds_each_step_and_undoes_as_one() {
     assert_eq!(after, before);
 }
 
-/// Each toolpath offered for a picked Bracket hole carries the machine time
-/// it adds, from a second request that plans each option on a copy of the
-/// job (#91). The first, fast answer carries no times.
+/// Each option offered for a picked Bracket hole can be timed on its own:
+/// the machine time its toolpaths add, planned on a copy of the job (#91).
 #[tokio::test]
 async fn hole_options_carry_the_time_they_add() {
     let job = Job::cube_step(include_bytes!("../../../../cam/samples/bracket.step")).await;
@@ -368,11 +367,11 @@ async fn hole_options_carry_the_time_they_add() {
         .expect("a Bracket Ø6 hole")
         .clone();
     let route = job.path("/proposals");
-    let ask = |times: bool, rev: u64| {
+    let ask = |rev: u64| {
         json_request(
             "POST",
             &route,
-            json!({"setup": setup, "feature": hole["id"], "times": times}),
+            json!({"setup": setup, "feature": hole["id"]}),
             Some(rev),
             StatusCode::OK,
         )
@@ -380,11 +379,7 @@ async fn hole_options_carry_the_time_they_add() {
     // Switch off the default toolpaths that already cut the hole, so the
     // options have material to cut.
     let mut rev = 1;
-    for existing in ask(false, rev).await["existing"]
-        .as_array()
-        .unwrap()
-        .clone()
-    {
+    for existing in ask(rev).await["existing"].as_array().unwrap().clone() {
         let op = existing["op"].as_str().unwrap();
         job.edit(
             "PATCH",
@@ -396,28 +391,27 @@ async fn hole_options_carry_the_time_they_add() {
         rev += 1;
     }
     job.plan(rev).await;
-    let ask = |times: bool| ask(times, rev);
-    let fast = ask(false).await;
-    assert!(
-        fast["proposals"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|proposal| proposal["seconds"].is_null())
-    );
-    let timed = ask(true).await;
-    let proposals = timed["proposals"].as_array().unwrap();
-    for proposal in proposals {
-        if let Some(seconds) = proposal["seconds"].as_f64() {
-            assert!(proposal["available"] == true && seconds > 0.0, "{proposal}");
-        }
-    }
-    let spot_drill = proposals
+    let offered = ask(rev).await;
+    let spot_drill = offered["proposals"]
+        .as_array()
+        .unwrap()
         .iter()
         .find(|proposal| proposal["label"] == "Spot, drill")
         .expect("the spot, drill process");
+    assert!(spot_drill["seconds"].is_null());
+    let timed = json_request(
+        "POST",
+        &job.path("/proposals/time"),
+        json!({"commands": spot_drill["commands"]}),
+        Some(rev),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(timed["busy"], false, "{timed}");
     assert!(
-        spot_drill["seconds"].as_f64().is_some_and(|s| s > 0.0),
-        "{spot_drill}"
+        timed["seconds"].as_f64().is_some_and(|s| s > 0.0),
+        "{timed}"
     );
+    // Timing changed nothing: the job is still at its revision.
+    assert_eq!(job.plan(rev).await["rev"], rev);
 }

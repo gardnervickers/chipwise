@@ -14,6 +14,9 @@ export function optionButton(p, timing = false) {
     ${OPTION_ICON}<span><b>${h(p.label)}${p.score >= 100 && !plan ? '<em>SUGGESTED</em>' : ''}</b><small>${h(p.available ? plan ? `${p.commands.length} toolpaths` : p.hint ?? '' : p.why)}</small></span><span class="t num">${h(time)}</span></button>`;
 }
 
+// The options listed first, and timed: plans and the planner's suggestions.
+export const suggestedOption = (o) => o.available && (o.provider === 'plan' || o.score > 0);
+
 // The settings pane for a selection made on the part with nothing open:
 // what is picked, which toolpaths already cut it, and the planner's
 // suggestions for it, best first. Replaces the old pop-out feature card.

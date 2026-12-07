@@ -21,7 +21,7 @@ import { setupSettingsBody } from './contracts/setup.js';
 import { elapsed, planText, publishedPlan, rowText } from './contracts/progress.js';
 import { edgeSnaps, nearestSnap, partSnapsNear, setupSnaps, snapOrigin } from './ui/snaps.js';
 import { Scrubber } from './ui/scrubber.js';
-import { selectionHtml } from './ui/options.js';
+import { selectionHtml, suggestedOption } from './ui/options.js';
 import { STAGES, axisBody, firstUnzeroed, gateStep, routeHtml, routeOf, setupChips, setItemsRenderer, stepCard, zeroBody, zeroOf } from './ui/route.js';
 import { downloads, issuesMenu, postMenu, setSheetUrl } from './ui/menus.js';
 import { Shop } from './ui/shop.js';
@@ -2153,19 +2153,24 @@ function setSelection(setup, ids = []) {
   renderTree();
   renderInspector();
   // The server knows which toolpaths really fit; its answer replaces the local guess.
-  const body = {setup, feature:lead.id, rev:S.job.rev};
-  api.proposals(S.job.jobId, body, sel.abort.signal).then((result) => {
+  const rev = S.job.rev;
+  api.proposals(S.job.jobId, {setup, feature:lead.id, rev}, sel.abort.signal).then(async (result) => {
     if (S.sel !== sel) return;
     sel.options = result.proposals;
     sel.checking = false;
     sel.timing = true;
     renderInspector();
-    // Timing plans each option, so it follows as a second, slower answer.
-    return api.proposals(S.job.jobId, {...body, times:true}, sel.abort.signal);
-  }).then((timed) => {
-    if (S.sel !== sel || !timed) return;
-    const seconds = new Map(timed.proposals.map((p) => [p.id, p.seconds]));
-    sel.options = sel.options.map((p) => ({...p, seconds:seconds.get(p.id)}));
+    // Each suggested option is planned on its own, so its time shows as
+    // soon as it is ready. While the job plans, the option waits its turn.
+    for (const option of sel.options.filter(suggestedOption)) {
+      for (let tries = 0; tries < 60 && S.sel === sel; tries++) {
+        const timed = await api.optionTime(S.job.jobId, {rev, commands:option.commands}, sel.abort.signal);
+        if (!timed.busy) { option.seconds = timed.seconds; break; }
+        await new Promise((done) => setTimeout(done, 1000));
+      }
+      if (S.sel !== sel) return;
+      renderInspector();
+    }
   }).catch(() => {}).finally(() => {
     if (S.sel !== sel) return;
     sel.checking = false;
