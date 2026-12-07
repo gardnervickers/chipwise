@@ -214,7 +214,7 @@ export class Inspector {
         return control.render(f, s, {...o, draft:d?.parts, error:d?.error, ctx:{bounds, live:ctx.live, liveSlot:ctx.liveSlot, readouts:op.readouts, kind}});
       };
     }
-    const fctx = {scope:op.id, manifest, widgets, context:{kind:op.kind}, anglePick:ctx.anglePick?.op === op.id ? ctx.anglePick.key : null};
+    const fctx = {scope:op.id, manifest, widgets, context:{kind:op.kind}, valuePick:ctx.valuePick?.op === op.id ? ctx.valuePick.key : null};
     let out = '';
     const {available, why} = manifest.availability(op.kind);
     if (!available) out += `<div class="sec"><p class="note warn">${h(kind?.name ?? op.kind)} can't be planned here: ${h(why)}</p></div>`;

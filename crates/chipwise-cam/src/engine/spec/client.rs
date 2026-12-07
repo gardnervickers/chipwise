@@ -1,6 +1,8 @@
 //! Static operation inspector metadata from `cam/web-next/operations.js`.
 
-use super::{DefaultValue, Setting, SettingOverride, Tier, join_settings, settings::*};
+use super::{
+    DefaultValue, Setting, SettingOverride, Tier, VisibleWhen, join_settings, settings::*,
+};
 
 const ESSENTIAL: SettingOverride = SettingOverride {
     tier: Some(Tier::Essential),
@@ -415,7 +417,17 @@ pub(super) const PARALLEL: &[(&str, SettingOverride)] = &[
     ("slopeMin", PANEL),
     ("slopeMax", PANEL),
     ("ra", STANDARD),
-    ("cutDirection", STANDARD),
+    // Zig-zag rows cut both ways, so only one-way rows take a direction.
+    (
+        "cutDirection",
+        SettingOverride {
+            visible_when: Some(VisibleWhen::In {
+                key: "linking",
+                values: &["oneWay", "one-way"],
+            }),
+            ..STANDARD
+        },
+    ),
     (
         "linking",
         SettingOverride {
