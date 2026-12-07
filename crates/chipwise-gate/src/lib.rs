@@ -142,8 +142,10 @@ impl GateRun {
 
     /// As [Self::run], planning and linking against the caller's stock
     /// snapshot in place of one built from the case blank. The snapshot must
-    /// already hold the slice's preparation cuts. The posted replay still
-    /// starts from the case blank on its own stock.
+    /// be that blank with the slice's preparation cuts taken, because the
+    /// posted replay still starts from the case blank on its own stock. A
+    /// snapshot that reaches outside the blank is refused; one that differs
+    /// inside it is the caller's error.
     pub fn run_with_stock(slice: &Slice<'_>, stock: &dyn StockView) -> Self {
         Self::run_on(slice, Some(stock))
     }
@@ -234,6 +236,22 @@ impl GateRun {
         let stock = AnalyticStock::new(blank(case.stock), tolerance.total())
             .map_err(|e| failure(Stage::Configure, e))?;
         chain::lookup_dialect(slice.dialect)?;
+        if let Some(planning) = planning {
+            // The posted replay starts from the case blank. A snapshot that
+            // reaches outside it cannot be that blank with cuts taken.
+            let bounds = |view: &dyn StockView| {
+                view.conservative_bounds()
+                    .map_err(|e| failure(Stage::Configure, e))
+            };
+            if let (Some(given), Some(blank)) = (bounds(planning)?, bounds(&stock)?) {
+                let within = blank.expanded(planning.sampling_error() + tolerance.total());
+                if !within.contains_point(given.min) || !within.contains_point(given.max) {
+                    return Err(configure(
+                        "The planning stock reaches outside the case blank",
+                    ));
+                }
+            }
+        }
         let prepared = match planning {
             Some(_) => None,
             None => prepare_planning_stock(slice, &stock, tolerance)?,
