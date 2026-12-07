@@ -441,10 +441,16 @@ impl NextPlanner for Planner {
                 if hole.axis.angle_to(&axis) > 1e-4 {
                     return None;
                 }
+                // A tap's lead cuts partial threads past the full-form length.
+                let lead = if kind == HoleKind::Tapping {
+                    strategy.tap_lead_mm.unwrap_or(thread.pitch_mm)
+                } else {
+                    0.0
+                };
                 RemovalCylinder::new(
                     hole.mouth,
                     axis,
-                    thread.depth_mm,
+                    thread.depth_mm + lead,
                     thread.major_diameter_mm / 2.0,
                 )
             })
@@ -630,16 +636,25 @@ pub(crate) fn breakthroughs(
 }
 
 fn kind(operation: &Operation, tool: &Value) -> Result<HoleKind, String> {
+    let tap_mode = || params::TAP_MODE.decode(operation.overrides.get(params::TAP_MODE.key()));
     Ok(match operation.kind.as_str() {
         "spot" | "spot_drill" => HoleKind::SpotDrill,
-        "tap" | "tapping"
-            if params::TAP_MODE.decode(operation.overrides.get(params::TAP_MODE.key()))
-                == Some("threadMill") =>
-        {
-            HoleKind::ThreadMill
-        }
         "thread" | "thread_mill" => HoleKind::ThreadMill,
-        "tap" | "tapping" => HoleKind::Tapping,
+        // Only rigid tapping is implemented. Other holders never fall back to it.
+        "tap" | "tapping" => match tap_mode() {
+            Some("threadMill") => HoleKind::ThreadMill,
+            Some(mode @ ("floating" | "floating_holder" | "manual")) => {
+                return Err(format!(
+                    "{} is not supported. Choose rigid tapping or thread milling.",
+                    if mode == "manual" {
+                        "Manual tapping"
+                    } else {
+                        "Tapping in a floating holder"
+                    }
+                ));
+            }
+            _ => HoleKind::Tapping,
+        },
         "counterbore" => HoleKind::Counterbore,
         "reaming" => HoleKind::Reaming,
         "bore" => HoleKind::Bore,
@@ -928,11 +943,12 @@ impl Dimensions {
             .and_then(|h| h.drill_tip_through_bottom)
             .filter(|_| drill)
         {
+            // A blind hole has nothing to break through unless one is asked for.
             let extra = if tip_through {
                 tip_length
                     + heights
                         .and_then(|h| h.break_through_depth)
-                        .unwrap_or(breakthrough)
+                        .unwrap_or(if through { breakthrough } else { 0.0 })
             } else {
                 0.0
             };

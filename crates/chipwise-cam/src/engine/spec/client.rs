@@ -402,13 +402,34 @@ pub(super) const DRILL: &[(&str, SettingOverride)] = &[
 pub(super) const PECK_DRILL: &[(&str, SettingOverride)] =
     &[("depth", ESSENTIAL), ("dwell", STANDARD)];
 
-pub(super) const SPOT: &[(&str, SettingOverride)] = &[("depth", ESSENTIAL), ("peck", STANDARD)];
+pub(super) const SPOT: &[(&str, SettingOverride)] = &[
+    ("depth", ESSENTIAL),
+    ("peck", STANDARD),
+    (
+        "cycle",
+        SettingOverride {
+            choices: Some(PLUNGE_CYCLES),
+            ..ESSENTIAL
+        },
+    ),
+];
 
-// The complete set covers the tap inspector when a thread-mill alternative exists.
+// The complete set covers the tap inspector when a thread-mill alternative
+// exists. Thread-mill passes show only once the mode is thread milling.
+const THREAD_MILLING: SettingOverride = SettingOverride {
+    visible_when: Some(super::VisibleWhen::Equals {
+        key: TAP_MODE.client,
+        value: "threadMill",
+    }),
+    ..STANDARD
+};
 pub(super) const TAP: &[(&str, SettingOverride)] = &[
     ("thread", ESSENTIAL),
     ("depth", ESSENTIAL),
     ("pitch", STANDARD),
+    ("threadDirection", THREAD_MILLING),
+    ("radialPasses", THREAD_MILLING),
+    ("springPasses", THREAD_MILLING),
 ];
 
 pub(super) const THREAD_MILL: &[(&str, SettingOverride)] = &[
@@ -440,6 +461,13 @@ pub(super) const REAMING: &[(&str, SettingOverride)] = &[
             ..STANDARD
         },
     ),
-    ("cycle", STANDARD),
+    (
+        "cycle",
+        SettingOverride {
+            choices: Some(REAM_CYCLES),
+            default: Some(DefaultValue::Text("G85")),
+            ..STANDARD
+        },
+    ),
     ("dwell", STANDARD),
 ];

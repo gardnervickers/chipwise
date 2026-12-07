@@ -336,6 +336,8 @@ pub struct SettingOverride {
     pub tier: Option<Tier>,
     pub choices: Option<&'static [SettingChoice]>,
     pub default: Option<DefaultValue>,
+    /// Shows the field only when this holds, for this kind alone.
+    pub visible_when: Option<VisibleWhen>,
 }
 
 impl SettingOverride {
@@ -344,6 +346,7 @@ impl SettingOverride {
         tier: None,
         choices: None,
         default: None,
+        visible_when: None,
     };
 }
 
