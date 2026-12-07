@@ -305,6 +305,10 @@ details>.fields,details>.stack{margin-top:10px}
 .hrow .num{font-family:var(--f-num);font-size:14px}
 .hrow small{grid-column:2 / 4;color:var(--ink-2);font-size:12px}
 .hrow>.fields{margin-top:10px;align-items:end}
+.fld .pickrow{display:flex;gap:6px}
+.fld .pickrow .box{flex:1;min-width:0}
+.fld .btn.pick{width:36px;height:32px;padding:0;flex:none;display:flex;align-items:center;justify-content:center}
+.fld .btn.pick.on{background:var(--cyan);color:#081528}
 .hrow .btn.pick{width:40px;height:32px;padding:0;display:flex;align-items:center;justify-content:center;color:var(--hc);border-color:color-mix(in srgb,var(--hc) 60%,transparent)}
 .hrow .btn.pick.on{background:var(--hc);color:#081528}
 .cmp label.check{display:flex;gap:8px;align-items:center;font-size:13px;margin:6px 0}
@@ -327,6 +331,9 @@ details>.fields,details>.stack{margin-top:10px}
 #motion{display:inline-flex;align-items:baseline;gap:8px;white-space:nowrap;color:var(--ink-2);font-size:12px;flex:none}
 #motion i{width:8px;height:8px;border-radius:50%;align-self:center;background:var(--mc,var(--scribe))}
 #motion b{font-weight:500;color:var(--ink);min-width:5.5em}
+#motion #feed{color:var(--ink)}
+#fprog{color:var(--ink-2);opacity:.7}
+#fprog:empty{display:none}
 #feed{min-width:7.5em;text-align:right}
 #rpm{min-width:5.5em;text-align:right}
 #track{position:relative;height:50px;cursor:ew-resize;touch-action:none}

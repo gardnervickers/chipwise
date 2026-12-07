@@ -284,7 +284,7 @@ pub(super) const CHAMFER: TargetSpec = TargetSpec {
 };
 
 // Native kind names that planner code compares against.
-pub(crate) const FACING: &str = "facing";
+pub const FACING: &str = "facing";
 pub const ROUGHING: &str = "roughing";
 pub const FLAT_FINISH: &str = "flat_finish";
 pub const WALL_FINISH: &str = "wall_finish";

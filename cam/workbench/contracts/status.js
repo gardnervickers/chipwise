@@ -85,6 +85,12 @@ export function collisions(doc, clock) {
 }
 
 // The first collision playback reaches going from t0 to t1, if any.
-export function stopBetween(stops, t0, t1) {
-  return stops.find((stop) => stop.t != null && stop.t > t0 + 1e-9 && stop.t <= t1) ?? null;
+export function stopBetween(stops, t0, t1, pausedAt = null) {
+  const start = pausedAt?.t === t0 ? stops.indexOf(pausedAt) + 1 : 0;
+  for (let i = start; i < stops.length; i++) {
+    const stop = stops[i];
+    if (stop.t == null || stop.t > t1) break;
+    if (stop.t >= t0) return stop;
+  }
+  return null;
 }

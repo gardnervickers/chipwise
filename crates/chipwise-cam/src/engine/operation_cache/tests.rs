@@ -355,33 +355,50 @@ fn failed_commits_leave_the_last_good_stock_for_the_suffix() {
     let mut cache = Planner::default();
     let control = test.plan_final(&mut cache, &edited);
     test.assert_calls(&[first, third]);
-    for (fault, diagnostic) in [
-        (
-            "test_unknown_tool",
-            "Tool missing is outside the effective catalog",
-        ),
-        ("test_collision", "Cutter collided with remaining stock"),
-    ] {
+    for fault in ["test_unknown_tool", "test_collision"] {
         let mut edited = edited.clone();
         let op = operation(&mut edited, second);
         op.enabled = true;
         op.overrides.insert(fault.into(), json!(true));
-        let refused = test.plan_final(&mut cache, &edited);
+        let plan = test.plan_final(&mut cache, &edited);
         test.assert_calls(&[second]);
-        let outcome = refused
+        let outcome = plan
             .operation_outcomes
             .iter()
             .find(|outcome| outcome["id"] == second)
             .unwrap();
-        assert_eq!(outcome["status"], "refused");
-        let reason = outcome["reason"].as_str().unwrap();
-        assert!(reason.contains(diagnostic), "{reason}");
-        assert!(
-            reason.contains("Later operations use the last good stock"),
-            "{reason}"
-        );
-        assert_eq!(control.programs[0].toolpaths, refused.programs[0].toolpaths);
-        let stock = refused.committed_stock().unwrap();
+        if fault == "test_collision" {
+            test.assert_paths(&plan, &[first, second, third]);
+            assert_eq!(outcome["status"], "planned");
+            let error = &outcome["errors"][0];
+            assert_eq!(error["at"]["frame"], "setup");
+            assert_eq!(error["motionKind"], "rapid");
+            assert_eq!(error["span"], 0);
+            assert_eq!(error["item"], 0);
+            assert!((0.0..1.0).contains(&error["moveFraction"].as_f64().unwrap()));
+            assert_eq!(error["text"], "Cutter collided with remaining stock.");
+            assert!(!plan.export.eligible);
+            assert!(
+                plan.readiness["blockers"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|b| b["kind"] == "collision" && b["target"]["op"] == second)
+            );
+        } else {
+            test.assert_paths(&plan, &[first, third]);
+            assert_eq!(outcome["status"], "refused");
+            let reason = outcome["reason"].as_str().unwrap();
+            assert!(
+                reason.contains("Tool missing is outside the effective catalog"),
+                "{reason}"
+            );
+            assert!(
+                reason.contains("Later operations use the last good stock"),
+                "{reason}"
+            );
+        }
+        let stock = plan.committed_stock().unwrap();
         assert_eq!(
             control.committed_stock().unwrap().remaining_mm3(),
             stock.remaining_mm3()
@@ -423,14 +440,13 @@ fn sweeps_are_only_built_on_demand_and_a_last_path_edit_reuses_the_prefix() {
 
     let final_plan = test.plan_final(&mut cache, &job);
     test.assert_calls(&[]);
-    test.assert_paths(&final_plan, &[first]);
+    test.assert_paths(&final_plan, &[first, third]);
     assert_eq!(cache.operations.commits.len(), 2);
     assert_eq!(final_plan.committed_stock().unwrap().history().len(), 1);
     assert!(
-        final_plan
-            .operation_outcomes
-            .iter()
-            .any(|outcome| { outcome["id"] == third && outcome["status"] == "refused" })
+        final_plan.operation_outcomes.iter().any(|outcome| {
+            outcome["id"] == third && outcome.collision_errors().next().is_some()
+        })
     );
 }
 

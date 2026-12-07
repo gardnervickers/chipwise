@@ -10,7 +10,7 @@ import { firstChanged, pathPrint, planningIsNews } from './contracts/replan.js';
 import { collisions, pill, rechecking, stopBetween, subscribe } from './contracts/status.js';
 import { jobControlsHtml, jobSummary, summaryHtml } from './ui/jobsum.js';
 import { accepts, aimAt, changeKind, kindChoice, withoutCarriedTargets, cutsFeature, featurePlans, machineFeature, machinedBy, withTarget, withoutTarget } from './contracts/proposals.js';
-import { Ladder, RUNG_WORDS } from './contracts/ladder.js';
+import { Ladder, RUNG_WORDS, edgeAngle, faceSlope } from './contracts/ladder.js';
 import { Viewport } from './view/viewport.js';
 import { Tree } from './ui/tree.js';
 import { Inspector, featureLabel } from './ui/inspector.js';
@@ -35,7 +35,7 @@ const STORE = 'chipwise.workbench.job';
 const S = {
   manifest:null, jobId:null, job:null, doc:null,
   features:new Map(), sims:new Map(), volumes:new Map(),
-  timeline:new Timeline(), t:0, playing:false,
+  timeline:new Timeline(), t:0, playing:false, pausedAt:null,
   selected:null, current:null, hover:null, card:null,
   sceneKey:null, planKey:null, controller:null,
   phase:null, offline:null, post:{}, firstPlan:true,
@@ -559,6 +559,7 @@ function rebuildTimeline() {
 function seek(t, keep = false, follow = true) {
   const tl = S.timeline;
   S.t = Math.max(0, Math.min(keep ? tl.total : tl.limit, t));
+  if (S.pausedAt?.t !== S.t) S.pausedAt = null;
   const at = tl.at(S.t);
   const previous = S.current;
   if (at) {
@@ -605,7 +606,7 @@ function togglePlay() {
   const tl = S.timeline;
   if (!tl.total) return;
   S.firstPlan = false;
-  if (!S.playing && S.t >= tl.total-1e-6) seek(0);
+  if (!S.playing && S.t >= tl.total-1e-6 && !stopBetween(collisionStops(), S.t, tl.total, S.pausedAt)) seek(0);
   S.playing = !S.playing;
   viewport.undive();
   seek(S.t, S.t > tl.limit);
@@ -625,7 +626,7 @@ viewport.addEventListener('tick', ({detail:{dt}}) => {
   if (S.timeline.fence != null) t = Math.min(t, S.timeline.limit);
   else if (t >= S.timeline.total) { t = S.timeline.total; S.playing = false; }
   // Playback stops at each danger, on the move that makes it.
-  const stop = stopBetween(collisionStops(), S.t, t);
+  const stop = stopBetween(collisionStops(), S.t, t, S.pausedAt);
   if (stop) { S.playing = false; showCollision(stop); return; }
   seek(t);
 });
@@ -659,7 +660,10 @@ function renderErrors() {
 function showCollision(stop) {
   S.hotError = stop.key;
   if (stop.setup && stop.setup !== viewport.active) viewport.activate(stop.setup, true);
-  if (stop.t != null) seek(stop.t, false, false);
+  if (stop.t != null) {
+    seek(stop.t, false, false);
+    S.pausedAt = stop;
+  }
   if (S.selected !== stop.op) { S.selected = stop.op; renderTree(); }
   renderInspector();
   renderErrors();
@@ -672,6 +676,7 @@ function select(id) {
   S.sel?.abort.abort();
   S.sel = null;
   if (S.live?.op !== id) S.live = null;
+  if (S.valuePick?.op !== id) S.valuePick = null;
   S.selected = id;
   const op = S.doc.ops.get(id);
   const home = op ? S.doc.opSetup.get(id) : /^(setup|fixture):/.test(id ?? '') ? id.split(':')[1] : null;
@@ -1022,7 +1027,7 @@ function renderPane() {
   const op = S.doc.ops.get(S.selected);
   const ctx = {manifest:S.manifest, job:S.job, items:S.items, features:S.features.get(S.doc.opSetup.get(S.selected) ?? viewport.active),
     focus:S.focus, live:S.live?.op === S.selected ? S.live.key : null, liveSlot:S.live?.op === S.selected ? S.live.slot : null,
-    grow:op && growOffer(op), orientPick:S.orientPick, geo:geoOf(S.doc.opSetup.get(S.selected) ?? viewport.active)};
+    grow:op && growOffer(op), orientPick:S.orientPick, valuePick:S.valuePick, geo:geoOf(S.doc.opSetup.get(S.selected) ?? viewport.active)};
   if (op) return inspector.showOp(ctx, withPending(op));
   const entity = findEntity(S.doc, S.selected);
   if (entity) inspector.showEntity(ctx, entity);
@@ -1125,6 +1130,37 @@ function pickOrientation(opId, aim) {
   if (!body) return;
   S.orientPick = null;
   orient(opId, body, 'Set the tool direction');
+}
+
+// The part edge nearest the cursor, its points in the setup frame.
+function edgeAtCursor(detail) {
+  const ladder = ladderOf(viewport.active);
+  if (!ladder) return null;
+  const r = viewport.canvas.getBoundingClientRect();
+  return ladder.nearestEdge((p) => viewport.project(p), detail.x - r.left, detail.y - r.top, null, 12);
+}
+
+// A value read off the part: an angle from a picked edge (an upright edge
+// gives none), or a slope from a picked face.
+function pickValue({op:opId, key, pick}, detail) {
+  let value;
+  if (pick === 'edgeAngle') {
+    const edge = edgeAtCursor(detail);
+    if (!edge) return;
+    value = edgeAngle(edge.points);
+    if (value == null) { toast('That edge runs straight up the part. Pick one that runs across it.', true); return; }
+  } else {
+    const hit = viewport.pick(detail.x, detail.y);
+    if (!hit) return;
+    value = faceSlope(hit.normal.toArray());
+  }
+  S.valuePick = null;
+  viewport.setLines();
+  viewport.setHighlight(selectionFaces());
+  const op = S.doc.ops.get(opId);
+  const field = op && S.manifest.fields(op.kind).find((f) => f.key === key);
+  enqueue(`Change ${field?.label ?? key}`, (id) => api.editOp(id, opId, {params:{[key]:value}}));
+  renderInspector();
 }
 
 // Checks a tool direction against the machine's reach, then keeps it. A
@@ -1624,6 +1660,12 @@ function action(target, name, data) {
   if (target.type === 'setup') return setupAction(target.entity.record, name, data);
   if (target.type !== 'toolpath') return;
   const op = target.op;
+  if (name === 'value-pick') {
+    S.valuePick = data.key ? {op:op.id, key:data.key, pick:data.pick} : null;
+    if (!S.valuePick) { viewport.setLines(); viewport.setHighlight(selectionFaces()); }
+    renderInspector();
+    return;
+  }
   if (name === 'live-field') {
     S.live = data.key ? {op:op.id, key:data.key, ...(data.slot ? {slot:data.slot} : {})} : null;
     S.heightGhost = null;
@@ -1879,6 +1921,21 @@ function hover(detail) {
     if (S.hover) { S.hover = null; viewport.setHighlight(selectionFaces()); viewport.setLines(); lightChips([]); viewport.canvas.style.cursor = 'grab'; }
     return;
   }
+  // Picking a value off the part: the edge or face it would come from
+  // lights up.
+  if (S.valuePick && S.stage !== 'setup') {
+    $('#lens').hidden = true;
+    S.hover = null;
+    if (S.valuePick.pick === 'edgeAngle') {
+      const edge = edgeAtCursor(detail);
+      viewport.setLines(edge ? [edge.points] : []);
+    } else {
+      const face = viewport.pick(detail.x, detail.y)?.face;
+      viewport.setHighlight(selectionFaces(), face != null ? [face] : []);
+    }
+    viewport.canvas.style.cursor = 'crosshair';
+    return;
+  }
   // Picking a rotary axis: any face or edge will do, so no feature tags.
   if (S.axisPick && S.stage === 'setup' || S.orientPick && S.stage !== 'setup') { $('#lens').hidden = true; S.hover = null; viewport.canvas.style.cursor = 'crosshair'; return; }
   if (zeroPicking()) { zeroHover(detail); return; }
@@ -1926,6 +1983,7 @@ viewport.addEventListener('click', ({detail}) => {
 });
 
 function click(detail) {
+  if (S.valuePick && S.stage !== 'setup') { pickValue(S.valuePick, detail); return; }
   if (S.axisPick && S.stage === 'setup') { pickAxis(S.axisPick, aimAtCursor(detail)); return; }
   if (S.orientPick && S.stage !== 'setup') { pickOrientation(S.orientPick, aimAtCursor(detail)); return; }
   if (zeroPicking()) { pickZero(detail); return; }
@@ -2199,6 +2257,7 @@ window.addEventListener('keydown', (e) => {
   if (S.stage !== 'setup' && /^[1-9]$/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey && inspector.openStepAt(e.key - 1)) return;
   if (e.key === 'Escape' && S.axisPick) { S.axisPick = null; renderInspector(); return; }
   if (e.key === 'Escape' && S.orientPick) { S.orientPick = null; renderInspector(); return; }
+  if (e.key === 'Escape' && S.valuePick) { S.valuePick = null; viewport.setLines(); viewport.setHighlight(selectionFaces()); renderInspector(); return; }
   if (e.key === 'Escape' && S.zeroPick) { S.zeroPick = null; S.snapHot = null; $('#lens').hidden = true; renderInspector(); return; }
   if (e.key === 'Escape' && S.stage === 'setup' && S.step && $('#menu').hidden) { S.step = null; renderTree(); renderInspector(); return; }
   if (e.key === 'Escape') {

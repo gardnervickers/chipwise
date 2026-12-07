@@ -8,7 +8,7 @@ use super::{
     next_slot, next_surface, next_swarf, next_wall, rest, rotary_finish, rotary_rough, trace,
     wrapped_pocket, wrapped_trace,
 };
-use crate::chain::{PlanInput, plan_roughing};
+use crate::chain::PlanInput;
 
 pub mod adaptive;
 mod capabilities;
@@ -356,6 +356,7 @@ pub type CustomChain =
 #[derive(Clone, Copy)]
 pub enum Chain {
     Standard,
+    Roughing,
     Finishing,
     Custom(CustomChain),
 }
@@ -655,7 +656,7 @@ static SPECS: &[StrategySpec] = &[
         ],
         inspector_fields: client::ROUGHING_FIELDS,
         overrides: client::ROUGHING,
-        chain: Chain::Custom(plan_roughing),
+        chain: Chain::Roughing,
         coolant: CoolantLookup::ParamsFirst,
         targets: targets::ROUGHING_TARGETS,
         cutting: cutting::ROUGHING,
@@ -689,8 +690,8 @@ static SPECS: &[StrategySpec] = &[
     },
     StrategySpec {
         client_kinds: client_aliases!("parallel" => ClientDisplay::named("Parallel finish"), "finish_3d"),
-        inspector_fields: client::FINISH_3D_FIELDS,
-        overrides: client::FINISH_3D,
+        inspector_fields: client::PARALLEL_FIELDS,
+        overrides: client::PARALLEL,
         chain: Chain::Finishing,
         targets: targets::SURFACE,
         cutting: cutting::PARALLEL,
@@ -703,7 +704,7 @@ static SPECS: &[StrategySpec] = &[
                 &[&STAY_DOWN],
                 COMMON_CUT,
                 TOOL_PLUNGE,
-                &[&STEPOVER],
+                &[&STEPOVER, &PASS_ANGLE, &LINKING],
                 FINISH_SELECTION,
                 CLEARANCE_LAST
             ),
@@ -1044,7 +1045,7 @@ static SPECS: &[StrategySpec] = &[
         client_kinds: client_aliases!("slot"),
         inspector_fields: client::SLOT_FIELDS,
         overrides: client::SLOT,
-        chain: Chain::Custom(plan_roughing),
+        chain: Chain::Roughing,
         seeds_rolling_stock: true,
         coolant: CoolantLookup::Calculated,
         targets: targets::SLOT_TARGETS,

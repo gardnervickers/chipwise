@@ -21,6 +21,8 @@ pub(super) struct Schedule {
     tail: Option<(PathPoint, PreparedSource)>,
     /// Running chord id for motion offered to the judge.
     chord: u32,
+    /// Feed for level travel in air, when it is not the cutting feed.
+    pub(super) travel_feed: Option<f64>,
 }
 
 impl Schedule {
@@ -35,6 +37,7 @@ impl Schedule {
             gaps: Vec::new(),
             tail: None,
             chord: 0,
+            travel_feed: None,
         }
     }
 
@@ -278,7 +281,13 @@ impl Schedule {
             MoveKind::Link if uses_entry_feed(from, to) => {
                 (Kind::Plunge, entry_feed, PreparedIntent::Travel)
             }
-            MoveKind::Link => (Kind::Link, cut_feed, PreparedIntent::Travel),
+            // Travel through cleared space runs at the machine's top feed
+            // when the planner knows it.
+            MoveKind::Link => (
+                Kind::Link,
+                self.travel_feed.map_or(cut_feed, Feed::PerMinute),
+                PreparedIntent::Travel,
+            ),
             MoveKind::Cut | MoveKind::WallContour => (Kind::Cut, cut_feed, PreparedIntent::Remove),
             MoveKind::Lead => (Kind::Lead, cut_feed, PreparedIntent::Remove),
             MoveKind::Plunge => (Kind::Plunge, entry_feed, PreparedIntent::Remove),

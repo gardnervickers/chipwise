@@ -182,8 +182,12 @@ test('collisions land on the job clock and playback stops at the first one it re
   const list = collisions(doc, clock);
   assert.deepEqual(list.map((c) => [c.op, c.index, c.t, c.setup]), [['a', 0, 14, 's1'], ['a', 1, 20, 's1'], ['c', 0, null, 's2']]);
   assert.equal(stopBetween(list, 12, 15).index, 0);
-  assert.equal(stopBetween(list, 14, 15), null, 'resuming from a stop goes on past it');
+  assert.equal(stopBetween(list, 14, 15, list[0]), null, 'resuming from a stop goes on past it');
   assert.equal(stopBetween(list, 0, 13), null);
+  const coincident = [{t:0}, {t:0}, {t:1}];
+  assert.equal(stopBetween(coincident, 0, 2), coincident[0]);
+  assert.equal(stopBetween(coincident, 0, 2, coincident[0]), coincident[1]);
+  assert.equal(stopBetween(coincident, 0, 2, coincident[1]), coincident[2]);
   const job = {setups:[{id:'s1', ops:[{id:'a', name:'Rough', errors:[{text:'Hit', at:{xyz:[1, 2, 3]}}]}]}]};
   assert.deepEqual(issues(job).map((i) => [i.severity, i.text, i.at.setup]), [['blocks-post', 'Rough: Hit', 's1']]);
 });
