@@ -359,8 +359,11 @@ impl NextPlanner for FinishingPlanner {
             } else {
                 0.0
             });
+            // Certify each pass against the stock the earlier passes left,
+            // so an entry feeds down only through material still there
+            // rather than spiralling through what the last pass removed.
             let mut options = LinkOptions {
-                stock_linking: StockLinking::Incoming,
+                stock_linking: StockLinking::Rolling,
                 full_retract_between_pieces: direction != CuttingDirection::Zigzag,
                 ..LinkOptions::default()
             };
