@@ -1376,6 +1376,24 @@ pub struct OperationReport {
     pub profiles_contour: bool,
 }
 
+/// The steepest slope, in degrees from flat, at which an operation of this
+/// native kind finishes the faces it targets to their allowance; stock left
+/// beyond it there is a skipped finish. None for a kind that does not
+/// finish its faces. Rows laid down the tool axis cannot finish an upright
+/// wall; waterline levels and swarf flanks can.
+pub fn finished_slope_reach_deg(native_kind: &str) -> Option<f64> {
+    match FinishClass::for_native_kind(native_kind) {
+        FinishClass::Surface | FinishClass::LimitedSelection => Some(
+            if [targets::WATERLINE_FINISH, targets::SWARF_FINISH].contains(&native_kind) {
+                90.0
+            } else {
+                80.0
+            },
+        ),
+        FinishClass::None | FinishClass::Rest => None,
+    }
+}
+
 /// Classify the final client kind, including a draft edit's choice. Some
 /// historical client aliases use different depth or grip-limit conventions.
 pub fn operation_report(kind: &str) -> OperationReport {
