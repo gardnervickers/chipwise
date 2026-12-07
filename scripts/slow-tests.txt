@@ -13,6 +13,7 @@ chipwise-cam-server manifold_paths_survive_restart_and_corruption_is_a_miss  # 3
 chipwise-cam default_sample_facing_leaves_a_cutting_skin_for_the_flat_finish  # 242
 chipwise-cam-server manifold_bottom_pocket_targets  # 240
 chipwise-cam-server manifold_smoke_wb1_recovery_keeps_the_colliding_path_and_cuts_shallow_pocket  # 240
+chipwise-cam-server mold_wavefront_graze_job_plans_and_replays_without_dangers  # 230 (NixOS box, release, 4 jobs)
 chipwise-cam-server default_sample_jobs_generate_every_enabled_operation  # 227
 chipwise-cam manifold_bottom_facing_plans_after_the_top_contour  # 196
 chipwise-camcheck fast_reports_prove_every_reference_and_mutation  # 183
