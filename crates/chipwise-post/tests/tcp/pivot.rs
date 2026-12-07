@@ -144,6 +144,39 @@ fn a_profile_without_tcp_posts_with_pivot_math_only() {
     assert!(super::tcp::pivot_for(pivot.as_ref(), &job.machine).is_none());
 }
 
+/// A controller whose TCP switch is another tool-length word, such as
+/// Haas's G234, posts with that word and reads back; G43.4 alone is not
+/// assumed. A profile without a plain-angle word refuses ISO TCP.
+#[test]
+fn the_profile_names_the_iso_tcp_word() {
+    let with_codes = |on: &[&str]| {
+        let mut record = chipwise_kinematics::profiles::named("xyza-table")
+            .unwrap()
+            .machine()
+            .clone();
+        record.tcp = Some(chipwise_tools::TcpCodes {
+            on: on.iter().map(|word| word.to_string()).collect(),
+            off: vec!["G49".into()],
+        });
+        let mut job = quarter_turn();
+        job.machine = MachineModel::from_machine(&record).unwrap();
+        job
+    };
+    let options = Options::default();
+    let haas = with_codes(&["G234"]).post("iso-tcp", &options);
+    assert!(haas.text.lines().any(|line| line.starts_with("G234 H7")), "{}", haas.text);
+    assert!(!haas.text.contains("G43.4") && haas.text.contains("G49"));
+    let fanuc = with_codes(&["G43.4", "G43.5"]).post("iso-tcp", &options);
+    assert!(fanuc.text.lines().any(|line| line.starts_with("G43.4 H7")));
+    let error = super::tcp::post(
+        &with_codes(&["G43.5"]).request(),
+        super::tcp::lookup("iso-tcp").unwrap().as_ref(),
+        &options,
+    )
+    .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Input, "{error}");
+}
+
 #[test]
 fn rapids_turn_in_few_blocks_and_arcs_keep_their_plane_only_at_zero() {
     let arc = |angle: f64| TcpMove {

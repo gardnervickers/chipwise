@@ -260,22 +260,25 @@ impl Dialect for Iso {
         if options.tcp_on_m.is_some() || options.tcp_off_m.is_some() {
             return Err("ISO TCP expects G-code switches".into());
         }
-        let (on, word) = match options.orientation {
-            Orientation::Angles => (434, "G43.4"),
-            Orientation::Vector => (435, "G43.5"),
+        // The profile names the tool-length word that engages TCP: G43.4
+        // or another controller's, such as G234. G43.5 is the vector form.
+        if !machine.has_tcp() {
+            return Err("This machine profile declares no TCP. Use the ISO pivot post".into());
+        }
+        let (on, off) = machine.tcp().block_codes()?;
+        let on = match options.orientation {
+            Orientation::Angles => on.into_iter().find(|&code| code != 435),
+            Orientation::Vector => on.into_iter().find(|&code| code == 435),
         };
-        if !machine
-            .tcp()
-            .on
-            .iter()
-            .any(|code| code.eq_ignore_ascii_case(word))
-            || !machine
-                .tcp()
-                .off
-                .iter()
-                .any(|code| code.eq_ignore_ascii_case("G49"))
-        {
+        let Some(on) = on else {
+            let word = match options.orientation {
+                Orientation::Angles => "a TCP word such as G43.4 or G234",
+                Orientation::Vector => "G43.5",
+            };
             return Err(format!("Profile must declare {word} and G49 for ISO TCP"));
+        };
+        if !off.contains(&490) {
+            return Err("Profile must declare G49 to cancel ISO TCP".into());
         }
         Ok(Switch::LengthG { on, off: 490 })
     }
