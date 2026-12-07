@@ -28,8 +28,9 @@ use crate::finish_selection::{AvoidSpec, BoundarySource, BoundarySpec, height_ra
 
 use super::spec::params::{
     AVOID, BOUNDARY, CONTAINMENT, CUT_DIRECTION, FEED, FINISH_OPERATION_KIND, FLOOR_Z, HEIGHT,
-    LINKING, MAX_CUSP_HEIGHT, PASS_ANGLE, PATTERN, PLUNGE, Param, SCALLOP_SEEDS, SCALLOP_SPIRAL,
-    SLOPE_MAX, SLOPE_MIN, SPINDLE_RPM, SPLINE_STAY_DOWN, STEPDOWN, STEPOVER, STOCK_TO_LEAVE,
+    LINKING, MAX_CUSP_HEIGHT, PASS_ANGLE, PATTERN, PLUNGE, Param, RAMP, SCALLOP_SEEDS,
+    SCALLOP_SPIRAL, SLOPE_MAX, SLOPE_MIN, SPINDLE_RPM, SPLINE_STAY_DOWN, STEPDOWN, STEPOVER,
+    STOCK_TO_LEAVE,
 };
 use super::{
     NextPlanError, NextPlanInput, NextPlanner, OperationExecution, PlanChain, PlannedOperation,
@@ -99,6 +100,19 @@ impl NextPlanner for FinishingPlanner {
         let feed = positive(&FEED)?;
         let plunge = positive(&PLUNGE)?;
         let rpm = positive(&SPINDLE_RPM)?;
+        // A ramp feed set on the toolpath wins; otherwise entries at the
+        // linker's 3° take the slot-based ramp feed.
+        let ramp = match wanted(&RAMP)?.filter(|&value| value > 0.0) {
+            Some(ramp) => ramp,
+            None => super::ramp_feed::entry_ramp_feed(
+                cut,
+                Some(rpm),
+                plunge,
+                feed,
+                input.machine.max_feed_mm_min,
+                3.0,
+            ),
+        };
         let allowance = wanted(&STOCK_TO_LEAVE)?
             .or_else(|| STOCK_TO_LEAVE.decode(STOCK_TO_LEAVE.get(geometry)))
             .unwrap_or(0.0);
@@ -142,7 +156,7 @@ impl NextPlanner for FinishingPlanner {
             cut: feed,
             lead: feed,
             plunge,
-            ramp: plunge,
+            ramp,
             link: feed,
             retract: feed,
             rapid: None,

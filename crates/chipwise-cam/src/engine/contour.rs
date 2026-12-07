@@ -276,8 +276,9 @@ impl NextPlanner for Planner {
         let span = Vec3::from_array(stock.max) - Vec3::from_array(stock.min);
         let ramp_angle = params::ramp_angle_deg(params::RAMP_ANGLE.get(&settings))
             .map_err(invalid)?
-            .unwrap_or(8.0)
-            .to_radians();
+            .unwrap_or(8.0);
+        let ramp_angle_deg = ramp_angle;
+        let ramp_angle = ramp_angle.to_radians();
         links.entry = vec![
             EntryStyle::FromOutsideStock {
                 max_distance: span.length(),
@@ -348,10 +349,25 @@ impl NextPlanner for Planner {
         } else {
             None
         };
+        // Without a ramp feed on the toolpath, entries take the slot-based
+        // ramp feed for the profile's ramp angle.
+        let entry_ramp = |cap: f64| {
+            super::ramp_feed::entry_ramp_feed(
+                calculated,
+                Some(rough_rpm),
+                plunge,
+                cap,
+                input.machine.max_feed_mm_min,
+                ramp_angle_deg,
+            )
+        };
         let from_stock = cutting.map(|cutting| {
             pattern
                 .from_stock(cutting)
-                .with_feeds(finish_feed, ramp.unwrap_or(plunge.min(cutting.slot_feed)))
+                .with_feeds(
+                    finish_feed,
+                    ramp.unwrap_or_else(|| entry_ramp(cutting.rough_feed.max(finish_feed))),
+                )
                 .with_lateral_leads(lateral_leads)
         });
         let strategy = from_stock
@@ -373,7 +389,7 @@ impl NextPlanner for Planner {
                 cut: feed,
                 lead: feed,
                 plunge,
-                ramp: ramp.unwrap_or(plunge),
+                ramp: ramp.unwrap_or_else(|| entry_ramp(feed)),
                 link: feed,
                 retract: feed,
                 rapid: None,

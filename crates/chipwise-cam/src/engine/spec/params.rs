@@ -185,6 +185,9 @@ pub const PILOT_DIAMETER: Param<f64> = Param::new(&settings::PILOT_DIAMETER);
 
 pub const TRACE_DEPTH_FROM: Param<str> = Param::new(&settings::TRACE_DEPTH_FROM);
 pub const TRACE_DEPTH: Param<f64> = Param::new(&settings::TRACE_DEPTH);
+pub const ROTARY_EXTENT: Param<str> = Param::new(&settings::ROTARY_EXTENT);
+pub const BAND_START: Param<f64> = Param::new(&settings::BAND_START);
+pub const BAND_END: Param<f64> = Param::new(&settings::BAND_END);
 pub const FACE_SKIM: Param<f64> = Param::new(&settings::FACE_SKIM);
 pub const FACE_SKIM_FEED: Param<f64> = Param::new(&settings::FACE_SKIM_FEED);
 pub const FACE_RUN_PAST: Param<f64> = Param::new(&settings::FACE_RUN_PAST);
