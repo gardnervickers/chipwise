@@ -3532,6 +3532,10 @@
           "surface_finish_ra",
           "FFFFFF"
         ],
+        "ramp_angle_deg": [
+          "ramp_angle_deg",
+          "FFFFFF"
+        ],
         "rpm": [
           "spindle_rpm",
           "FFFFFF"
@@ -4550,6 +4554,10 @@
           "surface_finish_ra",
           "FFFFFF"
         ],
+        "ramp_angle_deg": [
+          "ramp_angle_deg",
+          "FFFFFF"
+        ],
         "rpm": [
           "spindle_rpm",
           "FFFFFF"
@@ -5342,6 +5350,10 @@
         ],
         "ra": [
           "surface_finish_ra",
+          "FFFFFF"
+        ],
+        "ramp_angle_deg": [
+          "ramp_angle_deg",
           "FFFFFF"
         ],
         "rpm": [

@@ -1328,6 +1328,7 @@
       "stepover",
       "passAngle",
       "linking",
+      "rampAngle",
       "ra",
       "floorZ",
       "cutDirection",
@@ -1626,6 +1627,19 @@
               "one-way"
             ]
           }
+        },
+        {
+          "key": "rampAngle",
+          "native": "ramp_angle_deg",
+          "label": "Ramp angle",
+          "unit": "°",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": 10.0,
+          "tier": "standard",
+          "editable": true,
+          "family": "leads"
         },
         {
           "key": "toolId",
@@ -2076,6 +2090,7 @@
       "toolId",
       "plunge",
       "stepdown",
+      "rampAngle",
       "ra",
       "floorZ",
       "cutDirection",
@@ -2345,6 +2360,19 @@
           "tier": "standard",
           "editable": true,
           "family": "cut"
+        },
+        {
+          "key": "rampAngle",
+          "native": "ramp_angle_deg",
+          "label": "Ramp angle",
+          "unit": "°",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": 10.0,
+          "tier": "standard",
+          "editable": true,
+          "family": "leads"
         },
         {
           "key": "toolId",
@@ -3400,6 +3428,7 @@
       "toolId",
       "plunge",
       "stepover",
+      "rampAngle",
       "ra",
       "floorZ",
       "cutDirection",
@@ -3669,6 +3698,19 @@
           "tier": "standard",
           "editable": true,
           "family": "cut"
+        },
+        {
+          "key": "rampAngle",
+          "native": "ramp_angle_deg",
+          "label": "Ramp angle",
+          "unit": "°",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": 10.0,
+          "tier": "standard",
+          "editable": true,
+          "family": "leads"
         },
         {
           "key": "toolId",

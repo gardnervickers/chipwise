@@ -243,3 +243,61 @@ fn surface_scallop_parameter_errors() {
         ],
     );
 }
+
+#[test]
+fn surface_entries_ramp_at_the_finishing_angle_unless_the_toolpath_sets_one() {
+    use chipwise_camcore::link::EntryStyle;
+
+    let ramped = |entry: &[EntryStyle]| -> Vec<f64> {
+        entry
+            .iter()
+            .filter_map(|style| match *style {
+                EntryStyle::Helix { ramp_angle, .. }
+                | EntryStyle::RampAlongPass { ramp_angle }
+                | EntryStyle::RampBeforePass { ramp_angle }
+                | EntryStyle::RampZigzag { ramp_angle }
+                | EntryStyle::RampFollowingPass { ramp_angle } => Some(ramp_angle.to_degrees()),
+                _ => None,
+            })
+            .collect()
+    };
+    for (overrides, angle) in [(json!({}), 10.0), (json!({"ramp_angle_deg": 5.0}), 5.0)] {
+        for library in ["Parallel", "Waterline", "Scallop"] {
+            let mut operation = baseline(library);
+            // Slot data makes the ramp feed depend on the angle: the axial
+            // rate holds at the plunge feed.
+            operation["calculated"]["feed_mm_min"] = json!(5000.);
+            operation["calculated"]["slotting_feed_mm_min"] = json!(3000.);
+            operation["calculated"]["slotting_spindle_rpm"] = json!(1000.);
+            operation["overrides"] = overrides.clone();
+            plan_with_stub(
+                &FinishingPlanner,
+                &json!({"floor_z": -2.}),
+                Some(&json!({"id": "test-tool", "diameter": TOOL_DIAMETER})),
+                &operation,
+                &|input, links| {
+                    let angles = ramped(&links.entry);
+                    assert!(!angles.is_empty(), "{library}");
+                    for entry in angles {
+                        assert!((entry - angle).abs() < 1e-9, "{library}: {entry}");
+                    }
+                    let ramp = 50.0 / chipwise_trig::sin(angle.to_radians());
+                    assert!(
+                        (input.feeds.ramp - ramp).abs() < 1e-9,
+                        "{library}: {}",
+                        input.feeds.ramp
+                    );
+                    Ok(Default::default())
+                },
+            )
+            .unwrap();
+        }
+    }
+    finishing_errors(
+        "Parallel",
+        &[(
+            json!({"overrides": {"ramp_angle_deg": 90}}),
+            "test-op: Ramp angle must be greater than 0 and less than 90 degrees.",
+        )],
+    );
+}

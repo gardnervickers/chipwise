@@ -124,6 +124,38 @@ async fn parallel_finish_rows_run_one_way_or_zig_zag() {
     assert!(shares[1] > 0.3, "zig-zag rows {shares:?}");
 }
 
+#[tokio::test]
+async fn surface_finishes_take_a_ramp_angle_that_defaults_to_ten_degrees() {
+    let manifest = get("/api/manifest").await;
+    let kinds = manifest["toolpathKinds"].as_array().unwrap();
+    for id in ["parallel", "waterline", "scallop"] {
+        let kind = kinds.iter().find(|kind| kind["id"] == id).unwrap();
+        let field = kind["schema"]["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|field| field["key"] == "rampAngle")
+            .unwrap_or_else(|| panic!("{id} offers no ramp angle"));
+        assert_eq!(field["default"], 10.0, "{id}: {field}");
+        assert_ne!(field["tier"], "hidden", "{id}: {field}");
+    }
+
+    let (job, added, id) = cube_parallel(json!({"stepover": 2, "stickout": 25})).await;
+    let edited = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{id}"),
+            json!({"params": {"rampAngle": 5}}),
+            rev(&added),
+        )
+        .await;
+    let snapshot = job.plan(rev(&edited)).await;
+    let op = op_by_id(&snapshot, &id);
+    assert_eq!(op["status"], "generated", "{op}");
+    assert_eq!(op["params"]["rampAngle"]["value"], 5, "{op}");
+    assert_eq!(op["params"]["rampAngle"]["source"], "override", "{op}");
+}
+
 /// The replay's notes that a finish left part of its faces unfinished.
 fn skipped(verification: &Value) -> Vec<&Value> {
     verification["problems"]
