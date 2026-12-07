@@ -19,6 +19,11 @@ use rayon::prelude::*;
 use super::{Region, RegionKind, Simulation, UNCUT, axes, check_canceled, contact_time};
 use crate::part::PartMesh;
 
+/// Replayed curves are chords within 0.01 mm of the true path (the motion
+/// sampler's chord tolerance), so a depth that small cannot be told from
+/// replay error.
+const REPLAY_CHORD_MM: f64 = 0.01;
+
 /// The deepest point where one removed interval overlaps the part.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct SurfaceGouge {
@@ -46,6 +51,7 @@ impl Simulation {
     ) -> Result<(), String> {
         let grid = self.grid;
         let (low, high) = part.bounds();
+        let tolerance = tolerance + REPLAY_CHORD_MM;
         let mut gouges = Vec::new();
         for axis in 0..3 {
             check_canceled(canceled)?;
