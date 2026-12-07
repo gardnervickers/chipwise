@@ -1,6 +1,8 @@
 [crates]
 # Platform-independent transcendental functions for every planning layer.
 chipwise-trig = { rank = 5, tier = "foundation" }
+# The one finding record shared by every check and every host.
+chipwise-finding = { rank = 5, tier = "foundation" }
 chipwise-tools = { rank = 10, tier = "foundation" }
 chipwise-feeds = { rank = 10, tier = "foundation" }
 chipwise-gcode = { rank = 10, tier = "foundation" }
@@ -16,6 +18,8 @@ chipwise-toolpath = { rank = 40, tier = "library" }
 chipwise-contact = { rank = 45, tier = "library" }
 chipwise-kinematics = { rank = 50, tier = "library" }
 chipwise-sim = { rank = 60, tier = "library" }
+# The posted-program replay as the one validator: replay results as findings.
+chipwise-verify = { rank = 65, tier = "library" }
 chipwise-stockview = { rank = 80, tier = "library" }
 chipwise-camcore = { rank = 90, tier = "library" }
 chipwise-post = { rank = 95, tier = "library" }

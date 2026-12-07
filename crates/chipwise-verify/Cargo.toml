@@ -1,0 +1,15 @@
+[package]
+name = "chipwise-verify"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "The posted-program replay as the one validator: typed findings from decoded motion and swept stock"
+
+[dependencies]
+chipwise-finding = { path = "../chipwise-finding" }
+chipwise-gcode = { path = "../chipwise-gcode" }
+chipwise-sim = { path = "../chipwise-sim" }
+
+[dev-dependencies]
+chipwise-kinematics = { path = "../chipwise-kinematics" }
+serde_json.workspace = true

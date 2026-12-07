@@ -145,7 +145,7 @@ function setupStart(setup, index, checked, problems, generated) {
   if (!generated) return 'No toolpaths';
   if (!checked) return 'Awaiting verification';
   // Verification emits this note whenever replay could not transfer the preceding stock.
-  if (problems.some(({text}) => text?.startsWith('This setup starts from its stock box'))) return box;
+  if (problems.some(({code}) => code === 'replay.stock_from_blank')) return box;
   if (problems.some(({text}) => text?.startsWith('Simulation unavailable:'))) return 'Simulation unavailable';
   return `Result of Setup ${index}`;
 }

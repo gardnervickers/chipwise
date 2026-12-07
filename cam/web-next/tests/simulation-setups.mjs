@@ -87,7 +87,7 @@ export async function checkSimulationSetups(context,url) {
       const report = await response.json();
       report.problems.push({id:15,kind:'fixture',severity:'note',setup:'setup-2',op:'op-4',line,title:'Second witness on the same line'},
         {id:16,kind:'fixture',severity:'note',setup:'setup-2',line,title:'Setup witness',t:pocket.problems[1].t-1});
-      if (boxFallback) report.problems.push({id:14,kind:'limit',severity:'note',setup:'setup-2',
+      if (boxFallback) report.problems.push({id:14,kind:'limit',severity:'note',setup:'setup-2',code:'replay.stock_from_blank',
         text:'This setup starts from its stock box because previous setup stock transfer is unavailable.'});
       await route.fulfill({response,json:report});
     });
