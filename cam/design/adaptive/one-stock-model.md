@@ -186,5 +186,11 @@ want of an arrival (before: 44 mm2 on Mold, 241 mm2 on Mold's upper floor
 rest). Plan time under load: about 10% more than the private-grid path on
 Manifold; not yet measured on a quiet machine.
 
-Diagnostics: `CHIPWISE_CAM_PRIVATE_LINKS=1` restores the private-grid
-links; `CHIPWISE_CAM_LINK_DEBUG=1` prints each refusal.
+Diagnostics: `CHIPWISE_CAM_LINK_DEBUG=1` prints each refusal.
+
+Stage 2 and 3 (2026-12-07, #75): each level is limited to the judge's
+stock just before it is planned, read one tolerance above the plane where
+a level at the same depth has already been cut. The uncut report reads the
+same stock. The private grid, its link certificate, the unjudged path with
+its `CHIPWISE_CAM_PRIVATE_LINKS` switch and Classic Adaptive are deleted;
+the adapter holds no record of removed material.
