@@ -125,6 +125,36 @@
     ]
   },
   {
+    "id": "steep_shallow_finish",
+    "display_name": "3D steep and shallow finishing",
+    "editable_params": [
+      "max_stay_down_mm",
+      "spindle_rpm",
+      "feed_mm_min",
+      "stickout_mm",
+      "tool",
+      "plunge_mm_min",
+      "crossover_slope_deg",
+      "slope_overlap_deg",
+      "stepdown_mm",
+      "stepover_mm",
+      "pass_angle_deg",
+      "linking",
+      "ramp_angle_deg",
+      "surface_finish_ra",
+      "floor_z_mm",
+      "cut_direction",
+      "containment",
+      "boundary",
+      "avoid",
+      "height",
+      "slope_from_deg",
+      "slope_to_deg",
+      "clearance_z_mm",
+      "heights"
+    ]
+  },
+  {
     "id": "scallop_finish",
     "display_name": "3D scallop finishing",
     "editable_params": [
