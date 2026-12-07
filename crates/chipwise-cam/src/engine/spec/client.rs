@@ -70,9 +70,13 @@ pub(super) const ROUGHING_FIELDS: &[&Setting] = &[
     &CUT_DIRECTION,
     &LEAVE_WALLS,
     &LEAVE_FLOORS,
+    &CONTAINMENT,
     &TOOL,
 ];
 pub(super) const SLOT_FIELDS: &[&Setting] = &[
+    &SLOT_WIDTH,
+    &SLOT_START_END,
+    &SLOT_FINISH_END,
     &RAMP,
     &STAY_DOWN,
     &STEPDOWN,

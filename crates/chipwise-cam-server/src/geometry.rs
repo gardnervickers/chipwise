@@ -287,11 +287,17 @@ pub(crate) fn features(
             tags.push("outer-wall");
         }
         let name = face_name(face);
-        result.push(json!({
+        let mut row = json!({
             "id":id, "kind":FACE, "name":name, "faces":[id], "z":rounded(centroid[2], 100.),
             "adjacent":values(&part.mesh["face_adjacency"][index]),
             "tags":tags,
-        }));
+        });
+        // Expose only complete B-rep wires. Legacy meshes without wire data
+        // still support single edges through their vertex incidence.
+        if let Ok(chains) = part.face_chains(index) {
+            row["wires"] = json!(chains.into_iter().map(|c| c.edges).collect::<Vec<_>>());
+        }
+        result.push(row);
     }
     for (feature, kind) in machining_features(part) {
         let face_numbers: Vec<usize> = read(&feature["faces"], "recognised feature faces")?;
@@ -393,6 +399,21 @@ pub(crate) fn chamfer_edge_notes(geometry: &Value, op: &Operation, outcome: &Val
         return Vec::new();
     }
     let mut notes = BTreeSet::new();
+    let witnesses = values(&op.readouts["chamferNotes"]);
+    for witness in witnesses {
+        if let (Some(edge), Some(reason)) = (
+            witness["edge"].as_str().filter(|id| !id.is_empty()),
+            witness["message"].as_str(),
+        ) {
+            let status = if matches!(outcome["status"].as_str(), Some("generated" | "planned")) {
+                "limited"
+            } else {
+                "deferred"
+            };
+            notes.insert((format!("edge-{edge}"), status, reason.to_owned()));
+        }
+    }
+    let has_witnesses = !notes.is_empty();
     let mut collect =
         |region: &Value, status: &str, reason: Option<&str>, restricted: &[String]| {
             let selected = region["selected_edge_ids"].as_array();
@@ -403,7 +424,9 @@ pub(crate) fn chamfer_edge_notes(geometry: &Value, op: &Operation, outcome: &Val
                     .filter_map(Value::as_str)
             };
             if matches!(status, "refused" | "noTool" | "skipped" | "uncertain") {
-                if let Some(reason) = reason {
+                if let Some(reason) = reason
+                    && !(has_witnesses && outcome["reason"].as_str() == Some(reason))
+                {
                     for id in selected_ids("edge_ids") {
                         notes.insert((format!("edge-{id}"), "deferred", reason.to_owned()));
                     }
@@ -519,6 +542,25 @@ mod tests {
                 .unwrap()
                 .iter()
                 .all(|m| m["feed"] == 240.0 && m["move"] == "link")
+        );
+    }
+
+    #[test]
+    fn chamfer_witness_stays_on_its_source_edge() {
+        let reason = "Linking: No admissible lead-out leaves this piece.";
+        let op = serde_json::from_value(json!({
+            "kind":"edge_chamfer",
+            "readouts":{"chamferNotes":[{"edge":"15","message":reason}]}
+        }))
+        .unwrap();
+        let notes = chamfer_edge_notes(
+            &json!({"edge_ids":["15","16"]}),
+            &op,
+            &json!({"status":"skipped","reason":reason}),
+        );
+        assert_eq!(
+            notes,
+            vec![json!({"id":"edge-15","status":"deferred","reason":reason})]
         );
     }
 

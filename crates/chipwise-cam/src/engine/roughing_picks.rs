@@ -34,16 +34,19 @@ pub fn picked_scope(input: &NextPlanInput<'_>, region: Option<&Region2>) -> Resu
         && (op.targets.as_ref().is_some_and(|targets| {
             !targets.faces.is_empty()
                 || !targets.edges.is_empty()
+                || !targets.chains.is_empty()
+                || targets.chain_source.is_some()
                 || !targets.features.is_empty()
                 || targets.filter.is_some()
         }) || op.overrides.contains_key(WORKBENCH_TARGETS))
     {
         return Err("Selected roughing targets require a resolved floor footprint.".into());
     }
-    if op
-        .overrides
-        .get(CONTAINMENT.key())
-        .is_some_and(|value| !value.is_null())
+    if region.is_none()
+        && op
+            .overrides
+            .get(CONTAINMENT.key())
+            .is_some_and(|value| !value.is_null())
     {
         return Err(
             "Roughing containment requires selected pocket features or floor faces.".into(),

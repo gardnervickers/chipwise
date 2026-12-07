@@ -313,6 +313,34 @@ pub fn is_thread(kind: &str) -> bool {
     kind == THREAD
 }
 
+/// Chain shapes accepted by geometry selection for this native toolpath kind.
+pub fn chain_kinds(kind: &str) -> &'static [&'static str] {
+    match kind {
+        FACING | ROUGHING | FLAT_FINISH | WALL_FINISH | SLOT | OUTSIDE_PROFILE | TRACE
+        | EDGE_CHAMFER | WRAPPED_TRACE | SWARF_FINISH | PARALLEL_FINISH | WATERLINE_FINISH
+        | "scallop_finish" | "pencil" | "rest" | "rest_rough" | HOLES | THREAD
+        | COUNTERBORE_KIND | SPOT | TAP_KIND | "drilling" | "bore" | "reaming" => {
+            &["open", "closed"]
+        }
+        WRAPPED_POCKET | ROTARY_ROUGH | ROTARY_FINISH => &["closed"],
+        _ => &[],
+    }
+}
+
+/// Methods that consume independent tangent extensions on open guide chains.
+pub fn chain_extensions(kind: &str) -> bool {
+    matches!(kind, TRACE | OUTSIDE_PROFILE)
+}
+
+/// Ways the area resolver can close an open wall selection against stock.
+pub fn chain_closures(kind: &str) -> &'static [&'static str] {
+    match kind {
+        FACING | ROUGHING | FLAT_FINISH | PARALLEL_FINISH | WATERLINE_FINISH | "scallop_finish"
+        | "pencil" | "rest" | "rest_rough" => &["tangent", "closest", "parallel"],
+        _ => &[],
+    }
+}
+
 /// Whether the kind's finished flat faces are protected from surface finishing.
 pub(crate) fn owns_flat_faces(kind: &str) -> bool {
     super::native_targets(kind).is_some_and(|targets| targets.owns_flat_faces)

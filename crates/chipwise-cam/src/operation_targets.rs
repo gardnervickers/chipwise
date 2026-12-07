@@ -5,8 +5,14 @@ use crate::{
 };
 use std::cell::OnceCell;
 
+mod area_chains;
+mod chart_chains;
+mod feature_chains;
+mod guide_chains;
+pub use area_chains::OpenClosure;
 mod edge_faces;
 mod edge_loop;
+pub use edge_loop::GeometryChain;
 pub(crate) mod roughing;
 #[cfg(test)]
 #[path = "../tests/support/target_resolution.rs"]
@@ -26,6 +32,8 @@ impl Operation {
             self.geometry_frame = None;
         } else if targets.faces.is_empty()
             && targets.edges.is_empty()
+            && targets.chains.is_empty()
+            && targets.chain_source.is_none()
             && targets.features.is_empty()
             && targets.filter.is_none()
         {
@@ -202,6 +210,163 @@ impl Job {
 }
 
 pub(crate) fn geometry(
+    operation: &Operation,
+    templates: &[Value],
+    surface: &SurfaceTargets<'_>,
+) -> Result<Value, String> {
+    let mut result = resolve_geometry(operation, templates, surface)?;
+    if let Some(targets) = operation.targets.as_ref()
+        && !targets.chains.is_empty()
+    {
+        result["resolved_chains"] = json!(targets.chains);
+    }
+    Ok(result)
+}
+
+fn resolve_geometry(
+    operation: &Operation,
+    templates: &[Value],
+    surface: &SurfaceTargets<'_>,
+) -> Result<Value, String> {
+    let Some(targets) = operation.targets.as_ref() else {
+        return geometry_without_chains(operation, templates, surface);
+    };
+    let strategy = target_strategy(&operation.kind).ok_or("unknown operation kind")?;
+    let kind = strategy.native_kind;
+    let rules = &strategy.targets;
+    if targets.chain_source.is_some() {
+        return Err("Operation chain reference has not been resolved.".into());
+    }
+    let supported = spec::targets::chain_kinds(kind);
+    for chain in &targets.chains {
+        if chain.has_extensions() && (chain.closed || !spec::targets::chain_extensions(kind)) {
+            return Err(format!("{kind} cannot extend the ends of this chain."));
+        }
+        let form = if chain.closed { "closed" } else { "open" };
+        if !supported.contains(&form) {
+            return Err(format!("{kind} does not accept {form} chains."));
+        }
+    }
+    if targets.open_closure.is_some()
+        && (spec::targets::chain_closures(kind).is_empty()
+            || targets.chains.iter().all(|chain| chain.closed))
+    {
+        return Err("Stock closure requires an open area chain.".into());
+    }
+    if let Some(result) = chart_chains::geometry(kind, targets, surface, rules)? {
+        return Ok(result);
+    }
+    if let Some(result) = feature_chains::axial_geometry(operation, templates, surface)? {
+        return Ok(result);
+    }
+    if kind == spec::targets::EDGE_CHAMFER
+        && targets.chains.is_empty()
+        && !targets.features.is_empty()
+        && targets.edges.is_empty()
+        && targets.filter.is_none()
+        && surface.part.mesh.get("face_wires").is_some()
+    {
+        let chains = feature_chains::chamfer_chains(operation, templates, surface)?;
+        let mut expanded = operation.clone();
+        expanded.targets.as_mut().expect("selected chamfer").chains = chains;
+        return geometry(&expanded, templates, surface);
+    }
+    if !targets.chains.is_empty() {
+        use spec::targets::{EDGE_CHAMFER, OUTSIDE_PROFILE, SLOT, TRACE, WALL_FINISH};
+        if matches!(
+            kind,
+            OUTSIDE_PROFILE | WALL_FINISH | TRACE | EDGE_CHAMFER | SLOT
+        ) {
+            return guide_chains::geometry(kind, operation, templates, surface);
+        }
+        if matches!(
+            rules.resolution,
+            Resolution::Facing
+                | Resolution::Roughing
+                | Resolution::Rest
+                | Resolution::Flat
+                | Resolution::Surface
+        ) {
+            return area_chains::geometry(operation, templates, surface, rules.resolution);
+        }
+        return Err(format!("No chain consumer for {kind}."));
+    }
+    // Face/feature picks provide the same editable edge guides as a manual
+    // selection. Keep the original targets for width, machining level and side.
+    if (!targets.faces.is_empty() || !targets.features.is_empty())
+        && targets.edges.is_empty()
+        && targets.filter.is_none()
+        && surface.part.mesh.get("face_wires").is_some()
+    {
+        use spec::targets::{FACING, FLAT_FINISH, OUTSIDE_PROFILE, SLOT, TRACE, WALL_FINISH};
+        let surface_pick = matches!(rules.resolution, Resolution::Rest | Resolution::Surface);
+        let mut expanded = operation.clone();
+        let expanded_targets = expanded.targets.as_mut().expect("selected operation");
+        match kind {
+            TRACE => {
+                // Trace also accepts freeform and non-horizontal faces. Validate
+                // their identities before trying any optional editable shortcut.
+                let mut native = geometry_without_chains(operation, templates, surface)?;
+                let Ok(faces) = serde_json::from_value::<Vec<u64>>(native["target_faces"].clone())
+                else {
+                    return Ok(native);
+                };
+                let exact = feature_chains::guide_chains(targets, surface, templates)
+                    .or_else(|_| feature_chains::face_wires(surface, &faces));
+                if let Ok(chains) = exact {
+                    let mut seen = HashSet::new();
+                    if !chains.is_empty()
+                        && chains
+                            .iter()
+                            .flat_map(|c| &c.edges)
+                            .all(|id| seen.insert(id))
+                    {
+                        expanded_targets.chains = chains;
+                        let guides = geometry(&expanded, templates, surface)?;
+                        native["trace_chains"] = guides["trace_chains"].clone();
+                        native["resolved_chains"] = guides["resolved_chains"].clone();
+                    }
+                }
+                return Ok(native);
+            }
+            OUTSIDE_PROFILE | WALL_FINISH => {
+                // A recognized exterior profile carries its original section arcs,
+                // flip preparation, and full-depth limit.
+                if kind == OUTSIDE_PROFILE
+                    && let Ok(qualified) = geometry_without_chains(operation, templates, surface)
+                {
+                    return Ok(qualified);
+                }
+                expanded_targets.chains =
+                    feature_chains::guide_chains(targets, surface, templates)?;
+            }
+            SLOT => {
+                expanded_targets.chains = feature_chains::slot_chains(targets, surface, templates)?;
+            }
+            FACING | FLAT_FINISH => {
+                let floors = feature_chains::area_faces(targets, surface, false)?
+                    .ok_or("No planar machining face was selected.")?;
+                expanded_targets.chains = feature_chains::face_wires(surface, &floors)?;
+                // Flat and facing templates identify actual floor faces. A pocket's
+                // recognition ID may name only its walls, even when its floor is valid.
+                expanded_targets.faces = floors;
+                expanded_targets.features.clear();
+            }
+            _ if surface_pick => {
+                if let Some(floors) = feature_chains::area_faces(targets, surface, true)? {
+                    return feature_chains::surface_geometry(operation, templates, surface, floors);
+                }
+            }
+            _ => {}
+        }
+        if !expanded_targets.chains.is_empty() {
+            return geometry(&expanded, templates, surface);
+        }
+    }
+    geometry_without_chains(operation, templates, surface)
+}
+
+fn geometry_without_chains(
     operation: &Operation,
     templates: &[Value],
     surface: &SurfaceTargets<'_>,
@@ -473,12 +638,29 @@ pub(crate) fn geometry(
             geometry.remove("slope_to_deg");
         }
     }
-    if let Some(rule) = nominal_holes {
+    apply_nominal_threads(operation, &mut matches)?;
+    match matches.len() {
+        0 if no_targets && source_rules.empty_centers => Ok(json!({"centers": []})),
+        0 if no_targets && rules.resolution == Resolution::Chamfer => Ok(json!({"regions":[]})),
+        0 if no_targets => {
+            Err("Pick what it should cut: this setup has nothing it can find by itself.".into())
+        }
+        0 => Err("no matching reachable geometry for these targets in this setup".into()),
+        1 => Ok(matches.remove(0)),
+        _ => Ok(json!({"regions":matches})),
+    }
+}
+
+fn apply_nominal_threads(operation: &Operation, matches: &mut [Value]) -> Result<(), String> {
+    if let Some(rule) = target_strategy(&operation.kind)
+        .and_then(|s| s.targets.nominal_holes)
+        .filter(|r| operation.overrides.contains_key(r.pilot_setting))
+    {
         let pilot = operation.overrides[rule.pilot_setting]
             .as_f64()
             .filter(|value| *value > 0.0)
             .ok_or("Supply a positive tap_drill_mm for the finished hole selection.")?;
-        for candidate in &mut matches {
+        for candidate in matches {
             let recognized = candidate["thread"].clone();
             let model_diameter = recognized["model_diameter"]
                 .as_f64()
@@ -519,16 +701,7 @@ pub(crate) fn geometry(
             }
         }
     }
-    match matches.len() {
-        0 if no_targets && source_rules.empty_centers => Ok(json!({"centers": []})),
-        0 if no_targets && rules.resolution == Resolution::Chamfer => Ok(json!({"regions":[]})),
-        0 if no_targets => {
-            Err("Pick what it should cut: this setup has nothing it can find by itself.".into())
-        }
-        0 => Err("no matching reachable geometry for these targets in this setup".into()),
-        1 => Ok(matches.remove(0)),
-        _ => Ok(json!({"regions":matches})),
-    }
+    Ok(())
 }
 
 pub(crate) fn rest_kind(kind: &str) -> bool {
@@ -563,7 +736,13 @@ impl<'a> SurfaceTargets<'a> {
                 .and_then(|feature| feature["faces"].as_array())
                 .filter(|ids| !ids.is_empty())
                 .ok_or_else(|| format!("Feature {id} has no resolved finishing faces"))?;
-            faces.extend(ids.iter().filter_map(Value::as_u64));
+            for member in ids {
+                faces.push(
+                    member
+                        .as_u64()
+                        .ok_or_else(|| format!("Feature {id} has an invalid machining face."))?,
+                );
+            }
         }
         let filters = match &targets.filter {
             Some(TargetFilter::One(filter)) => std::slice::from_ref(filter),
@@ -646,6 +825,16 @@ impl<'a> SurfaceTargets<'a> {
         }
         if faces.is_empty() && !filters.is_empty() {
             return Err("No finishing faces match the selected geometry filter".into());
+        }
+        if let Some(ranges) = self.part.mesh["faces"].as_array()
+            && let Some(id) = faces.iter().find(|&&id| {
+                usize::try_from(id)
+                    .ok()
+                    .and_then(|i| ranges.get(i))
+                    .is_none()
+            })
+        {
+            return Err(format!("Unknown machining face-{id}."));
         }
         Ok(faces)
     }
@@ -733,6 +922,7 @@ pub(crate) fn retarget(
     let mut scoped = Operation {
         kind: operation.kind.clone(),
         setup: operation.setup.clone(),
+        overrides: operation.overrides.clone(),
         targets: Some(selection),
         ..Default::default()
     };
@@ -886,6 +1076,44 @@ fn select_chamfer(candidate: &Value, targets: &OperationTargets) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn trace_retains_face_reference_when_trimming_wire_is_unavailable() {
+        let mut part = crate::analyse_step(include_bytes!(
+            "../../../cam/fixtures/step-units/cube-mm.step"
+        ))
+        .unwrap();
+        let setup = json!({"origin_model":[0,0,0], "rotation":[[1,0,0],[0,1,0],[0,0,1]]});
+        let face = part.analysis["faces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|face| {
+                face["direction"][2]
+                    .as_f64()
+                    .is_some_and(|z| z.abs() < 0.001)
+            })
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap();
+        let operation = Operation {
+            kind: "trace".into(),
+            targets: Some(OperationTargets {
+                faces: vec![face],
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let exact = geometry(&operation, &[], &SurfaceTargets::new(&part, &setup)).unwrap();
+        assert_eq!(exact["target_faces"], json!([face]));
+        assert_eq!(
+            exact["resolved_chains"],
+            json!(part.face_chains(face as usize).unwrap())
+        );
+        part.mesh["face_wires"][face as usize] = Value::Null;
+        let legacy = geometry(&operation, &[], &SurfaceTargets::new(&part, &setup)).unwrap();
+        assert_eq!(legacy, json!({"faces":[face], "target_faces":[face]}));
+    }
 
     #[test]
     fn chamfer_resolves_face_edges_and_whole_part_selection() {

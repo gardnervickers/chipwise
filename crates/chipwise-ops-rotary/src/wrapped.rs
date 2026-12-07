@@ -259,18 +259,12 @@ impl WrapFrame {
                 point.insert(key(to), mesh.vertices()[to as usize]);
             }
         }
-        let mut radius_sum = 0.0;
-        let mut radius_count = 0.0;
         let mut loops = Vec::new();
         while let Some((&start, _)) = next.iter().next() {
             let mut chain = Vec::new();
             let mut at = start;
             while let Some(to) = next.remove(&at) {
                 let p = point[&at];
-                let offset = p - self.origin;
-                let radial = offset - self.axis.get() * offset.dot(self.axis.get());
-                radius_sum += radial.length();
-                radius_count += 1.0;
                 chain.push(p);
                 at = key(to);
                 if at == start {
@@ -284,21 +278,65 @@ impl WrapFrame {
         if loops.is_empty() {
             return Err(WrapError::NotCylindrical(face));
         }
-        let floor = radius_sum / radius_count;
-        let at_floor = Self::on_cylinder(self.origin, self.axis, floor, self.seam())?;
-        let scale = self.radius / floor;
-        let period = std::f64::consts::TAU * self.radius;
-        let unrolled = loops
+        self.floor_loops(&loops, tolerance_mm)
+    }
+
+    /// Recover the floor level and continuous chart region from STEP trim loops.
+    /// All points must lie on the same cylinder about this machine axis.
+    pub fn floor_loops(
+        &self,
+        loops: &[Vec<Point3>],
+        tolerance_mm: f64,
+    ) -> Result<WrappedFloor, WrapError> {
+        let count: usize = loops.iter().map(Vec::len).sum();
+        if count == 0 {
+            return Err(WrapError::Region("Select a pocket floor outline.".into()));
+        }
+        let floor = loops
             .iter()
-            .map(|chain| {
-                let path = at_floor.unroll(chain, tolerance_mm)?;
-                Ok(path
-                    .points()
-                    .iter()
-                    .map(|q| Point2::new(q.x, q.y * scale))
-                    .collect::<Vec<_>>())
+            .flatten()
+            .map(|&point| self.cylindrical(point).1)
+            .sum::<f64>()
+            / count as f64;
+        for &p in loops.iter().flatten() {
+            let difference = self.cylindrical(p).1 - floor;
+            if !difference.is_finite() || difference.abs() > tolerance_mm {
+                return Err(WrapError::OffCylinder {
+                    point: p,
+                    deviation_mm: difference,
+                });
+            }
+        }
+        let (region, around) = self.project_loops(loops)?;
+        Ok(WrappedFloor {
+            region,
+            level: floor - self.radius,
+            around,
+        })
+    }
+
+    /// Project closed trim loops onto this cylinder, unwrapping consecutive
+    /// samples locally so a small boundary crossing the seam stays small.
+    /// A pair of once-around loops defines an axial band.
+    pub fn project_loops(&self, loops: &[Vec<Point3>]) -> Result<(Region2, bool), WrapError> {
+        if loops.is_empty() || loops.iter().any(|path| path.len() < 3) {
+            return Err(WrapError::Region("Select nonempty closed outlines.".into()));
+        }
+        let period = std::f64::consts::TAU * self.radius;
+        let unrolled: Vec<Vec<Point2>> = loops
+            .iter()
+            .map(|path| {
+                let mut points = Vec::with_capacity(path.len());
+                for &point in path {
+                    let projected = self.chart.to_chart(point)?;
+                    points.push(match points.last() {
+                        None => projected,
+                        Some(&previous) => self.chart.unwrap_near(projected, previous),
+                    });
+                }
+                Ok::<_, WrapError>(points)
             })
-            .collect::<Result<Vec<_>, WrapError>>()?;
+            .collect::<Result<_, _>>()?;
         // Loops that wind around the part bound a floor around it.
         let winding = |points: &[Point2]| {
             let (first, last) = (points[0], points[points.len() - 1]);
@@ -309,11 +347,7 @@ impl WrapFrame {
             .partition(|points| winding(points) != 0.0);
         if !around.is_empty() {
             let region = band(&around, &unrolled, period, winding)?;
-            return Ok(WrappedFloor {
-                region,
-                level: floor - self.radius,
-                around: true,
-            });
+            return Ok((region, true));
         }
         // Put every loop on the branch of the first, then centre the region
         // on the seam so arc zero faces the spindle at the home angle.
@@ -356,19 +390,7 @@ impl WrapFrame {
             .collect::<Result<Vec<_>, _>>()?;
         let region = Region2::from_contours(contours, 1e-9)
             .map_err(|error| WrapError::Region(error.to_string()))?;
-        Ok(WrappedFloor {
-            region,
-            level: floor - self.radius,
-            around: false,
-        })
-    }
-
-    fn seam(&self) -> Unit3 {
-        let at = self
-            .chart
-            .lift(Point2::new(0.0, 0.0), 0.0)
-            .expect("the chart lifts its own origin");
-        at.normal
+        Ok((region, false))
     }
 
     /// Unroll part-frame points on the cylinder into one continuous chart

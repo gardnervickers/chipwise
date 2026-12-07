@@ -679,6 +679,7 @@ static SPECS: &[StrategySpec] = &[
                     &STRATEGY,
                     &CUT_DIRECTION,
                     &RAMP_ANGLE,
+                    &CONTAINMENT,
                 ],
                 CLEARANCE_LAST,
             ),
@@ -858,6 +859,7 @@ static SPECS: &[StrategySpec] = &[
                 TOOL_PLUNGE,
                 &[&RAMP],
                 &[
+                    &SIDE,
                     &STEPDOWN,
                     &STEPOVER,
                     &ROUGHING_STEPDOWN,
@@ -1062,6 +1064,9 @@ static SPECS: &[StrategySpec] = &[
                 TOOL_PLUNGE,
                 &[&RAMP],
                 &[
+                    &SLOT_WIDTH,
+                    &SLOT_START_END,
+                    &SLOT_FINISH_END,
                     &STEPDOWN,
                     &STEPOVER,
                     &LEAVE_WALLS,
@@ -1265,6 +1270,7 @@ static SPECS: &[StrategySpec] = &[
         cutting: cutting::TRACE,
         naming: naming::NamingSpec::Fixed("Wrapped engraving"),
         client_kinds: client_aliases!(targets::WRAPPED_TRACE => ClientDisplay::named("Wrapped engraving")),
+        inspector_fields: &[&TRACE_DEPTH],
         // Heights are radii about the rotary axis.
         heights: heights::HeightSupport::TURNING,
         app_supported: capabilities::WRAPPED_APP,
@@ -1276,7 +1282,11 @@ static SPECS: &[StrategySpec] = &[
         ])),
         ..StrategySpec::new(
             ui_kinds!("Wrapped engraving", Other, targets::WRAPPED_TRACE),
-            fields!(COMMON_CUT, TOOL_PLUNGE, &[&STEPDOWN, &HEIGHTS]),
+            fields!(
+                COMMON_CUT,
+                TOOL_PLUNGE,
+                &[&STEPDOWN, &HEIGHTS, &TRACE_DEPTH]
+            ),
             capabilities::UNMAPPED,
             || Box::new(wrapped_trace::Planner),
         )

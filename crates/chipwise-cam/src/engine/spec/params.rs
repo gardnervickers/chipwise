@@ -105,7 +105,7 @@ pub const LEAVE_WALLS: Param<f64> = Param::new(&settings::LEAVE_WALLS);
 pub const LEAVE: Param<f64> = Param::new(&settings::LEAVE);
 pub const COMPENSATION: Param<str> = Param::new(&settings::COMPENSATION);
 pub const CONTAINMENT: Param<Value> = Param::new(&settings::CONTAINMENT);
-pub const SIDE: Param<str> = Param::new(&settings::CONTOUR_SIDE);
+pub const SIDE: Param<str> = Param::new(&settings::SIDE);
 pub const SPRING_PASSES: Param<f64> = Param::new(&settings::SPRING_PASSES);
 pub const FINISH_PASSES: Param<f64> = Param::new(&settings::CONTOUR_FINISH_PASSES);
 pub const FINISH_STEPDOWN_MODE: Param<str> = Param::new(&settings::CONTOUR_FINISH_STEPDOWN_MODE);
@@ -160,6 +160,9 @@ impl Param<usize> {
     }
 }
 
+pub const SLOT_WIDTH: Param<f64> = Param::new(&settings::SLOT_WIDTH);
+pub const SLOT_START_END: Param<str> = Param::new(&settings::SLOT_START_END);
+pub const SLOT_FINISH_END: Param<str> = Param::new(&settings::SLOT_FINISH_END);
 pub const CHIP_CLEARANCE: Param<bool> = Param::new(&settings::CHIP_CLEARANCE);
 pub const DWELL: Param<f64> = Param::new(&settings::DWELL);
 pub const LEGACY_DWELL: Param<f64> = Param::new(&settings::LEGACY_DWELL);

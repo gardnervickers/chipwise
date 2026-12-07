@@ -198,6 +198,38 @@ async fn shaft_wrapped(
         Span::Simultaneous { samples, .. } if samples.iter().any(|s| s.kind == MoveKind::Cut)
     )));
 
+    // Retarget the same operation by selecting its STEP edges manually. The
+    // resolved cylindrical floor, cutter choice and every cutting movement
+    // must agree with the single face pick, on a sector and on a full band.
+    if kind == WRAPPED_POCKET {
+        let chains = part.face_chains(floor_face as usize).unwrap();
+        call(
+            &app,
+            "PATCH",
+            &format!("{job}/ops/{pocket}"),
+            json!({"targets":{"chains":chains}}),
+            StatusCode::OK,
+        )
+        .await;
+        let snapshot = wait_for_plan(&app, &job).await;
+        let op = snapshot["setups"][0]["ops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|op| op["id"] == pocket)
+            .unwrap();
+        assert_eq!(op["status"], "generated", "{op}");
+        let updated = session.lock().unwrap().require_plan().unwrap();
+        let by_edges = &updated.programs[0]
+            .toolpaths
+            .iter()
+            .find(|path| path.op.0 == pocket)
+            .unwrap();
+        assert!(
+            by_edges.spans == path.spans,
+            "manual edges changed the toolpath"
+        );
+    }
     // Verify replays the plan into the round stock before posting is allowed.
     call(
         &app,

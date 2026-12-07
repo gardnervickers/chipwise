@@ -423,14 +423,48 @@ export class Viewport extends EventTarget {
   }
 
   // Polylines in the setup frame to light as edges; none clears them.
-  setLines(polylines = []) {
-    for (const child of [...this.lines.children]) { this.lines.remove(child); child.geometry.dispose(); }
+  setLines(polylines = [], labels = []) {
+    for (const child of [...this.lines.children]) {
+      this.lines.remove(child);
+      if (child.isLine) child.geometry.dispose();
+    }
     for (const points of polylines) {
       const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(points.map((p) => new V3(...p))),this.lineMaterial);
       line.renderOrder = 11;
       this.lines.add(line);
     }
+    for (const {at,text} of labels) {
+      const {material,aspect} = this.chainLabel(text);
+      const label = new THREE.Sprite(material);
+      label.position.fromArray(at);
+      label.center.set(0, text === 'End' ? 1 : 0);
+      label.scale.set(.025*aspect,.025,1);
+      label.renderOrder = 12;
+      this.lines.add(label);
+    }
     this.dirty();
+  }
+
+  // Four reusable screen-facing labels. A sprite's anchor marks the exact
+  // setup-space point and its type remains readable through part rotation.
+  chainLabel(text) {
+    this.chainLabelCache ??= new Map();
+    if (this.chainLabelCache.has(text)) return this.chainLabelCache.get(text);
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    ctx.font = '600 23px sans-serif';
+    canvas.width = Math.ceil(ctx.measureText(text).width)+20;
+    canvas.height = 36;
+    ctx.fillStyle = 'rgba(8,21,40,.94)';
+    ctx.fillRect(0,0,canvas.width,canvas.height);
+    ctx.fillStyle = '#dff0ff';
+    ctx.font = '600 23px sans-serif';
+    ctx.fillText(text,10,26);
+    const map = new THREE.CanvasTexture(canvas);
+    const material = new THREE.SpriteMaterial({map,transparent:true,depthTest:false,depthWrite:false,sizeAttenuation:false});
+    const descriptor = {material,aspect:canvas.width/canvas.height};
+    this.chainLabelCache.set(text, descriptor);
+    return descriptor;
   }
 
   // Where the workpiece rests in the world: its setup pose, turned about
@@ -786,10 +820,11 @@ export class Viewport extends EventTarget {
   }
 
   // Dive: fly to what a toolpath cuts and quiet everything else.
-  dive(faceIds) {
+  dive(faceIds, points = []) {
     const s = this.setups.get(this.active);
     if (!s) return;
     const box = new THREE.Box3();
+    for (const point of points) box.expandByPoint(new V3(...point));
     for (const id of faceIds) {
       const mesh = this.faceMesh(s,id);
       if (mesh) { mesh.geometry.computeBoundingBox(); box.union(mesh.geometry.boundingBox); }

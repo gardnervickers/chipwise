@@ -115,9 +115,10 @@ impl NextPlanner for Planner {
         let envelope = radial[1];
         let frame = WrapFrame::about_part_rotary(&machine, &mount, envelope, seam)
             .map_err(|error| invalid(error.to_string()))?;
-        let turn = std::f64::consts::TAU * envelope;
+        let (selection, arc) =
+            super::rotary_finish::selection(&frame, geometry, &faces).map_err(invalid)?;
         frame
-            .check_reachable(&machine, &mount, 0.0..=turn, REACH_TOLERANCE_RAD)
+            .check_reachable(&machine, &mount, arc.clone(), REACH_TOLERANCE_RAD)
             .map_err(|error| invalid(error.to_string()))?;
         let level = radial[0] - envelope - GUIDE_CLEARANCE_MM;
         if envelope + level <= 0.0 {
@@ -135,7 +136,7 @@ impl NextPlanner for Planner {
             finish: RotaryFinish {
                 style: FinishStyle::Rings,
                 axial,
-                start_arc: 0.0,
+                start_arc: *arc.start(),
                 level,
                 envelope_radius: envelope,
                 stepover: Stepover::Distance(stepover),
@@ -145,31 +146,32 @@ impl NextPlanner for Planner {
             top_level,
             stepdown: top_level - level,
         };
-        let mut planned = chain(
-            &OpInput {
-                op: OpId(operation.id.clone()),
-                tool: ToolId(tool.into()),
-                chart: frame.chart(),
-                region: None,
-                pattern: &pattern,
-                policy: &ChartNormal,
-                projection: Default::default(),
-                fit_located_arcs: false,
-                collision_response: CollisionResponse::Fail,
-                allowance: 0.0,
-                depth: level,
-                feeds: MoveFeeds {
-                    cut: feed,
-                    lead: feed,
-                    plunge,
-                    ramp: plunge,
-                    link: feed,
-                    retract: feed,
-                    rapid: None,
-                },
-                clearance_margin: 2.0,
-                parameters: Default::default(),
+        let job = OpInput {
+            op: OpId(operation.id.clone()),
+            tool: ToolId(tool.into()),
+            chart: frame.chart(),
+            region: None,
+            pattern: &pattern,
+            policy: &ChartNormal,
+            projection: Default::default(),
+            fit_located_arcs: false,
+            collision_response: CollisionResponse::Fail,
+            allowance: 0.0,
+            depth: level,
+            feeds: MoveFeeds {
+                cut: feed,
+                lead: feed,
+                plunge,
+                ramp: plunge,
+                link: feed,
+                retract: feed,
+                rapid: None,
             },
+            clearance_margin: 2.0,
+            parameters: Default::default(),
+        };
+        let mut planned = chain(
+            &job.with_selection(&selection).as_input(),
             LinkOptions {
                 // The rings ride up onto the part where it stands above the
                 // level; the tool stays down across those changes.
@@ -180,4 +182,64 @@ impl NextPlanner for Planner {
         planned.spindle_rpm = Some(rpm);
         Ok(planned)
     }
+}
+
+/// Apply the geometric limits in the same cylindrical coordinates as the
+/// ring guides. A picked face remains the actual surface contact target.
+pub(super) fn selection(
+    frame: &WrapFrame,
+    geometry: &Value,
+    faces: &[u32],
+) -> Result<
+    (
+        chipwise_camcore::select::Selection,
+        std::ops::RangeInclusive<f64>,
+    ),
+    String,
+> {
+    use chipwise_camcore::select::{
+        Boundary, BoundaryGeometry, Selection, Target, ToolContainment,
+    };
+    use chipwise_geom::Point3;
+    let period = std::f64::consts::TAU * frame.radius();
+    let Some(value) = geometry.get("part_chains") else {
+        return Ok((Selection::default(), 0.0..=period));
+    };
+    let paths: Vec<Vec<Point3>> = serde_json::from_value(value.clone())
+        .map_err(|error| format!("Invalid rotary chains: {error}"))?;
+    let (mut region, around) = frame
+        .project_loops(&paths)
+        .map_err(|error| error.to_string())?;
+    let mut bounds = region.bounds();
+    let arc = bounds.min.y..=bounds.max.y;
+    if around {
+        // The seam between copies is not a material wall. Offset a continuous
+        // band so cutter-footprint checks remain valid across that seam.
+        bounds.min.y -= period / 2.0;
+        bounds.max.y += period / 2.0;
+        region = chipwise_camcore::select::copy_to_bounds(
+            frame.chart(),
+            &region,
+            bounds,
+            Default::default(),
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    let loops = region
+        .components()
+        .iter()
+        .flat_map(|component| {
+            std::iter::once(component.outer.clone()).chain(component.holes.iter().cloned())
+        })
+        .collect();
+    let selection = Selection {
+        target: Target::Faces(faces.iter().copied().map(FaceId).collect()),
+        containment: vec![Boundary {
+            geometry: BoundaryGeometry::ChartLoops(loops),
+            tool: ToolContainment::Inside,
+            offset: 0.0,
+        }],
+        ..Selection::default()
+    };
+    Ok((selection, arc))
 }

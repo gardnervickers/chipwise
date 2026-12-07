@@ -20,7 +20,7 @@ use chipwise_camcore::{
     },
     select::{AvoidGeometry, Selection, Target},
 };
-use chipwise_geom::{FaceId, Point2, plane2d::Seg2};
+use chipwise_geom::{FaceId, Point2, PointIn, plane2d::Seg2};
 use chipwise_ops_prismatic::chamfer::{Bevel, Chamfer, Edge, Settings, SkipNote, SkipReason};
 use chipwise_toolpath::{MoveKind, OpId, Span, ToolId};
 use serde::Deserialize;
@@ -62,11 +62,52 @@ impl NextPlanner for Planner {
             return Err(invalid("Chamfer width must be positive".into()));
         }
         let mut edges = Vec::new();
+        let guides: Vec<Vec<[f64; 2]>> = input
+            .geometry
+            .get("chamfer_guides")
+            .map(|v| serde_json::from_value(v.clone()))
+            .transpose()
+            .map_err(|e| invalid(format!("Chamfer guides: {e}")))?
+            .unwrap_or_default();
+        let mut guide_edges = std::collections::BTreeMap::new();
         for region in input.geometry["regions"]
             .as_array()
             .map_or(std::slice::from_ref(input.geometry), Vec::as_slice)
         {
-            edges.extend(resolved_edges(region, &selection).map_err(invalid)?);
+            let selected = resolved_edges(region, &selection).map_err(invalid)?;
+            if let Some(group) = region["guide_group"].as_u64() {
+                let guide = guides
+                    .get(group as usize)
+                    .ok_or_else(|| invalid("Missing directed chamfer guide.".into()))?;
+                for edge in &selected {
+                    let at = edge.curve.point_at(0.5);
+                    let segment = guide
+                        .windows(2)
+                        .map(|p| Seg2::Line {
+                            from: Point2::from_array(p[0]),
+                            to: Point2::from_array(p[1]),
+                        })
+                        .min_by(|a, b| {
+                            a.closest_point(at)
+                                .distance(at)
+                                .total_cmp(&b.closest_point(at).distance(at))
+                        })
+                        .ok_or_else(|| invalid("Empty chamfer guide.".into()))?;
+                    let tangent = edge
+                        .curve
+                        .tangent_at(0.5)
+                        .map_err(|e| invalid(e.to_string()))?
+                        .get();
+                    guide_edges.insert(
+                        edge.id.clone(),
+                        (
+                            group as usize,
+                            tangent.dot(segment.to() - segment.from()) < 0.,
+                        ),
+                    );
+                }
+            }
+            edges.extend(selected);
         }
         if edges.is_empty() {
             return Ok(PlannedOperation::default());
@@ -126,6 +167,11 @@ impl NextPlanner for Planner {
         let mut link = Chamfer::link_options(lead);
         // Disconnected edges can straddle the walls that split them. Link
         // at clearance instead of probing lateral shortcuts at cut height.
+        if !guides.is_empty() {
+            link.full_retract_between_pieces = true;
+            link.lead_side = chipwise_camcore::link::LeadSide::Auto;
+            link.ordering = chipwise_camcore::link::OrderingMode::AsPrepared;
+        }
         link.local_stock_clearance = true;
         link.max_stay_down_distance = 0.0;
         link.direct_link_max_length = 0.0;
@@ -204,7 +250,29 @@ impl NextPlanner for Planner {
                         edge: String::new(),
                         at,
                         reason: SkipReason::Clearance,
+                        detail: None,
                     });
+                }
+            }
+            let to_chart = resolved.frame.inverse();
+            for note in planned
+                .chamfer_notes
+                .iter_mut()
+                .filter(|n| n.edge.is_empty())
+            {
+                let local = to_chart.apply_point(PointIn::new(note.at)).into_inner();
+                let xy = Point2::new(local.x, local.y);
+                let distance = |edge: &Edge| {
+                    edge.curve
+                        .closest_point(xy)
+                        .distance(xy)
+                        .hypot(edge.top - local.z)
+                };
+                if let Some(closest) = edges
+                    .iter()
+                    .min_by(|a, b| distance(a).total_cmp(&distance(b)))
+                {
+                    note.edge.clone_from(&closest.id);
                 }
             }
             Ok(planned)
@@ -216,7 +284,9 @@ impl NextPlanner for Planner {
                 settings.max_pass_width =
                     Some(settings.max_pass_width.map_or(step, |max| max.min(step)));
             }
-            Chamfer::new(edges.clone(), settings, selection.clone()).protect_sharp_caps()
+            Chamfer::new(edges.clone(), settings, selection.clone())
+                .protect_sharp_caps()
+                .with_guide_edges(guide_edges.clone())
         };
         let mut planned = run(&build(pattern_settings.clone()))?;
         // A pinned tip offset stays as authored; its skipped intervals are
@@ -235,7 +305,9 @@ impl NextPlanner for Planner {
                 ..pattern_settings
             });
             let alternate = run(&shallower)?;
-            if alternate.chamfer_notes.len() < planned.chamfer_notes.len() {
+            if alternate.path.is_some()
+                || alternate.chamfer_notes.len() < planned.chamfer_notes.len()
+            {
                 planned = alternate;
             }
         }
@@ -314,6 +386,14 @@ fn plan(
         Err(error)
             if error.kind == PlanErrorKind::RegionEmpty && error.stage != Stage::Clearance =>
         {
+            if let Some(at) = error.location {
+                notes.push(SkipNote {
+                    edge: String::new(),
+                    at,
+                    reason: SkipReason::Clearance,
+                    detail: Some(error.message),
+                });
+            }
             return Ok(PlannedOperation {
                 allowance: job.allowance,
                 chamfer_notes: notes,
@@ -336,6 +416,7 @@ fn plan(
                     edge: String::new(),
                     at: sample.tip,
                     reason: SkipReason::Clearance,
+                    detail: None,
                 });
             }
         }
@@ -379,6 +460,7 @@ fn plan(
                 notes.push(SkipNote {
                     edge: String::new(),
                     at,
+                    detail: Some(format!("Linking: {}", error.message)),
                     reason: if error.kind == PlanErrorKind::NoAdmissibleEntry {
                         SkipReason::NoAirEntry
                     } else {
@@ -527,7 +609,7 @@ pub(crate) fn notes_json(notes: &[SkipNote]) -> Value {
             SkipReason::Clearance => ("clearance", "The edge portion could not be certified within clearance and selection limits."),
             SkipReason::NoAirEntry => ("no_air_entry", "The edge portion has no certified air entry."),
         };
-        json!({"edge": note.edge, "location": note.at.to_array(), "reason": reason, "message": message})
+        json!({"edge": note.edge, "location": note.at.to_array(), "reason": reason, "message": note.detail.as_deref().unwrap_or(message)})
     }).collect())
 }
 

@@ -14,7 +14,7 @@
 mod edges;
 mod removal;
 
-use std::sync::Mutex;
+use std::{collections::BTreeMap, sync::Mutex};
 
 use chipwise_camcore::{
     chart::StandardChart,
@@ -80,6 +80,8 @@ pub struct SkipNote {
     pub at: Point3,
     /// Explanation of the skip.
     pub reason: SkipReason,
+    /// Located planner failure, when the stage supplied a specific reason.
+    pub detail: Option<String>,
 }
 
 /// Strategy parameters, in millimetres.
@@ -105,6 +107,7 @@ pub struct Chamfer {
     source_target: Target,
     generated: Mutex<Generated>,
     protect_sharp_caps: bool,
+    guide_edges: BTreeMap<String, (usize, bool)>,
 }
 
 #[derive(Default)]
@@ -126,6 +129,7 @@ impl Chamfer {
             source_target,
             generated: Mutex::new(Generated::default()),
             protect_sharp_caps: false,
+            guide_edges: BTreeMap::new(),
         }
     }
 
@@ -133,6 +137,13 @@ impl Chamfer {
     /// chain. Use this with a clearance scene carrying the pattern authorization.
     pub fn protect_sharp_caps(mut self) -> Self {
         self.protect_sharp_caps = true;
+        self
+    }
+
+    /// Preserve explicit chain boundaries and traversal. The reversal applies
+    /// after cutter offsetting so the material side of a bevel remains fixed.
+    pub fn with_guide_edges(mut self, guide_edges: BTreeMap<String, (usize, bool)>) -> Self {
+        self.guide_edges = guide_edges;
         self
     }
 
@@ -231,6 +242,7 @@ impl Chamfer {
                 slope: cone.slope,
                 wall_draft: edge.wall_draft,
                 sharp: edge.modeled.is_none(),
+                guide: self.guide_edges.get(&edge.id).copied(),
             };
             for curve in edges::available(ctx, edge, placement, notes)? {
                 ready.push((curve, placement));
@@ -264,6 +276,7 @@ impl Chamfer {
                         edge: String::new(),
                         at,
                         reason: SkipReason::OffsetCollapse,
+                        detail: None,
                     });
                 }
                 continue;
@@ -292,7 +305,7 @@ impl Chamfer {
                             "Chamfer offset exceeds its construction tolerance.",
                         ));
                     }
-                    let segments =
+                    let mut segments =
                         if self.protect_sharp_caps && placement.sharp && !contour.is_closed() {
                             // The cutter intersects the top plane within the disc
                             // of radius offset + radial width. Keep the open ends
@@ -305,6 +318,7 @@ impl Chamfer {
                                         edge: String::new(),
                                         at,
                                         reason: SkipReason::Clearance,
+                                        detail: None,
                                     });
                                 }
                                 continue;
@@ -316,6 +330,12 @@ impl Chamfer {
                                 (4.0 * tolerance).max(2.0 * placement.offset),
                             )
                         };
+                    if placement.guide.is_some_and(|(_, reverse)| reverse) {
+                        segments.reverse();
+                        for segment in &mut segments {
+                            *segment = segment.reversed();
+                        }
+                    }
                     passes.push(Pass::Chart {
                         info: PassInfo::cut(passes.len() as u32, depth),
                         path: ChartPath::new(segments),
@@ -378,6 +398,7 @@ struct Placement {
     slope: f64,
     wall_draft: f64,
     sharp: bool,
+    guide: Option<(usize, bool)>,
 }
 
 struct Cone {
@@ -531,6 +552,7 @@ fn note(
         edge: edge.id.clone(),
         at: lift(ctx, edge.curve.point_at(fraction), depth)?,
         reason,
+        detail: None,
     })
 }
 

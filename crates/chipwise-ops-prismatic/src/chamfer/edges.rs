@@ -69,6 +69,7 @@ fn append_stock_ready(
                         edge.top - edge.modeled.map_or(0.0, |b| b.depth),
                     )?,
                     reason: SkipReason::UnpreparedStock,
+                    detail: None,
                 });
             }
             stock_skipped = true;
@@ -119,12 +120,17 @@ fn stock_ready(
     {
         return Ok(false);
     }
-    // At mid-depth the final bevel is half a width in from the wall.
-    // A probe further out is in the strip this operation is meant to cut.
-    let cut_depth = placement.top - placement.depth * 0.5;
-    let near_bevel = (placement.width * 0.5 - tolerance * 0.5).max(placement.width * 0.25);
-    let cut_probe = point + inward * (near_bevel - placement.wall_draft * placement.depth * 0.5);
-    occupied(cut_probe, cut_depth)
+    // Sample stock inside the removable strip. At mid-depth a narrow
+    // bevel can put this witness closer to the wall than the dexel sampling
+    // distance. Move it parallel to the bevel toward the top until the
+    // wall is a tolerance away, keeping the upper quarter-depth as a limit.
+    let width = placement.width;
+    let margin = (tolerance * 0.5).min(width * 0.25);
+    let mid_width = width * 0.5 - margin;
+    let shift = (tolerance - mid_width).clamp(0.0, width * 0.25);
+    let below_top = placement.depth * (0.5 - shift / width);
+    let cut_probe = point + inward * (mid_width + shift - placement.wall_draft * below_top);
+    occupied(cut_probe, placement.top - below_top)
 }
 
 fn portion(curve: Seg2, start: f64, end: f64) -> Seg2 {

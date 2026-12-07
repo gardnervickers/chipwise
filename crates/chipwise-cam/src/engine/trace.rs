@@ -323,7 +323,12 @@ impl NextPlanner for Planner {
                 clearance_margin: 2.0,
                 parameters: Default::default(),
             },
-            link_options(),
+            chipwise_camcore::link::LinkOptions {
+                full_retract_between_pieces: input.geometry["trace_chains"]
+                    .as_array()
+                    .is_some_and(|v| v.len() > 1),
+                ..link_options()
+            },
         )?;
         planned.spindle_rpm = Some(rpm);
         Ok(planned)
@@ -348,6 +353,24 @@ fn edge_chains(
     part: &crate::Part,
     to_chart: impl Fn(Point3) -> Point3,
 ) -> Result<Vec<(String, Vec<Point3>)>, String> {
+    if let Some(chains) = geometry["trace_chains"].as_array() {
+        return chains
+            .iter()
+            .map(|chain| {
+                let points: Vec<[f64; 3]> = serde_json::from_value(chain["model_points"].clone())
+                    .map_err(|err| format!("Trace guide: {err}"))?;
+                let edges: Vec<String> = serde_json::from_value(chain["edges"].clone())
+                    .map_err(|err| err.to_string())?;
+                Ok((
+                    edges.join(", "),
+                    points
+                        .into_iter()
+                        .map(|p| to_chart(Point3::from_array(p)))
+                        .collect(),
+                ))
+            })
+            .collect();
+    }
     let edges: Vec<u64> = geometry["edges"]
         .as_array()
         .into_iter()

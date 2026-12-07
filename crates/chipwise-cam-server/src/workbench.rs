@@ -160,6 +160,7 @@ workbench_assets!(
     "contracts/status.js",
     "contracts/proposals.js",
     "contracts/ladder.js",
+    "contracts/chains.js",
     "contracts/progress.js",
     "contracts/replan.js",
     "ui/route.js",

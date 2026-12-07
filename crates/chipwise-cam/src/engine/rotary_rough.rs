@@ -119,9 +119,10 @@ impl NextPlanner for Planner {
         let envelope = stock.map_or(radial[1], |bar| bar.radius.max(radial[1]));
         let frame = WrapFrame::about_part_rotary(&machine, &mount, envelope, seam)
             .map_err(|error| invalid(error.to_string()))?;
-        let turn = std::f64::consts::TAU * envelope;
+        let (selection, arc) =
+            super::rotary_finish::selection(&frame, geometry, &faces).map_err(invalid)?;
         frame
-            .check_reachable(&machine, &mount, 0.0..=turn, REACH_TOLERANCE_RAD)
+            .check_reachable(&machine, &mount, arc.clone(), REACH_TOLERANCE_RAD)
             .map_err(|error| invalid(error.to_string()))?;
         let level = radial[0] - envelope - GUIDE_CLEARANCE_MM;
         if envelope + level <= 0.0 {
@@ -133,7 +134,7 @@ impl NextPlanner for Planner {
             finish: RotaryFinish {
                 style: FinishStyle::Rings,
                 axial,
-                start_arc: 0.0,
+                start_arc: *arc.start(),
                 level,
                 envelope_radius: envelope,
                 stepover: Stepover::Distance(stepover),
@@ -143,31 +144,32 @@ impl NextPlanner for Planner {
             top_level: 0.0,
             stepdown,
         };
-        let mut planned = chain(
-            &OpInput {
-                op: OpId(operation.id.clone()),
-                tool: ToolId(tool.into()),
-                chart: frame.chart(),
-                region: None,
-                pattern: &pattern,
-                policy: &ChartNormal,
-                projection: Default::default(),
-                fit_located_arcs: false,
-                collision_response: CollisionResponse::Fail,
-                allowance: leave,
-                depth: level,
-                feeds: MoveFeeds {
-                    cut: feed,
-                    lead: feed,
-                    plunge,
-                    ramp: plunge,
-                    link: feed,
-                    retract: feed,
-                    rapid: None,
-                },
-                clearance_margin: 2.0,
-                parameters: Default::default(),
+        let job = OpInput {
+            op: OpId(operation.id.clone()),
+            tool: ToolId(tool.into()),
+            chart: frame.chart(),
+            region: None,
+            pattern: &pattern,
+            policy: &ChartNormal,
+            projection: Default::default(),
+            fit_located_arcs: false,
+            collision_response: CollisionResponse::Fail,
+            allowance: leave,
+            depth: level,
+            feeds: MoveFeeds {
+                cut: feed,
+                lead: feed,
+                plunge,
+                ramp: plunge,
+                link: feed,
+                retract: feed,
+                rapid: None,
             },
+            clearance_margin: 2.0,
+            parameters: Default::default(),
+        };
+        let mut planned = chain(
+            &job.with_selection(&selection).as_input(),
             LinkOptions {
                 // The rings ride up onto the part where it stands above a
                 // level; the tool stays down across those changes.

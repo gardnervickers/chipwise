@@ -507,7 +507,7 @@ pub fn change_method(op: &mut Operation, command: CommandId, new_method: &str) -
         .or_else(|| spec::spec(&op.kind))
         .map(|strategy| &strategy.targets);
     if let Some(targets) = op.targets.take() {
-        let (kept, unresolved) = split_targets(targets, accepts);
+        let (kept, unresolved) = split_targets(targets, accepts, &op.kind);
         op.targets = Some(kept);
         if let Some(unresolved) = unresolved {
             let entry = op
@@ -515,6 +515,13 @@ pub fn change_method(op: &mut Operation, command: CommandId, new_method: &str) -
                 .get_or_insert_with(OperationTargets::default);
             entry.faces.extend(unresolved.faces);
             entry.edges.extend(unresolved.edges);
+            entry.chains.extend(unresolved.chains);
+            if unresolved.chain_source.is_some() {
+                entry.chain_source = unresolved.chain_source;
+            }
+            if unresolved.open_closure.is_some() {
+                entry.open_closure = unresolved.open_closure;
+            }
             entry.features.extend(unresolved.features);
             if entry.filter.is_none() {
                 entry.filter = unresolved.filter;
@@ -535,6 +542,7 @@ pub fn keeps_pin(owned: &[&Setting], key: &str) -> bool {
 fn split_targets(
     targets: OperationTargets,
     accepts: Option<&spec::TargetSpec>,
+    kind: &str,
 ) -> (OperationTargets, Option<OperationTargets>) {
     let faces = accepts.is_some_and(|spec| !spec.faces.is_empty());
     let edges = accepts.is_some_and(|spec| !spec.edges.is_empty());
@@ -547,7 +555,36 @@ fn split_targets(
     (if edges { &mut kept } else { &mut moved }).edges = targets.edges;
     (if features { &mut kept } else { &mut moved }).features = targets.features;
     (if filters { &mut kept } else { &mut moved }).filter = targets.filter;
-    let empty = moved.faces.is_empty()
+    let shapes = spec::targets::chain_kinds(kind);
+    let closure_supported = !spec::targets::chain_closures(kind).is_empty();
+    for chain in targets.chains {
+        let shape = if chain.closed { "closed" } else { "open" };
+        if shapes.contains(&shape)
+            && (chain.closed || targets.open_closure.is_none() || closure_supported)
+        {
+            kept.chains.push(chain);
+        } else {
+            moved.chains.push(chain);
+        }
+    }
+    if kept.chains.iter().any(|chain| !chain.closed) {
+        kept.open_closure = targets.open_closure;
+    }
+    if moved.chains.iter().any(|chain| !chain.closed) {
+        moved.open_closure = targets.open_closure;
+    }
+    if let Some(source) = targets.chain_source {
+        let receiver = if shapes.is_empty() {
+            &mut moved
+        } else {
+            &mut kept
+        };
+        receiver.chain_source = Some(source);
+        receiver.open_closure = targets.open_closure;
+    }
+    let empty = moved.chain_source.is_none()
+        && moved.chains.is_empty()
+        && moved.faces.is_empty()
         && moved.edges.is_empty()
         && moved.features.is_empty()
         && moved.filter.is_none();

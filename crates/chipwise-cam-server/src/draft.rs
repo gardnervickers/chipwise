@@ -616,6 +616,22 @@ impl Draft {
             }
             "delete" => {
                 let id = op_id.ok_or("missing operation ID")?;
+                if let Some(dependent) = self.engine.operations.iter().find(|op| {
+                    if self.is_deleted(&op.id) {
+                        return false;
+                    }
+                    let edited = self.ops.get(&op.id).and_then(|e| e.targets.as_ref());
+                    let source = match edited {
+                        Some(raw) => raw["chainSource"].as_str(),
+                        None => op.chain_source(),
+                    };
+                    source == Some(id)
+                }) {
+                    return Err(format!(
+                        "Operation {} uses these chains. Detach or change its chain source before deleting {id}.",
+                        dependent.id
+                    ));
+                }
                 let index = self.operation_index(id)?;
                 if is_authored(&self.engine.operations[index]) {
                     self.engine.operations.remove(index);
@@ -1015,6 +1031,9 @@ impl Draft {
                     op.set_targets(decode_targets(targets)?);
                 }
             }
+        }
+        if body.get("targets").is_some() {
+            op.unresolved_targets = None;
         }
         if let Some(orientation) = orientation {
             op.orientation = orientation;
@@ -1722,9 +1741,10 @@ pub(crate) fn has_targets(targets: &Value) -> bool {
 }
 
 pub(crate) fn has_explicit_targets(targets: &Value) -> bool {
-    ["faces", "edges", "features"]
-        .iter()
-        .any(|key| targets[key].as_array().is_some_and(|ids| !ids.is_empty()))
+    targets["chainSource"].is_string()
+        || ["faces", "edges", "features", "chains"]
+            .iter()
+            .any(|key| targets[key].as_array().is_some_and(|ids| !ids.is_empty()))
 }
 
 fn decode_targets(value: &Value) -> Result<OperationTargets, String> {

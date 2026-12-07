@@ -147,23 +147,73 @@ impl NextPlanner for Planner {
                 ));
             }
         };
+        let chains = geometry
+            .get("part_chains")
+            .map(|paths| {
+                serde_json::from_value::<Vec<Vec<Point3>>>(paths.clone())
+                    .map_err(|err| invalid(format!("Invalid wrapped pocket chains: {err}")))
+            })
+            .transpose()?;
         let WrappedFloor {
             region,
             level: floor,
             around,
-        } = match geometry["floor_face"].as_u64().or(picked) {
-            Some(face) => {
+        } = match (
+            geometry["floor_face"].as_u64().or(picked),
+            chains.as_deref(),
+        ) {
+            (Some(face), bound) => {
                 let face = u32::try_from(face)
                     .map_err(|_| invalid(format!("Face {face} is not in the part")))?;
-                frame
-                    .floor_face(
+                let mut floor = if input.part.mesh.get("face_wires").is_some() {
+                    let wires = input.part.face_chains(face as usize).map_err(invalid)?;
+                    let paths = wires
+                        .iter()
+                        .map(|wire| {
+                            input
+                                .part
+                                .resolve_chain(wire)
+                                .map(|points| points.into_iter().map(Point3::from_array).collect())
+                        })
+                        .collect::<Result<Vec<_>, _>>()
+                        .map_err(invalid)?;
+                    frame.floor_loops(&paths, FLOOR_FACE_TOLERANCE_MM)
+                } else {
+                    frame.floor_face(
                         input.part_mesh().map_err(invalid)?,
                         chipwise_geom::FaceId(face),
                         FLOOR_FACE_TOLERANCE_MM,
                     )
-                    .map_err(|error| invalid(error.to_string()))?
+                }
+                .map_err(|error| invalid(error.to_string()))?;
+                if let Some(paths) = bound {
+                    let (boundary, around) = frame
+                        .project_loops(paths)
+                        .map_err(|error| invalid(error.to_string()))?;
+                    // The user boundary sets the chart branch so a seam crossing
+                    // stays one local pocket even when the target is a full band.
+                    if boundary != floor.region {
+                        floor.region = chipwise_camcore::select::intersect_chart_regions(
+                            frame.chart(),
+                            &boundary,
+                            &floor.region,
+                            Default::default(),
+                        )
+                        .map_err(|error| invalid(error.to_string()))?;
+                    }
+                    if floor.region.components().is_empty() {
+                        return Err(invalid(
+                            "The selected chains miss the wrapped pocket floor.".into(),
+                        ));
+                    }
+                    floor.around &= around;
+                }
+                floor
             }
-            None => WrappedFloor {
+            (None, Some(paths)) => frame
+                .floor_loops(paths, FLOOR_FACE_TOLERANCE_MM)
+                .map_err(|error| invalid(error.to_string()))?,
+            (None, None) => WrappedFloor {
                 region: region(geometry).map_err(invalid)?,
                 level: geometry["floor_level_mm"]
                     .as_f64()
