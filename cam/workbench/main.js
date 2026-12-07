@@ -1409,18 +1409,21 @@ function placeTags() {
   const left = $('#left'), right = $('#right');
   const lo = (left && !left.hidden ? left.getBoundingClientRect().right - r.left : 0) + 12;
   const hi = (right && !right.classList.contains('shut') ? right.getBoundingClientRect().left - r.left : r.width) - 12;
-  const WIDTH = 150, GAP = 28;
+  const GAP = 28;
   const anchors = tags.map((tag) => viewport.projectAll(tag.corners).filter((p) => !p.behind)
     .reduce((best, p) => !best || p.x > best.x ? p : best, null));
   const xs = anchors.filter(Boolean).map((p) => p.x);
   if (!xs.length) { box.hidden = true; return; }
-  const x = Math.max(lo, Math.min(Math.max(...xs) + 28, hi - WIDTH));
   const order = tags.map((tag, i) => ({tag, at:anchors[i]})).filter((t) => t.at).sort((a, b) => a.at.y - b.at.y);
   let y = -Infinity;
   for (const t of order) { t.y = Math.max(t.at.y, y + GAP); y = t.y; }
   const over = y - (r.height - 70);
   if (over > 0) for (const t of order) t.y -= over;
   box.hidden = false;
+  // Measure the widest tag so a long label stays clear of the right pane.
+  box.innerHTML = order.map((t) => `<div class="ptag"><b>${h(t.tag.label)}</b><span>${h(t.tag.text)}</span></div>`).join('');
+  const width = Math.max(150, ...[...box.querySelectorAll('.ptag')].map((tag) => tag.offsetWidth));
+  const x = Math.max(lo, Math.min(Math.max(...xs) + 28, hi - width));
   box.innerHTML = `<svg width="${r.width}" height="${r.height}" aria-hidden="true">${order.map((t) =>
     `<line x1="${Math.min(t.at.x, hi).toFixed(1)}" y1="${t.at.y.toFixed(1)}" x2="${x.toFixed(1)}" y2="${t.y.toFixed(1)}" stroke="${t.tag.color}" stroke-width="1.5"/>`).join('')}</svg>` +
     order.map((t) => `<div class="ptag${t.tag.strong ? ' on' : ''}${t.tag.ghost ? ' ghost' : ''}" style="left:${x.toFixed(1)}px;top:${(t.y - 11).toFixed(1)}px;--hc:${t.tag.color}">
