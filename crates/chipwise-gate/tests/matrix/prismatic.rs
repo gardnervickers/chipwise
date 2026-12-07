@@ -55,6 +55,7 @@ fn facing(probe: &Probe<'_>) -> Observation {
             overhang: 0.0,
             lead_off: 0.5,
             finish_depth: None,
+            finish_feed_mm_min: None,
         },
         feed_mm_min: FEED,
         part: probe.part,
@@ -138,6 +139,7 @@ fn trace(probe: &Probe<'_>) -> Observation {
         final_level: 0.12,
         stepdown: 0.25,
         cut_feed_mm_min: FEED,
+        plunge_entry_mm_min: None,
     };
     let links = LinkOptions {
         entry: stock_entry(),

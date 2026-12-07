@@ -336,6 +336,8 @@ pub struct SettingOverride {
     pub tier: Option<Tier>,
     pub choices: Option<&'static [SettingChoice]>,
     pub default: Option<DefaultValue>,
+    /// Shows the field only when this holds, for this kind alone.
+    pub visible_when: Option<VisibleWhen>,
 }
 
 impl SettingOverride {
@@ -344,6 +346,7 @@ impl SettingOverride {
         tier: None,
         choices: None,
         default: None,
+        visible_when: None,
     };
 }
 
@@ -622,6 +625,10 @@ static SPECS: &[StrategySpec] = &[
                     &PASS_ANGLE,
                     &LINKING,
                     &CUT_DIRECTION,
+                    &FACE_SKIM,
+                    &FACE_SKIM_FEED,
+                    &FACE_RUN_PAST,
+                    &FACE_OVERLAP,
                 ],
                 CLEARANCE_LAST,
             ),
@@ -1212,13 +1219,21 @@ static SPECS: &[StrategySpec] = &[
         )
     },
     StrategySpec {
-        listed: false,
-        targets: targets::NONE,
+        // Picked edges, or authored chart points from a template.
+        targets: targets::WRAPPED_LINES,
         cutting: cutting::TRACE,
+        naming: naming::NamingSpec::Fixed("Trace"),
+        client_kinds: client_aliases!(targets::TRACE => ClientDisplay::named("Trace")),
+        inspector_fields: client::TRACE_FIELDS,
+        chain: Chain::Custom(trace::engraved_path),
         template: Some(TemplateSpec::new(&["points", "top_z", "floor_z"])),
         ..StrategySpec::new(
             ui_kinds!("Trace", Other, targets::TRACE),
-            fields!(COMMON_CUT, TOOL_PLUNGE, &[&FLOOR_Z, &STEPDOWN]),
+            fields!(
+                COMMON_CUT,
+                TOOL_PLUNGE,
+                &[&FLOOR_Z, &STEPDOWN, &TRACE_DEPTH_FROM, &TRACE_DEPTH]
+            ),
             capabilities::TRACE,
             || Box::new(trace::Planner),
         )

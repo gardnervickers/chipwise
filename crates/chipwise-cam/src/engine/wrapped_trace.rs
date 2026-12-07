@@ -110,6 +110,7 @@ impl NextPlanner for Planner {
             final_level,
             stepdown,
             cut_feed_mm_min: feed,
+            plunge_entry_mm_min: None,
         };
         // Authored chart points are cut to a depth below the bar's surface.
         // A picked edge is traced where it lies, at its own distance from the

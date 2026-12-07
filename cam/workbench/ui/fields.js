@@ -33,9 +33,14 @@ export function matchesVisibility(predicate, valueFor) {
   return predicate.truthy === true && Boolean(value);
 }
 
-export function renderFields(fields, values, ctx) {
+// The fields whose visibility predicates hold for these values.
+export function shownFields(fields, values, ctx) {
   const valueFor = (key) => key in values ? stateOf(values[key]).value : ctx.context?.[key];
-  const shown = fields.filter((f) => matchesVisibility(f.visibleWhen, valueFor));
+  return fields.filter((f) => matchesVisibility(f.visibleWhen, valueFor));
+}
+
+export function renderFields(fields, values, ctx) {
+  const shown = shownFields(fields, values, ctx);
   return shown.map((f) => renderField(f, stateOf(values[f.key]), ctx)).join('');
 }
 
@@ -47,7 +52,9 @@ export function renderField(field, state, ctx) {
   const override = state.source === 'override';
   const invalid = state.valid === false;
   const widget = widgetOf(field);
-  const cls = ['fld', field.wide || widget || field.type === 'compound' || field.type === 'text' && (value?.length ?? 0) > 18 ? 'wide' : '',
+  // A menu whose labels would be cut off at half width takes the full row.
+  const longChoice = field.type === 'choice' && (field.choices ?? []).some((o) => (o.label?.length ?? 0) > 16);
+  const cls = ['fld', field.wide || widget || longChoice || field.type === 'compound' || field.type === 'text' && (value?.length ?? 0) > 18 ? 'wide' : '',
     override ? 'override' : '', invalid ? 'invalid' : ''].filter(Boolean).join(' ');
   let control;
   if (widget && ctx.widgets?.[widget]) control = ctx.widgets[widget](field, state, {id, editable});

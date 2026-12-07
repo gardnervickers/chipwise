@@ -58,6 +58,8 @@ pub struct FacingParams {
     pub lead_off: f64,
     /// Optional depth reserved for the final pass.
     pub finish_depth: Option<f64>,
+    /// Cutting feed for the reserved final pass; the row feed when absent.
+    pub finish_feed_mm_min: Option<f64>,
 }
 
 /// Stock-driven facing pattern. Use with a planar chart and [link_options].
@@ -139,11 +141,14 @@ impl Pattern for Facing<'_> {
             && params
                 .finish_depth
                 .is_none_or(|d| d.is_finite() && d > 0.0 && d <= params.stepdown)
+            && params
+                .finish_feed_mm_min
+                .is_none_or(|feed| feed.is_finite() && feed > 0.0)
             && self.feed_mm_min.is_finite()
             && self.feed_mm_min > 0.0)
         {
             return Err(invalid(
-                "Supply a finite floor and angle, positive stepdown and feed, stepover at most the cutter diameter, nonnegative overhang and lead-off, and a positive finish depth at most the stepdown.",
+                "Supply a finite floor and angle, positive stepdown and feeds, stepover at most the cutter diameter, nonnegative overhang and lead-off, and a positive finish depth at most the stepdown.",
             ));
         }
         if !ctx.chart.uniform_metric() || ctx.chart.period().is_some() {
@@ -292,7 +297,10 @@ impl Pattern for Facing<'_> {
                 params,
                 depth,
                 radius,
-                feed_mm_min: self.feed_mm_min,
+                feed_mm_min: match params.finish_feed_mm_min {
+                    Some(feed) if params.finish_depth.is_some() && depth == params.floor => feed,
+                    _ => self.feed_mm_min,
+                },
                 tangent,
                 stock_along: along,
                 obstacles: &level_obstacles,

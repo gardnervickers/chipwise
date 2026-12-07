@@ -84,6 +84,13 @@ pub(super) async fn proposals(
                 &wanted,
                 super::manifest(),
             ));
+            proposals.extend(hole_recipes(
+                &snapshot,
+                Some(&planned.plan),
+                picked,
+                &wanted,
+                super::manifest(),
+            ));
             for proposal in proposals.iter_mut().filter(|p| p["available"] == true) {
                 if let Err(why) = trial(&draft, &proposal["commands"], prior.as_deref(), &part) {
                     proposal["available"] = json!(false);
@@ -307,6 +314,101 @@ pub(crate) fn feature_plans(
         .collect();
     sort(&mut plans);
     plans
+}
+
+/// Multi-tool hole processes from the manifest for a picked hole. Each
+/// adds one ordinary toolpath per step, in order, as one edit. A threaded
+/// hole is offered the tapping process; a plain one the drilling and
+/// reaming processes. A reamer's pilot is the largest library drill that
+/// leaves it no more than its allowable stock.
+pub(crate) fn hole_recipes(
+    snapshot: &Value,
+    plan: Option<&Value>,
+    feature: &Value,
+    setup: &str,
+    manifest: &Value,
+) -> Vec<Value> {
+    let Some(diameter) = feature["dia"].as_f64() else {
+        return Vec::new();
+    };
+    let feature_id = feature["id"].as_str().unwrap_or_default();
+    let threaded = plan.is_some_and(|plan| {
+        plan["setups"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(|setup| setup["operations"].as_array().into_iter().flatten())
+            .any(|target| {
+                target["kind"]
+                    .as_str()
+                    .is_some_and(chipwise_cam::authoring::threads_kind)
+                    && strings(&target["features"]).any(|id| id == feature_id)
+            })
+    });
+    let tools: Vec<&Value> = snapshot["toolLibrary"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .collect();
+    let largest = |kind: &str, range: std::ops::RangeInclusive<f64>| {
+        tools
+            .iter()
+            .filter(|tool| tool["type"] == kind)
+            .filter_map(|tool| tool["diameter"].as_f64())
+            .filter(|size| range.contains(size))
+            .max_by(f64::total_cmp)
+    };
+    let targets = targets_for(manifest, feature);
+    let mut out = Vec::new();
+    for recipe in manifest["recipes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|recipe| recipe["featureKind"] == feature["kind"])
+    {
+        let id = recipe["id"].as_str().unwrap_or_default();
+        let steps = recipe["steps"].as_array().cloned().unwrap_or_default();
+        if recipe["threads"].as_bool() != Some(threaded) {
+            continue;
+        }
+        let mut params = vec![json!({}); steps.len()];
+        let mut why = Value::Null;
+        let pilot = &recipe["reamerPilot"];
+        if let (Some(drill), Some(drill_tool), Some(ream_tool), Some(stock)) = (
+            pilot["drillStep"].as_u64(),
+            pilot["drillTool"].as_str(),
+            pilot["reamTool"].as_str(),
+            pilot["maxStockMm"].as_f64(),
+        ) {
+            if largest(ream_tool, diameter - 0.005..=diameter + 0.005).is_none() {
+                why = json!(format!("No Ø{diameter} mm reamer in the tool library."));
+            } else if let Some(size) = largest(drill_tool, diameter - stock..=diameter - 0.05) {
+                params[drill as usize] = json!({"pilot_diameter_mm": size});
+            } else {
+                why = json!(format!(
+                    "No drill in the tool library leaves a Ø{diameter} mm reamer 0.05 to {stock} mm."
+                ));
+            }
+        }
+        out.push(json!({
+            "id": format!("recipe:{id}:{feature_id}"),
+            "provider": "recipe",
+            "kinds": steps.iter().map(|step| step["kind"].clone()).collect::<Vec<_>>(),
+            "label": recipe["label"],
+            "available": why.is_null(),
+            "why": why,
+            "suggested": false,
+            "score": 150,
+            "commands": steps.iter().zip(params).map(|(step, params)| {
+                let mut body = json!({"kind": step["kind"], "setup": setup, "targets": targets});
+                if params.as_object().is_some_and(|params| !params.is_empty()) {
+                    body["params"] = params;
+                }
+                json!({"action":"add", "body": body})
+            }).collect::<Vec<_>>(),
+        }));
+    }
+    out
 }
 
 /// The feature fields a kind's dimensions line reads, as JSON pointers:

@@ -219,8 +219,10 @@ impl NextPlanner for Planner {
             Chamfer::new(edges.clone(), settings, selection.clone()).protect_sharp_caps()
         };
         let mut planned = run(&build(pattern_settings.clone()))?;
-        if tip_offset != Some(0.0)
-            && (tip_offset.is_some() || planned.path.is_none())
+        // A pinned tip offset stays as authored; its skipped intervals are
+        // reported. Only an automatic contact falls back to the tip.
+        if tip_offset.is_none()
+            && planned.path.is_none()
             && planned.chamfer_notes.iter().any(|note| {
                 matches!(
                     note.reason,

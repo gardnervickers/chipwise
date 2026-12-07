@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use crate::common::*;
 
 /// The manifest describes every toolpath kind and how features are addressed.
@@ -241,4 +243,106 @@ async fn built_toolpaths_follow_the_revision_being_planned() {
         StatusCode::CONFLICT,
     )
     .await;
+}
+
+/// A multi-tool hole process applies as ordinary toolpaths in order, in one
+/// revision and one undo step. Replaying it against the old revision is
+/// refused, so it cannot add the process twice.
+#[tokio::test]
+async fn hole_recipe_adds_each_step_and_undoes_as_one() {
+    let manifest = get("/api/manifest").await;
+    let recipes = manifest["recipes"].as_array().unwrap();
+    let ream = recipes
+        .iter()
+        .find(|recipe| recipe["id"] == "spot_drill_ream")
+        .unwrap();
+    let kinds: Vec<_> = ream["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|step| step["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["spot", "drill", "reaming"]);
+    let methods = manifest["commands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|command| command["id"] == "machine_holes")
+        .unwrap()["methods"]
+        .as_array()
+        .unwrap();
+    let reamer = methods
+        .iter()
+        .find(|method| method["id"] == "ream")
+        .unwrap();
+    assert_eq!(reamer["cycles"][0]["value"], "G85");
+
+    let (job, initial) = bracket().await;
+    let setup = initial["setups"][0]["id"].as_str().unwrap().to_owned();
+    let features = get(&job.path(&format!("/features?setup={setup}"))).await;
+    let holes: Vec<&Value> = features
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|feature| feature["kind"] == ream["featureKind"])
+        .collect();
+    let mut offered = BTreeMap::new();
+    for hole in &holes {
+        let report = json_request(
+            "POST",
+            &job.path("/proposals"),
+            json!({"setup": setup, "feature": hole["id"]}),
+            Some(1),
+            StatusCode::OK,
+        )
+        .await;
+        for proposal in report["proposals"].as_array().unwrap() {
+            if proposal["provider"] == "recipe" {
+                offered
+                    .entry(proposal["label"].as_str().unwrap().to_owned())
+                    .or_insert_with(|| proposal.clone());
+            }
+        }
+    }
+    // The bracket has tapped and plain holes; the default library has no reamer.
+    assert!(offered.contains_key("Spot, drill, tap"), "{offered:?}");
+    let reamed = &offered["Spot, drill, ream"];
+    assert_eq!(reamed["available"], false);
+    assert!(reamed["why"].as_str().unwrap().contains("reamer"));
+    let chosen = &offered["Spot, drill"];
+    assert_eq!(chosen["available"], true, "{chosen}");
+    let commands = chosen["commands"].clone();
+
+    let before: Vec<Value> = ops(&initial).map(|op| op["id"].clone()).collect();
+    let applied = job
+        .edit("POST", "/commands", json!({"commands": commands}), 1)
+        .await;
+    let planned = job.plan(rev(&applied)).await;
+    let added: Vec<&Value> = ops(&planned)
+        .filter(|op| !before.contains(&op["id"]))
+        .collect();
+    let added_kinds: Vec<_> = added
+        .iter()
+        .map(|op| op["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(added_kinds, ["spot", "drill"]);
+    json_request(
+        "POST",
+        &job.path("/commands"),
+        json!({"commands": commands}),
+        Some(1),
+        StatusCode::CONFLICT,
+    )
+    .await;
+    let undo = json_request(
+        "POST",
+        "/api/undo",
+        json!({"jobId": job.id, "rev": rev(&applied)}),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    let restored = job.plan(rev(&undo)).await;
+    let after: Vec<Value> = ops(&restored).map(|op| op["id"].clone()).collect();
+    assert_eq!(after, before);
 }

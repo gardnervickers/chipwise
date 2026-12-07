@@ -126,6 +126,27 @@ test('job clock waits through tool changes so its total is the machine time', ()
   }
 });
 
+test('replay dangers sit on the job clock; warnings, accepted ones and stock left stay off', () => {
+  const changes = job();
+  changes.setups[0].ops[2].timeBreakdown = {toolChange:8};
+  const problems = [
+    {kind:'gouge', severity:'error', t:12, op:'c', xyz:[1, 2, 3], text:'Cutter removes material inside the part'},
+    {kind:'collision', severity:'error', t:4, op:'a', text:'Holder contacts remaining stock'},
+    {kind:'rapid_into_stock', severity:'error', t:30, op:'c', text:'Cutter contacts stock during a rapid'},
+    {kind:'gouge', severity:'warning', t:5, op:'a', text:'Apparent gouge is within the STEP mesh deflection'},
+    {kind:'gouge', severity:'error', t:6, op:'a', accepted:true, text:'Accepted'},
+    {kind:'left', severity:'note', t:7, op:'a', text:'Stock left'},
+    {kind:'limit', severity:'error', t:0, text:'Over travel'},
+  ];
+  const sims = new Map([['s1', {timeline:{total:30, problems, ops:[{id:'a', t0:0, t1:10}, {id:'c', t0:10, t1:30}]}}]]);
+  const clock = Timeline.fromDocument(buildDocument(manifest, changes), sims);
+  const dangers = clock.dangers();
+  assert.deepEqual(dangers.map((d) => [d.kind, d.op, d.t]), [['collision', 'a', 4], ['gouge', 'c', 20], ['rapid_into_stock', 'c', 38]]);
+  assert.deepEqual(dangers[1].at, {xyz:[1, 2, 3]});
+  assert.equal(new Set(dangers.map((d) => d.key)).size, 3);
+  assert.equal(Timeline.fromDocument(buildDocument(manifest, job())).dangers().length, 0, 'no replay, no dangers');
+});
+
 test('a simulation of the toolpaths made so far leads its setup, the rest follow behind the fence', () => {
   const doc = buildDocument(manifest, job());
   const sims = new Map([['s1', {timeline:{total:12, partial:true, ops:[{id:'a', t0:0, t1:12}]}}]]);

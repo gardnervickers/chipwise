@@ -70,8 +70,12 @@ fn plate_cycles_interpolation_and_pocket_floor_pass_posted_gates() {
     assert!(tapped_stock.last_commit().unwrap().collisions.is_empty());
     case.operations.push(pilot);
 
+    let (reamer_pilot, reamed_stock) = ream_pilot(&case, &specs[6], &blank);
+    assert!(reamed_stock.last_commit().unwrap().collisions.is_empty());
+    case.operations.push(reamer_pilot);
+
     let mut plan_ms = BTreeMap::new();
-    let mut words = BTreeMap::from([("G81", 1)]);
+    let mut words = BTreeMap::from([("G81", 2)]);
     let planning_pool = rayon::ThreadPoolBuilder::new()
         .num_threads(4)
         .build()
@@ -80,6 +84,7 @@ fn plate_cycles_interpolation_and_pocket_floor_pass_posted_gates() {
         let stock: &dyn StockView = match spec.id {
             POCKET => &recessed,
             "tap" => &tapped_stock,
+            "ream" => &reamed_stock,
             _ => &blank,
         };
         let (planned, elapsed) = planning_pool
@@ -641,7 +646,8 @@ fn feed_out_and_spindle_stop_map_to_the_requested_cycle() {
         holes: specs[6].holes.clone(),
         ..specs[6]
     };
-    let stock = analytic(&case);
+    let blank = analytic(&case);
+    let stock = ream_pilot(&case, &spec, &blank).1;
     spec.holes.dwell_s = Some(0.1);
     let path = plan(&case, &spec, &stock, Rigid::identity(), true)
         .unwrap()
@@ -668,6 +674,48 @@ fn feed_out_and_spindle_stop_map_to_the_requested_cycle() {
             .any(|span| matches!(span, Span::Cycle { cycle, .. }
         if cycle.kind == CycleKind::BoreStop && cycle.feed == Feed::PerMinute(120.0)))
     );
+}
+
+/// A flat 0.7 mm pilot to the reamer's depth, leaving 0.12 mm a side.
+fn ream_pilot(
+    case: &chipwise_camcheck::Case,
+    ream: &Cut,
+    blank: &dyn StockView,
+) -> (chipwise_camcheck::Operation, DexelStock) {
+    let hole = &ream.holes.holes[0];
+    let pilot = Cut {
+        id: "ream-pilot",
+        tool: "endmill",
+        holes: coupon::settings(hole.mouth, HoleKind::Drilling, 0.7, hole.depth_mm),
+        word: Some("G81"),
+    };
+    let path = plan(case, &pilot, blank, Rigid::identity(), true)
+        .unwrap()
+        .0
+        .path
+        .unwrap();
+    let mut tools = ToolTable::new();
+    let endmill = case
+        .tools
+        .iter()
+        .find(|tool| tool.definition.id == "endmill")
+        .unwrap();
+    tools.insert(path.tool.clone(), endmill.assembly().unwrap());
+    let stock = DexelStock::from_analytic(
+        &analytic(case),
+        DexelSettings {
+            spacing: Some(0.045),
+            finish_tolerance: TOL,
+        },
+    )
+    .unwrap()
+    .commit(&path, &tools, CommitOptions::default())
+    .unwrap();
+    // A reamer without that pilot is refused at its entry.
+    let missing = plan(case, ream, blank, Rigid::identity(), true).unwrap_err();
+    assert_eq!(missing.location, Some(hole.mouth));
+    assert!(missing.message.contains("before reaming"), "{missing}");
+    (pilot.operation(path), stock)
 }
 
 fn run_options() -> RunOptions {

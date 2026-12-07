@@ -15,7 +15,7 @@ use chipwise_toolpath::{Feed, MAX_WEAR_RADIUS_MM, MoveKind, Span, ValidateOption
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{LEAD_IN, Lead, boundaries, lead, profile_start};
+use super::{LEAD_IN, Lead, boundaries, lead, profile_start, release_order};
 use crate::{
     Job, OperationPlanningSource, Part, Planned, Planner, Setup, SetupProgram, analyse_step, chain,
     effective_tool_library,
@@ -1180,4 +1180,34 @@ fn contour_parameter_errors() {
             ),
         ],
     );
+}
+
+#[test]
+fn nested_loops_cut_before_the_loops_around_them() {
+    // A plate with a cut-out that holds a boss with its own hole, plus a
+    // second cut-out beside it. Each region lists its exterior first.
+    let plate: Value = serde_json::from_str(
+        r#"{"boundaries": "all",
+            "outer": [[-50, -50, 0], [50, -50, 0], [50, 50, 0], [-50, 50, 0]],
+            "holes": [[[-40, -20, 0], [0, -20, 0], [0, 20, 0], [-40, 20, 0]],
+                      [[20, -5, 0], [30, -5, 0], [30, 5, 0], [20, 5, 0]]]}"#,
+    )
+    .unwrap();
+    let boss: Value = serde_json::from_str(
+        r#"{"boundaries": "all",
+            "outer": [[-28, -8, 0], [-12, -8, 0], [-12, 8, 0], [-28, 8, 0]],
+            "holes": [[[-22, -2, 0], [-18, -2, 0], [-18, 2, 0], [-22, 2, 0]]]}"#,
+    )
+    .unwrap();
+    let mut loops = boundaries(&plate, &Value::Null, 1e-6).unwrap();
+    loops.extend(boundaries(&boss, &Value::Null, 1e-6).unwrap());
+    let width = |boundary: &chipwise_ops_prismatic::contour::Boundary| {
+        let bounds = boundary.contour.bounds();
+        bounds.max.x - bounds.min.x
+    };
+    release_order(&mut loops);
+    let order: Vec<_> = loops.iter().map(width).collect();
+    // Deepest first: the boss's hole, the boss, both cut-outs, then the
+    // exterior release. Equal nesting keeps the authored order.
+    assert_eq!(order, [4.0, 16.0, 40.0, 10.0, 100.0]);
 }

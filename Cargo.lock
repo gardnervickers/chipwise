@@ -293,6 +293,7 @@ dependencies = [
  "chipwise-stockview",
  "chipwise-toolpath",
  "chipwise-tools",
+ "chipwise-trig",
  "haecceity",
  "rayon",
  "serde",

@@ -53,8 +53,13 @@ pub(super) const FACING_FIELDS: &[&Setting] = &[
     &PASS_ANGLE,
     &LINKING,
     &CUT_DIRECTION,
+    &FACE_SKIM,
+    &FACE_SKIM_FEED,
+    &FACE_RUN_PAST,
+    &FACE_OVERLAP,
     &TOOL,
 ];
+pub(super) const TRACE_FIELDS: &[&Setting] = &[&TRACE_DEPTH_FROM, &TRACE_DEPTH, &STEPDOWN, &TOOL];
 // Adaptive Wavefront's settings. Its strategy is fixed, and it reads no ramp
 // angle, entry or rest source, so those are not offered.
 pub(super) const ROUGHING_FIELDS: &[&Setting] = &[
@@ -170,10 +175,8 @@ pub(super) const DRILL_FIELDS: &[&Setting] = &[
 pub(super) const TAP_FIELDS: &[&Setting] = &[
     &THREAD,
     &TAP_MODE,
-    &PITCH,
     &DEPTH,
     &THREAD_DIRECTION,
-    &THREAD_HAND,
     &RADIAL_PASSES,
     &SPRING_PASSES,
     &MODE,
@@ -182,10 +185,8 @@ pub(super) const TAP_FIELDS: &[&Setting] = &[
 pub(super) const THREAD_FIELDS: &[&Setting] = &[
     &THREAD,
     &TAP_MODE,
-    &PITCH,
     &DEPTH,
     &THREAD_DIRECTION,
-    &THREAD_HAND,
     &RADIAL_PASSES,
     &SPRING_PASSES,
     &TOOL,
@@ -397,13 +398,33 @@ pub(super) const DRILL: &[(&str, SettingOverride)] = &[
 pub(super) const PECK_DRILL: &[(&str, SettingOverride)] =
     &[("depth", ESSENTIAL), ("dwell", STANDARD)];
 
-pub(super) const SPOT: &[(&str, SettingOverride)] = &[("depth", ESSENTIAL), ("peck", STANDARD)];
+pub(super) const SPOT: &[(&str, SettingOverride)] = &[
+    ("depth", ESSENTIAL),
+    ("peck", STANDARD),
+    (
+        "cycle",
+        SettingOverride {
+            choices: Some(PLUNGE_CYCLES),
+            ..ESSENTIAL
+        },
+    ),
+];
 
-// The complete set covers the tap inspector when a thread-mill alternative exists.
+// The complete set covers the tap inspector when a thread-mill alternative
+// exists. Thread-mill passes show only once the mode is thread milling.
+const THREAD_MILLING: SettingOverride = SettingOverride {
+    visible_when: Some(super::VisibleWhen::Equals {
+        key: TAP_MODE.client,
+        value: "threadMill",
+    }),
+    ..STANDARD
+};
 pub(super) const TAP: &[(&str, SettingOverride)] = &[
     ("thread", ESSENTIAL),
     ("depth", ESSENTIAL),
-    ("pitch", STANDARD),
+    ("threadDirection", THREAD_MILLING),
+    ("radialPasses", THREAD_MILLING),
+    ("springPasses", THREAD_MILLING),
 ];
 
 pub(super) const THREAD_MILL: &[(&str, SettingOverride)] = &[
@@ -435,6 +456,13 @@ pub(super) const REAMING: &[(&str, SettingOverride)] = &[
             ..STANDARD
         },
     ),
-    ("cycle", STANDARD),
+    (
+        "cycle",
+        SettingOverride {
+            choices: Some(REAM_CYCLES),
+            default: Some(DefaultValue::Text("G85")),
+            ..STANDARD
+        },
+    ),
     ("dwell", STANDARD),
 ];

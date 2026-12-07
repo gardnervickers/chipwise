@@ -217,6 +217,42 @@
       "value": "climb"
     },
     {
+      "section": "More parameters / Strategy",
+      "key": "finishSkim",
+      "label": "Final skim",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "finishSkimFeed",
+      "label": "Final skim feed",
+      "unit": "mm/min",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "runPast",
+      "label": "Run past stock",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "edgeOverlap",
+      "label": "Overlap past edge",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
+    },
+    {
       "section": "More parameters / Cutting data",
       "key": "plunge",
       "label": "Plunge / ramp",
@@ -2005,14 +2041,6 @@
           "label": "G81"
         },
         {
-          "value": "G83",
-          "label": "G83 peck"
-        },
-        {
-          "value": "G73",
-          "label": "G73 chipbreak"
-        },
-        {
           "value": "G82",
           "label": "G82 dwell"
         }
@@ -2206,20 +2234,16 @@
       "type": "select",
       "choices": [
         {
+          "value": "floating",
+          "label": "floating"
+        },
+        {
           "value": "rigid",
           "label": "Rigid tapping (G33.1)"
         },
         {
-          "value": "floating",
-          "label": "Floating holder (G84)"
-        },
-        {
           "value": "threadMill",
           "label": "Thread mill"
-        },
-        {
-          "value": "manual",
-          "label": "Manual"
         }
       ],
       "value": "floating",
@@ -2259,15 +2283,6 @@
       "unit": "",
       "type": "text",
       "value": "Tap M6 × 4"
-    },
-    {
-      "section": "More parameters / Strategy",
-      "key": "pitch",
-      "label": "Thread pitch",
-      "unit": "mm",
-      "type": "number",
-      "value": "",
-      "placeholder": "Unset"
     },
     {
       "section": "More parameters / Strategy",
@@ -3732,30 +3747,21 @@
     },
     {
       "section": "Cutting parameters",
-      "key": "threadHand",
-      "label": "Thread hand",
-      "unit": "",
-      "type": "select",
-      "choices": [
-        {
-          "value": "right",
-          "label": "Right-hand"
-        },
-        {
-          "value": "left",
-          "label": "Left-hand"
-        }
-      ],
-      "value": "right"
-    },
-    {
-      "section": "Cutting parameters",
       "key": "radialPasses",
       "label": "Radial passes",
       "unit": "passes",
       "type": "number",
       "value": "",
       "placeholder": "1"
+    },
+    {
+      "section": "Cutting parameters",
+      "key": "springPasses",
+      "label": "Spring passes",
+      "unit": "passes",
+      "type": "number",
+      "value": "",
+      "placeholder": "0"
     },
     {
       "section": "Feeds & speeds",
@@ -3782,15 +3788,6 @@
       "unit": "",
       "type": "text",
       "value": "thread Mill"
-    },
-    {
-      "section": "More parameters / Strategy",
-      "key": "springPasses",
-      "label": "Spring passes",
-      "unit": "passes",
-      "type": "number",
-      "value": "",
-      "placeholder": "0"
     },
     {
       "section": "More parameters / Strategy",
@@ -5126,6 +5123,184 @@
       "disabled": true
     }
   ],
+  "trace": [
+    {
+      "section": "Operation geometry",
+      "key": "targets",
+      "label": "Geometry",
+      "type": "button",
+      "value": "Automatic"
+    },
+    {
+      "section": "Cutting parameters",
+      "key": "toolId",
+      "label": "Tool",
+      "unit": "",
+      "type": "select",
+      "choices": [
+        {
+          "value": "T1",
+          "label": "Ø10 3FL flat endmill · 30 mm flute"
+        },
+        {
+          "value": "T2",
+          "label": "Ø6 2FL flat endmill · 20 mm flute"
+        },
+        {
+          "value": "T3",
+          "label": "Ø5 twist drill · 24 mm flute"
+        },
+        {
+          "value": "T4",
+          "label": "90° spot drill · 12 mm flute"
+        },
+        {
+          "value": "T5",
+          "label": "M6 tap · 20 mm flute"
+        },
+        {
+          "value": "T6",
+          "label": "90° chamfer mill · 7 mm flute"
+        },
+        {
+          "value": "T7",
+          "label": "Ø4 ball endmill · 18 mm flute"
+        },
+        {
+          "value": "T8",
+          "label": "Ø3 2FL flat endmill · 12 mm flute"
+        },
+        {
+          "value": "T9",
+          "label": "Ø8 ball endmill · 22 mm flute"
+        },
+        {
+          "value": "T10",
+          "label": "Ø12 3FL flat endmill · 32 mm flute"
+        },
+        {
+          "value": "T11",
+          "label": "Ø2 twist drill · 12 mm flute"
+        },
+        {
+          "value": "T12",
+          "label": "Ø6.8 twist drill · 24 mm flute"
+        },
+        {
+          "value": "T13",
+          "label": "M5 tap · 12 mm flute"
+        }
+      ],
+      "value": "T1"
+    },
+    {
+      "section": "Cutting parameters",
+      "key": "depthFrom",
+      "label": "Depth from",
+      "unit": "",
+      "type": "select",
+      "choices": [
+        {
+          "value": "edge",
+          "label": "Picked edge"
+        },
+        {
+          "value": "stock_top",
+          "label": "Stock top"
+        }
+      ],
+      "value": "edge"
+    },
+    {
+      "section": "Cutting parameters",
+      "key": "traceDepth",
+      "label": "Depth",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
+    },
+    {
+      "section": "Cutting parameters",
+      "key": "stepdown",
+      "label": "Stepdown",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "4"
+    },
+    {
+      "section": "Feeds & speeds",
+      "key": "rpm",
+      "label": "Spindle",
+      "unit": "rpm",
+      "type": "number",
+      "value": "",
+      "placeholder": "10000"
+    },
+    {
+      "section": "Feeds & speeds",
+      "key": "feed",
+      "label": "Feed",
+      "unit": "mm/min",
+      "type": "number",
+      "value": "",
+      "placeholder": "2130"
+    },
+    {
+      "section": "More parameters / Operation",
+      "key": "name",
+      "label": "Operation name",
+      "unit": "",
+      "type": "text",
+      "value": "trace"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "cutDirection",
+      "label": "Cut Direction",
+      "unit": "",
+      "type": "text",
+      "value": "climb",
+      "disabled": true
+    },
+    {
+      "section": "More parameters / Cutting data",
+      "key": "plunge",
+      "label": "Plunge / ramp",
+      "unit": "mm/min",
+      "type": "number",
+      "value": "",
+      "placeholder": "640"
+    },
+    {
+      "section": "More parameters / Cutting data",
+      "key": "stickout",
+      "label": "Stickout",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "22"
+    },
+    {
+      "section": "More parameters / Heights & linking",
+      "key": "clearance",
+      "label": "Clearance Z",
+      "unit": "mm",
+      "type": "number",
+      "value": "8",
+      "disabled": true
+    },
+    {
+      "section": "More parameters / Heights & linking",
+      "key": "retract",
+      "label": "Retract Z",
+      "unit": "mm",
+      "type": "number",
+      "value": "3",
+      "disabled": true
+    }
+  ],
   "wrapped_pocket": [
     {
       "section": "Operation geometry",
@@ -5972,16 +6147,8 @@
           "label": "Rigid tapping (G33.1)"
         },
         {
-          "value": "floating",
-          "label": "Floating holder (G84)"
-        },
-        {
           "value": "threadMill",
           "label": "Thread mill"
-        },
-        {
-          "value": "manual",
-          "label": "Manual"
         }
       ],
       "value": "threadMill"
@@ -6023,15 +6190,6 @@
     },
     {
       "section": "More parameters / Strategy",
-      "key": "pitch",
-      "label": "Thread pitch",
-      "unit": "mm",
-      "type": "number",
-      "value": "",
-      "placeholder": "Unset"
-    },
-    {
-      "section": "More parameters / Strategy",
       "key": "threadDirection",
       "label": "Milling direction",
       "unit": "",
@@ -6047,24 +6205,6 @@
         }
       ],
       "value": "bottom_up"
-    },
-    {
-      "section": "More parameters / Strategy",
-      "key": "threadHand",
-      "label": "Thread hand",
-      "unit": "",
-      "type": "select",
-      "choices": [
-        {
-          "value": "right",
-          "label": "Right-hand"
-        },
-        {
-          "value": "left",
-          "label": "Left-hand"
-        }
-      ],
-      "value": "right"
     },
     {
       "section": "More parameters / Strategy",

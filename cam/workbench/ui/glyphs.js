@@ -20,6 +20,7 @@ const PATHS = {
   helix:'<circle cx="20" cy="15" r="11"/><circle cx="20" cy="15" r="7" opacity=".55"/>',
   seat:'<path d="M8 4v8h24V4M14 12v14h12V12"/>',
   'thread-pitch':'<path d="M14 3l12 4-12 4 12 4-12 4 12 4-12 4"/>',
+  stroke:'<path d="M4 22c6-14 10-14 16 0s10 14 16 0"/>',
   bevel:'<path d="M3 24h20l14-14V4"/><path d="M3 20h18l12-12V4" opacity=".5"/>',
   turn:'<ellipse cx="20" cy="15" rx="6" ry="12"/><path d="M20 3h14M20 27h14M34 3v24" opacity=".5"/><path d="M14 9l12 2M14 15l12 2M14 21l12 2"/>',
   wrap:'<ellipse cx="20" cy="15" rx="16" ry="10"/><path d="M8 12c8 6 16-6 24 0"/>',

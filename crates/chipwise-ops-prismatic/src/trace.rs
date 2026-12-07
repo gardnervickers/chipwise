@@ -6,7 +6,7 @@ use chipwise_camcore::{
     pipeline::{PlanError, PlanErrorKind, Stage},
 };
 use chipwise_geom::{Contour2, Point2, Point3, Polyline2, tolerance::ToleranceStage};
-use chipwise_toolpath::{Feed, MoveTag, PoseSample};
+use chipwise_toolpath::{Feed, MoveKind, MoveTag, PoseSample};
 
 const MAX_TRACE_POINTS: usize = 1_000_000;
 
@@ -43,6 +43,11 @@ pub struct Trace {
     pub stepdown: f64,
     /// Tool-tip feed along the guide in millimetres per minute.
     pub cut_feed_mm_min: f64,
+    /// Plunge each level straight down at its first point, from just above
+    /// the previous level, at this feed in millimetres per minute. Use when
+    /// the guide starts inside material the operation may cut, such as an
+    /// engraving into the part. The entry is then part of the pass.
+    pub plunge_entry_mm_min: Option<f64>,
 }
 
 /// Schedule all shallower cuts before descending, preserving each curve's direction.
@@ -71,6 +76,12 @@ impl Pattern for Trace {
         }
         if !self.cut_feed_mm_min.is_finite() || self.cut_feed_mm_min <= 0.0 {
             return Err(invalid("Trace cut feed must be finite and positive."));
+        }
+        if self
+            .plunge_entry_mm_min
+            .is_some_and(|feed| !feed.is_finite() || feed <= 0.0)
+        {
+            return Err(invalid("Trace plunge feed must be finite and positive."));
         }
         let travel = self.start_level - self.final_level;
         let levels = (travel / self.stepdown).ceil().max(1.0);
@@ -104,6 +115,9 @@ impl Pattern for Trace {
                     "Trace levels cannot be distinguished at the requested stepdown.",
                 ));
             }
+            // The entry starts just above the level cut before this one.
+            let entry_level = Some(previous.unwrap_or(self.start_level) + ctx.tolerance.total())
+                .filter(|level| self.plunge_entry_mm_min.is_some() && *level > depth);
             previous = Some(depth);
             let (curve, flatten_error) = self.curve(ctx, first, depth, budget)?;
             let pass = curve.generate(ctx)?.into_iter().next();
@@ -182,6 +196,34 @@ impl Pattern for Trace {
                     PlanErrorKind::RegionEmpty,
                     "The trace must travel between at least two distinct positions.",
                 ));
+            }
+            if let (Some(feed), Some(above)) = (self.plunge_entry_mm_min, entry_level) {
+                let first = &samples[0];
+                let start = ctx
+                    .chart
+                    .lift(self.first_point(), above)
+                    .map_err(|err| {
+                        PlanError::new(
+                            ctx.op,
+                            Stage::Chart,
+                            at,
+                            PlanErrorKind::InvalidInput,
+                            err.to_string(),
+                        )
+                    })?
+                    .point;
+                let plunge = PoseSample {
+                    tip: start,
+                    axis: first.axis,
+                    kind: MoveKind::Ramp,
+                    feed: Feed::PerMinute(feed),
+                    contact: None,
+                    tag: MoveTag::default(),
+                };
+                samples[0].kind = MoveKind::Ramp;
+                samples[0].feed = Feed::PerMinute(feed);
+                samples.insert(0, plunge);
+                info.prepared_entry = true;
             }
             point_count += samples.len();
             passes.push(Pass::Poses { info, samples });
