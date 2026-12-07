@@ -26,6 +26,8 @@ use chipwise_stockview::{AnalyticStock, StockBlank, StockView};
 use chipwise_toolpath::{MoveKind, OpId, Span, ToolId};
 use chipwise_tools::{Geometry, Tool, ToolKind};
 
+mod voxel;
+
 const RADIUS: f64 = 2.0;
 const RADIAL_RATE: f64 = -0.8;
 const AXIAL_RATE: f64 = 0.6;
@@ -549,6 +551,15 @@ fn stock_selected_cone_ring_through_posted_replay() {
 }
 
 fn verify_ring(case: &Case, assembly: &Assembly, pattern: &dyn Pattern) -> Result<GateRun, String> {
+    verify_ring_on(case, assembly, pattern, None)
+}
+
+fn verify_ring_on(
+    case: &Case,
+    assembly: &Assembly,
+    pattern: &dyn Pattern,
+    stock: Option<&dyn StockView>,
+) -> Result<GateRun, String> {
     let operation = OpInput {
         op: OpId("cone-ring".into()),
         tool: ToolId(case.tools[0].id().into()),
@@ -585,5 +596,31 @@ fn verify_ring(case: &Case, assembly: &Assembly, pattern: &dyn Pattern) -> Resul
         link_options: LinkOptions::default(),
         assembly: Some(assembly),
     };
-    GateRun::verify(&run)
+    match stock {
+        Some(stock) => GateRun::verify_with_stock(&run, stock),
+        None => GateRun::verify(&run),
+    }
+}
+
+/// The stock-selected ring planned and linked against a stock model that
+/// lives in this crate, then through the same posted replay and gates.
+#[test]
+fn stock_selected_cone_ring_plans_against_an_outside_stock_model() {
+    let (case, analytic, assembly) = fixture();
+    let StockBlank::Box(blank) = analytic.blank() else {
+        unreachable!("the fixture stock is a box")
+    };
+    let stock = voxel::VoxelStock::new(blank, 0.05);
+    let bvh = Bvh::new(&case.part);
+    let contact = LevelContact::new(&bvh, assembly.cutter(), 0.0, &BUDGET).unwrap();
+    let pattern = MaterialRing {
+        ring: TEST_RING,
+        contact: &contact,
+        policy: &LeadNormal,
+    };
+    let outside = verify_ring_on(&case, &assembly, &pattern, Some(&stock))
+        .expect("the ring should pass the shared gate on the voxel stock");
+    let builtin = verify_ring(&case, &assembly, &pattern).unwrap();
+    assert_eq!(outside.canonical, builtin.canonical);
+    assert_eq!(outside.posted_text, builtin.posted_text);
 }
