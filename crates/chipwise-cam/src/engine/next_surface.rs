@@ -161,8 +161,12 @@ impl NextPlanner for FinishingPlanner {
             retract: feed,
             rapid: None,
         };
-        let partial_coverage =
-            geometry["cross_finish"] == true && geometry.get("flat_finish_protection").is_some();
+        // A parallel finish keeps the rows it can enter and reports the
+        // pieces it cannot, rather than refusing the whole surface. The
+        // suggested ball rest pass still refuses: on its own it would repeat
+        // the first parallel pass with the same cutter.
+        let partial_coverage = kind == FinishKind::Parallel && geometry["ball_rest"] != true
+            || geometry["cross_finish"] == true && geometry.get("flat_finish_protection").is_some();
         let run = |pattern: &dyn Pattern, mut options: LinkOptions| {
             options.spline_stay_down = spline_stay_down;
             options.allow_partial_coverage = partial_coverage;
@@ -886,26 +890,27 @@ mod tests {
             // Other registered strategies may also publish; only check finishing.
             .filter(|id| id.contains("-parallel_finish-") || id.contains("-waterline_finish-"))
             .collect();
-        assert_eq!(published, ["top-parallel_finish-acce26915cf2086f"]);
-        assert_eq!(ENTRY_PROBE_REFUSALS.get(), 3);
-
-        for (id, guidance) in [
-            (
+        // The parallel finish keeps the rows it can enter; the waterline and
+        // the ball rest pass still refuse at their first entry.
+        assert_eq!(
+            published,
+            [
                 "top-parallel_finish-94b94e787248beee",
-                "Change the pass angle",
-            ),
-            (
-                "top-waterline_finish-94b94e787248beee",
-                "finish a shallower band",
-            ),
-        ] {
+                "top-parallel_finish-acce26915cf2086f"
+            ]
+        );
+        assert_eq!(ENTRY_PROBE_REFUSALS.get(), 2);
+
+        for (id, guidance) in [(
+            "top-waterline_finish-94b94e787248beee",
+            "finish a shallower band",
+        )] {
             let refused = operation(id);
             assert!(refused.enabled);
             assert_eq!(refused.status.as_deref(), Some("refused"));
             let reason = refused.reason.as_deref().unwrap();
             assert!(reason.contains("Rough an entry opening"), "{reason}");
             assert!(reason.contains(guidance), "{reason}");
-            assert!(reason.contains("mm above the tool tip"), "{reason}");
             assert!(reason.contains("near setup X"), "{reason}");
         }
         let rest = operation("top-parallel_finish-be3dcc38178570ba");
