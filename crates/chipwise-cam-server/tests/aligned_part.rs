@@ -54,13 +54,29 @@ fn gouge_operations(report: &Value) -> impl Iterator<Item = &str> {
         .map(|problem| problem["op"].as_str().unwrap_or("<unknown>"))
 }
 
+/// Bracket's top and the second side the operator adds; nothing adds it on
+/// its own.
+fn two_sides() -> Job {
+    Job {
+        setups: ["top", "bottom"]
+            .map(|side| chipwise_cam::Setup {
+                id: side.into(),
+                side: side.into(),
+                secondary_roughing: side == "bottom",
+                ..chipwise_cam::Setup::default()
+            })
+            .into(),
+        ..Job::default()
+    }
+}
+
 #[test]
 fn default_bracket_aligned_and_shifted_replay() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     let step = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../cam/samples/bracket.step");
     let job = root.join("bracket.chipwise.json");
-    fs::write(&job, serde_json::to_vec(&Job::default()).unwrap()).unwrap();
+    fs::write(&job, serde_json::to_vec(&two_sides()).unwrap()).unwrap();
     let programs = root.join("programs");
     fs::create_dir(&programs).unwrap();
     let aligned = root.join("aligned");
@@ -162,8 +178,9 @@ fn alignment_records_setup_without_toolpaths() {
     let directory = tempfile::tempdir().unwrap();
     let step = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../cam/samples/bracket.step");
     let part = chipwise_cam::analyse_step(&fs::read(step).unwrap()).unwrap();
+    // The operator's second side: nothing adds it on its own.
     let mut planned =
-        chipwise_cam_server::plan_for_part(&part, "bracket.step", Job::default()).unwrap();
+        chipwise_cam_server::plan_for_part(&part, "bracket.step", two_sides()).unwrap();
     let bottom = planned
         .programs
         .iter_mut()

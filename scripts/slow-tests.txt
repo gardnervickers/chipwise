@@ -30,13 +30,12 @@ chipwise-cam-server manifold_verifies_with_top_roughing_enabled  # 141, budget a
 chipwise-cam a_canceled_plan_stops_without_changing_the_next_one  # 135
 chipwise-cam-server mold_flip_contour_picker_resolves_outer_edges_and_walls  # 131
 chipwise-gate barrel_stepovers_match_stock_on_planar_cylindrical_and_spherical_coupons  # 131, budget also enforced by timing.sh
-chipwise-cam-server default_mold_flip_finishes_the_outside_band  # 108
+chipwise-cam-server mold_example_posts_and_replays_both_sides  # 108
 chipwise-cam-server mold_default_job_posts_planned_cross_finish_spindle_speed  # 95
 chipwise-cam-server bracket_open_pocket_floor_plans_after_added_adaptive  # 93
 chipwise-cam-server bulk_cutting_edits_commit_once_for_tool_selection_and_material  # 86
 chipwise-cam-server playback_and_cycle_times_reconcile_for_each_operation_and_setup  # 84
-chipwise-cam bracket_flip_accepts_the_final_cut_after_rough_facing  # 83
-chipwise-cam-server manual_setup_replaces_generated_flip_across_history_and_file_restore  # 72
+chipwise-cam-server a_saved_automatic_flip_loads_as_the_operators_setup  # 72
 chipwise-cam job_workholding_defaults_to_visible_vise_and_explicit_modes_remove_its_limit  # 71
 chipwise-cam-server replay_manifest_keeps_workbench_operation_labels  # 70
 # Added after timing the gate on the NixOS box (8 slots, RAYON_NUM_THREADS=2):
@@ -48,7 +47,6 @@ chipwise-cam-server invalid_saved_finish_selections_are_local_refusals_on_every_
 chipwise-cam default_bracket_job_chamfers_after_the_outside_profile  # 113
 chipwise-cam-server setup_sheet_names_work_frame_and_planned_operations  # 111
 chipwise-cam-server manifold_deep_pocket_chip_evacuation_posts_and_replays  # 110
-chipwise-cam-server bracket_flip_preference_can_be_disabled_and_reenabled  # 105
 chipwise-cam-server slot_strategy_reports_corners_and_accepts_allowance_edits  # 99
 chipwise-cam-server bracket_adaptive_bore_stock_warnings_are_grouped  # 94
 chipwise-cam-server bracket_default_bore_skips_after_adaptive_clears_it  # 83
@@ -57,14 +55,13 @@ chipwise-cam-server operations_the_user_disables_are_not_reported_as_switched_of
 chipwise-cam-server manifold_and_mold_suggested_targets_are_accepted_back  # ~400 capped, plans two samples
 chipwise-cam-server mold_air # 453
 chipwise-cam-server mold_tabs # 451
-chipwise-cam flip_contour_tabs_bridge_the_carried_web # 327
 chipwise-cam-server user_disabled_finish # 327
 chipwise-cam-server default_mold # 318
 chipwise-cam unchanged_manifold_reuses_every_operation # 258
 chipwise-cam-server default_manifold # 167
 chipwise-cam-server heights_a_strategy_cannot_honor_are_refused_with_a_reason # 127
 chipwise-cam-server bracket_in_a_vise_reports_that_it_does_not_fit_the_trunnion # 119
-chipwise-cam-server centered_origin_keeps_the_flip_and_names_an_overlapping_fixture # 115
+chipwise-cam-server centered_origin_keeps_the_second_side_and_names_an_overlapping_fixture # 115
 chipwise-cam-server model_frame_fixtures_round_trip_and_stay_with_the_part # 109
 chipwise-cam-server keep_outs_add_to_the_automatic_vise_and_parallels # 99
 chipwise-cam-server shaft_flat_finish_after_roughing_on_bar_stock # 86
@@ -94,6 +91,6 @@ chipwise-cam-server bracket_open_pocket_post_ops  # 113 in gate, NixOS under slo
 chipwise-cam-server an_opened_job_takes_the_planner_from_a_running_resumed_plan  # 113 in gate, NixOS under slow-tier load
 chipwise-cam-server hole_recipe_adds_each_step_and_undoes_as_one  # 111 in gate, NixOS under slow-tier load
 chipwise-cam-server keep_out_over_a_datum_pad_stops_roughing_with_a_reason  # 105 in gate, NixOS under slow-tier load
-chipwise-cam-server automatic_flip_takes_its_own_origin_and_offset  # 103 in gate, NixOS under slow-tier load
+chipwise-cam-server the_second_side_takes_its_own_origin_and_offset  # 103 in gate, NixOS under slow-tier load
 chipwise-cam-server setup_settings_round_trip_the_snapshot_origin  # 102 in gate, NixOS under slow-tier load
 chipwise-cam-server flat_finish_fresh_samples_require_roughing  # 101 in gate, NixOS under slow-tier load
