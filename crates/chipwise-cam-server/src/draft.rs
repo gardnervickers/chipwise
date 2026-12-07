@@ -45,7 +45,18 @@ pub struct Draft {
     pub stock_reviews: BTreeMap<String, BTreeSet<String>>,
     #[serde(default)]
     plastic_finish_edited: bool,
+    /// Saved operations that did not plan from the job file they were
+    /// loaded with. Each stays listed, refused, until it plans or is deleted.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    unloaded: BTreeSet<String>,
+    /// Enabled operations of the job file this draft was just read from.
+    #[serde(skip)]
+    opened: BTreeSet<String>,
 }
+
+/// Why a saved operation is listed without a toolpath.
+pub(crate) const UNLOADED_REASON: &str = "This saved operation did not load: the part, setup or \
+    preceding operations no longer produce it. Delete it, or add the operation again.";
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -96,6 +107,13 @@ pub fn read_draft(mut file: Value) -> Result<Draft, authoring::JobFileError> {
     let mut draft: Draft = serde_json::from_value(file)
         .map_err(|error| authoring::JobFileError::Malformed(error.to_string()))?;
     draft.stamp_authoring();
+    draft.opened = draft
+        .engine
+        .operations
+        .iter()
+        .filter(|op| op.enabled && !draft.is_deleted(&op.id))
+        .map(|op| op.id.clone())
+        .collect();
     Ok(draft)
 }
 
@@ -132,6 +150,8 @@ impl Draft {
             accepted: BTreeSet::new(),
             stock_reviews: BTreeMap::new(),
             plastic_finish_edited: false,
+            unloaded: BTreeSet::new(),
+            opened: BTreeSet::new(),
         }
     }
 
@@ -308,7 +328,11 @@ impl Draft {
             op.calculated = None;
             op.params = Value::Null;
             op.readouts = Value::Null;
-            op.status = None;
+            // The planner reads a switched-off suggestion's status so it
+            // shapes the targets it shaped in the plan that switched it off.
+            if !self.switched_off(op) {
+                op.status = None;
+            }
             if op.enabled {
                 op.reason = None;
             }
@@ -393,10 +417,43 @@ impl Draft {
                 setup.work_offset.clone_from(&before.work_offset);
             }
         }
+        // A saved operation that did not plan stays listed as refused, so it
+        // never leaves the job unseen.
+        let planned_ids: BTreeSet<_> = engine.operations.iter().map(|op| op.id.clone()).collect();
+        let mut unloaded = BTreeSet::new();
+        let mut saved = std::mem::take(&mut self.opened);
+        saved.append(&mut self.unloaded);
+        for id in saved {
+            if planned_ids.contains(&id) || self.is_deleted(&id) {
+                continue;
+            }
+            if let Some(before) = previous.get(&id) {
+                unloaded.insert(id);
+                let mut op = (*before).clone();
+                op.enabled = true;
+                op.status = Some("refused".into());
+                op.reason = Some(UNLOADED_REASON.into());
+                op.calculated = None;
+                op.params = Value::Null;
+                op.readouts = Value::Null;
+                op.regions.clear();
+                engine.operations.push(op);
+            }
+        }
+        self.unloaded = unloaded;
         self.settings["machine"]["profileId"] = json!(engine.machine);
         self.settings["prefs"]["keepOperationOrder"] = json!(engine.prefs.keep_operation_order);
         self.engine = engine;
         self.stamp_authoring();
+    }
+
+    /// Whether the last plan, rather than the operator, switched this
+    /// suggested operation off. An operation disabled by hand in a job file
+    /// still carries the status of the plan that last ran it.
+    pub(crate) fn switched_off(&self, op: &Operation) -> bool {
+        chipwise_cam::switched_off(op)
+            && !self.is_deleted(&op.id)
+            && !self.ops.get(&op.id).is_some_and(|edit| edit.enabled_edited)
     }
 
     /// Record each operation's command and method from the workbench kind

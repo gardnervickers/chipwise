@@ -2825,6 +2825,22 @@ fn normalize_operations(
     Ok((outcomes, suggestions))
 }
 
+/// Whether the last plan switched this suggested operation off because it
+/// could not plan it. Its saved status and reason say so.
+pub fn switched_off(operation: &Operation) -> bool {
+    !operation.enabled
+        && operation.reason.is_some()
+        && operation.status.as_deref() == Some("disabled")
+}
+
+/// Whether target generation treats this finish as requested. A finish the
+/// last plan switched off still shapes the floor rest and order it shaped in
+/// that plan, so planning a saved job reproduces it. Rest cuts still need an
+/// enabled rougher before them.
+fn requested(operation: &Operation) -> bool {
+    operation.enabled || switched_off(operation)
+}
+
 fn adjoining_walls<'a>(
     entries: &'a [(Operation, Value)],
     part: &Part,
@@ -2852,7 +2868,7 @@ fn adjoining_walls<'a>(
         .collect();
     entries
         .iter()
-        .filter(|(wall, _)| wall.enabled && strategy_targets::is_wall_finish(&wall.kind))
+        .filter(|(wall, _)| requested(wall) && strategy_targets::is_wall_finish(&wall.kind))
         .flat_map(|(wall, geometry)| {
             geometry["wall_bands"]
                 .as_array()
@@ -2877,7 +2893,7 @@ fn order_finish_preparation(entries: &mut [(Operation, Value)], part: &Part) {
     let first_recessed_finish = entries
         .iter()
         .filter(|(op, target)| {
-            op.enabled
+            requested(op)
                 && (strategy_targets::is_wall_finish(&op.kind)
                     || strategy_targets::owns_flat_faces(&op.kind) && target["top_face"] != true)
         })
@@ -2885,7 +2901,7 @@ fn order_finish_preparation(entries: &mut [(Operation, Value)], part: &Part) {
         .min();
     let preparation: HashMap<_, _> = entries
         .iter()
-        .filter(|(op, _)| op.enabled)
+        .filter(|(op, _)| requested(op))
         .filter_map(|(op, target)| {
             let before = if target["prepares_recessed_finish"] == true {
                 first_recessed_finish
@@ -2945,7 +2961,7 @@ fn automatic_floor_rest(
     entries
         .iter()
         .filter(|(op, target)| {
-            op.enabled
+            requested(op)
                 && op.targets.is_none()
                 && op.geometry.is_none()
                 && op.orientation.is_none()
