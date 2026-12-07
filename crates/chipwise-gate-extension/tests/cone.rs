@@ -623,4 +623,17 @@ fn stock_selected_cone_ring_plans_against_an_outside_stock_model() {
     let builtin = verify_ring(&case, &assembly, &pattern).unwrap();
     assert_eq!(outside.canonical, builtin.canonical);
     assert_eq!(outside.posted_text, builtin.posted_text);
+    // A snapshot that is not the case blank is refused before planning.
+    let mut larger = blank;
+    larger.max.z += 1.0;
+    let misuse = verify_ring_on(
+        &case,
+        &assembly,
+        &pattern,
+        Some(&voxel::VoxelStock::new(larger, 0.05)),
+    );
+    assert!(
+        misuse.is_err_and(|error| error.contains("reaches outside the case blank")),
+        "a planning stock taller than the blank should be refused"
+    );
 }
