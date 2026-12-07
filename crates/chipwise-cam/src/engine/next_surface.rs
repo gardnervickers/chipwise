@@ -368,11 +368,13 @@ impl NextPlanner for FinishingPlanner {
             } else {
                 CuttingDirection::Climb
             };
-            let angle = wanted(&PASS_ANGLE)?.unwrap_or(if geometry["cross_finish"] == true {
-                90.0
-            } else {
-                0.0
-            });
+            let angle = wanted(&PASS_ANGLE)?
+                .or_else(|| geometry[PASS_ANGLE.key()].as_f64())
+                .unwrap_or(if geometry["cross_finish"] == true {
+                    90.0
+                } else {
+                    0.0
+                });
             let mut options = LinkOptions {
                 stock_linking: StockLinking::Incoming,
                 full_retract_between_pieces: direction != CuttingDirection::Zigzag,
