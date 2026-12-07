@@ -136,8 +136,8 @@ settings! {
     BOUNDARY = ("boundary", "boundary", "Boundary", None, ValueKind::Text, None, Panel, compound = true, family = SettingFamily::FinishLimits, widget = Some(Widget::Boundary));
     AVOID = ("avoid", "avoid", "Avoid", None, ValueKind::Text, None, Panel, compound = true, family = SettingFamily::FinishLimits, widget = Some(Widget::Avoid));
     HEIGHT = ("height", "height", "Height", None, ValueKind::Text, None, Panel, compound = true, family = SettingFamily::FinishLimits, widget = Some(Widget::Height));
-    SLOPE_MIN = ("slopeMin", "slope_from_deg", "Slope limits minimum", Deg, Slope, None, Standard, family = SettingFamily::FinishLimits);
-    SLOPE_MAX = ("slopeMax", "slope_to_deg", "Slope limits maximum", Deg, Slope, None, Standard, family = SettingFamily::FinishLimits);
+    SLOPE_MIN = ("slopeMin", "slope_from_deg", "Slope from", Deg, Slope, None, Standard, family = SettingFamily::FinishLimits);
+    SLOPE_MAX = ("slopeMax", "slope_to_deg", "Slope to", Deg, Slope, None, Standard, family = SettingFamily::FinishLimits);
 
     FLOOR_OFFSET = ("floorOffset", "floor_offset_mm", "Floor offset", Mm, NonNegative, None, Standard, family = SettingFamily::Swarf);
     MAX_SEGMENT = ("maxSegment", "max_segment_mm", "Max segment", Mm, Positive, None, Standard, family = SettingFamily::Swarf);

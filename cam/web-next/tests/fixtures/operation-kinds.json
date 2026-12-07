@@ -1326,6 +1326,8 @@
       "toolId",
       "plunge",
       "stepover",
+      "passAngle",
+      "linking",
       "ra",
       "floorZ",
       "cutDirection",
@@ -1510,17 +1512,39 @@
           "family": "cut"
         },
         {
-          "key": "stepdown",
-          "native": "stepdown_mm",
-          "label": "Stepdown",
-          "unit": "mm",
+          "key": "passAngle",
+          "native": "pass_angle_deg",
+          "label": "Pass angle",
+          "unit": "°",
           "type": "number",
-          "valueKind": "Positive",
+          "valueKind": "Signed",
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false,
-          "family": "cut"
+          "editable": true,
+          "family": "orientation"
+        },
+        {
+          "key": "linking",
+          "native": "linking",
+          "label": "Rows",
+          "unit": "",
+          "type": "choice",
+          "valueKind": "Choice",
+          "choices": [
+            {
+              "value": "oneWay",
+              "label": "One-way"
+            },
+            {
+              "value": "zigzag",
+              "label": "Zig-zag"
+            }
+          ],
+          "default": "oneWay",
+          "tier": "standard",
+          "editable": true,
+          "family": "links"
         },
         {
           "key": "floorZ",
@@ -1551,7 +1575,7 @@
         {
           "key": "slopeMin",
           "native": "slope_from_deg",
-          "label": "Slope limits minimum",
+          "label": "Slope from",
           "unit": "°",
           "type": "number",
           "valueKind": "Slope",
@@ -1564,7 +1588,7 @@
         {
           "key": "slopeMax",
           "native": "slope_to_deg",
-          "label": "Slope limits maximum",
+          "label": "Slope to",
           "unit": "°",
           "type": "number",
           "valueKind": "Slope",
@@ -1594,7 +1618,14 @@
           "default": "climb",
           "tier": "standard",
           "editable": true,
-          "family": "cut"
+          "family": "cut",
+          "visibleWhen": {
+            "key": "linking",
+            "in": [
+              "oneWay",
+              "one-way"
+            ]
+          }
         },
         {
           "key": "toolId",
@@ -2270,7 +2301,7 @@
         {
           "key": "slopeMin",
           "native": "slope_from_deg",
-          "label": "Slope limits minimum",
+          "label": "Slope from",
           "unit": "°",
           "type": "number",
           "valueKind": "Slope",
@@ -2283,7 +2314,7 @@
         {
           "key": "slopeMax",
           "native": "slope_to_deg",
-          "label": "Slope limits maximum",
+          "label": "Slope to",
           "unit": "°",
           "type": "number",
           "valueKind": "Slope",
@@ -3594,7 +3625,7 @@
         {
           "key": "slopeMin",
           "native": "slope_from_deg",
-          "label": "Slope limits minimum",
+          "label": "Slope from",
           "unit": "°",
           "type": "number",
           "valueKind": "Slope",
@@ -3607,7 +3638,7 @@
         {
           "key": "slopeMax",
           "native": "slope_to_deg",
-          "label": "Slope limits maximum",
+          "label": "Slope to",
           "unit": "°",
           "type": "number",
           "valueKind": "Slope",

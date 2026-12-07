@@ -11,7 +11,7 @@ import { collisions, pill, rechecking, stopBetween, subscribe } from './contract
 import { jobControlsHtml, jobSummary, summaryHtml } from './ui/jobsum.js';
 import { accepts, aimAt, changeKind, kindChoice, withoutCarriedTargets, cutsFeature, featurePlans, machineFeature, machinedBy, withTarget, withoutTarget } from './contracts/proposals.js';
 import { chainPath, chainPreview, chainsFor, overrideChains, rimAt, rimRanges } from './contracts/chains.js';
-import { Ladder, RUNG_WORDS } from './contracts/ladder.js';
+import { Ladder, RUNG_WORDS, edgeAngle, faceSlope } from './contracts/ladder.js';
 import { Viewport } from './view/viewport.js';
 import { Tree } from './ui/tree.js';
 import { Inspector, featureLabel } from './ui/inspector.js';
@@ -131,6 +131,7 @@ async function attach(id) {
   S.chainReview = null;
   S.chainFocus = null;
   S.chain = null;
+  S.valuePick = S.live = S.orientPick = null;
   S.features.clear(); S.sims.clear(); S.volumes.clear();
   viewport.clearSetups();
   try { sessionStorage.setItem(STORE, id); } catch { /* storage unavailable */ }
@@ -681,9 +682,11 @@ function select(id) {
   S.sel?.abort.abort();
   S.sel = null;
   if (S.live?.op !== id) S.live = null;
+  if (S.orientPick !== id) S.orientPick = null;
   if (S.chainFocus?.op !== id) S.chainFocus = null;
   if (S.chainReview?.draft.op !== id) S.chainReview = null;
   if (S.chain?.op !== id) { S.chain = null; viewport.setLines(); }
+  if (S.valuePick?.op !== id) S.valuePick = null;
   S.selected = id;
   const op = S.doc.ops.get(id);
   const home = op ? S.doc.opSetup.get(id) : /^(setup|fixture):/.test(id ?? '') ? id.split(':')[1] : null;
@@ -762,6 +765,8 @@ function openAdder(setupId, switching = null) {
   if (S.focus && setupId !== S.focus) setFocus(setupId);
   S.sel?.abort.abort();
   S.sel = null;
+  pauseChain();
+  S.valuePick = S.live = S.orientPick = null;
   S.adding = setupId;
   S.switching = switching;
   S.addFilter = '';
@@ -1034,7 +1039,7 @@ function renderPane() {
   const op = S.doc.ops.get(S.selected);
   const ctx = {manifest:S.manifest, job:S.job, items:S.items, features:S.features.get(S.doc.opSetup.get(S.selected) ?? viewport.active),
     focus:S.focus, live:S.live?.op === S.selected ? S.live.key : null, liveSlot:S.live?.op === S.selected ? S.live.slot : null,
-    chainDraft:op && S.chain?.op === op.id ? S.chain : null, grow:op && growOffer(op), orientPick:S.orientPick, geo:geoOf(S.doc.opSetup.get(S.selected) ?? viewport.active)};
+    chainDraft:op && S.chain?.op === op.id ? S.chain : null, grow:op && growOffer(op), orientPick:S.orientPick, valuePick:S.valuePick, geo:geoOf(S.doc.opSetup.get(S.selected) ?? viewport.active)};
   if (op) return inspector.showOp(ctx, withPending(op));
   const entity = findEntity(S.doc, S.selected);
   if (entity) inspector.showEntity(ctx, entity);
@@ -1137,6 +1142,37 @@ function pickOrientation(opId, aim) {
   if (!body) return;
   S.orientPick = null;
   orient(opId, body, 'Set the tool direction');
+}
+
+// The part edge nearest the cursor, its points in the setup frame.
+function edgeAtCursor(detail) {
+  const ladder = ladderOf(viewport.active);
+  if (!ladder) return null;
+  const r = viewport.canvas.getBoundingClientRect();
+  return ladder.nearestEdge((p) => viewport.project(p), detail.x - r.left, detail.y - r.top, null, 12);
+}
+
+// A value read off the part: an angle from a picked edge (an upright edge
+// gives none), or a slope from a picked face.
+function pickValue({op:opId, key, pick}, detail) {
+  let value;
+  if (pick === 'edgeAngle') {
+    const edge = edgeAtCursor(detail);
+    if (!edge) return;
+    value = edgeAngle(edge.points);
+    if (value == null) { toast('That edge runs straight up the part. Pick one that runs across it.', true); return; }
+  } else {
+    const hit = viewport.pick(detail.x, detail.y);
+    if (!hit) return;
+    value = faceSlope(hit.normal.toArray());
+  }
+  S.valuePick = null;
+  viewport.setLines();
+  viewport.setHighlight(selectionFaces());
+  const op = S.doc.ops.get(opId);
+  const field = op && S.manifest.fields(op.kind).find((f) => f.key === key);
+  enqueue(`Change ${field?.label ?? key}`, (id) => api.editOp(id, opId, {params:{[key]:value}}));
+  renderInspector();
 }
 
 // Checks a tool direction against the machine's reach, then keeps it. A
@@ -1669,9 +1705,15 @@ function checkChainReview(job) {
   if (job.rev !== review.rev || !op?.refusal || S.selected !== op.id || S.chain) return;
   const current = chainsFor(op)[review.index];
   if (!current) return;
-  S.chain = {...review.draft, index:review.index, path:current, original:JSON.stringify(current),
+  S.chain = {...review.draft, paused:Boolean(S.live || S.valuePick || S.orientPick), index:review.index, path:current, original:JSON.stringify(current),
     message:op.refusal.title || op.reason || 'The planner refused this chain.'};
-  showChain(S.chain.path);
+  if (!S.chain.paused) showChain(S.chain.path);
+}
+
+function pauseChain() {
+  S.chainFocus = null;
+  if (S.chain) S.chain.paused = true;
+  viewport.setLines();
 }
 
 function chainAction(op, name, data) {
@@ -1702,10 +1744,13 @@ function chainAction(op, name, data) {
     return;
   }
   if (name === 'chain-show') {
+    pauseChain();
+    S.valuePick = S.orientPick = S.live = null;
     const chain = chains[index];
     if (chain) {
       S.chainFocus = {op:op.id, index};
       showChain(chain, [], true);
+      renderInspector();
     }
     return;
   }
@@ -1737,16 +1782,14 @@ function chainAction(op, name, data) {
     }
     S.chain.path = {...S.chain.path, [data.key]:value};
   } else if (name === 'chain-start' || name === 'chain-edit' || name === 'chain-pick-style') {
-    S.live = null;
-    S.orientPick = null;
+    S.valuePick = S.live = S.orientPick = null;
     const editIndex = name === 'chain-edit' ? index : name === 'chain-pick-style' ? S.chain?.index : undefined;
     const path = name === 'chain-edit' ? chains[editIndex] : null;
     S.chain = {op:op.id, index:editIndex, mode:data.value ?? 'manual', path, message:'',
       original:editIndex == null ? null : JSON.stringify(chains[editIndex])};
   } else if (name === 'chain-resume' && S.chain?.op === op.id) {
     S.chain.paused = false;
-    S.live = null;
-    S.orientPick = null;
+    S.valuePick = S.live = S.orientPick = null;
   } else if (name === 'chain-cancel') {
     S.chain = null;
   } else if (name === 'chain-arc' && S.chain?.ranges?.length > 1) {
@@ -1846,10 +1889,17 @@ function action(target, name, data) {
   if (target.type !== 'toolpath') return;
   const op = target.op;
   if (name.startsWith('chain-')) { chainAction(op, name, data); return; }
+  if (name === 'value-pick') {
+    pauseChain();
+    S.live = S.orientPick = S.heightGhost = null;
+    S.valuePick = data.key ? {op:op.id, key:data.key, pick:data.pick} : null;
+    if (!S.valuePick) { viewport.setLines(); viewport.setHighlight(selectionFaces()); }
+    renderInspector();
+    return;
+  }
   if (name === 'live-field') {
-    S.chainFocus = null;
-    if (S.chain) S.chain.paused = true;
-    viewport.setLines();
+    pauseChain();
+    S.valuePick = S.orientPick = null;
     S.live = data.key ? {op:op.id, key:data.key, ...(data.slot ? {slot:data.slot} : {})} : null;
     S.heightGhost = null;
     renderInspector();
@@ -1866,6 +1916,8 @@ function action(target, name, data) {
     return result;
   });
   else if (name === 'direction') {
+    pauseChain();
+    S.valuePick = S.live = S.heightGhost = null;
     const o = op.orientation;
     S.orientPick = data.value === 'part' && S.orientPick !== op.id ? op.id : null;
     if (data.value === 'setup' && o) enqueue('Use setup Z', (id) => api.editOp(id, op.id, {orientation:null}));
@@ -2115,6 +2167,21 @@ function hover(detail) {
     if (S.hover) { S.hover = null; viewport.setHighlight(selectionFaces()); showChain(displayedChain(openOp())); lightChips([]); viewport.canvas.style.cursor = 'grab'; }
     return;
   }
+  // Picking a value off the part: the edge or face it would come from
+  // lights up.
+  if (S.valuePick && S.valuePick.op === openOp()?.id && S.stage !== 'setup') {
+    $('#lens').hidden = true;
+    S.hover = null;
+    if (S.valuePick.pick === 'edgeAngle') {
+      const edge = edgeAtCursor(detail);
+      viewport.setLines(edge ? [edge.points] : []);
+    } else {
+      const face = viewport.pick(detail.x, detail.y)?.face;
+      viewport.setHighlight(selectionFaces(), face != null ? [face] : []);
+    }
+    viewport.canvas.style.cursor = 'crosshair';
+    return;
+  }
   // Picking a rotary axis: any face or edge will do, so no feature tags.
   if (S.axisPick && S.stage === 'setup' || S.orientPick && S.stage !== 'setup') { $('#lens').hidden = true; S.hover = null; viewport.canvas.style.cursor = 'crosshair'; return; }
   if (zeroPicking()) { zeroHover(detail); return; }
@@ -2177,6 +2244,7 @@ viewport.addEventListener('click', ({detail}) => {
 });
 
 function click(detail) {
+  if (S.valuePick && S.valuePick.op === openOp()?.id && S.stage !== 'setup') { pickValue(S.valuePick, detail); return; }
   if (S.axisPick && S.stage === 'setup') { pickAxis(S.axisPick, aimAtCursor(detail)); return; }
   if (S.orientPick && S.stage !== 'setup') { pickOrientation(S.orientPick, aimAtCursor(detail)); return; }
   if (zeroPicking()) { pickZero(detail); return; }
@@ -2451,6 +2519,7 @@ window.addEventListener('keydown', (e) => {
   if (S.stage !== 'setup' && /^[1-9]$/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey && inspector.openStepAt(e.key - 1)) return;
   if (e.key === 'Escape' && S.axisPick) { S.axisPick = null; renderInspector(); return; }
   if (e.key === 'Escape' && S.orientPick) { S.orientPick = null; renderInspector(); return; }
+  if (e.key === 'Escape' && S.valuePick) { S.valuePick = null; viewport.setLines(); viewport.setHighlight(selectionFaces()); renderInspector(); return; }
   if (e.key === 'Escape' && S.zeroPick) { S.zeroPick = null; S.snapHot = null; $('#lens').hidden = true; renderInspector(); return; }
   if (e.key === 'Escape' && S.stage === 'setup' && S.step && $('#menu').hidden) { S.step = null; renderTree(); renderInspector(); return; }
   if (e.key === 'Escape') {
