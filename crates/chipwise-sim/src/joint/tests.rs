@@ -1,0 +1,306 @@
+use std::collections::BTreeMap;
+
+use chipwise_gcode::contract::MachineConfig;
+use chipwise_kinematics::{IDENTITY, Xyz};
+
+use super::*;
+use crate::{
+    motion::{MoveKind, MoveSemantic, MoveSource, decode},
+    stock::RegionKind,
+    tool::{Component, HolderSegment, ToolKind},
+};
+
+/// The playback volume's class code for stock a non-cutting move reached.
+const COLLISION: u8 = 4;
+
+const SHAPE: StockShape = StockShape::Box {
+    min: [0.0; 3],
+    max: [6.0, 4.0, 4.0],
+};
+
+fn tools() -> BTreeMap<u32, Tool> {
+    BTreeMap::from([(
+        1,
+        Tool {
+            id: "T1".into(),
+            number: 1,
+            kind: ToolKind::Flat,
+            diameter: 1.0,
+            corner_radius: 0.0,
+            flute_length: 6.0,
+            stickout: 6.0,
+            gauge_length: None,
+            shank_diameter: 1.0,
+            holder: vec![],
+            tip_angle: 118.0,
+            tip_diameter: 0.0,
+            neck_diameter: None,
+            neck_length: None,
+            revolved: None,
+        },
+    )])
+}
+
+fn target_with_internal_cavity() -> PartMesh {
+    let mut positions = Vec::new();
+    let mut triangles = Vec::new();
+    let mut faces = Vec::new();
+    for (shell, (lo, hi)) in [
+        ([0.0; 3], [6.0, 4.0, 4.0]),
+        ([2.0, 1.0, 1.0], [4.0, 3.0, 3.0]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        positions.extend((0..8).map(|bits| {
+            std::array::from_fn(|axis| {
+                if bits & (1 << axis) == 0 {
+                    lo[axis]
+                } else {
+                    hi[axis]
+                }
+            })
+        }));
+        for (index, mut triangle) in [
+            [0, 2, 1],
+            [1, 2, 3],
+            [4, 5, 7],
+            [4, 7, 6],
+            [0, 4, 6],
+            [0, 6, 2],
+            [1, 3, 7],
+            [1, 7, 5],
+            [0, 1, 5],
+            [0, 5, 4],
+            [2, 6, 7],
+            [2, 7, 3],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            if shell == 1 {
+                triangle.swap(1, 2);
+            }
+            triangles.push(triangle.map(|vertex| vertex + 8 * shell as u32));
+            faces.push(6 * shell + index / 2);
+        }
+    }
+    PartMesh::with_face_ids(positions, triangles, faces).unwrap()
+}
+
+#[test]
+fn analytic_slot_is_continuous_and_inherits_across_a_flip() {
+    let machine = Xyz::new(IDENTITY).unwrap();
+    let config = MachineConfig {
+        initial_machine_xyz: [1.0, 4.0, 4.0],
+        initial_tool: Some(1),
+        ..MachineConfig::default()
+    };
+    let motion = decode(
+        "G90 G94\nG1 Z3 F120\nG1 X7\nM2\n",
+        &config,
+        &machine,
+        &[],
+        None,
+    );
+    let tools = [Tool {
+        id: "T1".to_owned(),
+        number: 1,
+        kind: ToolKind::Flat,
+        diameter: 2.0,
+        corner_radius: 0.0,
+        flute_length: 3.0,
+        stickout: 4.0,
+        gauge_length: None,
+        shank_diameter: 2.0,
+        holder: vec![],
+        tip_angle: 118.,
+        tip_diameter: 0.0,
+        neck_diameter: None,
+        neck_length: None,
+        revolved: None,
+    }];
+    let shape = StockShape::Box {
+        min: [0.0; 3],
+        max: [8.0, 8.0, 4.0],
+    };
+    let settings = Settings {
+        spacing: Some(0.1),
+        ..Settings::default()
+    };
+    let first = simulate(&machine, &motion.moves, shape, &tools, None, settings).unwrap();
+    let analytical = (8.0 * 8.0 * 4.0) - 12.0 - std::f64::consts::PI;
+    assert!((first.summary.remaining_mm3 - analytical).abs() < 0.04);
+    let removed = first.removed_volume_by_line();
+    assert_eq!(removed.keys().copied().collect::<Vec<_>>(), [2, 3]);
+    assert!((removed[&2] - std::f64::consts::PI).abs() < 0.04);
+    assert!((removed[&3] - 12.0).abs() < 0.04);
+    let witness = [4.0, 4.0, 3.5];
+    assert!(first.contains(witness, 0.0));
+    assert!(!first.contains(witness, motion.total));
+    let mut flip = IDENTITY;
+    flip[5] = -1.0;
+    flip[7] = 8.0;
+    flip[10] = -1.0;
+    flip[11] = 4.0;
+    let transfer = StockTransfer::new(&first, flip).unwrap();
+    let second =
+        simulate_with_transfer(&machine, &[], shape, &[], None, settings, Some(transfer)).unwrap();
+    assert!((first.summary.remaining_mm3 - second.summary.remaining_mm3).abs() < 1e-9);
+    assert!(!second.contains([4.0, 4.0, 0.5], 0.0));
+    assert!(second.contains([4.0, 4.0, 3.5], 0.0));
+}
+
+#[test]
+fn an_upward_feed_cannot_hide_earlier_holder_contact() {
+    let machine = Xyz::new(IDENTITY).unwrap();
+    let config = MachineConfig {
+        initial_machine_xyz: [2.0, 2.0, -3.0],
+        initial_tool: Some(1),
+        ..MachineConfig::default()
+    };
+    let motion = decode("G90 G94\nG1 Z3 F120\nM2\n", &config, &machine, &[], None);
+    let tools = [Tool {
+        id: "T1".to_owned(),
+        number: 1,
+        kind: ToolKind::Flat,
+        diameter: 2.0,
+        corner_radius: 0.0,
+        flute_length: 1.0,
+        stickout: 3.0,
+        gauge_length: None,
+        shank_diameter: 2.0,
+        holder: vec![HolderSegment {
+            diameter: 2.0,
+            length: 1.0,
+        }],
+        tip_angle: 118.0,
+        tip_diameter: 0.0,
+        neck_diameter: None,
+        neck_length: None,
+        revolved: None,
+    }];
+    let shape = StockShape::Box {
+        min: [0.0; 3],
+        max: [4.0, 4.0, 1.0],
+    };
+    let simulation = simulate(
+        &machine,
+        &motion.moves,
+        shape,
+        &tools,
+        None,
+        Settings::default(),
+    )
+    .unwrap();
+    assert_eq!(simulation.collisions.len(), 1);
+    let collision = &simulation.collisions[0];
+    assert_eq!(collision.component, Component::Holder);
+    assert_eq!(collision.line, 2);
+    assert!(collision.t < 1e-10);
+    assert!((collision.volume_mm3 - std::f64::consts::PI).abs() < 0.06);
+}
+
+#[test]
+fn planner_source_follows_noncutting_and_gouge_witnesses() {
+    let machine = Xyz::new(IDENTITY).unwrap();
+    let part = target_with_internal_cavity();
+    let mut tool = tools().remove(&1).unwrap();
+    tool.number = 42;
+    let mut movement = JointMove::new(
+        MoveKind::Linear,
+        [0., 2., 2., 0., 0., 0.],
+        [6., 2., 2., 0., 0., 0.],
+        0.,
+        2.,
+    );
+    movement.tool = Some(0);
+    movement.op = Some(3);
+    movement.line = 19;
+    let source = MoveSource { span: 7, index: 11 };
+    movement.source = Some(source);
+    let sweep = |movement| {
+        simulate(
+            &machine,
+            &[movement],
+            SHAPE,
+            std::slice::from_ref(&tool),
+            Some(&part),
+            Settings::default(),
+        )
+        .unwrap()
+    };
+
+    let mut rapid = movement;
+    rapid.kind = MoveKind::Rapid;
+    let expected = sweep(rapid);
+    for semantic in [
+        MoveSemantic::Rapid,
+        MoveSemantic::Link,
+        MoveSemantic::Retract,
+    ] {
+        movement.semantic = Some(semantic);
+        let result = sweep(movement);
+        assert_eq!(result.collisions.len(), 1);
+        let witness = &result.collisions[0];
+        assert_eq!(witness.component, Component::Cutter);
+        assert_eq!(
+            (witness.line, witness.op, witness.source),
+            (19, Some(3), Some(source))
+        );
+        assert_eq!(
+            serde_json::to_value(witness).unwrap()["source"],
+            serde_json::json!({"span":7,"index":11})
+        );
+        assert_eq!(
+            serde_json::to_value(&result.regions).unwrap(),
+            serde_json::to_value(&expected.regions).unwrap()
+        );
+        let volume = result.volume(32, 2.);
+        let n = volume.spec.dims.iter().product::<usize>();
+        assert!(volume.bytes[3 * n..].contains(&COLLISION));
+    }
+
+    movement.semantic = Some(MoveSemantic::Cut);
+    let result = sweep(movement);
+    assert!(result.collisions.is_empty());
+    let witness = result
+        .regions
+        .iter()
+        .find(|region| region.kind == RegionKind::Gouge)
+        .unwrap();
+    assert_eq!(
+        (witness.line, witness.op, witness.source),
+        (19, Some(3), Some(source))
+    );
+    movement.source = None;
+    let result = sweep(movement);
+    let witness = result
+        .regions
+        .iter()
+        .find(|region| region.kind == RegionKind::Gouge)
+        .unwrap();
+    assert!(
+        serde_json::to_value(witness)
+            .unwrap()
+            .get("source")
+            .is_none()
+    );
+}
+
+#[test]
+fn stale_joint_replay_observes_cancellation() {
+    let machine = Xyz::new(IDENTITY).unwrap();
+    let stopped = AtomicBool::new(true);
+    let canceled = simulate_with_transfer_until(
+        &machine,
+        &[],
+        SHAPE,
+        &[],
+        None,
+        Settings::default(),
+        None,
+        &stopped,
+    );
+    assert!(matches!(canceled, Err(message) if message.contains("canceled")));
+}

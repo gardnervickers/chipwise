@@ -2,7 +2,7 @@
 
 use std::{collections::VecDeque, sync::atomic::AtomicBool};
 
-use chipwise_kinematics::{Point, add, cross, dot, norm, normalize, rotate, scale, sub};
+use chipwise_geom::array::{Point, add, cross, dot, norm, normalize, rotate, scale, sub};
 use rayon::prelude::*;
 
 use super::{LEFTOVER, MAX_VOXELS, Simulation, UNCUT, axes, check_canceled};

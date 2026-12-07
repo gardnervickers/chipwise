@@ -35,7 +35,7 @@ pub use section::{CylinderChart, CylinderSection, PeriodicComponent, PeriodicLoo
 pub use views::{Bitmap, DropField, Grid2, HeightField};
 
 pub use chipwise_cutter::{Assembly, Profile};
-pub use chipwise_sim::stock::Settings as DexelSettings;
+pub use chipwise_dexel::stock::Settings as DexelSettings;
 pub use chipwise_toolpath::{Pose, ToolId, Toolpath};
 
 use chipwise_contact::ContactBackend;
@@ -96,7 +96,9 @@ impl fmt::Display for StockError {
 impl std::error::Error for StockError {}
 type Result<T> = std::result::Result<T, StockError>;
 
-pub use chipwise_sim::stock::planning::{CutterColumnAudit, CutterColumnVerdict, FlatCutterSweep};
+pub use chipwise_dexel::stock::planning::{
+    CutterColumnAudit, CutterColumnVerdict, FlatCutterSweep,
+};
 
 /// Part-frame planning queries. Returned views share immutable cached data.
 pub trait StockView: Send + Sync {
@@ -466,7 +468,7 @@ struct Cache {
     cylinders: Cached<CylinderSection>,
     bitmaps: Cached<Bitmap>,
     engagement: Cached<engagement::Prepared>,
-    cutting_history: OnceLock<chipwise_sim::stock::planning::CuttingReplay>,
+    cutting_history: OnceLock<chipwise_dexel::stock::planning::CuttingReplay>,
     entry_probe_bounds: OnceLock<Option<Aabb3>>,
     clearance: Arc<ClearanceCache>,
 }

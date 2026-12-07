@@ -3,13 +3,12 @@
 //! removal sweep so the final result and playback share the same stock.
 
 use crate::{
-    motion::{JointMove, MoveSource},
     part::{PartMesh, SurfaceHit},
     sweep::{Range, Sweep},
     tool::{Component, Layer, Radius, Tool},
 };
 use archive::Archive;
-use chipwise_kinematics::{Kinematics, Point, Pose, Transform, add, dot, norm, scale, sub};
+use chipwise_geom::array::{Point, Pose, Transform, add, dot, norm, scale, sub};
 use classes::Classes;
 use metrics::Samples;
 use rayon::prelude::*;
@@ -98,7 +97,8 @@ pub enum StockSource<'a> {
 }
 
 impl<'a> StockSource<'a> {
-    fn from_shape_and_transfer(shape: StockShape, transfer: Option<StockTransfer<'a>>) -> Self {
+    /// The transferred stock when there is one, otherwise the shape.
+    pub fn from_shape_and_transfer(shape: StockShape, transfer: Option<StockTransfer<'a>>) -> Self {
         transfer.map_or(Self::Shape(shape), Self::Transferred)
     }
 }
@@ -282,7 +282,7 @@ pub struct Simulation {
     removal: Option<RemovalAuthorization>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct RecordedMove {
     op: Option<usize>,
     line: usize,
@@ -290,17 +290,21 @@ struct RecordedMove {
     timing: RecordedTiming,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum RecordedTiming {
-    Joint(JointMove),
-    Linear { start: f64, end: f64 },
+    /// Move `index` of a machine program, timed by its own model.
+    Machine(Arc<dyn MoveClock>, usize),
+    Linear {
+        start: f64,
+        end: f64,
+    },
 }
 
 impl RecordedMove {
     fn time_at(&self, fraction: f64) -> f64 {
-        match self.timing {
-            RecordedTiming::Joint(movement) => movement.time_at(fraction),
-            RecordedTiming::Linear { start, end } => start + (end - start) * fraction,
+        match &self.timing {
+            RecordedTiming::Machine(clock, index) => clock.time_at(*index, fraction),
+            &RecordedTiming::Linear { start, end } => start + (end - start) * fraction,
         }
     }
 
@@ -310,7 +314,7 @@ impl RecordedMove {
 }
 
 enum ReplayInput<'a> {
-    Joints(&'a dyn Kinematics, &'a [JointMove], &'a [Tool]),
+    Machine(&'a dyn MachineMoves, &'a [Tool]),
     Poses(&'a [PoseMove], &'a BTreeMap<u32, Tool>),
 }
 
@@ -1044,121 +1048,10 @@ fn ray_point(grid: Grid, axis: usize, a: usize, b: usize) -> Point {
     point
 }
 
-/// Sweep timed joint moves. Each move's tool index addresses `tools`.
-pub fn simulate(
-    machine: &dyn Kinematics,
-    moves: &[JointMove],
-    shape: StockShape,
-    tools: &[Tool],
-    part: Option<&PartMesh>,
-    settings: Settings,
-) -> Result<Simulation, String> {
-    simulate_with_transfer(machine, moves, shape, tools, part, settings, None)
-}
-
-/// Simulate with optional material inherited from the previous setup. The
-/// new stock bounds follow the remount so outer excess can survive a flip.
-pub fn simulate_with_transfer(
-    machine: &dyn Kinematics,
-    moves: &[JointMove],
-    shape: StockShape,
-    tools: &[Tool],
-    part: Option<&PartMesh>,
-    settings: Settings,
-    transfer: Option<StockTransfer<'_>>,
-) -> Result<Simulation, String> {
-    simulate_with_transfer_until(
-        machine,
-        moves,
-        shape,
-        tools,
-        part,
-        settings,
-        transfer,
-        &NEVER_CANCELED,
-    )
-}
-
-/// As [simulate_with_transfer], stopping cooperatively when `canceled` is set.
-#[allow(clippy::too_many_arguments)]
-pub fn simulate_with_transfer_until(
-    machine: &dyn Kinematics,
-    moves: &[JointMove],
-    shape: StockShape,
-    tools: &[Tool],
-    part: Option<&PartMesh>,
-    settings: Settings,
-    transfer: Option<StockTransfer<'_>>,
-    canceled: &AtomicBool,
-) -> Result<Simulation, String> {
-    simulate_with_transfer_and_removal_until(
-        machine, moves, shape, tools, part, settings, transfer, None, canceled,
-    )
-}
-
-/// Sweep timed joints, with optional setup transfer and authorized removal.
-#[allow(clippy::too_many_arguments)]
-pub fn simulate_with_transfer_and_removal_until(
-    machine: &dyn Kinematics,
-    moves: &[JointMove],
-    shape: StockShape,
-    tools: &[Tool],
-    part: Option<&PartMesh>,
-    settings: Settings,
-    transfer: Option<StockTransfer<'_>>,
-    removal: Option<RemovalAuthorization>,
-    canceled: &AtomicBool,
-) -> Result<Simulation, String> {
-    simulate_from_with_removal_until(
-        machine,
-        moves,
-        StockSource::from_shape_and_transfer(shape, transfer),
-        tools,
-        part,
-        settings,
-        removal,
-        canceled,
-    )
-}
-
-/// Sweep joint moves from an analytic blank, closed mesh, or snapshot.
-pub fn simulate_from(
-    machine: &dyn Kinematics,
-    moves: &[JointMove],
-    stock: StockSource<'_>,
-    tools: &[Tool],
-    part: Option<&PartMesh>,
-    settings: Settings,
-) -> Result<Simulation, String> {
-    simulate_from_until(
-        machine,
-        moves,
-        stock,
-        tools,
-        part,
-        settings,
-        &NEVER_CANCELED,
-    )
-}
-
-/// As [simulate_from], stopping cooperatively when `canceled` is set.
-pub fn simulate_from_until(
-    machine: &dyn Kinematics,
-    moves: &[JointMove],
-    stock: StockSource<'_>,
-    tools: &[Tool],
-    part: Option<&PartMesh>,
-    settings: Settings,
-    canceled: &AtomicBool,
-) -> Result<Simulation, String> {
-    simulate_from_with_removal_until(machine, moves, stock, tools, part, settings, None, canceled)
-}
-
-/// As [simulate_from_until], with optional operation-scoped removal authorization.
-#[allow(clippy::too_many_arguments)]
-pub fn simulate_from_with_removal_until(
-    machine: &dyn Kinematics,
-    moves: &[JointMove],
+/// Sweep moves whose paths and times come from a machine model. Each move's
+/// tool index addresses `tools`.
+pub fn simulate_machine(
+    moves: &dyn MachineMoves,
     stock: StockSource<'_>,
     tools: &[Tool],
     part: Option<&PartMesh>,
@@ -1167,7 +1060,7 @@ pub fn simulate_from_with_removal_until(
     canceled: &AtomicBool,
 ) -> Result<Simulation, String> {
     simulate_input(
-        ReplayInput::Joints(machine, moves, tools),
+        ReplayInput::Machine(moves, tools),
         stock,
         part,
         settings,
@@ -1283,22 +1176,30 @@ fn simulate_input(
         _ => Grid::with_pitch(min, max, spacing)?,
     };
     let (sweeps, moves) = match input {
-        ReplayInput::Joints(machine, moves, tools) => {
+        ReplayInput::Machine(program, tools) => {
             let layers = tools
                 .iter()
                 .map(Tool::layers)
                 .collect::<Result<Vec<_>, _>>()?;
-            let sweeps = compile_sweeps(machine, moves, &layers, grid, canceled)?;
-            let moves = moves
-                .iter()
-                .map(|&movement| RecordedMove {
-                    op: movement.op,
-                    line: movement.line,
-                    source: movement.source,
-                    timing: RecordedTiming::Joint(movement),
+            let mut compiler = SweepCompiler {
+                sweeps: Vec::new(),
+                tools: &layers,
+                grid,
+            };
+            program.compile(&mut compiler, canceled)?;
+            let clock = program.clock();
+            let moves = program
+                .records()
+                .into_iter()
+                .enumerate()
+                .map(|(index, record)| RecordedMove {
+                    op: record.op,
+                    line: record.line,
+                    source: record.source,
+                    timing: RecordedTiming::Machine(clock.clone(), index),
                 })
                 .collect::<Vec<_>>();
-            (sweeps, moves)
+            (compiler.sweeps, moves)
         }
         ReplayInput::Poses(moves, tools) => {
             let layers = tools
@@ -1409,66 +1310,6 @@ fn simulate_input(
     };
     result.classify(part, settings.finish_tolerance, canceled)?;
     Ok(result)
-}
-
-fn compile_sweeps(
-    machine: &dyn Kinematics,
-    moves: &[JointMove],
-    tools: &[Vec<Layer>],
-    grid: Grid,
-    canceled: &AtomicBool,
-) -> Result<Vec<RecordedSweep>, String> {
-    let mut sweeps = Vec::new();
-    let spacing = grid.pitch.into_iter().reduce(f64::min).unwrap();
-    for (index, movement) in moves.iter().enumerate() {
-        check_canceled(canceled)?;
-        let rapid = movement.is_non_cutting();
-        let Some(tool) = movement.tool else {
-            if rapid {
-                continue;
-            }
-            return Err(format!(
-                "Feed move has no active tool on line {}",
-                movement.line
-            ));
-        };
-        let Some(layers) = tools.get(tool) else {
-            return Err(format!(
-                "No simulation geometry at tool index {tool} on line {}",
-                movement.line
-            ));
-        };
-        let meta = SweepMeta {
-            motion: index,
-            rapid,
-            rotary: movement.has_rotary_motion(),
-            line: movement.line,
-        };
-        let mut append =
-            |f0, f1, from, to| append_span(&mut sweeps, layers, grid, meta, [f0, f1], from, to);
-        if movement.is_constant_axis_linear() {
-            append(
-                0.0,
-                1.0,
-                movement.pose(machine, 0.0),
-                movement.pose(machine, 1.0),
-            )?;
-        } else {
-            let reach = layers
-                .iter()
-                .map(|layer| layer.high + layer.max_radius)
-                .reduce(f64::max)
-                .unwrap_or(0.0);
-            let samples = movement
-                .samples_with_extent_until(machine, spacing, reach, canceled)
-                .map_err(|error| error.to_string())?;
-            for pair in samples.windows(2) {
-                check_canceled(canceled)?;
-                append(pair[0].f, pair[1].f, pair[0].pose, pair[1].pose)?;
-            }
-        }
-    }
-    Ok(sweeps)
 }
 
 #[derive(Clone, Copy)]
@@ -3030,12 +2871,14 @@ fn fingerprint(
 
 mod archive;
 mod classes;
+mod machine;
 mod mesh;
 mod metrics;
 pub mod planning;
 mod pose;
 mod query;
 mod replay_vec;
+pub use machine::{MachineMoves, MoveClock, MoveRecord, MoveSource, SweepCompiler, SweepSpan};
 pub use metrics::{
     DeviationMeasurement, DeviationMetrics, DeviationQuery, DeviationScope, FlipCleanupScope,
 };
@@ -3047,9 +2890,6 @@ mod library_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{motion::decode, tool::ToolKind};
-    use chipwise_gcode::contract::MachineConfig;
-    use chipwise_kinematics::{IDENTITY, Xyz};
 
     #[test]
     fn segmented_ray_keeps_first_removal_sources_and_left_boundary_ownership() {
@@ -3200,122 +3040,7 @@ mod tests {
     }
 
     #[test]
-    fn analytic_slot_is_continuous_and_inherits_across_a_flip() {
-        let machine = Xyz::new(IDENTITY).unwrap();
-        let config = MachineConfig {
-            initial_machine_xyz: [1.0, 4.0, 4.0],
-            initial_tool: Some(1),
-            ..MachineConfig::default()
-        };
-        let motion = decode(
-            "G90 G94\nG1 Z3 F120\nG1 X7\nM2\n",
-            &config,
-            &machine,
-            &[],
-            None,
-        );
-        let tools = [Tool {
-            id: "T1".to_owned(),
-            number: 1,
-            kind: ToolKind::Flat,
-            diameter: 2.0,
-            corner_radius: 0.0,
-            flute_length: 3.0,
-            stickout: 4.0,
-            gauge_length: None,
-            shank_diameter: 2.0,
-            holder: vec![],
-            tip_angle: 118.,
-            tip_diameter: 0.0,
-            neck_diameter: None,
-            neck_length: None,
-            revolved: None,
-        }];
-        let shape = StockShape::Box {
-            min: [0.0; 3],
-            max: [8.0, 8.0, 4.0],
-        };
-        let settings = Settings {
-            spacing: Some(0.1),
-            ..Settings::default()
-        };
-        let first = simulate(&machine, &motion.moves, shape, &tools, None, settings).unwrap();
-        let analytical = (8.0 * 8.0 * 4.0) - 12.0 - std::f64::consts::PI;
-        assert!((first.summary.remaining_mm3 - analytical).abs() < 0.04);
-        let removed = first.removed_volume_by_line();
-        assert_eq!(removed.keys().copied().collect::<Vec<_>>(), [2, 3]);
-        assert!((removed[&2] - std::f64::consts::PI).abs() < 0.04);
-        assert!((removed[&3] - 12.0).abs() < 0.04);
-        let witness = [4.0, 4.0, 3.5];
-        assert!(first.contains(witness, 0.0));
-        assert!(!first.contains(witness, motion.total));
-        let mut flip = IDENTITY;
-        flip[5] = -1.0;
-        flip[7] = 8.0;
-        flip[10] = -1.0;
-        flip[11] = 4.0;
-        let transfer = StockTransfer::new(&first, flip).unwrap();
-        let second =
-            simulate_with_transfer(&machine, &[], shape, &[], None, settings, Some(transfer))
-                .unwrap();
-        assert!((first.summary.remaining_mm3 - second.summary.remaining_mm3).abs() < 1e-9);
-        assert!(!second.contains([4.0, 4.0, 0.5], 0.0));
-        assert!(second.contains([4.0, 4.0, 3.5], 0.0));
-    }
-
-    #[test]
-    fn an_upward_feed_cannot_hide_earlier_holder_contact() {
-        let machine = Xyz::new(IDENTITY).unwrap();
-        let config = MachineConfig {
-            initial_machine_xyz: [2.0, 2.0, -3.0],
-            initial_tool: Some(1),
-            ..MachineConfig::default()
-        };
-        let motion = decode("G90 G94\nG1 Z3 F120\nM2\n", &config, &machine, &[], None);
-        let tools = [Tool {
-            id: "T1".to_owned(),
-            number: 1,
-            kind: ToolKind::Flat,
-            diameter: 2.0,
-            corner_radius: 0.0,
-            flute_length: 1.0,
-            stickout: 3.0,
-            gauge_length: None,
-            shank_diameter: 2.0,
-            holder: vec![crate::tool::HolderSegment {
-                diameter: 2.0,
-                length: 1.0,
-            }],
-            tip_angle: 118.0,
-            tip_diameter: 0.0,
-            neck_diameter: None,
-            neck_length: None,
-            revolved: None,
-        }];
-        let shape = StockShape::Box {
-            min: [0.0; 3],
-            max: [4.0, 4.0, 1.0],
-        };
-        let simulation = simulate(
-            &machine,
-            &motion.moves,
-            shape,
-            &tools,
-            None,
-            Settings::default(),
-        )
-        .unwrap();
-        assert_eq!(simulation.collisions.len(), 1);
-        let collision = &simulation.collisions[0];
-        assert_eq!(collision.component, Component::Holder);
-        assert_eq!(collision.line, 2);
-        assert!(collision.t < 1e-10);
-        assert!((collision.volume_mm3 - std::f64::consts::PI).abs() < 0.06);
-    }
-
-    #[test]
     fn volume_reclassifies_deviation_at_its_own_voxel_centres() {
-        let machine = Xyz::new(IDENTITY).unwrap();
         let shape = StockShape::Box {
             min: [0.0; 3],
             max: [4.0, 0.4, 0.4],
@@ -3348,7 +3073,8 @@ mod tests {
             finish_tolerance: 0.01,
             ..Settings::default()
         };
-        let simulation = simulate(&machine, &[], shape, &[], Some(&part), settings).unwrap();
+        let simulation =
+            simulate_poses(&[], shape, &BTreeMap::new(), Some(&part), settings).unwrap();
         let volume = simulation.volume(64, 0.0);
         let n = volume.spec.dims.iter().product::<usize>();
         let class = &volume.bytes[3 * n..];

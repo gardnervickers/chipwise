@@ -274,26 +274,42 @@ one commit and the model arrives in the next.
 
 ## 6. Crates
 
-Target:
-
 ```
-chipwise-geom   (gains the plain Point / Pose / Transform helpers now in kinematics)
+chipwise-geom   (holds the plain Point / Pose / Transform helpers that were in kinematics)
    └ chipwise-cutter
-        └ chipwise-dexel      rays, archive, sweeps, planning kernel, part mesh index
-             ├ chipwise-sim        decode, joint-space motion, replay, classification, playback
-             └ chipwise-stockview  StockModel, StockView, derived views, AnalyticStock,
-                                   DexelStock, conformance
-                  └ chipwise-camcore …
+        └ chipwise-dexel      rays, archive, sweeps, planning kernel, part mesh,
+        │                     cell classification against the part
+        ├ chipwise-sim        decode, joint-space motion, joint replay, playback
+        └ chipwise-stockview  StockModel, StockView, derived views, AnalyticStock,
+                              DexelStock, conformance
+             └ chipwise-camcore …
 ```
 
 `chipwise-dexel` has no G-code or kinematics dependency. `chipwise-sim` keeps
-everything that knows a controller or a machine. `chipwise-stockview` stops
-depending on `chipwise-sim` and `chipwise-kinematics`.
+everything that knows a controller or a machine, and re-exports the kernel's
+`stock`, `part`, `sweep` and `tool` modules so no caller's imports change.
+`chipwise-stockview` no longer depends on `chipwise-sim` or
+`chipwise-kinematics`.
 
-The split is a move. It changes no result, and it is the piece most likely
-to collide: M1 edits the replay in `chipwise-sim/src/stock.rs`, and M4 edits
-`stock/planning*`. It goes last, in a window agreed with both threads, as
-`git mv` plus `use` changes and nothing else.
+**Where the line falls.** The cut follows the dependency line. The only
+kernel code that needed a machine was the conversion of timed joint moves to
+sweeps and the time law of a joint move. Those stay in `chipwise-sim` behind
+a small kernel trait (`stock::MachineMoves`: the caller supplies each move's
+record, its straight spans and a clock). Everything else moves as whole
+files.
+
+#127 said classification stays with the simulator. It cannot in this step.
+`PlanningStock` wraps the same `Simulation` struct as the replay and uses its
+cell-class lattice for `material()` and `mesh()`, so the class mechanics
+(`classes.rs`, `metrics.rs`, `Simulation::classify`, `RemovalAuthorization`)
+move with the kernel. Lifting them back out means splitting `Simulation`
+into a kernel stock and a verdict layer. That is a refactor of the validator
+and belongs with M1's verify work, on top of a read-only "rays with removal
+provenance" API. It is filed as a follow-up, not done here.
+
+The split changes no result. One size changes: a recorded joint move now
+holds a shared clock and an index in place of a copy of the whole joint
+move, so the replay's memory per move drops.
 
 ## 7. Size limit (#131)
 
@@ -323,20 +339,22 @@ yet listed those consumers (section 9).
 
 ## 8. Order of work
 
-Each piece is one or two small commits through the integration lane.
+Each piece is one or two small commits through the integration lane. The
+crate split goes first because the M1 and M4 threads are holding their edits
+to the kernel files until it lands.
 
 | Piece | What | Files | Collides with |
 | --- | --- | --- | --- |
-| P1 | Publish `StockModel` (today's `Model` without private types), a public way to build `StockDistance`, `probe` with the old methods kept as wrappers, the conformance suite | `chipwise-stockview` | nobody |
-| P2 | Out-of-tree model and gate run | `chipwise-gate-extension` | nobody |
-| P3 | Plain math types to `chipwise-geom`, re-exported from kinematics; `chipwise-stockview` drops the kinematics dependency | `chipwise-geom`, `chipwise-kinematics`, `chipwise-stockview` | nobody |
-| P4 | #131 step 1 | `chipwise-cam/src/engine/stock.rs`, `chipwise-sim` grid caps, consumers found | M4 (planning stock); agree first |
+| P1 | `chipwise-dexel` split; plain math types to `chipwise-geom`, re-exported from kinematics; `chipwise-stockview` drops the simulator and kinematics dependencies | `chipwise-dexel` (new), `chipwise-sim`, `chipwise-geom`, `chipwise-kinematics`, `chipwise-stockview` imports, `layers.toml` | M1 and M4, who are holding; the gouge fix lands first and this rebases over it |
+| P2 | Publish `StockModel` (today's `Model` without private types), a public way to build `StockDistance`, `probe` with the old methods kept as wrappers, the conformance suite | `chipwise-stockview` | nobody |
+| P3 | Out-of-tree model and gate run | `chipwise-gate-extension` | nobody |
+| P4 | #131 step 1 | `chipwise-cam/src/engine/stock.rs`, kernel grid caps, consumers found | M4 (planning stock); agreed |
 | P5 | Callers move to `probe` and the merged bounds; old methods deleted; recorder shrinks | `chipwise-camcore` pipeline and `link/*`, ops crates, `stock_reads.rs` | adaptive owner (`link/*`, adapter); after #136, or as a patch they apply |
-| P6 | `chipwise-dexel` split | `chipwise-sim`, `chipwise-stockview`, `layers.toml` | M1 and M4; agreed window |
-| P7 | App holds `Arc<dyn StockView>` instead of `DexelStock` | `chipwise-cam` | M3 (#125); filed as its own issue |
+| P6 | App holds `Arc<dyn StockView>` instead of `DexelStock` | `chipwise-cam` | M3 (#125); filed as its own issue |
+| Later | Split `Simulation` into kernel stock and verdict layer; retarget `chipwise_sim::stock` imports to `chipwise_dexel` | kernel and simulator | M1 |
 
-P1 to P3 need no one else's files and can start now. P1 keeps every existing
-method, so nothing the adaptive work calls changes under it.
+P2 keeps every existing method, so nothing the adaptive work calls changes
+under it.
 
 **What the adaptive work can rely on.** `section`, `section_above`,
 `heightfield`, `occupied_batch`, `rest_regions_in`, `commit_prepared` and
