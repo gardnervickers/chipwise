@@ -662,7 +662,7 @@
         {
           "name": "gouge",
           "metric": "gouge_max_mm",
-          "value": 0.895161,
+          "value": 0.9,
           "limit": 0.41,
           "pass": false,
           "location": {

@@ -314,6 +314,23 @@
       "kind": "other",
       "failed_gates": [
         {
+          "name": "gouge",
+          "metric": "gouge_max_mm",
+          "value": 0.45,
+          "limit": 0.395,
+          "pass": false,
+          "location": {
+            "op_id": "finish-floor",
+            "span": 4,
+            "item": 7,
+            "point_mm": [
+              -0.892473,
+              -4.462366,
+              -2.25
+            ]
+          }
+        },
+        {
           "name": "analytic/upper-floor",
           "metric": "absolute_error",
           "value": 0.41,
