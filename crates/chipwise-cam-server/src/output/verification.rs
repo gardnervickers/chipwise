@@ -457,6 +457,7 @@ pub(crate) fn format_verification(
                 "regionCount",
                 "volumeMm3",
                 "code",
+                "class",
                 "predecessor",
                 "source",
                 "fixture",

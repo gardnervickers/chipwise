@@ -472,6 +472,31 @@ fn current_post_sections_supply_all_programmed_spindle_speeds() {
 }
 
 #[test]
+fn current_post_sections_supply_each_operations_path_control() {
+    let mut value = ready();
+    value["job"]["setups"] = json!([{
+        "id":"top", "ops":[{"id":"blended"}, {"id":"exact"}, {"id":"plain"}]
+    }]);
+    value["post"]["sections"] = json!([
+        {"setup":"top", "op":"blended", "pathControl":{"mode":"G64","toleranceMm":0.005}},
+        {"setup":"top", "op":"exact", "pathControl":{"mode":"G61"}},
+        {"setup":"top", "op":"plain"}
+    ]);
+    let sheet = build(value);
+    let path_control = |op: usize| -> Vec<&str> {
+        sheet.setups[0].ops[op]
+            .notes
+            .iter()
+            .map(|note| note.text.as_str())
+            .filter(|text| text.contains("Path control"))
+            .collect()
+    };
+    assert_eq!(path_control(0), ["Path control G64 P0.005 mm, Q0."]);
+    assert_eq!(path_control(1), ["Path control G61."]);
+    assert!(path_control(2).is_empty());
+}
+
+#[test]
 fn posted_assignments_supply_tool_numbers_registers_and_change_time() {
     let mut value = ready();
     value["job"]["settings"]["machine"] = json!({"toolChangeSeconds":8.});

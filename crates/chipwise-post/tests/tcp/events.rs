@@ -445,6 +445,27 @@ fn both_dialects_preserve_two_tool_modal_sequence_ranges_and_decode() {
 }
 
 #[test]
+fn each_operation_reports_only_the_spindle_speeds_its_own_feed_moves_run_at() {
+    let job = program();
+    for dialect in ["iso-tcp", "linuxcnc-tcp"] {
+        let post = job.post(dialect, &options());
+        assert_eq!(post.spindle_speeds_rpm.len(), 2, "{dialect}");
+        // The speeds are read back from the posted text, which prints six decimals.
+        for (speeds, commanded) in post
+            .spindle_speeds_rpm
+            .iter()
+            .zip([1200.1234567, 923.7654321])
+        {
+            assert_eq!(speeds.len(), 1, "{dialect}: {speeds:?}");
+            assert!(
+                (speeds[0] - commanded).abs() < 1e-6,
+                "{dialect}: {speeds:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn modal_readback_rejects_event_feed_offset_and_tcp_mutations_at_the_source_line() {
     let job = program();
     for dialect in ["iso-tcp", "linuxcnc-tcp"] {

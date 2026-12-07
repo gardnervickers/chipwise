@@ -22,10 +22,12 @@ chipwise-s5-adapter = { path = "../../cam/spikes/s5-front", optional = true }
 chipwise-camcheck = { path = "../chipwise-camcheck" } # WP-07 Lab
 chipwise-geom = { path = "../chipwise-geom" }
 chipwise-toolpath = { path = "../chipwise-toolpath" }
+chipwise-finding = { path = "../chipwise-finding" }
 chipwise-gcode = { path = "../chipwise-gcode" }
 chipwise-kinematics = { path = "../chipwise-kinematics" }
 chipwise-sim = { path = "../chipwise-sim" }
 chipwise-tools = { path = "../chipwise-tools" }
+chipwise-verify = { path = "../chipwise-verify" }
 chipwise-report = { path = "../chipwise-report" }
 chipwise-post = { path = "../chipwise-post" }
 chipwise-trig = { path = "../chipwise-trig" }
