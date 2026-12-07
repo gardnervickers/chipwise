@@ -248,7 +248,10 @@ pub(crate) fn stock_diagnostic(reason: &str) -> Value {
         || reason.contains(" cells per axis budget")
         || reason.contains(" byte dexel archive budget")
         || reason.contains("exceeds the planning budget of ") && reason.contains(" dexel rays");
-    if size_limit {
+    if let Some(at) = reason.find(super::stock::STOCK_TOO_LARGE) {
+        // Carries the tolerance at which the stock would fit.
+        json!({"code":"stock_too_large", "stage":"Stock", "detail":&reason[at..]})
+    } else if size_limit {
         json!({"code":"stock_too_large", "stage":"Stock", "detail":"The stock is too large to check at this tolerance."})
     } else {
         json!({"code":"unspecified", "stage":"Stock", "detail":""})

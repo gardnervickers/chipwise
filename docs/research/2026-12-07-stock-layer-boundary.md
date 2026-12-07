@@ -319,29 +319,38 @@ move, so the replay's memory per move drops.
 
 ## 7. Size limit (#131)
 
-Today the planning pitch is `min(tolerance * sqrt 2, longest / 128)`
-(`chipwise-cam/src/engine/stock.rs:258`) under two hard caps: 2,048 cells
-per axis and 2,000,000 rays. At the default 0.1 mm tolerance a blank longer
-than about 290 mm is refused.
+The planning pitch the tolerance asks for is
+`min(tolerance * sqrt 2, longest / 128)`. The kernel has two hard caps:
+2,048 cells per axis and 2,000,000 rays. At the default 0.1 mm tolerance a
+blank longer than about 290 mm did not fit and was refused.
 
-Proposal, in two steps.
+What is built:
 
-1. **Degrade and say so.** Choose the finest pitch that fits both caps.
-   When that is coarser than the tolerance asks for, plan with it and report
-   the pitch used and the tolerance it corresponds to. The model's
-   `resolution()` returns the real value, so any consumer that sizes a margin
-   from it stays correct. Refuse only when the fitted pitch is too coarse to
-   be useful, and say what blank size or tolerance would fit.
-2. **Lift the cap** by storing rays in tiles so the limit is on occupied
-   material. That is a kernel change with plan-time consequences and belongs
-   with M4; I will file it rather than do it here.
+1. **Fit, and say so.** `planning::fitted_spacing` returns the finest pitch,
+   no finer than asked, that fits both caps. The job stock uses it when it is
+   at most twice the pitch asked for, and the plan carries a warning finding
+   (`stock.coarse_resolution`, class inconclusive) with the pitch used, the
+   pitch asked for and what stock checks resolve. The model's
+   `sampling_error()` returns the real value, so a consumer that sizes a
+   margin from it stays correct.
+2. **Past twice, refuse with the number.** The refusal names the tolerance at
+   which the stock would fit ("It fits at a tolerance of 0.18 mm or
+   coarser").
 
-Correctness under step 1: C1 to C4 hold at any pitch. What changes is `h`. A
-finish check that needs to see an allowance thinner than `h` can no longer
-see it. Step 1 therefore has to find every consumer that compares stock
-against a tolerance and make it use `resolution()`; a consumer that cannot
-work at the coarser value must report that, not pass silently. I have not
-yet listed those consumers (section 9).
+At 0.1 mm this moves the length limit from about 290 mm to about 580 mm.
+
+**Why a factor of two.** C1 to C4 hold at any pitch; what changes is the
+sampling error. No planner reads the pitch today: they sample sections at a
+pitch taken from the tolerance and rely on the stock being at least that
+fine. Twice the pitch keeps the sampling error at 0.2 mm for the default
+tolerance, the size of the default floor and wall allowances, so a skin left
+for finishing is still on the edge of what the stock can see. Beyond that,
+decisions made from thin stock would be made blind. The factor is a design
+choice, not a correctness bound; the warning is what makes it honest.
+
+**Lifting the cap** by storing rays in tiles, so the limit is on occupied
+material, is a kernel change with plan-time consequences. The M4 thread owns
+it.
 
 ## 8. Order of work
 

@@ -2081,6 +2081,8 @@ fn plan_with_assemblies(
         eligible: blocking_reasons.is_empty(),
         blocking_reasons,
     };
+    // The stock a large blank was planned on, when it is coarser than asked.
+    warnings.extend(job_stock.coarse().map(|coarse| coarse.finding().text()));
     let mut notes: Vec<_> = warnings.iter().map(|warning| json!(warning)).collect();
     notes.extend(adequacy_notes);
     let air_blast = matches!(job.coolant, Coolant::Air | Coolant::Auto)
