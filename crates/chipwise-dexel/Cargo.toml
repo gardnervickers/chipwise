@@ -1,0 +1,18 @@
+[package]
+name = "chipwise-dexel"
+version = "0.1.0"
+edition = "2024"
+description = "Three-grid dexel stock kernel for Chipwise CAM planning and replay"
+
+[dependencies]
+ahash.workspace = true
+chipwise-cutter = { path = "../chipwise-cutter" }
+chipwise-geom = { path = "../chipwise-geom" }
+chipwise-tools = { path = "../chipwise-tools" }
+chipwise-trig = { path = "../chipwise-trig" }
+rayon = "1"
+serde.workspace = true
+sha2.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

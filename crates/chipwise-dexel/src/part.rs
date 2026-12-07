@@ -1,6 +1,6 @@
 //! Spatial queries against the tessellated finished part.
 
-use chipwise_kinematics::{Point, add, cross, dot, norm, scale, sub};
+use chipwise_geom::array::{Point, add, cross, dot, norm, scale, sub};
 
 /// The closest point on the tessellation with its caller-supplied face ID.
 #[derive(Clone, Copy, Debug, PartialEq)]
