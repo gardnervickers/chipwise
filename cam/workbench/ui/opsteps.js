@@ -1,13 +1,13 @@
 // A toolpath's settings as stacked steps, in the order of the manifest's
 // operationRoute (Tool, Geometry, Heights, Passes, Linking). The server tags
-// each field with its step and marks the few always shown as core; the rest
-// of a step sits behind More. Only one step is open at a time, and a folded
-// step reads as one line.
+// each field with its step and marks as core the few that sum up a folded
+// step. Only one step is open at a time; an open step shows all of its
+// fields, and a folded step reads as one line.
 import { h, num } from '../format.js';
 import { stateOf, widgetOf } from './fields.js';
 
-// The steps a toolpath of these fields shows, each with its core fields and
-// the rest. The step that holds what the toolpath cuts always shows.
+// The steps a toolpath of these fields shows, each with the core fields that
+// sum it up and the rest. The step that holds what the toolpath cuts always shows.
 export function groupSteps(route, fields) {
   return route.map((step) => {
     const mine = fields.filter((f) => f.step === step.id);
@@ -24,7 +24,8 @@ function shown(field, value) {
   if (value == null || value === '' || typeof value === 'object') return null;
   if (field.choices?.length) return field.choices.find((c) => c.value === value)?.label ?? String(value);
   if (typeof value === 'boolean') return value ? field.label : null;
-  if (typeof value === 'number') return `${num(value, 2)}${field.unit ? ` ${field.unit}` : ''}`;
+  // Degrees sit on the number; other units stand apart.
+  if (typeof value === 'number') return `${num(value, 2)}${field.unit === '°' ? '°' : field.unit ? ` ${field.unit}` : ''}`;
   return String(value);
 }
 

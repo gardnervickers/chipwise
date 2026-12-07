@@ -39,6 +39,10 @@ export function shownFields(fields, values, ctx) {
   return fields.filter((f) => matchesVisibility(f.visibleWhen, valueFor));
 }
 
+export const CROSSHAIR = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="5"/><path d="M8 0v4M8 12v4M0 8h4M12 8h4"/></svg>';
+
+const PICKS = {edgeAngle:'Pick an edge on the part', faceSlope:'Pick a face on the part'};
+
 export function renderFields(fields, values, ctx) {
   const shown = shownFields(fields, values, ctx);
   return shown.map((f) => renderField(f, stateOf(values[f.key]), ctx)).join('');
@@ -72,6 +76,12 @@ export function renderField(field, state, ctx) {
     const placeholder = state.calc != null ? num(state.calc, 3) : field.default != null ? num(field.default, 3) : '';
     control = `<div class="box${unit ? ' unit' : ''}"><input type="text" inputmode="decimal" id="${id}" data-field="${h(field.key)}"
       value="${h(shown)}" placeholder="${h(placeholder)}" ${editable ? '' : 'disabled'}>${unit ? `<span class="u">${h(unit)}</span>` : ''}</div>`;
+    // An angle can be read off an edge picked on the part, a slope off a face.
+    if (PICKS[field.pick] && editable) {
+      const on = ctx.valuePick === field.key;
+      control = `<div class="pickrow">${control}<button class="btn pick${on ? ' on' : ''}" data-action="value-pick" data-key="${h(on ? '' : field.key)}"
+        data-pick="${h(field.pick)}" title="${PICKS[field.pick]}" aria-label="${PICKS[field.pick]}">${CROSSHAIR}</button></div>`;
+    }
   } else if (!editable && field.type === 'text') {
     // Read-only words read as words, not as a greyed-out box.
     control = `<p class="ro" id="${id}">${h(value ?? '')}</p>`;

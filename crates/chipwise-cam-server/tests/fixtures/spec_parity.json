@@ -39,6 +39,7 @@
     "Enter auto or an X,Y start point in setup coordinates.",
     "Finishing slope must be between 0 and 90 degrees.",
     "Choose one of in_process, reference_tool.",
+    "Choose one of picked, full_turn.",
     "Enter a spindle speed between 1 and 179769313486231570000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 RPM.",
     "Enter a spindle speed between 100 and 20000 RPM.",
     "Choose a supported strategy.",
@@ -115,6 +116,18 @@
       "unit": "",
       "finish": true,
       "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
+    },
+    "band_end_mm": {
+      "client": "bandEnd",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 0 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 0 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "band_start_mm": {
+      "client": "bandStart",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 0 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 0 0 0 0 0 0 0 0 0 1 1 1 1"
     },
     "bore": {
       "client": "bore",
@@ -1124,6 +1137,12 @@
       "finish": false,
       "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
     },
+    "rotary_extent": {
+      "client": "rotaryExtent",
+      "unit": "",
+      "finish": false,
+      "errors": "39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39"
+    },
     "rough3d": {
       "client": "rough3d",
       "unit": "",
@@ -1176,7 +1195,7 @@
       "client": "rpm",
       "unit": "rpm",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 39 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 40 40 40 40 0 0 0 1 1 1 1"
+      "errors": "1 1 1 1 1 1 2 2 40 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 41 41 41 41 0 0 0 1 1 1 1"
     },
     "rpmMax": {
       "client": "rpmMax",
@@ -1242,7 +1261,7 @@
       "client": "rpm",
       "unit": "",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 39 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 40 40 40 40 0 0 0 1 1 1 1"
+      "errors": "1 1 1 1 1 1 2 2 40 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 41 41 41 41 0 0 0 1 1 1 1"
     },
     "spot_diameter_mm": {
       "client": "spot_diameter_mm",
@@ -1332,7 +1351,7 @@
       "client": "strategy",
       "unit": "",
       "finish": false,
-      "errors": "41 41 41 41 0 0 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 0 0 41 41 41 41 41 41 41 41 41 41 41 41 41"
+      "errors": "42 42 42 42 0 0 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 0 0 42 42 42 42 42 42 42 42 42 42 42 42 42"
     },
     "surface_finish_ra": {
       "client": "ra",
@@ -1344,7 +1363,7 @@
       "client": "tabCount",
       "unit": "tabs",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 11 0 11 0 0 42 42 1 1 1 1 1 1 1 1 1 1 2 2 11 0 11 0 0 42 42 1 1 1 1"
+      "errors": "1 1 1 1 1 1 2 2 11 0 11 0 0 43 43 1 1 1 1 1 1 1 1 1 1 2 2 11 0 11 0 0 43 43 1 1 1 1"
     },
     "tabHeight": {
       "client": "tabHeight",
@@ -1356,13 +1375,13 @@
       "client": "tabPlacement",
       "unit": "",
       "finish": false,
-      "errors": "43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43"
+      "errors": "44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44"
     },
     "tabPositions": {
       "client": "tabPositions",
       "unit": "",
       "finish": false,
-      "errors": "44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44"
+      "errors": "45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45"
     },
     "tabWidth": {
       "client": "tabWidth",
@@ -1380,7 +1399,7 @@
       "client": "tapMode",
       "unit": "",
       "finish": false,
-      "errors": "45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45"
+      "errors": "46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46"
     },
     "tap_drill_mm": {
       "client": "tap_drill_mm",
@@ -1398,19 +1417,19 @@
       "client": "tapMode",
       "unit": "",
       "finish": false,
-      "errors": "45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45"
+      "errors": "46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46"
     },
     "threadDirection": {
       "client": "threadDirection",
       "unit": "",
       "finish": false,
-      "errors": "46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46"
+      "errors": "47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47"
     },
     "threadHand": {
       "client": "threadHand",
       "unit": "",
       "finish": false,
-      "errors": "47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47"
+      "errors": "48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48"
     },
     "threadMill": {
       "client": "threadMill",
@@ -1422,13 +1441,13 @@
       "client": "threadDirection",
       "unit": "",
       "finish": false,
-      "errors": "46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46"
+      "errors": "47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47"
     },
     "thread_hand": {
       "client": "threadHand",
       "unit": "",
       "finish": false,
-      "errors": "47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47"
+      "errors": "48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48"
     },
     "tipOffset": {
       "client": "tipOffset",
@@ -1552,6 +1571,14 @@
         "avoid": [
           null,
           "FFFFFF"
+        ],
+        "band_end_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "band_start_mm": [
+          null,
+          "TTTTTT"
         ],
         "bore": [
           null,
@@ -2222,6 +2249,10 @@
           "TTTTTT"
         ],
         "rigid": [
+          null,
+          "TTTTTT"
+        ],
+        "rotary_extent": [
           null,
           "TTTTTT"
         ],
@@ -3473,8 +3504,20 @@
           "heights",
           "FFFFFF"
         ],
+        "linking": [
+          "linking",
+          "FFFFFF"
+        ],
         "max_stay_down_mm": [
           "max_stay_down_mm",
+          "FFFFFF"
+        ],
+        "passAngle": [
+          "pass_angle_deg",
+          "FFFFFF"
+        ],
+        "pass_angle_deg": [
+          "pass_angle_deg",
           "FFFFFF"
         ],
         "plunge": [
@@ -4178,6 +4221,14 @@
       "display": "rotary_finish",
       "supported": true,
       "params": {
+        "band_end_mm": [
+          "band_end_mm",
+          "FFFFFF"
+        ],
+        "band_start_mm": [
+          "band_start_mm",
+          "FFFFFF"
+        ],
         "feed": [
           "feed_mm_min",
           "FFFFFF"
@@ -4196,6 +4247,10 @@
         ],
         "plunge_mm_min": [
           "plunge_mm_min",
+          "FFFFFF"
+        ],
+        "rotary_extent": [
+          "rotary_extent",
           "FFFFFF"
         ],
         "rpm": [
@@ -4229,6 +4284,14 @@
       "display": "rotary_rough",
       "supported": true,
       "params": {
+        "band_end_mm": [
+          "band_end_mm",
+          "FFFFFF"
+        ],
+        "band_start_mm": [
+          "band_start_mm",
+          "FFFFFF"
+        ],
         "feed": [
           "feed_mm_min",
           "FFFFFF"
