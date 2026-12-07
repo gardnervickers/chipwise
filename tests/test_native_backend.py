@@ -13,6 +13,9 @@ from mymill_feeds.native_backend import NativeBackendError, NativeCalculator, _d
 
 ROOT = Path(__file__).resolve().parents[1]
 BINARY = ROOT / "target/release/chipwise-feeds-native"
+# One deadline covers starting a fake server (a fresh interpreter) and its answer. A test that
+# expects an answer returns when it comes, so only tests that expect a timeout use a short one.
+ANSWER_TIMEOUT = 30
 
 
 def _server(tmp_path, body, hello=None):
@@ -26,7 +29,8 @@ def _server(tmp_path, body, hello=None):
 @pytest.mark.parametrize("hello", [{}, {"protocol": "old", "source_sha256": "test"},
                                    {"protocol": "chipwise-feeds-jsonl-v1", "source_sha256": "stale"}])
 def test_reject_incompatible_or_stale_native(tmp_path, hello):
-    client = NativeCalculator(_server(tmp_path, "time.sleep(2)\n", hello), expected_digest="test", timeout=.2)
+    client = NativeCalculator(_server(tmp_path, "time.sleep(2)\n", hello), expected_digest="test",
+                              timeout=ANSWER_TIMEOUT)
     with pytest.raises(NativeBackendError, match="incompatible or stale"):
         client.dispatch("calculate", {})
     assert client._process is None
@@ -42,14 +46,16 @@ def test_reject_incompatible_or_stale_native(tmp_path, hello):
     ('time.sleep(10)\n', "timed out"),
 ])
 def test_protocol_failure_stops_native(tmp_path, body, match):
-    client = NativeCalculator(_server(tmp_path, body), expected_digest="test", timeout=.2)
+    timeout = .2 if match == "timed out" else ANSWER_TIMEOUT
+    client = NativeCalculator(_server(tmp_path, body), expected_digest="test", timeout=timeout)
     with pytest.raises(NativeBackendError, match=match):
         client.dispatch("calculate", {})
     assert client._process is None
 
 
 def test_deadline_also_bounds_blocked_stdin_write(tmp_path):
-    client = NativeCalculator(_server(tmp_path, "time.sleep(10)\n"), expected_digest="test", timeout=.2)
+    # The server must start and greet inside the deadline before the write can block on it.
+    client = NativeCalculator(_server(tmp_path, "time.sleep(60)\n"), expected_digest="test", timeout=5)
     with pytest.raises(NativeBackendError, match="timed out while accepting"):
         client.dispatch("calculate", {"large": "x" * (4 * 1024 * 1024)})
     assert client._process is None
