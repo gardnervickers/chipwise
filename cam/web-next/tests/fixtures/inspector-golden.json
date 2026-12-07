@@ -649,6 +649,24 @@
     },
     {
       "section": "More parameters / Strategy",
+      "key": "linking",
+      "label": "Rows",
+      "unit": "",
+      "type": "select",
+      "choices": [
+        {
+          "value": "oneWay",
+          "label": "One-way"
+        },
+        {
+          "value": "zigzag",
+          "label": "Zig-zag"
+        }
+      ],
+      "value": "oneWay"
+    },
+    {
+      "section": "More parameters / Strategy",
       "key": "ra",
       "label": "Surface finish Ra",
       "unit": "µm",
@@ -8047,6 +8065,24 @@
       "unit": "",
       "type": "text",
       "value": "parallel"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "linking",
+      "label": "Rows",
+      "unit": "",
+      "type": "select",
+      "choices": [
+        {
+          "value": "oneWay",
+          "label": "One-way"
+        },
+        {
+          "value": "zigzag",
+          "label": "Zig-zag"
+        }
+      ],
+      "value": "oneWay"
     },
     {
       "section": "More parameters / Strategy",

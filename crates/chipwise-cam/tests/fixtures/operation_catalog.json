@@ -61,6 +61,7 @@
       "plunge_mm_min",
       "stepover_mm",
       "pass_angle_deg",
+      "linking",
       "surface_finish_ra",
       "floor_z_mm",
       "cut_direction",

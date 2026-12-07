@@ -690,7 +690,7 @@ static SPECS: &[StrategySpec] = &[
     StrategySpec {
         client_kinds: client_aliases!("parallel" => ClientDisplay::named("Parallel finish"), "finish_3d"),
         inspector_fields: client::PARALLEL_FIELDS,
-        overrides: client::FINISH_3D,
+        overrides: client::PARALLEL,
         chain: Chain::Finishing,
         targets: targets::SURFACE,
         cutting: cutting::PARALLEL,
@@ -703,7 +703,7 @@ static SPECS: &[StrategySpec] = &[
                 &[&STAY_DOWN],
                 COMMON_CUT,
                 TOOL_PLUNGE,
-                &[&STEPOVER, &PASS_ANGLE],
+                &[&STEPOVER, &PASS_ANGLE, &LINKING],
                 FINISH_SELECTION,
                 CLEARANCE_LAST
             ),

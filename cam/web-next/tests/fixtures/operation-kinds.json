@@ -1327,6 +1327,7 @@
       "plunge",
       "stepover",
       "passAngle",
+      "linking",
       "ra",
       "floorZ",
       "cutDirection",
@@ -1522,6 +1523,28 @@
           "tier": "standard",
           "editable": true,
           "family": "orientation"
+        },
+        {
+          "key": "linking",
+          "native": "linking",
+          "label": "Rows",
+          "unit": "",
+          "type": "choice",
+          "valueKind": "Choice",
+          "choices": [
+            {
+              "value": "oneWay",
+              "label": "One-way"
+            },
+            {
+              "value": "zigzag",
+              "label": "Zig-zag"
+            }
+          ],
+          "default": "oneWay",
+          "tier": "standard",
+          "editable": true,
+          "family": "links"
         },
         {
           "key": "floorZ",

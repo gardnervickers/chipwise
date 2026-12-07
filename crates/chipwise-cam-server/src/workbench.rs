@@ -624,6 +624,8 @@ fn with_operation_steps(mut kinds: Value) -> Value {
                 .unwrap_or_else(|| panic!("field family {name:?} ({key}) is not a spec family"));
             let step = if family == SettingFamily::Holes && DEPTH_FIELDS.contains(&key) {
                 "heights"
+            } else if key == chipwise_cam::spec::settings::LINKING.client {
+                "passes"
             } else {
                 family_step(family)
             };
@@ -699,13 +701,17 @@ fn automatic_rows(fields: &mut Vec<Value>) {
 /// shown only where the toolpath has it. The rest of its leads and links
 /// are automatic, so they are left out rather than tucked away.
 fn linking_rows(fields: &mut Vec<Value>) {
-    use chipwise_cam::spec::settings::{ENTRY, RAMP_ANGLE, STAY_DOWN};
+    use chipwise_cam::spec::settings::{ENTRY, LINKING, PATTERN, RAMP_ANGLE, STAY_DOWN};
     let linking = [SettingFamily::Leads.as_str(), SettingFamily::Links.as_str()];
+    // Rows run one way or zig-zag; where a pattern holds zig-zag, that is
+    // the one control for it.
+    let rows = !fields.iter().any(|field| field["key"] == PATTERN.client);
     fields.retain(|field| {
         !linking.contains(&field["family"].as_str().unwrap_or_default())
             || [&STAY_DOWN, &ENTRY, &RAMP_ANGLE]
                 .iter()
                 .any(|setting| field["key"] == setting.client)
+            || rows && field["key"] == LINKING.client
     });
     // A control the toolpath keeps only so earlier jobs load, such as
     // Adaptive Wavefront's ramp angle, stays hidden.

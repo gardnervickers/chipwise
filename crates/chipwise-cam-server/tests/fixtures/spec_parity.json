@@ -3473,6 +3473,10 @@
           "heights",
           "FFFFFF"
         ],
+        "linking": [
+          "linking",
+          "FFFFFF"
+        ],
         "max_stay_down_mm": [
           "max_stay_down_mm",
           "FFFFFF"

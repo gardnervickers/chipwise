@@ -102,6 +102,7 @@ pub(super) const PARALLEL_FIELDS: &[&Setting] = &[
     &STAY_DOWN,
     &STEPOVER,
     &PASS_ANGLE,
+    &LINKING,
     &FLOOR_Z,
     &RA,
     &SLOPE_MIN,
@@ -401,6 +402,27 @@ pub(super) const FINISH_3D: &[(&str, SettingOverride)] = &[
     ("stepdown", STANDARD),
     ("ra", STANDARD),
     ("cutDirection", STANDARD),
+];
+
+pub(super) const PARALLEL: &[(&str, SettingOverride)] = &[
+    (
+        "floorZ",
+        SettingOverride {
+            label: Some("Finish depth limit Z"),
+            ..PANEL
+        },
+    ),
+    ("slopeMin", PANEL),
+    ("slopeMax", PANEL),
+    ("ra", STANDARD),
+    ("cutDirection", STANDARD),
+    (
+        "linking",
+        SettingOverride {
+            label: Some("Rows"),
+            ..STANDARD
+        },
+    ),
 ];
 
 pub(super) const DRILL: &[(&str, SettingOverride)] = &[
