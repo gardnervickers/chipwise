@@ -451,13 +451,29 @@ pub struct Setup {
     pub rotary_axis: Option<RotaryLine>,
 }
 
-/// A line in STEP model coordinates.
+/// A line in STEP model coordinates. A saved line is read through
+/// [`RotaryLine::new`], so its direction is always a unit vector.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, try_from = "SavedRotaryLine")]
 pub struct RotaryLine {
     pub point: [f64; 3],
     /// Unit direction.
     pub direction: [f64; 3],
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedRotaryLine {
+    point: [f64; 3],
+    direction: [f64; 3],
+}
+
+impl TryFrom<SavedRotaryLine> for RotaryLine {
+    type Error = String;
+
+    fn try_from(saved: SavedRotaryLine) -> Result<Self, String> {
+        Self::new(saved.point, saved.direction)
+    }
 }
 
 impl RotaryLine {
@@ -860,5 +876,25 @@ impl Job {
             setup.origin.validate()?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod rotary_line_tests {
+    use super::*;
+
+    /// A saved rotary axis is read through the checked constructor (#123).
+    #[test]
+    fn a_saved_rotary_axis_is_normalized_or_refused() {
+        let line: RotaryLine =
+            serde_json::from_str(r#"{"point":[1,2,3],"direction":[0,0,2]}"#).unwrap();
+        assert_eq!(line.direction, [0.0, 0.0, 1.0]);
+        assert_eq!(line.nearest([5.0, 5.0, 7.0]), [1.0, 2.0, 7.0]);
+        for bad in [
+            r#"{"point":[1,2,3],"direction":[0,0,0]}"#,
+            r#"{"point":[1,2,3],"direction":[0,0,1],"extra":1}"#,
+        ] {
+            assert!(serde_json::from_str::<RotaryLine>(bad).is_err(), "{bad}");
+        }
     }
 }
