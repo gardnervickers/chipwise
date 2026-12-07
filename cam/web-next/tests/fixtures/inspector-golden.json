@@ -5337,6 +5337,86 @@
       "value": "Automatic"
     },
     {
+      "section": "Cutting parameters",
+      "key": "toolId",
+      "label": "Tool",
+      "unit": "",
+      "type": "select",
+      "choices": [
+        {
+          "value": "T1",
+          "label": "Ø10 3FL flat endmill · 30 mm flute"
+        },
+        {
+          "value": "T2",
+          "label": "Ø6 2FL flat endmill · 20 mm flute"
+        },
+        {
+          "value": "T3",
+          "label": "Ø5 twist drill · 24 mm flute"
+        },
+        {
+          "value": "T4",
+          "label": "90° spot drill · 12 mm flute"
+        },
+        {
+          "value": "T5",
+          "label": "M6 tap · 20 mm flute"
+        },
+        {
+          "value": "T6",
+          "label": "90° chamfer mill · 7 mm flute"
+        },
+        {
+          "value": "T7",
+          "label": "Ø4 ball endmill · 18 mm flute"
+        },
+        {
+          "value": "T8",
+          "label": "Ø3 2FL flat endmill · 12 mm flute"
+        },
+        {
+          "value": "T9",
+          "label": "Ø8 ball endmill · 22 mm flute"
+        },
+        {
+          "value": "T10",
+          "label": "Ø12 3FL flat endmill · 32 mm flute"
+        },
+        {
+          "value": "T11",
+          "label": "Ø2 twist drill · 12 mm flute"
+        },
+        {
+          "value": "T12",
+          "label": "Ø6.8 twist drill · 24 mm flute"
+        },
+        {
+          "value": "T13",
+          "label": "M5 tap · 12 mm flute"
+        }
+      ],
+      "value": "T1"
+    },
+    {
+      "section": "Cutting parameters",
+      "key": "stepdown",
+      "label": "Stepdown",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "4"
+    },
+    {
+      "section": "Cutting parameters",
+      "key": "stepover",
+      "label": "Stepover",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
+    },
+    {
       "section": "Feeds & speeds",
       "key": "rpm",
       "label": "Spindle",
@@ -5361,15 +5441,6 @@
       "unit": "",
       "type": "text",
       "value": "wrapped_pocket"
-    },
-    {
-      "section": "More parameters / Strategy",
-      "key": "stepdown",
-      "label": "Stepdown",
-      "unit": "",
-      "type": "number",
-      "value": "",
-      "placeholder": "4"
     },
     {
       "section": "More parameters / Strategy",
@@ -5426,6 +5497,77 @@
       "value": "Automatic"
     },
     {
+      "section": "Cutting parameters",
+      "key": "toolId",
+      "label": "Tool",
+      "unit": "",
+      "type": "select",
+      "choices": [
+        {
+          "value": "T1",
+          "label": "Ø10 3FL flat endmill · 30 mm flute"
+        },
+        {
+          "value": "T2",
+          "label": "Ø6 2FL flat endmill · 20 mm flute"
+        },
+        {
+          "value": "T3",
+          "label": "Ø5 twist drill · 24 mm flute"
+        },
+        {
+          "value": "T4",
+          "label": "90° spot drill · 12 mm flute"
+        },
+        {
+          "value": "T5",
+          "label": "M6 tap · 20 mm flute"
+        },
+        {
+          "value": "T6",
+          "label": "90° chamfer mill · 7 mm flute"
+        },
+        {
+          "value": "T7",
+          "label": "Ø4 ball endmill · 18 mm flute"
+        },
+        {
+          "value": "T8",
+          "label": "Ø3 2FL flat endmill · 12 mm flute"
+        },
+        {
+          "value": "T9",
+          "label": "Ø8 ball endmill · 22 mm flute"
+        },
+        {
+          "value": "T10",
+          "label": "Ø12 3FL flat endmill · 32 mm flute"
+        },
+        {
+          "value": "T11",
+          "label": "Ø2 twist drill · 12 mm flute"
+        },
+        {
+          "value": "T12",
+          "label": "Ø6.8 twist drill · 24 mm flute"
+        },
+        {
+          "value": "T13",
+          "label": "M5 tap · 12 mm flute"
+        }
+      ],
+      "value": "T1"
+    },
+    {
+      "section": "Cutting parameters",
+      "key": "stepdown",
+      "label": "Stepdown",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "4"
+    },
+    {
       "section": "Feeds & speeds",
       "key": "rpm",
       "label": "Spindle",
@@ -5450,15 +5592,6 @@
       "unit": "",
       "type": "text",
       "value": "wrapped_trace"
-    },
-    {
-      "section": "More parameters / Strategy",
-      "key": "stepdown",
-      "label": "Stepdown",
-      "unit": "",
-      "type": "number",
-      "value": "",
-      "placeholder": "4"
     },
     {
       "section": "More parameters / Strategy",
@@ -5515,6 +5648,95 @@
       "value": "Automatic"
     },
     {
+      "section": "Cutting parameters",
+      "key": "toolId",
+      "label": "Tool",
+      "unit": "",
+      "type": "select",
+      "choices": [
+        {
+          "value": "T1",
+          "label": "Ø10 3FL flat endmill · 30 mm flute"
+        },
+        {
+          "value": "T2",
+          "label": "Ø6 2FL flat endmill · 20 mm flute"
+        },
+        {
+          "value": "T3",
+          "label": "Ø5 twist drill · 24 mm flute"
+        },
+        {
+          "value": "T4",
+          "label": "90° spot drill · 12 mm flute"
+        },
+        {
+          "value": "T5",
+          "label": "M6 tap · 20 mm flute"
+        },
+        {
+          "value": "T6",
+          "label": "90° chamfer mill · 7 mm flute"
+        },
+        {
+          "value": "T7",
+          "label": "Ø4 ball endmill · 18 mm flute"
+        },
+        {
+          "value": "T8",
+          "label": "Ø3 2FL flat endmill · 12 mm flute"
+        },
+        {
+          "value": "T9",
+          "label": "Ø8 ball endmill · 22 mm flute"
+        },
+        {
+          "value": "T10",
+          "label": "Ø12 3FL flat endmill · 32 mm flute"
+        },
+        {
+          "value": "T11",
+          "label": "Ø2 twist drill · 12 mm flute"
+        },
+        {
+          "value": "T12",
+          "label": "Ø6.8 twist drill · 24 mm flute"
+        },
+        {
+          "value": "T13",
+          "label": "M5 tap · 12 mm flute"
+        }
+      ],
+      "value": "T1"
+    },
+    {
+      "section": "Cutting parameters",
+      "key": "stepdown",
+      "label": "Stepdown",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "4"
+    },
+    {
+      "section": "Cutting parameters",
+      "key": "stepover",
+      "label": "Stepover",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
+    },
+    {
+      "section": "Cutting parameters",
+      "key": "bandStart",
+      "label": "Band start offset",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
+    },
+    {
       "section": "Feeds & speeds",
       "key": "rpm",
       "label": "Spindle",
@@ -5542,12 +5764,21 @@
     },
     {
       "section": "More parameters / Strategy",
-      "key": "stepdown",
-      "label": "Stepdown",
-      "unit": "",
+      "key": "leave",
+      "label": "Leave",
+      "unit": "mm",
       "type": "number",
       "value": "",
-      "placeholder": "4"
+      "placeholder": "Unset"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "bandEnd",
+      "label": "Band end offset",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
     },
     {
       "section": "More parameters / Strategy",
@@ -5604,6 +5835,104 @@
       "value": "Automatic"
     },
     {
+      "section": "Cutting parameters",
+      "key": "toolId",
+      "label": "Tool",
+      "unit": "",
+      "type": "select",
+      "choices": [
+        {
+          "value": "T1",
+          "label": "Ø10 3FL flat endmill · 30 mm flute"
+        },
+        {
+          "value": "T2",
+          "label": "Ø6 2FL flat endmill · 20 mm flute"
+        },
+        {
+          "value": "T3",
+          "label": "Ø5 twist drill · 24 mm flute"
+        },
+        {
+          "value": "T4",
+          "label": "90° spot drill · 12 mm flute"
+        },
+        {
+          "value": "T5",
+          "label": "M6 tap · 20 mm flute"
+        },
+        {
+          "value": "T6",
+          "label": "90° chamfer mill · 7 mm flute"
+        },
+        {
+          "value": "T7",
+          "label": "Ø4 ball endmill · 18 mm flute"
+        },
+        {
+          "value": "T8",
+          "label": "Ø3 2FL flat endmill · 12 mm flute"
+        },
+        {
+          "value": "T9",
+          "label": "Ø8 ball endmill · 22 mm flute"
+        },
+        {
+          "value": "T10",
+          "label": "Ø12 3FL flat endmill · 32 mm flute"
+        },
+        {
+          "value": "T11",
+          "label": "Ø2 twist drill · 12 mm flute"
+        },
+        {
+          "value": "T12",
+          "label": "Ø6.8 twist drill · 24 mm flute"
+        },
+        {
+          "value": "T13",
+          "label": "M5 tap · 12 mm flute"
+        }
+      ],
+      "value": "T1"
+    },
+    {
+      "section": "Cutting parameters",
+      "key": "rotaryExtent",
+      "label": "Extent",
+      "unit": "",
+      "type": "select",
+      "choices": [
+        {
+          "value": "picked",
+          "label": "Picked faces"
+        },
+        {
+          "value": "full_turn",
+          "label": "Full turn"
+        }
+      ],
+      "value": "picked"
+    },
+    {
+      "section": "Cutting parameters",
+      "key": "stepover",
+      "label": "Stepover",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
+    },
+    {
+      "section": "Cutting parameters",
+      "key": "bandStart",
+      "label": "Band start offset",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
+    },
+    {
       "section": "Feeds & speeds",
       "key": "rpm",
       "label": "Spindle",
@@ -5628,6 +5957,15 @@
       "unit": "",
       "type": "text",
       "value": "rotary_finish"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "bandEnd",
+      "label": "Band end offset",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
     },
     {
       "section": "More parameters / Strategy",

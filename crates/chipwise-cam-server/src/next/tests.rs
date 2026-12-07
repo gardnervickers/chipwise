@@ -45,6 +45,8 @@ mod picked_facing;
 #[cfg(feature = "prepared-native")]
 #[path = "tests/picked_roughing.rs"]
 mod picked_roughing;
+#[path = "tests/rotary_commands.rs"]
+mod rotary_commands;
 #[path = "tests/workbench_preview.rs"]
 mod workbench_preview;
 #[path = "tests/wrapped.rs"]
