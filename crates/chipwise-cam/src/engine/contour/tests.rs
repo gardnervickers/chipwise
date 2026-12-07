@@ -1211,3 +1211,101 @@ fn nested_loops_cut_before_the_loops_around_them() {
     // exterior release. Equal nesting keeps the authored order.
     assert_eq!(order, [4.0, 16.0, 40.0, 10.0, 100.0]);
 }
+
+/// Pair checks for the profile's holding tabs and wear compensation (#79):
+/// switching either on changes the decoded motion of the same profile.
+#[test]
+fn tabs_and_wear_change_the_profile_motion() {
+    // Mold cuts its outline through, so its profile can hold the part on tabs.
+    let part = analyse_step(CASES[2].1).unwrap();
+    let registry = NextRegistry::default();
+    let mut planner = Planner::default();
+    // On a plate the profile can cut through and leave the part on its tabs.
+    let job = Job {
+        setups: vec![Setup::default()],
+        workholding: Some(crate::Workholding::Plate),
+        ..Job::default()
+    };
+    let mut job = planner
+        .plan_preview_with_registry(&part, job, &registry)
+        .unwrap()
+        .job;
+    let profile = job
+        .operations
+        .iter()
+        .find(|op| op.kind == crate::engine::spec::targets::OUTSIDE_PROFILE && op.setup == "top")
+        .unwrap()
+        .id
+        .clone();
+    for operation in &mut job.operations {
+        operation.enabled = operation.id == profile;
+    }
+    let mut plan = |key: Option<&str>, value: Value| {
+        let mut job = job.clone();
+        let operation = job
+            .operations
+            .iter_mut()
+            .find(|op| op.id == profile)
+            .unwrap();
+        if let Some(key) = key {
+            operation.overrides.insert(key.into(), value);
+        }
+        let planned = planner.plan_preview(&part, job).unwrap();
+        let outcome = format!(
+            "{:?}",
+            planned
+                .operation_outcomes
+                .iter()
+                .find(|outcome| outcome["id"] == profile.as_str())
+        );
+        planned
+            .programs
+            .into_iter()
+            .flat_map(|program| program.toolpaths)
+            .find(|path| path.op.0 == profile)
+            .unwrap_or_else(|| panic!("{outcome}"))
+    };
+    let cuts = |path: &chipwise_toolpath::Toolpath| -> Vec<Curve3> {
+        path.spans
+            .iter()
+            .flat_map(|span| match span {
+                Span::ConstantAxis { moves, .. } => moves.as_slice(),
+                _ => &[],
+            })
+            .filter(|motion| motion.kind == MoveKind::Cut)
+            .map(|motion| motion.curve.clone())
+            .collect()
+    };
+    // Cutting length along the deepest level, where the tabs stand.
+    let floor_length = |path: &chipwise_toolpath::Toolpath| {
+        let cuts = cuts(path);
+        let floor = cuts
+            .iter()
+            .flat_map(|curve| [curve.start().z, curve.end().z])
+            .fold(f64::INFINITY, f64::min);
+        cuts.iter()
+            .filter(|curve| {
+                (curve.start().z - floor).abs() < 1e-6 && (curve.end().z - floor).abs() < 1e-6
+            })
+            .map(Curve3::length)
+            .sum::<f64>()
+    };
+
+    let plain = plan(None, Value::Null);
+    assert!(!plain.uses_wear_compensation());
+    let (count, width) = (4.0, 3.0);
+    let tabbed = plan(
+        Some("tabs"),
+        json!({"count": count, "width": width, "height": 1.0}),
+    );
+    let (plain_floor, tabbed_floor) = (floor_length(&plain), floor_length(&tabbed));
+    assert!(
+        tabbed_floor < plain_floor - count * width,
+        "tabs left {tabbed_floor} of {plain_floor} mm at the floor"
+    );
+    // Wear compensation keeps the centre path and turns on G41/G42 for the
+    // controller's wear offset.
+    let worn = plan(Some("compensation"), json!("wear"));
+    assert!(worn.uses_wear_compensation());
+    assert!(worn != plain);
+}
