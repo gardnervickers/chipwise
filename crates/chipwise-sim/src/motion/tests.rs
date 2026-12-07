@@ -74,6 +74,8 @@ fn timings_are_contiguous_with_explicit_dwell_and_tool_change_gaps() {
     near(rapid.t1, 3.5);
     near(feed.t0, 6.5);
     near(feed.t1 - feed.t0, 5.5);
+    // The exact-stop ramps bring the 120 mm/min block's mean down to 10 mm in 5.5 s.
+    near(feed.mean_feed(), 600.0 / 5.5);
     near(inverse.t0, feed.t1);
     near(inverse.t1 - inverse.t0, 6.0);
     near(inverse.time_at(0.5), inverse.t0 + 3.0);
@@ -656,16 +658,26 @@ fn playback_segments_carry_move_type_feed_and_spindle_speed() {
     let source = "G21 G90 G94 S8000 M3\nG0 Z5\n(CAM move: plunge)\nG1 Z0 F300\n\
                   G95 G1 X10 F0.05 (CAM move: cut)\nG94 G1 Z5 F1000\nM2";
     let result = decode(source, &MachineConfig::default(), &machine, &[], None);
-    let json = serde_json::to_value(crate::playback::segments(&result.moves, &names().map(|j| j.name)))
-        .unwrap();
+    let json = serde_json::to_value(crate::playback::segments(
+        &result.moves,
+        &names().map(|j| j.name),
+    ))
+    .unwrap();
     let moves = json["moves"].as_array().unwrap();
     let names: Vec<_> = json["move"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|code| usize::try_from(code.as_i64().unwrap()).ok().map(|k| moves[k].as_str().unwrap()))
+        .map(|code| {
+            usize::try_from(code.as_i64().unwrap())
+                .ok()
+                .map(|k| moves[k].as_str().unwrap())
+        })
         .collect();
     assert_eq!(names, [Some("rapid"), Some("plunge"), Some("cut"), None]);
     assert_eq!(json["feed"], serde_json::json!([0.0, 300.0, 400.0, 1000.0]));
-    assert_eq!(json["rpm"], serde_json::json!([8000.0, 8000.0, 8000.0, 8000.0]));
+    assert_eq!(
+        json["rpm"],
+        serde_json::json!([8000.0, 8000.0, 8000.0, 8000.0])
+    );
 }

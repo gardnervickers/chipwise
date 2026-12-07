@@ -6,8 +6,8 @@
 //! Replay is deferred until another operation needs its incoming stock or a
 //! caller requests final stock. Disabled, unavailable and refused operations
 //! leave the state untouched.
-//! A failed sweep or a reported collision refuses its producer and retains the
-//! last good stock. The server's independent simulation remains the oracle.
+//! A failed replay or collision retains the last good stock. A confirmed
+//! contact keeps the producer visible with a located posting blocker.
 //! The cache chains the canonical path bytes, with a parallel assembly
 //! fingerprint because the same tool ID and path can sweep a changed cutter.
 
@@ -15,7 +15,9 @@ use std::{cell::OnceCell, sync::Arc};
 
 use chipwise_cutter::Assembly;
 use chipwise_geom::tolerance::ToleranceBudget;
-use chipwise_stockview::{CommitOptions, DexelSettings, DexelStock, StockBlank, ToolTable};
+use chipwise_stockview::{
+    CommitOptions, DexelSettings, DexelStock, StockBlank, StockContact, ToolTable,
+};
 use chipwise_toolpath::{Toolpath, ValidateOptions};
 use serde::Serialize;
 
@@ -44,6 +46,21 @@ pub(super) struct Committed {
 pub(super) struct StockKey {
     pub(super) paths: Key,
     assemblies: Key,
+}
+
+#[derive(Clone)]
+pub(crate) enum SweepFailure {
+    Invalid(String),
+    Contacts(Vec<StockContact>),
+}
+
+impl SweepFailure {
+    pub(super) fn heap_bytes(&self) -> usize {
+        match self {
+            Self::Invalid(message) => message.capacity(),
+            Self::Contacts(hits) => hits.capacity() * size_of::<StockContact>(),
+        }
+    }
 }
 
 pub(super) struct Sweep {
@@ -117,7 +134,7 @@ impl JobStock {
         self.pending = Some((path, sweep));
     }
 
-    pub(crate) fn settle(&mut self, cache: &mut CommitCache) -> Result<(), (String, String)> {
+    pub(crate) fn settle(&mut self, cache: &mut CommitCache) -> Result<(), (String, SweepFailure)> {
         let Some((path, sweep)) = self.pending.take() else {
             return Ok(());
         };
@@ -137,8 +154,13 @@ impl JobStock {
         };
         let next = next.map_err(|error| {
             let id = path.op.0;
-            let reason = stock_error(&id, error).to_string();
-            (id, reason)
+            let error = match error {
+                SweepFailure::Invalid(detail) => {
+                    SweepFailure::Invalid(stock_error(&id, detail).to_string())
+                }
+                contacts => contacts,
+            };
+            (id, error)
         })?;
         if let Some(previous) = self.clearance.take()
             && let Some(view) = next.dexels.with_clearance_cache_from(&previous)
@@ -193,17 +215,23 @@ impl JobStock {
             .map_err(Clone::clone)
     }
 
-    pub(super) fn commit(&self, path: &Toolpath, sweep: &Sweep) -> Result<DexelStock, String> {
+    pub(super) fn commit(
+        &self,
+        path: &Toolpath,
+        sweep: &Sweep,
+    ) -> Result<DexelStock, SweepFailure> {
         let label = crate::timing::enabled().then(|| format!("{} stock commit", path.op.0));
         let _timing = label.as_deref().map(crate::timing::stage);
         let incoming = match &self.committed {
             Some(stock) => &stock.dexels,
-            None => self.initial_snapshot(sweep.blank, sweep.budget.total())?,
+            None => self
+                .initial_snapshot(sweep.blank, sweep.budget.total())
+                .map_err(SweepFailure::Invalid)?,
         };
         let mut tools = ToolTable::new();
         tools.insert(path.tool.clone(), sweep.assembly.clone());
-        let next = incoming
-            .commit(
+        let (next, contacts) = incoming
+            .commit_with_contacts(
                 path,
                 &tools,
                 CommitOptions {
@@ -211,16 +239,9 @@ impl JobStock {
                     ..CommitOptions::default()
                 },
             )
-            .map_err(|error| error.to_string())?;
-        if let Some(collision) = next
-            .last_commit()
-            .and_then(|commit| commit.collisions.first())
-        {
-            let [x, y, z] = collision.location;
-            return Err(format!(
-                "{:?} collided with remaining stock at [{x:.3}, {y:.3}, {z:.3}] mm in the part frame",
-                collision.component
-            ));
+            .map_err(|error| SweepFailure::Invalid(error.to_string()))?;
+        if !contacts.is_empty() {
+            return Err(SweepFailure::Contacts(contacts));
         }
         Ok(next)
     }

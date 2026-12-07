@@ -182,6 +182,13 @@ impl PreparedLeg {
             .expect("windings")
     }
 
+    /// Fraction of the nominal sweep nearest a reported contact point.
+    pub(crate) fn nearest_fraction(&self, at: Point3) -> f64 {
+        let curve = self.curve();
+        let extent = curve.sweep().unwrap_or_else(|| curve.length());
+        (self.locate(at).0 / extent).clamp(0.0, 1.0)
+    }
+
     pub(crate) fn error(
         &self,
         op: &OpId,

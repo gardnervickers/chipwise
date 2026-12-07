@@ -746,7 +746,7 @@ impl App {
                 }
             })));
             engine.set_cancellation(cancellation.clone());
-            let plan = engine.plan_preview_with_registry(part, input, self.registry());
+            let plan = engine.plan_with_stock_checks(part, input, self.registry());
             engine.set_progress(None);
             engine.set_built(None);
             engine.set_cancellation(CancellationToken::default());
