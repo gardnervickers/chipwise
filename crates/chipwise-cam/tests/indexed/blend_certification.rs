@@ -1,0 +1,181 @@
+//! Which operations may blend their corners, and by how much: one facing
+//! pass on the four-flat block, certified against the block and its blank.
+
+use chipwise_cam::chain as product;
+use chipwise_contact::{ClearanceScene, ObstacleKind};
+use chipwise_geom::tolerance::ToleranceStage;
+use chipwise_kinematics::lower::LowerControl;
+use chipwise_post::{PathMode, tcp};
+
+use super::*;
+
+const OP: &str = "a0";
+const TOOL_RADIUS: f64 = 0.4;
+
+/// The three-axis profile without machine bodies.
+fn bare_xyz() -> MachineModel {
+    let mut profile = profiles::named("xyz").unwrap().machine().clone();
+    profile.additional_fields.remove("bodies");
+    profile
+        .additional_fields
+        .remove("body_collision_exclusions");
+    MachineModel::from_machine(&profile).unwrap()
+}
+
+/// Half the post share of the tolerance budget: the most a blend may take.
+fn half_post_share() -> f64 {
+    budget().share(ToleranceStage::Post) * 0.5
+}
+
+/// Certify the facing pass. `gap` puts a fixture that far beyond the cutter's
+/// sweep on +X, in the clearance scene only.
+fn certified(
+    machine: &MachineModel,
+    gap: Option<f64>,
+    edit: impl FnOnce(&mut tcp::Options),
+) -> tcp::Options {
+    let mut case = four_flat();
+    let mut setup = Setup::default();
+    let stock = blank(&case);
+    let index = index(machine, &setup, a_axis(0.0), [0.0; 6]);
+    let path = Planner {
+        case: &case,
+        machine,
+        setup: &setup,
+        stock: &stock,
+        index: &index,
+    }
+    .facing(OP, 1.3);
+    push(&mut case, path, &[OP], machine, &setup);
+    let paths = clone_paths(&case);
+    let assemblies = case
+        .tools
+        .iter()
+        .map(|tool| (tool.id().to_owned(), tool.assembly().unwrap()))
+        .collect::<BTreeMap<_, _>>();
+    let tools = assemblies
+        .iter()
+        .map(|(id, assembly)| {
+            (
+                id.clone(),
+                product::LowerTool {
+                    assembly,
+                    axis_lever_mm: None,
+                },
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    setup.gauge_lengths.extend(
+        assemblies
+            .iter()
+            .map(|(id, assembly)| (id.clone(), assembly.reach())),
+    );
+    let part_scene = || {
+        let mut scene = ClearanceScene::new();
+        scene.add_part("coupon", &case.part, 0.0, 0.0).unwrap();
+        scene
+    };
+    let lowering = product::lower(
+        product::LowerInput {
+            paths: &paths,
+            machine,
+            setup: &setup,
+            tolerance: budget(),
+            scene: &part_scene(),
+            stock: &stock,
+            tools: &tools,
+        },
+        &LowerControl {
+            cancel: None,
+            progress: None,
+        },
+    )
+    .unwrap();
+
+    let blended = lowering
+        .lowered
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            LoweredItem::Move(motion) if tcp::blend_candidate(motion) => Some(motion),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(blended.len() > 1, "the facing pass has corners to blend");
+    let reach = |axis: usize| {
+        blended
+            .iter()
+            .flat_map(|motion| [motion.from[axis], motion.to[axis]])
+            .fold(f64::NEG_INFINITY, f64::max)
+    };
+    let fixture = gap.map(|gap| {
+        let x = reach(0) + TOOL_RADIUS + gap;
+        Fixture::box_from_bounds(
+            "stop",
+            Point3::new(x, -3.0, reach(2) - 0.5),
+            Point3::new(x + 1.0, 3.0, reach(2) + 1.0),
+        )
+        .unwrap()
+    });
+    let mut scene = part_scene();
+    if let Some(fixture) = &fixture {
+        scene
+            .add_mesh(&fixture.name, ObstacleKind::Fixture, &fixture.mesh, 0.0)
+            .unwrap();
+    }
+    let mut options = tcp::Options {
+        path_mode: Some(PathMode::Blend),
+        ..tcp::Options::default()
+    };
+    edit(&mut options);
+    product::certify_blending(&lowering, &paths, scene, &stock, &tools, &mut options);
+    options
+}
+
+#[test]
+fn a_clear_operation_blends_by_half_the_post_share_of_the_tolerance() {
+    let options = certified(&bare_xyz(), None, |_| {});
+    assert_eq!(options.path_mode, Some(PathMode::Blend));
+    let cap = options.operation_blend_caps_mm[OP];
+    assert!((cap - half_post_share()).abs() < 1e-9, "{cap}");
+    assert!((cap - 0.05 * TOLERANCE).abs() < 1e-9, "{cap}");
+}
+
+#[test]
+fn the_blend_tolerance_option_caps_the_blend_and_zero_turns_it_off() {
+    let capped = certified(&bare_xyz(), None, |options| {
+        options.blend_tolerance_mm = Some(0.001);
+    });
+    assert_eq!(capped.operation_blend_caps_mm[OP], 0.001);
+    let off = certified(&bare_xyz(), None, |options| {
+        options.blend_tolerance_mm = Some(0.0);
+    });
+    assert_eq!(off.operation_blend_caps_mm[OP], 0.0);
+}
+
+#[test]
+fn an_exact_operation_gets_no_blend_cap() {
+    let options = certified(&bare_xyz(), None, |options| {
+        options.exact_operations.insert(OP.into());
+    });
+    assert!(!options.operation_blend_caps_mm.contains_key(OP));
+}
+
+#[test]
+fn an_obstacle_inside_the_blend_margin_keeps_the_operation_exact() {
+    // The sweep must clear every obstacle by the blend plus the rounding share.
+    let margin = 2.0 * half_post_share();
+    let near = certified(&bare_xyz(), Some(0.25 * margin), |_| {});
+    assert_eq!(near.operation_blend_caps_mm[OP], 0.0);
+    let far = certified(&bare_xyz(), Some(8.0 * margin), |_| {});
+    assert!((far.operation_blend_caps_mm[OP] - half_post_share()).abs() < 1e-9);
+}
+
+#[test]
+fn a_machine_with_bodies_posts_exact() {
+    let machine = profiles::named("xyz").unwrap();
+    assert!(!machine.bodies().is_empty());
+    let options = certified(&machine, None, |_| {});
+    assert_eq!(options.path_mode, Some(PathMode::Exact));
+    assert!(options.operation_blend_caps_mm.is_empty());
+}
