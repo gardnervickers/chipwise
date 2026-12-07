@@ -44,8 +44,8 @@ them to pass for the tested binary.
 
 ## Final verification
 
-The tested binary had SHA-256
-`7138a529b8778d4918c61778e5919b3e9792d4bee3a9c236303b27433cd3b598`.
+The final merged acceptance binary had SHA-256
+`90decb46f380912acaf9fc835e06732537235d3a8ed892fd223f5eac2f40fcfd`.
 All 22 recipes in `--group qualified --chains --skip-default` passed, including
 35 posted operation motion checks and the expected HTTP 422 refusal for
 malformed closed topology. The Ø4 recess rougher kept 0.20 mm wall and
