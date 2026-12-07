@@ -17,7 +17,7 @@ use super::{
 const ENVELOPE: f64 = RADIUS + ECCENTRICITY;
 
 fn finish_lobe(style: FinishStyle, stepover: Stepover, reach: f64) -> Toolpath {
-    finish_lobe_for(style, stepover, reach, None, "iso-tcp").0
+    finish_lobe_for(style, stepover, reach, None, "linuxcnc-pivot").0
 }
 
 /// The canonical path and the posted program for a controller dialect.
@@ -166,10 +166,11 @@ fn rings_and_axial_lines_finish_the_lobe_without_winding_up() {
 #[test]
 fn a_sector_finish_stays_inside_its_quarter_turn() {
     let quarter = 0.25 * TAU;
-    // The planner's rings posted with pivot math, and axial lines.
+    // Rings and axial lines, posted with pivot math: the lines turn A at
+    // clearance between them (#96).
     for (style, dialect) in [
         (FinishStyle::Rings, "linuxcnc-pivot"),
-        (FinishStyle::Axial, "iso-tcp"),
+        (FinishStyle::Axial, "linuxcnc-pivot"),
     ] {
         let (path, _) = finish_lobe_for(
             style,
