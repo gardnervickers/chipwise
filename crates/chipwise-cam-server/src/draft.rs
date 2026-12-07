@@ -337,6 +337,13 @@ impl Draft {
                 op.reason = None;
             }
             op.regions.clear();
+            // The last plan renumbered the setup's order around its floor
+            // rests. A suggestion the operator has not ordered takes its
+            // recognition order again, as the suggestions it is ordered
+            // among do, so the next plan orders them as that plan did.
+            if !is_authored(op) && !self.ops.get(&op.id).is_some_and(|edit| edit.ordered) {
+                op.order = None;
+            }
             if self.is_deleted(&op.id) {
                 op.enabled = false;
             }

@@ -777,3 +777,39 @@ fn a_saved_operation_that_does_not_plan_stays_listed_as_refused() {
             .all(|op| op.id != missing || !op.enabled)
     );
 }
+
+/// A plan with floor rests renumbers the setup's order. The next plan gives
+/// suggestions their recognition order again, as it gives the suggestions it
+/// regenerates, unless the operator ordered them (#104).
+#[test]
+fn unordered_suggestions_take_their_recognition_order_again() {
+    let part = example_part();
+    let mut draft = Draft::new("bracket.step", &part.sha256);
+    for (index, id) in ["suggested", "ordered", "authored"].into_iter().enumerate() {
+        draft.engine.operations.push(Operation {
+            id: id.into(),
+            kind: spec::targets::FLAT_FINISH.into(),
+            setup: "top".into(),
+            enabled: false,
+            order: Some(7 + index as u32),
+            targets: (id == "authored").then(OperationTargets::default),
+            ..Operation::default()
+        });
+    }
+    draft.ops.entry("ordered".into()).or_default().ordered = true;
+    let orders: Vec<_> = draft
+        .prepare(&part)
+        .unwrap()
+        .operations
+        .into_iter()
+        .map(|op| (op.id, op.order))
+        .collect();
+    assert_eq!(
+        orders,
+        [
+            ("suggested".into(), None),
+            ("ordered".into(), Some(8)),
+            ("authored".into(), Some(9)),
+        ]
+    );
+}

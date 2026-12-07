@@ -1,10 +1,10 @@
 //! Saved default sample jobs reopen with the plan the workbench showed and
-//! post from the CLI as the workbench would (#99).
+//! post from the CLI as the workbench would (#99), in the same order (#104).
 
 use super::*;
 
 fn plan_statuses(snapshot: &Value) -> Vec<(String, String, String)> {
-    let mut ops: Vec<_> = snapshot["setups"]
+    snapshot["setups"]
         .as_array()
         .unwrap()
         .iter()
@@ -16,13 +16,10 @@ fn plan_statuses(snapshot: &Value) -> Vec<(String, String, String)> {
                 op["status"].as_str().unwrap_or_default().to_owned(),
             )
         })
-        .collect();
-    ops.sort();
-    ops
+        .collect()
 }
 
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "plans the Mold and Manifold samples three times each and posts them"]
 async fn saved_default_samples_reopen_and_post_unchanged() {
     for (filename, step) in [
         (
@@ -52,7 +49,7 @@ async fn saved_default_samples_reopen_and_post_unchanged() {
         assert_eq!(
             plan_statuses(&reopened),
             plan_statuses(&opened),
-            "{filename}: the reopened job plans differently"
+            "{filename}: the reopened job plans or orders differently"
         );
 
         let part = chipwise_cam::analyse_step(step).unwrap();
