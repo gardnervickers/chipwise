@@ -454,3 +454,52 @@ fn loose_travel_bound_keeps_an_unresolved_legacy_span_unresolved() {
     assert!(matches!(exact_sweep.status, SweepStatus::Unknown { .. }));
     assert!(matches!(actual_sweep.status, SweepStatus::Unknown { .. }));
 }
+
+/// The level certificate never clears a move the swept reports refuse, on
+/// the mold with vise jaws and a holder, at heights through the part.
+#[test]
+fn level_certificate_clears_only_moves_the_swept_reports_clear() {
+    let part_mesh = mold();
+    let jaws = jaws();
+    let mut scene = ClearanceScene::new();
+    scene.add_part("mold", &part_mesh, 0.0, 0.2).unwrap();
+    add_jaws(&mut scene, &jaws);
+    let tool = with_holder();
+    let checker = ClearanceChecker::new(&scene, &tool, OPTIONS).unwrap();
+    let bounds = part_mesh.bounds();
+    let mut seed = Seed(0x5eed_1e7e1);
+    let (mut certified, mut tried) = (0, 0);
+    for level in 0..6 {
+        let height = bounds.min.z + (bounds.max.z + 4.0 - bounds.min.z) * level as f64 / 5.0;
+        let Some(certificate) = checker.level_certificate(Unit3::Z, height) else {
+            continue;
+        };
+        for _ in 0..300 {
+            let mut point = || {
+                Point3::new(
+                    bounds.min.x - 10.0 + (bounds.max.x - bounds.min.x + 20.0) * seed.uniform(),
+                    bounds.min.y - 10.0 + (bounds.max.y - bounds.min.y + 20.0) * seed.uniform(),
+                    height,
+                )
+            };
+            let start = point();
+            let end = start + (point() - start) * 0.1;
+            let pose = |tip| ToolPose {
+                tip,
+                axis: Unit3::Z,
+            };
+            let curve = LinearMove::new(pose(start), pose(end), &tool).unwrap();
+            tried += 1;
+            if certificate.move_clear(start, end) {
+                certified += 1;
+                let clear = swept_clearance(&scene, &tool, &curve, OPTIONS)
+                    .is_ok_and(|report| matches!(report.status, SweepStatus::Clear))
+                    && swept_gouge(&scene, &tool, &curve, OPTIONS)
+                        .is_ok_and(|report| matches!(report.status, SweepStatus::Clear));
+                assert!(clear, "certified at height {height}: {start} to {end}");
+            }
+        }
+    }
+    // The certificate is useful, not only safe.
+    assert!(certified > tried / 10, "{certified} of {tried}");
+}

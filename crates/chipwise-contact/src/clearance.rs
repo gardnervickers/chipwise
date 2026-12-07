@@ -124,6 +124,7 @@ mod body;
 mod candidates;
 mod checker;
 mod extended;
+mod level_certificate;
 mod narrow;
 mod pose_query;
 mod removal;
@@ -159,6 +160,7 @@ pub use access_map::{
 };
 pub use body::{BodyAssembly, BodyMesh};
 pub use checker::ClearanceChecker;
+pub use level_certificate::LevelCertificate;
 pub use pose_query::{
     ClearanceOptions, ClearanceReport, Contact, GougeReport, GougeTool, ObstacleClearance,
     PoseReport, clearance, clearance_batch, clearance_with_options, gouge, gouge_batch,
