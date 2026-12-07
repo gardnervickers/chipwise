@@ -3216,7 +3216,11 @@ fn bind_operation(geometry: &mut Value, operation: &Operation) {
             || !parked.features.is_empty()
             || parked.filter.is_some()
         {
-            let what = if chains { "chain selection" } else { "selection" };
+            let what = if chains {
+                "chain selection"
+            } else {
+                "selection"
+            };
             *geometry = json!({"refusal": format!("This method cannot use the previous {what}. Replace or clear the operation targets.")});
         }
     }
