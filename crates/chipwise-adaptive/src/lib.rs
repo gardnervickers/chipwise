@@ -33,7 +33,7 @@ const MIN_PASS_AREA: f64 = 0.5;
 const MIN_PASS_LENGTH: f64 = 3.0;
 const MAX_PASSES: usize = 20_000;
 /// Output chords stay this close (mm) to the marched path.
-const CUT_TOLERANCE: f64 = 0.008;
+const CUT_TOLERANCE: f64 = 0.02;
 const LINK_TOLERANCE: f64 = 0.02;
 /// Length (mm) over which a pass rolls in from, and out to, its guide.
 const ROLL_LENGTH: f64 = 2.0;
@@ -52,6 +52,7 @@ const LINK_SPACING: f64 = 0.5;
 /// reach.
 const REACH_CELLS: f64 = 1.0;
 
+#[derive(Clone, PartialEq)]
 pub struct Input {
     pub radius: f64,
     /// Target radial width of cut.
@@ -81,12 +82,13 @@ pub enum Kind {
     Helix,
 }
 
+#[derive(Clone)]
 pub struct Motion {
     pub kind: Kind,
     pub points: Vec<P>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Output {
     pub motions: Vec<Motion>,
     pub target_area: f64,
