@@ -160,6 +160,15 @@ struct Plan {
     gaps: Vec<Gap>,
 }
 
+/// `rings`, a region of a level's section, limited to the stock that still
+/// stands there. Both are nonzero-filled rings.
+pub(crate) fn standing(region: &[Vec<Point>], stock: &[Vec<Point>]) -> Vec<Vec<Point>> {
+    intersect_64(&rings(region), &rings(stock), FillRule::NonZero)
+        .iter()
+        .map(|path| path.iter().copied().map(mm).collect())
+        .collect()
+}
+
 fn scaled(point: Point) -> Point64 {
     Point64::new(
         (point[0] * GRID).round() as i64,

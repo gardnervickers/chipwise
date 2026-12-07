@@ -318,7 +318,12 @@ impl LivePattern<'_> {
             ctx.cancellation
                 .check(ctx.op, Stage::Pattern)
                 .map_err(|err| err.to_string())?;
-            let level = clock.time(1, || self.recipe.level(ctx, index, &scheduled))?;
+            let mut level = clock.time(1, || self.recipe.level(ctx, index, &scheduled))?;
+            if let Some(judge) = judge.as_deref() {
+                // The judge carries the one stock model: the incoming stock
+                // after every accepted move.
+                clock.time(1, || self.recipe.roll(ctx, judge, &mut level))?;
+            }
             // Diagnostic: write each level's section for inspection.
             if let Some(dir) = std::env::var_os("CHIPWISE_CAM_LEVEL_DUMP") {
                 let name = format!("{}.{index}.json", ctx.op.0);
