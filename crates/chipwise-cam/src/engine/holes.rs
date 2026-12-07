@@ -116,7 +116,16 @@ impl NextPlanner for Planner {
         let heights =
             heights::resolve_for(&operation.kind, &operation.overrides, input.operation_setup)
                 .map_err(invalid)?;
-        let r_plane = match heights.as_ref().and_then(|h| h.get(Slot::Retract)) {
+        // As in Fusion, a cycle feeds from the feed height, its R plane, and
+        // returns between holes to the retract height. Without a feed
+        // height the retract height is the R plane.
+        let level = |slot| heights.as_ref().and_then(|h| h.get(slot));
+        let feed_height = level(Slot::Feed).filter(|level| *level != Level::Disabled);
+        let clearance = match feed_height {
+            Some(_) => level(Slot::Retract).and_then(Level::at).or(clearance),
+            None => clearance,
+        };
+        let r_plane = match feed_height.or(level(Slot::Retract)) {
             Some(Level::At(level)) => Some(RPlane::Level(level)),
             Some(Level::Hole {
                 anchor: HoleAnchor::Top,
