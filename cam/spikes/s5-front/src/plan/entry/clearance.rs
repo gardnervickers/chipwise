@@ -151,10 +151,14 @@ impl ClearedColumns {
     fn from_radius(radius: f64, model: PostedModel) -> Option<Self> {
         let origin = [model.blank_min[0], model.blank_min[1]];
         let end = [model.blank_max[0], model.blank_max[1]];
-        let pitch = radius / 24.0;
+        // A small tool on a large blank takes a coarser grid, and with it a
+        // wider conservative pad, in place of more columns than the limit.
+        const MAX_COLUMNS: f64 = 2_000_000.0;
+        let area = (end[0] - origin[0]) * (end[1] - origin[1]);
+        let pitch = (radius / 24.0).max((area / MAX_COLUMNS).sqrt() * 1.001);
         let [width, height] =
             std::array::from_fn(|i| ((end[i] - origin[i]) / pitch).ceil() as usize);
-        if width == 0 || height == 0 || width.saturating_mul(height) > 2_000_000 {
+        if width == 0 || height == 0 || !pitch.is_finite() {
             return None;
         }
         Some(Self {
