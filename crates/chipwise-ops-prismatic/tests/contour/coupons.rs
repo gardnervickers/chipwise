@@ -535,3 +535,34 @@ impl Mesh {
         .unwrap()
     }
 }
+
+/// Half the rectangular boss's size in X and Y.
+pub const RECTANGLE: [f64; 2] = [1.5, 1.0];
+pub const RECTANGLE_FLOOR: f64 = -0.60;
+
+/// A sharp-cornered rectangular boss, profiled in one level.
+pub fn rectangular_boss() -> (Case, Contour) {
+    let [x, y] = RECTANGLE;
+    let outline = Contour2::from_bulges(
+        &[[-x, -y, 0.0], [x, -y, 0.0], [x, y, 0.0], [-x, y, 0.0]],
+        true,
+        GEOM_TOL,
+    )
+    .unwrap();
+    let mut case = Case::from_mesh(
+        "contour/rectangular-boss",
+        "Outside profile around a rectangular boss",
+        boss_mesh(&outline, RECTANGLE_FLOOR),
+        StockShape::Cylinder {
+            start: [0.0, 0.0, RECTANGLE_FLOOR],
+            end: [0.0, 0.0, 0.0],
+            radius: 1.95,
+        },
+    );
+    case.tools.push(tool(ToolKind::FlatEndmill, CUTTER_RADIUS));
+    let depth = -RECTANGLE_FLOOR;
+    (
+        case,
+        profile(outline, Side::Outside, 0.0, RECTANGLE_FLOOR, depth),
+    )
+}
