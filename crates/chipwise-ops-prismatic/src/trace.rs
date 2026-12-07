@@ -48,6 +48,12 @@ pub struct Trace {
     /// the guide starts inside material the operation may cut, such as an
     /// engraving into the part. The entry is then part of the pass.
     pub plunge_entry_mm_min: Option<f64>,
+    /// With an entry feed, descend to each level along the guide at this
+    /// angle in radians instead of plunging: forward along the guide,
+    /// turning back at its ends, then back to its start at the level. The
+    /// ramp is exact on planar charts only. A guide too short to ramp along
+    /// plunges.
+    pub ramp_angle_rad: Option<f64>,
 }
 
 /// Schedule all shallower cuts before descending, preserving each curve's direction.
@@ -82,6 +88,13 @@ impl Pattern for Trace {
             .is_some_and(|feed| !feed.is_finite() || feed <= 0.0)
         {
             return Err(invalid("Trace plunge feed must be finite and positive."));
+        }
+        if self.ramp_angle_rad.is_some_and(|angle| {
+            !angle.is_finite() || angle <= 0.0 || angle > std::f64::consts::FRAC_PI_2
+        }) {
+            return Err(invalid(
+                "Trace ramp angle must be more than 0° and at most 90°.",
+            ));
         }
         let travel = self.start_level - self.final_level;
         let levels = (travel / self.stepdown).ceil().max(1.0);
@@ -197,7 +210,53 @@ impl Pattern for Trace {
                     "The trace must travel between at least two distinct positions.",
                 ));
             }
-            if let (Some(feed), Some(above)) = (self.plunge_entry_mm_min, entry_level) {
+            let ramp = self
+                .ramp_angle_rad
+                .filter(|angle| *angle < std::f64::consts::FRAC_PI_2)
+                .zip(entry_level)
+                .and_then(|(angle, above)| {
+                    ramp_along(path.points(), above, depth, chipwise_trig::tan(angle))
+                });
+            if let (Some(feed), Some(ramp)) = (self.plunge_entry_mm_min, ramp) {
+                let axis = samples[0].axis;
+                let mut entry = Vec::with_capacity(ramp.len());
+                for (point, level) in ramp {
+                    let tip = ctx
+                        .chart
+                        .lift(point, level)
+                        .map_err(|err| {
+                            PlanError::new(
+                                ctx.op,
+                                Stage::Chart,
+                                at,
+                                PlanErrorKind::InvalidInput,
+                                err.to_string(),
+                            )
+                        })?
+                        .point;
+                    if entry
+                        .last()
+                        .is_none_or(|sample: &PoseSample| sample.tip != tip)
+                    {
+                        entry.push(PoseSample {
+                            tip,
+                            axis,
+                            kind: MoveKind::Ramp,
+                            feed: Feed::PerMinute(feed),
+                            contact: None,
+                            tag: MoveTag::default(),
+                        });
+                    }
+                }
+                // The ramp ends back at the guide's start, where the level begins.
+                if entry.last().is_some_and(|last| last.tip == samples[0].tip) {
+                    entry.pop();
+                }
+                samples[0].kind = MoveKind::Ramp;
+                samples[0].feed = Feed::PerMinute(feed);
+                samples.splice(0..0, entry);
+                info.prepared_entry = true;
+            } else if let (Some(feed), Some(above)) = (self.plunge_entry_mm_min, entry_level) {
                 let first = &samples[0];
                 let start = ctx
                     .chart
@@ -304,6 +363,46 @@ impl Trace {
     }
 }
 
+/// Chart points and levels of a ramp from `above` down to `depth` along the
+/// guide, falling `slope` per unit of guide length. It runs forward along
+/// the guide, turns back at either end, and on reaching the level returns
+/// along the guide to its start. `None` when the guide has no length.
+fn ramp_along(points: &[Point2], above: f64, depth: f64, slope: f64) -> Option<Vec<(Point2, f64)>> {
+    let length: f64 = points
+        .windows(2)
+        .map(|pair| pair[0].distance(pair[1]))
+        .sum();
+    if points.len() < 2 || !(length > 1e-9) || !(slope > 0.0) || !slope.is_finite() {
+        return None;
+    }
+    let mut out = vec![(points[0], above)];
+    let (mut at, mut here, mut level, mut forward) = (0, points[0], above, true);
+    while level > depth {
+        let next = if forward { at + 1 } else { at - 1 };
+        let span = here.distance(points[next]);
+        if level - span * slope <= depth {
+            here += (points[next] - here) * ((level - depth) / slope / span);
+            out.push((here, depth));
+            // Back to the start along the guide, clearing the ramp's wedge.
+            let back_from = if forward { at } else { next };
+            out.extend((0..=back_from).rev().map(|index| (points[index], depth)));
+            return Some(out);
+        }
+        level -= span * slope;
+        (at, here) = (next, points[next]);
+        out.push((here, level));
+        if at + 1 == points.len() {
+            forward = false;
+        } else if at == 0 {
+            forward = true;
+        }
+        if out.len() > MAX_TRACE_POINTS {
+            return None;
+        }
+    }
+    Some(out)
+}
+
 fn trace_error(
     ctx: &PatternCtx<'_>,
     location: Option<Point3>,
@@ -311,4 +410,38 @@ fn trace_error(
     message: &str,
 ) -> PlanError {
     PlanError::new(ctx.op, Stage::Pattern, location, kind, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A ramp falls along the guide, turns back at its far end, and returns
+    /// to the start at the level once it reaches it.
+    #[test]
+    fn ramp_turns_at_the_guide_end_and_returns_to_its_start() {
+        let guide = [Point2::new(0.0, 0.0), Point2::new(10.0, 0.0)];
+        // 1 mm down at 0.05 mm per mm takes 20 mm: to the end and back again.
+        let ramp = ramp_along(&guide, 0.0, -1.0, 0.05).unwrap();
+        let expected = [
+            (Point2::new(0.0, 0.0), 0.0),
+            (Point2::new(10.0, 0.0), -0.5),
+            (Point2::new(0.0, 0.0), -1.0),
+            (Point2::new(0.0, 0.0), -1.0),
+        ];
+        assert_eq!(ramp.len(), expected.len());
+        for ((point, level), (want, want_level)) in ramp.iter().zip(expected) {
+            assert!(point.distance(want) < 1e-9 && (level - want_level).abs() < 1e-9);
+        }
+        // A short drop stops part way along and comes straight back.
+        let ramp = ramp_along(&guide, 0.0, -0.1, 0.05).unwrap();
+        assert!(ramp[1].0.distance(Point2::new(2.0, 0.0)) < 1e-9);
+        assert_eq!(ramp.last().unwrap(), &(Point2::new(0.0, 0.0), -0.1));
+        // Every step falls no faster than the slope.
+        for pair in ramp.windows(2) {
+            let run = pair[0].0.distance(pair[1].0);
+            assert!(pair[0].1 - pair[1].1 <= 0.05 * run + 1e-12);
+        }
+        assert!(ramp_along(&[Point2::ZERO, Point2::ZERO], 0.0, -1.0, 0.05).is_none());
+    }
 }

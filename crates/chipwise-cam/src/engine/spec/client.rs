@@ -61,7 +61,13 @@ pub(super) const FACING_FIELDS: &[&Setting] = &[
     &FACE_OVERLAP,
     &TOOL,
 ];
-pub(super) const TRACE_FIELDS: &[&Setting] = &[&TRACE_DEPTH_FROM, &TRACE_DEPTH, &STEPDOWN, &TOOL];
+pub(super) const TRACE_FIELDS: &[&Setting] = &[
+    &TRACE_DEPTH_FROM,
+    &TRACE_DEPTH,
+    &STEPDOWN,
+    &RAMP_ANGLE,
+    &TOOL,
+];
 // The rotary methods: radial steps, the picked band and its offsets.
 pub(super) const WRAPPED_POCKET_FIELDS: &[&Setting] = &[&STEPDOWN, &STEPOVER, &TOOL];
 pub(super) const WRAPPED_TRACE_FIELDS: &[&Setting] = &[&STEPDOWN, &TOOL];
