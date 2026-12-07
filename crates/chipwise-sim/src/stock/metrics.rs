@@ -85,6 +85,11 @@ impl Samples {
         }
     }
 
+    /// A gouge depth measured along a ray. It has no cell volume.
+    pub(super) fn observe_gouge_depth(&mut self, distance: f64) {
+        self.gouge_max_mm = self.gouge_max_mm.max(distance);
+    }
+
     pub(super) fn observe_authorized_gouge(&mut self, distance: f64) {
         self.authorized_gouge_max_mm = self.authorized_gouge_max_mm.max(distance);
     }
@@ -382,6 +387,25 @@ impl Simulation {
                 .reduce(empty, merge)
         };
         profile_phase("batched voxel deviations", started);
+        let mut samples = samples;
+        for (sample, query) in samples.iter_mut().zip(&queries) {
+            for gouge in &self.surface_gouges {
+                let op = self.moves[self.sweeps[gouge.sweep as usize].motion].op;
+                if query
+                    .filter
+                    .scope
+                    .operation
+                    .is_none_or(|scope| op == Some(scope))
+                    && query
+                        .filter
+                        .scope
+                        .faces
+                        .is_none_or(|faces| faces.contains(&gouge.face))
+                {
+                    sample.observe_gouge_depth(gouge.depth);
+                }
+            }
+        }
         let mut measured = samples.into_iter().zip(queries);
         filters
             .iter()

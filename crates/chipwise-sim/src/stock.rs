@@ -277,6 +277,8 @@ pub struct Simulation {
     classes: Classes,
     part_columns: Vec<Vec<f64>>,
     final_deviation: Samples,
+    /// Gouges measured along the dexel rays, independently of cell centres.
+    surface_gouges: Vec<surface_gouge::SurfaceGouge>,
     part: Option<PartMesh>,
     finish_tolerance: f64,
     removal: Option<RemovalAuthorization>,
@@ -1403,11 +1405,15 @@ fn simulate_input(
         classes: Classes::Unclassified,
         part_columns: Vec::new(),
         final_deviation: Samples::default(),
+        surface_gouges: Vec::new(),
         part: part.cloned(),
         finish_tolerance: settings.finish_tolerance,
         removal,
     };
     result.classify(part, settings.finish_tolerance, canceled)?;
+    if let Some(part) = part {
+        result.find_surface_gouges(part, settings.finish_tolerance, canceled)?;
+    }
     Ok(result)
 }
 
@@ -3036,6 +3042,7 @@ pub mod planning;
 mod pose;
 mod query;
 mod replay_vec;
+mod surface_gouge;
 pub use metrics::{
     DeviationMeasurement, DeviationMetrics, DeviationQuery, DeviationScope, FlipCleanupScope,
 };

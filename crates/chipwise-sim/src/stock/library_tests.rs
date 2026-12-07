@@ -453,8 +453,10 @@ fn permitted_removal_keeps_stock_motion_and_attributes_gouge_by_operation() {
     let original = scoped(&baseline, 0).gouge_volume_mm3;
     let short_metrics = scoped(&short, 0);
     assert!(short_metrics.gouge_volume_mm3 > 0. && short_metrics.gouge_volume_mm3 < original);
+    // The cut reaches Z2 and the authorization Z2.2: 0.2 mm, measured
+    // exactly along the rays rather than at the Z2.05 cell centre.
     assert!(
-        (short_metrics.gouge_max_mm - 0.15).abs() < 1e-9,
+        (short_metrics.gouge_max_mm - 0.2).abs() < 1e-9,
         "{short_metrics:?}"
     );
     let one_cut = simulate(&moves[..1], short_authorization.clone());
@@ -474,6 +476,10 @@ fn permitted_removal_keeps_stock_motion_and_attributes_gouge_by_operation() {
     let crossings = part_crossings(encoded.grid, &part, &NEVER_CANCELED).unwrap();
     encoded
         .classify_runs(&part, &crossings, encoded.finish_tolerance, &NEVER_CANCELED)
+        .unwrap();
+    // As the replay does after either classification.
+    encoded
+        .find_surface_gouges(&part, encoded.finish_tolerance, &NEVER_CANCELED)
         .unwrap();
     assert_eq!(scoped(&encoded, 0), short_metrics);
     assert_eq!(
@@ -926,6 +932,10 @@ fn encoded_classes_match_dense_regions_metrics_mesh_and_volume() {
                     &NEVER_CANCELED,
                 )
                 .unwrap();
+            // As the replay does after either classification.
+            encoded
+                .find_surface_gouges(&part, settings.finish_tolerance, &NEVER_CANCELED)
+                .unwrap();
             assert_eq!(
                 serde_json::to_vec(&dense.regions).unwrap(),
                 serde_json::to_vec(&encoded.regions).unwrap()
@@ -1092,5 +1102,114 @@ fn playback_volume_keeps_stock_thinner_than_a_voxel() {
             assert_eq!(class(x, y, 1), STOCK);
             assert!(time(x, y, 3) < 65535);
         }
+    }
+}
+
+/// A long box part, so the default grid is coarse, with its top face on a
+/// cell boundary. Cell centres then lie half a pitch above and below the
+/// face, and none lies within the first 0.5 mm below it.
+fn coarse_slab() -> (StockShape, PartMesh, f64, f64, f64) {
+    let stock = [300.0, 20.0, 20.0];
+    let pitch: [f64; 3] = std::array::from_fn(|axis| {
+        // As the default spacing and Grid::with_pitch choose it.
+        let spacing = 0.2f64.max(300.0 / 256.0);
+        let dims = (stock[axis] / spacing - 1e-9).ceil();
+        stock[axis] / dims
+    });
+    let top = 16.0 * pitch[2];
+    let positions = (0..8)
+        .map(|bits: u32| {
+            std::array::from_fn(|axis| {
+                let hi = [stock[0], stock[1], top][axis];
+                if bits & (1 << axis) == 0 { 0.0 } else { hi }
+            })
+        })
+        .collect();
+    let triangles = vec![
+        [0, 2, 1],
+        [1, 2, 3],
+        [4, 5, 7],
+        [4, 7, 6],
+        [0, 4, 6],
+        [0, 6, 2],
+        [1, 3, 7],
+        [1, 7, 5],
+        [0, 1, 5],
+        [0, 5, 4],
+        [2, 6, 7],
+        [2, 7, 3],
+    ];
+    let shape = StockShape::Box {
+        min: [0.0; 3],
+        max: stock,
+    };
+    // A row of cell centres in Y, so only depth decides what is seen.
+    let y = 9.5 * pitch[1];
+    (
+        shape,
+        PartMesh::new(positions, triangles).unwrap(),
+        top,
+        y,
+        pitch[2],
+    )
+}
+
+#[test]
+fn a_shallow_gouge_between_coarse_cell_centres_is_found() {
+    let (shape, part, top, y, pitch) = coarse_slab();
+    assert!(pitch > 1.0, "{pitch}");
+    let settings = Settings {
+        spacing: None,
+        finish_tolerance: 0.05,
+    };
+    let simulate = |depth: f64| {
+        let pass = cut(
+            [0.0, 0.0, 1.0],
+            [20.0, y, top - depth],
+            [280.0, y, top - depth],
+            0,
+            0.0,
+        );
+        simulate_poses(&[pass], shape, &tools(), Some(&part), settings).unwrap()
+    };
+    let gouge = |sim: &Simulation| {
+        sim.deviation_metrics(DeviationScope::default())
+            .unwrap()
+            .gouge_max_mm
+    };
+    // Deep enough to reach the first centre below the face.
+    assert!(gouge(&simulate(0.6)) > 0.05);
+    // Three times the tolerance, between centres: found at its depth and
+    // reported as a region of the operation that cut it.
+    let shallow = simulate(0.15);
+    assert!((gouge(&shallow) - 0.15).abs() < 1e-6, "{}", gouge(&shallow));
+    let scoped = shallow
+        .deviation_metrics(DeviationScope {
+            operation: Some(0),
+            faces: None,
+        })
+        .unwrap();
+    assert!((scoped.gouge_max_mm - 0.15).abs() < 1e-6, "{scoped:?}");
+    let region = shallow
+        .regions
+        .iter()
+        .find(|region| region.kind == RegionKind::Gouge)
+        .expect("a gouge region");
+    assert_eq!(region.op, Some(0));
+    assert!((region.max_mm - 0.15).abs() < 1e-6, "{region:?}");
+    assert!(
+        (region.location[2] - (top - 0.15)).abs() < 1e-6,
+        "{region:?}"
+    );
+    assert!((shallow.summary.gouge_max_mm - 0.15).abs() < 1e-6);
+    // Within tolerance, or above the face, is no gouge.
+    for depth in [0.03, -0.01] {
+        let sim = simulate(depth);
+        assert_eq!(gouge(&sim), 0.0, "{depth}");
+        assert!(
+            sim.regions
+                .iter()
+                .all(|region| region.kind != RegionKind::Gouge)
+        );
     }
 }
