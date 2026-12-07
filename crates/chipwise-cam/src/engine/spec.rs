@@ -1273,7 +1273,7 @@ static SPECS: &[StrategySpec] = &[
         cutting: cutting::TRACE,
         naming: naming::NamingSpec::Fixed("Wrapped engraving"),
         client_kinds: client_aliases!(targets::WRAPPED_TRACE => ClientDisplay::named("Wrapped engraving")),
-        inspector_fields: fields!(&[&TRACE_DEPTH], client::WRAPPED_TRACE_FIELDS),
+        inspector_fields: client::WRAPPED_TRACE_FIELDS,
         // The job coolant comes on with the tool.
         coolant: CoolantLookup::Calculated,
         // Heights are radii about the rotary axis.
