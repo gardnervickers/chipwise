@@ -13,9 +13,12 @@ inspector golden, cutting_capture, ...) shows up here:
 2. a build of every Rust test binary in the workspace, so compile errors in
    any crate's tests surface;
 3. every contract test: Rust tests that pin a golden file (they honour
-   UPDATE_GOLDEN=1) or an allowlist ratchet (*.allow.json). They are found by
-   scanning the sources, so a new golden joins preflight without a list to
-   keep. Tests listed in scripts/slow-tests.txt stay out;
+   UPDATE_GOLDEN=1), an allowlist ratchet (*.allow.json) or the list of
+   toolpath kinds (they read the strategy specs, the registry's kinds or the
+   workbench manifest's toolpathKinds, so a new kind moves them; one that
+   also plans a job stays in the gate). They are found by scanning the
+   sources, so a new one joins preflight without a list to keep. Tests listed
+   in scripts/slow-tests.txt stay out;
 4. every Node test (web-next, workbench, Fusion dashboards), about 3 s.
 
 --bless regenerates every golden in one go: the Rust contract tests run with
@@ -45,8 +48,14 @@ import rust_tests  # noqa: E402
 
 # A Rust source that mentions one of these holds contract tests.
 MARKERS = ("UPDATE_GOLDEN", ".allow.json", "check_golden(")
+# A test whose own body mentions one of these enumerates the toolpath kinds.
+# Matched per test, because the same files hold tests that plan whole jobs;
+# a kind-list test that goes on to wait for a job's plan is left to the gate.
+KIND_MARKERS = re.compile(r"\bspecs\(\)|\.kinds\(\)|/api/next/kinds|toolpathKinds")
+PLANS_A_JOB = re.compile(r"\.plan\(")
 TEST_ATTR = re.compile(r"#\[(?:tokio::)?test(?:\([^)]*\))?\]")
 TEST_FN = re.compile(r"\bfn\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(")
+BRACE = re.compile(r"[{}]")
 
 
 def test_names(source):
@@ -61,18 +70,41 @@ def test_names(source):
     return names
 
 
+def test_bodies(source):
+    """(name, body) of the test functions in one Rust source."""
+    tests = []
+    attributes = list(TEST_ATTR.finditer(source))
+    for match, following in zip(attributes, [*attributes[1:], None]):
+        # A body never runs past the next test, whatever its braces do.
+        rest = source[match.end():following.start() if following else len(source)]
+        function = TEST_FN.search(rest)
+        if not function or "#[ignore" in rest[:function.start()]:
+            continue
+        body = rest[function.end():]
+        depth = 0
+        for brace in BRACE.finditer(body):
+            depth += 1 if brace.group() == "{" else -1
+            if depth == 0:
+                body = body[:brace.end()]
+                break
+        tests.append((function.group(1), body))
+    return tests
+
+
 def contract_tests(root=ROOT):
-    """(package, test function) pairs for every golden or ratchet test."""
+    """(package, test function) pairs for every golden, ratchet or kind-list test."""
     slow = set(rust_tests.slow_tests())
     found = set()
     for path in sorted((root / "crates").glob("*/**/*.rs")):
         if "target" in path.parts:
             continue
         source = path.read_text(errors="replace")
-        if not any(marker in source for marker in MARKERS):
-            continue
         package = path.relative_to(root / "crates").parts[0]
-        found.update((package, name) for name in test_names(source))
+        if any(marker in source for marker in MARKERS):
+            found.update((package, name) for name in test_names(source))
+        if KIND_MARKERS.search(source):
+            found.update((package, name) for name, body in test_bodies(source)
+                         if KIND_MARKERS.search(body) and not PLANS_A_JOB.search(body))
     return sorted(found - slow)
 
 
