@@ -2461,7 +2461,7 @@ mod tests {
             &Value::Null,
             &op,
             &Value::Null,
-            &json!({"target_faces":[26, 27]}),
+            &json!({"target_faces":[26, 27], "slope_from_deg":45.0, "slope_to_deg":90.0}),
             &json!({"status":"refused","reason":reason,"diagnostic":{
                 "code":"entry_blocked","stage":"Linking","detail":"","at":at}}),
             1,
@@ -2474,6 +2474,11 @@ mod tests {
         assert_eq!(view["targetsAuthored"], false);
         assert_eq!(view["targets"]["faces"], json!(["face-26", "face-27"]));
         assert_eq!(view["planFaces"], json!([]));
+        // The steep band the plan gave it shows as automatic limits.
+        for (limit, degrees) in [("slopeMin", 45.), ("slopeMax", 90.)] {
+            assert_eq!(view["params"][limit]["value"], degrees, "{limit}");
+            assert_eq!(view["params"][limit]["source"], "auto", "{limit}");
+        }
         assert_eq!(view["refusal"]["code"], "entry_blocked");
         assert_eq!(view["refusal"]["stage"], "Linking");
         assert_eq!(view["refusal"]["at"], at);
