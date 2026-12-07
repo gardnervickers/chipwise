@@ -349,15 +349,10 @@ impl PlannedOperation {
     }
 
     /// Record the stock a prepared adaptive path deliberately leaves behind.
+    /// Verification reports it once as located stock-left issues, so it is
+    /// not repeated level by level among the operation's notes.
     pub fn with_adaptive_gaps(mut self, gaps: Vec<AdaptiveGap>) -> Self {
-        if !gaps.is_empty() {
-            let execution = self.execution.get_or_insert_with(|| OperationExecution {
-                readouts: Value::Null,
-                notes: Vec::new(),
-            });
-            execution.notes.extend(gaps.iter().map(AdaptiveGap::note));
-            self.adaptive_gaps = gaps;
-        }
+        self.adaptive_gaps = gaps;
         self
     }
 

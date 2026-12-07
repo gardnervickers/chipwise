@@ -1523,14 +1523,9 @@ fn plan_with_assemblies(
                 outcome["diagnostic"] = json!({"code":"no_material_remaining","stage":"Stock"});
             }
             let operation = &mut job.operations[operation_index];
-            if !adaptive_gaps.is_empty() {
-                operation.readouts["operationNotes"] = json!(
-                    adaptive_gaps
-                        .iter()
-                        .map(engine::AdaptiveGap::note)
-                        .collect::<Vec<_>>()
-                );
-            }
+            // Stock an adaptive leaves is reported once, by verification, as
+            // located stock-left issues; it is not repeated level by level
+            // among the operation's notes.
             done += usize::from(operation.enabled);
             // A suggestion becomes part of the default job only when the
             // strategy can plan it against the selected tool and incoming stock.
