@@ -37,14 +37,20 @@ pub(super) fn facing_geometry(
     surface: &SurfaceTargets<'_>,
 ) -> Result<Value, String> {
     let part = surface.part;
-    let faces = &operation.targets.as_ref().ok_or("Missing facing targets.")?.faces;
+    let faces = &operation
+        .targets
+        .as_ref()
+        .ok_or("Missing facing targets.")?
+        .faces;
     let transform = plan::setup_transform(surface.setup)?;
     let mut levels = faces.iter().map(|&id| {
         serde_json::from_value::<[f64; 3]>(part.analysis["faces"][id as usize]["centroid"].clone())
             .map(|centroid| transform(centroid)[2])
             .map_err(|_| format!("Face-{id} has no centroid."))
     });
-    let level = levels.next().ok_or("No planar machining face was selected.")??;
+    let level = levels
+        .next()
+        .ok_or("No planar machining face was selected.")??;
     for other in levels {
         if (other? - level).abs() > 1e-3 {
             return Err("Pick facing faces at one level.".into());

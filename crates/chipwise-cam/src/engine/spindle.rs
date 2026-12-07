@@ -92,15 +92,31 @@ mod tests {
             let case = |params: Value, job: Option<&str>| {
                 coolant(&operation(kind, params, json!({}), job))
             };
-            assert_eq!(case(json!({}), Some("flood")), Some(CoolantMode::Flood), "{kind}");
+            assert_eq!(
+                case(json!({}), Some("flood")),
+                Some(CoolantMode::Flood),
+                "{kind}"
+            );
             for follows in ["job", "auto"] {
                 let chosen = json!({"coolant": {"value": follows}});
-                assert_eq!(case(chosen, Some("mist")), Some(CoolantMode::Mist), "{kind}");
+                assert_eq!(
+                    case(chosen, Some("mist")),
+                    Some(CoolantMode::Mist),
+                    "{kind}"
+                );
             }
             let mist = json!({"coolant": {"value": "mist"}});
-            assert_eq!(case(mist.clone(), Some("flood")), Some(CoolantMode::Mist), "{kind}");
+            assert_eq!(
+                case(mist.clone(), Some("flood")),
+                Some(CoolantMode::Mist),
+                "{kind}"
+            );
             assert_eq!(case(mist, None), Some(CoolantMode::Mist), "{kind}");
-            assert_eq!(case(json!({}), Some("off")), Some(CoolantMode::Off), "{kind}");
+            assert_eq!(
+                case(json!({}), Some("off")),
+                Some(CoolantMode::Off),
+                "{kind}"
+            );
             assert_eq!(case(json!({}), None), None, "{kind}");
         }
         // A hole's explicit null override still means no coolant.

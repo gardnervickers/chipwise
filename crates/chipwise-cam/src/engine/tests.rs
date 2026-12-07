@@ -568,10 +568,10 @@ impl NextPlanner for MoldDomeReplay {
                 metrics.gouge_max_mm,
                 metrics.collisions.len()
             );
-            Ok(PlannedOperation::with_path(
-                report.canonical.unwrap(),
-                op.allowance,
-            ))
+            Ok(
+                PlannedOperation::with_path(report.canonical.unwrap(), op.allowance)
+                    .with_spindle_rpm(10_000.0),
+            )
         })
     }
 }
@@ -751,6 +751,7 @@ impl NextPlanner for TestPlanner {
                 ..LinkOptions::default()
             },
         )
+        .map(|planned| planned.with_spindle_rpm(10_000.0))
     }
 }
 
