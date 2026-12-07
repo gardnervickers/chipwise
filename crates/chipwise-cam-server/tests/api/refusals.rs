@@ -118,6 +118,8 @@ async fn mold_refusals_report_entry_in_setup_coordinates_and_count_each_op_once(
             "{op}"
         );
     }
+    // Parallel finishing owns its pass angle: the edit is kept and planned,
+    // and no blocker is about the setting itself.
     let face = job
         .edit(
             "PATCH",
@@ -127,9 +129,9 @@ async fn mold_refusals_report_entry_in_setup_coordinates_and_count_each_op_once(
         )
         .await;
     assert_eq!(
-        face["op"]["refusal"]["code"], "unspecified",
+        face["op"]["params"]["passAngle"]["value"], 45,
         "{}",
-        face["op"]["reason"]
+        face["op"]
     );
     job.verify(rev(&face)).await;
     let checked = job.plan(rev(&face)).await;
@@ -137,14 +139,14 @@ async fn mold_refusals_report_entry_in_setup_coordinates_and_count_each_op_once(
         op_by_id(&checked, entry_id)["planFaces"],
         json!(["face-26"])
     );
-    let blockers: Vec<_> = checked["readiness"]["blockers"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|issue| issue["target"]["op"] == entry["id"])
-        .collect();
-    assert_eq!(blockers.len(), 1);
-    assert!(blockers[0]["text"].as_str().unwrap().contains("passAngle"));
+    let blockers = checked["readiness"]["blockers"].as_array().unwrap();
+    assert!(
+        blockers
+            .iter()
+            .filter(|issue| issue["target"]["op"] == entry["id"])
+            .all(|issue| !issue["text"].as_str().unwrap().contains("passAngle")),
+        "{blockers:?}"
+    );
 }
 
 #[tokio::test]

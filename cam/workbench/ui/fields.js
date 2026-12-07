@@ -39,6 +39,8 @@ export function shownFields(fields, values, ctx) {
   return fields.filter((f) => matchesVisibility(f.visibleWhen, valueFor));
 }
 
+export const CROSSHAIR = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="5"/><path d="M8 0v4M8 12v4M0 8h4M12 8h4"/></svg>';
+
 export function renderFields(fields, values, ctx) {
   const shown = shownFields(fields, values, ctx);
   return shown.map((f) => renderField(f, stateOf(values[f.key]), ctx)).join('');
@@ -72,6 +74,12 @@ export function renderField(field, state, ctx) {
     const placeholder = state.calc != null ? num(state.calc, 3) : field.default != null ? num(field.default, 3) : '';
     control = `<div class="box${unit ? ' unit' : ''}"><input type="text" inputmode="decimal" id="${id}" data-field="${h(field.key)}"
       value="${h(shown)}" placeholder="${h(placeholder)}" ${editable ? '' : 'disabled'}>${unit ? `<span class="u">${h(unit)}</span>` : ''}</div>`;
+    // An angle can be taken from an edge picked on the part.
+    if (field.pick === 'edgeAngle' && editable) {
+      const on = ctx.anglePick === field.key;
+      control = `<div class="pickrow">${control}<button class="btn pick${on ? ' on' : ''}" data-action="angle-pick" data-key="${h(on ? '' : field.key)}"
+        title="Pick an edge on the part" aria-label="Pick an edge on the part">${CROSSHAIR}</button></div>`;
+    }
   } else if (!editable && field.type === 'text') {
     // Read-only words read as words, not as a greyed-out box.
     control = `<p class="ro" id="${id}">${h(value ?? '')}</p>`;

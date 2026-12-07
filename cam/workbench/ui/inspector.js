@@ -214,7 +214,7 @@ export class Inspector {
         return control.render(f, s, {...o, draft:d?.parts, error:d?.error, ctx:{bounds, live:ctx.live, liveSlot:ctx.liveSlot, readouts:op.readouts, kind}});
       };
     }
-    const fctx = {scope:op.id, manifest, widgets, context:{kind:op.kind}};
+    const fctx = {scope:op.id, manifest, widgets, context:{kind:op.kind}, anglePick:ctx.anglePick?.op === op.id ? ctx.anglePick.key : null};
     let out = '';
     const {available, why} = manifest.availability(op.kind);
     if (!available) out += `<div class="sec"><p class="note warn">${h(kind?.name ?? op.kind)} can't be planned here: ${h(why)}</p></div>`;
@@ -280,8 +280,7 @@ export class Inspector {
     const cutLine = cutCount ? `${cutCount} ${cutCount === 1 ? what.replace(/s$/, '') : what}` : '';
     out += methodRow(manifest, job, kindChoice(manifest, op));
     groups.forEach((group, i) => {
-      const {step, core} = group;
-      let {more} = group;
+      const {step, core, more} = group;
       const open = this.ostep.open.has(step.id);
       const dot = [...core, ...more].some(changed) || core.some(isTool) && op.toolSource === 'override';
       const head = stepHead(group, i, {open, dot, warn:problem === step.id, line:stepLine(group, values, {tool, cuts:cutLine, isTool, extra:core.some(isHeights) ? depthLine(op) : ''})});
@@ -293,11 +292,8 @@ export class Inspector {
       if (lead.length && tilts) body += directionRow(op, job.rotaryAxes, ctx.orientPick === op.id);
       const feeds = [...core, ...more].filter(inFeedTable);
       if (feeds.length) body += `<div class="sec">${feedTable(feeds, values, {scope:op.id})}</div>`;
-      const rest = core.filter((f) => !lead.includes(f) && !feeds.includes(f));
-      if (rest.length) body += `<div class="sec"><div class="fields">${renderFields(rest, values, fctx)}</div></div>`;
-      // A fold whose fields are all hidden by the others' values is left out.
-      more = shownFields(more.filter((f) => !feeds.includes(f)), values, fctx);
-      if (more.length) body += `<div class="sec"><details data-id="more-${h(step.id)}"><summary>More${more.some(changed) ? ' <i class="dot"></i>' : ''}</summary><div class="fields">${renderFields(more, values, fctx)}</div></details></div>`;
+      const rest = [...core.filter((f) => !lead.includes(f)), ...more].filter((f) => !feeds.includes(f));
+      if (shownFields(rest, values, fctx).length) body += `<div class="sec"><div class="fields">${renderFields(rest, values, fctx)}</div></div>`;
       const next = nextNeeding(groups, step.id, (id) => id === problem);
       const label = next ? `Next: ${groups.find((g) => g.step.id === next).step.label} ↓` : 'Done';
       body += `<div class="sec stepnav"><span></span><button class="btn" data-ostep-next="${h(step.id)}">${h(label)}</button></div>`;
@@ -351,10 +347,7 @@ export class Inspector {
       out += `<div class="sec"><span class="label">${h(group)}</span><div class="fields">${renderFields(shown.filter((f) => f.group === group), values, fctx)}</div></div>`;
     }
     const loose = shown.filter((f) => !f.group);
-    const essential = loose.filter((f) => f.tier !== 'standard');
-    const more = loose.filter((f) => f.tier === 'standard');
-    if (essential.length) out += `<div class="sec"><div class="fields">${renderFields(essential, values, fctx)}</div></div>`;
-    if (more.length) out += `<div class="sec"><details data-id="more"><summary>More settings</summary><div class="fields">${renderFields(more, values, fctx)}</div></details></div>`;
+    if (loose.length) out += `<div class="sec"><div class="fields">${renderFields(loose, values, fctx)}</div></div>`;
     if (entity.type === 'setup') out += setupActions(ctx, entity);
     if (ctx.proposals?.length) {
       out += `<div class="sec sugg"><details data-id="sugg" open><summary>${ctx.proposals.length} suggestion${ctx.proposals.length > 1 ? 's' : ''}</summary>
