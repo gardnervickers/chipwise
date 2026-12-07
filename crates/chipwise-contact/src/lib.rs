@@ -21,11 +21,11 @@ pub mod clearance;
 pub use clearance::{
     AccessPose, AccessibilityOptions, BoundaryPoint, BoundaryTriangle, ClearanceChecker,
     ClearanceOptions, ClearanceReport, ClearanceScene, Contact, DirectionAccess, DistanceSource,
-    GougeReport, GougeTool, LinearMove, MeshSource, ObstacleClearance, ObstacleKind, PolylineMove,
-    PoseCurve, PoseReport, SweepOptions, SweepStatus, SweptClearance, SweptGouge, SweptReport,
-    accessibility, accessibility_poses, clearance, clearance_batch, clearance_with_options, gouge,
-    gouge_batch, hemisphere, swept_clearance, swept_clearance_batch, swept_gouge,
-    swept_gouge_batch,
+    GougeReport, GougeTool, LevelCertificate, LinearMove, MeshSource, ObstacleClearance,
+    ObstacleKind, PolylineMove, PoseCurve, PoseReport, SweepOptions, SweepStatus, SweptClearance,
+    SweptGouge, SweptReport, accessibility, accessibility_poses, clearance, clearance_batch,
+    clearance_with_options, gouge, gouge_batch, hemisphere, swept_clearance, swept_clearance_batch,
+    swept_gouge, swept_gouge_batch,
 };
 
 // WP-10

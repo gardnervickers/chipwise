@@ -31,6 +31,22 @@ pub fn client_kind(kind: &str) -> &str {
     }
 }
 
+/// Free width for the tool centre below which Adaptive Wavefront leaves a
+/// pocket and reports it: cross passes in a narrower strip would all be
+/// short moves. Shared by the planner and by the automatic job, which
+/// sizes a follow-up tool to it.
+pub fn min_clearing_width(radius: f64) -> f64 {
+    (0.5 * radius).max(3.0)
+}
+
+/// The largest tool diameter Adaptive Wavefront clears a pocket `span`
+/// wide with, leaving `allowance` on each wall: the tool, the allowances
+/// and [`min_clearing_width`] must fit across it.
+pub fn largest_tool_for(span: f64, allowance: f64) -> f64 {
+    let room = span - 2.0 * allowance;
+    (room - 3.0).min(room / 1.25)
+}
+
 /// The roughing planner of a registry the application has not given
 /// Adaptive Wavefront.
 pub(crate) struct Unavailable;
@@ -48,6 +64,18 @@ impl NextPlanner for Unavailable {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_largest_tool_for_a_pocket_leaves_the_minimum_clearing_width() {
+        for span in [8.0, 13.4, 20.0, 60.0] {
+            let diameter = largest_tool_for(span, 0.3);
+            let free = span - 0.6 - diameter;
+            assert!(
+                (free - min_clearing_width(0.5 * diameter)).abs() < 1e-9,
+                "{span}"
+            );
+        }
+    }
 
     #[test]
     fn former_roughing_kinds_load_as_adaptive_wavefront() {

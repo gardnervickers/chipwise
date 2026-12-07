@@ -46,6 +46,16 @@ impl<'scene> ClearanceChecker<'scene> {
         })
     }
 
+    /// A certificate for fixed-axis moves with the tip at `height` along
+    /// `axis`. `None` when the scene does not support one.
+    pub fn level_certificate(
+        &self,
+        axis: Unit3,
+        height: f64,
+    ) -> Option<super::LevelCertificate<'scene>> {
+        super::LevelCertificate::build(self.scene, &self.solids, self.options, axis, height)
+    }
+
     /// Runs the swept collision report using the prepared assembly.
     pub fn swept_clearance(
         &self,
@@ -426,7 +436,14 @@ impl<'scene> ClearanceChecker<'scene> {
         }
     }
 
-    fn move_clear_with(
+    /// Certifies a move from conservative margins at its two end poses and
+    /// its travel alone, with no sweep. False leaves the move unresolved: a
+    /// caller that needs a verdict or a witness then runs the swept reports.
+    pub fn move_clear_from_ends(&self, curve: &dyn PoseCurve) -> bool {
+        self.ends_clear(curve, |pose| self.pose_lower(pose))
+    }
+
+    fn ends_clear(
         &self,
         curve: &dyn PoseCurve,
         mut pose_lower: impl FnMut(ToolPose) -> f64,
@@ -441,15 +458,20 @@ impl<'scene> ClearanceChecker<'scene> {
             if travel.is_finite() && travel >= 0.0 {
                 let from = pose_lower(curve.pose(0.0));
                 let to = pose_lower(curve.pose(1.0));
-                if from > f64::NEG_INFINITY
+                return from > f64::NEG_INFINITY
                     && to > f64::NEG_INFINITY
-                    && two_sided(from, to, travel) > self.options.required_margin
-                {
-                    return true;
-                }
+                    && two_sided(from, to, travel) > self.options.required_margin;
             }
         }
-        self.move_margin(curve) >= 0.0
+        false
+    }
+
+    fn move_clear_with(
+        &self,
+        curve: &dyn PoseCurve,
+        pose_lower: impl FnMut(ToolPose) -> f64,
+    ) -> bool {
+        self.ends_clear(curve, pose_lower) || self.move_margin(curve) >= 0.0
     }
 
     /// Certifies each span using supplied bounds without assuming interpolation.

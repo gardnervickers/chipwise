@@ -28,6 +28,7 @@ chipwise-sim = { path = "../chipwise-sim" }
 chipwise-tools = { path = "../chipwise-tools" }
 chipwise-report = { path = "../chipwise-report" }
 chipwise-post = { path = "../chipwise-post" }
+chipwise-trig = { path = "../chipwise-trig" }
 clap = { version = "4.6", features = ["derive"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 mime_guess = "2.0"

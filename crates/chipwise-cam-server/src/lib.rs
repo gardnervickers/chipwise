@@ -140,7 +140,7 @@ fn check_filename(name: &str) -> Result<String, String> {
     Ok(name.into())
 }
 
-fn prepare_job(part: &Part, filename: &str, mut job: Job) -> Result<Job, String> {
+pub(crate) fn prepare_job(part: &Part, filename: &str, mut job: Job) -> Result<Job, String> {
     if job.step.filename.is_empty() {
         job.step.filename = check_filename(filename)?;
     } else {
@@ -218,11 +218,20 @@ fn post_job(
     if !planned.has_toolpaths() {
         return Err(ApiError::invalid(NO_TOOLPATHS));
     }
-    let draft = draft.cloned().unwrap_or_else(|| {
-        let mut draft = draft::Draft::new(&planned.job.step.filename, &part.sha256);
-        draft.engine = planned.job.clone();
-        draft
-    });
+    // The workbench reconciles a loaded file with its plan before it lists
+    // operations or posts, so a saved operation that did not plan blocks here too.
+    let draft = match draft {
+        Some(draft) => {
+            let mut draft = draft.clone();
+            draft.reconcile(&planned);
+            draft
+        }
+        None => {
+            let mut draft = draft::Draft::new(&planned.job.step.filename, &part.sha256);
+            draft.engine = planned.job.clone();
+            draft
+        }
+    };
     let released = release::release(part, &planned, &draft).map_err(ApiError::invalid)?;
     let export = &released.response["export"];
     let strings = |value: &Value| -> Vec<String> {

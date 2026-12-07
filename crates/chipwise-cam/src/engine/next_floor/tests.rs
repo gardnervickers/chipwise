@@ -79,6 +79,7 @@ fn flat_finish_default_sample_operations_on_precleared_stock() {
                             cancellation: &cancellation,
                         },
                         stock,
+                        &engine::stock_reads::Reads::new(),
                     )
                 };
                 if sample == "bracket" && operation.name == "Finish top face Z-1" {
@@ -272,6 +273,7 @@ pub(in crate::engine) fn plan_with_stub(
         cancellation: &Default::default(),
     };
     let operation_chain = OperationChain {
+        reads: &crate::engine::stock_reads::Reads::new(),
         inputs,
         operation: &operation,
         job_stock: &stock,
