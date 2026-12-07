@@ -73,7 +73,7 @@ fn assert_smoke_wb1_finishes(filename: &str, step: &[u8], saved: &str) {
 }
 
 #[tokio::test]
-#[ignore = "Adaptive Wavefront leaves more open-pocket stock than the floor finish takes"]
+#[ignore = "The 0.05 mm wall skin Adaptive Wavefront leaves at zero allowance reads as 1.54 mm of engaged width against the floor finish's 0.60 mm limit"]
 async fn bracket_smoke_s1_open_pocket_finish_and_flip_after_reduced_allowance() {
     let saved: Value = serde_json::from_str(include_str!(
         "../../../tests/fixtures/smoke-s1-bracket-blocked.chipwise.json"
