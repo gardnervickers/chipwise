@@ -14,7 +14,8 @@ use chipwise_toolpath::{OpId, ToolId};
 use serde_json::Value;
 
 use super::spec::params::{
-    FEED, FLOOR_Z, PLUNGE, Param, SPINDLE_RPM, STEPDOWN, TRACE_DEPTH, TRACE_DEPTH_FROM,
+    FEED, FLOOR_Z, PLUNGE, Param, RAMP_ANGLE, SPINDLE_RPM, STEPDOWN, TRACE_DEPTH, TRACE_DEPTH_FROM,
+    ramp_angle_deg,
 };
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation};
 use crate::chain::PlanInput;
@@ -25,6 +26,8 @@ const EDGE_LEVEL_TOLERANCE_MM: f64 = 0.05;
 const CHAIN_GAP_MM: f64 = 1e-3;
 /// Depth below the stock top when none is given, in millimetres.
 const DEFAULT_STOCK_TOP_DEPTH_MM: f64 = 0.2;
+/// Angle a picked-edge trace ramps down each level along its stroke, in degrees.
+const DEFAULT_RAMP_ANGLE_DEG: f64 = 2.0;
 
 pub(super) struct Planner;
 
@@ -216,6 +219,10 @@ impl NextPlanner for Planner {
             ));
         }
         let stepdown = number(&STEPDOWN)?;
+        let ramp_angle = ramp_angle_deg(parameter(operation, &RAMP_ANGLE))
+            .map_err(invalid)?
+            .unwrap_or(DEFAULT_RAMP_ANGLE_DEG)
+            .to_radians();
         let stroke = |path: Polyline2, start_level: f64, final_level: f64, plunge_entry| Trace {
             path: TracePath::Continuous(path),
             start_level,
@@ -223,6 +230,8 @@ impl NextPlanner for Planner {
             stepdown,
             cut_feed_mm_min: feed,
             plunge_entry_mm_min: plunge_entry,
+            // Picked edges enter along their stroke on the setup plane.
+            ramp_angle_rad: plunge_entry.map(|_| ramp_angle),
         };
         let strokes = if input.geometry.get("points").is_some() {
             // Authored chart points from a template.

@@ -198,6 +198,17 @@ impl OperationOutcome {
             .filter(|entry| entry["action"] != "tilted")
     }
 
+    /// Whether the plan already says this operation leaves part of its cut
+    /// undone: pieces with no clear entry, cuts left out, or stretches
+    /// trimmed for a fixture, an avoid zone or a wall.
+    pub fn declares_cuts_left_out(&self) -> bool {
+        self.collision_errors()
+            .any(|error| matches!(error["code"].as_str(), Some("no_entry" | "left_out")))
+            || self.fixture_leftovers().next().is_some()
+            || self.avoidance_leftovers().next().is_some()
+            || self.wall_leftovers().next().is_some()
+    }
+
     /// Named wall leftovers from the published cutting path.
     pub fn wall_leftovers(&self) -> impl Iterator<Item = &Value> {
         self.value["wall_leftovers"]
@@ -2834,6 +2845,22 @@ fn normalize_geometry(
     Ok((outcomes, suggestions))
 }
 
+/// Whether the last plan switched this suggested operation off because it
+/// could not plan it. Its saved status and reason say so.
+pub fn switched_off(operation: &Operation) -> bool {
+    !operation.enabled
+        && operation.reason.is_some()
+        && operation.status.as_deref() == Some("disabled")
+}
+
+/// Whether target generation treats this finish as requested. A finish the
+/// last plan switched off still shapes the floor rest and order it shaped in
+/// that plan, so planning a saved job reproduces it. Rest cuts still need an
+/// enabled rougher before them.
+fn requested(operation: &Operation) -> bool {
+    operation.enabled || switched_off(operation)
+}
+
 fn adjoining_walls<'a>(
     entries: &'a [(Operation, Value)],
     part: &Part,
@@ -2861,7 +2888,7 @@ fn adjoining_walls<'a>(
         .collect();
     entries
         .iter()
-        .filter(|(wall, _)| wall.enabled && strategy_targets::is_wall_finish(&wall.kind))
+        .filter(|(wall, _)| requested(wall) && strategy_targets::is_wall_finish(&wall.kind))
         .flat_map(|(wall, geometry)| {
             geometry["wall_bands"]
                 .as_array()
@@ -2886,7 +2913,7 @@ fn order_finish_preparation(entries: &mut [(Operation, Value)], part: &Part) {
     let first_recessed_finish = entries
         .iter()
         .filter(|(op, target)| {
-            op.enabled
+            requested(op)
                 && (strategy_targets::is_wall_finish(&op.kind)
                     || strategy_targets::owns_flat_faces(&op.kind) && target["top_face"] != true)
         })
@@ -2894,7 +2921,7 @@ fn order_finish_preparation(entries: &mut [(Operation, Value)], part: &Part) {
         .min();
     let preparation: HashMap<_, _> = entries
         .iter()
-        .filter(|(op, _)| op.enabled)
+        .filter(|(op, _)| requested(op))
         .filter_map(|(op, target)| {
             let before = if target["prepares_recessed_finish"] == true {
                 first_recessed_finish
@@ -2925,6 +2952,9 @@ fn order_finish_preparation(entries: &mut [(Operation, Value)], part: &Part) {
     }
 }
 
+/// Below this diameter a floor patch is not worth a rest tool of its own.
+const SMALLEST_REST_TOOL_MM: f64 = 2.0;
+
 fn automatic_floor_rest(
     entries: &[(Operation, Value)],
     setup: &Value,
@@ -2954,7 +2984,7 @@ fn automatic_floor_rest(
     entries
         .iter()
         .filter(|(op, target)| {
-            op.enabled
+            requested(op)
                 && op.targets.is_none()
                 && op.geometry.is_none()
                 && op.orientation.is_none()
@@ -3009,6 +3039,16 @@ fn automatic_floor_rest(
             // Side clearing needs room for the cutter and its lateral bite.
             // Preserve that room along narrow floors even if a cutter can
             // physically enter at the nominal radial allowance.
+            // Adaptive Wavefront leaves a pocket its tool has too little
+            // room in. Where the bulk tool will leave a patch of this floor
+            // that a smaller tool can enter, the rest tool is preferably
+            // sized to the narrowest such patch. A patch no sensible tool
+            // enters is left to be reported.
+            let patch_limit = operation_targets::roughing::floor_patch_spans(target)
+                .into_iter()
+                .map(|span| spec::adaptive::largest_tool_for(span, allowance))
+                .filter(|limit| *limit >= SMALLEST_REST_TOOL_MM && *limit < bulk_diameter)
+                .reduce(f64::min);
             let diameter = job::flat_tool_limit(target)
                 .map(|width| (width - 2.0 * allowance) / (1.0 + engagement))
                 .into_iter()
@@ -3070,7 +3110,12 @@ fn automatic_floor_rest(
                     }
                 })
             };
+            // The patch limit is a preference: with no tool that small the
+            // rest cut still takes what the limit above allows.
             let preferred = preferred
+                .into_iter()
+                .chain(patch_limit)
+                .reduce(f64::min)
                 .filter(|size| *size > 0.0)
                 .map(|size| size.min(diameter));
             let smaller_cutter = preferred.unwrap_or(diameter) < bulk_diameter;

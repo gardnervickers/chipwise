@@ -129,65 +129,20 @@ const height = {
   },
 };
 
-// XY extent of the actual picked geometry, independent of stock size. A
-// resolved outer wire and its islands share this envelope. The rectangle
-// only clips the picked target; it never replaces its nonrectangular shape.
-export function targetRectangle(features, targets, resolved, geo) {
-  const chains = targets?.chains?.length ? targets.chains : resolved?.chains;
-  if (chains?.length) {
-    const byId = new Map((features ?? []).map(f => [f.id,f]));
-    let box;
-    for (const chain of chains) for (const id of chain.edges) {
-      const points = byId.get(id)?.points;
-      if (!points?.length) return null;
-      for (const [x,y] of points) {
-        box ??= {minX:x,maxX:x,minY:y,maxY:y};
-        box.minX = Math.min(box.minX,x); box.maxX = Math.max(box.maxX,x);
-        box.minY = Math.min(box.minY,y); box.maxY = Math.max(box.maxY,y);
-      }
-    }
-    return box && box.minX < box.maxX && box.minY < box.maxY ? box : null;
-  }
-  if (!geo || targets?.chainSource || targets?.filter || targets?.edges?.length) return null;
-  const ids = [...(targets?.features ?? []), ...(targets?.faces ?? [])];
-  if (!ids.length) return null;
-  const boxes = ids.map(id => {
-    const feature = features?.find(f => f.id === id);
-    return feature && geo.box(feature);
-  });
-  if (boxes.some(b => !b)) return null;
-  return {minX:Math.min(...boxes.map(b=>b.minX)), maxX:Math.max(...boxes.map(b=>b.maxX)),
-    minY:Math.min(...boxes.map(b=>b.minY)), maxY:Math.max(...boxes.map(b=>b.maxY))};
-}
-
 const containment = {
   editor:true,
   render(field, state, {editable, draft, error, ctx}) {
     const p = draft ?? state.value ?? {};
     const b = fromBounds(ctx.bounds);
-    const pick = ctx.targetBox;
-    const radius = ctx.diameter/2;
-    const midpoint = pick && (pick.minX + pick.maxX)/2;
-    const canSplit = editable && pick && radius > 0 && midpoint-pick.minX > radius;
-    const halves = canSplit ? '<p class="note">Pocket midpoint X '+num(midpoint,3)+' mm. For cutting passes, keep the current cutter on one side by moving its center limit '+num(radius,3)+' mm inside the midpoint.</p>' +
-      '<div class="acts"><button class="btn quiet" data-cmp-op="half-left">Keep left half</button><button class="btn quiet" data-cmp-op="half-right">Keep right half</button></div>' : '';
-    return wrap(field.key, halves + '<div class="fields">'+RECT.map(([k,l])=>input(k,l,p[k],{disabled:!editable,placeholder:b[k]})).join('')+
+    return wrap(field.key, '<div class="fields">'+RECT.map(([k,l])=>input(k,l,p[k],{disabled:!editable,placeholder:b[k]})).join('')+
       '</div><p class="note">Cutter-center bounds in setup XY (mm). Saved bounds stay fixed when the tool or picks change.</p>', error);
   },
-  read(parts, state, ctx = {}) {
+  read(parts, state) {
     if (parts.__op === 'clear') return state.value == null ? {same:true} : {reset:true};
-    if (parts.__op === 'half-left' || parts.__op === 'half-right') {
-      const box = ctx.targetBox;
-      const radius = ctx.diameter/2;
-      if (!box || !(radius > 0 && box.maxX-box.minX > 2*radius)) return {draft:parts,error:'Pick a region wider than the current tool.'};
-      const mid = (box.minX + box.maxX)/2;
-      const value = parts.__op === 'half-left' ? {...box,maxX:mid-radius} : {...box,minX:mid+radius};
-      return same(value,state.value) ? {same:true} : {value};
-    }
     if (RECT.every(([k]) => String(parts[k] ?? '').trim() === '')) return state.value == null ? {same:true} : {reset:true};
     const {rect, incomplete} = rectangle(parts);
     if (!rect) return {draft:parts, error:incomplete};
-    return same(rect, state.value) ? {same:true} : {value:rect};
+    return RECT.every(([key]) => rect[key] === state.value?.[key]) ? {same:true} : {value:rect};
   },
   // As a pick list: the plan-view box round one picked region.
   title:'Stay inside',

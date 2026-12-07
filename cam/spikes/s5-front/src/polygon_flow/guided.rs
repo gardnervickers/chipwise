@@ -187,7 +187,7 @@ fn plan(
 /// Free width of the centre domain below which the kernel does not enter,
 /// in mm: half the tool radius, and never under 3 mm.
 fn min_clearing_width(radius: f64) -> f64 {
-    (0.5 * radius).max(3.0)
+    chipwise_cam::spec::adaptive::min_clearing_width(radius)
 }
 
 /// The kernel's plan for `input`, reused when a recent level asked for

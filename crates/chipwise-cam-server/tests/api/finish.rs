@@ -123,3 +123,125 @@ async fn parallel_finish_rows_run_one_way_or_zig_zag() {
     assert!(shares[0] < 0.1, "one-way rows {shares:?}");
     assert!(shares[1] > 0.3, "zig-zag rows {shares:?}");
 }
+
+#[tokio::test]
+async fn surface_finishes_take_a_ramp_angle_that_defaults_to_ten_degrees() {
+    let manifest = get("/api/manifest").await;
+    let kinds = manifest["toolpathKinds"].as_array().unwrap();
+    for id in ["parallel", "waterline", "scallop"] {
+        let kind = kinds.iter().find(|kind| kind["id"] == id).unwrap();
+        let field = kind["schema"]["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|field| field["key"] == "rampAngle")
+            .unwrap_or_else(|| panic!("{id} offers no ramp angle"));
+        assert_eq!(field["default"], 10.0, "{id}: {field}");
+        assert_ne!(field["tier"], "hidden", "{id}: {field}");
+    }
+
+    let (job, added, id) = cube_parallel(json!({"stepover": 2, "stickout": 25})).await;
+    let edited = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{id}"),
+            json!({"params": {"rampAngle": 5}}),
+            rev(&added),
+        )
+        .await;
+    let snapshot = job.plan(rev(&edited)).await;
+    let op = op_by_id(&snapshot, &id);
+    assert_eq!(op["status"], "generated", "{op}");
+    assert_eq!(op["params"]["rampAngle"]["value"], 5, "{op}");
+    assert_eq!(op["params"]["rampAngle"]["source"], "override", "{op}");
+}
+
+/// The replay's notes that a finish left part of its faces unfinished.
+fn skipped(verification: &Value) -> Vec<&Value> {
+    verification["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|problem| problem["code"] == "finish_skipped")
+        .collect()
+}
+
+#[tokio::test]
+async fn samples_finish_their_faces_without_skipped_notes() {
+    for sample in ["bracket", "manifold", "mold"] {
+        let job = Job::sample(sample).await;
+        job.plan(1).await;
+        let verification = job.verify(1).await;
+        assert_eq!(skipped(&verification), Vec::<&Value>::new(), "{sample}");
+    }
+}
+
+#[tokio::test]
+async fn a_finish_held_off_part_of_its_face_is_a_located_note() {
+    let job = Job::cube().await;
+    let initial = job.plan(1).await;
+    let flat = ops(&initial).find(|op| op["kind"] == "flatFinish").unwrap();
+    let id = flat["id"].as_str().unwrap();
+    // Facing leaves the finish a skim thinner than the replay resolves;
+    // leave it more to take.
+    let deeper = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{id}"),
+            json!({"params": {"stepdown": 0.6}}),
+            rev(&initial),
+        )
+        .await;
+    let facing = facing(&initial)["id"].as_str().unwrap().to_owned();
+    let unfaced = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{facing}"),
+            json!({"params": {"leaveFloors": 0.6}}),
+            rev(&deeper),
+        )
+        .await;
+    let whole = job.plan(rev(&unfaced)).await;
+    assert_eq!(
+        op_by_id(&whole, id)["status"],
+        "generated",
+        "{}",
+        op_by_id(&whole, id)["reason"]
+    );
+    let verification = job.verify(rev(&unfaced)).await;
+    assert_eq!(skipped(&verification), Vec::<&Value>::new());
+    // Keep the finish inside a strip of its face.
+    let containment = json!({"minX": 0.0, "maxX": 10.0, "minY": 0.0, "maxY": 20.0});
+    let edited = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{id}"),
+            json!({"params": {"containment": containment}}),
+            rev(&unfaced),
+        )
+        .await;
+    let planned = job.plan(rev(&edited)).await;
+    assert_eq!(
+        op_by_id(&planned, id)["status"],
+        "generated",
+        "{}",
+        op_by_id(&planned, id)["reason"]
+    );
+    let verification = job.verify(rev(&edited)).await;
+    let notes = skipped(&verification);
+    assert_eq!(notes.len(), 1, "{}", verification["problems"]);
+    assert_eq!(notes[0]["op"], id);
+    assert_eq!(notes[0]["severity"], "note");
+    assert!(notes[0]["xyz"].is_array(), "{}", notes[0]);
+    // A note, not a danger: nothing on the timeline or blocking the post.
+    let snapshot = job.plan(rev(&edited)).await;
+    assert!(
+        snapshot["readiness"]["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|issue| issue["kind"] != "left"),
+        "{}",
+        snapshot["readiness"]
+    );
+}

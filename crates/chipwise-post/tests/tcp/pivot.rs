@@ -126,15 +126,55 @@ fn a_profile_without_tcp_posts_with_pivot_math_only() {
     let options = Options::default();
     let plain = job.post(PIVOT, &options);
     assert_eq!(plain.text, quarter_turn().post(PIVOT, &options).text);
-    for dialect in ["iso-tcp", "linuxcnc-tcp"] {
-        let error = super::tcp::post(
-            &job.request(),
-            super::tcp::lookup(dialect).unwrap().as_ref(),
-            &options,
-        )
-        .unwrap_err();
+    // A TCP post refuses the machine, and each names its controller's
+    // pivot post to run instead, which posts and reads back.
+    for (dialect, pivot) in [("iso-tcp", "iso-pivot"), ("linuxcnc-tcp", PIVOT)] {
+        let chosen = super::tcp::lookup(dialect).unwrap();
+        let error = super::tcp::post(&job.request(), chosen.as_ref(), &options).unwrap_err();
         assert_eq!(error.kind, ErrorKind::Input, "{error}");
+        let instead = super::tcp::pivot_for(chosen.as_ref(), &job.machine).unwrap();
+        assert_eq!(instead.id(), pivot);
+        let posted = job.post(pivot, &options);
+        assert!(posted.text.contains("G93") && !posted.text.contains("G43.4"));
+        // With TCP declared, the TCP post stays.
+        assert!(super::tcp::pivot_for(chosen.as_ref(), &quarter_turn().machine).is_none());
     }
+    // A pivot post has nothing to fall back to.
+    let pivot = super::tcp::lookup(PIVOT).unwrap();
+    assert!(super::tcp::pivot_for(pivot.as_ref(), &job.machine).is_none());
+}
+
+/// A controller whose TCP switch is another tool-length word, such as
+/// Haas's G234, posts with that word and reads back; G43.4 alone is not
+/// assumed. A profile without a plain-angle word refuses ISO TCP.
+#[test]
+fn the_profile_names_the_iso_tcp_word() {
+    let with_codes = |on: &[&str]| {
+        let mut record = chipwise_kinematics::profiles::named("xyza-table")
+            .unwrap()
+            .machine()
+            .clone();
+        record.tcp = Some(chipwise_tools::TcpCodes {
+            on: on.iter().map(|word| word.to_string()).collect(),
+            off: vec!["G49".into()],
+        });
+        let mut job = quarter_turn();
+        job.machine = MachineModel::from_machine(&record).unwrap();
+        job
+    };
+    let options = Options::default();
+    let haas = with_codes(&["G234"]).post("iso-tcp", &options);
+    assert!(haas.text.lines().any(|line| line.starts_with("G234 H7")), "{}", haas.text);
+    assert!(!haas.text.contains("G43.4") && haas.text.contains("G49"));
+    let fanuc = with_codes(&["G43.4", "G43.5"]).post("iso-tcp", &options);
+    assert!(fanuc.text.lines().any(|line| line.starts_with("G43.4 H7")));
+    let error = super::tcp::post(
+        &with_codes(&["G43.5"]).request(),
+        super::tcp::lookup("iso-tcp").unwrap().as_ref(),
+        &options,
+    )
+    .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Input, "{error}");
 }
 
 #[test]

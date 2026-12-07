@@ -63,7 +63,11 @@ const tree = new Tree($('#left'), {onSelect:select, onReorder:(setup, order) =>
   onSetup:showSetup,
   onAdd:openAdder,
   onFocus:(id) => setFocus(S.focus === id ? null : id)});
-const inspector = new Inspector($('#right'), {onEdit:edit, onAction:action, onFeature:(id) => viewport.setHighlight(selectionFaces(), featureById(id)?.faces ?? [])});
+const inspector = new Inspector($('#right'), {onEdit:edit, onAction:action, onFeature:(id) => viewport.setHighlight(selectionFaces(), featureById(id)?.faces ?? []),
+  onToolStep:(op) => {
+    const setup = op && S.job?.setups.find((s) => s.ops.some((o) => o.id === op.id));
+    viewport.previewTool(setup ? {setup:setup.id, op:op.id} : null);
+  }});
 const scrubber = new Scrubber($('#bar'), {onSeek:(t) => { S.playing = false; S.firstPlan = false; viewport.undive(); seek(t); }, onPlay:togglePlay,
   onMark:(key) => { const stop = collisionStops().find((c) => c.key === key); if (stop) { S.playing = false; S.firstPlan = false; showCollision(stop); } }});
 setSheetUrl((job, params) => api.sheetUrl(job.jobId, 'html', params));

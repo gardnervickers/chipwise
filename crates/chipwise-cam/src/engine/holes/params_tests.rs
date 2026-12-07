@@ -69,6 +69,7 @@ pub(in crate::engine) fn assert_parameter_errors(
             ..serde_json::from_value(authored).unwrap()
         };
         let operation_chain = OperationChain {
+            reads: &crate::engine::stock_reads::Reads::new(),
             inputs,
             operation: &operation,
             job_stock: &job_stock,
@@ -316,6 +317,42 @@ fn tapping_parameter_errors() {
                 "test-op: Supply a whole number for radial_passes.",
             ),
         ],
+    );
+}
+
+/// A plug tap's lead comes from its tool library entry when the operation
+/// sets none, so its tip travels past the last full thread by that lead.
+#[test]
+fn tap_lead_comes_from_the_tool_library() {
+    assert_eq!(super::tool_lead(&json!({"type": "tap_tool"})), Ok(None));
+    assert_eq!(
+        super::tool_lead(&json!({"type": "tap_tool", "lead_mm": null})),
+        Ok(None)
+    );
+    assert_eq!(
+        super::tool_lead(&json!({"type": "tap_tool", "lead_mm": 4.0})),
+        Ok(Some(4.0))
+    );
+    let kind = spec::specs()
+        .iter()
+        .find(|spec| spec.ui_kinds[0].label == "Tap")
+        .unwrap()
+        .native_kind;
+    assert_parameter_errors(
+        &Planner,
+        &json!({
+            "centers": [[2., 2.]], "diameter": 4., "top_z": 0., "bottom_z": -4.,
+            "start_diameter": 3., "thread_depth_mm": 3., "pitch": 1.
+        }),
+        Some(&json!({"id": "test-tool", "diameter": 3., "type": "tap_tool", "lead_mm": -1.0})),
+        &json!({
+            "kind": kind,
+            "calculated": {"feed_mm_min": 100., "spindle_rpm": 1000.}
+        }),
+        &[(
+            json!({}),
+            "test-op: The tap's lead_mm in the tool library must be a finite length of zero or more.",
+        )],
     );
 }
 

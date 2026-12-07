@@ -390,7 +390,6 @@ pub struct Capabilities {
 
 #[derive(Clone, Copy)]
 pub(crate) enum CoolantLookup {
-    Job,
     OverridesFirst,
     ParamsFirst,
     Calculated,
@@ -472,7 +471,7 @@ impl StrategySpec {
             listed: true,
             capabilities,
             planner,
-            coolant: CoolantLookup::Job,
+            coolant: CoolantLookup::ParamsFirst,
             app_supported: capabilities::PLANAR_FIXED,
             targets: targets::NONE,
             cutting: CuttingSpec::UNSUPPORTED,
@@ -705,7 +704,7 @@ static SPECS: &[StrategySpec] = &[
                 &[&STAY_DOWN],
                 COMMON_CUT,
                 TOOL_PLUNGE,
-                &[&STEPOVER, &PASS_ANGLE, &LINKING],
+                &[&STEPOVER, &PASS_ANGLE, &LINKING, &RAMP_ANGLE],
                 FINISH_SELECTION,
                 CLEARANCE_LAST
             ),
@@ -733,7 +732,7 @@ static SPECS: &[StrategySpec] = &[
                 &[&STAY_DOWN],
                 COMMON_CUT,
                 TOOL_PLUNGE,
-                &[&STEPDOWN],
+                &[&STEPDOWN, &RAMP_ANGLE],
                 FINISH_SELECTION,
                 CLEARANCE_LAST
             ),
@@ -788,7 +787,7 @@ static SPECS: &[StrategySpec] = &[
                 &[&STAY_DOWN],
                 COMMON_CUT,
                 TOOL_PLUNGE,
-                &[&STEPOVER],
+                &[&STEPOVER, &RAMP_ANGLE],
                 FINISH_SELECTION,
                 CLEARANCE_LAST
             ),
@@ -1235,7 +1234,13 @@ static SPECS: &[StrategySpec] = &[
             fields!(
                 COMMON_CUT,
                 TOOL_PLUNGE,
-                &[&FLOOR_Z, &STEPDOWN, &TRACE_DEPTH_FROM, &TRACE_DEPTH]
+                &[
+                    &FLOOR_Z,
+                    &STEPDOWN,
+                    &TRACE_DEPTH_FROM,
+                    &TRACE_DEPTH,
+                    &RAMP_ANGLE
+                ]
             ),
             capabilities::TRACE,
             || Box::new(trace::Planner),
@@ -1247,8 +1252,6 @@ static SPECS: &[StrategySpec] = &[
         naming: naming::NamingSpec::Fixed("Wrapped pocket"),
         client_kinds: client_aliases!(targets::WRAPPED_POCKET => ClientDisplay::named("Wrapped pocket")),
         inspector_fields: client::WRAPPED_POCKET_FIELDS,
-        // The job coolant comes on with the tool.
-        coolant: CoolantLookup::Calculated,
         // Heights are radii about the rotary axis.
         heights: heights::HeightSupport::TURNING,
         app_supported: capabilities::WRAPPED_APP,
@@ -1274,8 +1277,6 @@ static SPECS: &[StrategySpec] = &[
         naming: naming::NamingSpec::Fixed("Wrapped engraving"),
         client_kinds: client_aliases!(targets::WRAPPED_TRACE => ClientDisplay::named("Wrapped engraving")),
         inspector_fields: client::WRAPPED_TRACE_FIELDS,
-        // The job coolant comes on with the tool.
-        coolant: CoolantLookup::Calculated,
         // Heights are radii about the rotary axis.
         heights: heights::HeightSupport::TURNING,
         app_supported: capabilities::WRAPPED_APP,
@@ -1302,8 +1303,6 @@ static SPECS: &[StrategySpec] = &[
         naming: naming::NamingSpec::Fixed("Rotary rough"),
         client_kinds: client_aliases!(targets::ROTARY_ROUGH => ClientDisplay::named("Rotary rough")),
         inspector_fields: client::ROTARY_ROUGH_FIELDS,
-        // The job coolant comes on with the tool.
-        coolant: CoolantLookup::Calculated,
         chain: Chain::Custom(crate::chain::plan_rotary_rough),
         // Heights are radii about the rotary axis.
         heights: heights::HeightSupport::TURNING,
@@ -1332,8 +1331,6 @@ static SPECS: &[StrategySpec] = &[
         naming: naming::NamingSpec::Fixed("Rotary finish"),
         client_kinds: client_aliases!(targets::ROTARY_FINISH => ClientDisplay::named("Rotary finish")),
         inspector_fields: client::ROTARY_FINISH_FIELDS,
-        // The job coolant comes on with the tool.
-        coolant: CoolantLookup::Calculated,
         // Heights are radii about the rotary axis.
         heights: heights::HeightSupport::TURNING,
         app_supported: capabilities::WRAPPED_APP,
@@ -1406,6 +1403,24 @@ pub struct OperationReport {
     pub hole_cycle: HoleCycle,
     pub depth_is_length: bool,
     pub profiles_contour: bool,
+}
+
+/// The steepest slope, in degrees from flat, at which an operation of this
+/// native kind finishes the faces it targets to their allowance; stock left
+/// beyond it there is a skipped finish. None for a kind that does not
+/// finish its faces. Rows laid down the tool axis cannot finish an upright
+/// wall; waterline levels and swarf flanks can.
+pub fn finished_slope_reach_deg(native_kind: &str) -> Option<f64> {
+    match FinishClass::for_native_kind(native_kind) {
+        FinishClass::Surface | FinishClass::LimitedSelection => Some(
+            if [targets::WATERLINE_FINISH, targets::SWARF_FINISH].contains(&native_kind) {
+                90.0
+            } else {
+                80.0
+            },
+        ),
+        FinishClass::None | FinishClass::Rest => None,
+    }
 }
 
 /// Classify the final client kind, including a draft edit's choice. Some

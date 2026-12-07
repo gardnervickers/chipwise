@@ -4,6 +4,8 @@
 # One test per line: <package> <test function name>. Seconds are from a
 # nextest run on a 14-core Mac with RAYON_NUM_THREADS=2. Move a test back to
 # the gate (delete its line) once it takes under about 30 s.
+chipwise-cam-server switching_a_spot_drill_off_replans_only_what_reads_its_holes  # 92 on NixOS under load
+chipwise-cam-server saved_default_samples_reopen_and_post_unchanged  # 530 on NixOS, 677 under load
 chipwise-cam edited_chamfer_edges_and_cutting_parameters_survive_replanning  # 218 uncapped, >600 capped
 chipwise-cam-server delrin_samples_post_one_full_depth_springless_finish_above_minimum_chip  # 387
 chipwise-camcheck lab_export_is_deterministic_and_keeps_canonical_sources  # 368
@@ -84,3 +86,15 @@ chipwise-cam-server automatic_indexing_splits_an_operation_into_visits # 83
 chipwise-cam faced_mold_generates_cross_finish_and_explains_entry_refusals # 81
 chipwise-cam-server default_roughing_is_adaptive_wavefront_and_posts  # 325 (hit the 300 s plan wait under load)
 chipwise-cam-server an_old_3d_roughing_pocket_job_loads_plans_and_posts_as_adaptive_wavefront  # 325
+chipwise-cam-server samples_finish_their_faces_without_skipped_notes  # 480 in gate, NixOS under slow-tier load
+chipwise-cam-server drilling_feeds_from_the_feed_height_below_the_retract_height  # 189 in gate, NixOS under slow-tier load
+chipwise-cam-server manifold_closed_pocket_post_ops  # 173 in gate, NixOS under slow-tier load
+chipwise-cam a_pinned_tip_offset_is_never_replaced  # 164 in gate, NixOS under slow-tier load
+chipwise-cam-server manifold_bottom_pocket_post_ops  # 116 in gate, NixOS under slow-tier load
+chipwise-cam-server bracket_open_pocket_post_ops  # 113 in gate, NixOS under slow-tier load
+chipwise-cam-server an_opened_job_takes_the_planner_from_a_running_resumed_plan  # 113 in gate, NixOS under slow-tier load
+chipwise-cam-server hole_recipe_adds_each_step_and_undoes_as_one  # 111 in gate, NixOS under slow-tier load
+chipwise-cam-server keep_out_over_a_datum_pad_stops_roughing_with_a_reason  # 105 in gate, NixOS under slow-tier load
+chipwise-cam-server automatic_flip_takes_its_own_origin_and_offset  # 103 in gate, NixOS under slow-tier load
+chipwise-cam-server setup_settings_round_trip_the_snapshot_origin  # 102 in gate, NixOS under slow-tier load
+chipwise-cam-server flat_finish_fresh_samples_require_roughing  # 101 in gate, NixOS under slow-tier load

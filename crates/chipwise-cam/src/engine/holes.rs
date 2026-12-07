@@ -116,7 +116,16 @@ impl NextPlanner for Planner {
         let heights =
             heights::resolve_for(&operation.kind, &operation.overrides, input.operation_setup)
                 .map_err(invalid)?;
-        let r_plane = match heights.as_ref().and_then(|h| h.get(Slot::Retract)) {
+        // As in Fusion, a cycle feeds from the feed height, its R plane, and
+        // returns between holes to the retract height. Without a feed
+        // height the retract height is the R plane.
+        let level = |slot| heights.as_ref().and_then(|h| h.get(slot));
+        let feed_height = level(Slot::Feed).filter(|level| *level != Level::Disabled);
+        let clearance = match feed_height {
+            Some(_) => level(Slot::Retract).and_then(Level::at).or(clearance),
+            None => clearance,
+        };
+        let r_plane = match feed_height.or(level(Slot::Retract)) {
             Some(Level::At(level)) => Some(RPlane::Level(level)),
             Some(Level::Hole {
                 anchor: HoleAnchor::Top,
@@ -273,7 +282,12 @@ impl NextPlanner for Planner {
                 tool["pitch_mm"].as_f64()
             },
             tap_pilot_diameter_mm: tap_pilot,
-            tap_lead_mm: number(&params::TAP_LEAD)?,
+            // A plug tap's longer lead comes from the tool library unless
+            // the operation sets one.
+            tap_lead_mm: match number(&params::TAP_LEAD)? {
+                Some(lead) => Some(lead),
+                None => tool_lead(tool).map_err(invalid)?,
+            },
             thread_mill,
             helix_pitch_mm: helix_pitch,
             bore_finish_allowance_mm: number(&params::BORE_FINISH_ALLOWANCE)?,
@@ -338,10 +352,22 @@ impl NextPlanner for Planner {
             location: error.location.map(|point| point.to_array()),
             message: error.message,
         };
+        // Below a feed height R plane, the retract height stays the floor
+        // for moves between holes.
+        let cycle_transfer_floor_point = match (feed_height, level(Slot::Retract)) {
+            (Some(_), Some(Level::At(retract))) => Some(
+                chart
+                    .lift(Point2::ZERO, retract)
+                    .map_err(|error| invalid(error.to_string()))?
+                    .point,
+            ),
+            _ => None,
+        };
         let mut link_options = LinkOptions {
             clearance: clearance_choice,
             ordering: OrderingMode::AsGiven,
             allow_rapids_inside_stock_bound: true,
+            cycle_transfer_floor_point,
             ..Default::default()
         };
         drop(prepare);
@@ -493,11 +519,19 @@ impl NextPlanner for Planner {
                 scene_error(failure)
             })
         })?;
+        // A drill's tip travels past the depth its full diameter reaches.
+        let execution = strategy
+            .drill_depths(&op)
+            .map(|(tip, full)| super::OperationExecution {
+                readouts: json!({"drillDepths": {"tipTravelMm": tip, "fullDiameterMm": full}}),
+                notes: Vec::new(),
+            });
         Ok(PlannedOperation {
             path: planned.path,
             hole_notes: planned.notes,
             authorized_removal,
             spindle_rpm: Some(rpm),
+            execution,
             ..Default::default()
         })
     }
@@ -1181,3 +1215,19 @@ mod tests;
 
 #[cfg(test)]
 pub(super) mod params_tests;
+
+/// The lead a tap's library entry records, in millimetres of tip travel
+/// past the last full thread.
+fn tool_lead(tool: &Value) -> Result<Option<f64>, String> {
+    match tool.get("lead_mm").filter(|lead| !lead.is_null()) {
+        None => Ok(None),
+        Some(lead) => lead
+            .as_f64()
+            .filter(|lead| lead.is_finite() && *lead >= 0.0)
+            .map(Some)
+            .ok_or_else(|| {
+                "The tap's lead_mm in the tool library must be a finite length of zero or more."
+                    .into()
+            }),
+    }
+}

@@ -383,7 +383,7 @@ impl HeightSupport {
     pub const HOLES: Self = Self {
         clearance: true,
         retract: true,
-        feed: false,
+        feed: true,
         top: false,
         bottom: true,
         holes: true,

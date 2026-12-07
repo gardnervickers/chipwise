@@ -18,7 +18,7 @@ const LINK_CLEAR_CELLS: f64 = 1.5;
 /// Guide nodes keep this many coarse cells inside the domain.
 const GUIDE_MARGIN_CELLS: f32 = 0.75;
 /// Tool centres keep this far (mm) inside the domain.
-const WALL_MARGIN: f64 = 0.03;
+const WALL_MARGIN: f64 = 0.01;
 /// Step along a pass, mm.
 const STEP: f64 = 0.25;
 /// Guide resampling, mm.
@@ -29,16 +29,32 @@ const ROLL_OUT: f64 = 1.0;
 /// Engagement may exceed the target by this factor before the pass backs off.
 const OVER: f64 = 1.25;
 /// A pass must remove this much (mm^2) over this engaged length (mm).
-const MIN_PASS_AREA: f64 = 0.5;
-const MIN_PASS_LENGTH: f64 = 3.0;
+const MIN_PASS_AREA: f64 = 0.15;
+const MIN_PASS_LENGTH: f64 = 1.0;
+/// A hop shorter than this (mm) is folded into the pass it leads to. A
+/// pass's roll-in and roll-out make its own move longer than this.
+const SHORT_MOVE: f64 = 3.0;
+/// The most (mm^2) a spiral's closing run takes; more is a pass of its own.
+const MAX_CLOSE_AREA: f64 = 1.0;
 const MAX_PASSES: usize = 20_000;
 /// The planning window reaches this far past the material: tool radii
 /// plus millimetres.
 const WINDOW_RADII: f64 = 4.0;
 const WINDOW_MM: f64 = 8.0;
+/// Within this clearance (mm) of the domain boundary a cut is following a
+/// wall, and its chords stay within `WALL_TOLERANCE` (mm) of the marched
+/// path. That tolerance must stay under `WALL_MARGIN`.
+const WALL_BAND: f64 = 0.25;
+const WALL_TOLERANCE: f64 = 0.004;
 /// Output chords stay this close (mm) to the marched path.
 const CUT_TOLERANCE: f64 = 0.02;
-const LINK_TOLERANCE: f64 = 0.02;
+/// Link chords stay this close (mm) to the relaxed route. It is well
+/// inside the room a route keeps from stock and walls.
+const LINK_TOLERANCE: f64 = 0.2;
+/// The most of a route's standoff from the stock its chords may use.
+const LINK_ROOM_SHARE: f64 = 0.4;
+/// Chord tolerance (mm) for a route too tight for coarse chords.
+const FINE_LINK_TOLERANCE: f64 = 0.02;
 /// Length (mm) over which a pass rolls in from, and out to, its guide.
 const ROLL_LENGTH: f64 = 2.0;
 /// Smallest round entry orbit, in tool radii.
@@ -165,6 +181,12 @@ fn unit(v: P) -> P {
 /// Drops points that lie within `tolerance` of the line through their kept
 /// neighbours (Ramer, Douglas and Peucker).
 fn simplify(points: &[P], tolerance: f64) -> Vec<P> {
+    simplify_by(points, |_| tolerance)
+}
+
+/// As [`simplify`], with a tolerance for each point. A stretch is replaced
+/// by its chord only when every point of it is within its own tolerance.
+fn simplify_by(points: &[P], tolerance: impl Fn(usize) -> f64) -> Vec<P> {
     if points.len() < 3 {
         return points.to_vec();
     }
@@ -176,6 +198,7 @@ fn simplify(points: &[P], tolerance: f64) -> Vec<P> {
         let (pa, pb) = (points[a], points[b]);
         let e = sub(pb, pa);
         let len2 = e[0] * e[0] + e[1] * e[1];
+        // The point farthest out, measured in its own tolerance.
         let mut worst = (0.0f64, a);
         for (k, p) in points.iter().enumerate().take(b).skip(a + 1) {
             let d = sub(*p, pa);
@@ -184,12 +207,12 @@ fn simplify(points: &[P], tolerance: f64) -> Vec<P> {
             } else {
                 0.0
             };
-            let off = chipwise_trig::hypot(d[0] - t * e[0], d[1] - t * e[1]);
+            let off = chipwise_trig::hypot(d[0] - t * e[0], d[1] - t * e[1]) / tolerance(k);
             if off > worst.0 {
                 worst = (off, k);
             }
         }
-        if worst.0 > tolerance {
+        if worst.0 > 1.0 {
             keep[worst.1] = true;
             stack.push((a, worst.1));
             stack.push((worst.1, b));
@@ -293,14 +316,28 @@ pub fn plan(input: &Input) -> Output {
         whole.disc_clear(f[0], f[1], reach / c);
     }
     planner.out.left_area = whole.count() as f64 * c * c;
-    for motion in &mut planner.out.motions {
-        let tolerance = match motion.kind {
-            Kind::Cut => CUT_TOLERANCE,
-            Kind::Link | Kind::Lift => LINK_TOLERANCE,
-            Kind::Helix => continue,
-        };
-        motion.points = simplify(&motion.points, tolerance);
+    let mut motions = std::mem::take(&mut planner.out.motions);
+    for motion in &mut motions {
+        // Links are reduced where they are made and checked.
+        if motion.kind != Kind::Cut {
+            continue;
+        }
+        // Beside a wall the chords follow the marched path closely, so the
+        // skin left on it is even and the margin from it can be small.
+        let near_wall: Vec<bool> = motion
+            .points
+            .iter()
+            .map(|p| planner.domain.clearance(planner.coarse(*p)) * planner.cg < WALL_BAND)
+            .collect();
+        motion.points = simplify_by(&motion.points, |k| {
+            if near_wall[k] {
+                WALL_TOLERANCE
+            } else {
+                CUT_TOLERANCE
+            }
+        });
     }
+    planner.out.motions = motions;
     planner.out
 }
 
@@ -661,7 +698,7 @@ impl Planner {
             }
         }
         // More than a wedge is a pass in its own right and is planned as one.
-        let end = end.filter(|_| (MIN_CLOSE_AREA..2.0 * MIN_PASS_AREA).contains(&area))?;
+        let end = end.filter(|_| (MIN_CLOSE_AREA..MAX_CLOSE_AREA).contains(&area))?;
         let marched = self.march(&lap.samples[..=end], lap.lambda, Some(lap.at));
         if marched.points != trial.points[..=end] {
             self.material = keep;
@@ -1020,7 +1057,7 @@ impl Planner {
                         travel.extend((previous_tail..=head).map(|i| at(i, 0.0)));
                     }
                     travel.push(points[0]);
-                    if guide::length(&travel, false) < MIN_PASS_LENGTH {
+                    if guide::length(&travel, false) < SHORT_MOVE {
                         travel.pop();
                         travel.append(&mut points);
                         points = travel;
@@ -1038,9 +1075,7 @@ impl Planner {
                     }
                 } else if let Some(from) = pos {
                     let link = self.link(from, points[0], dm, free_level, before);
-                    if link.kind == Kind::Link
-                        && guide::length(&link.points, false) < MIN_PASS_LENGTH
-                    {
+                    if link.kind == Kind::Link && guide::length(&link.points, false) < SHORT_MOVE {
                         // A hop this short reads as a stray move. Fold it
                         // into the pass as its approach.
                         let mut approach = link.points;
@@ -1127,27 +1162,41 @@ impl Planner {
                 ];
             }
         }
+        // Few long chords: a link is travel in air, and every chord is a
+        // move the machine starts and ends. The check below judges the
+        // chords that are output.
         // Independent check on the fine stock: a link must touch nothing.
         let rc = self.r / self.c - 1.0;
-        let mut touched = 0u64;
-        for pair in points.windows(2) {
-            let steps = (dist(pair[0], pair[1]) / 0.5).ceil().max(1.0) as usize;
-            for s in 0..=steps {
-                let t = s as f64 / steps as f64;
-                let f = self.fine([
-                    pair[0][0] + t * (pair[1][0] - pair[0][0]),
-                    pair[0][1] + t * (pair[1][1] - pair[0][1]),
-                ]);
-                touched += stock.disc_count(f[0], f[1], rc);
+        let touches = |points: &[P]| {
+            points.windows(2).any(|pair| {
+                let steps = (dist(pair[0], pair[1]) / 0.5).ceil().max(1.0) as usize;
+                (0..=steps).any(|s| {
+                    let t = s as f64 / steps as f64;
+                    let f = self.fine([
+                        pair[0][0] + t * (pair[1][0] - pair[0][0]),
+                        pair[0][1] + t * (pair[1][1] - pair[0][1]),
+                    ]);
+                    stock.disc_count(f[0], f[1], rc) > 0
+                })
+            })
+        };
+        // The coarse chords use part of the room the route keeps from the
+        // stock, so they are sized to it; where even that touches, the
+        // closely followed route is tried before lifting.
+        let coarse = simplify(&points, LINK_TOLERANCE.min(LINK_ROOM_SHARE * self.standoff));
+        let points = if !touches(&coarse) {
+            coarse
+        } else {
+            let fine = simplify(&points, FINE_LINK_TOLERANCE);
+            if touches(&fine) {
+                self.out.lifted_for_contact += 1;
+                return Motion {
+                    kind: Kind::Lift,
+                    points: vec![from, to],
+                };
             }
-        }
-        if touched > 0 {
-            self.out.lifted_for_contact += 1;
-            return Motion {
-                kind: Kind::Lift,
-                points: vec![from, to],
-            };
-        }
+            fine
+        };
         Motion {
             kind: Kind::Link,
             points,

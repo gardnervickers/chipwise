@@ -12,6 +12,9 @@ use serde_json::Value;
 
 use super::spec::params::{SLOTTING_FEED, SLOTTING_SPINDLE_RPM, SPINDLE_RPM};
 
+/// Readout key for the feed a toolpath's entry ramps were posted at.
+pub const RAMP_FEED_READOUT: &str = "rampFeedMmMin";
+
 /// Entry ramp feed for ramps at `angle_deg` on a toolpath running at
 /// `rpm` (or the cutting data's spindle speed), `plunge` and `feed`, from
 /// the calculated cutting data `cut`.

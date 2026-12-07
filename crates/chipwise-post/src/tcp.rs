@@ -10,7 +10,8 @@ mod pivot;
 mod readback;
 
 pub use dialect::{
-    AngularFeed, Descriptor, Dialect, FeedLimit, Options, Orientation, Switch, lookup, registry,
+    AngularFeed, Descriptor, Dialect, FeedLimit, Options, Orientation, Switch, lookup, pivot_for,
+    registry,
 };
 pub use emit::{blend_candidate, blend_tolerance_mm};
 
@@ -175,6 +176,9 @@ pub struct Checks {
     pub rounding_mm: f64,
     /// Chord budget in mm, reserved from the post stage share.
     pub linearization_mm: f64,
+    /// Chord allowed on a rapid in mm. It is an allowance on clearance, not
+    /// on the cut surface: a pivot post may chord a turning rapid this far.
+    pub rapid_chord_mm: f64,
 }
 
 fn is_zero(value: &usize) -> bool {

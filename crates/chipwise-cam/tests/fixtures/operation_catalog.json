@@ -63,6 +63,7 @@
       "stepover_mm",
       "pass_angle_deg",
       "linking",
+      "ramp_angle_deg",
       "surface_finish_ra",
       "floor_z_mm",
       "cut_direction",
@@ -87,6 +88,7 @@
       "tool",
       "plunge_mm_min",
       "stepdown_mm",
+      "ramp_angle_deg",
       "surface_finish_ra",
       "floor_z_mm",
       "cut_direction",
@@ -133,6 +135,7 @@
       "tool",
       "plunge_mm_min",
       "stepover_mm",
+      "ramp_angle_deg",
       "surface_finish_ra",
       "floor_z_mm",
       "cut_direction",
@@ -508,7 +511,8 @@
       "floor_z_mm",
       "stepdown_mm",
       "depth_from",
-      "trace_depth_mm"
+      "trace_depth_mm",
+      "ramp_angle_deg"
     ]
   },
   {

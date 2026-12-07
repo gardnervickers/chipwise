@@ -2197,6 +2197,12 @@ impl Simulation {
     /// nearest part faces. Excluded cells cannot connect separate regions.
     /// For a predicate that may exceed the fine-grid run budget, use
     /// [`Self::leftover_review_where`] and handle its error.
+    /// The coarsest cell pitch of the stock grid: material thinner than
+    /// this is below what the replay resolves.
+    pub fn resolution_mm(&self) -> f64 {
+        self.grid.pitch.into_iter().fold(0.0, f64::max)
+    }
+
     pub fn leftover_where(&self, keep: impl Fn(Point, &SurfaceHit) -> bool + Sync) -> Vec<Region> {
         self.leftover_review_where(keep, |_, _| false, &NEVER_CANCELED)
             .expect("uncancelled leftover review")

@@ -7,6 +7,9 @@ use chipwise_cam::{
 use chipwise_toolpath::{CoolantMode, MachineEvent, Span};
 use serde_json::json;
 
+#[path = "support/wavefront.rs"]
+mod wavefront;
+
 const MM: &[u8] = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
 const CM: &[u8] = include_bytes!("../../../cam/fixtures/step-units/cube-cm.step");
 const MISSING_UNITS: &[u8] = include_bytes!("../../../cam/fixtures/step-units/cube-missing.step");
@@ -168,7 +171,9 @@ fn operations_without_a_strategy_block_export_until_disabled() {
 fn a_canceled_plan_stops_without_changing_the_next_one() {
     let part = analyse_step(include_bytes!("../../../cam/samples/bracket.step")).unwrap();
     let outcomes = |planner: &mut Planner| {
-        let planned = planner.plan_preview(&part, Job::default()).unwrap();
+        let planned = planner
+            .plan_preview_with_registry(&part, Job::default(), wavefront::registry())
+            .unwrap();
         planned
             .operation_outcomes
             .iter()
@@ -197,7 +202,8 @@ fn a_canceled_plan_stops_without_changing_the_next_one() {
                 }
             }
         })));
-        let result = planner.plan_preview(&part, Job::default());
+        let result =
+            planner.plan_preview_with_registry(&part, Job::default(), wavefront::registry());
         let Err(error) = result else { break };
         assert_eq!(error, PLAN_CANCELED);
         stops += 1;

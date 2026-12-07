@@ -461,6 +461,9 @@ pub(crate) fn snapshot(
                             .iter()
                             .find(|outcome| outcome["id"] == op.id)
                     });
+                    // A saved operation that did not load has no plan outcome.
+                    let unloaded = (outcome.is_none() && op.status.as_deref() == Some("refused"))
+                        .then(|| json!({"id":op.id, "status":"refused", "reason":op.reason}));
                     let geometry = rows(&native["operations"])
                         .find(|value| value["id"] == op.id)
                         .unwrap_or(&empty);
@@ -470,7 +473,10 @@ pub(crate) fn snapshot(
                         op,
                         native,
                         geometry,
-                        outcome.map_or(&empty, |outcome| &**outcome),
+                        outcome
+                            .map(|outcome| &**outcome)
+                            .or(unloaded.as_ref())
+                            .unwrap_or(&empty),
                         n,
                         seconds,
                         working,
@@ -1644,15 +1650,21 @@ fn calculated_params(
     ] {
         add(key, &calculated[native], "calc");
     }
-    // A toolpath that takes a ramp feed ramps at its plunge feed until one is
-    // set, so that is what its Ramp row shows.
+    // The Ramp row shows the feed the planned entry ramps run at. Before a
+    // plan reports one, and for toolpaths that ramp at their plunge feed
+    // until a ramp feed is set, it shows the plunge feed.
     if spec::native_spec(&op.kind).is_some_and(|strategy| {
         strategy
             .settings
             .iter()
             .any(|setting| setting.client == "ramp")
     }) {
-        add("ramp", &calculated["plunge_mm_min"], "calc");
+        let planned = &op.readouts[chipwise_cam::engine::ramp_feed::RAMP_FEED_READOUT];
+        if planned.is_number() {
+            add("ramp", planned, "calc");
+        } else {
+            add("ramp", &calculated["plunge_mm_min"], "calc");
+        }
     }
     if calculated["stickout_mm"].is_null() {
         add("stickout", &tool["stickout"], "auto");

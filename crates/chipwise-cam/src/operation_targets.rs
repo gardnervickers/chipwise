@@ -7,6 +7,8 @@ use std::cell::OnceCell;
 
 mod area_chains;
 mod chart_chains;
+mod directed_curve;
+use directed_curve::DirectedCurve;
 mod feature_chains;
 mod guide_chains;
 pub use area_chains::OpenClosure;

@@ -610,6 +610,41 @@ export class Viewport extends EventTarget {
     const s = this.setup(id);
     s.timeline = timeline;
     s.stale = false;
+    if (this.preview?.setup === id) this.previewTool(this.preview);
+  }
+
+  // While a toolpath's tool is being chosen, its tool and holder stand at
+  // the first cut so their size and reach can be judged against the part.
+  // null hands the tool back to the playhead.
+  previewTool(target) {
+    this.preview = target;
+    const playhead = this.playhead;
+    if (!target) {
+      if (playhead) this.setPlayhead(...playhead);
+      else this.showTool(null);
+      return;
+    }
+    if (this.active !== target.setup && this.setups.has(target.setup)) this.activate(target.setup,true);
+    this.placePreview();
+    this.placeTool();
+    this.dirty();
+  }
+
+  // The tool and its pose at the start of the toolpath's first cutting move.
+  placePreview() {
+    const s = this.setups.get(this.preview.setup);
+    const timeline = s?.timeline;
+    const op = timeline?.ops?.findIndex(({id}) => id === this.preview.op) ?? -1;
+    let index = -1;
+    if (op >= 0 && !s.stale) {
+      for (let i = 0; i < timeline.count; i++) {
+        if (timeline.op[i] === op && timeline.kind[i] !== 0) { index = i; break; }
+      }
+    }
+    if (index < 0) { this.showTool(null); return; }
+    this.motion = null;
+    this.pose = poseAt(timeline,jointsAt(timeline,{index,fraction:0}),'part',index);
+    this.showTool(timeline.tools[timeline.tool[index]]);
   }
 
   // While a setup's toolpaths are being made again its simulation is out of
@@ -629,6 +664,7 @@ export class Viewport extends EventTarget {
 
   // t is the setup clock in seconds; op the display op id whose path is in focus.
   setPlayhead(id, t, op) {
+    this.playhead = [id,t,op];
     this.motion = null;
     const s = this.setups.get(id);
     if (!s) return;
@@ -648,6 +684,7 @@ export class Viewport extends EventTarget {
       const toolIndex = timeline.tool[head.index];
       this.showTool(timeline.tools[toolIndex]);
     }
+    if (this.preview) this.placePreview();
     this.placeTool();
     this.dirty();
   }

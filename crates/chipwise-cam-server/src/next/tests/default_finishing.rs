@@ -29,7 +29,6 @@ fn smoke_wb1_bracket_restores_enabled_floors_and_walls() {
 }
 
 #[test]
-#[ignore = "Adaptive Wavefront leaves wall stock the Z-16 pocket wall finish cannot verify"]
 fn smoke_wb1_manifold_restores_enabled_floors_and_walls() {
     assert_smoke_wb1_finishes(
         "manifold.step",

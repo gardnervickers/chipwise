@@ -675,3 +675,198 @@ fn authored_dwell_maps_to_native_dwell_seconds() {
         assert_eq!(native_param(kind, fields::DWELL.client), None, "{kind}");
     }
 }
+
+/// A suggestion the planner switched off keeps its status into the next
+/// plan, so it shapes the same rest cuts and order as the plan that switched
+/// it off without being planned. Operations the operator disabled, deleted or
+/// disabled by hand in the file do not.
+#[test]
+fn switched_off_suggestions_keep_their_status_for_the_planner() {
+    let part = example_part();
+    let mut draft = Draft::new("bracket.step", &part.sha256);
+    for id in ["switched-off", "operator-off", "deleted", "off-by-hand"] {
+        draft.engine.operations.push(Operation {
+            id: id.into(),
+            kind: spec::targets::FLAT_FINISH.into(),
+            setup: "top".into(),
+            enabled: id == "operator-off",
+            status: Some(
+                if id == "off-by-hand" {
+                    "planned"
+                } else {
+                    "disabled"
+                }
+                .into(),
+            ),
+            reason: Some("Incoming stock stands 2.95 mm above the floor.".into()),
+            ..Operation::default()
+        });
+    }
+    draft
+        .edit_op(None, "operator-off", &json!({"enabled":false}))
+        .unwrap();
+    draft
+        .edit("delete", Some("deleted"), &json!({}), None, &part)
+        .unwrap();
+    let restored = read_draft(serde_json::to_value(&draft).unwrap()).unwrap();
+    let statuses: Vec<_> = restored
+        .prepare(&part)
+        .unwrap()
+        .operations
+        .into_iter()
+        .map(|op| (op.id, op.enabled, op.status))
+        .collect();
+    assert_eq!(
+        statuses,
+        [
+            ("switched-off".into(), false, Some("disabled".into())),
+            ("operator-off".into(), false, None),
+            ("deleted".into(), false, None),
+            ("off-by-hand".into(), false, None),
+        ]
+    );
+}
+
+/// A saved operation that does not plan from its job file stays listed as
+/// refused through later plans and saves, until the operator deletes it.
+#[test]
+fn a_saved_operation_that_does_not_plan_stays_listed_as_refused() {
+    let part = chipwise_cam::analyse_step(include_bytes!(
+        "../../../../cam/fixtures/step-units/cube-mm.step"
+    ))
+    .unwrap();
+    let mut saved = Draft::new("cube.step", &part.sha256);
+    let missing = "top-roughing-rest-0000000000000000";
+    saved.engine.operations.push(Operation {
+        id: missing.into(),
+        kind: spec::targets::ROUGHING.into(),
+        setup: "top".into(),
+        name: "Rough floor rest Z-11".into(),
+        status: Some("planned".into()),
+        ..Operation::default()
+    });
+    let mut draft = read_draft(serde_json::to_value(&saved).unwrap()).unwrap();
+    let plan = |draft: &Draft| {
+        crate::plan_for_part(&part, "cube.step", draft.prepare(&part).unwrap()).unwrap()
+    };
+    for _ in 0..2 {
+        let planned = plan(&draft);
+        assert!(planned.job.operations.iter().all(|op| op.id != missing));
+        draft.reconcile(&planned);
+        let op = draft
+            .engine
+            .operations
+            .iter()
+            .find(|op| op.id == missing)
+            .expect("the unloaded operation stays listed");
+        assert!(op.enabled);
+        assert_eq!(op.status.as_deref(), Some("refused"));
+        assert_eq!(op.reason.as_deref(), Some(UNLOADED_REASON));
+        draft = read_draft(serde_json::to_value(&draft).unwrap()).unwrap();
+    }
+    draft
+        .edit("delete", Some(missing), &json!({}), None, &part)
+        .unwrap();
+    let planned = plan(&draft);
+    draft.reconcile(&planned);
+    assert!(draft.unloaded.is_empty());
+    assert!(
+        draft
+            .engine
+            .operations
+            .iter()
+            .all(|op| op.id != missing || !op.enabled)
+    );
+}
+
+/// A plan with floor rests renumbers the setup's order. The next plan gives
+/// suggestions their recognition order again, as it gives the suggestions it
+/// regenerates, unless the operator ordered them (#104).
+#[test]
+fn unordered_suggestions_take_their_recognition_order_again() {
+    let part = example_part();
+    let mut draft = Draft::new("bracket.step", &part.sha256);
+    for (index, id) in ["suggested", "ordered", "authored"].into_iter().enumerate() {
+        draft.engine.operations.push(Operation {
+            id: id.into(),
+            kind: spec::targets::FLAT_FINISH.into(),
+            setup: "top".into(),
+            enabled: false,
+            order: Some(7 + index as u32),
+            targets: (id == "authored").then(OperationTargets::default),
+            ..Operation::default()
+        });
+    }
+    draft.ops.entry("ordered".into()).or_default().ordered = true;
+    let orders: Vec<_> = draft
+        .prepare(&part)
+        .unwrap()
+        .operations
+        .into_iter()
+        .map(|op| (op.id, op.order))
+        .collect();
+    assert_eq!(
+        orders,
+        [
+            ("suggested".into(), None),
+            ("ordered".into(), Some(8)),
+            ("authored".into(), Some(9)),
+        ]
+    );
+}
+
+/// Switching one Bracket spot drill off replans only the operations whose
+/// stock questions get different answers, and the reused results leave the
+/// plan byte-identical to a plan made from scratch (#74).
+#[test]
+fn switching_a_spot_drill_off_replans_only_what_reads_its_holes() {
+    let part =
+        chipwise_cam::analyse_step(include_bytes!("../../../../cam/samples/bracket.step")).unwrap();
+    let registry = crate::sessions::application_registry();
+    let mut draft = Draft::new("bracket.step", &part.sha256);
+    let mut planner = chipwise_cam::Planner::default();
+    let plan = |planner: &mut chipwise_cam::Planner, draft: &Draft| {
+        let job = crate::prepare_job(&part, "bracket.step", draft.prepare(&part).unwrap()).unwrap();
+        planner
+            .plan_with_stock_checks(&part, job, registry)
+            .unwrap()
+    };
+    let planned = plan(&mut planner, &draft);
+    draft.reconcile(&planned);
+    let spot = draft
+        .engine
+        .operations
+        .iter()
+        .find(|op| op.enabled && op.name.starts_with("Spot drill"))
+        .unwrap()
+        .id
+        .clone();
+    for enabled in [false, true] {
+        draft
+            .edit_op(Some(&part), &spot, &json!({"enabled":enabled}))
+            .unwrap();
+        let edited = plan(&mut planner, &draft);
+        let replanned: Vec<_> = edited
+            .operation_outcomes
+            .iter()
+            .filter(|outcome| {
+                outcome.planning.is_some_and(|planning| {
+                    planning.source == chipwise_cam::OperationPlanningSource::Planned
+                })
+            })
+            .map(|outcome| outcome["name"].to_string())
+            .collect();
+        let fresh = plan(&mut chipwise_cam::Planner::default(), &draft);
+        assert!(
+            serde_json::to_vec(&edited).unwrap() == serde_json::to_vec(&fresh).unwrap(),
+            "enabled {enabled}: reused results changed the plan"
+        );
+        // Off: its own drill and thread, and the seven operations that read
+        // stock through live views or trial commits (slots, floor rest,
+        // counterbore, 20 mm bore, outside profile, bottom facing). Back on:
+        // every result is still cached. Before #74 switching it off replanned 20.
+        let bound = if enabled { 0 } else { 9 };
+        assert!(replanned.len() <= bound, "enabled {enabled}: {replanned:?}");
+        draft.reconcile(&edited);
+    }
+}

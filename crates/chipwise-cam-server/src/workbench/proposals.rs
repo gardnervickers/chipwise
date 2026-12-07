@@ -793,4 +793,39 @@ mod tests {
         );
         assert!(fix_issue(&snapshot(), "a").is_empty());
     }
+
+    /// Every reamer in the default library is offered its spot, drill and
+    /// ream process on a plain hole of its size, with a library pilot drill
+    /// that leaves it a reamable allowance (#78).
+    #[test]
+    fn default_reamers_offer_the_spot_drill_ream_process() {
+        let library = chipwise_cam::cutting::default_library();
+        let tools = library["tools"].as_array().unwrap();
+        let snapshot = json!({"setups": [], "toolLibrary": tools});
+        let manifest = super::super::manifest();
+        let hole = crate::geometry::feature_kind("hole").unwrap_or("hole");
+        let reamers: Vec<f64> = tools
+            .iter()
+            .filter(|tool| tool["type"] == "reamer")
+            .filter_map(|tool| tool["diameter"].as_f64())
+            .collect();
+        assert!(reamers.len() >= 6, "{reamers:?}");
+        for diameter in reamers {
+            let feature = json!({"id": "h1", "kind": hole, "dia": diameter});
+            let offered = hole_recipes(&snapshot, None, &feature, "top", manifest);
+            let ream = offered
+                .iter()
+                .find(|recipe| recipe["label"] == "Spot, drill, ream")
+                .unwrap_or_else(|| panic!("Ø{diameter}: {offered:?}"));
+            assert_eq!(ream["available"], true, "Ø{diameter}: {ream}");
+            let pilot = ream["commands"][1]["body"]["params"]["pilot_diameter_mm"]
+                .as_f64()
+                .unwrap();
+            let stock = chipwise_cam::authoring::MAX_REAM_STOCK_MM;
+            assert!(
+                (diameter - 2.0 * stock..=diameter - 0.05).contains(&pilot),
+                "Ø{diameter} pilot {pilot}"
+            );
+        }
+    }
 }

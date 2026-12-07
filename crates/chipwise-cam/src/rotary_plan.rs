@@ -582,6 +582,8 @@ pub(crate) fn turned_surfaces(job: &Job, part: &Part) -> Result<Vec<Value>, Stri
                 "faces": faces,
                 "target_faces": faces,
                 "target_key": "rotary-surface",
+                // Turned surfaces go all the way round.
+                "rotary_extent": "full_turn",
             })
         })
         .collect())
@@ -661,6 +663,8 @@ pub(crate) fn outer_finish(job: &Job, part: &Part) -> Result<Vec<Value>, String>
         "faces": faces,
         "target_faces": faces,
         "target_key": "rotary-outside",
+        // One continuous pass all the way round the bar.
+        "rotary_extent": "full_turn",
     })])
 }
 

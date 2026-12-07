@@ -277,7 +277,6 @@ async fn multipart_jobs_generate_holes_and_report_authored_breakthrough_obstruct
 }
 
 #[tokio::test]
-#[ignore = "With Adaptive Wavefront a spot drill tool change replans every later operation (18), not just the two spots"]
 async fn manifold_verifies_with_top_roughing_enabled() {
     let job = Job::sample("manifold").await;
     let initial = job.plan(1).await;

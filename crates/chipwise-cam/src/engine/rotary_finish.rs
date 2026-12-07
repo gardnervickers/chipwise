@@ -183,7 +183,10 @@ impl NextPlanner for Planner {
         let seam = Unit3::new(Vec3::new(x, y, z))
             .ok_or_else(|| invalid("The setup has no spindle direction".into()))?;
         let picked = PickedBand::measure(&input, &machine, &mount, seam, "the finish")?;
-        let extent = match parameter(operation, &ROTARY_EXTENT) {
+        // A suggested finish around the whole bar is a full turn unless the
+        // operation says otherwise.
+        let suggested = ROTARY_EXTENT.get(calculated).filter(|value| !value.is_null());
+        let extent = match parameter(operation, &ROTARY_EXTENT).or(suggested) {
             None => "picked",
             value => ROTARY_EXTENT
                 .decode(value)
