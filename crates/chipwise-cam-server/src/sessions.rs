@@ -1266,6 +1266,13 @@ impl JobState {
     }
 
     /// The draft an edit changes. Before the first plan its operations are in the outline.
+    /// The part's planner, whose caches hold this job's planned operations.
+    pub(crate) fn planner(&self) -> Option<Arc<Mutex<Planner>>> {
+        self.analyzed
+            .as_ref()
+            .map(|analyzed| analyzed.engine.clone())
+    }
+
     pub fn editable_draft(&self) -> &Draft {
         match &self.outline {
             Some(outline) if self.working => &outline.draft,

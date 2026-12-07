@@ -2153,14 +2153,23 @@ function setSelection(setup, ids = []) {
   renderTree();
   renderInspector();
   // The server knows which toolpaths really fit; its answer replaces the local guess.
-  api.proposals(S.job.jobId, {setup, feature:lead.id, rev:S.job.rev}, sel.abort.signal).then((result) => {
+  const body = {setup, feature:lead.id, rev:S.job.rev};
+  api.proposals(S.job.jobId, body, sel.abort.signal).then((result) => {
     if (S.sel !== sel) return;
     sel.options = result.proposals;
     sel.checking = false;
+    sel.timing = true;
     renderInspector();
-  }).catch(() => {
+    // Timing plans each option, so it follows as a second, slower answer.
+    return api.proposals(S.job.jobId, {...body, times:true}, sel.abort.signal);
+  }).then((timed) => {
+    if (S.sel !== sel || !timed) return;
+    const seconds = new Map(timed.proposals.map((p) => [p.id, p.seconds]));
+    sel.options = sel.options.map((p) => ({...p, seconds:seconds.get(p.id)}));
+  }).catch(() => {}).finally(() => {
     if (S.sel !== sel) return;
     sel.checking = false;
+    sel.timing = false;
     renderInspector();
   });
 }
@@ -2172,7 +2181,7 @@ function renderSelection() {
   const first = names.at(-1);
   inspector.target = {type:'selection', id:'selection'};
   inspector.title(`${first ? `${first.name}${first.dims ? ` ${first.dims}` : ''}` : 'Selection'}${names.length > 1 ? ` + ${names.length - 1} more` : ''}`);
-  inspector.render(selectionHtml({picked:picked.map((f, k) => ({id:f.id, name:names[k].name})), by, options:S.sel.options, checking:S.sel.checking}));
+  inspector.render(selectionHtml({picked:picked.map((f, k) => ({id:f.id, name:names[k].name})), by, options:S.sel.options, checking:S.sel.checking, timing:S.sel.timing}));
   inspector.open();
 }
 
