@@ -388,7 +388,11 @@ async fn added_operations_keep_distinct_names_and_cutting_data_when_picking_face
     )
     .await;
     assert!(
-        failed["error"].as_str().unwrap().contains("geometry"),
+        failed["error"]
+            .as_str()
+            .unwrap()
+            .to_lowercase()
+            .contains("geometry"),
         "{failed}"
     );
     let after = get(&job.route).await;
@@ -838,22 +842,20 @@ async fn rest_kinds_are_editable_and_pencil_reports_an_invalid_face() {
     .await;
     assert_eq!(rev(&get(&job.route).await), 1);
 
-    let committed = json_request(
+    // Surface finishes validate face identities on edit as well.
+    let refused = json_request(
         "POST",
         &job.path("/ops"),
         json!({"kind":"pencil","setup":setup,"targets":{"faces":["face-9999"]}}),
         Some(1),
-        StatusCode::OK,
+        StatusCode::UNPROCESSABLE_ENTITY,
     )
     .await;
-    assert_eq!(rev(&committed), 2);
-    assert_eq!(committed["op"]["status"], "refused");
     assert!(
-        committed["op"]["reason"]
-            .as_str()
-            .unwrap()
-            .contains("Face 9999")
+        refused["error"].as_str().unwrap().contains("face-9999"),
+        "{refused}"
     );
+    assert_eq!(rev(&get(&job.route).await), 1);
 }
 
 #[tokio::test]

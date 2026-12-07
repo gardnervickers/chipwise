@@ -119,6 +119,10 @@ settings! {
     STRATEGY = ("strategy", "strategy", "Strategy", None, Choice(&["adaptive", "adaptive_experimental", "adaptive_classic", "pocket", "offset", "zigzag", "raster", "automatic", "rest"]), None, Hidden, choice_error = Some("Choose a supported strategy."), choices = options!("adaptive" => "Adaptive", "adaptive_experimental" => "Adaptive", "adaptive_classic" => "Adaptive", "pocket" => "Pocket", "offset" => "Offset", "zigzag" => "Zig-zag", "raster" => "Raster", "automatic" => "Automatic", "rest" => "Rest"));
     CHIP_CLEARANCE = ("chipClearance", "chip_clearance", "Clear chips in deep closed cavities", None, ValueKind::Bool("Choose whether to retract for chip clearance."), Some(Bool(true)), Hidden, family = SettingFamily::Links, visible_when = Some(CHIP_CLEARANCE_VISIBLE));
     CUT_OVER_HOLES = ("cutOverHoles", "cut_over_holes_mm", "Cut over holes up to", Mm, NonNegative, Some(Number(50.0)), Hidden, family = SettingFamily::Links);
+    SLOT_WIDTH = ("slotWidth", "slot_width_mm", "Centerline slot width", Mm, Positive, None, Standard, family = SettingFamily::Geometry);
+    SLOT_START_END = ("slotStartEnd", "slot_start_end", "Centerline start end shape", None, Choice(&["round", "square", "open"]), None, Standard, choices = options!("round" => "Round (cap center)", "square" => "Square wall", "open" => "Open to stock"), family = SettingFamily::Geometry);
+    SLOT_FINISH_END = ("slotFinishEnd", "slot_finish_end", "Centerline finish end shape", None, Choice(&["round", "square", "open"]), None, Standard, choices = options!("round" => "Round (cap center)", "square" => "Square wall", "open" => "Open to stock"), family = SettingFamily::Geometry);
+    SIDE = ("side", "side", "Cutter side", None, Choice(&["outside", "inside", "on"]), None, Essential, choices = options!("outside" => "Outside / right of open guide", "inside" => "Inside / left of open guide", "on" => "On the guide"), family = SettingFamily::Geometry);
     TRACE_DEPTH_FROM = ("depthFrom", "depth_from", "Depth from", None, Choice(&["edge", "stock_top"]), Some(Text("edge")), Essential, choices = options!("edge" => "Picked edge", "stock_top" => "Stock top"), family = SettingFamily::Heights);
     TRACE_DEPTH = ("traceDepth", "trace_depth_mm", "Depth", Mm, NonNegative, None, Essential, family = SettingFamily::Heights);
     ROTARY_EXTENT = ("rotaryExtent", "rotary_extent", "Extent", None, Choice(&["picked", "full_turn"]), Some(Text("picked")), Essential, choices = options!("picked" => "Picked faces", "full_turn" => "Full turn"));
@@ -240,7 +244,6 @@ settings! {
     COOLANT = ("coolant", "", "Coolant", None, ValueKind::Text, Some(Text("job")), Standard, maps = false, server_validates = false, choices = options!(
         "job" => "Job setting", "auto" => "Auto", "flood" => "Flood (M8)", "mist" => "Mist (M7)", "air" => "Air blast (M7)", "off" => "Off",
     ), family = SettingFamily::Coolant);
-    SIDE = ("side", "", "Side", None, ValueKind::Text, Some(Text("outside")), Essential, maps = false, server_validates = false, choices = options!("outside" => "Outside", "inside" => "Inside", "on" => "On"));
     FINISH_STEPDOWN_MODE = ("finishStepdownMode", "", "Finish stepdown", None, ValueKind::Text, Some(Text("full")), Standard, maps = false, server_validates = false, choices = options!("full" => "Full depth", "value" => "Value"));
     ENTRY = ("entry", "", "Entry", None, ValueKind::Text, Some(Text("helix")), Standard, maps = false, server_validates = false, choices = options!("helix" => "Helix", "ramp" => "Ramp", "plunge" => "Plunge"), family = SettingFamily::Leads);
     REST_FROM = ("restFrom", "", "Rest from", None, ValueKind::Text, None, Standard, maps = false, server_validates = false, family = SettingFamily::Rest);
@@ -341,7 +344,6 @@ const fn same_key(left: &[u8], right: &[u8]) -> bool {
 
 // Adapter fields and legacy spellings outside the catalog and client mappings.
 settings! {
-    CONTOUR_SIDE = ("side", "side", "Side", None, Choice(&["outside", "inside", "on"]), None, Hidden);
     CONTOUR_FINISH_PASSES = ("finishPasses", "finish_passes", "Finish passes", Passes, Whole { allows_zero: true }, None, Hidden);
     CONTOUR_FINISH_STEPDOWN_MODE = ("finishStepdownMode", "finish_stepdown_mode", "Finish stepdown mode", None, ValueKind::Text, None, Hidden);
     FINISH_STEPOVER = ("finish_stepover_mm", "finish_stepover_mm", "Finish stepover", Mm, Positive, None, Hidden);

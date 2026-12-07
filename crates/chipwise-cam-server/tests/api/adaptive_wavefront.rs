@@ -35,7 +35,9 @@ async fn adaptive_wavefront_is_the_one_roughing_toolpath() {
 
 #[tokio::test]
 async fn default_roughing_is_adaptive_wavefront_and_posts() {
-    let job = Job::sample("mold").await;
+    // The bracket: its default job plans in a fraction of the mold's time,
+    // most of which is finishing this test does not look at.
+    let job = Job::sample("bracket").await;
     let plan = job.plan(1).await;
     let rough = roughing(&plan);
     assert_eq!(rough["kind"], adaptive::KIND, "{rough}");
@@ -74,7 +76,7 @@ async fn default_roughing_is_adaptive_wavefront_and_posts() {
 
 #[tokio::test]
 async fn an_old_3d_roughing_pocket_job_loads_plans_and_posts_as_adaptive_wavefront() {
-    let job = Job::sample("mold").await;
+    let job = Job::sample("bracket").await;
     let initial = job.plan(1).await;
     let id = roughing(&initial)["id"].as_str().unwrap().to_owned();
     // A job saved by an earlier build: 3D roughing with its pocket strategy.

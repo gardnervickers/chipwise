@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Finish half a shelf · Chipwise design study</title>
+<style>
+* {box-sizing:border-box}
+body {margin:0;background:#f3f1e9;color:#182722;font:16px/1.5 system-ui,sans-serif}
+main {max-width:1040px;margin:auto;padding:clamp(16px,4vw,48px)}
+a {color:#29624e}
+h1 {font-size:clamp(26px,5vw,43px);line-height:1.05;margin:.55em 0 .25em}
+p {max-width:75ch}
+.panel {display:grid;grid-template-columns:minmax(0,2fr) minmax(240px,1fr);background:white;border:1px solid #b4c1b9;border-radius:12px;overflow:hidden}
+figure {margin:0;background:#e7ebe5;padding:12px;align-self:stretch;display:grid;align-content:center}
+svg {width:100%;height:auto}
+form {padding:18px;display:grid;gap:15px}
+label {display:grid;gap:4px;font-weight:600}
+input,select {width:100%;accent-color:#17624e;font:inherit}
+output {font-variant-numeric:tabular-nums}
+small {font-weight:normal}
+figcaption {font-size:14px}
+@media(max-width:720px){.panel{grid-template-columns:1fr}}
+</style>
+<main>
+<a href="index.html">← Geometry picker examples</a>
+<h1>Finish half a shelf</h1>
+<p>The shelf has no edge at its midpoint. Try a limit halfway between the two end faces, then compare it with a plane measured from the left face. Widen the shelf to see which limit follows the edit.</p>
+<div class="panel"><figure>
+<svg viewBox="0 0 440 230" role="img" aria-labelledby="drawing-title drawing-desc">
+<title id="drawing-title">Plan view of a shelf with a protected boss</title>
+<desc id="drawing-desc">The selected portion is shaded green. The dashed line shows the limit and the circle shows a six millimeter cutter at its furthest allowed position.</desc>
+<defs><pattern id="hatch" width="6" height="6" patternUnits="userSpaceOnUse"><path d="M0 6L6 0" stroke="#a76441" stroke-width="1"/></pattern></defs>
+<g transform="translate(25 40)">
+<rect id="shelf" height="144" fill="#c7cfc7" stroke="#283e36" stroke-width="2"/>
+<rect id="selected" height="144" fill="#a2d7c7"/>
+<circle cx="40" cy="72" r="19" fill="#fae9ce" stroke="#8c4c2a"/><circle cx="40" cy="72" r="19" fill="url(#hatch)"/>
+<path id="end" stroke="#263c34" stroke-width="2" fill="none"/>
+<path id="limit" stroke="#135d4d" stroke-width="3" stroke-dasharray="5 4"/>
+<circle id="cutter" cy="37" r="9" fill="#fff" stroke="#22453c" stroke-width="2"/><circle id="axis" cy="37" r="2" fill="#22453c"/>
+<text x="0" y="-10" font-size="14">Left face</text><text id="right" y="165" text-anchor="end" font-size="14">Right face</text>
+</g></svg>
+<figcaption>Green shows the requested cut area. Hatching marks a raised boss. The dashed line is the constructed limit. The white disc shows the cutter at the limit.</figcaption>
+</figure><form>
+<label>Limit from<select id="reference"><option value="mid">Midplane between end faces</option><option value="left">Left end face</option></select></label>
+<label>Offset toward right face <output id="offset-value"></output><input id="offset" type="range" min="-12" max="60" value="0" step="1"></label>
+<label>Shelf width <output id="width-value"></output><input id="width" type="range" min="60" max="120" value="80" step="2"></label>
+<label>Cutter at limit<select id="mode"><option value="inside">Whole cutter inside</option><option value="center">Center inside</option></select></label>
+</form></div>
+<p role="status" id="result"></p>
+<small>Design example · Planar geometry with a vertical Ø6 mm flat end mill. The disc illustrates the selected limit on one straight pass. No machining moves are generated.</small>
+</main>
+<script>
+const get = id => document.getElementById(id);
+const reference = get('reference'), offset = get('offset'), width = get('width'), mode = get('mode');
+function draw() {
+  const w = Number(width.value), d = Number(offset.value);
+  const limit = (reference.value === 'mid' ? w / 2 : 0) + d;
+  const end = Math.max(0,Math.min(w,limit));
+  const center = mode.value === 'inside' ? end - 3 : end;
+  get('shelf').setAttribute('width',w*3);
+  get('selected').setAttribute('width',end*3);
+  get('end').setAttribute('d','M0 0H'+w*3+'V144H0Z');
+  get('limit').setAttribute('d','M'+limit*3+' -4v152');
+  get('right').setAttribute('x',w*3);
+  get('offset-value').textContent = d+' mm';
+  get('width-value').textContent = w+' mm';
+  const valid = limit > 0 && limit <= w && (mode.value === 'center' || end >= 6);
+  for (const id of ['axis','cutter']) {
+    get(id).setAttribute('cx',center*3);
+    get(id).style.display = valid ? '' : 'none';
+  }
+  const detail = limit <= 0 ? 'The selected half-plane leaves no shelf area.' :
+    limit > w ? 'The limit is beyond the right face. The whole shelf lies within it.' :
+    !valid ? 'The remaining strip is too narrow for the whole cutter.' :
+    'At the illustrated straight edge the cutter center reaches X '+center+' mm and the flutes reach X '+(center+3)+' mm.';
+  get('result').textContent = 'Limit at X '+limit+' mm from the left face. '+detail;
+}
+document.querySelector('form').addEventListener('input',draw);
+reference.addEventListener('change',() => {
+  offset.value = reference.value === 'left' ? Number(width.value)/2 : 0;
+  draw();
+});
+draw();
+</script>
+</html>

@@ -4,8 +4,9 @@
 import { $, clock, get, h, num, sentence, template } from '../format.js';
 import { readField, renderFields, shownFields, stateOf, widgetOf } from './fields.js';
 import { feedTable, inFeedTable, readFeed } from './feedtable.js';
-import { compound, partsOf } from './compound.js';
+import { compound, partsOf, targetRectangle } from './compound.js';
 import { itemsHtml } from './items.js';
+import { chainsFor, chainSources, hasChainSource } from '../contracts/chains.js';
 import { kindChoice } from '../contracts/proposals.js';
 import { machineNeed } from './adder.js';
 import { depthLine } from './planes.js';
@@ -26,6 +27,9 @@ export class Inspector {
     this.fields = new Map();
     this.drafts = new Map();
     this.body.addEventListener('change', (e) => {
+      if (e.target.dataset.chainExtension) return this.onAction(this.target, 'chain-extension', {key:e.target.dataset.chainExtension,value:e.target.value});
+      if (e.target.hasAttribute('data-chain-source') && e.target.value) return this.onAction(this.target, 'chain-link', {value:e.target.value});
+      if (e.target.hasAttribute('data-chain-closure')) return this.onAction(this.target, 'chain-closure', {value:e.target.value});
       if (e.target.dataset.part != null) return this.compound(e.target.closest('[data-compound]'));
       if (e.target.dataset.method != null && this.target?.type === 'toolpath') return this.onAction(this.target, 'change-kind', {kind:e.target.value});
       if (e.target.dataset.angle && this.target) return this.onAction(this.target, 'direction-angle', {axis:e.target.dataset.angle, value:e.target.value});
@@ -54,7 +58,7 @@ export class Inspector {
       const b = e.target.closest('button');
       // A pick list takes the next clicks on the part.
       const list = e.target.closest('[data-picklist]');
-      if (list && this.target && (!b || !Object.keys(b.dataset).length)) {
+      if (list && this.target && !e.target.closest('input,select,summary,details') && (!b || !Object.keys(b.dataset).length)) {
         this.onAction(this.target, 'live-field', {key:list.dataset.picklist});
         return;
       }
@@ -79,7 +83,7 @@ export class Inspector {
     const state = stateOf(this.target.op.params?.[key]);
     const parts = {...partsOf(container), ...(op ? {__op:op} : {})};
     const {op: target} = this.target;
-    const result = control.read(parts, state, {bounds:this.bounds, kind:this.ctx.manifest.kind(target.kind), readouts:target.readouts});
+    const result = control.read(parts, state, {bounds:this.bounds, ...this.rectContext, kind:this.ctx.manifest.kind(target.kind), readouts:target.readouts});
     const id = `${this.target.id}:${key}`;
     if (result.draft) {
       this.drafts.set(id, {parts:result.draft, error:result.error});
@@ -198,7 +202,7 @@ export class Inspector {
     const scroll = this.body.scrollTop;
     const open = [...this.body.querySelectorAll('details[open]')].map((d) => d.dataset.id);
     this.body.innerHTML = html;
-    for (const id of open) this.body.querySelector(`details[data-id="${id}"]`)?.setAttribute('open','');
+    for (const id of open) this.body.querySelector(`details[data-id="${CSS.escape(id)}"]`)?.setAttribute('open','');
     this.body.scrollTop = scroll;
     if (focused) this.body.querySelector(`[data-field="${focused}"]`)?.focus({preventScroll:true});
   }
@@ -216,11 +220,13 @@ export class Inspector {
     const values = {...op.params, toolId:{value:op.toolId, source:op.toolSource === 'override' ? 'override' : op.toolSource}};
     const bounds = job.setups?.find((s) => s.ops?.some((o) => o.id === op.id))?.partBounds;
     this.bounds = bounds;
+    this.rectContext = {targetBox:!op.orientation && targetRectangle(features,op.targets,op.resolvedTargets,ctx.geo),
+      diameter:(job.toolLibrary ?? []).find(tool => tool.id === op.toolId)?.diameter};
     const widgets = {tool:(f, s, o) => toolPick(job, s, o)};
     for (const [name, control] of Object.entries(compound)) {
       widgets[name] = (f, s, o) => {
         const d = this.drafts.get(`${op.id}:${f.key}`);
-        return control.render(f, s, {...o, draft:d?.parts, error:d?.error, ctx:{bounds, live:ctx.live, liveSlot:ctx.liveSlot, readouts:op.readouts, kind}});
+        return control.render(f, s, {...o, draft:d?.parts, error:d?.error, ctx:{bounds, ...this.rectContext, live:ctx.live, liveSlot:ctx.liveSlot, readouts:op.readouts, kind}});
       };
     }
     const fctx = {scope:op.id, manifest, widgets, context:{kind:op.kind}, valuePick:ctx.valuePick?.op === op.id ? ctx.valuePick.key : null};
@@ -252,7 +258,8 @@ export class Inspector {
     const t = kind?.schema?.targets;
     // A refused toolpath that cuts nothing picked points to what it cuts.
     const pickable = Boolean(t?.featureKinds?.length || t?.faces?.length || t?.edges?.length);
-    const needs = !cuts && t && (t.minCount > 0 || t.picksTargetFaces || Boolean(op.refusal) && pickable);
+    const chains = chainsFor(op);
+    const needs = !cuts && !chains.length && t && (t.minCount > 0 || t.picksTargetFaces || Boolean(op.refusal) && pickable);
     const what = t?.faces?.length && !t?.featureKinds?.length ? 'faces' : t?.edges?.length && !t?.featureKinds?.length ? 'edges' : 'features';
     // Holes only: the other holes of the same size, or those at the same start height.
     const grow = !ctx.live && ctx.grow?.length ? `<div class="acts">${ctx.grow.map((g, i) => `<button class="btn quiet" data-action="grow" data-index="${i}">${h(g.text)}</button>`).join('')}</div>` : '';
@@ -262,13 +269,16 @@ export class Inspector {
     // A rectangle to stay inside gives way to a boundary where the kind has one.
     const yields = (f) => widgetOf(f) === 'containment' && hasBoundary;
     const lists = fields.filter((f) => f.editable && compound[widgetOf(f)]?.chips && !yields(f));
-    const empty = needs ? `<span class="empty warn">No ${what} picked</span>` : `<span class="empty">${cuts ? '' : 'Auto'}</span>`;
+    const empty = needs ? `<span class="empty warn">No ${what} picked</span>` : `<span class="empty">${cuts || chains.length ? '' : 'Auto'}</span>`;
     let targets = `<div class="sec cuts pick${ctx.live ? '' : ' live'}" data-picklist=""><span class="label">Cuts</span><div class="chips">${cuts || empty}</div>${grow}</div>`;
+    targets += chainEditor(t?.chainKinds, t?.chainClosures, op.targets, ctx.chainDraft, op.resolvedTargets, t?.chainKinds?.length ? chainSources(job, op, t.chainKinds) : [], t?.chainExtensions, op.id);
     for (const f of lists) {
       const control = compound[widgetOf(f)];
       const chips = control.chips(f, stateOf(op.params?.[f.key]), {editable:true, geo:ctx.geo});
+      const editor = control.editor ? '<details data-id="rect-limits"><summary>Setup XY limits</summary>'+
+        widgets[widgetOf(f)](f,stateOf(values[f.key]),{editable:true})+'</details>' : '';
       targets += `<div class="sec pick${ctx.live === f.key ? ' live' : ''}" data-picklist="${h(f.key)}"><span class="label">${h(control.title)}</span>
-        <div class="cmp" data-compound="${h(f.key)}"><div class="chips">${chips || '<span class="empty">None</span>'}</div></div></div>`;
+        <div class="cmp" data-compound="${h(f.key)}"><div class="chips">${chips || '<span class="empty">None</span>'}</div></div>${editor}</div>`;
     }
     // Where the plan stopped short of what the settings ask for, and why.
     const stops = op.readouts?.limitNotes ?? [];
@@ -286,7 +296,7 @@ export class Inspector {
     const changed = changedFrom(values);
     const tool = op.toolNumber != null ? `T${op.toolNumber} · ${op.toolDescription ?? ''}` : '';
     const cutCount = (op.targets?.features?.length ?? 0) + (op.targets?.faces?.length ?? 0) + (op.targets?.edges?.length ?? 0);
-    const cutLine = cutCount ? `${cutCount} ${cutCount === 1 ? what.replace(/s$/, '') : what}` : '';
+    const cutLine = [cutCount ? `${cutCount} ${cutCount === 1 ? what.replace(/s$/, '') : what}` : '', chains.length ? `${chains.length} chain${chains.length === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ');
     out += methodRow(manifest, job, kindChoice(manifest, op));
     groups.forEach((group, i) => {
       const {step, core, more} = group;
@@ -503,4 +513,66 @@ function cutChips(manifest, features, op, geo) {
   }
   return regionChips + [...seen].slice(0, 12).map(([name, ids]) =>
     `<span class="chip" data-ids="${h(ids.join(' '))}"><button data-feature="${h(ids[0])}">${h(name)}${ids.length > 1 ? ` ×${ids.length}` : ''}</button><button class="x" data-action="untarget" data-ids="${h(ids.join(' '))}" aria-label="Stop cutting ${h(name)}" title="Stop cutting ${h(name)}">×</button></span>`).join('');
+}
+
+// The server advertises exactly the chain forms an operation consumes.
+export function chainEditor(kinds, closures, targets, draft, resolvedTargets, sources = [], extensions = false, opId = '') {
+  const saved = chainsFor({targets, resolvedTargets});
+  if (!kinds?.length && !saved.length) return '';
+  const action = (cmd, label, extra = '') => '<button type="button" class="btn quiet" data-action="chain-' + cmd + '" ' + extra + '>' + h(label) + '</button>';
+  const describe = chain => (chain.closed ? 'Closed loop' : 'Open chain') + ' · ' + chain.edges.length + (chain.edges.length === 1 ? ' edge' : ' edges');
+  // An area loop bounds material; only a followed or open chain has a direction.
+  const directed = chain => !chain.closed || !closures?.length;
+  const rows = saved.map((chain, i) => {
+    const index = 'data-index="' + i + '"';
+    return '<div class="chain-saved"><span>' + h(describe(chain)) + (chain.reversed && directed(chain) ? ' · reversed' : '') + '</span><div class="acts">' +
+      action('show','Focus',index) + action('edit','Edit',index) + (directed(chain) ? action('reverse','Reverse',index) : '') +
+      (saved.length > 1 ? action('remove','Remove',index) : '') + '</div></div>';
+  });
+  const link = targets?.chainSource;
+  if (sources.length || link) {
+    const known = sources.some(source => source.id === link);
+    const options = sources.map(source => '<option value="'+h(source.id)+'"'+(source.id === link ? ' selected' : '')+'>'+h(source.label)+'</option>');
+    if (link && !known) options.push('<option selected value="'+h(link)+'">Unresolved source · '+h(link)+'</option>');
+    rows.unshift('<label>Use chains from <select data-chain-source><option value="">Select a toolpath…</option>'+options.join('')+'</select></label>');
+    if (link && saved.length) rows.push(action('detach','Make local copy'));
+  }
+  if (!link && saved.length && hasChainSource(targets) && targets.chains?.length) rows.push(action('feature','Use feature geometry'));
+  if (link || saved.length) rows.push(action('clear','Reset to automatic'));
+  if (saved.some(c => !c.closed) && closures?.length) {
+    const labels = {tangent:'Extend tangent', closest:'Closest stock edge', parallel:'Parallel extension'};
+    rows.push('<label>Open chain closure <select data-chain-closure>' + closures.map(key =>
+      '<option value="'+ h(key) +'"' + ((targets.openClosure ?? closures[0]) === key ? ' selected' : '') + '>' + h(labels[key] ?? key) + '</option>').join('')+'</select></label>');
+  }
+  if (!draft) {
+    if (kinds?.length) rows.push('<div class="acts">'+action('start','Pick a chain')+'</div>');
+  } else if (draft.paused) {
+    rows.push('<div class="acts">'+action('resume','Resume chain edit')+action('cancel','Discard draft')+'</div>');
+  } else {
+    const modes = [['manual','Edges'],['loop','Face loop'],['range','Edge range']].filter(([mode]) => mode !== 'loop' || kinds?.includes('closed'));
+    const modesHtml = modes.map(([key,label]) => action('pick-style',label,'data-value="'+key+'" aria-pressed="'+(draft.mode === key)+'"')).join('');
+    const path = draft.path;
+    const valid = path && !draft.saving && !draft.invalid && kinds?.includes(path.closed ? 'closed' : 'open');
+    rows.push('<div class="acts chain-modes">'+modesHtml+'</div>');
+    if (draft.message) rows.push('<p class="note'+(draft.invalid ? ' warn' : '')+'" role="status">'+h(draft.message)+'</p>');
+    if (path) rows.push('<div class="chain-draft">'+h(describe(path))+'</div>');
+    if (extensions && path && !path.closed) {
+      rows.push('<div class="fields">' + [['startExtension','Start extension'],['endExtension','End extension']].map(([key,label]) =>
+        '<label>'+label+' (mm)<input type="number" min="0" step="any" data-chain-extension="'+key+'" value="'+h(path[key] ?? 0)+'"></label>').join('')+'</div>');
+    }
+    if (draft.ranges?.length > 1) rows.push(action('arc','Use other arc'));
+    if (path && !kinds?.includes(path.closed ? 'closed' : 'open')) rows.push('<p class="note warn">'+h(path.closed ? 'Needs an open chain' : 'Needs a closed loop')+'</p>');
+    rows.push('<div class="acts">'+action('apply', draft.index == null ? 'Add chain' : 'Save chain',valid ? '' : 'disabled')+action('cancel','Cancel')+'</div>');
+  }
+  const controls = '<fieldset class="chain-controls"'+(draft?.saving ? ' disabled' : '')+'>'+rows.join('')+'</fieldset>';
+  const fromFeature = saved.length && !link && !targets?.chains?.length && !targets?.edges?.length && hasChainSource(targets);
+  if (fromFeature) {
+    const loops = saved.filter(chain => chain.closed).length;
+    const open = saved.length - loops;
+    const counts = [loops && (loops === 1 ? '1 loop' : loops + ' loops'),
+      open && (open === 1 ? '1 open chain' : open + ' open chains')].filter(Boolean);
+    return '<details class="sec chain-editor" data-id="chains-'+h(opId)+'"'+(draft ? ' open' : '')+'>'+
+      '<summary>Edge chains · '+counts.join(', ')+'</summary>'+controls+'</details>';
+  }
+  return '<section class="sec chain-editor"><span class="label">Edge chains</span>'+controls+'</section>';
 }
