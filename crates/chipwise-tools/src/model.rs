@@ -247,6 +247,10 @@ pub struct Geometry {
     pub min_pitch: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_pitch: Option<f64>,
+    /// A tap's tip travel past the last full thread, in length units.
+    /// Plug taps have a longer lead than bottoming taps.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lead: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thread_size: Option<String>,
     /// The circle-segment parameters for a barrel end mill.

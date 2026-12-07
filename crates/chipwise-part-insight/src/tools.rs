@@ -22,6 +22,7 @@ pub enum ToolType {
     #[serde(alias = "face_mill")]
     Face,
     ThreadMill,
+    Reamer,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

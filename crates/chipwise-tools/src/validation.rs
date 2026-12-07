@@ -246,6 +246,7 @@ fn validate_tool(tool: &Tool) -> Vec<Issue> {
             "Maximum thread pitch",
             geometry.max_pitch,
         ),
+        ("geometry.lead", "Tap lead", geometry.lead),
         ("stickout", "Stickout", tool.stickout),
         ("gauge_length", "Assembly gauge length", tool.gauge_length),
     ] {
