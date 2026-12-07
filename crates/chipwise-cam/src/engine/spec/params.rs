@@ -180,6 +180,12 @@ pub const PITCH: Param<f64> = Param::new(&settings::PITCH);
 pub const DEPTH_Z: Param<f64> = Param::new(&settings::DEPTH_Z);
 pub const PILOT_DIAMETER: Param<f64> = Param::new(&settings::PILOT_DIAMETER);
 
+pub const TRACE_DEPTH_FROM: Param<str> = Param::new(&settings::TRACE_DEPTH_FROM);
+pub const TRACE_DEPTH: Param<f64> = Param::new(&settings::TRACE_DEPTH);
+pub const FACE_SKIM: Param<f64> = Param::new(&settings::FACE_SKIM);
+pub const FACE_SKIM_FEED: Param<f64> = Param::new(&settings::FACE_SKIM_FEED);
+pub const FACE_RUN_PAST: Param<f64> = Param::new(&settings::FACE_RUN_PAST);
+pub const FACE_OVERLAP: Param<f64> = Param::new(&settings::FACE_OVERLAP);
 pub const BOUNDARY_CLEANUP: Param<bool> = Param::new(&settings::BOUNDARY_CLEANUP);
 pub const CUT_OVER_HOLES: Param<f64> = Param::new(&settings::CUT_OVER_HOLES);
 pub const FLOOR_SKIN: Param<f64> = Param::new(&settings::FLOOR_SKIN);

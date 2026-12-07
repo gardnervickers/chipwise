@@ -799,3 +799,50 @@ fn chamfer_parameter_errors() {
         ],
     );
 }
+
+#[test]
+fn a_pinned_tip_offset_is_never_replaced() {
+    let part = analyse_step(BRACKET).unwrap();
+    let job = AppPlanner::default()
+        .plan_preview_with_registry(&part, Job::default(), NextRegistry::production())
+        .unwrap()
+        .job;
+    let id = job
+        .operations
+        .iter()
+        .find(|op| op.kind == crate::engine::spec::targets::EDGE_CHAMFER)
+        .expect("default chamfer")
+        .id
+        .clone();
+    // The deepest cut each pinned offset makes, if it cuts at all.
+    let plan = |offset: f64| {
+        let mut job = job.clone();
+        let op = job.operations.iter_mut().find(|op| op.id == id).unwrap();
+        op.overrides.insert("tip_offset_mm".into(), json!(offset));
+        let planned = AppPlanner::default()
+            .plan_preview_with_registry(&part, job, NextRegistry::production())
+            .unwrap();
+        let path = NextRegistry::production()
+            .plan_operation(&planned, &id)
+            .ok()?;
+        let deepest = path
+            .spans
+            .iter()
+            .filter_map(|span| match span {
+                chipwise_toolpath::Span::ConstantAxis { moves, .. } => Some(moves),
+                _ => None,
+            })
+            .flatten()
+            .filter(|motion| motion.kind == MoveKind::Cut)
+            .map(|motion| motion.curve.start().z.min(motion.curve.end().z))
+            .fold(f64::INFINITY, f64::min);
+        deepest.is_finite().then_some(deepest)
+    };
+    let tip = plan(0.0).expect("the tip cuts the default chamfer");
+    let low = plan(0.5).expect("a 0.5 mm offset fits the cutter");
+    // The contact moves down the cone by the pinned offset.
+    assert!((tip - low - 0.5).abs() < 0.05, "tip {tip}, pinned {low}");
+    // An offset past the cutter's usable band is reported, not swapped for
+    // a cut at the tip.
+    assert_ne!(plan(40.0), Some(tip));
+}

@@ -119,6 +119,12 @@ settings! {
     STRATEGY = ("strategy", "strategy", "Strategy", None, Choice(&["adaptive", "adaptive_experimental", "adaptive_classic", "pocket", "offset", "zigzag", "raster", "automatic", "rest"]), None, Hidden, choice_error = Some("Choose a supported strategy."), choices = options!("adaptive" => "Adaptive", "adaptive_experimental" => "Adaptive", "adaptive_classic" => "Adaptive", "pocket" => "Pocket", "offset" => "Offset", "zigzag" => "Zig-zag", "raster" => "Raster", "automatic" => "Automatic", "rest" => "Rest"));
     CHIP_CLEARANCE = ("chipClearance", "chip_clearance", "Clear chips in deep closed cavities", None, ValueKind::Bool("Choose whether to retract for chip clearance."), Some(Bool(true)), Hidden, family = SettingFamily::Links, visible_when = Some(CHIP_CLEARANCE_VISIBLE));
     CUT_OVER_HOLES = ("cutOverHoles", "cut_over_holes_mm", "Cut over holes up to", Mm, NonNegative, Some(Number(50.0)), Hidden, family = SettingFamily::Links);
+    TRACE_DEPTH_FROM = ("depthFrom", "depth_from", "Depth from", None, Choice(&["edge", "stock_top"]), Some(Text("edge")), Essential, choices = options!("edge" => "Picked edge", "stock_top" => "Stock top"), family = SettingFamily::Heights);
+    TRACE_DEPTH = ("traceDepth", "trace_depth_mm", "Depth", Mm, NonNegative, None, Essential, family = SettingFamily::Heights);
+    FACE_SKIM = ("finishSkim", "finish_skim_mm", "Final skim", Mm, NonNegative, None, Advanced);
+    FACE_SKIM_FEED = ("finishSkimFeed", "finish_skim_feed_mm_min", "Final skim feed", MmPerMin, Positive, None, Advanced, family = SettingFamily::Feeds, visible_when = Some(VisibleWhen::Truthy { key: "finishSkim" }));
+    FACE_RUN_PAST = ("runPast", "run_past_mm", "Run past stock", Mm, NonNegative, None, Advanced, family = SettingFamily::Links);
+    FACE_OVERLAP = ("edgeOverlap", "edge_overlap_mm", "Overlap past edge", Mm, NonNegative, None, Advanced, family = SettingFamily::Links);
     BOUNDARY_CLEANUP = ("boundaryCleanup", "boundary_cleanup", "Boundary cleanup pass", None, ValueKind::Bool("Choose whether to include a boundary cleanup pass."), Some(Bool(false)), Hidden, visible_when = Some(BOUNDARY_CLEANUP_VISIBLE));
 
     // Compound panel values are opaque in this scalar metadata.

@@ -191,9 +191,9 @@ const TABLE: &[(&str, PickerInfo)] = &[
         info(
             Stage::FlatFinishing,
             "groove",
-            "Slots as wide as the tool, one pass down the middle.",
-            "Keyways and narrow slots",
-            Some("Slots wider than the tool: use Adaptive pocket"),
+            "Straight slots cut to width, widened in passes when the tool is narrower.",
+            "Keyways and straight slots",
+            None,
             "slot keyway groove",
         ),
     ),
@@ -374,6 +374,17 @@ const TABLE: &[(&str, PickerInfo)] = &[
             "Sharp edges and lead-in chamfers",
             None,
             "chamfer deburr edge break bevel",
+        ),
+    ),
+    (
+        "trace",
+        info(
+            Stage::EdgeBreaking,
+            "stroke",
+            "Runs the tool tip along picked edges at a set depth.",
+            "Engraved lines and marks",
+            None,
+            "trace engrave follow line mark",
         ),
     ),
     (

@@ -604,3 +604,143 @@ fn facing_parameter_errors() {
         ],
     );
 }
+
+/// Plans the cube's top facing with `overrides` and returns its cutting moves.
+fn facing_cuts(overrides: &[(&str, Value)]) -> (Vec<chipwise_toolpath::Move>, f64) {
+    let part = analyse_step(SAMPLE).unwrap();
+    let mut planner = Planner::default();
+    let mut job = planner
+        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+        .unwrap()
+        .job;
+    let op = job
+        .operations
+        .iter_mut()
+        .find(|op| op.kind == crate::engine::spec::targets::FACING)
+        .unwrap();
+    let id = op.id.clone();
+    for (key, value) in overrides {
+        op.overrides.insert((*key).into(), value.clone());
+    }
+    let planned = planner.plan_preview(&part, job).unwrap();
+    let floor = planned
+        .job
+        .operations
+        .iter()
+        .find(|op| op.id == id)
+        .and_then(|op| op.params["floor_z_mm"]["value"].as_f64())
+        .unwrap();
+    let path = NextRegistry::production()
+        .plan_operation(&planned, &id)
+        .unwrap_or_else(|error| panic!("{overrides:?}: {error}"));
+    let cuts = cut_moves(path)
+        .map(|(_, movement)| movement.clone())
+        .collect();
+    (cuts, floor)
+}
+
+fn levels(cuts: &[chipwise_toolpath::Move]) -> Vec<f64> {
+    let mut levels: Vec<f64> = Vec::new();
+    for movement in cuts {
+        let z = movement.curve.end().z;
+        if (movement.curve.start().z - z).abs() < 1e-9
+            && !levels.iter().any(|level| (level - z).abs() < 1e-6)
+        {
+            levels.push(z);
+        }
+    }
+    levels
+}
+
+fn feed(movement: &chipwise_toolpath::Move) -> f64 {
+    match movement.feed {
+        chipwise_toolpath::Feed::PerMinute(feed) => feed,
+        ref other => panic!("unexpected feed {other:?}"),
+    }
+}
+
+#[test]
+fn final_skim_adds_a_level_at_its_own_feed_without_moving_the_floor() {
+    let (plain, floor) = facing_cuts(&[]);
+    let (skimmed, skim_floor) = facing_cuts(&[
+        ("finish_skim_mm", json!(0.3)),
+        ("finish_skim_feed_mm_min", json!(321.0)),
+    ]);
+    assert_eq!(floor, skim_floor);
+    let (plain_levels, skim_levels) = (levels(&plain), levels(&skimmed));
+    // Toolpaths are in the part frame; the floor setting is in the setup's.
+    let bottom = *plain_levels.last().unwrap();
+    assert!((skim_levels.last().unwrap() - bottom).abs() < 1e-6);
+    // The level above the floor is left 0.3 mm high for the skim.
+    let rough = skim_levels[skim_levels.len() - 2];
+    assert!((rough - (bottom + 0.3)).abs() < 1e-6, "{skim_levels:?}");
+    for movement in &skimmed {
+        let at_floor = (movement.curve.end().z - bottom).abs() < 1e-6
+            && (movement.curve.start().z - bottom).abs() < 1e-6;
+        if at_floor {
+            assert_eq!(feed(movement), 321.0);
+        } else {
+            assert_ne!(feed(movement), 321.0);
+        }
+    }
+    assert!(plain.iter().all(|movement| feed(movement) != 321.0));
+    // A zero skim is the same as none.
+    let (zero, _) = facing_cuts(&[("finish_skim_mm", json!(0.0))]);
+    assert_eq!(zero, plain);
+}
+
+#[test]
+fn extensions_change_the_swept_area_without_moving_the_floor() {
+    let footprint = |cuts: &[chipwise_toolpath::Move]| {
+        let mut low = [f64::INFINITY; 2];
+        let mut high = [f64::NEG_INFINITY; 2];
+        for movement in cuts {
+            for point in [movement.curve.start(), movement.curve.end()] {
+                for axis in 0..2 {
+                    low[axis] = low[axis].min(point[axis]);
+                    high[axis] = high[axis].max(point[axis]);
+                }
+            }
+        }
+        [high[0] - low[0], high[1] - low[1]]
+    };
+    let (plain, floor) = facing_cuts(&[("pass_angle_deg", json!(0.0))]);
+    let (past, past_floor) =
+        facing_cuts(&[("pass_angle_deg", json!(0.0)), ("run_past_mm", json!(8.0))]);
+    let (overlap, overlap_floor) = facing_cuts(&[
+        ("pass_angle_deg", json!(0.0)),
+        ("edge_overlap_mm", json!(9.0)),
+    ]);
+    assert_eq!(floor, past_floor);
+    assert_eq!(floor, overlap_floor);
+    let (plain, past, overlap) = (footprint(&plain), footprint(&past), footprint(&overlap));
+    // Rows run along X: running past the stock lengthens them, overlap
+    // reaches further across.
+    assert!(past[0] > plain[0] + 1.0, "{plain:?} -> {past:?}");
+    assert!((past[1] - plain[1]).abs() < 1e-6, "{plain:?} -> {past:?}");
+    assert!(overlap[1] > plain[1] + 1.0, "{plain:?} -> {overlap:?}");
+}
+
+#[test]
+fn a_skim_deeper_than_the_stepdown_is_refused() {
+    let part = analyse_step(SAMPLE).unwrap();
+    let mut planner = Planner::default();
+    let mut job = planner
+        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+        .unwrap()
+        .job;
+    let op = job
+        .operations
+        .iter_mut()
+        .find(|op| op.kind == crate::engine::spec::targets::FACING)
+        .unwrap();
+    let id = op.id.clone();
+    op.overrides.insert("stepdown_mm".into(), json!(1.0));
+    op.overrides.insert("finish_skim_mm".into(), json!(1.5));
+    let planned = planner.plan_preview(&part, job).unwrap();
+    let error = NextRegistry::production()
+        .plan_operation(&planned, &id)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("no deeper than the stepdown"), "{error}");
+}

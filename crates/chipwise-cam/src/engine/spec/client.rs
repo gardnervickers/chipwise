@@ -53,8 +53,13 @@ pub(super) const FACING_FIELDS: &[&Setting] = &[
     &PASS_ANGLE,
     &LINKING,
     &CUT_DIRECTION,
+    &FACE_SKIM,
+    &FACE_SKIM_FEED,
+    &FACE_RUN_PAST,
+    &FACE_OVERLAP,
     &TOOL,
 ];
+pub(super) const TRACE_FIELDS: &[&Setting] = &[&TRACE_DEPTH_FROM, &TRACE_DEPTH, &STEPDOWN, &TOOL];
 // Adaptive Wavefront's settings. Its strategy is fixed, and it reads no ramp
 // angle, entry or rest source, so those are not offered.
 pub(super) const ROUGHING_FIELDS: &[&Setting] = &[

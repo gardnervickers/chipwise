@@ -194,6 +194,7 @@ impl NextPlanner for Planner {
                 .with_start_near(start, tolerance)
                 .map_err(|error| invalid(error.to_string()))?;
         }
+        release_order(&mut boundaries);
         let ordering = if boundaries
             .iter()
             .any(|boundary| boundary.side == Side::Outside)
@@ -513,6 +514,33 @@ fn count(param: &Param<f64>, value: Option<&Value>, label: &str) -> Result<usize
         }
         Ok(n as usize)
     })
+}
+
+/// Cut loops nested inside others first, so an interior cut-out is made
+/// while the surrounding material still holds the part and the exterior
+/// release comes last. Loops at the same nesting keep their order.
+fn release_order(boundaries: &mut [Boundary]) {
+    let depth = |boundary: &Boundary, all: &[Boundary]| {
+        let at = boundary.contour.point_at(0.0);
+        all.iter()
+            .filter(|other| {
+                !std::ptr::eq(*other, boundary)
+                    && other.contour.is_closed()
+                    && other.contour.winding_number(at) != 0
+            })
+            .count()
+    };
+    let depths: Vec<_> = boundaries
+        .iter()
+        .map(|boundary| depth(boundary, boundaries))
+        .collect();
+    let mut order: Vec<_> = (0..boundaries.len()).collect();
+    order.sort_by_key(|&index| std::cmp::Reverse(depths[index]));
+    let sorted: Vec<_> = order
+        .iter()
+        .map(|&index| boundaries[index].clone())
+        .collect();
+    boundaries.clone_from_slice(&sorted);
 }
 
 fn boundaries(target: &Value, side: &Value, tolerance: f64) -> Result<Vec<Boundary>, String> {

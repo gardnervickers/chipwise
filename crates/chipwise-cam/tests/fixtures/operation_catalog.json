@@ -18,6 +18,10 @@
       "pass_angle_deg",
       "linking",
       "cut_direction",
+      "finish_skim_mm",
+      "finish_skim_feed_mm_min",
+      "run_past_mm",
+      "edge_overlap_mm",
       "clearance_z_mm",
       "heights"
     ]
@@ -483,6 +487,21 @@
       "avoid",
       "height",
       "offset_passes"
+    ]
+  },
+  {
+    "id": "trace",
+    "display_name": "Trace",
+    "editable_params": [
+      "spindle_rpm",
+      "feed_mm_min",
+      "stickout_mm",
+      "tool",
+      "plunge_mm_min",
+      "floor_z_mm",
+      "stepdown_mm",
+      "depth_from",
+      "trace_depth_mm"
     ]
   },
   {

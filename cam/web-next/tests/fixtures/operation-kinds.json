@@ -19,6 +19,10 @@
       "passAngle",
       "linking",
       "cutDirection",
+      "finishSkim",
+      "finishSkimFeed",
+      "runPast",
+      "edgeOverlap",
       "clearance",
       "heights"
     ],
@@ -327,6 +331,62 @@
           "tier": "standard",
           "editable": true,
           "family": "cut"
+        },
+        {
+          "key": "finishSkim",
+          "native": "finish_skim_mm",
+          "label": "Final skim",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": null,
+          "tier": "advanced",
+          "editable": true,
+          "family": "cut"
+        },
+        {
+          "key": "finishSkimFeed",
+          "native": "finish_skim_feed_mm_min",
+          "label": "Final skim feed",
+          "unit": "mm/min",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": null,
+          "tier": "advanced",
+          "editable": true,
+          "family": "feeds",
+          "visibleWhen": {
+            "key": "finishSkim",
+            "truthy": true
+          }
+        },
+        {
+          "key": "runPast",
+          "native": "run_past_mm",
+          "label": "Run past stock",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": null,
+          "tier": "advanced",
+          "editable": true,
+          "family": "links"
+        },
+        {
+          "key": "edgeOverlap",
+          "native": "edge_overlap_mm",
+          "label": "Overlap past edge",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": null,
+          "tier": "advanced",
+          "editable": true,
+          "family": "links"
         },
         {
           "key": "toolId",
@@ -16022,6 +16082,540 @@
           }
         ],
         "retraction": true,
+        "drillTipThroughBottom": false
+      }
+    }
+  },
+  {
+    "id": "trace",
+    "name": "Trace",
+    "nativeKind": "trace",
+    "editableParams": [
+      "rpm",
+      "feed",
+      "stickout",
+      "toolId",
+      "plunge",
+      "floorZ",
+      "stepdown",
+      "depthFrom",
+      "traceDepth"
+    ],
+    "schema": {
+      "fields": [
+        {
+          "key": "rpm",
+          "native": "spindle_rpm",
+          "label": "Spindle",
+          "unit": "rpm",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "feeds"
+        },
+        {
+          "key": "feed",
+          "native": "feed_mm_min",
+          "label": "Feed",
+          "unit": "mm/min",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "feeds"
+        },
+        {
+          "key": "plunge",
+          "native": "plunge_mm_min",
+          "label": "Plunge / ramp",
+          "unit": "mm/min",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "feeds"
+        },
+        {
+          "key": "stickout",
+          "native": "stickout_mm",
+          "label": "Stickout",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "tool"
+        },
+        {
+          "key": "clearance",
+          "native": "clearance_z_mm",
+          "label": "Clearance Z",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "Signed",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": false,
+          "family": "heights"
+        },
+        {
+          "key": "retract",
+          "native": null,
+          "label": "Retract Z",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "Signed",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": false,
+          "family": "heights"
+        },
+        {
+          "key": "heights",
+          "native": "heights",
+          "label": "Heights",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "Heights",
+          "choices": null,
+          "default": null,
+          "tier": "panel",
+          "editable": false,
+          "family": "heights",
+          "widget": "heights"
+        },
+        {
+          "key": "lead",
+          "native": null,
+          "label": "Lead in/out",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": false,
+          "family": "leads"
+        },
+        {
+          "key": "coolant",
+          "native": null,
+          "label": "Coolant",
+          "unit": "",
+          "type": "choice",
+          "valueKind": "Text",
+          "choices": [
+            {
+              "value": "job",
+              "label": "Job setting"
+            },
+            {
+              "value": "auto",
+              "label": "Auto"
+            },
+            {
+              "value": "flood",
+              "label": "Flood (M8)"
+            },
+            {
+              "value": "mist",
+              "label": "Mist (M7)"
+            },
+            {
+              "value": "air",
+              "label": "Air blast (M7)"
+            },
+            {
+              "value": "off",
+              "label": "Off"
+            }
+          ],
+          "default": "job",
+          "tier": "standard",
+          "editable": false,
+          "family": "coolant"
+        },
+        {
+          "key": "depthFrom",
+          "native": "depth_from",
+          "label": "Depth from",
+          "unit": "",
+          "type": "choice",
+          "valueKind": "Choice",
+          "choices": [
+            {
+              "value": "edge",
+              "label": "Picked edge"
+            },
+            {
+              "value": "stock_top",
+              "label": "Stock top"
+            }
+          ],
+          "default": "edge",
+          "tier": "essential",
+          "editable": true,
+          "family": "heights"
+        },
+        {
+          "key": "traceDepth",
+          "native": "trace_depth_mm",
+          "label": "Depth",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": null,
+          "tier": "essential",
+          "editable": true,
+          "family": "heights"
+        },
+        {
+          "key": "stepdown",
+          "native": "stepdown_mm",
+          "label": "Stepdown",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": null,
+          "tier": "essential",
+          "editable": true,
+          "family": "cut"
+        },
+        {
+          "key": "toolId",
+          "native": "tool",
+          "label": "Tool",
+          "unit": "",
+          "type": "panel",
+          "valueKind": "Text",
+          "choices": null,
+          "default": null,
+          "tier": "panel",
+          "editable": true,
+          "family": "tool",
+          "widget": "tool"
+        },
+        {
+          "key": "floorZ",
+          "native": "floor_z_mm",
+          "label": "Depth limit Z",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "Signed",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "heights"
+        }
+      ],
+      "capabilities": {
+        "library": "trace",
+        "supported": [
+          {
+            "chart": "plane",
+            "axis": "fixed",
+            "machine": "xyz"
+          },
+          {
+            "chart": "plane",
+            "axis": "fixed",
+            "machine": "xyza-table"
+          },
+          {
+            "chart": "plane",
+            "axis": "fixed",
+            "machine": "xyzac-table-table"
+          },
+          {
+            "chart": "tilted",
+            "axis": "fixed",
+            "machine": "xyza-table"
+          },
+          {
+            "chart": "tilted",
+            "axis": "fixed",
+            "machine": "xyzac-table-table"
+          }
+        ]
+      },
+      "app_supported": [
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyz"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        },
+        {
+          "chart": "tilted",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "tilted",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        }
+      ],
+      "targets": {
+        "featureKinds": [],
+        "holeKinds": [],
+        "faces": [],
+        "edges": [
+          "openChain",
+          "closedLoop"
+        ],
+        "minCount": 1,
+        "filters": [],
+        "picksTargetFaces": false,
+        "contourEdgeTargets": [],
+        "ownsFlatFaces": false
+      },
+      "heights": {
+        "heights": [
+          {
+            "key": "clearance",
+            "label": "Clearance height",
+            "supported": false,
+            "references": [
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              }
+            ]
+          },
+          {
+            "key": "retract",
+            "label": "Retract height",
+            "supported": false,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              }
+            ]
+          },
+          {
+            "key": "feed",
+            "label": "Feed height",
+            "supported": false,
+            "references": [
+              {
+                "value": "disabled",
+                "label": "Disabled"
+              },
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              }
+            ]
+          },
+          {
+            "key": "top",
+            "label": "Top height",
+            "supported": false,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              }
+            ]
+          },
+          {
+            "key": "bottom",
+            "label": "Bottom height",
+            "supported": false,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              }
+            ]
+          }
+        ],
+        "retraction": false,
         "drillTipThroughBottom": false
       }
     }

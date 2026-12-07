@@ -13,8 +13,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::spec::params::{
-    CUT_DIRECTION, FEED, FLOOR_Z, LINKING, PASS_ANGLE, PATTERN, PLUNGE, Param, SPINDLE_RPM,
-    STEPDOWN, STEPOVER,
+    CUT_DIRECTION, FACE_OVERLAP, FACE_RUN_PAST, FACE_SKIM, FACE_SKIM_FEED, FEED, FLOOR_Z, LINKING,
+    PASS_ANGLE, PATTERN, PLUNGE, Param, SPINDLE_RPM, STEPDOWN, STEPOVER,
 };
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation};
 use crate::Operation;
@@ -87,16 +87,43 @@ impl NextPlanner for Planner {
                 ));
             }
         };
+        // Absent extensions and skim keep the planner's own choices.
+        let optional =
+            |param: &Param<f64>, check: fn(f64) -> bool, rule: &str| match parameter(op, param)
+                .filter(|value| !value.is_null())
+            {
+                None => Ok(None),
+                Some(value) => param
+                    .decode(Some(value))
+                    .filter(|value| check(*value))
+                    .map(Some)
+                    .ok_or_else(|| invalid(format!("Facing {} must be {rule}.", param.key()))),
+            };
+        let non_negative = |value: f64| value >= 0.0;
+        let stepdown = number(&STEPDOWN)?;
+        let finish_depth =
+            optional(&FACE_SKIM, non_negative, "zero or more")?.filter(|depth| *depth > 0.0);
+        if finish_depth.is_some_and(|depth| depth > stepdown) {
+            return Err(invalid(
+                "The final skim must be no deeper than the stepdown.".into(),
+            ));
+        }
+        let finish_feed_mm_min = optional(&FACE_SKIM_FEED, |feed| feed > 0.0, "positive")?
+            .filter(|_| finish_depth.is_some());
         let params = FacingParams {
             floor,
-            stepdown: number(&STEPDOWN)?,
+            stepdown,
             stepover: number(&STEPOVER)?,
             angle: number(&PASS_ANGLE)?.to_radians(),
             direction,
             cut_direction,
-            overhang: diameter * 0.1,
-            lead_off: diameter * 0.1,
-            finish_depth: None,
+            overhang: optional(&FACE_OVERLAP, non_negative, "zero or more")?
+                .unwrap_or(diameter * 0.1),
+            // Measured from the cutter's edge as it leaves the stock.
+            lead_off: optional(&FACE_RUN_PAST, non_negative, "zero or more")?
+                .map_or(diameter * 0.1, |past| diameter / 2.0 + past),
+            finish_depth,
+            finish_feed_mm_min,
         };
         let part = input.part_mesh().map_err(invalid)?;
         let assembly = input.assembly(tool_id).map_err(invalid)?;

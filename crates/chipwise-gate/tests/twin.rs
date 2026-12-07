@@ -208,6 +208,7 @@ fn path(strategy: Strategy, rotation: DQuat) -> TwinPath {
             overhang: 0.05,
             lead_off: 0.0,
             finish_depth: None,
+            finish_feed_mm_min: None,
         },
         feed_mm_min: CUT_FEED,
         part: &part,

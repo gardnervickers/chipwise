@@ -170,6 +170,35 @@ pub(crate) fn plan_finishing(
     .map_err(|failure| plan_error(operation, failure))
 }
 
+/// Plan and link as the standard chain does, letting the tool cut into the
+/// part inside the pattern's own authorized removal, such as an engraved
+/// groove. Returns the path, fixture leftovers and the removal granted.
+pub(crate) fn plan_with_authorized_removal(
+    operation: &OpInput<'_>,
+    input: PlanInput<'_, '_>,
+    backend: ContactBackend,
+) -> Result<
+    (
+        Toolpath,
+        Vec<String>,
+        chipwise_geom::removal::RemovalVolumes,
+    ),
+    NextPlanError,
+> {
+    let options = pipeline::PlanOptions {
+        trim_setup_fixtures: true,
+        ..chipwise_gate::chain::planning_options(&input.link_options)
+    };
+    chipwise_gate::chain::with_authorized_removal_with_backend(
+        operation,
+        input,
+        backend,
+        |job, env, linker| pipeline::plan_with_fixture_leftovers(job, env, linker, &options),
+    )
+    .map(|((path, leftovers), removal)| (path, leftovers, removal))
+    .map_err(|failure| plan_error(operation, failure))
+}
+
 /// Resolve and link once with the standard environment, keeping the
 /// resolved record of fixture trims and collision avoidance.
 pub(crate) fn plan_resolved(
