@@ -1,8 +1,11 @@
 //! Stock adapter for part-frame clearance scenes.
+mod reads;
 mod sweep;
 
 use std::sync::Arc;
 
+use reads::{Question, TriangleDigest, inside_digest, nearest_digest, point_bits, points_digest};
+pub use reads::{SourceLog, SourceRead};
 pub use sweep::{
     LocalClearanceStats, LocalStockClearance, StockAbove, swept_stock_above, swept_stock_clear,
 };
@@ -24,6 +27,7 @@ pub struct StockDistance<'a> {
     bounds: Option<Aabb3>,
     mesh: Option<Arc<TriMesh>>,
     analytic_blank: Option<StockBlank>,
+    log: Option<SourceLog>,
 }
 
 #[derive(Clone)]
@@ -48,6 +52,21 @@ impl StockDistance<'_> {
     /// boundary and its inscribed boundary triangles. Other stock models can
     /// use [DistanceSource::bounds] as their enclosing box.
     pub fn cylinder_support(&self, origin: Point3, direction: Unit3) -> Option<f64> {
+        let support = self.analytic_cylinder_support(origin, direction);
+        self.record(|| {
+            (
+                SourceRead::CylinderSupport {
+                    origin: point_bits(origin),
+                    direction: point_bits(direction.get()),
+                    support: support.map(f64::to_bits),
+                },
+                Question::CylinderSupport(origin, direction),
+            )
+        });
+        support
+    }
+
+    fn analytic_cylinder_support(&self, origin: Point3, direction: Unit3) -> Option<f64> {
         let StockBlank::Cylinder { start, end, radius } = self.analytic_blank? else {
             return None;
         };
@@ -116,41 +135,152 @@ fn source_with<'a>(
             .map(|mesh| model.bounds().union(&mesh.bounds())),
         mesh: mesh.clone(),
         analytic_blank: model.analytic().map(crate::AnalyticStock::blank),
+        log: None,
     })
 }
 
 impl DistanceSource for StockDistance<'_> {
     fn bounds(&self) -> Option<Aabb3> {
+        self.record(|| {
+            (
+                SourceRead::Bounds(self.bounds.map(reads::box_bits)),
+                Question::Bounds,
+            )
+        });
         self.bounds
     }
 
     fn nearest_boundary(&self, point: Point3) -> Option<BoundaryPoint> {
-        Bvh::new(self.mesh.as_deref()?)
-            .closest_point(point, f64::INFINITY)
-            .map(|hit| BoundaryPoint {
-                point: hit.point,
-                face_id: None,
-            })
-    }
-
-    fn nearest_boundary_batch(&self, points: &[Point3]) -> Vec<Option<BoundaryPoint>> {
-        let Some(mesh) = self.mesh.as_deref() else {
-            return vec![None; points.len()];
-        };
-        let queries: Vec<_> = points.iter().map(|&point| (point, f64::INFINITY)).collect();
-        Bvh::new(mesh)
-            .closest_point_batch(&queries)
-            .into_iter()
-            .map(|hit| {
-                hit.map(|hit| BoundaryPoint {
+        let nearest = self.mesh.as_deref().and_then(|mesh| {
+            Bvh::new(mesh)
+                .closest_point(point, f64::INFINITY)
+                .map(|hit| BoundaryPoint {
                     point: hit.point,
                     face_id: None,
                 })
-            })
-            .collect()
+        });
+        self.record(|| {
+            (
+                SourceRead::NearestBoundary {
+                    point: point_bits(point),
+                    nearest: nearest.as_ref().map(|hit| point_bits(hit.point)),
+                },
+                Question::NearestBoundary(point),
+            )
+        });
+        nearest
+    }
+
+    fn nearest_boundary_batch(&self, points: &[Point3]) -> Vec<Option<BoundaryPoint>> {
+        let nearest = match self.mesh.as_deref() {
+            None => vec![None; points.len()],
+            Some(mesh) => {
+                let queries: Vec<_> = points.iter().map(|&point| (point, f64::INFINITY)).collect();
+                Bvh::new(mesh)
+                    .closest_point_batch(&queries)
+                    .into_iter()
+                    .map(|hit| {
+                        hit.map(|hit| BoundaryPoint {
+                            point: hit.point,
+                            face_id: None,
+                        })
+                    })
+                    .collect()
+            }
+        };
+        self.record(|| {
+            (
+                SourceRead::NearestBoundaryBatch {
+                    points: points_digest(points),
+                    nearest: nearest_digest(&nearest),
+                },
+                Question::NearestBoundaryBatch(points.into()),
+            )
+        });
+        nearest
     }
 
     fn boundary_candidates(
+        &self,
+        bounds: &Aabb3,
+        visit: &mut dyn FnMut(BoundaryTriangle),
+    ) -> std::result::Result<(), ContactError> {
+        if self.log.is_none() {
+            return self.visit_candidates(bounds, visit);
+        }
+        let mut digest = TriangleDigest::default();
+        let result = self.visit_candidates(bounds, &mut |triangle| {
+            digest.visit(&triangle);
+            visit(triangle);
+        });
+        let triangles = digest.finish(&result);
+        self.record(|| {
+            (
+                SourceRead::BoundaryCandidates {
+                    bounds: reads::box_bits(*bounds),
+                    triangles,
+                },
+                Question::BoundaryCandidates(*bounds),
+            )
+        });
+        result
+    }
+
+    fn contains(&self, point: Point3) -> bool {
+        let inside = self.model.get().material(point);
+        self.record(|| {
+            (
+                SourceRead::Contains {
+                    point: point_bits(point),
+                    inside,
+                },
+                Question::Contains(point),
+            )
+        });
+        inside
+    }
+
+    fn contains_batch(&self, points: &[Point3]) -> Vec<bool> {
+        let mut inside = vec![false; points.len()];
+        self.model.get().material_batch(points, &mut inside);
+        self.record(|| {
+            (
+                SourceRead::ContainsBatch {
+                    points: points_digest(points),
+                    inside: inside_digest(&inside),
+                },
+                Question::ContainsBatch(points.into()),
+            )
+        });
+        inside
+    }
+
+    fn outside_radius(&self, point: Point3, distance: f64) -> f64 {
+        let radius = if self.bounds.is_none()
+            || !point.is_finite()
+            || !distance.is_finite()
+            || distance <= 0.0
+        {
+            0.0
+        } else {
+            self.model.get().radius(point, distance).min(distance)
+        };
+        self.record(|| {
+            (
+                SourceRead::OutsideRadius {
+                    point: point_bits(point),
+                    distance: distance.to_bits(),
+                    radius: radius.to_bits(),
+                },
+                Question::OutsideRadius(point, distance),
+            )
+        });
+        radius
+    }
+}
+
+impl StockDistance<'_> {
+    fn visit_candidates(
         &self,
         bounds: &Aabb3,
         visit: &mut dyn FnMut(BoundaryTriangle),
@@ -191,23 +321,6 @@ impl DistanceSource for StockDistance<'_> {
             }
         }
         Ok(())
-    }
-
-    fn contains(&self, point: Point3) -> bool {
-        self.model.get().material(point)
-    }
-
-    fn contains_batch(&self, points: &[Point3]) -> Vec<bool> {
-        let mut inside = vec![false; points.len()];
-        self.model.get().material_batch(points, &mut inside);
-        inside
-    }
-
-    fn outside_radius(&self, point: Point3, distance: f64) -> f64 {
-        if self.bounds.is_none() || !point.is_finite() || !distance.is_finite() || distance <= 0.0 {
-            return 0.0;
-        }
-        self.model.get().radius(point, distance).min(distance)
     }
 }
 
