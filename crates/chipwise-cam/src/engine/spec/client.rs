@@ -206,10 +206,8 @@ pub(super) const DRILL_FIELDS: &[&Setting] = &[
 pub(super) const TAP_FIELDS: &[&Setting] = &[
     &THREAD,
     &TAP_MODE,
-    &PITCH,
     &DEPTH,
     &THREAD_DIRECTION,
-    &THREAD_HAND,
     &RADIAL_PASSES,
     &SPRING_PASSES,
     &MODE,
@@ -218,10 +216,8 @@ pub(super) const TAP_FIELDS: &[&Setting] = &[
 pub(super) const THREAD_FIELDS: &[&Setting] = &[
     &THREAD,
     &TAP_MODE,
-    &PITCH,
     &DEPTH,
     &THREAD_DIRECTION,
-    &THREAD_HAND,
     &RADIAL_PASSES,
     &SPRING_PASSES,
     &TOOL,
@@ -475,7 +471,6 @@ const THREAD_MILLING: SettingOverride = SettingOverride {
 pub(super) const TAP: &[(&str, SettingOverride)] = &[
     ("thread", ESSENTIAL),
     ("depth", ESSENTIAL),
-    ("pitch", STANDARD),
     ("threadDirection", THREAD_MILLING),
     ("radialPasses", THREAD_MILLING),
     ("springPasses", THREAD_MILLING),

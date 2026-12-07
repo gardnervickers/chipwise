@@ -9318,19 +9318,6 @@
           "family": "threads"
         },
         {
-          "key": "pitch",
-          "native": "pitch_mm",
-          "label": "Thread pitch",
-          "unit": "mm",
-          "type": "number",
-          "valueKind": "Positive",
-          "choices": null,
-          "default": null,
-          "tier": "standard",
-          "editable": true,
-          "family": "threads"
-        },
-        {
           "key": "depth",
           "native": null,
           "label": "Depth",
@@ -9368,28 +9355,6 @@
             "key": "tapMode",
             "equals": "threadMill"
           }
-        },
-        {
-          "key": "threadHand",
-          "native": "thread_hand",
-          "label": "Thread hand",
-          "unit": "",
-          "type": "choice",
-          "valueKind": "Choice",
-          "choices": [
-            {
-              "value": "right",
-              "label": "Right-hand"
-            },
-            {
-              "value": "left",
-              "label": "Left-hand"
-            }
-          ],
-          "default": "right",
-          "tier": "standard",
-          "editable": true,
-          "family": "threads"
         },
         {
           "key": "radialPasses",
@@ -9475,6 +9440,19 @@
           "family": "threads"
         },
         {
+          "key": "pitch",
+          "native": "pitch_mm",
+          "label": "Thread pitch",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "threads"
+        },
+        {
           "key": "tap_lead_mm",
           "native": "tap_lead_mm",
           "label": "Tap lead",
@@ -9483,6 +9461,19 @@
           "valueKind": "NonNegative",
           "choices": null,
           "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "threads"
+        },
+        {
+          "key": "threadHand",
+          "native": "thread_hand",
+          "label": "Thread hand",
+          "unit": "",
+          "type": "choice",
+          "valueKind": "Choice",
+          "choices": [],
+          "default": "right",
           "tier": "hidden",
           "editable": true,
           "family": "threads"
@@ -14791,19 +14782,6 @@
           "family": "threads"
         },
         {
-          "key": "pitch",
-          "native": "pitch_mm",
-          "label": "Thread pitch",
-          "unit": "mm",
-          "type": "number",
-          "valueKind": "Positive",
-          "choices": null,
-          "default": null,
-          "tier": "essential",
-          "editable": false,
-          "family": "threads"
-        },
-        {
           "key": "depth",
           "native": null,
           "label": "Depth",
@@ -14834,28 +14812,6 @@
             }
           ],
           "default": "bottom_up",
-          "tier": "standard",
-          "editable": true,
-          "family": "threads"
-        },
-        {
-          "key": "threadHand",
-          "native": "thread_hand",
-          "label": "Thread hand",
-          "unit": "",
-          "type": "choice",
-          "valueKind": "Choice",
-          "choices": [
-            {
-              "value": "right",
-              "label": "Right-hand"
-            },
-            {
-              "value": "left",
-              "label": "Left-hand"
-            }
-          ],
-          "default": "right",
           "tier": "standard",
           "editable": true,
           "family": "threads"
@@ -14899,6 +14855,19 @@
           "editable": true,
           "family": "tool",
           "widget": "tool"
+        },
+        {
+          "key": "threadHand",
+          "native": "thread_hand",
+          "label": "Thread hand",
+          "unit": "",
+          "type": "choice",
+          "valueKind": "Choice",
+          "choices": [],
+          "default": "right",
+          "tier": "hidden",
+          "editable": true,
+          "family": "threads"
         }
       ],
       "capabilities": {

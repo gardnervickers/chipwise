@@ -33,9 +33,14 @@ export function matchesVisibility(predicate, valueFor) {
   return predicate.truthy === true && Boolean(value);
 }
 
-export function renderFields(fields, values, ctx) {
+// The fields whose visibility predicates hold for these values.
+export function shownFields(fields, values, ctx) {
   const valueFor = (key) => key in values ? stateOf(values[key]).value : ctx.context?.[key];
-  const shown = fields.filter((f) => matchesVisibility(f.visibleWhen, valueFor));
+  return fields.filter((f) => matchesVisibility(f.visibleWhen, valueFor));
+}
+
+export function renderFields(fields, values, ctx) {
+  const shown = shownFields(fields, values, ctx);
   return shown.map((f) => renderField(f, stateOf(values[f.key]), ctx)).join('');
 }
 
