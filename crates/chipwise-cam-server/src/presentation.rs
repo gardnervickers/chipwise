@@ -24,6 +24,7 @@ use crate::{
     setup_context::SetupContext,
 };
 
+mod collision_clock;
 mod diagnostics;
 mod refusal;
 pub(crate) use diagnostics::{DiagnosticLabels, tool_description, tool_entry};
@@ -492,8 +493,8 @@ pub(crate) fn snapshot(
                         view["playbackTime"] = json!(playback);
                         // Each collision's seconds from the toolpath's start on its clock.
                         for error in view["errors"].as_array_mut().into_iter().flatten() {
-                            if let Some(fraction) = error["fraction"].as_f64() {
-                                error["t"] = json!(playback * fraction);
+                            if let Some(t) = motion.collision_time(error) {
+                                error["t"] = json!(t);
                             }
                         }
                         view["timeSharePct"] = json!(share);
@@ -1872,8 +1873,10 @@ pub(crate) struct MotionSummary {
     operations: HashMap<String, OperationMotionSummary>,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Default)]
 struct OperationMotionSummary {
+    // Only the source moves named in collision outcomes need timing records.
+    collision_moves: collision_clock::CollisionClock,
     first_move_start: Option<f64>,
     last_move_end: f64,
     cutting: f64,
@@ -1926,6 +1929,25 @@ pub(crate) fn operation_motion_summary(
         summaries
             .setup_times
             .insert(setup.setup.clone(), motion.total_time_s);
+        if crate::program::has_collision(planned, &setup.setup) {
+            for outcome in planned
+                .operation_outcomes
+                .iter()
+                .filter(|outcome| outcome["setup"] == setup.setup)
+            {
+                if let Some(id) = outcome["id"].as_str() {
+                    for error in outcome.collision_errors() {
+                        summaries
+                            .operations
+                            .entry(id.to_owned())
+                            .or_default()
+                            .collision_moves
+                            .track(error);
+                    }
+                }
+            }
+            collision_clock::record(&mut summaries, &motion, &setup.toolpaths, frame);
+        }
         let mut active = None;
         for movement in motion.moves() {
             let id = &motion.ops[movement.op].0;

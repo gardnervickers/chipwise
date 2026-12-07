@@ -5,7 +5,7 @@ use chipwise_camcore::{
         DecodedPreparedLeg, PreparedAudit, PreparedIntent, PreparedLeg, PreparedSource,
         PreparedStream, PreparedTurn,
     },
-    pipeline::{DirectRetractLinker, Projection, plan},
+    pipeline::{DirectRetractLinker, PreparedPreview, Projection, plan, preview_prepared},
 };
 use chipwise_tools::{Holder, HolderSegment};
 
@@ -15,6 +15,8 @@ use super::*;
 const STEP: f64 = 0.001;
 
 struct Prepared {
+    refused_offer: Vec<PreparedLeg>,
+    accepted_offer_axis: Option<Unit3>,
     stream: PreparedStream,
     report: Mutex<Option<PreparedAudit>>,
 }
@@ -32,6 +34,27 @@ impl Pattern for Prepared {
         Ok(self.stream.clone())
     }
 
+    fn generate_prepared_judged(
+        &self,
+        ctx: &PatternCtx<'_>,
+        judge: &mut dyn chipwise_camcore::pattern::PreparedJudge,
+    ) -> Result<PreparedStream, PlanError> {
+        if let Some(axis) = self.accepted_offer_axis {
+            judge
+                .offer(axis, &self.stream.legs)
+                .unwrap_or_else(|refusal| {
+                    panic!("offered axis should be clear: {}", refusal.error)
+                });
+        }
+        if !self.refused_offer.is_empty() {
+            let refusal = judge
+                .offer(self.stream.axis, &self.refused_offer)
+                .expect_err("colliding tentative links still require replanning");
+            assert_eq!(refusal.leg, self.refused_offer.len() - 1);
+        }
+        self.generate_prepared(ctx)
+    }
+
     fn record_prepared_audit(&self, report: &PreparedAudit) -> Result<(), PlanError> {
         *self.report.lock().unwrap() = Some(report.clone());
         Ok(())
@@ -40,6 +63,8 @@ impl Pattern for Prepared {
 
 fn pattern(legs: Vec<PreparedLeg>) -> Prepared {
     Prepared {
+        refused_offer: Vec::new(),
+        accepted_offer_axis: None,
         stream: PreparedStream {
             op: OpId("prepared".into()),
             tool: ToolId("cutter".into()),
@@ -78,6 +103,29 @@ fn run(
     tool: &Assembly,
     fixture: Option<&TriMesh>,
 ) -> Result<Toolpath, PlanError> {
+    with_job(pattern, stock, tool, fixture, |job, env| {
+        plan(job, env, &DirectRetractLinker)
+    })
+}
+
+fn preview(
+    pattern: &Prepared,
+    stock: &DexelStock,
+    tool: &Assembly,
+    fixture: Option<&TriMesh>,
+) -> Result<PreparedPreview, PlanError> {
+    with_job(pattern, stock, tool, fixture, |job, env| {
+        preview_prepared(job, env)
+    })
+}
+
+fn with_job<T>(
+    pattern: &Prepared,
+    stock: &DexelStock,
+    tool: &Assembly,
+    fixture: Option<&TriMesh>,
+    test: impl FnOnce(&OpInput<'_>, &mut PlanEnv<'_>) -> T,
+) -> T {
     let part = box_mesh(Point3::new(8.0, 8.0, -3.0), Point3::new(9.0, 9.0, -2.0));
     let bvh = Bvh::new(&part);
     let chart = plane(DQuat::IDENTITY);
@@ -91,7 +139,7 @@ fn run(
     env.stock = Some(stock);
     let mut job = job("prepared", &chart, pattern);
     job.projection = Projection::CheckOnly;
-    plan(&job, &mut env, &DirectRetractLinker)
+    test(&job, &mut env)
 }
 
 fn lane() -> (DexelStock, Point3, Point3) {
@@ -137,6 +185,117 @@ fn prepared_audit_refuses_whole_path_after_a_clear_prefix() {
     assert_eq!(report.levels[&0].clear, 1);
     assert_eq!(report.levels[&0].contacts, 1);
     assert_eq!(stock.remaining_mm3(), before);
+}
+
+#[test]
+fn preview_reports_each_blocked_travel_and_replays_subsequent_cut() {
+    let (stock, left, right) = lane();
+    let before = stock.remaining_mm3();
+    let pattern = pattern(vec![
+        leg(left, right, MoveKind::Link, PreparedIntent::Travel, 1),
+        leg(right, left, MoveKind::Link, PreparedIntent::Travel, 2),
+        leg(left, right, MoveKind::Cut, PreparedIntent::Remove, 3),
+        leg(right, left, MoveKind::Link, PreparedIntent::Travel, 4),
+    ]);
+    let preview = preview(&pattern, &stock, &flat(1., 4.), None).unwrap();
+    assert_eq!(preview.path.spans.len(), 4);
+    assert_eq!(preview.collisions.len(), 2);
+    for (index, hit) in preview.collisions.iter().enumerate() {
+        let leg = &pattern.stream.legs[index];
+        assert_eq!((hit.span, hit.item), (index, 0));
+        assert!((0.0..1.0).contains(&hit.fraction));
+        assert_eq!(
+            hit.at,
+            leg.curve().point_at(leg.curve().length() * hit.fraction)
+        );
+        assert!(hit.at.x.abs() < 1.0);
+        assert_eq!(
+            hit.text,
+            "Cutter collides with remaining stock during travel."
+        );
+    }
+    assert!(
+        preview
+            .first_refusal
+            .unwrap()
+            .message
+            .contains("source chord 1")
+    );
+    assert_eq!(stock.remaining_mm3(), before);
+    let report = pattern.report.lock().unwrap();
+    let counts = &report.as_ref().unwrap().levels[&0];
+    assert_eq!((counts.audited, counts.clear, counts.contacts), (4, 2, 2));
+}
+
+#[test]
+fn preview_excludes_collisions_from_an_offer_the_planner_discarded() {
+    let (stock, left, right) = lane();
+    let start = right + Vec3::X;
+    let safe = leg(start, right, MoveKind::Link, PreparedIntent::Travel, 1);
+    let mut pattern = pattern(vec![
+        safe,
+        leg(right, left, MoveKind::Cut, PreparedIntent::Remove, 2),
+    ]);
+    pattern.refused_offer = vec![
+        safe,
+        leg(right, left, MoveKind::Link, PreparedIntent::Travel, 2),
+    ];
+    let preview = preview(&pattern, &stock, &flat(1., 4.), None).unwrap();
+    assert_eq!(preview.path.spans.len(), 2);
+    assert!(preview.collisions.is_empty());
+    assert!(preview.first_refusal.is_none());
+    let report = pattern.report.lock().unwrap();
+    let counts = &report.as_ref().unwrap().levels[&0];
+    assert_eq!((counts.audited, counts.clear, counts.contacts), (2, 2, 0));
+}
+
+#[test]
+fn preview_rechecks_accepted_motion_when_the_final_axis_changes() {
+    let stock = box_stock(Point3::new(9., 9., 0.), Point3::new(10., 10., 1.));
+    let fixture = box_mesh(Point3::new(-0.2, -0.2, 1.0), Point3::new(0.2, 0.2, 1.5));
+    let mut pattern = pattern(vec![leg(
+        Point3::new(-2., 0., 0.),
+        Point3::new(2., 0., 0.),
+        MoveKind::Link,
+        PreparedIntent::Travel,
+        1,
+    )]);
+    pattern.accepted_offer_axis = Some(Unit3::X);
+    let preview = preview(&pattern, &stock, &flat(1., 4.), Some(&fixture)).unwrap();
+    assert_eq!(preview.collisions.len(), 1);
+    assert_eq!(preview.collisions[0].text, "Cutter cannot clear a fixture.");
+}
+
+#[test]
+fn preview_refuses_indeterminate_travel_and_invalid_motion() {
+    let (stock, left, right) = lane();
+    let travel = leg(left, right, MoveKind::Link, PreparedIntent::Travel, 1);
+    let ball = assembly(CutterShape::Ball { diameter: 1.0 }, 1.0, 4.0);
+    assert!(
+        preview(&pattern(vec![travel]), &stock, &ball, None)
+            .unwrap_err()
+            .message
+            .contains("needs a flat cylindrical cutter")
+    );
+    let detached = leg(
+        right + Vec3::X,
+        left,
+        MoveKind::Link,
+        PreparedIntent::Travel,
+        2,
+    );
+    assert!(
+        preview(
+            &pattern(vec![travel, detached]),
+            &stock,
+            &flat(1., 4.),
+            None
+        )
+        .err()
+        .unwrap()
+        .message
+        .contains("discontinuous motion")
+    );
 }
 
 #[test]

@@ -148,6 +148,11 @@ impl Simulations {
                     .last()
                     .and_then(|setup| setup["id"].as_str());
                 let previous = previous_id.and_then(|id| {
+                    // Stock removed during a collision preview cannot establish
+                    // the incoming material for a subsequent setup.
+                    if crate::program::has_collision(planned, id) {
+                        return None;
+                    }
                     if let Some(required) = required_predecessor {
                         if id != required
                             || planned.operation_outcomes.iter().any(|outcome| {
@@ -315,10 +320,14 @@ impl SetupSimulation {
                 )
             }
             Err(reason) => {
-                issues.push(json!({
-                    "kind":"limit", "severity":"error", "t":0., "line":null,
-                    "message":format!("The setup program could not be posted: {reason}"),
-                }));
+                // The planner already supplies located issues for a retained
+                // collision. Replay those paths using their canonical clock.
+                if !crate::program::has_collision(planned, &program.setup) {
+                    issues.push(json!({
+                        "kind":"limit", "severity":"error", "t":0., "line":null,
+                        "message":format!("The setup program could not be posted: {reason}"),
+                    }));
+                }
                 let lowered =
                     Arc::new(LoweredSetup::build(part, planned, program, Some(canceled))?);
                 let motion = lowered_motion(&lowered, &frame);

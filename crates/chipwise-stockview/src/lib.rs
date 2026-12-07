@@ -22,7 +22,9 @@ pub use clearance::{
     LocalClearanceStats, LocalStockClearance, StockAbove, StockDistance, StockScenes,
     swept_stock_above, swept_stock_clear,
 };
-pub use commit::{CommitOptions, CommitRecord, DexelStock, StockTimingSummary, ToolTable};
+pub use commit::{
+    CommitOptions, CommitRecord, DexelStock, StockContact, StockTimingSummary, ToolTable,
+};
 pub use engagement::{
     AngleInterval, BandResolution, Engagement, EngagementBand, EngagementDensity,
     EngagementHeading, EngagementSample, EngagementSeries, EngagementSummary,

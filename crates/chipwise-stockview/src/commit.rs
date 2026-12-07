@@ -80,10 +80,30 @@ pub struct CommitRecord {
 impl CommitRecord {
     /// First simulator finding on the shank or holder.
     pub fn non_cutting_collision(&self) -> Option<&Collision> {
+        self.collisions_for_motion(true).next()
+    }
+
+    /// Replay findings applicable to a prepared move. For travel the
+    /// separate cutter-column audit decides cutter contact.
+    pub fn collisions_for_motion(&self, travel: bool) -> impl Iterator<Item = &Collision> {
         self.collisions
             .iter()
-            .find(|hit| hit.component != Component::Cutter)
+            .filter(move |hit| !travel || hit.component != Component::Cutter)
     }
+}
+
+/// A remaining-stock contact tied to the canonical move the simulator replayed.
+#[derive(Clone, Debug)]
+pub struct StockContact {
+    /// Motion within a compound item, for example a hole plunge or retract.
+    pub kind: MoveKind,
+    pub span: usize,
+    pub item: usize,
+    /// Fraction of the source item's replay duration at first contact.
+    pub fraction: f64,
+    /// Programmed tip at the contact time, in the part frame.
+    pub tip: Point3,
+    pub component: Component,
 }
 
 #[derive(Clone)]
@@ -378,6 +398,42 @@ impl DexelStock {
         options: CommitOptions,
     ) -> Result<Self> {
         self.apply(path, tools, options).map(|(next, _)| next)
+    }
+
+    /// Replay the path and locate any stock contacts on its canonical source items.
+    pub fn commit_with_contacts(
+        &self,
+        path: &Toolpath,
+        tools: &ToolTable,
+        options: CommitOptions,
+    ) -> Result<(Self, Vec<StockContact>)> {
+        let (next, replay) = self.apply(path, tools, options)?;
+        let mut contacts = Vec::new();
+        for hit in &next
+            .last_commit()
+            .expect("this replay has a record")
+            .collisions
+        {
+            // The simulator returns the 1-based line assigned by Lowering::push.
+            // An arc, spline or hole may contribute many lines for one source item.
+            let motion = &replay.moves[hit.line - 1];
+            let key = (motion.span, motion.item);
+            let first = replay.moves.partition_point(|m| (m.span, m.item) < key);
+            let end = replay.moves.partition_point(|m| (m.span, m.item) <= key);
+            let start = replay.moves[first].pose.t0;
+            let duration = replay.moves[end - 1].pose.t1 - start;
+            let pose = &motion.pose;
+            let along = ((hit.t - pose.t0) / (pose.t1 - pose.t0)).clamp(0.0, 1.0);
+            contacts.push(StockContact {
+                kind: motion.kind,
+                span: motion.span,
+                item: motion.item,
+                fraction: ((hit.t - start) / duration).clamp(0.0, 1.0),
+                tip: Point3::from_array(pose.from.tip).lerp(Point3::from_array(pose.to.tip), along),
+                component: hit.component,
+            });
+        }
+        Ok((next, contacts))
     }
 
     /// Replay a candidate once, returning a new snapshot and chronological

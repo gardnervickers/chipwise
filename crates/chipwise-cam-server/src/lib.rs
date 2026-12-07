@@ -184,7 +184,7 @@ fn read_job_with_draft(part: &Part, bytes: &[u8]) -> Result<(Job, Option<draft::
 }
 
 pub fn plan_for_part(part: &Part, filename: &str, job: Job) -> Result<Planned, String> {
-    Planner::default().plan_preview_with_registry(
+    Planner::default().plan_with_stock_checks(
         part,
         prepare_job(part, filename, job)?,
         sessions::application_registry(),
@@ -213,7 +213,7 @@ fn post_job(
     let job = prepare_job(part, filename, job).map_err(ApiError::invalid)?;
     // Plan, replay and decide exactly as the workbench does before it posts.
     let planned = Planner::default()
-        .plan_preview_with_registry(part, job, sessions::application_registry())
+        .plan_with_stock_checks(part, job, sessions::application_registry())
         .map_err(ApiError::invalid)?;
     if !planned.has_toolpaths() {
         return Err(ApiError::invalid(NO_TOOLPATHS));

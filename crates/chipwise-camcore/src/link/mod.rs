@@ -204,6 +204,13 @@ pub struct StandardLinker<'a> {
     test_fault: TestFault,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CutArcAudit {
+    DuringLinking,
+    AlreadyChecked,
+    OnPreviewPath,
+}
+
 impl<'a> StandardLinker<'a> {
     /// Select the linking policy and the initial fixed stock snapshot.
     pub fn new(options: LinkOptions, stock: Option<&'a dyn StockView>) -> Self {
@@ -242,7 +249,19 @@ impl<'a> StandardLinker<'a> {
         job: &OpInput<'_>,
         env: &PlanEnv<'_>,
     ) -> Result<(Vec<Span>, LinkReport), PlanError> {
-        self.link_pieces(passes, job, env, false)
+        self.link_pieces(passes, job, env, CutArcAudit::DuringLinking)
+    }
+
+    /// Leave fixed-scene cutting arc checks to the preview's final sweep.
+    /// Avoid zones, stock, emitted connectors and entries still use the
+    /// normal linker checks.
+    pub(crate) fn link_for_preview(
+        &self,
+        passes: &[ResolvedPass],
+        job: &OpInput<'_>,
+        env: &PlanEnv<'_>,
+    ) -> Result<(Vec<Span>, LinkReport), PlanError> {
+        self.link_pieces(passes, job, env, CutArcAudit::OnPreviewPath)
     }
 
     fn link_pieces(
@@ -250,9 +269,9 @@ impl<'a> StandardLinker<'a> {
         passes: &[ResolvedPass],
         job: &OpInput<'_>,
         env: &PlanEnv<'_>,
-        verified_arcs: bool,
+        arc_audit: CutArcAudit,
     ) -> Result<(Vec<Span>, LinkReport), PlanError> {
-        let result = self.link_once(passes, job, env, verified_arcs);
+        let result = self.link_once(passes, job, env, arc_audit);
         if self.options.prefer_local_link
             && result.as_ref().is_err_and(|error| {
                 matches!(
@@ -271,7 +290,7 @@ impl<'a> StandardLinker<'a> {
             {
                 fallback.test_fault = self.test_fault;
             }
-            return fallback.link_once(passes, job, env, verified_arcs);
+            return fallback.link_once(passes, job, env, arc_audit);
         }
         result
     }
@@ -281,8 +300,9 @@ impl<'a> StandardLinker<'a> {
         passes: &[ResolvedPass],
         job: &OpInput<'_>,
         env: &PlanEnv<'_>,
-        verified_arcs: bool,
+        arc_audit: CutArcAudit,
     ) -> Result<(Vec<Span>, LinkReport), PlanError> {
+        let verified_arcs = arc_audit == CutArcAudit::AlreadyChecked;
         job_check(passes, job, env, &self.options)?;
         let avoid_meshes = AvoidMeshes::for_job(job, env.part, Stage::Linking)?;
         let avoids = avoid_meshes
@@ -577,6 +597,10 @@ impl<'a> StandardLinker<'a> {
                     probe_scenes = view.clearance_scenes(backend).map_err(error)?;
                     checks.stock = Some(&probe_scenes);
                 }
+                let check_arcs = |item: &order::PieceOrder| {
+                    (!verified_arcs || item.reversed)
+                        && (arc_audit != CutArcAudit::OnPreviewPath || avoids.is_some())
+                };
                 let checked_piece = |item: &order::PieceOrder| {
                     let pass = &passes[item.index];
                     let pass = if item.reversed {
@@ -584,7 +608,7 @@ impl<'a> StandardLinker<'a> {
                     } else {
                         Cow::Borrowed(pass)
                     };
-                    if !verified_arcs || item.reversed {
+                    if check_arcs(item) {
                         checks.resolved_curves_clear(&pass)?;
                     }
                     Ok::<_, PlanError>(pass)
@@ -593,9 +617,10 @@ impl<'a> StandardLinker<'a> {
                 // Consume results in schedule order to retain diagnostic priority.
                 let enabled = stats::enabled();
                 let checked: Vec<_> = if chunk.len() > 1
-                    && chunk.iter().any(|item| {
-                        (!verified_arcs || item.reversed) && !passes[item.index].curves.is_empty()
-                    }) {
+                    && chunk
+                        .iter()
+                        .any(|item| check_arcs(item) && !passes[item.index].curves.is_empty())
+                {
                     chunk
                         .par_iter()
                         .map(|item| stats::measure(enabled, || checked_piece(item)))
@@ -869,7 +894,12 @@ impl Linker for StandardLinker<'_> {
         job: &OpInput<'_>,
         env: &mut PlanEnv<'_>,
     ) -> Result<Vec<Span>, PlanError> {
-        self.link_pieces(passes.as_slice(), job, env, passes.verified_in(env))
+        let arc_audit = if passes.verified_in(env) {
+            CutArcAudit::AlreadyChecked
+        } else {
+            CutArcAudit::DuringLinking
+        };
+        self.link_pieces(passes.as_slice(), job, env, arc_audit)
             .map(|(spans, _)| spans)
     }
 }

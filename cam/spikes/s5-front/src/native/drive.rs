@@ -9,14 +9,82 @@ use chipwise_ops_prismatic::adaptive::DEFAULT_RAMP_ANGLE;
 
 use crate::{
     clearance::ClearedColumns,
-    plan::{HelixEntry, LINK_MARGIN, LevelGap, path_seconds},
+    plan::{HelixEntry, LINK_MARGIN, LevelGap},
     polygon_flow::{missed_arrival_gaps, takes_skipped_load},
     section::{Level, MoveKind, PathPoint, Point},
 };
 
-/// Cutting air beats retracting: a stay-down route may take this much
-/// longer than a retract and still be tried first.
-const STAY_DOWN_BIAS: f64 = 4.0;
+/// Cutting air beats retracting: a floor route may take this much longer
+/// than a retract and still be tried first.
+const STAY_DOWN_BIAS: f64 = 1.25;
+/// A floor route no longer than this many tool radii is a hop: it is
+/// tried first whatever a retract would take.
+const HOP_RADII: f64 = 4.0;
+/// Acceleration assumed when timing a move, mm/s^2.
+const ACCELERATION: f64 = 1000.0;
+
+/// The rates the machine moves at, mm/min.
+#[derive(Clone, Copy)]
+pub(super) struct Rates {
+    pub(super) rapid: f64,
+    /// Level travel through cleared space.
+    pub(super) travel: f64,
+    pub(super) cut: f64,
+    pub(super) entry: f64,
+}
+
+/// One run of `distance` mm from rest to rest at up to `rate` mm/s: a
+/// trapezoid, or a triangle when it is too short to reach the rate.
+fn run_seconds(distance: f64, rate: f64) -> f64 {
+    if distance <= 0.0 {
+        return 0.0;
+    }
+    if distance >= rate * rate / ACCELERATION {
+        distance / rate + rate / ACCELERATION
+    } else {
+        2.0 * (distance / ACCELERATION).sqrt()
+    }
+}
+
+impl Rates {
+    /// One move from rest to rest.
+    fn seconds(self, a: PathPoint, b: PathPoint) -> f64 {
+        let distance = (b.x - a.x)
+            .hypot(b.y - a.y)
+            .hypot(b.z_chart_depth - a.z_chart_depth);
+        if distance <= 0.0 {
+            return 0.0;
+        }
+        let level = a.z_chart_depth == b.z_chart_depth;
+        let rate = match b.kind {
+            MoveKind::Rapid => self.rapid,
+            MoveKind::Link if level => self.travel,
+            MoveKind::Link if b.z_chart_depth < a.z_chart_depth => self.entry,
+            MoveKind::Plunge | MoveKind::Ramp => self.entry,
+            _ => self.cut,
+        } / 60.0;
+        run_seconds(distance, rate)
+    }
+
+    /// A floor route, which the control blends through as one run. Timing
+    /// each of its short chords from rest would count stops that do not
+    /// happen and make every route look slower than a lift.
+    fn route_seconds(self, length: f64) -> f64 {
+        run_seconds(length, self.travel / 60.0)
+    }
+
+    fn path_seconds(self, from: Option<PathPoint>, path: &[PathPoint]) -> f64 {
+        let mut previous = from;
+        let mut total = 0.0;
+        for &point in path {
+            if let Some(previous) = previous {
+                total += self.seconds(previous, point);
+            }
+            previous = Some(point);
+        }
+        total
+    }
+}
 
 /// The heights travel may use, in chart depth.
 #[derive(Clone, Copy)]
@@ -31,6 +99,7 @@ pub(super) struct Heights {
     pub(super) feed: Option<f64>,
     /// Every transfer lifts; none stays on the floor.
     pub(super) full_retraction: bool,
+    pub(super) rates: Rates,
 }
 
 impl Heights {
@@ -111,17 +180,13 @@ fn arrivals(
     level: &Level,
     heights: Heights,
     stay_down: Option<&[Point]>,
-    stock: &ClearedColumns,
 ) -> Vec<Vec<PathPoint>> {
     if from.is_some_and(|from| from.xy() == to && from.z_chart_depth == depth) {
         // Already there: the pass carries straight on.
         return vec![Vec::new()];
     }
     let just_above = level.top + LINK_MARGIN;
-    let seconds = |path: &[PathPoint]| {
-        from.or(path.first().copied())
-            .map_or(0.0, |anchor| path_seconds(anchor, path, stock))
-    };
+    let seconds = |path: &[PathPoint]| heights.rates.path_seconds(from, path);
     let mut lifts: Vec<Vec<PathPoint>> = Vec::new();
     let mut travels = vec![heights.above_blank];
     if heights.rapid_floor > heights.above_blank {
@@ -179,8 +244,18 @@ fn arrivals(
             floor.as_deref().map(seconds),
         );
     }
+    let length = |route: &[PathPoint]| {
+        from.into_iter()
+            .chain(route.iter().copied())
+            .zip(route.iter().copied())
+            .map(|(a, b)| (b.x - a.x).hypot(b.y - a.y))
+            .sum::<f64>()
+    };
     match floor {
-        Some(route) if seconds(&route) <= STAY_DOWN_BIAS * retract => {
+        Some(route)
+            if length(&route) <= HOP_RADII * level.tool_radius
+                || heights.rates.route_seconds(length(&route)) <= STAY_DOWN_BIAS * retract =>
+        {
             lifts.insert(0, route);
         }
         Some(route) => lifts.push(route),
@@ -283,15 +358,9 @@ pub(super) fn level(
                 let descent = helix(&entry.orbit, top, depth)?;
                 let start = descent[0];
                 let mut refused_descent = false;
-                for mut path in arrivals(
-                    *tail,
-                    start.xy(),
-                    start.z_chart_depth,
-                    level,
-                    heights,
-                    None,
-                    stock,
-                ) {
+                for mut path in
+                    arrivals(*tail, start.xy(), start.z_chart_depth, level, heights, None)
+                {
                     let arrival = path.len();
                     path.extend_from_slice(&descent[1..]);
                     match offer(*tail, &path, first_pass + accepted) {
@@ -346,7 +415,7 @@ pub(super) fn level(
             .and_then(|route| route.as_deref())
             .filter(|_| on_plan);
         let mut cut_ok = false;
-        for mut path in arrivals(*tail, cut[0], depth, level, heights, stay_down, stock) {
+        for mut path in arrivals(*tail, cut[0], depth, level, heights, stay_down) {
             let arrival = path.len();
             path.extend(
                 cut[1..]

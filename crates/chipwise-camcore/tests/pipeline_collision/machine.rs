@@ -232,3 +232,96 @@ fn lift_answers_a_machine_hit() {
         assert!(stop.pose_hit(sample.tip, sample.axis).is_none());
     }
 }
+
+#[test]
+fn linked_preview_keeps_the_complete_cut_and_reports_the_machine_contacts() {
+    use chipwise_camcore::{
+        link::{EntryStyle, LeadStyle, LinkOptions, StandardLinker},
+        pipeline::{PlanOptions, Projection, plan, preview_linked_cuts},
+    };
+    use chipwise_toolpath::Span;
+
+    let mut coupon = Coupon::new(DQuat::IDENTITY);
+    coupon.pattern = TraceCurve::new(
+        Polyline2::new(vec![
+            Point2::new(-4.0, 0.0),
+            Point2::new(-2.0, 0.0),
+            Point2::new(0.0, 0.0),
+            Point2::new(2.0, 0.0),
+            Point2::new(4.0, 0.0),
+        ])
+        .unwrap(),
+        0.05,
+    );
+    let bvh = Bvh::new(&coupon.floor);
+    let scene = coupon.scene(&[]);
+    let mut env = coupon.env(&bvh, &scene, &Admissible::All);
+    let fixed = Fixed(Unit3::Z);
+    let mut job = coupon.job(&fixed, CollisionResponse::Fail);
+    job.projection = Projection::CheckOnly;
+    job.depth = 0.05;
+    let linker = StandardLinker::new(
+        LinkOptions {
+            entry: vec![EntryStyle::Plunge],
+            lead_in: vec![LeadStyle::None],
+            stock_margin: 0.0,
+            ..LinkOptions::default()
+        },
+        None,
+    );
+    let reference = plan(&job, &mut env, &linker).unwrap();
+    let chuck = body(|tip, _| (tip.x.abs() - 2.0).abs() < 0.1);
+    env.pose_obstacles = Some(&chuck);
+    assert_eq!(
+        plan(&job, &mut env, &linker).unwrap_err().kind,
+        PlanErrorKind::CollisionUnresolved
+    );
+    let (path, hits) = preview_linked_cuts(&job, &env, &linker, &PlanOptions::default()).unwrap();
+    assert_eq!(path, reference);
+    for x in [-2.0, 2.0] {
+        assert!(hits.iter().any(|hit| (hit.at.x - x).abs() < 0.1));
+    }
+    for hit in hits {
+        let Span::ConstantAxis { moves, .. } = &path.spans[hit.span] else {
+            panic!("expected fixed-axis cut");
+        };
+        let curve = &moves[hit.item].curve;
+        assert!(
+            curve
+                .point_at(curve.length() * hit.fraction)
+                .distance(hit.at)
+                < 1e-8
+        );
+        assert!(hit.text.contains("Spindle housing"));
+    }
+    // The fixed-scene sweep also retains a cutter crossing a fixture.
+    let fixtures = [super::box_mesh(
+        Point3::new(-0.3, -0.1, 0.0),
+        Point3::new(0.3, 0.1, 0.8),
+        DQuat::IDENTITY,
+    )];
+    let scene = coupon.scene(&fixtures);
+    let mut env = coupon.env(&bvh, &scene, &Admissible::All);
+    assert_eq!(
+        plan(&job, &mut env, &linker).unwrap_err().kind,
+        PlanErrorKind::CollisionUnresolved
+    );
+    let (path, hits) = preview_linked_cuts(&job, &env, &linker, &PlanOptions::default()).unwrap();
+    assert!(hits.iter().any(|hit| hit.text.contains("fixture")));
+    assert_eq!(
+        path.spans
+            .iter()
+            .filter_map(|s| match s {
+                Span::ConstantAxis { moves, .. } => Some(
+                    moves
+                        .iter()
+                        .filter(|m| m.kind == chipwise_toolpath::MoveKind::Cut)
+                        .map(|m| m.curve.length())
+                        .sum::<f64>()
+                ),
+                _ => None,
+            })
+            .sum::<f64>(),
+        8.0
+    );
+}
