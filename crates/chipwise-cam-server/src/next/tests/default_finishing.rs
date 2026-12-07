@@ -10,7 +10,7 @@ use super::{
 use crate::draft::{Draft, OpEdit};
 
 #[test]
-#[ignore = "Adaptive Wavefront leaves 1.97 mm on the Z-9 floor, more than the floor finish takes"]
+#[ignore = "Adaptive Wavefront leaves a corner crescent the Z-9 floor finish engages 0.93 mm of, against its 0.90 mm limit"]
 fn smoke_wb1_challenge_restores_enabled_floors_and_walls() {
     assert_smoke_wb1_finishes(
         "challenge-16653068502039449290.step",

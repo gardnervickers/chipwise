@@ -29,6 +29,8 @@ use crate::{
 
 // Match the source section dump's declared curve discretization.
 const SECTION_CHORD_MM: f64 = 0.01;
+/// Least stock a roughing level leaves on a floor, mm.
+const MIN_FLOOR_SKIN_MM: f64 = 0.005;
 
 pub(super) struct Recipe<'a> {
     pub frame: OperationFrame,
@@ -127,7 +129,10 @@ impl<'a> Recipe<'a> {
             stepdown: number("stepdown_mm")?,
             stepover: number("stepover_mm")?,
             radial_allowance: number("radial_allowance_mm")?,
-            bottom_allowance: number("bottom_allowance_mm")?,
+            // The prepared audit does not resolve the gouge check of a tip
+            // resting on a floor, or within a micron of one, and refuses the
+            // level. A floor cut with no allowance stops this far above it.
+            bottom_allowance: number("bottom_allowance_mm")?.max(MIN_FLOOR_SKIN_MM),
             max_engagement: 2.0 * (engagement / 100.0).sqrt().asin(),
             cut_direction: CutDirection::Climb,
         };
