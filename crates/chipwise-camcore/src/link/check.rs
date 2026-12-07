@@ -8,7 +8,7 @@ use std::{
 
 use chipwise_contact::{
     ClearanceChecker, DistanceSource, LinearMove, PolylineMove, PoseCurve, SweepOptions,
-    SweepStatus, ToolPose, swept_clearance,
+    SweepStatus, ToolPose, swept_clearance_status,
 };
 use chipwise_cutter::{BoundingCylinder, CutterShape, SegmentRole};
 use chipwise_geom::{Aabb3, Curve3, Point3, Unit3, Vec3, tolerance::ToleranceStage};
@@ -948,7 +948,7 @@ impl<'a> Checks<'a, '_, '_> {
             &stock.solid
         };
         self.count.fetch_add(1, Ordering::Relaxed);
-        let result = swept_clearance(
+        let result = swept_clearance_status(
             scene,
             self.env.assembly,
             path,
