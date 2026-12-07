@@ -417,6 +417,14 @@ standalone G-code checker and simulator can still read existing controller
 files. For TCP post capabilities and differences from the retired XYZ
 post, see the [post documentation](../crates/chipwise-post/README.md).
 
+A problem that comes from the replay carries `code`, a stable name such as
+`replay.gouge`, `replay.rapid_into_stock` or `controller.joint_limit`, and
+`class` (`collision`, `gouge`, `excess`, `skipped`, `unreachable`,
+`unsupported`, `inconclusive` or `stale`). Decide from `code`, `class` and
+`severity`; `text` is for people and may be reworded. The record behind
+these fields is `chipwise_finding::Finding`, and `chipwise-gcode sim`
+reports the same codes.
+
 A posted LinuxCNC wear contour stops before compensation if the tool-table diameter entry is outside the allowed wear range.
 
 LinuxCNC export accepts `options.path_mode` with `blend`, `exact`,

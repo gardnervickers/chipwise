@@ -312,6 +312,7 @@ dependencies = [
  "chipwise-cam",
  "chipwise-camcheck",
  "chipwise-camcore",
+ "chipwise-finding",
  "chipwise-gcode",
  "chipwise-gcode-cli",
  "chipwise-geom",
@@ -323,6 +324,7 @@ dependencies = [
  "chipwise-toolpath",
  "chipwise-tools",
  "chipwise-trig",
+ "chipwise-verify",
  "clap",
  "futures-util",
  "mime_guess",
@@ -424,6 +426,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "chipwise-finding"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "chipwise-gate"
 version = "0.1.0"
 dependencies = [
@@ -474,11 +485,13 @@ name = "chipwise-gcode-cli"
 version = "0.1.0"
 dependencies = [
  "chipwise-cam",
+ "chipwise-finding",
  "chipwise-gcode",
  "chipwise-geom",
  "chipwise-kinematics",
  "chipwise-sim",
  "chipwise-tools",
+ "chipwise-verify",
  "serde",
  "serde_json",
 ]
@@ -690,6 +703,17 @@ name = "chipwise-trig"
 version = "0.1.0"
 dependencies = [
  "libm",
+ "serde_json",
+]
+
+[[package]]
+name = "chipwise-verify"
+version = "0.1.0"
+dependencies = [
+ "chipwise-finding",
+ "chipwise-gcode",
+ "chipwise-kinematics",
+ "chipwise-sim",
  "serde_json",
 ]
 
