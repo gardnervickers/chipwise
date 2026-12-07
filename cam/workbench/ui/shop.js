@@ -168,6 +168,8 @@ export class Shop {
     if (acts.length) out += `<div class="sec"><div class="acts">${acts.join('')}</div></div>`;
     if (record.mine && store?.mine) out += `<div class="sec"><p class="snote">${h(store.mine)}</p></div>`;
     for (const group of section.groups) {
+      // A group for some record types only, such as a tap's thread.
+      if (group.types && !group.types.includes(record.type)) continue;
       const fields = group.fields.filter((f) => canEdit(f) || (record[f.key] != null && record[f.key] !== ''));
       if (!fields.length) continue;
       out += `<div class="sec"><span class="label">${h(group.label)}</span><div class="fields">${fields.map((f) => field(section, f, record, canEdit(f), this.records(section))).join('')}</div></div>`;

@@ -440,6 +440,10 @@ fn shop_sections() -> Value {
                     f("shank_diameter","Shank","mm"),
                     f("holder_diameter","Holder diameter","mm"), f("holder_length","Holder length","mm"),
                 ]},
+                // A plug tap's longer lead takes its tip further past the last full thread.
+                {"label": "Thread", "types": [chipwise_tools::ToolKind::Tap.label()], "fields": [
+                    f("pitch_mm","Pitch","mm"), f("lead_mm","Lead","mm"),
+                ]},
             ],
         },
         {

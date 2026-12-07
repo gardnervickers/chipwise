@@ -319,6 +319,30 @@ impl BoreOrbits {
 }
 
 impl Holes {
+    /// A drilling operation's deepest tip travel below the hole mouths and
+    /// the depth its full diameter reaches there, in millimetres.
+    pub fn drill_depths(&self, job: &OpInput<'_>) -> Option<(f64, f64)> {
+        if self.kind != HoleKind::Drilling {
+            return None;
+        }
+        let point = self.point_angle_rad.map_or(0.0, |angle| {
+            if angle >= std::f64::consts::PI {
+                0.0
+            } else {
+                self.tool_diameter_mm / (2.0 * chipwise_trig::tan(angle / 2.0))
+            }
+        });
+        let tip = self
+            .holes
+            .iter()
+            .map(|hole| self.tip_depth(job, hole, self.point_angle_rad))
+            .collect::<Result<Vec<_>, _>>()
+            .ok()?
+            .into_iter()
+            .reduce(f64::max)?;
+        Some((tip, (tip - point).max(0.0)))
+    }
+
     /// Plan hole cycles and helical cuts using the caller's shared scene.
     ///
     /// The caller supplies an axis-aligned plane chart. It resolves selection

@@ -392,7 +392,13 @@ const CUT_DATA = [
   ['peakPowerPct', 'Peak spindle load', (r) => `${num(r.peakPowerPct, 0)}%`],
 ];
 export function cutData(readouts = {}) {
-  return CUT_DATA.filter(([key]) => Number.isFinite(readouts?.[key])).map(([, label, text]) => [label, text(readouts)]);
+  const out = CUT_DATA.filter(([key]) => Number.isFinite(readouts?.[key])).map(([, label, text]) => [label, text(readouts)]);
+  // A drill's tip travels past the depth its full diameter reaches.
+  const drill = readouts?.drillDepths;
+  if (Number.isFinite(drill?.tipTravelMm) && Number.isFinite(drill?.fullDiameterMm)) {
+    out.push(['Tip travel · full diameter', `${num(drill.tipTravelMm, 2)} · ${num(drill.fullDiameterMm, 2)} mm`]);
+  }
+  return out;
 }
 
 // The methods that carry out this toolpath's command, the one it uses

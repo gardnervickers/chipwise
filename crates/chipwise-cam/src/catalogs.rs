@@ -282,6 +282,7 @@ fn flat_tool(tool: &Tool, library: &Library, row: &Value) -> Value {
         ToolKind::SpotDrill => "spot_drill",
         ToolKind::Tap => "tap",
         ToolKind::ThreadMill => "thread_mill",
+        ToolKind::Reamer => "reamer",
         _ => tool.source.original_type.as_deref().unwrap_or("other"),
     };
     flat.insert("type".into(), json!(kind));
@@ -304,6 +305,7 @@ fn flat_tool(tool: &Tool, library: &Library, row: &Value) -> Value {
         ("pitch_mm", json!(g.pitch)),
         ("min_pitch_mm", json!(g.min_pitch)),
         ("max_pitch_mm", json!(g.max_pitch)),
+        ("lead_mm", json!(g.lead)),
         ("stickout", json!(tool.stickout)),
     ];
     flat.extend(
