@@ -86,3 +86,15 @@ chipwise-cam-server automatic_indexing_splits_an_operation_into_visits # 83
 chipwise-cam faced_mold_generates_cross_finish_and_explains_entry_refusals # 81
 chipwise-cam-server default_roughing_is_adaptive_wavefront_and_posts  # 325 (hit the 300 s plan wait under load)
 chipwise-cam-server an_old_3d_roughing_pocket_job_loads_plans_and_posts_as_adaptive_wavefront  # 325
+chipwise-cam-server samples_finish_their_faces_without_skipped_notes  # 480 in gate, NixOS under slow-tier load
+chipwise-cam-server drilling_feeds_from_the_feed_height_below_the_retract_height  # 189 in gate, NixOS under slow-tier load
+chipwise-cam-server manifold_closed_pocket_post_ops  # 173 in gate, NixOS under slow-tier load
+chipwise-cam a_pinned_tip_offset_is_never_replaced  # 164 in gate, NixOS under slow-tier load
+chipwise-cam-server manifold_bottom_pocket_post_ops  # 116 in gate, NixOS under slow-tier load
+chipwise-cam-server bracket_open_pocket_post_ops  # 113 in gate, NixOS under slow-tier load
+chipwise-cam-server an_opened_job_takes_the_planner_from_a_running_resumed_plan  # 113 in gate, NixOS under slow-tier load
+chipwise-cam-server hole_recipe_adds_each_step_and_undoes_as_one  # 111 in gate, NixOS under slow-tier load
+chipwise-cam-server keep_out_over_a_datum_pad_stops_roughing_with_a_reason  # 105 in gate, NixOS under slow-tier load
+chipwise-cam-server automatic_flip_takes_its_own_origin_and_offset  # 103 in gate, NixOS under slow-tier load
+chipwise-cam-server setup_settings_round_trip_the_snapshot_origin  # 102 in gate, NixOS under slow-tier load
+chipwise-cam-server flat_finish_fresh_samples_require_roughing  # 101 in gate, NixOS under slow-tier load
