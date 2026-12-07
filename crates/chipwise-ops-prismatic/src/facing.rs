@@ -81,6 +81,10 @@ pub struct Facing<'a> {
     /// The mounted assembly. Its widest radius beside each keep-out sets the
     /// clearance there. Without it the cutter radius is used.
     pub assembly: Option<&'a Assembly>,
+    /// Part-frame points on a picked face. When given, the cutter stands off
+    /// part material above each level instead of refusing it, and only the
+    /// stock connected to these points is faced.
+    pub stand_off: &'a [Point3],
 }
 
 const AIR_GAP: f64 = 0.4;
@@ -263,7 +267,12 @@ impl Pattern for Facing<'_> {
         };
         let obstacles = triangles(self.part);
         let keep_outs: Vec<_> = self.keep_outs.iter().map(|mesh| triangles(mesh)).collect();
-        for points in &obstacles {
+        let seeds: Vec<_> = self
+            .stand_off
+            .iter()
+            .map(|&point| local.apply_point(PointIn::new(point)).into_inner().truncate())
+            .collect();
+        for points in obstacles.iter().filter(|_| seeds.is_empty()) {
             if let Some((high, projection)) = above_plane(*points, params.floor + tolerance)
                 && projection.intersects(&floor_bounds)
             {
@@ -291,8 +300,18 @@ impl Pattern for Facing<'_> {
                     above_plane(*points, depth + tolerance).map(|(_, bounds)| bounds)
                 })
                 .collect();
+            let mut guarded_by = keep_outs.clone();
+            if !seeds.is_empty() {
+                guarded_by.push(
+                    obstacles
+                        .iter()
+                        .filter(|points| points.iter().any(|p| p.z > depth + tolerance))
+                        .copied()
+                        .collect(),
+                );
+            }
             let guard = self
-                .guard(&keep_outs, depth, radius, tolerance)
+                .guard(&guarded_by, depth, radius, tolerance)
                 .map_err(|e| geometry_error(format!("Projecting the keep-outs: {e}")))?;
             guarded |= guard.is_some();
             LevelRows {
@@ -308,6 +327,7 @@ impl Pattern for Facing<'_> {
                 stock_along: along,
                 obstacles: &level_obstacles,
                 guard: guard.as_ref(),
+                seeds: &seeds,
             }
             .append(&section.region, &mut passes)?;
         }
@@ -447,6 +467,7 @@ struct LevelRows<'a, 'ctx> {
     stock_along: [f64; 2],
     obstacles: &'a [Aabb2],
     guard: Option<&'a Region2>,
+    seeds: &'a [Point2],
 }
 
 impl LevelRows<'_, '_> {
@@ -488,6 +509,32 @@ impl LevelRows<'_, '_> {
                 .region
         } else {
             raster
+        };
+        let raster = if self.seeds.is_empty() {
+            raster
+        } else {
+            // Face only the stock reachable from the picked face.
+            let contours = raster
+                .components()
+                .iter()
+                .filter(|component| {
+                    let one = Region2::from_contours(
+                        std::iter::once(component.outer.clone())
+                            .chain(component.holes.iter().cloned())
+                            .collect(),
+                        geom_tol,
+                    );
+                    one.is_ok_and(|one| {
+                        self.seeds
+                            .iter()
+                            .any(|&seed| one.signed_clearance(seed) >= -self.radius)
+                    })
+                })
+                .flat_map(|component| {
+                    std::iter::once(component.outer.clone()).chain(component.holes.iter().cloned())
+                })
+                .collect();
+            Region2::from_contours(contours, geom_tol).map_err(|e| geom_error(e.to_string()))?
         };
         if raster.components().is_empty() {
             return Ok(());

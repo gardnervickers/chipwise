@@ -28,7 +28,7 @@ use crate::finish_selection::{AvoidSpec, BoundarySource, BoundarySpec, height_ra
 
 use super::spec::params::{
     AVOID, BOUNDARY, CONTAINMENT, CUT_DIRECTION, FEED, FINISH_OPERATION_KIND, FLOOR_Z, HEIGHT,
-    LINKING, MAX_CUSP_HEIGHT, PASS_ANGLE, PATTERN, PLUNGE, Param, RAMP, RAMP_ANGLE, SCALLOP_SEEDS,
+    CROSSOVER_SLOPE, LINKING, MAX_CUSP_HEIGHT, PASS_ANGLE, SLOPE_OVERLAP, PATTERN, PLUNGE, Param, RAMP, RAMP_ANGLE, SCALLOP_SEEDS,
     SCALLOP_SPIRAL, SLOPE_MAX, SLOPE_MIN, SPINDLE_RPM, SPLINE_STAY_DOWN, STEPDOWN, STEPOVER,
     STOCK_TO_LEAVE, ramp_angle_deg,
 };
@@ -64,6 +64,9 @@ enum FinishKind {
     Parallel,
     Scallop,
     Waterline,
+    /// Waterline levels on the steep band, then parallel rows on the
+    /// shallow band, as one toolpath.
+    SteepShallow,
 }
 
 const RASTER_ENTRY_PROBE_ROWS: usize = 32;
@@ -91,6 +94,9 @@ impl NextPlanner for FinishingPlanner {
             })?;
 
         let kind = match FINISH_OPERATION_KIND.decode(FINISH_OPERATION_KIND.get(cut)) {
+            _ if operation.kind == super::spec::targets::STEEP_SHALLOW_FINISH => {
+                FinishKind::SteepShallow
+            }
             Some("parallel") => FinishKind::Parallel,
             Some("scallop") => FinishKind::Scallop,
             Some("waterline") => FinishKind::Waterline,
@@ -193,9 +199,10 @@ impl NextPlanner for FinishingPlanner {
         // pieces it cannot, rather than refusing the whole surface. The
         // suggested ball rest pass still refuses: on its own it would repeat
         // the first parallel pass with the same cutter.
-        let partial_coverage = kind == FinishKind::Parallel && geometry["ball_rest"] != true
+        let partial_coverage = matches!(kind, FinishKind::Parallel | FinishKind::SteepShallow)
+            && geometry["ball_rest"] != true
             || geometry["cross_finish"] == true && geometry.get("flat_finish_protection").is_some();
-        let run = |pattern: &dyn Pattern, mut options: LinkOptions| {
+        let run = |pattern: &dyn Pattern, mut options: LinkOptions, selection: &Selection| {
             options.spline_stay_down = spline_stay_down;
             options.allow_partial_coverage = partial_coverage;
             set_entry_ramp_angle(&mut options.entry, ramp_angle.to_radians());
@@ -218,12 +225,16 @@ impl NextPlanner for FinishingPlanner {
                 clearance_margin: options.safe_distance + options.retract_distance,
                 parameters: Default::default(),
             };
-            let selected = job.with_selection(&selection);
+            let selected = job.with_selection(selection);
             chain(&selected.as_input(), options)
         };
-        let submit = |pattern: &dyn Pattern, prefix: &dyn Pattern, limit, options: LinkOptions| {
+        let submit = |pattern: &dyn Pattern,
+                      prefix: &dyn Pattern,
+                      limit,
+                      options: LinkOptions,
+                      selection: &Selection| {
             if partial_coverage {
-                return run(pattern, options).map_err(|err| {
+                return run(pattern, options, selection).map_err(|err| {
                     finishing_error(err, input.stock_bounds, kind, input.resolved_setup)
                 });
             }
@@ -237,6 +248,7 @@ impl NextPlanner for FinishingPlanner {
                     entry_probe: Some(probe.clone()),
                     ..options.clone()
                 },
+                selection,
             );
             #[cfg(test)]
             if probe.refused() {
@@ -248,11 +260,86 @@ impl NextPlanner for FinishingPlanner {
             {
                 attempt
             } else {
-                run(pattern, options)
+                run(pattern, options, selection)
             };
             result.map_err(|error| {
                 finishing_error(error, input.stock_bounds, kind, input.resolved_setup)
             })
+        };
+
+        let parallel = |selection: &Selection| -> Result<PlannedOperation, NextPlanError> {
+            let direction = if matches!(
+                LINKING.decode(operation.overrides.get(LINKING.key())),
+                Some("zigzag")
+            ) || PATTERN.decode(operation.overrides.get(PATTERN.key()))
+                == Some("zigzag")
+            {
+                CuttingDirection::Zigzag
+            } else if CUT_DIRECTION.decode(CUT_DIRECTION.get_resolved(&cut["params"]))
+                == Some("conventional")
+            {
+                CuttingDirection::Conventional
+            } else {
+                CuttingDirection::Climb
+            };
+            let angle = wanted(&PASS_ANGLE)?
+                .or_else(|| geometry[PASS_ANGLE.key()].as_f64())
+                .unwrap_or(if geometry["cross_finish"] == true {
+                    90.0
+                } else {
+                    0.0
+                });
+            let mut options = LinkOptions {
+                stock_linking: StockLinking::Incoming,
+                full_retract_between_pieces: direction != CuttingDirection::Zigzag,
+                ..LinkOptions::default()
+            };
+            // A straight raster can usually enter across the blank edge.
+            options.entry.sort_by_key(|style| match style {
+                EntryStyle::FromOutsideStock { .. } => 0,
+                EntryStyle::RampAlongPass { .. } => 1,
+                _ => 2,
+            });
+            let pattern = ParallelFinish {
+                angle: angle.to_radians(),
+                stepover: positive(&STEPOVER)?,
+                direction,
+            };
+            submit(
+                &pattern,
+                &pattern,
+                RASTER_ENTRY_PROBE_ROWS,
+                options,
+                selection,
+            )
+        };
+        let waterline = |selection: &Selection| -> Result<PlannedOperation, NextPlanError> {
+            let mesh = input.part_mesh().map_err(error)?;
+            let part = Bvh::new(mesh).with_simd_candidates(
+                input.contact_backend == chipwise_contact::ContactBackend::Simd,
+            );
+            let pattern = Waterline {
+                part: &part,
+                allowance,
+                stepdown: positive(&STEPDOWN)?,
+                detect_flats: true,
+                flat_angle_tolerance: 0.1_f64.to_radians(),
+                stepover: positive(&STEPOVER)?,
+                max_scallop: None,
+            };
+            submit(
+                &pattern.fixed(axis.0, feed),
+                &pattern
+                    .fixed(axis.0, feed)
+                    .prefix(WATERLINE_ENTRY_PROBE_PASSES),
+                WATERLINE_ENTRY_PROBE_PASSES,
+                LinkOptions {
+                    ordering: OrderingMode::ByRegion,
+                    stock_linking: StockLinking::Incoming,
+                    ..LinkOptions::default()
+                },
+                selection,
+            )
         };
 
         let mut planned = if kind == FinishKind::Scallop {
@@ -332,6 +419,7 @@ impl NextPlanner for FinishingPlanner {
                         stock_linking: StockLinking::Incoming,
                         ..LinkOptions::default()
                     },
+                    &selection,
                 )
                 .map_err(|err| {
                     finishing_error(err, input.stock_bounds, kind, input.resolved_setup)
@@ -387,70 +475,32 @@ impl NextPlanner for FinishingPlanner {
             }
             planned
         } else if kind == FinishKind::Parallel {
-            let direction = if matches!(
-                LINKING.decode(operation.overrides.get(LINKING.key())),
-                Some("zigzag")
-            ) || PATTERN.decode(operation.overrides.get(PATTERN.key()))
-                == Some("zigzag")
-            {
-                CuttingDirection::Zigzag
-            } else if CUT_DIRECTION.decode(CUT_DIRECTION.get_resolved(&cut["params"]))
-                == Some("conventional")
-            {
-                CuttingDirection::Conventional
-            } else {
-                CuttingDirection::Climb
-            };
-            let angle = wanted(&PASS_ANGLE)?
-                .or_else(|| geometry[PASS_ANGLE.key()].as_f64())
-                .unwrap_or(if geometry["cross_finish"] == true {
-                    90.0
-                } else {
-                    0.0
-                });
-            let mut options = LinkOptions {
-                stock_linking: StockLinking::Incoming,
-                full_retract_between_pieces: direction != CuttingDirection::Zigzag,
-                ..LinkOptions::default()
-            };
-            // A straight raster can usually enter across the blank edge.
-            options.entry.sort_by_key(|style| match style {
-                EntryStyle::FromOutsideStock { .. } => 0,
-                EntryStyle::RampAlongPass { .. } => 1,
-                _ => 2,
-            });
-            let pattern = ParallelFinish {
-                angle: angle.to_radians(),
-                stepover: positive(&STEPOVER)?,
-                direction,
-            };
-            submit(&pattern, &pattern, RASTER_ENTRY_PROBE_ROWS, options)?
+            parallel(&selection)?
+        } else if kind == FinishKind::Waterline {
+            waterline(&selection)?
         } else {
-            let mesh = input.part_mesh().map_err(error)?;
-            let part = Bvh::new(mesh).with_simd_candidates(
-                input.contact_backend == chipwise_contact::ContactBackend::Simd,
-            );
-            let pattern = Waterline {
-                part: &part,
-                allowance,
-                stepdown: positive(&STEPDOWN)?,
-                detect_flats: true,
-                flat_angle_tolerance: 0.1_f64.to_radians(),
-                stepover: positive(&STEPOVER)?,
-                max_scallop: None,
-            };
-            submit(
-                &pattern.fixed(axis.0, feed),
-                &pattern
-                    .fixed(axis.0, feed)
-                    .prefix(WATERLINE_ENTRY_PROBE_PASSES),
-                WATERLINE_ENTRY_PROBE_PASSES,
-                LinkOptions {
-                    ordering: OrderingMode::ByRegion,
-                    stock_linking: StockLinking::Incoming,
-                    ..LinkOptions::default()
-                },
-            )?
+            // Steep first, then the shallow rows, each over its own band
+            // of the slopes the selection allows.
+            let crossover = wanted(&CROSSOVER_SLOPE)?
+                .or_else(|| CROSSOVER_SLOPE.decode(CROSSOVER_SLOPE.get(cut)))
+                .unwrap_or(45.0);
+            let overlap = wanted(&SLOPE_OVERLAP)?
+                .or_else(|| SLOPE_OVERLAP.decode(SLOPE_OVERLAP.get(cut)))
+                .unwrap_or(5.0);
+            if !(0.0..=90.0).contains(&crossover) || !(0.0..=90.0).contains(&overlap) {
+                return Err(error(
+                    "Steep from and overlap must be between 0 and 90 degrees.".into(),
+                ));
+            }
+            let (steep, shallow) = slope_bands(&selection, crossover, overlap);
+            let steep = waterline(&steep);
+            let shallow = parallel(&shallow);
+            match (steep, shallow) {
+                (Ok(steep), Ok(shallow)) => followed_by(steep, shallow),
+                // A band with nothing to cut leaves the other to finish.
+                (Ok(planned), Err(_)) | (Err(_), Ok(planned)) => planned,
+                (Err(error), Err(_)) => return Err(error),
+            }
         };
         if let Some(path) = &planned.path
             && let Some(chipwise_toolpath::Span::Event(chipwise_toolpath::MachineEvent::Comment(
@@ -471,6 +521,70 @@ impl NextPlanner for FinishingPlanner {
         planned.spindle_rpm = Some(rpm);
         Ok(planned)
     }
+}
+
+/// The selection split at the crossover slope (degrees from flat): the steep
+/// band from half the overlap below it, the shallow band to half above it,
+/// each within the slopes the selection already allows.
+fn slope_bands(selection: &Selection, crossover: f64, overlap: f64) -> (Selection, Selection) {
+    let (low, high) = selection
+        .slope
+        .unwrap_or((0.0, std::f64::consts::FRAC_PI_2));
+    let split = crossover.to_radians();
+    let half = (overlap / 2.0).to_radians();
+    let band = |from: f64, to: f64| Selection {
+        slope: Some((from.max(low), to.min(high))),
+        ..selection.clone()
+    };
+    (
+        band(split - half, std::f64::consts::FRAC_PI_2),
+        band(0.0, split + half),
+    )
+}
+
+/// One toolpath that runs `first`, then `then`, with the same cutter.
+fn followed_by(mut first: PlannedOperation, then: PlannedOperation) -> PlannedOperation {
+    first.path = match (first.path.take(), then.path) {
+        (Some(mut path), Some(next)) => {
+            // The first part ends, and the second starts, above the work;
+            // cross between them on the higher one's clearance plane.
+            if let (Some(from), Some(to)) = (path.end_pose(), next.start_pose())
+                && from != to
+            {
+                let height = |pose: &chipwise_toolpath::Pose| pose.tip.dot(from.axis.get());
+                let point = if height(&from) >= height(&to) {
+                    from.tip
+                } else {
+                    to.tip
+                };
+                path.spans.push(chipwise_toolpath::Span::Reposition {
+                    from,
+                    to,
+                    via: chipwise_toolpath::Clearance::Plane {
+                        point,
+                        normal: from.axis,
+                    },
+                    reason: chipwise_toolpath::RepositionReason::BetweenPasses,
+                });
+            }
+            path.spans.extend(next.spans);
+            path.tolerance.merge(&next.tolerance);
+            Some(path)
+        }
+        (path, next) => path.or(next),
+    };
+    first.fixture_leftovers.extend(then.fixture_leftovers);
+    first.avoidance.extend(then.avoidance);
+    first.collisions.extend(then.collisions);
+    first.collisions_kept |= then.collisions_kept;
+    first.collision_refusal = first.collision_refusal.or(then.collision_refusal);
+    first.authorized_removal.extend(then.authorized_removal);
+    match (&mut first.execution, then.execution) {
+        (Some(execution), Some(next)) => execution.notes.extend(next.notes),
+        (execution @ None, next) => *execution = next,
+        _ => {}
+    }
+    first
 }
 
 fn tune_note(nominal: f64, target: f64, ridge: &RidgeReport, plans: usize) -> Option<String> {
@@ -569,6 +683,9 @@ fn finishing_error(
             }
             FinishKind::Scallop => "Raise Floor Z or select a region with a clear approach.",
             FinishKind::Waterline => "Raise Floor Z to finish a shallower band.",
+            FinishKind::SteepShallow => {
+                "Change the pass angle or the steep-from slope, or raise Floor Z."
+            }
         };
         format!(
             "The cutter cannot reach a finishing pass with a clear approach or withdrawal.{stock_height} Rough an entry opening before finishing and check clearance around the cutter and holder. {alternative}"

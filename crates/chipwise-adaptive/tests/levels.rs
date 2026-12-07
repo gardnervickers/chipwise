@@ -214,3 +214,19 @@ fn small_pocket_on_a_large_part_is_planned_in_a_window() {
         assert!((6.0..=54.0).contains(&p[0]) && (6.0..=38.0).contains(&p[1]));
     }
 }
+
+/// A pass along the walls of a square pocket goes through each corner of
+/// the domain and does not cross it on a chord.
+#[test]
+fn wall_pass_reaches_the_corners_of_a_square_pocket() {
+    let out = level(
+        vec![rect(6.0, 6.0, 54.0, 38.0)],
+        vec![rect(0.0, 0.0, 60.0, 44.0)],
+    );
+    for corner in [[6.0, 6.0], [54.0, 6.0], [54.0, 38.0], [6.0, 38.0]] {
+        let nearest = cuts(&out)
+            .map(|p| ((p[0] - corner[0]).powi(2) + (p[1] - corner[1]).powi(2)).sqrt())
+            .fold(f64::INFINITY, f64::min);
+        assert!(nearest < 0.05, "{corner:?}: {nearest}");
+    }
+}

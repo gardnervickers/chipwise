@@ -203,10 +203,22 @@ pub(super) fn shadow(
     } else {
         None
     };
+    // Facets that overlap in projection, as folded or nearly upright faces
+    // do, can tangle the exact outline. Fall back to a quantized union,
+    // whose half-tolerance grid error joins the correction.
+    let (region, union_error) = match union_facets(&projected, tolerance) {
+        Ok(region) => (region, 0.0),
+        Err(Plane2dError::Topology(_)) => (
+            Region2::from_projected_triangles(projected, tolerance)?,
+            tolerance * 0.5,
+        ),
+        Err(error) => return Err(error),
+    };
     Ok(Shadow {
-        region: union_facets(projected, tolerance)?,
+        region,
         window,
         correction_mm: correction
+            + union_error
             + if periodic > 0.0 {
                 tolerance / 4096.0
             } else {
@@ -244,10 +256,10 @@ fn angle_center(angles: &mut [f64], period: f64) -> f64 {
     center
 }
 
-fn union_facets(triangles: Vec<[Point2; 3]>, tolerance: f64) -> Result<Region2, Plane2dError> {
+fn union_facets(triangles: &[[Point2; 3]], tolerance: f64) -> Result<Region2, Plane2dError> {
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
-    for [a, b, c] in triangles {
+    for &[a, b, c] in triangles {
         let span = (b - a).length_squared().max((c - a).length_squared());
         if (b - a).perp_dot(c - a).abs() <= 64.0 * f64::EPSILON * span {
             continue;

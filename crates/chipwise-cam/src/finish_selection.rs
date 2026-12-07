@@ -492,7 +492,7 @@ mod tests {
             .map(|strategy| strategy.native_kind)
             .filter(|kind| supports_kind(kind))
             .collect();
-        assert_eq!(finishing.len(), 3);
+        assert_eq!(finishing.len(), 4);
         let mut entries: Vec<_> = [
             floor(1, None, true),
             floor(2, None, false),
