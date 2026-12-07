@@ -1,4 +1,16 @@
 //! Stable user operation identity and resolution against setup-local STEP geometry.
+//!
+//! For area toolpaths, the geometry engine consumes a planar region. This
+//! module turns a selection on a particular part into that geometry. Picking
+//! a pocket floor supplies its outer and inner trimming chains. Picking the
+//! same edges by hand can describe the same XY region. Keep the source face
+//! available as well: its floor height is needed to decide how deep to cut.
+//!
+//! An ordered curve is the common intermediate. Trace follows the curve
+//! directly, while area operations project it and build a filled region.
+//! This is also the intended entry point for future sketch curves. For a cut
+//! across part of a pocket, a sketch could bound the cut while the selected
+//! floor continues to supply the depth and the loops around its islands.
 use crate::{
     Job, Operation, OperationTargets, Part, TargetFilter,
     spec::{self, Resolution, StrategySpec, TargetPreset, TargetSpec},

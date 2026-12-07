@@ -163,6 +163,10 @@ fn matching_floors(
     Ok(if matched == wanted { faces } else { Vec::new() })
 }
 
+/// Resolve each STEP chain in its part frame and transform it to the setup
+/// frame. From `projected_contour` onward, only the directed geometry and
+/// the stock closure rule matter. Assemble all contours together so an inner
+/// loop excludes its island from the filled cutting area.
 pub(super) fn region(
     surface: &SurfaceTargets<'_>,
     chains: &[crate::GeometryChain],
