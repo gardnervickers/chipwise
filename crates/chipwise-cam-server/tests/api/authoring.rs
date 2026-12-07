@@ -368,14 +368,14 @@ async fn changing_method_keeps_shared_pins_in_place_and_undoes() {
     let job = Job::cube().await;
     let initial = job.plan(1).await;
     let setup = initial["setups"][0]["id"].as_str().unwrap();
-    // Flat finishing owns a pass angle; parallel finishing does not. Both
-    // own a stepover.
+    // Flat finishing owns a pattern; parallel finishing does not. Both own
+    // a stepover and a pass angle.
     let added = job
         .edit(
             "POST",
             "/ops",
             json!({"kind": "flatFinish", "setup": setup,
-                "params": {"stepover": 2, "passAngle": 45}}),
+                "params": {"stepover": 2, "passAngle": 45, "pattern": "zigzag"}}),
             rev(&initial),
         )
         .await;
@@ -399,17 +399,17 @@ async fn changing_method_keeps_shared_pins_in_place_and_undoes() {
             rev(&disabled),
         )
         .await;
-    assert_eq!(changed["removed"], json!(["passAngle"]));
+    assert_eq!(changed["removed"], json!(["pattern"]));
     let after = job.plan(rev(&changed)).await;
     assert_eq!(position(&after, &id), place);
     let file = get(&job.path("/file")).await;
-    assert_eq!(pins(&file, &id), &json!({"stepover": 2}));
+    assert_eq!(pins(&file, &id), &json!({"stepover": 2, "passAngle": 45}));
     assert_eq!(file["ops"][&id]["kind"], "parallel");
     let op = engine_op(&file, &id);
     assert_eq!(op["command"], "finish_faces");
     assert_eq!(op["method"], "parallel");
     assert_eq!(op["enabled"], false);
-    assert!(op["overrides"].get("pass_angle").is_none(), "{op}");
+    assert!(op["overrides"].get("pattern").is_none(), "{op}");
 
     let undo = json_request(
         "POST",
@@ -422,7 +422,10 @@ async fn changing_method_keeps_shared_pins_in_place_and_undoes() {
     let restored = job.plan(rev(&undo)).await;
     assert_eq!(position(&restored, &id), place);
     let file = get(&job.path("/file")).await;
-    assert_eq!(pins(&file, &id), &json!({"stepover": 2, "passAngle": 45}));
+    assert_eq!(
+        pins(&file, &id),
+        &json!({"stepover": 2, "passAngle": 45, "pattern": "zigzag"})
+    );
     assert_eq!(engine_op(&file, &id)["method"], "flat");
 }
 

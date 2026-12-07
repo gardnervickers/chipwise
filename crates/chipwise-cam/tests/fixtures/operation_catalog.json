@@ -60,6 +60,8 @@
       "tool",
       "plunge_mm_min",
       "stepover_mm",
+      "pass_angle_deg",
+      "linking",
       "surface_finish_ra",
       "floor_z_mm",
       "cut_direction",
@@ -543,6 +545,8 @@
       "stepdown_mm",
       "stepover_mm",
       "leave",
+      "band_start_mm",
+      "band_end_mm",
       "heights"
     ]
   },
@@ -555,7 +559,10 @@
       "stickout_mm",
       "tool",
       "plunge_mm_min",
+      "rotary_extent",
       "stepover_mm",
+      "band_start_mm",
+      "band_end_mm",
       "heights"
     ]
   }

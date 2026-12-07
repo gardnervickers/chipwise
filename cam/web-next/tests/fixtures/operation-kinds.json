@@ -1326,6 +1326,8 @@
       "toolId",
       "plunge",
       "stepover",
+      "passAngle",
+      "linking",
       "ra",
       "floorZ",
       "cutDirection",
@@ -1510,17 +1512,39 @@
           "family": "cut"
         },
         {
-          "key": "stepdown",
-          "native": "stepdown_mm",
-          "label": "Stepdown",
-          "unit": "mm",
+          "key": "passAngle",
+          "native": "pass_angle_deg",
+          "label": "Pass angle",
+          "unit": "°",
           "type": "number",
-          "valueKind": "Positive",
+          "valueKind": "Signed",
           "choices": null,
           "default": null,
           "tier": "standard",
-          "editable": false,
-          "family": "cut"
+          "editable": true,
+          "family": "orientation"
+        },
+        {
+          "key": "linking",
+          "native": "linking",
+          "label": "Rows",
+          "unit": "",
+          "type": "choice",
+          "valueKind": "Choice",
+          "choices": [
+            {
+              "value": "oneWay",
+              "label": "One-way"
+            },
+            {
+              "value": "zigzag",
+              "label": "Zig-zag"
+            }
+          ],
+          "default": "oneWay",
+          "tier": "standard",
+          "editable": true,
+          "family": "links"
         },
         {
           "key": "floorZ",
@@ -1551,7 +1575,7 @@
         {
           "key": "slopeMin",
           "native": "slope_from_deg",
-          "label": "Slope limits minimum",
+          "label": "Slope from",
           "unit": "°",
           "type": "number",
           "valueKind": "Slope",
@@ -1564,7 +1588,7 @@
         {
           "key": "slopeMax",
           "native": "slope_to_deg",
-          "label": "Slope limits maximum",
+          "label": "Slope to",
           "unit": "°",
           "type": "number",
           "valueKind": "Slope",
@@ -1594,7 +1618,14 @@
           "default": "climb",
           "tier": "standard",
           "editable": true,
-          "family": "cut"
+          "family": "cut",
+          "visibleWhen": {
+            "key": "linking",
+            "in": [
+              "oneWay",
+              "one-way"
+            ]
+          }
         },
         {
           "key": "toolId",
@@ -2270,7 +2301,7 @@
         {
           "key": "slopeMin",
           "native": "slope_from_deg",
-          "label": "Slope limits minimum",
+          "label": "Slope from",
           "unit": "°",
           "type": "number",
           "valueKind": "Slope",
@@ -2283,7 +2314,7 @@
         {
           "key": "slopeMax",
           "native": "slope_to_deg",
-          "label": "Slope limits maximum",
+          "label": "Slope to",
           "unit": "°",
           "type": "number",
           "valueKind": "Slope",
@@ -3594,7 +3625,7 @@
         {
           "key": "slopeMin",
           "native": "slope_from_deg",
-          "label": "Slope limits minimum",
+          "label": "Slope from",
           "unit": "°",
           "type": "number",
           "valueKind": "Slope",
@@ -3607,7 +3638,7 @@
         {
           "key": "slopeMax",
           "native": "slope_to_deg",
-          "label": "Slope limits maximum",
+          "label": "Slope to",
           "unit": "°",
           "type": "number",
           "valueKind": "Slope",
@@ -16733,20 +16764,6 @@
           "family": "coolant"
         },
         {
-          "key": "toolId",
-          "native": "tool",
-          "label": "Tool",
-          "unit": "",
-          "type": "panel",
-          "valueKind": "Text",
-          "choices": null,
-          "default": null,
-          "tier": "hidden",
-          "editable": true,
-          "family": "tool",
-          "widget": "tool"
-        },
-        {
           "key": "stepdown",
           "native": "stepdown_mm",
           "label": "Stepdown",
@@ -16755,7 +16772,7 @@
           "valueKind": "Positive",
           "choices": null,
           "default": null,
-          "tier": "hidden",
+          "tier": "essential",
           "editable": true,
           "family": "cut"
         },
@@ -16768,9 +16785,23 @@
           "valueKind": "Positive",
           "choices": null,
           "default": null,
-          "tier": "hidden",
+          "tier": "essential",
           "editable": true,
           "family": "cut"
+        },
+        {
+          "key": "toolId",
+          "native": "tool",
+          "label": "Tool",
+          "unit": "",
+          "type": "panel",
+          "valueKind": "Text",
+          "choices": null,
+          "default": null,
+          "tier": "panel",
+          "editable": true,
+          "family": "tool",
+          "widget": "tool"
         }
       ],
       "capabilities": {
@@ -17188,20 +17219,6 @@
           "family": "coolant"
         },
         {
-          "key": "toolId",
-          "native": "tool",
-          "label": "Tool",
-          "unit": "",
-          "type": "panel",
-          "valueKind": "Text",
-          "choices": null,
-          "default": null,
-          "tier": "hidden",
-          "editable": true,
-          "family": "tool",
-          "widget": "tool"
-        },
-        {
           "key": "stepdown",
           "native": "stepdown_mm",
           "label": "Stepdown",
@@ -17210,9 +17227,23 @@
           "valueKind": "Positive",
           "choices": null,
           "default": null,
-          "tier": "hidden",
+          "tier": "essential",
           "editable": true,
           "family": "cut"
+        },
+        {
+          "key": "toolId",
+          "native": "tool",
+          "label": "Tool",
+          "unit": "",
+          "type": "panel",
+          "valueKind": "Text",
+          "choices": null,
+          "default": null,
+          "tier": "panel",
+          "editable": true,
+          "family": "tool",
+          "widget": "tool"
         }
       ],
       "capabilities": {
@@ -17485,6 +17516,8 @@
       "stepdown",
       "stepover",
       "leave",
+      "bandStart",
+      "bandEnd",
       "heights"
     ],
     "schema": {
@@ -17633,20 +17666,6 @@
           "family": "coolant"
         },
         {
-          "key": "toolId",
-          "native": "tool",
-          "label": "Tool",
-          "unit": "",
-          "type": "panel",
-          "valueKind": "Text",
-          "choices": null,
-          "default": null,
-          "tier": "hidden",
-          "editable": true,
-          "family": "tool",
-          "widget": "tool"
-        },
-        {
           "key": "stepdown",
           "native": "stepdown_mm",
           "label": "Stepdown",
@@ -17655,7 +17674,7 @@
           "valueKind": "Positive",
           "choices": null,
           "default": null,
-          "tier": "hidden",
+          "tier": "essential",
           "editable": true,
           "family": "cut"
         },
@@ -17668,7 +17687,7 @@
           "valueKind": "Positive",
           "choices": null,
           "default": null,
-          "tier": "hidden",
+          "tier": "essential",
           "editable": true,
           "family": "cut"
         },
@@ -17681,9 +17700,49 @@
           "valueKind": "NonNegative",
           "choices": null,
           "default": null,
-          "tier": "hidden",
+          "tier": "standard",
           "editable": true,
           "family": "allowances"
+        },
+        {
+          "key": "bandStart",
+          "native": "band_start_mm",
+          "label": "Band start offset",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "Signed",
+          "choices": null,
+          "default": null,
+          "tier": "essential",
+          "editable": true,
+          "family": "cut"
+        },
+        {
+          "key": "bandEnd",
+          "native": "band_end_mm",
+          "label": "Band end offset",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "Signed",
+          "choices": null,
+          "default": null,
+          "tier": "essential",
+          "editable": true,
+          "family": "cut"
+        },
+        {
+          "key": "toolId",
+          "native": "tool",
+          "label": "Tool",
+          "unit": "",
+          "type": "panel",
+          "valueKind": "Text",
+          "choices": null,
+          "default": null,
+          "tier": "panel",
+          "editable": true,
+          "family": "tool",
+          "widget": "tool"
         }
       ],
       "capabilities": {
@@ -17952,7 +18011,10 @@
       "stickout",
       "toolId",
       "plunge",
+      "rotaryExtent",
       "stepover",
+      "bandStart",
+      "bandEnd",
       "heights"
     ],
     "schema": {
@@ -18101,18 +18163,26 @@
           "family": "coolant"
         },
         {
-          "key": "toolId",
-          "native": "tool",
-          "label": "Tool",
+          "key": "rotaryExtent",
+          "native": "rotary_extent",
+          "label": "Extent",
           "unit": "",
-          "type": "panel",
-          "valueKind": "Text",
-          "choices": null,
-          "default": null,
-          "tier": "hidden",
+          "type": "choice",
+          "valueKind": "Choice",
+          "choices": [
+            {
+              "value": "picked",
+              "label": "Picked faces"
+            },
+            {
+              "value": "full_turn",
+              "label": "Full turn"
+            }
+          ],
+          "default": "picked",
+          "tier": "essential",
           "editable": true,
-          "family": "tool",
-          "widget": "tool"
+          "family": "cut"
         },
         {
           "key": "stepover",
@@ -18123,9 +18193,49 @@
           "valueKind": "Positive",
           "choices": null,
           "default": null,
-          "tier": "hidden",
+          "tier": "essential",
           "editable": true,
           "family": "cut"
+        },
+        {
+          "key": "bandStart",
+          "native": "band_start_mm",
+          "label": "Band start offset",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "Signed",
+          "choices": null,
+          "default": null,
+          "tier": "essential",
+          "editable": true,
+          "family": "cut"
+        },
+        {
+          "key": "bandEnd",
+          "native": "band_end_mm",
+          "label": "Band end offset",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "Signed",
+          "choices": null,
+          "default": null,
+          "tier": "essential",
+          "editable": true,
+          "family": "cut"
+        },
+        {
+          "key": "toolId",
+          "native": "tool",
+          "label": "Tool",
+          "unit": "",
+          "type": "panel",
+          "valueKind": "Text",
+          "choices": null,
+          "default": null,
+          "tier": "panel",
+          "editable": true,
+          "family": "tool",
+          "widget": "tool"
         }
       ],
       "capabilities": {

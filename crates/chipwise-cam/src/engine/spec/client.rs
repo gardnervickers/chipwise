@@ -1,6 +1,8 @@
 //! Static operation inspector metadata from `cam/web-next/operations.js`.
 
-use super::{DefaultValue, Setting, SettingOverride, Tier, join_settings, settings::*};
+use super::{
+    DefaultValue, Setting, SettingOverride, Tier, VisibleWhen, join_settings, settings::*,
+};
 
 const ESSENTIAL: SettingOverride = SettingOverride {
     tier: Some(Tier::Essential),
@@ -60,6 +62,13 @@ pub(super) const FACING_FIELDS: &[&Setting] = &[
     &TOOL,
 ];
 pub(super) const TRACE_FIELDS: &[&Setting] = &[&TRACE_DEPTH_FROM, &TRACE_DEPTH, &STEPDOWN, &TOOL];
+// The rotary methods: radial steps, the picked band and its offsets.
+pub(super) const WRAPPED_POCKET_FIELDS: &[&Setting] = &[&STEPDOWN, &STEPOVER, &TOOL];
+pub(super) const WRAPPED_TRACE_FIELDS: &[&Setting] = &[&STEPDOWN, &TOOL];
+pub(super) const ROTARY_ROUGH_FIELDS: &[&Setting] =
+    &[&STEPDOWN, &STEPOVER, &LEAVE, &BAND_START, &BAND_END, &TOOL];
+pub(super) const ROTARY_FINISH_FIELDS: &[&Setting] =
+    &[&ROTARY_EXTENT, &STEPOVER, &BAND_START, &BAND_END, &TOOL];
 // Adaptive Wavefront's settings. Its strategy is fixed, and it reads no ramp
 // angle, entry or rest source, so those are not offered.
 pub(super) const ROUGHING_FIELDS: &[&Setting] = &[
@@ -87,6 +96,22 @@ pub(super) const FINISH_3D_FIELDS: &[&Setting] = &[
     &STAY_DOWN,
     &STEPOVER,
     &STEPDOWN,
+    &FLOOR_Z,
+    &RA,
+    &SLOPE_MIN,
+    &SLOPE_MAX,
+    &CUT_DIRECTION,
+    &TOOL,
+    &BOUNDARY,
+    &CONTAINMENT,
+    &AVOID,
+    &HEIGHT,
+];
+pub(super) const PARALLEL_FIELDS: &[&Setting] = &[
+    &STAY_DOWN,
+    &STEPOVER,
+    &PASS_ANGLE,
+    &LINKING,
     &FLOOR_Z,
     &RA,
     &SLOPE_MIN,
@@ -386,6 +411,37 @@ pub(super) const FINISH_3D: &[(&str, SettingOverride)] = &[
     ("stepdown", STANDARD),
     ("ra", STANDARD),
     ("cutDirection", STANDARD),
+];
+
+pub(super) const PARALLEL: &[(&str, SettingOverride)] = &[
+    (
+        "floorZ",
+        SettingOverride {
+            label: Some("Finish depth limit Z"),
+            ..PANEL
+        },
+    ),
+    ("slopeMin", PANEL),
+    ("slopeMax", PANEL),
+    ("ra", STANDARD),
+    // Zig-zag rows cut both ways, so only one-way rows take a direction.
+    (
+        "cutDirection",
+        SettingOverride {
+            visible_when: Some(VisibleWhen::In {
+                key: "linking",
+                values: &["oneWay", "one-way"],
+            }),
+            ..STANDARD
+        },
+    ),
+    (
+        "linking",
+        SettingOverride {
+            label: Some("Rows"),
+            ..STANDARD
+        },
+    ),
 ];
 
 pub(super) const DRILL: &[(&str, SettingOverride)] = &[

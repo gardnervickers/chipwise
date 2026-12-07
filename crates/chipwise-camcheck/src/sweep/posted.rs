@@ -203,7 +203,16 @@ pub(crate) fn decode(posted: &PostedCase, spacing: f64) -> Result<DecodedProgram
             if let Some((spline, _)) = spline {
                 expected.tip = spline.curve.point(expected_f).to_array();
             }
-            let tip_error = norm(sub(p.tip, expected.tip)) + actual.blend_mm;
+            // A rapid may chord further than a feed move, as the post
+            // allows: that wider chord is clearance, not the cut surface.
+            let rapid_allowance = if actual.kind == SimMove::Rapid {
+                post.checks.rapid_chord_mm - post.checks.linearization_mm
+            } else {
+                0.0
+            };
+            let tip_error =
+                (norm(sub(p.tip, expected.tip)) + actual.blend_mm - rapid_allowance.max(0.0))
+                    .max(0.0);
             let axis_error = norm(cross(p.axis, expected.axis)).atan2(dot(p.axis, expected.axis));
             let lever = posted.levers[&posted.lowered.tools[canonical.tool].id.0];
             let witness = || Location::from_origin(&make_origin(p, p), p.tip.into());

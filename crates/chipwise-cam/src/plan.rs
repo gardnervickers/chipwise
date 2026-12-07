@@ -2533,9 +2533,16 @@ fn plan_impl(
                                 .expect("finish target")
                                 .remove("target_features");
                             finish["target_faces"] = json!(targets);
+                            // Rows run along X; a cross finish turns them a
+                            // quarter turn. Either reads as the plan's angle.
+                            finish["pass_angle_deg"] = json!(0.);
                             if split {
                                 let mut steep = finish.clone();
                                 steep["kind"] = json!(strategy_targets::WATERLINE_FINISH);
+                                steep
+                                    .as_object_mut()
+                                    .expect("finish target")
+                                    .remove("pass_angle_deg");
                                 steep["slope_from_deg"] = json!(FINISH_SLOPE_SPLIT_DEG);
                                 steep["slope_to_deg"] = json!(90.);
                                 // A corner-radius end mill fits smaller floor blends
@@ -2555,6 +2562,7 @@ fn plan_impl(
                                     let mut cross = finish.clone();
                                     cross["target_key"] = json!("surface-cross-finish");
                                     cross["cross_finish"] = json!(true);
+                                    cross["pass_angle_deg"] = json!(90.);
                                     cross_finish = Some(cross);
                                     let mut rest = finish.clone();
                                     rest["target_key"] = json!("surface-ball-rest");

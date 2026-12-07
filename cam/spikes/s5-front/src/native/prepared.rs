@@ -171,6 +171,10 @@ impl Schedule {
                 if self.stream.legs.len() > before {
                     ends.push(index);
                     self.chord = self.chord.wrapping_add(1);
+                } else {
+                    // Too short to be a move: the next one starts from the
+                    // same place.
+                    continue;
                 }
             }
             previous = Some(point);
@@ -270,7 +274,8 @@ impl Schedule {
                 .into_inner()
         };
         let (a, b) = (position(from), position(to));
-        if a == b {
+        // Heights that agree to rounding give a move too short to be one.
+        if a.distance(b) <= MIN_LEG_MM {
             return;
         }
         let cut_feed = Feed::PerMinute(model.cut_feed_mm_min);
@@ -304,6 +309,10 @@ impl Schedule {
         });
     }
 }
+
+/// Shorter than this, two poses are one. The toolpath's own continuity
+/// limit is 1e-6 mm.
+const MIN_LEG_MM: f64 = 1e-5;
 
 fn id(value: usize) -> Result<u32, String> {
     u32::try_from(value).map_err(|_| "Prepared motion source index overflow".into())

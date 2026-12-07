@@ -34,6 +34,7 @@ use crate::{
     geometry, output, presentation::DiagnosticLabels, program::LoweredSetup, sessions::log_timing,
 };
 
+mod finished_faces;
 pub(crate) mod flip_stock;
 
 pub(crate) const DEFAULT_RESOLUTION: usize = 192;
@@ -399,6 +400,7 @@ impl SetupSimulation {
         } else {
             None
         };
+        finished_faces::review(&stock, setup_id, planned, canceled, &mut issues)?;
         for collision in &stock.collisions {
             let component = collision.component;
             let kind = if component == Component::Cutter {

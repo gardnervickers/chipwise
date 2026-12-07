@@ -189,6 +189,17 @@ impl OperationOutcome {
             .filter(|entry| entry["action"] != "tilted")
     }
 
+    /// Whether the plan already says this operation leaves part of its cut
+    /// undone: pieces with no clear entry, cuts left out, or stretches
+    /// trimmed for a fixture, an avoid zone or a wall.
+    pub fn declares_cuts_left_out(&self) -> bool {
+        self.collision_errors()
+            .any(|error| matches!(error["code"].as_str(), Some("no_entry" | "left_out")))
+            || self.fixture_leftovers().next().is_some()
+            || self.avoidance_leftovers().next().is_some()
+            || self.wall_leftovers().next().is_some()
+    }
+
     /// Named wall leftovers from the published cutting path.
     pub fn wall_leftovers(&self) -> impl Iterator<Item = &Value> {
         self.value["wall_leftovers"]

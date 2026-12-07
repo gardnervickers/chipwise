@@ -322,6 +322,7 @@ dependencies = [
  "chipwise-sim",
  "chipwise-toolpath",
  "chipwise-tools",
+ "chipwise-trig",
  "clap",
  "futures-util",
  "mime_guess",

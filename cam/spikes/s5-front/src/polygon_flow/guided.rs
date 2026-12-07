@@ -80,23 +80,7 @@ fn plan(
         // it stamped with the tool shrunk likewise.
         link_clearance: Some(LINK_MARGIN + 2.5 * radius / 24.0),
     };
-    if std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some() {
-        use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        for ring in input.domain.iter().chain(&input.material) {
-            ring.len().hash(&mut hasher);
-            for point in ring {
-                point[0].to_bits().hash(&mut hasher);
-                point[1].to_bits().hash(&mut hasher);
-            }
-        }
-        eprintln!(
-            "guided-input level={} hash={:016x}",
-            level.level,
-            hasher.finish()
-        );
-    }
-    let out = chipwise_adaptive::plan(&input);
+    let out = planned(input);
     let mut passes = Vec::new();
     let mut links = Vec::new();
     let mut pending = None;
@@ -204,4 +188,34 @@ fn plan(
 /// in mm: half the tool radius, and never under 3 mm.
 fn min_clearing_width(radius: f64) -> f64 {
     (0.5 * radius).max(3.0)
+}
+
+/// The kernel's plan for `input`, reused when a recent level asked for
+/// exactly the same one. Levels through a pocket with upright walls differ
+/// only in depth, and the kernel is deterministic, so the plan is the same.
+fn planned(input: chipwise_adaptive::Input) -> std::sync::Arc<chipwise_adaptive::Output> {
+    use std::sync::{Arc, Mutex};
+    type Entry = (chipwise_adaptive::Input, Arc<chipwise_adaptive::Output>);
+    static RECENT: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
+    const KEPT: usize = 4;
+    let cached = RECENT.lock().ok().and_then(|recent| {
+        recent
+            .iter()
+            .find(|(known, _)| *known == input)
+            .map(|(_, out)| out.clone())
+    });
+    if let Some(out) = cached {
+        if std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some() {
+            eprintln!("guided-core reused an identical level");
+        }
+        return out;
+    }
+    let out = Arc::new(chipwise_adaptive::plan(&input));
+    if let Ok(mut recent) = RECENT.lock() {
+        if recent.len() == KEPT {
+            recent.remove(0);
+        }
+        recent.push((input, out.clone()));
+    }
+    out
 }

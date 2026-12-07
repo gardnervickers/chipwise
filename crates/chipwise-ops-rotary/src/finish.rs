@@ -42,7 +42,8 @@ pub enum Stepover {
     Distance(f64),
 }
 
-/// Finish the surface inside an axial range, all the way around the axis.
+/// Finish the surface inside an axial range, all the way around the axis
+/// or over one sector of it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RotaryFinish {
     /// Layout of the guides.
@@ -51,6 +52,10 @@ pub struct RotaryFinish {
     pub axial: [f64; 2],
     /// Chart arc position where rings and the helix start, in millimetres.
     pub start_arc: f64,
+    /// Chart arc length from `start_arc` to finish, in millimetres, or
+    /// `None` for whole turns. A sector shorter than a turn leaves the rest
+    /// of the turn untouched.
+    pub sweep: Option<f64>,
     /// Chart level of the guides, at or below the lowest surface to finish.
     pub level: f64,
     /// Radius of the smallest coaxial cylinder containing the surface, in
@@ -64,6 +69,52 @@ pub struct RotaryFinish {
     pub direction: LineDirection,
 }
 
+/// Uncovered arcs narrower than this, in radians, count as covered.
+const SECTOR_GAP_RAD: f64 = 1e-6;
+
+/// The smallest sector about the axis that holds a set of triangles, as a
+/// start angle in `[0, 2π)` and a sweep, both in radians. Each triangle is
+/// given by its corners' angles about the axis. `None` when the triangles go
+/// all the way around, or when there are none.
+pub fn covered_sector(triangles: impl IntoIterator<Item = [f64; 3]>) -> Option<[f64; 2]> {
+    use std::f64::consts::TAU;
+    // Each triangle spans the circle except its corners' widest gap.
+    let mut spans = Vec::new();
+    for angles in triangles {
+        let mut corners = angles.map(|angle| angle.rem_euclid(TAU));
+        corners.sort_by(f64::total_cmp);
+        let gaps = [
+            corners[1] - corners[0],
+            corners[2] - corners[1],
+            corners[0] + TAU - corners[2],
+        ];
+        let widest = (0..3).max_by(|&a, &b| gaps[a].total_cmp(&gaps[b]))?;
+        let start = corners[(widest + 1) % 3];
+        let end = start + TAU - gaps[widest];
+        if end > TAU {
+            spans.extend([[start, TAU], [0.0, end - TAU]]);
+        } else {
+            spans.push([start, end]);
+        }
+    }
+    spans.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let first = spans.first()?[0];
+    // The widest stretch of the circle no triangle covers.
+    let mut reach = first;
+    let mut widest = [0.0, 0.0];
+    for [start, end] in spans {
+        if start - reach > widest[1] - widest[0] {
+            widest = [reach, start];
+        }
+        reach = reach.max(end);
+    }
+    if first + TAU - reach > widest[1] - widest[0] {
+        widest = [reach, first + TAU];
+    }
+    let gap = widest[1] - widest[0];
+    (gap > SECTOR_GAP_RAD).then(|| [widest[1].rem_euclid(TAU), TAU - gap])
+}
+
 /// Cut in the generated order, which is already the shortest way through.
 pub fn link_options() -> LinkOptions {
     LinkOptions {
@@ -73,6 +124,21 @@ pub fn link_options() -> LinkOptions {
 }
 
 impl RotaryFinish {
+    /// The sector's chart arc length, or `None` for whole turns. A sector
+    /// of a turn or more is a whole turn.
+    fn sector(&self, ctx: &PatternCtx<'_>, period: f64) -> Result<Option<f64>, PlanError> {
+        match self.sweep {
+            None => Ok(None),
+            Some(sweep) if sweep.is_finite() && sweep >= period => Ok(None),
+            Some(sweep) if sweep.is_finite() && sweep > 0.0 => Ok(Some(sweep)),
+            Some(_) => Err(Self::error(
+                ctx,
+                PlanErrorKind::InvalidInput,
+                "The sector must be finite and positive.",
+            )),
+        }
+    }
+
     fn error(ctx: &PatternCtx<'_>, kind: PlanErrorKind, message: impl Into<String>) -> PlanError {
         PlanError::new(ctx.op, Stage::Pattern, None, kind, message)
     }
@@ -135,12 +201,18 @@ impl Pattern for RotaryFinish {
         }
         let (along, around) = self.steps(ctx)?;
         let period = std::f64::consts::TAU * reference;
+        let sweep = self.sector(ctx, period)?;
         let length = last - first;
         let rows = (length / along).ceil().max(1.0);
         // Chart arc is measured at the reference radius.
-        let columns = (std::f64::consts::TAU * self.envelope_radius / around)
-            .ceil()
-            .max(3.0);
+        let columns = match sweep {
+            None => (std::f64::consts::TAU * self.envelope_radius / around)
+                .ceil()
+                .max(3.0),
+            Some(sweep) => (sweep * self.envelope_radius / reference / around)
+                .ceil()
+                .max(1.0),
+        };
         if rows > MAX_PASSES || columns > MAX_PASSES {
             return Err(Self::error(
                 ctx,
@@ -169,15 +241,37 @@ impl Pattern for RotaryFinish {
             Ok(())
         };
         match self.style {
+            // Zigzag arcs across a sector join end to end, stepping along
+            // the axis at its edges, so the tool stays down throughout.
+            FinishStyle::Rings if self.direction == LineDirection::Zigzag && sweep.is_some() => {
+                let end = start + sweep.unwrap_or(period);
+                let mut points = Vec::new();
+                for row in 0..=rows {
+                    let u = first + length * f64::from(row) / f64::from(rows);
+                    let arc = [Point2::new(u, start), Point2::new(u, end)];
+                    if reverse(row) {
+                        points.extend(arc.into_iter().rev());
+                    } else {
+                        points.extend(arc);
+                    }
+                }
+                push(points, false)?;
+            }
             FinishStyle::Rings => {
                 for row in 0..=rows {
                     let u = first + length * f64::from(row) / f64::from(rows);
-                    let mut ring = vec![Point2::new(u, start), Point2::new(u, start + period)];
+                    let end = start + sweep.unwrap_or(period);
+                    let mut ring = vec![Point2::new(u, start), Point2::new(u, end)];
                     if reverse(row) {
                         ring.reverse();
                     }
                     push(ring, reverse(row))?;
                 }
+            }
+            FinishStyle::Helix if sweep.is_some() => {
+                return Err(invalid(
+                    "A helix runs whole turns. Finish a sector with rings or axial lines.",
+                ));
             }
             FinishStyle::Helix => {
                 // A full ring at each end finishes the ends the helix leaves.
@@ -193,8 +287,13 @@ impl Pattern for RotaryFinish {
                 )?;
             }
             FinishStyle::Axial => {
-                for column in 0..columns {
-                    let v = start + period * f64::from(column) / f64::from(columns);
+                // A sector has a line on each of its edges.
+                let (span, lines) = match sweep {
+                    None => (period, columns),
+                    Some(sweep) => (sweep, columns + 1),
+                };
+                for column in 0..lines {
+                    let v = start + span * f64::from(column) / f64::from(columns);
                     let mut line = vec![Point2::new(first, v), Point2::new(last, v)];
                     if reverse(column) {
                         line.reverse();
@@ -232,6 +331,10 @@ impl Pattern for RotaryFinish {
             LineDirection::OneWay => "one-way",
             LineDirection::Zigzag => "zigzag",
         });
+        if let Some(sweep) = self.sweep {
+            h.write_str("sector");
+            h.write_f64(sweep);
+        }
     }
 }
 
@@ -279,6 +382,9 @@ impl Pattern for RotaryRough {
         }
         if !(self.stepdown.is_finite() && self.stepdown > 0.0) {
             return Err(invalid("Stepdown must be finite and positive."));
+        }
+        if layout.sweep.is_some() {
+            return Err(invalid("Rotary roughing runs whole turns."));
         }
         if reference + bottom <= 0.0 {
             return Err(invalid("The deepest level is at or below the rotary axis."));
@@ -435,6 +541,7 @@ mod tests {
             style,
             axial: [2.0, 12.0],
             start_arc: 1.0,
+            sweep: None,
             level: -6.0,
             envelope_radius: 10.0,
             stepover: Stepover::Cusp(0.01),
@@ -494,6 +601,102 @@ mod tests {
         assert!((path[3].y - path[2].y - period).abs() < 1e-9);
         // The pitch never exceeds the cusp spacing.
         assert!(10.0 / turns <= along);
+    }
+
+    #[test]
+    fn a_sector_finishes_only_its_arc() {
+        let quarter = 0.5 * std::f64::consts::PI * REFERENCE;
+        let sector = RotaryFinish {
+            sweep: Some(quarter),
+            direction: LineDirection::Zigzag,
+            stepover: Stepover::Distance(2.5),
+            ..finish(FinishStyle::Rings)
+        };
+        // Zigzag arcs make one pass that steps along the axis at the edges.
+        let [rings] = generate(&sector, BALL).unwrap().try_into().unwrap();
+        assert_eq!(rings.len(), 10);
+        let ys: Vec<f64> = rings.iter().map(|point| point.y).collect();
+        assert_eq!(ys[..4], [1.0, 1.0 + quarter, 1.0 + quarter, 1.0]);
+        assert!(rings.windows(2).all(|pair| {
+            (pair[0].x == pair[1].x) != (pair[0].y == pair[1].y)
+        }));
+        // One-way arcs are separate passes over the same arc.
+        let one_way = generate(
+            &RotaryFinish {
+                direction: LineDirection::OneWay,
+                ..sector
+            },
+            BALL,
+        )
+        .unwrap();
+        assert_eq!(one_way.len(), 5);
+        assert!(one_way.iter().all(|arc| [arc[0].y, arc[1].y] == [1.0, 1.0 + quarter]));
+        // Axial lines run on both edges of the sector and between them.
+        let lines = generate(
+            &RotaryFinish {
+                style: FinishStyle::Axial,
+                ..sector
+            },
+            BALL,
+        )
+        .unwrap();
+        let ys: Vec<f64> = lines.iter().map(|line| line[0].y).collect();
+        assert_eq!(ys.first(), Some(&1.0));
+        assert!((ys.last().unwrap() - (1.0 + quarter)).abs() < 1e-12);
+        // 2.5 mm apart on the 10 mm envelope over a quarter turn.
+        let columns = (0.5 * std::f64::consts::PI * 10.0 / 2.5).ceil() as usize;
+        assert_eq!(lines.len(), columns + 1);
+        // A helix only runs whole turns; a turn or more is a whole turn.
+        let helix = generate(
+            &RotaryFinish {
+                style: FinishStyle::Helix,
+                ..sector
+            },
+            BALL,
+        );
+        assert!(helix.unwrap_err().to_string().contains("whole turns"));
+        let whole = RotaryFinish {
+            sweep: Some(std::f64::consts::TAU * REFERENCE),
+            ..sector
+        };
+        assert_eq!(
+            generate(&whole, BALL).unwrap(),
+            generate(&RotaryFinish { sweep: None, ..sector }, BALL).unwrap()
+        );
+        for bad in [0.0, -1.0, f64::NAN] {
+            let bad = RotaryFinish {
+                sweep: Some(bad),
+                ..sector
+            };
+            assert!(generate(&bad, BALL).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn covered_sector_is_the_complement_of_the_widest_gap() {
+        use std::f64::consts::{PI, TAU};
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9;
+        // A strip of triangles across the seam, from -30 to 60 degrees.
+        let strip: Vec<[f64; 3]> = (0..9)
+            .map(|i| {
+                let a = (-30.0 + 10.0 * f64::from(i)).to_radians();
+                let b = a + 10f64.to_radians();
+                [a, b, a]
+            })
+            .collect();
+        let [start, sweep] = covered_sector(strip.clone()).unwrap();
+        assert!(close(start, TAU - PI / 6.0) && close(sweep, PI / 2.0));
+        // Two patches leave the widest gap between them uncovered.
+        let patches = [[0.0, 0.2, 0.1], [2.0, 2.2, 2.1]];
+        let [start, sweep] = covered_sector(patches).unwrap();
+        assert!(close(start, 0.0) && close(sweep, 2.2));
+        // A ring of triangles has no sector.
+        let ring = (0..12).map(|i| {
+            let a = f64::from(i) * TAU / 12.0;
+            [a, a + TAU / 12.0, a]
+        });
+        assert_eq!(covered_sector(ring), None);
+        assert_eq!(covered_sector([]), None);
     }
 
     #[test]

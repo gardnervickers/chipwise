@@ -193,3 +193,24 @@ fn bore_spiral_closes_its_last_lap() {
         out.left_area
     );
 }
+
+/// A small pocket in a large part is planned in a window round its stock,
+/// and the far boundary of the part does not disturb it.
+#[test]
+fn small_pocket_on_a_large_part_is_planned_in_a_window() {
+    let pocket = |domain: Vec<Vec<P>>| level(domain, vec![rect(0.0, 0.0, 60.0, 44.0)]);
+    let alone = pocket(vec![rect(6.0, 6.0, 54.0, 38.0)]);
+    // The same pocket with free space far away on every side.
+    let far = pocket(vec![
+        rect(6.0, 6.0, 54.0, 38.0),
+        rect(-400.0, -400.0, -300.0, 500.0),
+        rect(300.0, -400.0, 500.0, 500.0),
+        rect(-400.0, 400.0, 500.0, 500.0),
+        rect(-400.0, -400.0, 500.0, -300.0),
+    ]);
+    assert_eq!(far.motions[0].kind, Kind::Helix);
+    assert!((far.left_area - alone.left_area).abs() < 0.01 * alone.target_area);
+    for p in cuts(&far) {
+        assert!((6.0..=54.0).contains(&p[0]) && (6.0..=38.0).contains(&p[1]));
+    }
+}
