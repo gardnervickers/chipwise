@@ -572,7 +572,8 @@ mod tests {
         let mut ramps = 0;
         for span in &path.spans {
             if let Span::ConstantAxis { moves, .. } = span {
-                for m in moves.iter().filter(|m| m.kind.is_cutting()) {
+                // Entries run in from outside the stock; the cut stays inside.
+                for m in moves.iter().filter(|m| m.kind == MoveKind::Cut) {
                     for p in [m.curve.start(), m.curve.end()] {
                         assert!(
                             p.x >= part.bbox.min[0] + 5. - 0.03
@@ -585,15 +586,15 @@ mod tests {
                             "{p:?}"
                         );
                     }
-                    cuts += usize::from(m.kind == MoveKind::Cut);
-                    ramps += usize::from(m.kind == MoveKind::Ramp);
+                    cuts += 1;
                 }
+                ramps += moves.iter().filter(|m| m.kind == MoveKind::Ramp).count();
             }
         }
         assert!(cuts > 1);
         assert!(
             ramps > 0,
-            "the bounded end mill needs an entry inside the blank"
+            "rows trimmed inside the blank need an entry move"
         );
     }
 }
