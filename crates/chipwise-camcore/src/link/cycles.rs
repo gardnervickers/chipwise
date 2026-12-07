@@ -163,12 +163,24 @@ impl StandardLinker<'_> {
             radius: assembly_radius(env.assembly),
         };
 
+        // A transfer floor keeps moves between holes at or above it: only
+        // holes whose R planes already reach it move between them at R.
+        // Without one, any checked R-plane transfer is used.
+        let reaches_minimum = |top: Point3| {
+            self.options
+                .cycle_transfer_floor_point
+                .is_none_or(|plane| (top - plane).dot(axis.get()) >= -CURVE_EPS)
+        };
         let mut near = Vec::with_capacity(cycles.len().saturating_sub(1));
         for pair in cycles.windows(2) {
             env.cancellation.check(&job.op, Stage::Linking)?;
             let from = pair[0].1.top;
             let to = pair[1].1.top;
-            near.push(checks.try_exterior_transfer(&rapid_route(&checks, from, to, from, axis)?)?);
+            near.push(
+                reaches_minimum(from)
+                    && reaches_minimum(to)
+                    && checks.try_exterior_transfer(&rapid_route(&checks, from, to, from, axis)?)?,
+            );
         }
         let mut spans = Vec::new();
         let mut from = initial;

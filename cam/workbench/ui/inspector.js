@@ -16,8 +16,9 @@ const isTool = (f) => widgetOf(f) === 'tool';
 const isHeights = (f) => compound[widgetOf(f)] === compound.heights;
 
 export class Inspector {
-  constructor(pane, {onEdit, onAction, onFeature}) {
+  constructor(pane, {onEdit, onAction, onFeature, onToolStep}) {
     this.pane = pane;
+    this.onToolStep = onToolStep;
     this.body = $('#rbody', pane);
     this.onEdit = onEdit;
     this.onAction = onAction;
@@ -167,6 +168,7 @@ export class Inspector {
     $('#rtime').textContent = card.count;
     this.render(card.html);
     this.open();
+    this.syncToolStep();
   }
 
   open() {
@@ -174,7 +176,14 @@ export class Inspector {
     $('#rfold').setAttribute('aria-expanded','true');
   }
 
-  close() { this.pane.classList.add('shut'); this.target = null; }
+  close() { this.pane.classList.add('shut'); this.target = null; this.syncToolStep(); }
+
+  // Tells the viewport which toolpath has its Tool step open, if any.
+  syncToolStep() {
+    const group = this.ostep?.groups?.find(({core}) => core.some(isTool));
+    const open = this.target?.type === 'toolpath' && group && this.ostep.open.has(group.step.id);
+    this.onToolStep?.(open ? this.target.op : null);
+  }
 
   title(text, time, kind = false) {
     $('#rkind').hidden = !kind;
@@ -315,6 +324,7 @@ export class Inspector {
       <button class="btn danger" data-action="delete">Delete</button></div></div>`;
     this.render(out);
     this.open();
+    this.syncToolStep();
   }
 
   showEntity(ctx, entity) {
@@ -355,6 +365,7 @@ export class Inspector {
     }
     this.render(out);
     this.open();
+    this.syncToolStep();
   }
 }
 
