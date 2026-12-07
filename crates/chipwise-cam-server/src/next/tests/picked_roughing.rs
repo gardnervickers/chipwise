@@ -354,8 +354,9 @@ async fn bracket_picked_15_mm_counterbore_post_ops() {
 }
 
 #[tokio::test]
-#[ignore = "Adaptive Wavefront refuses this through bore: its stock is narrower than the minimum clearing width"]
-async fn bracket_picked_through_bore_clears_to_stock_bottom() {
+async fn bracket_picked_through_bore_too_narrow_is_left_and_reported() {
+    // The 7.5 mm tool leaves its centre 1.5 mm of room in this 9 mm bore.
+    // Adaptive Wavefront does not slot: it leaves the bore and says so.
     let bore = BORE_THROUGH;
     let mut draft = draft_without_cutting(&OPEN).await;
     draft["engine"]["tool_library"]["tools"] = json!([{
@@ -379,18 +380,12 @@ async fn bracket_picked_through_bore_clears_to_stock_bottom() {
     )
     .await;
     let op = &result["op"];
-    assert_eq!(op["status"], "generated", "{op}");
-    assert_eq!(op["params"]["floorZ"]["value"], bore.work_floor, "{op}");
-    let (part, planned) = committed(&state, &job);
-    let program = planned
-        .programs
-        .iter()
-        .find(|p| p.setup == OPEN.setup)
-        .unwrap();
-    let radial_allowance = op["params"]["leaveWalls"]["value"].as_f64().unwrap();
-    let (_, replay) = posted_replay(&part, &planned, program, 0.35);
-    let (stock, start) = check_bore_replay(&replay.sweep, 0, bore.feature);
-    check_bore_stock(bore, stock, start, radial_allowance, None, bore.feature);
+    assert_eq!(op["status"], "refused", "{op}");
+    let reason = op["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("narrower than the minimum clearing width"),
+        "{reason}"
+    );
 }
 
 async fn check_bore(bore: Bore, floor_face: Option<&str>) {

@@ -43,6 +43,13 @@ mod next_surface;
 mod next_swarf;
 pub(crate) mod next_wall;
 pub(crate) mod operation_cache;
+
+/// Replan every operation whose cached result is reused for changed stock
+/// and panic unless the fresh plan has the same bytes.
+#[doc(hidden)]
+pub fn verify_read_reuse_for_test(enabled: bool) {
+    operation_cache::VERIFY_READ_REUSE.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
 pub mod ramp_feed;
 pub(crate) mod refusal;
 mod rest;
@@ -635,10 +642,9 @@ pub(crate) fn run(
         .map_err(|message| input_error(operation, message))?;
     let stock_view = stock.query_view();
     // The planner reads incoming stock through this recorder only.
-    let recorder = stock_view.as_ref().map(|stock| stock_reads::Recorder {
-        inner: stock as &dyn StockView,
-        reads,
-    });
+    let recorder = stock_view
+        .as_ref()
+        .map(|stock| stock_reads::Recorder::new(stock as &dyn StockView, reads));
     if recorder.is_none() {
         reads.opaque();
     }

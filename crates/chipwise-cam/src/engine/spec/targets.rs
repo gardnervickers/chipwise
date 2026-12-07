@@ -322,8 +322,8 @@ pub fn chain_kinds(kind: &str) -> &'static [&'static str] {
     match kind {
         FACING | ROUGHING | FLAT_FINISH | WALL_FINISH | SLOT | OUTSIDE_PROFILE | TRACE
         | EDGE_CHAMFER | WRAPPED_TRACE | SWARF_FINISH | PARALLEL_FINISH | WATERLINE_FINISH
-        | "scallop_finish" | "pencil" | REST_FINISH | REST_ROUGH | HOLES | THREAD
-        | COUNTERBORE_KIND | SPOT | TAP_KIND | "drilling" | "bore" | "reaming" => {
+        | STEEP_SHALLOW_FINISH | "scallop_finish" | "pencil" | REST_FINISH | REST_ROUGH | HOLES
+        | THREAD | COUNTERBORE_KIND | SPOT | TAP_KIND | "drilling" | "bore" | "reaming" => {
             &["open", "closed"]
         }
         WRAPPED_POCKET | ROTARY_ROUGH | ROTARY_FINISH => &["closed"],
@@ -339,8 +339,10 @@ pub fn chain_extensions(kind: &str) -> bool {
 /// Ways the area resolver can close an open wall selection against stock.
 pub fn chain_closures(kind: &str) -> &'static [&'static str] {
     match kind {
-        FACING | ROUGHING | FLAT_FINISH | PARALLEL_FINISH | WATERLINE_FINISH | "scallop_finish"
-        | "pencil" | REST_FINISH | REST_ROUGH => &["tangent", "closest", "parallel"],
+        FACING | ROUGHING | FLAT_FINISH | PARALLEL_FINISH | WATERLINE_FINISH
+        | STEEP_SHALLOW_FINISH | "scallop_finish" | "pencil" | REST_FINISH | REST_ROUGH => {
+            &["tangent", "closest", "parallel"]
+        }
         _ => &[],
     }
 }
@@ -373,6 +375,7 @@ pub const ROTARY_FINISH: &str = "rotary_finish";
 pub const ROTARY_ROUGH: &str = "rotary_rough";
 pub const WRAPPED_TRACE: &str = "wrapped_trace";
 pub(crate) const WATERLINE_FINISH: &str = "waterline_finish";
+pub const STEEP_SHALLOW_FINISH: &str = "steep_shallow_finish";
 
 /// Keys on geometry records used during target resolution.
 pub(crate) const ADJACENT_FACE_FIELD: &str = "face";

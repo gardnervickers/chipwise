@@ -141,6 +141,8 @@ settings! {
     HEIGHT = ("height", "height", "Height", None, ValueKind::Text, None, Panel, compound = true, family = SettingFamily::FinishLimits, widget = Some(Widget::Height));
     SLOPE_MIN = ("slopeMin", "slope_from_deg", "Slope from", Deg, Slope, None, Standard, family = SettingFamily::FinishLimits);
     SLOPE_MAX = ("slopeMax", "slope_to_deg", "Slope to", Deg, Slope, None, Standard, family = SettingFamily::FinishLimits);
+    CROSSOVER_SLOPE = ("crossoverSlope", "crossover_slope_deg", "Steep from", Deg, Slope, Some(Number(45.0)), Essential, family = SettingFamily::FinishLimits);
+    SLOPE_OVERLAP = ("slopeOverlap", "slope_overlap_deg", "Overlap", Deg, Slope, Some(Number(5.0)), Essential, family = SettingFamily::FinishLimits);
 
     FLOOR_OFFSET = ("floorOffset", "floor_offset_mm", "Floor offset", Mm, NonNegative, None, Standard, family = SettingFamily::Swarf);
     MAX_SEGMENT = ("maxSegment", "max_segment_mm", "Max segment", Mm, Positive, None, Standard, family = SettingFamily::Swarf);

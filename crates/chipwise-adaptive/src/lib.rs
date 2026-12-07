@@ -21,6 +21,10 @@ const GUIDE_MARGIN_CELLS: f32 = 0.75;
 const WALL_MARGIN: f64 = 0.01;
 /// Step along a pass, mm.
 const STEP: f64 = 0.25;
+/// Longest chord, mm, on which a pass may have cut a corner of the domain
+/// short, and the least depth of the cut that is worth restoring.
+const CORNER_CHORD: f64 = 1.0;
+const CORNER_DEPTH: f64 = 0.02;
 /// Guide resampling, mm.
 const GUIDE_SPACING: f64 = 0.5;
 /// How fast a pass may roll in to, and out of, the material.
@@ -336,6 +340,7 @@ pub fn plan(input: &Input) -> Output {
                 CUT_TOLERANCE
             }
         });
+        planner.square_corners(&mut motion.points);
     }
     planner.out.motions = motions;
     planner.out
@@ -792,6 +797,64 @@ impl Planner {
             }
         }
         out
+    }
+
+    /// Restores the corners of the domain that a pass along its walls cuts
+    /// short. The pass is marched in steps, so where two walls meet it
+    /// crosses from one to the other on a chord and leaves a crescent in
+    /// the corner. Such a chord has both ends at a wall and its middle
+    /// further from one: the pass is taken out through the corner there.
+    fn square_corners(&self, points: &mut Vec<P>) {
+        let clearance = |p: P| self.domain.clearance(self.coarse(p)) * self.cg;
+        let mut k = 0;
+        while k + 1 < points.len() {
+            let (p, q) = (points[k], points[k + 1]);
+            k += 1;
+            let chord = [q[0] - p[0], q[1] - p[1]];
+            let length = chipwise_trig::hypot(chord[0], chord[1]);
+            let (at_p, at_q) = (clearance(p), clearance(q));
+            let middle = [0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1])];
+            let room = clearance(middle);
+            if length > CORNER_CHORD
+                || length <= 0.0
+                || at_p.max(at_q) >= WALL_BAND
+                || room < at_p.max(at_q) + CORNER_DEPTH
+            {
+                continue;
+            }
+            // Each end stands at its own wall. The corner is where the two
+            // walls, each read from the slope of the clearance at its end,
+            // are both the kept margin away.
+            let slope = |p: P| {
+                let h = 0.5 * CORNER_DEPTH;
+                let g = [
+                    clearance([p[0] + h, p[1]]) - clearance([p[0] - h, p[1]]),
+                    clearance([p[0], p[1] + h]) - clearance([p[0], p[1] - h]),
+                ];
+                let size = chipwise_trig::hypot(g[0], g[1]);
+                (size > 0.0).then(|| [g[0] / size, g[1] / size])
+            };
+            let (Some(gp), Some(gq)) = (slope(p), slope(q)) else {
+                continue;
+            };
+            let cross = gp[0] * gq[1] - gp[1] * gq[0];
+            if cross.abs() < 0.5 {
+                continue;
+            }
+            let keep = WALL_MARGIN + WALL_TOLERANCE;
+            // corner . gp = p . gp + keep - at_p, and likewise at q.
+            let rp = p[0] * gp[0] + p[1] * gp[1] + keep - at_p;
+            let rq = q[0] * gq[0] + q[1] * gq[1] + keep - at_q;
+            let corner = [
+                (rp * gq[1] - rq * gp[1]) / cross,
+                (rq * gp[0] - rp * gq[0]) / cross,
+            ];
+            let moved = chipwise_trig::hypot(corner[0] - middle[0], corner[1] - middle[1]);
+            if moved <= CORNER_CHORD && self.clear_at(corner) {
+                points.insert(k, corner);
+                k += 1;
+            }
+        }
     }
 
     fn clear_at(&self, p: P) -> bool {
