@@ -40,6 +40,8 @@ pub struct OperationPreferences {
     pub finish_allowance: FinishAllowance,
     pub cut_direction: Option<String>,
     pub auto_chamfer: bool,
+    /// Read from jobs of earlier builds so they load. Nothing turns a part
+    /// over on its own now; the operator adds each setup.
     pub auto_flip: bool,
     pub plastic_finish: Option<bool>,
     pub keep_operation_order: bool,

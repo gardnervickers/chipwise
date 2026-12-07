@@ -75,9 +75,7 @@ impl Holding {
         let grip = vise["gripDepth"].as_f64()?;
         let along = usize::from(vise["axis"] == "Y");
         let across = 1 - along;
-        let flip = bounds(&setup["automatic_flip"]["jaw_contact_bounds"]);
-        let grip = flip.map_or(grip, |patch| patch.max[2] - patch.min[2]);
-        let contact = flip.unwrap_or(footprint);
+        let contact = footprint;
         let length = (contact.max[along] - contact.min[along]).min(width);
         let area = grip * length;
         let rated_n = if width <= 80. {
@@ -104,9 +102,7 @@ impl Holding {
             contacts,
             grip_mm: Some(grip),
             contact_area_mm2: 2. * area,
-            jaw_reaction_z: Some(
-                flip.map_or(footprint.min[2] + grip / 2., |patch| midpoint(patch).z),
-            ),
+            jaw_reaction_z: Some(footprint.min[2] + grip / 2.),
         })
     }
 
@@ -241,24 +237,15 @@ struct Seat {
 
 impl Seat {
     fn resolve(setup: &Value, footprint: Bounds) -> Self {
-        let flip = &setup["automatic_flip"];
         let mode = setup["workholding"]["value"].as_str().unwrap_or("");
-        let z = flip["seat_bounds"][0]["max"][2]
-            .as_f64()
-            .unwrap_or(footprint.min[2]);
+        let z = footprint.min[2];
         let rect = xy_bounds(footprint);
-        let mut patches: Vec<_> = if flip.is_object() {
-            rows(&flip["seat_bounds"]).filter_map(bounds).collect()
-        } else {
-            rows(&setup["fixtures"])
-                .filter(|box_| box_["kind"] == "box" && box_["appliesTo"].as_array().is_none())
-                .filter_map(bounds)
-                .filter(|patch| (patch.max[2] - z).abs() <= CONTACT_TOLERANCE_MM)
-                .collect()
-        };
-        let source = if flip.is_object() {
-            "flip supports"
-        } else if !patches.is_empty() {
+        let mut patches: Vec<_> = rows(&setup["fixtures"])
+            .filter(|box_| box_["kind"] == "box" && box_["appliesTo"].as_array().is_none())
+            .filter_map(bounds)
+            .filter(|patch| (patch.max[2] - z).abs() <= CONTACT_TOLERANCE_MM)
+            .collect();
+        let source = if !patches.is_empty() {
             "resolved supports"
         } else if mode == "vise"
             && setup["parallels"] != false
@@ -819,24 +806,12 @@ pub(crate) fn assess(
     carried_center: Option<[f64; 3]>,
 ) -> Option<Assessment> {
     let stock = bounds(&setup["incoming_stock"])?;
-    let flip = &setup["automatic_flip"];
     let part_to_work = plan::setup_transform(setup).ok()?;
-    let footprint = if flip.is_object() {
-        bounds(&setup["part_bounds"])?
-    } else {
-        stock
-    };
+    let footprint = stock;
     let (cog, cog_source) = if let Some(center) = carried_center {
         (
             Some(Point3::from_array(center).truncate()),
             "carried stock replay",
-        )
-    } else if flip.is_object() {
-        (
-            serde_json::from_value::<[f64; 3]>(flip["part_center"].clone())
-                .ok()
-                .map(|p| Point3::from_array(p).truncate()),
-            "finished part mesh",
         )
     } else {
         (Some(midpoint(stock).truncate()), "rectangular stock model")

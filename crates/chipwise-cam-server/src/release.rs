@@ -113,49 +113,6 @@ mod tests {
 
     use super::*;
 
-    /// A flip whose first setup produced no checked stock is a mandatory
-    /// replay finding. The one-shot release refuses it with the same reason
-    /// the workbench lists, so no NC leaves either way.
-    #[test]
-    fn a_flip_without_checked_stock_blocks_the_one_shot_release() {
-        let bracket = include_bytes!("../../../cam/samples/bracket.step");
-        let part = analyse_step(bracket).unwrap();
-        let draft = Draft::new("bracket.step", "");
-        let mut planned = Planner::default()
-            .plan_preview(&part, draft.prepare(&part).unwrap())
-            .unwrap();
-        assert!(!planned.programs[1].toolpaths.is_empty());
-        planned.programs[0].toolpaths.clear();
-
-        let verification = verify(
-            &part,
-            &planned,
-            &draft,
-            &Simulations::default(),
-            ONE_SHOT_REV,
-            "",
-            |_| {},
-        )
-        .unwrap();
-        let snapshot = snapshot(&part, &planned, &draft, &verification, ONE_SHOT_REV);
-        let blocker = snapshot["readiness"]["blockers"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|blocker| blocker["kind"] == "missing_predecessor_stock")
-            .expect("the workbench lists the missing stock");
-        assert_eq!(blocker["postDisposition"], "resolve");
-
-        let error = match release(&part, &planned, &draft) {
-            Ok(_) => panic!("released a flip without checked stock"),
-            Err(error) => error,
-        };
-        assert!(
-            error.contains(blocker["text"].as_str().unwrap()),
-            "{error}\n{blocker}"
-        );
-    }
-
     /// The decision classes a report gives, without display ids.
     fn decision(report: &Value) -> Vec<Value> {
         let mut classes: Vec<_> = report["problems"]
@@ -219,18 +176,19 @@ mod tests {
         assert_ne!(warm_bar["evidence"], boxed["evidence"]);
     }
 
-    /// The flip's evidence depends on the stock the first setup left, so a
-    /// change to the first setup invalidates the flip's findings even when
-    /// the flip's own program is unchanged.
+    /// A second setup's evidence depends on the stock the first setup left,
+    /// so a change to the first setup invalidates the second's findings.
     #[test]
-    fn a_changed_first_setup_invalidates_the_flip_evidence() {
+    fn a_changed_first_setup_invalidates_the_second_setup_evidence() {
         let bracket = include_bytes!("../../../cam/samples/bracket.step");
         let part = analyse_step(bracket).unwrap();
-        let draft = Draft::new("bracket.step", "");
+        let mut draft = Draft::new("bracket.step", "");
+        draft.add_setup("top", None).unwrap();
+        draft.add_setup("bottom", None).unwrap();
         let mut planner = Planner::default();
         let job = draft.prepare(&part).unwrap();
         let before = planner.plan_preview(&part, job.clone()).unwrap();
-        let [first, flip] = [0, 1].map(|i| before.programs[i].setup.clone());
+        let [first, second] = [0, 1].map(|i| before.programs[i].setup.clone());
         let report = |planned: &Planned| {
             verify(
                 &part,
@@ -245,8 +203,8 @@ mod tests {
         };
         let original = report(&before);
 
-        // Switch off the first setup's last toolpath. The flip receives
-        // different stock, so its evidence changes although its program does not.
+        // Switch off the first setup's last toolpath. The second setup
+        // receives different stock, so its evidence changes.
         let mut changed = before.job.clone();
         let last = changed
             .operations
@@ -258,9 +216,8 @@ mod tests {
         let after = planner.plan_preview(&part, changed).unwrap();
         let replayed = report(&after);
         assert_ne!(original["programs"][&first], replayed["programs"][&first]);
-        assert!(replayed["evidence"][&flip].is_string(), "{replayed}");
-        assert_ne!(original["evidence"][&flip], replayed["evidence"][&flip]);
-        assert_eq!(original["programs"][&flip], replayed["programs"][&flip]);
+        assert!(replayed["evidence"][&second].is_string(), "{replayed}");
+        assert_ne!(original["evidence"][&second], replayed["evidence"][&second]);
 
         // Same plan, same keys: nothing stale is reported as new.
         assert_eq!(report(&before)["evidence"], original["evidence"]);

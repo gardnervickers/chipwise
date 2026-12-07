@@ -135,7 +135,7 @@ impl Draft {
                 "wcs":"G54",
                 "origin":{"x":"min","y":"min","z":"stockTop"},
                 "stock":{"mode":"offset","sides":2.,"top":1.,"bottom":1.},
-                "prefs":{"cutDirection":"climb","autoChamfer":false,"autoFlip":true,"plasticFinish":false,"keepOperationOrder":false,
+                "prefs":{"cutDirection":"climb","autoChamfer":false,"plasticFinish":false,"keepOperationOrder":false,
                     "finishAllowance":{"walls":0.3,"floors":0.2}},
                 "tools":{"restrict":false,"shortestStickout":true,
                     "allowed":tools.iter().filter_map(|tool| tool["id"].as_str()).collect::<Vec<_>>()},
@@ -841,44 +841,8 @@ impl Draft {
             "suggest" => self.suggest(body)?,
             "setup" => {
                 let side = string(&body["side"], "side")?;
-                if !["top", "bottom", "front", "back", "left", "right"].contains(&side) {
-                    return Err("unknown setup side".into());
-                }
-                let fixture = optional_text(body, "fixture")?
-                    .map(setup_fixture)
-                    .transpose()?;
-                let mut manual = Setup {
-                    id: side.into(),
-                    side: side.into(),
-                    fixture,
-                    secondary_roughing: side == "bottom",
-                    ..Setup::default()
-                };
-                let setup_id = if let Some(existing) = self
-                    .engine
-                    .setups
-                    .iter_mut()
-                    .find(|setup| setup.side == side)
-                {
-                    if existing.generated != Some(GeneratedSetup::Flip) {
-                        return Err(format!("{side} setup already exists"));
-                    }
-                    manual.id.clone_from(&existing.id);
-                    manual.work_offset.clone_from(&existing.work_offset);
-                    let id = manual.id.clone();
-                    *existing = manual;
-                    self.setup_fixtures.remove(&id);
-                    // Rebuild the fixture-dependent defaults. Keep operations the
-                    // operator explicitly authored on this side.
-                    self.engine
-                        .operations
-                        .retain(|op| op.setup != id || is_authored(op));
-                    id
-                } else {
-                    let id = manual.id.clone();
-                    self.engine.setups.push(manual);
-                    id
-                };
+                let fixture = optional_text(body, "fixture")?;
+                let setup_id = self.add_setup(side, fixture)?;
                 json!({"setupId":setup_id})
             }
             "setupSettings" => {
@@ -900,6 +864,52 @@ impl Draft {
             _ => return Err(format!("unknown edit action {action}")),
         };
         Ok(result)
+    }
+
+    /// Adds a setup on a side of the part, or turns a saved automatic flip on
+    /// that side into it. Returns the setup's ID.
+    pub(crate) fn add_setup(
+        &mut self,
+        side: &str,
+        fixture: Option<&str>,
+    ) -> Result<String, String> {
+        if !["top", "bottom", "front", "back", "left", "right"].contains(&side) {
+            return Err("unknown setup side".into());
+        }
+        let fixture = fixture.map(setup_fixture).transpose()?;
+        let mut manual = Setup {
+            id: side.into(),
+            side: side.into(),
+            fixture,
+            secondary_roughing: side == "bottom",
+            ..Setup::default()
+        };
+        let setup_id = if let Some(existing) = self
+            .engine
+            .setups
+            .iter_mut()
+            .find(|setup| setup.side == side)
+        {
+            if existing.generated != Some(GeneratedSetup::Flip) {
+                return Err(format!("{side} setup already exists"));
+            }
+            manual.id.clone_from(&existing.id);
+            manual.work_offset.clone_from(&existing.work_offset);
+            let id = manual.id.clone();
+            *existing = manual;
+            self.setup_fixtures.remove(&id);
+            // Rebuild the fixture-dependent defaults. Keep operations the
+            // operator explicitly authored on this side.
+            self.engine
+                .operations
+                .retain(|op| op.setup != id || is_authored(op));
+            id
+        } else {
+            let id = manual.id.clone();
+            self.engine.setups.push(manual);
+            id
+        };
+        Ok(setup_id)
     }
 
     fn setup(&self, id: &str) -> Result<&Setup, String> {

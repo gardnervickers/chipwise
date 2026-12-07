@@ -295,10 +295,6 @@ pub(crate) const HOLES: &str = "holes";
 pub(crate) const THREAD: &str = "thread";
 pub const OUTSIDE_PROFILE: &str = "outside_profile";
 
-pub(crate) fn is_facing(kind: &str) -> bool {
-    kind == FACING
-}
-
 pub(crate) fn is_roughing(kind: &str) -> bool {
     kind == ROUGHING
 }
