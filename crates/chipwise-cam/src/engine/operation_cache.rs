@@ -17,7 +17,7 @@ use super::{
     JobInputs, NextPlanError, NextPlanner, OperationPathStore, PlannedOperation, prepare_sweep,
     run,
     spec::targets,
-    stock::{Committed, JobStock, StockKey, Sweep},
+    stock::{Committed, JobStock, StockKey, Sweep, SweepFailure},
 };
 use crate::{Job, Operation, OperationPlanning, Part};
 
@@ -128,7 +128,7 @@ impl Default for OperationCache {
     }
 }
 
-type CommitEntry = (StockKey, Result<Committed, String>);
+type CommitEntry = (StockKey, Result<Committed, SweepFailure>);
 
 pub(crate) struct CommitCache {
     entries: VecDeque<CommitEntry>,
@@ -163,8 +163,8 @@ impl CommitCache {
         &mut self,
         key: StockKey,
         operation: &str,
-        commit: impl FnOnce() -> Result<Committed, String>,
-    ) -> Result<Committed, String> {
+        commit: impl FnOnce() -> Result<Committed, SweepFailure>,
+    ) -> Result<Committed, SweepFailure> {
         if let Some(index) = self
             .entries
             .iter()
@@ -200,7 +200,7 @@ impl CommitCache {
         result
     }
 
-    fn retain(&mut self, entry: &Result<Committed, String>) {
+    fn retain(&mut self, entry: &Result<Committed, SweepFailure>) {
         self.bytes += size_of::<CommitEntry>();
         match entry {
             Ok(stock) => stock.dexels.visit_replay_allocations(|address, bytes| {
@@ -213,11 +213,11 @@ impl CommitCache {
                     false
                 }
             }),
-            Err(error) => self.bytes += error.capacity(),
+            Err(error) => self.bytes += error.heap_bytes(),
         }
     }
 
-    fn release(&mut self, entry: &Result<Committed, String>) {
+    fn release(&mut self, entry: &Result<Committed, SweepFailure>) {
         self.bytes -= size_of::<CommitEntry>();
         match entry {
             Ok(stock) => stock.dexels.visit_replay_allocations(|address, bytes| {
@@ -233,7 +233,7 @@ impl CommitCache {
                     false
                 }
             }),
-            Err(error) => self.bytes -= error.capacity(),
+            Err(error) => self.bytes -= error.heap_bytes(),
         }
     }
 
@@ -252,7 +252,9 @@ impl CommitCache {
                     + size_of::<usize>()
                     + result
                         .as_ref()
-                        .map_or_else(String::len, |stock| stock.dexels.estimated_bytes())
+                        .map_or_else(SweepFailure::heap_bytes, |stock| {
+                            stock.dexels.estimated_bytes()
+                        })
             })
             .sum::<usize>();
         // A hash table slot stores a key, count and a control byte. The
@@ -382,6 +384,8 @@ impl OperationCache {
             let activity = OperationPlanning::planned(start.elapsed());
             if let (Some((store, key)), Ok(cached)) = (store, &result)
                 && cached.sweep.is_some()
+                // The in-memory refusal carries the witness used to retry with a longer stickout.
+                && cached.planned.collision_refusal.is_none()
             {
                 store.store(key, &cached.planned);
             }
@@ -418,7 +422,11 @@ fn publish(
     stock: &mut JobStock,
 ) -> Result<PlannedOperation, NextPlanError> {
     let CachedOperation { planned, sweep, .. } = result?;
-    if let (Some(path), Some(sweep)) = (&planned.path, sweep) {
+    // Only a path without known contacts can supply stock for a later operation.
+    if planned.collisions.is_empty()
+        && !planned.collisions_kept
+        && let (Some(path), Some(sweep)) = (&planned.path, sweep)
+    {
         stock.stage(path.clone(), sweep);
     }
     Ok(planned)

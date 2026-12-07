@@ -819,6 +819,18 @@ impl JointMove {
         self.kind == MoveKind::Rapid || self.semantic.is_some_and(MoveSemantic::is_non_cutting)
     }
 
+    /// Mean rate along the commanded path over the timed move, in the feed's
+    /// distance units per minute: the acceleration ramps and joint limits of
+    /// the timing model bring it below the programmed feed.
+    pub fn mean_feed(&self) -> f64 {
+        let duration = self.t1 - self.t0;
+        if duration > 0.0 {
+            self.commanded_distance() * 60.0 / duration
+        } else {
+            0.0
+        }
+    }
+
     fn missing_per_rev_speed(&self) -> bool {
         matches!(self.feed, Some(Feed::PerRev(_))) && self.spindle_rpm.is_none()
     }

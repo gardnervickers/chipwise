@@ -559,14 +559,8 @@ async fn shaft_flat_finish_after_roughing_on_bar_stock() {
         .iter()
         .flat_map(|setup| setup["ops"].as_array().unwrap())
         .collect();
-    // Adaptive Wavefront does not rough at an index yet, and says so.
     let roughing = ops.iter().find(|op| op["id"] == ids[0].as_str()).unwrap();
-    assert_eq!(roughing["status"], "refused", "{roughing}");
-    assert!(
-        roughing["reason"].as_str().is_some_and(|reason| reason
-            .contains("Adaptive Wavefront does not rough at an indexed tool orientation yet.")),
-        "{roughing}"
-    );
+    assert_eq!(roughing["status"], "generated", "{roughing}");
     // The check resolves on the bar: it either passes or reports the real
     // stock height, as it does on a box blank.
     let finish = ops.iter().find(|op| op["id"] == ids[1].as_str()).unwrap();
@@ -599,16 +593,6 @@ async fn shaft_default_plan_turns_the_bar() {
     assert_eq!(snapshot["setups"].as_array().unwrap().len(), 1);
     let ops = snapshot["setups"][0]["ops"].as_array().unwrap();
     for op in ops {
-        // Adaptive Wavefront does not rough at an index yet, and says so.
-        if op["kind"] == chipwise_cam::spec::adaptive::KIND && op["status"] == "refused" {
-            assert!(
-                op["reason"].as_str().is_some_and(|reason| reason.contains(
-                    "Adaptive Wavefront does not rough at an indexed tool orientation yet."
-                )),
-                "{op}"
-            );
-            continue;
-        }
         assert_eq!(op["status"], "generated", "{} {}", op["name"], op["reason"]);
     }
     let index = |op: &Value| op["readouts"]["rotaryIndex"]["A"].as_f64();
@@ -978,7 +962,12 @@ async fn bearing_blocks_are_cut_from_round_bar() {
         .filter(|op| op["name"] == "Rough stock" && op["status"] == "generated")
         .filter_map(quarter)
         .collect();
-    assert_eq!(roughed.len(), 4, "every side is roughed: {roughed:?}");
+    let roughing: Vec<_> = ops
+        .iter()
+        .filter(|op| op["name"] == "Rough stock")
+        .map(|op| (quarter(op), &op["status"], &op["reason"]))
+        .collect();
+    assert_eq!(roughed.len(), 4, "every side is roughed: {roughing:?}");
     let named = |part: &str, side: u8| {
         ops.iter()
             .filter(|op| op["status"] == "generated" && quarter(op) == Some(side))
@@ -1031,14 +1020,14 @@ async fn bearing_blocks_are_cut_from_round_bar() {
     })
     .await
     .unwrap();
-    assert!(
-        verification["problems"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|issue| issue["severity"] != "error"),
-        "{verification}"
-    );
+    let errors: Vec<_> = verification["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|issue| issue["severity"] == "error")
+        .map(|issue| (&issue["op"], &issue["kind"], &issue["text"], &issue["xyz"]))
+        .collect();
+    assert!(errors.is_empty(), "{errors:?}");
     let posted = call(
         &app,
         "POST",

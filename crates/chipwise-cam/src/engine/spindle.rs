@@ -20,6 +20,10 @@ pub(crate) fn emit(operation: &Operation, planned: &mut PlannedOperation) {
         direction: SpindleDirection::Cw,
     });
     let coolant = coolant(operation).map(|mode| Span::Event(MachineEvent::Coolant(mode)));
+    let prefix = 1 + usize::from(coolant.is_some());
+    for collision in &mut planned.collisions {
+        collision.span += prefix;
+    }
     path.spans
         .splice(..0, std::iter::once(spindle).chain(coolant));
 }

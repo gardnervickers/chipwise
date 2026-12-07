@@ -17,21 +17,75 @@ use chipwise_stockview::{
 };
 use chipwise_toolpath::{OpId, ToolId, Toolpath};
 use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 
 use crate::link::{PreparedAudit, PreparedIntent, PreparedLeg, PreparedStream};
 use crate::pattern::PatternCtx;
 
 use super::{
-    CancellationToken, FixedAxisCurve, OpInput, PlanEnv, PlanError, PlanErrorKind, PoseObstacles,
-    Projection, Stage,
+    CancellationToken, FixedAxisCurve, OpInput, PlanEnv, PlanError, PlanErrorKind, PoseHitKind,
+    PoseObstacles, Projection, Stage,
 };
 use chipwise_geom::tolerance::ToleranceBudget;
+
+/// A witnessed collision on a canonical move, in part coordinates.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PathCollision {
+    /// Canonical span index.
+    pub span: usize,
+    /// Move index within the span.
+    pub item: usize,
+    /// Fraction of the move from its start to its end.
+    pub fraction: f64,
+    /// Programmed tip position at the finding in the part frame.
+    pub at: Point3,
+    /// Plain one-line description for the machinist.
+    pub text: String,
+}
+
+/// An assembled path for inspection. Any collision blocks posting.
+#[derive(Debug)]
+pub struct PreparedPreview {
+    /// The complete validated path supplied by the planner.
+    pub path: Toolpath,
+    /// Collision witnesses on the final motion in execution order.
+    pub collisions: Vec<PathCollision>,
+    /// Original diagnostic for the first contact, including tool geometry.
+    pub first_refusal: Option<Box<PlanError>>,
+}
+
+/// Audit final prepared motion for inspection. Tentative links must still
+/// pass their audit, and an indeterminate check still refuses the operation.
+pub fn preview_prepared(
+    job: &OpInput<'_>,
+    env: &PlanEnv<'_>,
+) -> Result<PreparedPreview, PlanError> {
+    let step = job.pattern.prepared_posted_step().ok_or_else(|| {
+        PlanError::new(
+            &job.op,
+            Stage::Pattern,
+            None,
+            PlanErrorKind::InvalidInput,
+            "Collision preview requires prepared motion.",
+        )
+    })?;
+    finish_path(job, env, step, AuditMode::Preview)
+}
 
 pub(super) fn finish(
     job: &OpInput<'_>,
     env: &PlanEnv<'_>,
     step: f64,
 ) -> Result<Toolpath, PlanError> {
+    finish_path(job, env, step, AuditMode::Strict).map(|preview| preview.path)
+}
+
+fn finish_path(
+    job: &OpInput<'_>,
+    env: &PlanEnv<'_>,
+    step: f64,
+    mode: AuditMode,
+) -> Result<PreparedPreview, PlanError> {
     let invalid = |message| {
         PlanError::new(
             &job.op,
@@ -115,11 +169,13 @@ pub(super) fn finish(
             judge.refused,
         );
     }
-    let settled = stream.legs.get(..judge.accepted.len()).is_some_and(|legs| {
-        legs.iter()
-            .zip(&judge.accepted)
-            .all(|(a, b)| same_leg(a, b))
-    });
+    let settled = judge.accepted.is_empty()
+        || judge.accepted_axis == Some(stream.axis)
+            && stream.legs.get(..judge.accepted.len()).is_some_and(|legs| {
+                legs.iter()
+                    .zip(&judge.accepted)
+                    .all(|(a, b)| same_leg(a, b))
+            });
     if !settled {
         // The planner returned motion other than what it had accepted.
         // Audit the final stream from the incoming stock instead.
@@ -127,12 +183,14 @@ pub(super) fn finish(
     }
     // What the planner did not offer is audited now. A refusal here keeps
     // the attempted prefix in the report.
-    let verdict = judge.walk(stream.axis, &stream.legs[judge.accepted.len()..], false);
+    let verdict = judge.walk(stream.axis, &stream.legs[judge.accepted.len()..], mode);
     let run = judge.finish(verdict);
     let AuditRun {
         verdict,
         mut report,
         stock_timings,
+        collisions,
+        first_refusal,
     } = run;
     for leg in &stream.legs {
         report.levels.entry(leg.source.level).or_default();
@@ -156,7 +214,11 @@ pub(super) fn finish(
     report.failure = verdict.as_ref().err().map(ToString::to_string);
     job.pattern.record_prepared_audit(&report)?;
     verdict?;
-    Ok(path)
+    Ok(PreparedPreview {
+        path,
+        collisions,
+        first_refusal,
+    })
 }
 
 fn same_leg(a: &PreparedLeg, b: &PreparedLeg) -> bool {
@@ -189,6 +251,8 @@ struct AuditScope<'a> {
 }
 
 struct AuditRun {
+    collisions: Vec<PathCollision>,
+    first_refusal: Option<Box<PlanError>>,
     verdict: Result<(), PlanError>,
     report: PreparedAudit,
     stock_timings: Option<BTreeMap<u32, StockTimingSummary>>,
@@ -201,9 +265,17 @@ struct Judge<'a> {
     walk: Option<Walk<'a>>,
     run: AuditRun,
     accepted: Vec<PreparedLeg>,
+    accepted_axis: Option<Unit3>,
     offers: usize,
     refused: usize,
     elapsed_ms: f64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AuditMode {
+    Offer,
+    Strict,
+    Preview,
 }
 
 impl<'a> Judge<'a> {
@@ -212,11 +284,14 @@ impl<'a> Judge<'a> {
             scope,
             walk: None,
             run: AuditRun {
+                collisions: Vec::new(),
+                first_refusal: None,
                 verdict: Ok(()),
                 report: PreparedAudit::default(),
                 stock_timings: scope.timing.then(BTreeMap::new),
             },
             accepted: Vec::new(),
+            accepted_axis: None,
             offers: 0,
             refused: 0,
             elapsed_ms: 0.0,
@@ -224,13 +299,13 @@ impl<'a> Judge<'a> {
     }
 
     /// Audit `legs` after the accepted ones. On refusal, the first refused
-    /// leg's index comes back with the error, and with `tentative` the walk
+    /// leg's index comes back with the error, and for a tentative offer the walk
     /// and its report are put back as they were.
     fn walk(
         &mut self,
         axis: Unit3,
         legs: &[PreparedLeg],
-        tentative: bool,
+        mode: AuditMode,
     ) -> Result<(), (usize, PlanError)> {
         if legs.is_empty() {
             return Ok(());
@@ -242,11 +317,18 @@ impl<'a> Judge<'a> {
             None => self.walk.insert(scope.walk().map_err(|error| (0, error))?),
         };
         let before = (walk.successor.clone(), walk.index);
-        let report = tentative.then(|| self.run.report.clone());
-        let result = walk.audit(scope, axis, legs, &mut self.run);
+        let report = (mode == AuditMode::Offer).then(|| self.run.report.clone());
+        let result = walk.audit(scope, axis, legs, &mut self.run, mode == AuditMode::Preview);
         self.elapsed_ms += start.elapsed().as_secs_f64() * 1_000.0;
         match result {
             Ok(()) => {
+                // A final fixed-axis stream can reuse this prefix only when
+                // all accepted offers used that same axis.
+                self.accepted_axis = if self.accepted.is_empty() {
+                    Some(axis)
+                } else {
+                    self.accepted_axis.filter(|prior| *prior == axis)
+                };
                 self.accepted.extend_from_slice(legs);
                 Ok(())
             }
@@ -278,10 +360,11 @@ impl crate::pattern::PreparedJudge for Judge<'_> {
         legs: &[PreparedLeg],
     ) -> Result<(), crate::pattern::PreparedRefusal> {
         self.offers += 1;
-        self.walk(axis, legs, true).map_err(|(leg, error)| {
-            self.refused += 1;
-            crate::pattern::PreparedRefusal { leg, error }
-        })
+        self.walk(axis, legs, AuditMode::Offer)
+            .map_err(|(leg, error)| {
+                self.refused += 1;
+                crate::pattern::PreparedRefusal { leg, error }
+            })
     }
 
     fn stock(&self) -> &dyn StockView {
@@ -386,6 +469,7 @@ impl Walk<'_> {
         axis: Unit3,
         legs: &[PreparedLeg],
         run: &mut AuditRun,
+        keep_collisions: bool,
     ) -> Result<(), PlanError> {
         let curve = |leg: &PreparedLeg| FixedAxisCurve::new(leg.curve(), axis);
         let (checker, sweep) = (&self.checker, self.sweep);
@@ -396,45 +480,79 @@ impl Walk<'_> {
             scope.cancellation.check(scope.op, Stage::Linking)?;
             let fixed: Vec<_> = chunk
                 .par_iter()
-                .map(|leg| {
+                .map(|leg| -> Result<LegFindings, Witness> {
                     let curve = curve(leg);
-                    certify_scene(leg, &curve, checker, sweep)?;
-                    match scope
+                    let mut findings = LegFindings::new(keep_collisions);
+                    findings.check(certify_clearance(
+                        leg,
+                        &curve,
+                        checker,
+                        sweep,
+                        "fixed scene assembly contact",
+                    ))?;
+                    findings.check(certify_gouge(leg, &curve, checker, sweep, "part gouge"))?;
+                    if let Some(hit) = scope
                         .pose_obstacles
                         .and_then(|machine| machine.motion_hit(curve.pose(0.0), curve.pose(1.0)))
                     {
-                        Some(hit) => Err(Witness::unknown(hit.location, hit)),
-                        None => Ok(()),
+                        let mut witness = Witness::unknown(hit.location, &hit);
+                        let fraction = leg.nearest_fraction(hit.location);
+                        // A machine provider checks the straight chord. Its
+                        // interior can be far from an arc or helix with the
+                        // same endpoints; only report a hit on the actual move.
+                        if !hit.unresolved
+                            && hit.kind == PoseHitKind::Body
+                            && curve.pose(fraction).tip.distance(hit.location) <= 1e-8
+                        {
+                            witness.finding = Some((fraction, hit.to_string()));
+                        }
+                        findings.check(Err(witness))?;
                     }
+                    Ok(findings)
                 })
                 .collect();
             for (leg, fixed) in chunk.iter().zip(fixed) {
                 scope.cancellation.check(scope.op, Stage::Linking)?;
                 let index = self.index;
                 self.index += 1;
-                let next = self
-                    .leg(scope, axis, leg, &curve(leg), fixed, run)
-                    .map_err(|witness| {
-                        let depth = witness.depth.map_or_else(
-                            || "contact depth unavailable".into(),
-                            |depth| format!("contact depth {depth:.9} mm"),
-                        );
-                        let row = run.report.levels.entry(leg.source.level).or_default();
-                        if witness.depth.is_some() {
+                let row = run.report.levels.entry(leg.source.level).or_default();
+                row.audited += 1;
+                let result = fixed.and_then(|mut findings| {
+                    let next = self.leg(scope, axis, leg, &curve(leg), &mut findings, run)?;
+                    Ok((next, findings))
+                });
+                let row = run.report.levels.entry(leg.source.level).or_default();
+                let (next, findings) = match result {
+                    Ok(result) => result,
+                    Err(witness) => {
+                        if witness.finding.is_some() {
                             row.contacts += 1;
                         } else {
                             row.unresolved += 1;
                         }
-                        let mut error = leg.error(
-                            scope.op,
-                            index,
-                            witness.at,
-                            PlanErrorKind::CollisionUnresolved,
-                            format!("{}, {depth}", witness.detail),
-                        );
-                        error.assembly_contact = witness.contact.map(Box::new);
-                        error
-                    })?;
+                        return Err(witness.error(leg, scope.op, index));
+                    }
+                };
+                if findings.contacts.is_empty() {
+                    row.clear += 1;
+                } else {
+                    row.contacts += 1;
+                    let start = run.collisions.len();
+                    for mut witness in findings.contacts {
+                        let (fraction, text) = witness.finding.take().expect("witnessed contact");
+                        run.collisions.push(PathCollision {
+                            span: index,
+                            item: 0,
+                            fraction,
+                            at: curve(leg).pose(fraction).tip,
+                            text,
+                        });
+                        if run.first_refusal.is_none() {
+                            run.first_refusal = Some(Box::new(witness.error(leg, scope.op, index)));
+                        }
+                    }
+                    run.collisions[start..].sort_by(|a, b| a.fraction.total_cmp(&b.fraction));
+                }
                 if next.is_some() {
                     if let Some(old) = std::mem::replace(&mut self.successor, next) {
                         self.retired.drop_later(old);
@@ -451,15 +569,12 @@ impl Walk<'_> {
         axis: Unit3,
         leg: &PreparedLeg,
         curve: &FixedAxisCurve,
-        fixed: Result<(), Witness>,
+        findings: &mut LegFindings,
         run: &mut AuditRun,
     ) -> Result<Option<Arc<dyn StockView>>, Witness> {
-        let row = run.report.levels.entry(leg.source.level).or_default();
-        row.audited += 1;
         let stock = self.successor.as_deref().unwrap_or(scope.incoming);
         let mut columns_tested = 0;
-        let check = || {
-            fixed?;
+        let mut check = || {
             if !swept_stock_clear(stock, curve, scope.assembly, true, 0.0) {
                 let mut local = ClearanceScene::with_backend(scope.scene.backend());
                 let source = stock
@@ -470,7 +585,13 @@ impl Walk<'_> {
                     .map_err(|e| Witness::unknown(leg.from, e))?;
                 let checker = ClearanceChecker::new(&local, scope.assembly, self.sweep)
                     .map_err(|e| Witness::unknown(leg.from, e))?;
-                certify_clearance(leg, curve, &checker, self.sweep, "stock assembly contact")?;
+                findings.check(certify_clearance(
+                    leg,
+                    curve,
+                    &checker,
+                    self.sweep,
+                    "stock assembly contact",
+                ))?;
             }
             let travel = leg.intent == PreparedIntent::Travel;
             if travel {
@@ -491,7 +612,7 @@ impl Walk<'_> {
                 let check = stock.audit_flat_cutter(FlatCutterSweep {
                     from: leg.from.to_array(),
                     to: leg.to.to_array(),
-                    axis: axis.get().to_array(),
+                    axis: cardinal(axis),
                     radius_mm: diameter / 2.0,
                     flute_mm: cutter.flute_length(),
                     tolerance_mm: scope.step,
@@ -499,14 +620,23 @@ impl Walk<'_> {
                 columns_tested += check.columns_tested;
                 match check.verdict {
                     CutterColumnVerdict::Clear => {}
-                    CutterColumnVerdict::Contact { point, depth_mm } => {
-                        return Err(Witness {
-                            at: Point3::from_array(point),
+                    CutterColumnVerdict::Contact {
+                        point,
+                        depth_mm,
+                        fraction,
+                    } => {
+                        let at = Point3::from_array(point);
+                        findings.check(Err(Witness {
+                            finding: Some((
+                                fraction,
+                                "Cutter collides with remaining stock during travel.".into(),
+                            )),
+                            at,
                             detail: "dexel stock cutter contact (depth is a certified lower bound)"
                                 .into(),
                             depth: Some(depth_mm),
                             contact: None,
-                        });
+                        }))?;
                     }
                     CutterColumnVerdict::Unresolved => {
                         return Err(Witness::unknown(
@@ -531,21 +661,30 @@ impl Walk<'_> {
             let actual = next
                 .last_commit()
                 .ok_or_else(|| Witness::unknown(leg.from, "Stock replay returned no record"))?;
-            let collision = if travel {
-                actual.non_cutting_collision()
-            } else {
-                actual.collisions.first()
-            };
-            if let Some(hit) = collision {
-                return Err(Witness::unknown(
-                    Point3::from_array(hit.location),
-                    format!("stock replay collision {hit:?}"),
+            // For travel the independent column audit above decides cutter
+            // clearance. The replay still checks every non-cutting component.
+            let mut replay_collision = false;
+            for hit in actual.collisions_for_motion(travel) {
+                replay_collision = true;
+                let at = Point3::from_array(hit.location);
+                let [start, end] = actual.time_s;
+                let fraction = if end > start {
+                    ((hit.t - start) / (end - start)).clamp(0.0, 1.0)
+                } else {
+                    leg.nearest_fraction(at)
+                };
+                let mut witness = Witness::unknown(at, format!("stock replay collision {hit:?}"));
+                witness.finding = Some((
+                    fraction,
+                    format!("{:?} collides with remaining stock.", hit.component),
                 ));
+                findings.check(Err(witness))?;
             }
             // The simulator's travel replay includes zero-tolerance cutter
             // collisions. Its provisional removals must never enter the stock
-            // used by the next move. The column audit decides cutter contact.
-            Ok((!travel && actual.removed_mm3 > 0.0).then_some(next))
+            // used by the next move. Likewise a shank/holder replay collision
+            // can remove non-cutting stock, making that successor unusable.
+            Ok((!travel && !replay_collision && actual.removed_mm3 > 0.0).then_some(next))
         };
         let result = if let Some(timings) = run.stock_timings.as_mut() {
             timings.entry(leg.source.level).or_default().measure(check)
@@ -554,13 +693,55 @@ impl Walk<'_> {
         };
         let row = run.report.levels.entry(leg.source.level).or_default();
         row.columns_tested += columns_tested;
-        let next = result?;
-        row.clear += 1;
-        Ok(next)
+        result
+    }
+}
+
+/// The column audit takes a tool axis that is exactly a machine axis. An
+/// axis reached by rotating a setup carries rounding in its zero and unit
+/// components; within this bound the cutter's far end moves by far less
+/// than the audit's tolerance, so the components are taken as exact.
+fn cardinal(axis: Unit3) -> [f64; 3] {
+    const ROUNDING: f64 = 1e-9;
+    axis.get().to_array().map(|v| {
+        if v.abs() < ROUNDING {
+            0.0
+        } else if (v.abs() - 1.0).abs() < ROUNDING {
+            v.signum()
+        } else {
+            v
+        }
+    })
+}
+
+/// A tentative offer or a strict audit stops on its first witness. A
+/// preview records confirmed contacts and still propagates unknown results.
+struct LegFindings {
+    keep: bool,
+    contacts: Vec<Witness>,
+}
+
+impl LegFindings {
+    fn new(keep: bool) -> Self {
+        Self {
+            keep,
+            contacts: Vec::new(),
+        }
+    }
+
+    fn check(&mut self, result: Result<(), Witness>) -> Result<(), Witness> {
+        match result {
+            Err(hit) if self.keep && hit.finding.is_some() => {
+                self.contacts.push(hit);
+                Ok(())
+            }
+            result => result,
+        }
     }
 }
 
 struct Witness {
+    finding: Option<(f64, String)>,
     at: Point3,
     detail: String,
     depth: Option<f64>,
@@ -570,11 +751,28 @@ struct Witness {
 impl Witness {
     fn unknown(at: Point3, detail: impl ToString) -> Self {
         Self {
+            finding: None,
             at,
             detail: detail.to_string(),
             depth: None,
             contact: None,
         }
+    }
+
+    fn error(self, leg: &PreparedLeg, op: &OpId, index: usize) -> PlanError {
+        let depth = self.depth.map_or_else(
+            || "contact depth unavailable".into(),
+            |depth| format!("contact depth {depth:.9} mm"),
+        );
+        let mut error = leg.error(
+            op,
+            index,
+            self.at,
+            PlanErrorKind::CollisionUnresolved,
+            format!("{}, {depth}", self.detail),
+        );
+        error.assembly_contact = self.contact.map(Box::new);
+        error
     }
 
     fn report<T>(
@@ -587,7 +785,13 @@ impl Witness {
             SweepStatus::Clear => Ok(()),
             SweepStatus::Violation { s, report } => {
                 let (depth, contact) = contact(report);
+                let text = match &contact {
+                    Some(hit) => super::preview::assembly_collision_text(hit),
+                    None if label == "part gouge" => "Cutter gouges the part.".into(),
+                    None => "Tool assembly has insufficient clearance.".into(),
+                };
                 Err(Self {
+                    finding: Some((s, text)),
                     at: curve.pose(s).tip,
                     detail: label.into(),
                     depth: Some(depth.max(0.0)),
@@ -628,14 +832,4 @@ fn certify_gouge(
         .swept_gouge(curve, sweep)
         .map_err(|e| Witness::unknown(leg.from, e))?;
     Witness::report(curve, label, result.status, |report| (report.depth, None))
-}
-
-fn certify_scene(
-    leg: &PreparedLeg,
-    curve: &dyn PoseCurve,
-    checker: &ClearanceChecker<'_>,
-    sweep: SweepOptions,
-) -> Result<(), Witness> {
-    certify_clearance(leg, curve, checker, sweep, "fixed scene assembly contact")?;
-    certify_gouge(leg, curve, checker, sweep, "part gouge")
 }

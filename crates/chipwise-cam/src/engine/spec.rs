@@ -8,7 +8,7 @@ use super::{
     next_slot, next_surface, next_swarf, next_wall, rest, rotary_finish, rotary_rough, trace,
     wrapped_pocket, wrapped_trace,
 };
-use crate::chain::{PlanInput, plan_roughing};
+use crate::chain::PlanInput;
 
 pub mod adaptive;
 mod capabilities;
@@ -356,6 +356,7 @@ pub type CustomChain =
 #[derive(Clone, Copy)]
 pub enum Chain {
     Standard,
+    Roughing,
     Finishing,
     Custom(CustomChain),
 }
@@ -655,10 +656,7 @@ static SPECS: &[StrategySpec] = &[
         ],
         inspector_fields: client::ROUGHING_FIELDS,
         overrides: client::ROUGHING,
-        // Adaptive Wavefront roughs along the setup's tool axis only; it
-        // refuses an indexed orientation, so the app does not offer one.
-        app_supported: capabilities::SETUP_FIXED,
-        chain: Chain::Custom(plan_roughing),
+        chain: Chain::Roughing,
         coolant: CoolantLookup::ParamsFirst,
         targets: targets::ROUGHING_TARGETS,
         cutting: cutting::ROUGHING,
@@ -1047,7 +1045,7 @@ static SPECS: &[StrategySpec] = &[
         client_kinds: client_aliases!("slot"),
         inspector_fields: client::SLOT_FIELDS,
         overrides: client::SLOT,
-        chain: Chain::Custom(plan_roughing),
+        chain: Chain::Roughing,
         seeds_rolling_stock: true,
         coolant: CoolantLookup::Calculated,
         targets: targets::SLOT_TARGETS,

@@ -13,6 +13,8 @@ mod phong;
 mod policy_normal;
 mod precedence;
 mod prepared;
+mod preview;
+pub use preview::preview_linked_cuts;
 mod resolve;
 mod selection;
 mod smoothing;
@@ -34,6 +36,7 @@ pub use levels::{PlannedLevels, plan_levels};
 pub(crate) use linker::simultaneous_spans;
 pub use linker::{DirectRetractLinker, Linker, ResolvedPasses};
 pub use machine_obstacles::{LazyStockDistance, MachineObstacles};
+pub use prepared::{PathCollision, PreparedPreview, preview_prepared};
 pub use resolve::{
     ResolvedOperation, ResolvedPass, SelectionTrim, SplitReason, resolve, resolve_with_options,
     resolve_with_stats,

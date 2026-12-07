@@ -300,13 +300,13 @@ test('a rotary draft preserves the other machine angle and can restore setup Z',
 });
 
 test('the strategy catalog, not the workbench, decides which operations can be tilted', () => {
-  for (const kind of ['drilling','facing','waterline']) {
+  for (const kind of ['drilling','facing','waterline','adaptive']) {
     const op = makeOp(1,kind), state = jobState(op);
     state.machines = [{...state.machines[0],rotaryAxes:['A','C']}];
     assert.equal(geometryRows(state,op,kind).find(({key}) => key === 'axis')?.editable,true,kind);
   }
   // These keep the setup's tool axis.
-  for (const kind of ['swarf','adaptive']) {
+  for (const kind of ['swarf']) {
     const op = makeOp(1,kind), state = jobState(op);
     state.machines = [{...state.machines[0],rotaryAxes:['A','C']}];
     assert.equal(geometryRows(state,op,kind).find(({key}) => key === 'axis'),undefined,kind);

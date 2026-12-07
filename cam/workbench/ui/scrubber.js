@@ -147,14 +147,17 @@ export class Scrubber {
     $('#play', this.bar).setAttribute('aria-label', playing ? 'Pause' : 'Play the job');
   }
 
-  // The move at the playhead: its type, commanded feed and spindle speed.
+  // The move at the playhead: its type, the feed the machine reaches, the
+  // programmed feed where that is higher, and the spindle speed.
   showMotion(motion) {
     const box = $('#motion', this.bar);
     box.hidden = !motion;
     if (!motion) return;
     box.style.setProperty('--mc', moveCss(motion.move));
     $('b', box).textContent = moveLabel(motion.move) || 'Feed';
-    $('#feed', box).textContent = motion.feed > 0 ? `${whole.format(motion.feed)} mm/min` : '';
+    const actual = whole.format(motion.actual), feed = whole.format(motion.feed);
+    $('#feed', box).textContent = motion.feed > 0 ? `${actual} mm/min` : '';
+    $('#fprog', box).textContent = motion.feed > 0 && actual !== feed ? `F${feed}` : '';
     $('#rpm', box).textContent = motion.rpm > 0 ? `${whole.format(motion.rpm)} rpm` : '';
   }
 }

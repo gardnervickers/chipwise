@@ -216,7 +216,14 @@ pub fn connect(
     let Some((from, to)) = previous.end_pose().zip(next.start_pose()) else {
         return Ok(());
     };
-    if from.axis.angle_to(&to.axis) > ANGULAR_EPS {
+    // A toolpath that turns the part while it cuts can end pointing the
+    // same way it began with the rotary wound round by whole turns. The
+    // next toolpath is planned at an index, so it needs the boundary too.
+    let turned = previous
+        .spans
+        .iter()
+        .any(|span| matches!(span, Span::Simultaneous { .. }));
+    if turned || from.axis.angle_to(&to.axis) > ANGULAR_EPS {
         next.spans.insert(
             0,
             Span::Reposition {

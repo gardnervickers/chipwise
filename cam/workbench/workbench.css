@@ -327,6 +327,9 @@ details>.fields,details>.stack{margin-top:10px}
 #motion{display:inline-flex;align-items:baseline;gap:8px;white-space:nowrap;color:var(--ink-2);font-size:12px;flex:none}
 #motion i{width:8px;height:8px;border-radius:50%;align-self:center;background:var(--mc,var(--scribe))}
 #motion b{font-weight:500;color:var(--ink);min-width:5.5em}
+#motion #feed{color:var(--ink)}
+#fprog{color:var(--ink-2);opacity:.7}
+#fprog:empty{display:none}
 #feed{min-width:7.5em;text-align:right}
 #rpm{min-width:5.5em;text-align:right}
 #track{position:relative;height:50px;cursor:ew-resize;touch-action:none}
