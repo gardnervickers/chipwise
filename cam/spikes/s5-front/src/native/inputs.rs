@@ -73,6 +73,21 @@ impl<'a> Recipe<'a> {
             .map_err(|error| format!("Invalid roughing footprint: {error}"))?;
         picked_scope(input, region.as_ref())?;
         let frame = input.frame.clone()?;
+        // The stock audit that decides its links needs the tool along a
+        // part axis, which a rotary index gives and a free tilt does not.
+        if !frame
+            .axis
+            .get()
+            .to_array()
+            .iter()
+            .any(|component| (component.abs() - 1.0).abs() < 1e-9)
+        {
+            return Err(
+                "Adaptive Wavefront roughs along the part's X, Y or Z only for now. \
+                 Set the operation's tool axis to one of them."
+                    .into(),
+            );
+        }
         let part = input.part_mesh()?;
         let parameter = |key| super::resolved(input.operation, key);
         let number = |key| {
