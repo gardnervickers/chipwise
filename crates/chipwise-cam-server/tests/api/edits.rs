@@ -113,6 +113,36 @@ async fn edit_response_publishes_plan_and_verification_tracks_each_revision() {
     assert_eq!(job.verify(3).await["rev"], 3);
 }
 
+/// A feed edit changes no material, so no later toolpath sees different
+/// stock and only the edited one plans again (#74).
+#[tokio::test]
+async fn a_spot_drill_feed_edit_replans_only_that_spot_drill() {
+    let (job, initial) = bracket().await;
+    let spot = ops(&initial)
+        .find(|op| op["kind"] == "spot" && op["status"] == "generated")
+        .expect("default bracket spot drill");
+    let id = spot["id"].as_str().unwrap();
+    let feed = spot["params"]["feed"]["value"].as_f64().unwrap();
+    let edited = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{id}"),
+            json!({"params": {"feed": (feed * 0.9).round()}}),
+            rev(&initial),
+        )
+        .await;
+    let updated = job.plan(rev(&edited)).await;
+    let replanned: Vec<_> = ops(&updated)
+        .filter(|op| op["planning"]["source"] == "planned")
+        .map(|op| op["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(replanned, [id]);
+    for op in ops(&initial).filter(|op| op["status"] == "generated" && op["id"] != id) {
+        let after = op_by_id(&updated, op["id"].as_str().unwrap());
+        assert_eq!(after["planning"]["source"], "reused", "{after}");
+    }
+}
+
 #[tokio::test]
 async fn edits_answered_before_their_plan_can_follow_each_other() {
     let mut step = CUBE.to_vec();
