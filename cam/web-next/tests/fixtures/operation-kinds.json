@@ -16733,20 +16733,6 @@
           "family": "coolant"
         },
         {
-          "key": "toolId",
-          "native": "tool",
-          "label": "Tool",
-          "unit": "",
-          "type": "panel",
-          "valueKind": "Text",
-          "choices": null,
-          "default": null,
-          "tier": "hidden",
-          "editable": true,
-          "family": "tool",
-          "widget": "tool"
-        },
-        {
           "key": "stepdown",
           "native": "stepdown_mm",
           "label": "Stepdown",
@@ -16755,7 +16741,7 @@
           "valueKind": "Positive",
           "choices": null,
           "default": null,
-          "tier": "hidden",
+          "tier": "essential",
           "editable": true,
           "family": "cut"
         },
@@ -16768,9 +16754,23 @@
           "valueKind": "Positive",
           "choices": null,
           "default": null,
-          "tier": "hidden",
+          "tier": "essential",
           "editable": true,
           "family": "cut"
+        },
+        {
+          "key": "toolId",
+          "native": "tool",
+          "label": "Tool",
+          "unit": "",
+          "type": "panel",
+          "valueKind": "Text",
+          "choices": null,
+          "default": null,
+          "tier": "panel",
+          "editable": true,
+          "family": "tool",
+          "widget": "tool"
         }
       ],
       "capabilities": {
@@ -17188,20 +17188,6 @@
           "family": "coolant"
         },
         {
-          "key": "toolId",
-          "native": "tool",
-          "label": "Tool",
-          "unit": "",
-          "type": "panel",
-          "valueKind": "Text",
-          "choices": null,
-          "default": null,
-          "tier": "hidden",
-          "editable": true,
-          "family": "tool",
-          "widget": "tool"
-        },
-        {
           "key": "stepdown",
           "native": "stepdown_mm",
           "label": "Stepdown",
@@ -17210,9 +17196,23 @@
           "valueKind": "Positive",
           "choices": null,
           "default": null,
-          "tier": "hidden",
+          "tier": "essential",
           "editable": true,
           "family": "cut"
+        },
+        {
+          "key": "toolId",
+          "native": "tool",
+          "label": "Tool",
+          "unit": "",
+          "type": "panel",
+          "valueKind": "Text",
+          "choices": null,
+          "default": null,
+          "tier": "panel",
+          "editable": true,
+          "family": "tool",
+          "widget": "tool"
         }
       ],
       "capabilities": {
@@ -17635,20 +17635,6 @@
           "family": "coolant"
         },
         {
-          "key": "toolId",
-          "native": "tool",
-          "label": "Tool",
-          "unit": "",
-          "type": "panel",
-          "valueKind": "Text",
-          "choices": null,
-          "default": null,
-          "tier": "hidden",
-          "editable": true,
-          "family": "tool",
-          "widget": "tool"
-        },
-        {
           "key": "stepdown",
           "native": "stepdown_mm",
           "label": "Stepdown",
@@ -17657,7 +17643,7 @@
           "valueKind": "Positive",
           "choices": null,
           "default": null,
-          "tier": "hidden",
+          "tier": "essential",
           "editable": true,
           "family": "cut"
         },
@@ -17670,7 +17656,7 @@
           "valueKind": "Positive",
           "choices": null,
           "default": null,
-          "tier": "hidden",
+          "tier": "essential",
           "editable": true,
           "family": "cut"
         },
@@ -17683,7 +17669,7 @@
           "valueKind": "NonNegative",
           "choices": null,
           "default": null,
-          "tier": "hidden",
+          "tier": "standard",
           "editable": true,
           "family": "allowances"
         },
@@ -17696,7 +17682,7 @@
           "valueKind": "Signed",
           "choices": null,
           "default": null,
-          "tier": "hidden",
+          "tier": "essential",
           "editable": true,
           "family": "cut"
         },
@@ -17709,9 +17695,23 @@
           "valueKind": "Signed",
           "choices": null,
           "default": null,
-          "tier": "hidden",
+          "tier": "essential",
           "editable": true,
           "family": "cut"
+        },
+        {
+          "key": "toolId",
+          "native": "tool",
+          "label": "Tool",
+          "unit": "",
+          "type": "panel",
+          "valueKind": "Text",
+          "choices": null,
+          "default": null,
+          "tier": "panel",
+          "editable": true,
+          "family": "tool",
+          "widget": "tool"
         }
       ],
       "capabilities": {
@@ -18132,29 +18132,24 @@
           "family": "coolant"
         },
         {
-          "key": "toolId",
-          "native": "tool",
-          "label": "Tool",
-          "unit": "",
-          "type": "panel",
-          "valueKind": "Text",
-          "choices": null,
-          "default": null,
-          "tier": "hidden",
-          "editable": true,
-          "family": "tool",
-          "widget": "tool"
-        },
-        {
           "key": "rotaryExtent",
           "native": "rotary_extent",
           "label": "Extent",
           "unit": "",
           "type": "choice",
           "valueKind": "Choice",
-          "choices": [],
+          "choices": [
+            {
+              "value": "picked",
+              "label": "Picked faces"
+            },
+            {
+              "value": "full_turn",
+              "label": "Full turn"
+            }
+          ],
           "default": "picked",
-          "tier": "hidden",
+          "tier": "essential",
           "editable": true,
           "family": "cut"
         },
@@ -18167,7 +18162,7 @@
           "valueKind": "Positive",
           "choices": null,
           "default": null,
-          "tier": "hidden",
+          "tier": "essential",
           "editable": true,
           "family": "cut"
         },
@@ -18180,7 +18175,7 @@
           "valueKind": "Signed",
           "choices": null,
           "default": null,
-          "tier": "hidden",
+          "tier": "essential",
           "editable": true,
           "family": "cut"
         },
@@ -18193,9 +18188,23 @@
           "valueKind": "Signed",
           "choices": null,
           "default": null,
-          "tier": "hidden",
+          "tier": "essential",
           "editable": true,
           "family": "cut"
+        },
+        {
+          "key": "toolId",
+          "native": "tool",
+          "label": "Tool",
+          "unit": "",
+          "type": "panel",
+          "valueKind": "Text",
+          "choices": null,
+          "default": null,
+          "tier": "panel",
+          "editable": true,
+          "family": "tool",
+          "widget": "tool"
         }
       ],
       "capabilities": {

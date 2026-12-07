@@ -60,6 +60,13 @@ pub(super) const FACING_FIELDS: &[&Setting] = &[
     &TOOL,
 ];
 pub(super) const TRACE_FIELDS: &[&Setting] = &[&TRACE_DEPTH_FROM, &TRACE_DEPTH, &STEPDOWN, &TOOL];
+// The rotary methods: radial steps, the picked band and its offsets.
+pub(super) const WRAPPED_POCKET_FIELDS: &[&Setting] = &[&STEPDOWN, &STEPOVER, &TOOL];
+pub(super) const WRAPPED_TRACE_FIELDS: &[&Setting] = &[&STEPDOWN, &TOOL];
+pub(super) const ROTARY_ROUGH_FIELDS: &[&Setting] =
+    &[&STEPDOWN, &STEPOVER, &LEAVE, &BAND_START, &BAND_END, &TOOL];
+pub(super) const ROTARY_FINISH_FIELDS: &[&Setting] =
+    &[&ROTARY_EXTENT, &STEPOVER, &BAND_START, &BAND_END, &TOOL];
 // Adaptive Wavefront's settings. Its strategy is fixed, and it reads no ramp
 // angle, entry or rest source, so those are not offered.
 pub(super) const ROUGHING_FIELDS: &[&Setting] = &[

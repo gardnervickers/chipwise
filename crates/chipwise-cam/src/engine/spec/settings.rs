@@ -122,8 +122,8 @@ settings! {
     TRACE_DEPTH_FROM = ("depthFrom", "depth_from", "Depth from", None, Choice(&["edge", "stock_top"]), Some(Text("edge")), Essential, choices = options!("edge" => "Picked edge", "stock_top" => "Stock top"), family = SettingFamily::Heights);
     TRACE_DEPTH = ("traceDepth", "trace_depth_mm", "Depth", Mm, NonNegative, None, Essential, family = SettingFamily::Heights);
     ROTARY_EXTENT = ("rotaryExtent", "rotary_extent", "Extent", None, Choice(&["picked", "full_turn"]), Some(Text("picked")), Essential, choices = options!("picked" => "Picked faces", "full_turn" => "Full turn"));
-    BAND_START = ("bandStart", "band_start_mm", "Band start offset", Mm, Signed, None, Standard);
-    BAND_END = ("bandEnd", "band_end_mm", "Band end offset", Mm, Signed, None, Standard);
+    BAND_START = ("bandStart", "band_start_mm", "Band start offset", Mm, Signed, None, Essential);
+    BAND_END = ("bandEnd", "band_end_mm", "Band end offset", Mm, Signed, None, Essential);
     FACE_SKIM = ("finishSkim", "finish_skim_mm", "Final skim", Mm, NonNegative, None, Advanced);
     FACE_SKIM_FEED = ("finishSkimFeed", "finish_skim_feed_mm_min", "Final skim feed", MmPerMin, Positive, None, Advanced, family = SettingFamily::Feeds, visible_when = Some(VisibleWhen::Truthy { key: "finishSkim" }));
     FACE_RUN_PAST = ("runPast", "run_past_mm", "Run past stock", Mm, NonNegative, None, Advanced, family = SettingFamily::Links);

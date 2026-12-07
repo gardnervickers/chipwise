@@ -1240,6 +1240,7 @@ static SPECS: &[StrategySpec] = &[
         cutting: cutting::WRAPPED_POCKET,
         naming: naming::NamingSpec::Fixed("Wrapped pocket"),
         client_kinds: client_aliases!(targets::WRAPPED_POCKET => ClientDisplay::named("Wrapped pocket")),
+        inspector_fields: client::WRAPPED_POCKET_FIELDS,
         // The job coolant comes on with the tool.
         coolant: CoolantLookup::Calculated,
         // Heights are radii about the rotary axis.
@@ -1266,6 +1267,7 @@ static SPECS: &[StrategySpec] = &[
         cutting: cutting::TRACE,
         naming: naming::NamingSpec::Fixed("Wrapped engraving"),
         client_kinds: client_aliases!(targets::WRAPPED_TRACE => ClientDisplay::named("Wrapped engraving")),
+        inspector_fields: client::WRAPPED_TRACE_FIELDS,
         // The job coolant comes on with the tool.
         coolant: CoolantLookup::Calculated,
         // Heights are radii about the rotary axis.
@@ -1289,6 +1291,7 @@ static SPECS: &[StrategySpec] = &[
         cutting: cutting::ROTARY_ROUGH,
         naming: naming::NamingSpec::Fixed("Rotary rough"),
         client_kinds: client_aliases!(targets::ROTARY_ROUGH => ClientDisplay::named("Rotary rough")),
+        inspector_fields: client::ROTARY_ROUGH_FIELDS,
         // The job coolant comes on with the tool.
         coolant: CoolantLookup::Calculated,
         chain: Chain::Custom(crate::chain::plan_rotary_rough),
@@ -1311,6 +1314,7 @@ static SPECS: &[StrategySpec] = &[
         cutting: cutting::ROTARY_FINISH,
         naming: naming::NamingSpec::Fixed("Rotary finish"),
         client_kinds: client_aliases!(targets::ROTARY_FINISH => ClientDisplay::named("Rotary finish")),
+        inspector_fields: client::ROTARY_FINISH_FIELDS,
         // The job coolant comes on with the tool.
         coolant: CoolantLookup::Calculated,
         // Heights are radii about the rotary axis.
