@@ -632,9 +632,18 @@ fn with_operation_steps(mut kinds: Value) -> Value {
             let core = matches!(field["tier"].as_str(), Some("essential" | "panel"));
             field["step"] = json!(step);
             field["core"] = json!(core);
-            // Rows can be laid along an edge picked on the part.
-            if key == chipwise_cam::spec::settings::PASS_ANGLE.client {
-                field["pick"] = json!("edgeAngle");
+            // Rows can be laid along an edge picked on the part, and a
+            // slope read off a picked face.
+            {
+                use chipwise_cam::spec::settings::{PASS_ANGLE, REST_SLOPE, SLOPE_MAX, SLOPE_MIN};
+                if key == PASS_ANGLE.client {
+                    field["pick"] = json!("edgeAngle");
+                } else if [&SLOPE_MIN, &SLOPE_MAX, &REST_SLOPE]
+                    .iter()
+                    .any(|s| key == s.client)
+                {
+                    field["pick"] = json!("faceSlope");
+                }
             }
             // Feeds read as one table under the cutter, always shown; next
             // to the spindle, the plain feed is the cutting feed.

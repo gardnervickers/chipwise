@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { Manifest } from '../contracts/manifest.js';
-import { Ladder, edgeAngle } from '../contracts/ladder.js';
+import { Ladder, edgeAngle, faceSlope } from '../contracts/ladder.js';
 import { cutsFeature, featureTargets, withTarget, withoutTarget } from '../contracts/proposals.js';
 
 const manifest = new Manifest({
@@ -141,4 +141,12 @@ test('an edge gives the row angle it runs at across the setup, and an upright ed
   // The longest straight run sets the direction.
   assert.equal(edgeAngle([[0, 0, 0], [0.1, 0.1, 0], [20, 0.1, 0]]), 0);
   assert.equal(edgeAngle([[0, 0, 0], [0, 0, 8]]), null);
+});
+
+test('a face gives its slope from flat, whichever way its normal points', () => {
+  assert.equal(faceSlope([0, 0, 1]), 0);
+  assert.equal(faceSlope([0, 0, -1]), 0);
+  assert.equal(faceSlope([1, 0, 0]), 90);
+  assert.equal(faceSlope([0, 1, 1]), 45);
+  assert.equal(faceSlope([0, 0, 0]), null);
 });

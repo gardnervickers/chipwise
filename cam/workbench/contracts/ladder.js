@@ -289,3 +289,11 @@ export function edgeAngle(points = []) {
   if (angle <= -90) angle += 180;
   return Math.round(angle * 100) / 100 + 0;
 }
+
+// A face's slope from a normal in the setup frame: 0° lies flat, 90° stands
+// upright.
+export function faceSlope([x, y, z]) {
+  const length = Math.hypot(x, y, z);
+  if (!length) return null;
+  return Math.round(Math.acos(Math.min(1, Math.abs(z) / length)) * 180 / Math.PI * 10) / 10 + 0;
+}

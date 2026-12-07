@@ -1618,7 +1618,14 @@
           "default": "climb",
           "tier": "standard",
           "editable": true,
-          "family": "cut"
+          "family": "cut",
+          "visibleWhen": {
+            "key": "linking",
+            "in": [
+              "oneWay",
+              "one-way"
+            ]
+          }
         },
         {
           "key": "toolId",
