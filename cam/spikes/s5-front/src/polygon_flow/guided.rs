@@ -1,6 +1,7 @@
 //! Adapter for the guided-front kernel in `chipwise-adaptive`.
 
 use super::*;
+use crate::tolerance::POSTED_TOLERANCE_MM;
 
 /// Held stock thinner than twice this (mm) is boundary noise.
 const HELD_SKIN: f64 = 0.05;
@@ -23,8 +24,7 @@ fn polylines(paths: &Paths64) -> Vec<Vec<Point>> {
 
 fn plan(
     level: &Level,
-    // The level's section already holds only the stock that still stands.
-    _incoming: &ClearedColumns,
+    incoming: &ClearedColumns,
 ) -> Result<(Plan, Vec<Option<Vec<Point>>>), String> {
     let started = std::time::Instant::now();
     let radius = level.tool_radius;
@@ -34,7 +34,7 @@ fn plan(
     let section = &level.section;
     let domain = rings(&section.centre_domain_polylines);
     let protected = union_subjects_64(&rings(&section.protected_polylines), FillRule::NonZero);
-    let live = initial_stock(section, &protected);
+    let mut live = initial_stock(section, &protected);
     // Stock that is present but not this level's to cut, as on a floor
     // level limited to one shelf. Tool centres keep clear of it. The small
     // opening drops the skins that boundary arithmetic leaves.
@@ -58,6 +58,17 @@ fn plan(
             FillRule::NonZero,
         )
     };
+    // The level's section is limited to the judge's stock, but the stock's
+    // section does not yet show every cut made at this depth (#75), so the
+    // sweeps recorded at this depth are still taken off as well.
+    let carried_clearance: Paths64 = incoming
+        .floor_sweeps(level.depth)
+        .filter(|[a, b]| scaled(*a) != scaled(*b))
+        .flat_map(|edge| sweep(&edge.map(scaled).to_vec(), radius - POSTED_TOLERANCE_MM))
+        .collect();
+    if !carried_clearance.is_empty() {
+        live = difference_64(&live, &carried_clearance, FillRule::NonZero);
+    }
     // Clipper output is properly nested, so its rings fill the same set
     // under the kernel's even-odd rule.
     let input = chipwise_adaptive::Input {
