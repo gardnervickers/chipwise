@@ -3110,11 +3110,30 @@ fn automatic_floor_rest(
                     }
                 })
             };
-            // The patch limit is a preference: with no tool that small the
-            // rest cut still takes what the limit above allows.
+            let rest = operation_targets::roughing::floor_rest(
+                target,
+                setup,
+                diameter.min(bulk_diameter),
+                &mouths,
+                adjoining_wall && !tight_wall_stock,
+            );
+            // The same holds for a neck of a wider floor, which stands in
+            // the floor tool's way if the rest tool leaves it.
+            let neck_limit = rest.as_ref().and_then(|rest| {
+                operation_targets::roughing::neck_tool_limit(
+                    rest,
+                    allowance,
+                    finish_diameter.unwrap_or(bulk_diameter),
+                    SMALLEST_REST_TOOL_MM,
+                    diameter.min(bulk_diameter),
+                )
+            });
+            // The patch and neck limits are preferences: with no tool that
+            // small the rest cut still takes what the limit above allows.
             let preferred = preferred
                 .into_iter()
                 .chain(patch_limit)
+                .chain(neck_limit)
                 .reduce(f64::min)
                 .filter(|size| *size > 0.0)
                 .map(|size| size.min(diameter));
@@ -3124,13 +3143,7 @@ fn automatic_floor_rest(
             if !smaller_cutter && !may_clear_mouths {
                 return None;
             }
-            let mut rest = operation_targets::roughing::floor_rest(
-                target,
-                setup,
-                diameter.min(bulk_diameter),
-                &mouths,
-                adjoining_wall && !tight_wall_stock,
-            )?;
+            let mut rest = rest?;
             let clears_mouths = adjoining_wall && rest["bore_mouths_included"] == true;
             // Cutter fit alone does not prepare a tight wall. Near an open
             // bore mouth, a local cut with the same cutter can also remove

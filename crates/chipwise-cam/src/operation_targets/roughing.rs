@@ -66,6 +66,58 @@ pub(crate) fn floor_patch_spans(floor: &Value) -> Vec<f64> {
         .collect()
 }
 
+/// The largest tool diameter from `smallest` to `largest` with which
+/// Adaptive Wavefront clears a floor rest region wherever a `finisher`
+/// diameter floor tool then cuts. A wide floor can pinch to a neck between
+/// a boss and a wall: a tool with too little room there leaves the neck
+/// standing at full height in the finisher's way. `None` when `largest`
+/// already clears it, or when `smallest` cannot.
+pub(crate) fn neck_tool_limit(
+    rest: &Value,
+    allowance: f64,
+    finisher: f64,
+    smallest: f64,
+    largest: f64,
+) -> Option<f64> {
+    // A strip under 1.5 mm wide is the wall allowance or the crescent the
+    // minimum clearing width leaves in a square corner.
+    const SLIVER_MM: f64 = 0.75;
+    const STEPS: usize = 6;
+    let options = OffsetOptions {
+        tolerance_mm: 0.005,
+    };
+    let region: Region2 = serde_json::from_value(rest["roughing_region"].clone()).ok()?;
+    let grow = |region: &Region2, delta: f64| Some(region.offset(delta, options).ok()?.region);
+    let swept = grow(&grow(&region, -0.5 * finisher)?, 0.5 * finisher)?;
+    // The planner's rule: the tool centre keeps the allowance from every
+    // wall and stays out of strips narrower than its minimum clearing width.
+    let leaves_stock = |diameter: f64| {
+        let radius = 0.5 * diameter;
+        let half_width = 0.5 * crate::spec::adaptive::min_clearing_width(radius);
+        let centres = grow(&region, -(radius + allowance))?;
+        let entered = grow(&grow(&centres, -half_width)?, half_width)?;
+        let cleared = grow(&entered, radius)?;
+        let left = swept
+            .boolean(&cleared, BooleanOp::Difference, options)
+            .ok()?
+            .region;
+        Some(!grow(&left, -SLIVER_MM)?.components().is_empty())
+    };
+    if largest <= smallest || !leaves_stock(largest)? || leaves_stock(smallest)? {
+        return None;
+    }
+    let (mut clears, mut leaves) = (smallest, largest);
+    for _ in 0..STEPS {
+        let middle = 0.5 * (clears + leaves);
+        if leaves_stock(middle)? {
+            leaves = middle;
+        } else {
+            clears = middle;
+        }
+    }
+    Some(clears)
+}
+
 /// Scope a smaller rougher to a finishing floor, with room to approach
 /// through the stock margin wherever that floor reaches a part edge.
 pub(crate) fn floor_rest(
@@ -415,6 +467,30 @@ pub fn extend_open_mouth(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rest_tool_is_sized_to_a_neck_between_a_boss_and_a_wall() {
+        let options = OffsetOptions {
+            tolerance_mm: 0.005,
+        };
+        let plate = Region2::rectangle(Point2::new(0., 0.), Point2::new(60., 80.)).unwrap();
+        let limit = |region: &Region2| {
+            neck_tool_limit(&json!({ "roughing_region": region }), 0.3, 8., 2., 8.)
+        };
+        assert_eq!(limit(&plate), None);
+
+        // The boss stands 11 mm from the wall at x = 60.
+        let boss = Region2::circle(Point2::new(32., 40.), 17.).unwrap();
+        let necked = plate
+            .boolean(&boss, BooleanOp::Difference, options)
+            .unwrap()
+            .region;
+        // The tool, two allowances and the 3 mm clearing width fill 11 mm
+        // at 7.4 mm. A slightly larger tool still clears the short throat
+        // by reaching in from both ends.
+        let limit = limit(&necked).unwrap();
+        assert!((7.4..7.8).contains(&limit), "{limit}");
+    }
 
     #[test]
     fn grouped_manifold_floors_resolve_to_a_roughing_footprint() {
