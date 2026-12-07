@@ -704,7 +704,7 @@ static SPECS: &[StrategySpec] = &[
                 &[&STAY_DOWN],
                 COMMON_CUT,
                 TOOL_PLUNGE,
-                &[&STEPOVER, &PASS_ANGLE, &LINKING],
+                &[&STEPOVER, &PASS_ANGLE, &LINKING, &RAMP_ANGLE],
                 FINISH_SELECTION,
                 CLEARANCE_LAST
             ),
@@ -732,7 +732,7 @@ static SPECS: &[StrategySpec] = &[
                 &[&STAY_DOWN],
                 COMMON_CUT,
                 TOOL_PLUNGE,
-                &[&STEPDOWN],
+                &[&STEPDOWN, &RAMP_ANGLE],
                 FINISH_SELECTION,
                 CLEARANCE_LAST
             ),
@@ -787,7 +787,7 @@ static SPECS: &[StrategySpec] = &[
                 &[&STAY_DOWN],
                 COMMON_CUT,
                 TOOL_PLUNGE,
-                &[&STEPOVER],
+                &[&STEPOVER, &RAMP_ANGLE],
                 FINISH_SELECTION,
                 CLEARANCE_LAST
             ),

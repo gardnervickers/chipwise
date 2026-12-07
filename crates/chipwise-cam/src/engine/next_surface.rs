@@ -28,14 +28,34 @@ use crate::finish_selection::{AvoidSpec, BoundarySource, BoundarySpec, height_ra
 
 use super::spec::params::{
     AVOID, BOUNDARY, CONTAINMENT, CUT_DIRECTION, FEED, FINISH_OPERATION_KIND, FLOOR_Z, HEIGHT,
-    LINKING, MAX_CUSP_HEIGHT, PASS_ANGLE, PATTERN, PLUNGE, Param, RAMP, SCALLOP_SEEDS,
+    LINKING, MAX_CUSP_HEIGHT, PASS_ANGLE, PATTERN, PLUNGE, Param, RAMP, RAMP_ANGLE, SCALLOP_SEEDS,
     SCALLOP_SPIRAL, SLOPE_MAX, SLOPE_MIN, SPINDLE_RPM, SPLINE_STAY_DOWN, STEPDOWN, STEPOVER,
-    STOCK_TO_LEAVE,
+    STOCK_TO_LEAVE, ramp_angle_deg,
 };
 use super::{
     NextPlanError, NextPlanInput, NextPlanner, OperationExecution, PlanChain, PlannedOperation,
     input_error,
 };
+
+/// Entry ramp angle for surface finishes, in degrees. A finish enters the
+/// thin skin roughing leaves, not solid stock, so it descends more steeply
+/// than the linker's default. On the Mold cross finish this halves the fed
+/// entry length and enters 18 more of its cutting pieces (#98).
+pub(super) const FINISH_ENTRY_RAMP_DEG: f64 = 10.0;
+
+/// Descend at `angle` radians in every ramped entry style.
+fn set_entry_ramp_angle(entry: &mut [EntryStyle], angle: f64) {
+    for style in entry {
+        match style {
+            EntryStyle::Helix { ramp_angle, .. }
+            | EntryStyle::RampAlongPass { ramp_angle }
+            | EntryStyle::RampBeforePass { ramp_angle }
+            | EntryStyle::RampZigzag { ramp_angle }
+            | EntryStyle::RampFollowingPass { ramp_angle } => *ramp_angle = angle,
+            _ => {}
+        }
+    }
+}
 
 pub(super) struct FinishingPlanner;
 
@@ -100,8 +120,16 @@ impl NextPlanner for FinishingPlanner {
         let feed = positive(&FEED)?;
         let plunge = positive(&PLUNGE)?;
         let rpm = positive(&SPINDLE_RPM)?;
+        let ramp_angle = ramp_angle_deg(
+            operation
+                .overrides
+                .get(RAMP_ANGLE.key())
+                .or_else(|| RAMP_ANGLE.get(cut)),
+        )
+        .map_err(error)?
+        .unwrap_or(FINISH_ENTRY_RAMP_DEG);
         // A ramp feed set on the toolpath wins; otherwise entries at the
-        // linker's 3° take the slot-based ramp feed.
+        // ramp angle take the slot-based ramp feed.
         let ramp = match wanted(&RAMP)?.filter(|&value| value > 0.0) {
             Some(ramp) => ramp,
             None => super::ramp_feed::entry_ramp_feed(
@@ -110,7 +138,7 @@ impl NextPlanner for FinishingPlanner {
                 plunge,
                 feed,
                 input.machine.max_feed_mm_min,
-                3.0,
+                ramp_angle,
             ),
         };
         let allowance = wanted(&STOCK_TO_LEAVE)?
@@ -166,6 +194,7 @@ impl NextPlanner for FinishingPlanner {
         let run = |pattern: &dyn Pattern, mut options: LinkOptions| {
             options.spline_stay_down = spline_stay_down;
             options.allow_partial_coverage = partial_coverage;
+            set_entry_ramp_angle(&mut options.entry, ramp_angle.to_radians());
             // Rapid down to just above the incoming stock and feed only the
             // rest of each entry (#29).
             options.two_stage_axial_moves = true;
@@ -906,7 +935,9 @@ mod tests {
             .filter(|id| id.contains("-parallel_finish-") || id.contains("-waterline_finish-"))
             .collect();
         assert_eq!(published, ["top-parallel_finish-acce26915cf2086f"]);
-        assert_eq!(ENTRY_PROBE_REFUSALS.get(), 3);
+        // At the finishing entry angle one of the three refusals comes from
+        // its entry-probe prefix; the other two come from the full linker.
+        assert_eq!(ENTRY_PROBE_REFUSALS.get(), 1);
 
         for (id, guidance) in [
             (

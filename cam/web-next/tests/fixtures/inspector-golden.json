@@ -701,6 +701,15 @@
     },
     {
       "section": "More parameters / Strategy",
+      "key": "rampAngle",
+      "label": "Ramp angle",
+      "unit": "°",
+      "type": "number",
+      "value": "",
+      "placeholder": "10"
+    },
+    {
+      "section": "More parameters / Strategy",
       "key": "stepdown",
       "label": "Stepdown",
       "unit": "",
@@ -906,6 +915,15 @@
         }
       ],
       "value": "climb"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "rampAngle",
+      "label": "Ramp angle",
+      "unit": "°",
+      "type": "number",
+      "value": "",
+      "placeholder": "10"
     },
     {
       "section": "More parameters / Cutting data",
@@ -1281,6 +1299,15 @@
         }
       ],
       "value": "climb"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "rampAngle",
+      "label": "Ramp angle",
+      "unit": "°",
+      "type": "number",
+      "value": "",
+      "placeholder": "10"
     },
     {
       "section": "More parameters / Cutting data",
@@ -8605,6 +8632,15 @@
         }
       ],
       "value": "climb"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "rampAngle",
+      "label": "Ramp angle",
+      "unit": "°",
+      "type": "number",
+      "value": "",
+      "placeholder": "10"
     },
     {
       "section": "More parameters / Strategy",

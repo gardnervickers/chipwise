@@ -111,6 +111,7 @@ pub(super) const FINISH_3D_FIELDS: &[&Setting] = &[
     &SLOPE_MIN,
     &SLOPE_MAX,
     &CUT_DIRECTION,
+    &RAMP_ANGLE,
     &TOOL,
     &BOUNDARY,
     &CONTAINMENT,
@@ -127,6 +128,7 @@ pub(super) const PARALLEL_FIELDS: &[&Setting] = &[
     &SLOPE_MIN,
     &SLOPE_MAX,
     &CUT_DIRECTION,
+    &RAMP_ANGLE,
     &TOOL,
     &BOUNDARY,
     &CONTAINMENT,
@@ -408,6 +410,18 @@ pub(super) const FLAT_FINISH: &[(&str, SettingOverride)] = &[
     ("leaveFloors", STANDARD),
 ];
 
+// Surface finishes enter the skin roughing leaves at a steeper default
+// than the linker's solid-stock ramp.
+const SURFACE_RAMP_ANGLE: (&str, SettingOverride) = (
+    "rampAngle",
+    SettingOverride {
+        default: Some(DefaultValue::Number(
+            super::super::next_surface::FINISH_ENTRY_RAMP_DEG,
+        )),
+        ..STANDARD
+    },
+);
+
 pub(super) const FINISH_3D: &[(&str, SettingOverride)] = &[
     (
         "floorZ",
@@ -421,6 +435,7 @@ pub(super) const FINISH_3D: &[(&str, SettingOverride)] = &[
     ("stepdown", STANDARD),
     ("ra", STANDARD),
     ("cutDirection", STANDARD),
+    SURFACE_RAMP_ANGLE,
 ];
 
 pub(super) const PARALLEL: &[(&str, SettingOverride)] = &[
@@ -452,6 +467,7 @@ pub(super) const PARALLEL: &[(&str, SettingOverride)] = &[
             ..STANDARD
         },
     ),
+    SURFACE_RAMP_ANGLE,
 ];
 
 pub(super) const DRILL: &[(&str, SettingOverride)] = &[
