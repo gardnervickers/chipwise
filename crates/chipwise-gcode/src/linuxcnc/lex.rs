@@ -192,7 +192,7 @@ fn g_group(code: u16) -> Option<usize> {
 
 pub(super) fn validate_tcp_codes(codes: &TcpCodes) -> bool {
     let mut seen = BTreeSet::new();
-    let private = |code| code <= 999 && g_group(code).is_none() && !matches!(code, 411 | 421);
+    let private = |code| code <= 9999 && g_group(code).is_none() && !matches!(code, 411 | 421);
     !codes.on.is_empty()
         && !codes.off.is_empty()
         && codes
@@ -212,9 +212,11 @@ fn unsupported_code(letter: u8, value: f64) -> Problem {
 }
 
 fn numeric_code(letter: u8, value: f64, scale: f64) -> Result<u16, Problem> {
+    // Three-digit codes: M999, or G999.9 in tenths for words such as a
+    // profile's G234 TCP switch.
     let scaled = value * scale;
     let whole = scaled.round();
-    if !(0.0..=999.0).contains(&whole) || (scaled - whole).abs() > 0.001 {
+    if !(0.0..=999.9 * scale).contains(&whole) || (scaled - whole).abs() > 0.001 {
         return Err(unsupported_code(letter, value));
     }
     Ok(whole as u16)

@@ -61,6 +61,7 @@ pub(in crate::engine) fn assert_param_errors(
             ..serde_json::from_value(authored).unwrap()
         };
         let operation_chain = OperationChain {
+            reads: &crate::engine::stock_reads::Reads::new(),
             inputs,
             operation: &operation,
             job_stock: &job_stock,

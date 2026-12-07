@@ -1552,6 +1552,11 @@ impl CutContext<'_> {
         if outside_profile && full_depth_finish {
             values["full_depth_finish"] = json!(true);
         }
+        // A suggested rotary finish says whether it goes all the way round.
+        let extent = crate::engine::spec::params::ROTARY_EXTENT.key();
+        if let Some(chosen) = target.get(extent) {
+            values[extent] = chosen.clone();
+        }
         values["operation_kind"] = cut["kind"].clone();
         values["tool"] = tool["id"].clone();
         values["tool_type"] = tool["type"].clone();

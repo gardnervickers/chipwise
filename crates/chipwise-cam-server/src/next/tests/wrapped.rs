@@ -979,6 +979,13 @@ async fn bearing_blocks_are_cut_from_round_bar() {
         (1, 1),
         "the bores are cut from both sides"
     );
+    // The finish around the outside goes all the way round, and says so.
+    let outside = ops
+        .iter()
+        .find(|op| op["kind"] == ROTARY_FINISH)
+        .expect("a rotary finish around the outside");
+    assert_eq!(outside["params"]["rotaryExtent"]["value"], "full_turn", "{outside}");
+    assert_eq!(outside["status"], "generated", "{}", outside["reason"]);
     // The finishes of its flat floors wait on #59; everything else
     // generates.
     for op in ops {

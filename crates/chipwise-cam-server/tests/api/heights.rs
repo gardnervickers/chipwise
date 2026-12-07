@@ -238,3 +238,105 @@ async fn drilling_takes_hole_relative_retract_and_tip_through_bottom() {
         "{op}"
     );
 }
+
+/// Each drilling cycle in a setup's posted program: the Z levels the tool
+/// passed through since the previous cycle, and its R word.
+async fn drill_cycles(job: &Job, revision: u64, setup: usize) -> Vec<(Vec<f64>, f64)> {
+    job.verify(revision).await;
+    let post = json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
+    let file = &post["files"][setup];
+    let response = request("GET", file["url"].as_str().unwrap(), "", "", None).await;
+    let nc = String::from_utf8(response_bytes(response, StatusCode::OK).await).unwrap();
+    let word = |line: &str, letter: char| {
+        line.split_whitespace()
+            .find_map(|word| word.strip_prefix(letter)?.parse::<f64>().ok())
+    };
+    let mut passed = Vec::new();
+    let mut cycles = Vec::new();
+    for line in nc.lines() {
+        if ["G81", "G82", "G83", "G73"]
+            .iter()
+            .any(|cycle| line.split_whitespace().any(|word| word == *cycle))
+        {
+            cycles.push((std::mem::take(&mut passed), word(line, 'R').expect("a cycle states R")));
+        } else if let Some(value) = word(line, 'Z') {
+            passed.push(value);
+        }
+    }
+    cycles
+}
+
+/// As in Fusion, a drill feeds from the feed height, its cycle's R, and
+/// comes in from the retract height. Without a feed height the retract
+/// height is the R plane (#90).
+#[tokio::test]
+async fn drilling_feeds_from_the_feed_height_below_the_retract_height() {
+    let (job, initial) = bracket().await;
+    let (setup, drill) = initial["setups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .find_map(|(index, setup)| {
+            setup["ops"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|op| {
+                    op["kind"] == "drill"
+                        && op["status"] == "generated"
+                        && op["name"]
+                            .as_str()
+                            .is_some_and(|name| name.contains("Ø6 mm"))
+                })
+                .map(|op| (index, op.clone()))
+        })
+        .expect("bracket through-hole drilling");
+    let id = drill["id"].as_str().unwrap();
+    let mut revision = rev(&initial);
+    let mut plan = async |heights: Value| {
+        let result = job
+            .edit(
+                "PATCH",
+                &format!("/ops/{id}"),
+                json!({"params": {"heights": heights}}),
+                revision,
+            )
+            .await;
+        revision = rev(&result);
+        let planned = job.plan(revision).await;
+        let op = op_by_id(&planned, id);
+        assert_eq!(op["status"], "generated", "{op}");
+        (level(op, "retract"), drill_cycles(&job, revision, setup).await)
+    };
+    let (retract, before) = plan(json!({"retract": {"from": "stockTop", "offset": 6}})).await;
+    let (_, after) = plan(json!({
+        "retract": {"from": "stockTop", "offset": 6},
+        "feed": {"from": "stockTop", "offset": 1.5},
+    }))
+    .await;
+    // The retract height was this drill's R plane: R 6 mm above stock.
+    let r_retract: Vec<f64> = before.iter().map(|(_, r)| *r).collect();
+    let r_feed: Vec<f64> = after.iter().map(|(_, r)| *r).collect();
+    let lowered: Vec<_> = r_retract
+        .iter()
+        .zip(&r_feed)
+        .filter(|(a, b)| (*a - *b).abs() > 1e-6)
+        .collect();
+    assert!(!lowered.is_empty(), "the feed height moved no R plane");
+    // R drops by 6 - 1.5 mm.
+    for (was, now) in lowered {
+        assert!((was - now - 4.5).abs() < 1e-3, "R {was} -> {now}");
+    }
+    // The first lowered cycle is approached through the retract height,
+    // the old R plane, before the tool rapids down to the new R.
+    let first = r_retract
+        .iter()
+        .zip(&after)
+        .find(|(was, (_, now))| (*was - now).abs() > 1e-6)
+        .unwrap();
+    let (was, (passed, now)) = first;
+    assert!(passed.iter().any(|z| (z - was).abs() < 1e-3), "{passed:?} misses {was}");
+    assert!(passed.last().is_some_and(|z| (z - now).abs() < 1e-3), "{passed:?} ends above {now}");
+    assert!(retract.is_finite());
+}

@@ -6423,7 +6423,7 @@
           {
             "key": "feed",
             "label": "Feed height",
-            "supported": false,
+            "supported": true,
             "references": [
               {
                 "value": "disabled",
@@ -7136,7 +7136,7 @@
           {
             "key": "feed",
             "label": "Feed height",
-            "supported": false,
+            "supported": true,
             "references": [
               {
                 "value": "disabled",
@@ -7758,7 +7758,7 @@
           {
             "key": "feed",
             "label": "Feed height",
-            "supported": false,
+            "supported": true,
             "references": [
               {
                 "value": "disabled",
@@ -8330,7 +8330,7 @@
           {
             "key": "feed",
             "label": "Feed height",
-            "supported": false,
+            "supported": true,
             "references": [
               {
                 "value": "disabled",
@@ -9158,7 +9158,7 @@
           {
             "key": "feed",
             "label": "Feed height",
-            "supported": false,
+            "supported": true,
             "references": [
               {
                 "value": "disabled",
@@ -9986,7 +9986,7 @@
           {
             "key": "feed",
             "label": "Feed height",
-            "supported": false,
+            "supported": true,
             "references": [
               {
                 "value": "disabled",
@@ -10680,7 +10680,7 @@
           {
             "key": "feed",
             "label": "Feed height",
-            "supported": false,
+            "supported": true,
             "references": [
               {
                 "value": "disabled",
@@ -11313,7 +11313,7 @@
           {
             "key": "feed",
             "label": "Feed height",
-            "supported": false,
+            "supported": true,
             "references": [
               {
                 "value": "disabled",
@@ -12524,7 +12524,7 @@
           {
             "key": "feed",
             "label": "Feed height",
-            "supported": false,
+            "supported": true,
             "references": [
               {
                 "value": "disabled",

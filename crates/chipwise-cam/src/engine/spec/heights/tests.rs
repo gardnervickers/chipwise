@@ -281,7 +281,8 @@ fn support_is_published_per_strategy() {
     assert!(roughing.clearance && roughing.retract && roughing.feed && roughing.bottom);
     assert!(!roughing.top && !roughing.holes);
     let holes = HeightSupport::for_spec(super::super::spec(HOLES).unwrap());
-    assert!(holes.holes && holes.drill_tip && holes.bottom && !holes.feed);
+    // Holes feed from the feed height, their cycle R plane (#90).
+    assert!(holes.holes && holes.drill_tip && holes.bottom && holes.feed);
     let finish = HeightSupport::for_spec(super::super::spec(PARALLEL_FINISH).unwrap());
     assert!(finish.top && finish.bottom);
     let described = holes.describe();

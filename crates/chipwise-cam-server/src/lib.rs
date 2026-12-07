@@ -140,7 +140,7 @@ fn check_filename(name: &str) -> Result<String, String> {
     Ok(name.into())
 }
 
-fn prepare_job(part: &Part, filename: &str, mut job: Job) -> Result<Job, String> {
+pub(crate) fn prepare_job(part: &Part, filename: &str, mut job: Job) -> Result<Job, String> {
     if job.step.filename.is_empty() {
         job.step.filename = check_filename(filename)?;
     } else {

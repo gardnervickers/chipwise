@@ -362,6 +362,7 @@ pub(crate) fn parameters(values: &Value, overrides: &serde_json::Map<String, Val
         ("finish_stepdown", "finishStepdown", "mm"),
         ("cycle", "cycle", ""),
         ("dwell", "dwell", "s"),
+        ("rotary_extent", "rotaryExtent", ""),
         ("coolant", "coolant", ""),
         ("material", "material", ""),
         ("work_offset", "wcs", ""),
