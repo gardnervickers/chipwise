@@ -84,8 +84,6 @@ chipwise-cam-server the_resumed_job_on_screen_plans_before_background_tabs_jobs 
 chipwise-cam-server bracket_heights_follow_each_setups_own_axis_through_the_flip # 84
 chipwise-cam-server automatic_indexing_splits_an_operation_into_visits # 83
 chipwise-cam faced_mold_generates_cross_finish_and_explains_entry_refusals # 81
-chipwise-cam-server default_roughing_is_adaptive_wavefront_and_posts  # 325 (hit the 300 s plan wait under load)
-chipwise-cam-server an_old_3d_roughing_pocket_job_loads_plans_and_posts_as_adaptive_wavefront  # 325
 chipwise-cam-server samples_finish_their_faces_without_skipped_notes  # 480 in gate, NixOS under slow-tier load
 chipwise-cam-server drilling_feeds_from_the_feed_height_below_the_retract_height  # 189 in gate, NixOS under slow-tier load
 chipwise-cam-server manifold_closed_pocket_post_ops  # 173 in gate, NixOS under slow-tier load
