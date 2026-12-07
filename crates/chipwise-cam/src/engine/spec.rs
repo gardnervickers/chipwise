@@ -1234,7 +1234,13 @@ static SPECS: &[StrategySpec] = &[
             fields!(
                 COMMON_CUT,
                 TOOL_PLUNGE,
-                &[&FLOOR_Z, &STEPDOWN, &TRACE_DEPTH_FROM, &TRACE_DEPTH]
+                &[
+                    &FLOOR_Z,
+                    &STEPDOWN,
+                    &TRACE_DEPTH_FROM,
+                    &TRACE_DEPTH,
+                    &RAMP_ANGLE
+                ]
             ),
             capabilities::TRACE,
             || Box::new(trace::Planner),

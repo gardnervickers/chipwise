@@ -16341,7 +16341,8 @@
       "floorZ",
       "stepdown",
       "depthFrom",
-      "traceDepth"
+      "traceDepth",
+      "rampAngle"
     ],
     "schema": {
       "fields": [
@@ -16535,6 +16536,19 @@
           "tier": "essential",
           "editable": true,
           "family": "cut"
+        },
+        {
+          "key": "rampAngle",
+          "native": "ramp_angle_deg",
+          "label": "Ramp angle",
+          "unit": "°",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "leads"
         },
         {
           "key": "toolId",

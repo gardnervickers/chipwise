@@ -281,3 +281,68 @@ fn guide_chains_trace_opposite_cube_edges_without_cutting_across() {
     }
     assert_eq!(seen, [true, true]);
 }
+
+/// Picked edges enter each level along their stroke at the ramp angle
+/// instead of plunging (#79). A steeper angle ramps over a shorter run.
+#[test]
+fn picked_edges_ramp_into_each_level_along_the_stroke() {
+    let part = analyse_step(SAMPLE).unwrap();
+    let ramps = |angle: f64| {
+        let mut planner = AppPlanner::default();
+        let mut job = planner
+            .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+            .unwrap()
+            .job;
+        let setup = job.setups[0].id.clone();
+        let targets = OperationTargets {
+            edges: top_corner_edges(&part),
+            ..Default::default()
+        };
+        let id = job
+            .add_operation(TRACE, &setup, targets, None, Default::default())
+            .unwrap();
+        let op = job.operations.iter_mut().find(|op| op.id == id).unwrap();
+        for (key, value) in [
+            ("depth_from", json!("stock_top")),
+            ("trace_depth_mm", json!(1.0)),
+            ("stepdown_mm", json!(0.5)),
+            ("ramp_angle_deg", json!(angle)),
+        ] {
+            op.overrides.insert(key.into(), value);
+        }
+        let planned = planner.plan_preview(&part, job).unwrap();
+        let path = NextRegistry::production()
+            .plan_operation(&planned, &id)
+            .unwrap_or_else(|error| panic!("{angle}°: {error}"));
+        path.spans
+            .iter()
+            .filter_map(|span| match span {
+                Span::ConstantAxis { moves, .. } => Some(moves),
+                _ => None,
+            })
+            .flatten()
+            .filter(|motion| motion.kind == MoveKind::Ramp)
+            .map(|motion| (motion.curve.start(), motion.curve.end()))
+            .collect::<Vec<_>>()
+    };
+    let run = |ramps: &[(chipwise_geom::Point3, chipwise_geom::Point3)], angle: f64| {
+        let slope = chipwise_trig::tan(angle.to_radians());
+        let mut run = 0.0;
+        for (from, to) in ramps {
+            let across = from.truncate().distance(to.truncate());
+            assert!(
+                across > 0.0 || (from.z - to.z).abs() < 1e-9,
+                "{angle}°: a plunge {from} {to}"
+            );
+            assert!(
+                from.z - to.z <= slope * across + 1e-6,
+                "{angle}°: too steep {from} {to}"
+            );
+            run += across;
+        }
+        run
+    };
+    let (gentle, steep) = (ramps(2.0), ramps(10.0));
+    assert!(!gentle.is_empty() && !steep.is_empty());
+    assert!(run(&gentle, 2.0) > run(&steep, 10.0));
+}
