@@ -68,7 +68,7 @@ fn plan(
     }
     // Clipper output is properly nested, so its rings fill the same set
     // under the kernel's even-odd rule.
-    let out = chipwise_adaptive::plan(&chipwise_adaptive::Input {
+    let input = chipwise_adaptive::Input {
         radius,
         width_of_cut: step,
         domain: polylines(&union_subjects_64(&domain, FillRule::NonZero)),
@@ -79,7 +79,24 @@ fn plan(
         // the tool grown by a margin and half a cell diagonal, against stock
         // it stamped with the tool shrunk likewise.
         link_clearance: Some(LINK_MARGIN + 2.5 * radius / 24.0),
-    });
+    };
+    if std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some() {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        for ring in input.domain.iter().chain(&input.material) {
+            ring.len().hash(&mut hasher);
+            for point in ring {
+                point[0].to_bits().hash(&mut hasher);
+                point[1].to_bits().hash(&mut hasher);
+            }
+        }
+        eprintln!(
+            "guided-input level={} hash={:016x}",
+            level.level,
+            hasher.finish()
+        );
+    }
+    let out = chipwise_adaptive::plan(&input);
     let mut passes = Vec::new();
     let mut links = Vec::new();
     let mut pending = None;
