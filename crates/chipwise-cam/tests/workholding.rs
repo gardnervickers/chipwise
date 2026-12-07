@@ -66,17 +66,19 @@ fn job_workholding_defaults_to_visible_vise_and_explicit_modes_remove_its_limit(
 
 #[test]
 fn default_sample_workholding_adequacy() {
-    let samples = [
-        ("Bracket", BRACKET, ["OK", "WARN"]),
+    // Only Manifold's bottom features give its default job a second setup;
+    // nothing turns Bracket or Mold over on its own.
+    let samples: [(&str, &[u8], &[&str]); 3] = [
+        ("Bracket", BRACKET, &["OK"]),
         (
             "Manifold",
             include_bytes!("../../../cam/samples/manifold.step").as_slice(),
-            ["OK", "OK"],
+            &["OK", "OK"],
         ),
         (
             "Mold",
             include_bytes!("../../../cam/samples/mold.step").as_slice(),
-            ["OK", "WARN"],
+            &["OK"],
         ),
     ];
     for (name, bytes, classes) in samples {
@@ -87,29 +89,8 @@ fn default_sample_workholding_adequacy() {
         for (setup, class) in setups.iter().zip(classes) {
             let adequacy = &setup["workholding_adequacy"];
             eprintln!("{name} {} {adequacy}", setup["id"]);
-            assert_eq!(adequacy["classification"], class, "{name} {adequacy}");
+            assert_eq!(adequacy["classification"], *class, "{name} {adequacy}");
             assert!(adequacy["safetyFactor"].as_f64().unwrap() >= 1.);
-        }
-        if name == "Mold" {
-            let flip = &setups[1]["workholding_adequacy"];
-            assert_eq!(flip["supportContactMm2"], 144.);
-            assert_eq!(flip["footprintMm2"], 8_800.);
-            for (key, expected, tolerance) in [
-                ("supportPercent", 1.6364, 0.001),
-                ("overhangMm", 65.00, 0.1),
-                ("axialOverhangMm", 65.00, 0.1),
-                ("safetyFactor", 2.88, 0.03),
-            ] {
-                assert!(
-                    (flip[key].as_f64().unwrap() - expected).abs() < tolerance,
-                    "{key} {flip}"
-                );
-            }
-            // The carried-stock CoG follows the replayed material, so pin only
-            // that it sits inside the support polygon beyond the 1 mm WARN margin.
-            let margin = flip["cogMarginMm"].as_f64().unwrap();
-            assert!((1.0..10.0).contains(&margin), "cogMarginMm {flip}");
-            assert_eq!(flip["heaviestOperation"]["name"], "Mill outside profile");
         }
     }
 }
