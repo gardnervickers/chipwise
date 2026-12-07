@@ -1,5 +1,5 @@
 {
-  "caseCount": 349,
+  "caseCount": 350,
   "cases": [
     {"case":"name//missing-geometry","input":{"kind":"","geometry":null},"result":"Machining operation"},
     {"case":"name/adaptive/missing-geometry","input":{"kind":"adaptive","geometry":null},"result":"Adaptive"},
@@ -315,6 +315,7 @@
     {"case":"default/manifold/top-holes-07efe86e1bec07ec","input":{"setup":"top","kind":"holes"},"result":"Machine 1 × Ø6 mm"},
     {"case":"default/manifold/top-holes-d1a0092190b0e66c","input":{"setup":"top","kind":"holes"},"result":"Machine 4 × Ø6.8 mm"},
     {"case":"default/manifold/top-thread-cb6c76a1863773bc","input":{"setup":"top","kind":"thread"},"result":"Thread mill M8×1.25 × 4"},
+    {"case":"default/manifold/top-roughing-rest-818f35a4b1ecbfbc","input":{"setup":"top","kind":"roughing"},"result":"Rough floor rest Z-7"},
     {"case":"default/manifold/top-flat_finish-222c86641e4dcba4","input":{"setup":"top","kind":"flat_finish"},"result":"Finish floor Z-7"},
     {"case":"default/manifold/top-roughing-rest-4819f79619d9570a","input":{"setup":"top","kind":"roughing"},"result":"Rough floor rest Z-16"},
     {"case":"default/manifold/top-flat_finish-58b0a39e4c2da9ef","input":{"setup":"top","kind":"flat_finish"},"result":"Finish floor Z-16"},

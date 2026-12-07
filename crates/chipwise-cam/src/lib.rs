@@ -2943,6 +2943,9 @@ fn order_finish_preparation(entries: &mut [(Operation, Value)], part: &Part) {
     }
 }
 
+/// Below this diameter a floor patch is not worth a rest tool of its own.
+const SMALLEST_REST_TOOL_MM: f64 = 2.0;
+
 fn automatic_floor_rest(
     entries: &[(Operation, Value)],
     setup: &Value,
@@ -3027,6 +3030,16 @@ fn automatic_floor_rest(
             // Side clearing needs room for the cutter and its lateral bite.
             // Preserve that room along narrow floors even if a cutter can
             // physically enter at the nominal radial allowance.
+            // Adaptive Wavefront leaves a pocket its tool has too little
+            // room in. Where the bulk tool will leave a patch of this floor
+            // that a smaller tool can enter, the rest tool is preferably
+            // sized to the narrowest such patch. A patch no sensible tool
+            // enters is left to be reported.
+            let patch_limit = operation_targets::roughing::floor_patch_spans(target)
+                .into_iter()
+                .map(|span| spec::adaptive::largest_tool_for(span, allowance))
+                .filter(|limit| *limit >= SMALLEST_REST_TOOL_MM && *limit < bulk_diameter)
+                .reduce(f64::min);
             let diameter = job::flat_tool_limit(target)
                 .map(|width| (width - 2.0 * allowance) / (1.0 + engagement))
                 .into_iter()
@@ -3088,7 +3101,12 @@ fn automatic_floor_rest(
                     }
                 })
             };
+            // The patch limit is a preference: with no tool that small the
+            // rest cut still takes what the limit above allows.
             let preferred = preferred
+                .into_iter()
+                .chain(patch_limit)
+                .reduce(f64::min)
                 .filter(|size| *size > 0.0)
                 .map(|size| size.min(diameter));
             let smaller_cutter = preferred.unwrap_or(diameter) < bulk_diameter;
