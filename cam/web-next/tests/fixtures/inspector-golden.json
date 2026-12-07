@@ -5311,6 +5311,15 @@
     },
     {
       "section": "More parameters / Strategy",
+      "key": "rampAngle",
+      "label": "Ramp angle",
+      "unit": "°",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
+    },
+    {
+      "section": "More parameters / Strategy",
       "key": "cutDirection",
       "label": "Cut Direction",
       "unit": "",

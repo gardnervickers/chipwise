@@ -506,7 +506,8 @@
       "floor_z_mm",
       "stepdown_mm",
       "depth_from",
-      "trace_depth_mm"
+      "trace_depth_mm",
+      "ramp_angle_deg"
     ]
   },
   {

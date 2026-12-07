@@ -78,6 +78,7 @@ impl Shape {
             stepdown: 0.19,
             cut_feed_mm_min: CUT_FEED,
             plunge_entry_mm_min: None,
+            ramp_angle_rad: None,
         }
     }
 
@@ -195,6 +196,7 @@ pub fn helix() -> (Case, CylinderChart, Trace) {
         stepdown: 0.6,
         cut_feed_mm_min: CUT_FEED,
         plunge_entry_mm_min: None,
+        ramp_angle_rad: None,
     };
     (case, chart, trace)
 }

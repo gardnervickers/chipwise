@@ -5122,6 +5122,10 @@
           "plunge_mm_min",
           "FFFFFF"
         ],
+        "ramp_angle_deg": [
+          "ramp_angle_deg",
+          "FFFFFF"
+        ],
         "rpm": [
           "spindle_rpm",
           "FFFFFF"
