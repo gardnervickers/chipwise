@@ -1240,6 +1240,8 @@ static SPECS: &[StrategySpec] = &[
         cutting: cutting::WRAPPED_POCKET,
         naming: naming::NamingSpec::Fixed("Wrapped pocket"),
         client_kinds: client_aliases!(targets::WRAPPED_POCKET => ClientDisplay::named("Wrapped pocket")),
+        // The job coolant comes on with the tool.
+        coolant: CoolantLookup::Calculated,
         // Heights are radii about the rotary axis.
         heights: heights::HeightSupport::TURNING,
         app_supported: capabilities::WRAPPED_APP,
@@ -1264,6 +1266,8 @@ static SPECS: &[StrategySpec] = &[
         cutting: cutting::TRACE,
         naming: naming::NamingSpec::Fixed("Wrapped engraving"),
         client_kinds: client_aliases!(targets::WRAPPED_TRACE => ClientDisplay::named("Wrapped engraving")),
+        // The job coolant comes on with the tool.
+        coolant: CoolantLookup::Calculated,
         // Heights are radii about the rotary axis.
         heights: heights::HeightSupport::TURNING,
         app_supported: capabilities::WRAPPED_APP,
@@ -1285,6 +1289,8 @@ static SPECS: &[StrategySpec] = &[
         cutting: cutting::ROTARY_ROUGH,
         naming: naming::NamingSpec::Fixed("Rotary rough"),
         client_kinds: client_aliases!(targets::ROTARY_ROUGH => ClientDisplay::named("Rotary rough")),
+        // The job coolant comes on with the tool.
+        coolant: CoolantLookup::Calculated,
         chain: Chain::Custom(crate::chain::plan_rotary_rough),
         // Heights are radii about the rotary axis.
         heights: heights::HeightSupport::TURNING,
@@ -1294,7 +1300,7 @@ static SPECS: &[StrategySpec] = &[
             fields!(
                 COMMON_CUT,
                 TOOL_PLUNGE,
-                &[&STEPDOWN, &STEPOVER, &LEAVE, &HEIGHTS]
+                &[&STEPDOWN, &STEPOVER, &LEAVE, &BAND_START, &BAND_END, &HEIGHTS]
             ),
             capabilities::UNMAPPED,
             || Box::new(rotary_rough::Planner),
@@ -1305,12 +1311,18 @@ static SPECS: &[StrategySpec] = &[
         cutting: cutting::ROTARY_FINISH,
         naming: naming::NamingSpec::Fixed("Rotary finish"),
         client_kinds: client_aliases!(targets::ROTARY_FINISH => ClientDisplay::named("Rotary finish")),
+        // The job coolant comes on with the tool.
+        coolant: CoolantLookup::Calculated,
         // Heights are radii about the rotary axis.
         heights: heights::HeightSupport::TURNING,
         app_supported: capabilities::WRAPPED_APP,
         ..StrategySpec::new(
             ui_kinds!("Rotary finish", Other, targets::ROTARY_FINISH),
-            fields!(COMMON_CUT, TOOL_PLUNGE, &[&STEPOVER, &HEIGHTS]),
+            fields!(
+                COMMON_CUT,
+                TOOL_PLUNGE,
+                &[&ROTARY_EXTENT, &STEPOVER, &BAND_START, &BAND_END, &HEIGHTS]
+            ),
             capabilities::UNMAPPED,
             || Box::new(rotary_finish::Planner),
         )

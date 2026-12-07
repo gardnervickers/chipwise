@@ -543,6 +543,8 @@
       "stepdown_mm",
       "stepover_mm",
       "leave",
+      "band_start_mm",
+      "band_end_mm",
       "heights"
     ]
   },
@@ -555,7 +557,10 @@
       "stickout_mm",
       "tool",
       "plunge_mm_min",
+      "rotary_extent",
       "stepover_mm",
+      "band_start_mm",
+      "band_end_mm",
       "heights"
     ]
   }
