@@ -1258,3 +1258,91 @@ async fn export_refuses_a_program_verification_did_not_replay() {
         "{export}"
     );
 }
+
+/// What only the server shows about a posted program, on the smallest job.
+#[tokio::test]
+async fn a_posted_cube_reports_each_sections_spindle_speed_and_path_control() {
+    let job = Job::cube().await;
+    let plan = job.plan(1).await;
+    let sheet = |job: &Job| {
+        let path = job.path("/setup-sheet.txt");
+        async move {
+            let response = request("GET", &path, "", Body::empty(), None).await;
+            String::from_utf8(response_bytes(response, StatusCode::OK).await).unwrap()
+        }
+    };
+
+    let posted = json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
+    assert_eq!(posted["checks"][0]["status"], "pass", "{posted}");
+    assert!(posted["files"][0]["cycleTimeJerkS"].is_number(), "{posted}");
+    let sections = posted["sections"].as_array().unwrap();
+    assert_eq!(
+        sections.len(),
+        ops(&plan).filter(|op| op["enabled"] == true).count()
+    );
+    let mut blended = 0;
+    for section in sections {
+        let op = op_by_id(&plan, section["op"].as_str().unwrap());
+        let speeds = section["spindleSpeedsRpm"].as_array().unwrap();
+        assert_eq!(speeds.len(), 1, "{section}");
+        // A contour's program can run below the finishing speed it displays.
+        if op["kind"] != "contour" {
+            // The inspector displays RPM rounded to a whole number.
+            assert_eq!(
+                speeds[0].as_f64().unwrap().round(),
+                op["params"]["rpm"]["value"].as_f64().unwrap(),
+                "{section}"
+            );
+        }
+        // Blending takes half the post share of the default 0.1 mm finish tolerance.
+        let control = &section["pathControl"];
+        if control["mode"] == "G64" {
+            assert_eq!(
+                control,
+                &json!({"mode":"G64","toleranceMm":0.005}),
+                "{section}"
+            );
+            blended += 1;
+        } else {
+            assert_eq!(control, &json!({"mode":"G61"}), "{section}");
+            assert_ne!(
+                op["kind"], "adaptive",
+                "roughing clear of the part blends: {section}"
+            );
+        }
+    }
+    assert!(blended > 0, "{posted}");
+    // The speeds differ between operations, so a match above is that operation's own.
+    let mut distinct: Vec<_> = sections
+        .iter()
+        .map(|section| section["spindleSpeedsRpm"][0].as_f64().unwrap().round() as i64)
+        .collect();
+    distinct.sort_unstable();
+    distinct.dedup();
+    assert!(distinct.len() > 1, "{distinct:?}");
+    assert_eq!(
+        sheet(&job)
+            .await
+            .matches("Path control G64 P0.005 mm, Q0")
+            .count(),
+        blended
+    );
+
+    let exact = json_request(
+        "POST",
+        &job.path("/post"),
+        json!({"options":{"path_mode":"exact"}}),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(exact["checks"][0]["status"], "pass", "{exact}");
+    assert!(exact["files"][0]["cycleTimeJerkS"].is_number(), "{exact}");
+    assert!(
+        exact["sections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|section| section["pathControl"] == json!({"mode":"G61"}))
+    );
+}
