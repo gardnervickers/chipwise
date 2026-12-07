@@ -4,8 +4,8 @@ Studies and reviews that inform upcoming work. Each is linked from the GitHub is
 
 | Note | Informs |
 | --- | --- |
-| [Stock layer boundary](2026-12-07-stock-layer-boundary.md) (Dec 7 2026) | Stock model crate and query trait (#127), large blanks (#131), one stock model (#75) |
 | [Test speed: where the time goes, how other CAM libraries test, and what to adopt](2026-12-07-test-speed.md) (Dec 7 2026) | Tests on small coupons, suite under 5 minutes (#140), check time (#9), plan-time targets (#76) |
+| [Stock layer boundary](2026-12-07-stock-layer-boundary.md) (Dec 7 2026) | Stock model crate and query trait (#127), large blanks (#131), one stock model (#75) |
 | [Toolpath geometry selection and field audit](issue-83-geometry-picker.md), [Fusion chain options](issue-83-chain-options.md) and [strategy integration](issue-83-chain-integration.md) | Open and closed chains, pocket helpers, and pickable geometry (#83) |
 | [General collision avoidance: survey and design](2026-12-03-collision-avoidance.md) (Dec 3 2026) | Machine-aware planning (#22), avoidance ledger (#40), stickout response (#41), response policy (#42), machine-aware links (#43) |
 | [Rotary work: wrapped operations, automatic indexing and smooth orientation](2026-12-03-rotary-wrapped-and-auto-indexing.md) (Dec 3 2026) | Wrapped operations (#11), automatic indexing (#37), smooth collision-free orientation (#38) |
