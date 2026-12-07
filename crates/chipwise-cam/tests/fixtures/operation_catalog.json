@@ -45,6 +45,7 @@
       "strategy",
       "cut_direction",
       "ramp_angle_deg",
+      "containment",
       "clearance_z_mm",
       "heights"
     ]
@@ -185,6 +186,7 @@
       "tool",
       "plunge_mm_min",
       "ramp_mm_min",
+      "side",
       "stepdown_mm",
       "stepover_mm",
       "roughing_stepdown_mm",
@@ -336,6 +338,9 @@
       "tool",
       "plunge_mm_min",
       "ramp_mm_min",
+      "slot_width_mm",
+      "slot_start_end",
+      "slot_finish_end",
       "stepdown_mm",
       "stepover_mm",
       "radial_allowance_mm",
@@ -534,7 +539,8 @@
       "tool",
       "plunge_mm_min",
       "stepdown_mm",
-      "heights"
+      "heights",
+      "trace_depth_mm"
     ]
   },
   {

@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Chipwise · Geometry picker study</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#192322;color:#edf2ed;font:16px/1.45 "Barlow",system-ui,sans-serif}header,main{max-width:1320px;margin:auto;padding:20px clamp(16px,4vw,56px)}header{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid #40504d}header strong{letter-spacing:.04em}header span,.muted{color:#abbab4}h1{font-size:clamp(24px,3vw,38px);letter-spacing:-.035em;margin:8px 0 20px}h2{font-size:20px;margin:0 0 10px}h3{font-size:14px;margin:16px 0 5px}p{margin:6px 0 12px}button,select,input{font:inherit;color:inherit;background:#263430;border:1px solid #61736d;border-radius:5px;padding:7px 10px}button{cursor:pointer}button:hover,select:hover{border-color:#b9c8c1}button:focus-visible,input:focus-visible,select:focus-visible,canvas:focus-visible{outline:3px solid #f2b78a;outline-offset:2px}button[aria-pressed=true]{background:#c4efbd;color:#172620;border-color:#c4efbd}nav,.buttons,.legend{display:flex;gap:6px;flex-wrap:wrap}.layout{margin:15px 0;display:grid;grid-template-columns:minmax(0,1.85fr) minmax(310px,1fr);border:1px solid #53605b;border-radius:8px;overflow:hidden}figure{margin:0;background:#e4e9e1;color:#24342e;display:flex;flex-direction:column;min-width:0}figcaption{padding:15px 18px;font-weight:650;border-bottom:1px solid #c5cec3}canvas{width:100%;height:auto;display:block;touch-action:manipulation}.legend{margin:0 18px 14px;gap:10px 16px;font-size:13px}.legend span:before{content:"";display:inline-block;width:18px;height:3px;vertical-align:middle;margin-right:5px;background:var(--ink)}.legend span:last-child:before{height:10px;width:10px;border-radius:50%}aside{padding:18px 20px;background:#202d29}section+section{border-top:1px solid #44554e;margin-top:14px;padding-top:14px}.field{display:flex;justify-content:space-between;width:100%;align-items:center;text-align:left;margin:5px 0}.field b{font-size:14px;margin-left:8px}.hint{font-size:14px;color:#becfc4}.notice{padding:10px 12px;background:#2d4036;border-left:3px solid #b9dfaa;margin:12px 0 0}.notice.warn{border-color:#efb881;background:#43372a}.unit{display:flex;align-items:center;gap:6px;font-size:14px}.unit input{width:75px}.result{background:#d4dfd1;color:#2b3c30;padding:12px 18px;margin-top:auto;font-size:15px}.actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}small{color:#a8b9af}footer{color:#afbeb5;font-size:14px;margin:12px 0}#choiceList{padding:8px 0}.cap{font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:#a4b9aa}.wrap{display:flex;align-items:center;gap:10px;flex-wrap:wrap}[hidden]{display:none!important}@media(max-width:800px){.layout{grid-template-columns:1fr}main{padding:14px}h1{margin-bottom:12px}header{padding:12px 16px}}
+</style></head>
+<body><header><strong>CHIPWISE</strong><span>CAM design study · #83</span></header>
+<main><h1>Pick geometry for a toolpath</h1>
+<nav aria-label="Example"><a href="workbench.html" style="color:#c4efbd;padding:7px 10px">Open L-pocket workbench walkthrough ↗</a><button data-case="plate">Finish a plate</button><button data-case="slot">Fit a narrow window</button><button data-case="height">Link a facing height</button><a style="align-self:center;color:#bcecc0;padding:6px 10px" href="partial-shelf.html">Limit part of a shelf ↗</a></nav>
+<div class="layout"><figure><figcaption id="caption"></figcaption><canvas width="820" height="480" id="view" aria-label="Geometry diagram. Use the inspector to select the same objects with a keyboard."></canvas><div class="legend" id="legend"></div><div class="result" id="readout" aria-live="polite"></div></figure>
+<aside><div class="cap">Operation geometry</div><h2 id="title"></h2><p class="hint" id="task"></p><div id="params"></div><div aria-live="polite" class="notice" id="feedback"></div></aside></div>
+<footer>Design mockup. The plan view shows sample cutting passes for a vertical, flat-ended tool. Entries, links, holder clearance and machine motion are outside this preview.</footer></main>
+<script>
+const $=id=>document.getElementById(id),canvas=$('view'),ctx=canvas.getContext('2d');
+const C={face:'#bbd5bc',boundary:'#175e8a',cut:'#087560',avoid:'#b04a25',tool:'#503981',text:'#2c3c32'};
+let s, hit=[];
+function start(example){
+ s={example,field:null,target:true,boundary:true,avoid:example==='plate',mode:'inside',diameter:6,offset:0,ref:'top',top:10,split:false,hover:null};
+ document.querySelectorAll('[data-case]').forEach(b=>b.setAttribute('aria-pressed',b.dataset.case===example));
+ render();
+}
+document.querySelectorAll('[data-case]').forEach(b=>b.onclick=()=>start(b.dataset.case));
+function button(label,attrs=''){return '<button '+attrs+'>'+label+'</button>'}
+function field(key,label,value){return button('<span>'+label+'</span><b>'+value+'</b>','class="field" data-field="'+key+'" aria-pressed="'+(s.field===key)+'"')}
+function rect(x,y,w,h,fill,stroke){if(fill){ctx.fillStyle=fill;ctx.fillRect(x,y,w,h)}if(stroke){ctx.strokeStyle=stroke;ctx.strokeRect(x,y,w,h)}}
+function line(x1,y1,x2,y2,color,width=2){ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.strokeStyle=color;ctx.lineWidth=width;ctx.stroke();ctx.lineWidth=1}
+function circle(x,y,r,fill,stroke){ctx.beginPath();ctx.arc(x,y,r,0,2*Math.PI);if(fill){ctx.fillStyle=fill;ctx.fill()}if(stroke){ctx.strokeStyle=stroke;ctx.stroke()}}
+function label(t,x,y,color=C.text){ctx.fillStyle=color;ctx.font='600 18px system-ui';ctx.fillText(t,x,y)}
+function marker(x,y,r){circle(x,y,r,'#735dab39',C.tool);line(x-5,y,x+5,y,C.tool);line(x,y-5,x,y+5,C.tool)}
+function legend(items){$('legend').innerHTML=items.map(([name,ink])=>'<span style="--ink:'+ink+'">'+name+'</span>').join('')}
+function feedback(text,warning=false){$('feedback').textContent=text;$('feedback').classList.toggle('warn',warning)}
+function render(){
+ const h=s.example==='height',slot=s.example==='slot';
+ $('caption').textContent=h?'Section A–A · setup Z':'Top view · setup XY';
+ $('title').textContent=h?'Facing height':slot?'Narrow finish window':'Finish around a boss';
+ $('task').textContent=h?'Move the model face and watch the linked height follow. Split the face to try repairing the reference.':slot?'The selected window is 4 mm wide. Compare cutter rules, then try a smaller tool.':'Pick the face to machine, the loop that limits the passes and the boss to protect. Compare the two cutter rules.';
+ let content='';
+ if(h){
+  const names={top:'Top face',left:'Left top face',right:'Right top face',base:'Base plane'};
+  content+=field('ref','Reference',s.ref?names[s.ref]:'Choose a face');
+ }else{
+  content+=field('target','Machine',s.target?'Plate top':'Select a face')+field('boundary','Limit cuts',s.boundary?(slot?'4 mm window':'Inset loop'):'Whole face');
+  if(!slot)content+=field('avoid','Protect',s.avoid?'Round boss':'None');
+ }
+ const opts=h?(s.split?[['left','Left top face'],['right','Right top face'],['base','Base plane']]:[['top','Top face'],['base','Base plane']]):s.field==='target'?[['target','Plate top']]:s.field==='boundary'?[['boundary',slot?'4 mm window':'Inset loop']]:[['avoid','Round boss']];
+ if(s.field){
+  content+='<div id="choiceList"><p class="hint">Pick in the view or choose below.</p><div class="buttons">'+opts.map(([v,n])=>button(n,'data-pick="'+v+'"')).join('');
+  if(!h)content+=button('Clear field','data-clear');
+  content+=button('Done','data-done')+'</div></div>';
+ }
+ if(h){
+  content+='<section><label class="unit">Offset along setup Z <input id="offset" type="number" step="0.5" min="-5" max="5" value="'+s.offset+'"> mm</label><p class="hint">Positive moves up. Negative moves down.</p></section>';
+  content+='<section><h3>Try a model edit</h3><div class="buttons">'+button(s.top===10?'Raise top 2 mm':'Restore top height','id="move"')+button('Split top face','id="split" '+(s.split?'disabled':''))+'</div></section>';
+ }else{
+  content+='<section><h3>Cutter at boundary</h3><div class="buttons">'+button('Cutter fully inside','data-mode="inside" aria-pressed="'+(s.mode==='inside')+'"')+button('Centre inside','data-mode="center" aria-pressed="'+(s.mode==='center')+'"')+'</div><p class="hint">The rule applies at the blue loop.'+(slot?'':' A protected boss always excludes the whole cutter.')+'</p></section>';
+  content+='<section class="wrap"><label class="unit">Tool Ø <select id="diam">'+[2,6,10].map(d=>'<option '+(d===s.diameter?'selected':'')+'>'+d+'</option>').join('')+'</select> mm</label><label class="unit">Boundary offset <input type="number" id="offset" min="-2" max="3" step="0.5" value="'+s.offset+'"> mm</label></section><p class="hint">Positive expands the loop. Negative shrinks it.</p>';
+ }
+ $('params').innerHTML=content;
+ document.querySelectorAll('[data-field]').forEach(b=>b.onclick=()=>{s.field=s.field===b.dataset.field?null:b.dataset.field;render()});
+ document.querySelectorAll('[data-pick]').forEach(b=>b.onclick=()=>pick(b.dataset.pick));
+ const clear=document.querySelector('[data-clear]');if(clear)clear.onclick=()=>{s[s.field]=false;s.field=null;render()};
+ const done=document.querySelector('[data-done]');if(done)done.onclick=()=>{s.field=null;render()};
+ document.querySelectorAll('[data-mode]').forEach(b=>b.onclick=()=>{s.mode=b.dataset.mode;render()});
+ if($('diam'))$('diam').onchange=e=>{s.diameter=Number(e.target.value);draw()};
+ $('offset').oninput=e=>{if(e.target.value!==''&&e.target.checkValidity()){s.offset=Number(e.target.value);draw()}else{feedback('Enter an offset within the displayed input limits.',true)}};
+ if($('move'))$('move').onclick=()=>{s.top=s.top===10?12:10;render()};
+ if($('split'))$('split').onclick=()=>{s.split=true;if(s.ref==='top'){s.ref=null;s.field='ref'}render()};
+ draw();
+}
+function pick(v){if(s.field==='ref')s.ref=v;else if(s.field===v)s[v]=true;else return;s.field=null;render()}
+function draw(){ctx.clearRect(0,0,820,480);hit=[];if(s.example==='height')heightView();else planView()}
+function planView(){
+ const slot=s.example==='slot',scale=7,r=s.diameter*scale/2;
+ const b={x:slot?396:206,y:120,w:slot?28:408,h:224};
+ rect(80,65,660,338,s.target?C.face:'#cdd4ca','#617566');
+ const isPicking=s.field==='boundary';ctx.lineWidth=isPicking?5:3;ctx.setLineDash(s.boundary?[]:[6,7]);rect(b.x,b.y,b.w,b.h,null,C.boundary);ctx.setLineDash([]);ctx.lineWidth=1;
+ label(slot?'4 mm window':'Inset loop',b.x,b.y-12,C.boundary);
+ let x0=80+r,x1=740-r,y0=65+r,y1=403-r;
+ if(s.boundary){
+  const inset=(s.mode==='inside'?r:0)-s.offset*scale;
+  x0=Math.max(x0,b.x+inset);x1=Math.min(x1,b.x+b.w-inset);y0=Math.max(y0,b.y+inset);y1=Math.min(y1,b.y+b.h-inset);
+  if(s.offset){ctx.setLineDash([5,4]);rect(b.x-s.offset*scale,b.y-s.offset*scale,Math.max(0,b.w+2*s.offset*scale),Math.max(0,b.h+2*s.offset*scale),null,C.boundary);ctx.setLineDash([])}
+ }
+ const bx=465,by=238,br=39,ex=br+r;
+ const collapsed=s.boundary && b.w+2*s.offset*scale<=0;
+ const unfit=collapsed||x1<x0||y1<y0;
+ if(s.target&&!unfit){
+  for(let y=y0;y<=y1+.01;y+=14){
+   const dy=y-by;
+   if(!slot&&s.avoid&&Math.abs(dy)<ex){
+    const dx=Math.sqrt(ex*ex-dy*dy);
+    if(x0<bx-dx)line(x0,y,Math.min(x1,bx-dx),y,C.cut);
+    if(bx+dx<x1)line(Math.max(x0,bx+dx),y,x1,y,C.cut);
+   }else if(x0===x1){circle(x0,y,1.5,C.cut)}else line(x0,y,x1,y,C.cut);
+  }
+  marker(x0,y0+14,r);
+ }else if(slot&&s.target)marker(b.x+b.w/2,b.y+40,r);
+ if(!slot){
+  circle(bx,by,br,s.avoid?'#ddb296':'#c7c9c2',s.avoid?C.avoid:'#778376');
+  if(s.avoid){ctx.setLineDash([4,4]);circle(bx,by,ex,null,C.avoid);ctx.setLineDash([])}
+  label('Boss',bx-20,by+6);
+ }
+ label('Plate top',94,392);
+ hit.push({id:'target',test:(x,y)=>x>=80&&x<=740&&y>=65&&y<=403&&(slot||Math.hypot(x-bx,y-by)>br)},
+ {id:'boundary',test:(x,y)=>Math.min(Math.abs(x-b.x),Math.abs(x-b.x-b.w))<=12&&y>=b.y-12&&y<=b.y+b.h+12||Math.min(Math.abs(y-b.y),Math.abs(y-b.y-b.h))<=12&&x>=b.x-12&&x<=b.x+b.w+12},
+ {id:'avoid',test:(x,y)=>!slot&&Math.hypot(x-bx,y-by)<=br+8});
+ legend([[s.boundary?'Selected loop':'Available loop',C.boundary],['Cutting centreline',C.cut],...(!slot&&s.avoid?[['Protected boss',C.avoid]]:[]),['Tool footprint',C.tool]]);
+ $('readout').textContent=!s.target?'No machining face selected.':unfit?'No cutting passes fit the current window.':s.boundary?(s.mode==='inside'?'At the effective boundary the cutter stays inside. Its centre stops '+s.diameter/2+' mm short.':'The centre can reach the effective boundary. The cutter can extend '+s.diameter/2+' mm beyond it.'):'Passes span the plate face with the cutter inside its outside edges.';
+ if(!s.target)feedback('Select a face in Machine to preview passes.',true);
+ else if(collapsed)feedback('The inward offset collapses this window to zero width. Reduce the inward offset.',true);
+ else if(unfit)feedback('Window width after offset is '+Math.max(0,4+2*s.offset)+' mm. A Ø'+s.diameter+' mm cutter cannot fit fully inside. Widen the boundary or select a smaller tool.',true);
+ else if(slot&&s.mode==='center')feedback('Centre containment allows overhang. Check that the material beside this window may be cut.');
+ else if(!slot&&!s.avoid)feedback('Boss protection is off. The sample passes cross its footprint.',true);
+ else feedback(s.field?'Click a '+({target:'face',boundary:'loop',avoid:'boss'}[s.field])+' to fill the active field.':'Change a field or cutter rule to compare the preview.');
+}
+function heightView(){
+ const zY=z=>340-z*12;
+ const left=s.top,right=s.top+(s.split?1:0),yl=zY(left),yr=zY(right);
+ rect(110,yl,300,340-yl,'#b7cbb6','#617566');rect(410,yr,300,340-yr,'#b7cbb6','#617566');
+ const refs=s.split?[['left',110,410,yl,'Left top'],['right',410,710,yr,'Right top']]:[['top',110,710,yl,'Top face']];
+ refs.push(['base',110,710,340,'Base plane']);
+ for(const [id,x0,x1,y,name] of refs){
+  line(x0,y,x1,y,id===s.ref?C.boundary:'#67796c',id===s.ref?5:2);
+  label(name,x0+12,y+(id==='base'?32:27));
+  hit.push({id,test:(x,yy)=>x>=x0&&x<=x1&&Math.abs(yy-y)<=16});
+ }
+ let base=s.ref==='right'?right:s.ref==='base'?0:left;
+ if(s.ref){
+  let z=base+s.offset;ctx.setLineDash([8,5]);line(72,zY(z),754,zY(z),C.cut,3);ctx.setLineDash([]);
+  label('Face to Z '+z.toFixed(1)+' mm',108,zY(z)-12,C.cut);
+  $('readout').textContent='Reference Z '+base.toFixed(1)+' mm '+(s.offset<0?'−':'+')+' '+Math.abs(s.offset).toFixed(1)+' mm = facing height Z '+z.toFixed(1)+' mm.';
+  feedback('The height stays linked to the selected reference along setup Z.');
+ }else{
+  $('readout').textContent='Facing height unresolved. Preview paused.';
+  feedback('The top face split into two candidates at different heights. Choose which face controls this operation.',true);
+ }
+ legend([['Reference',C.boundary],['Facing height',C.cut]]);
+}
+function candidate(e){
+ if(!s.field)return;
+ const r=canvas.getBoundingClientRect(),x=(e.clientX-r.left)*820/r.width,y=(e.clientY-r.top)*480/r.height;
+ return hit.find(v=>(s.field==='ref'||v.id===s.field)&&v.test(x,y));
+}
+canvas.onpointermove=e=>{const choice=candidate(e);canvas.style.cursor=choice?'pointer':'default';canvas.title=choice?'Pick '+choice.id:''};
+canvas.onclick=e=>{const c=candidate(e);if(c)pick(c.id)};
+start('plate');
+</script></body></html>

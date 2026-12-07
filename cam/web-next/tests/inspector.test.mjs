@@ -102,7 +102,7 @@ test('a refusal offers a location or one-click edit only when supplied', () => {
 });
 
 test('a saved unsupported rectangle can only be cleared, in the Boundary panel', () => {
-  for (const kind of ['contour','outside_profile','profile','scallop','facing','adaptive','chamfer','parallel']) {
+  for (const kind of ['contour','outside_profile','profile','scallop','facing','chamfer','parallel']) {
     const op = makeOp(1,kind,{}, {containment:{minX:0,maxX:10,minY:0,maxY:10}});
     const state = jobState(op);
     const markup = opPanel(state);
@@ -140,12 +140,11 @@ test('depth-limit actions reach the staged field before a floor override exists'
   }
 });
 
-test('rest strategies can author a centre rectangle in the shared Boundary panel', () => {
+test('adaptive and rest strategies can author a centre rectangle in the shared Boundary panel', () => {
   const rectangle = {minX:-5,maxX:14,minY:-3,maxY:9};
-  for (const kind of ['restRough','rest','pencil']) {
+  for (const kind of ['adaptive','restRough','rest','pencil']) {
     const op = makeOp(1,kind);
     const state = jobState(op);
-    state.operationKinds = restrictedOperationKinds(kind,['containment','avoid','height']);
     const row = selectionRows(state,op).find(({key}) => key === 'boundary');
     assert.equal(row.editable,true);
     const panel = startPanel(state,op,row,[[-5,-3,-10],[14,9,0]]);

@@ -208,6 +208,80 @@ fn a_closed_loop_of_picked_edges_traces_all_the_way_round() {
     assert!((length - 4.0 * side).abs() < 1e-6, "{length}");
 }
 
+#[test]
+fn guide_chains_trace_opposite_cube_edges_without_cutting_across() {
+    let part = analyse_step(SAMPLE).unwrap();
+    let edges = top_loop_edges(&part);
+    let picks = [0, 2].map(|i| {
+        part.geometry_chain(&[format!("edge-{}", edges[i])], i == 2)
+            .unwrap()
+    });
+    let expected = picks.each_ref().map(|c| part.resolve_chain(c).unwrap());
+    let mut planner = AppPlanner::default();
+    let mut job = planner
+        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+        .unwrap()
+        .job;
+    let setup = job.setups[0].id.clone();
+    let id = job
+        .add_operation(
+            TRACE,
+            &setup,
+            OperationTargets {
+                chains: picks.to_vec(),
+                ..Default::default()
+            },
+            None,
+            Default::default(),
+        )
+        .unwrap();
+    let planned = planner.plan_preview(&part, job).unwrap();
+    let path = NextRegistry::production()
+        .plan_operation(&planned, &id)
+        .unwrap();
+    let cuts: Vec<_> = path
+        .spans
+        .iter()
+        .filter_map(|span| match span {
+            Span::ConstantAxis { moves, .. } => Some(moves),
+            _ => None,
+        })
+        .flatten()
+        .filter(|m| {
+            m.kind == MoveKind::Cut
+                && m.curve
+                    .start()
+                    .truncate()
+                    .distance(m.curve.end().truncate())
+                    > 1e-5
+        })
+        .collect();
+    assert!(!cuts.is_empty());
+    let mut seen = [false; 2];
+    for motion in cuts {
+        let (a, b) = (
+            motion.curve.start().truncate(),
+            motion.curve.end().truncate(),
+        );
+        let i = expected
+            .iter()
+            .position(|points| {
+                let p = chipwise_geom::Point2::new(points[0][0], points[0][1]);
+                let q = points.last().unwrap();
+                let seg = chipwise_geom::plane2d::Seg2::Line {
+                    from: p,
+                    to: chipwise_geom::Point2::new(q[0], q[1]),
+                };
+                seg.closest_point(a).distance(a) < 0.001
+                    && seg.closest_point(b).distance(b) < 0.001
+                    && (b - a).dot(seg.to() - p) > 0.
+            })
+            .expect("each cut must stay on one directed picked edge");
+        seen[i] = true;
+    }
+    assert_eq!(seen, [true, true]);
+}
+
 /// Picked edges enter each level along their stroke at the ramp angle
 /// instead of plunging (#79). A steeper angle ramps over a shorter run.
 #[test]

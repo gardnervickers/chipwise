@@ -19,6 +19,10 @@ pub(crate) struct PickedBore {
     pub(crate) floor: f64,
     pub(crate) through: bool,
     pub(crate) faces: Vec<u64>,
+    // Published with the operation's resolved targets; the cutting levels use
+    // the independently qualified analytic radius and floor above.
+    #[serde(skip)]
+    mouth_chain: Option<Result<crate::GeometryChain, String>>,
 }
 
 /// The narrowest picked bore, in mm.
@@ -253,10 +257,12 @@ pub(super) fn geometry(
     } else {
         Some(floor_region(surface, &floors, options)?)
     };
-    let mut floor = pocket.as_ref().map_or(f64::INFINITY, |(floor, _)| *floor);
+    let mut floor = pocket
+        .as_ref()
+        .map_or(f64::INFINITY, |(floor, _, _)| *floor);
     let mut region = pocket
         .as_ref()
-        .map_or_else(Region2::default, |(_, region)| region.clone());
+        .map_or_else(Region2::default, |(_, region, _)| region.clone());
     for bore in &picked_bores {
         floor = floor.min(bore.floor);
         region = region
@@ -283,11 +289,33 @@ pub(super) fn geometry(
     geometry_fields.remove("refusal");
     geometry["selected_floor_z"] = json!(floor);
     geometry["roughing_region"] = json!(region);
+    let mut chains: Vec<_> = pocket
+        .iter()
+        .flat_map(|(_, _, rings)| rings.iter())
+        .collect();
+    let bore_chains = picked_bores
+        .iter()
+        .filter_map(|bore| bore.mouth_chain.as_ref())
+        .map(Result::as_ref)
+        .collect::<Result<Vec<_>, _>>();
+    match bore_chains {
+        Ok(bore_chains) => {
+            chains.extend(bore_chains);
+            if !chains.is_empty() {
+                geometry["resolved_chains"] = json!(chains);
+            }
+        }
+        Err(reason) => {
+            // Qualified analytic cylinders can be interrupted at both rims.
+            // Never donate just the subset that could be represented as closed curves.
+            geometry["chain_resolution_error"] = json!(reason);
+        }
+    }
     geometry["target_faces"] = json!(floors.into_iter().chain(bore_faces).collect::<Vec<_>>());
     geometry["features"] = json!(targets.features);
     if !picked_bores.is_empty() {
         geometry["roughing_bores"] = json!(picked_bores);
-        if let Some((floor, region)) = pocket {
+        if let Some((floor, region, _)) = pocket {
             geometry["roughing_pocket"] = json!({"floor":floor,"region":region});
         }
     }
@@ -298,13 +326,13 @@ fn floor_region(
     surface: &SurfaceTargets<'_>,
     floors: &[u64],
     options: OffsetOptions,
-) -> Result<(f64, Region2), String> {
+) -> Result<(f64, Region2, Vec<crate::GeometryChain>), String> {
     let mesh = &surface.part.mesh;
     let transform = crate::plan::setup_transform(surface.setup)?;
     let triangles =
         selected_triangles(&mesh["positions"], &mesh["indices"], &mesh["faces"], floors)?
             .into_iter()
-            .map(|triangle| triangle.map(|point| transform(point).map(crate::plan::r)))
+            .map(|t| t.map(|p| transform(p).map(crate::plan::r)))
             .collect::<Vec<_>>();
     let floor = triangles
         .iter()
@@ -312,6 +340,9 @@ fn floor_region(
         .map(|p| p[2])
         .reduce(f64::min)
         .ok_or("The selected roughing floors have no surface.")?;
+    // The incoming-stock sections and collision checks are built from the
+    // machined surface triangles. A separately tessellated CAD edge can have
+    // different corner stations, changing the remaining stock at a finish wall.
     let footprint = triangles
         .iter()
         .map(|t| t.map(|[x, y, _]| Point2::new(x, y)))
@@ -321,7 +352,13 @@ fn floor_region(
     if region.components().is_empty() {
         return Err("The selected roughing floors have no planar area.".into());
     }
-    Ok((floor, region))
+    let mut selected = Vec::new();
+    if mesh.get("face_wires").is_some() {
+        for face in floors {
+            selected.extend(surface.part.face_chains(*face as usize)?);
+        }
+    }
+    Ok((floor, region, selected))
 }
 
 pub fn extend_open_mouth(
@@ -453,7 +490,7 @@ mod tests {
     }
 }
 
-fn pocket_floors(
+pub(super) fn pocket_floors(
     feature: &Value,
     setup_axis: [f64; 3],
     horizontal: &BTreeMap<u64, [f64; 3]>,

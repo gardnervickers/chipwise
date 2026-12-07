@@ -232,6 +232,16 @@ impl Planned {
             }) {
                 return Err(format!("Invalid level {} removing chord", level.level));
             }
+            // Two safe sample points can straddle a protected island corner.
+            // Verify the actual chord before attempting its entry or stamping
+            // anything into the causal stock used by subsequent passes.
+            if cut
+                .windows(2)
+                .any(|pair| !domain.protected_clear(pair[0].xy(), pair[1].xy()))
+            {
+                skipped.push(cut.iter().map(|point| point.xy()).collect());
+                continue;
+            }
             // Later offsets may have been authored assuming the missed sweep.
             // Run their connectors and cutting checks against the actual stock
             // on a trial, so a rejected offset leaves no cuts or links behind.

@@ -674,6 +674,25 @@ pub(super) fn selection_for_target(
         (None, Some(rectangle)) => Some(containment_boundary(rectangle).map_err(error)?),
         (None, None) => None,
     };
+    let mut containment: Vec<_> = containment.into_iter().collect();
+    if let Some(area) = input.geometry.get("area_region") {
+        let region: Region2 = serde_json::from_value(area.clone())
+            .map_err(|e| error(format!("Invalid resolved chain area: {e}")))?;
+        let rings = region
+            .components()
+            .iter()
+            .flat_map(|component| {
+                std::iter::once(&component.outer)
+                    .chain(&component.holes)
+                    .cloned()
+            })
+            .collect();
+        containment.push(Boundary {
+            geometry: BoundaryGeometry::ChartLoops(rings),
+            tool: ToolContainment::Inside,
+            offset: 0.0,
+        });
+    }
     let avoid = value(&AVOID)
         .map(|v| serde_json::from_value::<Vec<AvoidSpec>>(v.clone()))
         .transpose()
@@ -689,7 +708,7 @@ pub(super) fn selection_for_target(
         .map_err(error)?;
     Ok(Selection {
         target,
-        containment: containment.into_iter().collect(),
+        containment,
         avoid,
         slope: slope_range(input)?,
         height,

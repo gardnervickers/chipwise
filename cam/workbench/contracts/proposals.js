@@ -185,7 +185,7 @@ export function kindChoice(manifest, op) {
 // nothing was carried.
 export function withoutCarriedTargets(commands) {
   const add = commands.find((c) => c.action === 'add');
-  if (!add?.body.targets) return null;
+  if (!add?.body.targets || add.body.targets.chains?.length || add.body.targets.chainSource) return null;
   const {targets, ...body} = add.body;
   return commands.map((c) => c === add ? {...c, body} : c);
 }

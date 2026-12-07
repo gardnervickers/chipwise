@@ -423,14 +423,56 @@ export class Viewport extends EventTarget {
   }
 
   // Polylines in the setup frame to light as edges; none clears them.
-  setLines(polylines = []) {
-    for (const child of [...this.lines.children]) { this.lines.remove(child); child.geometry.dispose(); }
+  setLines(polylines = [], labels = []) {
+    for (const child of [...this.lines.children]) {
+      this.lines.remove(child);
+      if (child.isLine) child.geometry.dispose();
+    }
     for (const points of polylines) {
       const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(points.map((p) => new V3(...p))),this.lineMaterial);
       line.renderOrder = 11;
       this.lines.add(line);
     }
+    for (const {at,text} of labels) {
+      const {material,aspect} = this.chainLabel(text);
+      const label = new THREE.Sprite(material);
+      label.position.fromArray(at);
+      label.center.set(0, text === 'End' ? 1 : 0);
+      label.scale.set(.012*aspect,.012,1);
+      label.renderOrder = 12;
+      this.lines.add(label);
+    }
     this.dirty();
+  }
+
+  // Four reusable screen-facing labels. A sprite's anchor marks the exact
+  // setup-space point and its type remains readable through part rotation.
+  chainLabel(text) {
+    this.chainLabelCache ??= new Map();
+    if (this.chainLabelCache.has(text)) return this.chainLabelCache.get(text);
+    // Drawn at twice its displayed size, in the plane-tag style.
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    const font = '600 24px "Barlow Condensed","Barlow","Arial Narrow",sans-serif';
+    const label = text.toUpperCase();
+    ctx.font = font;
+    canvas.width = Math.ceil(ctx.measureText(label).width)+36;
+    canvas.height = 44;
+    ctx.fillStyle = 'rgba(9,22,43,.86)';
+    ctx.strokeStyle = 'rgba(143,214,255,.6)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(1,1,canvas.width-2,canvas.height-2,12);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#8fd6ff';
+    ctx.font = font;
+    ctx.fillText(label,18,31);
+    const map = new THREE.CanvasTexture(canvas);
+    const material = new THREE.SpriteMaterial({map,transparent:true,depthTest:false,depthWrite:false,sizeAttenuation:false});
+    const descriptor = {material,aspect:canvas.width/canvas.height};
+    this.chainLabelCache.set(text, descriptor);
+    return descriptor;
   }
 
   // Where the workpiece rests in the world: its setup pose, turned about
@@ -823,10 +865,11 @@ export class Viewport extends EventTarget {
   }
 
   // Dive: fly to what a toolpath cuts and quiet everything else.
-  dive(faceIds) {
+  dive(faceIds, points = []) {
     const s = this.setups.get(this.active);
     if (!s) return;
     const box = new THREE.Box3();
+    for (const point of points) box.expandByPoint(new V3(...point));
     for (const id of faceIds) {
       const mesh = this.faceMesh(s,id);
       if (mesh) { mesh.geometry.computeBoundingBox(); box.union(mesh.geometry.boundingBox); }

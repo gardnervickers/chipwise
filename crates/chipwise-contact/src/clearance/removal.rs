@@ -113,7 +113,14 @@ fn blocked(
         remaining: MAX_CELLS,
         world_axes_in_tool: Vec3::AXES.map(|axis| placed.local_vector(axis).abs()),
         travel: placed.local_vector(travel),
-        split_weight: Vec3::ONE - travel.normalize_or_zero().abs() * 0.99,
+        // The cross section controls long horizontal passes. A short sweep
+        // is dominated by the tool footprint and needs compact boxes in
+        // every direction to certify the nearby part boundary.
+        split_weight: if travel.length() > 2.0 * solid.r_max {
+            Vec3::ONE - travel.normalize_or_zero().abs() * 0.99
+        } else {
+            Vec3::ONE
+        },
     }
     .blocked(region)
 }
@@ -203,9 +210,6 @@ impl Check<'_> {
             return Some(Blockage::Unresolved);
         }
         self.remaining -= 1;
-        // Along a long straight cut, the clearance is usually controlled
-        // by the cross-section. Splitting it first keeps long boxes that
-        // can be certified by one volume instead of tessellating the wall.
         let axis = (extent * self.split_weight).max_position();
         let mut first = bounds;
         first.max[axis] = point[axis];
@@ -226,6 +230,49 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn short_tangential_bore_chamfer_sweep_keeps_its_clearance_bound() {
+        let part = crate::clearance::test_support::bore(); // radius 2, top at Z0
+        let cutter = Cutter::new(
+            CutterShape::Chamfer {
+                diameter: 6.0,
+                tip_diameter: 0.5,
+                half_angle: std::f64::consts::FRAC_PI_4,
+            },
+            4.0,
+        )
+        .unwrap();
+        let tool = assembly(cutter, 12.0, 6.0);
+        let mut scene = ClearanceScene::new();
+        scene.add_part("bore", &part, 0.0, 0.0).unwrap();
+        // Local triangular authorization on the positive-X rim. Its sloped
+        // face meets the top at X2.22. The rest of the ring stays protected.
+        let cell = RemovalVolume::new(
+            Aabb3 {
+                min: Point3::new(1.90, -0.65, -0.31),
+                max: Point3::new(2.30, 0.65, 0.08),
+            },
+            vec![RemovalPlane {
+                at: Point3::new(2.22, 0.0, 0.0),
+                normal: Unit3::new(Vec3::new(1.0, 0.0, -1.0)).unwrap(),
+            }],
+        )
+        .unwrap();
+        scene.set_authorized_removal(RemovalVolumes::new(vec![cell]));
+        let check = |z| {
+            let pose = |y| ToolPose {
+                tip: Point3::new(1.70, y, z),
+                axis: Unit3::Z,
+            };
+            let chord = LinearMove::new(pose(-0.08), pose(0.08), &tool).unwrap();
+            swept_gouge(&scene, &tool, &chord, SweepOptions::default())
+                .unwrap()
+                .status
+        };
+        assert!(matches!(check(-0.21), SweepStatus::Clear));
+        assert!(!matches!(check(-0.44), SweepStatus::Clear));
+    }
 
     #[test]
     fn authorization_covers_only_cutting_and_checks_the_middle_of_sweeps() {

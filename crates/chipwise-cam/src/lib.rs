@@ -4,21 +4,27 @@ pub mod authoring;
 pub mod auto_index;
 mod catalogs;
 pub mod chain;
+mod chamfer_surface;
+pub use chamfer_surface::ChamferSurface;
 pub mod cutting;
 pub mod engine;
 pub use engine::spec;
 mod feature_coverage;
+mod linked_chains;
+use linked_chains::normalize_operations;
 pub mod finish_selection;
 pub mod fixtures;
 pub mod job;
 mod job_policy;
 mod model;
 mod operation_metadata;
+pub use operation_targets::OpenClosure;
 mod operation_settings;
 mod operation_targets;
 pub use operation_settings::{
     FinishAllowance, OperationPreferences, OperationTargets, TargetFilter,
 };
+pub use operation_targets::GeometryChain;
 pub mod plan;
 mod problems;
 pub mod rotary_plan;
@@ -60,6 +66,8 @@ use uuid::Uuid;
 mod plan_template_capture;
 
 pub struct Part {
+    /// Original geometry retained for lazy interior chamfer clearance.
+    pub chamfer_surface: Option<ChamferSurface>,
     pub sha256: String,
     pub bbox: Bounds,
     pub analysis: Value,
@@ -117,6 +125,7 @@ pub fn analyse_step(bytes: &[u8]) -> Result<Part, String> {
         .map_err(|error| format!("part bounds: {error}"))?;
     let bbox = Bounds { min, max }.validate("part")?;
     Ok(Part {
+        chamfer_surface: Some(ChamferSurface::new(loaded.bytes)),
         sha256,
         bbox,
         analysis,
@@ -2230,7 +2239,7 @@ fn remove_internal_mesh(target: &mut Value) {
     }
 }
 
-fn normalize_operations(
+fn normalize_geometry(
     plan: &mut Value,
     job: &mut Job,
     part: &Part,
@@ -3184,6 +3193,13 @@ fn operation_id(setup: &str, kind: &str, geometry: &Value) -> String {
 }
 
 fn bind_operation(geometry: &mut Value, operation: &Operation) {
+    if operation
+        .unresolved_targets
+        .as_ref()
+        .is_some_and(|targets| !targets.chains.is_empty() || targets.chain_source.is_some())
+    {
+        *geometry = json!({"refusal": "This method cannot use the previous chain selection. Replace or clear the operation targets."});
+    }
     geometry["id"] = json!(operation.id);
     geometry["kind"] = json!(operation.kind);
     geometry["name"] = json!(operation.name);

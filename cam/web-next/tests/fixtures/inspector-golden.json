@@ -298,6 +298,13 @@
       "value": "2 features"
     },
     {
+      "section": "Operation geometry",
+      "key": "boundary",
+      "label": "Boundary",
+      "type": "button",
+      "value": "Whole part"
+    },
+    {
       "section": "Cutting parameters",
       "key": "toolId",
       "label": "Tool",
@@ -962,6 +969,13 @@
       "label": "Geometry",
       "type": "button",
       "value": "Automatic"
+    },
+    {
+      "section": "Operation geometry",
+      "key": "boundary",
+      "label": "Boundary",
+      "type": "button",
+      "value": "Whole part"
     },
     {
       "section": "Cutting parameters",
@@ -1717,25 +1731,24 @@
     {
       "section": "Cutting parameters",
       "key": "side",
-      "label": "Side",
+      "label": "Cutter side",
       "unit": "",
       "type": "select",
       "choices": [
         {
           "value": "outside",
-          "label": "Outside"
+          "label": "Outside / right of open guide"
         },
         {
           "value": "inside",
-          "label": "Inside"
+          "label": "Inside / left of open guide"
         },
         {
           "value": "on",
-          "label": "On"
+          "label": "On the guide"
         }
       ],
-      "value": "outside",
-      "disabled": true
+      "value": "outside"
     },
     {
       "section": "Cutting parameters",
@@ -3569,9 +3582,9 @@
     },
     {
       "section": "Cutting parameters",
-      "key": "ramp",
-      "label": "Ramp",
-      "unit": "mm/min",
+      "key": "slotWidth",
+      "label": "Centerline slot width",
+      "unit": "mm",
       "type": "number",
       "value": "",
       "placeholder": "Unset"
@@ -3619,6 +3632,67 @@
       "unit": "",
       "type": "text",
       "value": "slot"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "slotStartEnd",
+      "label": "Centerline start end shape",
+      "unit": "",
+      "type": "select",
+      "choices": [
+        {
+          "value": "",
+          "label": "Choose…"
+        },
+        {
+          "value": "round",
+          "label": "Round (cap center)"
+        },
+        {
+          "value": "square",
+          "label": "Square wall"
+        },
+        {
+          "value": "open",
+          "label": "Open to stock"
+        }
+      ],
+      "value": ""
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "slotFinishEnd",
+      "label": "Centerline finish end shape",
+      "unit": "",
+      "type": "select",
+      "choices": [
+        {
+          "value": "",
+          "label": "Choose…"
+        },
+        {
+          "value": "round",
+          "label": "Round (cap center)"
+        },
+        {
+          "value": "square",
+          "label": "Square wall"
+        },
+        {
+          "value": "open",
+          "label": "Open to stock"
+        }
+      ],
+      "value": ""
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "ramp",
+      "label": "Ramp",
+      "unit": "mm/min",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
     },
     {
       "section": "More parameters / Strategy",
@@ -5596,6 +5670,15 @@
     },
     {
       "section": "Cutting parameters",
+      "key": "traceDepth",
+      "label": "Depth",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
+    },
+    {
+      "section": "Cutting parameters",
       "key": "stepdown",
       "label": "Stepdown",
       "unit": "mm",
@@ -6152,25 +6235,24 @@
     {
       "section": "Cutting parameters",
       "key": "side",
-      "label": "Side",
+      "label": "Cutter side",
       "unit": "",
       "type": "select",
       "choices": [
         {
           "value": "outside",
-          "label": "Outside"
+          "label": "Outside / right of open guide"
         },
         {
           "value": "inside",
-          "label": "Inside"
+          "label": "Inside / left of open guide"
         },
         {
           "value": "on",
-          "label": "On"
+          "label": "On the guide"
         }
       ],
-      "value": "outside",
-      "disabled": true
+      "value": "outside"
     },
     {
       "section": "Cutting parameters",
@@ -6980,6 +7062,13 @@
       "value": "2 features"
     },
     {
+      "section": "Operation geometry",
+      "key": "boundary",
+      "label": "Boundary",
+      "type": "button",
+      "value": "Whole part"
+    },
+    {
       "section": "Cutting parameters",
       "key": "toolId",
       "label": "Tool",
@@ -7257,9 +7346,9 @@
     },
     {
       "section": "Cutting parameters",
-      "key": "ramp",
-      "label": "Ramp",
-      "unit": "mm/min",
+      "key": "slotWidth",
+      "label": "Centerline slot width",
+      "unit": "mm",
       "type": "number",
       "value": "",
       "placeholder": "Unset"
@@ -7307,6 +7396,67 @@
       "unit": "",
       "type": "text",
       "value": "slot"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "slotStartEnd",
+      "label": "Centerline start end shape",
+      "unit": "",
+      "type": "select",
+      "choices": [
+        {
+          "value": "",
+          "label": "Choose…"
+        },
+        {
+          "value": "round",
+          "label": "Round (cap center)"
+        },
+        {
+          "value": "square",
+          "label": "Square wall"
+        },
+        {
+          "value": "open",
+          "label": "Open to stock"
+        }
+      ],
+      "value": ""
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "slotFinishEnd",
+      "label": "Centerline finish end shape",
+      "unit": "",
+      "type": "select",
+      "choices": [
+        {
+          "value": "",
+          "label": "Choose…"
+        },
+        {
+          "value": "round",
+          "label": "Round (cap center)"
+        },
+        {
+          "value": "square",
+          "label": "Square wall"
+        },
+        {
+          "value": "open",
+          "label": "Open to stock"
+        }
+      ],
+      "value": ""
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "ramp",
+      "label": "Ramp",
+      "unit": "mm/min",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
     },
     {
       "section": "More parameters / Strategy",
@@ -7501,25 +7651,24 @@
     {
       "section": "Cutting parameters",
       "key": "side",
-      "label": "Side",
+      "label": "Cutter side",
       "unit": "",
       "type": "select",
       "choices": [
         {
           "value": "outside",
-          "label": "Outside"
+          "label": "Outside / right of open guide"
         },
         {
           "value": "inside",
-          "label": "Inside"
+          "label": "Inside / left of open guide"
         },
         {
           "value": "on",
-          "label": "On"
+          "label": "On the guide"
         }
       ],
-      "value": "outside",
-      "disabled": true
+      "value": "outside"
     },
     {
       "section": "Cutting parameters",
@@ -7980,25 +8129,24 @@
     {
       "section": "Cutting parameters",
       "key": "side",
-      "label": "Side",
+      "label": "Cutter side",
       "unit": "",
       "type": "select",
       "choices": [
         {
           "value": "outside",
-          "label": "Outside"
+          "label": "Outside / right of open guide"
         },
         {
           "value": "inside",
-          "label": "Inside"
+          "label": "Inside / left of open guide"
         },
         {
           "value": "on",
-          "label": "On"
+          "label": "On the guide"
         }
       ],
-      "value": "outside",
-      "disabled": true
+      "value": "outside"
     },
     {
       "section": "Cutting parameters",

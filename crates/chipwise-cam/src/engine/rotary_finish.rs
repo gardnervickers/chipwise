@@ -30,6 +30,7 @@ pub(super) struct Planner;
 
 /// The picked faces measured about the rotary that carries the part.
 pub(super) struct PickedBand {
+    pub faces: Vec<u32>,
     /// First and last position along the axis, after the band offsets.
     pub axial: [f64; 2],
     /// Nearest and farthest distance from the axis.
@@ -110,7 +111,10 @@ impl PickedBand {
         };
         // Offsets follow the rotary axis: a positive start offset narrows
         // the band, a positive end offset widens it.
-        let axial = [axial[0] + offset(&BAND_START, "start")?, axial[1] + offset(&BAND_END, "end")?];
+        let axial = [
+            axial[0] + offset(&BAND_START, "start")?,
+            axial[1] + offset(&BAND_END, "end")?,
+        ];
         if axial[0] >= axial[1] {
             return Err(invalid(format!(
                 "The band offsets leave no band: it would run from {:.3} to {:.3} mm along the axis",
@@ -118,6 +122,7 @@ impl PickedBand {
             )));
         }
         Ok(Self {
+            faces,
             axial,
             radial,
             sector: finish::covered_sector(corners),
@@ -180,7 +185,9 @@ impl NextPlanner for Planner {
         let picked = PickedBand::measure(&input, &machine, &mount, seam, "the finish")?;
         // A suggested finish around the whole bar is a full turn unless the
         // operation says otherwise.
-        let suggested = ROTARY_EXTENT.get(calculated).filter(|value| !value.is_null());
+        let suggested = ROTARY_EXTENT
+            .get(calculated)
+            .filter(|value| !value.is_null());
         let extent = match parameter(operation, &ROTARY_EXTENT).or(suggested) {
             None => "picked",
             value => ROTARY_EXTENT
@@ -198,10 +205,19 @@ impl NextPlanner for Planner {
         let envelope = radial[1];
         let frame = WrapFrame::about_part_rotary(&machine, &mount, envelope, seam)
             .map_err(|error| invalid(error.to_string()))?;
-        let [start_arc, sweep] = match sector {
-            Some([start, sweep]) => [start * envelope, sweep * envelope],
-            None => [0.0, std::f64::consts::TAU * envelope],
+        let (selection, arc) = selection(&frame, input.geometry, &picked.faces).map_err(invalid)?;
+        let boundary_sweep = arc.end() - arc.start();
+        let period = std::f64::consts::TAU * envelope;
+        // Start within the shorter angular range. The contact target and the
+        // projected boundary still clip every pass to their intersection.
+        let sector = match sector {
+            Some([start, sweep]) if sweep * envelope <= boundary_sweep => {
+                Some([start * envelope, sweep * envelope])
+            }
+            _ if boundary_sweep < period => Some([*arc.start(), boundary_sweep]),
+            _ => None,
         };
+        let [start_arc, sweep] = sector.unwrap_or([0.0, period]);
         frame
             .check_reachable(
                 &machine,
@@ -246,31 +262,32 @@ impl NextPlanner for Planner {
                 &turning
             }
         };
-        let mut planned = chain(
-            &OpInput {
-                op: OpId(operation.id.clone()),
-                tool: ToolId(tool.into()),
-                chart: frame.chart(),
-                region: None,
-                pattern,
-                policy: &ChartNormal,
-                projection: Default::default(),
-                fit_located_arcs: false,
-                collision_response: CollisionResponse::Fail,
-                allowance: 0.0,
-                depth: level,
-                feeds: MoveFeeds {
-                    cut: feed,
-                    lead: feed,
-                    plunge,
-                    ramp: plunge,
-                    link: feed,
-                    retract: feed,
-                    rapid: None,
-                },
-                clearance_margin: 2.0,
-                parameters: Default::default(),
+        let job = OpInput {
+            op: OpId(operation.id.clone()),
+            tool: ToolId(tool.into()),
+            chart: frame.chart(),
+            region: None,
+            pattern,
+            policy: &ChartNormal,
+            projection: Default::default(),
+            fit_located_arcs: false,
+            collision_response: CollisionResponse::Fail,
+            allowance: 0.0,
+            depth: level,
+            feeds: MoveFeeds {
+                cut: feed,
+                lead: feed,
+                plunge,
+                ramp: plunge,
+                link: feed,
+                retract: feed,
+                rapid: None,
             },
+            clearance_margin: 2.0,
+            parameters: Default::default(),
+        };
+        let mut planned = chain(
+            &job.with_selection(&selection).as_input(),
             LinkOptions {
                 // The rings ride up onto the part where it stands above the
                 // level; the tool stays down across those changes.
@@ -281,4 +298,64 @@ impl NextPlanner for Planner {
         planned.spindle_rpm = Some(rpm);
         Ok(planned)
     }
+}
+
+/// Apply the geometric limits in the same cylindrical coordinates as the
+/// ring guides. A picked face remains the actual surface contact target.
+pub(super) fn selection(
+    frame: &WrapFrame,
+    geometry: &Value,
+    faces: &[u32],
+) -> Result<
+    (
+        chipwise_camcore::select::Selection,
+        std::ops::RangeInclusive<f64>,
+    ),
+    String,
+> {
+    use chipwise_camcore::select::{
+        Boundary, BoundaryGeometry, Selection, Target, ToolContainment,
+    };
+    use chipwise_geom::Point3;
+    let period = std::f64::consts::TAU * frame.radius();
+    let Some(value) = geometry.get("part_chains") else {
+        return Ok((Selection::default(), 0.0..=period));
+    };
+    let paths: Vec<Vec<Point3>> = serde_json::from_value(value.clone())
+        .map_err(|error| format!("Invalid rotary chains: {error}"))?;
+    let (mut region, around) = frame
+        .project_loops(&paths)
+        .map_err(|error| error.to_string())?;
+    let mut bounds = region.bounds();
+    let arc = bounds.min.y..=bounds.max.y;
+    if around {
+        // The seam between copies is not a material wall. Offset a continuous
+        // band so cutter-footprint checks remain valid across that seam.
+        bounds.min.y -= period / 2.0;
+        bounds.max.y += period / 2.0;
+        region = chipwise_camcore::select::copy_to_bounds(
+            frame.chart(),
+            &region,
+            bounds,
+            Default::default(),
+        )
+        .map_err(|error| error.to_string())?;
+    }
+    let loops = region
+        .components()
+        .iter()
+        .flat_map(|component| {
+            std::iter::once(component.outer.clone()).chain(component.holes.iter().cloned())
+        })
+        .collect();
+    let selection = Selection {
+        target: Target::Faces(faces.iter().copied().map(FaceId).collect()),
+        containment: vec![Boundary {
+            geometry: BoundaryGeometry::ChartLoops(loops),
+            tool: ToolContainment::Inside,
+            offset: 0.0,
+        }],
+        ..Selection::default()
+    };
+    Ok((selection, arc))
 }
