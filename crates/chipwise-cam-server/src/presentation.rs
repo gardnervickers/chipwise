@@ -659,23 +659,7 @@ pub(crate) fn snapshot(
                 .iter()
                 .filter(|outcome| outcome["status"] == "refused")
             {
-                let same_op = |issue: &Value| issue["target"]["op"] == outcome["id"];
-                if let Some(first) = blockers.iter().position(same_op) {
-                    let mut messages = vec![
-                        blockers[first]["text"]
-                            .as_str()
-                            .unwrap_or_default()
-                            .to_owned(),
-                    ];
-                    for issue in blockers.extract_if(first + 1.., |issue| same_op(issue)) {
-                        if let Some(text) = issue["text"].as_str()
-                            && !messages.iter().any(|m| m == text)
-                        {
-                            messages.push(text.to_owned());
-                        }
-                    }
-                    blockers[first]["text"] = json!(messages.join(" "));
-                }
+                one_blocker_for(&mut blockers, &outcome["id"]);
             }
             for reason in plan
                 .export
@@ -2195,6 +2179,29 @@ fn switched_off_reason(reason: &str, name: &str) -> String {
     text.to_owned()
 }
 
+/// A refused operation is counted once: its later blockers are removed and
+/// what they say that the first does not is added to the first.
+fn one_blocker_for(blockers: &mut Vec<Value>, op: &Value) {
+    let same_op = |issue: &Value| issue["target"]["op"] == *op;
+    let Some(first) = blockers.iter().position(same_op) else {
+        return;
+    };
+    let mut messages = vec![
+        blockers[first]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+    ];
+    for issue in blockers.extract_if(first + 1.., |issue| same_op(issue)) {
+        if let Some(text) = issue["text"].as_str()
+            && !messages.iter().any(|m| m == text)
+        {
+            messages.push(text.to_owned());
+        }
+    }
+    blockers[first]["text"] = json!(messages.join(" "));
+}
+
 fn issue(kind: &str, text: &str, target: Value) -> Value {
     json!({"kind":kind, "text":text, "target":target})
 }
@@ -2433,6 +2440,72 @@ mod tests {
         let disabled = view(&draft);
         assert_eq!(disabled["enabled"], false);
         assert!(disabled.get("switchedOff").is_none(), "{disabled}");
+    }
+
+    /// A finishing toolpath refused at its entry keeps the faces it was
+    /// aimed at, shows no planned faces, and blocks the job once.
+    #[test]
+    fn a_refused_finish_keeps_its_targets_and_blocks_once() {
+        let draft = Draft::new("part.step", "");
+        let op = Operation {
+            id: "steep".into(),
+            kind: "waterline_finish".into(),
+            enabled: true,
+            ..Default::default()
+        };
+        let at = json!({"frame":"setup","xyz":[12.5,-3.25,-8.0]});
+        let reason = "Finish steep walls: The cutter cannot reach a finishing pass with a clear approach or withdrawal. Check near setup X12.50, Y-3.25, Z-8.00 mm.";
+        let mut blockers = Vec::new();
+        let view = operation_view(
+            &draft,
+            &Value::Null,
+            &op,
+            &Value::Null,
+            &json!({"target_faces":[26, 27]}),
+            &json!({"status":"refused","reason":reason,"diagnostic":{
+                "code":"entry_blocked","stage":"Linking","detail":"","at":at}}),
+            1,
+            0.,
+            false,
+            &DiagnosticLabels::new(Some(&draft), None),
+            &mut blockers,
+        );
+        assert_eq!(view["status"], "refused");
+        assert_eq!(view["targetsAuthored"], false);
+        assert_eq!(view["targets"]["faces"], json!(["face-26", "face-27"]));
+        assert_eq!(view["planFaces"], json!([]));
+        assert_eq!(view["refusal"]["code"], "entry_blocked");
+        assert_eq!(view["refusal"]["stage"], "Linking");
+        assert_eq!(view["refusal"]["at"], at);
+        assert!(
+            view["reason"]
+                .as_str()
+                .unwrap()
+                .contains("setup X12.50, Y-3.25, Z-8.00"),
+            "{view}"
+        );
+        assert_eq!(blockers.len(), 1, "{blockers:?}");
+        assert_eq!(blockers[0]["kind"], "operation");
+        assert_eq!(blockers[0]["target"], json!({"op":"steep"}));
+
+        // The plan's own findings about the same toolpath join that blocker.
+        blockers.push(issue(
+            "collision",
+            "Tool hits the vise.",
+            json!({"op":"other"}),
+        ));
+        let said = blockers[0]["text"].as_str().unwrap().to_owned();
+        blockers.push(issue("operation", &said, json!({"op":"steep"})));
+        blockers.push(issue(
+            "operation",
+            "Rough an entry first.",
+            json!({"op":"steep","field":"floorZ"}),
+        ));
+        one_blocker_for(&mut blockers, &json!("steep"));
+        one_blocker_for(&mut blockers, &json!("no-such-op"));
+        assert_eq!(blockers.len(), 2, "{blockers:?}");
+        assert_eq!(blockers[0]["text"], format!("{said} Rough an entry first."));
+        assert_eq!(blockers[1]["target"], json!({"op":"other"}));
     }
 
     #[test]

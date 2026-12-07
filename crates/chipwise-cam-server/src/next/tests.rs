@@ -39,6 +39,8 @@ mod default_finishing;
 mod flat_finish_limits;
 #[path = "tests/indexed.rs"]
 mod indexed;
+#[path = "tests/heights.rs"]
+mod heights;
 #[path = "tests/option_time.rs"]
 mod option_time;
 #[path = "tests/picked_facing.rs"]
