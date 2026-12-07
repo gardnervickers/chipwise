@@ -28,6 +28,14 @@ pub(crate) struct LoweredSetup {
     pub library: chipwise_tools::Library,
 }
 
+/// An enabled operation in this setup has a path retained for collision review.
+pub(crate) fn has_collision(planned: &Planned, setup_id: &str) -> bool {
+    planned
+        .operation_outcomes
+        .iter()
+        .any(|outcome| outcome["setup"] == setup_id && outcome.collision_errors().next().is_some())
+}
+
 impl LoweredSetup {
     pub(crate) fn build(
         part: &Part,
@@ -204,7 +212,14 @@ impl LoweredSetup {
             cancel: canceled,
             progress: None,
         };
-        let mut lowering = if program.rotary_indexes.is_empty() {
+        let mut lowering = if post.is_none() && has_collision(planned, &program.setup) {
+            chain::lower_collision_preview(
+                input,
+                &control,
+                &program.rotary_indexes,
+                &program.incoming_stock,
+            )
+        } else if program.rotary_indexes.is_empty() {
             chain::lower(input, &control)
         } else {
             chain::lower_indexed(

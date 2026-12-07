@@ -202,6 +202,19 @@ pub(super) fn resolve_inner(
     env: &PlanEnv<'_>,
     options: &PlanOptions,
     local_stock: bool,
+    stats: Option<&mut PlanStats>,
+) -> Result<ResolvedOperation, PlanError> {
+    resolve_passes(job, env, options, local_stock, false, stats)
+}
+
+/// Only the preview entry point may retain a blocked cut. It independently
+/// sweeps the final linked cuts and attaches each witness to the emitted move.
+pub(super) fn resolve_passes(
+    job: &OpInput<'_>,
+    env: &PlanEnv<'_>,
+    options: &PlanOptions,
+    local_stock: bool,
+    preview_cuts: bool,
     mut stats: Option<&mut PlanStats>,
 ) -> Result<ResolvedOperation, PlanError> {
     let error =
@@ -449,6 +462,7 @@ pub(super) fn resolve_inner(
     };
     let context = PassResolver {
         context,
+        preview_cuts,
         checker,
         planar_clearance: planar_clearance::Levels::default(),
         stock_bounds,
@@ -1136,6 +1150,7 @@ pub(super) struct ResolveCtx<'a, 'job, 'env> {
 
 pub(super) struct PassResolver<'a, 'job, 'env> {
     pub context: ResolveCtx<'a, 'job, 'env>,
+    preview_cuts: bool,
     checker: ClearanceChecker<'a>,
     planar_clearance: planar_clearance::Levels,
     stock_bounds: Option<Aabb3>,
@@ -1925,10 +1940,16 @@ impl PassResolver<'_, '_, '_> {
                 None if machine.is_some() => Some(self.pose_report(&sample, Stage::Clearance)?),
                 report => report,
             };
-            if let Some(report) = report
-                .as_ref()
-                .filter(|report| avoid.is_some() || machine.is_some() || !self.pose_clear(report))
-            {
+            if let Some(report) = report.as_ref().filter(|report| {
+                let witnessed = report.clearance.min_margin < 0.0
+                    || report.gouge.min_distance < -gouge_tolerance
+                    || machine.is_some();
+                let defer = self.preview_cuts
+                    && sample.kind.is_cutting()
+                    && witnessed
+                    && machine.as_ref().is_none_or(confirmed_body_collision);
+                avoid.is_some() || !defer && (machine.is_some() || !self.pose_clear(report))
+            }) {
                 // A pose between two contact gaps cannot contribute a
                 // cutting chord. Ignore setup fixture blockage there.
                 if trim_fixtures
@@ -2112,7 +2133,12 @@ impl PassResolver<'_, '_, '_> {
                 } else {
                     None
                 };
-                if let Some(hit) = machine_chord {
+                // The preview checks fixed and machine collisions on the
+                // emitted cutting curves, after linking and reordering.
+                let preview_cut = self.preview_cuts && sample.kind.is_cutting();
+                if let Some(hit) =
+                    machine_chord.filter(|hit| !preview_cut || !confirmed_body_collision(hit))
+                {
                     if let (Some(access), Some(point)) = (&mut access, point) {
                         pieces.split(access.refuse_edge(
                             work.info.id,
@@ -2134,7 +2160,7 @@ impl PassResolver<'_, '_, '_> {
                         return Err(hit.error(job, Stage::Clearance, Some(work.info.id)));
                     }
                     pieces.split(SplitReason::Avoid);
-                } else if let Some(s) = blocked {
+                } else if let Some(s) = blocked.filter(|_| !preview_cut) {
                     if let (Some(access), Some(point)) = (&mut access, point) {
                         pieces.split(access.refuse_edge(
                             work.info.id,
@@ -3327,6 +3353,10 @@ fn empty(job: &OpInput<'_>) -> PlanError {
         PlanErrorKind::RegionEmpty,
         "No continuous cutting motion remains in the selected region.",
     )
+}
+
+pub(super) fn confirmed_body_collision(hit: &PoseHit) -> bool {
+    hit.kind == super::PoseHitKind::Body && !hit.unresolved
 }
 
 pub(super) fn pose(sample: &PoseSample) -> ToolPose {

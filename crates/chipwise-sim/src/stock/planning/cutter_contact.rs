@@ -28,6 +28,8 @@ pub enum CutterColumnVerdict {
     Contact {
         /// A native dexel point within both live material and the cutter sweep.
         point: Point,
+        /// Fraction of the move at which the cutter contains this point.
+        fraction: f64,
         /// Certified lower bound on penetration at this column, in mm.
         depth_mm: f64,
     },
@@ -153,8 +155,26 @@ impl PlanningStock {
                                 .low
                                 .max(overlap.range.low)
                                 .midpoint(inner.high.min(overlap.range.high));
+                            // Clamp the planar closest approach to the part
+                            // of the move where the flute spans this column point.
+                            let Some(window) =
+                                times(point[spindle] - from[spindle], delta[spindle], axial)
+                            else {
+                                result.verdict = CutterColumnVerdict::Unresolved;
+                                continue;
+                            };
+                            let (a, b) = axes(spindle);
+                            let speed = hypot(delta[a], delta[b]);
+                            let fraction = if speed == 0.0 {
+                                window.low.midpoint(window.high)
+                            } else {
+                                let along = (point[a] - from[a]) * (delta[a] / speed)
+                                    + (point[b] - from[b]) * (delta[b] / speed);
+                                (along / speed).clamp(window.low, window.high)
+                            };
                             result.verdict = CutterColumnVerdict::Contact {
                                 point,
+                                fraction,
                                 depth_mm: low,
                             };
                             return result;

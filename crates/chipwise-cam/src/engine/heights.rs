@@ -95,14 +95,24 @@ impl MillingHeights {
     }
 
     /// Rapid descent below the feed height becomes fed at the plunge rate.
-    pub(crate) fn feed(&self, path: &mut Toolpath, plunge_mm_min: f64) {
+    pub(crate) fn feed(
+        &self,
+        path: &mut Toolpath,
+        plunge_mm_min: f64,
+        collisions: &mut [chipwise_camcore::pipeline::PathCollision],
+    ) {
         if self.frame.is_none() {
             return;
         }
         let Some(feed_z) = self.resolved.at(Slot::Feed) else {
             return;
         };
-        for span in &mut path.spans {
+        collisions.sort_by_key(|hit| (hit.span, hit.item));
+        let mut hits = collisions.iter_mut().peekable();
+        for (span_index, span) in path.spans.iter_mut().enumerate() {
+            while hits.peek().is_some_and(|hit| hit.span < span_index) {
+                hits.next();
+            }
             let Span::ConstantAxis { moves, .. } = span else {
                 continue;
             };
@@ -110,17 +120,30 @@ impl MillingHeights {
                 continue;
             }
             let mut out = Vec::with_capacity(moves.len() + 4);
-            for mv in moves.drain(..) {
-                self.split(mv, feed_z, plunge_mm_min, &mut out);
+            for (item, mv) in moves.drain(..).enumerate() {
+                let first = out.len();
+                let split = self.split(mv, feed_z, plunge_mm_min, &mut out);
+                while let Some(hit) = hits.next_if(|hit| (hit.span, hit.item) == (span_index, item))
+                {
+                    hit.item = first;
+                    if let Some(split) = split {
+                        if hit.fraction <= split {
+                            hit.fraction /= split;
+                        } else {
+                            hit.item += 1;
+                            hit.fraction = (hit.fraction - split) / (1.0 - split);
+                        }
+                    }
+                }
             }
             *moves = out;
         }
     }
 
-    fn split(&self, mv: Move, feed_z: f64, plunge: f64, out: &mut Vec<Move>) {
+    fn split(&self, mv: Move, feed_z: f64, plunge: f64, out: &mut Vec<Move>) -> Option<f64> {
         let Curve3::Line { from, to } = mv.curve else {
             out.push(mv);
-            return;
+            return None;
         };
         let (start, end) = (self.level(from), self.level(to));
         // Only non-rising rapids that end below the feed height change.
@@ -129,7 +152,7 @@ impl MillingHeights {
             || end > start + SPLIT_EPSILON
         {
             out.push(mv);
-            return;
+            return None;
         }
         let fed = |from: Point3| {
             let mut tag = mv.tag.clone();
@@ -142,14 +165,17 @@ impl MillingHeights {
             }
         };
         if start > feed_z + SPLIT_EPSILON {
-            let at = from.lerp(to, (start - feed_z) / (start - end));
+            let fraction = (start - feed_z) / (start - end);
+            let at = from.lerp(to, fraction);
             out.push(Move {
                 curve: Curve3::Line { from, to: at },
                 ..mv.clone()
             });
             out.push(fed(at));
+            Some(fraction)
         } else {
             out.push(fed(from));
+            None
         }
     }
 }
@@ -346,6 +372,68 @@ pub(crate) fn between_orientations(via: &Clearance) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn collision_sources_follow_moves_split_at_feed_height() {
+        use chipwise_camcore::pipeline::PathCollision;
+        use chipwise_geom::Rigid;
+        use chipwise_toolpath::{OpId, ToolId};
+
+        let setup = json!({
+            "origin_model": [0, 0, 0], "rotation": [[1,0,0],[0,1,0],[0,0,1]],
+            "stock": {"min":[-1,-1,-5], "max":[1,1,1]},
+            "part_bounds": {"min":[-1,-1,-4], "max":[1,1,0]},
+        });
+        let overrides = json!({"heights":{"feed":{"from":"modelTop","offset":2}}});
+        let levels = super::super::spec::heights::resolve_for(
+            "roughing",
+            overrides.as_object().unwrap(),
+            &setup,
+        )
+        .unwrap()
+        .unwrap();
+        let frame = OperationFrame {
+            frame: Rigid::from_axes(Point3::ZERO, Unit3::X, Unit3::Y, 1e-9).unwrap(),
+            axis: Unit3::Z,
+        };
+        let heights = MillingHeights::new(levels, frame);
+        let movement = |from, to, kind, feed| Move {
+            curve: Curve3::Line { from, to },
+            kind,
+            feed,
+            tag: Default::default(),
+        };
+        let mut path = Toolpath {
+            op: OpId("rough".into()),
+            tool: ToolId("mill".into()),
+            tolerance: Default::default(),
+            spans: vec![Span::ConstantAxis {
+                axis: Unit3::Z,
+                moves: vec![
+                    movement(Point3::Z * 4., Point3::ZERO, MoveKind::Rapid, Feed::Rapid),
+                    movement(
+                        Point3::ZERO,
+                        Point3::X,
+                        MoveKind::Cut,
+                        Feed::PerMinute(100.),
+                    ),
+                ],
+            }],
+        };
+        let hit = |item, fraction| PathCollision {
+            span: 0,
+            item,
+            fraction,
+            at: Point3::ZERO,
+            text: String::new(),
+        };
+        let mut hits = [hit(0, 0.25), hit(0, 0.75), hit(1, 0.4)];
+        heights.feed(&mut path, 100., &mut hits);
+        assert_eq!(
+            hits.map(|h| (h.item, h.fraction)),
+            [(0, 0.5), (1, 0.5), (2, 0.4)]
+        );
+    }
 
     #[test]
     fn used_levels_come_from_the_motion() {

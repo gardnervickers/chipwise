@@ -154,7 +154,20 @@ pub fn post(
     let mut numbers = BTreeSet::new();
     let mut wear_registers = BTreeSet::new();
     let mut limitations = BTreeSet::new();
+    // This request posts the whole job. Later setups may depend on the
+    // colliding operation's stock. Generate no downloadable or cached NC.
+    let collision = planned
+        .operation_outcomes
+        .iter()
+        .any(|outcome| outcome.collision_errors().next().is_some());
     for setup in setups {
+        if collision {
+            skipped_setups.insert(
+                setup.setup.clone(),
+                "Resolve the toolpath collision before posting.".into(),
+            );
+            continue;
+        }
         let index = setup_index(planned, setup);
         let number = program_number(base_number, index)?;
         let name = program_file_name(&stem, extension, (!single).then_some(index));
@@ -483,6 +496,9 @@ fn post_lowered_setup(
     canceled: Option<&std::sync::atomic::AtomicBool>,
     replayed: Option<&Lowering>,
 ) -> Result<(tcp::Posted, Lowering), String> {
+    if crate::program::has_collision(planned, &program.setup) {
+        return Err("Resolve the toolpath collision before posting.".into());
+    }
     let mut options = options.clone();
     if dialect.id() != "linuxcnc-tcp" && options.path_mode == Some(chipwise_post::PathMode::Blend) {
         options.path_mode = Some(chipwise_post::PathMode::Off);
