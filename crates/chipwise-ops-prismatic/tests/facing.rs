@@ -59,6 +59,7 @@ fn face(case: &Case, params: FacingParams) -> Facing<'_> {
         blank: None,
         keep_outs: &[],
         assembly: None,
+        stand_off: &[],
     }
 }
 
