@@ -668,6 +668,7 @@ dependencies = [
 name = "chipwise-stockview"
 version = "0.1.0"
 dependencies = [
+ "ahash",
  "chipwise-contact",
  "chipwise-cutter",
  "chipwise-dexel",
@@ -677,7 +678,6 @@ dependencies = [
  "rayon",
  "serde",
  "serde_json",
- "sha2 0.10.9",
 ]
 
 [[package]]
