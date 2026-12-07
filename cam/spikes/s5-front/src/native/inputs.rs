@@ -55,13 +55,6 @@ pub(super) struct Scheduled {
 
 impl<'a> Recipe<'a> {
     pub(super) fn resolve(input: &'a NextPlanInput<'a>) -> Result<Self, String> {
-        if input.operation.orientation.is_some() {
-            return Err(
-                "Adaptive Wavefront does not rough at an indexed tool orientation yet. \
-                 Clear the operation's orientation to rough from the setup's tool axis."
-                    .into(),
-            );
-        }
         // Keep-outs are not part of its stock model yet, so it would cut
         // through one rather than around it.
         if has_keep_outs(input) {
@@ -126,8 +119,10 @@ impl<'a> Recipe<'a> {
             .filter(|feed| feed.is_finite() && *feed > 0.0)
             .unwrap_or(entry_feed);
         // A picked floor bounds the levels itself, so feature floors and
-        // reserved bores apply to whole-blank roughing only.
-        let floors = if region.is_some() {
+        // reserved bores apply to whole-blank roughing only. The floors are
+        // resolved along the setup's axis, so an indexed operation, which
+        // cuts along its own, steps evenly instead.
+        let floors = if region.is_some() || input.operation.orientation.is_some() {
             Vec::new()
         } else {
             input
@@ -205,9 +200,14 @@ impl<'a> Recipe<'a> {
             Some(bounded) => bounded,
             None => unbounded,
         };
-        let stepped = family
-            .levels(ctx, &self.params)
-            .map_err(|e| e.to_string())?;
+        let stepped = family.levels(ctx, &self.params).map_err(|error| {
+            // Nothing above the floor is nothing left to rough, not a fault.
+            if error.kind == chipwise_camcore::pipeline::PlanErrorKind::NoMaterialRemaining {
+                super::NO_MATERIAL.to_owned()
+            } else {
+                error.to_string()
+            }
+        })?;
         // Every floor the part or a pick ends on is a level of its own.
         let stops: Vec<f64> = match &picked {
             Some(picked) => picked.floors().collect(),
