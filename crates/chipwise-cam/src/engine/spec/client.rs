@@ -98,6 +98,21 @@ pub(super) const FINISH_3D_FIELDS: &[&Setting] = &[
     &AVOID,
     &HEIGHT,
 ];
+pub(super) const PARALLEL_FIELDS: &[&Setting] = &[
+    &STAY_DOWN,
+    &STEPOVER,
+    &PASS_ANGLE,
+    &FLOOR_Z,
+    &RA,
+    &SLOPE_MIN,
+    &SLOPE_MAX,
+    &CUT_DIRECTION,
+    &TOOL,
+    &BOUNDARY,
+    &CONTAINMENT,
+    &AVOID,
+    &HEIGHT,
+];
 pub(super) const FLAT_FINISH_FIELDS: &[&Setting] = &[
     &STAY_DOWN,
     &RA,

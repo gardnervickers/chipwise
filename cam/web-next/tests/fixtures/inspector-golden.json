@@ -614,12 +614,12 @@
     },
     {
       "section": "Cutting parameters",
-      "key": "stepdown",
-      "label": "Stepdown",
-      "unit": "mm",
+      "key": "passAngle",
+      "label": "Pass angle",
+      "unit": "°",
       "type": "number",
-      "value": "4",
-      "disabled": true
+      "value": "",
+      "placeholder": "Unset"
     },
     {
       "section": "Feeds & speeds",
@@ -673,6 +673,15 @@
         }
       ],
       "value": "climb"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "stepdown",
+      "label": "Stepdown",
+      "unit": "",
+      "type": "number",
+      "value": "4",
+      "disabled": true
     },
     {
       "section": "More parameters / Cutting data",
@@ -8006,12 +8015,12 @@
     },
     {
       "section": "Cutting parameters",
-      "key": "stepdown",
-      "label": "Stepdown",
-      "unit": "mm",
+      "key": "passAngle",
+      "label": "Pass angle",
+      "unit": "°",
       "type": "number",
-      "value": "4",
-      "disabled": true
+      "value": "",
+      "placeholder": "Unset"
     },
     {
       "section": "Feeds & speeds",
@@ -8065,6 +8074,15 @@
         }
       ],
       "value": "climb"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "stepdown",
+      "label": "Stepdown",
+      "unit": "",
+      "type": "number",
+      "value": "4",
+      "disabled": true
     },
     {
       "section": "More parameters / Cutting data",

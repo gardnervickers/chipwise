@@ -11,6 +11,8 @@ mod common;
 mod coolant;
 #[path = "api/edits.rs"]
 mod edits;
+#[path = "api/finish.rs"]
+mod finish;
 #[path = "api/heights.rs"]
 mod heights;
 #[path = "api/libraries.rs"]

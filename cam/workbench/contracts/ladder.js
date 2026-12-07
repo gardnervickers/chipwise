@@ -273,3 +273,19 @@ function segmentDistance(x, y, a, b) {
   const t = len ? Math.max(0, Math.min(1, ((x - a.x)*dx + (y - a.y)*dy) / len)) : 0;
   return Math.hypot(x - (a.x + t*dx), y - (a.y + t*dy));
 }
+
+// An edge's direction across the setup's XY plane, in degrees between -90
+// and 90 (a row runs either way along it), from its longest straight run.
+// None for an edge that runs straight up.
+export function edgeAngle(points = []) {
+  let dx = 0, dy = 0;
+  for (let i = 1; i < points.length; i++) {
+    const [x, y] = [points[i][0] - points[i - 1][0], points[i][1] - points[i - 1][1]];
+    if (Math.hypot(x, y) > Math.hypot(dx, dy)) [dx, dy] = [x, y];
+  }
+  if (Math.hypot(dx, dy) < 1e-6) return null;
+  let angle = Math.atan2(dy, dx) * 180 / Math.PI;
+  if (angle > 90) angle -= 180;
+  if (angle <= -90) angle += 180;
+  return Math.round(angle * 100) / 100 + 0;
+}

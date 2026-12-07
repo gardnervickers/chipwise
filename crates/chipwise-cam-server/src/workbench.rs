@@ -598,14 +598,16 @@ const DEPTH_FIELDS: &[&str] = &[
     "modelBoreEndZ",
 ];
 
-/// Tags every toolpath field with its step, and with `core` when it is one
-/// of the few always shown (the rest sit behind More in their step).
+/// Tags every toolpath field with its step, and with `core` when its value
+/// sums up a folded step. Every field the inspector keeps is shown in its
+/// step; nothing is tucked behind a fold.
 fn with_operation_steps(mut kinds: Value) -> Value {
     for kind in kinds.as_array_mut().into_iter().flatten() {
         let id = kind["id"].as_str().unwrap_or_default().to_owned();
         if let Some(fields) = kind["schema"]["fields"].as_array_mut() {
             feed_rows(&id, fields);
             linking_rows(fields);
+            automatic_rows(fields);
         }
         height_band(kind);
         for field in kind["schema"]["fields"]
@@ -628,6 +630,10 @@ fn with_operation_steps(mut kinds: Value) -> Value {
             let core = matches!(field["tier"].as_str(), Some("essential" | "panel"));
             field["step"] = json!(step);
             field["core"] = json!(core);
+            // Rows can be laid along an edge picked on the part.
+            if key == chipwise_cam::spec::settings::PASS_ANGLE.client {
+                field["pick"] = json!("edgeAngle");
+            }
             // Feeds read as one table under the cutter, always shown; next
             // to the spindle, the plain feed is the cutting feed.
             if family == SettingFamily::Feeds {
@@ -642,11 +648,11 @@ fn with_operation_steps(mut kinds: Value) -> Value {
     kinds
 }
 
-/// A toolpath whose top and bottom heights can be set takes its height band
-/// from them: each is a pick on the part plus an offset. The typed band of
-/// absolute Z levels is left out.
+/// A toolpath's heights are picks on the part plus an offset. Where a height
+/// can be set that way, the typed absolute Z it writes is left out, and a
+/// toolpath whose top and bottom can both be set drops the typed band.
 fn height_band(kind: &mut Value) {
-    use chipwise_cam::spec::settings::HEIGHT;
+    use chipwise_cam::spec::settings::{CLEARANCE, FLOOR_Z, HEIGHT, RETRACT};
     let settable = |slot: &str| {
         kind["schema"]["heights"]["heights"]
             .as_array()
@@ -654,12 +660,39 @@ fn height_band(kind: &mut Value) {
             .flatten()
             .any(|row| row["key"] == slot && row["supported"] == true)
     };
-    if !(settable("top") && settable("bottom")) {
-        return;
+    let mut typed = Vec::new();
+    for (slot, setting) in [
+        ("clearance", &CLEARANCE),
+        ("retract", &RETRACT),
+        ("bottom", &FLOOR_Z),
+    ] {
+        if settable(slot) {
+            typed.push(setting.client);
+        }
+    }
+    if settable("top") && settable("bottom") {
+        typed.push(HEIGHT.client);
     }
     if let Some(fields) = kind["schema"]["fields"].as_array_mut() {
-        fields.retain(|field| field["key"] != HEIGHT.client);
+        fields.retain(|field| !typed.iter().any(|key| field["key"] == *key));
     }
+}
+
+/// Tuning the planner sets well on its own is left out of the inspector
+/// rather than folded away. A job that sets one still plans with it.
+fn automatic_rows(fields: &mut Vec<Value>) {
+    use chipwise_cam::spec::settings::{MAX_FANNING, MAX_SEGMENT, MIN_REST_VOLUME, REST_TOLERANCE};
+    let automatic = [
+        &MAX_SEGMENT,
+        &MAX_FANNING,
+        &REST_TOLERANCE,
+        &MIN_REST_VOLUME,
+    ];
+    fields.retain(|field| {
+        !automatic
+            .iter()
+            .any(|setting| field["key"] == setting.client)
+    });
 }
 
 /// Linking has three controls: stay down within, entry and ramp angle, each

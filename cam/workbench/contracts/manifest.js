@@ -33,7 +33,7 @@ export class Manifest {
     return {available:true};
   }
 
-  // Fields of a toolpath kind, grouped by tier: essential first, the rest behind "More settings".
+  // The fields a toolpath kind shows: all but the hidden ones.
   fields(id) {
     return (this.kind(id)?.schema?.fields ?? []).filter((f) => f.tier !== 'hidden');
   }
