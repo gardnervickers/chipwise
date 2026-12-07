@@ -141,7 +141,8 @@ impl Domain {
                     buckets[by * bucket_width + bx].push(index as u32);
                 }
             }
-            let r0 = a[1].min(b[1]).floor().max(0.0) as usize;
+            // A boundary may lie outside the grid, which is a window on it.
+            let r0 = (a[1].min(b[1]).floor().max(0.0) as usize).min(height);
             let r1 = (a[1].max(b[1]).floor().max(0.0) as usize).min(height);
             for row in &mut rows[r0..=r1] {
                 row.push(index as u32);

@@ -32,6 +32,10 @@ const OVER: f64 = 1.25;
 const MIN_PASS_AREA: f64 = 0.5;
 const MIN_PASS_LENGTH: f64 = 3.0;
 const MAX_PASSES: usize = 20_000;
+/// The planning window reaches this far past the material: tool radii
+/// plus millimetres.
+const WINDOW_RADII: f64 = 4.0;
+const WINDOW_MM: f64 = 8.0;
 /// Output chords stay this close (mm) to the marched path.
 const CUT_TOLERANCE: f64 = 0.02;
 const LINK_TOLERANCE: f64 = 0.02;
@@ -204,17 +208,29 @@ pub fn plan(input: &Input) -> Output {
     let c = input.cell.unwrap_or(r / 128.0);
     let cg = c * COARSE as f64;
     let pad = 2.0 * cg;
-    let all = input.domain.iter().chain(&input.material).flatten();
-    let mut lo = [f64::INFINITY; 2];
-    let mut hi = [f64::NEG_INFINITY; 2];
-    for p in all {
-        for k in 0..2 {
-            lo[k] = lo[k].min(p[k]);
-            hi[k] = hi[k].max(p[k]);
+    let bounds = |rings: &[Vec<P>]| {
+        let mut lo = [f64::INFINITY; 2];
+        let mut hi = [f64::NEG_INFINITY; 2];
+        for p in rings.iter().flatten() {
+            for k in 0..2 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
         }
-    }
+        (lo, hi)
+    };
+    let (mut lo, mut hi) = bounds(&input.material);
     if !lo[0].is_finite() {
         return Output::default();
+    }
+    // Work in a window round the material, not across the whole domain: a
+    // small pocket on a large part costs what the pocket costs. The margin
+    // leaves room for the tool, its links and its entries beside the stock.
+    let (domain_lo, domain_hi) = bounds(&input.domain);
+    let margin = WINDOW_RADII * r + WINDOW_MM;
+    for k in 0..2 {
+        lo[k] = (lo[k] - margin).max(lo[k].min(domain_lo[k]));
+        hi[k] = (hi[k] + margin).min(hi[k].max(domain_hi[k]));
     }
     let origin = [lo[0] - pad, lo[1] - pad];
     let cw = ((hi[0] - lo[0] + 2.0 * pad) / cg).ceil() as usize + 1;
