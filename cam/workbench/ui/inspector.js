@@ -4,7 +4,7 @@
 import { $, clock, get, h, num, sentence, template } from '../format.js';
 import { readField, renderFields, shownFields, stateOf, widgetOf } from './fields.js';
 import { feedTable, inFeedTable, readFeed } from './feedtable.js';
-import { compound, partsOf, targetRectangle } from './compound.js';
+import { compound, partsOf } from './compound.js';
 import { itemsHtml } from './items.js';
 import { chainsFor, chainSources, hasChainSource } from '../contracts/chains.js';
 import { kindChoice } from '../contracts/proposals.js';
@@ -83,7 +83,7 @@ export class Inspector {
     const state = stateOf(this.target.op.params?.[key]);
     const parts = {...partsOf(container), ...(op ? {__op:op} : {})};
     const {op: target} = this.target;
-    const result = control.read(parts, state, {bounds:this.bounds, ...this.rectContext, kind:this.ctx.manifest.kind(target.kind), readouts:target.readouts});
+    const result = control.read(parts, state, {bounds:this.bounds, kind:this.ctx.manifest.kind(target.kind), readouts:target.readouts});
     const id = `${this.target.id}:${key}`;
     if (result.draft) {
       this.drafts.set(id, {parts:result.draft, error:result.error});
@@ -220,13 +220,11 @@ export class Inspector {
     const values = {...op.params, toolId:{value:op.toolId, source:op.toolSource === 'override' ? 'override' : op.toolSource}};
     const bounds = job.setups?.find((s) => s.ops?.some((o) => o.id === op.id))?.partBounds;
     this.bounds = bounds;
-    this.rectContext = {targetBox:!op.orientation && targetRectangle(features,op.targets,op.resolvedTargets,ctx.geo),
-      diameter:(job.toolLibrary ?? []).find(tool => tool.id === op.toolId)?.diameter};
     const widgets = {tool:(f, s, o) => toolPick(job, s, o)};
     for (const [name, control] of Object.entries(compound)) {
       widgets[name] = (f, s, o) => {
         const d = this.drafts.get(`${op.id}:${f.key}`);
-        return control.render(f, s, {...o, draft:d?.parts, error:d?.error, ctx:{bounds, ...this.rectContext, live:ctx.live, liveSlot:ctx.liveSlot, readouts:op.readouts, kind}});
+        return control.render(f, s, {...o, draft:d?.parts, error:d?.error, ctx:{bounds, live:ctx.live, liveSlot:ctx.liveSlot, readouts:op.readouts, kind}});
       };
     }
     const fctx = {scope:op.id, manifest, widgets, context:{kind:op.kind}, valuePick:ctx.valuePick?.op === op.id ? ctx.valuePick.key : null};
@@ -275,7 +273,7 @@ export class Inspector {
     for (const f of lists) {
       const control = compound[widgetOf(f)];
       const chips = control.chips(f, stateOf(op.params?.[f.key]), {editable:true, geo:ctx.geo});
-      const editor = control.editor ? '<details data-id="rect-limits"><summary>Setup XY limits</summary>'+
+      const editor = control.editor && stateOf(values[f.key]).value != null ? '<details data-id="rect-limits"><summary>Setup XY limits</summary>'+
         widgets[widgetOf(f)](f,stateOf(values[f.key]),{editable:true})+'</details>' : '';
       targets += `<div class="sec pick${ctx.live === f.key ? ' live' : ''}" data-picklist="${h(f.key)}"><span class="label">${h(control.title)}</span>
         <div class="cmp" data-compound="${h(f.key)}"><div class="chips">${chips || '<span class="empty">None</span>'}</div></div>${editor}</div>`;

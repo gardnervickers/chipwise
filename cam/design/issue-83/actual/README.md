@@ -2,14 +2,14 @@
 
 Open `L-pocket with island.step` in Chipwise. The 6 mm deep floor is a single planar face with an L-shaped boundary and a circular island. Its 80 mm X span has its midpoint at model X40. The setup used below puts that midpoint at G54 X47.
 
-1. Open an Adaptive Wavefront operation with the 6 mm flat end mill. Pick the pocket floor under **Geometry → Cuts**. Expand **Edge chains · 2 loops** to see a six-edge outer loop and a one-edge inner loop. The inner loop preserves the 16 mm diameter island. [Full-pocket workbench](01-pocket.png)
-2. Expand **Stay inside → Setup XY limits**. Choose **Keep left half**. The inspector sets the maximum cutter-center X to 44 mm, one tool radius inside the pocket midpoint. These are fixed setup coordinates. Recheck them if the tool or geometry changes. [Half-pocket workbench](02-half-limit.png)
+1. Open an Adaptive Wavefront operation with the 6 mm flat end mill. Pick the pocket floor under **Geometry → Cuts**. Expand **Edge chains · 2 loops** to see a six-edge outer loop and a one-edge inner loop. The inner loop preserves the 16 mm diameter island.
+2. To reproduce the limited cut, the capture command below sets the operation’s containment rectangle to G54 X7–44 and Y7–67 mm through the API. X44 is one tool radius inside the pocket midpoint at X47. In the workbench, expand **Stay inside → Setup XY limits** to inspect or edit the saved bounds, or use the × on the box to clear them. Recheck these fixed coordinates if the tool or geometry changes.
 
-The screenshots replay an earlier native job, part mesh and toolpaths in the production workbench. Both use the top view with stock display off so the floor, island and toolpaths are visible together. The measurements below come from a fresh run on the final acceptance binary.
+The archived screenshots show an earlier picker design. They illustrate the generated motion with stock display off, and the current workbench controls are described above. [Historical full-pocket view](01-pocket.png) · [Historical half-pocket view](02-half-limit.png)
 
 ## Native motion readback
 
-On final merged acceptance binary `90decb46`, both live operation revisions reached `generated`. The measurements use the native workbench toolpath segments, including cutting and lead moves below the original part top. Island clearance is the nearest distance from the cutter centerline to the island axis, less the 8 mm island radius and 3 mm tool radius. Rightmost swept X includes the tool radius.
+On the recorded acceptance binary `90decb46`, both live operation revisions reached `generated`. The measurements use the native workbench toolpath segments, including cutting and lead moves below the original part top. Island clearance is the nearest distance from the cutter centerline to the island axis, less the 8 mm island radius and 3 mm tool radius. Rightmost swept X includes the tool radius.
 
 | Scope | Engaged segments | Rightmost swept X in G54 | Minimum island clearance |
 | --- | ---: | ---: | ---: |
