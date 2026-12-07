@@ -13,6 +13,15 @@ Chipwise provides a native Rust feeds-and-speeds backend, Fusion CAM add-ins and
 - For gardnervickers repositories use `robo-git` for commits/network operations and `robo-gh` for GitHub APIs. If provisioning is unavailable, report `robo-github-setup` / `sync-robo-github-token`; do not use human credentials, read credential files or change managed authentication.
 - For a local Git worktree use `nix develop` or an explicit `git+file://` reference; avoid `path:.` copies of ignored build output.
 
+## Tests
+
+The whole suite, with no after-merge tier left over, must run in under 5 minutes on the gate host ([#140](https://github.com/gardnervickers/chipwise/issues/140)).
+
+- **Small coupons with known answers.** A test uses the smallest geometry that shows the behaviour: built in the test, or the cube in `cam/fixtures/step-units/`. When a test needs a feature the cube lacks, add a coupon a few centimetres across with that one feature under `cam/fixtures/coupons/`, together with the script that writes it. It asserts an answer known independently of the code under test: a closed-form value, a containment or conservation property, a count, an explicit refusal. Pin a golden only for a format.
+- **A few seconds at most, measured.** A small part is not enough by itself: a default job on a coupon still plans every operation and replays the posted program (about 4 s for the cube, 8 s for a pocket plate and 166 s for a 30 mm dome when this was written; see the [test speed note](docs/research/2026-12-07-test-speed.md)). Test at the lowest level that shows the behaviour: a planner called on a coupon with only the operation under test, a post fed hand-built moves, and the server only for what the server does. A server test adds only the operations it checks. Do not plan a part to check something downstream of planning.
+- **Whole parts are a short, capped list.** The sample parts in `cam/samples/` are inputs only to the integration tests: one per sample, planning its part once and holding every assertion that needs that part. Adding to that list means removing or speeding up something else, so the suite stays under its 5 minutes. A test that is still slow on a coupon counts against the same cap; report the operation's plan time under [#76](https://github.com/gardnervickers/chipwise/issues/76).
+- **No new slow tests.** `scripts/slow-tests.txt` is being emptied. Do not add to it. When you touch a test that plans a sample part, move its checks to a coupon or into that sample's integration test. Existing tests are converted under #140, each with its owner's review of what moved where.
+
 ## External state and validation
 
 Machine configuration, calibration and live tool catalogs belong to the external checkout selected with `FUSION_CAM_CONFIG_ROOT`. Never deploy or edit LinuxCNC runtime files during ordinary utility work. Test fixtures are frozen examples, not live machine configuration.

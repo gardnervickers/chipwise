@@ -1,5 +1,7 @@
 # Volumetric stock library
 
+The dexel kernel lives in [`chipwise-dexel`](../chipwise-dexel/README.md). This crate decodes and times joint-space motion, replays it on that kernel, and re-exports the kernel as `stock`, `part`, `sweep` and `tool`.
+
 Use `stock::simulate` with timed joint moves, a kinematics model, and the tool table in move-index order. `JointMove::tool` and `JointMove::op` are zero-based table indices. The controller tool number lives in the tool table. `MoveSource` identifies a canonical span and move or sample and follows the move into its findings. Mark non-cutting work with a Rapid, Link, or Retract semantic to get the same stock-contact checks as a rapid even at feed rate. The stock sweep uses each move's supplied times. For G-code input, the decoder computes those times from the feed mode, spindle RPM for G95, and machine limits.
 
 Use `stock::simulate_poses` with explicit part-frame poses and times. Both entry points use the same dexel kernel, tools and part tessellation. Pose moves translate the tip linearly and interpolate the axis along its shortest spherical arc. Split a rotation of a half turn or more into intermediate poses to specify its direction. To start another simulation with the prior final stock, pass a `StockTransfer` to the corresponding `_with_transfer` entry point. The identity transform continues in the same frame.

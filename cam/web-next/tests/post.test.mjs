@@ -378,7 +378,7 @@ test('setup inspector uses its own setup, stock transfer evidence and findings',
   assert.match(setupInspector(state),/class="finding-location sel"/);
   assert.match(setupInspector(state),/Open in G-code/);
 
-  const note = {setup:'bottom',text:'This setup starts from its stock box because previous setup stock transfer is unavailable.',accepted:true};
+  const note = {setup:'bottom',code:'replay.stock_from_blank',text:'This setup starts from its stock box because previous setup stock transfer is unavailable.',accepted:true};
   state.verification.problems = [note];
   panel = setupInspector(state);
   assert.match(panel,/Stock box 114 × 84 × 37 mm/);

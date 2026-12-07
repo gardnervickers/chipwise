@@ -45,6 +45,9 @@ use chipwise_stockview::{
 use chipwise_toolpath::{MoveKind, OpId, Span, ToolId, Toolpath};
 use chipwise_tools::{Geometry, Holder, HolderSegment, Tool, ToolKind};
 
+#[path = "indexed/blend_certification.rs"]
+mod blend_certification;
+
 const SPACING: f64 = 0.075;
 const TOLERANCE: f64 = 0.075;
 const FEED: f64 = 180.0;

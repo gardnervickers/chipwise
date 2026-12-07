@@ -2,7 +2,7 @@
 //! The exterior layer of empty samples closes contours that meet the stock box.
 
 use super::{AIR, COLLISION, GOUGE, Grid, LEFTOVER, STOCK, StockMesh, check_canceled};
-use chipwise_kinematics::{Point, add, cross, dot, scale, sub};
+use chipwise_geom::array::{Point, add, cross, dot, scale, sub};
 use std::{collections::HashMap, sync::atomic::AtomicBool};
 
 const CUBES: [[usize; 4]; 6] = [

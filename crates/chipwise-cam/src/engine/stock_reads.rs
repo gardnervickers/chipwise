@@ -230,6 +230,20 @@ impl StockView for Recorder<'_> {
         self.ask(move |stock| stock.section_above(&frame, pitch))
     }
 
+    fn section_above_in(
+        &self,
+        frame: &PlaneFrame,
+        clip: Aabb2,
+        pitch: f64,
+    ) -> Answer<Arc<PlaneSection>> {
+        let frame = *frame;
+        self.ask(move |stock| stock.section_above_in(&frame, clip, pitch))
+    }
+
+    fn sampling_error(&self) -> f64 {
+        self.ask(|stock| stock.sampling_error())
+    }
+
     fn section_raster(&self, frame: &PlaneFrame, domain: Aabb2, pitch: f64) -> Answer<Arc<Bitmap>> {
         let frame = *frame;
         self.ask(move |stock| stock.section_raster(&frame, domain, pitch))

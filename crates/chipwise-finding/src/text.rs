@@ -1,0 +1,75 @@
+//! The default plain line for each code.
+
+use crate::{Finding, ToolPart, code};
+
+pub(crate) fn line(finding: &Finding) -> String {
+    let detail = finding.detail.as_deref();
+    let fixed = match &finding.code {
+        known if *known == code::GOUGE => "Cutter removes material inside the part",
+        known if *known == code::GOUGE_WITHIN_MESH => {
+            "Apparent gouge is within the STEP mesh deflection"
+        }
+        known if *known == code::RAPID_INTO_STOCK => "Cutter contacts stock during a rapid",
+        known if *known == code::ROTARY_RAPID_INTO_STOCK => {
+            "Cutter contacts stock during a rotary rapid"
+        }
+        known if *known == code::TOOL_CONTACT => match finding.tool_part {
+            Some(ToolPart::Holder) => "Holder contacts remaining stock",
+            Some(ToolPart::Shank) => "Shank contacts remaining stock",
+            Some(ToolPart::Cutter) | None => "Tool contacts remaining stock",
+        },
+        known if *known == code::EXCESS => "Excess stock remains",
+        known if *known == code::STOCK_FROM_BLANK => {
+            "This setup starts from its stock box because previous setup stock transfer is unavailable."
+        }
+        known if *known == code::NOT_POSTED => {
+            return match detail {
+                Some(reason) => format!("The setup program could not be posted: {reason}"),
+                None => "The setup program could not be posted".into(),
+            };
+        }
+        // A condition its own layer names: that layer's words, or failing
+        // those the code, so nothing is ever shown blank.
+        other => return detail.map_or_else(|| other.to_string(), str::to_owned),
+    };
+    fixed.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{Class, Code, Finding, Severity, ToolPart, code};
+
+    #[test]
+    fn known_codes_have_a_fixed_line_and_others_use_their_detail() {
+        let holder = Finding {
+            tool_part: Some(ToolPart::Holder),
+            detail: Some("ignored".into()),
+            ..Finding::new(code::TOOL_CONTACT, Class::Collision, Severity::Error)
+        };
+        assert_eq!(holder.text(), "Holder contacts remaining stock");
+
+        let refused = Finding {
+            detail: Some("no TCP".into()),
+            ..Finding::new(code::NOT_POSTED, Class::Unsupported, Severity::Error)
+        };
+        assert_eq!(
+            refused.text(),
+            "The setup program could not be posted: no TCP"
+        );
+
+        let limit = Finding::new(
+            Code::scoped(code::CONTROLLER, "joint_limit"),
+            Class::Unreachable,
+            Severity::Error,
+        );
+        assert_eq!(limit.text(), "controller.joint_limit");
+        let limit = Finding {
+            detail: Some("X spans 0 to 900, outside the configured joint travel.".into()),
+            ..limit
+        };
+        assert_eq!(
+            limit.text(),
+            "X spans 0 to 900, outside the configured joint travel."
+        );
+    }
+}
