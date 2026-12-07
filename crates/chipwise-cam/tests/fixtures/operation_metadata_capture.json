@@ -1,5 +1,5 @@
 {
-  "caseCount": 350,
+  "caseCount": 354,
   "cases": [
     {"case":"name//missing-geometry","input":{"kind":"","geometry":null},"result":"Machining operation"},
     {"case":"name/adaptive/missing-geometry","input":{"kind":"adaptive","geometry":null},"result":"Adaptive"},
@@ -44,6 +44,8 @@
     {"case":"name/slot/missing-geometry","input":{"kind":"slot","geometry":null},"result":"Mill slot"},
     {"case":"name/spot/missing-geometry","input":{"kind":"spot","geometry":null},"result":"Spot drill holes"},
     {"case":"name/spot_drill/missing-geometry","input":{"kind":"spot_drill","geometry":null},"result":"Spot drill"},
+    {"case":"name/steepShallow/missing-geometry","input":{"kind":"steepShallow","geometry":null},"result":"SteepShallow"},
+    {"case":"name/steep_shallow_finish/missing-geometry","input":{"kind":"steep_shallow_finish","geometry":null},"result":"Steep and shallow finish"},
     {"case":"name/swarf/missing-geometry","input":{"kind":"swarf","geometry":null},"result":"Swarf"},
     {"case":"name/swarf_finish/missing-geometry","input":{"kind":"swarf_finish","geometry":null},"result":"Swarf flank finish"},
     {"case":"name/tap/missing-geometry","input":{"kind":"tap","geometry":null},"result":"Tap holes"},
@@ -238,6 +240,8 @@
     {"case":"name_operation/slot/override-dispatch","input":{"kind":"slot","name":"","targets":null,"authoredGeometry":null,"overrides":{"tap_mode":"threadMill","finish_strategy":"waterline"},"geometry":{"centers":[[0,0]],"designation":"M6x1","diameter":5,"slope_to_deg":35,"slope_from_deg":35}},"result":{"kind":"slot","name":"Mill slot"}},
     {"case":"name_operation/spot/override-dispatch","input":{"kind":"spot","name":"","targets":null,"authoredGeometry":null,"overrides":{"tap_mode":"threadMill","finish_strategy":"waterline"},"geometry":{"centers":[[0,0]],"designation":"M6x1","diameter":5,"slope_to_deg":35,"slope_from_deg":35}},"result":{"kind":"spot","name":"Spot drill 1 hole"}},
     {"case":"name_operation/spot_drill/override-dispatch","input":{"kind":"spot_drill","name":"","targets":null,"authoredGeometry":null,"overrides":{"tap_mode":"threadMill","finish_strategy":"waterline"},"geometry":{"centers":[[0,0]],"designation":"M6x1","diameter":5,"slope_to_deg":35,"slope_from_deg":35}},"result":{"kind":"spot_drill","name":"Spot drill"}},
+    {"case":"name_operation/steepShallow/override-dispatch","input":{"kind":"steepShallow","name":"","targets":null,"authoredGeometry":null,"overrides":{"tap_mode":"threadMill","finish_strategy":"waterline"},"geometry":{"centers":[[0,0]],"designation":"M6x1","diameter":5,"slope_to_deg":35,"slope_from_deg":35}},"result":{"kind":"steepShallow","name":"SteepShallow"}},
+    {"case":"name_operation/steep_shallow_finish/override-dispatch","input":{"kind":"steep_shallow_finish","name":"","targets":null,"authoredGeometry":null,"overrides":{"tap_mode":"threadMill","finish_strategy":"waterline"},"geometry":{"centers":[[0,0]],"designation":"M6x1","diameter":5,"slope_to_deg":35,"slope_from_deg":35}},"result":{"kind":"steep_shallow_finish","name":"Steep and shallow finish"}},
     {"case":"name_operation/swarf/override-dispatch","input":{"kind":"swarf","name":"","targets":null,"authoredGeometry":null,"overrides":{"tap_mode":"threadMill","finish_strategy":"waterline"},"geometry":{"centers":[[0,0]],"designation":"M6x1","diameter":5,"slope_to_deg":35,"slope_from_deg":35}},"result":{"kind":"swarf","name":"Swarf"}},
     {"case":"name_operation/swarf_finish/override-dispatch","input":{"kind":"swarf_finish","name":"","targets":null,"authoredGeometry":null,"overrides":{"tap_mode":"threadMill","finish_strategy":"waterline"},"geometry":{"centers":[[0,0]],"designation":"M6x1","diameter":5,"slope_to_deg":35,"slope_from_deg":35}},"result":{"kind":"swarf_finish","name":"Swarf flank finish"}},
     {"case":"name_operation/tap/override-dispatch","input":{"kind":"tap","name":"","targets":null,"authoredGeometry":null,"overrides":{"tap_mode":"threadMill","finish_strategy":"waterline"},"geometry":{"centers":[[0,0]],"designation":"M6x1","diameter":5,"slope_to_deg":35,"slope_from_deg":35}},"result":{"kind":"tap","name":"Thread mill M6x1 × 1"}},

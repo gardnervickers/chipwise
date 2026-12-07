@@ -8,6 +8,7 @@
     "Choose whether to retract for chip clearance.",
     "Choose one of computer, wear.",
     "Containment needs ordered X and Y bounds.",
+    "Finishing slope must be between 0 and 90 degrees.",
     "Choose one of climb, conventional.",
     "Choose one of edge, stock_top.",
     "The requested feed exceeds the machine's maximum feed.",
@@ -37,7 +38,6 @@
     "Enter a percentage up to 100.",
     "Choose one of parallel, zigzag, offset, offset-outside-in.",
     "Enter auto or an X,Y start point in setup coordinates.",
-    "Finishing slope must be between 0 and 90 degrees.",
     "Choose one of in_process, reference_tool.",
     "Choose one of picked, full_turn.",
     "Enter a spindle speed between 1 and 179769313486231570000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 RPM.",
@@ -269,17 +269,23 @@
       "finish": false,
       "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
     },
+    "crossover_slope_deg": {
+      "client": "crossoverSlope",
+      "unit": "",
+      "finish": false,
+      "errors": "0 8 8 8 8 8 8 0 0 0 0 0 8 8 8 8 8 8 8 0 8 8 8 8 8 8 0 0 0 0 0 8 8 8 8 8 8 8"
+    },
     "cutDirection": {
       "client": "cutDirection",
       "unit": "",
       "finish": false,
-      "errors": "8 8 8 0 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 0 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8"
+      "errors": "9 9 9 0 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 0 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9"
     },
     "cut_direction": {
       "client": "cutDirection",
       "unit": "",
       "finish": false,
-      "errors": "8 8 8 0 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8 0 8 8 8 8 8 8 8 8 8 8 8 8 8 8 8"
+      "errors": "9 9 9 0 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 0 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9"
     },
     "cut_over_holes_mm": {
       "client": "cutOverHoles",
@@ -315,7 +321,7 @@
       "client": "depthFrom",
       "unit": "",
       "finish": false,
-      "errors": "9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9 9"
+      "errors": "10 10 10 10 10 10 10 10 10 10 10 10 10 10 10 10 10 10 10 10 10 10 10 10 10 10 10 10 10 10 10 10 10 10 10 10 10 10"
     },
     "depth_reference": {
       "client": "depthReference",
@@ -423,19 +429,19 @@
       "client": "feed",
       "unit": "mm/min",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 10 1 1 1 1"
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 11 1 1 1 1"
     },
     "feed_mm_min": {
       "client": "feed",
       "unit": "",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 10 1 1 1 1"
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 11 1 1 1 1"
     },
     "finishPasses": {
       "client": "finishPasses",
       "unit": "passes",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 11 0 11 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 11 0 11 0 0 0 0 1 1 1 1"
+      "errors": "1 1 1 1 1 1 2 2 12 0 12 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 12 0 12 0 0 0 0 1 1 1 1"
     },
     "finishStepdown": {
       "client": "finishStepdown",
@@ -453,13 +459,13 @@
       "client": "finishStrategy",
       "unit": "",
       "finish": false,
-      "errors": "12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12"
+      "errors": "13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13"
     },
     "finish_skim_feed_mm_min": {
       "client": "finishSkimFeed",
       "unit": "",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 10 1 1 1 1"
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 11 1 1 1 1"
     },
     "finish_skim_mm": {
       "client": "finishSkim",
@@ -477,7 +483,7 @@
       "client": "finishStrategy",
       "unit": "",
       "finish": false,
-      "errors": "12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12 12"
+      "errors": "13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13 13"
     },
     "floating": {
       "client": "floating",
@@ -537,13 +543,13 @@
       "client": "heights",
       "unit": "",
       "finish": false,
-      "errors": "0 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 0 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30"
+      "errors": "0 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 0 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31"
     },
     "holdingTabs": {
       "client": "holdingTabs",
       "unit": "",
       "finish": false,
-      "errors": "31 0 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 0 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31 31"
+      "errors": "32 0 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 0 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32"
     },
     "holeEntryZ": {
       "client": "holeEntryZ",
@@ -591,7 +597,7 @@
       "client": "leadInType",
       "unit": "",
       "finish": false,
-      "errors": "32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32"
+      "errors": "33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33"
     },
     "leadOutSize": {
       "client": "leadOutSize",
@@ -603,7 +609,7 @@
       "client": "leadOutType",
       "unit": "",
       "finish": false,
-      "errors": "32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32"
+      "errors": "33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33"
     },
     "lead_in_mm": {
       "client": "leadInSize",
@@ -615,7 +621,7 @@
       "client": "leadInType",
       "unit": "",
       "finish": false,
-      "errors": "32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32"
+      "errors": "33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33"
     },
     "lead_out_mm": {
       "client": "leadOutSize",
@@ -627,7 +633,7 @@
       "client": "leadOutType",
       "unit": "",
       "finish": false,
-      "errors": "32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32 32"
+      "errors": "33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33"
     },
     "leave": {
       "client": "leave",
@@ -663,7 +669,7 @@
       "client": "linking",
       "unit": "",
       "finish": false,
-      "errors": "33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33"
+      "errors": "34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34"
     },
     "machine": {
       "client": "machine",
@@ -717,7 +723,7 @@
       "client": "radialEngagementPct",
       "unit": "",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 34 34 34 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 34 34 34 1 1 1 1"
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 35 35 35 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 35 35 35 1 1 1 1"
     },
     "max_fanning_deg_per_mm": {
       "client": "maxFanning",
@@ -849,13 +855,13 @@
       "client": "offsetPasses",
       "unit": "",
       "finish": false,
-      "errors": "1 1 1 1 1 1 3 0 11 0 11 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 11 0 11 0 0 0 0 1 1 1 1"
+      "errors": "1 1 1 1 1 1 3 0 12 0 12 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 12 0 12 0 0 0 0 1 1 1 1"
     },
     "offset_passes": {
       "client": "offsetPasses",
       "unit": "",
       "finish": false,
-      "errors": "1 1 1 1 1 1 3 0 11 0 11 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 11 0 11 0 0 0 0 1 1 1 1"
+      "errors": "1 1 1 1 1 1 3 0 12 0 12 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 12 0 12 0 0 0 0 1 1 1 1"
     },
     "oneWay": {
       "client": "oneWay",
@@ -885,13 +891,13 @@
       "client": "passes",
       "unit": "passes",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 11 0 11 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 11 0 11 0 0 0 0 1 1 1 1"
+      "errors": "1 1 1 1 1 1 2 2 12 0 12 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 12 0 12 0 0 0 0 1 1 1 1"
     },
     "pattern": {
       "client": "pattern",
       "unit": "",
       "finish": false,
-      "errors": "35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35"
+      "errors": "36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36"
     },
     "peck": {
       "client": "peck",
@@ -933,13 +939,13 @@
       "client": "plunge",
       "unit": "mm/min",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 10 1 1 1 1"
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 11 1 1 1 1"
     },
     "plunge_mm_min": {
       "client": "plunge",
       "unit": "",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 10 1 1 1 1"
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 11 1 1 1 1"
     },
     "pocket": {
       "client": "pocket",
@@ -963,7 +969,7 @@
       "client": "profileStart",
       "unit": "mm",
       "finish": false,
-      "errors": "36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 0 0 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 0 0 36"
+      "errors": "37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 0 0 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 0 0 37"
     },
     "ra": {
       "client": "ra",
@@ -975,13 +981,13 @@
       "client": "radialEngagementPct",
       "unit": "%",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 34 34 34 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 34 34 34 1 1 1 1"
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 35 35 35 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 35 35 35 1 1 1 1"
     },
     "radialPasses": {
       "client": "radialPasses",
       "unit": "passes",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 11 0 11 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 11 0 11 0 0 0 0 1 1 1 1"
+      "errors": "1 1 1 1 1 1 2 2 12 0 12 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 12 0 12 0 0 0 0 1 1 1 1"
     },
     "radial_allowance_mm": {
       "client": "leaveWalls",
@@ -993,7 +999,7 @@
       "client": "radialPasses",
       "unit": "",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 11 0 11 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 11 0 11 0 0 0 0 1 1 1 1"
+      "errors": "1 1 1 1 1 1 2 2 12 0 12 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 12 0 12 0 0 0 0 1 1 1 1"
     },
     "ramp_angle_deg": {
       "client": "rampAngle",
@@ -1005,7 +1011,7 @@
       "client": "ramp",
       "unit": "",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 10 1 1 1 1"
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 11 1 1 1 1"
     },
     "raster": {
       "client": "raster",
@@ -1077,7 +1083,7 @@
       "client": "restSlope",
       "unit": "",
       "finish": false,
-      "errors": "0 37 37 37 37 37 37 0 0 0 0 0 37 37 37 37 37 37 37 0 37 37 37 37 37 37 0 0 0 0 0 37 37 37 37 37 37 37"
+      "errors": "0 8 8 8 8 8 8 0 0 0 0 0 8 8 8 8 8 8 8 0 8 8 8 8 8 8 0 0 0 0 0 8 8 8 8 8 8 8"
     },
     "restSource": {
       "client": "restSource",
@@ -1101,7 +1107,7 @@
       "client": "restSlope",
       "unit": "",
       "finish": false,
-      "errors": "0 37 37 37 37 37 37 0 0 0 0 0 37 37 37 37 37 37 37 0 37 37 37 37 37 37 0 0 0 0 0 37 37 37 37 37 37 37"
+      "errors": "0 8 8 8 8 8 8 0 0 0 0 0 8 8 8 8 8 8 8 0 8 8 8 8 8 8 0 0 0 0 0 8 8 8 8 8 8 8"
     },
     "rest_source": {
       "client": "restSource",
@@ -1161,7 +1167,7 @@
       "client": "roughingFeed",
       "unit": "mm/min",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 10 1 1 1 1"
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 11 1 1 1 1"
     },
     "roughingStepdown": {
       "client": "roughingStepdown",
@@ -1179,7 +1185,7 @@
       "client": "roughingFeed",
       "unit": "",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 10 1 1 1 1"
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 11 1 1 1 1"
     },
     "roughing_stepdown_mm": {
       "client": "roughingStepdown",
@@ -1245,25 +1251,31 @@
       "client": "slopeMax",
       "unit": "°",
       "finish": true,
-      "errors": "0 37 37 37 37 37 37 0 0 0 0 0 37 37 37 37 37 37 37 0 37 37 37 37 37 37 0 0 0 0 0 37 37 37 37 37 37 37"
+      "errors": "0 8 8 8 8 8 8 0 0 0 0 0 8 8 8 8 8 8 8 0 8 8 8 8 8 8 0 0 0 0 0 8 8 8 8 8 8 8"
     },
     "slopeMin": {
       "client": "slopeMin",
       "unit": "°",
       "finish": true,
-      "errors": "0 37 37 37 37 37 37 0 0 0 0 0 37 37 37 37 37 37 37 0 37 37 37 37 37 37 0 0 0 0 0 37 37 37 37 37 37 37"
+      "errors": "0 8 8 8 8 8 8 0 0 0 0 0 8 8 8 8 8 8 8 0 8 8 8 8 8 8 0 0 0 0 0 8 8 8 8 8 8 8"
     },
     "slope_from_deg": {
       "client": "slopeMin",
       "unit": "",
       "finish": false,
-      "errors": "0 37 37 37 37 37 37 0 0 0 0 0 37 37 37 37 37 37 37 0 37 37 37 37 37 37 0 0 0 0 0 37 37 37 37 37 37 37"
+      "errors": "0 8 8 8 8 8 8 0 0 0 0 0 8 8 8 8 8 8 8 0 8 8 8 8 8 8 0 0 0 0 0 8 8 8 8 8 8 8"
+    },
+    "slope_overlap_deg": {
+      "client": "slopeOverlap",
+      "unit": "",
+      "finish": false,
+      "errors": "0 8 8 8 8 8 8 0 0 0 0 0 8 8 8 8 8 8 8 0 8 8 8 8 8 8 0 0 0 0 0 8 8 8 8 8 8 8"
     },
     "slope_to_deg": {
       "client": "slopeMax",
       "unit": "",
       "finish": false,
-      "errors": "0 37 37 37 37 37 37 0 0 0 0 0 37 37 37 37 37 37 37 0 37 37 37 37 37 37 0 0 0 0 0 37 37 37 37 37 37 37"
+      "errors": "0 8 8 8 8 8 8 0 0 0 0 0 8 8 8 8 8 8 8 0 8 8 8 8 8 8 0 0 0 0 0 8 8 8 8 8 8 8"
     },
     "slot_finish_end": {
       "client": "slotFinishEnd",
@@ -1299,19 +1311,19 @@
       "client": "springPasses",
       "unit": "passes",
       "finish": false,
-      "errors": "1 1 1 1 1 1 3 0 11 0 11 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 11 0 11 0 0 0 0 1 1 1 1"
+      "errors": "1 1 1 1 1 1 3 0 12 0 12 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 12 0 12 0 0 0 0 1 1 1 1"
     },
     "spring_passes": {
       "client": "springPasses",
       "unit": "",
       "finish": false,
-      "errors": "1 1 1 1 1 1 3 0 11 0 11 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 11 0 11 0 0 0 0 1 1 1 1"
+      "errors": "1 1 1 1 1 1 3 0 12 0 12 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 12 0 12 0 0 0 0 1 1 1 1"
     },
     "start_point": {
       "client": "profileStart",
       "unit": "",
       "finish": false,
-      "errors": "36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 0 0 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 0 0 36"
+      "errors": "37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 0 0 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 0 0 37"
     },
     "stepdown": {
       "client": "stepdown",
@@ -1335,7 +1347,7 @@
       "client": "stepoverPct",
       "unit": "%",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 34 34 34 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 34 34 34 1 1 1 1"
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 35 35 35 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 35 35 35 1 1 1 1"
     },
     "stepover_mm": {
       "client": "stepover",
@@ -1389,7 +1401,7 @@
       "client": "tabCount",
       "unit": "tabs",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 11 0 11 0 0 45 45 1 1 1 1 1 1 1 1 1 1 2 2 11 0 11 0 0 45 45 1 1 1 1"
+      "errors": "1 1 1 1 1 1 2 2 12 0 12 0 0 45 45 1 1 1 1 1 1 1 1 1 1 2 2 12 0 12 0 0 45 45 1 1 1 1"
     },
     "tabHeight": {
       "client": "tabHeight",
@@ -1695,6 +1707,10 @@
           "FFFFFF"
         ],
         "conventional": [
+          null,
+          "TTTTTT"
+        ],
+        "crossover_slope_deg": [
           null,
           "TTTTTT"
         ],
@@ -2357,6 +2373,10 @@
         "slope_from_deg": [
           null,
           "FFFFFF"
+        ],
+        "slope_overlap_deg": [
+          null,
+          "TTTTTT"
         ],
         "slope_to_deg": [
           null,
@@ -4841,6 +4861,163 @@
       "display": "spot",
       "supported": false,
       "params": {}
+    },
+    "steepShallow": {
+      "native": "steep_shallow_finish",
+      "display": "steepShallow",
+      "supported": false,
+      "params": {}
+    },
+    "steep_shallow_finish": {
+      "native": "steep_shallow_finish",
+      "display": "steepShallow",
+      "supported": true,
+      "params": {
+        "avoid": [
+          "avoid",
+          "FFFFFF"
+        ],
+        "boundary": [
+          "boundary",
+          "FFFFFF"
+        ],
+        "clearance": [
+          "clearance_z_mm",
+          "FFFFFF"
+        ],
+        "clearance_z_mm": [
+          "clearance_z_mm",
+          "FFFFFF"
+        ],
+        "containment": [
+          "containment",
+          "FFFFFF"
+        ],
+        "crossover_slope_deg": [
+          "crossover_slope_deg",
+          "FFFFFF"
+        ],
+        "cutDirection": [
+          "cut_direction",
+          "FFFFFF"
+        ],
+        "cut_direction": [
+          "cut_direction",
+          "FFFFFF"
+        ],
+        "feed": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "feed_mm_min": [
+          "feed_mm_min",
+          "FFFFFF"
+        ],
+        "floorZ": [
+          "floor_z_mm",
+          "FFFFFF"
+        ],
+        "floor_z_mm": [
+          "floor_z_mm",
+          "FFFFFF"
+        ],
+        "height": [
+          "height",
+          "FFFFFF"
+        ],
+        "heights": [
+          "heights",
+          "FFFFFF"
+        ],
+        "linking": [
+          "linking",
+          "FFFFFF"
+        ],
+        "max_stay_down_mm": [
+          "max_stay_down_mm",
+          "FFFFFF"
+        ],
+        "passAngle": [
+          "pass_angle_deg",
+          "FFFFFF"
+        ],
+        "pass_angle_deg": [
+          "pass_angle_deg",
+          "FFFFFF"
+        ],
+        "plunge": [
+          "plunge_mm_min",
+          "FFFFFF"
+        ],
+        "plunge_mm_min": [
+          "plunge_mm_min",
+          "FFFFFF"
+        ],
+        "ra": [
+          "surface_finish_ra",
+          "FFFFFF"
+        ],
+        "ramp_angle_deg": [
+          "ramp_angle_deg",
+          "FFFFFF"
+        ],
+        "rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "slopeMax": [
+          "slope_to_deg",
+          "FFFFFF"
+        ],
+        "slopeMin": [
+          "slope_from_deg",
+          "FFFFFF"
+        ],
+        "slope_from_deg": [
+          "slope_from_deg",
+          "FFFFFF"
+        ],
+        "slope_overlap_deg": [
+          "slope_overlap_deg",
+          "FFFFFF"
+        ],
+        "slope_to_deg": [
+          "slope_to_deg",
+          "FFFFFF"
+        ],
+        "spindle_rpm": [
+          "spindle_rpm",
+          "FFFFFF"
+        ],
+        "stepdown": [
+          "stepdown_mm",
+          "FFFFFF"
+        ],
+        "stepdown_mm": [
+          "stepdown_mm",
+          "FFFFFF"
+        ],
+        "stepover": [
+          "stepover_mm",
+          "FFFFFF"
+        ],
+        "stepover_mm": [
+          "stepover_mm",
+          "FFFFFF"
+        ],
+        "stickout": [
+          "stickout_mm",
+          "FFFFFF"
+        ],
+        "stickout_mm": [
+          "stickout_mm",
+          "FFFFFF"
+        ],
+        "surface_finish_ra": [
+          "surface_finish_ra",
+          "FFFFFF"
+        ]
+      }
     },
     "swarf": {
       "native": "swarf_finish",

@@ -163,6 +163,12 @@ static COMMANDS: &[Command] = &[
                 &["waterline", "steep"],
             ),
             method(
+                "steep_shallow",
+                "Steep and shallow",
+                "steepShallow",
+                &["steep", "shallow", "combined"],
+            ),
+            method(
                 "scallop",
                 "Scallop finish",
                 "scallop",

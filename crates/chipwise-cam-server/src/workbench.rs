@@ -644,10 +644,12 @@ fn with_operation_steps(mut kinds: Value) -> Value {
             // Rows can be laid along an edge picked on the part, and a
             // slope read off a picked face.
             {
-                use chipwise_cam::spec::settings::{PASS_ANGLE, REST_SLOPE, SLOPE_MAX, SLOPE_MIN};
+                use chipwise_cam::spec::settings::{
+                    CROSSOVER_SLOPE, PASS_ANGLE, REST_SLOPE, SLOPE_MAX, SLOPE_MIN,
+                };
                 if key == PASS_ANGLE.client {
                     field["pick"] = json!("edgeAngle");
-                } else if [&SLOPE_MIN, &SLOPE_MAX, &REST_SLOPE]
+                } else if [&SLOPE_MIN, &SLOPE_MAX, &REST_SLOPE, &CROSSOVER_SLOPE]
                     .iter()
                     .any(|s| key == s.client)
                 {

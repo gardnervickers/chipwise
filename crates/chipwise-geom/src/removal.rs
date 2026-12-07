@@ -129,6 +129,11 @@ impl RemovalVolumes {
         Self(cylinders.into_iter().map(RemovalShape::Cylinder).collect())
     }
 
+    /// Adds another set's volumes to this one.
+    pub fn extend(&mut self, other: Self) {
+        self.0.extend(other.0);
+    }
+
     /// Whether the union has no cells.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()

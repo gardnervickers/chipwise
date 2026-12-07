@@ -101,6 +101,7 @@ pub(super) const PARALLEL: NamingSpec = NamingSpec::Surface(SurfaceFinish::Paral
 pub(super) const WATERLINE: NamingSpec = NamingSpec::Surface(SurfaceFinish::Waterline);
 pub(super) const SWARF: NamingSpec = NamingSpec::Fixed("Swarf flank finish");
 pub(super) const SCALLOP: NamingSpec = NamingSpec::Surface(SurfaceFinish::Scallop);
+pub(super) const STEEP_SHALLOW: NamingSpec = NamingSpec::Fixed("Steep and shallow finish");
 pub(super) const FLAT: NamingSpec = NamingSpec::Geometry(flat);
 pub(super) const PROFILE: NamingSpec = NamingSpec::Geometry(profile);
 pub(super) const SPOT: NamingSpec = NamingSpec::Geometry(spot);

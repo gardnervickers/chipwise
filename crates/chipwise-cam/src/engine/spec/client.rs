@@ -135,6 +135,25 @@ pub(super) const PARALLEL_FIELDS: &[&Setting] = &[
     &AVOID,
     &HEIGHT,
 ];
+pub(super) const STEEP_SHALLOW_FIELDS: &[&Setting] = &[
+    &STAY_DOWN,
+    &CROSSOVER_SLOPE,
+    &SLOPE_OVERLAP,
+    &STEPDOWN,
+    &STEPOVER,
+    &PASS_ANGLE,
+    &LINKING,
+    &FLOOR_Z,
+    &RA,
+    &SLOPE_MIN,
+    &SLOPE_MAX,
+    &CUT_DIRECTION,
+    &TOOL,
+    &BOUNDARY,
+    &CONTAINMENT,
+    &AVOID,
+    &HEIGHT,
+];
 pub(super) const FLAT_FINISH_FIELDS: &[&Setting] = &[
     &STAY_DOWN,
     &RA,
@@ -468,6 +487,27 @@ pub(super) const PARALLEL: &[(&str, SettingOverride)] = &[
         },
     ),
     SURFACE_RAMP_ANGLE,
+];
+
+pub(super) const STEEP_SHALLOW: &[(&str, SettingOverride)] = &[
+    (
+        "floorZ",
+        SettingOverride {
+            label: Some("Finish depth limit Z"),
+            ..PANEL
+        },
+    ),
+    ("slopeMin", PANEL),
+    ("slopeMax", PANEL),
+    ("ra", STANDARD),
+    ("cutDirection", STANDARD),
+    (
+        "linking",
+        SettingOverride {
+            label: Some("Rows"),
+            ..STANDARD
+        },
+    ),
 ];
 
 pub(super) const DRILL: &[(&str, SettingOverride)] = &[
