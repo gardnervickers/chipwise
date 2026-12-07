@@ -2286,15 +2286,6 @@
     },
     {
       "section": "More parameters / Strategy",
-      "key": "pitch",
-      "label": "Thread pitch",
-      "unit": "mm",
-      "type": "number",
-      "value": "",
-      "placeholder": "Unset"
-    },
-    {
-      "section": "More parameters / Strategy",
       "key": "stepdown",
       "label": "Stepdown",
       "unit": "",
@@ -3756,30 +3747,21 @@
     },
     {
       "section": "Cutting parameters",
-      "key": "threadHand",
-      "label": "Thread hand",
-      "unit": "",
-      "type": "select",
-      "choices": [
-        {
-          "value": "right",
-          "label": "Right-hand"
-        },
-        {
-          "value": "left",
-          "label": "Left-hand"
-        }
-      ],
-      "value": "right"
-    },
-    {
-      "section": "Cutting parameters",
       "key": "radialPasses",
       "label": "Radial passes",
       "unit": "passes",
       "type": "number",
       "value": "",
       "placeholder": "1"
+    },
+    {
+      "section": "Cutting parameters",
+      "key": "springPasses",
+      "label": "Spring passes",
+      "unit": "passes",
+      "type": "number",
+      "value": "",
+      "placeholder": "0"
     },
     {
       "section": "Feeds & speeds",
@@ -3806,15 +3788,6 @@
       "unit": "",
       "type": "text",
       "value": "thread Mill"
-    },
-    {
-      "section": "More parameters / Strategy",
-      "key": "springPasses",
-      "label": "Spring passes",
-      "unit": "passes",
-      "type": "number",
-      "value": "",
-      "placeholder": "0"
     },
     {
       "section": "More parameters / Strategy",
@@ -6217,15 +6190,6 @@
     },
     {
       "section": "More parameters / Strategy",
-      "key": "pitch",
-      "label": "Thread pitch",
-      "unit": "mm",
-      "type": "number",
-      "value": "",
-      "placeholder": "Unset"
-    },
-    {
-      "section": "More parameters / Strategy",
       "key": "threadDirection",
       "label": "Milling direction",
       "unit": "",
@@ -6241,24 +6205,6 @@
         }
       ],
       "value": "bottom_up"
-    },
-    {
-      "section": "More parameters / Strategy",
-      "key": "threadHand",
-      "label": "Thread hand",
-      "unit": "",
-      "type": "select",
-      "choices": [
-        {
-          "value": "right",
-          "label": "Right-hand"
-        },
-        {
-          "value": "left",
-          "label": "Left-hand"
-        }
-      ],
-      "value": "right"
     },
     {
       "section": "More parameters / Strategy",

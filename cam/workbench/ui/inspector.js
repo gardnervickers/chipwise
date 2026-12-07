@@ -2,7 +2,7 @@
 // schema of its kind. Toolpaths, stock, workholding, machine and setups all
 // use this one component.
 import { $, clock, get, h, num, sentence, template } from '../format.js';
-import { readField, renderFields, stateOf, widgetOf } from './fields.js';
+import { readField, renderFields, shownFields, stateOf, widgetOf } from './fields.js';
 import { feedTable, inFeedTable, readFeed } from './feedtable.js';
 import { compound, partsOf } from './compound.js';
 import { itemsHtml } from './items.js';
@@ -296,7 +296,8 @@ export class Inspector {
       if (feeds.length) body += `<div class="sec">${feedTable(feeds, values, {scope:op.id})}</div>`;
       const rest = core.filter((f) => !lead.includes(f) && !feeds.includes(f));
       if (rest.length) body += `<div class="sec"><div class="fields">${renderFields(rest, values, fctx)}</div></div>`;
-      more = more.filter((f) => !feeds.includes(f));
+      // A fold whose fields are all hidden by the others' values is left out.
+      more = shownFields(more.filter((f) => !feeds.includes(f)), values, fctx);
       if (more.length) body += `<div class="sec"><details data-id="more-${h(step.id)}"><summary>More${more.some(changed) ? ' <i class="dot"></i>' : ''}</summary><div class="fields">${renderFields(more, values, fctx)}</div></details></div>`;
       const next = nextNeeding(groups, step.id, (id) => id === problem);
       const label = next ? `Next: ${groups.find((g) => g.step.id === next).step.label} ↓` : 'Done';
