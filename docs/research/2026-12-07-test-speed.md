@@ -11,9 +11,8 @@ a lane log), **derived** (arithmetic on measured numbers) or **guess**.
 Written after the note below was delivered. It corrects the estimate for item 1 in "What to adopt".
 
 I generated five coupons with pythonocc and ran the default job on each through the server (one run,
-2 planner threads, box load 70 to 84, measured). The coupons are not in the repository yet; each
-lands with the first test that uses it. The plate with four holes came back with readiness
-"blocked", which I have not explained.
+2 planner threads, box load 70 to 84, measured). The coupons and the script that writes them are in
+`cam/fixtures/coupons/`.
 
 | Coupon | Plan and verify | Planning | Largest operation |
 |---|---|---|---|
@@ -23,6 +22,22 @@ lands with the first test that uses it. The plate with four holes came back with
 | two-sided plate, a pocket on each side | 22.4 s | 15.7 s | 15 operations, none over 3.6 s |
 | plate with four holes | 45.2 s | 39.3 s | one hole operation 31.5 s |
 | 30 mm block with a 3 mm spherical cap | 166.3 s | 133.5 s | parallel finish 58.1 s, waterline 46.1 s |
+| 40 x 30 x 30 block (separate run, box load about 104) | 8.4 s | not split | 4 operations |
+
+What the default job did on each coupon, beyond the time (one run each; filed as issues for their
+owners, none investigated):
+
+- Pocket plate, and the top pocket of the two-sided plate: the pocket wall finish is proposed and then
+  switched off, "No admissible entry, lead-in or link reaches this piece" (#148).
+- Stepped profile plate: a floor rest roughing operation is proposed for stock regions as small as
+  0.03 mm², generates no pass and is switched off (#149).
+- Plate with four holes: verification blocks the job with three "Cutter contacts stock during a
+  rapid" findings on two hole operations (#146), and a third hole operation takes 31.5 s to plan
+  (#147).
+- 30 mm block: the outside profile stops at Z-25 with one setup and no flip, so the bottom band of the
+  wall is left with no note saying so (#150). With acetal the profile finishes in one springless pass
+  at that full 25 mm.
+- Readiness is "incomplete" on every coupon and on the cube.
 
 The tests that already use the 10 mm cube say the same: of 61 in the gate, 5 run in under 3 s, 33 in
 3 to 10 s, 16 in 10 to 30 s and 7 in over 30 s. The three that add a parallel finish to the cube take
