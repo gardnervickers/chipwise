@@ -2513,6 +2513,7 @@ fn plan_impl(
                         opposite_profile = true;
                         outside_profile = Some(profile);
                     }
+                    let mut surface_finishes = Vec::new();
                     let mut cross_finish = None;
                     let mut ball_rest = None;
                     if *name == rough_from {
@@ -2572,13 +2573,16 @@ fn plan_impl(
                                     finish["slope_from_deg"] = json!(0.);
                                     finish["slope_to_deg"] = json!(FINISH_SLOPE_SPLIT_DEG);
                                 }
-                                ops.extend([finish, steep]);
+                                surface_finishes.extend([finish, steep]);
                             } else {
-                                ops.push(finish);
+                                surface_finishes.push(finish);
                             }
                         }
                     }
+                    // Surface finishes follow the floors' rest roughing, so
+                    // they enter over roughed pockets rather than full stock.
                     ops.extend(solid_ops);
+                    ops.extend(surface_finishes);
                     ops.extend(cross_finish);
                     ops.extend(ball_rest);
                 }
