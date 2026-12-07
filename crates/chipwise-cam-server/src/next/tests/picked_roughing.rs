@@ -5,7 +5,7 @@ use chipwise_toolpath::{MoveKind, Span};
 use super::{
     BRACKET, Body, Duration, Request, ServiceExt,
     bottom_roughing::{canonical_replay, posted_replay},
-    call, create_job, submit_step, timeout, to_bytes, upload, wait_for_plan_with_deadline,
+    call, create_job, request, submit_step, timeout, to_bytes, upload, wait_for_plan_with_deadline,
 };
 use crate::{api::router_for, sessions::App};
 use axum::{Router, http::StatusCode};
@@ -1126,4 +1126,227 @@ fn cuts_within_region(planned: &Planned, setup: &str, id: &str) -> (f64, f64) {
     }
     assert!(cuts > 0, "{id} has no cutting moves");
     (reach.max(0.0), depth)
+}
+
+// The same checks on coupons a few centimetres across. Their dimensions are
+// in `cam/fixtures/coupons/make_coupons.py`; what the planner alone decides
+// is tested in chipwise-cam's `tests/picked_roughing.rs`.
+
+const POCKET_COUPON: Pocket = Pocket {
+    filename: "pocket.step",
+    step: include_bytes!("../../../../../cam/fixtures/coupons/pocket.step"),
+    setup: "top",
+    feature: "pockets:7.9.11.13",
+    floor_face: "face-14",
+    tool: "em8",
+    bounds: [[-10., 10.], [-7., 7.]],
+    floor: 6.,
+    direction: 1.,
+};
+
+/// The bores coupon as the part a bore is picked on.
+const BORES_COUPON: Pocket = Pocket {
+    filename: "bores.step",
+    step: include_bytes!("../../../../../cam/fixtures/coupons/bores.step"),
+    setup: "top",
+    feature: "holes:6",
+    floor_face: "face-9",
+    tool: "em8",
+    bounds: [[-19., -3.], [-8., 8.]],
+    floor: 6.,
+    direction: 1.,
+};
+
+// Part coordinates, except for the work-coordinate floor readout: the stock
+// top is 1 mm over the 12 mm plate.
+const COUPON_BORE: Bore = Bore {
+    feature: "holes:6",
+    wall: "face-6",
+    center: [-11., 0.],
+    radius: 8.,
+    floor: 6.,
+    work_floor: -7.,
+};
+
+const COUPON_COUNTERBORE: Bore = Bore {
+    feature: "holes:7.8",
+    wall: "face-7",
+    center: [11., 0.],
+    radius: 7.,
+    floor: 8.,
+    work_floor: -5.,
+};
+
+/// Rough one picked bore of the coupon with an 8 mm tool, post it, and
+/// replay the posted program against the stock.
+async fn check_coupon_bore(bore: Bore, prior: Prior, targets: Value) {
+    let context = format!("{prior:?} {targets}");
+    let draft = draft_without_cutting(&BORES_COUPON).await;
+    let state = App::open_with_registry(None, None).unwrap();
+    let app = router_for(state.clone());
+    let (job, plan) = upload(&app, BORES_COUPON.filename, BORES_COUPON.step, Some(&draft)).await;
+    let (revision, after) = prepare_stock(&app, &job, &plan, &BORES_COUPON, prior).await;
+    let result = call(
+        &app,
+        "POST",
+        &format!("{job}/ops"),
+        json!({
+            "rev":revision, "kind":"adaptive", "setup":BORES_COUPON.setup,
+            "targets":targets, "after":after, "toolId":"em8",
+        }),
+        StatusCode::OK,
+    )
+    .await;
+    let op = &result["op"];
+    assert_eq!(op["status"], "generated", "{context}: {op}");
+    let param = |key: &str| op["params"][key]["value"].as_f64().unwrap();
+    assert!(
+        (param("floorZ") - bore.work_floor).abs() < 0.01,
+        "{context}: {op}"
+    );
+    let (part, planned) = committed(&state, &job);
+    let program = planned
+        .programs
+        .iter()
+        .find(|p| p.setup == BORES_COUPON.setup)
+        .unwrap();
+    let index = usize::from(after.is_some());
+    assert_eq!(op["id"], program.toolpaths[index].op.0, "{context}");
+    let (_, replay) = posted_replay(&part, &planned, program, 0.35);
+    let (stock, start) = check_bore_replay(&replay.sweep, index, &context);
+    check_bore_stock(
+        bore,
+        stock,
+        start,
+        param("leaveWalls"),
+        Some(param("leaveFloors")),
+        &context,
+    );
+}
+
+#[tokio::test]
+async fn coupon_bore_picked_by_feature_posts_and_replays_inside_the_bore() {
+    check_coupon_bore(
+        COUPON_BORE,
+        Prior::Facing,
+        json!({"features":[COUPON_BORE.feature]}),
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn coupon_counterbore_picked_by_wall_posts_and_replays_inside_the_counterbore() {
+    check_coupon_bore(
+        COUPON_COUNTERBORE,
+        Prior::None,
+        json!({"faces":[COUPON_COUNTERBORE.wall]}),
+    )
+    .await;
+}
+
+// One picked pocket from upload to posted file: the workbench adds the
+// operation, verification passes it, and the program carries the job's air
+// blast as M7.
+#[tokio::test]
+async fn coupon_pocket_roughing_verifies_and_posts_with_air_blast() {
+    let pocket = &POCKET_COUPON;
+    let mut draft = draft_without_cutting(pocket).await;
+    draft["settings"]["coolant"] = json!("air");
+    draft["engine"]["post_options"]["air_via_m7"] = json!(true);
+    let state = App::open_with_registry(None, None).unwrap();
+    let app = router_for(state.clone());
+    let (job, plan) = upload(&app, pocket.filename, pocket.step, Some(&draft)).await;
+    let features = call(
+        &app,
+        "GET",
+        &format!("{job}/features?setup={}", pocket.setup),
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    let floor_z = features
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|face| face["id"] == pocket.floor_face)
+        .unwrap()["z"]
+        .as_f64()
+        .unwrap();
+    // The stock top is 1 mm over the part and the pocket is 4 mm deep.
+    assert_eq!(floor_z, -5.0);
+    let created = call(
+        &app,
+        "POST",
+        &format!("{job}/ops"),
+        json!({
+            "rev":plan["rev"], "kind":"adaptive", "setup":pocket.setup,
+            "targets":{"faces":[pocket.floor_face]}, "toolId":pocket.tool,
+        }),
+        StatusCode::OK,
+    )
+    .await;
+    let op = &created["op"];
+    assert_eq!(op["status"], "generated", "{op}");
+    assert_eq!(op["params"]["floorZ"]["value"], floor_z, "{op}");
+    assert_eq!(op["targets"], json!({"faces":[pocket.floor_face]}), "{op}");
+    let (part, planned) = committed(&state, &job);
+    let program = planned
+        .programs
+        .iter()
+        .find(|p| p.setup == pocket.setup)
+        .unwrap();
+    assert_eq!(program.toolpaths.len(), 1);
+    assert_eq!(op["id"], program.toolpaths[0].op.0);
+    let (_, replay) = posted_replay(&part, &planned, program, 0.35);
+    let (stock, start) = check_bore_replay(&replay.sweep, 0, "pocket coupon");
+    assert_confined_removal(pocket, stock, start);
+
+    let session = state.find(job.rsplit('/').next().unwrap()).unwrap();
+    let verification = session.lock().unwrap().verification_run();
+    assert!(state.start_verification(&session, created["rev"].as_u64().unwrap()));
+    timeout(Duration::from_secs(60), verification.wait_for_report())
+        .await
+        .expect("pocket coupon verification");
+    let verified = call(
+        &app,
+        "GET",
+        &format!("{job}/verify"),
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(verified["current"], true, "{verified}");
+    assert!(verified["deviationTolerance"].is_number(), "{verified}");
+    assert!(
+        verified["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|problem| problem["severity"] != "error" && problem["blocksPost"] != true),
+        "{verified}"
+    );
+    let posted = call(
+        &app,
+        "POST",
+        &format!("{job}/post"),
+        json!({}),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(posted["export"]["eligible"], true, "{posted}");
+    assert_eq!(posted["checks"][0]["status"], "pass", "{posted}");
+    let file = &posted["files"][0];
+    let nc = request(
+        &app,
+        "GET",
+        file["url"].as_str().unwrap(),
+        "",
+        Body::empty(),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(nc.len() as u64, file["bytes"].as_u64().unwrap());
+    let nc = std::str::from_utf8(&nc).unwrap();
+    assert!(nc.lines().any(|line| line == "M7"), "no air blast");
+    assert!(nc.lines().all(|line| line != "M8"), "flood coolant");
 }

@@ -2,13 +2,17 @@
 //! only the operations each test names. The expected positions come from the
 //! coupon dimensions in `cam/fixtures/coupons/make_coupons.py`.
 
-use chipwise_cam::{Job, Operation, Part, Planned, Planner, analyse_step};
+use chipwise_cam::{Operation, Planned};
 use chipwise_geom::Point3;
 use chipwise_toolpath::{MoveKind, Span};
 use serde_json::{Value, json};
 
+#[path = "support/coupon.rs"]
+mod coupon;
 #[path = "support/wavefront.rs"]
 mod wavefront;
+
+use coupon::{Coupon, geometry, outcome, program, suggested};
 
 const POCKET: &[u8] = include_bytes!("../../../cam/fixtures/coupons/pocket.step");
 const FLIP: &[u8] = include_bytes!("../../../cam/fixtures/coupons/flip.step");
@@ -17,79 +21,6 @@ const BORES: &[u8] = include_bytes!("../../../cam/fixtures/coupons/bores.step");
 
 const PICKED: &str = "3c1275d1-1008-407e-ba03-abb216640731";
 const WHOLE: &str = "8f0e0f6f-5f0b-4c3a-9a43-0f6f3e1f7a10";
-
-/// A coupon with its suggested job. Tests enable what they plan.
-struct Coupon {
-    part: Part,
-    suggested: Job,
-}
-
-impl Coupon {
-    fn open(step: &[u8]) -> Self {
-        let part = analyse_step(step).unwrap();
-        let suggested = Planner::default()
-            .outline(&part, Job::default(), wavefront::registry())
-            .unwrap()
-            .job;
-        Self { part, suggested }
-    }
-
-    /// The suggested operation of this kind in a setup.
-    fn suggestion(&self, setup: &str, kind: &str) -> String {
-        let mut found = self
-            .suggested
-            .operations
-            .iter()
-            .filter(|op| op.setup == setup && op.kind == kind);
-        let op = found
-            .next()
-            .unwrap_or_else(|| panic!("{setup} has no {kind}"));
-        assert!(found.next().is_none(), "{setup} has several {kind}");
-        op.id.clone()
-    }
-
-    /// A job that runs exactly these operations, in this order. Suggested
-    /// operations are named by ID; others are added.
-    fn job(&self, sequence: Vec<Operation>) -> Job {
-        let mut job = self.suggested.clone();
-        job.prefs.keep_operation_order = true;
-        for op in &mut job.operations {
-            op.enabled = false;
-        }
-        for (place, step) in sequence.into_iter().enumerate() {
-            let op = match job.operations.iter().position(|op| op.id == step.id) {
-                Some(index) => &mut job.operations[index],
-                None => {
-                    job.operations.push(step);
-                    job.operations.last_mut().unwrap()
-                }
-            };
-            op.enabled = true;
-            op.order = Some(place as u32);
-        }
-        job
-    }
-
-    fn plan(&self, sequence: Vec<Operation>) -> Planned {
-        Planner::default()
-            .plan_preview_with_registry(&self.part, self.job(sequence), wavefront::registry())
-            .unwrap()
-    }
-
-    fn outline(&self, sequence: Vec<Operation>) -> Planned {
-        Planner::default()
-            .outline(&self.part, self.job(sequence), wavefront::registry())
-            .unwrap()
-    }
-}
-
-/// A suggested operation, by ID.
-fn suggested(id: &str) -> Operation {
-    Operation {
-        id: id.into(),
-        ..Operation::default()
-    }
-}
 
 /// Roughing aimed at picks, with a named tool or the planner's choice.
 fn picked(setup: &str, targets: Value, tool: Option<&str>) -> Operation {
@@ -104,24 +35,6 @@ fn picked(setup: &str, targets: Value, tool: Option<&str>) -> Operation {
         op.overrides.insert("tool".into(), json!(tool));
     }
     op
-}
-
-fn outcome<'a>(planned: &'a Planned, id: &str) -> &'a Value {
-    planned
-        .operation_outcomes
-        .iter()
-        .find(|outcome| outcome["id"] == id)
-        .unwrap_or_else(|| panic!("{id} has no outcome"))
-}
-
-fn geometry<'a>(planned: &'a Planned, id: &str) -> &'a Value {
-    planned.plan["setups"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .flat_map(|setup| setup["operations"].as_array().unwrap())
-        .find(|op| op["id"] == id)
-        .unwrap_or_else(|| panic!("{id} has no geometry"))
 }
 
 fn allowance(planned: &Planned, id: &str, key: &str) -> f64 {
@@ -147,19 +60,6 @@ fn tool_diameter(planned: &Planned, id: &str) -> f64 {
         .unwrap_or_else(|| panic!("no tool {tool}"))["diameter"]
         .as_f64()
         .unwrap()
-}
-
-/// The IDs of a setup's toolpaths, in program order.
-fn program(planned: &Planned, setup: &str) -> Vec<String> {
-    planned
-        .programs
-        .iter()
-        .find(|program| program.setup == setup)
-        .unwrap_or_else(|| panic!("{setup} has no program"))
-        .toolpaths
-        .iter()
-        .map(|path| path.op.0.clone())
-        .collect()
 }
 
 /// The ends of an operation's cutting moves, in part coordinates. An
@@ -548,4 +448,65 @@ fn suggested_bore_is_skipped_after_roughing_clears_it() {
 #[test]
 fn picked_bore_roughing_is_skipped_after_the_suggested_bore_and_the_flip_still_plans() {
     second_bore_cut_is_skipped(false, true);
+}
+
+// Whole-part roughing with a 12 mm tool cannot clear the 14 mm wide pocket,
+// so the job prepares the floor finish with a rest pass of its own. That
+// pass is roughing like any other: inside the pocket, down to the floor
+// allowance.
+#[test]
+fn generated_floor_rest_is_roughed_inside_the_pocket() {
+    let coupon = Coupon::open(POCKET);
+    let rest = coupon
+        .suggested
+        .operations
+        .iter()
+        .find(|op| op.id.starts_with("top-roughing-rest-"))
+        .expect("generated floor rest")
+        .id
+        .clone();
+    let whole = coupon
+        .suggested
+        .operations
+        .iter()
+        .find(|op| op.kind == "roughing" && op.id != rest)
+        .expect("whole-part roughing")
+        .id
+        .clone();
+    let floor = coupon
+        .suggested
+        .operations
+        .iter()
+        .find(|op| op.kind == "flat_finish" && op.name.starts_with("Finish floor"))
+        .expect("pocket floor finish")
+        .id
+        .clone();
+    let planned = coupon.plan(vec![
+        suggested(&coupon.suggestion("top", "facing")),
+        suggested(&whole),
+        suggested(&rest),
+        suggested(&floor),
+    ]);
+    let result = outcome(&planned, &rest);
+    assert_eq!(result["status"], "planned", "{result}");
+    assert_eq!(result["kind"], "roughing", "{result}");
+    let target = geometry(&planned, &rest);
+    assert_eq!(target["generated_rest"], true, "{target}");
+    assert_eq!(target["target_faces"], json!([POCKET_FLOOR_FACE]));
+    assert_eq!(target["selected_floor_z"], POCKET_FLOOR - 11.);
+    let diameter = tool_diameter(&planned, &rest);
+    assert!(
+        diameter <= target["max_tool_diameter"].as_f64().unwrap(),
+        "Ø{diameter} tool: {target}"
+    );
+    let ends = cut_ends(&planned, &rest);
+    assert_centres_inside(&ends, POCKET_X, POCKET_Y, diameter / 2., "floor rest");
+    let (deepest, _) = extent(&ends, |point| point.z);
+    let leave = allowance(&planned, &rest, "bottom_allowance_mm");
+    assert!(
+        (deepest - POCKET_FLOOR - leave).abs() < 0.01,
+        "deepest cut at Z{deepest}, floor allowance {leave}"
+    );
+    // The finish it prepares then plans.
+    assert_eq!(outcome(&planned, &floor)["status"], "planned");
 }
