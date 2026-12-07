@@ -1023,7 +1023,9 @@ fn calculate_cut(
         cut_load_percent: 100.0,
         min_doc_mm,
         max_doc_mm: Some(max_doc.max(authored_doc.unwrap_or(0.))),
-        max_woc_mm: max_woc,
+        // A typed stepover is used as given; it only widens the solver's
+        // recommended cap, while the tool's own limits still apply.
+        max_woc_mm: max_woc.map(|cap| cap.max(authored_width.unwrap_or(0.))),
         fixed_doc_mm: fixed_doc,
         fixed_woc_mm: authored_width.or(fixed_woc),
         surface_speed: face_overrides.and_then(|limits| limits.surface_speed_m_min),
@@ -1046,6 +1048,13 @@ fn calculate_cut(
         adaptive && options.fixed_doc_mm.is_none() && options.fixed_woc_mm.is_none();
     let (result, request, mut notes, mut explanations) =
         budgeted_cut(&snapshot, coolant, can_reduce_width, recommend)?;
+    if let (Some(width), Some(cap)) = (authored_width, max_woc)
+        && width > cap + 1e-9
+    {
+        notes.push(format!(
+            "Stepover {width:.2} mm is above the recommended {cap:.2} mm for this cut."
+        ));
+    }
     let mut stepover = if full_width_roughing || matches!(kind, Bore | Pocket | Slot) {
         result.woc_mm.min(diameter / 2.0)
     } else {
@@ -1061,7 +1070,10 @@ fn calculate_cut(
             max_woc_mm: max_woc.or(Some(diameter)),
         })
         .map_err(|error| error.to_string())?;
-        stepover = stepover.min(engagement.max_woc_mm);
+        // The feeds already hold a typed width within the bend limit.
+        if authored_width.is_none() {
+            stepover = stepover.min(engagement.max_woc_mm);
+        }
         explanations.extend(engagement.explanations);
     }
     if full_width_roughing {
@@ -1444,6 +1456,33 @@ mod tests {
             );
             assert!(error.contains("20.00 mm of usable flute length"), "{error}");
         }
+    }
+
+    #[test]
+    fn a_typed_roughing_stepover_is_used_with_a_note_above_the_recommendation() {
+        let job = crate::Job::default();
+        let library = default_library();
+        let tool = library["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["id"] == "em3")
+            .unwrap();
+        let cut = json!({
+            "kind": CutKind::Adaptive.as_str(), "top_z_mm": 0.0, "floor_z_mm": -3.0,
+            "authored_stepover_mm": 1.2,
+        });
+        let values = calculate(&job.material, &job.machine, tool, &cut).unwrap();
+        assert_eq!(values["stepover_mm"], json!(1.2), "{values}");
+        assert!(values["feed_mm_min"].as_f64().is_some_and(|f| f > 0.0));
+        assert!(
+            values["notes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|note| note.as_str().unwrap().contains("above the recommended")),
+            "{values}"
+        );
     }
 
     #[test]
