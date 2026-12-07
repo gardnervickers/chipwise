@@ -514,9 +514,33 @@ pub trait StockModel: Send + Sync + Sized {
     }
 
     /// A radius up to `distance` around `point` certified free of material.
-    /// Zero claims nothing.
-    fn exterior_radius(&self, _point: Point3, _distance: f64) -> f64 {
-        0.0
+    /// Zero claims nothing. The default uses the gap to [Self::bounds] and,
+    /// inside them, the largest cube [Self::excludes_box] proves empty. The
+    /// clearance checks need a positive radius to certify a move beside
+    /// stock without meeting it.
+    fn exterior_radius(&self, point: Point3, distance: f64) -> f64 {
+        let bounds = self.bounds();
+        let lower = (bounds.min - point)
+            .max(point - bounds.max)
+            .max(Point3::ZERO)
+            .length();
+        if lower >= distance {
+            return distance;
+        }
+        let pad = (point.abs().max_element() + distance) * 16.0 * f64::EPSILON;
+        let mut radius = distance;
+        for _ in 0..10 {
+            let extent = Point3::splat(radius + pad);
+            let cube = Aabb3 {
+                min: point - extent,
+                max: point + extent,
+            };
+            if StockModel::excludes_box(self, cube) {
+                return radius.max(lower);
+            }
+            radius *= 0.5;
+        }
+        lower
     }
 
     /// Certify that the open box holds no material.

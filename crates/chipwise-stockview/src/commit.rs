@@ -737,27 +737,6 @@ impl StockModel for DexelStock {
             .excludes_axial_cylinder(start.to_array(), end.to_array(), radius)
     }
 
-    fn exterior_radius(&self, point: Point3, distance: f64) -> f64 {
-        let lower = self.box_gap(point);
-        if lower >= distance {
-            return distance;
-        }
-        let pad = (point.abs().max_element() + distance) * 16.0 * f64::EPSILON;
-        let mut radius = distance;
-        for _ in 0..10 {
-            let extent = Point3::splat(radius + pad);
-            if self
-                .state
-                .sim
-                .excludes_box((point - extent).to_array(), (point + extent).to_array())
-            {
-                return radius.max(lower);
-            }
-            radius *= 0.5;
-        }
-        lower
-    }
-
     fn cache(&self) -> Option<&StockCache> {
         Some(&self.cache)
     }
