@@ -657,7 +657,7 @@ mod tests {
     fn a_finding_becomes_a_problem_row_from_its_typed_fields() {
         let gouge = Finding {
             setup: Some("top".into()),
-            op: Some("finish".into()),
+            op: Some("op-3".into()),
             at: Some(At {
                 frame: Frame::Setup,
                 xyz: [1., 2., 3.],
@@ -681,7 +681,7 @@ mod tests {
             json!({
                 "kind":"gouge", "severity":"error", "code":"replay.gouge", "class":"gouge",
                 "message":"Cutter removes material inside the part",
-                "line":40, "t":7.5, "xyz":[1., 2., 3.], "op":"finish",
+                "line":40, "t":7.5, "xyz":[1., 2., 3.], "op":"op-3",
                 "contact_body":"part", "tool_part":"cutter",
                 "bounds":{"min":[0., 1., 2.], "max":[2., 4., 3.]},
                 "regionSize":[2., 3., 1.], "depth":0.2, "regionFingerprint":"cells",
