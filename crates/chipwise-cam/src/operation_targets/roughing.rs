@@ -30,6 +30,38 @@ pub fn min_bore_diameter(geometry: &Value) -> Option<f64> {
         .reduce(f64::min)
 }
 
+/// The span, in mm, of each separate patch of a finishing floor. A floor
+/// level can hold a wide shelf and a narrow pocket at the same height.
+pub(crate) fn floor_patch_spans(floor: &Value) -> Vec<f64> {
+    let Some(triangles) = floor["flat_levels"].get(0).and_then(|level| {
+        serde_json::from_value::<Vec<[[f64; 3]; 3]>>(level["triangles"].clone()).ok()
+    }) else {
+        return Vec::new();
+    };
+    let footprint: Vec<_> = triangles
+        .iter()
+        .map(|triangle| triangle.map(|[x, y, _]| Point2::new(x, y)))
+        .collect();
+    let Ok(region) = Region2::union_triangles(
+        &footprint,
+        OffsetOptions {
+            tolerance_mm: 0.005,
+        },
+    ) else {
+        return Vec::new();
+    };
+    region
+        .components()
+        .iter()
+        .map(|component| {
+            let bounds = component.outer.bounds();
+            let size = bounds.max - bounds.min;
+            size.x.min(size.y) - 0.06
+        })
+        .filter(|span| span.is_finite() && *span > 0.0)
+        .collect()
+}
+
 /// Scope a smaller rougher to a finishing floor, with room to approach
 /// through the stock margin wherever that floor reaches a part edge.
 pub(crate) fn floor_rest(
