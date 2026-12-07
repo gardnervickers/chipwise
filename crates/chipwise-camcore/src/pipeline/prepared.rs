@@ -491,7 +491,7 @@ impl Walk<'_> {
                 let check = stock.audit_flat_cutter(FlatCutterSweep {
                     from: leg.from.to_array(),
                     to: leg.to.to_array(),
-                    axis: axis.get().to_array(),
+                    axis: cardinal(axis),
                     radius_mm: diameter / 2.0,
                     flute_mm: cutter.flute_length(),
                     tolerance_mm: scope.step,
@@ -558,6 +558,23 @@ impl Walk<'_> {
         row.clear += 1;
         Ok(next)
     }
+}
+
+/// The column audit takes a tool axis that is exactly a machine axis. An
+/// axis reached by rotating a setup carries rounding in its zero and unit
+/// components; within this bound the cutter's far end moves by far less
+/// than the audit's tolerance, so the components are taken as exact.
+fn cardinal(axis: Unit3) -> [f64; 3] {
+    const ROUNDING: f64 = 1e-9;
+    axis.get().to_array().map(|v| {
+        if v.abs() < ROUNDING {
+            0.0
+        } else if (v.abs() - 1.0).abs() < ROUNDING {
+            v.signum()
+        } else {
+            v
+        }
+    })
 }
 
 struct Witness {

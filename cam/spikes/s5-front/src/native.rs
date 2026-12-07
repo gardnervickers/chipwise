@@ -96,8 +96,15 @@ impl NextPlanner for NativeAdapter {
             })?;
         let recipe = inputs::Recipe::resolve(&input).map_err(invalid)?;
         // Leave one output step for work-frame transformation and NC rounding.
-        let rapid_floor = input.roughing_work_clearance_z().map_err(invalid)?
-            + crate::tolerance::POSTED_TOLERANCE_MM;
+        // The setup's clearance is a height along the setup's axis. An
+        // indexed operation travels along its own, above the stock there.
+        let rapid_floor = match op.orientation {
+            Some(_) => None,
+            None => Some(
+                input.roughing_work_clearance_z().map_err(invalid)?
+                    + crate::tolerance::POSTED_TOLERANCE_MM,
+            ),
+        };
         let chart = recipe.frame.chart();
         let axis = recipe.frame.policy();
         let tool = input
@@ -172,7 +179,8 @@ struct LivePattern<'a> {
     planner: &'a dyn LevelPlanner,
     tool: ToolId,
     clearance_margin: f64,
-    rapid_floor: f64,
+    /// `None` for travel just above the stock along the operation's axis.
+    rapid_floor: Option<f64>,
     heights: chipwise_cam::engine::AuthoredHeights,
     // The synchronous chain receives motion through Pattern and hands the
     // operation's certified level sidecars back to the caller here.
@@ -249,11 +257,21 @@ impl LivePattern<'_> {
         let mut pass_count = 0;
         let mut incoming = None;
         let model = self.recipe.stock_model(ctx)?;
+        let rapid_floor = self
+            .rapid_floor
+            .unwrap_or(model.blank_max[2] + self.clearance_margin);
         for (index, scheduled) in schedule.into_iter().enumerate() {
             ctx.cancellation
                 .check(ctx.op, Stage::Pattern)
                 .map_err(|err| err.to_string())?;
             let level = self.recipe.level(ctx, index, &scheduled)?;
+            // Diagnostic: write each level's section for inspection.
+            if let Some(dir) = std::env::var_os("CHIPWISE_CAM_LEVEL_DUMP") {
+                let name = format!("{}.{index}.json", ctx.op.0);
+                if let Ok(json) = serde_json::to_vec(&level) {
+                    let _ = std::fs::write(std::path::Path::new(&dir).join(name), json);
+                }
+            }
             if incoming.is_none() {
                 incoming = ClearedColumns::new(&level, model);
             }
@@ -289,7 +307,7 @@ impl LivePattern<'_> {
                 judged = true;
                 let heights = drive::Heights {
                     above_blank: model.blank_max[2] + self.clearance_margin,
-                    rapid_floor: self.rapid_floor,
+                    rapid_floor,
                     retract: self.heights.retract,
                     feed: self.heights.feed,
                     full_retraction: self.heights.full_retraction,
@@ -318,7 +336,7 @@ impl LivePattern<'_> {
                 // same arrival search used for the rest of the floor.
                 let mut staged = stock.clone();
                 let certified =
-                    plan.certify_from(&level, &mut staged, self.rapid_floor, prepared.tail())?;
+                    plan.certify_from(&level, &mut staged, rapid_floor, prepared.tail())?;
                 if certified.exit_ready {
                     *stock = staged;
                     certified
@@ -334,9 +352,9 @@ impl LivePattern<'_> {
                     &self.recipe.frame,
                     stock,
                     self.clearance_margin,
-                    self.rapid_floor,
+                    rapid_floor,
                 );
-                let certified = plan.certify(&level, stock, self.rapid_floor)?;
+                let certified = plan.certify(&level, stock, rapid_floor)?;
                 if certified.path.is_empty() {
                     prepared.stream.legs.truncate(bridge_start);
                 } else {
@@ -381,7 +399,7 @@ impl LivePattern<'_> {
         if let (true, Some(judge)) = (judged, judge) {
             let heights = drive::Heights {
                 above_blank: model.blank_max[2] + self.clearance_margin,
-                rapid_floor: self.rapid_floor,
+                rapid_floor,
                 retract: self.heights.retract,
                 feed: self.heights.feed,
                 full_retraction: self.heights.full_retraction,
