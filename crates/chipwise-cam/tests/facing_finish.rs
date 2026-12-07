@@ -3,6 +3,9 @@ use chipwise_geom::Vec3;
 use chipwise_toolpath::{MoveKind, Span};
 use serde_json::json;
 
+#[path = "support/wavefront.rs"]
+mod wavefront;
+
 const BRACKET: &[u8] = include_bytes!("../../../cam/samples/bracket.step");
 const MANIFOLD: &[u8] = include_bytes!("../../../cam/samples/manifold.step");
 
@@ -11,7 +14,7 @@ fn default_sample_facing_leaves_a_cutting_skin_for_the_flat_finish() {
     for (sample, step) in [("Bracket", BRACKET), ("Manifold", MANIFOLD)] {
         let part = analyse_step(step).unwrap();
         let planned = Planner::default()
-            .plan_with_final_stock(&part, Job::default())
+            .plan_with_final_stock_with_registry(&part, Job::default(), wavefront::registry())
             .unwrap();
         let setup = &planned.plan["setups"][0];
         let targets = setup["operations"].as_array().unwrap();

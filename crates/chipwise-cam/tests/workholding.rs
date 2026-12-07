@@ -1,22 +1,11 @@
-use chipwise_cam::{
-    Job, Part, Planned, Planner, Stock, Workholding, analyse_step, engine::NextRegistry,
-    spec::targets::ROUGHING,
-};
+use chipwise_cam::{Job, Part, Planned, Planner, Stock, Workholding, analyse_step};
 use serde_json::json;
 
-/// Plan as the application does, with Adaptive Wavefront for roughing.
+#[path = "support/wavefront.rs"]
+mod wavefront;
+
 fn plan(part: &Part, job: Job) -> Result<Planned, String> {
-    use chipwise_s5_adapter::{NativeAdapter, PolygonFlow, Settings};
-    static REGISTRY: std::sync::OnceLock<NextRegistry> = std::sync::OnceLock::new();
-    let registry = REGISTRY.get_or_init(|| {
-        let mut registry = NextRegistry::with_builtin_strategies();
-        registry.register(
-            ROUGHING,
-            NativeAdapter::new(PolygonFlow, Settings::default()),
-        );
-        registry
-    });
-    Planner::default().plan_preview_with_registry(part, job, registry)
+    Planner::default().plan_preview_with_registry(part, job, wavefront::registry())
 }
 
 const BRACKET: &[u8] = include_bytes!("../../../cam/samples/bracket.step");

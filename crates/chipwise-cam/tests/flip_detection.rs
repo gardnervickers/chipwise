@@ -5,6 +5,9 @@ use chipwise_geom::{Curve3, Point3};
 use chipwise_toolpath::{MoveKind, Span};
 use serde_json::json;
 
+#[path = "support/wavefront.rs"]
+mod wavefront;
+
 const BRACKET: &[u8] = include_bytes!("../../../cam/samples/bracket.step");
 const MOLD: &[u8] = include_bytes!("../../../cam/samples/mold.step");
 const CHALLENGE: &[u8] =
@@ -316,7 +319,7 @@ fn flip_contour_tabs_bridge_the_carried_web() {
         let part = analyse_step(step).unwrap();
         let mut planner = Planner::default();
         let outline = planner
-            .outline(&part, Job::default(), NextRegistry::production())
+            .outline(&part, Job::default(), wavefront::registry())
             .unwrap();
         let profile = outline.plan["setups"][1]["operations"]
             .as_array()
@@ -332,7 +335,9 @@ fn flip_contour_tabs_bridge_the_carried_web() {
                 "tabs".into(),
                 json!({"count": 4, "width": width, "height": height}),
             );
-            let planned = planner.plan_with_final_stock(&part, job.clone()).unwrap();
+            let planned = planner
+                .plan_with_final_stock_with_registry(&part, job.clone(), wavefront::registry())
+                .unwrap();
             let path = planned.programs[1]
                 .toolpaths
                 .iter()
@@ -401,7 +406,9 @@ fn flip_contour_tabs_bridge_the_carried_web() {
         operation
             .overrides
             .insert("floor_z_mm".into(), json!(floor + 1.5));
-        let blocked = planner.plan_preview(&part, job).unwrap();
+        let blocked = planner
+            .plan_preview_with_registry(&part, job, wavefront::registry())
+            .unwrap();
         let outcome = blocked
             .operation_outcomes
             .iter()
@@ -421,7 +428,9 @@ fn flip_contour_tabs_bridge_the_carried_web() {
 fn bracket_flip_accepts_the_final_cut_after_rough_facing() {
     let part = analyse_step(BRACKET).unwrap();
     let mut planner = Planner::default();
-    let planned = planner.plan_preview(&part, Job::default()).unwrap();
+    let planned = planner
+        .plan_preview_with_registry(&part, Job::default(), wavefront::registry())
+        .unwrap();
     let require_bottom = |planned: &chipwise_cam::Planned| {
         let bottom = planned
             .programs
@@ -479,7 +488,9 @@ fn bracket_flip_accepts_the_final_cut_after_rough_facing() {
     let rough_id = rough.id.clone();
     job.operations.push(rough);
     let mut blocked_job = job.clone();
-    let planned = planner.plan_preview(&part, job).unwrap();
+    let planned = planner
+        .plan_preview_with_registry(&part, job, wavefront::registry())
+        .unwrap();
     let top_paths = &planned.programs[0].toolpaths;
     assert_eq!(top_paths[0].op.0, rough_id);
     assert_eq!(top_paths[1].op.0, finish_id);
@@ -491,7 +502,9 @@ fn bracket_flip_accepts_the_final_cut_after_rough_facing() {
         .find(|op| op.id == finish_id)
         .unwrap()
         .enabled = false;
-    let blocked = planner.plan_preview(&part, blocked_job).unwrap();
+    let blocked = planner
+        .plan_preview_with_registry(&part, blocked_job, wavefront::registry())
+        .unwrap();
     assert!(blocked.programs[1].toolpaths.is_empty());
     let blocker = blocked.readiness["blockers"]
         .as_array()

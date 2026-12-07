@@ -3,6 +3,9 @@ use chipwise_cam::{
 };
 use serde_json::json;
 
+#[path = "support/wavefront.rs"]
+mod wavefront;
+
 const MANIFOLD: &[u8] = include_bytes!("../../../cam/samples/manifold.step");
 const BRACKET: &[u8] = include_bytes!("../../../cam/samples/bracket.step");
 
@@ -103,7 +106,9 @@ fn edited_chamfer_edges_and_cutting_parameters_survive_replanning() {
         edges: vec![edges[0].clone()],
         ..Default::default()
     });
-    let selected = planner.plan_preview(&part, job).unwrap();
+    let selected = planner
+        .plan_preview_with_registry(&part, job, wavefront::registry())
+        .unwrap();
     let outcome = selected
         .operation_outcomes
         .iter()
@@ -129,9 +134,13 @@ fn edited_chamfer_edges_and_cutting_parameters_survive_replanning() {
             edges: edges.clone(),
             ..Default::default()
         });
-    let edited = planner.plan_preview(&part, job).unwrap();
+    let edited = planner
+        .plan_preview_with_registry(&part, job, wavefront::registry())
+        .unwrap();
     let reopened_job = serde_json::from_value(serde_json::to_value(&edited.job).unwrap()).unwrap();
-    let reopened = planner.plan_preview(&part, reopened_job).unwrap();
+    let reopened = planner
+        .plan_preview_with_registry(&part, reopened_job, wavefront::registry())
+        .unwrap();
     for planned in [&edited, &reopened] {
         let op = planned
             .job

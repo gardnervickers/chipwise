@@ -2,19 +2,24 @@ use std::time::{Duration, Instant};
 
 use chipwise_cam::{Job, OperationPlanningSource, Planner, analyse_step};
 
+#[path = "support/wavefront.rs"]
+mod wavefront;
+
 const BRACKET: &[u8] = include_bytes!("../../../cam/samples/bracket.step");
 
 #[test]
 #[ignore = "cold planning measurements for the default bracket job"]
 fn default_bracket_plan_budget() {
-    const TOTAL_SECONDS: f64 = 23.1;
+    // With Adaptive Wavefront roughing the fastest cold plan measured
+    // 21.0-30.4 s on a shared box; each budget is about twice the worst.
+    const TOTAL_SECONDS: f64 = 61.0;
     // The pre-floors job refused both recessed finishes. Budget for the
     // completed paths and the top contour's rolling-stock retry, which
-    // measured 3.15 s including its distinct stock mesh.
+    // measured 2.86-4.20 s including its distinct stock mesh.
     const OPERATIONS: [(&str, f64); 3] = [
         ("top-flat_finish-7b510eb9549272b9", 1.0),
         ("top-flat_finish-c4c5dd7eb1aa8c2b", 1.0),
-        ("top-outside_profile-a4505e7fe97c2e80", 3.5),
+        ("top-outside_profile-a4505e7fe97c2e80", 8.4),
     ];
 
     let enforce =
@@ -30,11 +35,14 @@ fn default_bracket_plan_budget() {
         let (plan, elapsed) = pool.install(|| {
             let start = Instant::now();
             let plan = Planner::default()
-                .plan_preview(&part, Job::default())
+                .plan_preview_with_registry(&part, Job::default(), wavefront::registry())
                 .unwrap();
             (plan, start.elapsed())
         });
         fastest = fastest.min(elapsed);
+        for outcome in &plan.operation_outcomes {
+            assert_eq!(outcome["status"], "planned", "{outcome:?}");
+        }
         for ((id, _), best) in OPERATIONS.iter().zip(&mut operation_ms) {
             let outcome = plan
                 .operation_outcomes

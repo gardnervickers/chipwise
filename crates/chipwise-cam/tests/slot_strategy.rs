@@ -5,6 +5,9 @@ use chipwise_camcheck::benchmark::report_plan_budget;
 use chipwise_toolpath::{MachineEvent, Span, SpindleDirection};
 use serde_json::json;
 
+#[path = "support/wavefront.rs"]
+mod wavefront;
+
 const BRACKET: &[u8] = include_bytes!("../../../cam/samples/bracket.step");
 const MANIFOLD: &[u8] = include_bytes!("../../../cam/samples/manifold.step");
 const CHALLENGE: &[u8] =
@@ -12,7 +15,7 @@ const CHALLENGE: &[u8] =
 
 #[test]
 fn slot_strategy_plans_default_step_slots_on_default_stock() {
-    let registry = NextRegistry::production();
+    let registry = wavefront::registry();
     let cases: [(&str, &[u8], &[u64]); 3] = [
         ("Bracket", BRACKET, &[6, 12]),
         ("Manifold", MANIFOLD, &[]),
@@ -40,7 +43,9 @@ fn slot_strategy_plans_default_step_slots_on_default_stock() {
             eprintln!("{sample}: no default slot operations");
             continue;
         }
-        let planned = planner.plan_preview(&part, Job::default()).unwrap();
+        let planned = planner
+            .plan_preview_with_registry(&part, Job::default(), registry)
+            .unwrap();
         for (target, width) in targets.into_iter().zip(expected_widths) {
             assert_eq!(target["width"].as_f64(), Some(*width as f64));
             let id = target["id"].as_str().unwrap();
