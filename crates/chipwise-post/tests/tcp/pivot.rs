@@ -126,15 +126,22 @@ fn a_profile_without_tcp_posts_with_pivot_math_only() {
     let options = Options::default();
     let plain = job.post(PIVOT, &options);
     assert_eq!(plain.text, quarter_turn().post(PIVOT, &options).text);
-    for dialect in ["iso-tcp", "linuxcnc-tcp"] {
-        let error = super::tcp::post(
-            &job.request(),
-            super::tcp::lookup(dialect).unwrap().as_ref(),
-            &options,
-        )
-        .unwrap_err();
+    // A TCP post refuses the machine, and each names its controller's
+    // pivot post to run instead, which posts and reads back.
+    for (dialect, pivot) in [("iso-tcp", "iso-pivot"), ("linuxcnc-tcp", PIVOT)] {
+        let chosen = super::tcp::lookup(dialect).unwrap();
+        let error = super::tcp::post(&job.request(), chosen.as_ref(), &options).unwrap_err();
         assert_eq!(error.kind, ErrorKind::Input, "{error}");
+        let instead = super::tcp::pivot_for(chosen.as_ref(), &job.machine).unwrap();
+        assert_eq!(instead.id(), pivot);
+        let posted = job.post(pivot, &options);
+        assert!(posted.text.contains("G93") && !posted.text.contains("G43.4"));
+        // With TCP declared, the TCP post stays.
+        assert!(super::tcp::pivot_for(chosen.as_ref(), &quarter_turn().machine).is_none());
     }
+    // A pivot post has nothing to fall back to.
+    let pivot = super::tcp::lookup(PIVOT).unwrap();
+    assert!(super::tcp::pivot_for(pivot.as_ref(), &job.machine).is_none());
 }
 
 #[test]

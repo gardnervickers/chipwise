@@ -209,6 +209,31 @@ fn a_sector_finish_stays_inside_its_quarter_turn() {
     }
 }
 
+/// One helical finish posted with TCP and with pivot math, for both
+/// controller families: every program replays onto the same canonical tool
+/// tip within the post's tolerance, and only the TCP posts switch TCP on.
+#[test]
+fn tcp_and_pivot_posts_replay_to_the_same_tip() {
+    let mut paths = Vec::new();
+    for (dialect, tcp) in [
+        ("iso-tcp", true),
+        ("iso-pivot", false),
+        ("linuxcnc-tcp", true),
+        ("linuxcnc-pivot", false),
+    ] {
+        let (path, program) =
+            finish_lobe_for(FinishStyle::Helix, Stepover::Cusp(0.03), 0.6, None, dialect);
+        assert_eq!(program.contains("G93"), !tcp, "{dialect}");
+        assert_eq!(
+            program.contains("G43.4") || program.contains("M428"),
+            tcp,
+            "{dialect}"
+        );
+        paths.push(path);
+    }
+    assert!(paths.windows(2).all(|pair| pair[0] == pair[1]));
+}
+
 /// Write the helical finish as a static Lab case for viewing:
 /// `CHIPWISE_LAB_OUT=cam/web-next/.cache/lab-data cargo test -p chipwise-gate --test plan export_lobe -- --ignored`
 #[test]

@@ -191,6 +191,12 @@ pub trait Dialect: Send + Sync {
     }
     /// Select and validate the controller's TCP switches.
     fn switch(&self, machine: &MachineModel, options: &Options) -> Result<Switch, String>;
+    /// The same controller's post without TCP, which does the pivot
+    /// arithmetic itself. `None` for a post that is already one, or for a
+    /// controller with no such post.
+    fn without_tcp(&self) -> Option<&'static str> {
+        None
+    }
 }
 
 fn rs274_coolant_code(mode: CoolantMode, m7_mode: CoolantMode) -> Option<&'static str> {
@@ -273,6 +279,9 @@ impl Dialect for Iso {
         }
         Ok(Switch::LengthG { on, off: 490 })
     }
+    fn without_tcp(&self) -> Option<&'static str> {
+        Some(IsoPivot.id())
+    }
 }
 
 impl Dialect for LinuxCnc {
@@ -340,6 +349,9 @@ impl Dialect for LinuxCnc {
         }
         Ok(Switch::SeparateM { on, off })
     }
+    fn without_tcp(&self) -> Option<&'static str> {
+        Some(LinuxCncPivot.id())
+    }
 }
 
 /// LinuxCNC with identity kinematics (`trivkins`) and unwrapped rotary
@@ -384,9 +396,57 @@ impl Dialect for LinuxCncPivot {
     }
 }
 
+/// Generic ISO with identity kinematics: the post does the pivot
+/// arithmetic, writes unwrapped rotary angles and times turning blocks in
+/// inverse time, and applies tool length with G43.
+struct IsoPivot;
+
+impl Dialect for IsoPivot {
+    fn id(&self) -> &'static str {
+        "iso-pivot"
+    }
+    fn display_name(&self) -> &'static str {
+        "Generic ISO without TCP (pivot math)"
+    }
+    fn options_schema(&self) -> Value {
+        schema(false, false)
+    }
+    fn descriptor(&self) -> Descriptor {
+        ISO
+    }
+    fn switch(&self, _machine: &MachineModel, options: &Options) -> Result<Switch, String> {
+        if !options.controller.is_empty() {
+            return Err("The ISO pivot post does not define additional controller options".into());
+        }
+        if options.orientation != Orientation::Angles {
+            return Err("The pivot post writes rotary angles".into());
+        }
+        if options.tcp_on_m.is_some() || options.tcp_off_m.is_some() {
+            return Err("The pivot post does not switch TCP".into());
+        }
+        Ok(Switch::Pivot)
+    }
+}
+
 /// Discover the built-in posts.
 pub fn registry() -> Vec<Box<dyn Dialect>> {
-    vec![Box::new(Iso), Box::new(LinuxCnc), Box::new(LinuxCncPivot)]
+    vec![
+        Box::new(Iso),
+        Box::new(IsoPivot),
+        Box::new(LinuxCnc),
+        Box::new(LinuxCncPivot),
+    ]
+}
+
+/// The pivot post to run in place of `dialect` on `machine`: the same
+/// controller's post without TCP, when the machine turns the part or tool
+/// and its profile declares no TCP. `None` keeps `dialect`, which then
+/// still refuses a machine without TCP if it needs one.
+pub fn pivot_for(dialect: &dyn Dialect, machine: &MachineModel) -> Option<Box<dyn Dialect>> {
+    if machine.has_tcp() || machine.rotaries().is_empty() {
+        return None;
+    }
+    dialect.without_tcp().and_then(lookup)
 }
 
 /// Resolve a TCP post by stable dialect ID.
