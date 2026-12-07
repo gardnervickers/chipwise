@@ -386,7 +386,7 @@ mod tests {
         });
         let overrides = json!({"heights":{"feed":{"from":"modelTop","offset":2}}});
         let levels = super::super::spec::heights::resolve_for(
-            "roughing",
+            crate::engine::spec::targets::ROUGHING,
             overrides.as_object().unwrap(),
             &setup,
         )

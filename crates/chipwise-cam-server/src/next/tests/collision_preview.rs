@@ -1,3 +1,4 @@
+use chipwise_cam::engine::spec::targets::FACING;
 use chipwise_camcore::{
     link::{PreparedIntent, PreparedLeg, PreparedSource, PreparedStream},
     pattern::{Pass, Pattern, PatternCtx},
@@ -86,7 +87,7 @@ impl NextPlanner for CrossingPlanner {
 #[tokio::test]
 async fn two_contacts_on_a_prepared_path_keep_all_motion_for_playback_and_block_posting() {
     let mut registry = NextRegistry::default();
-    registry.register("facing", CrossingPlanner);
+    registry.register(FACING, CrossingPlanner);
     let server = App::open_with_registry(None, Some(registry)).unwrap();
     let app = crate::api::router_for(server.clone());
     let (job, snapshot) = create_job(&app, "cube.step", CUBE).await;
@@ -96,7 +97,7 @@ async fn two_contacts_on_a_prepared_path_keep_all_motion_for_playback_and_block_
         .as_array()
         .unwrap()
         .iter()
-        .find(|op| op["kind"] == "facing")
+        .find(|op| op["kind"] == FACING)
         .unwrap();
     let id = op["id"].as_str().unwrap();
     assert_eq!(op["status"], "generated", "{op}");
@@ -256,7 +257,7 @@ impl NextPlanner for FinalRapid {
 #[tokio::test]
 async fn final_operation_stock_replay_blocks_posting_its_colliding_rapid() {
     let mut registry = NextRegistry::default();
-    registry.register("facing", FinalRapid);
+    registry.register(FACING, FinalRapid);
     let server = App::open_with_registry(None, Some(registry)).unwrap();
     let app = crate::api::router_for(server.clone());
     let (job, snapshot) = create_job(&app, "cube.step", CUBE).await;
