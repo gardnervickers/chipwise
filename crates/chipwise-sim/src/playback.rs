@@ -119,6 +119,9 @@ pub struct Segments {
     /// Commanded feed in mm/min (per-revolution feeds times the spindle
     /// speed); 0 for rapids and feeds the playback cannot express per minute.
     feed: Vec<f64>,
+    /// Mean feed the timed move achieves in mm/min, at most `feed`; 0 where
+    /// `feed` is 0.
+    actual: Vec<f64>,
     /// Programmed spindle speed in rpm; 0 when the spindle has none.
     rpm: Vec<f64>,
     from: Vec<f64>,
@@ -228,6 +231,7 @@ pub fn segments(moves: &[JointMove], joints: &[JointName]) -> Segments {
         move_type: Vec::with_capacity(count),
         moves: MOVE_TYPES,
         feed: Vec::with_capacity(count),
+        actual: Vec::with_capacity(count),
         rpm: Vec::with_capacity(count),
         from: Vec::with_capacity(count * joints.len()),
         to: Vec::with_capacity(count * joints.len()),
@@ -264,7 +268,13 @@ pub fn segments(moves: &[JointMove], joints: &[JointName]) -> Segments {
         out.tool.push(motion.tool.map_or(-1, |tool| tool as i64));
         out.line.push(motion.line);
         out.move_type.push(move_code(motion));
-        out.feed.push(feed_per_minute(motion));
+        let feed = feed_per_minute(motion);
+        out.feed.push(feed);
+        out.actual.push(if feed > 0. {
+            ((motion.mean_feed() * 10.).round() / 10.).min(feed)
+        } else {
+            0.
+        });
         out.rpm.push(
             motion
                 .spindle_rpm
