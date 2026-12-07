@@ -1,0 +1,122 @@
+mod support;
+
+use chipwise_geom::{Aabb2, Containment, Point3, Unit3, Vec3};
+use chipwise_stockview::{AnalyticStock, CommitOptions, DexelStock, StockBlank, StockView};
+use support::*;
+
+const PITCH: f64 = 0.14;
+
+/// A 20 mm square blank with a 12 mm square faced down to `depth` by a flat
+/// cutter, committed the way the prepared audit commits accepted legs.
+fn faced(depth: f64) -> std::sync::Arc<dyn StockView> {
+    let blank = DexelStock::new(
+        StockBlank::Box(bounds(Point3::ZERO, p(20.0, 20.0, 10.0))),
+        settings(PITCH),
+    )
+    .unwrap();
+    let tools = table(&[("flat", flat(3.0, 8.0))]);
+    let rows = raster(
+        p(7.0, 7.0, depth),
+        Vec3::new(6.0, 0.0, 0.0),
+        Vec3::new(0.0, 6.0, 0.0),
+        7,
+    );
+    blank
+        .commit_prepared(
+            &path("face", "flat", vec![lines(Unit3::Z, &rows)]),
+            &tools,
+            CommitOptions::default(),
+        )
+        .unwrap()
+}
+
+fn window() -> Aabb2 {
+    // Inside the faced square, clear of its rounded corners.
+    rect(q(6.0, 6.0), q(14.0, 14.0))
+}
+
+/// Depths that fall in the upper and the lower half of a ray cell, and on a
+/// cell boundary. The upper half is where a read at the cut plane sees the
+/// whole floor as standing.
+const DEPTHS: [f64; 5] = [7.0486, 6.9792, 7.0, 6.5, 5.03];
+
+#[test]
+fn a_cut_plane_is_read_one_sampling_error_above_it() {
+    for depth in DEPTHS {
+        let stock = faced(depth);
+        let lift = stock.sampling_error();
+        assert_eq!(lift, native_pitch() / 2.0_f64.sqrt());
+        let frame = xy(depth + lift);
+        let at = stock.section(&frame, Some(window()), 0.1).unwrap();
+        assert_eq!(at.region.area(), 0.0, "section at depth {depth}");
+        let above = stock.section_above_in(&frame, window(), 0.1).unwrap();
+        assert_eq!(above.region.area(), 0.0, "section above depth {depth}");
+    }
+}
+
+#[test]
+fn stock_above_an_uncut_plane_is_read_at_the_plane() {
+    for depth in DEPTHS {
+        let stock = faced(depth);
+        // Below the faced floor everything still stands.
+        let below = stock
+            .section_above_in(&xy(depth - 1.0), window(), 0.1)
+            .unwrap();
+        check(below.region.area(), 64.0, 0.05);
+        // Beside it, the uncut rim stands above the cut plane.
+        let rim = rect(q(0.0, 0.0), q(20.0, 3.0));
+        let frame = xy(depth + stock.sampling_error());
+        let standing = stock.section_above_in(&frame, rim, 0.1).unwrap();
+        check(standing.region.area(), 60.0, 0.05);
+    }
+}
+
+#[test]
+fn a_clipped_read_matches_the_whole_one_inside_the_window() {
+    let stock = faced(6.9792);
+    let frame = xy(6.9792 + stock.sampling_error());
+    let corner = rect(q(1.0, 1.0), q(9.0, 9.0));
+    let clipped = stock.section_above_in(&frame, corner, 0.1).unwrap();
+    let whole = stock.section_above(&frame, 0.1).unwrap();
+    let mut inside = 0.0;
+    let mut differing = 0;
+    for i in 0..80 {
+        for j in 0..80 {
+            let point = q(1.05 + 0.1 * i as f64, 1.05 + 0.1 * j as f64);
+            let [a, b] =
+                [&clipped, &whole].map(|s| s.region.contains(point, 1e-9) == Containment::Inside);
+            inside += f64::from(u8::from(a)) * 0.01;
+            differing += usize::from(a != b);
+        }
+    }
+    assert_eq!(differing, 0);
+    check(inside, clipped.region.area(), 0.5);
+    assert!(
+        stock
+            .section_above_in(&frame, rect(q(30.0, 30.0), q(31.0, 31.0)), 0.1)
+            .unwrap()
+            .region
+            .components()
+            .is_empty()
+    );
+}
+
+#[test]
+fn an_exact_blank_has_no_sampling_error() {
+    let blank = AnalyticStock::new(
+        StockBlank::Box(bounds(Point3::ZERO, p(20.0, 20.0, 10.0))),
+        0.01,
+    )
+    .unwrap();
+    assert_eq!(blank.sampling_error(), 0.0);
+    let clipped = blank
+        .section_above_in(&xy(5.0), rect(q(-5.0, 2.0), q(5.0, 4.0)), 0.1)
+        .unwrap();
+    check(clipped.region.area(), 10.0, 1e-6);
+}
+
+/// The coarsest native pitch: 20 mm at 0.14 mm rounds up to 143 cells and
+/// 10 mm to 72.
+fn native_pitch() -> f64 {
+    (20.0_f64 / 143.0).max(10.0 / 72.0)
+}

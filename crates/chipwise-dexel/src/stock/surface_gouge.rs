@@ -13,7 +13,7 @@ use std::{
     sync::atomic::AtomicBool,
 };
 
-use chipwise_kinematics::Point;
+use chipwise_geom::array::Point;
 use rayon::prelude::*;
 
 use super::{Region, RegionKind, Simulation, UNCUT, axes, check_canceled, contact_time};

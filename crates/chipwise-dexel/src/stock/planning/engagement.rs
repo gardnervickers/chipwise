@@ -4,7 +4,7 @@ use crate::{
     sweep::Sweep,
     tool::{Component, Layer, Radius},
 };
-use chipwise_kinematics::{Point, Pose, add, cross, dot, norm, normalize, rotate, scale, sub};
+use chipwise_geom::array::{Point, Pose, add, cross, dot, norm, normalize, rotate, scale, sub};
 use sha2::{Digest, Sha256};
 
 fn lateral_cut(motion: &PoseMove) -> bool {
