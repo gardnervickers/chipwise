@@ -133,12 +133,7 @@ const AXIS_EPS: f64 = 1e-10;
 const POSITION_EPS: f64 = 1e-9;
 const TURN: f64 = 360.0;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Pose {
-    pub tip: Point,
-    /// Unit vector from the tip toward the holder in the part frame.
-    pub axis: Point,
-}
+pub use chipwise_geom::array::Pose;
 
 /// The implied mounting and the transforms for a machine's active physical joints.
 /// Inverse solutions use the supplied physical joints as a continuity reference;

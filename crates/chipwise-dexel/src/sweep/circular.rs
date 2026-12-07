@@ -360,7 +360,7 @@ fn boundary(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chipwise_kinematics::{Pose, normalize};
+    use chipwise_geom::array::{Pose, normalize};
 
     use crate::tool::{Component, Layer};
 

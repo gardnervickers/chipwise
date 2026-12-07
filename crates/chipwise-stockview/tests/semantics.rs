@@ -1,11 +1,11 @@
 mod support;
 
 use chipwise_cutter::CutterShape;
-use chipwise_geom::{Curve3, Point3, Unit3, tolerance::ToleranceBudget};
-use chipwise_sim::{
+use chipwise_dexel::{
     stock::{PoseMove, StockShape, simulate_poses},
     tool::{Tool, ToolKind},
 };
+use chipwise_geom::{Curve3, Point3, Unit3, tolerance::ToleranceBudget};
 use chipwise_stockview::{
     AnalyticStock, CommitOptions, CylinderChart, DexelStock, EngagementDensity, EngagementHeading,
     Grid2, Pose, StockBlank, StockError, StockView,
@@ -292,7 +292,7 @@ fn tilted_and_simultaneous_lowering_matches_native_replay() {
         ),
         &tools,
     );
-    let pose = |tip: Point3, axis: Unit3| chipwise_kinematics::Pose {
+    let pose = |tip: Point3, axis: Unit3| chipwise_geom::array::Pose {
         tip: tip.to_array(),
         axis: axis.get().to_array(),
     };

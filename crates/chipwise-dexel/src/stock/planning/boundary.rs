@@ -529,7 +529,7 @@ mod tests {
         planning::{PlanningStock, ProfileSlab, SlabRadius, sweep},
     };
     use crate::{part::PartMesh, tool::Component};
-    use chipwise_kinematics::{Pose, cross, norm, sub};
+    use chipwise_geom::array::{Pose, cross, norm, sub};
     use std::collections::BTreeMap;
 
     #[test]
