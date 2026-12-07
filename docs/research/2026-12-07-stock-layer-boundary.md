@@ -352,24 +352,30 @@ choice, not a correctness bound; the warning is what makes it honest.
 material, is a kernel change with plan-time consequences. The M4 thread owns
 it.
 
-## 8. Order of work
+## 8. Order of work and state
 
 Each piece is one or two small commits through the integration lane. The
-crate split goes first because the M1 and M4 threads are holding their edits
-to the kernel files until it lands.
+crate split went first because the M1 and M4 threads were holding their
+edits to the kernel files until it landed.
 
-| Piece | What | Files | Collides with |
-| --- | --- | --- | --- |
-| P1 | `chipwise-dexel` split; plain math types to `chipwise-geom`, re-exported from kinematics; `chipwise-stockview` drops the simulator and kinematics dependencies | `chipwise-dexel` (new), `chipwise-sim`, `chipwise-geom`, `chipwise-kinematics`, `chipwise-stockview` imports, `layers.toml` | M1 and M4, who are holding; the gouge fix lands first and this rebases over it |
-| P2 | Publish `StockModel` (today's `Model` without private types), a public way to build `StockDistance`, `probe` with the old methods kept as wrappers, the conformance suite | `chipwise-stockview` | nobody |
-| P3 | Out-of-tree model and gate run | `chipwise-gate-extension` | nobody |
-| P4 | #131 step 1 | `chipwise-cam/src/engine/stock.rs`, kernel grid caps, consumers found | M4 (planning stock); agreed |
-| P5 | Callers move to `probe` and the merged bounds; old methods deleted; recorder shrinks | `chipwise-camcore` pipeline and `link/*`, ops crates, `stock_reads.rs` | adaptive owner (`link/*`, adapter); after #136, or as a patch they apply |
-| P6 | App holds `Arc<dyn StockView>` instead of `DexelStock` | `chipwise-cam` | M3 (#125); filed as its own issue |
-| Later | Split `Simulation` into kernel stock and verdict layer; retarget `chipwise_sim::stock` imports to `chipwise_dexel` | kernel and simulator | M1 |
+| Piece | What | State on 7 December 2026 |
+| --- | --- | --- |
+| P1 | `chipwise-dexel` split; plain math types to `chipwise-geom`; `chipwise-stockview` off the simulator and kinematics | On main |
+| Fix | `sampling_error()` and `section_above_in` for reads at a cut plane (#135) | On main |
+| P2 | `StockModel` public, `probe`, `lowered()`, the conformance suite | With the lane |
+| Fix | Cutters thinner than the ray spacing are unresolved in the travel audit (#141) | With the lane |
+| P3 | `VoxelStock` in `chipwise-gate-extension` through the suite and the gate (`GateRun::verify_with_stock`) | With the lane |
+| P4 | Large blanks: fitted pitch with a warning (#131) | With the lane |
+| Speed | Read-log digests without SHA-256 (#145) | With the lane |
+| P5 | Callers move to `probe` and the merged bounds; old methods deleted; recorder shrinks (#142) | After #136, with the adaptive owner |
+| P6 | App holds `Arc<dyn StockView>` instead of `DexelStock` (#144) | With M3 (#125) |
+| Later | Split `Simulation` into kernel stock and verdict layer; drop the `chipwise_sim` re-exports (#143) | With M1 |
+| Later | Planners that read sections at a cut plane (#139) | One planner at a time, with pictures |
 
-P2 keeps every existing method, so nothing the adaptive work calls changes
-under it.
+**What M2 set out to show** is met by P3: a stock model written outside the
+core crates, against public API only, passes the conformance suite and plans
+an operation through the gate to the same posted program as the built-in
+stock.
 
 **What the adaptive work can rely on.** `section`, `section_above`,
 `heightfield`, `occupied_batch`, `rest_regions_in`, `commit_prepared` and
