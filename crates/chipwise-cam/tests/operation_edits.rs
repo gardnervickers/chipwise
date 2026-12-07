@@ -174,3 +174,47 @@ fn edited_chamfer_edges_and_cutting_parameters_survive_replanning() {
         );
     }
 }
+
+/// Planning resolves heights for its planners but returns only the pins
+/// it was given: a host saving the planned job never pins a computed level
+/// (#118).
+#[test]
+fn planning_returns_only_the_pins_it_was_given() {
+    let part = analyse_step(BRACKET).unwrap();
+    let mut planner = Planner::default();
+    let suggested = planner.plan_preview(&part, Job::default()).unwrap().job;
+    assert!(
+        suggested
+            .operations
+            .iter()
+            .all(|op| op.overrides.is_empty()),
+        "{:?}",
+        suggested
+            .operations
+            .iter()
+            .map(|op| (&op.id, &op.overrides))
+            .find(|(_, overrides)| !overrides.is_empty())
+    );
+    let mut job = suggested;
+    let facing = job
+        .operations
+        .iter_mut()
+        .find(|op| op.kind == targets::FACING)
+        .unwrap();
+    let pin = json!({"clearance": {"from": "stockTop", "offset": 10}});
+    facing.overrides.insert("heights".into(), pin.clone());
+    let id = facing.id.clone();
+    let planned = planner.plan_preview(&part, job).unwrap().job;
+    let facing = planned.operations.iter().find(|op| op.id == id).unwrap();
+    // The resolved clearance reached the planner and its readout...
+    assert!(
+        facing.readouts["heights"].is_object(),
+        "{:?}",
+        facing.readouts
+    );
+    // ...but the only pin is the one given.
+    assert_eq!(
+        serde_json::to_value(&facing.overrides).unwrap(),
+        json!({"heights": pin})
+    );
+}
