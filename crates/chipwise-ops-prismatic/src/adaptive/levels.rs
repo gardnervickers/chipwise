@@ -616,25 +616,26 @@ impl PlanarLevels<'_> {
                 .map_err(|err| geometry(format!("Offsetting a roughing boundary: {err}")))
         };
         let combine = |left: &Region2, right: &Region2, op| {
-            left.boolean(right, op, options)
-                .or_else(|err| {
-                    if ctx.region.is_some()
-                        && matches!(err, Plane2dError::Topology(_) | Plane2dError::Resolution(_))
-                    {
-                        // A picked boundary can nearly coincide with the
-                        // stock or part. Try a finer result before refusing
-                        // the section on a quantized short edge.
-                        left.boolean(
-                            right,
-                            op,
-                            OffsetOptions {
-                                tolerance_mm: tol / 8.0,
-                            },
-                        )
-                    } else {
-                        Err(err)
-                    }
-                })
+            // A boundary can nearly coincide with the stock or part. Try
+            // finer results before refusing the section on a quantized
+            // short edge.
+            let mut result = left.boolean(right, op, options);
+            for finer in [8.0, 64.0] {
+                if !matches!(
+                    result,
+                    Err(Plane2dError::Topology(_) | Plane2dError::Resolution(_))
+                ) {
+                    break;
+                }
+                result = left.boolean(
+                    right,
+                    op,
+                    OffsetOptions {
+                        tolerance_mm: tol / finer,
+                    },
+                );
+            }
+            result
                 .map(|result| result.region)
                 .map_err(|err| geometry(format!("Combining roughing sections ({op:?}): {err}")))
         };
