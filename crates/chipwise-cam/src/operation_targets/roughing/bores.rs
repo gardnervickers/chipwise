@@ -185,7 +185,8 @@ pub(super) fn selections(
                         },
                         |[px, py, pz]| {
                             (pz - level).abs() <= FACE_TOLERANCE
-                                && ((px - x).hypot(py - y) - radius).abs() <= FACE_TOLERANCE
+                                && (chipwise_trig::hypot(px - x, py - y) - radius).abs()
+                                    <= FACE_TOLERANCE
                         },
                     )
                 };

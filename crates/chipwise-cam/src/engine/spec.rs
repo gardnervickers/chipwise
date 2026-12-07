@@ -940,27 +940,27 @@ static SPECS: &[StrategySpec] = &[
     },
     StrategySpec {
         client_kinds: client_aliases!(
-            "drilling" => ClientDisplay::DEFAULT.with_hole_cycle(HoleCycle::Drill, false)
+            targets::DRILLING_KIND => ClientDisplay::DEFAULT.with_hole_cycle(HoleCycle::Drill, false)
         ),
         inspector_fields: client::DRILLING_FIELDS,
         overrides: client::DRILLING,
         targets: targets::DRILLING,
         cutting: cutting::DRILLING,
         ..StrategySpec::hole(
-            ui_kinds!("Drill", Holes, "drilling"),
+            ui_kinds!("Drill", Holes, targets::DRILLING_KIND),
             fields!(COMMON_CUT, DRILL_CYCLE, &[&PILOT_DIAMETER], CLEARANCE_LAST),
         )
     },
     StrategySpec {
         client_kinds: client_aliases!(
-            "reaming" => ClientDisplay::DEFAULT.with_hole_cycle(HoleCycle::Ream, false)
+            targets::REAMING_KIND => ClientDisplay::DEFAULT.with_hole_cycle(HoleCycle::Ream, false)
         ),
         inspector_fields: client::REAMING_FIELDS,
         overrides: client::REAMING,
         targets: targets::DRILLING,
         cutting: cutting::REAMING,
         ..StrategySpec::hole(
-            ui_kinds!("Ream", Holes, "reaming"),
+            ui_kinds!("Ream", Holes, targets::REAMING_KIND),
             fields!(
                 COMMON_CUT,
                 &[&TOOL, &CYCLE, &DWELL, &FLOOR_Z],

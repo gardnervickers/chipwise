@@ -39,7 +39,7 @@ pub(super) fn bulges(
                 .windows(2)
                 .map(|pair| {
                     let (a, b) = (xy(&pair[0]) - center, xy(&pair[1]) - center);
-                    a.perp_dot(b).atan2(a.dot(b))
+                    chipwise_trig::atan2(a.perp_dot(b), a.dot(b))
                 })
                 .sum::<f64>();
             let sweep = circle["sweep"]
@@ -54,8 +54,9 @@ pub(super) fn bulges(
             for i in 0..pieces {
                 let angle = sweep * i as f64 / pieces as f64;
                 let d = from - center;
-                let p = center + d * angle.cos() + d.perp() * angle.sin();
-                result.push([p.x, p.y, (sweep / (4. * pieces as f64)).tan()]);
+                let (sin, cos) = chipwise_trig::sin_cos(angle);
+                let p = center + d * cos + d.perp() * sin;
+                result.push([p.x, p.y, chipwise_trig::tan(sweep / (4. * pieces as f64))]);
             }
         } else {
             result.extend(samples[..segments].iter().map(|p| [p[0], p[1], 0.]));

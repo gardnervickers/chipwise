@@ -65,7 +65,7 @@ pub(super) fn authored(
     let overall =
         length + ends.iter().filter(|end| end.as_str() == "round").count() as f64 * width / 2.;
     Ok(Some(
-        json!({"kind":"slot","a":a.to_array(),"b":b.to_array(),"width":width,"length":overall,"ends":ends,
+        json!({"kind":crate::spec::targets::SLOT,"a":a.to_array(),"b":b.to_array(),"width":width,"length":overall,"ends":ends,
         "rim_z":top,"top_z":top,"floor_z":floor}),
     ))
 }
@@ -78,6 +78,7 @@ mod tests {
     #[test]
     fn authored_centerline_requires_both_ends_and_preserves_directed_end_shapes() {
         let part = Part {
+            chamfer_surface: None,
             sha256: String::new(),
             bbox: Bounds {
                 min: [0.; 3],
@@ -89,7 +90,7 @@ mod tests {
         let setup = json!({"stock":{"max":[60,60,0]}});
         let surface = SurfaceTargets::new(&part, &setup);
         let mut op = Operation {
-            kind: "slot".into(),
+            kind: crate::spec::targets::SLOT.into(),
             ..Default::default()
         };
         let points = [[40., 20., -4.], [30., 10., -4.], [25., 5., -4.]];

@@ -165,8 +165,11 @@ impl NextPlanner for Planner {
             (Some(face), bound) => {
                 let face = u32::try_from(face)
                     .map_err(|_| invalid(format!("Face {face} is not in the part")))?;
-                let mut floor = if input.part.mesh.get("face_wires").is_some() {
-                    let wires = input.part.face_chains(face as usize).map_err(invalid)?;
+                let wires = input
+                    .part
+                    .wrapped_floor_chains(face as usize, bound.is_none())
+                    .map_err(invalid)?;
+                let mut floor = if let Some(wires) = wires {
                     let paths = wires
                         .iter()
                         .map(|wire| {

@@ -141,7 +141,7 @@ pub(super) fn from_floor(
         return None;
     }
     Some(
-        json!({"kind":"slot","a":a.to_array(),"b":b.to_array(),"width":2.*ra,"length":length+2.*ra,
+        json!({"kind":crate::spec::targets::SLOT,"a":a.to_array(),"b":b.to_array(),"width":2.*ra,"length":length+2.*ra,
         "ends":["round","round"],"top_z":rim?,"rim_z":rim,"floor_z":floor_z,"bottom":"blind",
         "faces":[floor],"target_faces":[floor],"slot_mesh_reserve_mm":mesh["deflection_mm"]}),
     )
@@ -169,7 +169,7 @@ pub(super) fn from_rim(
             .into_iter()
             .flatten()
         {
-            let Some(floor) = neighbor["face"]
+            let Some(floor) = neighbor[crate::spec::targets::ADJACENT_FACE_FIELD]
                 .as_str()
                 .and_then(|s| s.strip_prefix("face-"))
                 .and_then(|v| v.parse::<usize>().ok())

@@ -102,3 +102,28 @@ fn shallow_ramp_reaches_a_blocked_station_from_a_checked_column() {
     assert!(from.z_chart_depth > 0.0 && from.xy() != end.xy());
     assert_eq!(cut.kind, MoveKind::Cut);
 }
+
+#[test]
+fn cutting_chord_that_grazes_an_island_is_skipped_before_entry() {
+    let mut level = level(0., -0.5, vec![rectangle([-6., 6.], [-6., 6.])]);
+    level.section.protected_polylines = vec![rectangle([-4., 0.], [-4., 0.])];
+    // The midpoint clears the corner by 0.9816 mm with a 1 mm cutter radius.
+    // Both end poses of this proposed cutting move clear the same island.
+    let a = [-0.143, 1.0027];
+    let b = [0.35383, 0.94911];
+    let geometry = crate::certification::TravelDomain::new(&level.section, level.tool_radius);
+    assert!(geometry.legal(a, a) && geometry.legal(b, b));
+    assert!(!geometry.protected_clear(a, b));
+    let proposed = Planned::from_path(
+        vec![
+            at(a, 1.0, MoveKind::Rapid),
+            at(a, level.depth, MoveKind::Link),
+            at(b, level.depth, MoveKind::Cut),
+        ],
+        vec![single_chord(2)],
+        vec![],
+    );
+    let certified = proposed.certify(&level, &mut stock(&level), 2.).unwrap();
+    assert!(certified.path.is_empty());
+    assert!(certified.pass_ends.is_empty());
+}

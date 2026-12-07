@@ -30,7 +30,7 @@ struct CachedPartRef<'a> {
     mesh: &'a Value,
 }
 
-pub(crate) fn load(workspace: &Path, sha: &str) -> Option<Part> {
+pub(crate) fn load(workspace: &Path, sha: &str, source: &[u8]) -> Option<Part> {
     let bytes = fs::read(workspace.join(DIRECTORY).join(format!("{sha}.json"))).ok()?;
     let CachedPart {
         build,
@@ -51,6 +51,9 @@ pub(crate) fn load(workspace: &Path, sha: &str) -> Option<Part> {
         return None;
     }
     Some(Part {
+        chamfer_surface: Some(chipwise_cam::ChamferSurface::new(std::sync::Arc::new(
+            source.to_vec(),
+        ))),
         sha256,
         bbox,
         analysis,

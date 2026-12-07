@@ -466,9 +466,9 @@ mod tests {
             .unwrap();
         let setup = json!({"rotation":[[1,0,0],[0,1,0],[0,0,1]], "origin_model":[0,0,0], "stock":part.bbox});
         let surface = SurfaceTargets::new(&part, &setup);
-        let templates = [json!({"kind":"roughing","floor_z":-500.})];
+        let templates = [json!({"kind":crate::spec::targets::ROUGHING,"floor_z":-500.})];
         let mut op = Operation {
-            kind: "roughing".into(),
+            kind: crate::spec::targets::ROUGHING.into(),
             targets: Some(OperationTargets {
                 chains,
                 ..Default::default()
@@ -531,7 +531,7 @@ mod tests {
         let params = serde_json::from_value(json!({"tool":"em10","stepover_mm":2.0})).unwrap();
         let id = job
             .add_operation(
-                "facing",
+                crate::spec::targets::FACING,
                 &setup,
                 OperationTargets {
                     chains,

@@ -395,7 +395,7 @@ fn extent(values: impl Iterator<Item = f64>) -> (f64, f64) {
 }
 
 pub(crate) fn chamfer_edge_notes(geometry: &Value, op: &Operation, outcome: &Value) -> Vec<Value> {
-    if op.kind != "edge_chamfer" || !op.enabled {
+    if op.kind != chipwise_cam::spec::targets::EDGE_CHAMFER || !op.enabled {
         return Vec::new();
     }
     let mut notes = BTreeSet::new();

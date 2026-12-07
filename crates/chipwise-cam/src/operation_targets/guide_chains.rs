@@ -62,7 +62,7 @@ pub(super) fn geometry(
                 // Reuse qualified section arcs and their material-side ordering
                 // when the guide covers the entire wall band.
                 if band.get("complete_profile").is_none() {
-                    band["profile"] =
+                    band[targets::WALL_PROFILE_FIELD] =
                         json!(profile::bulges(surface.part, chain, &points, &transform)?);
                 }
                 band.as_object_mut().unwrap().remove("complete_profile");
@@ -218,6 +218,9 @@ pub(super) fn capsule_rim(
         .flat_map(|f| f["faces"].as_array().into_iter().flatten())
         .filter_map(Value::as_u64)
         .collect();
+    let axis: [f64; 3] = serde_json::from_value(surface.setup["rotation"][2].clone())
+        .map_err(|_| "Missing slot setup axis.")?;
+    let mut sweeps = [0.0_f64; 2];
     let mut identified = false;
     let mut ids = Vec::new();
     for (i, owners) in incidence.iter().enumerate() {
@@ -235,13 +238,48 @@ pub(super) fn capsule_rim(
             continue;
         }
         let pts: Vec<_> = pts.iter().map(|p| Point2::new(p[0], p[1])).collect();
-        if pts.iter().copied().all(on_wall) && pts.windows(2).all(|w| on_wall((w[0] + w[1]) * 0.5))
-        {
-            ids.push(format!("edge-{i}"));
-            identified |= owners
-                .iter()
-                .any(|&owner| wall_ids.contains(&(owner as u64)));
+        if !pts.iter().copied().all(on_wall) {
+            continue;
         }
+        if let Some(circle) = surface.part.mesh["chamfer_edges"][i]
+            .get("circle")
+            .filter(|c| c.is_object())
+        {
+            // The display polyline can decimate a true semicircle to a handful
+            // of chords. Test its native center, axis and sweep, not chord midpoints.
+            let center = serde_json::from_value::<[f64; 3]>(circle["center"].clone())
+                .map_err(|_| "Invalid slot end arc center.")?;
+            let normal = serde_json::from_value::<[f64; 3]>(circle["axis"].clone())
+                .map_err(|_| "Invalid slot end arc axis.")?;
+            let [x, y, cz] = transform(center);
+            let Some(cap) = [a, b]
+                .iter()
+                .position(|c| c.distance(Point2::new(x, y)) <= 0.002)
+            else {
+                continue;
+            };
+            if (cz - z).abs() > 0.002
+                || axis
+                    .into_iter()
+                    .zip(normal)
+                    .map(|(x, y)| x * y)
+                    .sum::<f64>()
+                    .abs()
+                    < 0.999_999
+            {
+                continue;
+            }
+            sweeps[cap] += circle["sweep"]
+                .as_f64()
+                .ok_or("Invalid slot end arc sweep.")?
+                .abs();
+        } else if !pts.windows(2).all(|w| on_wall((w[0] + w[1]) * 0.5)) {
+            continue;
+        }
+        ids.push(format!("edge-{i}"));
+        identified |= owners
+            .iter()
+            .any(|&owner| wall_ids.contains(&(owner as u64)));
     }
     if !identified {
         return Err("No slot rim adjoins its recognized walls at the selected level.".into());
@@ -250,23 +288,13 @@ pub(super) fn capsule_rim(
     if !chain.closed {
         return Err("The slot mouth is not a complete closed STEP loop.".into());
     }
-    let points = surface
-        .part
-        .resolve_chain(&chain)?
-        .into_iter()
-        .map(&transform)
-        .collect::<Vec<_>>();
-    let area = points
-        .windows(2)
-        .map(|p| (p[0][0] - a.x) * (p[1][1] - a.y) - (p[0][1] - a.y) * (p[1][0] - a.x))
-        .sum::<f64>()
-        .abs()
-        * 0.5;
-    let distance = a.distance(b);
-    let expected = 2.0 * radius * distance + std::f64::consts::PI * radius * radius;
-    let perimeter = 2.0 * distance + std::f64::consts::TAU * radius;
-    if (area - expected).abs() > perimeter * tolerance {
-        return Err("The closed rim does not enclose the complete recognized slot.".into());
+    if sweeps
+        .iter()
+        .any(|sweep| (sweep - std::f64::consts::PI).abs() * radius > tolerance)
+    {
+        return Err(
+            "The STEP rim does not contain both complete round ends of the recognized slot.".into(),
+        );
     }
     Ok(chain)
 }
@@ -307,19 +335,19 @@ fn slot_matches(
                 .iter()
                 .all(|p| line.closest_point(xy(p)).distance(xy(p)) < 0.001);
     }
-    let owners = surface.part.mesh["edge_face_ids"].as_array();
-    let floors = slot
-        .get("target_faces")
-        .or_else(|| slot["replaces_slot_floor"].get("faces"))
-        .and_then(Value::as_array);
-    let floor_match = floors.into_iter().flatten().any(|f| {
-        let Some(owners) = owners else { return false };
-        let edges: Vec<_> = owners
-            .iter()
-            .enumerate()
-            .filter_map(|(i, fs)| fs.as_array()?.contains(f).then_some(i.to_string()))
-            .collect();
-        !edges.is_empty() && edges.len() == ids.len() && ids.iter().all(|id| edges.contains(id))
+    let floor_match = super::feature_chains::slot_floors(slot, surface).is_ok_and(|floors| {
+        floors.into_iter().any(|floor| {
+            surface.part.face_chains(floor as usize).is_ok_and(|rings| {
+                // Each selected guide must be one entire physical floor wire.
+                rings.iter().any(|rim| {
+                    rim.edges.len() == ids.len()
+                        && rim.edges.iter().all(|e| {
+                            ids.iter()
+                                .any(|id| e.strip_prefix("edge-") == Some(id.as_str()))
+                        })
+                })
+            })
+        })
     });
     floor_match
         || capsule_rim(slot, surface, z).is_ok_and(|rim| {
@@ -371,8 +399,9 @@ pub(super) fn wall_band(
             if z < floor - tol || z > top + tol {
                 continue;
             }
-            let verts: Vec<[f64; 3]> = serde_json::from_value(band["profile"].clone())
-                .map_err(|e| format!("Wall geometry: {e}"))?;
+            let verts: Vec<[f64; 3]> =
+                serde_json::from_value(band[targets::WALL_PROFILE_FIELD].clone())
+                    .map_err(|e| format!("Wall geometry: {e}"))?;
             let ring = Contour2::from_bulges(&verts, band["closed"] == true, 1e-6)
                 .map_err(|e| e.to_string())?;
             let xy = |p: &[f64; 3]| Point2::new(p[0], p[1]);
@@ -402,7 +431,7 @@ pub(super) fn wall_band(
             };
             let same = tangent.dot(dir) > 0.;
             let mut selected = band.clone();
-            selected["profile"] = json!(profile);
+            selected[targets::WALL_PROFILE_FIELD] = json!(profile);
             selected["closed"] = json!(closed);
             if !closed {
                 // Imported wall sections consistently keep material on their left.
@@ -431,8 +460,8 @@ pub(super) fn wall_band(
                 let direct = first.distance(a) <= tol && last.distance(b) <= tol;
                 let reverse = first.distance(b) <= tol && last.distance(a) <= tol;
                 if direct || reverse {
-                    selected["profile"] = if direct {
-                        band["profile"].clone()
+                    selected[targets::WALL_PROFILE_FIELD] = if direct {
+                        band[targets::WALL_PROFILE_FIELD].clone()
                     } else {
                         json!(ring.reversed().to_bulges())
                     };

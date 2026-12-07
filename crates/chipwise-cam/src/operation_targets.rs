@@ -346,11 +346,19 @@ fn resolve_geometry(
             FACING | FLAT_FINISH => {
                 let floors = feature_chains::area_faces(targets, surface, false)?
                     .ok_or("No planar machining face was selected.")?;
-                expanded_targets.chains = feature_chains::face_wires(surface, &floors)?;
+                let wires = feature_chains::face_wires(surface, &floors)?;
                 // Flat and facing templates identify actual floor faces. A pocket's
                 // recognition ID may name only its walls, even when its floor is valid.
                 expanded_targets.faces = floors;
                 expanded_targets.features.clear();
+                if kind == FLAT_FINISH {
+                    // A complete floor is a contact target at its own level.
+                    // Distinct floors may project over one another in setup XY.
+                    let mut result = geometry_without_chains(&expanded, templates, surface)?;
+                    result["resolved_chains"] = json!(wires);
+                    return Ok(result);
+                }
+                expanded_targets.chains = wires;
             }
             _ if surface_pick => {
                 if let Some(floors) = feature_chains::area_faces(targets, surface, true)? {
@@ -1097,7 +1105,7 @@ mod tests {
             .as_u64()
             .unwrap();
         let operation = Operation {
-            kind: "trace".into(),
+            kind: spec::targets::TRACE.into(),
             targets: Some(OperationTargets {
                 faces: vec![face],
                 ..Default::default()
@@ -1124,7 +1132,7 @@ mod tests {
         let setup = json!({});
         let surface = SurfaceTargets::new(&part, &setup);
         let template = json!({
-            "kind": "edge_chamfer",
+            "kind": spec::targets::EDGE_CHAMFER,
             "target_filter": "edgeSelection",
             "faces": [1, 2, 3],
             "edge_ids": ["10", "11", "12"],
@@ -1135,7 +1143,7 @@ mod tests {
             ]
         });
         let mut operation = Operation {
-            kind: "edge_chamfer".into(),
+            kind: spec::targets::EDGE_CHAMFER.into(),
             targets: Some(OperationTargets {
                 faces: vec![1],
                 ..OperationTargets::default()

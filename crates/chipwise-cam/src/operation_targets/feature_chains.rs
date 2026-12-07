@@ -102,7 +102,7 @@ pub(super) fn area_faces(
                         .into_iter()
                         .flatten()
                         .filter_map(|n| {
-                            n["face"]
+                            n[kinds::ADJACENT_FACE_FIELD]
                                 .as_str()?
                                 .strip_prefix("face-")?
                                 .parse::<u64>()
@@ -152,6 +152,68 @@ pub(super) fn area_faces(
     Ok(Some(ids.into_iter().collect()))
 }
 
+/// Some slot templates name their floor directly. Rounded slots can instead
+/// name only the recognized wall feature. Follow its wall adjacency to the
+/// qualified floor level, whose physical perimeter can include other walls
+/// (for example a bore that intersects a round end of the slot).
+pub(super) fn slot_floors(slot: &Value, surface: &SurfaceTargets<'_>) -> Result<Vec<u64>, String> {
+    if let Some(owners) = slot
+        .get("target_faces")
+        .or_else(|| slot["replaces_slot_floor"].get("faces"))
+    {
+        let ids = Vec::<u64>::deserialize(owners).map_err(|e| e.to_string())?;
+        if !ids.is_empty() {
+            return Ok(ids);
+        }
+    }
+    if slot["bottom"] != "blind" {
+        return Ok(vec![]);
+    }
+    let level = slot["floor_z"]
+        .as_f64()
+        .ok_or("Missing slot floor level.")?;
+    let transform = plan::setup_transform(surface.setup)?;
+    let feature_ids = slot["features"]
+        .as_array()
+        .ok_or("Missing slot feature identity.")?;
+    let mut floors = BTreeSet::new();
+    for feature in surface.part.analysis["features"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        if !feature_ids.contains(&feature["id"])
+            || !matches!(
+                feature["family"].as_str(),
+                Some("pockets" | "slots" | "closed_pockets" | "open_pockets" | "floored_slots")
+            )
+        {
+            continue;
+        }
+        let picks = OperationTargets {
+            features: vec![
+                feature["id"]
+                    .as_str()
+                    .ok_or("Invalid slot feature ID.")?
+                    .to_owned(),
+            ],
+            ..Default::default()
+        };
+        if let Some(ids) = area_faces(&picks, surface, true)? {
+            for id in ids {
+                let at = serde_json::from_value(
+                    surface.part.analysis["faces"][id as usize]["centroid"].clone(),
+                )
+                .map_err(|_| "Missing slot floor centroid.")?;
+                if (transform(at)[2] - level).abs() <= 0.025 {
+                    floors.insert(id);
+                }
+            }
+        }
+    }
+    Ok(floors.into_iter().collect())
+}
+
 /// Resolve floor-backed slots at the floor. A recognized capsule with no
 /// owning floor (including a through cut) supplies its actual level rim.
 pub(super) fn slot_chains(
@@ -174,15 +236,10 @@ pub(super) fn slot_chains(
         if slots.next().is_some() {
             return Err(format!("Feature {feature} has several possible slots."));
         }
-        if let Some(owners) = slot
-            .get("target_faces")
-            .or_else(|| slot["replaces_slot_floor"].get("faces"))
-        {
-            let floors = Vec::<u64>::deserialize(owners).map_err(|e| e.to_string())?;
-            if !floors.is_empty() {
-                paths.extend(face_wires(surface, &floors)?);
-                continue;
-            }
+        let floors = slot_floors(slot, surface)?;
+        if !floors.is_empty() {
+            paths.extend(face_wires(surface, &floors)?);
+            continue;
         }
         let level = |key: &str| {
             slot[key]
@@ -546,7 +603,8 @@ pub(super) fn chamfer_chains(
             } else {
                 let start: [f64; 2] = serde_json::from_value(path["start"].clone())
                     .map_err(|_| format!("Chamfer edge-{id} has no resolved start."))?;
-                let distance = |p: &[f64; 3]| (p[0] - start[0]).hypot(p[1] - start[1]);
+                let distance =
+                    |p: &[f64; 3]| chipwise_trig::hypot(p[0] - start[0], p[1] - start[1]);
                 chain.reversed = distance(points.last().unwrap()) < distance(&points[0]);
             }
             if let Some(previous) = edges.insert(id.to_owned(), chain.clone())
@@ -586,7 +644,7 @@ impl<'a> BoreSegment<'a> {
             {
                 continue;
             }
-            let diameter = template["thread"]["model_diameter"]
+            let diameter = template[kinds::BORE_THREAD_FIELD]["model_diameter"]
                 .as_f64()
                 .or_else(|| template["diameter"].as_f64());
             let top = template[if enlargement { "top_z" } else { "bore_top_z" }].as_f64();
@@ -619,7 +677,7 @@ impl<'a> BoreSegment<'a> {
     }
 
     fn on_rim(&self, point: [f64; 3], height: f64) -> bool {
-        let radius = (point[0] - self.center[0]).hypot(point[1] - self.center[1]);
+        let radius = chipwise_trig::hypot(point[0] - self.center[0], point[1] - self.center[1]);
         (point[2] - height).abs() <= MATCH_MM && (radius - self.diameter * 0.5).abs() <= MATCH_MM
     }
 
@@ -679,8 +737,8 @@ impl<'a> BoreSegment<'a> {
         };
         let c = transform(center);
         let tip = transform(std::array::from_fn(|i| center[i] + axis[i]));
-        (tip[0] - c[0]).hypot(tip[1] - c[1]) < 1e-6
-            && (c[0] - self.center[0]).hypot(c[1] - self.center[1]) <= MATCH_MM
+        chipwise_trig::hypot(tip[0] - c[0], tip[1] - c[1]) < 1e-6
+            && chipwise_trig::hypot(c[0] - self.center[0], c[1] - self.center[1]) <= MATCH_MM
             && (c[2] - z).abs() <= MATCH_MM
             && circle["sweep"].as_f64().is_some_and(|s| s.abs() > 1e-12)
     }
@@ -707,7 +765,7 @@ impl<'a> BoreSegment<'a> {
                 if !nominal
                     && !matches!(
                         strategy.native_kind,
-                        "holes" | "reaming" | "drilling" | "spot"
+                        kinds::HOLES | kinds::REAMING_KIND | kinds::DRILLING_KIND | kinds::SPOT
                     )
                 {
                     return Err("This enlargement has no recognized thread. Pick a threaded segment or supply its pilot diameter.".into());
@@ -1113,10 +1171,10 @@ mod tests {
         let upper = from_feature(kinds::COUNTERBORE_KIND);
         assert_eq!(upper["centers"].as_array().unwrap().len(), 1);
         assert_eq!(upper, from_rim(kinds::COUNTERBORE_KIND, &upper));
-        let inner = from_feature("drilling");
-        assert_eq!(inner, from_rim("drilling", &inner));
+        let inner = from_feature(kinds::DRILLING_KIND);
+        assert_eq!(inner, from_rim(kinds::DRILLING_KIND, &inner));
         assert_ne!(upper["resolved_chains"], inner["resolved_chains"]);
-        let stepped = from_rim("holes", &upper);
+        let stepped = from_rim(kinds::HOLES, &upper);
         assert_eq!(stepped["diameter"], 15.0);
         assert_eq!(stepped["bottom_z"], stage["floor_z"]);
         assert_eq!(stepped["top_z"], stage["top_z"]);
@@ -1125,7 +1183,7 @@ mod tests {
         assert_eq!(inner["top_z"], stage["top_z"]);
         assert!(inner["bottom_z"].as_f64().unwrap() < stepped["bottom_z"].as_f64().unwrap());
         let different_stages = resolve(
-            "holes",
+            kinds::HOLES,
             OperationTargets {
                 chains: chain_of(&upper)
                     .into_iter()
@@ -1140,13 +1198,13 @@ mod tests {
             features: vec!["holes:20".into()],
             ..Default::default()
         };
-        let arc_spot = resolve("spot", interrupted);
+        let arc_spot = resolve(kinds::SPOT, interrupted);
         let arcs = chain_of(&arc_spot);
         assert!(arcs.len() > 1 && arcs.iter().all(|c| !c.closed));
         assert_eq!(arc_spot["top_z"], -1.0);
         assert_eq!(arc_spot["depth_z"], -1.8);
         let spotted = resolve(
-            "spot",
+            kinds::SPOT,
             OperationTargets {
                 chains: vec![arcs[0].clone()],
                 ..Default::default()
@@ -1154,12 +1212,12 @@ mod tests {
         );
         assert_eq!(spotted["centers"], arc_spot["centers"]);
         assert_eq!(spotted["depth_z"], arc_spot["depth_z"]);
-        let pilot_spot = from_feature("spot");
+        let pilot_spot = from_feature(kinds::SPOT);
         assert_eq!(pilot_spot["top_z"], upper["top_z"]);
         assert_eq!(pilot_spot["depth_z"], -1.8);
 
         let arc_operation = Operation {
-            kind: "spot".into(),
+            kind: kinds::SPOT.into(),
             targets: Some(OperationTargets {
                 chains: arcs.clone(),
                 ..Default::default()
@@ -1185,6 +1243,7 @@ mod tests {
                 .contains("multiple cylindrical segments")
         );
         let mut noncircular = crate::Part {
+            chamfer_surface: None,
             sha256: part.sha256.clone(),
             bbox: part.bbox,
             analysis: part.analysis.clone(),
@@ -1224,6 +1283,7 @@ mod tests {
     #[test]
     fn open_pocket_floor_and_wall_guides_follow_their_distinct_step_edges() {
         let part = crate::Part {
+            chamfer_surface: None,
             sha256: String::new(),
             bbox: crate::Bounds {
                 min: [0., 0., 0.],
@@ -1241,7 +1301,7 @@ mod tests {
                 "edges":[[0,0,3,10,0,3],[10,0,3,10,10,3],[10,10,3,0,10,3],[0,10,3,0,0,3]],
                 "edge_vertices":[[0,1],[1,2],[2,3],[3,0]], "edge_face_ids":[[0,2],[0,3],[0,4],[0,1]],
                 "face_wires":[[[[0,true],[1,true],[2,true],[3,true]]]],
-                "face_adjacency":[[],[{"face":"face-0"}],[{"face":"face-0"}],[{"face":"face-0"}],[]]
+                "face_adjacency":[[],[{(kinds::ADJACENT_FACE_FIELD):"face-0"}],[{(kinds::ADJACENT_FACE_FIELD):"face-0"}],[{(kinds::ADJACENT_FACE_FIELD):"face-0"}],[]]
             }),
         };
         let setup = json!({"origin_model":[0,0,0],"rotation":[[1,0,0],[0,1,0],[0,0,1]]});
@@ -1263,9 +1323,9 @@ mod tests {
                 .collect::<BTreeSet<_>>(),
             BTreeSet::from(["edge-0", "edge-1", "edge-3"])
         );
-        let native_wall = json!({"kind":"wall_finish","wall_bands":[{
+        let native_wall = json!({"kind":kinds::WALL_FINISH,"wall_bands":[{
             "floor_z":3,"top_z":6,"closed":true,"side":"outside","faces":[1,2,3],
-            "profile":[[0,0,0],[10,0,0],[10,10,0],[0,10,0]]}]});
+            (kinds::WALL_PROFILE_FIELD):[[0,0,0],[10,0,0],[10,10,0],[0,10,0]]}]});
         let picks = OperationTargets {
             faces: vec![1, 3],
             ..Default::default()
@@ -1289,6 +1349,7 @@ mod tests {
     #[test]
     fn chamfer_feature_expands_to_its_qualified_directed_edges_independently() {
         let part = crate::Part {
+            chamfer_surface: None,
             sha256: String::new(),
             bbox: crate::Bounds {
                 min: [0.; 3],
@@ -1301,10 +1362,10 @@ mod tests {
         let setup = json!({"origin_model":[0,0,0],"rotation":[[1,0,0],[0,1,0],[0,0,1]]});
         let surface = SurfaceTargets::new(&part, &setup);
         let templates = vec![
-            json!({"kind":"edge_chamfer","top_z":0,"features":["rim","other"],"edge_ids":["0","1"],
+            json!({"kind":kinds::EDGE_CHAMFER,"top_z":0,"features":["rim","other"],"edge_ids":["0","1"],
             "chamfer_paths":[{"edge_id":"0","features":["rim"],"start":[5,0],"end":[0,0]},
                              {"edge_id":"1","features":["other"],"start":[5,0],"end":[5,5]}]}),
-            json!({"kind":"edge_chamfer","top_z":3,"features":["rim"],"edge_ids":["2"],
+            json!({"kind":kinds::EDGE_CHAMFER,"top_z":3,"features":["rim"],"edge_ids":["2"],
                 "chamfer_paths":[{"edge_id":"2","features":["rim"],"start":[1,0],"end":[1,0],
                     "arc":[[0,0],-std::f64::consts::TAU]}]}),
         ];

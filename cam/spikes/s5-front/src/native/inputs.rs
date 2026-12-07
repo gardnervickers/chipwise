@@ -436,7 +436,7 @@ impl<'a> Recipe<'a> {
     }
 }
 
-pub(super) fn polylines(region: &Region2) -> Result<Polylines, String> {
+fn polylines(region: &Region2) -> Result<Polylines, String> {
     region
         .components()
         .iter()

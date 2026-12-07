@@ -107,6 +107,7 @@ pub struct Chamfer {
     source_target: Target,
     generated: Mutex<Generated>,
     protect_sharp_caps: bool,
+    local_sweeps: bool,
     guide_edges: BTreeMap<String, (usize, bool)>,
 }
 
@@ -129,6 +130,7 @@ impl Chamfer {
             source_target,
             generated: Mutex::new(Generated::default()),
             protect_sharp_caps: false,
+            local_sweeps: false,
             guide_edges: BTreeMap::new(),
         }
     }
@@ -137,6 +139,13 @@ impl Chamfer {
     /// chain. Use this with a clearance scene carrying the pattern authorization.
     pub fn protect_sharp_caps(mut self) -> Self {
         self.protect_sharp_caps = true;
+        self
+    }
+
+    /// Limit each analytic segment's sweep extent when a longer chord could
+    /// not be certified against the narrow authorized bevel.
+    pub fn with_local_sweeps(mut self) -> Self {
+        self.local_sweeps = true;
         self
     }
 
@@ -335,6 +344,25 @@ impl Chamfer {
                         for segment in &mut segments {
                             *segment = segment.reversed();
                         }
+                    }
+                    if self.local_sweeps {
+                        // Subdivide the original line or circle without a chordal substitution.
+                        // A local swept enclosure fits the bevel more tightly on diagonal moves.
+                        let length: f64 = segments.iter().map(|s| s.length()).sum();
+                        let scale = width.max(length / 4096.).max(ctx.tolerance.total());
+                        segments = segments
+                            .iter()
+                            .flat_map(|&segment| {
+                                let count = (segment.length() / scale).ceil().max(1.) as usize;
+                                (0..count).map(move |i| {
+                                    edges::portion(
+                                        segment,
+                                        i as f64 / count as f64,
+                                        (i + 1) as f64 / count as f64,
+                                    )
+                                })
+                            })
+                            .collect();
                     }
                     passes.push(Pass::Chart {
                         info: PassInfo::cut(passes.len() as u32, depth),

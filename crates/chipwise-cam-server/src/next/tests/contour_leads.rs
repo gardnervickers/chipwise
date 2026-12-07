@@ -39,7 +39,7 @@ async fn manifold_outside_profile_uses_its_arc_leads() {
         .expect("default top outside profile");
     let id = contour["id"].as_str().unwrap().to_owned();
     assert_eq!(
-        crate::draft::native_param("outside_profile", "side"),
+        crate::draft::native_param(chipwise_cam::spec::targets::OUTSIDE_PROFILE, "side"),
         Some("side")
     );
     let edited = call(

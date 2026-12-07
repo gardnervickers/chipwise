@@ -133,7 +133,7 @@ fn stock_ready(
     occupied(cut_probe, placement.top - below_top)
 }
 
-fn portion(curve: Seg2, start: f64, end: f64) -> Seg2 {
+pub(super) fn portion(curve: Seg2, start: f64, end: f64) -> Seg2 {
     let from = if start == 0.0 {
         curve.from()
     } else {

@@ -61,7 +61,7 @@ impl GeometryChain {
             }
             let near = near.ok_or("The end of this guide has no resolved tangent.")?;
             let delta: [f64; 3] = std::array::from_fn(|i| end[i] - near[i]);
-            let norm = delta[0].hypot(delta[1]).hypot(delta[2]);
+            let norm = chipwise_trig::hypot(chipwise_trig::hypot(delta[0], delta[1]), delta[2]);
             if !norm.is_finite() || norm == 0.0 {
                 return Err("The end of this guide has no resolved tangent.".into());
             }
@@ -271,6 +271,7 @@ mod tests {
     #[test]
     fn picks_join_in_part_coordinates_and_require_one_topologically_closed_loop() {
         let part = Part {
+            chamfer_surface: None,
             sha256: String::new(),
             bbox: Bounds {
                 min: [0.; 3],
@@ -309,6 +310,7 @@ mod tests {
     #[test]
     fn open_closed_and_reversed_chain_picks_keep_topological_identity() {
         let part = Part {
+            chamfer_surface: None,
             sha256: String::new(),
             bbox: Bounds {
                 min: [0.; 3],
@@ -383,6 +385,7 @@ mod tests {
     #[test]
     fn face_wires_preserve_order_and_direction_and_refuse_incomplete_faces() {
         let part = Part {
+            chamfer_surface: None,
             sha256: String::new(),
             bbox: Bounds {
                 min: [0.; 3],

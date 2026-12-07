@@ -41,6 +41,8 @@
     "Choose one of in_process, reference_tool.",
     "Enter a spindle speed between 1 and 179769313486231570000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000 RPM.",
     "Enter a spindle speed between 100 and 20000 RPM.",
+    "Choose one of outside, inside, on.",
+    "Choose one of round, square, open.",
     "Choose a supported strategy.",
     "Enter a tab count up to 256.",
     "Choose one of auto, positions, pick, typed.",
@@ -1214,6 +1216,12 @@
       "finish": false,
       "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
     },
+    "side": {
+      "client": "side",
+      "unit": "",
+      "finish": false,
+      "errors": "41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41"
+    },
     "slopeMax": {
       "client": "slopeMax",
       "unit": "°",
@@ -1237,6 +1245,24 @@
       "unit": "",
       "finish": false,
       "errors": "0 37 37 37 37 37 37 0 0 0 0 0 37 37 37 37 37 37 37 0 37 37 37 37 37 37 0 0 0 0 0 37 37 37 37 37 37 37"
+    },
+    "slot_finish_end": {
+      "client": "slotFinishEnd",
+      "unit": "",
+      "finish": false,
+      "errors": "42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42"
+    },
+    "slot_start_end": {
+      "client": "slotStartEnd",
+      "unit": "",
+      "finish": false,
+      "errors": "42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42"
+    },
+    "slot_width_mm": {
+      "client": "slotWidth",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
     },
     "spindle_rpm": {
       "client": "rpm",
@@ -1332,7 +1358,7 @@
       "client": "strategy",
       "unit": "",
       "finish": false,
-      "errors": "41 41 41 41 0 0 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 0 0 41 41 41 41 41 41 41 41 41 41 41 41 41"
+      "errors": "43 43 43 43 0 0 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 0 0 43 43 43 43 43 43 43 43 43 43 43 43 43"
     },
     "surface_finish_ra": {
       "client": "ra",
@@ -1344,7 +1370,7 @@
       "client": "tabCount",
       "unit": "tabs",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 11 0 11 0 0 42 42 1 1 1 1 1 1 1 1 1 1 2 2 11 0 11 0 0 42 42 1 1 1 1"
+      "errors": "1 1 1 1 1 1 2 2 11 0 11 0 0 44 44 1 1 1 1 1 1 1 1 1 1 2 2 11 0 11 0 0 44 44 1 1 1 1"
     },
     "tabHeight": {
       "client": "tabHeight",
@@ -1356,13 +1382,13 @@
       "client": "tabPlacement",
       "unit": "",
       "finish": false,
-      "errors": "43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43"
+      "errors": "45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45"
     },
     "tabPositions": {
       "client": "tabPositions",
       "unit": "",
       "finish": false,
-      "errors": "44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44"
+      "errors": "46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46"
     },
     "tabWidth": {
       "client": "tabWidth",
@@ -1380,7 +1406,7 @@
       "client": "tapMode",
       "unit": "",
       "finish": false,
-      "errors": "45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45"
+      "errors": "47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47"
     },
     "tap_drill_mm": {
       "client": "tap_drill_mm",
@@ -1398,19 +1424,19 @@
       "client": "tapMode",
       "unit": "",
       "finish": false,
-      "errors": "45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45"
+      "errors": "47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47"
     },
     "threadDirection": {
       "client": "threadDirection",
       "unit": "",
       "finish": false,
-      "errors": "46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46"
+      "errors": "48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48"
     },
     "threadHand": {
       "client": "threadHand",
       "unit": "",
       "finish": false,
-      "errors": "47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47"
+      "errors": "49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49"
     },
     "threadMill": {
       "client": "threadMill",
@@ -1422,13 +1448,13 @@
       "client": "threadDirection",
       "unit": "",
       "finish": false,
-      "errors": "46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46"
+      "errors": "48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48"
     },
     "thread_hand": {
       "client": "threadHand",
       "unit": "",
       "finish": false,
-      "errors": "47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47"
+      "errors": "49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49"
     },
     "tipOffset": {
       "client": "tipOffset",
@@ -2285,6 +2311,10 @@
           null,
           "TTTTTT"
         ],
+        "side": [
+          null,
+          "TTTTTT"
+        ],
         "slopeMax": [
           null,
           "FFFFFF"
@@ -2300,6 +2330,18 @@
         "slope_to_deg": [
           null,
           "FFFFFF"
+        ],
+        "slot_finish_end": [
+          null,
+          "TTTTTT"
+        ],
+        "slot_start_end": [
+          null,
+          "TTTTTT"
+        ],
+        "slot_width_mm": [
+          null,
+          "TTTTTT"
         ],
         "spindle_rpm": [
           null,
@@ -3344,6 +3386,10 @@
           "spindle_rpm",
           "FFFFFF"
         ],
+        "side": [
+          "side",
+          "FFFFFF"
+        ],
         "spindle_rpm": [
           "spindle_rpm",
           "FFFFFF"
@@ -4318,6 +4364,10 @@
           "clearance_z_mm",
           "FFFFFF"
         ],
+        "containment": [
+          "containment",
+          "FFFFFF"
+        ],
         "cutDirection": [
           "cut_direction",
           "FFFFFF"
@@ -4624,6 +4674,18 @@
         ],
         "rpm": [
           "spindle_rpm",
+          "FFFFFF"
+        ],
+        "slot_finish_end": [
+          "slot_finish_end",
+          "FFFFFF"
+        ],
+        "slot_start_end": [
+          "slot_start_end",
+          "FFFFFF"
+        ],
+        "slot_width_mm": [
+          "slot_width_mm",
           "FFFFFF"
         ],
         "spindle_rpm": [
@@ -5441,6 +5503,10 @@
         ],
         "stickout_mm": [
           "stickout_mm",
+          "FFFFFF"
+        ],
+        "trace_depth_mm": [
+          "trace_depth_mm",
           "FFFFFF"
         ]
       }

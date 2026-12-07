@@ -6,6 +6,34 @@ use crate::spec::targets::{
 };
 use serde_json::{Value, json};
 
+impl crate::Part {
+    /// A native cylindrical floor can lack pickable display wires. Its triangle
+    /// boundary still defines the picked face when the user chose that entire
+    /// face. An edited chain needs the physical trims for its intersection.
+    pub(crate) fn wrapped_floor_chains(
+        &self,
+        face: usize,
+        whole_face: bool,
+    ) -> Result<Option<Vec<crate::GeometryChain>>, String> {
+        let Some(wires) = self.mesh.get("face_wires") else {
+            return Ok(None);
+        };
+        if whole_face
+            && wires.get(face).is_some_and(Value::is_null)
+            && self.analysis["faces"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|record| {
+                    record["id"].as_u64() == Some(face as u64) && record["kind"] == "cylinder"
+                })
+        {
+            return Ok(None);
+        }
+        self.face_chains(face).map(Some)
+    }
+}
+
 pub(super) fn geometry(
     kind: &str,
     targets: &OperationTargets,
@@ -25,9 +53,9 @@ pub(super) fn geometry(
     if targets.chains.is_empty() && kind == WRAPPED_POCKET && targets.edges.is_empty() {
         let faces = surface.faces(targets, rules)?;
         if let [face] = faces.as_slice()
-            && surface.part.mesh.get("face_wires").is_some()
+            && let Some(wires) = surface.part.wrapped_floor_chains(*face as usize, true)?
         {
-            helper = surface.part.face_chains(*face as usize)?;
+            helper = wires;
         }
     }
     let chains = if targets.chains.is_empty() {
@@ -220,9 +248,8 @@ mod tests {
             assert_eq!(scoped["part_chains"], trace["part_chains"]);
             assert_eq!(scoped["target_faces"], json!([face]));
         }
-        // A broken trim in a current STEP mesh must not silently expand the
-        // pick to the triangulated floor. Saved meshes without trim metadata
-        // keep the legacy single-face route.
+        // A native cylinder can have an unpickable trim. Its complete face
+        // remains usable, while edited scopes require a resolved trim.
         let pick = Operation {
             kind: WRAPPED_POCKET.into(),
             targets: Some(OperationTargets {
@@ -232,6 +259,12 @@ mod tests {
             ..Default::default()
         };
         part.mesh["face_wires"][face as usize] = Value::Null;
+        let native =
+            super::super::geometry(&pick, &[], &SurfaceTargets::new(&part, &setup)).unwrap();
+        assert_eq!(native["target_faces"], json!([face]));
+        assert!(native.get("part_chains").is_none());
+        assert!(part.wrapped_floor_chains(face as usize, false).is_err());
+        part.mesh["face_wires"][face as usize] = json!("corrupt");
         assert!(
             super::super::geometry(&pick, &[], &SurfaceTargets::new(&part, &setup))
                 .unwrap_err()

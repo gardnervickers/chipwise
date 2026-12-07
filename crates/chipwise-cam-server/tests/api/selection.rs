@@ -207,7 +207,10 @@ async fn linked_chains_follow_source_edits_and_survive_save_and_restore() {
     .await;
     let receiver_name = op_by_id(&current, receiver)["name"].as_str().unwrap();
     let message = linked["error"].as_str().unwrap();
-    assert!(message.contains(receiver_name) && message.contains("Detach"), "{linked}");
+    assert!(
+        message.contains(receiver_name) && message.contains("Detach"),
+        "{linked}"
+    );
     let detach = job
         .edit(
             "PATCH",

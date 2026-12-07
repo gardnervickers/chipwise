@@ -193,7 +193,7 @@ export class Inspector {
     const scroll = this.body.scrollTop;
     const open = [...this.body.querySelectorAll('details[open]')].map((d) => d.dataset.id);
     this.body.innerHTML = html;
-    for (const id of open) this.body.querySelector(`details[data-id="${id}"]`)?.setAttribute('open','');
+    for (const id of open) this.body.querySelector(`details[data-id="${CSS.escape(id)}"]`)?.setAttribute('open','');
     this.body.scrollTop = scroll;
     if (focused) this.body.querySelector(`[data-field="${focused}"]`)?.focus({preventScroll:true});
   }
@@ -262,7 +262,7 @@ export class Inspector {
     const lists = fields.filter((f) => f.editable && compound[widgetOf(f)]?.chips && !yields(f));
     const empty = needs ? `<span class="empty warn">No ${what} picked</span>` : `<span class="empty">${cuts || chains.length ? '' : 'Auto'}</span>`;
     let targets = `<div class="sec cuts pick${ctx.live ? '' : ' live'}" data-picklist=""><span class="label">Cuts</span><div class="chips">${cuts || empty}</div>${grow}</div>`;
-    targets += chainEditor(t?.chainKinds, t?.chainClosures, op.targets, ctx.chainDraft, op.resolvedTargets, t?.chainKinds?.length ? chainSources(job, op, t.chainKinds) : [], t?.chainExtensions);
+    targets += chainEditor(t?.chainKinds, t?.chainClosures, op.targets, ctx.chainDraft, op.resolvedTargets, t?.chainKinds?.length ? chainSources(job, op, t.chainKinds) : [], t?.chainExtensions, op.id);
     for (const f of lists) {
       const control = compound[widgetOf(f)];
       const chips = control.chips(f, stateOf(op.params?.[f.key]), {editable:true, geo:ctx.geo});
@@ -499,7 +499,7 @@ function cutChips(manifest, features, op, geo) {
 }
 
 // The server advertises exactly the chain forms an operation consumes.
-export function chainEditor(kinds, closures, targets, draft, resolvedTargets, sources = [], extensions = false) {
+export function chainEditor(kinds, closures, targets, draft, resolvedTargets, sources = [], extensions = false, opId = '') {
   const saved = chainsFor({targets, resolvedTargets});
   if (!kinds?.length && !saved.length) return '';
   const action = (cmd, label, extra = '') => '<button type="button" class="btn quiet" data-action="chain-' + cmd + '" ' + extra + '>' + h(label) + '</button>';
@@ -551,5 +551,15 @@ export function chainEditor(kinds, closures, targets, draft, resolvedTargets, so
     if (path && !kinds?.includes(path.closed ? 'closed' : 'open')) rows.push('<p class="note warn">'+h(path.closed ? 'This toolpath needs an open chain.' : 'Close the loop to use it with this toolpath.')+'</p>');
     rows.push('<div class="acts">'+action('apply', draft.index == null ? 'Add chain' : 'Save chain',valid ? '' : 'disabled')+action('cancel','Cancel')+'</div>');
   }
-  return '<section class="sec chain-editor"><span class="label">Edge chains</span><fieldset class="chain-controls"'+(draft?.saving ? ' disabled' : '')+'>'+rows.join('')+'</fieldset></section>';
+  const controls = '<fieldset class="chain-controls"'+(draft?.saving ? ' disabled' : '')+'>'+rows.join('')+'</fieldset>';
+  const fromFeature = saved.length && !link && !targets?.chains?.length && !targets?.edges?.length && hasChainSource(targets);
+  if (fromFeature) {
+    const loops = saved.filter(chain => chain.closed).length;
+    const open = saved.length - loops;
+    const counts = [loops && (loops === 1 ? '1 loop' : loops + ' loops'),
+      open && (open === 1 ? '1 open chain' : open + ' open chains')].filter(Boolean);
+    return '<details class="sec chain-editor" data-id="chains-'+h(opId)+'"'+(draft ? ' open' : '')+'>'+
+      '<summary>Edge chains · '+counts.join(', ')+'</summary>'+controls+'</details>';
+  }
+  return '<section class="sec chain-editor"><span class="label">Edge chains</span>'+controls+'</section>';
 }

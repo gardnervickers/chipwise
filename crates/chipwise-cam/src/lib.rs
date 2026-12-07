@@ -4,6 +4,8 @@ pub mod authoring;
 pub mod auto_index;
 mod catalogs;
 pub mod chain;
+mod chamfer_surface;
+pub use chamfer_surface::ChamferSurface;
 pub mod cutting;
 pub mod engine;
 pub use engine::spec;
@@ -64,6 +66,8 @@ use uuid::Uuid;
 mod plan_template_capture;
 
 pub struct Part {
+    /// Original geometry retained for lazy interior chamfer clearance.
+    pub chamfer_surface: Option<ChamferSurface>,
     pub sha256: String,
     pub bbox: Bounds,
     pub analysis: Value,
@@ -121,6 +125,7 @@ pub fn analyse_step(bytes: &[u8]) -> Result<Part, String> {
         .map_err(|error| format!("part bounds: {error}"))?;
     let bbox = Bounds { min, max }.validate("part")?;
     Ok(Part {
+        chamfer_surface: Some(ChamferSurface::new(loaded.bytes)),
         sha256,
         bbox,
         analysis,

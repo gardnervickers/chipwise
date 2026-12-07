@@ -263,10 +263,10 @@ impl NextPlanner for Planner {
                 let local = to_chart.apply_point(PointIn::new(note.at)).into_inner();
                 let xy = Point2::new(local.x, local.y);
                 let distance = |edge: &Edge| {
-                    edge.curve
-                        .closest_point(xy)
-                        .distance(xy)
-                        .hypot(edge.top - local.z)
+                    chipwise_trig::hypot(
+                        edge.curve.closest_point(xy).distance(xy),
+                        edge.top - local.z,
+                    )
                 };
                 if let Some(closest) = edges
                     .iter()
@@ -289,6 +289,23 @@ impl NextPlanner for Planner {
                 .with_guide_edges(guide_edges.clone())
         };
         let mut planned = run(&build(pattern_settings.clone()))?;
+        if crate::chamfer_surface::interior(input.part, input.geometry)
+            && planned
+                .chamfer_notes
+                .iter()
+                .any(|n| n.reason == SkipReason::Clearance)
+        {
+            match run(&build(pattern_settings.clone()).with_local_sweeps()) {
+                Err(error) if input.chain.inputs.cancellation.is_cancelled() => return Err(error),
+                Ok(refined)
+                    if refined.path.is_some()
+                        && (planned.path.is_none() || refined.chamfer_notes.is_empty()) =>
+                {
+                    planned = refined;
+                }
+                _ => {}
+            }
+        }
         // A pinned tip offset stays as authored; its skipped intervals are
         // reported. Only an automatic contact falls back to the tip.
         if tip_offset.is_none()
@@ -407,16 +424,21 @@ fn plan(
             (piece.split_before, piece.samples.first()),
             (piece.split_after, piece.samples.last()),
         ] {
-            if matches!(
-                reason,
-                Some(SplitReason::PoseCollision | SplitReason::SweepCollision)
-            ) && let Some(sample) = sample
-            {
+            let detail = match reason {
+                Some(SplitReason::PoseCollision) => {
+                    "Cut clearance could not be certified at this position."
+                }
+                Some(SplitReason::SweepCollision) => {
+                    "Cut clearance could not be certified along this move."
+                }
+                _ => continue,
+            };
+            if let Some(sample) = sample {
                 notes.push(SkipNote {
                     edge: String::new(),
                     at: sample.tip,
                     reason: SkipReason::Clearance,
-                    detail: None,
+                    detail: Some(detail.into()),
                 });
             }
         }

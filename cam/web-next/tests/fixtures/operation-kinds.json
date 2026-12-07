@@ -486,7 +486,17 @@
         ],
         "picksTargetFaces": true,
         "contourEdgeTargets": [],
-        "ownsFlatFaces": false
+        "ownsFlatFaces": false,
+        "chainKinds": [
+          "open",
+          "closed"
+        ],
+        "chainExtensions": false,
+        "chainClosures": [
+          "tangent",
+          "closest",
+          "parallel"
+        ]
       },
       "heights": {
         "heights": [
@@ -735,6 +745,7 @@
       "strategy",
       "cutDirection",
       "rampAngle",
+      "containment",
       "clearance",
       "heights"
     ],
@@ -984,6 +995,20 @@
           "family": "allowances"
         },
         {
+          "key": "containment",
+          "native": "containment",
+          "label": "Containment",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "Containment",
+          "choices": null,
+          "default": null,
+          "tier": "panel",
+          "editable": true,
+          "family": "finish-limits",
+          "widget": "containment"
+        },
+        {
           "key": "toolId",
           "native": "tool",
           "label": "Tool",
@@ -1085,7 +1110,17 @@
         "filters": [],
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
-        "ownsFlatFaces": false
+        "ownsFlatFaces": false,
+        "chainKinds": [
+          "open",
+          "closed"
+        ],
+        "chainExtensions": false,
+        "chainClosures": [
+          "tangent",
+          "closest",
+          "parallel"
+        ]
       },
       "heights": {
         "heights": [
@@ -1835,7 +1870,17 @@
         ],
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
-        "ownsFlatFaces": false
+        "ownsFlatFaces": false,
+        "chainKinds": [
+          "open",
+          "closed"
+        ],
+        "chainExtensions": false,
+        "chainClosures": [
+          "tangent",
+          "closest",
+          "parallel"
+        ]
       },
       "heights": {
         "heights": [
@@ -2554,7 +2599,17 @@
         ],
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
-        "ownsFlatFaces": false
+        "ownsFlatFaces": false,
+        "chainKinds": [
+          "open",
+          "closed"
+        ],
+        "chainExtensions": false,
+        "chainClosures": [
+          "tangent",
+          "closest",
+          "parallel"
+        ]
       },
       "heights": {
         "heights": [
@@ -3159,7 +3214,13 @@
         ],
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
-        "ownsFlatFaces": false
+        "ownsFlatFaces": false,
+        "chainKinds": [
+          "open",
+          "closed"
+        ],
+        "chainExtensions": false,
+        "chainClosures": []
       },
       "heights": {
         "heights": [
@@ -3863,7 +3924,17 @@
         ],
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
-        "ownsFlatFaces": false
+        "ownsFlatFaces": false,
+        "chainKinds": [
+          "open",
+          "closed"
+        ],
+        "chainExtensions": false,
+        "chainClosures": [
+          "tangent",
+          "closest",
+          "parallel"
+        ]
       },
       "heights": {
         "heights": [
@@ -4574,7 +4645,17 @@
         ],
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
-        "ownsFlatFaces": true
+        "ownsFlatFaces": true,
+        "chainKinds": [
+          "open",
+          "closed"
+        ],
+        "chainExtensions": false,
+        "chainClosures": [
+          "tangent",
+          "closest",
+          "parallel"
+        ]
       },
       "heights": {
         "heights": [
@@ -4815,6 +4896,7 @@
       "toolId",
       "plunge",
       "ramp",
+      "side",
       "stepdown",
       "stepover",
       "roughingStepdown",
@@ -5003,29 +5085,29 @@
         },
         {
           "key": "side",
-          "native": null,
-          "label": "Side",
+          "native": "side",
+          "label": "Cutter side",
           "unit": "",
           "type": "choice",
-          "valueKind": "Text",
+          "valueKind": "Choice",
           "choices": [
             {
               "value": "outside",
-              "label": "Outside"
+              "label": "Outside / right of open guide"
             },
             {
               "value": "inside",
-              "label": "Inside"
+              "label": "Inside / left of open guide"
             },
             {
               "value": "on",
-              "label": "On"
+              "label": "On the guide"
             }
           ],
-          "default": "outside",
+          "default": null,
           "tier": "essential",
-          "editable": false,
-          "family": "cut"
+          "editable": true,
+          "family": "geometry"
         },
         {
           "key": "cutDirection",
@@ -5634,7 +5716,13 @@
         "contourEdgeTargets": [
           "wall_finish"
         ],
-        "ownsFlatFaces": false
+        "ownsFlatFaces": false,
+        "chainKinds": [
+          "open",
+          "closed"
+        ],
+        "chainExtensions": true,
+        "chainClosures": []
       },
       "heights": {
         "heights": [
@@ -6314,7 +6402,13 @@
         "filters": [],
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
-        "ownsFlatFaces": false
+        "ownsFlatFaces": false,
+        "chainKinds": [
+          "open",
+          "closed"
+        ],
+        "chainExtensions": false,
+        "chainClosures": []
       },
       "heights": {
         "heights": [
@@ -7027,7 +7121,13 @@
         "filters": [],
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
-        "ownsFlatFaces": false
+        "ownsFlatFaces": false,
+        "chainKinds": [
+          "open",
+          "closed"
+        ],
+        "chainExtensions": false,
+        "chainClosures": []
       },
       "heights": {
         "heights": [
@@ -7649,7 +7749,13 @@
         "filters": [],
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
-        "ownsFlatFaces": false
+        "ownsFlatFaces": false,
+        "chainKinds": [
+          "open",
+          "closed"
+        ],
+        "chainExtensions": false,
+        "chainClosures": []
       },
       "heights": {
         "heights": [
@@ -8221,7 +8327,13 @@
         "filters": [],
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
-        "ownsFlatFaces": false
+        "ownsFlatFaces": false,
+        "chainKinds": [
+          "open",
+          "closed"
+        ],
+        "chainExtensions": false,
+        "chainClosures": []
       },
       "heights": {
         "heights": [
@@ -9049,7 +9161,13 @@
         "filters": [],
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
-        "ownsFlatFaces": false
+        "ownsFlatFaces": false,
+        "chainKinds": [
+          "open",
+          "closed"
+        ],
+        "chainExtensions": false,
+        "chainClosures": []
       },
       "heights": {
         "heights": [
@@ -9877,7 +9995,13 @@
         "filters": [],
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
-        "ownsFlatFaces": false
+        "ownsFlatFaces": false,
+        "chainKinds": [
+          "open",
+          "closed"
+        ],
+        "chainExtensions": false,
+        "chainClosures": []
       },
       "heights": {
         "heights": [
@@ -10571,7 +10695,13 @@
         "filters": [],
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
-        "ownsFlatFaces": false
+        "ownsFlatFaces": false,
+        "chainKinds": [
+          "open",
+          "closed"
+        ],
+        "chainExtensions": false,
+        "chainClosures": []
       },
       "heights": {
         "heights": [
@@ -11204,7 +11334,13 @@
         "filters": [],
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
-        "ownsFlatFaces": false
+        "ownsFlatFaces": false,
+        "chainKinds": [
+          "open",
+          "closed"
+        ],
+        "chainExtensions": false,
+        "chainClosures": []
       },
       "heights": {
         "heights": [
@@ -11493,6 +11629,9 @@
       "toolId",
       "plunge",
       "ramp",
+      "slotWidth",
+      "slotStartEnd",
+      "slotFinishEnd",
       "stepdown",
       "stepover",
       "leaveWalls",
@@ -11647,6 +11786,71 @@
           "tier": "standard",
           "editable": false,
           "family": "coolant"
+        },
+        {
+          "key": "slotWidth",
+          "native": "slot_width_mm",
+          "label": "Centerline slot width",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "geometry"
+        },
+        {
+          "key": "slotStartEnd",
+          "native": "slot_start_end",
+          "label": "Centerline start end shape",
+          "unit": "",
+          "type": "choice",
+          "valueKind": "Choice",
+          "choices": [
+            {
+              "value": "round",
+              "label": "Round (cap center)"
+            },
+            {
+              "value": "square",
+              "label": "Square wall"
+            },
+            {
+              "value": "open",
+              "label": "Open to stock"
+            }
+          ],
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "geometry"
+        },
+        {
+          "key": "slotFinishEnd",
+          "native": "slot_finish_end",
+          "label": "Centerline finish end shape",
+          "unit": "",
+          "type": "choice",
+          "valueKind": "Choice",
+          "choices": [
+            {
+              "value": "round",
+              "label": "Round (cap center)"
+            },
+            {
+              "value": "square",
+              "label": "Square wall"
+            },
+            {
+              "value": "open",
+              "label": "Open to stock"
+            }
+          ],
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "geometry"
         },
         {
           "key": "ramp",
@@ -11828,7 +12032,13 @@
         "filters": [],
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
-        "ownsFlatFaces": false
+        "ownsFlatFaces": false,
+        "chainKinds": [
+          "open",
+          "closed"
+        ],
+        "chainExtensions": false,
+        "chainClosures": []
       },
       "heights": {
         "heights": [
@@ -12415,7 +12625,13 @@
         "filters": [],
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
-        "ownsFlatFaces": false
+        "ownsFlatFaces": false,
+        "chainKinds": [
+          "open",
+          "closed"
+        ],
+        "chainExtensions": false,
+        "chainClosures": []
       },
       "heights": {
         "heights": [
@@ -13054,7 +13270,13 @@
         "filters": [],
         "picksTargetFaces": true,
         "contourEdgeTargets": [],
-        "ownsFlatFaces": false
+        "ownsFlatFaces": false,
+        "chainKinds": [
+          "open",
+          "closed"
+        ],
+        "chainExtensions": false,
+        "chainClosures": []
       },
       "heights": {
         "heights": [
@@ -13594,7 +13816,13 @@
         ],
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
-        "ownsFlatFaces": false
+        "ownsFlatFaces": false,
+        "chainKinds": [
+          "open",
+          "closed"
+        ],
+        "chainExtensions": false,
+        "chainClosures": []
       },
       "heights": {
         "heights": [
@@ -14398,7 +14626,17 @@
         ],
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
-        "ownsFlatFaces": false
+        "ownsFlatFaces": false,
+        "chainKinds": [
+          "open",
+          "closed"
+        ],
+        "chainExtensions": false,
+        "chainClosures": [
+          "tangent",
+          "closest",
+          "parallel"
+        ]
       },
       "heights": {
         "heights": [
@@ -15122,7 +15360,17 @@
         ],
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
-        "ownsFlatFaces": false
+        "ownsFlatFaces": false,
+        "chainKinds": [
+          "open",
+          "closed"
+        ],
+        "chainExtensions": false,
+        "chainClosures": [
+          "tangent",
+          "closest",
+          "parallel"
+        ]
       },
       "heights": {
         "heights": [
@@ -15841,7 +16089,17 @@
         ],
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
-        "ownsFlatFaces": false
+        "ownsFlatFaces": false,
+        "chainKinds": [
+          "open",
+          "closed"
+        ],
+        "chainExtensions": false,
+        "chainClosures": [
+          "tangent",
+          "closest",
+          "parallel"
+        ]
       },
       "heights": {
         "heights": [
@@ -16375,7 +16633,13 @@
         "filters": [],
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
-        "ownsFlatFaces": false
+        "ownsFlatFaces": false,
+        "chainKinds": [
+          "open",
+          "closed"
+        ],
+        "chainExtensions": true,
+        "chainClosures": []
       },
       "heights": {
         "heights": [
@@ -16831,7 +17095,12 @@
         "filters": [],
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
-        "ownsFlatFaces": false
+        "ownsFlatFaces": false,
+        "chainKinds": [
+          "closed"
+        ],
+        "chainExtensions": false,
+        "chainClosures": []
       },
       "heights": {
         "heights": [
@@ -17071,7 +17340,8 @@
       "toolId",
       "plunge",
       "stepdown",
-      "heights"
+      "heights",
+      "traceDepth"
     ],
     "schema": {
       "fields": [
@@ -17219,6 +17489,19 @@
           "family": "coolant"
         },
         {
+          "key": "traceDepth",
+          "native": "trace_depth_mm",
+          "label": "Depth",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": null,
+          "tier": "essential",
+          "editable": true,
+          "family": "heights"
+        },
+        {
           "key": "toolId",
           "native": "tool",
           "label": "Tool",
@@ -17274,7 +17557,13 @@
         "filters": [],
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
-        "ownsFlatFaces": false
+        "ownsFlatFaces": false,
+        "chainKinds": [
+          "open",
+          "closed"
+        ],
+        "chainExtensions": false,
+        "chainClosures": []
       },
       "heights": {
         "heights": [
@@ -17744,7 +18033,12 @@
         "filters": [],
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
-        "ownsFlatFaces": false
+        "ownsFlatFaces": false,
+        "chainKinds": [
+          "closed"
+        ],
+        "chainExtensions": false,
+        "chainClosures": []
       },
       "heights": {
         "heights": [
@@ -18186,7 +18480,12 @@
         "filters": [],
         "picksTargetFaces": false,
         "contourEdgeTargets": [],
-        "ownsFlatFaces": false
+        "ownsFlatFaces": false,
+        "chainKinds": [
+          "closed"
+        ],
+        "chainExtensions": false,
+        "chainClosures": []
       },
       "heights": {
         "heights": [
