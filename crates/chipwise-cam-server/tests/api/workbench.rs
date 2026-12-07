@@ -88,6 +88,16 @@ async fn feature_proposals_apply_as_one_undo_step() {
     assert!(ops(&planned).any(|op| op["id"] == added));
     assert_eq!(planned["settings"]["coolant"], "flood");
     assert_eq!(planned["history"]["undo"], "Apply changes");
+    // Replaying the proposal against the old revision is refused, so it
+    // cannot be added twice.
+    json_request(
+        "POST",
+        &job.path("/commands"),
+        json!({"commands": commands}),
+        Some(1),
+        StatusCode::CONFLICT,
+    )
+    .await;
 
     let undo = json_request(
         "POST",

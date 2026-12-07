@@ -920,6 +920,73 @@ mod tests {
         assert!(fix_issue(&snapshot(), "a").is_empty());
     }
 
+    /// A multi-tool hole process is one add command per step, in order, on
+    /// the picked hole. A plain hole is offered drilling and reaming, a
+    /// threaded one tapping, and a process the library has no tool for says
+    /// which tool is missing.
+    #[test]
+    fn hole_processes_follow_the_hole_and_the_tool_library() {
+        let manifest = super::super::manifest();
+        let recipes = manifest["recipes"].as_array().unwrap();
+        let ream = recipes
+            .iter()
+            .find(|recipe| recipe["id"] == "spot_drill_ream")
+            .unwrap();
+        let kinds: Vec<_> = ream["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|step| step["kind"].as_str().unwrap())
+            .collect();
+        assert_eq!(kinds, ["spot", "drill", "reaming"]);
+        let reamer = manifest["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|command| command["id"] == "machine_holes")
+            .unwrap()["methods"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|method| method["id"] == "ream")
+            .unwrap();
+        assert_eq!(reamer["cycles"][0]["value"], "G85");
+
+        // A Ø6 hole and a library with no reamer.
+        let feature = json!({"id": "holes:1", "kind": ream["featureKind"], "dia": 6.0});
+        let snapshot = json!({"setups": [], "toolLibrary": []});
+        let offered = |plan: Option<&Value>| -> std::collections::BTreeMap<String, Value> {
+            hole_recipes(&snapshot, plan, &feature, "top", manifest)
+                .into_iter()
+                .map(|recipe| (recipe["label"].as_str().unwrap().to_owned(), recipe))
+                .collect()
+        };
+        let plain = offered(None);
+        assert!(!plain.contains_key("Spot, drill, tap"), "{plain:?}");
+        let reamed = &plain["Spot, drill, ream"];
+        assert_eq!(reamed["available"], false);
+        assert_eq!(reamed["why"], "No Ø6 mm reamer in the tool library.");
+        let chosen = &plain["Spot, drill"];
+        assert_eq!(chosen["provider"], "recipe");
+        assert_eq!(chosen["available"], true, "{chosen}");
+        let targets = targets_for(manifest, &feature);
+        assert_eq!(
+            chosen["commands"],
+            json!([
+                {"action":"add", "body":{"kind":"spot", "setup":"top", "targets":targets}},
+                {"action":"add", "body":{"kind":"drill", "setup":"top", "targets":targets}},
+            ])
+        );
+
+        let threaded = json!({"setups": [{"operations": [
+            {"kind": "tap", "features": ["holes:1"]},
+        ]}]});
+        assert!(chipwise_cam::authoring::threads_kind("tap"));
+        let tapped = offered(Some(&threaded));
+        assert!(tapped.contains_key("Spot, drill, tap"), "{tapped:?}");
+        assert!(!tapped.contains_key("Spot, drill"), "{tapped:?}");
+    }
+
     /// Every reamer in the default library is offered its spot, drill and
     /// ream process on a plain hole of its size, with a library pilot drill
     /// that leaves it a reamable allowance (#78).

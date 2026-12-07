@@ -131,6 +131,115 @@ fn blind_drill_depth_measures_full_diameter_or_tip_without_a_breakthrough() {
     assert!((tip - point - 10.20).abs() < 0.005);
 }
 
+/// Stock 2..-30 around a part 0..-25, chart origin at the model origin.
+fn upright_setup() -> Value {
+    json!({
+        "origin_model": [0.0, 0.0, 0.0],
+        "rotation": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        "stock": {"min": [-50.0, -50.0, -30.0], "max": [50.0, 50.0, 2.0]},
+        "part_bounds": {"min": [-45.0, -45.0, -25.0], "max": [45.0, 45.0, 0.0]},
+    })
+}
+
+fn hole_heights(value: Value) -> Option<Resolved> {
+    let kind = crate::engine::spec::targets::HOLES;
+    let mut overrides = serde_json::Map::new();
+    overrides.insert(heights::KEY.into(), value);
+    heights::resolve_for(kind, &overrides, &upright_setup()).unwrap()
+}
+
+/// As in Fusion, a drill feeds from the feed height, its cycle's R, and
+/// moves to and between holes at the retract height. Without a feed height
+/// the retract height is the R plane (#90, #106).
+#[test]
+fn cycles_feed_from_the_feed_height_and_travel_at_the_retract_height() {
+    let levels = |value: Value, clearance| {
+        let read = CycleLevels::read(hole_heights(value).as_ref(), clearance);
+        (read.initial, read.r_plane, read.transfer_floor)
+    };
+    // Stock top is at 2.
+    let retract = json!({"from": "stockTop", "offset": 6});
+    assert_eq!(
+        levels(json!({"retract": retract}), Some(20.0)),
+        (Some(20.0), Some(RPlane::Level(8.0)), None)
+    );
+    // A feed height takes the R plane 6 - 1.5 mm down. The old R plane is
+    // where the cycles start, return, and travel between holes.
+    assert_eq!(
+        levels(
+            json!({"retract": retract, "feed": {"from": "stockTop", "offset": 1.5}}),
+            Some(20.0)
+        ),
+        (Some(8.0), Some(RPlane::Level(3.5)), Some(8.0))
+    );
+    // A disabled feed height is no feed height.
+    assert_eq!(
+        levels(
+            json!({"retract": retract, "feed": {"from": "disabled"}}),
+            None
+        ),
+        (None, Some(RPlane::Level(8.0)), None)
+    );
+    // A retract height above each hole's own top has no single plane to
+    // travel at: the cycles keep the planner's initial plane.
+    let above_each = json!({"from": "holeTop", "offset": 3});
+    assert_eq!(
+        levels(json!({"retract": above_each}), Some(20.0)),
+        (Some(20.0), Some(RPlane::AboveMouth(3.0)), None)
+    );
+    assert_eq!(
+        levels(
+            json!({"retract": above_each, "feed": {"from": "stockTop", "offset": 1.5}}),
+            Some(20.0)
+        ),
+        (Some(20.0), Some(RPlane::Level(3.5)), None)
+    );
+    let unset = CycleLevels::read(None, Some(20.0));
+    assert_eq!(
+        (unset.initial, unset.r_plane, unset.transfer_floor),
+        (Some(20.0), None, None)
+    );
+}
+
+#[test]
+fn a_drill_tip_through_the_bottom_adds_its_point_and_the_break_through() {
+    // A 6 mm, 118 degree drill through a 10 mm plate, 5 mm of stock below.
+    let point = 3.0 / 59_f64.to_radians().tan();
+    let tip = |heights: Value, exit_clear: Value| {
+        let mut group = json!({"diameter": 6.0, "top_z": 0.0, "bottom_z": -10.0,
+            "bottom": "through"});
+        group["exit_clear_mm"] = exit_clear;
+        let read = Dimensions::read(
+            &group,
+            &Operation::default(),
+            HoleKind::Drilling,
+            -30.,
+            Some(-10.),
+            6.,
+            Some(118_f64.to_radians()),
+            1.,
+            hole_heights(heights).as_ref(),
+        )?;
+        assert!(read.through);
+        Ok::<_, String>(read.tip_depth.unwrap())
+    };
+    let through = json!({"drillTipThroughBottom": true, "breakThroughDepth": 0.5});
+    let full = tip(through.clone(), Value::Null).unwrap();
+    assert!((full - (10.0 + point + 0.5)).abs() < 1e-9, "{full}");
+    // Without a break-through depth the operation's own breakthrough applies.
+    let default = tip(json!({"drillTipThroughBottom": true}), Value::Null).unwrap();
+    assert!((default - (10.0 + point + 1.0)).abs() < 1e-9, "{default}");
+    // Off: the tip stops at the exit.
+    let off = tip(json!({"drillTipThroughBottom": false}), Value::Null).unwrap();
+    assert_eq!(off, 10.0);
+    // 2 mm clear below the exit leaves 1.8 mm of room: not enough.
+    let refused = tip(through, json!(2.0)).unwrap_err();
+    assert!(
+        refused.starts_with("The drill tip needs") && refused.ends_with("only 1.800 mm is clear."),
+        "{refused}"
+    );
+}
+
 #[test]
 fn only_rigid_tapping_and_thread_milling_run_a_tap() {
     let thread_mill = crate::engine::spec::settings::TAP_MODE

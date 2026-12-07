@@ -285,6 +285,71 @@ mod tests {
         assert!(info["detail"].as_str().unwrap().contains("shallower entry"));
     }
 
+    /// A finishing entry refusal points at the depth limit. Nothing it
+    /// offers changes the job by itself.
+    #[test]
+    fn finishing_entry_refusal_keeps_the_witness_and_offers_no_patch() {
+        let at = json!({"frame":"setup","xyz":[12.5,-3.25,-8.0]});
+        for (detail, title) in [
+            ("", "No clear approach to the cut"),
+            (
+                "Incoming stock stands 4.00 mm above the entry.",
+                "Stock is in the way at the entry",
+            ),
+        ] {
+            let outcome = json!({"status":"refused","diagnostic":{
+                "code":"entry_blocked","stage":"Linking","at":at,"detail":detail}});
+            for kind in ["waterline", "parallel", "contour"] {
+                let info = refusal(&outcome, kind, &DiagnosticLabels::new(None, None));
+                assert_eq!(info["code"], "entry_blocked");
+                assert_eq!(info["stage"], "Linking");
+                assert_eq!(info["title"], title);
+                assert_eq!(info["at"], at);
+                assert_eq!(
+                    info["actions"],
+                    json!([{"label":"Change depth limit…","field":"floorZ"}])
+                );
+            }
+        }
+    }
+
+    /// The one-press fix is offered only when the planner proved that a
+    /// 2 mm line lead-in plans. Otherwise the lead that fails is named.
+    #[test]
+    fn wear_lead_refusal_offers_the_line_lead_in_only_when_it_was_proven() {
+        let lead_in = "Wear compensation needs a checked linear lead-in, at least as long as the maximum wear radius. Choose a line or an arc with a line.";
+        let lead_out = "Wear compensation needs a checked linear lead-out longer than twice the maximum wear radius. Choose a line or an arc with a line.";
+        let info = |detail: &str, proven: bool| {
+            let mut outcome = json!({"status":"refused","diagnostic":{
+                "code":"wear_lead","stage":"Linking","detail":detail}});
+            if proven {
+                outcome["diagnostic"]["linearLeadProven"] = json!(true);
+            }
+            refusal(&outcome, "contour", &DiagnosticLabels::new(None, None))
+        };
+        let proven = info(lead_in, true);
+        assert_eq!(proven["code"], "wear_lead");
+        assert_eq!(proven["title"], "Wear needs a straight lead-in");
+        assert_eq!(
+            proven["actions"],
+            json!([
+                {"label":"Use line, 2 mm","patch":{"params":{"leadInType":"line","leadInSize":2.0}}},
+                {"label":"Change compensation…","field":"compensation"},
+            ])
+        );
+        for (detail, title, field) in [
+            (lead_in, "Wear needs a straight lead-in", "leadInType"),
+            (lead_out, "Wear needs a straight lead-out", "leadOutType"),
+        ] {
+            let unproven = info(detail, false);
+            assert_eq!(unproven["title"], title);
+            let actions = unproven["actions"].as_array().unwrap();
+            assert_eq!(actions[0]["field"], field);
+            assert_eq!(actions[1]["field"], "compensation");
+            assert!(actions.iter().all(|action| action.get("patch").is_none()));
+        }
+    }
+
     #[test]
     fn adaptive_clearance_refusal_offers_cutter_and_floor_actions() {
         let at = json!({"frame":"setup","xyz":[48.19,19.82,-13.02]});

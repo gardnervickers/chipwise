@@ -815,6 +815,121 @@ fn unordered_suggestions_take_their_recognition_order_again() {
     );
 }
 
+/// One bulk cutting edit applies to every operation in its scope that has
+/// the value, names the ones it skipped, and changes nothing when any value
+/// it would write is invalid.
+#[test]
+fn bulk_cutting_edits_apply_by_tool_selection_and_material_or_not_at_all() {
+    let part = example_part();
+    let mut draft = Draft::new("plate.step", &part.sha256);
+    let milled = |id: &str, kind: &str, tool: &str| Operation {
+        id: id.into(),
+        name: id.into(),
+        kind: kind.into(),
+        calculated: Some(json!({"tool": tool})),
+        params: json!({
+            "rpm": {"value": 6000.0}, "feed": {"value": 1200.0}, "plunge": {"value": 300.0},
+        }),
+        readouts: json!({"surfaceSpeed": 240.0, "chipLoad": 0.05}),
+        ..Operation::default()
+    };
+    let mut bore = milled("bore", "holes", "em6");
+    bore.calculated = Some(json!({"tool": "em6", "operation_kind": "bore"}));
+    let mut drill = milled("drill", "holes", "dr6");
+    drill.calculated = Some(json!({"tool": "dr6", "operation_kind": "drill"}));
+    draft.engine.operations = vec![
+        milled("face", "facing", "em12"),
+        bore,
+        milled("profile", "outside_profile", "em6"),
+        drill,
+    ];
+    let material = draft.settings["material"].clone();
+    assert!(material.is_string());
+    let edited = |draft: &Draft, id: &str, key: &str| {
+        draft
+            .ops
+            .get(id)
+            .and_then(|edit| edit.params.get(key))
+            .and_then(Value::as_f64)
+    };
+    let bulk = |draft: &mut Draft, scope: Value, field: &str, value: f64| {
+        draft.edit(
+            "bulk_feeds",
+            None,
+            &json!({"scope": scope, "field": field, "value": value}),
+            None,
+            &part,
+        )
+    };
+
+    // By tool: both operations that cut with it, and no other.
+    let by_tool = bulk(&mut draft, json!({"tool": "em6"}), "feed", 600.).unwrap();
+    assert_eq!(by_tool["bulkEdit"]["applied"], json!(["bore", "profile"]));
+    assert_eq!(by_tool["bulkEdit"]["skipped"], json!([]));
+    assert_eq!(edited(&draft, "bore", "feed"), Some(600.));
+    assert_eq!(edited(&draft, "profile", "feed"), Some(600.));
+    assert_eq!(edited(&draft, "face", "feed"), None);
+    assert_eq!(edited(&draft, "drill", "feed"), None);
+
+    // By selection.
+    let selected = json!({"ops": ["face", "drill"]});
+    bulk(&mut draft, selected.clone(), "rpm", 4500.).unwrap();
+    assert_eq!(edited(&draft, "face", "rpm"), Some(4500.));
+    assert_eq!(edited(&draft, "drill", "rpm"), Some(4500.));
+    assert_eq!(edited(&draft, "bore", "rpm"), None);
+
+    // Surface speed scales the planned 6000 rpm at 240 m/min to 320 m/min.
+    bulk(&mut draft, json!({"ops": ["face"]}), "surfaceSpeed", 320.).unwrap();
+    assert_eq!(edited(&draft, "face", "rpm"), Some(8000.));
+
+    // Chip load scales the planned 1200 mm/min at 0.05 mm to 0.06 mm. A
+    // drill feeds per revolution, so it is skipped and named.
+    let chip = bulk(&mut draft, selected.clone(), "chipLoad", 0.06).unwrap();
+    assert_eq!(chip["bulkEdit"]["applied"], json!(["face"]));
+    assert_eq!(chip["bulkEdit"]["skipped"][0]["id"], "drill");
+    assert_eq!(edited(&draft, "face", "feed"), Some(1440.));
+    assert_eq!(edited(&draft, "drill", "feed"), None);
+
+    // By material: every operation's speeds and feeds to 90%.
+    let scaled = bulk(
+        &mut draft,
+        json!({"material": material}),
+        "scaleSpeeds",
+        90.,
+    )
+    .unwrap();
+    assert_eq!(
+        scaled["bulkEdit"]["applied"],
+        json!(["face", "bore", "profile", "drill"])
+    );
+    for id in ["face", "bore", "profile", "drill"] {
+        assert_eq!(edited(&draft, id, "rpm"), Some(5400.), "{id}");
+        assert_eq!(edited(&draft, id, "feed"), Some(1080.), "{id}");
+        assert_eq!(edited(&draft, id, "plunge"), Some(270.), "{id}");
+    }
+    let other = bulk(
+        &mut draft,
+        json!({"material": "unobtainium"}),
+        "scaleSpeeds",
+        90.,
+    );
+    assert_eq!(other.unwrap_err(), "Choose the job's current material.");
+
+    // One invalid value stops the whole edit.
+    let before = serde_json::to_value(&draft).unwrap();
+    let invalid = bulk(&mut draft, selected, "feed", 1_000_000.).unwrap_err();
+    assert!(invalid.contains("No operations were edited."), "{invalid}");
+    assert_eq!(serde_json::to_value(&draft).unwrap(), before);
+    let unknown = bulk(
+        &mut draft,
+        json!({"ops": ["face", "missing"]}),
+        "rpm",
+        5000.,
+    );
+    assert!(unknown.is_err());
+    assert_eq!(serde_json::to_value(&draft).unwrap(), before);
+}
+
 /// Switching one Bracket spot drill off replans only the operations whose
 /// stock questions get different answers, and the reused results leave the
 /// plan byte-identical to a plan made from scratch (#74).

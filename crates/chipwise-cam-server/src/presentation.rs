@@ -2376,6 +2376,65 @@ mod tests {
         assert!(view.get("planFaces").is_none());
     }
 
+    /// A suggestion the plan could not make is reported as switched off
+    /// until the user disables it themselves.
+    #[test]
+    fn an_operation_the_user_disables_is_not_reported_as_switched_off() {
+        let mut draft = Draft::new("part.step", "");
+        draft.engine.operations.push(Operation {
+            id: "floor".into(),
+            kind: "flat_finish".into(),
+            setup: "top".into(),
+            enabled: false,
+            ..Default::default()
+        });
+        let view = |draft: &Draft| {
+            operation_view(
+                draft,
+                &Value::Null,
+                &draft.engine.operations[0],
+                &Value::Null,
+                &json!({}),
+                &json!({"status":"refused","reason":"Finish floor (Pattern) — No pass reaches material."}),
+                1,
+                0.,
+                false,
+                &DiagnosticLabels::new(Some(draft), None),
+                &mut Vec::new(),
+            )
+        };
+        let suggested = view(&draft);
+        assert_eq!(suggested["enabled"], false);
+        assert!(
+            suggested["switchedOff"]
+                .as_str()
+                .is_some_and(|reason| reason.ends_with("No pass reaches material.")),
+            "{suggested}"
+        );
+        let part = Part {
+            chamfer_surface: None,
+            sha256: String::new(),
+            bbox: chipwise_cam::Bounds {
+                min: [0.; 3],
+                max: [1.; 3],
+            },
+            analysis: json!({}),
+            mesh: json!({}),
+        };
+        draft
+            .edit(
+                "edit",
+                Some("floor"),
+                &json!({"enabled": false}),
+                None,
+                &part,
+            )
+            .unwrap();
+        let disabled = view(&draft);
+        assert_eq!(disabled["enabled"], false);
+        assert!(disabled.get("switchedOff").is_none(), "{disabled}");
+    }
+
     #[test]
     fn rest_limits_preview_uses_resolved_contact_faces() {
         let draft = Draft::new("part.step", "");

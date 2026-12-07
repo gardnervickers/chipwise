@@ -2039,41 +2039,98 @@ mod tests {
         }
     }
 
+    /// Facing that stands still the first time it is planned, until the test
+    /// lets it go. A plan is then known to be running without a slow part.
+    struct HeldFacing {
+        started: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+        release: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
+    }
+
+    impl chipwise_cam::engine::NextPlanner for HeldFacing {
+        fn plan(
+            &self,
+            _: chipwise_cam::engine::NextPlanInput<'_>,
+            _: &chipwise_cam::engine::PlanChain<'_>,
+        ) -> Result<chipwise_cam::engine::PlannedOperation, chipwise_cam::engine::NextPlanError>
+        {
+            let held = self.started.lock().unwrap().take();
+            if let Some(started) = held {
+                started.send(()).unwrap();
+                let release = self.release.lock().unwrap().take().unwrap();
+                release.recv_timeout(Duration::from_secs(60)).unwrap();
+            }
+            Ok(Default::default())
+        }
+    }
+
+    /// A registry whose only strategy is [`HeldFacing`], when the first
+    /// facing plan started, and the handle that lets it finish.
+    fn held_facing() -> (
+        NextRegistry,
+        std::sync::mpsc::Receiver<()>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        let (started, running) = std::sync::mpsc::channel();
+        let (finish, release) = std::sync::mpsc::channel();
+        let mut registry = NextRegistry::default();
+        registry.register(
+            "facing",
+            HeldFacing {
+                started: Mutex::new(Some(started)),
+                release: Mutex::new(Some(release)),
+            },
+        );
+        (registry, running, finish)
+    }
+
+    /// Save one cube job per name in the workspace, as a server that has
+    /// since stopped would have left them.
+    fn saved_cubes<const N: usize>(workspace: &Path, names: [&str; N]) -> [String; N] {
+        let cube = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
+        let app = App::open(
+            Some(workspace.to_owned()),
+            Some(NextRegistry::default()),
+            None,
+        )
+        .unwrap();
+        names.map(|name| app.create(name, cube.to_vec()).unwrap().id.clone())
+    }
+
+    async fn running(started: std::sync::mpsc::Receiver<()>) {
+        tokio::task::spawn_blocking(move || started.recv_timeout(Duration::from_secs(60)))
+            .await
+            .unwrap()
+            .expect("the resumed job's plan started");
+    }
+
     /// A job being opened stops a resumed job's plan that is already
     /// running; the resumed job plans again once the opened one is done.
     #[tokio::test(flavor = "multi_thread")]
     async fn an_opened_job_takes_the_planner_from_a_running_resumed_plan() {
         let workspace = tempfile::tempdir().unwrap();
-        let bracket = include_bytes!("../../../cam/samples/bracket.step");
         let cube = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
-        let saved = {
-            let app = App::open(Some(workspace.path().to_owned()), None, None).unwrap();
-            app.create("bracket.step", bracket.to_vec())
-                .unwrap()
-                .id
-                .clone()
-        };
-        let app = App::open(Some(workspace.path().to_owned()), None, None).unwrap();
+        let [saved] = saved_cubes(workspace.path(), ["saved.step"]);
+        let (registry, started, finish) = held_facing();
+        let app = App::open(Some(workspace.path().to_owned()), Some(registry), None).unwrap();
         let resumed = app.find(&saved).unwrap();
-        let (past, mut live) = resumed.subscribe().unwrap();
-        let mut events = Vec::from(past);
-        while !events.iter().any(|event| event["op"].is_string()) {
-            events.push(live.recv().await.unwrap());
-        }
+        running(started).await;
+        let stopped = resumed.lock().unwrap().cancellation.clone();
         let opened = app.create("cube.step", cube.to_vec()).unwrap();
+        assert!(stopped.is_cancelled(), "the running plan was not stopped");
+        finish.send(()).unwrap();
         let planned = |job: &Arc<Session>| job.lock().unwrap().plan_revision.is_some();
-        let deadline = Instant::now() + Duration::from_secs(600);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while !planned(&opened) {
             assert!(!planned(&resumed), "the resumed plan kept the planner");
             assert!(Instant::now() < deadline, "the opened job never planned");
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
         while !planned(&resumed) {
             assert!(
                 Instant::now() < deadline,
                 "the resumed job never planned again"
             );
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
         assert!(resumed.lock().unwrap().error.is_none());
     }
@@ -2145,44 +2202,42 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn the_resumed_job_on_screen_plans_before_background_tabs_jobs() {
         let workspace = tempfile::tempdir().unwrap();
-        let bracket = include_bytes!("../../../cam/samples/bracket.step");
-        let cube = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
-        let (background, on_screen) = {
-            let app = App::open(Some(workspace.path().to_owned()), None, None).unwrap();
-            (
-                app.create("bracket.step", bracket.to_vec())
-                    .unwrap()
-                    .id
-                    .clone(),
-                app.create("cube.step", cube.to_vec()).unwrap().id.clone(),
-            )
-        };
-        let app = App::open(Some(workspace.path().to_owned()), None, None).unwrap();
+        let [background, on_screen] =
+            saved_cubes(workspace.path(), ["background.step", "on-screen.step"]);
+        let (registry, started, finish) = held_facing();
+        let app = App::open(Some(workspace.path().to_owned()), Some(registry), None).unwrap();
         let background = app.find(&background).unwrap();
-        let (past, mut live) = background.subscribe().unwrap();
-        let mut events = Vec::from(past);
-        while !events.iter().any(|event| event["op"].is_string()) {
-            events.push(live.recv().await.unwrap());
-        }
+        running(started).await;
+        let stopped = background.lock().unwrap().cancellation.clone();
         let on_screen = app.find(&on_screen).unwrap();
+        // Let it join the queue behind the running plan before it is shown.
         tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(!stopped.is_cancelled(), "a job nobody looks at took over");
         on_screen.view();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !stopped.is_cancelled() {
+            assert!(
+                Instant::now() < deadline,
+                "the running plan was not stopped"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        finish.send(()).unwrap();
         let planned = |job: &Arc<Session>| job.lock().unwrap().plan_revision.is_some();
-        let deadline = Instant::now() + Duration::from_secs(600);
         while !planned(&on_screen) {
             assert!(
                 !planned(&background),
                 "the background tab's job kept the planner"
             );
             assert!(Instant::now() < deadline, "the job on screen never planned");
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
         while !planned(&background) {
             assert!(
                 Instant::now() < deadline,
                 "the background job never planned"
             );
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
         assert!(background.lock().unwrap().error.is_none());
     }
