@@ -422,6 +422,30 @@ fn open_step_roughing_refuses_a_tool_that_cannot_reach_the_floor() {
     assert_eq!(program(&planned, "top").len(), 1, "only facing is planned");
 }
 
+// After facing, with the tool left to the planner, the open step is roughed
+// down to its floor at part Z6.
+#[test]
+fn open_step_is_roughed_with_a_tool_the_planner_chooses() {
+    let coupon = Coupon::open(PROFILE);
+    let planned = coupon.plan(vec![
+        suggested(&coupon.suggestion("top", "facing")),
+        picked("top", json!({"faces":[11]}), None),
+    ]);
+    let result = outcome(&planned, PICKED);
+    assert_eq!(result["status"], "planned", "{result}");
+    assert_eq!(program(&planned, "top").len(), 2);
+    let ends = cut_ends(&planned, PICKED);
+    let (deepest, _) = extent(&ends, |point| point.z);
+    let leave = allowance(&planned, PICKED, "bottom_allowance_mm");
+    assert!(
+        (deepest - 6. - leave).abs() < 0.01,
+        "deepest cut at Z{deepest}, floor allowance {leave}"
+    );
+    // The shelf runs along the +Y edge; nothing is cut on the far side.
+    let (nearest, _) = extent(&ends, |point| point.y);
+    assert!(nearest > 0., "cut at Y{nearest}");
+}
+
 // A through hole narrower than the tool is left, with the reason.
 #[test]
 fn bore_roughing_refuses_a_tool_wider_than_the_bore() {

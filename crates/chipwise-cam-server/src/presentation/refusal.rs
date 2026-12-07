@@ -297,4 +297,37 @@ mod tests {
         assert_eq!(info["actions"][0]["field"], "toolId");
         assert_eq!(info["actions"][1]["field"], "targets");
     }
+
+    // A drill that would break through into the vise is refused with the
+    // gap that clears it and the tip height that stops short of it.
+    #[test]
+    fn breakthrough_refusal_offers_parallels_or_a_depth_limit() {
+        let labels = DiagnosticLabels::new(None, None);
+        let raise = json!({"diagnostic":{
+            "code":"breakthrough_fixture", "stage":"Clearance",
+            "raiseMm":2.7038, "depthLimitZ":-26.5,
+        }});
+        let info = refusal(&raise, "drill", &labels);
+        assert_eq!(info["code"], "breakthrough_fixture");
+        assert_eq!(info["title"], "Fixture blocks drill breakthrough");
+        assert_eq!(
+            info["actions"],
+            json!([
+                {"label":"Raise on parallels by 2.71 mm…", "field":"underStockClearance"},
+                {"label":"Limit drill tip to Z -26.50 mm", "patch":{"params":{"depthZ":-26.5}}},
+            ])
+        );
+        assert!(
+            info["detail"]
+                .as_str()
+                .unwrap()
+                .ends_with("Limiting depth can leave the hole incomplete.")
+        );
+
+        // An authored fixture in the way cannot be cleared by raising the stock.
+        let fixture = json!({"diagnostic":{"code":"breakthrough_fixture","depthLimitZ":-26.5}});
+        let info = refusal(&fixture, "drill", &labels);
+        assert_eq!(info["actions"][0]["field"], "fixtures");
+        assert_eq!(info["actions"][1]["patch"]["params"]["depthZ"], -26.5);
+    }
 }
