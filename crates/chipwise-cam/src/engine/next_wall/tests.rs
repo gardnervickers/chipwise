@@ -278,6 +278,7 @@ fn wall_finish_default_sample_operations_on_precleared_stock() {
                             cancellation: &cancellation,
                         },
                         stock,
+                        &engine::stock_reads::Reads::new(),
                     )
                 };
                 let start = Instant::now();

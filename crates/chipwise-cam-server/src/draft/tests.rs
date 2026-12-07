@@ -813,3 +813,59 @@ fn unordered_suggestions_take_their_recognition_order_again() {
         ]
     );
 }
+
+/// Switching one Bracket spot drill off replans only the operations whose
+/// stock questions get different answers, and the reused results leave the
+/// plan byte-identical to a plan made from scratch (#74).
+#[test]
+fn switching_a_spot_drill_off_replans_only_what_reads_its_holes() {
+    let part =
+        chipwise_cam::analyse_step(include_bytes!("../../../../cam/samples/bracket.step")).unwrap();
+    let registry = crate::sessions::application_registry();
+    let mut draft = Draft::new("bracket.step", &part.sha256);
+    let mut planner = chipwise_cam::Planner::default();
+    let plan = |planner: &mut chipwise_cam::Planner, draft: &Draft| {
+        let job = crate::prepare_job(&part, "bracket.step", draft.prepare(&part).unwrap()).unwrap();
+        planner
+            .plan_with_stock_checks(&part, job, registry)
+            .unwrap()
+    };
+    let planned = plan(&mut planner, &draft);
+    draft.reconcile(&planned);
+    let spot = draft
+        .engine
+        .operations
+        .iter()
+        .find(|op| op.enabled && op.name.starts_with("Spot drill"))
+        .unwrap()
+        .id
+        .clone();
+    for enabled in [false, true] {
+        draft
+            .edit_op(Some(&part), &spot, &json!({"enabled":enabled}))
+            .unwrap();
+        let edited = plan(&mut planner, &draft);
+        let replanned: Vec<_> = edited
+            .operation_outcomes
+            .iter()
+            .filter(|outcome| {
+                outcome.planning.is_some_and(|planning| {
+                    planning.source == chipwise_cam::OperationPlanningSource::Planned
+                })
+            })
+            .map(|outcome| outcome["name"].to_string())
+            .collect();
+        let fresh = plan(&mut chipwise_cam::Planner::default(), &draft);
+        assert!(
+            serde_json::to_vec(&edited).unwrap() == serde_json::to_vec(&fresh).unwrap(),
+            "enabled {enabled}: reused results changed the plan"
+        );
+        // Off: its own drill and thread, and the seven operations that read
+        // stock through live views or trial commits (slots, floor rest,
+        // counterbore, 20 mm bore, outside profile, bottom facing). Back on:
+        // every result is still cached. Before #74 switching it off replanned 20.
+        let bound = if enabled { 0 } else { 9 };
+        assert!(replanned.len() <= bound, "enabled {enabled}: {replanned:?}");
+        draft.reconcile(&edited);
+    }
+}
