@@ -84,11 +84,17 @@ across CPU architectures is #120 and is not claimed here.
 
 ### Correctness
 
-- **C1. Sound certificates.** `probe(R, t) = Clear` implies no point of `R`
-  shrunk by `t` satisfies `contains`. `Unknown` is never treated as `Clear` by
-  a consumer. This is today's rule ("could not prove clear is not clear"),
-  stated against the model's own membership test so it can be checked on any
-  model.
+- **C1. Sound certificates.** `probe(R, t) = Clear` implies no point
+  deeper inside `R` than `t` plus the model's sampling error satisfies
+  `contains`. `Unknown` is never treated as `Clear` by a consumer. This is
+  today's rule ("could not prove clear is not clear"), stated against the
+  model's own membership test so it can be checked on any model.
+
+  The sampling error is part of the statement because the dexel cutter audit
+  decides on ray centre lines, and material can sit between them. The
+  conformance suite found the limiting case: a cutter thinner than the
+  sampling error can be proved clear inside solid stock, because no centre
+  line crosses it (#141).
 - **C2. Conservative commit.** The successor never contains a point the
   predecessor did not (cutting never adds material). The successor still
   contains every point of the predecessor farther than `h` plus the commit

@@ -1,7 +1,8 @@
 //! Lower canonical part-frame motion and append it to an immutable stock state.
 use crate::{
-    AnalyticStock, Cache, EngagementDensity, EngagementSample, EngagementSeries, Model, Occupancy,
-    Result, StockBlank, StockError, checked_occupancy, native_point_batches, nonnegative, positive,
+    AnalyticStock, EngagementDensity, EngagementSample, EngagementSeries, Occupancy, Result,
+    SharedStock, StockBlank, StockCache, StockError, StockModel, checked_occupancy,
+    native_point_batches, nonnegative, positive,
 };
 use chipwise_cutter::{Assembly, BandSurface, ComponentKind, CutterShape, SegmentRole};
 use chipwise_dexel::{
@@ -109,7 +110,7 @@ pub struct StockContact {
 #[derive(Clone)]
 pub struct DexelStock {
     state: Arc<State>,
-    cache: Arc<Cache>,
+    cache: Arc<StockCache>,
     history: Option<Arc<History>>,
     time: f64,
     spindle: Option<f64>,
@@ -335,9 +336,9 @@ impl DexelStock {
     /// Returns `None` if the views belong to different immutable snapshots.
     pub fn with_clearance_cache_from(&self, other: &Self) -> Option<Self> {
         Arc::ptr_eq(&self.state, &other.state).then(|| Self {
-            cache: Arc::new(Cache {
+            cache: Arc::new(StockCache {
                 clearance: other.cache.clearance.clone(),
-                ..Cache::default()
+                ..StockCache::default()
             }),
             ..self.clone()
         })
@@ -648,7 +649,7 @@ impl DexelStock {
     }
 }
 
-impl Model for DexelStock {
+impl StockModel for DexelStock {
     fn audit_flat_cutter(&self, motion: crate::FlatCutterSweep) -> crate::CutterColumnAudit {
         self.state.sim.audit_flat_cutter(motion)
     }
@@ -757,20 +758,20 @@ impl Model for DexelStock {
         lower
     }
 
-    fn cache(&self) -> &Cache {
-        &self.cache
+    fn cache(&self) -> Option<&StockCache> {
+        Some(&self.cache)
     }
 
-    fn owned_occupancy(&self) -> Arc<dyn crate::clearance::Occupied> {
+    fn shared(&self) -> Option<SharedStock> {
         // Clearance only queries the final material. Keep the state but no
         // back-reference to the cache that owns a prepared scene.
-        Arc::new(Self {
+        Some(SharedStock::new(Self {
             state: self.state.clone(),
             cache: Arc::default(),
             history: None,
             time: self.time,
             spindle: self.spindle,
-        })
+        }))
     }
 
     fn mesh(&self) -> Result<Option<chipwise_geom::TriMesh>> {
@@ -831,9 +832,73 @@ fn shape(blank: StockBlank) -> StockShape {
 
 pub(crate) struct Motion {
     pub pose: PoseMove,
+    pub ends: [Pose; 2],
     pub kind: MoveKind,
     pub span: usize,
     pub item: usize,
+}
+
+/// One timed straight move of a lowered toolpath. The tip moves on a line
+/// and the axis follows the shortest arc between its ends.
+#[derive(Clone, Copy, Debug)]
+pub struct LoweredMove {
+    pub from: Pose,
+    pub to: Pose,
+    pub kind: MoveKind,
+    /// The source span of the toolpath, and the item within it.
+    pub span: usize,
+    pub item: usize,
+    /// False for a withdrawal that retraces a move already swept.
+    pub sweeps: bool,
+    /// Start and end on the stock's clock, in seconds.
+    pub time_s: [f64; 2],
+}
+
+/// A toolpath as the stock replays it.
+#[derive(Clone, Debug)]
+pub struct Lowered {
+    pub moves: Vec<LoweredMove>,
+    /// The clock after the last move and any dwell.
+    pub end_s: f64,
+    /// The spindle speed in force at the end.
+    pub spindle_rpm: Option<f64>,
+    /// The largest chord error spent on arcs and splines, in millimetres.
+    pub chord_bound_mm: f64,
+}
+
+/// Validate a toolpath and lower it to timed straight moves, as
+/// [crate::DexelStock] does before it sweeps them. A model's
+/// [crate::StockModel::commit] starts here.
+///
+/// `start_s` and `spindle_rpm` carry the clock and spindle state from the
+/// snapshot being cut. `axis_lever` is the tool's reach, used to bound the
+/// motion of a changing axis.
+pub fn lowered(
+    path: &Toolpath,
+    options: CommitOptions,
+    start_s: f64,
+    spindle_rpm: Option<f64>,
+    axis_lever: f64,
+) -> Result<Lowered> {
+    let replay = lower(path, options, start_s, spindle_rpm, 0, axis_lever)?;
+    Ok(Lowered {
+        moves: replay
+            .moves
+            .iter()
+            .map(|motion| LoweredMove {
+                from: motion.ends[0],
+                to: motion.ends[1],
+                kind: motion.kind,
+                span: motion.span,
+                item: motion.item,
+                sweeps: motion.pose.tool.is_some(),
+                time_s: [motion.pose.t0, motion.pose.t1],
+            })
+            .collect(),
+        end_s: replay.time,
+        spindle_rpm: replay.spindle,
+        chord_bound_mm: replay.chord_bound,
+    })
 }
 
 struct Replay {
@@ -1084,6 +1149,7 @@ impl Lowering {
             axis: pose.axis.get().to_array(),
         };
         replay.moves.push(Motion {
+            ends: [from, to],
             kind,
             span: self.span,
             item: self.item,
@@ -1266,7 +1332,7 @@ fn shoulder_bounds(movement: &PoseMove, height: f64, radius: f64) -> Aabb3 {
 
 #[cfg(test)]
 mod tests {
-    use super::{CommitOptions, DexelStock, EngagementDensity, Model, StockBlank};
+    use super::{CommitOptions, DexelStock, EngagementDensity, StockBlank, StockModel};
     use crate::fixtures::*;
     use chipwise_geom::{Point3, Unit3};
     use rayon::ThreadPoolBuilder;
