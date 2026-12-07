@@ -150,7 +150,8 @@ impl NextPlanner for Planner {
             // which may need to cross the whole blank.
             let stock = crate::Bounds::deserialize(&input.operation_setup["stock"])
                 .map_err(|error| invalid(format!("Facing stock bounds: {error}")))?;
-            let span = (stock.max[0] - stock.min[0]).hypot(stock.max[1] - stock.min[1]);
+            let span =
+                chipwise_trig::hypot(stock.max[0] - stock.min[0], stock.max[1] - stock.min[1]);
             links.entry.push(EntryStyle::FromOutsideStock {
                 max_distance: span + diameter,
             });
