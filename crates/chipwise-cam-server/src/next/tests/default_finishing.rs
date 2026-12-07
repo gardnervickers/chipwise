@@ -170,7 +170,6 @@ async fn bracket_smoke_s1_open_pocket_finish_and_flip_after_reduced_allowance() 
 }
 
 #[test]
-#[ignore = "Adaptive Wavefront leaves stock that switches off manifold's Z-7 floor and three wall finishes"]
 fn default_finishing_after_roughing() {
     const SPACING_MM: f64 = 0.25;
     let mut failures = Vec::new();
