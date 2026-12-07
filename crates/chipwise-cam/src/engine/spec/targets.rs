@@ -373,7 +373,7 @@ pub const ROTARY_FINISH: &str = "rotary_finish";
 pub const ROTARY_ROUGH: &str = "rotary_rough";
 pub const WRAPPED_TRACE: &str = "wrapped_trace";
 pub(crate) const WATERLINE_FINISH: &str = "waterline_finish";
-pub(crate) const STEEP_SHALLOW_FINISH: &str = "steep_shallow_finish";
+pub const STEEP_SHALLOW_FINISH: &str = "steep_shallow_finish";
 
 /// Keys on geometry records used during target resolution.
 pub(crate) const ADJACENT_FACE_FIELD: &str = "face";

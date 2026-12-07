@@ -1521,7 +1521,7 @@ mod tests {
     #[test]
     fn production_registry_preserves_kind_order_and_planner_families() {
         let registry = NextRegistry::production();
-        assert_eq!(registry.planners.len(), 27);
+        assert_eq!(registry.planners.len(), 28);
         let former_registry = [
             ("bore", type_name::<holes::Planner>()),
             ("counterbore", type_name::<holes::Planner>()),
@@ -1549,6 +1549,10 @@ mod tests {
             ("slot", type_name::<next_slot::Planner>()),
             ("spot", type_name::<holes::Planner>()),
             ("spot_drill", type_name::<holes::Planner>()),
+            (
+                "steep_shallow_finish",
+                type_name::<next_surface::FinishingPlanner>(),
+            ),
             ("swarf_finish", type_name::<next_swarf::Planner>()),
             ("tap", type_name::<holes::Planner>()),
             ("tapping", type_name::<holes::Planner>()),
@@ -1592,7 +1596,7 @@ mod tests {
 
     #[test]
     fn native_and_ui_kinds_are_unique() {
-        assert_eq!(specs().len(), 27);
+        assert_eq!(specs().len(), 28);
         let mut native = BTreeSet::new();
         let mut ui = BTreeSet::new();
         for strategy in specs() {

@@ -220,6 +220,17 @@ const TABLE: &[(&str, PickerInfo)] = &[
         ),
     ),
     (
+        "steepShallow",
+        info(
+            Stage::SurfaceFinishing,
+            "level-rings",
+            "Levels on the steep walls, then rows on the shallow surfaces, in one toolpath.",
+            "Surfaces that are partly steep and partly shallow",
+            None,
+            "3d finish steep shallow combined",
+        ),
+    ),
+    (
         "scallop",
         info(
             Stage::SurfaceFinishing,

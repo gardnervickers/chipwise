@@ -1,0 +1,143 @@
+//! Surface finishes on authored faces: the target silhouette builds where
+//! faces overlap in projection (#55, #103), and Steep and shallow splits its
+//! faces at the crossover slope.
+
+use chipwise_cam::{Job, OperationTargets, Planned, Planner, analyse_step, engine::NextRegistry};
+use serde_json::json;
+
+/// Faces with any facet at least 6° up from upright, as a picker would
+/// gather "everything that faces up".
+fn upward_faces(part: &chipwise_cam::Part) -> Vec<u64> {
+    let positions: Vec<f64> = serde_json::from_value(part.mesh["positions"].clone()).unwrap();
+    let indices: Vec<usize> = serde_json::from_value(part.mesh["indices"].clone()).unwrap();
+    let point = |i: usize| [positions[3 * i], positions[3 * i + 1], positions[3 * i + 2]];
+    let mut faces = Vec::new();
+    for (face, range) in part.mesh["faces"].as_array().unwrap().iter().enumerate() {
+        let first = range[0].as_u64().unwrap() as usize;
+        let count = range[1].as_u64().unwrap() as usize;
+        let up = (first..first + count).any(|t| {
+            let [a, b, c] = [0, 1, 2].map(|k| point(indices[3 * t + k]));
+            let u = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let v = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
+            let n = [
+                u[1] * v[2] - u[2] * v[1],
+                u[2] * v[0] - u[0] * v[2],
+                u[0] * v[1] - u[1] * v[0],
+            ];
+            let length = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+            length > 0.0 && n[2] / length >= 6f64.to_radians().sin()
+        });
+        if up {
+            faces.push(face as u64);
+        }
+    }
+    faces
+}
+
+#[test]
+fn a_parallel_finish_over_every_upward_bracket_face_builds_its_silhouette() {
+    let part = analyse_step(include_bytes!("../../../cam/samples/bracket.step")).unwrap();
+    let mut job = Planner::default()
+        .plan_preview(&part, Job::default())
+        .unwrap()
+        .job;
+    for operation in &mut job.operations {
+        operation.enabled = false;
+    }
+    let faces = upward_faces(&part);
+    assert!(faces.len() > 10, "{faces:?}");
+    let id = job
+        .add_operation(
+            "parallel",
+            "top",
+            OperationTargets {
+                faces,
+                ..Default::default()
+            },
+            None,
+            serde_json::from_value(json!({})).unwrap(),
+        )
+        .unwrap();
+    let planned = Planner::default().plan_preview(&part, job).unwrap();
+    let outcomes = serde_json::to_value(&planned.operation_outcomes).unwrap();
+    let outcome = outcomes
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|outcome| outcome["id"] == id.as_str())
+        .unwrap();
+    let reason = outcome["reason"].as_str().unwrap_or_default();
+    assert!(!reason.contains("planar topology"), "{reason}");
+    assert!(!reason.contains("silhouette"), "{reason}");
+}
+
+/// Share of an operation's cut length that holds one height, as waterline
+/// levels do.
+fn level_share(planned: &Planned, id: &str) -> f64 {
+    let path = planned
+        .programs
+        .iter()
+        .flat_map(|setup| &setup.toolpaths)
+        .find(|path| path.op.0 == id)
+        .unwrap_or_else(|| panic!("{id} published"));
+    let (mut level, mut total) = (0.0, 0.0);
+    for span in &path.spans {
+        if let chipwise_toolpath::Span::ConstantAxis { moves, .. } = span {
+            for step in moves
+                .iter()
+                .filter(|step| step.kind == chipwise_toolpath::MoveKind::Cut)
+            {
+                let bounds = step.curve.bounds();
+                let length = step.curve.length();
+                total += length;
+                if bounds.max.z - bounds.min.z < 1e-6 {
+                    level += length;
+                }
+            }
+        }
+    }
+    level / total
+}
+
+#[test]
+fn steep_and_shallow_moves_cutting_to_levels_as_the_crossover_drops() {
+    let part = analyse_step(include_bytes!("../../../cam/samples/mold.step")).unwrap();
+    // The suggested job, unplanned and switched off, with only the new finish
+    // on the dish and its rim blend: shallow at the bottom, steep at the sides.
+    let mut job = Planner::default()
+        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+        .unwrap()
+        .job;
+    for operation in &mut job.operations {
+        operation.enabled = false;
+    }
+    let shares: Vec<_> = [60.0, 30.0]
+        .into_iter()
+        .map(|crossover| {
+            let mut job = job.clone();
+            let id = job
+                .add_operation(
+                    "steepShallow",
+                    "top",
+                    OperationTargets {
+                        faces: vec![26, 27],
+                        ..Default::default()
+                    },
+                    None,
+                    serde_json::from_value(json!({"crossover_slope_deg": crossover})).unwrap(),
+                )
+                .unwrap();
+            let planned = Planner::default().plan_preview(&part, job).unwrap();
+            let outcomes = serde_json::to_value(&planned.operation_outcomes).unwrap();
+            let outcome = outcomes
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|outcome| outcome["id"] == id.as_str())
+                .unwrap();
+            assert_eq!(outcome["status"], "planned", "{outcome}");
+            level_share(&planned, &id)
+        })
+        .collect();
+    assert!(shares[0] < shares[1], "level share at 60° and 30°: {shares:?}");
+}
