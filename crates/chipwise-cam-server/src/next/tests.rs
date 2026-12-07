@@ -49,6 +49,8 @@ mod picked_roughing;
 mod rotary_commands;
 #[path = "tests/saved_samples.rs"]
 mod saved_samples;
+#[path = "tests/spindle_start.rs"]
+mod spindle_start;
 #[path = "tests/workbench_preview.rs"]
 mod workbench_preview;
 #[path = "tests/wrapped.rs"]

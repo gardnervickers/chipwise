@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use super::spec::params::{
     CUT_DIRECTION, FEED, FLOOR_OFFSET, LEAVE_WALLS, MAX_FANNING, MAX_SEGMENT, MAX_TILT,
-    NEAR_RULED_TOLERANCE, PLUNGE, Param, STEPDOWN,
+    NEAR_RULED_TOLERANCE, PLUNGE, Param, SPINDLE_RPM, STEPDOWN,
 };
 use super::{
     NextPlanError, NextPlanInput, NextPlanner, OperationExecution, PlanChain, PlannedOperation,
@@ -61,6 +61,7 @@ impl NextPlanner for Planner {
         };
         let feed = positive_feed(&FEED)?;
         let plunge = positive_feed(&PLUNGE)?;
+        let rpm = positive_feed(&SPINDLE_RPM)?;
         let allowance = number(&LEAVE_WALLS)?.unwrap_or(0.0);
         if allowance < 0.0 {
             return Err(error("Radial stock to leave must be nonnegative".into()));
@@ -172,6 +173,7 @@ impl NextPlanner for Planner {
         };
         let selected = job.with_selection(&selection);
         let mut planned = chain(&selected.as_input(), links)?;
+        planned.spindle_rpm = Some(rpm);
         let report = pattern
             .report()
             .ok_or_else(|| error("The swarf planner returned no deviation report".into()))?;

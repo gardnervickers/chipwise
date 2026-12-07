@@ -748,3 +748,52 @@ pub(super) fn add_mold_rest(job: &mut Job, first: &str, kind: &str, tool: &str) 
     )
     .unwrap()
 }
+
+/// Rest paths start the spindle at their own speed before they cut, as
+/// every other kind does (#115). Pencil plans through the same adapter.
+#[test]
+fn rest_kinds_start_the_spindle_before_cutting() {
+    let part = crate::analyse_step(super::MOLD).unwrap();
+    for (kind, tool) in [("rest", "bm3"), ("rest_rough", "em3")] {
+        let (mut job, prior) = mold_rest_prefix(&part);
+        let id = add_mold_rest(&mut job, &prior, kind, tool);
+        // Keep every residue piece so each kind cuts.
+        let op = job.operations.iter_mut().find(|op| op.id == id).unwrap();
+        op.overrides
+            .insert("minimum_rest_volume_mm3".into(), json!(0.0));
+        let planned = Planner::default()
+            .plan_with_final_stock(&part, job)
+            .unwrap();
+        let Some(path) = planned
+            .programs
+            .iter()
+            .flat_map(|program| &program.toolpaths)
+            .find(|path| path.op.0 == id)
+        else {
+            let outcome = planned
+                .operation_outcomes
+                .iter()
+                .find(|op| op["id"] == id.as_str());
+            panic!("{kind}: no path: {outcome:?}");
+        };
+        let first_cut = path
+            .spans
+            .iter()
+            .position(|span| match span {
+                Span::Event(_) => false,
+                span => {
+                    let mut one = path.clone();
+                    one.spans = vec![span.clone()];
+                    one.cutting_length() > 0.0
+                }
+            })
+            .unwrap_or_else(|| panic!("{kind} never cuts"));
+        assert!(
+            path.spans[..first_cut].iter().any(|span| matches!(
+                span,
+                Span::Event(chipwise_toolpath::MachineEvent::Spindle { rpm, .. }) if *rpm > 0.0
+            )),
+            "{kind} cuts before it starts the spindle"
+        );
+    }
+}
