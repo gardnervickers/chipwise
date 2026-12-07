@@ -630,6 +630,21 @@ fn calculate_with_kind(
     };
     let mut cut = if kind == CutKind::Contour {
         calculate_contour(profile, machine, tool, operation, coolant)?
+    } else if matches!(
+        kind,
+        CutKind::Parallel | CutKind::Waterline | CutKind::Scallop
+    ) {
+        let mut cut = calculate_cut(
+            profile.clone(),
+            machine.clone(),
+            tool,
+            kind,
+            operation,
+            coolant,
+            adaptive_clearing(operation),
+        )?;
+        add_slotting_reference(&mut cut, profile, machine, tool, operation, coolant);
+        cut
     } else {
         calculate_cut(
             profile,
@@ -653,6 +668,38 @@ fn calculate_with_kind(
         ));
     }
     Ok(cut)
+}
+
+/// The full-width slot feed for this cutter, which entry ramps and helices
+/// are fed from. Surface finishes enter through roughing steps, which loads
+/// the cutter like a shallow slot rather than a plunge.
+fn add_slotting_reference(
+    cut: &mut CutData,
+    material: MaterialProfile,
+    machine: MachineProfile,
+    tool: &Value,
+    operation: &Value,
+    coolant: CoolantMode,
+) {
+    let slot = json!({
+        "top_z_mm":operation["top_z_mm"],
+        "floor_z_mm":operation["floor_z_mm"],
+        "engagement_doc_mm":operation["engagement_doc_mm"],
+        "cut_intent":operation["cut_intent"],
+    });
+    if let Ok(data) = calculate_cut(
+        material,
+        machine,
+        tool,
+        CutKind::Roughing,
+        &slot,
+        coolant,
+        false,
+    ) {
+        for field in ["feed_mm_min", "spindle_rpm"] {
+            cut.values[format!("slotting_{field}")] = data.values[field].clone();
+        }
+    }
 }
 
 fn calculate_contour(
