@@ -222,6 +222,7 @@ impl Planner<'_> {
                 blank: None,
                 keep_outs: &[],
                 assembly: None,
+                stand_off: &[],
             },
             floor,
             Projection::CheckOnly,

@@ -215,6 +215,7 @@ fn path(strategy: Strategy, rotation: DQuat) -> TwinPath {
         blank: None,
         keep_outs: &[],
         assembly: None,
+        stand_off: &[],
     };
     // Use straight sides so both mounts can emit the same TCP primitives.
     let toy_contour = ContourPath {

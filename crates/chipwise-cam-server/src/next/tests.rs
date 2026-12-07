@@ -318,6 +318,7 @@ async fn unsupported_kind_is_named_and_engine_routes_are_gone() {
             "slot",
             "spot",
             "spot_drill",
+            chipwise_cam::spec::targets::STEEP_SHALLOW_FINISH,
             "swarf_finish",
             "tap",
             "tapping",

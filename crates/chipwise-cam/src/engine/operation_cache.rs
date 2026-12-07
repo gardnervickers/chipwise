@@ -324,6 +324,7 @@ impl OperationCache {
             let holds = result.as_ref().map_or(true, |cached| cached.valid())
                 && stock.query_view().is_some_and(|view| log.holds(&view));
             if holds {
+                verify_reuse(planner, operation, target, inputs, &setup, stock, &result);
                 self.reads.insert(local, (log, result.clone()), bytes);
                 if let Some(key) = key {
                     self.paths.insert(key, result.clone(), bytes);
@@ -484,6 +485,52 @@ impl CachedOperation {
 
     fn valid(&self) -> bool {
         self.fingerprint.is_some() && digest(&self.planned) == self.fingerprint
+    }
+}
+
+/// Replan every result reused for a changed stock and require the same
+/// bytes, so a stock read missing from the record fails a test.
+pub(super) static VERIFY_READ_REUSE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+fn verify_reuse(
+    planner: &dyn NextPlanner,
+    operation: &Operation,
+    target: &Value,
+    inputs: JobInputs<'_>,
+    setup: &Value,
+    stock: &JobStock,
+    reused: &CachedResult,
+) {
+    if !VERIFY_READ_REUSE.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let inputs = JobInputs { setup, ..inputs };
+    let fresh = run(planner, operation, target, inputs, stock, &Reads::new());
+    let reused = reused.as_ref().map(|cached| digest(&cached.planned));
+    let fresh = fresh.as_ref().map(digest);
+    match (reused, fresh) {
+        (Ok(reused), Ok(fresh)) => assert!(
+            reused == fresh,
+            "{}: a reused plan differs from a fresh one",
+            operation.id
+        ),
+        (Err(reused), Err(fresh)) => assert_eq!(
+            reused.to_string(),
+            fresh.to_string(),
+            "{}: a reused refusal differs from a fresh one",
+            operation.id
+        ),
+        (reused, fresh) => panic!(
+            "{}: reused {} but a fresh plan {}",
+            operation.id,
+            if reused.is_ok() {
+                "a plan"
+            } else {
+                "a refusal"
+            },
+            if fresh.is_ok() { "plans" } else { "refuses" },
+        ),
     }
 }
 
