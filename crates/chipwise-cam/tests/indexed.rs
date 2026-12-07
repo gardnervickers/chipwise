@@ -302,6 +302,7 @@ impl Planner<'_> {
                 stepdown: 0.25,
                 cut_feed_mm_min: FEED,
                 plunge_entry_mm_min: None,
+                ramp_angle_rad: None,
             },
             floor,
             Projection::CheckOnly,

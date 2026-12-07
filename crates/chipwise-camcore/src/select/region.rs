@@ -232,7 +232,10 @@ pub(crate) fn derive_region(
             return Err(invalid(format!("Supply a finite offset for {name}.")));
         }
         let shadow = match &boundary.geometry {
-            BoundaryGeometry::Chart(contour) => construction.contour(contour, delta),
+            BoundaryGeometry::Chart(contour) => {
+                construction.contours(std::slice::from_ref(contour), delta)
+            }
+            BoundaryGeometry::ChartLoops(loops) => construction.contours(loops, delta),
             BoundaryGeometry::Part(path) => construction.edge_loop(path, delta),
             BoundaryGeometry::TargetSilhouette => {
                 if let Some(subset) = &target {
@@ -359,7 +362,10 @@ pub(crate) fn derive_region(
         let shape = match &zone.geometry {
             AvoidGeometry::Boundary { contour, tool } => {
                 let shadow = construction
-                    .contour(contour, zone.clearance + tool.delta(radius))
+                    .contours(
+                        std::slice::from_ref(contour),
+                        zone.clearance + tool.delta(radius),
+                    )
                     .map_err(|detail| geometry(&name, detail))?;
                 if *tool == ToolContainment::Outside {
                     result.footprints.push(
@@ -499,8 +505,12 @@ impl Construction<'_> {
         Ok(result.region)
     }
 
-    fn contour(&mut self, contour: &Contour2, delta: f64) -> Result<ShadowRegion, Plane2dError> {
-        let source = Region2::from_contours(vec![contour.clone()], self.options.tolerance_mm)?;
+    fn contours(
+        &mut self,
+        contours: &[Contour2],
+        delta: f64,
+    ) -> Result<ShadowRegion, Plane2dError> {
+        let source = Region2::from_contours(contours.to_vec(), self.options.tolerance_mm)?;
         let pattern = self.offset(&source, delta)?;
         Ok(ShadowRegion {
             source,
@@ -757,7 +767,22 @@ fn validate_periods(chart: &dyn ChartGeometry) -> Result<(), Plane2dError> {
     }
 }
 
-fn copy_to_bounds(
+/// Intersect two regions in the first region's chart branch, including translated
+/// copies of the second region wherever the chart is periodic.
+pub fn intersect_chart_regions(
+    chart: &dyn ChartGeometry,
+    left: &Region2,
+    right: &Region2,
+    options: OffsetOptions,
+) -> Result<Region2, Plane2dError> {
+    let tiled = copy_to_bounds(chart, right, left.bounds(), options)?;
+    Ok(left
+        .boolean(&tiled, BooleanOp::Intersection, options)?
+        .region)
+}
+
+/// Tile a region onto every periodic branch overlapping the given chart window.
+pub fn copy_to_bounds(
     chart: &dyn ChartGeometry,
     region: &Region2,
     bounds: Aabb2,

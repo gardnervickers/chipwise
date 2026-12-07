@@ -289,9 +289,11 @@ pub const ROUGHING: &str = "roughing";
 pub const FLAT_FINISH: &str = "flat_finish";
 pub const WALL_FINISH: &str = "wall_finish";
 pub const SLOT: &str = "slot";
+pub(crate) const DRILLING_KIND: &str = "drilling";
+pub(crate) const REAMING_KIND: &str = "reaming";
 pub(crate) const HOLES: &str = "holes";
 pub(crate) const THREAD: &str = "thread";
-pub(crate) const OUTSIDE_PROFILE: &str = "outside_profile";
+pub const OUTSIDE_PROFILE: &str = "outside_profile";
 
 pub(crate) fn is_facing(kind: &str) -> bool {
     kind == FACING
@@ -313,6 +315,34 @@ pub fn is_thread(kind: &str) -> bool {
     kind == THREAD
 }
 
+/// Chain shapes accepted by geometry selection for this native toolpath kind.
+pub fn chain_kinds(kind: &str) -> &'static [&'static str] {
+    match kind {
+        FACING | ROUGHING | FLAT_FINISH | WALL_FINISH | SLOT | OUTSIDE_PROFILE | TRACE
+        | EDGE_CHAMFER | WRAPPED_TRACE | SWARF_FINISH | PARALLEL_FINISH | WATERLINE_FINISH
+        | "scallop_finish" | "pencil" | "rest" | "rest_rough" | HOLES | THREAD
+        | COUNTERBORE_KIND | SPOT | TAP_KIND | "drilling" | "bore" | "reaming" => {
+            &["open", "closed"]
+        }
+        WRAPPED_POCKET | ROTARY_ROUGH | ROTARY_FINISH => &["closed"],
+        _ => &[],
+    }
+}
+
+/// Methods that consume independent tangent extensions on open guide chains.
+pub fn chain_extensions(kind: &str) -> bool {
+    matches!(kind, TRACE | OUTSIDE_PROFILE)
+}
+
+/// Ways the area resolver can close an open wall selection against stock.
+pub fn chain_closures(kind: &str) -> &'static [&'static str] {
+    match kind {
+        FACING | ROUGHING | FLAT_FINISH | PARALLEL_FINISH | WATERLINE_FINISH | "scallop_finish"
+        | "pencil" | "rest" | "rest_rough" => &["tangent", "closest", "parallel"],
+        _ => &[],
+    }
+}
+
 /// Whether the kind's finished flat faces are protected from surface finishing.
 pub(crate) fn owns_flat_faces(kind: &str) -> bool {
     super::native_targets(kind).is_some_and(|targets| targets.owns_flat_faces)
@@ -330,7 +360,7 @@ pub(crate) fn face_mills(kind: &str) -> bool {
 }
 
 pub(crate) const COUNTERBORE_KIND: &str = "counterbore";
-pub(crate) const EDGE_CHAMFER: &str = "edge_chamfer";
+pub const EDGE_CHAMFER: &str = "edge_chamfer";
 pub const PARALLEL_FINISH: &str = "parallel_finish";
 pub(crate) const SPOT: &str = "spot";
 pub(crate) const SWARF_FINISH: &str = "swarf_finish";
@@ -341,6 +371,11 @@ pub const ROTARY_FINISH: &str = "rotary_finish";
 pub const ROTARY_ROUGH: &str = "rotary_rough";
 pub const WRAPPED_TRACE: &str = "wrapped_trace";
 pub(crate) const WATERLINE_FINISH: &str = "waterline_finish";
+
+/// Keys on geometry records used during target resolution.
+pub(crate) const ADJACENT_FACE_FIELD: &str = "face";
+pub(crate) const WALL_PROFILE_FIELD: &str = "profile";
+pub(crate) const BORE_THREAD_FIELD: &str = "thread";
 
 /// Feature family in the STEP analysis document.
 pub(crate) const HOLE_FEATURE_FAMILY: &str = "holes";

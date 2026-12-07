@@ -59,7 +59,7 @@
   "crates/chipwise-cam/src/lib.rs": 8,
   "crates/chipwise-cam/src/operation_metadata.rs": 1,
   "crates/chipwise-cam/src/operation_settings.rs": 4,
-  "crates/chipwise-cam/src/operation_targets.rs": 9,
+  "crates/chipwise-cam/src/operation_targets.rs": 7,
   "crates/chipwise-cam/src/operation_targets/edge_loop.rs": 2,
   "crates/chipwise-cam/src/operation_targets/roughing.rs": 4,
   "crates/chipwise-cam/src/operation_targets/roughing/bores.rs": 2,

@@ -77,7 +77,9 @@ pub(super) fn selections(
             steps.iter().copied().chain([(diameter, depth)]).enumerate()
         {
             let end = z + depth * along_z;
-            let floor = z.min(end);
+            let top = z.max(end);
+            let segment_bottom = z.min(end);
+            let floor = segment_bottom;
             z = end;
             let radius = diameter / 2.0;
             if !radius.is_finite() || radius <= 0.0 || !floor.is_finite() || depth <= 0.0 {
@@ -164,12 +166,45 @@ pub(super) fn selections(
             };
             stage_faces.sort_unstable();
             stage_faces.dedup();
+            let mouth_chain = if part.mesh.get("face_wires").is_some() {
+                let incidence = surface
+                    .edges
+                    .get_or_init(|| part.edge_faces())
+                    .as_ref()
+                    .map_err(Clone::clone)?;
+                let at_level = |level: f64| {
+                    super::super::feature_chains::mouth_edges(
+                        surface,
+                        incidence,
+                        &transform,
+                        |owners| {
+                            owners.iter().any(|&face| {
+                                stage_faces.contains(&(face as u64))
+                                    && faces[face]["kind"] == "cylinder"
+                            })
+                        },
+                        |[px, py, pz]| {
+                            (pz - level).abs() <= FACE_TOLERANCE
+                                && (chipwise_trig::hypot(px - x, py - y) - radius).abs()
+                                    <= FACE_TOLERANCE
+                        },
+                    )
+                };
+                Some(
+                    at_level(top)
+                        .or_else(|_| at_level(segment_bottom))
+                        .map_err(|e| format!("Bore {id} has no complete end rim: {e}")),
+                )
+            } else {
+                None
+            };
             picked.push(PickedBore {
                 centre,
                 radius,
                 floor,
                 through,
                 faces: stage_faces,
+                mouth_chain,
             });
         }
     }

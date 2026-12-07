@@ -1,0 +1,128 @@
+//! Clearance surface for interior chamfers. The display tessellation thins
+//! each face independently and can leave cracks along an otherwise exact rim.
+use std::{
+    path::Path,
+    sync::{Arc, OnceLock},
+};
+
+use chipwise_geom::{FaceId, FaceInfo, MeshBuildOptions, Point3, SurfaceHint, TriMesh};
+use serde_json::Value;
+use specify_core::{mesh::ANGULAR_DEFLECTION, part::File};
+
+use crate::Part;
+
+pub struct ChamferSurface {
+    source: Arc<Vec<u8>>,
+    mesh: OnceLock<Result<TriMesh, String>>,
+}
+
+impl ChamferSurface {
+    pub fn new(source: Arc<Vec<u8>>) -> Self {
+        Self {
+            source,
+            mesh: OnceLock::new(),
+        }
+    }
+
+    pub(crate) fn mesh(&self, part: &Part) -> Result<&TriMesh, String> {
+        self.mesh
+            .get_or_init(|| self.build(part))
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    fn build(&self, part: &Part) -> Result<TriMesh, String> {
+        let source = File::of_shared(Path::new("chamfer STEP"), self.source.clone())
+            .and_then(|file| file.load(None))
+            .map_err(|e| e.to_string())?;
+        let face_count = part.mesh["faces"].as_array().map(Vec::len);
+        if face_count != Some(source.binding.face_count) || !source.unresolved_faces.is_empty() {
+            return Err("Cannot certify the interior chamfer with unresolved STEP faces.".into());
+        }
+        let deflection = part.mesh["deflection_mm"]
+            .as_f64()
+            .ok_or("Missing chamfer mesh deflection.")?;
+        let mut points = Vec::new();
+        let mut triangles = Vec::new();
+        let mut face_ids = Vec::new();
+        let mut faces = Vec::new();
+        for (index, result) in source
+            .part
+            .mesh(deflection, ANGULAR_DEFLECTION)
+            .into_iter()
+            .enumerate()
+        {
+            let face = result
+                .map_err(|e| format!("Cannot tessellate chamfer clearance face {index}: {e}"))?;
+            if !face.converged || face.folded_dropped.0 != 0 || face.triangles.is_empty() {
+                return Err(format!(
+                    "Cannot certify chamfer clearance face {index} at the part tolerance."
+                ));
+            }
+            let id = FaceId(u32::try_from(index).map_err(|_| "Too many STEP faces.")?);
+            let base = points.len();
+            points.extend(face.points.into_iter().map(Point3::from_array));
+            for tri in face.triangles {
+                let [a, b, c] = tri.map(|v| {
+                    u32::try_from(v + base).map_err(|_| "Too many chamfer mesh vertices.")
+                });
+                triangles.push([a?, b?, c?]);
+                face_ids.push(id);
+            }
+            faces.push(FaceInfo {
+                id,
+                hint: SurfaceHint::Freeform,
+            });
+        }
+        let mesh = TriMesh::new(
+            points,
+            triangles,
+            face_ids,
+            faces,
+            MeshBuildOptions {
+                weld_tolerance_mm: Some(0.0),
+                drop_degenerate: false,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        if !mesh.is_closed() {
+            return Err("The STEP chamfer clearance mesh does not form a closed shell.".into());
+        }
+        Ok(mesh)
+    }
+}
+
+/// An inner wire of an incident planar face identifies a pocket or bore rim.
+/// Other geometry keeps its existing planning surface.
+pub(crate) fn interior(part: &Part, geometry: &Value) -> bool {
+    if geometry.get("chamfer_guides").is_none() {
+        return false;
+    }
+    let regions = geometry["regions"]
+        .as_array()
+        .map_or(std::slice::from_ref(geometry), Vec::as_slice);
+    regions
+        .iter()
+        .flat_map(|r| r["chamfer_paths"].as_array().into_iter().flatten())
+        .any(|path| {
+            let Some(id) = path["edge_id"].as_str().and_then(|s| s.parse::<u64>().ok()) else {
+                return false;
+            };
+            path["faces"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_u64)
+                .any(|face| {
+                    let index = face as usize;
+                    part.analysis["faces"][index]["kind"] == "plane"
+                        && part.mesh["face_wires"][index]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .skip(1)
+                            .flat_map(|wire| wire.as_array().into_iter().flatten())
+                            .any(|edge| edge[0].as_u64() == Some(id))
+                })
+        })
+}

@@ -240,8 +240,9 @@ async fn drilling_takes_hole_relative_retract_and_tip_through_bottom() {
 }
 
 /// Each drilling cycle in a setup's posted program: the Z levels the tool
-/// passed through since the previous cycle, and its R word.
-async fn drill_cycles(job: &Job, revision: u64, setup: usize) -> Vec<(Vec<f64>, f64)> {
+/// passed through since the previous cycle, its R word, and whether it
+/// returns to the plane it started from (G98) rather than to R.
+async fn drill_cycles(job: &Job, revision: u64, setup: usize) -> Vec<(Vec<f64>, f64, bool)> {
     job.verify(revision).await;
     let post = json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
     let file = &post["files"][setup];
@@ -258,7 +259,11 @@ async fn drill_cycles(job: &Job, revision: u64, setup: usize) -> Vec<(Vec<f64>, 
             .iter()
             .any(|cycle| line.split_whitespace().any(|word| word == *cycle))
         {
-            cycles.push((std::mem::take(&mut passed), word(line, 'R').expect("a cycle states R")));
+            cycles.push((
+                std::mem::take(&mut passed),
+                word(line, 'R').expect("a cycle states R"),
+                line.split_whitespace().any(|word| word == "G98"),
+            ));
         } else if let Some(value) = word(line, 'Z') {
             passed.push(value);
         }
@@ -267,8 +272,8 @@ async fn drill_cycles(job: &Job, revision: u64, setup: usize) -> Vec<(Vec<f64>, 
 }
 
 /// As in Fusion, a drill feeds from the feed height, its cycle's R, and
-/// comes in from the retract height. Without a feed height the retract
-/// height is the R plane (#90).
+/// moves to and between holes at the retract height. Without a feed height
+/// the retract height is the R plane (#90, #106).
 #[tokio::test]
 async fn drilling_feeds_from_the_feed_height_below_the_retract_height() {
     let (job, initial) = bracket().await;
@@ -316,8 +321,8 @@ async fn drilling_feeds_from_the_feed_height_below_the_retract_height() {
     }))
     .await;
     // The retract height was this drill's R plane: R 6 mm above stock.
-    let r_retract: Vec<f64> = before.iter().map(|(_, r)| *r).collect();
-    let r_feed: Vec<f64> = after.iter().map(|(_, r)| *r).collect();
+    let r_retract: Vec<f64> = before.iter().map(|(_, r, _)| *r).collect();
+    let r_feed: Vec<f64> = after.iter().map(|(_, r, _)| *r).collect();
     let lowered: Vec<_> = r_retract
         .iter()
         .zip(&r_feed)
@@ -328,15 +333,20 @@ async fn drilling_feeds_from_the_feed_height_below_the_retract_height() {
     for (was, now) in lowered {
         assert!((was - now - 4.5).abs() < 1e-3, "R {was} -> {now}");
     }
-    // The first lowered cycle is approached through the retract height,
-    // the old R plane, before the tool rapids down to the new R.
-    let first = r_retract
-        .iter()
-        .zip(&after)
-        .find(|(was, (_, now))| (*was - now).abs() > 1e-6)
-        .unwrap();
-    let (was, (passed, now)) = first;
-    assert!(passed.iter().any(|z| (z - was).abs() < 1e-3), "{passed:?} misses {was}");
-    assert!(passed.last().is_some_and(|z| (z - now).abs() < 1e-3), "{passed:?} ends above {now}");
+    // Every lowered cycle starts from the retract height, the old R plane,
+    // and returns there (G98), so moves to and between holes stay at or
+    // above it (#106).
+    // A cycle with no Z move before it starts where the last one left off.
+    let mut at = f64::NAN;
+    for (was, (passed, now, returns_to_start)) in r_retract.iter().zip(&after) {
+        at = passed.last().copied().unwrap_or(at);
+        if (was - now).abs() > 1e-6 {
+            assert!((at - was).abs() < 1e-3, "starts at {at}, not {was}");
+            assert!(returns_to_start, "the cycle at R{now} returns to R");
+        }
+        if !returns_to_start {
+            at = *now;
+        }
+    }
     assert!(retract.is_finite());
 }

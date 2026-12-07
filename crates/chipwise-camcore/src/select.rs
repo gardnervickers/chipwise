@@ -11,6 +11,7 @@ mod projection;
 mod region;
 
 pub(crate) use region::{SelectionRegion, derive_region};
+pub use region::{copy_to_bounds, intersect_chart_regions};
 
 /// Apply shared containment and avoid geometry to a pattern's tool-centre
 /// region at the given level. The pattern has already resolved target faces.
@@ -146,6 +147,9 @@ pub enum BoundaryGeometry {
     /// Closed contour in continuous chart coordinates. Periodic contours may
     /// use coordinates below zero or above one period to cross the seam.
     Chart(Contour2),
+    /// A single filled selection with any number of outer loops and nested holes.
+    /// Coordinates of all loops occupy the same continuous chart branch.
+    ChartLoops(Vec<Contour2>),
     /// Closed part-frame edge loop with a repeated start point. Periodic
     /// projections unwrap each point to the branch nearest the preceding one.
     Part(Polyline3),

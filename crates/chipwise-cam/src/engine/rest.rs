@@ -114,7 +114,15 @@ impl NextPlanner for RestPlanner {
             overlap_mm: number(&REST_OVERLAP)?.unwrap_or(0.0),
         };
 
-        let resolved = input.frame.clone().map_err(invalid)?;
+        let resolved = if input.geometry.get("area_region").is_some() {
+            // The authored chains and stock closure were projected in this
+            // operation's setup, including its rotary index and shifted zero.
+            let (frame, axis) =
+                super::environment::operation_frame(input.operation_setup).map_err(invalid)?;
+            super::frame::OperationFrame { frame, axis }
+        } else {
+            input.frame.clone().map_err(invalid)?
+        };
         let frame = resolved.frame;
         let bounds = bounds_in_chart(input.part.bbox, frame);
         let blank = bounds_in_chart(input.stock_bounds, frame);

@@ -117,6 +117,14 @@ pub struct OperationTargets {
     pub faces: Vec<u64>,
     #[serde(deserialize_with = "edge_ids")]
     pub edges: Vec<String>,
+    /// Independent, directed B-rep chains, each resolved in the operation frame.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub chains: Vec<crate::GeometryChain>,
+    /// Re-evaluate this operation's chain set from another operation on the same STEP part.
+    #[serde(rename = "chainSource", skip_serializing_if = "Option::is_none")]
+    pub chain_source: Option<String>,
+    #[serde(rename = "openClosure", skip_serializing_if = "Option::is_none")]
+    pub open_closure: Option<crate::OpenClosure>,
     pub features: Vec<String>,
     pub filter: Option<TargetFilter>,
 }

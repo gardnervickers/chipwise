@@ -245,7 +245,10 @@ impl Pattern for Facing<'_> {
                 "No incoming stock section intersects the programmed facing floor.".into(),
             ));
         }
-        let floor_bounds = at_finish.region.bounds().expanded(radius + params.overhang);
+        let floor_bounds = ctx.region.map_or_else(
+            || at_finish.region.bounds().expanded(radius + params.overhang),
+            |selected| selected.bounds().expanded(radius),
+        );
         let triangles = |mesh: &TriMesh| {
             mesh.triangles()
                 .iter()
@@ -478,6 +481,14 @@ impl LevelRows<'_, '_> {
             }
             None => envelope.clone(),
         };
+        let raster = if let Some(selected) = self.ctx.region {
+            raster
+                .boolean(selected, BooleanOp::Intersection, options)
+                .map_err(|e| geom_error(e.to_string()))?
+                .region
+        } else {
+            raster
+        };
         if raster.components().is_empty() {
             return Ok(());
         }
@@ -527,7 +538,14 @@ impl LevelRows<'_, '_> {
                 (true, false) => std::mem::swap(&mut from, &mut to),
                 _ => {}
             }
-            let fixed = [false, at_guard(to)];
+            // The selected region already includes cutter compensation. Its ends
+            // must remain fixed rather than extending facing cuts through the boundary.
+            let on_limit = |p| {
+                self.ctx
+                    .region
+                    .is_some_and(|r| r.signed_clearance(p).abs() <= 16.0 * geom_tol)
+            };
+            let fixed = [on_limit(from), at_guard(to) || on_limit(to)];
             let mut endpoints = self.endpoints(from, to, fixed, &open_edges, geom_tol)?;
             if endpoints.is_none() && self.params.direction == LineDirection::Zigzag && !fixed[1] {
                 endpoints = self.endpoints(to, from, [false, false], &open_edges, geom_tol)?;
@@ -545,7 +563,7 @@ impl LevelRows<'_, '_> {
             rows.push((start, end, vec![self.sample(start)?, self.sample(end)?]));
         }
         let mut boundaries = Vec::new();
-        if let Some(guard) = guard {
+        if let Some(guard) = guard.filter(|_| self.ctx.region.is_none()) {
             let guard_ends: Vec<_> = rows
                 .iter()
                 .map(|&(_, end, _)| end)

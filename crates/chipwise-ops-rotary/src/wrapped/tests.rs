@@ -411,3 +411,30 @@ fn a_floor_around_the_part_gives_one_turn_of_a_band() {
     assert!((bounds.min.y + half).abs() < 1e-9 && (bounds.max.y - half).abs() < 1e-9);
     assert!((floor.region.area() - 8.0 * 2.0 * half).abs() < 1e-6);
 }
+
+#[test]
+fn a_manual_sector_loop_at_the_chart_seam_is_local_and_radial() {
+    let frame = WrapFrame::on_cylinder(Point3::ZERO, Unit3::X, 12.0, Unit3::Y).unwrap();
+    let point = |x, angle| Vec3::new(x, 0., 0.) + radial(angle) * 10.;
+    // Cross the atan2 branch on the side opposite the reference normal.
+    let a = std::f64::consts::PI - 0.18;
+    let b = std::f64::consts::PI + 0.18;
+    let path = vec![
+        point(2., a),
+        point(5., a),
+        point(5., b),
+        point(2., b),
+        point(2., a),
+    ];
+    let floor = frame
+        .floor_loops(std::slice::from_ref(&path), 1e-8)
+        .unwrap();
+    let extent = floor.region.bounds().extent();
+    assert!(!floor.around);
+    assert!((floor.level + 2.).abs() < 1e-8);
+    assert!((extent.x - 3.).abs() < 1e-8 && (extent.y - 12. * 0.36).abs() < 1e-8);
+    let mut reverse = path;
+    reverse.reverse();
+    let floor_rev = frame.floor_loops(&[reverse], 1e-8).unwrap();
+    assert!((floor_rev.region.area() - floor.region.area()).abs() < 1e-8);
+}
