@@ -734,8 +734,12 @@ impl<'a> StandardLinker<'a> {
                 }
             }
             // Native holes can omit the final private snapshot. Scoped rolling
-            // paths still replay every accepted batch.
-            if simulate && (local_scope.is_some() || !self.local_stock || cursor < schedule.len()) {
+            // paths still replay every accepted batch. A batch whose pieces
+            // were all left out adds no motion and leaves the snapshot as is.
+            if simulate
+                && state.spans.len() > from
+                && (local_scope.is_some() || !self.local_stock || cursor < schedule.len())
+            {
                 env.cancellation.check(&job.op, Stage::Linking)?;
                 let source = snapshot.as_deref().or(self.stock);
                 if let Some(source) = source {
