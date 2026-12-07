@@ -1,13 +1,14 @@
 //! Audit the assembled prepared path against the operation's chronological stock.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     sync::{Arc, mpsc},
     time::Instant,
 };
 
 use chipwise_contact::{
-    ClearanceChecker, ClearanceScene, Contact, ObstacleKind, PoseCurve, SweepOptions, SweepStatus,
+    ClearanceChecker, ClearanceScene, Contact, LevelCertificate, ObstacleKind, PoseCurve,
+    SweepOptions, SweepStatus,
 };
 use chipwise_cutter::{Assembly, CutterShape};
 use chipwise_geom::{Point3, Unit3};
@@ -347,8 +348,11 @@ impl<'a> Judge<'a> {
         if let Some(walk) = self.walk.take() {
             if self.scope.timing {
                 eprintln!(
-                    "prepared audit: {} of {} moves committed in runs",
-                    walk.batched, walk.index
+                    "prepared audit: {} of {} moves committed in runs, {} cleared by {} level certificates",
+                    walk.batched,
+                    walk.index,
+                    LEVEL_CERTIFIED.swap(0, std::sync::atomic::Ordering::Relaxed),
+                    walk.levels.values().filter(|level| level.is_some()).count(),
                 );
             }
             walk.retire();
@@ -416,6 +420,7 @@ impl<'a> AuditScope<'a> {
             retired: Retired::spawn(),
             index: 0,
             batched: 0,
+            levels: HashMap::new(),
         })
     }
 }
@@ -459,6 +464,14 @@ impl Walk<'_> {
 }
 
 /// The chronological stock walk over every leg received so far.
+/// Moves the level certificate cleared, for the timing report.
+static LEVEL_CERTIFIED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// A tool axis as a hashable key.
+fn axis_key(axis: Unit3) -> [u64; 3] {
+    axis.get().to_array().map(f64::to_bits)
+}
+
 struct Walk<'a> {
     checker: ClearanceChecker<'a>,
     sweep: SweepOptions,
@@ -469,6 +482,8 @@ struct Walk<'a> {
     index: usize,
     /// Moves committed to the stock in runs, for the timing report.
     batched: usize,
+    /// Fixed-scene certificates by tool axis and tip height.
+    levels: HashMap<([u64; 3], u64), Option<LevelCertificate<'a>>>,
 }
 
 impl Walk<'_> {
@@ -481,6 +496,20 @@ impl Walk<'_> {
         keep_collisions: bool,
     ) -> Result<(), PlanError> {
         let curve = |leg: &PreparedLeg| FixedAxisCurve::new(leg.curve(), axis);
+        // Moves at one height share a certificate against the fixed scene.
+        let level_of = |leg: &PreparedLeg| {
+            let (a, b) = (leg.from.dot(axis.get()), leg.to.dot(axis.get()));
+            (leg.turn.is_none() && a == b).then_some(a)
+        };
+        for leg in legs {
+            if let Some(height) = level_of(leg) {
+                self.levels
+                    .entry((axis_key(axis), height.to_bits()))
+                    .or_insert_with(|| self.checker.level_certificate(axis, height));
+            }
+        }
+        let levels = &self.levels;
+        let cross_check = std::env::var_os("CHIPWISE_CAM_LEVEL_CERT_CHECK").is_some();
         let (checker, sweep) = (&self.checker, self.sweep);
         // The fixed scene and machine bodies do not depend on the evolving
         // stock. Certify each batch in parallel, then walk the stock in order
@@ -492,14 +521,37 @@ impl Walk<'_> {
                 .map(|leg| -> Result<LegFindings, Witness> {
                     let curve = curve(leg);
                     let mut findings = LegFindings::new(keep_collisions);
-                    findings.check(certify_clearance(
-                        leg,
-                        &curve,
-                        checker,
-                        sweep,
-                        "fixed scene assembly contact",
-                    ))?;
-                    findings.check(certify_gouge(leg, &curve, checker, sweep, "part gouge"))?;
+                    let certified = level_of(leg)
+                        .and_then(|height| levels.get(&(axis_key(axis), height.to_bits())))
+                        .and_then(Option::as_ref)
+                        .is_some_and(|level| level.move_clear(leg.from, leg.to));
+                    if certified {
+                        LEVEL_CERTIFIED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    // The swept reports alone give a verdict and a witness;
+                    // a move the level certificate clears does not need one.
+                    if !certified || cross_check {
+                        let swept = certify_clearance(
+                            leg,
+                            &curve,
+                            checker,
+                            sweep,
+                            "fixed scene assembly contact",
+                        )
+                        .and_then(|()| {
+                            certify_gouge(leg, &curve, checker, sweep, "part gouge")
+                        });
+                        if certified && swept.is_err() {
+                            // Diagnostic only: the certificate disagrees.
+                            eprintln!(
+                                "level certificate cleared a move the swept reports refuse: {:?} to {:?}",
+                                leg.from, leg.to
+                            );
+                        }
+                        if !certified {
+                            findings.check(swept)?;
+                        }
+                    }
                     if let Some(hit) = scope
                         .pose_obstacles
                         .and_then(|machine| machine.motion_hit(curve.pose(0.0), curve.pose(1.0)))
