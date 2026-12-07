@@ -616,7 +616,7 @@ fn check_piece(
     let pivot_chord = if let (true, [from, to]) = (plan.pivot, pivot_tips.as_slice()) {
         let bound = pivot::chord_bound(request.machine, gauge, [*from, *to], expected_angles);
         let allowed = if segment.is_rapid() {
-            checks.linearization_mm.max(pivot::RAPID_CHORD_MM)
+            checks.rapid_chord_mm
         } else {
             checks.linearization_mm
         };

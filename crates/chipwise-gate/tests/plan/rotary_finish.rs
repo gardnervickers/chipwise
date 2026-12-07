@@ -17,7 +17,7 @@ use super::{
 const ENVELOPE: f64 = RADIUS + ECCENTRICITY;
 
 fn finish_lobe(style: FinishStyle, stepover: Stepover, reach: f64) -> Toolpath {
-    finish_lobe_for(style, stepover, reach, "iso-tcp").0
+    finish_lobe_for(style, stepover, reach, None, "linuxcnc-pivot").0
 }
 
 /// The canonical path and the posted program for a controller dialect.
@@ -25,6 +25,7 @@ fn finish_lobe_for(
     style: FinishStyle,
     stepover: Stepover,
     reach: f64,
+    sweep: Option<f64>,
     dialect: &str,
 ) -> (Toolpath, String) {
     let case = part();
@@ -33,6 +34,7 @@ fn finish_lobe_for(
         style,
         axial: [-reach, reach],
         start_arc: 0.0,
+        sweep,
         // Below the lowest point of the lobe, which is 7 mm from the axis.
         level: (RADIUS - ECCENTRICITY) - ENVELOPE - 0.5,
         envelope_radius: ENVELOPE,
@@ -45,7 +47,7 @@ fn finish_lobe_for(
     link_options.ordering = finish::link_options().ordering;
     // The levels ride up onto the lobe; keep the tool down across (#61).
     link_options.join_contact_transitions = true;
-    let report = GateRun::verify(&Slice {
+    let report = GateRun::run(&Slice {
         preparation: &[],
         case: &case,
         operation: &op,
@@ -56,8 +58,20 @@ fn finish_lobe_for(
         target_faces: &["lobe".into()],
         spacing_mm: 0.22,
         link_options,
-    })
-    .unwrap();
+    });
+    // A sector leaves the rest of the lobe as it was: only the leftover
+    // gate on the whole lobe may fail, and only outside the sector.
+    if let Some(sweep) = sweep {
+        assert!(report.posted_text.is_some(), "{:?}", report.failure);
+        for gate in report.gates.iter().filter(|gate| !gate.pass) {
+            assert!(gate.name.starts_with("leftover/"), "{gate:?}");
+            let point = gate.location.as_ref().unwrap().point_mm.unwrap();
+            let angle = point.z.atan2(point.y).rem_euclid(TAU) * ENVELOPE;
+            assert!(angle > sweep, "stock left inside the sector at {point:?}");
+        }
+    } else {
+        assert!(report.failure.is_none(), "{:?}", report.failure);
+    }
     (report.canonical.unwrap(), report.posted_text.unwrap())
 }
 
@@ -99,6 +113,7 @@ fn helix_finishes_the_lobe_in_one_continuous_rotation() {
         FinishStyle::Helix,
         Stepover::Cusp(0.03),
         0.6,
+        None,
         "linuxcnc-pivot",
     );
     // The A word keeps counting past one turn instead of wrapping.
@@ -146,6 +161,54 @@ fn rings_and_axial_lines_finish_the_lobe_without_winding_up() {
     assert!(net.abs() <= 1.0 + 1e-6, "{net} turns");
 }
 
+/// A sector of the lobe: the tool stays radial inside the quarter turn and
+/// never swings round to the rest of the lobe, which keeps its stock.
+#[test]
+fn a_sector_finish_stays_inside_its_quarter_turn() {
+    let quarter = 0.25 * TAU;
+    // Rings and axial lines, posted with pivot math: the lines turn A at
+    // clearance between them (#96).
+    for (style, dialect) in [
+        (FinishStyle::Rings, "linuxcnc-pivot"),
+        (FinishStyle::Axial, "linuxcnc-pivot"),
+    ] {
+        let (path, _) = finish_lobe_for(
+            style,
+            Stepover::Distance(0.4),
+            0.8,
+            Some(quarter * ENVELOPE),
+            dialect,
+        );
+        // Cutting tool axes, whether the axis turns during a move or not.
+        let axes: Vec<_> = cut_spans(&path)
+            .flat_map(|span| match span {
+                Span::ConstantAxis { axis, .. } => vec![axis.get()],
+                Span::Simultaneous { samples, .. } => samples
+                    .iter()
+                    .filter(|sample| sample.kind == MoveKind::Cut)
+                    .map(|sample| sample.axis.get())
+                    .collect(),
+                _ => Vec::new(),
+            })
+            .collect();
+        assert!(axes.iter().all(|axis| axis.x.abs() < 1e-9), "{style:?} tilted");
+        // Arc zero is +Y, turning toward +Z about +X.
+        let angles: Vec<f64> = axes.iter().map(|axis| axis.z.atan2(axis.y)).collect();
+        assert!(
+            angles
+                .iter()
+                .all(|angle| (-1e-6..=quarter + 1e-6).contains(angle)),
+            "{style:?} left the sector"
+        );
+        let (low, high) = angles
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), &a| {
+                (low.min(a), high.max(a))
+            });
+        assert!(low < 1e-3 && high > quarter - 1e-3, "{style:?} {low}..{high}");
+    }
+}
+
 /// Write the helical finish as a static Lab case for viewing:
 /// `CHIPWISE_LAB_OUT=cam/web-next/.cache/lab-data cargo test -p chipwise-gate --test plan export_lobe -- --ignored`
 #[test]
@@ -188,6 +251,7 @@ fn rings_rough_the_lobe_in_levels_without_gouging() {
             style: FinishStyle::Rings,
             axial: [-0.8, 0.8],
             start_arc: 0.0,
+            sweep: None,
             // Down to the lowest point of the lobe, 7 mm from the axis.
             level: (RADIUS - ECCENTRICITY) - ENVELOPE - 0.1,
             envelope_radius: 13.0,

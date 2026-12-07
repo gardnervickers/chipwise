@@ -32,9 +32,19 @@ const OVER: f64 = 1.25;
 const MIN_PASS_AREA: f64 = 0.5;
 const MIN_PASS_LENGTH: f64 = 3.0;
 const MAX_PASSES: usize = 20_000;
+/// The planning window reaches this far past the material: tool radii
+/// plus millimetres.
+const WINDOW_RADII: f64 = 4.0;
+const WINDOW_MM: f64 = 8.0;
 /// Output chords stay this close (mm) to the marched path.
-const CUT_TOLERANCE: f64 = 0.008;
-const LINK_TOLERANCE: f64 = 0.02;
+const CUT_TOLERANCE: f64 = 0.02;
+/// Link chords stay this close (mm) to the relaxed route. It is well
+/// inside the room a route keeps from stock and walls.
+const LINK_TOLERANCE: f64 = 0.2;
+/// The most of a route's standoff from the stock its chords may use.
+const LINK_ROOM_SHARE: f64 = 0.4;
+/// Chord tolerance (mm) for a route too tight for coarse chords.
+const FINE_LINK_TOLERANCE: f64 = 0.02;
 /// Length (mm) over which a pass rolls in from, and out to, its guide.
 const ROLL_LENGTH: f64 = 2.0;
 /// Smallest round entry orbit, in tool radii.
@@ -52,6 +62,7 @@ const LINK_SPACING: f64 = 0.5;
 /// reach.
 const REACH_CELLS: f64 = 1.0;
 
+#[derive(Clone, PartialEq)]
 pub struct Input {
     pub radius: f64,
     /// Target radial width of cut.
@@ -81,12 +92,13 @@ pub enum Kind {
     Helix,
 }
 
+#[derive(Clone)]
 pub struct Motion {
     pub kind: Kind,
     pub points: Vec<P>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Output {
     pub motions: Vec<Motion>,
     pub target_area: f64,
@@ -202,17 +214,29 @@ pub fn plan(input: &Input) -> Output {
     let c = input.cell.unwrap_or(r / 128.0);
     let cg = c * COARSE as f64;
     let pad = 2.0 * cg;
-    let all = input.domain.iter().chain(&input.material).flatten();
-    let mut lo = [f64::INFINITY; 2];
-    let mut hi = [f64::NEG_INFINITY; 2];
-    for p in all {
-        for k in 0..2 {
-            lo[k] = lo[k].min(p[k]);
-            hi[k] = hi[k].max(p[k]);
+    let bounds = |rings: &[Vec<P>]| {
+        let mut lo = [f64::INFINITY; 2];
+        let mut hi = [f64::NEG_INFINITY; 2];
+        for p in rings.iter().flatten() {
+            for k in 0..2 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
         }
-    }
+        (lo, hi)
+    };
+    let (mut lo, mut hi) = bounds(&input.material);
     if !lo[0].is_finite() {
         return Output::default();
+    }
+    // Work in a window round the material, not across the whole domain: a
+    // small pocket on a large part costs what the pocket costs. The margin
+    // leaves room for the tool, its links and its entries beside the stock.
+    let (domain_lo, domain_hi) = bounds(&input.domain);
+    let margin = WINDOW_RADII * r + WINDOW_MM;
+    for k in 0..2 {
+        lo[k] = (lo[k] - margin).max(lo[k].min(domain_lo[k]));
+        hi[k] = (hi[k] + margin).min(hi[k].max(domain_hi[k]));
     }
     let origin = [lo[0] - pad, lo[1] - pad];
     let cw = ((hi[0] - lo[0] + 2.0 * pad) / cg).ceil() as usize + 1;
@@ -278,8 +302,8 @@ pub fn plan(input: &Input) -> Output {
     for motion in &mut planner.out.motions {
         let tolerance = match motion.kind {
             Kind::Cut => CUT_TOLERANCE,
-            Kind::Link | Kind::Lift => LINK_TOLERANCE,
-            Kind::Helix => continue,
+            // Links are reduced where they are made and checked.
+            Kind::Link | Kind::Lift | Kind::Helix => continue,
         };
         motion.points = simplify(&motion.points, tolerance);
     }
@@ -1109,27 +1133,41 @@ impl Planner {
                 ];
             }
         }
+        // Few long chords: a link is travel in air, and every chord is a
+        // move the machine starts and ends. The check below judges the
+        // chords that are output.
         // Independent check on the fine stock: a link must touch nothing.
         let rc = self.r / self.c - 1.0;
-        let mut touched = 0u64;
-        for pair in points.windows(2) {
-            let steps = (dist(pair[0], pair[1]) / 0.5).ceil().max(1.0) as usize;
-            for s in 0..=steps {
-                let t = s as f64 / steps as f64;
-                let f = self.fine([
-                    pair[0][0] + t * (pair[1][0] - pair[0][0]),
-                    pair[0][1] + t * (pair[1][1] - pair[0][1]),
-                ]);
-                touched += stock.disc_count(f[0], f[1], rc);
+        let touches = |points: &[P]| {
+            points.windows(2).any(|pair| {
+                let steps = (dist(pair[0], pair[1]) / 0.5).ceil().max(1.0) as usize;
+                (0..=steps).any(|s| {
+                    let t = s as f64 / steps as f64;
+                    let f = self.fine([
+                        pair[0][0] + t * (pair[1][0] - pair[0][0]),
+                        pair[0][1] + t * (pair[1][1] - pair[0][1]),
+                    ]);
+                    stock.disc_count(f[0], f[1], rc) > 0
+                })
+            })
+        };
+        // The coarse chords use part of the room the route keeps from the
+        // stock, so they are sized to it; where even that touches, the
+        // closely followed route is tried before lifting.
+        let coarse = simplify(&points, LINK_TOLERANCE.min(LINK_ROOM_SHARE * self.standoff));
+        let points = if !touches(&coarse) {
+            coarse
+        } else {
+            let fine = simplify(&points, FINE_LINK_TOLERANCE);
+            if touches(&fine) {
+                self.out.lifted_for_contact += 1;
+                return Motion {
+                    kind: Kind::Lift,
+                    points: vec![from, to],
+                };
             }
-        }
-        if touched > 0 {
-            self.out.lifted_for_contact += 1;
-            return Motion {
-                kind: Kind::Lift,
-                points: vec![from, to],
-            };
-        }
+            fine
+        };
         Motion {
             kind: Kind::Link,
             points,

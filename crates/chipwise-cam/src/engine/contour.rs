@@ -23,6 +23,7 @@ use chipwise_stockview::{DexelStock, PlaneFrame};
 use chipwise_toolpath::{OpId, ToolId};
 use serde_json::{Value, json};
 
+use super::ramp_feed::RAMP_FEED_READOUT;
 use super::spec::params::{self, Param};
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation};
 
@@ -267,8 +268,9 @@ impl NextPlanner for Planner {
         let span = Vec3::from_array(stock.max) - Vec3::from_array(stock.min);
         let ramp_angle = params::ramp_angle_deg(params::RAMP_ANGLE.get(&settings))
             .map_err(invalid)?
-            .unwrap_or(8.0)
-            .to_radians();
+            .unwrap_or(8.0);
+        let ramp_angle_deg = ramp_angle;
+        let ramp_angle = ramp_angle.to_radians();
         links.entry = vec![
             EntryStyle::FromOutsideStock {
                 max_distance: span.length(),
@@ -339,10 +341,27 @@ impl NextPlanner for Planner {
         } else {
             None
         };
-        let from_stock = cutting.map(|cutting| {
+        // Without a ramp feed on the toolpath, entries take the slot-based
+        // ramp feed for the profile's ramp angle.
+        let entry_ramp = |cap: f64| {
+            super::ramp_feed::entry_ramp_feed(
+                calculated,
+                Some(rough_rpm),
+                plunge,
+                cap,
+                input.machine.max_feed_mm_min,
+                ramp_angle_deg,
+            )
+        };
+        let stock_ramp = cutting
+            .map(|cutting| ramp.unwrap_or_else(|| entry_ramp(cutting.rough_feed.max(finish_feed))));
+        let path_ramp = ramp.unwrap_or_else(|| entry_ramp(feed));
+        // The feed the posted entry ramps run at, for the Ramp row.
+        let ramp_used = stock_ramp.unwrap_or(path_ramp);
+        let from_stock = cutting.zip(stock_ramp).map(|(cutting, stock_ramp)| {
             pattern
                 .from_stock(cutting)
-                .with_feeds(finish_feed, ramp.unwrap_or(plunge.min(cutting.slot_feed)))
+                .with_feeds(finish_feed, stock_ramp)
                 .with_lateral_leads(lateral_leads)
         });
         let strategy = from_stock
@@ -364,7 +383,7 @@ impl NextPlanner for Planner {
                 cut: feed,
                 lead: feed,
                 plunge,
-                ramp: ramp.unwrap_or(plunge),
+                ramp: path_ramp,
                 link: feed,
                 retract: feed,
                 rapid: None,
@@ -413,6 +432,13 @@ impl NextPlanner for Planner {
                 notes,
             });
         }
+        planned
+            .execution
+            .get_or_insert_with(|| super::OperationExecution {
+                readouts: json!({}),
+                notes: Vec::new(),
+            })
+            .readouts[RAMP_FEED_READOUT] = json!(ramp_used);
         planned.spindle_rpm = Some(spindle);
         Ok(planned)
     }

@@ -18,6 +18,7 @@ use chipwise_ops_prismatic::{
     },
     facing::CutDirection,
 };
+use rayon::prelude::*;
 use serde_json::Value;
 
 use super::region::RegionBound;
@@ -233,17 +234,20 @@ impl<'a> Recipe<'a> {
                 .collect(),
         };
         let base = self.levels_through_floors(ctx, &stepped, &stops);
-        let mut schedule = Vec::new();
-        for level in base.iter().copied() {
-            let section = family
-                .section(ctx, level, &self.params)
-                .map_err(|e| e.to_string())?;
-            schedule.push(Scheduled {
-                level,
-                section,
-                source: "base",
-            });
-        }
+        // Each level's section is independent of the others.
+        let mut schedule = base
+            .par_iter()
+            .map(|&level| {
+                family
+                    .section(ctx, level, &self.params)
+                    .map(|section| Scheduled {
+                        level,
+                        section,
+                        source: "base",
+                    })
+                    .map_err(|e| e.to_string())
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         let sections: Vec<_> = schedule
             .iter()
             .map(|scheduled| &scheduled.section)

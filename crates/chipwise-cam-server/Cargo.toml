@@ -46,4 +46,5 @@ sha2.workspace = true
 [dev-dependencies]
 chipwise-camcore = { path = "../chipwise-camcore" }
 chipwise-gcode-cli = { path = "../chipwise-gcode-cli" }
+chipwise-trig = { path = "../chipwise-trig" }
 tower = { version = "0.5", features = ["util"] }

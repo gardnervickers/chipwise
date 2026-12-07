@@ -345,6 +345,12 @@ impl<'a> Judge<'a> {
 
     fn finish(mut self, verdict: Result<(), (usize, PlanError)>) -> AuditRun {
         if let Some(walk) = self.walk.take() {
+            if self.scope.timing {
+                eprintln!(
+                    "prepared audit: {} of {} moves committed in runs",
+                    walk.batched, walk.index
+                );
+            }
             walk.retire();
         }
         self.run.verdict = verdict.map_err(|(_, error)| error);
@@ -409,6 +415,7 @@ impl<'a> AuditScope<'a> {
             successor: None,
             retired: Retired::spawn(),
             index: 0,
+            batched: 0,
         })
     }
 }
@@ -460,6 +467,8 @@ struct Walk<'a> {
     successor: Option<Arc<dyn StockView>>,
     retired: Retired,
     index: usize,
+    /// Moves committed to the stock in runs, for the timing report.
+    batched: usize,
 }
 
 impl Walk<'_> {
@@ -511,7 +520,42 @@ impl Walk<'_> {
                     Ok(findings)
                 })
                 .collect();
-            for (leg, fixed) in chunk.iter().zip(fixed) {
+            let mut fixed = fixed.into_iter();
+            let mut rest = chunk;
+            while let Some((leg, tail)) = rest.split_first() {
+                // A run of removing moves that the fixed scene cleared is
+                // replayed into the stock as one commit when that is plain.
+                let run_len = rest
+                    .iter()
+                    .zip(fixed.as_slice())
+                    .take_while(|(leg, fixed)| {
+                        leg.intent == PreparedIntent::Remove
+                            && fixed
+                                .as_ref()
+                                .is_ok_and(|findings| findings.contacts.is_empty())
+                    })
+                    .count();
+                if run_len > 1
+                    && let Some(next) = self.commit_run(scope, axis, &rest[..run_len])
+                {
+                    for leg in &rest[..run_len] {
+                        let row = run.report.levels.entry(leg.source.level).or_default();
+                        row.audited += 1;
+                        row.clear += 1;
+                    }
+                    self.index += run_len;
+                    self.batched += run_len;
+                    if let Some(next) = next
+                        && let Some(old) = self.successor.replace(next)
+                    {
+                        self.retired.drop_later(old);
+                    }
+                    fixed.nth(run_len - 1);
+                    rest = &rest[run_len..];
+                    continue;
+                }
+                rest = tail;
+                let fixed = fixed.next().expect("a scene result for each leg");
                 scope.cancellation.check(scope.op, Stage::Linking)?;
                 let index = self.index;
                 self.index += 1;
@@ -563,6 +607,46 @@ impl Walk<'_> {
         Ok(())
     }
 
+    /// Replay a run of removing moves into the stock with one commit.
+    ///
+    /// The per-move walk commits each move on its own, and a commit costs
+    /// far more than the sweep it applies. This gives the same stock when
+    /// nothing needs a finding: every non-cutting component clears the stock
+    /// as it stands before the run (which only shrinks during it), and the
+    /// replay reports no collision. Otherwise it returns `None` and the
+    /// caller walks the moves one at a time, which attributes any finding.
+    /// `Some(None)` is a clean run that removed nothing.
+    fn commit_run(
+        &self,
+        scope: &AuditScope<'_>,
+        axis: Unit3,
+        legs: &[PreparedLeg],
+    ) -> Option<Option<Arc<dyn StockView>>> {
+        let stock = self.successor.as_deref().unwrap_or(scope.incoming);
+        if !legs.iter().all(|leg| {
+            let curve = FixedAxisCurve::new(leg.curve(), axis);
+            swept_stock_clear(stock, &curve, scope.assembly, true, 0.0)
+        }) {
+            return None;
+        }
+        let stream = PreparedStream {
+            op: scope.op.clone(),
+            tool: scope.tool.clone(),
+            axis,
+            legs: legs.to_vec(),
+        }
+        .assemble(scope.op, scope.tool)
+        .ok()?;
+        let next = stock
+            .commit_prepared(&stream, &self.tools, self.commit)
+            .ok()?;
+        let actual = next.last_commit()?;
+        if actual.collisions_for_motion(false).next().is_some() {
+            return None;
+        }
+        Some((actual.removed_mm3 > 0.0).then_some(next))
+    }
+
     fn leg(
         &self,
         scope: &AuditScope<'_>,
@@ -575,7 +659,8 @@ impl Walk<'_> {
         let stock = self.successor.as_deref().unwrap_or(scope.incoming);
         let mut columns_tested = 0;
         let mut check = || {
-            if !swept_stock_clear(stock, curve, scope.assembly, true, 0.0) {
+            let certified = swept_stock_clear(stock, curve, scope.assembly, true, 0.0);
+            if !certified {
                 let mut local = ClearanceScene::with_backend(scope.scene.backend());
                 let source = stock
                     .distance_source()
@@ -645,6 +730,12 @@ impl Walk<'_> {
                         ));
                     }
                 }
+            }
+            // Travel removes nothing, so its replay only looks for a
+            // non-cutting component in the stock, which the certificate
+            // above has already excluded.
+            if travel && certified {
+                return Ok(None);
             }
             // The same one-move span that stream assembly emits for this leg.
             let single = PreparedStream {
