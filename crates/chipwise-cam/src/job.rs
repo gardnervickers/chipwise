@@ -1483,15 +1483,9 @@ impl CutContext<'_> {
             } else {
                 settings.resolve("bottom_allowance_mm", wanted, &json!(floors), Value::Null);
             }
-            settings.resolve(
-                "strategy",
-                wanted,
-                &json!(self.preferences.pocket_roughing),
-                json!("adaptive"),
-            );
         }
-        // Both roughing patterns use stock-aware adaptive clearing. Match the
-        // feeds calculation to the cap consumed by the applicable pattern.
+        // Adaptive Wavefront holds the engagement cap. Match the feeds
+        // calculation to it.
         let calculated_kind = if kind == Roughing {
             settings.resolve(
                 "max_engagement_pct",

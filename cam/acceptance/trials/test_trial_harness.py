@@ -45,10 +45,10 @@ def feature_set_file(tmp_path):
 @pytest.fixture
 def workbench():
     responses = {
-        "/api/next/kinds": ["roughing", "drilling", "facing"],
+        "/api/next/kinds": ["roughing", "drilling", "facing", "slot"],
         "/api/operation-kinds": [
-            {"id": "adaptive", "nativeKind": "roughing", "name": "Adaptive pocket"},
-            {"id": "rough3d", "nativeKind": "roughing", "name": "3D roughing"},
+            {"id": "adaptive", "nativeKind": "roughing", "name": "Adaptive Wavefront"},
+            {"id": "slot", "name": "Slot"},
             {"id": "facing", "name": "Face stock"},
             {"id": "unbuilt", "name": "Unbuilt operation"},
         ],
@@ -101,9 +101,9 @@ def test_round_captures_served_registry_and_catalogs(tmp_path, workbench):
     # User-facing kinds from the picker, once each; registry IDs with no
     # picker row (here drilling) are aliases and never appear by raw ID.
     assert snapshot["operations"] == [
-        {"id": "adaptive", "label": "Adaptive pocket"},
+        {"id": "adaptive", "label": "Adaptive Wavefront"},
         {"id": "facing", "label": "Face stock"},
-        {"id": "rough3d", "label": "3D roughing"},
+        {"id": "slot", "label": "Slot"},
     ]
     assert snapshot["materials"] == [{"id": "acetal", "label": "Acetal / Delrin"}]
     assert snapshot["posts"] == [{"id": "linuxcnc", "label": "LinuxCNC"}]
@@ -111,7 +111,7 @@ def test_round_captures_served_registry_and_catalogs(tmp_path, workbench):
     assert {row["id"] for row in snapshot["machines"]} == {"mill", "table", "trunnion"}
     feature_md = (round_dir / "feature-set.md").read_text(encoding="utf-8")
     assert "fake-server-commit" in feature_md
-    assert "`rough3d` (3D roughing)" in feature_md
+    assert "`slot` (Slot)" in feature_md
     assert "Unbuilt operation" not in feature_md
 
     responses["/api/machines"][-1]["axisModes"] = ["5-axis-continuous"]

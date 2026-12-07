@@ -35,22 +35,6 @@ tests took 965 s and 943 s, all passing. About 900 s of that is the
 327 s). The new library crates take about 60 s together. The camcheck fast
 and full baselines match under both profiles.
 
-## STEP roughing sample MRR
-
-Intermediate shelf cuts leave the programmed axial skin on floors that the
-bulk stepdown previously missed. These cuts add machining time at less than
-the full axial engagement. The sample MRR gates still count the entire posted
-roughing cycle, including those cuts.
-
-| Sample | Previous cutting / cycle MRR gates | Measured with shelf cuts | Revised gates |
-| --- | ---: | ---: | ---: |
-| Bracket | 4,400 / 2,300 | 3,872 / 2,073 | 3,650 / 1,900 |
-| Manifold | 2,850 / 1,900 | 2,625 / 1,698 | 2,500 / 1,620 |
-| Mold | 4,000 / 2,200 | 3,676 / 2,172 | 3,400 / 2,050 |
-
-MRR is in mm³/min. The sample checks also measure shelf stock after posted
-replay against the programmed bottom allowance plus job tolerance.
-
 ## Baseline review
 
 Run the full source suite once per frozen candidate. Then run the full camcheck
@@ -161,14 +145,6 @@ the bundled generic profiles. These reports are checked in their Rust tests.
 nix develop ~/src/github.com/gardnervickers/chipwise -c cargo test --locked --profile ci -p chipwise-gate --test plan access -- --nocapture
 nix develop ~/src/github.com/gardnervickers/chipwise -c cargo test --locked --profile ci -p chipwise-ops-rotary auto_index -- --nocapture
 ```
-
-The [adaptive roughing](adaptive/) and [pocket](pocket/) reports come from
-ignored STEP and annulus posted replay tests. The plan budget uses the
-fastest of three cold planner runs with a dedicated four-worker Rayon pool.
-The reports record every sample and the median in seconds. Each trial starts
-with fresh planner state, and the test compares canonical output across all
-trials before replaying the fastest plan. The STEP timing starts after STEP
-analysis, and the annulus timing starts after fixture construction.
 
 ## Try-out server
 

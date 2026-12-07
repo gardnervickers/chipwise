@@ -684,7 +684,8 @@ static SPECS: &[StrategySpec] = &[
                 ],
                 CLEARANCE_LAST,
             ),
-            capabilities::ADAPTIVE,
+            // No gate coupon backs Adaptive Wavefront; its cells are app_supported.
+            capabilities::UNMAPPED,
             // The application registers Adaptive Wavefront for roughing.
             || Box::new(adaptive::Unavailable),
         )

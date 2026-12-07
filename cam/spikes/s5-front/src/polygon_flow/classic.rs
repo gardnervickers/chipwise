@@ -219,7 +219,6 @@ fn plan(
                     cleanup: false,
                     approach_chords: 0,
                     departure_chords: 0,
-                    air_exit: None,
                     pocket_shortcut: false,
                 });
             }

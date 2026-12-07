@@ -1038,34 +1038,8 @@
         }
       ],
       "capabilities": {
-        "library": "adaptive",
-        "supported": [
-          {
-            "chart": "plane",
-            "axis": "fixed",
-            "machine": "xyz"
-          },
-          {
-            "chart": "plane",
-            "axis": "fixed",
-            "machine": "xyza-table"
-          },
-          {
-            "chart": "plane",
-            "axis": "fixed",
-            "machine": "xyzac-table-table"
-          },
-          {
-            "chart": "tilted",
-            "axis": "fixed",
-            "machine": "xyza-table"
-          },
-          {
-            "chart": "tilted",
-            "axis": "fixed",
-            "machine": "xyzac-table-table"
-          }
-        ]
+        "library": null,
+        "supported": []
       },
       "app_supported": [
         {

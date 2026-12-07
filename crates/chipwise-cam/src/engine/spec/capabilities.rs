@@ -68,7 +68,6 @@ const fn library(row: &'static str, supported: &'static [Cell]) -> Capabilities 
 }
 
 pub(super) const FACING: Capabilities = library("Facing", PLANAR_FIXED);
-pub(super) const ADAPTIVE: Capabilities = library("Adaptive", PLANAR_FIXED);
 pub(super) const PARALLEL: Capabilities = library("Parallel", ALL_CHARTS);
 pub(super) const WATERLINE: Capabilities = library("Waterline", ALL_CHARTS);
 pub(super) const SWARF: Capabilities = library("Swarf", PLANAR_FIXED);

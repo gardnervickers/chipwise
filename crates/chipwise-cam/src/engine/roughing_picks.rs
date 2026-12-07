@@ -1,20 +1,65 @@
-//! Reserve unpicked bores and bound explicit bore cuts in the roughing chart.
+//! Picked floors and bores, shared by every roughing planner.
 
 use chipwise_camcore::{
     pattern::PatternCtx,
     pipeline::{PlanError, PlanErrorKind, Stage},
 };
-use chipwise_geom::{
-    BooleanOp, Frame, OffsetOptions, Part as PartFrame, Point2, PointIn, Region2, Rigid, Unit3,
-    Vec3, VecIn, plane2d::EdgeKind,
-};
+use chipwise_geom::{BooleanOp, OffsetOptions, Point2, Region2, plane2d::EdgeKind};
 use chipwise_ops_prismatic::adaptive::{
-    AdaptiveSection, LevelFamily, PlanarBore, PlanarLevels, RoughingLevel, RoughingParams,
+    AdaptiveSection, LevelFamily, PlanarLevels, RoughingLevel, RoughingParams,
 };
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::{Part, operation_targets::roughing::PickedBore, plan::steps_of};
+pub use crate::operation_targets::roughing::{extend_open_mouth, min_bore_diameter};
+use crate::operation_targets::{WORKBENCH_TARGETS, roughing::PickedBore};
+
+use super::{NextPlanInput, spec::params::CONTAINMENT};
+
+/// Whether the setup has an authored keep-out that applies to this
+/// operation.
+pub fn has_keep_outs(input: &NextPlanInput<'_>) -> bool {
+    input.resolved_setup["fixtures"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|item| super::environment::is_keep_out(item, &input.operation.id))
+}
+
+/// Refuse picks that did not resolve to a footprint the roughing can
+/// bound itself to, so it never falls back to the whole blank.
+pub fn picked_scope(input: &NextPlanInput<'_>, region: Option<&Region2>) -> Result<(), String> {
+    let op = input.operation;
+    if region.is_none()
+        && (op.targets.as_ref().is_some_and(|targets| {
+            !targets.faces.is_empty()
+                || !targets.edges.is_empty()
+                || !targets.features.is_empty()
+                || targets.filter.is_some()
+        }) || op.overrides.contains_key(WORKBENCH_TARGETS))
+    {
+        return Err("Selected roughing targets require a resolved floor footprint.".into());
+    }
+    if op
+        .overrides
+        .get(CONTAINMENT.key())
+        .is_some_and(|value| !value.is_null())
+    {
+        return Err(
+            "Roughing containment requires selected pocket features or floor faces.".into(),
+        );
+    }
+    // An oriented operation's picks resolve in its own index frame.
+    if region.is_some()
+        && op.orientation.is_none()
+        && ["rotation", "origin_model"]
+            .iter()
+            .any(|key| input.operation_setup[*key] != input.resolved_setup[*key])
+    {
+        return Err("Selected roughing floors require the setup work frame.".into());
+    }
+    Ok(())
+}
 
 #[derive(Deserialize)]
 struct PickedRegion {
@@ -199,65 +244,4 @@ impl LevelFamily for PickedLevels<'_> {
         }
         Ok(section)
     }
-}
-
-pub(super) fn model_bores<F: Frame>(
-    part: &Part,
-    work_from_part: Rigid<PartFrame, F>,
-) -> Vec<PlanarBore> {
-    let mut bores = Vec::new();
-    for feature in part.analysis["features"].as_array().into_iter().flatten() {
-        if feature["family"] != "holes" {
-            continue;
-        }
-        let record = &feature["record"];
-        let Some(axis) = vector(&record["axis"]).and_then(Unit3::new) else {
-            continue;
-        };
-        let axis = work_from_part
-            .apply_vec(VecIn::new(axis.get()))
-            .into_inner();
-        if axis.truncate().length() > 1e-5 {
-            continue;
-        }
-        let (Some(location), Some(diameter), Some(depth), Ok(steps)) = (
-            vector(&record["location"]),
-            record["diameter"].as_f64(),
-            record["depth"].as_f64(),
-            steps_of(record),
-        ) else {
-            continue;
-        };
-        let mouth = work_from_part
-            .apply_point(PointIn::new(location))
-            .into_inner();
-        let mut end = mouth.z;
-        for (diameter, depth) in steps.into_iter().chain([(diameter, depth)]) {
-            let next = end + axis.z * depth;
-            if diameter.is_finite() && diameter > 0.0 && depth.is_finite() && depth > 0.0 {
-                bores.push(PlanarBore {
-                    centre: mouth.truncate(),
-                    radius: diameter / 2.0,
-                    top: end.max(next),
-                    bottom: end.min(next),
-                });
-            }
-            end = next;
-        }
-    }
-    bores.sort_by(|a, b| {
-        a.centre
-            .x
-            .total_cmp(&b.centre.x)
-            .then(a.centre.y.total_cmp(&b.centre.y))
-            .then(b.top.total_cmp(&a.top))
-    });
-    bores
-}
-
-fn vector(value: &Value) -> Option<Vec3> {
-    serde_json::from_value::<[f64; 3]>(value.clone())
-        .ok()
-        .map(Vec3::from_array)
-        .filter(|point| point.is_finite())
 }

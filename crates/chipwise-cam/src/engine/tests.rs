@@ -831,3 +831,78 @@ fn registered_operations_contribute_canonical_toolpaths_in_job_order() {
         path.validate(&validation).unwrap();
     }
 }
+
+#[test]
+fn pocket_alias_preserves_programmed_cutting_parameters() {
+    use spec::params::{
+        CUT_DIRECTION, ENGAGEMENT, FLOOR_Z, LEAVE_FLOORS, LEAVE_WALLS, Param, SPINDLE_RPM,
+        STEPDOWN, STEPOVER,
+    };
+
+    fn parameter<'a, T: ?Sized>(
+        operation: &'a Operation,
+        param: &Param<T>,
+    ) -> Option<&'a serde_json::Value> {
+        param
+            .get_resolved(&operation.params)
+            .or_else(|| operation.overrides.get(param.key()))
+            .or_else(|| param.get(operation.calculated.as_ref()?))
+    }
+
+    let part = analyse_step(SAMPLE).unwrap();
+    let registry = NextRegistry::default();
+    let mut planner = Planner::default();
+    let mut job = planner
+        .plan_preview_with_registry(&part, Job::default(), &registry)
+        .unwrap()
+        .job;
+    let setup = job.setups[0].id.clone();
+    let requested_numbers = [
+        (&FLOOR_Z, json!(-6.0)),
+        (&STEPDOWN, json!(5.0)),
+        (&STEPOVER, json!(1.7)),
+        (&LEAVE_WALLS, json!(0.42)),
+        (&LEAVE_FLOORS, json!(0.16)),
+        (&ENGAGEMENT, json!(16.0)),
+    ];
+    let cut_direction = json!("conventional");
+    let pocket = job
+        .add_operation(
+            "pocket",
+            &setup,
+            OperationTargets::default(),
+            None,
+            requested_numbers
+                .iter()
+                .map(|(param, value)| (param.key().to_string(), value.clone()))
+                .chain([(CUT_DIRECTION.key().to_string(), cut_direction.clone())])
+                .collect(),
+        )
+        .unwrap();
+    let planned = planner
+        .plan_preview_with_registry(&part, job, &registry)
+        .unwrap();
+    let operation = planned
+        .job
+        .operations
+        .iter()
+        .find(|op| op.id == pocket)
+        .unwrap();
+    assert_eq!(operation.kind, "roughing");
+    assert!(
+        SPINDLE_RPM
+            .decode(parameter(operation, &SPINDLE_RPM))
+            .is_some(),
+        "{:?}",
+        operation.calculated
+    );
+    for (param, expected) in requested_numbers {
+        assert_eq!(
+            parameter(operation, param),
+            Some(&expected),
+            "{}",
+            param.key()
+        );
+    }
+    assert_eq!(parameter(operation, &CUT_DIRECTION), Some(&cut_direction));
+}

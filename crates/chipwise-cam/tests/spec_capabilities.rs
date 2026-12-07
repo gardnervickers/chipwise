@@ -7,8 +7,6 @@ use chipwise_cam::spec::{AxisMode as Axis, ChartKind, Machine, specs};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Strategy {
     Facing,
-    Adaptive,
-    Pocket,
     Contour,
     StockContour,
     Trace,
@@ -52,7 +50,6 @@ fn specs_match_their_library_rows() {
     for spec in specs() {
         let row = match spec.native_kind {
             "facing" => Facing,
-            "roughing" => Adaptive,
             "parallel_finish" => Parallel,
             "waterline_finish" => Waterline,
             "swarf_finish" => Swarf,
@@ -67,7 +64,8 @@ fn specs_match_their_library_rows() {
             "rest_rough" => RestRough,
             "pencil" => Pencil,
             "trace" => Trace,
-            "slot" | "wrapped_pocket" | "rotary_finish" | "rotary_rough" | "wrapped_trace" => {
+            "roughing" | "slot" | "wrapped_pocket" | "rotary_finish" | "rotary_rough"
+            | "wrapped_trace" => {
                 assert_eq!(spec.capabilities.library, None);
                 assert!(spec.capabilities.supported.is_empty());
                 continue;
