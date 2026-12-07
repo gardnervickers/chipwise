@@ -1,6 +1,8 @@
 //! Static operation inspector metadata from `cam/web-next/operations.js`.
 
-use super::{DefaultValue, Setting, SettingOverride, Tier, join_settings, settings::*};
+use super::{
+    DefaultValue, Setting, SettingOverride, Tier, VisibleWhen, join_settings, settings::*,
+};
 
 const ESSENTIAL: SettingOverride = SettingOverride {
     tier: Some(Tier::Essential),
@@ -87,6 +89,22 @@ pub(super) const FINISH_3D_FIELDS: &[&Setting] = &[
     &STAY_DOWN,
     &STEPOVER,
     &STEPDOWN,
+    &FLOOR_Z,
+    &RA,
+    &SLOPE_MIN,
+    &SLOPE_MAX,
+    &CUT_DIRECTION,
+    &TOOL,
+    &BOUNDARY,
+    &CONTAINMENT,
+    &AVOID,
+    &HEIGHT,
+];
+pub(super) const PARALLEL_FIELDS: &[&Setting] = &[
+    &STAY_DOWN,
+    &STEPOVER,
+    &PASS_ANGLE,
+    &LINKING,
     &FLOOR_Z,
     &RA,
     &SLOPE_MIN,
@@ -386,6 +404,37 @@ pub(super) const FINISH_3D: &[(&str, SettingOverride)] = &[
     ("stepdown", STANDARD),
     ("ra", STANDARD),
     ("cutDirection", STANDARD),
+];
+
+pub(super) const PARALLEL: &[(&str, SettingOverride)] = &[
+    (
+        "floorZ",
+        SettingOverride {
+            label: Some("Finish depth limit Z"),
+            ..PANEL
+        },
+    ),
+    ("slopeMin", PANEL),
+    ("slopeMax", PANEL),
+    ("ra", STANDARD),
+    // Zig-zag rows cut both ways, so only one-way rows take a direction.
+    (
+        "cutDirection",
+        SettingOverride {
+            visible_when: Some(VisibleWhen::In {
+                key: "linking",
+                values: &["oneWay", "one-way"],
+            }),
+            ..STANDARD
+        },
+    ),
+    (
+        "linking",
+        SettingOverride {
+            label: Some("Rows"),
+            ..STANDARD
+        },
+    ),
 ];
 
 pub(super) const DRILL: &[(&str, SettingOverride)] = &[

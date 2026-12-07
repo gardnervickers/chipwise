@@ -3473,8 +3473,20 @@
           "heights",
           "FFFFFF"
         ],
+        "linking": [
+          "linking",
+          "FFFFFF"
+        ],
         "max_stay_down_mm": [
           "max_stay_down_mm",
+          "FFFFFF"
+        ],
+        "passAngle": [
+          "pass_angle_deg",
+          "FFFFFF"
+        ],
+        "pass_angle_deg": [
+          "pass_angle_deg",
           "FFFFFF"
         ],
         "plunge": [
