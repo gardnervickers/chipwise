@@ -126,13 +126,22 @@ and so the sim kernel can be split by M2 without moving the validator.
 
 Each step lands on its own.
 
-1. **Typed replay findings** (this change). `chipwise-finding`,
+1. **Typed replay findings** (done first). `chipwise-finding`,
    `chipwise-verify`, and the server and CLI both building their problem
    lists from the same findings. Removes the duplicated mapping; the two
    hosts now agree on code, class, severity and wording.
 2. **Inconclusive verdict** (#138, C2), on top of the reworked gouge fix.
 3. **Fixtures and machine bodies in the product replay** (#116, C3).
-4. **Typed lowering and post failures, per operation** (#133, A1).
+4. **Typed lowering and post failures, per operation** (#133, A1). Done
+   after step 1: `LoweringError` and the post's `Error` convert to findings
+   in their own crates, `chipwise_cam::chain` returns a typed `ChainError`,
+   and the server lowers a refused setup for viewing: a machine-body
+   collision keeps its nominal motion, and a toolpath that cannot be lowered
+   at all is left out so the rest still simulates. Known limit: toolpaths
+   after a left-out one are replayed against stock it would have removed, so
+   they can show contact that the complete program would not have. Those
+   rows are true of the motion shown and sit beside the error that explains
+   them; posting is blocked either way.
 5. **One release policy function** (#134, C6), once the policy is chosen.
 6. **Independent controller state; stock through any remount** (#124, C4,
    C5). The remount part waits for M2's kernel split.

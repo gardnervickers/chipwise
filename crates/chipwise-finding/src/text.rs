@@ -28,6 +28,12 @@ pub(crate) fn line(finding: &Finding) -> String {
                 None => "The setup program could not be posted".into(),
             };
         }
+        known if *known == code::UNAVAILABLE => {
+            return match detail {
+                Some(reason) => format!("Simulation unavailable: {reason}"),
+                None => "Simulation unavailable".into(),
+            };
+        }
         // A condition its own layer names: that layer's words, or failing
         // those the code, so nothing is ever shown blank.
         other => return detail.map_or_else(|| other.to_string(), str::to_owned),

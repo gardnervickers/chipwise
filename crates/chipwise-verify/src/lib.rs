@@ -167,7 +167,12 @@ fn gouge_finding(region: &Region, resolution: f64, context: &Context<'_>) -> Fin
         limit: Some(context.tolerance),
         tool_part: Some(ToolPart::Cutter),
         body: Some(Body::Part),
-        ..region_finding(region, resolution, context.finding(code, class, severity), context)
+        ..region_finding(
+            region,
+            resolution,
+            context.finding(code, class, severity),
+            context,
+        )
     }
 }
 

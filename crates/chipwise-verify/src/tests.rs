@@ -72,7 +72,10 @@ fn tool() -> BTreeMap<u32, Tool> {
 
 fn pass(from: [f64; 3], to: [f64; 3], op: usize, rapid: bool) -> PoseMove {
     PoseMove {
-        from: Pose { axis: UP, tip: from },
+        from: Pose {
+            axis: UP,
+            tip: from,
+        },
         to: Pose { axis: UP, tip: to },
         rapid,
         tool: Some(1),
@@ -117,7 +120,10 @@ fn a_cut_into_the_part_is_a_located_gouge_error() {
     assert_eq!(findings.len(), 1, "{findings:#?}");
     let gouge = &findings[0];
     assert_eq!(gouge.code, code::GOUGE);
-    assert_eq!((gouge.class, gouge.severity), (Class::Gouge, Severity::Error));
+    assert_eq!(
+        (gouge.class, gouge.severity),
+        (Class::Gouge, Severity::Error)
+    );
     assert!(gouge.blocks_post() && gouge.dangerous());
     assert_eq!(gouge.setup.as_deref(), Some("top"));
     assert_eq!(gouge.op.as_deref(), Some("slot"));

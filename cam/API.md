@@ -402,8 +402,13 @@ is a separate property and comes from `GET /api/next/kinds`.
 The workbench lowers canonical toolpaths through the `xyz` kinematics
 profile, posts each setup with the job's post and default options, and
 replays the decoded NC in the simulator (`/sim` manifest `source: "posted"`).
-A setup the post refuses replays its lowered motion (`source: "lowered"`)
-with an error finding, so it stays viewable but cannot export. Each
+A setup that cannot be lowered or posted replays its lowered motion
+(`source: "lowered"`), so it stays viewable but cannot export. Each failure
+is an error on its own toolpath, with a `lower.*` or `post.*` code and its
+place when the failing layer knows it. A toolpath that cannot be lowered at
+all is left out of that replay and the rest of the setup still simulates; a
+move that hits a machine body keeps its nominal motion and is marked. Only a
+setup with nothing left to replay reports `replay.unavailable`. Each
 verification report lists `programs`: the identity of every replayed setup
 program, a SHA-256 of its NC without comments. `POST /post` returns each
 file's `programIdentity` and blocks a file whose identity differs from the
@@ -418,7 +423,8 @@ files. For TCP post capabilities and differences from the retired XYZ
 post, see the [post documentation](../crates/chipwise-post/README.md).
 
 A problem that comes from the replay carries `code`, a stable name such as
-`replay.gouge`, `replay.rapid_into_stock` or `controller.joint_limit`, and
+`replay.gouge`, `replay.rapid_into_stock`, `controller.joint_limit` or
+`lower.machine_collision`, and
 `class` (`collision`, `gouge`, `excess`, `skipped`, `unreachable`,
 `unsupported`, `inconclusive` or `stale`). Decide from `code`, `class` and
 `severity`; `text` is for people and may be reworded. The record behind

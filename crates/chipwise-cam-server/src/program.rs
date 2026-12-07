@@ -3,7 +3,9 @@
 use std::{collections::BTreeMap, sync::atomic::AtomicBool};
 
 use chipwise_cam::{
-    NO_TOOLPATHS, Part, Planned, SetupProgram, chain, effective_tool_library,
+    NO_TOOLPATHS, Part, Planned, SetupProgram,
+    chain::{self, ChainError},
+    effective_tool_library,
     engine::{
         environment::{
             ProgramGeometry, assembly_for_machine, fixture_meshes, import_library, setup_mount,
@@ -42,8 +44,20 @@ impl LoweredSetup {
         planned: &Planned,
         program: &SetupProgram,
         canceled: Option<&AtomicBool>,
-    ) -> Result<Self, String> {
-        Self::build_inner(part, planned, program, canceled, None)
+    ) -> Result<Self, ChainError> {
+        let preview = has_collision(planned, &program.setup);
+        Self::build_inner(part, planned, program, canceled, None, preview)
+    }
+
+    /// Lower for viewing only: a move that hits a machine body or cannot
+    /// reposition keeps its nominal motion. The result cannot be posted.
+    pub(crate) fn build_preview(
+        part: &Part,
+        planned: &Planned,
+        program: &SetupProgram,
+        canceled: Option<&AtomicBool>,
+    ) -> Result<Self, ChainError> {
+        Self::build_inner(part, planned, program, canceled, None, true)
     }
 
     pub(crate) fn build_for_post(
@@ -51,8 +65,8 @@ impl LoweredSetup {
         planned: &Planned,
         program: &SetupProgram,
         post: &mut tcp::Options,
-    ) -> Result<Self, String> {
-        Self::build_inner(part, planned, program, None, Some(post))
+    ) -> Result<Self, ChainError> {
+        Self::build_inner(part, planned, program, None, Some(post), false)
     }
 
     /// [Self::build_for_post] that stops once `canceled` is set.
@@ -62,8 +76,8 @@ impl LoweredSetup {
         program: &SetupProgram,
         post: &mut tcp::Options,
         canceled: &AtomicBool,
-    ) -> Result<Self, String> {
-        Self::build_inner(part, planned, program, Some(canceled), Some(post))
+    ) -> Result<Self, ChainError> {
+        Self::build_inner(part, planned, program, Some(canceled), Some(post), false)
     }
 
     fn build_inner(
@@ -72,7 +86,8 @@ impl LoweredSetup {
         program: &SetupProgram,
         canceled: Option<&AtomicBool>,
         mut post: Option<&mut tcp::Options>,
-    ) -> Result<Self, String> {
+        preview: bool,
+    ) -> Result<Self, ChainError> {
         if program.toolpaths.is_empty() {
             return Err(NO_TOOLPATHS.into());
         }
@@ -136,7 +151,8 @@ impl LoweredSetup {
                 return Err(format!(
                     "Tool {id} has conflicting assemblies in setup {}",
                     program.setup
-                ));
+                )
+                .into());
             }
             assemblies.insert(id.clone(), assembly);
             if let Some(gauge) = definition.assembly_gauge_length(library.holder_for(&definition)) {
@@ -162,13 +178,14 @@ impl LoweredSetup {
                     if *requested != number {
                         return Err(format!(
                             "Tool {id} requests T{requested}; catalog assigns T{number}"
-                        ));
+                        )
+                        .into());
                     }
                     if explicit_registers
                         .insert(id, *length_register)
                         .is_some_and(|previous| previous != *length_register)
                     {
-                        return Err(format!("Tool {id} has conflicting length registers"));
+                        return Err(format!("Tool {id} has conflicting length registers").into());
                     }
                     assignment.length_register = *length_register;
                 }
@@ -212,7 +229,7 @@ impl LoweredSetup {
             cancel: canceled,
             progress: None,
         };
-        let mut lowering = if post.is_none() && has_collision(planned, &program.setup) {
+        let mut lowering = if preview {
             chain::lower_collision_preview(
                 input,
                 &control,
