@@ -190,6 +190,7 @@ fn import_tool(
         let fields = Fields([Some(extension)]);
         geometry.min_pitch = fields.number(&["min_pitch_mm"]);
         geometry.max_pitch = fields.number(&["max_pitch_mm"]);
+        geometry.lead = fields.number(&["lead_mm"]);
         geometry.barrel = extension
             .get("barrel")
             .map(|barrel| serde_json::from_value(barrel.clone()))
@@ -578,6 +579,7 @@ fn export_tool(library: &Library, tool: &Tool) -> Result<Value> {
     }
     put(&mut extension, "min_pitch_mm", geometry.min_pitch);
     put(&mut extension, "max_pitch_mm", geometry.max_pitch);
+    put(&mut extension, "lead_mm", geometry.lead);
     put(&mut extension, "barrel", geometry.barrel);
     if !tool.coolant_capabilities.is_empty() {
         extension.insert(

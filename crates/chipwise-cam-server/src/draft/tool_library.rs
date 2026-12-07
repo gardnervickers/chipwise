@@ -68,6 +68,7 @@ impl Draft {
             ("taper_angle", &["taper_angle_deg"]),
             ("barrel", &[]),
             ("pitch_mm", &["pitch", "thread_pitch"]),
+            ("lead_mm", &["lead"]),
             ("neck_diameter", &["neck_diameter_mm"]),
             ("neck_length", &["neck_length_mm"]),
         ];
@@ -257,6 +258,9 @@ fn validate_tool(tool: &mut Value) -> Result<(), String> {
         }
         "tap" => {
             length("pitch_mm")?;
+            if tool.get("lead_mm").is_some_and(|lead| !lead.is_null()) {
+                length("lead_mm")?;
+            }
             0.
         }
         "thread_mill" => {
