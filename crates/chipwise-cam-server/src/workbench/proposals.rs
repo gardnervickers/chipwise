@@ -7,7 +7,11 @@
 //! `fix-issue` (a refused toolpath's repair actions) and `stock-left` (a rest
 //! toolpath kept to one place a toolpath leaves material).
 
-use std::{collections::BTreeMap, collections::BTreeSet, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    collections::BTreeSet,
+    sync::{Arc, Mutex},
+};
 
 use axum::{
     Json,
@@ -16,7 +20,7 @@ use axum::{
 };
 use serde_json::{Value, json};
 
-use chipwise_cam::{Part, Planned};
+use chipwise_cam::{CancellationToken, Part, Planned, Planner, engine::NextRegistry};
 
 use crate::{
     ApiError, JsonInput, draft::Draft, geometry, presentation::DiagnosticLabels, sessions::App,
@@ -129,6 +133,128 @@ fn trial(
     super::apply_batch(&mut copy, &json!({"commands": commands}), prior, part)
         .map(|_| ())
         .map_err(|error| DiagnosticLabels::new(Some(&copy), prior).text(&error))
+}
+
+/// The machine time one option's toolpaths add, in seconds, planned on a
+/// copy of the job. The workbench asks for each suggested option in turn,
+/// so each time shows as soon as it is planned. `busy` means the job's own
+/// plan has the planner; ask again once it has planned.
+pub(super) async fn option_time(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    JsonInput(body): JsonInput<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let job = app.find(&id)?;
+    let (draft, prior, part, planner) = {
+        let state = job.lock()?;
+        super::super::check_rev(&state, body["rev"].as_u64())?;
+        let (Some(part), Some(planner)) = (state.part.clone(), state.option_planner()) else {
+            return Err(ApiError::new(
+                StatusCode::TOO_EARLY,
+                "Wait for the part to load",
+            ));
+        };
+        if state.working {
+            return Ok(Json(json!({"seconds": null, "busy": true})));
+        }
+        let prior = match state.current_plan() {
+            Some(_) => Some(state.require_plan()?),
+            None => None,
+        };
+        (state.editable_draft().clone(), prior, part, planner)
+    };
+    let commands = body["commands"].clone();
+    let timed = tokio::task::spawn_blocking(move || {
+        let (engine, timing) = planner;
+        timed_option(
+            &draft,
+            &commands,
+            prior.as_deref(),
+            &part,
+            &engine,
+            &timing,
+            app.registry(),
+        )
+    })
+    .await
+    .map_err(ApiError::internal)?;
+    Ok(Json(match timed {
+        Ok(seconds) => json!({"seconds": seconds, "busy": false}),
+        Err(Busy) => json!({"seconds": null, "busy": true}),
+    }))
+}
+
+/// The job's own plan has, or took, the part's planner.
+struct Busy;
+
+/// Plans the job with the option's toolpaths added and those after them
+/// left out; the part's planner reuses every toolpath before them. `None`
+/// if the option does not apply, its plan fails, or its toolpaths make no
+/// motion, as when earlier toolpaths already cut the feature.
+fn timed_option(
+    draft: &Draft,
+    commands: &Value,
+    prior: Option<&Planned>,
+    part: &Part,
+    planner: &Mutex<Planner>,
+    timing: &Mutex<CancellationToken>,
+    registry: &NextRegistry,
+) -> Result<Option<f64>, Busy> {
+    let mut copy = draft.clone();
+    let Ok(result) = super::apply_batch(&mut copy, &json!({"commands": commands}), prior, part)
+    else {
+        return Ok(None);
+    };
+    let added: BTreeSet<&str> = result["results"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|result| result["opId"].as_str())
+        .collect();
+    // Toolpaths after the option's own cannot change its time.
+    let sequence: Vec<String> = copy
+        .engine
+        .setups
+        .iter()
+        .flat_map(|setup| copy.ordered_operations(&setup.id))
+        .map(|op| op.id.clone())
+        .collect();
+    let Some(last) = sequence.iter().rposition(|id| added.contains(id.as_str())) else {
+        return Ok(None);
+    };
+    for id in &sequence[last + 1..] {
+        let _ = copy.edit("delete", Some(id), &json!({}), prior, part);
+    }
+    let Ok(job) = copy.prepare(part) else {
+        return Ok(None);
+    };
+    // Never wait for the planner: a job planning now goes first, and a job
+    // plan that starts meanwhile cancels this one.
+    let cancellation = CancellationToken::default();
+    *timing.lock().map_err(|_| Busy)? = cancellation.clone();
+    let mut engine = planner.try_lock().map_err(|_| Busy)?;
+    if cancellation.is_cancelled() {
+        return Err(Busy);
+    }
+    engine.set_cancellation(cancellation.clone());
+    let planned = engine.plan_preview_with_registry(part, job, registry);
+    engine.set_cancellation(CancellationToken::default());
+    drop(engine);
+    if cancellation.is_cancelled() {
+        return Err(Busy);
+    }
+    let Ok(planned) = planned else {
+        return Ok(None);
+    };
+    let profile = crate::presentation::libraries()["machines"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|machine| machine["id"] == planned.job.machine)
+        .unwrap_or(&Value::Null);
+    let summary = crate::presentation::operation_motion_summary(part, &planned, profile);
+    let seconds: Option<f64> = added.iter().map(|id| summary.seconds(id)).sum();
+    Ok(seconds.map(|seconds| (seconds * 10.0).round() / 10.0))
 }
 
 fn sort(proposals: &mut [Value]) {

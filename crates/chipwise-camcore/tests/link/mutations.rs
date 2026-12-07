@@ -565,6 +565,64 @@ fn rolling_commits_an_opening_before_retrying_a_blocked_piece() {
 }
 
 #[test]
+fn rolling_skips_a_batch_whose_only_pieces_are_left_out() {
+    // Two cuts inside the solid blank that only earlier cuts could open,
+    // then a row that enters from outside. The first is left out and the
+    // second stops the batch for a retry, so the batch emits no motion. A
+    // batch with no motion has nothing to replay (#107).
+    let (mut coupon, options) = batch_window();
+    let inside = |id, x0: f64, x1: f64, y| {
+        let mut pass = row(id, Point3::new(x0, y, 0.20), Point3::new(x1, y, 0.20));
+        if let Pass::Poses { info, .. } = &mut pass {
+            info.prepared_entry = true;
+        }
+        pass
+    };
+    coupon.rows.0 = vec![
+        inside(0, -0.30, 0.10, 0.0),
+        inside(1, 0.20, 0.50, 0.3),
+        row(
+            2,
+            Point3::new(-1.85, -0.65, 0.20),
+            Point3::new(1.85, -0.65, 0.20),
+        ),
+    ];
+    let stock = coupon.stock();
+    let (path, report) = coupon.plan(
+        &stock,
+        LinkOptions {
+            skip_unlinkable: true,
+            ..options
+        },
+        None,
+    );
+    assert_eq!(report.pieces.len(), 1);
+    let left_out = path
+        .spans
+        .iter()
+        .filter(|span| {
+            matches!(
+                span,
+                chipwise_toolpath::Span::Event(chipwise_toolpath::MachineEvent::Comment(note))
+                    if note.starts_with(super::LEFT_OUT_NOTE)
+            )
+        })
+        .count();
+    assert_eq!(left_out, 2);
+    // The replay audit reads motion only.
+    let motion = Toolpath {
+        spans: path
+            .spans
+            .iter()
+            .filter(|span| !matches!(span, chipwise_toolpath::Span::Event(_)))
+            .cloned()
+            .collect(),
+        ..path
+    };
+    assert!(audit::audit(&motion, &coupon.scene(), &coupon.assembly, &stock).unwrap() > 0.0);
+}
+
+#[test]
 fn incoming_stock_uses_a_clear_lift_instead_of_relying_on_earlier_removal() {
     let (coupon, options) = batch_window();
     let stock = coupon.stock();

@@ -68,10 +68,18 @@ async fn mold_refusals_report_entry_in_setup_coordinates_and_count_each_op_once(
             .await;
         revision = rev(&disabled);
     }
-    let entry_id = "top-parallel_finish-94b94e787248beee";
-    let path = format!("/ops/{entry_id}");
+    // The steep-wall waterline still refuses at its first entry; the
+    // parallel finish keeps the rows it can enter.
+    let entry_id = "top-waterline_finish-94b94e787248beee";
+    let parallel_id = "top-parallel_finish-94b94e787248beee";
+    let path = format!("/ops/{parallel_id}");
     let enabled = job
-        .edit("PATCH", &path, json!({"enabled": true}), revision)
+        .edit(
+            "PATCH",
+            &format!("/ops/{entry_id}"),
+            json!({"enabled": true}),
+            revision,
+        )
         .await;
     job.verify(rev(&enabled)).await;
     let snapshot = job.plan(rev(&enabled)).await;
@@ -86,12 +94,6 @@ async fn mold_refusals_report_entry_in_setup_coordinates_and_count_each_op_once(
     let refusal = &entry["refusal"];
     assert_eq!(refusal["code"], "entry_blocked", "{entry}");
     assert_eq!(refusal["stage"], "Linking");
-    assert!(
-        refusal["detail"]
-            .as_str()
-            .unwrap()
-            .contains("mm above the tool tip")
-    );
     assert_eq!(refusal["at"]["frame"], "setup");
     let [x, y, z]: [f64; 3] = serde_json::from_value(refusal["at"]["xyz"].clone()).unwrap();
     assert!(
@@ -124,7 +126,7 @@ async fn mold_refusals_report_entry_in_setup_coordinates_and_count_each_op_once(
         .edit(
             "PATCH",
             &path,
-            json!({"targets":{"faces":["face-26"]},"params":{"passAngle":45}}),
+            json!({"enabled":true,"targets":{"faces":["face-26"]},"params":{"passAngle":45}}),
             rev(&snapshot),
         )
         .await;
@@ -136,14 +138,14 @@ async fn mold_refusals_report_entry_in_setup_coordinates_and_count_each_op_once(
     job.verify(rev(&face)).await;
     let checked = job.plan(rev(&face)).await;
     assert_eq!(
-        op_by_id(&checked, entry_id)["planFaces"],
+        op_by_id(&checked, parallel_id)["planFaces"],
         json!(["face-26"])
     );
     let blockers = checked["readiness"]["blockers"].as_array().unwrap();
     assert!(
         blockers
             .iter()
-            .filter(|issue| issue["target"]["op"] == entry["id"])
+            .filter(|issue| issue["target"]["op"] == parallel_id)
             .all(|issue| !issue["text"].as_str().unwrap().contains("passAngle")),
         "{blockers:?}"
     );

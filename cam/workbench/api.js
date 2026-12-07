@@ -104,6 +104,7 @@ export const api = {
   reorder: (id, body) => request(job(id, '/ops/reorder'), { method: 'POST', body }),
   suggest: (id, body) => request(job(id, '/suggest'), { method: 'POST', body }),
   proposals: (id, body, signal) => request(job(id, '/proposals'), { method: 'POST', body, signal }),
+  optionTime: (id, body, signal) => request(job(id, '/proposals/time'), { method: 'POST', body, signal }),
   issues: (id) => request(job(id, '/issues')),
   accept: (id, key) => request(job(id, `/verify/problems/${encodeURIComponent(key)}/accept`), { method: 'POST', body: {} }),
   commands: (id, commands) => request(job(id, '/commands'), { method: 'POST', body: { commands } }),
