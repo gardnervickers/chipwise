@@ -108,6 +108,13 @@ tool reach `D`, that substitution can contribute up to `2D sin(a/4)` in
 a monotone shortest-axis interpolation. See the [simulator stock
 model](../chipwise-sim/README.md) for sweep subdivision and reconstruction.
 
+`StockView::sampling_error` returns `eₛ` for the snapshot (zero for the
+analytic blank). A plane the stock was cut to lies on the modelled surface,
+so a section read at that plane, or less than `eₛ` above it, can show the
+whole cut floor as standing or as gone, depending on where the plane falls in
+its ray cell. To ask what a cut at a depth left, read `eₛ` above the depth.
+`section_above_in` is `section_above` restricted to a chart rectangle.
+
 - **Plane and cylinder contours.** Interpolated lattice crossings have a
   chart-width sampling allowance of up to one cell diagonal through an
   identified transition. A spatial occupancy error `eₛ` becomes roughly
