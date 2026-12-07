@@ -1434,12 +1434,16 @@ fn operation_view(
         for (key, scale) in [
             ("chipLoad", 10_000.),
             ("surfaceSpeed", 100.),
-            ("mrr", 100.),
-            ("powerKw", 100.),
             ("powerPct", 10.),
         ] {
             if let Some(value) = values.get_mut(key) {
                 round_quantity(value, scale);
+            }
+        }
+        // Workholding reads the modeled load; no view shows it (#92).
+        if let Some(values) = values.as_object_mut() {
+            for key in ["powerKw", "peakPowerKw", "cuttingLoad", "calculationNote"] {
+                values.remove(key);
             }
         }
         values
@@ -1495,12 +1499,24 @@ fn operation_view(
                 || edit.duplicate_of.is_some()
                 || !edit.params.is_empty()
         });
-    let calculation_notes = calculated["notes"].as_array().map(|notes| {
-        notes
-            .iter()
+    // An over-limit selection or a failed calculation is a warning too.
+    let limit_note = op.readouts["calculationNote"].as_str();
+    let calculation_notes = (calculated["notes"].is_array() || limit_note.is_some()).then(|| {
+        let mut notes = calculated["notes"]
+            .as_array()
+            .into_iter()
+            .flatten()
             .filter_map(Value::as_str)
             .map(|note| labels.text(note))
-            .collect::<Vec<_>>()
+            .collect::<Vec<_>>();
+        if let Some(note) = limit_note.map(|note| labels.text(note))
+            && !notes
+                .iter()
+                .any(|known| note.contains(known.trim_end_matches('.')))
+        {
+            notes.push(note);
+        }
+        notes
     });
     let skipped_features = rows(&outcome["skippedFeatures"])
         .map(|skipped| {
@@ -1861,11 +1877,6 @@ fn readouts(
     } else {
         calc["power_kw"].as_f64()
     };
-    let mrr = if overridden {
-        None
-    } else {
-        calc["mrr_cm3_min"].as_f64()
-    };
     let limit = settings["machine"]["powerKw"]
         .as_f64()
         .or(profile["powerKw"].as_f64())
@@ -1875,8 +1886,7 @@ fn readouts(
         .map(|(power, limit)| rounded(power / limit * 100., 10.));
     json!({"chipLoad":chip_load.map(|value| rounded(value, 10_000.)),
         "surfaceSpeed":surface_speed.map(|value| rounded(value, 100.)),
-        "mrr":mrr.map(|value| rounded(value, 100.)),
-        "powerKw":power.map(|value| rounded(value, 100.)), "powerPct":percent})
+        "powerPct":percent})
 }
 
 #[derive(Default)]

@@ -1606,7 +1606,11 @@ impl CutContext<'_> {
         let (readouts, over_limit, rubbing) = data.readouts(&cut, wanted, self.machine);
         let notes = values["notes"].as_array_mut().expect("cutting data notes");
         // Report the selected feed and engagement, including any overrides.
-        notes.retain(|note| !note.as_str().is_some_and(cutting::is_low_chip_note));
+        notes.retain(|note| {
+            !note.as_str().is_some_and(|note| {
+                cutting::is_low_chip_note(note) || cutting::is_provenance_note(note)
+            })
+        });
         notes.extend(rubbing.map(Value::String));
         let spring_passes = if outside_profile {
             wanted
