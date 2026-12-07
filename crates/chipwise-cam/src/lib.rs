@@ -919,7 +919,11 @@ fn plan_with_assemblies(
     let outline = matches!(scope, PlanScope::Outline);
     let total = job.operations.iter().filter(|op| op.enabled).count();
     let mut done = 0;
-    let mut job_stock = engine::stock::JobStock::new(stock, job.finish_tolerance_mm);
+    let bar = job
+        .stock
+        .bar(part.bbox)?
+        .map(|bar| (bar.start, bar.end, bar.radius));
+    let mut job_stock = engine::stock::JobStock::shaped(stock, job.finish_tolerance_mm, bar);
     let cache_scope =
         engine::operation_cache::scope(part, &job, &library, &machine_profile, registry.revision);
     let operation_indices: HashMap<_, _> = job
@@ -3218,12 +3222,23 @@ fn operation_id(setup: &str, kind: &str, geometry: &Value) -> String {
 }
 
 fn bind_operation(geometry: &mut Value, operation: &Operation) {
-    if operation
-        .unresolved_targets
-        .as_ref()
-        .is_some_and(|targets| !targets.chains.is_empty() || targets.chain_source.is_some())
-    {
-        *geometry = json!({"refusal": "This method cannot use the previous chain selection. Replace or clear the operation targets."});
+    // Picks a method change set aside are lost, not absent: planning the
+    // remainder could widen to every candidate (#117).
+    if let Some(parked) = operation.unresolved_targets.as_ref() {
+        let chains = !parked.chains.is_empty() || parked.chain_source.is_some();
+        if chains
+            || !parked.faces.is_empty()
+            || !parked.edges.is_empty()
+            || !parked.features.is_empty()
+            || parked.filter.is_some()
+        {
+            let what = if chains {
+                "chain selection"
+            } else {
+                "selection"
+            };
+            *geometry = json!({"refusal": format!("This method cannot use the previous {what}. Replace or clear the operation targets.")});
+        }
     }
     geometry["id"] = json!(operation.id);
     geometry["kind"] = json!(operation.kind);

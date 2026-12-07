@@ -5,7 +5,7 @@ use std::{
     sync::atomic::AtomicBool,
 };
 
-use chipwise_kinematics::{Pose, add, cross, dot, norm, normalize, rotate, scale, sub};
+use chipwise_geom::array::{Pose, add, cross, dot, norm, normalize, rotate, scale, sub};
 
 use super::{Grid, MAX_SWEEPS, PoseMove, RecordedSweep, SweepMeta, append_span, check_canceled};
 use crate::tool::Layer;

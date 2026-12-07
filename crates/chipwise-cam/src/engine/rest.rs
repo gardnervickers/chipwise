@@ -28,7 +28,7 @@ use serde_json::{Value, json};
 use super::spec::params::{
     CLEARANCE, FEED, FINISH_STRATEGY, FLOOR_Z, MIN_REST_VOLUME, OFFSET_PASSES, PASS_ANGLE, PLUNGE,
     Param, REFERENCE_ALLOWANCE, REFERENCE_CORNER_RADIUS, REFERENCE_DIAMETER, REST_OVERLAP,
-    REST_SLOPE, REST_SOURCE, REST_TOLERANCE, STEPDOWN, STEPOVER, STOCK_TO_LEAVE,
+    REST_SLOPE, REST_SOURCE, REST_TOLERANCE, SPINDLE_RPM, STEPDOWN, STEPOVER, STOCK_TO_LEAVE,
 };
 use super::{
     NextPlanError, NextPlanInput, NextPlanner, OperationExecution, PlanChain, PlannedOperation,
@@ -276,6 +276,8 @@ impl NextPlanner for RestPlanner {
             clearance_margin: links.safe_distance + links.retract_distance,
             parameters: Default::default(),
         };
+        // Read last, so a bad setting is reported before a missing speed.
+        let rpm = size(&SPINDLE_RPM, f64::NAN)?;
         let result = chain(&job.with_selection(&selection).as_input(), links);
         let readouts = rest_notes(&notes.lock().map_err(|error| invalid(error.to_string()))?);
         if pattern.empty.load(Ordering::Relaxed) {
@@ -290,6 +292,7 @@ impl NextPlanner for RestPlanner {
             notes: Vec::new(),
         });
         execution.readouts["restNotes"] = readouts["restNotes"].clone();
+        planned.spindle_rpm = Some(rpm);
         Ok(planned)
     }
 }
