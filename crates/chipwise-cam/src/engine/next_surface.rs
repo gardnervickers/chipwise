@@ -155,6 +155,14 @@ impl NextPlanner for FinishingPlanner {
         let run = |pattern: &dyn Pattern, mut options: LinkOptions| {
             options.spline_stay_down = spline_stay_down;
             options.allow_partial_coverage = partial_coverage;
+            // EXPERIMENT (feed-returns thread): rolling stock, with
+            // unlinkable pieces left out instead of incoming-stock partial
+            // coverage.
+            if std::env::var_os("CHIPWISE_EXP_SURFACE_ROLLING").is_some() {
+                options.stock_linking = StockLinking::Rolling;
+                options.skip_unlinkable = options.allow_partial_coverage;
+                options.allow_partial_coverage = false;
+            }
             // Rapid down to just above the incoming stock and feed only the
             // rest of each entry (#29).
             options.two_stage_axial_moves = true;
