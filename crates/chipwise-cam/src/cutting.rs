@@ -632,7 +632,13 @@ fn calculate_with_kind(
         calculate_contour(profile, machine, tool, operation, coolant)?
     } else if matches!(
         kind,
-        CutKind::Parallel | CutKind::Waterline | CutKind::Scallop
+        CutKind::Parallel
+            | CutKind::Waterline
+            | CutKind::Scallop
+            | CutKind::Flat
+            | CutKind::Facing
+            | CutKind::Chamfer
+            | CutKind::Swarf
     ) {
         let mut cut = calculate_cut(
             profile.clone(),
@@ -671,8 +677,7 @@ fn calculate_with_kind(
 }
 
 /// The full-width slot feed for this cutter, which entry ramps and helices
-/// are fed from. Surface finishes enter through roughing steps, which loads
-/// the cutter like a shallow slot rather than a plunge.
+/// are fed from: a ramp loads the cutter like a shallow slot, not a plunge.
 fn add_slotting_reference(
     cut: &mut CutData,
     material: MaterialProfile,
