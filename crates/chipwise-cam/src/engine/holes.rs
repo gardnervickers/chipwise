@@ -347,10 +347,22 @@ impl NextPlanner for Planner {
             location: error.location.map(|point| point.to_array()),
             message: error.message,
         };
+        // Below a feed height R plane, the retract height stays the floor
+        // for moves between holes.
+        let cycle_transfer_floor_point = match (feed_height, level(Slot::Retract)) {
+            (Some(_), Some(Level::At(retract))) => Some(
+                chart
+                    .lift(Point2::ZERO, retract)
+                    .map_err(|error| invalid(error.to_string()))?
+                    .point,
+            ),
+            _ => None,
+        };
         let mut link_options = LinkOptions {
             clearance: clearance_choice,
             ordering: OrderingMode::AsGiven,
             allow_rapids_inside_stock_bound: true,
+            cycle_transfer_floor_point,
             ..Default::default()
         };
         drop(prepare);
