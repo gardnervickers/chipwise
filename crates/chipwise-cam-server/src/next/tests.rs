@@ -679,6 +679,7 @@ impl NextPlanner for FacingPlanner {
                 ..LinkOptions::default()
             },
         )
+        .map(|planned| planned.with_spindle_rpm(10_000.0))
     }
 }
 

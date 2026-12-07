@@ -143,7 +143,6 @@ impl NextPlanner for RestPlanner {
                 .map_or(error, |reason| invalid(reason.into()))
         })?;
         let plunge = size(&PLUNGE, feed)?;
-        let rpm = size(&SPINDLE_RPM, f64::NAN)?;
         let diameter = input
             .tool
             .and_then(|tool| tool["diameter"].as_f64())
@@ -277,6 +276,8 @@ impl NextPlanner for RestPlanner {
             clearance_margin: links.safe_distance + links.retract_distance,
             parameters: Default::default(),
         };
+        // Read last, so a bad setting is reported before a missing speed.
+        let rpm = size(&SPINDLE_RPM, f64::NAN)?;
         let result = chain(&job.with_selection(&selection).as_input(), links);
         let readouts = rest_notes(&notes.lock().map_err(|error| invalid(error.to_string()))?);
         if pattern.empty.load(Ordering::Relaxed) {

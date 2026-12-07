@@ -61,7 +61,6 @@ impl NextPlanner for Planner {
         };
         let feed = positive_feed(&FEED)?;
         let plunge = positive_feed(&PLUNGE)?;
-        let rpm = positive_feed(&SPINDLE_RPM)?;
         let allowance = number(&LEAVE_WALLS)?.unwrap_or(0.0);
         if allowance < 0.0 {
             return Err(error("Radial stock to leave must be nonnegative".into()));
@@ -171,6 +170,8 @@ impl NextPlanner for Planner {
             clearance_margin: links.safe_distance + links.retract_distance,
             parameters: Default::default(),
         };
+        // Read last, so a bad setting is reported before a missing speed.
+        let rpm = positive_feed(&SPINDLE_RPM)?;
         let selected = job.with_selection(&selection);
         let mut planned = chain(&selected.as_input(), links)?;
         planned.spindle_rpm = Some(rpm);
