@@ -7,6 +7,10 @@
 chipwise-cam-server hole_options_carry_the_time_they_add  # 270 on NixOS under load
 chipwise-cam-server switching_a_spot_drill_off_replans_only_what_reads_its_holes  # 92 on NixOS under load
 chipwise-cam-server a_spot_drill_feed_edit_replans_only_that_spot_drill  # 33 on NixOS under load
+chipwise-cam a_bracket_spot_drill_feed_edit_replans_only_the_spot_drill  # 60 on NixOS under load
+chipwise-cam a_bracket_spot_drill_depth_edit_replans_what_cuts_its_holes  # 110 on NixOS under load
+chipwise-cam a_manifold_spot_drill_depth_edit_matches_a_cold_plan  # 400 on NixOS under load
+chipwise-cam a_mold_floor_finish_stepover_edit_matches_a_cold_plan  # 690 on NixOS under load
 chipwise-cam-server saved_default_samples_reopen_and_post_unchanged  # 530 on NixOS, 677 under load
 chipwise-cam edited_chamfer_edges_and_cutting_parameters_survive_replanning  # 218 uncapped, >600 capped
 chipwise-cam-server delrin_samples_post_one_full_depth_springless_finish_above_minimum_chip  # 387
