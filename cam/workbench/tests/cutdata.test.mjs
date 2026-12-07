@@ -13,3 +13,9 @@ test('chip load, surface speed and spindle load, with units', () => {
   assert.deepEqual(cutData({chipLoad:0.15, chipLoadUnit:'mm/rev'}), [['Chip load', '0.15 mm/rev']]);
   assert.deepEqual(cutData(undefined), []);
 });
+
+test('a drill shows its tip travel beside its full-diameter depth', () => {
+  assert.deepEqual(cutData({drillDepths:{tipTravelMm:12.346, fullDiameterMm:10.5}}),
+    [['Tip travel · full diameter', '12.35 · 10.5 mm']]);
+  assert.deepEqual(cutData({drillDepths:{tipTravelMm:12}}), []);
+});

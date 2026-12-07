@@ -34,6 +34,8 @@ pub(crate) const TOOL_FIELDS: &[&str] = &[
     "flute_length",
     "corner_radius",
     "point_angle",
+    "pitch_mm",
+    "lead_mm",
     "stickout",
     "overall_length",
     "shank_diameter",
