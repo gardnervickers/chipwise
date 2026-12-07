@@ -13,6 +13,8 @@ chipwise-adaptive-classic = { rank = 10, tier = "foundation" }
 
 chipwise-geom = { rank = 20, tier = "library" }
 chipwise-cutter = { rank = 30, tier = "library" }
+# The dexel stock kernel is shared by planning stock and posted-program replay.
+chipwise-dexel = { rank = 35, tier = "library" }
 chipwise-toolpath = { rank = 40, tier = "library" }
 # Contact clearance is shared by lowering and the planning and replay layers.
 chipwise-contact = { rank = 45, tier = "library" }

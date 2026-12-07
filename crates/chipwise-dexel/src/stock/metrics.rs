@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chipwise_kinematics::Point;
+use chipwise_geom::array::Point;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 

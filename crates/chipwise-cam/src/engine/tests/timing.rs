@@ -163,7 +163,7 @@ impl NextPlanner for TimedFinishing {
                 location: None,
                 message: error.to_string(),
             })?;
-            Ok(PlannedOperation::with_path(path, op.allowance))
+            Ok(PlannedOperation::with_path(path, op.allowance).with_spindle_rpm(10_000.0))
         })
     }
 }

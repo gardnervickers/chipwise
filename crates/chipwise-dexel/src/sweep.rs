@@ -6,7 +6,7 @@
 //! axial faces. A quadratic takes its minimum at one of those bounds or at its
 //! stationary point, so each candidate reduces to a one-dimensional inequality.
 
-use chipwise_kinematics::{Point, Pose, add, dot, scale, sub};
+use chipwise_geom::array::{Point, Pose, add, dot, scale, sub};
 
 use crate::tool::{Layer, Radius};
 

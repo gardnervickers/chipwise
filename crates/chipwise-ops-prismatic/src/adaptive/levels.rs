@@ -554,29 +554,7 @@ impl PlanarLevels<'_> {
         let geometry = |detail| geometry_error(ctx, level.depth, detail);
         let pitch = ctx.tolerance.total().min(0.1);
         let air_margin = radius + (radius * 0.5).max(4.0 * pitch);
-        // Centres in a picked operation stay inside the footprint plus
-        // air_margin. Include the reach of their full cutter so the window
-        // cannot create a false opening or hide material at a cut.
-        let window = ctx
-            .region
-            .map(|extent| extent.bounds().expanded(air_margin + radius + pitch));
-        let stock = incoming
-            .section(&frame, window, pitch)
-            .map_err(|err| match err {
-                StockError::LimitExceeded(reason) => {
-                    let location = ctx.region.map_or(Point2::ZERO, |region| region.bounds().center());
-                    PlanError::new(
-                        ctx.op,
-                        Stage::Pattern,
-                        ctx.chart.lift(location, level.depth).ok().map(|point| point.point),
-                        PlanErrorKind::StockSectionLimit,
-                        format!("{reason} at {pitch:.6} mm pitch. Split the floor selection into smaller operations, or increase the job tolerance if the drawing allows it."),
-                    )
-                }
-                _ => geometry(format!("Reading the planar stock section: {err}")),
-            })?
-            .region
-            .clone();
+        let stock = stock_section(ctx, incoming, level.depth)?;
         let stock_time = started.elapsed();
 
         if stock.components().is_empty() {
@@ -755,6 +733,44 @@ impl PlanarLevels<'_> {
             wall_offset,
         })
     }
+}
+
+/// The planar section of `stock` at a roughing level's depth, within the
+/// window a picked operation plans in. Levels are sectioned from the
+/// operation's incoming stock when they are scheduled and from the stock as
+/// it then stands when each is cut.
+pub fn stock_section(
+    ctx: &PatternCtx<'_>,
+    stock: &dyn chipwise_stockview::StockView,
+    depth: f64,
+) -> Result<Region2, PlanError> {
+    let frame = plane_frame(ctx, depth)?;
+    let radius = ctx.cutter.profile().max_radius();
+    let pitch = ctx.tolerance.total().min(0.1);
+    let air_margin = radius + (radius * 0.5).max(4.0 * pitch);
+    // Centres in a picked operation stay inside the footprint plus
+    // air_margin. Include the reach of their full cutter so the window
+    // cannot create a false opening or hide material at a cut.
+    let window = ctx
+        .region
+        .map(|extent| extent.bounds().expanded(air_margin + radius + pitch));
+    Ok(stock
+        .section(&frame, window, pitch)
+        .map_err(|err| match err {
+            StockError::LimitExceeded(reason) => {
+                let location = ctx.region.map_or(Point2::ZERO, |region| region.bounds().center());
+                PlanError::new(
+                    ctx.op,
+                    Stage::Pattern,
+                    ctx.chart.lift(location, depth).ok().map(|point| point.point),
+                    PlanErrorKind::StockSectionLimit,
+                    format!("{reason} at {pitch:.6} mm pitch. Split the floor selection into smaller operations, or increase the job tolerance if the drawing allows it."),
+                )
+            }
+            _ => geometry_error(ctx, depth, format!("Reading the planar stock section: {err}")),
+        })?
+        .region
+        .clone())
 }
 
 fn reserve_bores(

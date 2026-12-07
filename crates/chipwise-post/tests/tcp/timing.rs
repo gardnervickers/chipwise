@@ -50,6 +50,19 @@ fn budgeted_blends_are_modal_and_shorten_segmented_timing() {
     assert!(blend.text.contains("G64 P0.0005 Q0\n"));
     assert_eq!(blend.path_control[0].tolerance_mm, Some(0.0025));
     assert_eq!(blend.path_control[1].tolerance_mm, Some(0.0005));
+    assert_eq!((blend.path_control.len(), exact.path_control.len()), (2, 2));
+    assert!(
+        blend
+            .path_control
+            .iter()
+            .all(|control| control.mode == "G64")
+    );
+    assert!(
+        exact
+            .path_control
+            .iter()
+            .all(|control| control.mode == "G61" && control.tolerance_mm.is_none())
+    );
     assert!(blend.cycle_time_jerk_s.unwrap() < exact.cycle_time_jerk_s.unwrap());
     eprintln!(
         "Segmented path jerk estimate: exact {:.3} s, blend {:.3} s",

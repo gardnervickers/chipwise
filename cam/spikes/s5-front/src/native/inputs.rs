@@ -8,13 +8,13 @@ use chipwise_cam::{
     },
     fixtures::lowest_side_depth,
 };
-use chipwise_camcore::pattern::PatternCtx;
+use chipwise_camcore::pattern::{PatternCtx, PreparedJudge};
 use chipwise_cutter::CutterShape;
 use chipwise_geom::{Point2, Point3, PointIn, Region2, Rigid, Unit3, Vec3, VecIn};
 use chipwise_ops_prismatic::{
     adaptive::{
         AdaptiveSection, LevelFamily, PlanarBore, PlanarFloor, PlanarLevels, RoughingLevel,
-        RoughingParams, refined_sections,
+        RoughingParams, refined_sections, stock_section,
     },
     facing::CutDirection,
 };
@@ -24,6 +24,7 @@ use serde_json::Value;
 use super::region::RegionBound;
 use crate::{
     clearance::PostedModel,
+    polygon_flow::standing,
     section::{Level, Polylines, Section},
 };
 
@@ -406,6 +407,23 @@ impl<'a> Recipe<'a> {
             .section_above(&frame, pitch)
             .map_err(|err| err.to_string())?;
         Ok((polylines(&above.region)?, pitch))
+    }
+
+    /// Limits `level`, sectioned when the operation was scheduled, to the
+    /// stock as it stands now: what the levels and passes before it have
+    /// cut is neither stock nor material to remove.
+    pub(super) fn roll(
+        &self,
+        ctx: &PatternCtx<'_>,
+        judge: &dyn PreparedJudge,
+        level: &mut Level,
+    ) -> Result<(), String> {
+        let now = stock_section(ctx, judge.stock(), level.depth).map_err(|error| error.to_string())?;
+        let now = polylines(&now)?;
+        let section = &mut level.section;
+        section.stock_polylines = standing(&section.stock_polylines, &now);
+        section.removable_polylines = standing(&section.removable_polylines, &now);
+        Ok(())
     }
 
     pub(super) fn level(

@@ -4,16 +4,16 @@ use crate::{
     Result, StockBlank, StockError, checked_occupancy, native_point_batches, nonnegative, positive,
 };
 use chipwise_cutter::{Assembly, BandSurface, ComponentKind, CutterShape, SegmentRole};
-use chipwise_geom::{
-    Aabb3, Point3, Unit3,
-    tolerance::{ToleranceBudget, ToleranceStage},
-};
-use chipwise_sim::{
+use chipwise_dexel::{
     stock::{
         Collision, PoseMove, Settings, StockShape,
         planning::{self, PlanningStock, ProfileSlab, SlabRadius},
     },
     tool::{Component, RevolvedTool},
+};
+use chipwise_geom::{
+    Aabb3, Point3, Unit3,
+    tolerance::{ToleranceBudget, ToleranceStage},
 };
 use chipwise_toolpath::{
     CycleKind, Feed, MachineEvent, MoveKind, OpId, Pose, Span, ToolId, Toolpath, ValidateOptions,
@@ -290,8 +290,8 @@ impl DexelStock {
     /// Use the current material as the initial stock of an independent replay.
     pub fn simulation_transfer(
         &self,
-        new_to_previous: chipwise_kinematics::Transform,
-    ) -> Option<chipwise_sim::stock::StockTransfer<'_>> {
+        new_to_previous: chipwise_geom::array::Transform,
+    ) -> Option<chipwise_dexel::stock::StockTransfer<'_>> {
         self.state.sim.simulation_transfer(new_to_previous)
     }
 
@@ -1079,7 +1079,7 @@ impl Lowering {
                 "Stock move or duration is not representable",
             ));
         }
-        let as_sim = |pose: Pose| chipwise_kinematics::Pose {
+        let as_sim = |pose: Pose| chipwise_geom::array::Pose {
             tip: pose.tip.to_array(),
             axis: pose.axis.get().to_array(),
         };
