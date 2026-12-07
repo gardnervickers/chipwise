@@ -754,7 +754,8 @@ pub(super) fn add_mold_rest(job: &mut Job, first: &str, kind: &str, tool: &str) 
 #[test]
 fn rest_kinds_start_the_spindle_before_cutting() {
     let part = crate::analyse_step(super::MOLD).unwrap();
-    for (kind, tool) in [("rest", "bm3"), ("rest_rough", "em3")] {
+    use crate::spec::targets::{REST_FINISH, REST_ROUGH};
+    for (kind, tool) in [(REST_FINISH, "bm3"), (REST_ROUGH, "em3")] {
         let (mut job, prior) = mold_rest_prefix(&part);
         let id = add_mold_rest(&mut job, &prior, kind, tool);
         // Keep every residue piece so each kind cuts.

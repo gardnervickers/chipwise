@@ -294,6 +294,8 @@ pub(crate) const REAMING_KIND: &str = "reaming";
 pub(crate) const HOLES: &str = "holes";
 pub(crate) const THREAD: &str = "thread";
 pub const OUTSIDE_PROFILE: &str = "outside_profile";
+pub(crate) const REST_FINISH: &str = "rest";
+pub(crate) const REST_ROUGH: &str = "rest_rough";
 
 pub(crate) fn is_facing(kind: &str) -> bool {
     kind == FACING
@@ -320,7 +322,7 @@ pub fn chain_kinds(kind: &str) -> &'static [&'static str] {
     match kind {
         FACING | ROUGHING | FLAT_FINISH | WALL_FINISH | SLOT | OUTSIDE_PROFILE | TRACE
         | EDGE_CHAMFER | WRAPPED_TRACE | SWARF_FINISH | PARALLEL_FINISH | WATERLINE_FINISH
-        | "scallop_finish" | "pencil" | "rest" | "rest_rough" | HOLES | THREAD
+        | "scallop_finish" | "pencil" | REST_FINISH | REST_ROUGH | HOLES | THREAD
         | COUNTERBORE_KIND | SPOT | TAP_KIND | "drilling" | "bore" | "reaming" => {
             &["open", "closed"]
         }
@@ -338,7 +340,7 @@ pub fn chain_extensions(kind: &str) -> bool {
 pub fn chain_closures(kind: &str) -> &'static [&'static str] {
     match kind {
         FACING | ROUGHING | FLAT_FINISH | PARALLEL_FINISH | WATERLINE_FINISH | "scallop_finish"
-        | "pencil" | "rest" | "rest_rough" => &["tangent", "closest", "parallel"],
+        | "pencil" | REST_FINISH | REST_ROUGH => &["tangent", "closest", "parallel"],
         _ => &[],
     }
 }
