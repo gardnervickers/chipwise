@@ -457,6 +457,9 @@ pub(crate) fn snapshot(
                             .iter()
                             .find(|outcome| outcome["id"] == op.id)
                     });
+                    // A saved operation that did not load has no plan outcome.
+                    let unloaded = (outcome.is_none() && op.status.as_deref() == Some("refused"))
+                        .then(|| json!({"id":op.id, "status":"refused", "reason":op.reason}));
                     let geometry = rows(&native["operations"])
                         .find(|value| value["id"] == op.id)
                         .unwrap_or(&empty);
@@ -466,7 +469,10 @@ pub(crate) fn snapshot(
                         op,
                         native,
                         geometry,
-                        outcome.map_or(&empty, |outcome| &**outcome),
+                        outcome
+                            .map(|outcome| &**outcome)
+                            .or(unloaded.as_ref())
+                            .unwrap_or(&empty),
                         n,
                         seconds,
                         working,
