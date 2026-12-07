@@ -37,6 +37,10 @@ pub struct Component2 {
 }
 
 /// Canonical filled planar components, including islands nested in holes.
+///
+/// Callers supply contours in a common plane. Region operations depend only
+/// on those contours, so a model outline and a separate containment boundary
+/// can be intersected regardless of how either was constructed.
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(try_from = "RegionData")]
 pub struct Region2 {

@@ -6,7 +6,7 @@ mod slot;
 use chipwise_geom::{Point2, plane2d::Contour2};
 use serde_json::{Value, json};
 
-use super::{SurfaceTargets, select_chamfer};
+use super::{DirectedCurve, SurfaceTargets, select_chamfer};
 use crate::{Operation, OperationTargets, engine::spec::targets};
 
 pub(super) fn geometry(
@@ -23,21 +23,15 @@ pub(super) fn geometry(
     let mut regions = Vec::new();
     let mut chamfer_guides = Vec::new();
     for (group, chain) in picks.chains.iter().enumerate() {
-        let mut points = surface.part.resolve_chain(chain)?;
+        let mut curve = surface.part.resolve_curve(chain)?;
         if kind == targets::TRACE {
-            chain.extend_ends(&mut points)?;
-            regions.push(json!({"edges":chain.edges,"model_points":points}));
+            chain.extend_ends(&mut curve.points)?;
+            regions.push(json!({"edges":chain.edges,"model_points":curve.points}));
             continue;
         }
-        let points: Vec<_> = points.into_iter().map(&transform).collect();
-        let z = points[0][2];
-        if points.iter().any(|p| (p[2] - z).abs() > 0.001) {
-            return Err("Pick a chain lying at one height in the operation plane.".into());
-        }
-        let profile: Vec<_> = points[..points.len() - usize::from(chain.closed)]
-            .iter()
-            .map(|p| [p[0], p[1], 0.0])
-            .collect();
+        let guide = curve.in_frame(&transform);
+        let profile = guide.planar_profile()?;
+        let z = guide.points[0][2];
         let ids = chain
             .edges
             .iter()
@@ -47,30 +41,35 @@ pub(super) fn geometry(
             targets::OUTSIDE_PROFILE => {
                 // A profile along a rim needs a depth from the wall or the
                 // authored floor. A lone open edge has no inherent inside.
-                let band = wall_band(&profile, chain.closed, z, &ids, templates, surface)?;
+                let band = wall_band(&profile, guide.closed, z, &ids, templates, surface)?;
                 let floor = band
                     .as_ref()
                     .and_then(|b| b["floor_z"].as_f64())
                     .unwrap_or(z);
-                let profile = profile::bulges(surface.part, chain, &points, &transform)?;
-                regions.push(json!({"guide_profile":profile, "closed":chain.closed,
+                let profile = profile::bulges(surface.part, chain, &guide.points, &transform)?;
+                regions.push(json!({"guide_profile":profile, "closed":guide.closed,
                     "guide_side":band.as_ref().map(|b| &b["side"]), "floor_z":floor}));
             }
             targets::WALL_FINISH => {
-                let mut band = wall_band(&profile, chain.closed, z, &ids, templates, surface)?
+                let mut band = wall_band(&profile, guide.closed, z, &ids, templates, surface)?
                     .ok_or("This guide does not follow one qualified wall band. Pick a wall with a resolved side and depth.")?;
                 // Reuse qualified section arcs and their material-side ordering
                 // when the guide covers the entire wall band.
                 if band.get("complete_profile").is_none() {
-                    band[targets::WALL_PROFILE_FIELD] =
-                        json!(profile::bulges(surface.part, chain, &points, &transform)?);
+                    band[targets::WALL_PROFILE_FIELD] = json!(profile::bulges(
+                        surface.part,
+                        chain,
+                        &guide.points,
+                        &transform
+                    )?);
                 }
                 band.as_object_mut().unwrap().remove("complete_profile");
                 regions.push(json!({"wall_bands":[band],"target_faces":band["faces"],"floor_z":band["floor_z"],"top_z":band["top_z"],"wall_mesh_reserve_mm":band["wall_mesh_reserve_mm"],"max_tool_diameter":band["max_tool_diameter"]}));
             }
             targets::EDGE_CHAMFER => {
                 chamfer_guides.push(
-                    points
+                    guide
+                        .points
                         .into_iter()
                         .map(|[x, y, _]| [x, y])
                         .collect::<Vec<_>>(),
@@ -98,7 +97,7 @@ pub(super) fn geometry(
                 }
             }
             targets::SLOT => {
-                if let Some(slot) = slot::authored(operation, &points, chain.closed, surface)? {
+                if let Some(slot) = slot::authored(operation, &guide, surface.setup)? {
                     if regions.contains(&slot) {
                         return Err("Two guides select the same authored slot.".into());
                     }
@@ -108,9 +107,9 @@ pub(super) fn geometry(
                 let mut matching = templates
                     .iter()
                     .filter(|t| t["kind"] == kind && t.get("refusal").is_none())
-                    .filter(|t| slot_matches(t, &profile, chain.closed, z, &ids, surface));
+                    .filter(|t| slot_matches(t, &profile, guide.closed, z, &ids, surface));
                 let slot = matching.next().cloned().or_else(|| {
-                    if !chain.closed {
+                    if !guide.closed {
                         return None;
                     }
                     capsule::from_floor(&ids, z, surface)

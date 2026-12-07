@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use super::DirectedCurve;
 use crate::Part;
 
 /// A connected path on the part. The default direction starts at the
@@ -136,6 +137,12 @@ impl Part {
 
     /// Return directed polyline vertices without silently accepting a changed open/closed shape.
     pub fn resolve_chain(&self, chain: &GeometryChain) -> Result<Vec<[f64; 3]>, String> {
+        Ok(self.resolve_curve(chain)?.points)
+    }
+
+    /// STEP adapter: validate topology and resolve direction before handing
+    /// samples to curve consumers. Keep the source chain for provenance.
+    pub(super) fn resolve_curve(&self, chain: &GeometryChain) -> Result<DirectedCurve, String> {
         chain.validate_extensions()?;
         let walk = self.walk_edges(&chain.edges, CHAIN_HELP)?;
         if walk.closed != chain.closed {
@@ -147,7 +154,10 @@ impl Part {
         if chain.reversed {
             points.reverse();
         }
-        Ok(points)
+        Ok(DirectedCurve {
+            points,
+            closed: walk.closed,
+        })
     }
 
     /// One face's complete trimming wires, outer first and then all holes.

@@ -19,8 +19,8 @@ mod views;
 
 pub use analytic::{AnalyticStock, StockBlank};
 pub use clearance::{
-    LocalClearanceStats, LocalStockClearance, StockAbove, StockDistance, StockScenes,
-    swept_stock_above, swept_stock_clear,
+    LocalClearanceStats, LocalStockClearance, SourceLog, SourceRead, StockAbove, StockDistance,
+    StockScenes, swept_stock_above, swept_stock_clear,
 };
 pub use commit::{
     CommitOptions, CommitRecord, DexelStock, StockContact, StockTimingSummary, ToolTable,
@@ -263,6 +263,23 @@ pub trait StockView: Send + Sync {
     /// Prepare clearance scenes over this immutable stock snapshot.
     fn clearance_scenes(&self, backend: ContactBackend) -> Result<Arc<StockScenes<'_>>> {
         StockScenes::new(self.distance_source()?, backend).map(Arc::new)
+    }
+
+    /// [Self::distance_source] that records every question it is asked, and
+    /// its answer, in `log`.
+    fn logged_distance_source(&self, log: SourceLog) -> Result<StockDistance<'_>> {
+        self.distance_source().map(|source| source.logged(log))
+    }
+
+    /// Fresh clearance scenes whose stock records every question it is asked,
+    /// and its answer, in `log`. Unlike [Self::clearance_scenes] they share no
+    /// state with other callers, so no answer comes from another query.
+    fn logged_clearance_scenes(
+        &self,
+        backend: ContactBackend,
+        log: SourceLog,
+    ) -> Result<Arc<StockScenes<'_>>> {
+        StockScenes::new(self.logged_distance_source(log)?, backend).map(Arc::new)
     }
 
     /// Bounds enclosing the current part-frame material, or `None` if empty.

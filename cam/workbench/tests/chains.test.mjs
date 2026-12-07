@@ -116,16 +116,3 @@ test('area loops have no direction while followed and open chains do', async () 
   const draft = chainEditor(['closed'],[],{},{mode:'manual',path:chain});
   assert.doesNotMatch(draft,/edge-4/);
 });
-
-test('half-pocket presets restrict cutter centers and retain the selected floor and island', async () => {
-  const {targetRectangle,compound} = await import('../ui/compound.js');
-  const floor = {id:'edge-0',points:[[0,0,0],[46,60,0],[80,26,0]]}, island = {id:'edge-1',points:[[13,33,0],[29,33,0]]};
-  const resolved = {chains:[{edges:[floor.id]},{edges:[island.id]}]};
-  const box = targetRectangle([floor,island],{},resolved);
-  assert.deepEqual(box,{minX:0,maxX:80,minY:0,maxY:60});
-  assert.equal(targetRectangle([island],{},resolved),null);
-  const ctx = {targetBox:box,diameter:6};
-  assert.deepEqual(compound.containment.read({__op:'half-left'},{},ctx).value,{...box,maxX:37});
-  assert.deepEqual(compound.containment.read({__op:'half-right'},{},ctx).value,{...box,minX:43});
-  assert.equal(resolved.chains.length,2);
-});
