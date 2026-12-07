@@ -28,8 +28,9 @@ use crate::finish_selection::{AvoidSpec, BoundarySource, BoundarySpec, height_ra
 
 use super::spec::params::{
     AVOID, BOUNDARY, CONTAINMENT, CUT_DIRECTION, FEED, FINISH_OPERATION_KIND, FLOOR_Z, HEIGHT,
-    LINKING, MAX_CUSP_HEIGHT, PASS_ANGLE, PATTERN, PLUNGE, Param, RAMP, SCALLOP_SEEDS, SCALLOP_SPIRAL,
-    SLOPE_MAX, SLOPE_MIN, SPINDLE_RPM, SPLINE_STAY_DOWN, STEPDOWN, STEPOVER, STOCK_TO_LEAVE,
+    LINKING, MAX_CUSP_HEIGHT, PASS_ANGLE, PATTERN, PLUNGE, Param, RAMP, SCALLOP_SEEDS,
+    SCALLOP_SPIRAL, SLOPE_MAX, SLOPE_MIN, SLOTTING_FEED, SLOTTING_SPINDLE_RPM, SPINDLE_RPM,
+    SPLINE_STAY_DOWN, STEPDOWN, STEPOVER, STOCK_TO_LEAVE,
 };
 use super::{
     NextPlanError, NextPlanInput, NextPlanner, OperationExecution, PlanChain, PlannedOperation,
@@ -98,10 +99,16 @@ impl NextPlanner for FinishingPlanner {
         };
         let feed = positive(&FEED)?;
         let plunge = positive(&PLUNGE)?;
-        // A ramp feed set on the toolpath; without one entries ramp at the
-        // plunge feed.
-        let ramp = wanted(&RAMP)?.filter(|&value| value > 0.0).unwrap_or(plunge);
         let rpm = positive(&SPINDLE_RPM)?;
+        // A ramp feed set on the toolpath wins. Otherwise shallow entry
+        // ramps and helices take the feeds engine's shallow-ramp feed, half
+        // the cutter's slot feed within the axial and machine limits, and
+        // never less than the plunge feed or more than the cutting feed.
+        let ramp = match wanted(&RAMP)?.filter(|&value| value > 0.0) {
+            Some(ramp) => ramp,
+            None => shallow_ramp_feed(cut, rpm, plunge, input.machine.max_feed_mm_min)
+                .map_or(plunge, |ramp| ramp.clamp(plunge, feed.max(plunge))),
+        };
         let allowance = wanted(&STOCK_TO_LEAVE)?
             .or_else(|| STOCK_TO_LEAVE.decode(STOCK_TO_LEAVE.get(geometry)))
             .unwrap_or(0.0);
@@ -155,14 +162,6 @@ impl NextPlanner for FinishingPlanner {
         let run = |pattern: &dyn Pattern, mut options: LinkOptions| {
             options.spline_stay_down = spline_stay_down;
             options.allow_partial_coverage = partial_coverage;
-            // EXPERIMENT (feed-returns thread): rolling stock, with
-            // unlinkable pieces left out instead of incoming-stock partial
-            // coverage.
-            if std::env::var_os("CHIPWISE_EXP_SURFACE_ROLLING").is_some() {
-                options.stock_linking = StockLinking::Rolling;
-                options.skip_unlinkable = options.allow_partial_coverage;
-                options.allow_partial_coverage = false;
-            }
             // Rapid down to just above the incoming stock and feed only the
             // rest of each entry (#29).
             options.two_stage_axial_moves = true;
@@ -433,6 +432,29 @@ impl NextPlanner for FinishingPlanner {
         planned.spindle_rpm = Some(rpm);
         Ok(planned)
     }
+}
+
+/// The feeds engine's shallow-ramp feed for entries at the linker's 3°
+/// default, from the slot feed scaled to this toolpath's spindle speed.
+fn shallow_ramp_feed(cut: &Value, rpm: f64, plunge: f64, machine_feed: f64) -> Option<f64> {
+    let slot = SLOTTING_FEED.decode(SLOTTING_FEED.get(cut))?;
+    let slot_rpm = SLOTTING_SPINDLE_RPM.decode(SLOTTING_SPINDLE_RPM.get(cut))?;
+    if !(slot > 0.0 && slot_rpm > 0.0) {
+        return None;
+    }
+    chipwise_feeds::ramp_feed::estimate_shallow_ramp_feed(
+        &chipwise_feeds::ramp_feed::ShallowRampInput {
+            slotting_feed_mm_min: slot * (rpm / slot_rpm).min(1.0),
+            ramp_capable: Some(true),
+            ramp_angle_deg: chipwise_feeds::ramp_feed::SHALLOW_RAMP_MAX_ANGLE_DEG,
+            axial_feed_ceiling_mm_min: plunge,
+            machine_feed_ceiling_mm_min: machine_feed,
+            tool_feed_ceiling_mm_min: None,
+            tool_max_ramp_angle_deg: None,
+        },
+    )
+    .ok()
+    .map(|ramp| ramp.path_feed_mm_min)
 }
 
 fn tune_note(nominal: f64, target: f64, ridge: &RidgeReport, plans: usize) -> Option<String> {
