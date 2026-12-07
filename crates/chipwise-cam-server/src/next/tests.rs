@@ -47,6 +47,8 @@ mod picked_facing;
 mod picked_roughing;
 #[path = "tests/rotary_commands.rs"]
 mod rotary_commands;
+#[path = "tests/saved_samples.rs"]
+mod saved_samples;
 #[path = "tests/workbench_preview.rs"]
 mod workbench_preview;
 #[path = "tests/wrapped.rs"]

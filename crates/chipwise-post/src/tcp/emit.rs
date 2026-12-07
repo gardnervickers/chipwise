@@ -414,6 +414,11 @@ pub(super) fn emit<'a>(
                 checks: Checks {
                     rounding_mm,
                     linearization_mm,
+                    rapid_chord_mm: if switch == Some(Switch::Pivot) {
+                        linearization_mm.max(pivot::RAPID_CHORD_MM)
+                    } else {
+                        linearization_mm
+                    },
                     ..Checks::default()
                 },
                 item_lines: Vec::new(),
@@ -1642,11 +1647,11 @@ impl<'a> Writer<'a> {
             [from, to],
             [angles(0.0), angles(1.0)],
         );
-        let budget = self.plan.posted.checks.linearization_mm;
+        let checks = &self.plan.posted.checks;
         let tolerance = if rapid {
-            budget.max(pivot::RAPID_CHORD_MM)
+            checks.rapid_chord_mm
         } else {
-            budget
+            checks.linearization_mm
         };
         let count = pivot::pieces(bound, tolerance)
             .ok_or_else(|| self.bad("A turning move exceeds the post linearization work limit"))?;
