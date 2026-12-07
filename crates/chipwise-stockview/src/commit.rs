@@ -204,6 +204,12 @@ impl DexelStock {
         Self::from_analytic(&analytic, settings)
     }
 
+    /// The finest ray spacing, no finer than `requested`, at which this
+    /// blank fits the dexel kernel's size limits.
+    pub fn fitted_spacing(blank: StockBlank, requested: f64) -> Result<f64> {
+        planning::fitted_spacing(shape(blank), requested).map_err(StockError::Simulation)
+    }
+
     pub fn from_analytic(blank: &AnalyticStock, settings: Settings) -> Result<Self> {
         if let Some(h) = settings.spacing {
             positive(h, "Stock spacing must be positive and finite")?;
