@@ -36,6 +36,10 @@ pub(super) fn router() -> Router<Arc<App>> {
     Router::new()
         .route("/api/manifest", get(|| async { Json(manifest()) }))
         .route("/api/jobs/{id}/proposals", post(proposals::proposals))
+        .route(
+            "/api/jobs/{id}/proposals/time",
+            post(proposals::option_time),
+        )
         .route("/api/jobs/{id}/commands", post(commands))
         .route("/api/jobs/{id}/issues", get(issues::issues))
         .merge(shop::router())

@@ -1898,6 +1898,15 @@ pub(crate) struct MotionSummary {
     operations: HashMap<String, OperationMotionSummary>,
 }
 
+impl MotionSummary {
+    /// An operation's machine time, including its tool change, in seconds.
+    pub(crate) fn seconds(&self, operation: &str) -> Option<f64> {
+        self.operations
+            .get(operation)
+            .map(OperationMotionSummary::seconds)
+    }
+}
+
 #[derive(Default)]
 struct OperationMotionSummary {
     // Only the source moves named in collision outcomes need timing records.
