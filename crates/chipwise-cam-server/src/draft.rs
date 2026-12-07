@@ -12,7 +12,7 @@ mod tests;
 mod tool_library;
 
 use chipwise_cam::{
-    BarAxis, Bounds, Coolant, Fixtures, GeneratedSetup, Job, Operation, OperationTargets, Origin,
+    BarAxis, Bounds, Coolant, Fixtures, Job, Operation, OperationTargets, Origin,
     OriginXY, OriginZ, Part, Planned, Reference, Setup, SetupFixture, Stock, TargetFilter,
     authoring, cutting,
     spec::{self, Unit, ValueKind, settings as fields},
@@ -866,8 +866,7 @@ impl Draft {
         Ok(result)
     }
 
-    /// Adds a setup on a side of the part, or turns a saved automatic flip on
-    /// that side into it. Returns the setup's ID.
+    /// Adds a setup on a side of the part. Returns the setup's ID.
     pub(crate) fn add_setup(
         &mut self,
         side: &str,
@@ -877,38 +876,18 @@ impl Draft {
             return Err("unknown setup side".into());
         }
         let fixture = fixture.map(setup_fixture).transpose()?;
-        let mut manual = Setup {
+        let manual = Setup {
             id: side.into(),
             side: side.into(),
             fixture,
             secondary_roughing: side == "bottom",
             ..Setup::default()
         };
-        let setup_id = if let Some(existing) = self
-            .engine
-            .setups
-            .iter_mut()
-            .find(|setup| setup.side == side)
-        {
-            if existing.generated != Some(GeneratedSetup::Flip) {
-                return Err(format!("{side} setup already exists"));
-            }
-            manual.id.clone_from(&existing.id);
-            manual.work_offset.clone_from(&existing.work_offset);
-            let id = manual.id.clone();
-            *existing = manual;
-            self.setup_fixtures.remove(&id);
-            // Rebuild the fixture-dependent defaults. Keep operations the
-            // operator explicitly authored on this side.
-            self.engine
-                .operations
-                .retain(|op| op.setup != id || is_authored(op));
-            id
-        } else {
-            let id = manual.id.clone();
-            self.engine.setups.push(manual);
-            id
-        };
+        if self.engine.setups.iter().any(|setup| setup.side == side) {
+            return Err(format!("{side} setup already exists"));
+        }
+        let setup_id = manual.id.clone();
+        self.engine.setups.push(manual);
         Ok(setup_id)
     }
 
@@ -1450,7 +1429,6 @@ fn validate_settings(settings: &Value) -> Result<(), String> {
             "prefs",
             &[
                 "autoChamfer",
-                "autoFlip",
                 "plasticFinish",
                 "keepOperationOrder",
             ][..],
@@ -1583,21 +1561,11 @@ impl Draft {
 
 /// The setupSettings fields a setup accepts, and the reason for each field it
 /// refuses. The command and the snapshot both use this.
-pub(crate) fn settable(setup: &Setup) -> (Vec<&'static str>, Map<String, Value>) {
-    if setup.generated == Some(GeneratedSetup::Flip) {
-        // The planner holds an automatic flip in its own vise model.
-        let mut refused = Map::new();
-        refused.insert(
-            "fixture".into(),
-            json!("The automatic flip is always held in the vise. Add a manual setup on this side to choose its fixture."),
-        );
-        (vec!["origin", "wcs", "note"], refused)
-    } else {
-        (
-            vec!["origin", "wcs", "fixture", "note", "rotaryAxis"],
-            Map::new(),
-        )
-    }
+pub(crate) fn settable(_setup: &Setup) -> (Vec<&'static str>, Map<String, Value>) {
+    (
+        vec!["origin", "wcs", "fixture", "note", "rotaryAxis"],
+        Map::new(),
+    )
 }
 
 /// The setup IDs a fixture item names; empty when it applies to every setup.

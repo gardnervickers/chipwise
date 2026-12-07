@@ -70,24 +70,6 @@ async fn assert_two_sides(job: &Job, name: &str) {
     }
 }
 
-/// A second side an earlier build added on its own loads as the operator's
-/// setup: it keeps its place and offset and is planned as any second side.
-#[tokio::test]
-async fn a_saved_automatic_flip_loads_as_the_operators_setup() {
-    let job = Job::sample("bracket").await;
-    let initial = job.plan(1).await;
-    let mut saved = get(&job.path("/file")).await;
-    saved["engine"]["setups"][1]["generated"] = json!("flip");
-    saved["engine"]["setups"][1]["secondary_roughing"] = json!(false);
-    let restored = job.edit("PUT", "/file", saved, 1).await;
-    let plan = job.plan(rev(&restored)).await;
-    assert_eq!(plan["setups"].as_array().unwrap().len(), 2);
-    assert_eq!(plan["setups"][1]["id"], initial["setups"][1]["id"]);
-    assert_eq!(plan["setups"][1]["wcs"], initial["setups"][1]["wcs"]);
-    let file = get(&job.path("/file")).await;
-    assert!(file["engine"]["setups"][1]["generated"].is_null(), "{}", file["engine"]["setups"]);
-}
-
 #[tokio::test]
 async fn fixture_put_preserves_operation_scope_and_geometry() {
     let job = Job::cube().await;

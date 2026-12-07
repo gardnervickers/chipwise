@@ -443,8 +443,6 @@ pub struct Setup {
     pub work_offset: String,
     pub origin: Origin,
     pub secondary_roughing: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub generated: Option<GeneratedSetup>,
     /// The part's line that turns on the machine's table rotary. The work
     /// zero is placed on it; only its position along the line is chosen.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -482,13 +480,6 @@ impl RotaryLine {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum GeneratedSetup {
-    FlipPrimary,
-    Flip,
-}
-
 impl Default for Setup {
     fn default() -> Self {
         Self {
@@ -498,7 +489,6 @@ impl Default for Setup {
             work_offset: String::new(),
             origin: Origin::default(),
             secondary_roughing: false,
-            generated: None,
             rotary_axis: None,
         }
     }

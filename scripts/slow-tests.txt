@@ -35,7 +35,6 @@ chipwise-cam-server mold_default_job_posts_planned_cross_finish_spindle_speed  #
 chipwise-cam-server bracket_open_pocket_floor_plans_after_added_adaptive  # 93
 chipwise-cam-server bulk_cutting_edits_commit_once_for_tool_selection_and_material  # 86
 chipwise-cam-server playback_and_cycle_times_reconcile_for_each_operation_and_setup  # 84
-chipwise-cam-server a_saved_automatic_flip_loads_as_the_operators_setup  # 72
 chipwise-cam job_workholding_defaults_to_visible_vise_and_explicit_modes_remove_its_limit  # 71
 chipwise-cam-server replay_manifest_keeps_workbench_operation_labels  # 70
 # Added after timing the gate on the NixOS box (8 slots, RAYON_NUM_THREADS=2):

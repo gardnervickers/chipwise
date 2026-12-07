@@ -39,7 +39,7 @@ mod workholding;
 pub use catalogs::job_library as effective_tool_library;
 pub use chipwise_ops_rotary::indexed::Orientation;
 pub use model::{
-    BarAxis, BarBlank, Bounds, Coolant, DEFAULT_FINISH_TOLERANCE_MM, GeneratedSetup, GeometryFrame,
+    BarAxis, BarBlank, Bounds, Coolant, DEFAULT_FINISH_TOLERANCE_MM, GeometryFrame,
     Job, Operation, OperationRegion, Origin, OriginAxis, OriginXY, OriginZ, Reference, RotaryLine,
     Setup, SetupFixture, SideOffsets, StepReference, Stock, ToolLibrary, Workholding,
 };
@@ -691,16 +691,7 @@ fn plan_with_assemblies(
     }
     tool_axis::relink(part, &mut job);
     job.validate(&part.sha256)?;
-    // A second side the planner added on its own in an earlier build is
-    // the operator's setup now, machined as any second side is.
-    for setup in &mut job.setups {
-        if setup.generated == Some(GeneratedSetup::Flip) {
-            setup.generated = None;
-            setup.secondary_roughing = true;
-        }
-    }
-    let implicit_primary = job.setups.is_empty()
-        || matches!(job.setups.as_slice(), [setup] if setup.generated == Some(GeneratedSetup::FlipPrimary));
+    let implicit_primary = job.setups.is_empty();
     job.step.sha256.clone_from(&part.sha256);
     cutting::validate_material(&job.material)?;
     if job

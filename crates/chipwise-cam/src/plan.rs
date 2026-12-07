@@ -2073,14 +2073,15 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
     let mut frames: HashMap<&'static str, Frame> = SETUPS
         .iter()
         .map(|(name, _, _)| {
-            let primary = *name == rough_from;
             let origin = options
                 .setups
                 .iter()
                 .find(|s| s.side == *name)
                 .map_or(options.origin.unwrap_or_default(), |s| s.origin);
-            let stock_box = if primary { stock } else { part };
-            (*name, Frame::new(name, stock_box, stock, part, origin))
+            // A later setup starts from what the earlier ones leave, which
+            // is at most the blank. Its heights clear the blank until the
+            // carried stock reaches them (#119).
+            (*name, Frame::new(name, stock, stock, part, origin))
         })
         .collect();
     let part_faces: HashMap<&'static str, f64> = frames
