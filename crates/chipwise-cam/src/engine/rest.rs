@@ -28,7 +28,7 @@ use serde_json::{Value, json};
 use super::spec::params::{
     CLEARANCE, FEED, FINISH_STRATEGY, FLOOR_Z, MIN_REST_VOLUME, OFFSET_PASSES, PASS_ANGLE, PLUNGE,
     Param, REFERENCE_ALLOWANCE, REFERENCE_CORNER_RADIUS, REFERENCE_DIAMETER, REST_OVERLAP,
-    REST_SLOPE, REST_SOURCE, REST_TOLERANCE, STEPDOWN, STEPOVER, STOCK_TO_LEAVE,
+    REST_SLOPE, REST_SOURCE, REST_TOLERANCE, SPINDLE_RPM, STEPDOWN, STEPOVER, STOCK_TO_LEAVE,
 };
 use super::{
     NextPlanError, NextPlanInput, NextPlanner, OperationExecution, PlanChain, PlannedOperation,
@@ -143,6 +143,7 @@ impl NextPlanner for RestPlanner {
                 .map_or(error, |reason| invalid(reason.into()))
         })?;
         let plunge = size(&PLUNGE, feed)?;
+        let rpm = size(&SPINDLE_RPM, f64::NAN)?;
         let diameter = input
             .tool
             .and_then(|tool| tool["diameter"].as_f64())
@@ -290,6 +291,7 @@ impl NextPlanner for RestPlanner {
             notes: Vec::new(),
         });
         execution.readouts["restNotes"] = readouts["restNotes"].clone();
+        planned.spindle_rpm = Some(rpm);
         Ok(planned)
     }
 }
