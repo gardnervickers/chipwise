@@ -313,6 +313,8 @@ dependencies = [
  "chipwise-cam",
  "chipwise-camcheck",
  "chipwise-camcore",
+ "chipwise-contact",
+ "chipwise-cutter",
  "chipwise-finding",
  "chipwise-gcode",
  "chipwise-gcode-cli",
@@ -353,6 +355,7 @@ dependencies = [
  "chipwise-stockview",
  "chipwise-toolpath",
  "chipwise-tools",
+ "chipwise-verify",
  "rayon",
  "serde",
  "serde_json",
@@ -713,10 +716,14 @@ dependencies = [
 name = "chipwise-verify"
 version = "0.1.0"
 dependencies = [
+ "chipwise-contact",
+ "chipwise-cutter",
  "chipwise-finding",
  "chipwise-gcode",
+ "chipwise-geom",
  "chipwise-kinematics",
  "chipwise-sim",
+ "chipwise-trig",
  "serde_json",
 ]
 

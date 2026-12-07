@@ -422,6 +422,13 @@ standalone G-code checker and simulator can still read existing controller
 files. For TCP post capabilities and differences from the retired XYZ
 post, see the [post documentation](../crates/chipwise-post/README.md).
 
+The replay also checks the decoded program against the setup's fixtures,
+with every tool assembly, and against the machine's own bodies. Contact is
+an error with code `replay.fixture_contact` or `replay.machine_collision`,
+located on the body it meets; a sweep that cannot be certified is
+`replay.fixture_clearance_unresolved` or
+`replay.machine_clearance_unresolved` and also blocks export.
+
 A problem that comes from the replay carries `code`, a stable name such as
 `replay.gouge`, `replay.rapid_into_stock`, `controller.joint_limit` or
 `lower.machine_collision`, and

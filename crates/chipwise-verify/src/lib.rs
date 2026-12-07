@@ -10,6 +10,8 @@
 //!   unsupported blocks, motion the replay cannot bound.
 //! - [stock_findings] reports what the stock sweep found: rapids and
 //!   non-cutting contact with stock, and gouges into the part.
+//! - [clearance] checks the same motion against the bodies the stock sweep
+//!   does not model: fixtures and the machine.
 //!
 //! Locations are in the replay's own frame, the setup work frame with every
 //! rotary at zero.
@@ -26,6 +28,8 @@ use chipwise_sim::{
     stock::{Collision, Region, RegionKind, Simulation},
     tool::Component,
 };
+
+pub mod clearance;
 
 pub use chipwise_finding as finding;
 
@@ -215,12 +219,13 @@ fn region_finding(
 /// The category the hosts' problem lists group a replay finding under:
 /// `gouge`, `collision`, `rapid_into_stock`, `left` or `limit`.
 pub fn kind(finding: &Finding) -> &'static str {
-    match (finding.class, finding.tool_part) {
-        (Class::Gouge, _) => "gouge",
+    let rapid = [code::RAPID_INTO_STOCK, code::ROTARY_RAPID_INTO_STOCK].contains(&finding.code);
+    match finding.class {
+        Class::Gouge => "gouge",
         _ if finding.code == code::GOUGE_WITHIN_MESH => "gouge",
-        (Class::Collision, Some(ToolPart::Cutter)) => "rapid_into_stock",
-        (Class::Collision, _) => "collision",
-        (Class::Excess, _) => "left",
+        Class::Collision if rapid => "rapid_into_stock",
+        Class::Collision => "collision",
+        Class::Excess => "left",
         _ => "limit",
     }
 }

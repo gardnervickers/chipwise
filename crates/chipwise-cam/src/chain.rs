@@ -63,6 +63,21 @@ pub(crate) fn clearance_scene_with_backend<'scene>(
     Ok(scene)
 }
 
+/// What the machine's own bodies must stay clear of in a setup: the part,
+/// the fixtures and the original blank, all at zero clearance.
+pub fn machine_scene<'scene>(
+    part: &'scene TriMesh,
+    fixtures: &[FixtureMesh<'scene>],
+    stock: &'scene dyn StockView,
+) -> Result<ClearanceScene<'scene>, String> {
+    let mut scene = clearance_scene(part, fixtures, 0.0).map_err(|error| error.to_string())?;
+    let blank = stock.distance_source().map_err(|error| error.to_string())?;
+    scene
+        .add_source("original blank", ObstacleKind::Stock, blank, 0.0, 0.0)
+        .map_err(|error| error.to_string())?;
+    Ok(scene)
+}
+
 /// Generate passes, resolve contact and axes, then link and validate with the gate's chain.
 pub fn plan_and_link<'scene>(
     operation: &OpInput<'_>,
@@ -388,6 +403,12 @@ pub struct LowerOutput {
 }
 
 impl LowerOutput {
+    /// The mounting the motion was lowered for, seated on the machine's
+    /// table when the setup fits it.
+    pub fn setup(&self) -> &Setup {
+        &self.setup
+    }
+
     /// Request the XYZ readback gate for a stock-aware operation.
     pub fn require_xyz_rapid_clearance(&mut self, operation: &str, requested: Option<f64>) {
         if let Some(setup_clearance) = self.options.xyz_entry_clearance_z {

@@ -491,7 +491,7 @@ fn explain(
         );
     }
     // Findings name their condition by code; the wording is free to change.
-    if row["code"] == "lower.machine_collision" {
+    if row["code"] == "lower.machine_collision" || row["code"] == "replay.machine_collision" {
         let body = row["machinePart"].as_str().unwrap_or("machine");
         let machine = job.machine.unwrap_or("selected");
         if let Some(fix) = job.other_machine_fix() {

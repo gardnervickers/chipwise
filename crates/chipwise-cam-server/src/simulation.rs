@@ -15,9 +15,14 @@ use std::{
 };
 
 use axum::body::Bytes;
-use chipwise_cam::{Bounds, NO_TOOLPATHS, Part, Planned, SetupProgram, chain::ChainError};
-use chipwise_finding::{Class, Finding, Frame, Severity, code};
-use chipwise_kinematics::{Kinematics, LoweringError, Setup};
+use chipwise_cam::{
+    Bounds, NO_TOOLPATHS, Part, Planned, SetupProgram,
+    chain::{self, ChainError},
+    engine::environment::ProgramGeometry,
+};
+use chipwise_contact::clearance::{BodyAssembly, ClearanceScene, ObstacleKind, SweepOptions};
+use chipwise_finding::{Body, Class, Finding, Frame, Severity, code};
+use chipwise_kinematics::{Kinematics, LoweringError, MachineBodyChecker, Pose, Setup};
 use chipwise_sim::{
     lowered,
     motion::{MotionProgram, MoveKind, MoveSource, OperationLines, Timing, decode_with_tools},
@@ -28,7 +33,7 @@ use chipwise_sim::{
     },
     tool::Tool,
 };
-use chipwise_verify::{Context, motion_findings, stock_findings};
+use chipwise_verify::{Context, clearance, motion_findings, stock_findings};
 use serde_json::{Value, json};
 
 use crate::{
@@ -365,11 +370,28 @@ impl SetupSimulation {
                 .filter(|finding| finding.severity == Severity::Error)
                 .map(issue),
         );
+        // The stock sweep sees stock and the part. Check the posted program
+        // against the setup's fixtures and the machine's own bodies too.
         let machine = lowered
             .lowering
             .machine
             .kinematics(&Setup::default())
             .map_err(|error| error.to_string())?;
+        if program_identity.is_some() {
+            let started = Instant::now();
+            let clearance = clearance_findings(
+                part,
+                planned,
+                &lowered,
+                machine.as_ref(),
+                &motion,
+                &frame,
+                &context,
+                canceled,
+            )?;
+            issues.extend(clearance.iter().map(issue));
+            log_timing(rev, "simulation fixture and machine clearance", started);
+        }
         let tools = playback::bind_tools(&mut motion, simulation_tools(&lowered)?)?;
         let ops = operations(program, &op_ids, &motion);
         let transferred = transfer.is_some();
@@ -659,6 +681,132 @@ fn lower_for_view(
     }
 }
 
+/// Accuracy of the fixture sweep, in millimetres. A program is planned
+/// millimetres clear of its fixtures, so this resolves any real contact.
+const CLEARANCE_TOLERANCE_MM: f64 = 0.01;
+/// Longest chord a curved or turning move is cut into for the fixture sweep.
+const CLEARANCE_CHORD_MM: f64 = 2.0;
+
+/// Check the decoded program against the bodies the stock sweep does not
+/// model: the setup's fixtures, with every tool assembly, and the machine's
+/// own bodies against the part, the fixtures and the blank. One machine
+/// finding is reported per operation.
+#[allow(clippy::too_many_arguments)]
+fn clearance_findings(
+    part: &Part,
+    planned: &Planned,
+    lowered: &LoweredSetup,
+    machine: &dyn Kinematics,
+    motion: &MotionProgram,
+    frame: &geometry::Frame,
+    context: &Context<'_>,
+    canceled: &AtomicBool,
+) -> Result<Vec<Finding>, String> {
+    let superseded = || "Simulation revision was superseded".to_owned();
+    // The replay runs in the setup's work frame; the bodies are modelled in
+    // the part's.
+    let to_part = |pose: Pose| Pose {
+        tip: frame.model(pose.tip),
+        axis: frame.model_direction(pose.axis),
+    };
+    let tip_to_part = |tip: [f64; 3]| frame.model(tip);
+    // The assembly behind each replay tool index.
+    let assemblies: Vec<_> = motion
+        .tools
+        .iter()
+        .map(|number| {
+            lowered
+                .assignments
+                .iter()
+                .find(|(_, assignment)| assignment.number == *number)
+                .and_then(|(id, _)| lowered.assemblies.get(id))
+        })
+        .collect();
+    let mut findings = Vec::new();
+    if !lowered.fixtures.is_empty() {
+        let mut scene = ClearanceScene::new();
+        for fixture in &lowered.fixtures {
+            scene
+                .add_mesh(&fixture.name, ObstacleKind::Fixture, &fixture.mesh, 0.0)
+                .map_err(|error| error.to_string())?;
+        }
+        let bounds: Vec<_> = lowered
+            .fixtures
+            .iter()
+            .map(|fixture| fixture.mesh.bounds())
+            .collect();
+        let options = SweepOptions {
+            tolerance: CLEARANCE_TOLERANCE_MM,
+            ..SweepOptions::default()
+        };
+        for (tool, assembly) in assemblies.iter().enumerate() {
+            let Some(assembly) = assembly else {
+                continue;
+            };
+            if canceled.load(Ordering::Relaxed) {
+                return Err(superseded());
+            }
+            let chords =
+                clearance::chords(machine, &motion.moves, tool, CLEARANCE_CHORD_MM, &to_part)?;
+            let bands = assembly.bounding_cylinders();
+            let contacts =
+                clearance::sweep_scene(&scene, assembly, &chords, options, Some((&bounds, &bands)))
+                    .map_err(|error| error.to_string())?;
+            findings.extend(clearance::fixture_findings(&chords, &contacts, context));
+        }
+    }
+    let model = &lowered.lowering.machine;
+    if !model.bodies().is_empty() {
+        let geometry = ProgramGeometry::new(part, &planned.job)?;
+        let meshes: Vec<_> = lowered
+            .fixtures
+            .iter()
+            .map(|fixture| fixture.as_mesh())
+            .collect();
+        let scene = chain::machine_scene(&geometry.part, &meshes, &geometry.stock)?;
+        let backend = scene.backend();
+        let checker = MachineBodyChecker::with_backend(model, lowered.lowering.setup(), backend)
+            .map_err(|error| error.to_string())?;
+        let obstacles: Vec<_> = scene.obstacles().collect();
+        let bodies: Vec<_> = assemblies
+            .iter()
+            .map(|assembly| {
+                assembly
+                    .map(|assembly| BodyAssembly::with_backend(assembly, backend))
+                    .transpose()
+                    .map_err(|error| error.to_string())
+            })
+            .collect::<Result<_, _>>()?;
+        let mut hit = None;
+        for movement in &motion.moves {
+            // One finding says the operation collides; the first is where.
+            if movement.op.is_some() && movement.op == hit {
+                continue;
+            }
+            if canceled.load(Ordering::Relaxed) {
+                return Err(superseded());
+            }
+            let assembly = movement
+                .tool
+                .and_then(|tool| bodies.get(tool))
+                .and_then(Option::as_ref);
+            if let Some(collision) = clearance::machine_collision(
+                &checker,
+                &obstacles,
+                assembly,
+                machine,
+                movement,
+                &tip_to_part,
+            ) {
+                findings.push(clearance::machine_finding(&collision, movement, context));
+                hit = movement.op;
+            }
+        }
+    }
+    findings.sort_by(|a, b| a.t.unwrap_or(0.).total_cmp(&b.t.unwrap_or(0.)));
+    Ok(findings)
+}
+
 /// When the replay reaches the place a finding names in an operation's
 /// canonical motion: that move's start, else the start of the operation.
 fn time_of(motion: &MotionProgram, replayed: &[String], finding: &Finding) -> Option<f64> {
@@ -706,6 +854,9 @@ pub(crate) fn issue(finding: &Finding) -> Value {
     }
     if let Some(body) = &finding.body {
         issue["contact_body"] = json!(body.kind());
+        if let Body::Fixture(name) | Body::Machine(name) = body {
+            issue["with"] = json!(name);
+        }
     }
     if let Some(part) = finding.tool_part {
         issue["tool_part"] = json!(part);
@@ -788,6 +939,107 @@ mod tests {
     use chipwise_finding::{At, Body, Bounds, Frame, ToolPart};
 
     use super::*;
+
+    /// From #116: the product replay checks the posted program against the
+    /// setup's fixtures. The Bracket's own program stays clear of its vise,
+    /// and a move driven into the vise is found, located and attributed.
+    #[test]
+    fn the_replay_checks_the_decoded_program_against_the_fixtures() {
+        use chipwise_cam::{Planner, analyse_step};
+        use chipwise_sim::motion::JointMove;
+
+        use crate::draft::Draft;
+
+        let bracket = include_bytes!("../../../cam/samples/bracket.step");
+        let part = analyse_step(bracket).unwrap();
+        let draft = Draft::new("bracket.step", "");
+        let planned = Planner::default()
+            .plan_preview(&part, draft.prepare(&part).unwrap())
+            .unwrap();
+        let program = &planned.programs[0];
+        let setup = program.setup.as_str();
+        let simulation = Simulations::default()
+            .get(1, setup, &part, &planned)
+            .unwrap();
+        let clearance: Vec<_> = simulation
+            .issues
+            .iter()
+            .filter(|issue| {
+                issue["code"].as_str().is_some_and(|code| {
+                    code.starts_with("replay.fixture") || code.starts_with("replay.machine")
+                })
+            })
+            .collect();
+        assert!(clearance.is_empty(), "{clearance:#?}");
+
+        let lowered = &simulation.lowering.as_ref().expect("posted").setup;
+        let fixture = lowered
+            .fixtures
+            .first()
+            .expect("the Bracket sits in a vise");
+        let frame = geometry::display_frame(&planned, Some(setup)).unwrap();
+        let bounds = fixture.mesh.bounds();
+        let inside = frame.work(((bounds.min + bounds.max) * 0.5).to_array());
+        let above = [inside[0], inside[1], inside[2] + 200.];
+        let joints = |[x, y, z]: [f64; 3]| [x, y, z, 0., 0., 0.];
+        // Plunge the first toolpath's tool into the middle of the fixture.
+        let mut plunge = JointMove::new(MoveKind::Linear, joints(above), joints(inside), 5., 9.);
+        plunge.tool = Some(0);
+        plunge.op = Some(0);
+        plunge.line = 17;
+        let first = &program.toolpaths[0];
+        let motion = MotionProgram {
+            moves: vec![plunge],
+            tools: vec![lowered.assignments[&first.tool.0].number],
+            findings: Vec::new(),
+            total: 9.,
+            timing: Timing::Feed,
+            max_tip_feed_ratio: 1.,
+            winding_turns: 0.,
+            winding_turns_by_axis: BTreeMap::new(),
+        };
+        let ops = vec![first.op.0.clone()];
+        let context = Context {
+            setup: Some(setup),
+            ops: &ops,
+            tolerance: simulation.tolerance,
+            mesh_deflection: 0.,
+            excess: false,
+        };
+        let findings = clearance_findings(
+            &part,
+            &planned,
+            lowered,
+            simulation.machine.as_ref(),
+            &motion,
+            &frame,
+            &context,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let hit = findings
+            .iter()
+            .find(|finding| finding.code == clearance::FIXTURE_CONTACT)
+            .unwrap_or_else(|| panic!("the plunge meets the fixture: {findings:#?}"));
+        assert_eq!(hit.body, Some(Body::Fixture(fixture.name.clone())));
+        assert_eq!(hit.op.as_deref(), Some(first.op.0.as_str()));
+        assert_eq!(hit.line, Some(17));
+        assert!(hit.t.is_some_and(|t| (5.0..=9.0).contains(&t)), "{hit:#?}");
+        // The witness is on the fixture, in the part's frame.
+        let at = hit.at.unwrap();
+        assert_eq!(at.frame, Frame::Part);
+        let slack = 1e-6;
+        assert!(
+            (0..3).all(|i| at.xyz[i] >= bounds.min.to_array()[i] - slack
+                && at.xyz[i] <= bounds.max.to_array()[i] + slack),
+            "{at:?} outside {bounds:?}"
+        );
+        let row = issue(hit);
+        assert_eq!(row["kind"], "collision");
+        assert_eq!(row["contact_body"], "fixture");
+        assert_eq!(row["with"], fixture.name.as_str());
+        assert!(row["xyzPart"].is_array());
+    }
 
     #[test]
     fn a_finding_becomes_a_problem_row_from_its_typed_fields() {

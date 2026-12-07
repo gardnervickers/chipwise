@@ -8,12 +8,13 @@ use chipwise_cam::{
     effective_tool_library,
     engine::{
         environment::{
-            ProgramGeometry, assembly_for_machine, fixture_meshes, import_library, setup_mount,
-            table_fit, tool_definition,
+            ProgramGeometry, ResolvedFixture, assembly_for_machine, fixture_meshes, import_library,
+            setup_mount, table_fit, tool_definition,
         },
         spec::{settings::CLEARANCE, targets::ROUGHING},
     },
 };
+use chipwise_cutter::Assembly;
 use chipwise_kinematics::lower::LowerControl;
 use chipwise_post::{
     PathMode,
@@ -28,6 +29,10 @@ pub(crate) struct LoweredSetup {
     pub definitions: BTreeMap<String, chipwise_tools::Tool>,
     pub assignments: BTreeMap<String, ToolAssignment>,
     pub library: chipwise_tools::Library,
+    /// Tool assemblies by tool id, as lowering checked them.
+    pub assemblies: BTreeMap<String, Assembly>,
+    /// The setup's fixtures for these operations, in the part frame.
+    pub fixtures: Vec<ResolvedFixture>,
 }
 
 /// An enabled operation in this setup has a path retained for collision review.
@@ -198,75 +203,82 @@ impl LoweredSetup {
             .map(|path| path.op.0.as_str())
             .collect();
         let fixtures = fixture_meshes(resolved_setup, &operations)?;
-        let fixtures: Vec<_> = fixtures.iter().map(|fixture| fixture.as_mesh()).collect();
-        // Lowering queries one shared scene across operation boundaries.
-        // Use the largest allowance and the union of applicable fixtures.
-        let allowance = program.allowances.values().copied().fold(0.0, f64::max);
-        let scene = chain::clearance_scene(&env.part, &fixtures, allowance)
-            .map_err(|error| error.to_string())?;
-        let tools = assemblies
-            .iter()
-            .map(|(id, assembly)| {
-                (
-                    id.clone(),
-                    chain::LowerTool {
-                        assembly,
-                        axis_lever_mm: None,
-                    },
+        // The scene and the tool table borrow what the result keeps, so
+        // they live only as long as lowering needs them.
+        let lowering = {
+            let meshes: Vec<_> = fixtures.iter().map(|fixture| fixture.as_mesh()).collect();
+            // Lowering queries one shared scene across operation boundaries.
+            // Use the largest allowance and the union of applicable fixtures.
+            let allowance = program.allowances.values().copied().fold(0.0, f64::max);
+            let scene = chain::clearance_scene(&env.part, &meshes, allowance)
+                .map_err(|error| error.to_string())?;
+            let tools = assemblies
+                .iter()
+                .map(|(id, assembly)| {
+                    (
+                        id.clone(),
+                        chain::LowerTool {
+                            assembly,
+                            axis_lever_mm: None,
+                        },
+                    )
+                })
+                .collect();
+            let input = chain::LowerInput {
+                paths: &program.toolpaths,
+                machine,
+                setup: &setup,
+                tolerance: env.tolerance,
+                scene: &scene,
+                stock: &env.stock,
+                tools: &tools,
+            };
+            let control = LowerControl {
+                cancel: canceled,
+                progress: None,
+            };
+            let mut lowering = if preview {
+                chain::lower_collision_preview(
+                    input,
+                    &control,
+                    &program.rotary_indexes,
+                    &program.incoming_stock,
                 )
-            })
-            .collect();
-        let input = chain::LowerInput {
-            paths: &program.toolpaths,
-            machine,
-            setup: &setup,
-            tolerance: env.tolerance,
-            scene: &scene,
-            stock: &env.stock,
-            tools: &tools,
+            } else if program.rotary_indexes.is_empty() {
+                chain::lower(input, &control)
+            } else {
+                chain::lower_indexed(
+                    input,
+                    &control,
+                    &program.rotary_indexes,
+                    &program.incoming_stock,
+                )
+            }?;
+            for (operation, requested) in roughing_clearances {
+                lowering.require_xyz_rapid_clearance(operation, requested);
+            }
+            if let Some(post) = post
+                && post.path_mode == Some(PathMode::Blend)
+                && env.machine.rotaries().is_empty()
+            {
+                chain::certify_blending(
+                    &lowering,
+                    &program.toolpaths,
+                    scene,
+                    &env.stock,
+                    &tools,
+                    post,
+                );
+            }
+            lowering
         };
-        let control = LowerControl {
-            cancel: canceled,
-            progress: None,
-        };
-        let mut lowering = if preview {
-            chain::lower_collision_preview(
-                input,
-                &control,
-                &program.rotary_indexes,
-                &program.incoming_stock,
-            )
-        } else if program.rotary_indexes.is_empty() {
-            chain::lower(input, &control)
-        } else {
-            chain::lower_indexed(
-                input,
-                &control,
-                &program.rotary_indexes,
-                &program.incoming_stock,
-            )
-        }?;
-        for (operation, requested) in roughing_clearances {
-            lowering.require_xyz_rapid_clearance(operation, requested);
-        }
-        if let Some(post) = post
-            && post.path_mode == Some(PathMode::Blend)
-            && env.machine.rotaries().is_empty()
-        {
-            chain::certify_blending(
-                &lowering,
-                &program.toolpaths,
-                scene,
-                &env.stock,
-                &tools,
-                post,
-            );
-        }
         Ok(Self {
             lowering,
             definitions,
             assignments,
             library,
+            assemblies,
+            fixtures,
         })
     }
 }
