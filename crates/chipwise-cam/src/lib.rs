@@ -170,7 +170,7 @@ impl OperationOutcome {
             .filter_map(Value::as_str)
     }
 
-    /// Collisions left out of the published path. Each blocks posting.
+    /// Collision findings on a planned operation. Each blocks posting.
     pub fn collision_errors(&self) -> impl Iterator<Item = &Value> {
         self.value["errors"]
             .as_array()
@@ -488,6 +488,19 @@ impl Planner {
         registry: &engine::NextRegistry,
     ) -> Result<Planned, String> {
         plan_inner(part, job, self, registry, false)
+    }
+
+    /// Replay through the last operation for export eligibility. Session plans
+    /// keep the findings without retaining the final stock grid.
+    pub fn plan_with_stock_checks(
+        &mut self,
+        part: &Part,
+        job: Job,
+        registry: &engine::NextRegistry,
+    ) -> Result<Planned, String> {
+        let mut plan = self.plan_with_final_stock_with_registry(part, job, registry)?;
+        plan.committed_stock = None;
+        Ok(plan)
     }
 
     /// Plan and replay through the last operation. A failed final sweep is
@@ -917,7 +930,10 @@ fn plan_with_assemblies(
                 program.setup == predecessor && !program.toolpaths.is_empty()
             }) && !failed_sweeps
                 .iter()
-                .any(|(id, _)| job.operations[operation_indices[id]].setup == predecessor);
+                .any(|(id, _)| job.operations[operation_indices[id]].setup == predecessor)
+                && !operation_outcomes.iter().any(|outcome| {
+                    outcome["setup"] == predecessor && outcome.collision_errors().next().is_some()
+                });
             let carried_stock = if previous_cuts_ready {
                 match job_stock.settle(&mut cache.operations.commits) {
                     Ok(()) => job_stock.query_view(),
@@ -1401,12 +1417,18 @@ fn plan_with_assemblies(
                             &mut job_stock,
                         );
                         activity.time_ms += retry_activity.time_ms;
+                        cache.check_canceled()?;
+                        // A speculative longer tool can fail to generate a route.
+                        // Keep the last inspectable path and its matching stickout.
+                        if result.is_ok() && retried.is_err() {
+                            break;
+                        }
                         result = retried;
                         lengthened = Some(retry);
                     }
                     lengthened_operation = lengthened.filter(|_| result.is_ok());
                     if let (Ok(planned), Some(text)) = (&result, &shortfall)
-                        && planned.collisions_kept
+                        && (planned.collisions_kept || !planned.collisions.is_empty())
                     {
                         outcome["collision_advice"] = json!(text);
                     }
@@ -1458,6 +1480,18 @@ fn plan_with_assemblies(
                                     {
                                         outcome["errors"] =
                                             collision_errors(&errors, path, &to_setup);
+                                    }
+                                }
+                                if !result.collisions.is_empty() {
+                                    let to_setup = plan::setup_transform(setup)?;
+                                    let contacts = result
+                                        .collisions
+                                        .iter()
+                                        .map(|hit| path_collision_json(hit, &to_setup));
+                                    if let Some(errors) = outcome["errors"].as_array_mut() {
+                                        errors.extend(contacts);
+                                    } else {
+                                        outcome["errors"] = Value::Array(contacts.collect());
                                     }
                                 }
                                 allowances.insert(id.clone(), result.allowance);
@@ -1752,7 +1786,7 @@ fn plan_with_assemblies(
     if final_stock && let Err(error) = job_stock.settle(&mut cache.operations.commits) {
         failed_sweeps.push(error);
     }
-    for (id, reason) in failed_sweeps {
+    for (id, failure) in failed_sweeps {
         let operation = job
             .operations
             .iter_mut()
@@ -1762,6 +1796,41 @@ fn plan_with_assemblies(
             .iter_mut()
             .find(|outcome| outcome["id"] == id)
             .expect("stock producer has an outcome");
+        let reason = match failure {
+            engine::stock::SweepFailure::Contacts(contacts) => {
+                let setup = geometry["setups"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .find(|setup| setup["id"] == operation.setup)
+                    .ok_or("Stock replay operation has no setup")?;
+                let to_setup = plan::setup_transform(setup)?;
+                let errors = outcome
+                    .value
+                    .as_object_mut()
+                    .expect("operation outcome")
+                    .entry("errors")
+                    .or_insert_with(|| json!([]))
+                    .as_array_mut()
+                    .expect("operation errors");
+                errors.extend(contacts.into_iter().map(|hit| {
+                    let mut error = path_collision_json(
+                        &chipwise_camcore::pipeline::PathCollision {
+                            span: hit.span,
+                            item: hit.item,
+                            fraction: hit.fraction,
+                            at: hit.tip,
+                            text: format!("{:?} collided with remaining stock.", hit.component),
+                        },
+                        &to_setup,
+                    );
+                    error["motionKind"] = json!(hit.kind);
+                    error
+                }));
+                continue;
+            }
+            engine::stock::SweepFailure::Invalid(reason) => reason,
+        };
         outcome.value["status"] = json!("refused");
         outcome.value["reason"] = json!(reason);
         outcome.value["diagnostic"] = engine::refusal::stock_diagnostic(&reason);
@@ -1813,6 +1882,7 @@ fn plan_with_assemblies(
             };
             for i in 1..program.toolpaths.len() {
                 let (prefix, suffix) = program.toolpaths.split_at_mut(i);
+                let before = suffix[0].spans.len();
                 chipwise_ops_rotary::indexed::connect(
                     &prefix[i - 1],
                     &mut suffix[0],
@@ -1821,6 +1891,24 @@ fn plan_with_assemblies(
                     bounds,
                 )
                 .map_err(|error| error.to_string())?;
+                let prepended = suffix[0].spans.len() - before;
+                if prepended != 0
+                    && let Some(outcome) = operation_outcomes
+                        .iter_mut()
+                        .find(|o| o["id"] == suffix[0].op.0)
+                {
+                    for error in outcome
+                        .value
+                        .get_mut("errors")
+                        .and_then(Value::as_array_mut)
+                        .into_iter()
+                        .flatten()
+                    {
+                        if let Some(span) = error["span"].as_u64() {
+                            error["span"] = json!(span + prepended as u64);
+                        }
+                    }
+                }
                 // Show where the part turns to this toolpath's orientation.
                 if let Some(Span::Reposition { via, .. }) = suffix[0].spans.first()
                     && let Some(between) = engine::heights::between_orientations(via)
@@ -1950,13 +2038,9 @@ fn plan_with_assemblies(
             continue;
         }
         let mut text = format!(
-            "{}: {} where the tool would collide. Change the toolpath or the setup before posting.",
+            "{}: {count} collision {}. Change the toolpath or the setup before posting.",
             outcome["name"].as_str().unwrap_or("Toolpath"),
-            if count == 1 {
-                "one stretch was left out".to_owned()
-            } else {
-                format!("{count} stretches were left out")
-            }
+            if count == 1 { "finding" } else { "findings" }
         );
         if let Some(advice) = outcome["collision_advice"].as_str() {
             text.push(' ');
@@ -3319,6 +3403,20 @@ fn avoidance_json(
             })
             .collect(),
     )
+}
+
+fn path_collision_json(
+    hit: &chipwise_camcore::pipeline::PathCollision,
+    to_setup: &dyn Fn([f64; 3]) -> [f64; 3],
+) -> Value {
+    json!({
+        "code": "collision",
+        "text": hit.text,
+        "at": {"frame": "setup", "xyz": to_setup(hit.at.to_array()).map(plan::r)},
+        "span": hit.span,
+        "item": hit.item,
+        "moveFraction": hit.fraction,
+    })
 }
 
 /// Collisions the planner cut out of a path it kept, as the workbench's

@@ -79,6 +79,49 @@ pub(crate) fn plan_and_link_with_backend<'scene>(
         .map_err(|failure| plan_error(operation, failure))
 }
 
+/// Preview the entire supplied stream, including the motion at each confirmed contact.
+pub(crate) fn preview_prepared(
+    operation: &OpInput<'_>,
+    input: PlanInput<'_, '_>,
+    backend: ContactBackend,
+) -> Result<PlannedOperation, NextPlanError> {
+    let (preview, _) = chipwise_gate::chain::with_planning_environment_with_backend(
+        operation,
+        input,
+        backend,
+        |op, env, _| pipeline::preview_prepared(op, env),
+    )
+    .map_err(|failure| plan_error(operation, failure))?;
+    Ok(PlannedOperation {
+        collisions: preview.collisions,
+        collision_refusal: preview.first_refusal,
+        ..PlannedOperation::with_path(preview.path, operation.allowance)
+    })
+}
+
+/// A pass-based preview still requires a complete route through the incoming stock.
+pub(crate) fn preview_linked_cuts(
+    operation: &OpInput<'_>,
+    input: PlanInput<'_, '_>,
+    backend: ContactBackend,
+) -> Result<PlannedOperation, NextPlanError> {
+    let options = pipeline::PlanOptions {
+        trim_setup_fixtures: true,
+        ..chipwise_gate::chain::planning_options(&input.link_options)
+    };
+    let ((path, collisions), _) = chipwise_gate::chain::with_planning_environment_with_backend(
+        operation,
+        input,
+        backend,
+        |op, env, linker| pipeline::preview_linked_cuts(op, env, linker, &options),
+    )
+    .map_err(|failure| plan_error(operation, failure))?;
+    Ok(PlannedOperation {
+        collisions,
+        ..PlannedOperation::with_path(path, operation.allowance)
+    })
+}
+
 pub(crate) fn plan_roughing(
     operation: &OpInput<'_>,
     input: PlanInput<'_, '_>,
@@ -262,6 +305,7 @@ pub struct LowerOutput {
     pub machine: MachineModel,
     setup: Setup,
     options: LowerOptions,
+    collision_preview: bool,
 }
 
 impl LowerOutput {
@@ -278,7 +322,7 @@ impl LowerOutput {
 
 /// Carry state across operations. Each reposition must clear all used tools.
 pub fn lower(input: LowerInput<'_>, control: &LowerControl<'_>) -> Result<LowerOutput, String> {
-    lower_program(input, control, None)
+    lower_program(input, control, None, false)
 }
 
 /// Lower a rotary setup using the operation's physical index, active
@@ -289,13 +333,25 @@ pub fn lower_indexed(
     indexes: &BTreeMap<String, Joints>,
     stock: &BTreeMap<String, DexelStock>,
 ) -> Result<LowerOutput, String> {
-    lower_program(input, control, Some((indexes, stock)))
+    lower_program(input, control, Some((indexes, stock)), false)
+}
+
+/// Lower a path with diagnosed contacts for playback on its canonical clock.
+pub fn lower_collision_preview(
+    input: LowerInput<'_>,
+    control: &LowerControl<'_>,
+    indexes: &BTreeMap<String, Joints>,
+    stock: &BTreeMap<String, DexelStock>,
+) -> Result<LowerOutput, String> {
+    let indexed = (!indexes.is_empty()).then_some((indexes, stock));
+    lower_program(input, control, indexed, true)
 }
 
 fn lower_program(
     input: LowerInput<'_>,
     control: &LowerControl<'_>,
     indexed: Option<(&BTreeMap<String, Joints>, &BTreeMap<String, DexelStock>)>,
+    collision_preview: bool,
 ) -> Result<LowerOutput, String> {
     let mut clearances = Vec::new();
     let mut by_op = BTreeMap::new();
@@ -369,13 +425,33 @@ fn lower_program(
         &options,
         Some(clearance),
         control,
-    )
+    );
+    // A retained path can also hit a machine body or block a transfer during
+    // lowering. In that case replay its nominal motion with physical kinematics.
+    let lowered = match lowered {
+        Err(
+            chipwise_kinematics::lower::LoweringError::MachineCollision { .. }
+            | chipwise_kinematics::lower::LoweringError::RepositionBlocked { .. },
+        ) if collision_preview => {
+            options.xyz_entry_clearance_z = None;
+            lower_with_control(
+                input.paths,
+                &input.machine.without_bodies(),
+                input.setup,
+                &options,
+                None,
+                control,
+            )
+        }
+        result => result,
+    }
     .map_err(|e| e.to_string())?;
     Ok(LowerOutput {
         lowered,
         machine: input.machine.clone(),
         setup: input.setup.clone(),
         options,
+        collision_preview,
     })
 }
 
@@ -412,6 +488,9 @@ pub struct PostInput<'a> {
 
 /// Emit and independently read back TCP G-code using the lowering configuration.
 pub fn post(lowering: &LowerOutput, input: PostInput<'_>) -> Result<tcp::Posted, String> {
+    if lowering.collision_preview {
+        return Err("Resolve the toolpath collision before posting.".into());
+    }
     let request = tcp::Request {
         lowered: &lowering.lowered,
         machine: &lowering.machine,

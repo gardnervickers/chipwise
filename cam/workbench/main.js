@@ -35,7 +35,7 @@ const STORE = 'chipwise.workbench.job';
 const S = {
   manifest:null, jobId:null, job:null, doc:null,
   features:new Map(), sims:new Map(), volumes:new Map(),
-  timeline:new Timeline(), t:0, playing:false,
+  timeline:new Timeline(), t:0, playing:false, pausedAt:null,
   selected:null, current:null, hover:null, card:null,
   sceneKey:null, planKey:null, controller:null,
   phase:null, offline:null, post:{}, firstPlan:true,
@@ -559,6 +559,7 @@ function rebuildTimeline() {
 function seek(t, keep = false, follow = true) {
   const tl = S.timeline;
   S.t = Math.max(0, Math.min(keep ? tl.total : tl.limit, t));
+  if (S.pausedAt?.t !== S.t) S.pausedAt = null;
   const at = tl.at(S.t);
   const previous = S.current;
   if (at) {
@@ -605,7 +606,7 @@ function togglePlay() {
   const tl = S.timeline;
   if (!tl.total) return;
   S.firstPlan = false;
-  if (!S.playing && S.t >= tl.total-1e-6) seek(0);
+  if (!S.playing && S.t >= tl.total-1e-6 && !stopBetween(collisionStops(), S.t, tl.total, S.pausedAt)) seek(0);
   S.playing = !S.playing;
   viewport.undive();
   seek(S.t, S.t > tl.limit);
@@ -625,7 +626,7 @@ viewport.addEventListener('tick', ({detail:{dt}}) => {
   if (S.timeline.fence != null) t = Math.min(t, S.timeline.limit);
   else if (t >= S.timeline.total) { t = S.timeline.total; S.playing = false; }
   // Playback stops at each danger, on the move that makes it.
-  const stop = stopBetween(collisionStops(), S.t, t);
+  const stop = stopBetween(collisionStops(), S.t, t, S.pausedAt);
   if (stop) { S.playing = false; showCollision(stop); return; }
   seek(t);
 });
@@ -659,7 +660,10 @@ function renderErrors() {
 function showCollision(stop) {
   S.hotError = stop.key;
   if (stop.setup && stop.setup !== viewport.active) viewport.activate(stop.setup, true);
-  if (stop.t != null) seek(stop.t, false, false);
+  if (stop.t != null) {
+    seek(stop.t, false, false);
+    S.pausedAt = stop;
+  }
   if (S.selected !== stop.op) { S.selected = stop.op; renderTree(); }
   renderInspector();
   renderErrors();
