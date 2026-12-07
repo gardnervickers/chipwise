@@ -202,6 +202,7 @@ fn default_geometry(
         ("pitch", &["pitch_mm", "thread_pitch"]),
         ("min_pitch", &["min_pitch_mm"]),
         ("max_pitch", &["max_pitch_mm"]),
+        ("lead", &["lead_mm"]),
         ("thread_size", &[]),
         ("barrel", &[]),
     ];

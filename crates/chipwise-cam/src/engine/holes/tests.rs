@@ -276,6 +276,23 @@ fn bracket_peck_drill_checks_the_vise_base_and_parallels() {
     assert!(raised.programs[0].toolpaths[0].spans.iter().any(|span| {
         matches!(span, Span::Cycle { cycle, .. } if cycle.kind == CycleKind::Peck)
     }));
+    // The inspector shows the tip travel beside the depth the drill's full
+    // diameter reaches; they differ by the height of its 118° point.
+    let drilled = raised.job.operations.iter().find(|op| op.id == id).unwrap();
+    let depths = &drilled.readouts["drillDepths"];
+    let tool = drilled.calculated.as_ref().unwrap()["tool"].as_str().unwrap();
+    let diameter = crate::cutting::default_library()["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == tool)
+        .unwrap()["diameter"]
+        .as_f64()
+        .unwrap();
+    let tip = depths["tipTravelMm"].as_f64().unwrap();
+    let full = depths["fullDiameterMm"].as_f64().unwrap();
+    let point = diameter / (2.0 * chipwise_trig::tan(59f64.to_radians()));
+    assert!(full > 0.0 && (tip - full - point).abs() < 1e-9, "{depths}");
 
     for (key, depth) in [("depth_z_mm", -26.0), ("floor_z_mm", -24.0)] {
         let mut shallow_job = job.clone();
