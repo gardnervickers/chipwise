@@ -174,3 +174,38 @@ fn edited_chamfer_edges_and_cutting_parameters_survive_replanning() {
         );
     }
 }
+
+/// Picks a method change set aside are lost, not absent: the operation
+/// refuses rather than widening to every candidate (#117).
+#[test]
+fn parked_picks_refuse_rather_than_widen_to_every_candidate() {
+    let part = analyse_step(BRACKET).unwrap();
+    let mut planner = Planner::default();
+    let registry = NextRegistry::production();
+    let facing = "00000000-0000-4000-8000-000000000117".to_owned();
+    let mut job = Job::default();
+    job.operations.push(Operation {
+        id: facing.clone(),
+        setup: "top".into(),
+        kind: targets::FACING.into(),
+        targets: Some(OperationTargets::default()),
+        unresolved_targets: Some(OperationTargets {
+            features: vec!["holes:16.35".into()],
+            ..OperationTargets::default()
+        }),
+        ..Operation::default()
+    });
+    let outlined = planner.outline(&part, job, registry).unwrap();
+    let geometry = outlined.plan["setups"][0]["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["id"] == facing.as_str())
+        .unwrap();
+    assert!(
+        geometry["refusal"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("cannot use the previous selection")),
+        "{geometry}"
+    );
+}

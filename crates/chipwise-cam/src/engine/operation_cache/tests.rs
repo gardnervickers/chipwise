@@ -69,7 +69,8 @@ impl NextPlanner for CountingPlanner {
                 tolerance: Default::default(),
             },
             0.0,
-        ))
+        )
+        .with_spindle_rpm(10_000.0))
     }
 }
 
@@ -373,7 +374,8 @@ fn failed_commits_leave_the_last_good_stock_for_the_suffix() {
             let error = &outcome["errors"][0];
             assert_eq!(error["at"]["frame"], "setup");
             assert_eq!(error["motionKind"], "rapid");
-            assert_eq!(error["span"], 0);
+            // After the spindle start and coolant events.
+            assert_eq!(error["span"], 2);
             assert_eq!(error["item"], 0);
             assert!((0.0..1.0).contains(&error["moveFraction"].as_f64().unwrap()));
             assert_eq!(error["text"], "Cutter collided with remaining stock.");

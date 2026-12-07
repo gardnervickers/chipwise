@@ -368,7 +368,8 @@ fn resolve_geometry(
                 if kind == FACING {
                     // A picked face sets the facing level. Passes run out over
                     // the stock around it and stand off higher part material.
-                    let mut result = feature_chains::facing_geometry(&expanded, templates, surface)?;
+                    let mut result =
+                        feature_chains::facing_geometry(&expanded, templates, surface)?;
                     result["resolved_chains"] = json!(wires);
                     return Ok(result);
                 }
