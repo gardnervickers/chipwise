@@ -1,4 +1,16 @@
 //! Stable user operation identity and resolution against setup-local STEP geometry.
+//!
+//! For area toolpaths, the geometry engine consumes a planar region. This
+//! module turns a selection on a particular part into that geometry. Picking
+//! a pocket floor supplies its outer and inner trimming chains. Picking the
+//! same edges by hand can describe the same XY region. Keep the source face
+//! available as well: its floor height is needed to decide how deep to cut.
+//!
+//! An ordered curve is the common intermediate. Trace follows the curve
+//! directly, while area operations project it and build a filled region.
+//! This is also the intended entry point for future sketch curves. For a cut
+//! across part of a pocket, a sketch could bound the cut while the selected
+//! floor continues to supply the depth and the loops around its islands.
 use crate::{
     Job, Operation, OperationTargets, Part, TargetFilter,
     spec::{self, Resolution, StrategySpec, TargetPreset, TargetSpec},
@@ -7,6 +19,8 @@ use std::cell::OnceCell;
 
 mod area_chains;
 mod chart_chains;
+mod directed_curve;
+use directed_curve::DirectedCurve;
 mod feature_chains;
 mod guide_chains;
 pub use area_chains::OpenClosure;
@@ -346,15 +360,11 @@ fn resolve_geometry(
             FACING | FLAT_FINISH => {
                 let floors = feature_chains::area_faces(targets, surface, false)?
                     .ok_or("No planar machining face was selected.")?;
-                let wires = feature_chains::face_wires(surface, &floors)?;
-                if kind == FACING {
-                    // A picked face sets the facing plane over the whole stock
-                    // section, holes included. Its loops stay editable, and
-                    // only explicitly authored chains trim the footprint.
-                    let mut result = geometry_without_chains(operation, templates, surface)?;
-                    result["resolved_chains"] = json!(wires);
-                    return Ok(result);
-                }
+                let wires = if kind == FACING {
+                    feature_chains::facing_wires(surface, &floors)?
+                } else {
+                    feature_chains::face_wires(surface, &floors)?
+                };
                 // Flat and facing templates identify actual floor faces. A pocket's
                 // recognition ID may name only its walls, even when its floor is valid.
                 expanded_targets.faces = floors;
@@ -367,6 +377,13 @@ fn resolve_geometry(
                     return Ok(result);
                 }
                 expanded_targets.chains = wires;
+                if kind == FACING {
+                    // The picked faces still count as faced, e.g. as a flip seat.
+                    let faces = expanded_targets.faces.clone();
+                    let mut result = geometry(&expanded, templates, surface)?;
+                    result["target_faces"] = json!(faces);
+                    return Ok(result);
+                }
             }
             _ if surface_pick => {
                 if let Some(floors) = feature_chains::area_faces(targets, surface, true)? {

@@ -29,6 +29,43 @@ pub(super) fn face_wires(
     Ok(chains)
 }
 
+/// The footprint a picked facing face limits: its outer outline plus any inner
+/// loop walled by material rising above it. A hole below the face is crossed.
+pub(super) fn facing_wires(
+    surface: &SurfaceTargets<'_>,
+    faces: &[u64],
+) -> Result<Vec<GeometryChain>, String> {
+    let part = surface.part;
+    let transform = plan::setup_transform(surface.setup)?;
+    let level = |face: usize| {
+        let centroid: [f64; 3] =
+            serde_json::from_value(part.analysis["faces"][face]["centroid"].clone()).ok()?;
+        Some(transform(centroid)[2])
+    };
+    let mut owners: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+    for (face, wires) in part.mesh["face_wires"].as_array().into_iter().flatten().enumerate() {
+        let edges = Vec::<Vec<(usize, bool)>>::deserialize(wires).unwrap_or_default();
+        for (edge, _) in edges.into_iter().flatten() {
+            owners.entry(format!("edge-{edge}")).or_default().insert(face);
+        }
+    }
+    let mut chains = Vec::new();
+    for &id in faces {
+        let floor = level(id as usize).ok_or_else(|| format!("Face-{id} has no centroid."))?;
+        for (index, chain) in part.face_chains(id as usize)?.into_iter().enumerate() {
+            let raised = chain.edges.iter().any(|edge| {
+                owners.get(edge).into_iter().flatten().any(|&face| {
+                    face != id as usize && level(face).is_some_and(|z| z > floor + 1e-3)
+                })
+            });
+            if index == 0 || raised {
+                chains.push(chain);
+            }
+        }
+    }
+    Ok(chains)
+}
+
 /// Preserve genuinely 3D finishing selections as surface contact targets.
 /// A known planar area still has to supply its complete floor topology.
 pub(super) fn area_faces(
@@ -221,7 +258,9 @@ pub(super) fn slot_chains(
     surface: &SurfaceTargets<'_>,
     templates: &[Value],
 ) -> Result<Vec<GeometryChain>, String> {
-    let mut paths = face_wires(surface, &targets.faces)?;
+    // A slot feature and its own floor face name the same outline once.
+    let mut faces = targets.faces.clone();
+    let mut paths = Vec::new();
     for feature in &targets.features {
         let mut slots = templates.iter().filter(|slot| {
             slot["kind"] == kinds::SLOT
@@ -238,7 +277,11 @@ pub(super) fn slot_chains(
         }
         let floors = slot_floors(slot, surface)?;
         if !floors.is_empty() {
-            paths.extend(face_wires(surface, &floors)?);
+            for floor in floors {
+                if !faces.contains(&floor) {
+                    faces.push(floor);
+                }
+            }
             continue;
         }
         let level = |key: &str| {
@@ -260,7 +303,9 @@ pub(super) fn slot_chains(
         }?;
         paths.push(rim);
     }
-    Ok(paths)
+    let mut chains = face_wires(surface, &faces)?;
+    chains.extend(paths);
+    Ok(chains)
 }
 
 /// Compose per-face regions only when the machining faces share one level.
