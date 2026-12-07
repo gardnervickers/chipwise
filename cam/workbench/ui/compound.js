@@ -169,10 +169,9 @@ const containment = {
     const radius = ctx.diameter/2;
     const midpoint = pick && (pick.minX + pick.maxX)/2;
     const canSplit = editable && pick && radius > 0 && midpoint-pick.minX > radius;
-    const halves = canSplit ? '<p class="note">Pocket midpoint X '+num(midpoint,3)+' mm. For cutting passes, keep the current cutter on one side by moving its center limit '+num(radius,3)+' mm inside the midpoint.</p>' +
-      '<div class="acts"><button class="btn quiet" data-cmp-op="half-left">Keep left half</button><button class="btn quiet" data-cmp-op="half-right">Keep right half</button></div>' : '';
+    const halves = canSplit ? '<div class="acts"><button class="btn quiet" data-cmp-op="half-left">Keep left half</button><button class="btn quiet" data-cmp-op="half-right">Keep right half</button></div>' : '';
     return wrap(field.key, halves + '<div class="fields">'+RECT.map(([k,l])=>input(k,l,p[k],{disabled:!editable,placeholder:b[k]})).join('')+
-      '</div><p class="note">Cutter-center bounds in setup XY (mm). Saved bounds stay fixed when the tool or picks change.</p>', error);
+      '</div>', error);
   },
   read(parts, state, ctx = {}) {
     if (parts.__op === 'clear') return state.value == null ? {same:true} : {reset:true};

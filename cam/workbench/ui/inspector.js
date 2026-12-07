@@ -504,10 +504,12 @@ export function chainEditor(kinds, closures, targets, draft, resolvedTargets, so
   if (!kinds?.length && !saved.length) return '';
   const action = (cmd, label, extra = '') => '<button type="button" class="btn quiet" data-action="chain-' + cmd + '" ' + extra + '>' + h(label) + '</button>';
   const describe = chain => (chain.closed ? 'Closed loop' : 'Open chain') + ' · ' + chain.edges.length + (chain.edges.length === 1 ? ' edge' : ' edges');
+  // An area loop bounds material; only a followed or open chain has a direction.
+  const directed = chain => !chain.closed || !closures?.length;
   const rows = saved.map((chain, i) => {
     const index = 'data-index="' + i + '"';
-    return '<div class="chain-saved"><span>' + h(describe(chain)) + (chain.reversed ? ' · reversed' : '') + '</span><div class="acts">' +
-      action('show','Focus',index) + action('edit','Edit',index) + action('reverse','Reverse',index) +
+    return '<div class="chain-saved"><span>' + h(describe(chain)) + (chain.reversed && directed(chain) ? ' · reversed' : '') + '</span><div class="acts">' +
+      action('show','Focus',index) + action('edit','Edit',index) + (directed(chain) ? action('reverse','Reverse',index) : '') +
       (saved.length > 1 ? action('remove','Remove',index) : '') + '</div></div>';
   });
   const link = targets?.chainSource;
@@ -516,16 +518,11 @@ export function chainEditor(kinds, closures, targets, draft, resolvedTargets, so
     const options = sources.map(source => '<option value="'+h(source.id)+'"'+(source.id === link ? ' selected' : '')+'>'+h(source.label)+'</option>');
     if (link && !known) options.push('<option selected value="'+h(link)+'">Unresolved source · '+h(link)+'</option>');
     rows.unshift('<label>Use chains from <select data-chain-source><option value="">Select a toolpath…</option>'+options.join('')+'</select></label>');
-    if (link) rows.push('<p class="note">Linked to the source operation. Editing a chain makes a local copy.</p>' +
-      (saved.length ? action('detach','Make local copy') : ''));
+    if (link && saved.length) rows.push(action('detach','Make local copy'));
   }
-  if (!link && saved.length && hasChainSource(targets)) {
-    if (!targets.chains?.length) rows.unshift('<p class="note">From selected geometry</p>');
-    else rows.push(action('feature','Use feature geometry'));
-  }
-  if (link || saved.length) rows.push(action('clear','Clear all targets · restore automatic selection'));
+  if (!link && saved.length && hasChainSource(targets) && targets.chains?.length) rows.push(action('feature','Use feature geometry'));
+  if (link || saved.length) rows.push(action('clear','Reset to automatic'));
   if (saved.some(c => !c.closed) && closures?.length) {
-    rows.push('<p class="note">An open area closes against stock on the left of its travel arrow. Reverse the chain to select the other side.</p>');
     const labels = {tangent:'Extend tangent', closest:'Closest stock edge', parallel:'Parallel extension'};
     rows.push('<label>Open chain closure <select data-chain-closure>' + closures.map(key =>
       '<option value="'+ h(key) +'"' + ((targets.openClosure ?? closures[0]) === key ? ' selected' : '') + '>' + h(labels[key] ?? key) + '</option>').join('')+'</select></label>');
@@ -538,17 +535,16 @@ export function chainEditor(kinds, closures, targets, draft, resolvedTargets, so
     const modes = [['manual','Edges'],['loop','Face loop'],['range','Edge range']].filter(([mode]) => mode !== 'loop' || kinds?.includes('closed'));
     const modesHtml = modes.map(([key,label]) => action('pick-style',label,'data-value="'+key+'" aria-pressed="'+(draft.mode === key)+'"')).join('');
     const path = draft.path;
-    const hint = draft.message || (draft.mode === 'range' ? (draft.rim ? 'Pick the last edge on this rim.' : 'Pick the first edge on the rim.') :
-      draft.mode === 'loop' ? 'Pick a rim edge on the face that owns the loop.' : 'Pick connected edges. At a branch, pick the next edge explicitly.');
     const valid = path && !draft.saving && !draft.invalid && kinds?.includes(path.closed ? 'closed' : 'open');
-    rows.push('<div class="acts chain-modes">'+modesHtml+'</div><p class="note" role="status">'+h(hint)+'</p>');
-    if (path) rows.push('<div class="chain-draft">'+h(describe(path)+' · '+path.edges.join(' → '))+'</div>');
+    rows.push('<div class="acts chain-modes">'+modesHtml+'</div>');
+    if (draft.message) rows.push('<p class="note'+(draft.invalid ? ' warn' : '')+'" role="status">'+h(draft.message)+'</p>');
+    if (path) rows.push('<div class="chain-draft">'+h(describe(path))+'</div>');
     if (extensions && path && !path.closed) {
       rows.push('<div class="fields">' + [['startExtension','Start extension'],['endExtension','End extension']].map(([key,label]) =>
         '<label>'+label+' (mm)<input type="number" min="0" step="any" data-chain-extension="'+key+'" value="'+h(path[key] ?? 0)+'"></label>').join('')+'</div>');
     }
     if (draft.ranges?.length > 1) rows.push(action('arc','Use other arc'));
-    if (path && !kinds?.includes(path.closed ? 'closed' : 'open')) rows.push('<p class="note warn">'+h(path.closed ? 'This toolpath needs an open chain.' : 'Close the loop to use it with this toolpath.')+'</p>');
+    if (path && !kinds?.includes(path.closed ? 'closed' : 'open')) rows.push('<p class="note warn">'+h(path.closed ? 'Needs an open chain' : 'Needs a closed loop')+'</p>');
     rows.push('<div class="acts">'+action('apply', draft.index == null ? 'Add chain' : 'Save chain',valid ? '' : 'disabled')+action('cancel','Cancel')+'</div>');
   }
   const controls = '<fieldset class="chain-controls"'+(draft?.saving ? ' disabled' : '')+'>'+rows.join('')+'</fieldset>';

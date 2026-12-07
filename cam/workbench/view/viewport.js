@@ -438,7 +438,7 @@ export class Viewport extends EventTarget {
       const label = new THREE.Sprite(material);
       label.position.fromArray(at);
       label.center.set(0, text === 'End' ? 1 : 0);
-      label.scale.set(.025*aspect,.025,1);
+      label.scale.set(.012*aspect,.012,1);
       label.renderOrder = 12;
       this.lines.add(label);
     }
@@ -450,16 +450,24 @@ export class Viewport extends EventTarget {
   chainLabel(text) {
     this.chainLabelCache ??= new Map();
     if (this.chainLabelCache.has(text)) return this.chainLabelCache.get(text);
+    // Drawn at twice its displayed size, in the plane-tag style.
     const canvas = document.createElement('canvas');
     const ctx = canvas.getContext('2d');
-    ctx.font = '600 23px sans-serif';
-    canvas.width = Math.ceil(ctx.measureText(text).width)+20;
-    canvas.height = 36;
-    ctx.fillStyle = 'rgba(8,21,40,.94)';
-    ctx.fillRect(0,0,canvas.width,canvas.height);
-    ctx.fillStyle = '#dff0ff';
-    ctx.font = '600 23px sans-serif';
-    ctx.fillText(text,10,26);
+    const font = '600 24px "Barlow Condensed","Barlow","Arial Narrow",sans-serif';
+    const label = text.toUpperCase();
+    ctx.font = font;
+    canvas.width = Math.ceil(ctx.measureText(label).width)+36;
+    canvas.height = 44;
+    ctx.fillStyle = 'rgba(9,22,43,.86)';
+    ctx.strokeStyle = 'rgba(143,214,255,.6)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.roundRect(1,1,canvas.width-2,canvas.height-2,12);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#8fd6ff';
+    ctx.font = font;
+    ctx.fillText(label,18,31);
     const map = new THREE.CanvasTexture(canvas);
     const material = new THREE.SpriteMaterial({map,transparent:true,depthTest:false,depthWrite:false,sizeAttenuation:false});
     const descriptor = {material,aspect:canvas.width/canvas.height};

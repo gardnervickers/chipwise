@@ -1839,7 +1839,7 @@ function setRange(op) {
   // Open ranges run from the first picked edge toward the last.
   const canonical = chainPath(ladderOf(S.doc.opSetup.get(op.id)).edges, ids);
   draft.path = withChainExtensions({...canonical, reversed:!canonical.closed && canonical.edges[0] !== ids[0]}, draft.path);
-  draft.message = draft.ranges.length > 1 ? 'Preview this arc or choose the other way round the rim.' : '';
+  draft.message = '';
 }
 
 function withChainExtensions(path, previous) {
@@ -1861,7 +1861,7 @@ function chainPick(op, edge, face) {
       if (!draft.rim) {
         draft.rim = rimAt(edges, face, edge, wires).edges;
         draft.first = edge.id;
-        draft.message = 'Pick the last edge on this rim.';
+        draft.message = 'First edge of the range';
       } else {
         draft.ranges = rimRanges(draft.rim, draft.first, edge.id);
         draft.arc = 0;
@@ -2225,7 +2225,8 @@ function showChain(path, hoverLines = [], focus = false) {
   const spec = op && S.manifest.kind(op.kind)?.schema?.targets;
   // When the operation has its own chart, setup XY alone cannot identify
   // its physical left side. The planner owns the chart projection.
-  const {lines, labels} = chainPreview(ladderOf(viewport.active)?.edges ?? [], path, !op?.orientation && spec?.chainClosures?.length);
+  const area = Boolean(spec?.chainClosures?.length);
+  const {lines, labels} = chainPreview(ladderOf(viewport.active)?.edges ?? [], path, !op?.orientation && area, !area);
   viewport.setLines([...lines,...hoverLines], labels);
   if (focus) viewport.dive([],lines.flat());
 }

@@ -347,6 +347,14 @@ fn resolve_geometry(
                 let floors = feature_chains::area_faces(targets, surface, false)?
                     .ok_or("No planar machining face was selected.")?;
                 let wires = feature_chains::face_wires(surface, &floors)?;
+                if kind == FACING {
+                    // A picked face sets the facing plane over the whole stock
+                    // section, holes included. Its loops stay editable, and
+                    // only explicitly authored chains trim the footprint.
+                    let mut result = geometry_without_chains(operation, templates, surface)?;
+                    result["resolved_chains"] = json!(wires);
+                    return Ok(result);
+                }
                 // Flat and facing templates identify actual floor faces. A pocket's
                 // recognition ID may name only its walls, even when its floor is valid.
                 expanded_targets.faces = floors;

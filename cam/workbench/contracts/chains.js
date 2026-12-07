@@ -83,13 +83,15 @@ export function hasChainSource(targets) {
 
 // A direction arrow on the first directed edge also distinguishes the two
 // stock sides of an open area chain. Use the same numeric start vertex and
-// edge ordering as the resolver, independent of pick order.
-export function chainPreview(edges, chain, showLeft = false) {
+// edge ordering as the resolver, independent of pick order. An area loop has
+// no travel direction or seam, so it draws as plain edges.
+export function chainPreview(edges, chain, showLeft = false, directed = true) {
   const labels = [];
   const lookup = new Map(edges.map(edge => [edge.id,edge]));
   const lines = chain.edges.map(id => lookup.get(id)?.points).filter(Boolean);
   let path;
   try { path = chainPath(edges,chain.edges); } catch { return {lines, labels}; }
+  if (path.closed && !directed) return {lines, labels};
   const ends = new Map();
   for (const id of path.edges) for (const v of lookup.get(id).vertices) ends.set(v,(ends.get(v) ?? 0)+1);
   const tips = [...ends].filter(([,count]) => path.closed || count === 1).map(([v]) => v);

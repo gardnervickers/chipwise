@@ -57,10 +57,10 @@ test('a feature-derived loop is editable and clearing the final loop is explicit
   const source = {features:['pocket-1']};
   const resolved = {chains:[{edges:['edge-0'],closed:true,reversed:false}]};
   const html = chainEditor(['closed'],[],source,null,resolved);
-  assert.match(html,/From selected geometry/);
+  assert.match(html,/Edge chains · 1 loop/);
   assert.match(html,/chain-edit/);
   assert.doesNotMatch(html,/chain-remove/);
-  assert.match(html,/Clear all targets/);
+  assert.match(html,/Reset to automatic/);
   const override = chainEditor(['closed'],[],{...source,...resolved},null,resolved);
   assert.match(override,/Use feature geometry/);
 });
@@ -100,7 +100,21 @@ test('stock side in setup XY changes with travel direction', async () => {
 test('removing the last manual-only chain requires explicit automatic selection', () => {
   const html = chainEditor(['open'],[],{chains:[chainPath(edges,['edge-0'])]},null);
   assert.doesNotMatch(html,/chain-remove/);
-  assert.match(html,/Clear all targets · restore automatic selection/);
+  assert.match(html,/Reset to automatic/);
+});
+
+test('area loops have no direction while followed and open chains do', async () => {
+  const {chainPreview} = await import('../contracts/chains.js');
+  const loop = {...edge('edge-4',4,4),points:[[0,0,0],[10,0,0],[10,10,0],[0,0,0]]};
+  const chain = {edges:[loop.id],closed:true,reversed:true};
+  assert.deepEqual(chainPreview([loop],chain,false,false).labels,[]);
+  assert.equal(chainPreview([loop],chain,false,false).lines.length,1);
+  assert.deepEqual(chainPreview([loop],chain).labels.map(l => l.text),['Seam']);
+  const area = chainEditor(['open','closed'],['tangent'],{chains:[chain]},null);
+  assert.doesNotMatch(area,/chain-reverse|reversed/);
+  assert.match(chainEditor(['open','closed'],[],{chains:[chain]},null),/chain-reverse/);
+  const draft = chainEditor(['closed'],[],{},{mode:'manual',path:chain});
+  assert.doesNotMatch(draft,/edge-4/);
 });
 
 test('half-pocket presets restrict cutter centers and retain the selected floor and island', async () => {
