@@ -911,7 +911,11 @@ fn plan_with_assemblies(
     let outline = matches!(scope, PlanScope::Outline);
     let total = job.operations.iter().filter(|op| op.enabled).count();
     let mut done = 0;
-    let mut job_stock = engine::stock::JobStock::new(stock, job.finish_tolerance_mm);
+    let bar = job
+        .stock
+        .bar(part.bbox)?
+        .map(|bar| (bar.start, bar.end, bar.radius));
+    let mut job_stock = engine::stock::JobStock::shaped(stock, job.finish_tolerance_mm, bar);
     let cache_scope =
         engine::operation_cache::scope(part, &job, &library, &machine_profile, registry.revision);
     let operation_indices: HashMap<_, _> = job
