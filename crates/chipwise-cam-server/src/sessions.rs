@@ -493,6 +493,7 @@ impl App {
             part: Arc::new(part),
             engine: Arc::new(Mutex::new(engine)),
             import_plan: Arc::default(),
+            timing: Arc::default(),
         };
         parts.push_front((sha.into(), analyzed.clone()));
         parts.truncate(RETAINED_PARTS);
@@ -732,6 +733,10 @@ impl App {
         let plan = if let Some(plan) = prior.or(import_plan).or(disk_hit) {
             plan
         } else {
+            // A job's own plan goes ahead of any option being timed.
+            if let Ok(timing) = analyzed.timing.lock() {
+                timing.cancel();
+            }
             let mut engine = analyzed.engine.lock().map_err(|error| error.to_string())?;
             let observer = Arc::downgrade(job);
             engine.set_progress(Some(Box::new(move |progress| {
@@ -1020,6 +1025,8 @@ struct Analyzed {
     part: Arc<Part>,
     engine: Arc<Mutex<Planner>>,
     import_plan: Arc<Mutex<Option<(Value, Arc<Planned>)>>>,
+    /// Stops an option's timing plan so a job's own plan takes the planner.
+    timing: Arc<Mutex<CancellationToken>>,
 }
 
 /// What the first plan of a job will contain, shown until it is ready.
@@ -1263,6 +1270,16 @@ impl JobState {
             "redo":self.redo.back().map(|(label, _)| label),
         });
         snapshot
+    }
+
+    /// The part's planner, whose caches hold this job's planned operations,
+    /// and the token a job's own plan cancels to take it from option timing.
+    pub(crate) fn option_planner(
+        &self,
+    ) -> Option<(Arc<Mutex<Planner>>, Arc<Mutex<CancellationToken>>)> {
+        self.analyzed
+            .as_ref()
+            .map(|analyzed| (analyzed.engine.clone(), analyzed.timing.clone()))
     }
 
     /// The draft an edit changes. Before the first plan its operations are in the outline.
