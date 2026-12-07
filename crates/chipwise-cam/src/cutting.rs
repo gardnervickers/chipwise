@@ -92,6 +92,27 @@ pub(crate) fn is_low_chip_note(note: &str) -> bool {
     note.starts_with("Actual maximum chip thickness ")
 }
 
+/// Calculator notes that say where a value came from rather than warn about
+/// the cut. Toolpaths report only warnings (#92).
+const PROVENANCE_NOTES: &[&str] = &[
+    "Generic cutting-speed starting values",
+    "Facing speed uses generic",
+    "Spot drilling uses a generic",
+    "Drilling speed uses a broad plastics baseline",
+    "Generic carbide cast-iron speed",
+    "Spindle speed is capped using the modeled contact diameter",
+    "Feed is converted to the tool-centre path",
+    "This cut is limited by machine power. The planner reserves",
+];
+
+pub(crate) fn is_provenance_note(note: &str) -> bool {
+    PROVENANCE_NOTES
+        .iter()
+        .any(|prefix| note.starts_with(prefix))
+        || note.starts_with("Spindle maximum ")
+            && note.contains(" lowers the profile's upper cutting speed bound ")
+}
+
 fn reserve_power(machine: &mut MachineProfile) {
     machine.power_scale = machine.power_scale.min(POWER_FRACTION);
     for range in &mut machine.speed_ranges {
@@ -276,23 +297,8 @@ pub fn resolve_tool(
 }
 
 fn recommendation(outcome: CalculationOutcome) -> Result<(CutResult, Vec<String>), String> {
-    let mut notes = outcome.warnings;
+    let notes = outcome.warnings;
     if let Some(result) = outcome.result.filter(|result| result.valid) {
-        for note in outcome
-            .defaults
-            .into_values()
-            .filter_map(|resolution| resolution.note)
-        {
-            if !notes.contains(&note) {
-                notes.push(note);
-            }
-        }
-        if !result.limiting_constraints.is_empty() {
-            notes.push(format!(
-                "Calculator limits: {}",
-                result.limiting_constraints.join(", ")
-            ));
-        }
         return Ok((result, notes));
     }
     let mut error = outcome
@@ -423,11 +429,7 @@ impl CutData {
         if feed_ratio > 1.0 + 1e-7 || rpm_ratio > 1.0 + 1e-7 || chip_ratio > 1.0 + 1e-7 {
             return (readouts, true);
         }
-        for (key, ratio) in [
-            ("chipLoad", chip_ratio),
-            ("surfaceSpeed", rpm_ratio),
-            ("mrr", feed_ratio),
-        ] {
+        for (key, ratio) in [("chipLoad", chip_ratio), ("surfaceSpeed", rpm_ratio)] {
             if let Some(value) = readouts[key].as_f64() {
                 readouts[key] = json!(value * ratio);
             }
@@ -542,7 +544,6 @@ fn readouts(result: &CutResult, machine: &MachineProfile) -> Value {
     json!({
         "chipLoad": result.chipload_mm,
         "surfaceSpeed": result.surface_speed_m_min,
-        "mrr": result.mrr_cm3_min,
         "powerKw": result.power_kw,
         "powerPct": result.power_kw / machine.spindle_power_kw * 100.0,
         "cuttingLoad":{
@@ -1249,7 +1250,6 @@ fn summarize(
             "power_kw": result.power_kw,
             "chipload_mm": result.chipload_mm,
             "surface_speed_m_min": result.surface_speed_m_min,
-            "mrr_cm3_min": result.mrr_cm3_min,
             "readouts": readouts(&result, &request.profiles.machine),
             "explanations": explanations,
             "notes": notes,
@@ -1402,7 +1402,6 @@ fn thread_milling(
             "readouts":{
                 "chipLoad": result.feed_per_tooth_mm,
                 "surfaceSpeed": result.surface_speed_m_min,
-                "mrr":result.equivalent_woc_mm * snapshot.tool.flute_length_mm.unwrap_or(0.) * result.contour_feed_mm_min / 1000.,
                 "powerKw":result.power_kw,
                 "powerPct":100. * result.power_kw / snapshot.machine.spindle_power_kw,
                 "cuttingLoad":{
