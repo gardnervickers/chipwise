@@ -258,7 +258,9 @@ pub(super) fn slot_chains(
     surface: &SurfaceTargets<'_>,
     templates: &[Value],
 ) -> Result<Vec<GeometryChain>, String> {
-    let mut paths = face_wires(surface, &targets.faces)?;
+    // A slot feature and its own floor face name the same outline once.
+    let mut faces = targets.faces.clone();
+    let mut paths = Vec::new();
     for feature in &targets.features {
         let mut slots = templates.iter().filter(|slot| {
             slot["kind"] == kinds::SLOT
@@ -275,7 +277,11 @@ pub(super) fn slot_chains(
         }
         let floors = slot_floors(slot, surface)?;
         if !floors.is_empty() {
-            paths.extend(face_wires(surface, &floors)?);
+            for floor in floors {
+                if !faces.contains(&floor) {
+                    faces.push(floor);
+                }
+            }
             continue;
         }
         let level = |key: &str| {
@@ -297,7 +303,9 @@ pub(super) fn slot_chains(
         }?;
         paths.push(rim);
     }
-    Ok(paths)
+    let mut chains = face_wires(surface, &faces)?;
+    chains.extend(paths);
+    Ok(chains)
 }
 
 /// Compose per-face regions only when the machining faces share one level.
