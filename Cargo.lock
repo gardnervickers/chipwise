@@ -400,6 +400,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "chipwise-dexel"
+version = "0.1.0"
+dependencies = [
+ "ahash",
+ "chipwise-cutter",
+ "chipwise-geom",
+ "chipwise-tools",
+ "chipwise-trig",
+ "rayon",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "chipwise-feeds"
 version = "0.1.0"
 dependencies = [
@@ -627,17 +642,12 @@ dependencies = [
 name = "chipwise-sim"
 version = "0.1.0"
 dependencies = [
- "ahash",
- "chipwise-cutter",
+ "chipwise-dexel",
  "chipwise-gcode",
- "chipwise-geom",
  "chipwise-kinematics",
  "chipwise-tools",
- "chipwise-trig",
- "rayon",
  "serde",
  "serde_json",
- "sha2 0.10.9",
 ]
 
 [[package]]
@@ -646,9 +656,8 @@ version = "0.1.0"
 dependencies = [
  "chipwise-contact",
  "chipwise-cutter",
+ "chipwise-dexel",
  "chipwise-geom",
- "chipwise-kinematics",
- "chipwise-sim",
  "chipwise-toolpath",
  "flate2",
  "rayon",
