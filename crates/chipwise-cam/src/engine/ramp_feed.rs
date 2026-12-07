@@ -64,7 +64,7 @@ mod tests {
         );
         // 8 degrees: the axial rate holds at the plunge feed.
         let steep = entry_ramp_feed(&cut, Some(10000.0), 200.0, 5000.0, 5000.0, 8.0);
-        assert!((steep - 200.0 / 8.0_f64.to_radians().sin()).abs() < 1e-9);
+        assert!((steep - 200.0 / chipwise_trig::sin(8.0_f64.to_radians())).abs() < 1e-9);
         // A slower spindle scales the slot feed down.
         assert_eq!(
             entry_ramp_feed(&cut, Some(5000.0), 276.0, 5000.0, 5000.0, 3.0),
