@@ -320,6 +320,9 @@ pub(super) struct Checks<'a, 'job, 'env> {
     /// Depth in mm an entry may sit in the part while one is being checked,
     /// as the bits of an `f64`. Not a number outside an entry check.
     pub(super) entry_gouge: AtomicU64,
+    /// Set when the part stopped a move only because an entry is held to
+    /// less than the cut's tolerance.
+    pub(super) entry_held: std::sync::atomic::AtomicBool,
 }
 
 impl<'a> Checks<'a, '_, '_> {
@@ -397,6 +400,25 @@ impl<'a> Checks<'a, '_, '_> {
         result
     }
 
+    /// Whether entry `moves` onto `cut_start` are clear: `Some(true)` with
+    /// the cutter held out of the part as [Self::entering] holds it,
+    /// `Some(false)` only when given the cut's own tolerance in the part,
+    /// and `None` when blocked either way. An entry of the second kind is
+    /// for a cut that has no entry of the first: one run on off the end of
+    /// a ruled flank can sit deeper in a twisted blade than the cut does.
+    pub(super) fn entry_fit(
+        &self,
+        cut_start: ToolPose,
+        moves: &[Motion],
+    ) -> Result<Option<bool>, PlanError> {
+        self.entry_held.store(false, Ordering::Relaxed);
+        if self.entering(cut_start, || self.path(moves, true, 0.0))? {
+            return Ok(Some(true));
+        }
+        let held = self.entry_held.swap(false, Ordering::Relaxed);
+        Ok((held && self.path(moves, true, 0.0)?).then_some(false))
+    }
+
     /// Depth a move may sit in the part: the cut tolerance, or less while
     /// an entry is being checked.
     fn gouge_credit(&self) -> f64 {
@@ -441,7 +463,11 @@ impl<'a> Checks<'a, '_, '_> {
         };
         let report = self.fixed.swept_gouge(path, gouge).map_err(map)?;
         stats::sweep_evaluations(report.evaluations);
-        Ok(blocked_at(path, report.status))
+        let blocked = blocked_at(path, report.status);
+        if blocked.is_some() && credit < self.env.tolerance.total() {
+            self.entry_held.store(true, Ordering::Relaxed);
+        }
+        Ok(blocked)
     }
 
     fn avoid_blocked_at(
