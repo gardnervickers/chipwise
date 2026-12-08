@@ -199,6 +199,8 @@ pub struct ResolvedFixture {
     pub mesh: TriMesh,
     /// The operations this fixture is in place for; `None` for every one.
     pub operations: Option<Vec<String>>,
+    /// Distance in mm every part of the tool keeps from this fixture.
+    pub clearance_mm: f64,
 }
 
 impl ResolvedFixture {
@@ -213,7 +215,7 @@ impl ResolvedFixture {
         FixtureMesh {
             name: &self.name,
             mesh: &self.mesh,
-            clearance_mm: 0.0,
+            clearance_mm: self.clearance_mm,
         }
     }
 }
@@ -239,6 +241,8 @@ pub(super) fn vise_support(setup: &Value) -> Result<Option<ResolvedFixture>, Str
         name: "Vise base below stock".into(),
         mesh: box_mesh(a.min(b), a.max(b))?,
         operations: None,
+        // This box already stands for the vise's own gap under the stock.
+        clearance_mm: 0.0,
     }))
 }
 
@@ -282,6 +286,13 @@ pub(crate) fn collect_fixture_meshes(
             origin[i] + (0..3).map(|j| rotation[4 * j + i] * p[j]).sum::<f64>()
         }))
     };
+    // The setup's margin from its fixtures (#154). The posted-program
+    // replay requires the same margin, so a move planned without it would
+    // be rejected there.
+    let clearance_mm = setup["fixture_clearance_mm"]
+        .as_f64()
+        .filter(|clearance| clearance.is_finite())
+        .map_or(0.0, |clearance| clearance.max(0.0));
     setup["fixtures"]
         .as_array()
         .into_iter()
@@ -304,6 +315,7 @@ pub(crate) fn collect_fixture_meshes(
                         .filter_map(|id| id.as_str().map(str::to_owned))
                         .collect()
                 }),
+                clearance_mm,
             })
         })
         .collect()
