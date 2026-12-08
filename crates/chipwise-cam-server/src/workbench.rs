@@ -1068,31 +1068,41 @@ mod tests {
         assert_eq!(seen, [true; 4]);
     }
 
-    /// Linking shows at most stay down within, entry and ramp angle, always
-    /// shown; the other
-    /// leads and links are automatic.
+    /// Linking shows at most stay down within, entry and ramp angle, and on
+    /// a toolpath that leads in and out along its cut, the lead block and
+    /// the start point. All are always shown; the other links are automatic.
     #[test]
-    fn linking_shows_only_stay_down_entry_and_ramp_angle() {
-        use chipwise_cam::spec::settings::{ENTRY, RAMP_ANGLE, STAY_DOWN};
+    fn linking_shows_stay_down_entry_ramp_angle_and_the_lead_block() {
+        use chipwise_cam::spec::settings::{ENTRY, LEADS, RAMP_ANGLE, START_POINT, STAY_DOWN};
         let manifest = manifest();
         let mut seen = 0;
+        let mut leads = 0;
         for kind in manifest["toolpathKinds"].as_array().unwrap() {
             for field in kind["schema"]["fields"].as_array().unwrap() {
                 if field["step"] != "linking" || field["tier"] == "hidden" {
                     continue;
                 }
+                let key = field["key"].as_str().unwrap();
+                let lead = LEADS.iter().any(|setting| setting.client == key);
                 assert!(
-                    [STAY_DOWN.client, ENTRY.client, RAMP_ANGLE.client]
-                        .contains(&field["key"].as_str().unwrap()),
+                    lead || [
+                        STAY_DOWN.client,
+                        ENTRY.client,
+                        RAMP_ANGLE.client,
+                        START_POINT.client
+                    ]
+                    .contains(&key),
                     "{} {}",
                     kind["id"],
                     field["key"]
                 );
+                leads += usize::from(lead);
                 assert_eq!(field["core"], true, "{} {}", kind["id"], field["key"]);
                 seen += 1;
             }
         }
         assert!(seen > 0);
+        assert!(leads > 0);
     }
 
     /// Every toolpath the picker lists says what it is for, and its stage is
