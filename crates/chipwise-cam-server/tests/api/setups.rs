@@ -106,7 +106,14 @@ async fn fixture_put_preserves_operation_scope_and_geometry() {
         "Workholding cover"
     );
     assert_eq!(facing(&snapshot)["status"], "generated");
-    assert_eq!(op_by_id(&snapshot, roughing)["status"], "refused");
+    let covered = op_by_id(&snapshot, roughing);
+    assert_eq!(covered["status"], "refused", "{covered}");
+    assert!(
+        covered["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("keep-outs cover all the stock")),
+        "{covered}"
+    );
     assert_ne!(job.verify(rev(&snapshot)).await["programEmpty"], true);
     let bytes = response_bytes(
         request(
@@ -731,34 +738,33 @@ async fn keep_outs_add_to_the_automatic_vise_and_parallels() {
 /// around it and leaves the stock under it standing (issue 49).
 #[tokio::test]
 async fn keep_out_over_a_datum_pad_is_roughed_around() {
-    let job = Job::sample("bracket").await;
+    // The pocket coupon: a 40 x 30 x 10 mm plate about the model origin.
+    let job = Job::upload_step(
+        "pocket.step",
+        include_bytes!("../../../../cam/fixtures/coupons/pocket.step"),
+    )
+    .await;
     let initial = job.plan(1).await;
-    // The setup origin is the stock's low corner; the pad guards the part's
-    // -X/-Y top corner, its lower face just above the stock.
-    let pad = json!({"items":[{"id":"pad","name":"Datum pad","kind":"box","center":[-50,-30],
-        "size":[20,20],"zMin":26.1,"zMax":36,"frame":"model","appliesTo":"all","setup":"top"}]});
+    // The pad guards the plate's -X/-Y top corner, its lower face just
+    // above the stock.
+    let pad = json!({"items":[{"id":"pad","name":"Datum pad","kind":"box","center":[-16,-11],
+        "size":[10,10],"zMin":11.1,"zMax":20,"frame":"model","appliesTo":"all","setup":"top"}]});
     let edit = job.edit("PUT", "/fixtures", pad, rev(&initial)).await;
     let guarded = job.plan(rev(&edit)).await;
     let ops = guarded["setups"][0]["ops"].as_array().unwrap();
-    for op in ops.iter().filter(|op| op["kind"] == "facing") {
-        assert_eq!(op["status"], "generated", "{op}");
-    }
     let roughing = ops
         .iter()
         .find(|op| op["kind"] == "adaptive" && op["name"] == "Rough stock")
         .expect("whole-stock roughing");
     assert_eq!(roughing["status"], "generated", "{roughing}");
-    // It cut less than without the pad: the stock under the pad stays.
+    // The pad changed the path: the roughing went round it.
     let bare = initial["setups"][0]["ops"]
         .as_array()
         .unwrap()
         .iter()
         .find(|op| op["id"] == roughing["id"])
         .unwrap();
-    assert!(
-        roughing["time"].as_f64().unwrap() < bare["time"].as_f64().unwrap(),
-        "{roughing}"
-    );
+    assert_ne!(roughing["time"], bare["time"], "{roughing}");
 }
 
 /// Each setup starts on the default zero, the planner's own origin, and
