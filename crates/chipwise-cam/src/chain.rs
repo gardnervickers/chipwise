@@ -64,24 +64,37 @@ pub(crate) fn clearance_scene_with_backend<'scene>(
 }
 
 /// What the machine's own bodies must stay clear of in a setup: the part,
-/// the fixtures and the original blank, all at zero clearance. The blank
-/// encloses all later stock. A round blank's boundary is tessellated inside
-/// the true cylinder, so it is grown by that error to still enclose it
-/// (#154), as the posted-program harness does.
+/// the fixtures and the stock, all at zero clearance. The stock is what the
+/// setup starts from when earlier setups have cut it (#186), else the
+/// original blank; either encloses all the stock the setup leaves. Each is
+/// grown by its own error so it still encloses the true material: a round
+/// blank's tessellation (#154), a carried stock's sampling.
 pub fn machine_scene<'scene>(
     part: &'scene TriMesh,
     fixtures: &[FixtureMesh<'scene>],
-    stock: &'scene AnalyticStock,
+    blank: &'scene AnalyticStock,
+    entry: Option<&'scene DexelStock>,
 ) -> Result<ClearanceScene<'scene>, String> {
     let mut scene = clearance_scene(part, fixtures, 0.0).map_err(|error| error.to_string())?;
-    let blank = stock.distance_source().map_err(|error| error.to_string())?;
-    let margin = match stock.blank() {
-        StockBlank::Box(_) => 0.0,
-        StockBlank::Cylinder { .. } => stock.tolerance(),
-    };
-    scene
-        .add_source("original blank", ObstacleKind::Stock, blank, margin, 0.0)
-        .map_err(|error| error.to_string())?;
+    let carried = entry.and_then(|stock| {
+        let source = stock.distance_source().ok()?;
+        Some((source, stock.sampling_error()))
+    });
+    match carried {
+        Some((source, margin)) => {
+            scene.add_source("entry stock", ObstacleKind::Stock, source, margin, 0.0)
+        }
+        // Without the carried stock, the blank encloses it.
+        None => {
+            let source = blank.distance_source().map_err(|error| error.to_string())?;
+            let margin = match blank.blank() {
+                StockBlank::Box(_) => 0.0,
+                StockBlank::Cylinder { .. } => blank.tolerance(),
+            };
+            scene.add_source("original blank", ObstacleKind::Stock, source, margin, 0.0)
+        }
+    }
+    .map_err(|error| error.to_string())?;
     Ok(scene)
 }
 
@@ -946,7 +959,7 @@ mod machine_scene_tests {
                 .unwrap();
         let clearance = |blank: StockBlank| {
             let stock = AnalyticStock::new(blank, 0.05).unwrap();
-            let scene = machine_scene(&part, &[], &stock).unwrap();
+            let scene = machine_scene(&part, &[], &stock, None).unwrap();
             scene
                 .obstacles()
                 .find(|obstacle| obstacle.name == "original blank")
@@ -964,5 +977,32 @@ mod machine_scene_tests {
         });
         assert_eq!(boxed, 0.0);
         assert!((round - 0.05).abs() < 1e-12, "{round}");
+    }
+
+    /// From #186: once earlier setups have cut the stock, the machine bodies
+    /// clear the stock the setup starts from instead of the blank, held at
+    /// its sampling error.
+    #[test]
+    fn a_later_setup_clears_its_entry_stock() {
+        use chipwise_stockview::{DexelSettings, DexelStock, StockView};
+
+        let part =
+            crate::engine::environment::box_mesh(Point3::new(0., 0., 0.), Point3::new(1., 1., 1.))
+                .unwrap();
+        let bounds = Aabb3 {
+            min: Point3::new(-1., -1., -1.),
+            max: Point3::new(2., 2., 2.),
+        };
+        let blank = AnalyticStock::new(StockBlank::Box(bounds), 0.05).unwrap();
+        let entry = DexelStock::new(StockBlank::Box(bounds), DexelSettings::default()).unwrap();
+        let scene = machine_scene(&part, &[], &blank, Some(&entry)).unwrap();
+        let names: Vec<_> = scene.obstacles().map(|obstacle| obstacle.name).collect();
+        assert!(!names.contains(&"original blank"), "{names:?}");
+        let stock = scene
+            .obstacles()
+            .find(|obstacle| obstacle.name == "entry stock")
+            .unwrap();
+        assert!((stock.required_clearance - entry.sampling_error()).abs() < 1e-12);
+        assert!(stock.required_clearance > 0.0);
     }
 }

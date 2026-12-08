@@ -148,6 +148,10 @@ pub struct SetupProgram {
     /// Incoming material for checked boundaries, shared with the stock cache.
     #[serde(skip)]
     pub incoming_stock: BTreeMap<String, chipwise_stockview::DexelStock>,
+    /// The stock this setup starts from, in the part frame, once earlier
+    /// setups have cut it. The machine's own bodies clear it (#186).
+    #[serde(skip)]
+    pub entry_stock: Option<chipwise_stockview::DexelStock>,
 }
 
 #[derive(Clone, serde::Deserialize, Serialize)]
@@ -298,6 +302,7 @@ impl Planned {
                     authorized_removal: program.authorized_removal.clone(),
                     rotary_indexes: program.rotary_indexes.clone(),
                     incoming_stock: BTreeMap::new(),
+                    entry_stock: program.entry_stock.clone(),
                 })
                 .collect(),
             operation_outcomes: Vec::new(),
@@ -917,6 +922,7 @@ fn plan_with_assemblies(
             .iter()
             .find(|own| own.id == setup_id)
             .and_then(|own| own.vise.as_ref());
+        let mut entry_stock = None;
         // What this setup starts from is fixed here, before anything in it
         // is planned. Its vise grips and seats on what the earlier setups
         // left, not on the blank. A setup that plans no paths has nothing
@@ -937,6 +943,9 @@ fn plan_with_assemblies(
         if plans_paths && let Some(entry) = job_stock.entry(setup) {
             setup["incoming_stock"] = json!(entry.faces);
             setup["incoming_stock_source"] = json!(entry.source);
+            if entry.source == engine::stock::EntrySource::Carried {
+                entry_stock = job_stock.query_view();
+            }
             if entry.source == engine::stock::EntrySource::Carried {
                 let workholding: Workholding =
                     serde_json::from_value(setup["workholding"]["value"].clone())
@@ -1641,6 +1650,7 @@ fn plan_with_assemblies(
             authorized_removal,
             rotary_indexes,
             incoming_stock,
+            entry_stock,
         });
     }
     for op in &mut job.operations {

@@ -177,7 +177,7 @@
               "value": 5092.958178940651,
               "unit": "rpm",
               "limited_by": "user_override",
-              "text": "5092.9582 rpm. The selected 400 m/min cutting speed is translated to rpm using the 25 mm engaged diameter. Surface speed comes from the 250\u2013400 m/min range. The range was entered for this operation.",
+              "text": "5092.9582 rpm. The selected 400 m/min cutting speed is translated to rpm using the 25 mm engaged diameter. Surface speed comes from the 250–400 m/min range. The range was entered for this operation.",
               "source": "options"
             },
             {
@@ -185,7 +185,7 @@
               "value": 1527.8874536821957,
               "unit": "mm/min",
               "limited_by": "chipload_range",
-              "text": "1527.8875 mm/min. Chipload comes from the 0.06\u20130.1 mm/tooth range. The tool has a cutting-data profile for aluminum. The selected chipload is 0.1 mm/tooth at 5092.9582 rpm with 3 flutes.",
+              "text": "1527.8875 mm/min. Chipload comes from the 0.06–0.1 mm/tooth range. The tool has a cutting-data profile for aluminum. The selected chipload is 0.1 mm/tooth at 5092.9582 rpm with 3 flutes.",
               "source": "defaults.tool_material_override"
             },
             {
@@ -193,7 +193,7 @@
               "value": 254.64790894703256,
               "unit": "mm/min",
               "limited_by": "chipload_range",
-              "text": "254.6479 mm/min. Chipload comes from the 0.06\u20130.1 mm/tooth range. The tool has a cutting-data profile for aluminum. Plunge uses rpm times selected chipload times the strategy's 0.5\u00d7 plunge factor.",
+              "text": "254.6479 mm/min. Chipload comes from the 0.06–0.1 mm/tooth range. The tool has a cutting-data profile for aluminum. Plunge uses rpm times selected chipload times the strategy's 0.5× plunge factor.",
               "source": "defaults.tool_material_override"
             },
             {
@@ -201,7 +201,7 @@
               "value": 400.0,
               "unit": "m/min",
               "limited_by": "user_override",
-              "text": "400 m/min. Surface speed comes from the 250\u2013400 m/min range. The range was entered for this operation.",
+              "text": "400 m/min. Surface speed comes from the 250–400 m/min range. The range was entered for this operation.",
               "source": "options"
             },
             {
@@ -209,7 +209,7 @@
               "value": 0.1,
               "unit": "mm/tooth",
               "limited_by": "chipload_range",
-              "text": "0.1 mm/tooth. Chipload comes from the 0.06\u20130.1 mm/tooth range. The tool has a cutting-data profile for aluminum.",
+              "text": "0.1 mm/tooth. Chipload comes from the 0.06–0.1 mm/tooth range. The tool has a cutting-data profile for aluminum.",
               "source": "defaults.tool_material_override"
             },
             {
@@ -217,7 +217,7 @@
               "value": 0.1,
               "unit": "mm/tooth",
               "limited_by": "chipload_range",
-              "text": "0.1 mm/tooth. Chipload comes from the 0.06\u20130.1 mm/tooth range. The tool has a cutting-data profile for aluminum.",
+              "text": "0.1 mm/tooth. Chipload comes from the 0.06–0.1 mm/tooth range. The tool has a cutting-data profile for aluminum.",
               "source": "defaults.tool_material_override"
             },
             {
@@ -225,7 +225,7 @@
               "value": 0.8,
               "unit": "mm",
               "limited_by": "stock_or_geometry",
-              "text": "0.8 mm. Stepdown was selected within the requested 0.15\u20130.8 mm range.",
+              "text": "0.8 mm. Stepdown was selected within the requested 0.15–0.8 mm range.",
               "source": "options.doc_mm"
             },
             {
@@ -233,7 +233,7 @@
               "value": 12.5,
               "unit": "mm",
               "limited_by": "stock_or_geometry",
-              "text": "12.5 mm. Radial engagement was selected within the requested 1.25\u201312.5 mm range.",
+              "text": "12.5 mm. Radial engagement was selected within the requested 1.25–12.5 mm range.",
               "source": "options.woc_mm"
             },
             {
@@ -263,9 +263,9 @@
             {
               "field": "mrr_cm3_min",
               "value": 15.278874536821958,
-              "unit": "cm\u00b3/min",
+              "unit": "cm³/min",
               "limited_by": "stock_or_geometry",
-              "text": "15.2789 cm\u00b3/min. Material removal is the feed times stepdown times radial engagement.",
+              "text": "15.2789 cm³/min. Material removal is the feed times stepdown times radial engagement.",
               "source": "cut_result.mrr_cm3_min"
             },
             {
@@ -273,7 +273,7 @@
               "value": 12.5,
               "unit": "mm",
               "limited_by": "stock_or_geometry",
-              "text": "12.5 mm. Radial engagement was selected within the requested 1.25\u201312.5 mm range.",
+              "text": "12.5 mm. Radial engagement was selected within the requested 1.25–12.5 mm range.",
               "source": "options.woc_mm"
             },
             {
@@ -281,7 +281,7 @@
               "value": 0.10000000000000002,
               "unit": "mm/tooth",
               "limited_by": "chipload_range",
-              "text": "0.1 mm/tooth. Chipload comes from the 0.06\u20130.1 mm/tooth range. The tool has a cutting-data profile for aluminum. Programmed feed per tooth is feed divided by rpm and flute count.",
+              "text": "0.1 mm/tooth. Chipload comes from the 0.06–0.1 mm/tooth range. The tool has a cutting-data profile for aluminum. Programmed feed per tooth is feed divided by rpm and flute count.",
               "source": "defaults.tool_material_override"
             },
             {
@@ -353,7 +353,7 @@
               {
                 "field": "stickout_ratio",
                 "value": 0.16,
-                "unit": "\u00d7D",
+                "unit": "×D",
                 "limited_by": "stock_or_geometry",
                 "text": "4.000 mm of stickout on a 25.000 mm cutter is 0.16 times its diameter.",
                 "source": "requested reach and holder clearance"
@@ -394,7 +394,7 @@
               "value": 0.0,
               "source": "auto",
               "valid": true,
-              "unit": "\u00b0"
+              "unit": "°"
             },
             "linking": {
               "value": "zigzag",
@@ -455,7 +455,7 @@
                 "value": 5092.958178940651,
                 "unit": "rpm",
                 "limited_by": "user_override",
-                "text": "5092.9582 rpm. The selected 400 m/min cutting speed is translated to rpm using the 25 mm engaged diameter. Surface speed comes from the 250\u2013400 m/min range. The range was entered for this operation.",
+                "text": "5092.9582 rpm. The selected 400 m/min cutting speed is translated to rpm using the 25 mm engaged diameter. Surface speed comes from the 250–400 m/min range. The range was entered for this operation.",
                 "source": "options"
               }
             ]
@@ -471,7 +471,7 @@
                 "value": 1527.8874536821957,
                 "unit": "mm/min",
                 "limited_by": "chipload_range",
-                "text": "1527.8875 mm/min. Chipload comes from the 0.06\u20130.1 mm/tooth range. The tool has a cutting-data profile for aluminum. The selected chipload is 0.1 mm/tooth at 5092.9582 rpm with 3 flutes.",
+                "text": "1527.8875 mm/min. Chipload comes from the 0.06–0.1 mm/tooth range. The tool has a cutting-data profile for aluminum. The selected chipload is 0.1 mm/tooth at 5092.9582 rpm with 3 flutes.",
                 "source": "defaults.tool_material_override"
               }
             ]
@@ -487,7 +487,7 @@
                 "value": 254.64790894703256,
                 "unit": "mm/min",
                 "limited_by": "chipload_range",
-                "text": "254.6479 mm/min. Chipload comes from the 0.06\u20130.1 mm/tooth range. The tool has a cutting-data profile for aluminum. Plunge uses rpm times selected chipload times the strategy's 0.5\u00d7 plunge factor.",
+                "text": "254.6479 mm/min. Chipload comes from the 0.06–0.1 mm/tooth range. The tool has a cutting-data profile for aluminum. Plunge uses rpm times selected chipload times the strategy's 0.5× plunge factor.",
                 "source": "defaults.tool_material_override"
               }
             ]
@@ -503,7 +503,7 @@
                 "value": 0.8,
                 "unit": "mm",
                 "limited_by": "stock_or_geometry",
-                "text": "0.8 mm. Stepdown was selected within the requested 0.15\u20130.8 mm range.",
+                "text": "0.8 mm. Stepdown was selected within the requested 0.15–0.8 mm range.",
                 "source": "options.doc_mm"
               }
             ]
@@ -519,7 +519,7 @@
                 "value": 12.5,
                 "unit": "mm",
                 "limited_by": "stock_or_geometry",
-                "text": "12.5 mm. Radial engagement was selected within the requested 1.25\u201312.5 mm range.",
+                "text": "12.5 mm. Radial engagement was selected within the requested 1.25–12.5 mm range.",
                 "source": "options.woc_mm"
               }
             ]
@@ -581,7 +581,7 @@
             "value": 0.0,
             "source": "auto",
             "valid": true,
-            "unit": "\u00b0"
+            "unit": "°"
           },
           "linking": {
             "value": "zigzag",
@@ -742,7 +742,7 @@
         "id": "top-waterline_finish-94b94e787248beee",
         "setup": "top",
         "kind": "waterline_finish",
-        "name": "Waterline finish \u2014 steep walls",
+        "name": "Waterline finish — steep walls",
         "enabled": false,
         "order": 4,
         "overrides": {},
@@ -811,7 +811,7 @@
               "value": 20212.677772670708,
               "unit": "rpm",
               "limited_by": "material_speed",
-              "text": "20212.6778 rpm. The selected 762 m/min cutting speed is translated to rpm using the 12 mm engaged diameter. Surface speed comes from the 381\u2013762 m/min range. The range comes from aluminum cutting data for carbide.",
+              "text": "20212.6778 rpm. The selected 762 m/min cutting speed is translated to rpm using the 12 mm engaged diameter. Surface speed comes from the 381–762 m/min range. The range comes from aluminum cutting data for carbide.",
               "source": "defaults.material"
             },
             {
@@ -819,7 +819,7 @@
               "value": 4547.85249885091,
               "unit": "mm/min",
               "limited_by": "chipload_range",
-              "text": "4547.8525 mm/min. Chipload comes from the 0.0378\u20130.075 mm/tooth range. The range comes from aluminum cutting data for carbide. The selected chipload is 0.075 mm/tooth at 20212.6778 rpm with 3 flutes.",
+              "text": "4547.8525 mm/min. Chipload comes from the 0.0378–0.075 mm/tooth range. The range comes from aluminum cutting data for carbide. The selected chipload is 0.075 mm/tooth at 20212.6778 rpm with 3 flutes.",
               "source": "defaults.material"
             },
             {
@@ -827,7 +827,7 @@
               "value": 606.3803331801213,
               "unit": "mm/min",
               "limited_by": "chipload_range",
-              "text": "606.3803 mm/min. Chipload comes from the 0.0378\u20130.075 mm/tooth range. The range comes from aluminum cutting data for carbide. Plunge uses rpm times selected chipload times the strategy's 0.4\u00d7 plunge factor.",
+              "text": "606.3803 mm/min. Chipload comes from the 0.0378–0.075 mm/tooth range. The range comes from aluminum cutting data for carbide. Plunge uses rpm times selected chipload times the strategy's 0.4× plunge factor.",
               "source": "defaults.material"
             },
             {
@@ -835,7 +835,7 @@
               "value": 762.0,
               "unit": "m/min",
               "limited_by": "material_speed",
-              "text": "762 m/min. Surface speed comes from the 381\u2013762 m/min range. The range comes from aluminum cutting data for carbide.",
+              "text": "762 m/min. Surface speed comes from the 381–762 m/min range. The range comes from aluminum cutting data for carbide.",
               "source": "defaults.material"
             },
             {
@@ -843,7 +843,7 @@
               "value": 0.07500000000000001,
               "unit": "mm/tooth",
               "limited_by": "chipload_range",
-              "text": "0.075 mm/tooth. Chipload comes from the 0.0378\u20130.075 mm/tooth range. The range comes from aluminum cutting data for carbide.",
+              "text": "0.075 mm/tooth. Chipload comes from the 0.0378–0.075 mm/tooth range. The range comes from aluminum cutting data for carbide.",
               "source": "defaults.material"
             },
             {
@@ -851,7 +851,7 @@
               "value": 0.07500000000000001,
               "unit": "mm/tooth",
               "limited_by": "chipload_range",
-              "text": "0.075 mm/tooth. Chipload comes from the 0.0378\u20130.075 mm/tooth range. The range comes from aluminum cutting data for carbide.",
+              "text": "0.075 mm/tooth. Chipload comes from the 0.0378–0.075 mm/tooth range. The range comes from aluminum cutting data for carbide.",
               "source": "defaults.material"
             },
             {
@@ -897,9 +897,9 @@
             {
               "field": "mrr_cm3_min",
               "value": 6.54890759834531,
-              "unit": "cm\u00b3/min",
+              "unit": "cm³/min",
               "limited_by": "stock_or_geometry",
-              "text": "6.5489 cm\u00b3/min. Material removal is the feed times stepdown times radial engagement.",
+              "text": "6.5489 cm³/min. Material removal is the feed times stepdown times radial engagement.",
               "source": "cut_result.mrr_cm3_min"
             },
             {
@@ -915,7 +915,7 @@
               "value": 0.07500000000000001,
               "unit": "mm/tooth",
               "limited_by": "chipload_range",
-              "text": "0.075 mm/tooth. Chipload comes from the 0.0378\u20130.075 mm/tooth range. The range comes from aluminum cutting data for carbide. Programmed feed per tooth is feed divided by rpm and flute count.",
+              "text": "0.075 mm/tooth. Chipload comes from the 0.0378–0.075 mm/tooth range. The range comes from aluminum cutting data for carbide. Programmed feed per tooth is feed divided by rpm and flute count.",
               "source": "defaults.material"
             },
             {
@@ -988,7 +988,7 @@
               {
                 "field": "stickout_ratio",
                 "value": 3.3333333333333335,
-                "unit": "\u00d7D",
+                "unit": "×D",
                 "limited_by": "stock_or_geometry",
                 "text": "40.000 mm of stickout on a 12.000 mm cutter is 3.33 times its diameter.",
                 "source": "requested reach and holder clearance"
@@ -1017,7 +1017,7 @@
               "value": 0.0,
               "source": "auto",
               "valid": true,
-              "unit": "\u00b0"
+              "unit": "°"
             },
             "linking": {
               "value": "one-way",
@@ -1095,7 +1095,7 @@
                 "value": 20212.677772670708,
                 "unit": "rpm",
                 "limited_by": "material_speed",
-                "text": "20212.6778 rpm. The selected 762 m/min cutting speed is translated to rpm using the 12 mm engaged diameter. Surface speed comes from the 381\u2013762 m/min range. The range comes from aluminum cutting data for carbide.",
+                "text": "20212.6778 rpm. The selected 762 m/min cutting speed is translated to rpm using the 12 mm engaged diameter. Surface speed comes from the 381–762 m/min range. The range comes from aluminum cutting data for carbide.",
                 "source": "defaults.material"
               }
             ]
@@ -1111,7 +1111,7 @@
                 "value": 4547.85249885091,
                 "unit": "mm/min",
                 "limited_by": "chipload_range",
-                "text": "4547.8525 mm/min. Chipload comes from the 0.0378\u20130.075 mm/tooth range. The range comes from aluminum cutting data for carbide. The selected chipload is 0.075 mm/tooth at 20212.6778 rpm with 3 flutes.",
+                "text": "4547.8525 mm/min. Chipload comes from the 0.0378–0.075 mm/tooth range. The range comes from aluminum cutting data for carbide. The selected chipload is 0.075 mm/tooth at 20212.6778 rpm with 3 flutes.",
                 "source": "defaults.material"
               }
             ]
@@ -1127,7 +1127,7 @@
                 "value": 606.3803331801213,
                 "unit": "mm/min",
                 "limited_by": "chipload_range",
-                "text": "606.3803 mm/min. Chipload comes from the 0.0378\u20130.075 mm/tooth range. The range comes from aluminum cutting data for carbide. Plunge uses rpm times selected chipload times the strategy's 0.4\u00d7 plunge factor.",
+                "text": "606.3803 mm/min. Chipload comes from the 0.0378–0.075 mm/tooth range. The range comes from aluminum cutting data for carbide. Plunge uses rpm times selected chipload times the strategy's 0.4× plunge factor.",
                 "source": "defaults.material"
               }
             ]
@@ -1209,7 +1209,7 @@
             "value": 0.0,
             "source": "auto",
             "valid": true,
-            "unit": "\u00b0"
+            "unit": "°"
           },
           "linking": {
             "value": "one-way",
@@ -1398,7 +1398,7 @@
         "setup": "top",
         "kind": "flat_finish",
         "name": "Finish floor Z-13",
-        "enabled": true,
+        "enabled": false,
         "order": 8,
         "overrides": {},
         "calculated": {
@@ -1456,7 +1456,7 @@
               "value": 3600.0000000000005,
               "unit": "mm/min",
               "limited_by": "chipload_range",
-              "text": "3600 mm/min. Chipload comes from the 0.0252\u20130.05 mm/tooth range. The range comes from aluminum cutting data for carbide. The selected chipload is 0.05 mm/tooth at 24000 rpm with 3 flutes.",
+              "text": "3600 mm/min. Chipload comes from the 0.0252–0.05 mm/tooth range. The range comes from aluminum cutting data for carbide. The selected chipload is 0.05 mm/tooth at 24000 rpm with 3 flutes.",
               "source": "defaults.material"
             },
             {
@@ -1464,7 +1464,7 @@
               "value": 480.0,
               "unit": "mm/min",
               "limited_by": "chipload_range",
-              "text": "480 mm/min. Chipload comes from the 0.0252\u20130.05 mm/tooth range. The range comes from aluminum cutting data for carbide. Plunge uses rpm times selected chipload times the strategy's 0.4\u00d7 plunge factor.",
+              "text": "480 mm/min. Chipload comes from the 0.0252–0.05 mm/tooth range. The range comes from aluminum cutting data for carbide. Plunge uses rpm times selected chipload times the strategy's 0.4× plunge factor.",
               "source": "defaults.material"
             },
             {
@@ -1480,7 +1480,7 @@
               "value": 0.05,
               "unit": "mm/tooth",
               "limited_by": "chipload_range",
-              "text": "0.05 mm/tooth. Chipload comes from the 0.0252\u20130.05 mm/tooth range. The range comes from aluminum cutting data for carbide.",
+              "text": "0.05 mm/tooth. Chipload comes from the 0.0252–0.05 mm/tooth range. The range comes from aluminum cutting data for carbide.",
               "source": "defaults.material"
             },
             {
@@ -1488,7 +1488,7 @@
               "value": 0.05,
               "unit": "mm/tooth",
               "limited_by": "chipload_range",
-              "text": "0.05 mm/tooth. Chipload comes from the 0.0252\u20130.05 mm/tooth range. The range comes from aluminum cutting data for carbide.",
+              "text": "0.05 mm/tooth. Chipload comes from the 0.0252–0.05 mm/tooth range. The range comes from aluminum cutting data for carbide.",
               "source": "defaults.material"
             },
             {
@@ -1534,9 +1534,9 @@
             {
               "field": "mrr_cm3_min",
               "value": 3.456,
-              "unit": "cm\u00b3/min",
+              "unit": "cm³/min",
               "limited_by": "stock_or_geometry",
-              "text": "3.456 cm\u00b3/min. Material removal is the feed times stepdown times radial engagement.",
+              "text": "3.456 cm³/min. Material removal is the feed times stepdown times radial engagement.",
               "source": "cut_result.mrr_cm3_min"
             },
             {
@@ -1552,7 +1552,7 @@
               "value": 0.05000000000000001,
               "unit": "mm/tooth",
               "limited_by": "chipload_range",
-              "text": "0.05 mm/tooth. Chipload comes from the 0.0252\u20130.05 mm/tooth range. The range comes from aluminum cutting data for carbide. Programmed feed per tooth is feed divided by rpm and flute count.",
+              "text": "0.05 mm/tooth. Chipload comes from the 0.0252–0.05 mm/tooth range. The range comes from aluminum cutting data for carbide. Programmed feed per tooth is feed divided by rpm and flute count.",
               "source": "defaults.material"
             },
             {
@@ -1625,7 +1625,7 @@
               {
                 "field": "stickout_ratio",
                 "value": 3.0,
-                "unit": "\u00d7D",
+                "unit": "×D",
                 "limited_by": "stock_or_geometry",
                 "text": "24.000 mm of stickout on a 8.000 mm cutter is 3.00 times its diameter.",
                 "source": "requested reach and holder clearance"
@@ -1654,7 +1654,7 @@
               "value": 0.0,
               "source": "auto",
               "valid": true,
-              "unit": "\u00b0"
+              "unit": "°"
             },
             "linking": {
               "value": "zigzag",
@@ -1748,7 +1748,7 @@
                 "value": 3600.0000000000005,
                 "unit": "mm/min",
                 "limited_by": "chipload_range",
-                "text": "3600 mm/min. Chipload comes from the 0.0252\u20130.05 mm/tooth range. The range comes from aluminum cutting data for carbide. The selected chipload is 0.05 mm/tooth at 24000 rpm with 3 flutes.",
+                "text": "3600 mm/min. Chipload comes from the 0.0252–0.05 mm/tooth range. The range comes from aluminum cutting data for carbide. The selected chipload is 0.05 mm/tooth at 24000 rpm with 3 flutes.",
                 "source": "defaults.material"
               }
             ]
@@ -1764,7 +1764,7 @@
                 "value": 480.0,
                 "unit": "mm/min",
                 "limited_by": "chipload_range",
-                "text": "480 mm/min. Chipload comes from the 0.0252\u20130.05 mm/tooth range. The range comes from aluminum cutting data for carbide. Plunge uses rpm times selected chipload times the strategy's 0.4\u00d7 plunge factor.",
+                "text": "480 mm/min. Chipload comes from the 0.0252–0.05 mm/tooth range. The range comes from aluminum cutting data for carbide. Plunge uses rpm times selected chipload times the strategy's 0.4× plunge factor.",
                 "source": "defaults.material"
               }
             ]
@@ -1846,7 +1846,7 @@
             "value": 0.0,
             "source": "auto",
             "valid": true,
-            "unit": "\u00b0"
+            "unit": "°"
           },
           "linking": {
             "value": "zigzag",
@@ -1930,550 +1930,6 @@
         "reason": "top-flat_finish-b526a64d38cd0353 (Link): Incoming stock stands 12.15 mm above the floor at setup X87.00, Y20.00, Z-13.00 mm. The finishing depth limit is 0.30 mm. Rough this area first by adding or enabling a roughing operation."
       },
       {
-        "id": "top-parallel_finish-acce26915cf2086f",
-        "setup": "top",
-        "kind": "parallel_finish",
-        "name": "Cross finish surface",
-        "enabled": true,
-        "order": 9,
-        "overrides": {},
-        "calculated": {
-          "spindle_rpm": 23949.65066234184,
-          "feed_mm_min": 4999.9804071524495,
-          "plunge_mm_min": 276.30567689975356,
-          "stepdown_mm": 0.2,
-          "stepover_mm": 0.7199984637793206,
-          "power_kw": 0.01697637065655591,
-          "chipload_mm": 0.02884234939324329,
-          "surface_speed_m_min": 391.24824219964614,
-          "mrr_cm3_min": 0.7199956424152932,
-          "readouts": {
-            "chipLoad": 0.02884234939324329,
-            "surfaceSpeed": 391.24824219964614,
-            "mrr": 0.7199956424152932,
-            "powerKw": 0.01697637065655591,
-            "powerPct": 0.7716532116616323,
-            "cuttingLoad": {
-              "torqueNm": 0.006768883631357863,
-              "peakResultantN": 14.269598693104507,
-              "thrustN": null,
-              "axialEngagementMm": 0.2,
-              "radialEngagementMm": 0.7199984637793206,
-              "effectiveDiameterMm": 5.199999999999999
-            }
-          },
-          "explanations": [
-            {
-              "field": "speed_scale",
-              "value": 1.0,
-              "unit": "fraction",
-              "limited_by": "coolant",
-              "text": "Flood uses 100% of the baseline surface speed for aluminum with carbide. Flood is the starting coolant recommendation.",
-              "source": "coolant_effects.default_scales"
-            },
-            {
-              "field": "chipload_scale",
-              "value": 1.0,
-              "unit": "fraction",
-              "limited_by": "coolant",
-              "text": "Flood uses 100% of the baseline chipload for aluminum with carbide. Flood is the starting coolant recommendation.",
-              "source": "coolant_effects.default_scales"
-            },
-            {
-              "field": "rpm",
-              "value": 23949.65066234184,
-              "unit": "rpm",
-              "limited_by": "material_speed",
-              "text": "23949.6507 rpm. The selected 391.2482 m/min cutting speed is translated to rpm using the 5.2 mm engaged diameter. Surface speed comes from the 380.0475\u2013392.0708 m/min range. The range comes from aluminum cutting data for carbide.",
-              "source": "defaults.material"
-            },
-            {
-              "field": "feed_mm_min",
-              "value": 4999.9804071524495,
-              "unit": "mm/min",
-              "limited_by": "machine_max_feed",
-              "text": "4999.9804 mm/min. The machine's feed limit is 5000 mm/min. The selected chipload is 0.0288 mm/tooth at 23949.6507 rpm with 3 flutes.",
-              "source": "constraint_utilization.feed"
-            },
-            {
-              "field": "plunge_mm_min",
-              "value": 276.30567689975356,
-              "unit": "mm/min",
-              "limited_by": "machine_max_feed",
-              "text": "276.3057 mm/min. The machine's feed limit is 5000 mm/min. Plunge uses rpm times selected chipload times the strategy's 0.4\u00d7 plunge factor.",
-              "source": "constraint_utilization.feed"
-            },
-            {
-              "field": "surface_speed_m_min",
-              "value": 391.24824219964614,
-              "unit": "m/min",
-              "limited_by": "material_speed",
-              "text": "391.2482 m/min. Surface speed comes from the 380.0475\u2013392.0708 m/min range. The range comes from aluminum cutting data for carbide.",
-              "source": "defaults.material"
-            },
-            {
-              "field": "chipload_mm",
-              "value": 0.02884234939324329,
-              "unit": "mm/tooth",
-              "limited_by": "machine_max_feed",
-              "text": "0.0288 mm/tooth. The machine's feed limit is 5000 mm/min.",
-              "source": "constraint_utilization.feed"
-            },
-            {
-              "field": "adjusted_chipload_mm",
-              "value": 0.0695901647675438,
-              "unit": "mm/tooth",
-              "limited_by": "chip_thinning",
-              "text": "0.0696 mm/tooth. Chip-thinning compensation raises programmed feed by 2.4128\u00d7 because engagement reduces chip thickness.",
-              "source": "feed_diagnostics"
-            },
-            {
-              "field": "doc_mm",
-              "value": 0.2,
-              "unit": "mm",
-              "limited_by": "stock_or_geometry",
-              "text": "0.2 mm. Stepdown was fixed at 0.2 mm for this cut.",
-              "source": "options.doc_mm"
-            },
-            {
-              "field": "woc_mm",
-              "value": 0.7199984637793206,
-              "unit": "mm",
-              "limited_by": "machine_max_feed",
-              "text": "0.72 mm. Radial engagement was selected within the requested 0.06\u20130.72 mm range. The cut is near a modeled limit. The machine's feed limit is 5000 mm/min.",
-              "source": "constraint_utilization.feed"
-            },
-            {
-              "field": "power_kw",
-              "value": 0.01697637065655591,
-              "unit": "kW",
-              "limited_by": "spindle_power",
-              "text": "0.017 kW. Spindle power uses 0.7717% of the 2.2 kW limit.",
-              "source": "constraint_utilization.power"
-            },
-            {
-              "field": "torque_nm",
-              "value": 0.006768883631357863,
-              "unit": "N m",
-              "limited_by": "spindle_torque",
-              "text": "0.0068 N m. Spindle torque uses 0.7717% of the 0.8772 N m limit.",
-              "source": "constraint_utilization.torque"
-            },
-            {
-              "field": "deflection_mm",
-              "value": 0.002041965413068739,
-              "unit": "mm",
-              "limited_by": "tool_deflection",
-              "text": "0.002 mm. The 6 mm tool bends 0.002 mm at this cut. The allowed deflection is 0.0254 mm.",
-              "source": "constraint_utilization.deflection"
-            },
-            {
-              "field": "mrr_cm3_min",
-              "value": 0.7199956424152932,
-              "unit": "cm\u00b3/min",
-              "limited_by": "stock_or_geometry",
-              "text": "0.72 cm\u00b3/min. Material removal is the feed times stepdown times radial engagement.",
-              "source": "cut_result.mrr_cm3_min"
-            },
-            {
-              "field": "stepover_mm",
-              "value": 0.7199984637793206,
-              "unit": "mm",
-              "limited_by": "machine_max_feed",
-              "text": "0.72 mm. Radial engagement was selected within the requested 0.06\u20130.72 mm range. The cut is near a modeled limit. The machine's feed limit is 5000 mm/min.",
-              "source": "constraint_utilization.feed"
-            },
-            {
-              "field": "feed_per_tooth_mm",
-              "value": 0.0695901647675438,
-              "unit": "mm/tooth",
-              "limited_by": "machine_max_feed",
-              "text": "0.0696 mm/tooth. The machine's feed limit is 5000 mm/min. Programmed feed per tooth is feed divided by rpm and flute count.",
-              "source": "constraint_utilization.feed"
-            },
-            {
-              "field": "cutting_force_n",
-              "value": 2.6034167812914863,
-              "unit": "N",
-              "limited_by": "cutting_force",
-              "text": "2.6034 N. Cutting force uses 100% of the 2.6034 N limit.",
-              "source": "constraint_utilization.cutting_force"
-            },
-            {
-              "field": "bending_stress_mpa",
-              "value": 23.52562575591414,
-              "unit": "MPa",
-              "limited_by": "bending_stress",
-              "text": "23.5256 MPa. Tool bending stress is estimated from the modeled cut.",
-              "source": "constraint_utilization.bending_stress"
-            }
-          ],
-          "notes": [
-            "Spindle maximum 24000 rpm lowers the profile's upper cutting speed bound from 760.1 to 392.1 m/min.",
-            "Calculator limits: feed, rpm, deflection"
-          ],
-          "operation_kind": "parallel",
-          "tool": "bull6r1",
-          "tool_type": "bull_mill",
-          "material": "aluminum",
-          "coolant": "flood",
-          "sources": {
-            "coolant": "auto",
-            "material": "job",
-            "stickout_mm": "calc"
-          },
-          "coolant_reason": "The aluminum material profile recommends flood.",
-          "work_offset": "G54",
-          "stickout_mm": 18.0,
-          "minimum_stickout_mm": 18.0,
-          "reach": {
-            "stickout_mm": 18.0,
-            "max_radial_force_n": 176.02033667588466,
-            "deflection_mm_per_n": 0.00014430150788070773,
-            "stickout_ratio": 3.0,
-            "stickout_severity": "none",
-            "blocker": null,
-            "explanations": [
-              {
-                "field": "stickout_mm",
-                "value": 18.0,
-                "unit": "mm",
-                "limited_by": "stock_or_geometry",
-                "text": "13.040 mm of reach plus 4.960 mm of holder clearance rounds up to 18.000 mm of stickout.",
-                "source": "requested reach and holder clearance"
-              },
-              {
-                "field": "max_radial_force_n",
-                "value": 176.02033667588466,
-                "unit": "N",
-                "limited_by": "tool_deflection",
-                "text": "176.020 N at the tip produces the requested 0.025400 mm bend limit at 18.000 mm of stickout.",
-                "source": "Chipwise shank, shoulder and fluted-section cantilever model"
-              },
-              {
-                "field": "deflection_mm_per_n",
-                "value": 0.00014430150788070773,
-                "unit": "mm/N",
-                "limited_by": "tool_deflection",
-                "text": "Each newton applied at the cutter tip produces 1.443015e-4 mm of tool bending with the holder treated as rigid.",
-                "source": "Chipwise shank, shoulder and fluted-section cantilever model"
-              },
-              {
-                "field": "stickout_ratio",
-                "value": 3.0,
-                "unit": "\u00d7D",
-                "limited_by": "stock_or_geometry",
-                "text": "18.000 mm of stickout on a 6.000 mm cutter is 3.00 times its diameter.",
-                "source": "requested reach and holder clearance"
-              }
-            ]
-          },
-          "effective": {
-            "tool": "bull6r1",
-            "spindle_rpm": 23949.65066234184,
-            "feed_mm_min": 4999.9804071524495,
-            "plunge_mm_min": 276.30567689975356
-          },
-          "params": {
-            "floor_z_mm": {
-              "value": -13.0402,
-              "source": "calc",
-              "valid": true,
-              "unit": "mm"
-            },
-            "cut_direction": {
-              "value": "climb",
-              "source": "job",
-              "valid": true
-            },
-            "spindle_rpm": {
-              "value": 23949.65066234184,
-              "source": "calc",
-              "valid": true,
-              "unit": "rpm"
-            },
-            "feed_mm_min": {
-              "value": 4999.9804071524495,
-              "source": "calc",
-              "valid": true,
-              "unit": "mm/min"
-            },
-            "plunge_mm_min": {
-              "value": 276.30567689975356,
-              "source": "calc",
-              "valid": true,
-              "unit": "mm/min"
-            },
-            "stepdown_mm": {
-              "value": 0.2,
-              "source": "calc",
-              "valid": true,
-              "unit": "mm"
-            },
-            "stepover_mm": {
-              "value": 0.7199984637793206,
-              "source": "calc",
-              "valid": true,
-              "unit": "mm"
-            },
-            "tool": {
-              "value": "bull6r1",
-              "source": "calc",
-              "valid": true
-            }
-          }
-        },
-        "params": {
-          "rpm": {
-            "value": 23949.65066234184,
-            "source": "calc",
-            "unit": "rpm",
-            "valid": true,
-            "explanations": [
-              {
-                "field": "rpm",
-                "value": 23949.65066234184,
-                "unit": "rpm",
-                "limited_by": "material_speed",
-                "text": "23949.6507 rpm. The selected 391.2482 m/min cutting speed is translated to rpm using the 5.2 mm engaged diameter. Surface speed comes from the 380.0475\u2013392.0708 m/min range. The range comes from aluminum cutting data for carbide.",
-                "source": "defaults.material"
-              }
-            ]
-          },
-          "feed": {
-            "value": 4999.9804071524495,
-            "source": "calc",
-            "unit": "mm/min",
-            "valid": true,
-            "explanations": [
-              {
-                "field": "feed_mm_min",
-                "value": 4999.9804071524495,
-                "unit": "mm/min",
-                "limited_by": "machine_max_feed",
-                "text": "4999.9804 mm/min. The machine's feed limit is 5000 mm/min. The selected chipload is 0.0288 mm/tooth at 23949.6507 rpm with 3 flutes.",
-                "source": "constraint_utilization.feed"
-              }
-            ]
-          },
-          "plunge": {
-            "value": 276.30567689975356,
-            "source": "calc",
-            "unit": "mm/min",
-            "valid": true,
-            "explanations": [
-              {
-                "field": "plunge_mm_min",
-                "value": 276.30567689975356,
-                "unit": "mm/min",
-                "limited_by": "machine_max_feed",
-                "text": "276.3057 mm/min. The machine's feed limit is 5000 mm/min. Plunge uses rpm times selected chipload times the strategy's 0.4\u00d7 plunge factor.",
-                "source": "constraint_utilization.feed"
-              }
-            ]
-          },
-          "stepdown": {
-            "value": 0.2,
-            "source": "calc",
-            "unit": "mm",
-            "valid": true,
-            "explanations": [
-              {
-                "field": "doc_mm",
-                "value": 0.2,
-                "unit": "mm",
-                "limited_by": "stock_or_geometry",
-                "text": "0.2 mm. Stepdown was fixed at 0.2 mm for this cut.",
-                "source": "options.doc_mm"
-              }
-            ]
-          },
-          "stepover": {
-            "value": 0.7199984637793206,
-            "source": "calc",
-            "unit": "mm",
-            "valid": true,
-            "explanations": [
-              {
-                "field": "woc_mm",
-                "value": 0.7199984637793206,
-                "unit": "mm",
-                "limited_by": "machine_max_feed",
-                "text": "0.72 mm. Radial engagement was selected within the requested 0.06\u20130.72 mm range. The cut is near a modeled limit. The machine's feed limit is 5000 mm/min.",
-                "source": "constraint_utilization.feed"
-              }
-            ]
-          },
-          "stickout": {
-            "value": 18.0,
-            "source": "calc",
-            "unit": "mm",
-            "valid": true
-          },
-          "coolant": {
-            "value": "flood",
-            "source": "auto",
-            "unit": "",
-            "valid": true,
-            "reason": "The aluminum material profile recommends flood."
-          },
-          "material": {
-            "value": "aluminum",
-            "source": "job",
-            "unit": "",
-            "valid": true
-          },
-          "wcs": {
-            "value": "G54",
-            "source": "calc",
-            "unit": "",
-            "valid": true
-          },
-          "tool": {
-            "value": "bull6r1",
-            "source": "calc",
-            "valid": true
-          },
-          "floor_z_mm": {
-            "value": -13.0402,
-            "source": "calc",
-            "valid": true,
-            "unit": "mm"
-          },
-          "cut_direction": {
-            "value": "climb",
-            "source": "job",
-            "valid": true
-          },
-          "spindle_rpm": {
-            "value": 23949.65066234184,
-            "source": "calc",
-            "valid": true,
-            "unit": "rpm"
-          },
-          "feed_mm_min": {
-            "value": 4999.9804071524495,
-            "source": "calc",
-            "valid": true,
-            "unit": "mm/min"
-          },
-          "plunge_mm_min": {
-            "value": 276.30567689975356,
-            "source": "calc",
-            "valid": true,
-            "unit": "mm/min"
-          },
-          "stepdown_mm": {
-            "value": 0.2,
-            "source": "calc",
-            "valid": true,
-            "unit": "mm"
-          },
-          "stepover_mm": {
-            "value": 0.7199984637793206,
-            "source": "calc",
-            "valid": true,
-            "unit": "mm"
-          },
-          "rigidTap": {
-            "value": false,
-            "source": "job",
-            "valid": true
-          }
-        },
-        "readouts": {
-          "chipLoad": 0.02884234939324329,
-          "surfaceSpeed": 391.24824219964614,
-          "mrr": 0.7199956424152932,
-          "powerKw": 0.01697637065655591,
-          "powerPct": 0.7716532116616323,
-          "cuttingLoad": {
-            "torqueNm": 0.006768883631357863,
-            "peakResultantN": 14.269598693104507,
-            "thrustN": null,
-            "axialEngagementMm": 0.2,
-            "radialEngagementMm": 0.7199984637793206,
-            "effectiveDiameterMm": 5.199999999999999
-          },
-          "trimmed": {
-            "boundary": 0,
-            "avoid": 5977,
-            "faces": 0,
-            "height": 0,
-            "slope": 0
-          },
-          "operationNotes": [
-            "Partial surface coverage. No clear entry for 30 cutting pieces."
-          ],
-          "heights": {
-            "used": {
-              "clearance": {
-                "z": 10.54,
-                "how": "highest rapid in this toolpath; moves between toolpaths can go higher"
-              },
-              "retract": {
-                "z": 10.54,
-                "how": "lowest rapid transfer"
-              },
-              "top": {
-                "z": -0.96,
-                "how": "highest cut"
-              },
-              "bottom": {
-                "z": -12.941,
-                "how": "deepest cut"
-              },
-              "feed": {
-                "z": 1.3,
-                "how": "highest level a rapid descent stops at"
-              }
-            },
-            "levels": {
-              "stockTop": 0.0,
-              "stockBottom": -37.0,
-              "modelTop": -1.0,
-              "modelBottom": -36.0
-            },
-            "chart": {
-              "originModel": [
-                -57.0,
-                -42.0,
-                36.0
-              ],
-              "rotation": [
-                [
-                  1,
-                  0,
-                  0
-                ],
-                [
-                  0,
-                  1,
-                  0
-                ],
-                [
-                  0,
-                  0,
-                  1
-                ]
-              ],
-              "min": [
-                0.0,
-                0.0
-              ],
-              "max": [
-                114.0,
-                84.0
-              ]
-            }
-          }
-        },
-        "status": "planned",
-        "tool_ids": [
-          "bull6r1"
-        ]
-      },
-      {
         "id": "top-parallel_finish-be3dcc38178570ba",
         "setup": "top",
         "kind": "parallel_finish",
@@ -2546,7 +2002,7 @@
               "value": 11430.998671434629,
               "unit": "rpm",
               "limited_by": "material_speed",
-              "text": "11430.9987 rpm. The selected 430.9385 m/min cutting speed is translated to rpm using the 12 mm engaged diameter. Surface speed comes from the 400.05\u2013800.1 m/min range. The range comes from aluminum cutting data for carbide.",
+              "text": "11430.9987 rpm. The selected 430.9385 m/min cutting speed is translated to rpm using the 12 mm engaged diameter. Surface speed comes from the 400.05–800.1 m/min range. The range comes from aluminum cutting data for carbide.",
               "source": "defaults.material"
             },
             {
@@ -2562,7 +2018,7 @@
               "value": 208.16656393297237,
               "unit": "mm/min",
               "limited_by": "machine_max_feed",
-              "text": "208.1666 mm/min. The machine's feed limit is 5000 mm/min. Plunge uses rpm times selected chipload times the strategy's 0.4\u00d7 plunge factor.",
+              "text": "208.1666 mm/min. The machine's feed limit is 5000 mm/min. Plunge uses rpm times selected chipload times the strategy's 0.4× plunge factor.",
               "source": "constraint_utilization.feed"
             },
             {
@@ -2570,7 +2026,7 @@
               "value": 430.9384973924846,
               "unit": "m/min",
               "limited_by": "material_speed",
-              "text": "430.9385 m/min. Surface speed comes from the 400.05\u2013800.1 m/min range. The range comes from aluminum cutting data for carbide.",
+              "text": "430.9385 m/min. Surface speed comes from the 400.05–800.1 m/min range. The range comes from aluminum cutting data for carbide.",
               "source": "defaults.material"
             },
             {
@@ -2586,7 +2042,7 @@
               "value": 0.14580234205535103,
               "unit": "mm/tooth",
               "limited_by": "chip_thinning",
-              "text": "0.1458 mm/tooth. Chip-thinning compensation raises programmed feed by 3.2026\u00d7 because engagement reduces chip thickness.",
+              "text": "0.1458 mm/tooth. Chip-thinning compensation raises programmed feed by 3.2026× because engagement reduces chip thickness.",
               "source": "feed_diagnostics"
             },
             {
@@ -2594,7 +2050,7 @@
               "value": 34.5,
               "unit": "mm",
               "limited_by": "stock_or_geometry",
-              "text": "34.5 mm. Stepdown was selected within the requested 10\u201334.5 mm range.",
+              "text": "34.5 mm. Stepdown was selected within the requested 10–34.5 mm range.",
               "source": "options.doc_mm"
             },
             {
@@ -2632,9 +2088,9 @@
             {
               "field": "mrr_cm3_min",
               "value": 51.749991047046365,
-              "unit": "cm\u00b3/min",
+              "unit": "cm³/min",
               "limited_by": "stock_or_geometry",
-              "text": "51.75 cm\u00b3/min. Material removal is the feed times stepdown times radial engagement.",
+              "text": "51.75 cm³/min. Material removal is the feed times stepdown times radial engagement.",
               "source": "cut_result.mrr_cm3_min"
             },
             {
@@ -2731,7 +2187,7 @@
               {
                 "field": "stickout_ratio",
                 "value": 3.3333333333333335,
-                "unit": "\u00d7D",
+                "unit": "×D",
                 "limited_by": "stock_or_geometry",
                 "text": "40.000 mm of stickout on a 12.000 mm cutter is 3.33 times its diameter.",
                 "source": "requested reach and holder clearance"
@@ -2823,7 +2279,7 @@
                 "value": 11430.998671434629,
                 "unit": "rpm",
                 "limited_by": "material_speed",
-                "text": "11430.9987 rpm. The selected 430.9385 m/min cutting speed is translated to rpm using the 12 mm engaged diameter. Surface speed comes from the 400.05\u2013800.1 m/min range. The range comes from aluminum cutting data for carbide.",
+                "text": "11430.9987 rpm. The selected 430.9385 m/min cutting speed is translated to rpm using the 12 mm engaged diameter. Surface speed comes from the 400.05–800.1 m/min range. The range comes from aluminum cutting data for carbide.",
                 "source": "defaults.material"
               }
             ]
@@ -2855,7 +2311,7 @@
                 "value": 208.16656393297237,
                 "unit": "mm/min",
                 "limited_by": "machine_max_feed",
-                "text": "208.1666 mm/min. The machine's feed limit is 5000 mm/min. Plunge uses rpm times selected chipload times the strategy's 0.4\u00d7 plunge factor.",
+                "text": "208.1666 mm/min. The machine's feed limit is 5000 mm/min. Plunge uses rpm times selected chipload times the strategy's 0.4× plunge factor.",
                 "source": "constraint_utilization.feed"
               }
             ]
@@ -2871,7 +2327,7 @@
                 "value": 34.5,
                 "unit": "mm",
                 "limited_by": "stock_or_geometry",
-                "text": "34.5 mm. Stepdown was selected within the requested 10\u201334.5 mm range.",
+                "text": "34.5 mm. Stepdown was selected within the requested 10–34.5 mm range.",
                 "source": "options.doc_mm"
               }
             ]
@@ -3237,15 +2693,6 @@
       "ordered": true
     },
     "top-parallel_finish-94b94e787248beee": {
-      "name": null,
-      "kind": null,
-      "targets": null,
-      "params": {},
-      "toolId": null,
-      "duplicateOf": null,
-      "ordered": true
-    },
-    "top-parallel_finish-acce26915cf2086f": {
       "name": null,
       "kind": null,
       "targets": null,
