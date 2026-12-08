@@ -44,11 +44,21 @@ What they show:
   puts the change in a781a412, the one-validator landing; its owner is checking it.
 - In run 1, 142 gate tests were over the 5 s budget and held 2,680 s of the 3,180 s: 83 over
   10 s (2,287 s), 22 over 30 s (1,175 s) and 5 over 60 s. chipwise-cam-server has 78 of the 142
-  (1,685 s) and chipwise-cam 36 (561 s). The list is in
-  [2026-12-07-gate-tests-over-budget.tsv](2026-12-07-gate-tests-over-budget.tsv). In run 2 the
-  same suite showed 214 over 5 s and 29 over 60 s, which is the load again.
+  (1,685 s) and chipwise-cam 36 (561 s). In run 2 the same suite showed 214 over 5 s and 29
+  over 60 s, which is the load again. The list in
+  [2026-12-07-gate-tests-over-budget.tsv](2026-12-07-gate-tests-over-budget.tsv) is run 3's.
 - Neither timed check in `scripts/suite_rules.py` can be switched on yet. Both are written not
   to fail above a load of 32, which is what run 2 was.
+
+Run 3, 01:28 EST on 2026-12-08, main bb56bfe8, box load 28 at the start and 42 at the end, the
+acceptance lane unthrottled (measured; one run): wall clock 254 s, Rust tests 252 s (2,071
+tests, 3,700 s of test time), Python tests 181 s, CAM acceptance 116 s with no failing change.
+That is under the cap, at the load the gate host usually has. It is not a verdict, because the
+run was red: seven Rust tests and one Python test failed, all from changes that landed on
+targeted tests while the full gate was on hold. 167 gate tests were over 5 s (3,192 s), 88 over
+10 s, 31 over 30 s and 11 over 60 s; the table beside this note now holds this run's list. A
+wait of 95 minutes for a load under 10 never found one (lowest 15.9, median 29), so a quiet-box
+run does not exist.
 
 Not measured: preflight and the plan budgets (`scripts/timing.sh`), which the lane runs around
 `check.sh`; the slow tier; a quiet box.
