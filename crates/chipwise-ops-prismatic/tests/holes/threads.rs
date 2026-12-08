@@ -7,9 +7,9 @@ use chipwise_camcheck::{
     run_case_with_l4,
 };
 use chipwise_camcore::pipeline::PlanErrorKind;
+use chipwise_dexel::stock::StockShape;
 use chipwise_geom::{Curve3, Point3, Rigid, Vec3, removal::RemovalVolumes};
 use chipwise_ops_prismatic::holes::{HoleKind, Thread, ThreadMill, ThreadMillForm};
-use chipwise_sim::stock::StockShape;
 use chipwise_stockview::{CommitOptions, DexelSettings, DexelStock, StockView, ToolTable};
 use chipwise_toolpath::{CycleKind, MoveKind, Span, Toolpath};
 use chipwise_tools::ToolKind;

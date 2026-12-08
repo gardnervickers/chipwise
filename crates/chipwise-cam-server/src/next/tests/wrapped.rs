@@ -7,8 +7,8 @@ use chipwise_cam::engine::environment::{assembly_for_machine, part_mesh, setup_m
 use chipwise_camcheck::{
     Case, Operation as OracleOperation, ToolDefinition, gate::standard_gates, posted::PostedCase,
 };
+use chipwise_dexel::stock::StockShape;
 use chipwise_geom::Vec3;
-use chipwise_sim::stock::StockShape;
 use chipwise_toolpath::{MoveKind, Span};
 
 use super::*;

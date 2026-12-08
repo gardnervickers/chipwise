@@ -12,14 +12,14 @@ mod tests;
 
 use std::{collections::BTreeMap, f64::consts::FRAC_PI_2};
 
+use chipwise_dexel::{
+    part::PartMesh,
+    stock::{PoseMove, Settings, StockTransfer},
+};
 use chipwise_geom::{Curve3, Point3, Unit3, Vec3};
 use chipwise_kinematics::IDENTITY;
-use chipwise_sim::{
-    part::PartMesh,
-    stock::{
-        PoseMove, RemovalAuthorization, Settings, Simulation, StockTransfer,
-        simulate_poses_with_transfer_and_removal,
-    },
+use chipwise_sim::verdict::{
+    RemovalAuthorization, Simulation, simulate_poses_with_transfer_and_removal,
 };
 use chipwise_toolpath::{
     CubicSpline, Feed, InterpRule, MachineEvent, MoveKind, MoveTag, Pose, Span,

@@ -17,7 +17,7 @@ use chipwise_geom::array::Point;
 use rayon::prelude::*;
 
 use super::{Region, RegionKind, Simulation, UNCUT, axes, check_canceled};
-use crate::part::PartMesh;
+use chipwise_dexel::part::PartMesh;
 
 /// Replayed curves are chords within 0.01 mm of the true path (the motion
 /// sampler's chord tolerance), so a depth that small cannot be told from

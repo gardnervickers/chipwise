@@ -7,7 +7,7 @@ use chipwise_tools::{
 };
 
 use super::*;
-use crate::{
+use chipwise_dexel::{
     stock::{CylinderGrid, PlaneGrid, planning},
     tool::{Component, ToolKind},
 };
@@ -1123,4 +1123,54 @@ fn a_shallow_gouge_between_coarse_cell_centres_is_found() {
                 .all(|region| region.kind != RegionKind::Gouge)
         );
     }
+}
+
+/// Not a pass or fail check. Prints how long classification takes, for
+/// comparing two builds: run with `--run-ignored only --no-capture`.
+#[test]
+#[ignore = "explicit classification timing check"]
+fn classification_timing() {
+    let part = target_with_internal_cavity();
+    let moves = [
+        cut([1.0, 0.0, 0.0], [7.0, 2.0, 2.0], [2.0, 2.0, 2.0], 0, 0.0),
+        PoseMove {
+            rapid: true,
+            ..cut([0.0, 0.0, 1.0], [3.0, 1.0, 5.0], [3.0, 1.0, 0.9], 1, 2.0)
+        },
+    ];
+    let settings = Settings {
+        spacing: Some(0.03),
+        finish_tolerance: 0.01,
+    };
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    pool.install(|| {
+        let mut dense = f64::INFINITY;
+        let mut runs = f64::INFINITY;
+        let mut cells = [0; 3];
+        for _ in 0..5 {
+            let started = std::time::Instant::now();
+            let mut replay =
+                simulate_poses(&moves, SHAPE, &tools(), Some(&part), settings).unwrap();
+            dense = dense.min(started.elapsed().as_secs_f64());
+            cells = replay.grid().dims;
+            let crossings = part_crossings(replay.grid(), &part, &NEVER_CANCELED).unwrap();
+            let started = std::time::Instant::now();
+            replay
+                .classify_runs(
+                    &part,
+                    &crossings,
+                    settings.finish_tolerance,
+                    &NEVER_CANCELED,
+                )
+                .unwrap();
+            runs = runs.min(started.elapsed().as_secs_f64());
+        }
+        eprintln!(
+            "classification timing: replay with dense classes {dense:.3} s, run classes \
+             {runs:.3} s (best of 5, one thread, {cells:?} cells)"
+        );
+    });
 }

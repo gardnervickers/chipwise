@@ -2,8 +2,8 @@ use std::f64::consts::{FRAC_PI_2, TAU};
 
 use chipwise_contact::{ClearanceScene, ObstacleKind, SweepOptions};
 use chipwise_cutter::{Assembly, AssemblyGeometry, Cutter, CutterShape};
+use chipwise_dexel::stock::StockShape;
 use chipwise_geom::{Curve3, Point3, Unit3, Vec3};
-use chipwise_sim::stock::StockShape;
 use chipwise_toolpath::{
     Clearance, CubicSpline, CycleKind, Feed, HoleCycle, HoleTarget, MoveKind, MoveTag,
 };

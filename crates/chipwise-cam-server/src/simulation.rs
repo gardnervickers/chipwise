@@ -18,14 +18,10 @@ use axum::body::Bytes;
 pub(crate) use chipwise::replay::simulation_tools;
 use chipwise::replay::{Replay, ReplayError, ReplayInput};
 use chipwise_cam::{NO_TOOLPATHS, Part, Planned, SetupProgram};
+use chipwise_dexel::{stock::StockTransfer, tool::Tool};
 use chipwise_finding::{Body, Class, Finding, Frame, code};
 use chipwise_kinematics::Kinematics;
-use chipwise_sim::{
-    motion::MotionProgram,
-    playback,
-    stock::{Simulation, StockTransfer},
-    tool::Tool,
-};
+use chipwise_sim::{motion::MotionProgram, playback, verdict::Simulation};
 use serde_json::{Value, json};
 
 use crate::{geometry, output, presentation::DiagnosticLabels, sessions::log_timing};

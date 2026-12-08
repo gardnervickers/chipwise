@@ -5,11 +5,11 @@ use chipwise_camcheck::{
     gate, posted::PostedCase,
 };
 use chipwise_camcore::chart::PlaneChart;
+use chipwise_dexel::stock::StockShape;
 use chipwise_geom::{
     ChartGeometry, Curve3, Point3, Rigid, Unit3, Vec3, tolerance::ToleranceBudget,
 };
 use chipwise_post::tcp;
-use chipwise_sim::stock::StockShape;
 use chipwise_toolpath::ValidateOptions;
 
 use crate::{
@@ -423,7 +423,7 @@ fn replay(part: &Part, planned: &Planned, name: &str, chamfer_id: &str) -> Value
 fn sample_widths(
     setup: &Value,
     path: &chipwise_toolpath::Toolpath,
-    sim: &chipwise_sim::stock::Simulation,
+    sim: &chipwise_sim::verdict::Simulation,
 ) -> (f64, usize, usize) {
     let origin = Point3::from_array(serde_json::from_value(setup["origin_model"].clone()).unwrap());
     let mount = environment::setup_mount(setup).unwrap().work_from_part;

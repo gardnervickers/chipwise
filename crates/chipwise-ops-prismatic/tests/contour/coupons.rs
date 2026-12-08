@@ -5,6 +5,7 @@ use chipwise_camcheck::{
     gate::{Comparison, Expected, Location, Measurement, Threshold},
 };
 use chipwise_camcore::chart::CylinderChart;
+use chipwise_dexel::stock::StockShape;
 use chipwise_geom::{
     Curve3, FaceId, FaceInfo, MeshBuildOptions, Part, Point2, Point3, PointIn, Rigid, SurfaceHint,
     TriMesh, Unit3, UnitIn, Vec3,
@@ -12,7 +13,6 @@ use chipwise_geom::{
     plane2d::{Contour2, Seg2},
 };
 use chipwise_ops_prismatic::contour::{Boundary, Compensation, Contour, Direction, Ordering, Side};
-use chipwise_sim::stock::StockShape;
 use chipwise_tools::{Geometry, Tool, ToolKind};
 
 const GEOM_TOL: f64 = 1e-8;

@@ -6,8 +6,8 @@ use chipwise_camcheck::{
     run_case_with_l4,
 };
 use chipwise_camcore::select::{Boundary, BoundaryGeometry, Selection, Target, ToolContainment};
+use chipwise_dexel::stock::StockShape;
 use chipwise_geom::{Curve3, FaceId, Point3, Rigid, Unit3, glam::DQuat, plane2d::Contour2};
-use chipwise_sim::stock::StockShape;
 use chipwise_toolpath::{Feed, Move, MoveKind, Span};
 
 use super::{CouponOptions, RestSource, plan_coupon_with, require_passing_report};

@@ -207,6 +207,24 @@ it too.
 (`StockSource::Mesh`), so the kernel needs the type whether or not a
 verdict exists.
 
+**As built.** `chipwise_sim::verdict` holds everything `crate::verdict` held
+in stage 2, and also exports the joint replay's entry points (`simulate`,
+`simulate_from` and their variants). The interface of stage 2 is public in
+`chipwise_dexel::stock`, together with `sweep::Range` and six part mesh
+queries the verdict calls (`distance`, `distance_and_face`,
+`beyond_tolerance`, `bounds`, `crossings_along`, `vertical_exposure`).
+
+Callers changed only in their `use` lines and paths: 83 Rust files in
+twelve crates, rewritten by a script that sorts each imported name into
+kernel or verdict. Nine crates gain a `chipwise-dexel` dependency in the
+section where they already had `chipwise-sim`; `chipwise-stockview` gains
+`chipwise-sim` as a test dependency, for the one test that compares a
+planning commit with a replay.
+
+The small accessors are `#[inline]`, because test builds (`profile.ci`)
+have no link-time optimization and would otherwise call across the crate
+boundary for each cell. Release builds use thin LTO.
+
 ## 5. Alternatives considered
 
 - **Do stage 3 directly.** One step instead of three. The interface would
@@ -262,7 +280,11 @@ classifier needed nothing beyond `material` and `removal`.
 Not verified:
 
 - That classification through the interface costs nothing on a real job.
-  The kernel's own tests take the same time before and after stage 2
-  (0.97 s and 0.98 s for 46 tests, one run each), but they are small. The
-  integration lane's replay of the samples is the measurement that counts.
+  Measured on a 200 x 134 x 134 grid against a part with an internal
+  cavity (`classification_timing`, an ignored test; best of five on one
+  thread, two runs each, `profile.ci`): a replay with dense classes took
+  0.200 s and 0.199 s at stage 2 and 0.198 s and 0.195 s at stage 3; the
+  run-length classifier took 0.184 s and 0.183 s, then 0.181 s and
+  0.178 s. No slower across the crate boundary. The sample jobs have not
+  been timed; the lane's logs do not record replay time per sample.
 - Sizes in section 6 are estimates from line counts, not from a trial.

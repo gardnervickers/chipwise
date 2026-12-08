@@ -863,7 +863,7 @@ pub(crate) fn reframe_problems(
 }
 
 pub(crate) fn deviation(
-    simulation: &chipwise_sim::stock::Simulation,
+    simulation: &chipwise_sim::verdict::Simulation,
     canceled: &AtomicBool,
 ) -> Result<Vec<u8>, String> {
     const MAX_TRIANGLES: usize = 2_000_000;

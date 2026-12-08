@@ -6,14 +6,11 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use chipwise_dexel::{stock::StockTransfer, tool::Tool};
 use chipwise_gcode::linuxcnc::source_lines;
 use chipwise_geom::removal::RemovalVolumes;
 use chipwise_kinematics::Transform;
-use chipwise_sim::{
-    motion::OperationLines,
-    stock::{StockTransfer, Summary},
-    tool::Tool,
-};
+use chipwise_sim::{motion::OperationLines, verdict::Summary};
 use serde::Deserialize;
 use serde_json::{Value, json};
 

@@ -436,11 +436,12 @@ fn a_blended_chord_is_allowed_its_bound_before_it_gouges() {
 /// shallower than it is, and can pass. The part sweep has no rays.
 #[test]
 fn a_gouge_between_the_stock_rays_is_found_by_the_part_sweep() {
-    use chipwise_sim::{
+    use chipwise_dexel::{
         part::PartMesh,
-        stock::{Settings, StockShape, simulate},
+        stock::{Settings, StockShape},
         tool::{Tool, ToolKind},
     };
+    use chipwise_sim::verdict::simulate;
 
     let machine = Xyz::new(IDENTITY).unwrap();
     let tolerance = 0.05;

@@ -2,6 +2,7 @@ use std::f64::consts::TAU;
 
 use chipwise_camcheck::Case;
 use chipwise_camcore::{axis::ChartNormal, pipeline::OpInput};
+use chipwise_dexel::stock::StockShape;
 use chipwise_gate::{GateRun, Slice};
 use chipwise_geom::{
     FaceId, FaceInfo, MeshBuildOptions, Point2, Point3, SurfaceHint, TriMesh, Unit3, Vec3,
@@ -9,7 +10,6 @@ use chipwise_geom::{
 };
 use chipwise_kinematics::{Setup, profiles};
 use chipwise_ops_rotary::wrapped::{WrapFrame, WrappedPocket, pocket};
-use chipwise_sim::stock::StockShape;
 use chipwise_toolpath::Span;
 use chipwise_tools::ToolKind;
 

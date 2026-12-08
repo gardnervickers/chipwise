@@ -18,10 +18,11 @@ use chipwise_camcore::{
 };
 use chipwise_contact::ClearanceScene;
 use chipwise_cutter::Assembly;
+use chipwise_dexel::stock::{Settings, StockShape};
 use chipwise_geom::{Aabb3, tolerance::ToleranceBudget};
 use chipwise_kinematics::{Lowered, MachineModel, Setup, profiles};
 use chipwise_post::{WorkOffset, tcp};
-use chipwise_sim::stock::{Settings, Simulation, StockShape, simulate_poses};
+use chipwise_sim::verdict::{Simulation, simulate_poses};
 use chipwise_stockview::{
     AnalyticStock, CommitOptions, DexelStock, StockBlank, StockView, ToolTable,
 };

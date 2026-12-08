@@ -6,11 +6,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use chipwise_dexel::{stock::StockShape, tool::Tool};
 use chipwise_geom::TriMesh;
-use chipwise_sim::{
-    stock::{StockShape, VolumeSpec},
-    tool::Tool,
-};
+use chipwise_sim::verdict::VolumeSpec;
 use chipwise_toolpath::{MoveKind, MoveTag};
 use serde::Serialize;
 

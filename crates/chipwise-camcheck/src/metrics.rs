@@ -2,13 +2,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use chipwise_dexel::tool::Component;
 use chipwise_geom::{
     FaceId, MeshSubset, Point3, SurfaceSample, sample_surface,
     tolerance::{ToleranceBudget, ToleranceUse},
 };
-use chipwise_sim::{
-    stock::{DeviationMeasurement, DeviationQuery, DeviationScope, RegionKind, Simulation},
-    tool::Component,
+use chipwise_sim::verdict::{
+    DeviationMeasurement, DeviationQuery, DeviationScope, RegionKind, Simulation,
 };
 use chipwise_toolpath::{Span, ValidateOptions, ValidationError};
 use rayon::prelude::*;

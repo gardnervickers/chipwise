@@ -120,7 +120,8 @@ impl PartMesh {
         sign * self.distance(point)
     }
 
-    pub(crate) fn distance(&self, point: Point) -> f64 {
+    /// Distance from a point to the surface.
+    pub fn distance(&self, point: Point) -> f64 {
         let mut best = (f64::INFINITY, 0);
         self.nearest(0, point, &mut best);
         best.0.sqrt()
@@ -128,7 +129,7 @@ impl PartMesh {
 
     /// The same distance and face used by the full surface hit, without
     /// computing a contact point or normal.
-    pub(crate) fn distance_and_face(&self, point: Point) -> (f64, usize) {
+    pub fn distance_and_face(&self, point: Point) -> (f64, usize) {
         let mut best = (f64::INFINITY, 0);
         self.nearest(0, point, &mut best);
         (best.0.sqrt(), self.triangles[best.1].face)
@@ -151,7 +152,8 @@ impl PartMesh {
         })
     }
 
-    pub(crate) fn beyond_tolerance(&self, point: Point, tolerance: f64) -> bool {
+    /// Whether no part of the surface lies within `tolerance` of a point.
+    pub fn beyond_tolerance(&self, point: Point, tolerance: f64) -> bool {
         !self.any_near(0, point, tolerance * tolerance)
     }
 
@@ -176,11 +178,13 @@ impl PartMesh {
         self.crossings_along(2, xy)
     }
 
-    pub(crate) fn bounds(&self) -> (Point, Point) {
+    pub fn bounds(&self) -> (Point, Point) {
         (self.nodes[0].bounds.min, self.nodes[0].bounds.max)
     }
 
-    pub(crate) fn crossings_along(&self, axis: usize, [x, y]: [f64; 2]) -> Vec<f64> {
+    /// Where the line along `axis` through the two other coordinates
+    /// crosses the surface, in order.
+    pub fn crossings_along(&self, axis: usize, [x, y]: [f64; 2]) -> Vec<f64> {
         let mut hits = Vec::new();
         // Break ties when a ray lies exactly on a mesh edge or vertical face.
         // The perturbation is many orders below the supported stock spacing.
@@ -209,7 +213,7 @@ impl PartMesh {
 
     /// Is an exterior point visible along positive and negative Z respectively?
     /// An open tessellation line cannot establish visibility.
-    pub(crate) fn vertical_exposure(&self, point: Point) -> Option<[bool; 2]> {
+    pub fn vertical_exposure(&self, point: Point) -> Option<[bool; 2]> {
         let side = self.crossings([point[0], point[1]]);
         if closed_crossing_parity(&side, point[2]) != Some(false) {
             return None;

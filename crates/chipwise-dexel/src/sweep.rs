@@ -14,8 +14,9 @@ mod circular;
 
 const EPSILON: f64 = 1e-10;
 
+/// An interval along a ray, in millimetres.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Range {
+pub struct Range {
     pub low: f64,
     pub high: f64,
 }

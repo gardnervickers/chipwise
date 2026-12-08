@@ -19,17 +19,17 @@ use chipwise_cam::{
     engine::environment::ProgramGeometry,
 };
 use chipwise_contact::clearance::{BodyAssembly, ClearanceScene, ObstacleKind, SweepOptions};
+use chipwise_dexel::{
+    stock::{Settings, StockShape, StockTransfer},
+    tool::Tool,
+};
 use chipwise_finding::{Class, Finding, Severity, code};
 use chipwise_kinematics::{Kinematics, LoweringError, MachineBodyChecker, Pose, Setup};
 use chipwise_sim::{
     lowered,
     motion::{MotionProgram, MoveKind, MoveSource, OperationLines, Timing, decode_with_tools},
     playback,
-    stock::{
-        RemovalAuthorization, Settings, Simulation, StockShape, StockTransfer,
-        simulate_with_transfer_and_removal_until,
-    },
-    tool::Tool,
+    verdict::{RemovalAuthorization, Simulation, simulate_with_transfer_and_removal_until},
 };
 use chipwise_verify::{Context, clearance, motion_findings, stock_findings};
 

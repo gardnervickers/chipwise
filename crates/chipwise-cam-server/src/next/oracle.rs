@@ -9,8 +9,8 @@ use chipwise_cam::{
 use chipwise_camcheck::{
     Case, Fixture, Operation as OracleOperation, RunOptions, ToolDefinition, gate::Gate, run_case,
 };
+use chipwise_dexel::stock::StockShape;
 use chipwise_geom::{FaceId, TriMesh};
-use chipwise_sim::stock::StockShape;
 use chipwise_toolpath::{Span, Toolpath};
 
 use crate::geometry;

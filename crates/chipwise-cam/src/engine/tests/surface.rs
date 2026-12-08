@@ -19,6 +19,7 @@ use chipwise_camcore::{
     select::{Avoid, AvoidGeometry, Boundary, BoundaryGeometry, Selection, ToolContainment},
 };
 use chipwise_contact::ClearanceScene;
+use chipwise_dexel::stock::StockShape;
 use chipwise_gate::{
     GateRun, Slice, Stage,
     chain::{PlanInput, plan_and_link},
@@ -35,7 +36,6 @@ use chipwise_ops_surface::{
     parallel::{CuttingDirection, ParallelFinish},
     waterline::Waterline,
 };
-use chipwise_sim::stock::StockShape;
 use chipwise_stockview::{AnalyticStock, StockBlank};
 use chipwise_toolpath::{Feed, Move, MoveKind, OpId, PoseSample, Span, ToolId, Toolpath};
 use chipwise_tools::{Geometry, Tool, ToolKind};

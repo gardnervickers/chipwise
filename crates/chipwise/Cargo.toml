@@ -13,6 +13,7 @@ prepared-native = ["dep:chipwise-s5-adapter", "chipwise-s5-adapter/prepared-nati
 
 [dependencies]
 chipwise-cam = { path = "../chipwise-cam" }
+chipwise-dexel = { path = "../chipwise-dexel" }
 chipwise-s5-adapter = { path = "../../cam/spikes/s5-front", optional = true }
 chipwise-contact = { path = "../chipwise-contact" }
 chipwise-cutter = { path = "../chipwise-cutter" }

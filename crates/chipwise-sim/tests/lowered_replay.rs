@@ -1,3 +1,7 @@
+use chipwise_dexel::{
+    stock::{Settings, StockShape},
+    tool::{Tool, ToolKind},
+};
 use chipwise_kinematics::{
     Kinematics, LowerOptions, LoweredItem, Setup, lower,
     lower::{
@@ -17,8 +21,7 @@ use chipwise_kinematics::{
 use chipwise_sim::{
     lowered::joint_moves,
     motion::{Feed as ReplayFeed, Interpolation, JointMove, MoveKind as ReplayKind, MoveSemantic},
-    stock::{Settings, StockShape, simulate},
-    tool::{Tool, ToolKind},
+    verdict::simulate,
 };
 
 const FAMILIES: [&str; 3] = ["xyzac-table-table", "xyzbc-head-table", "xyzbc-head-head"];

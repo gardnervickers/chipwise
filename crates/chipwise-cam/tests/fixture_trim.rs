@@ -20,10 +20,10 @@ use chipwise_camcore::{
 use chipwise_contact::{
     ClearanceScene, LinearMove, ObstacleKind, SweepOptions, SweepStatus, ToolPose, swept_clearance,
 };
+use chipwise_dexel::stock::StockShape;
 use chipwise_gate::chain::{FixtureMesh, PlanInput, plan_and_link};
 use chipwise_geom::{Aabb3, Point2, Point3, Region2, Rigid, Unit3, tolerance::ToleranceBudget};
 use chipwise_kinematics::{Setup, profiles};
-use chipwise_sim::stock::StockShape;
 use chipwise_stockview::{AnalyticStock, StockBlank};
 use chipwise_toolpath::{MoveKind, OpId, Span, ToolId, Toolpath};
 use serde_json::json;

@@ -563,8 +563,8 @@ impl NextPlanner for MoldDomeReplay {
     ) -> Result<PlannedOperation, NextPlanError> {
         use chipwise_camcheck::{Case, ToolDefinition};
         use chipwise_camcore::select::Target;
+        use chipwise_dexel::stock::StockShape;
         use chipwise_gate::{GateRun, Slice};
-        use chipwise_sim::stock::StockShape;
 
         let mesh = environment::part_mesh(input.part).unwrap();
         let setup = setup_mount(input.resolved_setup).unwrap();

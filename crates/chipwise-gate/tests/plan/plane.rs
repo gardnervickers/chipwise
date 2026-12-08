@@ -7,6 +7,7 @@ use chipwise_camcore::{
     pattern::{DirectionHint, LineDirection, ParallelLines, Pass, PassInfo, Pattern, PatternCtx},
     pipeline::PlanError,
 };
+use chipwise_dexel::stock::StockShape;
 use chipwise_gate::chain::{self, LowerInput, LowerTool, PlanInput, PostInput};
 use chipwise_gate::{GateRun, Slice};
 use chipwise_geom::{
@@ -15,7 +16,6 @@ use chipwise_geom::{
 };
 use chipwise_kinematics::{Setup, profiles};
 use chipwise_post::{WorkOffset, tcp::ToolAssignment};
-use chipwise_sim::stock::StockShape;
 use chipwise_stockview::{AnalyticStock, StockBlank};
 use chipwise_toolpath::{MoveKind, Span, Toolpath};
 use chipwise_tools::ToolKind;

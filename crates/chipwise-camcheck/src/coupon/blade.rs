@@ -9,10 +9,10 @@ use chipwise_camcore::{
     link::WindingBalance,
 };
 use chipwise_cutter::Cutter;
+use chipwise_dexel::stock::StockShape;
 use chipwise_geom::{
     FaceId, Point3, PointIn, Rigid, SurfaceCurvature, TriMesh, Unit3, Vec3, VecIn, glam::DQuat,
 };
-use chipwise_sim::stock::StockShape;
 use chipwise_toolpath::{
     Contact, Feed, InterpRule, MachineEvent, MoveKind, MoveTag, OpId, PoseSample, Span,
     SpindleDirection, ToolId, Toolpath,

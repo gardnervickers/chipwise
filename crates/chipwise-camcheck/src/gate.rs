@@ -7,7 +7,7 @@ use std::{
 };
 
 use chipwise_geom::{Part, Point3, PointIn, Rigid, Unit3, UnitIn};
-use chipwise_sim::stock::Simulation;
+use chipwise_sim::verdict::Simulation;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -680,8 +680,8 @@ fn cusp_gates(case: &Case, metrics: &Metrics) -> Vec<Gate> {
 mod tests {
     use super::*;
 
+    use chipwise_dexel::stock::StockShape;
     use chipwise_geom::{Curve3, FaceId};
-    use chipwise_sim::stock::StockShape;
     use chipwise_toolpath::{Feed, Move, MoveKind, MoveTag, OpId, Span, ToolId, Toolpath};
     use chipwise_tools::{Geometry, Tool, ToolKind};
 
