@@ -1,7 +1,8 @@
 # The app holds a stock view, not the dexel type (#144)
 
 9 December 2026. Design for issue #144, which is slice S6 of the embeddable
-API plan (`docs/research/2026-12-08-embeddable-cam-api.md`). Code references
+API plan (`docs/research/2026-12-08-embeddable-cam-api.md`). Sections 4.2
+and 4.3 include that thread's answers of the same day. Code references
 are against main `e144c5b8`. Section 8 lists what is not verified.
 
 Planners already ask a `StockView`, and an outside model already plans
@@ -69,6 +70,8 @@ by content. Nothing here changes that.
   fingerprint answer every planner question the same. A model that cannot
   promise that must not return a fingerprint, and then its plans are not
   cached.
+- **C2b. A cache key never crosses models.** A key made with one model's
+  snapshot must not be answered from a cache filled by another model.
 - **C3. Setup measurements enclose what they claim.** The extents a model
   reports are within its sampling error of its own material, as #119
   requires of the built-in model.
@@ -160,27 +163,44 @@ pub trait StockBuilder: Send + Sync {
 
 pub struct Built {
     pub stock: Arc<dyn JobStock>,
-    /// The resolution the model settled on when it is coarser than the
-    /// tolerance asked for (#131).
-    pub coarse: Option<CoarseStock>,
+    /// Reported when the model settled on a resolution coarser than the
+    /// tolerance asked for: the `stock.coarse_resolution` finding of #131.
+    pub coarse: Option<chipwise_finding::Finding>,
 }
 ```
 
 The default builder is today's `discretize`: the dexel model at the fitted
 pitch, refused past twice the requested pitch. It is the only place in
 `chipwise-cam` that names `DexelStock`. A host supplies another through the
-document API (`EngineOptions::stock_model(..)` in the embeddable plan).
+document API: `EngineOptions` gains `stock: Option<Arc<dyn StockBuilder>>`,
+and `None` is the dexel builder.
+
+Two things the builder owes the app, agreed with the embeddable API thread:
+
+- **Determinism.** The same blank and tolerance give the same first
+  snapshot. Plans are cached on it.
+- **Identity.** The planner's caches outlive a document, so a key made
+  under one builder must never match under another. `StockBuilder` has an
+  `identity() -> [u8; 32]` that the app folds into its cache scope. This is
+  a correctness requirement (C2 across models), and it does not rely on two
+  models' fingerprints never colliding.
+
+A build error is a string at first, as today's size refusal is. It can
+become a finding with a stable code later without changing the seam.
 
 ### 4.3 What the app holds and hands out
 
 - `engine::stock::JobStock` (renamed `JobStockState`, to free the name)
   holds `Arc<dyn JobStock>` where it holds `DexelStock`.
 - `SetupProgram::incoming_stock`, `SetupProgram::entry_stock` and
-  `Planned::committed_stock()` become `Arc<dyn StockView>`. Their readers
-  (the linked-boundary replay, `machine_scene`, the server) use only
-  `StockView` methods already, except the replay transfer below.
-- The embeddable API's `plan.stock_before(op)` and `plan.stock_after(setup)`
-  are these handles.
+  `Planned::committed_stock()` hold `Arc<dyn JobStock>`. Their readers (the
+  linked-boundary replay, `machine_scene`, the server) use only `StockView`
+  methods already, except the replay transfer below.
+- A host gets `Arc<dyn StockView>`: the embeddable API's
+  `plan.stock_before(op)` and `plan.stock_after(setup)` upcast these
+  handles (`Arc<dyn JobStock>` coerces to `Arc<dyn StockView>`). What a host
+  needs of the wider trait, such as a setup's stock extents, the API offers
+  as typed accessors on the plan, not by exposing `JobStock`.
 
 ### 4.4 Not in this piece: carrying stock into the replay
 
