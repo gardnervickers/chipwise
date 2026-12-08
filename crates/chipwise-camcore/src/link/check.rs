@@ -41,6 +41,9 @@ const AXIAL_PROBE_GAP_MM: f64 = 0.5;
 /// Depth an entry may sit in the part beyond what the first pose of its
 /// cut does, in mm. It is also the finest the entry's gouge sweep resolves.
 const ENTRY_GOUGE_MM: f64 = 0.02;
+/// Times the split of an axial move is halved towards the lowest height its
+/// rapid part is proved from, after the height read under the tool failed.
+const AXIAL_PROOF_HALVINGS: usize = 4;
 
 #[derive(Clone, Copy)]
 pub(super) struct Motion {
@@ -1740,36 +1743,58 @@ impl<'a> Checks<'a, '_, '_> {
         if distance >= length - AXIAL_CLEARANCE_RESOLUTION_MM {
             return Ok(far);
         }
-        let trial = ToolPose {
+        let pose = |distance: f64| ToolPose {
             tip: near.tip + axis * distance,
             ..near
         };
         if !prove {
-            return Ok(trial);
+            return Ok(pose(distance));
         }
-        // The assembly lies on the holder side of the plane through its tip
-        // normal to its axis. Once every corner of the original stock bound
-        // is at least the margin behind that plane, the rest of the move is
-        // clear without a sweep.
-        let rest = length - distance;
-        let separated = self.stock_bounds.map_or(rest, |bounds| {
-            corners(bounds)
-                .into_iter()
-                .map(|corner| (corner - trial.tip).dot(near.axis.get()))
-                .fold(f64::NEG_INFINITY, f64::max)
-                + margin
-        });
-        // The plane argument covers a move along the tool axis away from the
-        // tip. Any other move is swept in full.
-        if near.axis.get().dot(axis) < 1.0 - 1e-9 {
-            return self.prove_rapid(trial, far.tip, margin);
+        let along_tool = near.axis.get().dot(axis) >= 1.0 - 1e-9;
+        // Whether the rest of the move from `distance` clears stock by the
+        // margin.
+        let proved = |distance: f64| -> Result<bool, PlanError> {
+            let trial = pose(distance);
+            // The plane argument covers a move along the tool axis away
+            // from the tip. Any other move is swept in full.
+            if !along_tool {
+                return Ok(self.prove_rapid(trial, far.tip, margin)?.tip == trial.tip);
+            }
+            // The assembly lies on the holder side of the plane through its
+            // tip normal to its axis. Once every corner of the original
+            // stock bound is at least the margin behind that plane, the
+            // rest of the move is clear without a sweep.
+            let rest = length - distance;
+            let separated = self.stock_bounds.map_or(rest, |bounds| {
+                corners(bounds)
+                    .into_iter()
+                    .map(|corner| (corner - trial.tip).dot(near.axis.get()))
+                    .fold(f64::NEG_INFINITY, f64::max)
+                    + margin
+            });
+            let swept = separated.min(rest);
+            Ok(swept <= 0.0
+                || self.prove_rapid(trial, trial.tip + axis * swept, margin)?.tip == trial.tip)
+        };
+        if proved(distance)? {
+            return Ok(pose(distance));
         }
-        let swept = separated.min(rest);
-        if swept <= 0.0 {
-            return Ok(trial);
+        // The height read missed what stops the rapid, such as stock that
+        // stands within the margin beside the cutter and not under it.
+        // Look for the lowest height the rapid can come down to.
+        let (mut blocked, mut clear) = (distance, length);
+        for _ in 0..AXIAL_PROOF_HALVINGS {
+            let middle = 0.5 * (blocked + clear);
+            if length - middle <= AXIAL_CLEARANCE_RESOLUTION_MM {
+                break;
+            }
+            if proved(middle)? {
+                clear = middle;
+            } else {
+                blocked = middle;
+            }
         }
-        let proved = self.prove_rapid(trial, trial.tip + axis * swept, margin)?;
-        Ok(if proved.tip == trial.tip { trial } else { far })
+        Ok(if clear < length { pose(clear) } else { far })
     }
 
     /// The trial pose when the rapid from it to `to` clears stock by the
