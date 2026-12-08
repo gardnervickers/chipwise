@@ -19,6 +19,7 @@ axum = { version = "0.8", features = ["multipart"] }
 base64 = "0.22"
 chipwise-cam = { path = "../chipwise-cam" }
 chipwise = { path = "../chipwise", default-features = false }
+chipwise-dexel = { path = "../chipwise-dexel" }
 chipwise-s5-adapter = { path = "../../cam/spikes/s5-front", optional = true }
 chipwise-camcheck = { path = "../chipwise-camcheck" } # WP-07 Lab
 chipwise-contact = { path = "../chipwise-contact" }

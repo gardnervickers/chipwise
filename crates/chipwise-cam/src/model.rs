@@ -351,6 +351,14 @@ pub struct Origin {
     /// Shift of the zero from the point chosen above, along the setup's axes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub offset: Option<[f64; 3]>,
+    /// A picked face or edge whose centre sets X0 and Y0, such as a hole's
+    /// wall or rim. Z0 still comes from `z`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pick: Option<chipwise_ops_rotary::indexed::AxisPick>,
+    /// The picked centre in model coordinates, derived from `pick` each
+    /// plan; kept when the part no longer has the pick.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picked: Option<[f64; 3]>,
 }
 
 impl Origin {
@@ -402,6 +410,61 @@ pub struct Setup {
     /// zero is placed on it; only its position along the line is chosen.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rotary_axis: Option<RotaryLine>,
+    /// Whether the planner adds the operations it recognizes for this
+    /// setup. Off, only the operator's own operations plan.
+    #[serde(skip_serializing_if = "is_true")]
+    pub suggest: bool,
+    /// The clearance (safe) and retract heights this setup's operations
+    /// use unless they set their own.
+    #[serde(skip_serializing_if = "SetupHeights::is_empty")]
+    pub heights: SetupHeights,
+}
+
+/// A setup's default clearance and retract heights: each a reference (stock
+/// top, model top, a picked point or the work zero) plus an offset along
+/// the setup's Z.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SetupHeights {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clearance: Option<crate::spec::heights::Height>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retract: Option<crate::spec::heights::Height>,
+}
+
+impl SetupHeights {
+    pub fn is_empty(&self) -> bool {
+        self.clearance.is_none() && self.retract.is_none()
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        use crate::spec::heights::Reference;
+        for (name, height) in [("clearance", &self.clearance), ("retract", &self.retract)] {
+            let Some(height) = height else {
+                continue;
+            };
+            match height.from {
+                Some(Reference::StockTop | Reference::ModelTop | Reference::Origin) => {}
+                Some(Reference::Selection) if height.point.is_some() => {}
+                _ => {
+                    return Err(format!(
+                        "A setup's {name} height is measured from the stock top, the model \
+                         top, a picked point or the work zero"
+                    ));
+                }
+            }
+            if !height.offset.is_finite() || height.offset.abs() > 1e6 {
+                return Err(format!(
+                    "A setup's {name} height offset must be finite millimetres"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 /// How a setup holds the part: the machine's X and Z axes as directions in
@@ -454,7 +517,11 @@ impl SetupAxes {
     /// model's +X, or for the left and right faces along its +Z and -Z.
     pub fn facing(face: &str) -> Option<Self> {
         let &(_, z) = FACES.iter().find(|(name, _)| *name == face)?;
-        let x = if z[0] == 0. { [1., 0., 0.] } else { [0., 0., -z[0]] };
+        let x = if z[0] == 0. {
+            [1., 0., 0.]
+        } else {
+            [0., 0., -z[0]]
+        };
         Some(Self {
             z: SetupAxis::along(z),
             x: SetupAxis::along(x),
@@ -499,9 +566,11 @@ impl SetupAxes {
         let mut rows = [x, y, z];
         for row in &mut rows {
             let Some(axis) = (0..3).find(|&i| row[i].abs() > 1. - 1e-6) else {
-                return Err("Tilted setups are not supported yet: pick a face or edge that \
+                return Err(
+                    "Tilted setups are not supported yet: pick a face or edge that \
                     runs along the model's X, Y or Z, or tilt the operation instead"
-                    .into());
+                        .into(),
+                );
             };
             *row = std::array::from_fn(|i| if i == axis { row[i].signum() } else { 0. });
         }
@@ -596,6 +665,8 @@ impl Default for Setup {
             vise: None,
             fixture_clearance: None,
             rotary_axis: None,
+            suggest: true,
+            heights: SetupHeights::default(),
         }
     }
 }
@@ -824,6 +895,15 @@ pub struct Job {
     pub fixtures: Fixtures,
     pub tool_library: ToolLibrary,
     pub operations: Vec<Operation>,
+    /// Which of the part's solids is machined, held as stock or used as
+    /// workholding; unpicked slots are generated.
+    #[serde(skip_serializing_if = "crate::bodies::BodySelection::is_empty")]
+    pub bodies: crate::bodies::BodySelection,
+    /// Plan a job with no setups of its own from every part face it cuts,
+    /// with suggested operations, rather than plan nothing. The workbench
+    /// opens a part with no setups and this off (#190 retires it).
+    #[serde(default = "every_face", skip_serializing_if = "is_true")]
+    pub plan_every_face: bool,
     /// Deserialization compatibility for job files that saved an engine choice.
     #[doc(hidden)]
     #[serde(
@@ -866,6 +946,8 @@ impl Default for Job {
             fixtures: Fixtures::default(),
             tool_library: ToolLibrary::default(),
             operations: Vec::new(),
+            bodies: Default::default(),
+            plan_every_face: true,
             legacy_engine: (),
             accepted_problems: Vec::new(),
             coolant: Coolant::default(),
@@ -875,6 +957,10 @@ impl Default for Job {
 }
 
 pub const DEFAULT_FINISH_TOLERANCE_MM: f64 = 0.1;
+
+const fn every_face() -> bool {
+    true
+}
 
 fn ignore_engine<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<(), D::Error> {
     serde::de::IgnoredAny::deserialize(deserializer).map(|_| ())
@@ -951,6 +1037,7 @@ impl Job {
                 .axes
                 .rows()
                 .map_err(|error| format!("setup {}: {error}", setup.id))?;
+            setup.heights.validate()?;
             if !setup.work_offset.is_empty() {
                 setup.offset_number()?;
             }
@@ -1016,7 +1103,10 @@ mod setup_axes_tests {
             [[-1., 0., 0.], [0., -1., 0.], [0., 0., 1.]]
         );
         assert_eq!(rows(top.flipped(1)), rows(top.flipped(0)));
-        assert_eq!(rows(top.flipped(2)), rows(SetupAxes::facing("bottom").unwrap()));
+        assert_eq!(
+            rows(top.flipped(2)),
+            rows(SetupAxes::facing("bottom").unwrap())
+        );
         let quarter = top.turned().unwrap();
         assert_eq!(rows(quarter), [[0., 1., 0.], [-1., 0., 0.], [0., 0., 1.]]);
         let mut turned = top;

@@ -5,9 +5,9 @@ use chipwise_camcore::{
     pattern::{Pass, PassInfo, Pattern, PatternCtx},
     pipeline::PlanError,
 };
+use chipwise_dexel::stock::StockShape;
 use chipwise_gate::{GateRun, Slice};
 use chipwise_geom::{FaceId, Point3, Rigid, Unit3, Vec3, glam::DQuat};
-use chipwise_sim::stock::StockShape;
 use chipwise_toolpath::{Feed, MoveKind, MoveTag, PoseSample, Span};
 use chipwise_tools::ToolKind;
 

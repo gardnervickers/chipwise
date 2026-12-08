@@ -1,13 +1,16 @@
 use std::collections::BTreeMap;
 
+use chipwise_dexel::{
+    part::PartMesh,
+    stock::{PoseMove, Settings, StockShape},
+    tool::{Tool, ToolKind},
+};
 use chipwise_finding::{Body, Class, Frame, Severity, ToolPart, code};
 use chipwise_gcode::contract::Severity as DecoderSeverity;
 use chipwise_kinematics::Pose;
 use chipwise_sim::{
     motion::{MotionFinding, MotionProgram, MoveSource, Timing},
-    part::PartMesh,
-    stock::{PoseMove, Settings, Simulation, StockShape, simulate_poses},
-    tool::{Tool, ToolKind},
+    verdict::{Simulation, simulate_poses},
 };
 
 use super::*;
@@ -304,7 +307,7 @@ fn a_rapid_back_up_a_drilled_hole_is_not_contact() {
     use chipwise_kinematics::{IDENTITY, Xyz};
     use chipwise_sim::{
         motion::{JointMove, MoveKind},
-        stock::simulate,
+        verdict::simulate,
     };
 
     let machine = Xyz::new(IDENTITY).unwrap();

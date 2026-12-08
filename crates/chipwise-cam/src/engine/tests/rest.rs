@@ -18,13 +18,13 @@ use chipwise_camcore::{
     select::{Selection, Target},
 };
 use chipwise_contact::ClearanceScene;
+use chipwise_dexel::stock::StockShape;
 use chipwise_geom::{Aabb3, Bvh, Point3, Rigid, Unit3, glam::DQuat, tolerance::ToleranceBudget};
 use chipwise_ops_surface::{
     pencil::Pencil,
     rest::{FinishPattern, ReferenceTool, RestFinish, RestSettings, RestSource},
     rest_rough::RestRough,
 };
-use chipwise_sim::stock::StockShape;
 use chipwise_stockview::{CommitOptions, DexelSettings, DexelStock, StockBlank, ToolTable};
 use chipwise_toolpath::{Span, Toolpath};
 

@@ -2,13 +2,20 @@
 
 use std::sync::{Arc, atomic::AtomicBool};
 
-use chipwise_dexel::stock::{
-    MachineMoves, MoveClock, MoveRecord, RemovalAuthorization, Settings, Simulation, StockShape,
-    StockSource, StockTransfer, SweepCompiler, SweepSpan, simulate_machine,
+use chipwise_dexel::{
+    part::PartMesh,
+    stock::{
+        MachineMoves, MoveClock, MoveRecord, Settings, StockShape, StockSource, StockTransfer,
+        SweepCompiler, SweepSpan,
+    },
+    tool::Tool,
 };
 use chipwise_kinematics::Kinematics;
 
-use crate::{motion::JointMove, part::PartMesh, tool::Tool};
+use crate::{
+    motion::JointMove,
+    verdict::{RemovalAuthorization, Simulation, simulate_machine},
+};
 
 static NEVER_CANCELED: AtomicBool = AtomicBool::new(false);
 

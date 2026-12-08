@@ -34,6 +34,7 @@ specify-core = { path = "../../cam/vendor/specify-core", default-features = fals
 uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
+chipwise-dexel = { path = "../chipwise-dexel" }
 rayon.workspace = true
 # Adaptive Wavefront, which the application registers for roughing, so
 # whole-job tests plan roughing as the app does.

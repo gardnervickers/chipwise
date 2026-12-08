@@ -5,7 +5,7 @@ use chipwise_geom::{
     Aabb2, Bvh, FaceId, FaceInfo, MeshBuildOptions, Point2, Point3, SurfaceHint, TriMesh, Unit3,
     tolerance::ToleranceBudget,
 };
-use chipwise_stockview::{DexelStock, RestRegion, StockBlank, StockView};
+use chipwise_stockview::{DexelStock, RestRegion, StockBlank, measure};
 use chipwise_toolpath::{Feed, MoveKind, Span};
 use std::f64::consts::FRAC_PI_2;
 use support::*;
@@ -163,7 +163,7 @@ fn rounded_pocket_retains_corner_and_raised_floor_section_then_finishes() {
     let stock = sweep_boxes(&stock, &upper, 3.5, "rough pocket skip SW");
     let stock = sweep_boxes(&stock, &lower, FLOOR, "floor rough leave island");
     let tolerance = 0.04;
-    let regions = stock.rest_regions(&part, tolerance).unwrap();
+    let regions = measure::rest_regions(&stock, &part, tolerance).unwrap();
     assert_eq!(regions.len(), 2, "{regions:?}");
     let [corner, raised] = [&regions[0], &regions[1]];
     assert!(corner.bounds.max.x < 6.6 && corner.bounds.max.y < 6.6);
@@ -209,7 +209,11 @@ fn rounded_pocket_retains_corner_and_raised_floor_section_then_finishes() {
     check(raised.volume_mm3, oracle[1], 0.25);
     check(corner.max_thickness_mm, corner_depth, 2.0 * h);
     let complete = sweep_boxes(&stock, &[CORE], FLOOR, "finish pocket and walls");
-    assert!(complete.rest_regions(&part, tolerance).unwrap().is_empty());
+    assert!(
+        measure::rest_regions(&complete, &part, tolerance)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 fn mold_rough(part: &TriMesh, h: f64, stepdown: f64) -> Vec<RestRegion> {
@@ -288,7 +292,7 @@ fn mold_rough(part: &TriMesh, h: f64, stepdown: f64) -> Vec<RestRegion> {
         &table(&[("endmill", mill)]),
     );
     assert!(rough.last_commit().unwrap().removed_mm3 > 20_000.0);
-    rough.rest_regions(part, 0.15).unwrap()
+    measure::rest_regions(&rough, part, 0.15).unwrap()
 }
 
 #[test]

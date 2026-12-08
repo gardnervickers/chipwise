@@ -1,7 +1,7 @@
 use std::{collections::BTreeSet, time::Duration};
 
 use chipwise_cam::{Operation, Planner, analyse_step, engine::NextRegistry, spec::targets};
-use chipwise_sim::stock::RegionKind;
+use chipwise_sim::verdict::RegionKind;
 use serde_json::{Value, json};
 
 use super::{

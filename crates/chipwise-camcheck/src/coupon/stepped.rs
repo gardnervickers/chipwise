@@ -1,7 +1,7 @@
 //! Square stepped block with two finishing flats off the same depth grid.
 
+use chipwise_dexel::stock::StockShape;
 use chipwise_geom::{FaceId, Point3, Unit3, tolerance::ToleranceUse};
-use chipwise_sim::stock::StockShape;
 use chipwise_toolpath::{
     Clearance, Feed, MoveKind, OpId, RepositionReason, Span, ToolId, Toolpath,
 };

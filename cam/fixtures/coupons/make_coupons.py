@@ -21,6 +21,11 @@ underside-pocket.step - pocket.step upside down: a 40 x 30 x 10 plate with the
 slots.step      - 40 x 40 x 16 plate with two slots: one 12 mm wide and 11 mm deep,
                   open at one edge and ending square 28 mm in; one closed,
                   6 mm wide, 24 mm long and 4 mm deep with round ends.
+bodies.step     - three solids in one part: drilled-plate.step's plate, a
+                  44 x 34 x 12 stock block around it (z -1..11) and a
+                  60 x 20 x 5 fixture plate under it (z -6..-1).
+blind-hole-moved.step - blind-hole.step with its hole 6 mm along +X, for
+                  re-importing a changed model.
 
 Add a coupon at the end of COUPONS when a test needs a feature these and the
 cube in ../step-units lack, and commit the STEP file it writes. The STEP
@@ -44,7 +49,9 @@ from OCC.Core.gp import gp_Ax2, gp_Dir, gp_Pnt
 from OCC.Core.IFSelect import IFSelect_RetDone
 from OCC.Core.Interface import Interface_Static
 from OCC.Core.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
+from OCC.Core.BRep import BRep_Builder
 from OCC.Core.STEPControl import STEPControl_AsIs, STEPControl_Writer
+from OCC.Core.TopoDS import TopoDS_Compound
 
 
 def box(cx, cy, z0, lx, ly, h):
@@ -136,16 +143,32 @@ def slots():
     return cut(part, obround)
 
 
+def blind_hole_moved():
+    return cut(box(0, 0, 0, 40, 30, 12), cylinder(6, 0, 4, 2.5, 9))
+
+
+def bodies():
+    compound = TopoDS_Compound()
+    builder = BRep_Builder()
+    builder.MakeCompound(compound)
+    for solid in (drilled_plate(), box(0, 0, -1, 44, 34, 12), box(0, 0, -6, 60, 20, 5)):
+        builder.Add(compound, solid)
+    return compound
+
+
 COUPONS = {"pocket": pocket, "holes": holes, "dome": dome, "flip": flip, "profile": profile,
            "tall-block": tall_block, "drilled-plate": drilled_plate, "bores": bores,
            "blind-hole": blind_hole, "underside-pocket": underside_pocket,
-           "slots": slots}
+           "slots": slots, "bodies": bodies, "blind-hole-moved": blind_hole_moved}
 
 
 def write(shape, path, name):
     Interface_Static.SetCVal("write.step.schema", "AP214")
     Interface_Static.SetCVal("write.step.unit", "MM")
     writer = STEPControl_Writer()
+    # A compound of solids is written as one product holding every solid,
+    # not an assembly of one product per solid.
+    Interface_Static.SetIVal("write.step.assembly", 0)
     writer.Transfer(shape, STEPControl_AsIs)
     if writer.Write(path) != IFSelect_RetDone:
         raise SystemExit(f"could not write {path}")

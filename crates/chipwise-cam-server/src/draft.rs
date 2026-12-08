@@ -7,6 +7,7 @@ use std::{
 
 mod bulk_feeds;
 mod compat;
+mod setups;
 #[cfg(test)]
 mod tests;
 mod tool_library;
@@ -39,6 +40,11 @@ pub struct Draft {
     deleted: BTreeSet<String>,
     #[serde(default)]
     pub accepted: BTreeSet<String>,
+    /// Plan the part from every face it cuts while the job has no setups,
+    /// with suggested operations. A part opened in the workbench starts
+    /// with no setups and this off unless the operator asks for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub every_face: bool,
     /// Checked stock decisions for each setup. New region keys have a `region:`
     /// prefix. Older files may have setup-wide keys here or in `accepted`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -148,6 +154,7 @@ impl Draft {
             setup_settings: BTreeMap::new(),
             deleted: BTreeSet::new(),
             accepted: BTreeSet::new(),
+            every_face: true,
             stock_reviews: BTreeMap::new(),
             plastic_finish_edited: false,
             unloaded: BTreeSet::new(),
@@ -172,17 +179,22 @@ impl Draft {
 
     pub fn prepare(&self, part: &Part) -> Result<Job, String> {
         let mut job = self.engine.clone();
+        job.plan_every_face = self.every_face;
         let settings = &self.settings;
         validate_settings(settings)?;
         if let Some(tolerance) = settings["simulation"]["tolerance"].as_f64() {
             job.finish_tolerance_mm = tolerance;
         }
         job.material = string(&settings["material"], "material")?.into();
-        job.machine = cutting::machine_profile(string(
-            &settings["machine"]["profileId"],
-            "machine.profileId",
-        )?)?
-        .name;
+        // A part opened empty has no machine until one is picked, and plans
+        // no setup without one.
+        job.machine = match &settings["machine"]["profileId"] {
+            Value::Null if job.setups.is_empty() => job.machine,
+            Value::Null => {
+                return Err("Pick a machine for this job before planning its setups".into());
+            }
+            profile => cutting::machine_profile(string(profile, "machine.profileId")?)?.name,
+        };
         job.postprocessor = string(&settings["post"], "post")?.into();
         crate::output::lookup(&job.postprocessor)?;
         job.coolant = if settings["coolant"].is_null() {
@@ -466,7 +478,9 @@ impl Draft {
             }
         }
         self.unloaded = unloaded;
-        self.settings["machine"]["profileId"] = json!(engine.machine);
+        if !self.settings["machine"]["profileId"].is_null() {
+            self.settings["machine"]["profileId"] = json!(engine.machine);
+        }
         self.settings["prefs"]["keepOperationOrder"] = json!(engine.prefs.keep_operation_order);
         self.engine = engine;
         self.stamp_authoring();
@@ -857,11 +871,32 @@ impl Draft {
                 json!({})
             }
             "suggest" => self.suggest(body)?,
-            "setup" => {
-                let side = string(&body["side"], "side")?;
-                let fixture = optional_text(body, "fixture")?;
-                let setup_id = self.add_setup(side, fixture)?;
-                json!({"setupId":setup_id})
+            "bodies" => {
+                // Each slot sent is replaced; null leaves it to be generated.
+                let mut selection =
+                    serde_json::to_value(self.engine.bodies).map_err(|error| error.to_string())?;
+                for (key, value) in object(body, "bodies")? {
+                    selection[key.as_str()] = value.clone();
+                }
+                let selection: chipwise_cam::bodies::BodySelection =
+                    serde_json::from_value(selection)
+                        .map_err(|error| format!("bodies: {error}"))?;
+                chipwise_cam::bodies::machined(part, selection)?;
+                self.engine.bodies = selection;
+                json!({"bodies": selection})
+            }
+            "setup" => self.create_setup(body, part)?,
+            "setupEdit" => self.edit_setup(op_id.ok_or("missing setup ID")?, body, part)?,
+            "setupDelete" => self.delete_setup(op_id.ok_or("missing setup ID")?, body)?,
+            "autoToolpaths" => {
+                let id = op_id.ok_or("missing setup ID")?;
+                let mut request = body.clone();
+                request["setup"] = json!(id);
+                let result = self.suggest(&request)?;
+                if let Some(setup) = self.engine.setups.iter_mut().find(|setup| setup.id == id) {
+                    setup.suggest = true;
+                }
+                result
             }
             "setupSettings" => {
                 let id = op_id.ok_or("missing setup ID")?;
@@ -894,7 +929,13 @@ impl Draft {
         let axes = chipwise_cam::SetupAxes::facing(face).ok_or("unknown setup side")?;
         let fixture = fixture.map(setup_fixture).transpose()?;
         let id = (1..)
-            .map(|n| if n == 1 { face.to_owned() } else { format!("{face}-{n}") })
+            .map(|n| {
+                if n == 1 {
+                    face.to_owned()
+                } else {
+                    format!("{face}-{n}")
+                }
+            })
             .find(|id| !self.engine.setups.iter().any(|setup| setup.id == *id))
             .expect("an unused setup ID");
         self.engine.setups.push(Setup {
@@ -902,6 +943,8 @@ impl Draft {
             axes,
             fixture,
             secondary_roughing: face == "bottom",
+            // A part opened empty offers toolpaths only when asked.
+            suggest: self.every_face,
             ..Setup::default()
         });
         Ok(id)

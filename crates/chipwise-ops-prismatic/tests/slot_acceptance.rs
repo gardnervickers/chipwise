@@ -15,10 +15,10 @@ use chipwise_camcore::{
     pipeline::{self, CollisionResponse, MoveFeeds, OpInput, PlanEnv, PlanOptions, Projection},
 };
 use chipwise_contact::{ClearanceScene, ObstacleKind};
+use chipwise_dexel::stock::{Settings, StockShape};
 use chipwise_geom::{Aabb3, Point2, Point3, Rigid, Unit3, glam::DQuat, tolerance::ToleranceBudget};
 use chipwise_kinematics::{Setup, profiles};
 use chipwise_ops_prismatic::slot::{Slot, SlotEnd, SlotOptions, Slotting};
-use chipwise_sim::stock::{Settings, StockShape};
 use chipwise_stockview::{CommitOptions, DexelStock, StockBlank, ToolTable};
 use chipwise_toolpath::{Feed, MachineEvent, MoveKind, Span, SpindleDirection};
 

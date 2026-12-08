@@ -2,8 +2,9 @@
 
 use std::{collections::BTreeMap, sync::Arc};
 
+use chipwise_dexel::stock::StockTransfer;
 use chipwise_finding::Finding;
-use chipwise_sim::{motion::MotionProgram, stock::StockTransfer};
+use chipwise_sim::motion::MotionProgram;
 
 use crate::{
     CancellationToken, Document, Engine, Error, Plan, Rev,
@@ -48,7 +49,7 @@ impl Simulation {
     }
 
     /// The stock as the program leaves it, in the setup work frame.
-    pub fn stock(&self) -> &chipwise_sim::stock::Simulation {
+    pub fn stock(&self) -> &chipwise_sim::verdict::Simulation {
         &self.replay.stock
     }
 

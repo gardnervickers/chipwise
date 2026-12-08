@@ -4,10 +4,11 @@ use chipwise_gcode::contract::MachineConfig;
 use chipwise_kinematics::{IDENTITY, Xyz};
 
 use super::*;
+use chipwise_dexel::tool::{Component, HolderSegment, ToolKind};
+
 use crate::{
     motion::{MoveKind, MoveSemantic, MoveSource, decode},
-    stock::RegionKind,
-    tool::{Component, HolderSegment, ToolKind},
+    verdict::RegionKind,
 };
 
 /// The playback volume's class code for stock a non-cutting move reached.

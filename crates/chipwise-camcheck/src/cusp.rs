@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use chipwise_geom::{
     Bvh, FaceId, Part, Point2, Point3, PointIn, Rigid, Unit3, UnitIn, Vec3, sample_surface,
 };
-use chipwise_sim::stock::Simulation;
+use chipwise_sim::verdict::Simulation;
 use chipwise_toolpath::{MoveKind, Span};
 use serde::{Deserialize, Serialize};
 
@@ -739,7 +739,8 @@ mod tests {
 
     #[test]
     fn blade_profile_requires_stock_behind_the_root_edge() -> Result<(), Error> {
-        use chipwise_sim::stock::{Settings, simulate_poses};
+        use chipwise_dexel::stock::Settings;
+        use chipwise_sim::verdict::simulate_poses;
 
         let case = crate::cases()
             .into_iter()

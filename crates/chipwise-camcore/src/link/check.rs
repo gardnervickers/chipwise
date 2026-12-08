@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     sync::{
         Mutex,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
 };
 
@@ -12,7 +12,7 @@ use chipwise_contact::{
 };
 use chipwise_cutter::{BoundingCylinder, CutterShape, SegmentRole};
 use chipwise_geom::{Aabb3, Curve3, Point3, Unit3, Vec3, tolerance::ToleranceStage};
-use chipwise_stockview::{LocalStockClearance, StockScenes, StockView, swept_stock_clear};
+use chipwise_stockview::{LocalStockClearance, Region, StockScenes, StockView, swept_stock_clear};
 use chipwise_toolpath::{CompensationSide, CubicSpline, Feed, MoveKind, PoseSample};
 use rayon::prelude::*;
 
@@ -38,6 +38,9 @@ const AXIAL_PROBE_STEP_MM: f64 = 0.5;
 const AXIAL_PROBE_STEPS: f64 = 64.0;
 /// Fed distance kept above the probed stock, beyond the rapid margin.
 const AXIAL_PROBE_GAP_MM: f64 = 0.5;
+/// Depth an entry may sit in the part beyond what the first pose of its
+/// cut does, in mm. It is also the finest the entry's gouge sweep resolves.
+const ENTRY_GOUGE_MM: f64 = 0.02;
 
 #[derive(Clone, Copy)]
 pub(super) struct Motion {
@@ -314,6 +317,12 @@ pub(super) struct Checks<'a, 'job, 'env> {
     pub(super) finish_stock: Option<&'a super::finish_stock::Check<'a, 'job, 'env>>,
     pub(super) count: &'a AtomicUsize,
     pub(super) radius: f64,
+    /// Depth in mm an entry may sit in the part while one is being checked,
+    /// as the bits of an `f64`. Not a number outside an entry check.
+    pub(super) entry_gouge: AtomicU64,
+    /// Set when the part stopped a move only because an entry is held to
+    /// less than the cut's tolerance.
+    pub(super) entry_held: std::sync::atomic::AtomicBool,
 }
 
 impl<'a> Checks<'a, '_, '_> {
@@ -371,16 +380,62 @@ impl<'a> Checks<'a, '_, '_> {
         self.fixed_scene_blocked_with_margin(path, 0.0)
     }
 
+    /// Check `entry` moves with the cutter held out of the part. A cut may
+    /// sit in the part by the operation's whole tolerance, which for a
+    /// coarse finish is a tenth of a millimetre. An entry has no reason to
+    /// touch the part: it ends on the first pose of its cut, so it may sit
+    /// as deep as that pose does and no deeper than the sweep can resolve.
+    pub(super) fn entering<T>(&self, cut_start: ToolPose, entry: impl FnOnce() -> T) -> T {
+        let total = self.env.tolerance.total();
+        let depth = self
+            .fixed
+            .pose_report(cut_start.tip, cut_start.axis)
+            .map_or(f64::NAN, |report| {
+                (report.gouge.depth.max(0.0) + ENTRY_GOUGE_MM).min(total)
+            });
+        self.entry_gouge.store(depth.to_bits(), Ordering::Relaxed);
+        let result = entry();
+        self.entry_gouge
+            .store(f64::NAN.to_bits(), Ordering::Relaxed);
+        result
+    }
+
+    /// Whether entry `moves` onto `cut_start` are clear: `Some(true)` with
+    /// the cutter held out of the part as [Self::entering] holds it,
+    /// `Some(false)` only when given the cut's own tolerance in the part,
+    /// and `None` when blocked either way. An entry of the second kind is
+    /// for a cut that has no entry of the first: one run on off the end of
+    /// a ruled flank can sit deeper in a twisted blade than the cut does.
+    pub(super) fn entry_fit(
+        &self,
+        cut_start: ToolPose,
+        moves: &[Motion],
+    ) -> Result<Option<bool>, PlanError> {
+        self.entry_held.store(false, Ordering::Relaxed);
+        if self.entering(cut_start, || self.path(moves, true, 0.0))? {
+            return Ok(Some(true));
+        }
+        let held = self.entry_held.swap(false, Ordering::Relaxed);
+        Ok((held && self.path(moves, true, 0.0)?).then_some(false))
+    }
+
+    /// Depth a move may sit in the part: the cut tolerance, or less while
+    /// an entry is being checked.
+    fn gouge_credit(&self) -> f64 {
+        let total = self.env.tolerance.total();
+        let entry = f64::from_bits(self.entry_gouge.load(Ordering::Relaxed));
+        if entry.is_nan() { total } else { entry }
+    }
+
     fn fixed_scene_blocked_with_margin(
         &self,
         path: &dyn PoseCurve,
         margin: f64,
     ) -> Result<Option<Point3>, PlanError> {
-        if margin == 0.0
-            && self
-                .fixed
-                .sweep_bounds_clear(path, self.env.tolerance.total())
-        {
+        // The gouge sweep allows a penetration of its tolerance and resolves
+        // no finer than that, so the credit is also its resolution.
+        let credit = self.gouge_credit();
+        if margin == 0.0 && self.fixed.sweep_bounds_clear(path, credit) {
             stats::record(|work| work.bounded_path_checks += 1);
             return Ok(None);
         }
@@ -400,19 +455,19 @@ impl<'a> Checks<'a, '_, '_> {
         // the tilted assembly query at all of the gouge subdivision points.
         self.count.fetch_add(1, Ordering::Relaxed);
         let gouge = SweepOptions {
-            tolerance: self.env.tolerance.total(),
+            tolerance: credit,
             // Gouge verification credits the allowed cut penetration. A
             // non-cutting rapid must keep its full gap after that debit.
-            required_margin: if margin > 0.0 {
-                margin + self.env.tolerance.total()
-            } else {
-                0.0
-            },
+            required_margin: if margin > 0.0 { margin + credit } else { 0.0 },
             ..clearance
         };
         let report = self.fixed.swept_gouge(path, gouge).map_err(map)?;
         stats::sweep_evaluations(report.evaluations);
-        Ok(blocked_at(path, report.status))
+        let blocked = blocked_at(path, report.status);
+        if blocked.is_some() && credit < self.env.tolerance.total() {
+            self.entry_held.store(true, Ordering::Relaxed);
+        }
+        Ok(blocked)
     }
 
     fn avoid_blocked_at(
@@ -2183,7 +2238,7 @@ impl<'a> Checks<'a, '_, '_> {
             return Ok(stock.excludes_box(parked));
         }
         if let Some(stock) = self.local_sweep_stock() {
-            return Ok(stock.excludes_clearance_box(parked));
+            return Ok(stock.probe(&Region::Box(parked), 0.0).is_clear());
         }
         let fallback = self.fallback_stock(pose.tip)?;
         let Some(stock) = self.stock.or(fallback) else {

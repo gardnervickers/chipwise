@@ -30,7 +30,7 @@ use std::{
     borrow::Cow,
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -178,6 +178,8 @@ pub enum EntrySelection {
     },
     /// A checked ramp within the surviving part of a fixture-clipped pass.
     FixtureRamp,
+    /// A fed drop beside stock that only the cutter's rim touches.
+    DropBesideStock,
 }
 
 /// Accepted choices in execution order, attributed to the original piece.
@@ -618,6 +620,8 @@ impl<'a> StandardLinker<'a> {
                     live: live.as_ref(),
                     finish_stock,
                     count: &count,
+                    entry_gouge: AtomicU64::new(f64::NAN.to_bits()),
+                    entry_held: std::sync::atomic::AtomicBool::new(false),
                     radius,
                 };
                 if let Some(view) = probe_stock {

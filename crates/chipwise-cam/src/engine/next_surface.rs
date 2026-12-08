@@ -312,6 +312,9 @@ impl NextPlanner for FinishingPlanner {
                 ordering: link_order(operation, OrderingMode::ShortestLink, OrderingMode::AsGiven),
                 stock_linking: StockLinking::Incoming,
                 local_stock_clearance: true,
+                // Beside a wall that still carries its allowance, drop
+                // straight onto the start of a row.
+                drop_beside_stock_rim: 1.0,
                 full_retract_between_pieces: direction != CuttingDirection::Zigzag,
                 // Rows that cut both ways step across to the next row on
                 // the surface. Twice the row spacing covers neighbours
@@ -363,7 +366,8 @@ impl NextPlanner for FinishingPlanner {
                 // as Fusion orders contours by area (#183).
                 ordering: link_order(operation, OrderingMode::ByRegion, OrderingMode::ByDepth),
                 stock_linking: StockLinking::Incoming,
-                local_stock_clearance: true,
+                        local_stock_clearance: true,
+                        drop_beside_stock_rim: 1.0,
                 // A level steps down the wall to the next one, and
                 // a flat's row steps across to the next, where the
                 // two are within twice their spacing.

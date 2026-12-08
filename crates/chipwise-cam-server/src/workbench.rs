@@ -86,6 +86,9 @@ const BATCH_ACTIONS: &[&str] = &[
     "reorder",
     "setup",
     "setupSettings",
+    "setupEdit",
+    "setupDelete",
+    "bodies",
 ];
 
 fn batch_commands(body: &Value) -> Result<&Vec<Value>, String> {

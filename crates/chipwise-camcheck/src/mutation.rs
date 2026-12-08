@@ -300,7 +300,7 @@ pub fn remove_feed(case: &mut Case, op_id: &str, span: usize, item: usize) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chipwise_sim::stock::StockShape;
+    use chipwise_dexel::stock::StockShape;
 
     #[test]
     fn window_rejects_absent_sources_and_wrong_coordinates() {

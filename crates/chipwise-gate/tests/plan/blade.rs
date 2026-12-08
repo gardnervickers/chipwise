@@ -15,13 +15,13 @@ use chipwise_camcore::{
     pipeline::{CollisionResponse, OpInput, PlanEnv, PlanError, resolve},
 };
 use chipwise_contact::{ClearanceScene, ObstacleKind};
+use chipwise_dexel::stock::StockShape;
 use chipwise_gate::{GateRun, Slice, Stage};
 use chipwise_geom::{
     Aabb3, Bvh, GeomError, Point2, Point3, Polyline2, Polyline3, Unit3, Vec2,
     tolerance::ToleranceBudget,
 };
 use chipwise_kinematics::{Setup, profiles};
-use chipwise_sim::stock::StockShape;
 use chipwise_stockview::{AnalyticStock, StockBlank};
 
 use super::operation;

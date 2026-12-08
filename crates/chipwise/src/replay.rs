@@ -19,17 +19,17 @@ use chipwise_cam::{
     engine::environment::ProgramGeometry,
 };
 use chipwise_contact::clearance::{BodyAssembly, ClearanceScene, ObstacleKind, SweepOptions};
+use chipwise_dexel::{
+    stock::{Settings, StockShape, StockTransfer},
+    tool::Tool,
+};
 use chipwise_finding::{Class, Finding, Severity, code};
 use chipwise_kinematics::{Kinematics, LoweringError, MachineBodyChecker, Pose, Setup};
 use chipwise_sim::{
     lowered,
     motion::{MotionProgram, MoveKind, MoveSource, OperationLines, Timing, decode_with_tools},
     playback,
-    stock::{
-        RemovalAuthorization, Settings, Simulation, StockShape, StockTransfer,
-        simulate_with_transfer_and_removal_until,
-    },
-    tool::Tool,
+    verdict::{RemovalAuthorization, Simulation, simulate_with_transfer_and_removal_until},
 };
 use chipwise_verify::{Context, clearance, motion_findings, stock_findings};
 
@@ -564,6 +564,61 @@ pub fn fixture_findings(
     Ok(findings)
 }
 
+/// Check every tool's motion against the finished part with the exact
+/// contact sweep, which does not depend on the stock's ray spacing (#138).
+/// Operations the planner authorized to cut into the part stay with the
+/// stock replay. A move the sweep cannot certify is an inconclusive finding.
+#[allow(clippy::too_many_arguments)]
+fn part_findings(
+    part: &chipwise_geom::TriMesh,
+    program: Option<&chipwise_cam::SetupProgram>,
+    lowered: &LoweredSetup,
+    machine: &dyn Kinematics,
+    motion: &MotionProgram,
+    frame: &Frame,
+    context: &Context<'_>,
+    canceled: &AtomicBool,
+) -> Result<Vec<Finding>, String> {
+    let superseded = || "Simulation revision was superseded".to_owned();
+    let to_part = |pose: Pose| Pose {
+        tip: frame.model(pose.tip),
+        axis: frame.model_direction(pose.axis),
+    };
+    let mut scene = ClearanceScene::new();
+    scene
+        .add_part("finished part", part, 0.0, 0.0)
+        .map_err(|error| error.to_string())?;
+    let mut findings = Vec::new();
+    for (tool, assembly) in tool_assemblies(lowered, motion).into_iter().enumerate() {
+        let Some(assembly) = assembly else {
+            continue;
+        };
+        if canceled.load(Ordering::Relaxed) {
+            return Err(superseded());
+        }
+        let chords = clearance::chords(machine, &motion.moves, tool, CLEARANCE_CHORD_MM, &to_part)?;
+        // An operation the planner authorized to cut into the part (a drill,
+        // a thread mill, an engraving) is swept like any other; a gouge
+        // whose deepest point lies inside its authorized removal is that
+        // cut, not a gouge. The stock replay checks those cuts voxel by
+        // voxel as well. (Sweeping against the removal volumes in the scene
+        // takes minutes, #198.)
+        let removal = |op: Option<usize>| {
+            op.and_then(|index| context.ops.get(index))
+                .zip(program)
+                .and_then(|(id, program)| program.authorized_removal.get(id))
+        };
+        let mut gouges = clearance::sweep_part(&scene, assembly, &chords, context.tolerance)
+            .map_err(|error| error.to_string())?;
+        gouges.retain(|gouge| {
+            removal(chords[gouge.chord].op)
+                .is_none_or(|volumes| volumes.deviation_distance(gouge.point) > context.tolerance)
+        });
+        findings.extend(clearance::gouge_findings(&chords, &gouges, context));
+    }
+    Ok(findings)
+}
+
 /// The assembly behind each replay tool index.
 fn tool_assemblies<'a>(
     lowered: &'a LoweredSetup,
@@ -603,19 +658,29 @@ pub fn clearance_findings(
     let tip_to_part = |tip: [f64; 3]| frame.model(tip);
     let assemblies = tool_assemblies(lowered, motion);
     let mut findings = fixture_findings(lowered, machine, motion, frame, context, canceled)?;
+    let geometry = ProgramGeometry::new(part, &planned.job)?;
+    let program = planned
+        .programs
+        .iter()
+        .find(|program| Some(program.setup.as_str()) == context.setup);
+    findings.extend(part_findings(
+        &geometry.part,
+        program,
+        lowered,
+        machine,
+        motion,
+        frame,
+        context,
+        canceled,
+    )?);
     let model = &lowered.lowering.machine;
     if !model.bodies().is_empty() {
-        let geometry = ProgramGeometry::new(part, &planned.job)?;
         let meshes: Vec<_> = lowered
             .fixtures
             .iter()
             .map(|fixture| fixture.as_mesh())
             .collect();
-        let entry = planned
-            .programs
-            .iter()
-            .find(|program| Some(program.setup.as_str()) == context.setup)
-            .and_then(|program| program.entry_stock.as_ref());
+        let entry = program.and_then(|program| program.entry_stock.as_ref());
         let scene = chain::machine_scene(&geometry.part, &meshes, &geometry.stock, entry)?;
         let backend = scene.backend();
         let checker = MachineBodyChecker::with_backend(model, lowered.lowering.setup(), backend)

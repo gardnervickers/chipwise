@@ -4,10 +4,10 @@ use std::collections::BTreeMap;
 
 use chipwise_camcore::axis::{CurvatureMatched, LeadLean};
 use chipwise_cutter::Cutter;
+use chipwise_dexel::stock::StockShape;
 use chipwise_geom::{
     FaceId, Point3, PointIn, SurfaceCurvature, SurfaceHint, Unit3, UnitIn, Vec3, VecIn,
 };
-use chipwise_sim::stock::StockShape;
 use chipwise_toolpath::{
     Contact, Feed, InterpRule, MoveKind, MoveTag, OpId, PoseSample, Span, ToolId, Toolpath,
 };

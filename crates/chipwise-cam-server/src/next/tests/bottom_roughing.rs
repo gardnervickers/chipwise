@@ -8,11 +8,12 @@ use chipwise_camcheck::{
     Case, Fixture, Operation, ToolDefinition,
     posted::{PostedCase, PostedReplay},
 };
-use chipwise_sim::{
+use chipwise_dexel::{
     part::PartMesh,
-    stock::{RegionKind, Settings, StockShape, StockTransfer, simulate_poses_with_transfer},
+    stock::{Settings, StockShape, StockTransfer},
     tool::Component,
 };
+use chipwise_sim::verdict::{RegionKind, simulate_poses_with_transfer};
 use serde_json::{Value, json};
 
 use crate::{geometry, output, presentation::DiagnosticLabels, program::LoweredSetup};

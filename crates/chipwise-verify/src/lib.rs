@@ -19,14 +19,14 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+use chipwise_dexel::{stock::Collision, tool::Component};
 use chipwise_finding::{
     At, Body, Bounds, Class, Code, Finding, Frame, Severity, Span, ToolPart, code,
 };
 use chipwise_gcode::contract::Severity as DecoderSeverity;
 use chipwise_sim::{
     motion::{MotionFinding, MotionProgram, MoveSource},
-    stock::{Collision, Region, RegionKind, Simulation},
-    tool::Component,
+    verdict::{Region, RegionKind, Simulation},
 };
 
 pub mod clearance;

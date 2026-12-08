@@ -787,3 +787,335 @@ async fn accepting_the_suggested_zero_sets_each_setup_zero() {
     }
     assert_eq!(snapshot["setups"][0]["zero"]["chosen"], true);
 }
+
+/// Setups are added, turned, flipped, previewed and deleted by ID. A
+/// preview changes nothing; a tilted frame is refused.
+#[tokio::test]
+async fn setups_are_turned_previewed_and_deleted_by_id() {
+    let job = Job::cube().await;
+    let planned = job.plan(1).await;
+    let face = |job: &Value, id: &str| {
+        job["setups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|setup| setup["id"] == id)
+            .map(|setup| {
+                (
+                    setup["side"].clone(),
+                    setup["axes"]["x"]["direction"].clone(),
+                )
+            })
+    };
+    assert_eq!(face(&planned, "top").unwrap().0, "top");
+
+    // A preview of the top turned over: Z points down the model, nothing is saved.
+    let preview = json_request(
+        "POST",
+        &job.path("/setups/top/preview"),
+        json!({"flip":"z"}),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(preview["faceUp"], "bottom");
+    assert_eq!(preview["compass"]["z"], json!([0.0, 0.0, -1.0]));
+    assert_eq!(preview["snaps"]["stock"].as_array().unwrap().len(), 27);
+    assert_eq!(preview["rev"], rev(&planned));
+    assert_eq!(face(&get(&job.path("")).await, "top").unwrap().0, "top");
+
+    // A second setup the same way up, turned a quarter turn.
+    let added = job
+        .edit(
+            "POST",
+            "/setups",
+            json!({"faceUp":"top","turn":1}),
+            rev(&planned),
+        )
+        .await;
+    assert_eq!(added["setup"]["id"], "top-2");
+    let planned = job.plan(rev(&added)).await;
+    assert_eq!(
+        face(&planned, "top-2").unwrap(),
+        (json!("top"), json!([0.0, 1.0, 0.0]))
+    );
+    // Its tool comes from the model's +X instead.
+    let edited = job
+        .edit(
+            "PATCH",
+            "/setups/top-2",
+            json!({"z":{"direction":[1, 0, 0]}}),
+            rev(&planned),
+        )
+        .await;
+    let planned = job.plan(rev(&edited)).await;
+    assert_eq!(face(&planned, "top-2").unwrap().0, "right");
+    let tilted = json_request(
+        "PATCH",
+        &job.path("/setups/top-2"),
+        json!({"z":{"direction":[0, 1, 1]}}),
+        Some(rev(&planned)),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    assert!(tilted.to_string().contains("Tilted setups"), "{tilted}");
+
+    let deleted = job
+        .edit(
+            "DELETE",
+            "/setups/top-2",
+            json!({"withOps":true}),
+            rev(&planned),
+        )
+        .await;
+    let planned = job.plan(rev(&deleted)).await;
+    assert!(face(&planned, "top-2").is_none());
+}
+
+/// A part opens as an empty job: no setups and no toolpaths. A setup adds
+/// none either until its toolpaths are asked for.
+#[tokio::test]
+async fn an_opened_part_is_an_empty_job_until_toolpaths_are_asked_for() {
+    let job = Job::upload_empty("test-cube.step", CUBE).await;
+    let opened = job.plan(1).await;
+    assert_eq!(opened["setups"], json!([]), "{opened}");
+    // No machine is picked yet; a setup cannot plan without one.
+    assert!(
+        opened["settings"]["machine"]["profileId"].is_null(),
+        "{}",
+        opened["settings"]
+    );
+    let added = json_request(
+        "POST",
+        &job.path("/setups"),
+        json!({}),
+        Some(1),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    assert!(added.to_string().contains("Pick a machine"), "{added}");
+    let picked = job
+        .edit(
+            "PATCH",
+            "/settings",
+            json!({"machine":{"profileId":"generic-mill"}}),
+            1,
+        )
+        .await;
+    let picked = job.plan(rev(&picked)).await;
+    let added = job.edit("POST", "/setups", json!({}), rev(&picked)).await;
+    assert_eq!(added["setup"]["id"], "top");
+    let planned = job.plan(rev(&added)).await;
+    let count = |job: &Value| ops(job).filter(|op| op["enabled"] == true).count();
+    assert_eq!(count(&planned), 0, "{}", planned["setups"]);
+    let asked = job
+        .edit(
+            "POST",
+            "/setups/top/auto-toolpaths",
+            json!({}),
+            rev(&planned),
+        )
+        .await;
+    let planned = job.plan(rev(&asked)).await;
+    assert!(count(&planned) > 0, "{}", planned["setups"]);
+}
+
+/// A setup's heights are set, partly changed and cleared through the setup
+/// API; a reference a setup cannot measure from is refused.
+#[tokio::test]
+async fn setup_heights_are_set_and_cleared() {
+    let job = Job::cube().await;
+    let planned = job.plan(1).await;
+    let edited = job
+        .edit(
+            "PATCH",
+            "/setups/top",
+            json!({"heights":{"clearance":{"from":"stockTop","offset":15},
+                "retract":{"from":"modelTop","offset":5}}}),
+            rev(&planned),
+        )
+        .await;
+    let file = get(&job.path("/file")).await;
+    let saved = |file: &Value| file["engine"]["setups"][0]["heights"].clone();
+    assert_eq!(saved(&file)["retract"]["offset"], 5.0, "{}", saved(&file));
+    let edited = job
+        .edit(
+            "PATCH",
+            "/setups/top",
+            json!({"heights":{"retract":null}}),
+            rev(&edited),
+        )
+        .await;
+    let file = get(&job.path("/file")).await;
+    assert_eq!(saved(&file)["clearance"]["offset"], 15.0);
+    assert!(saved(&file)["retract"].is_null());
+    let refused = json_request(
+        "PATCH",
+        &job.path("/setups/top"),
+        json!({"heights":{"retract":{"from":"holeTop"}}}),
+        Some(rev(&edited)),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    assert!(refused.to_string().contains("retract height"), "{refused}");
+}
+
+/// A STEP with a plate, a stock block and a fixture plate lists its three
+/// bodies. Picking the block as stock and the lower plate as fixture leaves
+/// the plate as the part; a body cannot fill two slots.
+#[tokio::test]
+async fn bodies_are_picked_as_stock_and_fixture() {
+    const BODIES: &[u8] = include_bytes!("../../../../cam/fixtures/coupons/bodies.step");
+    let job = Job::upload_empty("bodies.step", BODIES).await;
+    let opened = job.plan(1).await;
+    let listed = get(&job.path("/bodies")).await;
+    let bodies = listed["bodies"].as_array().unwrap();
+    assert_eq!(bodies.len(), 3, "{listed}");
+    let find = |z_min: f64, x: f64| {
+        bodies
+            .iter()
+            .find(|body| {
+                let b = &body["bounds"];
+                (b["min"][2].as_f64().unwrap() - z_min).abs() < 1e-3
+                    && (b["max"][0].as_f64().unwrap() - b["min"][0].as_f64().unwrap() - x).abs()
+                        < 1e-3
+            })
+            .unwrap()["id"]
+            .clone()
+    };
+    let (stock, fixture) = (find(-1., 44.), find(-6., 60.));
+    let picked = job
+        .edit(
+            "PUT",
+            "/bodies",
+            json!({"stock":stock,"fixture":fixture}),
+            rev(&opened),
+        )
+        .await;
+    let planned = job.plan(rev(&picked)).await;
+    assert_eq!(
+        planned["file"]["modelBounds"]["max"],
+        json!([20.0, 15.0, 10.0])
+    );
+    let listed = get(&job.path("/bodies")).await;
+    assert_eq!(
+        listed["selection"],
+        json!({"stock":stock,"fixture":fixture})
+    );
+    let twice = json_request(
+        "PUT",
+        &job.path("/bodies"),
+        json!({"part":stock}),
+        Some(rev(&planned)),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    assert!(twice.to_string().contains("not two of them"), "{twice}");
+}
+
+/// A changed model is matched to the job before it is swapped in: the
+/// report says what moved, and the job opened on the new model keeps its
+/// zero on the moved hole.
+#[tokio::test]
+async fn a_changed_model_keeps_the_zero_on_its_moved_hole() {
+    use std::time::Duration;
+    use tokio::time::{sleep, timeout};
+    const BLIND_HOLE: &[u8] = include_bytes!("../../../../cam/fixtures/coupons/blind-hole.step");
+    const MOVED: &[u8] = include_bytes!("../../../../cam/fixtures/coupons/blind-hole-moved.step");
+    let job = Job::upload_empty("blind-hole.step", BLIND_HOLE).await;
+    job.plan(1).await;
+    let picked = job
+        .edit(
+            "PATCH",
+            "/settings",
+            json!({"machine":{"profileId":"generic-mill"}}),
+            1,
+        )
+        .await;
+    let opened = job.plan(rev(&picked)).await;
+    let part = chipwise_cam::analyse_step(BLIND_HOLE).unwrap();
+    let wall = part.analysis["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|face| face["kind"] == "cylinder")
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let added = job
+        .edit(
+            "POST",
+            "/setups",
+            json!({"origin":{"pick":format!("face-{wall}"),"z":"stockTop"}}),
+            rev(&opened),
+        )
+        .await;
+    job.plan(rev(&added)).await;
+    let upload = |apply: bool| {
+        let mut data = b"--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"moved.step\"\r\n\r\n".to_vec();
+        data.extend_from_slice(MOVED);
+        data.extend_from_slice(
+            format!("\r\n--b\r\nContent-Disposition: form-data; name=\"apply\"\r\n\r\n{apply}\r\n--b--\r\n")
+                .as_bytes(),
+        );
+        data
+    };
+    let checked = response_bytes(
+        request(
+            "POST",
+            &job.path("/model"),
+            "multipart/form-data; boundary=b",
+            upload(false),
+            None,
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    let checked: Value = serde_json::from_slice(&checked).unwrap();
+    assert!(
+        checked["report"]["faces"]["moved"].as_u64().unwrap() >= 1,
+        "{checked}"
+    );
+    assert_eq!(checked["report"]["detached"], json!([]));
+    assert!(checked["jobId"].is_null());
+    let applied = response_bytes(
+        request(
+            "POST",
+            &job.path("/model"),
+            "multipart/form-data; boundary=b",
+            upload(true),
+            None,
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    let applied: Value = serde_json::from_slice(&applied).unwrap();
+    let moved = format!("/api/jobs/{}", applied["jobId"].as_str().unwrap());
+    let preview = timeout(test_wait(), async {
+        loop {
+            let response = request(
+                "POST",
+                &format!("{moved}/setups/top/preview"),
+                "application/json",
+                b"{}".to_vec(),
+                None,
+            )
+            .await;
+            if response.status() == StatusCode::OK {
+                return serde_json::from_slice::<Value>(
+                    &response_bytes(response, StatusCode::OK).await,
+                )
+                .unwrap();
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        (preview["frame"]["origin"][0].as_f64().unwrap() - 6.).abs() < 1e-9,
+        "{preview}"
+    );
+}

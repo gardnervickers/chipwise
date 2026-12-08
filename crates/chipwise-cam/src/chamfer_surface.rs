@@ -24,6 +24,11 @@ impl ChamferSurface {
         }
     }
 
+    /// The same source, with its mesh built again when first asked.
+    pub(crate) fn reopened(&self) -> Self {
+        Self::new(self.source.clone())
+    }
+
     pub(crate) fn mesh(&self, part: &Part) -> Result<&TriMesh, String> {
         self.mesh
             .get_or_init(|| self.build(part))

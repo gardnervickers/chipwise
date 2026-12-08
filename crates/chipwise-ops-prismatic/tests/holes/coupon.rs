@@ -11,13 +11,13 @@ use chipwise_camcore::{
     pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanEnv, PlanError, Projection},
 };
 use chipwise_contact::{ClearanceScene, ObstacleKind};
+use chipwise_dexel::stock::StockShape;
 use chipwise_geom::{
     Bvh, Chart, Curve3, FaceId, FaceInfo, MeshBuildOptions, Part, Point3, PointIn, RemovalCylinder,
     Rigid, TriMesh, Unit3, UnitIn, Vec3, tolerance::ToleranceBudget,
 };
 use chipwise_kinematics::{Setup, profiles};
 use chipwise_ops_prismatic::holes::{Hole, HoleKind, HolePlan, Holes};
-use chipwise_sim::stock::StockShape;
 use chipwise_stockview::{AnalyticStock, StockBlank, StockView};
 use chipwise_toolpath::{
     Feed, MachineEvent, Move, MoveKind, MoveTag, OpId, Span, SpindleDirection, ToolId, Toolpath,

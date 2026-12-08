@@ -12,13 +12,13 @@ use chipwise_camcore::{
         Avoid, AvoidGeometry, Boundary, BoundaryGeometry, Selection, Target, ToolContainment,
     },
 };
+use chipwise_dexel::stock::StockShape;
 use chipwise_gate::{GateRun, Slice, Stage};
 use chipwise_geom::{
     FaceId, FaceInfo, Part, Point3, Rigid, SurfaceHint, TriMesh, Unit3, Vec3, glam::DQuat,
     plane2d::Contour2,
 };
 use chipwise_kinematics::Setup;
-use chipwise_sim::stock::StockShape;
 use chipwise_toolpath::{MoveKind, OpId, Span, ToolId};
 use chipwise_tools::{Geometry, Tool, ToolKind};
 

@@ -1,13 +1,16 @@
 use std::{collections::BTreeSet, f64::consts::TAU};
 
-use chipwise_geom::array::IDENTITY;
+use chipwise_geom::array::{IDENTITY, Pose, add, scale, sub};
 use chipwise_geom::{Point3, RemovalCylinder, Unit3, removal::RemovalVolumes};
 use chipwise_tools::{
     BarrelGeometry, BarrelKind, Geometry, Holder, HolderSegment, ToolKind as LibraryKind,
 };
 
 use super::*;
-use crate::tool::ToolKind;
+use chipwise_dexel::{
+    stock::{CylinderGrid, PlaneGrid, planning},
+    tool::{Component, ToolKind},
+};
 
 const SHAPE: StockShape = StockShape::Box {
     min: [0.0; 3],
@@ -86,10 +89,12 @@ fn repeated_cut_replay_preserves_dexel_snapshot() {
     };
     let replay = simulate_poses(&moves, SHAPE, &tool, None, settings).unwrap();
     let mut hash = Sha256::new();
-    for grid in &replay.rays {
-        for ray in grid.iter() {
-            hash.update((ray.intervals.len() as u32).to_le_bytes());
-            for interval in ray.intervals.iter() {
+    let grid = replay.grid();
+    for axis in 0..3 {
+        let (u, v) = axes(axis);
+        for slot in 0..grid.dims[u] * grid.dims[v] {
+            hash.update((replay.runs(axis, slot).count() as u32).to_le_bytes());
+            for interval in replay.runs(axis, slot) {
                 hash.update(interval.range.low.to_bits().to_le_bytes());
                 hash.update(interval.range.high.to_bits().to_le_bytes());
                 hash.update(interval.source.to_le_bytes());
@@ -470,7 +475,7 @@ fn permitted_removal_keeps_stock_motion_and_attributes_gouge_by_operation() {
         .unwrap();
     assert_eq!(final_scoped, short_metrics);
     let mut encoded = simulate(&moves, short_authorization);
-    let crossings = part_crossings(encoded.grid, &part, &NEVER_CANCELED).unwrap();
+    let crossings = part_crossings(encoded.grid(), &part, &NEVER_CANCELED).unwrap();
     encoded
         .classify_runs(&part, &crossings, encoded.finish_tolerance, &NEVER_CANCELED)
         .unwrap();
@@ -653,7 +658,7 @@ fn authorized_removal_is_spatial_and_uses_the_cut_that_removed_stock() {
         Some(authorization.clone()),
     )
     .unwrap();
-    let crossings = part_crossings(encoded.grid, &part, &NEVER_CANCELED).unwrap();
+    let crossings = part_crossings(encoded.grid(), &part, &NEVER_CANCELED).unwrap();
     encoded
         .classify_runs(
             &part,
@@ -828,7 +833,7 @@ fn encoded_classes_match_dense_regions_metrics_mesh_and_volume() {
     };
     for threads in [1, 4] {
         let mut encoded = replay();
-        let crossings = part_crossings(encoded.grid, &part, &NEVER_CANCELED).unwrap();
+        let crossings = part_crossings(encoded.grid(), &part, &NEVER_CANCELED).unwrap();
         pool(threads).install(|| {
             encoded
                 .classify_runs(
@@ -890,7 +895,7 @@ fn encoded_classes_match_dense_regions_metrics_mesh_and_volume() {
                 .map(|region| region.location);
             assert!(witness.is_some());
             let distance_at = |index| {
-                let point = dense.grid.point(dense.grid.xyz(index));
+                let point = dense.grid().point(dense.grid().xyz(index));
                 part.nearest_surface(point)
                     .filter(|hit| hit.face >= 6 && !(point[0] > 2.7 && point[0] < 3.2))
                     .map(|hit| hit.distance as f32)
@@ -1118,4 +1123,54 @@ fn a_shallow_gouge_between_coarse_cell_centres_is_found() {
                 .all(|region| region.kind != RegionKind::Gouge)
         );
     }
+}
+
+/// Not a pass or fail check. Prints how long classification takes, for
+/// comparing two builds: run with `--run-ignored only --no-capture`.
+#[test]
+#[ignore = "explicit classification timing check"]
+fn classification_timing() {
+    let part = target_with_internal_cavity();
+    let moves = [
+        cut([1.0, 0.0, 0.0], [7.0, 2.0, 2.0], [2.0, 2.0, 2.0], 0, 0.0),
+        PoseMove {
+            rapid: true,
+            ..cut([0.0, 0.0, 1.0], [3.0, 1.0, 5.0], [3.0, 1.0, 0.9], 1, 2.0)
+        },
+    ];
+    let settings = Settings {
+        spacing: Some(0.03),
+        finish_tolerance: 0.01,
+    };
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(1)
+        .build()
+        .unwrap();
+    pool.install(|| {
+        let mut dense = f64::INFINITY;
+        let mut runs = f64::INFINITY;
+        let mut cells = [0; 3];
+        for _ in 0..5 {
+            let started = std::time::Instant::now();
+            let mut replay =
+                simulate_poses(&moves, SHAPE, &tools(), Some(&part), settings).unwrap();
+            dense = dense.min(started.elapsed().as_secs_f64());
+            cells = replay.grid().dims;
+            let crossings = part_crossings(replay.grid(), &part, &NEVER_CANCELED).unwrap();
+            let started = std::time::Instant::now();
+            replay
+                .classify_runs(
+                    &part,
+                    &crossings,
+                    settings.finish_tolerance,
+                    &NEVER_CANCELED,
+                )
+                .unwrap();
+            runs = runs.min(started.elapsed().as_secs_f64());
+        }
+        eprintln!(
+            "classification timing: replay with dense classes {dense:.3} s, run classes \
+             {runs:.3} s (best of 5, one thread, {cells:?} cells)"
+        );
+    });
 }

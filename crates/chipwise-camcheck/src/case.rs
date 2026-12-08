@@ -3,13 +3,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chipwise_cutter::{Assembly, AssemblyGeometry, AxialCylinder, Cutter, CutterShape};
+use chipwise_dexel::{
+    stock::StockShape,
+    tool::{Tool, ToolKind},
+};
 use chipwise_geom::{
     Aabb3, FaceId, Part, Point3, PointIn, Rigid, TriMesh, Unit3, UnitIn, Vec3, VecIn,
     removal::RemovalVolumes, tolerance::ToleranceBudget,
-};
-use chipwise_sim::{
-    stock::StockShape,
-    tool::{Tool, ToolKind},
 };
 use chipwise_toolpath::{
     Clearance, CubicSpline, CycleKind, Pose, Span, Toolpath, ToolpathDocument,

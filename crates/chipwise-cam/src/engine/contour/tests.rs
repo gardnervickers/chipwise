@@ -8,11 +8,11 @@ use chipwise_camcore::{
     chart::{Chart, ChartGeometry},
     link::LeadShape,
 };
+use chipwise_dexel::stock::StockShape;
 use chipwise_geom::{Curve3, Point3, Rigid, Unit3, Vec3};
 use chipwise_kinematics::lower::LowerControl;
 use chipwise_post::tcp;
 use chipwise_report::{ReportInput, build_model, render_text};
-use chipwise_sim::stock::StockShape;
 use chipwise_stockview::{CommitOptions, DexelSettings, DexelStock, EngagementDensity, ToolTable};
 use chipwise_toolpath::{Feed, MAX_WEAR_RADIUS_MM, MoveKind, Span, ValidateOptions};
 use serde_json::{Value, json};

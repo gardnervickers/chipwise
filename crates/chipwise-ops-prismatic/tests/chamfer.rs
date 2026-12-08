@@ -15,13 +15,13 @@ use chipwise_camcore::{
     select::{Avoid, AvoidGeometry, Selection, Target, ToolContainment},
 };
 use chipwise_contact::{ClearanceScene, ObstacleKind};
+use chipwise_dexel::stock::StockShape;
 use chipwise_geom::{
     Aabb3, Bvh, Curve3, Part, Point2, Point3, PointIn, Rigid, Unit3, UnitIn, Vec3, glam::DQuat,
     plane2d::Region2, tolerance::ToleranceBudget,
 };
 use chipwise_kinematics::{Setup, TcpMotion, profiles};
 use chipwise_ops_prismatic::chamfer::{Chamfer, Edge, Settings, SkipReason};
-use chipwise_sim::stock::StockShape;
 use chipwise_stockview::{
     AnalyticStock, CommitOptions, DexelSettings, DexelStock, StockBlank, StockView, ToolTable,
 };

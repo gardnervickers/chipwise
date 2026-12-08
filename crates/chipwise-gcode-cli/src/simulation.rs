@@ -11,15 +11,15 @@ use chipwise_kinematics::{IDENTITY, for_machine};
 use chipwise_tools::Machine;
 
 use crate::alignment::{Operation, match_operations};
+use chipwise_dexel::{
+    part::PartMesh,
+    stock::{Settings, StockShape, StockTransfer},
+    tool::Tool,
+};
 use chipwise_sim::{
     motion::{decode_with_tools, numbered_comment_operations},
-    part::PartMesh,
     playback,
-    stock::{
-        RemovalAuthorization, Settings, Simulation, StockShape, StockTransfer,
-        simulate_with_transfer_and_removal_until,
-    },
-    tool::Tool,
+    verdict::{RemovalAuthorization, Simulation, simulate_with_transfer_and_removal_until},
 };
 use chipwise_verify::{Context, motion_findings, stock_findings};
 use serde::Deserialize;

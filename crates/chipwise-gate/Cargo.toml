@@ -10,6 +10,7 @@ chipwise-camcheck = { path = "../chipwise-camcheck" }
 chipwise-camcore = { path = "../chipwise-camcore" }
 chipwise-contact = { path = "../chipwise-contact" }
 chipwise-cutter = { path = "../chipwise-cutter" }
+chipwise-dexel = { path = "../chipwise-dexel" }
 chipwise-geom = { path = "../chipwise-geom" }
 chipwise-kinematics = { path = "../chipwise-kinematics" }
 chipwise-post = { path = "../chipwise-post" }

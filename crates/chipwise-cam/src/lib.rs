@@ -2,6 +2,7 @@
 
 pub mod authoring;
 pub mod auto_index;
+pub mod bodies;
 mod catalogs;
 pub mod chain;
 mod chamfer_surface;
@@ -27,6 +28,7 @@ pub use operation_settings::{
 pub use operation_targets::GeometryChain;
 pub mod plan;
 mod problems;
+pub mod reimport;
 pub mod rotary_plan;
 mod settings;
 mod stickout;
@@ -41,7 +43,8 @@ pub use chipwise_ops_rotary::indexed::Orientation;
 pub use model::{
     BarAxis, BarBlank, Bounds, Coolant, DEFAULT_FINISH_TOLERANCE_MM, GeometryFrame, Job, Operation,
     OperationRegion, Origin, OriginAxis, OriginXY, OriginZ, Place, Reference, RotaryLine, Setup,
-    SetupAxes, SetupAxis, SetupFixture, Size, StepReference, Stock, ToolLibrary, Workholding,
+    SetupAxes, SetupAxis, SetupFixture, SetupHeights, Size, StepReference, Stock, ToolLibrary,
+    Workholding,
 };
 pub use settings::{JobPreferences, MachineOverrides, ToolSelection};
 
@@ -124,13 +127,21 @@ pub fn analyse_step(bytes: &[u8]) -> Result<Part, String> {
     let [min, max] = serde_json::from_value(mesh["bbox"].clone())
         .map_err(|error| format!("part bounds: {error}"))?;
     let bbox = Bounds { min, max }.validate("part")?;
-    Ok(Part {
+    let solids: Vec<Vec<usize>> = loaded
+        .part
+        .solids
+        .iter()
+        .map(|solid| solid.faces.clone())
+        .collect();
+    let mut part = Part {
         chamfer_surface: Some(ChamferSurface::new(loaded.bytes)),
         sha256,
         bbox,
         analysis,
         mesh,
-    })
+    };
+    bodies::record(&mut part, &solids);
+    Ok(part)
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -720,6 +731,9 @@ fn plan_with_assemblies(
         .iter()
         .map(|op| (op.id.clone(), op.overrides.clone()))
         .collect();
+    // The stock and fixture bodies become the job's; the rest is machined.
+    let machined = bodies::apply(part, &mut job)?;
+    let part = machined.as_ref().unwrap_or(part);
     tool_axis::relink(part, &mut job);
     job.validate(&part.sha256)?;
     let implicit_primary = job.setups.is_empty();
@@ -822,6 +836,7 @@ fn plan_with_assemblies(
         second_side: !rotary_bar
             && (implicit_primary || job.setups.iter().any(|setup| setup.secondary_roughing)),
         setups: settings::effective_setups(&job),
+        every_face: job.plan_every_face,
         origin: job.origin,
         finish_outer,
         second_side_grip,
@@ -2224,6 +2239,10 @@ fn normalize_geometry(
         document["workholding"] = json!({"value":workholding,"source":source});
         // The margin every tool keeps from this setup's fixtures (#154).
         document["fixture_clearance_mm"] = json!(setup.fixture_clearance.unwrap_or(0.0));
+        // The heights this setup's operations use unless they set their own.
+        if !setup.heights.is_empty() {
+            document["heights"] = json!(setup.heights);
+        }
         // Heights of cuts that turn the part are radii from this line.
         if let Some(line) = rotary_plan::height_line(job, part, &setup)? {
             document["rotary_line"] = line;
@@ -2406,6 +2425,10 @@ fn normalize_geometry(
                 }
             }
             if saved.is_none() {
+                // A setup offers its recognized operations only once asked.
+                if !setup.suggest {
+                    continue;
+                }
                 suggestions.insert(template_id.clone());
             }
             let mut operation = saved.unwrap_or_else(|| Operation {

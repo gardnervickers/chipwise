@@ -1,5 +1,6 @@
 //! Part-frame stock as three Cartesian dexel grids: rays, removal history,
-//! tool sweeps, the planning kernel and comparison with a part mesh.
+//! tool sweeps and the planning kernel. Judging a swept stock against a
+//! part is `chipwise-sim`'s `verdict`.
 //!
 //! The kernel knows no controller and no machine. Timed joint-space programs
 //! reach it through [`stock::MachineMoves`], implemented in `chipwise-sim`.

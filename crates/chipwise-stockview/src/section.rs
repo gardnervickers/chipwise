@@ -434,7 +434,7 @@ pub(crate) fn cylinder_bitmap(
 }
 
 pub(crate) fn chart_bitmap(
-    stock: &(impl StockView + ?Sized),
+    stock: &impl StockModel,
     chart: &dyn ChartGeometry,
     depth: f64,
     domain: Aabb2,
@@ -452,7 +452,7 @@ pub(crate) fn chart_bitmap(
                     .map_err(geometry)?
                     .then(frame)
             };
-            stock.section_raster(&frame, domain, pitch)
+            plane_bitmap(stock, &frame, domain, pitch)
         }
         Some(StandardChart::Cylinder {
             origin,
@@ -469,7 +469,7 @@ pub(crate) fn chart_bitmap(
             };
             let period = shell.period();
             if depth == 0.0 && domain.min.y == 0.0 && domain.max.y == period {
-                return stock.cylinder_section_raster(&shell, [domain.min.x, domain.max.x], pitch);
+                return cylinder_bitmap(stock, &shell, [domain.min.x, domain.max.x], pitch);
             }
 
             // The native method's complete strip uses its physical radius for

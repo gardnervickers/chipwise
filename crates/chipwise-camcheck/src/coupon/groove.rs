@@ -3,9 +3,10 @@
 use std::collections::BTreeMap;
 use std::f64::consts::{PI, TAU};
 
+use chipwise_dexel::stock::StockShape;
 use chipwise_geom::tolerance::{ToleranceStage, ToleranceUse};
 use chipwise_geom::{FaceId, InFrame, Part, Point3, Rigid, Unit3, Vec3};
-use chipwise_sim::stock::{Simulation, StockShape};
+use chipwise_sim::verdict::Simulation;
 use chipwise_toolpath::{
     Contact, Feed, InterpRule, MoveKind, MoveTag, OpId, PoseSample, Span, ToolId, Toolpath,
 };

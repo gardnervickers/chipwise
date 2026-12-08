@@ -17,12 +17,12 @@ use chipwise_camcore::{
     pipeline::{self, CollisionResponse, MoveFeeds, OpInput, PlanEnv, PlanError, Projection},
 };
 use chipwise_contact::ClearanceScene;
+use chipwise_dexel::stock::StockShape;
 use chipwise_geom::{
     Aabb3, Bvh, Part, Rigid, Unit3, Vec3, glam::DQuat, tolerance::ToleranceBudget,
 };
 use chipwise_kinematics::{Setup, TcpMotion, profiles};
 use chipwise_ops_prismatic::contour::{Contour, Lead, StockCutting};
-use chipwise_sim::stock::StockShape;
 use chipwise_stockview::{AnalyticStock, StockBlank, StockView};
 use chipwise_toolpath::{Move, MoveKind, OpId, PoseSample, Span, ToolId, Toolpath};
 

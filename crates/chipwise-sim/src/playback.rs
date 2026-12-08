@@ -7,10 +7,9 @@ use chipwise_kinematics::{JointName, Joints, Kinematics, Transform};
 use chipwise_tools::{LinearAxis, Machine, RotarySide};
 use serde::Serialize;
 
-use crate::{
-    motion::{Feed, JointMove, MotionProgram, MoveKind, MoveSemantic},
-    tool::Tool,
-};
+use chipwise_dexel::tool::Tool;
+
+use crate::motion::{Feed, JointMove, MotionProgram, MoveKind, MoveSemantic};
 
 /// Configure interpreter joint addresses and modal TCP commands from the physical machine profile.
 pub fn configure_controller(

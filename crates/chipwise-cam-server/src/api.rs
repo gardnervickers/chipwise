@@ -99,6 +99,20 @@ pub(super) fn router_for(app: Arc<App>) -> Router {
             post(auto_index::suggest),
         )
         .route("/api/jobs/{id}/setups", post(setup))
+        .route("/api/jobs/{id}/bodies", get(bodies).put(pick_bodies))
+        .route(
+            "/api/jobs/{id}/model",
+            post(reimport).layer(DefaultBodyLimit::max(MAX_STEP_BYTES + 8192)),
+        )
+        .route(
+            "/api/jobs/{id}/setups/{setup}",
+            patch(edit_setup).delete(delete_setup),
+        )
+        .route("/api/jobs/{id}/setups/{setup}/preview", post(setup_preview))
+        .route(
+            "/api/jobs/{id}/setups/{setup}/auto-toolpaths",
+            post(auto_toolpaths),
+        )
         .route("/api/jobs/{id}/verify", get(verification).post(verify))
         .route("/api/jobs/{id}/verify/stock", get(deviation))
         .route("/api/jobs/{id}/sim", get(simulation))
@@ -317,6 +331,7 @@ async fn create(
             .map_err(|error| ApiError::new(error.status(), error.body_text()))?;
         let mut step = None;
         let mut saved = None;
+        let mut every_face = false;
         while let Some(field) = multipart
             .next_field()
             .await
@@ -337,6 +352,16 @@ async fn create(
                     ));
                 }
                 saved = Some(crate::read_saved_draft(&bytes)?);
+                continue;
+            }
+            if field.name() == Some("autoToolpaths") {
+                // Open with setups and suggested toolpaths for every face
+                // the part is cut from, instead of an empty job.
+                every_face = field
+                    .text()
+                    .await
+                    .map_err(|error| ApiError::new(error.status(), error.body_text()))?
+                    == "true";
                 continue;
             }
             if field.name() != Some("file") {
@@ -364,7 +389,17 @@ async fn create(
         if let Some(draft) = saved {
             (app.reopen(draft, Some(bytes))?, false)
         } else {
-            (app.create(&filename, bytes)?, true)
+            (
+                app.create_with(&filename, bytes, |draft| {
+                    draft.every_face = every_face;
+                    // An empty job starts with no machine picked.
+                    if !every_face {
+                        draft.settings["machine"]["profileId"] = Value::Null;
+                    }
+                    Ok(())
+                })?,
+                true,
+            )
         }
     } else {
         let body = to_bytes(request.into_body(), MAX_JSON_BYTES)
@@ -1107,6 +1142,94 @@ targeted_edit!(split_indexes, "split_indexes", "Split into fixed indexes");
 targeted_edit!(delete_op, "delete", "Delete operation");
 targeted_edit!(change_method, "method", "Change operation method");
 targeted_edit!(accept, "accept", "Accept verification note");
+targeted_edit!(edit_setup, "setupEdit", "Edit setup");
+job_edit!(pick_bodies, "bodies", "Pick bodies");
+
+/// Match a changed STEP to the job's part. The report says which faces
+/// and edges are kept, moved or lost, and which setups and operations lose
+/// a pick. With `apply=true` the job opens on the new model as a new job.
+async fn reimport(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let mut multipart = Multipart::from_request(request, &app)
+        .await
+        .map_err(|error| ApiError::new(error.status(), error.body_text()))?;
+    let (mut step, mut apply) = (None, false);
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|error| ApiError::new(error.status(), error.body_text()))?
+    {
+        match field.name() {
+            Some("apply") => {
+                apply = field
+                    .text()
+                    .await
+                    .map_err(|error| ApiError::new(error.status(), error.body_text()))?
+                    == "true";
+            }
+            Some("file") => {
+                let filename = field.file_name().unwrap_or("part.step").to_owned();
+                let bytes = field
+                    .bytes()
+                    .await
+                    .map_err(|error| ApiError::new(error.status(), error.body_text()))?;
+                step = Some((filename, bytes.to_vec()));
+            }
+            _ => {}
+        }
+    }
+    let (filename, bytes) =
+        step.ok_or_else(|| ApiError::invalid("Multipart upload requires a file field"))?;
+    let result = tokio::task::spawn_blocking(move || app.reimport(&id, &filename, bytes, apply))
+        .await
+        .map_err(ApiError::internal)??;
+    Ok(Json(result))
+}
+
+/// The part's solids, and which the job machines, holds as stock or uses
+/// as its fixture. An unpicked slot is generated.
+async fn bodies(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let job = app.find(&id)?;
+    let state = job.lock()?;
+    let part = state
+        .part
+        .clone()
+        .ok_or_else(|| ApiError::invalid("No analyzed STEP"))?;
+    Ok(Json(json!({
+        "rev": state.rev,
+        "bodies": chipwise_cam::bodies::summary(&part),
+        "selection": state.draft.engine.bodies,
+    })))
+}
+targeted_edit!(delete_setup, "setupDelete", "Delete setup");
+targeted_edit!(auto_toolpaths, "autoToolpaths", "Add suggested toolpaths");
+
+/// A setup as an edit would leave it, for live dragging and hovering. Reads
+/// the job and applies nothing.
+async fn setup_preview(
+    State(app): State<Arc<App>>,
+    Path((id, setup)): Path<(String, String)>,
+    JsonInput(body): JsonInput<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let job = app.find(&id)?;
+    let state = job.lock()?;
+    let part = state
+        .part
+        .clone()
+        .ok_or_else(|| ApiError::invalid("No analyzed STEP"))?;
+    let mut preview = state
+        .draft
+        .setup_preview(&setup, &body, &part)
+        .map_err(ApiError::invalid)?;
+    preview["rev"] = json!(state.rev);
+    Ok(Json(preview))
+}
 
 #[derive(Clone)]
 struct ErrorJob(String);

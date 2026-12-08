@@ -16,8 +16,8 @@ use std::{
 use chipwise_geom::array::Point;
 use rayon::prelude::*;
 
-use super::{Region, RegionKind, Simulation, UNCUT, axes, check_canceled, contact_time};
-use crate::part::PartMesh;
+use super::{Region, RegionKind, Simulation, UNCUT, axes, check_canceled};
+use chipwise_dexel::part::PartMesh;
 
 /// Replayed curves are chords within 0.01 mm of the true path (the motion
 /// sampler's chord tolerance), so a depth that small cannot be told from
@@ -49,7 +49,7 @@ impl Simulation {
         tolerance: f64,
         canceled: &AtomicBool,
     ) -> Result<(), String> {
-        let grid = self.grid;
+        let grid = self.grid();
         let (low, high) = part.bounds();
         let tolerance = tolerance + REPLAY_CHORD_MM;
         let mut gouges = Vec::new();
@@ -91,10 +91,8 @@ impl Simulation {
         tolerance: f64,
     ) -> Vec<SurfaceGouge> {
         let (u, v) = axes(axis);
-        let ray = &self.rays[axis][index];
-        let removed: Vec<_> = ray
-            .intervals
-            .iter()
+        let removed: Vec<_> = self
+            .runs(axis, index)
             .filter(|interval| {
                 interval.source != UNCUT
                     && interval.range.high > span[0]
@@ -103,8 +101,8 @@ impl Simulation {
                         // A fixed-axis slab sweep is exact only while the
                         // tool axis holds still. Rotary moves keep the cell
                         // classification alone.
-                        let sweep = &self.sweeps[interval.source as usize];
-                        !sweep.collision && !sweep.rotary
+                        let removal = self.removal(interval.source);
+                        !removal.is_contact() && !removal.is_rotary()
                     }
             })
             .collect();
@@ -125,7 +123,7 @@ impl Simulation {
         };
         let mut found = Vec::new();
         for interval in removed {
-            let sweep = &self.sweeps[interval.source as usize];
+            let removal = self.removal(interval.source);
             for inside in crossings.as_chunks::<2>().0 {
                 let from = interval.range.low.max(inside[0]);
                 let to = interval.range.high.min(inside[1]);
@@ -146,7 +144,7 @@ impl Simulation {
                         let point = point(coordinate);
                         let (distance, face) = part.distance_and_face(point);
                         (
-                            distance.min(self.authorized_distance(sweep, point)),
+                            distance.min(self.authorized_distance(removal, point)),
                             face,
                             point,
                         )
@@ -172,7 +170,7 @@ impl Simulation {
     /// Group ray gouges that no cell region reports into regions, by the
     /// operation that cut them and by touching cells.
     fn surface_regions(&self, gouges: &[SurfaceGouge]) -> Vec<Region> {
-        let grid = self.grid;
+        let grid = self.grid();
         let reported = |point: Point| {
             self.regions.iter().any(|region| {
                 region.kind == RegionKind::Gouge
@@ -191,7 +189,7 @@ impl Simulation {
         let mut by_cell: BTreeMap<(Option<usize>, [usize; 3]), Vec<&SurfaceGouge>> =
             BTreeMap::new();
         for gouge in gouges.iter().filter(|gouge| !reported(gouge.point)) {
-            let op = self.moves[self.sweeps[gouge.sweep as usize].motion].op;
+            let op = self.removal(gouge.sweep).op();
             by_cell
                 .entry((op, cell(gouge.point)))
                 .or_default()
@@ -223,7 +221,7 @@ impl Simulation {
     }
 
     fn surface_region(&self, members: &[&SurfaceGouge]) -> Region {
-        let grid = self.grid;
+        let grid = self.grid();
         let deepest = members
             .iter()
             .max_by(|a, b| a.depth.total_cmp(&b.depth))
@@ -240,8 +238,7 @@ impl Simulation {
                 .map(|gouge| gouge.point[i])
                 .fold(f64::NEG_INFINITY, f64::max)
         });
-        let record = &self.sweeps[deepest.sweep as usize];
-        let motion = &self.moves[record.motion];
+        let removal = self.removal(deepest.sweep);
         // Each ray stands for its cross-section of the grid; three ray
         // directions see the same material.
         let volume_mm3 = members
@@ -259,10 +256,10 @@ impl Simulation {
             location: deepest.point,
             max_mm: deepest.depth,
             volume_mm3,
-            t: contact_time(record, motion, deepest.point),
-            line: motion.line,
-            source: motion.source,
-            op: motion.op,
+            t: removal.time_at(deepest.point),
+            line: removal.line(),
+            source: removal.source(),
+            op: removal.op(),
             fingerprint: surface_fingerprint(min, max, deepest.depth),
         }
     }

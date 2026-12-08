@@ -99,6 +99,11 @@ impl Fixtures {
         })
     }
 
+    /// The boxes placed in model coordinates.
+    pub fn boxes(&self) -> &[Fixture] {
+        self.parts().0
+    }
+
     pub fn push(&mut self, fixture: Fixture) {
         match self {
             Self::Legacy(boxes) => boxes.push(fixture),

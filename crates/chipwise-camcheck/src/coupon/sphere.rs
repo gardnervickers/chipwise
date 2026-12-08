@@ -2,10 +2,10 @@
 
 use std::{collections::BTreeSet, f64::consts::TAU};
 
+use chipwise_dexel::stock::StockShape;
 use chipwise_geom::glam::DQuat;
 use chipwise_geom::tolerance::{ToleranceStage, ToleranceUse};
 use chipwise_geom::{FaceId, Part, Point3, Rigid, TriMesh, Unit3, Vec3};
-use chipwise_sim::stock::StockShape;
 use chipwise_toolpath::{
     Clearance, Feed, MoveKind, OpId, RepositionReason, Span, ToolId, Toolpath,
 };

@@ -4,7 +4,8 @@
 //! planner alone decides is tested in chipwise-cam's `tests/picked_roughing.rs`.
 
 use chipwise_cam::{Part, Planned};
-use chipwise_sim::stock::{PlaneGrid, Simulation};
+use chipwise_dexel::stock::PlaneGrid;
+use chipwise_sim::verdict::Simulation;
 
 use super::{
     Body, Duration, bottom_roughing::posted_replay, call, create_job, request, timeout, upload,

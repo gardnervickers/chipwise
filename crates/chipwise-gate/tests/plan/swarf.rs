@@ -17,11 +17,11 @@ use chipwise_camcore::{
     select::{Avoid, AvoidGeometry, Selection, Target},
 };
 use chipwise_contact::{ClearanceScene, ObstacleKind};
+use chipwise_dexel::stock::StockShape;
 use chipwise_gate::{GateRun, Slice, Stage};
 use chipwise_geom::{Aabb3, Curve3, FaceId, Point3, Rigid, Unit3, Vec3, glam::DQuat};
 use chipwise_kinematics::{Setup, profiles};
 use chipwise_ops_multiaxis::swarf::{Swarf, SwarfDirection, SwarfInput, SwarfOptions, SwarfReport};
-use chipwise_sim::stock::StockShape;
 use chipwise_stockview::{AnalyticStock, StockBlank};
 use chipwise_toolpath::{Clearance, MoveKind, Span, ToolId};
 

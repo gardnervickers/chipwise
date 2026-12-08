@@ -14,6 +14,7 @@ mod clearance;
 mod commit;
 pub mod conformance;
 mod engagement;
+pub mod measure;
 mod probe;
 mod rest;
 mod section;
@@ -116,13 +117,6 @@ pub trait StockView: Send + Sync {
     }
 
     fn heightfield(&self, frame: &PlaneFrame, grid: Grid2) -> Result<Arc<HeightField>>;
-    fn drop_field(
-        &self,
-        frame: &PlaneFrame,
-        grid: Grid2,
-        cutter: &Profile,
-        allowance: f64,
-    ) -> Result<Arc<DropField>>;
     fn section(
         &self,
         frame: &PlaneFrame,
@@ -157,19 +151,6 @@ pub trait StockView: Send + Sync {
     /// off the model's ray directions. There, to ask what a cut at a depth
     /// left, read this far above the depth.
     fn sampling_error(&self) -> f64;
-    fn section_raster(&self, frame: &PlaneFrame, domain: Aabb2, pitch: f64) -> Result<Arc<Bitmap>>;
-    fn cylinder_section(
-        &self,
-        chart: &CylinderChart,
-        axial_clip: Option<[f64; 2]>,
-        pitch: f64,
-    ) -> Result<Arc<CylinderSection>>;
-    fn cylinder_section_raster(
-        &self,
-        chart: &CylinderChart,
-        axial_domain: [f64; 2],
-        pitch: f64,
-    ) -> Result<Arc<Bitmap>>;
     /// Sample stock at the cell centres of a chart level in its own coordinates.
     /// Rows wrap when the domain spans exactly one Y period.
     fn section_on(
@@ -178,9 +159,7 @@ pub trait StockView: Send + Sync {
         depth: f64,
         domain: Aabb2,
         pitch: f64,
-    ) -> Result<Arc<Bitmap>> {
-        section::chart_bitmap(self, chart, depth, domain, pitch)
-    }
+    ) -> Result<Arc<Bitmap>>;
 
     /// Sample stock along chart Y at fixed chart X. Adjacent occupied cells form
     /// ordered intervals clipped to the supplied range. The parameter stays
@@ -197,8 +176,6 @@ pub trait StockView: Send + Sync {
         section::material_intervals(self, chart, depth, fixed, limits, pitch)
     }
 
-    fn rest_regions(&self, part: &TriMesh, tolerance: f64) -> Result<Vec<RestRegion>>;
-
     /// Identify excess stock within a part-frame box using the stock's native
     /// sampling pitch. Components can be split at the queried box's boundary.
     fn rest_regions_in(
@@ -206,18 +183,8 @@ pub trait StockView: Send + Sync {
         part: &TriMesh,
         tolerance: f64,
         bounds: Aabb3,
-    ) -> Result<Vec<RestRegion>> {
-        if bounds.is_empty() {
-            return Ok(Vec::new());
-        }
-        // An external implementation can conservatively return intersecting
-        // components if it cannot restrict the underlying classification.
-        Ok(self
-            .rest_regions(part, tolerance)?
-            .into_iter()
-            .filter(|region| bounds.intersects(&region.bounds))
-            .collect())
-    }
+    ) -> Result<Vec<RestRegion>>;
+
     fn engagement(
         &self,
         cutter: &Profile,
@@ -768,16 +735,6 @@ impl<M: StockModel> StockView for M {
         views::heightfield(self, frame, grid)
     }
 
-    fn drop_field(
-        &self,
-        frame: &PlaneFrame,
-        grid: Grid2,
-        cutter: &Profile,
-        allowance: f64,
-    ) -> Result<Arc<DropField>> {
-        views::drop_field(self, frame, grid, cutter, allowance)
-    }
-
     fn section(
         &self,
         frame: &PlaneFrame,
@@ -804,30 +761,14 @@ impl<M: StockModel> StockView for M {
         StockModel::sampling_error(self)
     }
 
-    fn section_raster(&self, frame: &PlaneFrame, domain: Aabb2, pitch: f64) -> Result<Arc<Bitmap>> {
-        section::plane_bitmap(self, frame, domain, pitch)
-    }
-
-    fn cylinder_section(
+    fn section_on(
         &self,
-        chart: &CylinderChart,
-        axial_clip: Option<[f64; 2]>,
-        pitch: f64,
-    ) -> Result<Arc<CylinderSection>> {
-        section::cylinder(self, chart, axial_clip, pitch)
-    }
-
-    fn cylinder_section_raster(
-        &self,
-        chart: &CylinderChart,
-        axial_domain: [f64; 2],
+        chart: &dyn ChartGeometry,
+        depth: f64,
+        domain: Aabb2,
         pitch: f64,
     ) -> Result<Arc<Bitmap>> {
-        section::cylinder_bitmap(self, chart, axial_domain, pitch)
-    }
-
-    fn rest_regions(&self, part: &TriMesh, tolerance: f64) -> Result<Vec<RestRegion>> {
-        rest::regions(self, part, tolerance)
+        section::chart_bitmap(self, chart, depth, domain, pitch)
     }
 
     fn rest_regions_in(
