@@ -328,6 +328,7 @@ async fn coupon_pocket_wall_finish_enters_over_the_floor_skin_a_larger_cutter_le
         .expect("the pocket's wall toolpath");
     assert_eq!(wall["status"], "generated", "{wall}");
     assert_eq!(wall["enabled"], true, "{wall}");
+}
 
 // The blind-hole coupon's 5 mm hole is flat-bottomed, 8 mm deep in the
 // 12 mm plate: it is suggested as a bore, milled to its floor, and stays so
