@@ -7,6 +7,7 @@ description = "Native STEP recognition and checked CAM planning"
 publish = false
 
 [dependencies]
+chipwise-adaptive = { path = "../chipwise-adaptive" }
 chipwise-camcore = { path = "../chipwise-camcore" }
 chipwise-finding = { path = "../chipwise-finding" }
 chipwise-trig = { path = "../chipwise-trig" }

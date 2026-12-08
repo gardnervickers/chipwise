@@ -26,10 +26,10 @@ const MOLD: &[u8] = include_bytes!("../../../../cam/samples/mold.step");
 fn mold_chart_containment_outside_stock_is_refused() {
     let part = analyse_step(MOLD).unwrap();
     let mut planner = Planner::default();
-    let job = planner
+    let suggested = planner
         .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
-        .unwrap()
-        .job;
+        .unwrap();
+    let job = suggested.job.clone();
     let coordinates =
         crate::plan::setup_coordinates(part.bbox, &job.stock, &job.setups[0]).unwrap();
     assert_eq!(coordinates.stock.max[..2], [114.0, 84.0]);
@@ -38,6 +38,7 @@ fn mold_chart_containment_outside_stock_is_refused() {
         let mut job = job.clone();
         let id = enable_mold_finish(
             &mut job,
+            &part,
             kind,
             json!({"minX": 200.0, "maxX": 220.0, "minY": 5.0, "maxY": 10.0}),
         );
@@ -62,14 +63,15 @@ fn mold_partial_chart_containment_cuts_only_where_the_cutter_finds_surface() {
 
     let part = analyse_step(MOLD).unwrap();
     let mut planner = Planner::default();
-    let mut job = planner
+    let suggested = planner
         .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
-        .unwrap()
-        .job;
+        .unwrap();
+    let mut job = suggested.job.clone();
     let coordinates =
         crate::plan::setup_coordinates(part.bbox, &job.stock, &job.setups[0]).unwrap();
     let id = enable_mold_finish(
         &mut job,
+        &part,
         "parallel_finish",
         json!({"minX": 60.0, "maxX": 68.0, "minY": -15.0, "maxY": 20.0}),
     );
@@ -203,12 +205,38 @@ fn side_edge_loop_plans_in_the_indexed_operation_chart() {
     assert!(cuts > 0);
 }
 
-fn enable_mold_finish(job: &mut Job, kind: &str, containment: Value) -> String {
-    let finish = job
-        .operations
-        .iter_mut()
-        .find(|op| op.kind == kind)
-        .unwrap();
+/// Adds a `kind` surface finish over every face of the Mold, as the old
+/// default job suggested it, and returns its id.
+fn add_mold_finish(job: &mut Job, part: &crate::Part, kind: &str) -> String {
+    let faces = part.analysis["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|face| face["id"].as_u64())
+        .collect();
+    // A corner-radius cutter on the Mold's tight blends, and waterline
+    // levels only on the steep band.
+    let overrides = if kind == "waterline_finish" {
+        json!({"tool": "bull6r1", "slope_from_deg": 45.0})
+    } else {
+        json!({"tool": "bull6r1"})
+    };
+    job.add_operation(
+        kind,
+        "top",
+        OperationTargets {
+            faces,
+            ..Default::default()
+        },
+        None,
+        serde_json::from_value(overrides).unwrap(),
+    )
+    .unwrap()
+}
+
+fn enable_mold_finish(job: &mut Job, part: &crate::Part, kind: &str, containment: Value) -> String {
+    let id = add_mold_finish(job, part, kind);
+    let finish = job.operations.iter_mut().find(|op| op.id == id).unwrap();
     finish.overrides.insert("containment".into(), containment);
     let id = finish.id.clone();
     for op in &mut job.operations {
@@ -221,15 +249,12 @@ fn enable_mold_finish(job: &mut Job, kind: &str, containment: Value) -> String {
 fn production_registry_plans_the_mold_waterline_finish() {
     let part = analyse_step(MOLD).unwrap();
     let mut planner = Planner::default();
-    let mut job = planner
+    let suggested = planner
         .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
-        .unwrap()
-        .job;
-    let finish = job
-        .operations
-        .iter_mut()
-        .find(|op| op.kind == "waterline_finish")
         .unwrap();
+    let mut job = suggested.job.clone();
+    let id = add_mold_finish(&mut job, &part, "waterline_finish");
+    let finish = job.operations.iter_mut().find(|op| op.id == id).unwrap();
     // Give the finishing regression the shallow band just below the part top.
     finish.overrides.insert("floor_z_mm".into(), json!(-1.25));
     let id = finish.id.clone();
@@ -592,7 +617,7 @@ fn workbench_finishing_targets_resolve_edges_and_features_to_faces() {
         .job
         .operations
         .iter()
-        .find(|op| op.kind == "parallel_finish")
+        .find(|op| op.kind == spec::targets::STEEP_SHALLOW_FINISH)
         .unwrap()
         .id;
 

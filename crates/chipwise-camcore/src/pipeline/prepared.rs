@@ -14,7 +14,7 @@ use chipwise_cutter::{Assembly, CutterShape};
 use chipwise_geom::{Point3, Unit3};
 use chipwise_stockview::{
     CommitOptions, CutterColumnVerdict, FlatCutterSweep, StockTimingSummary, StockView, ToolTable,
-    swept_stock_clear,
+    swept_stock_probe,
 };
 use chipwise_toolpath::{OpId, ToolId, Toolpath};
 use rayon::prelude::*;
@@ -677,7 +677,7 @@ impl Walk<'_> {
         let stock = self.successor.as_deref().unwrap_or(scope.incoming);
         if !legs.iter().all(|leg| {
             let curve = FixedAxisCurve::new(leg.curve(), axis);
-            swept_stock_clear(stock, &curve, scope.assembly, true, 0.0)
+            swept_stock_probe(stock, &curve, scope.assembly, true, 0.0).is_clear()
         }) {
             return None;
         }
@@ -711,7 +711,9 @@ impl Walk<'_> {
         let stock = self.successor.as_deref().unwrap_or(scope.incoming);
         let mut columns_tested = 0;
         let mut check = || {
-            let certified = swept_stock_clear(stock, curve, scope.assembly, true, 0.0);
+            // Exact on the stock's own rays for straight fixed-axis moves, the
+            // box certificate otherwise.
+            let certified = swept_stock_probe(stock, curve, scope.assembly, true, 0.0).is_clear();
             if !certified {
                 let mut local = ClearanceScene::with_backend(scope.scene.backend());
                 let source = stock

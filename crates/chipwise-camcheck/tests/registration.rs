@@ -5,12 +5,14 @@ use chipwise_camcheck::{
     sweep::Level,
 };
 
+/// Running every case and its mutations is the gate's CAM acceptance fast
+/// tier (scripts/acceptance.py), which fails on a case that does not pass and
+/// pins each mutation's failed gates. This keeps the rule that a case
+/// registers at least two.
 #[test]
-fn fast_reports_prove_every_reference_and_mutation() {
+fn every_registered_case_declares_at_least_two_mutations() {
     for case in cases() {
-        let report = run_case(&case, &RunOptions::default()).unwrap();
-        assert!(report.mutations.len() >= 2);
-        assert_accepted(&report);
+        assert!(case.mutations.len() >= 2, "{}", case.id);
     }
 }
 
