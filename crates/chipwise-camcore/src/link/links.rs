@@ -460,18 +460,24 @@ impl State {
                 return Ok(Some(connection));
             }
         }
+        // The first entry that is clear only with the cut's tolerance in the
+        // part. It is used when no entry stays out of the part.
+        let mut within_tolerance = None;
         if cutting_lead || (lead.motion.is_none() && !pass.info.prepared_entry) {
             if !cutting_lead
                 && let Some(access) = entry::drop_beside_stock(checks, target)?
             {
                 stats::link_candidate();
                 if checks.station_air(access.start, checks.options.stock_margin)?
-                    && checks.entering(at(&pass.samples[0]), || {
-                        checks.path(&access.moves, true, 0.0)
-                    })?
-                    && let Some(connection) = self.access(checks, surface, &access, tag, None)?
+                    && let Some(out_of_part) = checks.entry_fit(at(&pass.samples[0]), &access.moves)?
                 {
-                    return Ok(Some(connection));
+                    if !out_of_part {
+                        within_tolerance.get_or_insert(access);
+                    } else if let Some(connection) =
+                        self.access(checks, surface, &access, tag, None)?
+                    {
+                        return Ok(Some(connection));
+                    }
                 }
             }
             for (index, style) in checks.options.entry.iter().enumerate() {
@@ -507,14 +513,16 @@ impl State {
                         continue;
                     }
                     if checks.station_air(access.start, margin)?
-                        && checks.entering(at(&pass.samples[0]), || {
-                            checks.path(&access.moves, true, 0.0)
-                        })?
-                        && let Some(connection) =
-                            self.access(checks, surface, &access, tag, None)?
+                        && let Some(out_of_part) = checks.entry_fit(at(&pass.samples[0]), &access.moves)?
+                {
+                    if !out_of_part {
+                        within_tolerance.get_or_insert(access);
+                    } else if let Some(connection) =
+                        self.access(checks, surface, &access, tag, None)?
                     {
                         return Ok(Some(connection));
                     }
+                }
                 }
             }
         }
@@ -522,14 +530,20 @@ impl State {
             for access in entry::fixture_ramps(checks, pass) {
                 stats::link_candidate();
                 if checks.station_air(access.start, checks.options.stock_margin)?
-                    && checks.entering(at(&pass.samples[0]), || {
-                        checks.path(&access.moves, true, 0.0)
-                    })?
-                    && let Some(connection) = self.access(checks, surface, &access, tag, None)?
+                    && let Some(out_of_part) = checks.entry_fit(at(&pass.samples[0]), &access.moves)?
                 {
-                    return Ok(Some(connection));
+                    if !out_of_part {
+                        within_tolerance.get_or_insert(access);
+                    } else if let Some(connection) =
+                        self.access(checks, surface, &access, tag, None)?
+                    {
+                        return Ok(Some(connection));
+                    }
                 }
             }
+        }
+        if let Some(access) = within_tolerance {
+            return self.access(checks, surface, &access, tag, None);
         }
         Ok(None)
     }
