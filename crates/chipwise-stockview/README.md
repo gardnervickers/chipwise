@@ -398,3 +398,16 @@ the sampling error, commits that neither add material nor remove it away
 from the cutter, snapshots that do not change, and repeatable answers. It
 also reports how often the model proved a clear region clear. Run it from
 the model's own tests.
+
+## Keeping a job's stock
+
+An application that plans a job keeps more than planners see. `JobStock` is
+a `StockView` with what that takes: a fingerprint of the material to key
+caches on, a size and the allocations behind it to bound them by, the
+material's extents and centre of volume for setting up the next setup, and
+a commit that returns the contacts it found.
+
+The fingerprints, extents and centre are optional. A model that returns
+`None` still plans: its snapshots are not reused from a cache, and a later
+setup is held on the blank. `DexelStock` supplies all of them. An
+`Arc<dyn JobStock>` is an `Arc<dyn StockView>` for whoever plans on it.

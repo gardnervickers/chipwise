@@ -1,0 +1,138 @@
+//! What an application asks of the stock it keeps for a job, beyond what
+//! planners ask through [StockView]: an identity to key caches on, a size to
+//! bound them by, the stock's extents for setting up the next setup, and a
+//! commit that reports contacts.
+//!
+//! The optional answers degrade a feature, never a result. A model without
+//! a fingerprint is not reused from a cache; one without extents leaves a
+//! later setup held on the blank. See
+//! `docs/research/2026-12-09-app-holds-a-stock-view.md`.
+
+use std::{any::Any, sync::Arc};
+
+use chipwise_geom::{Aabb3, Point3};
+use chipwise_toolpath::Toolpath;
+
+use crate::{CommitOptions, DexelStock, Result, StockContact, StockView, ToolTable};
+
+/// One immutable snapshot of a job's stock, as the application keeps it.
+pub trait JobStock: StockView {
+    /// Identity of the material, for cache keys. Two snapshots of one model
+    /// with equal fingerprints answer every planner question the same.
+    /// `None` when the model cannot promise that; such a snapshot is never
+    /// reused from a cache.
+    fn material_fingerprint(&self) -> Option<[u8; 32]> {
+        None
+    }
+
+    /// Identity of the cutting history behind the material, for the checks
+    /// that read it. `None` as for [Self::material_fingerprint].
+    fn cutting_fingerprint(&self) -> Option<[u8; 32]> {
+        None
+    }
+
+    /// Approximate heap bytes this snapshot would hold if it shared nothing.
+    fn estimated_bytes(&self) -> usize;
+
+    /// Visit the allocations behind this snapshot by address and size, so a
+    /// cache holding several snapshots charges a shared allocation once.
+    /// When `visit` returns false, whatever that allocation owns is already
+    /// accounted for and is not visited.
+    ///
+    /// The default visits nothing: a cache then charges
+    /// [Self::estimated_bytes] for each snapshot.
+    fn visit_allocations(&self, _visit: &mut dyn FnMut(usize, usize) -> bool) {}
+
+    /// A box around the material, or around the material inside `clip`.
+    /// Its faces are within [StockView::sampling_error] of the material's.
+    /// `None` when there is no material there, or the model cannot say.
+    fn extents(&self, _clip: Option<Aabb3>) -> Option<Aabb3> {
+        None
+    }
+
+    /// The centre of the material's volume, when the model can measure it.
+    fn center_of_volume(&self) -> Option<Point3> {
+        None
+    }
+
+    /// Commit a toolpath: the snapshot after it, and every contact between
+    /// the stock and a part of the tool that may not cut.
+    fn commit_with_contacts(
+        &self,
+        path: &Toolpath,
+        tools: &ToolTable,
+        options: CommitOptions,
+    ) -> Result<(Arc<dyn JobStock>, Vec<StockContact>)>;
+
+    /// The same material with empty query caches, for a reader that should
+    /// not keep another reader's caches alive. An accelerator; a model
+    /// without caches returns itself.
+    fn fresh_view(&self) -> Arc<dyn JobStock>;
+
+    /// This material with the clearance caches of `previous`, when both are
+    /// views of one snapshot. An accelerator; `None` means start cold.
+    fn with_caches_from(&self, _previous: &dyn JobStock) -> Option<Arc<dyn JobStock>> {
+        None
+    }
+
+    /// The concrete model, for the few callers that hand one model's
+    /// snapshot to that model's own machinery.
+    fn as_any(&self) -> &dyn Any;
+}
+
+impl JobStock for DexelStock {
+    fn material_fingerprint(&self) -> Option<[u8; 32]> {
+        Some(DexelStock::material_fingerprint(self))
+    }
+
+    fn cutting_fingerprint(&self) -> Option<[u8; 32]> {
+        Some(DexelStock::cutting_fingerprint(self))
+    }
+
+    fn estimated_bytes(&self) -> usize {
+        DexelStock::estimated_bytes(self)
+    }
+
+    fn visit_allocations(&self, visit: &mut dyn FnMut(usize, usize) -> bool) {
+        self.visit_replay_allocations(visit);
+    }
+
+    fn extents(&self, clip: Option<Aabb3>) -> Option<Aabb3> {
+        let (min, max) = match clip {
+            Some(clip) => self.material_extents_in(clip.min.to_array(), clip.max.to_array()),
+            None => self.material_extents(),
+        }?;
+        Some(Aabb3 {
+            min: Point3::from_array(min),
+            max: Point3::from_array(max),
+        })
+    }
+
+    fn center_of_volume(&self) -> Option<Point3> {
+        DexelStock::center_of_volume(self).map(Point3::from_array)
+    }
+
+    fn commit_with_contacts(
+        &self,
+        path: &Toolpath,
+        tools: &ToolTable,
+        options: CommitOptions,
+    ) -> Result<(Arc<dyn JobStock>, Vec<StockContact>)> {
+        let (next, contacts) = DexelStock::commit_with_contacts(self, path, tools, options)?;
+        Ok((Arc::new(next), contacts))
+    }
+
+    fn fresh_view(&self) -> Arc<dyn JobStock> {
+        Arc::new(self.fresh_query_view())
+    }
+
+    fn with_caches_from(&self, previous: &dyn JobStock) -> Option<Arc<dyn JobStock>> {
+        let previous = previous.as_any().downcast_ref::<DexelStock>()?;
+        let view = self.with_clearance_cache_from(previous)?;
+        Some(Arc::new(view))
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}

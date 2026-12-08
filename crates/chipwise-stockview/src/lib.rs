@@ -14,6 +14,7 @@ mod clearance;
 mod commit;
 pub mod conformance;
 mod engagement;
+mod job;
 pub mod measure;
 mod probe;
 mod rest;
@@ -34,6 +35,7 @@ pub use engagement::{
     EngagementHeading, EngagementSample, EngagementSeries, EngagementSummary,
     EngagementSummarySample,
 };
+pub use job::JobStock;
 pub use probe::{Presence, Region};
 pub use rest::RestRegion;
 pub use section::{CylinderChart, CylinderSection, PeriodicComponent, PeriodicLoop, PlaneSection};
