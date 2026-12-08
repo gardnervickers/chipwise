@@ -46,7 +46,6 @@ chipwise-cam-server setup_rotary_axis_is_suggested_set_and_seats_the_zero # 65
 chipwise-cam-server automatic_indexing_splits_an_operation_into_visits # 83
 chipwise-cam-server samples_finish_their_faces_without_skipped_notes  # 480 in gate, NixOS under slow-tier load
 chipwise-cam a_pinned_tip_offset_is_never_replaced  # 164 in gate, NixOS under slow-tier load
-chipwise-cam-server keep_out_over_a_datum_pad_stops_roughing_with_a_reason  # 105 in gate, NixOS under slow-tier load
 chipwise-cam-server automatic_flip_takes_its_own_origin_and_offset  # 103 in gate, NixOS under slow-tier load
 chipwise-cam-server setup_settings_round_trip_the_snapshot_origin  # 102 in gate, NixOS under slow-tier load
 chipwise-cam-server flat_finish_fresh_samples_require_roughing  # 101 in gate, NixOS under slow-tier load
