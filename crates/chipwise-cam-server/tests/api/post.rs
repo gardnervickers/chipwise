@@ -1,17 +1,13 @@
 use std::{fs, process::Command};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
-use chipwise_gcode::{
-    contract::{InterpretedProgram, MachineConfig, Plane, Segment},
-    linuxcnc::interpret,
-};
-use chipwise_geom::{
-    Point2,
-    plane2d::{Containment, OffsetOptions, Region2, Seg2},
-};
+use chipwise_gcode::{contract::MachineConfig, linuxcnc::interpret};
 
 use crate::common::*;
-use crate::posted::{check_playback_times, check_sheet_heights};
+use crate::posted::{
+    assert_posted_flat_rows, check_playback_times, check_sheet_heights, distance_fed_below_a_land,
+    land_at, posted_feed_moves,
+};
 
 #[tokio::test]
 async fn facing_one_way_climb_preserves_material_side_and_retracts_between_rows() {
@@ -163,61 +159,15 @@ async fn mold_default_job_posts_flats_without_cross_finishing_the_top_land() {
     assert_posted_flat_rows(feed_moves(top_finish), -1.0, TOL, true);
     assert_posted_flat_rows(feed_moves(floor_finish), -13.0, TOL, false);
 
-    let land = mold_top_land(top, TOL);
-    let mut cross_distance_below_land = 0.0;
-    for segment in feed_moves(cross_finish) {
-        let [x0, y0, z0] = segment.start_work;
-        let [x1, y1, z1] = segment.end_work;
-        if z0.max(z1) < -1.0 - TOL {
-            cross_distance_below_land += (x1 - x0).hypot(y1 - y0);
-        }
-        if z0.min(z1) > -1.0 + TOL || z0.max(z1) < -1.0 - TOL {
-            continue;
-        }
-        assert!(segment.spline.is_none(), "{segment:?}");
-        let start = Point2::new(x0, y0);
-        let end = Point2::new(x1, y1);
-        let (lo, hi) = if z0 == z1 {
-            (0.0, 1.0)
-        } else {
-            let a = (-1.0 - TOL - z0) / (z1 - z0);
-            let b = (-1.0 + TOL - z0) / (z1 - z0);
-            (a.min(b).max(0.0), a.max(b).min(1.0))
-        };
-        let crosses_land = |motion: Seg2| {
-            if motion.from().distance(motion.to()) < 1e-8 {
-                land.contains(motion.from(), 0.0) == Containment::Inside
-            } else {
-                !land.segment_intervals(motion).unwrap().is_empty()
-            }
-        };
-        let intersects = if let Some(arc) = &segment.arc {
-            assert_eq!(arc.plane, Plane::Xy, "{segment:?}");
-            let center = Point2::new(arc.center_work[0], arc.center_work[1]);
-            let point =
-                |t| center + (start - center).rotate(Point2::from_angle(arc.sweep_radians * t));
-            // Seg2 arcs represent at most one revolution. Split any
-            // multi-turn helix remaining inside the Z band before testing it.
-            let pieces = (arc.sweep_radians.abs() * (hi - lo) / std::f64::consts::PI)
-                .ceil()
-                .max(1.0) as u32;
-            let t = |index| lo + (hi - lo) * f64::from(index) / f64::from(pieces);
-            (0..pieces).any(|index| {
-                crosses_land(Seg2::Arc {
-                    from: point(t(index)),
-                    to: point(t(index + 1)),
-                    center,
-                    ccw: arc.sweep_radians > 0.0,
-                })
-            })
-        } else {
-            crosses_land(Seg2::Line {
-                from: start.lerp(end, lo),
-                to: start.lerp(end, hi),
-            })
-        };
-        assert!(!intersects, "{segment:?}");
-    }
+    let land = land_at(
+        include_bytes!("../../../../cam/samples/mold.step"),
+        top,
+        -1.0,
+        TOL,
+    );
+    assert!(land.area() > 1000.0);
+    let cross_distance_below_land =
+        distance_fed_below_a_land(feed_moves(cross_finish), &land, -1.0, TOL);
     assert!(
         cross_distance_below_land > 100.0,
         "{cross_distance_below_land} mm"
@@ -249,80 +199,6 @@ async fn mold_default_job_posts_flats_without_cross_finishing_the_top_land() {
             "{floor}"
         );
     }
-}
-
-fn posted_feed_moves<'a>(
-    posted: &Value,
-    program: &'a InterpretedProgram,
-    id: &str,
-) -> impl Iterator<Item = &'a Segment> + use<'a> {
-    let section = posted["sections"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|section| section["op"] == id)
-        .unwrap_or_else(|| panic!("Missing posted section for {id}"));
-    let start = section["startLine"].as_u64().unwrap() as usize;
-    let end = section["endLine"].as_u64().unwrap() as usize;
-    program
-        .segments
-        .iter()
-        .filter(move |segment| (start..=end).contains(&segment.line) && segment.is_feed())
-}
-
-fn assert_posted_flat_rows<'a>(
-    feeds: impl Iterator<Item = &'a Segment>,
-    depth: f64,
-    tolerance: f64,
-    one_way: bool,
-) {
-    let mut rows_at_depth = 0;
-    for segment in feeds {
-        let [x0, y0, z0] = segment.start_work;
-        let [x1, y1, z1] = segment.end_work;
-        let lateral = (x1 - x0).abs() > tolerance || (y1 - y0).abs() > tolerance;
-        if z0.min(z1) <= depth + 1.0 && (lateral || segment.arc.is_some()) {
-            if one_way {
-                assert!(
-                    x1 < x0
-                        && (y1 - y0).abs() < tolerance
-                        && segment.arc.is_none()
-                        && segment.spline.is_none(),
-                    "{segment:?}"
-                );
-            }
-            rows_at_depth +=
-                usize::from((z0 - depth).abs() < tolerance && (z1 - depth).abs() < tolerance);
-        }
-    }
-    assert!(rows_at_depth > 0, "No posted rows at Z{depth}");
-}
-
-fn mold_top_land(setup: &Value, tolerance: f64) -> Region2 {
-    let part =
-        chipwise_cam::analyse_step(include_bytes!("../../../../cam/samples/mold.step")).unwrap();
-    let origin: [f64; 3] = serde_json::from_value(setup["frame"]["originModel"].clone()).unwrap();
-    assert_eq!(
-        setup["frame"]["rotation"],
-        json!([[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]])
-    );
-    let positions: Vec<f64> = serde_json::from_value(part.mesh["positions"].clone()).unwrap();
-    let indices: Vec<usize> = serde_json::from_value(part.mesh["indices"].clone()).unwrap();
-    let vertices = positions.as_chunks::<3>().0;
-    let triangles = indices.as_chunks::<3>().0.iter().filter_map(|indices| {
-        let points = indices.map(|index| vertices[index]);
-        points
-            .iter()
-            .all(|p| (p[2] - origin[2] + 1.0).abs() < tolerance)
-            .then(|| points.map(|p| Point2::new(p[0] - origin[0], p[1] - origin[1])))
-    });
-    let land = Region2::from_projected_triangles(triangles, tolerance)
-        .unwrap()
-        .offset(-tolerance, OffsetOptions::default())
-        .unwrap()
-        .region;
-    assert!(land.area() > 1000.0);
-    land
 }
 
 #[tokio::test]
