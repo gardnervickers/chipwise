@@ -188,4 +188,41 @@ fn a_waterline_finishes_a_selected_upright_wall_on_its_own() {
         .unwrap();
     assert_eq!(outcome["status"], "planned", "{outcome}");
     assert!(level_share(&planned, &id) > 0.5);
+    // The wall stands at X0, Y-40 to Y40, Z25 to Z35, facing -X. The cutter
+    // works its whole height from beside it, rounding its end edges, and
+    // never crosses over the step or below its foot.
+    let cuts = cut_points(&planned, &id);
+    let (low, high) = cuts
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), p| {
+            (low.min(p.z), high.max(p.z))
+        });
+    assert!(low < 25.5 && high > 34.5, "cut from Z{low} to Z{high}");
+    for point in &cuts {
+        assert!(
+            point.x < 0.05
+                && point.x > -3.5
+                && point.y.abs() < 43.5
+                && (24.95..35.05).contains(&point.z),
+            "{point:?} is not beside the wall"
+        );
+    }
+}
+
+/// Every cutting move's end, in the part frame.
+fn cut_points(planned: &Planned, id: &str) -> Vec<chipwise_geom::Point3> {
+    planned
+        .programs
+        .iter()
+        .flat_map(|setup| &setup.toolpaths)
+        .filter(|path| path.op.0 == id)
+        .flat_map(|path| &path.spans)
+        .filter_map(|span| match span {
+            chipwise_toolpath::Span::ConstantAxis { moves, .. } => Some(moves),
+            _ => None,
+        })
+        .flatten()
+        .filter(|step| step.kind == chipwise_toolpath::MoveKind::Cut)
+        .map(|step| step.curve.end())
+        .collect()
 }
