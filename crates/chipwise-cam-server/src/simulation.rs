@@ -15,9 +15,9 @@ use std::{
 };
 
 use axum::body::Bytes;
-use chipwise_cam::{NO_TOOLPATHS, Part, Planned, SetupProgram};
 pub(crate) use chipwise::replay::simulation_tools;
 use chipwise::replay::{Replay, ReplayError, ReplayInput};
+use chipwise_cam::{NO_TOOLPATHS, Part, Planned, SetupProgram};
 use chipwise_finding::{Body, Class, Finding, Frame, code};
 use chipwise_kinematics::Kinematics;
 use chipwise_sim::{
@@ -563,6 +563,96 @@ mod tests {
         assert_eq!(row["contact_body"], "fixture");
         assert_eq!(row["with"], fixture.name.as_str());
         assert!(row["xyzPart"].is_array());
+    }
+
+    /// From #154: each toolpath answers only to the fixtures in place while
+    /// it runs, and a setup's stated clearance from its fixtures is part of
+    /// the check, not only touching.
+    #[test]
+    fn a_fixture_answers_to_its_own_toolpaths_and_the_setup_clearance() {
+        use chipwise_cam::{Planner, analyse_step};
+        use chipwise_sim::motion::JointMove;
+
+        use crate::{draft::Draft, program::LoweredSetup};
+
+        let bracket = include_bytes!("../../../cam/samples/bracket.step");
+        let part = analyse_step(bracket).unwrap();
+        let draft = Draft::new("bracket.step", "");
+        let planned = Planner::default()
+            .plan_preview(&part, draft.prepare(&part).unwrap())
+            .unwrap();
+        let program = &planned.programs[0];
+        let setup = program.setup.as_str();
+        let simulation = Simulations::default()
+            .get(1, setup, &part, &planned)
+            .unwrap();
+        let frame = geometry::display_frame(&planned, Some(setup)).unwrap();
+        let first = &program.toolpaths[0];
+        let ops = vec![first.op.0.clone()];
+        let context = Context {
+            setup: Some(setup),
+            ops: &ops,
+            tolerance: simulation.tolerance,
+            mesh_deflection: 0.,
+            excess: false,
+        };
+        let joints = |[x, y, z]: [f64; 3]| [x, y, z, 0., 0., 0.];
+        let fixture_hits = |lowered: &LoweredSetup, to: [f64; 3]| {
+            let above = [to[0], to[1], to[2] + 200.];
+            let mut plunge = JointMove::new(MoveKind::Linear, joints(above), joints(to), 5., 9.);
+            plunge.tool = Some(0);
+            plunge.op = Some(0);
+            let motion = MotionProgram {
+                moves: vec![plunge],
+                tools: vec![lowered.assignments[&first.tool.0].number],
+                findings: Vec::new(),
+                total: 9.,
+                timing: Timing::Feed,
+                max_tip_feed_ratio: 1.,
+                winding_turns: 0.,
+                winding_turns_by_axis: BTreeMap::new(),
+            };
+            clearance_findings(
+                &part,
+                &planned,
+                lowered,
+                simulation.machine.as_ref(),
+                &motion,
+                &frame,
+                &context,
+                &AtomicBool::new(false),
+            )
+            .unwrap()
+            .into_iter()
+            .filter(|finding| finding.code == clearance::FIXTURE_CONTACT)
+            .count()
+        };
+        let mut lowered = LoweredSetup::build(&part, &planned, program, None).unwrap();
+        let bounds = lowered.fixtures[0].mesh.bounds();
+        let middle = (bounds.min + bounds.max) * 0.5;
+        let inside = frame.work(middle.to_array());
+        assert!(
+            fixture_hits(&lowered, inside) > 0,
+            "the plunge meets the fixture"
+        );
+        // A fixture in place only for another toolpath is not in this one's way.
+        lowered.fixtures[0].operations = Some(vec!["another-toolpath".into()]);
+        lowered.fixtures.truncate(1);
+        assert_eq!(fixture_hits(&lowered, inside), 0);
+        lowered.fixtures[0].operations = None;
+        // A tip 1 mm above the fixture touches nothing, but breaks a 2 mm
+        // clearance the setup asks for.
+        let over = frame.work([
+            middle.to_array()[0],
+            middle.to_array()[1],
+            bounds.max.to_array()[2] + 1.,
+        ]);
+        assert_eq!(fixture_hits(&lowered, over), 0);
+        lowered.fixture_clearance_mm = 2.0;
+        assert!(
+            fixture_hits(&lowered, over) > 0,
+            "the plunge breaks the clearance"
+        );
     }
 
     /// From #146: a drill's rapid retract runs up the hole it has just
