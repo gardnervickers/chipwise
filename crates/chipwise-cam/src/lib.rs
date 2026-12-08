@@ -822,6 +822,7 @@ fn plan_with_assemblies(
         second_side: !rotary_bar
             && (implicit_primary || job.setups.iter().any(|setup| setup.secondary_roughing)),
         setups: settings::effective_setups(&job),
+        every_face: job.plan_every_face,
         origin: job.origin,
         finish_outer,
         second_side_grip,
@@ -2406,6 +2407,10 @@ fn normalize_geometry(
                 }
             }
             if saved.is_none() {
+                // A setup offers its recognized operations only once asked.
+                if !setup.suggest {
+                    continue;
+                }
                 suggestions.insert(template_id.clone());
             }
             let mut operation = saved.unwrap_or_else(|| Operation {

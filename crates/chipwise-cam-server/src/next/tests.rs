@@ -177,6 +177,10 @@ async fn submit_step(app: &Router, filename: &str, step: &[u8], saved: Option<&V
                 .as_bytes(),
         );
     }
+    // These tests start from the suggested setups and toolpaths.
+    body.extend_from_slice(
+        b"\r\n--test\r\nContent-Disposition: form-data; name=\"autoToolpaths\"\r\n\r\ntrue",
+    );
     body.extend_from_slice(b"\r\n--test--\r\n");
     let created = request(
         app,

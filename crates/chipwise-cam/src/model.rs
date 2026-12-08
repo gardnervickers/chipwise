@@ -402,6 +402,14 @@ pub struct Setup {
     /// zero is placed on it; only its position along the line is chosen.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rotary_axis: Option<RotaryLine>,
+    /// Whether the planner adds the operations it recognizes for this
+    /// setup. Off, only the operator's own operations plan.
+    #[serde(skip_serializing_if = "is_true")]
+    pub suggest: bool,
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 /// How a setup holds the part: the machine's X and Z axes as directions in
@@ -596,6 +604,7 @@ impl Default for Setup {
             vise: None,
             fixture_clearance: None,
             rotary_axis: None,
+            suggest: true,
         }
     }
 }
@@ -824,6 +833,11 @@ pub struct Job {
     pub fixtures: Fixtures,
     pub tool_library: ToolLibrary,
     pub operations: Vec<Operation>,
+    /// Plan a job with no setups of its own from every part face it cuts,
+    /// with suggested operations, rather than plan nothing. The workbench
+    /// opens a part with no setups and this off (#190 retires it).
+    #[serde(default = "every_face", skip_serializing_if = "is_true")]
+    pub plan_every_face: bool,
     /// Deserialization compatibility for job files that saved an engine choice.
     #[doc(hidden)]
     #[serde(
@@ -866,6 +880,7 @@ impl Default for Job {
             fixtures: Fixtures::default(),
             tool_library: ToolLibrary::default(),
             operations: Vec::new(),
+            plan_every_face: true,
             legacy_engine: (),
             accepted_problems: Vec::new(),
             coolant: Coolant::default(),
@@ -875,6 +890,10 @@ impl Default for Job {
 }
 
 pub const DEFAULT_FINISH_TOLERANCE_MM: f64 = 0.1;
+
+const fn every_face() -> bool {
+    true
+}
 
 fn ignore_engine<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<(), D::Error> {
     serde::de::IgnoredAny::deserialize(deserializer).map(|_| ())

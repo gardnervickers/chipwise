@@ -233,9 +233,17 @@ Resolved setup (what the viewport draws):
 - `POST /api/jobs/{id}/setups/{setup}/auto-toolpaths`: adds the recognized
   operations for that setup (`keepEdited`, default true).
 
-Not yet: an empty job on open (the job still starts with suggestions),
-heights, body roles, re-import, and the client stock/origin settings still
-use the workbench's existing keys.
+- Opening a part (`POST /api/jobs` multipart with only `file`) gives an
+  empty job: no setups, nothing planned. A multipart field
+  `autoToolpaths=true` opens it the old way, with setups and suggested
+  toolpaths for every face it cuts (the samples still open that way). A
+  setup created in an empty job offers no toolpaths until
+  `.../auto-toolpaths` (`Setup.suggest`). The engine keeps planning every
+  face for a job with no setups when asked (`Job.plan_every_face`); #190
+  retires that.
+
+Not yet: an unset machine, heights, body roles, re-import; the client
+stock/origin settings still use the workbench's existing keys.
 
 ## 4. Slices (side branches, in order)
 

@@ -79,6 +79,13 @@ async fn upload(app: &Router, step: &[u8], saved: Option<&Value>, status: Status
             .as_bytes(),
         );
     }
+    // These tests start from the suggested setups and toolpaths.
+    body.extend_from_slice(
+        format!(
+            "\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"autoToolpaths\"\r\n\r\ntrue"
+        )
+        .as_bytes(),
+    );
     body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
     let bytes = request(
         app,

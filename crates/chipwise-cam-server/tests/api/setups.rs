@@ -871,3 +871,22 @@ async fn setups_are_turned_previewed_and_deleted_by_id() {
     let planned = job.plan(rev(&deleted)).await;
     assert!(face(&planned, "top-2").is_none());
 }
+
+/// A part opens as an empty job: no setups and no toolpaths. A setup adds
+/// none either until its toolpaths are asked for.
+#[tokio::test]
+async fn an_opened_part_is_an_empty_job_until_toolpaths_are_asked_for() {
+    let job = Job::upload_empty("test-cube.step", CUBE).await;
+    let opened = job.plan(1).await;
+    assert_eq!(opened["setups"], json!([]), "{opened}");
+    let added = job.edit("POST", "/setups", json!({}), 1).await;
+    assert_eq!(added["setup"]["id"], "top");
+    let planned = job.plan(rev(&added)).await;
+    let count = |job: &Value| ops(job).filter(|op| op["enabled"] == true).count();
+    assert_eq!(count(&planned), 0, "{}", planned["setups"]);
+    let asked = job
+        .edit("POST", "/setups/top/auto-toolpaths", json!({}), rev(&planned))
+        .await;
+    let planned = job.plan(rev(&asked)).await;
+    assert!(count(&planned) > 0, "{}", planned["setups"]);
+}
