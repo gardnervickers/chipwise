@@ -384,7 +384,7 @@ test('setup inspector uses its own setup, stock transfer evidence and findings',
   assert.match(panel,/Stock box 114 × 84 × 37 mm/);
   assert.doesNotMatch(panel,/Result of Setup/);
   assert.match(panel,/transfer is unavailable\. · Accepted/);
-  state.verification.problems = [{setup:'bottom',text:'Simulation unavailable: invalid frame'}];
+  state.verification.problems = [{setup:'bottom',code:'replay.unavailable',text:'Simulation unavailable: invalid frame'}];
   assert.match(setupInspector(state),/<dt>Starts from<\/dt><dd>Simulation unavailable<\/dd>/);
   state.verification.rev = 1;
   panel = setupInspector(state);
