@@ -17,12 +17,16 @@ use chipwise_gcode::{contract::MachineConfig, linuxcnc::interpret};
 use common::{
     Job, StatusCode, Value, assert_no_rubbing, assert_program_never_dwells_or_feeds_nowhere,
     assert_simulation_available, assert_verification_passed, ops, request, response_bytes, rev,
+    test_wait,
 };
 use posted::{
     PostedSetup, assert_posted_flat_rows, check_playback_times, check_sheet_heights,
     distance_fed_below_a_land, land_at, posted_feed_moves,
 };
 use proof::rows;
+use std::time::Duration;
+
+const SAMPLE_PLAN_WAIT: Duration = Duration::from_secs(480);
 
 /// A sample's default job, planned, verified and posted once.
 struct Sample {
@@ -41,7 +45,9 @@ struct Sample {
 /// settings variants belong on the cube or a coupon.
 async fn check_sample(name: &'static str) -> Sample {
     let job = Job::sample(name).await;
-    let plan = job.plan(1).await;
+    // The mold plans for about four minutes on a busy host. Stay under the
+    // ten minutes after which the test runner stops a test.
+    let plan = job.plan_within(1, test_wait().max(SAMPLE_PLAN_WAIT)).await;
     let proof = proof::check_proof(name, &job, rev(&plan)).await;
     let mut programs = Vec::new();
     for file in rows(&proof.post["files"]) {

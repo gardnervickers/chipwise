@@ -170,7 +170,12 @@ impl Job {
     }
 
     pub(crate) async fn plan(&self, revision: u64) -> Value {
-        timeout(test_wait(), async {
+        self.plan_within(revision, test_wait()).await
+    }
+
+    /// [Job::plan] with its own limit, for a job known to plan for minutes.
+    pub(crate) async fn plan_within(&self, revision: u64, wait: Duration) -> Value {
+        timeout(wait, async {
             loop {
                 let job = get(&self.route).await;
                 assert_eq!(job["jobId"], self.id);
