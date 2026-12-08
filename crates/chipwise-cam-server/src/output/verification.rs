@@ -5,6 +5,7 @@
 pub(crate) use chipwise_cam::verification::stock_review;
 use chipwise_cam::verification::{fixture_leftover_message, leftover_count};
 use chipwise_cam::{Bounds, NO_TOOLPATHS, Part, Planned};
+use chipwise_finding::{Class, Finding, Severity, code};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -112,17 +113,32 @@ pub(crate) fn simulation_evidence(
             }
             Err(error) => {
                 incoming = None;
-                problems.push(match &error {
-                    SimulationError::MissingPredecessorStock { predecessor } => json!({
-                        "kind":"missing_predecessor_stock", "severity":"error", "t":0.,
-                        "code":"missing_predecessor_stock", "predecessor":predecessor,
-                        "message":error.to_string(),
-                    }),
-                    SimulationError::Unavailable(message) => json!({
-                        "kind":"limit", "severity":"error", "t":0.,
-                        "message":format!("Simulation unavailable: {message}"),
-                    }),
-                });
+                let unavailable = |reason: String| {
+                    crate::simulation::issue(&Finding {
+                        setup: Some(setup.setup.clone()),
+                        t: Some(0.),
+                        detail: Some(reason),
+                        ..Finding::new(code::UNAVAILABLE, Class::Inconclusive, Severity::Error)
+                    })
+                };
+                match &error {
+                    SimulationError::MissingPredecessorStock { predecessor } => {
+                        problems.push(json!({
+                            "kind":"missing_predecessor_stock", "severity":"error", "t":0.,
+                            "code":"missing_predecessor_stock", "predecessor":predecessor,
+                            "message":error.to_string(),
+                        }));
+                    }
+                    SimulationError::Unavailable(message) => {
+                        problems.push(unavailable(message.clone()));
+                    }
+                    // Each toolpath says why it cannot run; one more row
+                    // says the setup has no simulation.
+                    SimulationError::NothingToReplay { issues } => {
+                        problems.extend(issues.iter().cloned());
+                        problems.push(unavailable(error.to_string()));
+                    }
+                }
                 json!({"setup":setup.setup, "problems":problems})
             }
         };
@@ -458,6 +474,7 @@ pub(crate) fn format_verification(
                 "volumeMm3",
                 "code",
                 "class",
+                "machinePart",
                 "predecessor",
                 "source",
                 "fixture",
@@ -503,6 +520,9 @@ pub(crate) fn format_verification(
                     }));
                 }
                 problem["bounds"] = json!(bounds);
+            }
+            if let Some(reason) = issue["reason"].as_str() {
+                problem["reason"] = json!(labels.text(reason));
             }
             if let Some(fingerprint) = region_fingerprint(setup_id, issue) {
                 problem["regionFingerprint"] = json!(fingerprint);

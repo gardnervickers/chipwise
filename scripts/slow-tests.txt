@@ -6,12 +6,10 @@
 # the gate (delete its line) once it takes under about 30 s.
 chipwise-cam-server switching_a_spot_drill_off_replans_only_what_reads_its_holes  # 92 on NixOS under load
 chipwise-cam bracket_spot_drill_edits_replan_only_what_cuts_its_holes  # 140 on NixOS at load 50-78
-chipwise-cam-server saved_default_samples_reopen_and_post_unchanged  # 530 on NixOS, 677 under load
 chipwise-cam edited_chamfer_edges_and_cutting_parameters_survive_replanning  # 218 uncapped, >600 capped
 chipwise-camcheck lab_export_is_deterministic_and_keeps_canonical_sources  # 368
 chipwise-cam-server default_finishing_after_roughing  # 349
 chipwise-cam default_sample_workholding_adequacy  # 334
-chipwise-cam-server manifold_paths_survive_restart_and_corruption_is_a_miss  # 303
 chipwise-cam default_sample_facing_leaves_a_cutting_skin_for_the_flat_finish  # 242
 chipwise-cam-server manifold_bottom_pocket_targets  # 240
 chipwise-cam-server manifold_smoke_wb1_recovery_keeps_the_colliding_path_and_cuts_shallow_pocket  # 240
@@ -30,17 +28,13 @@ chipwise-cam a_canceled_plan_stops_without_changing_the_next_one  # 135
 chipwise-cam-server mold_flip_contour_picker_resolves_outer_edges_and_walls  # 131
 chipwise-gate barrel_stepovers_match_stock_on_planar_cylindrical_and_spherical_coupons  # 131, budget also enforced by timing.sh
 chipwise-cam-server default_mold_flip_finishes_the_outside_band  # 108
-chipwise-cam-server bracket_open_pocket_floor_plans_after_added_adaptive  # 93
 chipwise-cam-server playback_and_cycle_times_reconcile_for_each_operation_and_setup  # 84
 chipwise-cam bracket_flip_accepts_the_final_cut_after_rough_facing  # 83
 chipwise-cam-server manual_setup_replaces_generated_flip_across_history_and_file_restore  # 72
 chipwise-cam job_workholding_defaults_to_visible_vise_and_explicit_modes_remove_its_limit  # 71
-chipwise-cam-server replay_manifest_keeps_workbench_operation_labels  # 70
 # Added after timing the gate on the NixOS box (8 slots, RAYON_NUM_THREADS=2):
 chipwise-cam-server smoke_wb1_bracket_restores_enabled_floors_and_walls
 chipwise-cam-server smoke_wb1_manifold_restores_enabled_floors_and_walls
-chipwise-cam-server default_bracket_aligned_and_shifted_replay  # 140
-chipwise-cam-server invalid_saved_finish_selections_are_local_refusals_on_every_open_path  # 117
 chipwise-cam default_bracket_job_chamfers_after_the_outside_profile  # 113
 chipwise-cam-server manifold_deep_pocket_chip_evacuation_posts_and_replays  # 110
 chipwise-cam-server bracket_flip_preference_can_be_disabled_and_reenabled  # 105
@@ -49,10 +43,7 @@ chipwise-cam-server bracket_adaptive_bore_stock_warnings_are_grouped  # 94
 chipwise-cam-server bracket_default_bore_skips_after_adaptive_clears_it  # 83
 chipwise-cam slot_strategy_plans_default_step_slots_on_default_stock  # 82
 chipwise-cam-server manifold_and_mold_suggested_targets_are_accepted_back  # ~400 capped, plans two samples
-chipwise-cam-server mold_air # 453
-chipwise-cam-server mold_tabs # 451
 chipwise-cam flip_contour_tabs_bridge_the_carried_web # 327
-chipwise-cam-server user_disabled_finish # 327
 chipwise-cam-server default_mold # 318
 chipwise-cam unchanged_manifold_reuses_every_operation # 258
 chipwise-cam-server default_manifold # 167
@@ -68,7 +59,6 @@ chipwise-cam-server bracket_roughing_picks_can_be_added_and_taken_away # 83
 chipwise-contact long_moves_match_pre_pruning_and_legacy_sweeps # 77
 chipwise-cam-server bracket_picked_20_mm_bore_post_ops # 75
 chipwise-contact seeded_mold_transverse_fibres_match_locate_and_gouge # 73
-chipwise-cam-server bracket_blocker # 71
 chipwise-gate sphere_contours_on_all_three_five_axis_profiles # 65
 chipwise-cam-server setup_rotary_axis_is_suggested_set_and_seats_the_zero # 65
 chipwise-cam-server wavefront_roughs_the_generated_floor_rest # 90
