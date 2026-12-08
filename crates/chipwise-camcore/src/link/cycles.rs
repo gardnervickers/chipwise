@@ -148,6 +148,7 @@ impl StandardLinker<'_> {
             support_cache: &SupportCache::default(),
             line_certificates: &LineCertificates::default(),
             stock_certificates: &StockCertificates::default(),
+            live: None,
             virtual_stock: false,
             #[cfg(test)]
             test_fault: self.test_fault,

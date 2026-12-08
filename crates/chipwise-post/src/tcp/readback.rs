@@ -215,7 +215,9 @@ pub(super) fn verify(
         if !plan.multi {
             // The lift at the start of a same-tool transfer establishes its
             // traverse plane. The operation's own retract occurs in its path.
-            let local_retract = motion.semantic == MoveKind::Retract
+            // A withdrawal feeds while it is beside stock and rapids the
+            // rest, so its upper part is a rapid.
+            let local_retract = matches!(motion.semantic, MoveKind::Retract | MoveKind::Rapid)
                 && !matches!(&request.lowered.items[item],
                     LoweredItem::Reposition(link) if link.reason == RepositionReason::Start);
             record_heights(&mut operation_heights[motion.op], segment, local_retract);
