@@ -13,6 +13,7 @@ use chipwise_toolpath::Span;
 mod wavefront;
 
 const BLOCK: &[u8] = include_bytes!("../../../cam/fixtures/coupons/blind-hole.step");
+const ANGLED: &[u8] = include_bytes!("../../../cam/fixtures/coupons/angled-hole.step");
 
 /// Cutting length of an operation, and how much of it is in air: no blank
 /// anywhere in the tool's lowest `flute` millimetres, sampled over discs of
@@ -140,16 +141,12 @@ fn blank_of(job: &Job, part: &chipwise_cam::Part) -> (Aabb3, AnalyticStock) {
     (bounds, blank)
 }
 
-/// The facing a tilted setup suggests plans with its default face mill, and
-/// takes the stock that stands above the part along the setup's Z: here a
-/// wedge along the blank's upper edge. Its passes are over that wedge, not
-/// over the whole box round the blank.
-///
-/// Before the stock commit could prove a tilted shoulder clear of the
-/// stock, this facing was refused for the face mill's shoulder.
-#[test]
-fn a_tilted_setup_faces_its_stock_with_the_default_tool() {
-    let part = analyse_step(BLOCK).unwrap();
+/// Plan only the facing a tilted setup suggests, with this tool or its
+/// default, and check what it leaves: nothing of the blank more than 0.3 mm
+/// above `part_top` along the setup's Z, and everything more than 0.3 mm
+/// below it. Returns the plan, the facing's ID and the blank.
+fn face(step: &[u8], tool: Option<&str>, part_top: f64) -> (Planned, String, Aabb3, AnalyticStock) {
+    let part = analyse_step(step).unwrap();
     let (job, s, c) = tilted_job();
     let (bounds, blank) = blank_of(&job, &part);
     let outline = Planner::default()
@@ -161,6 +158,9 @@ fn a_tilted_setup_faces_its_stock_with_the_default_tool() {
         op.enabled = op.kind == "facing";
         if op.enabled {
             assert!(!op.overrides.contains_key("tool"), "the default tool");
+            if let Some(tool) = tool {
+                op.overrides.insert("tool".into(), serde_json::json!(tool));
+            }
             facing = Some(op.id.clone());
         }
     }
@@ -177,7 +177,6 @@ fn a_tilted_setup_faces_its_stock_with_the_default_tool() {
 
     // Heights along the setup's Z, in model coordinates.
     let up = Vec3::new(0., -s, c);
-    let part_top = top_along(part.bbox.min, part.bbox.max, up);
     let stock = planned.committed_stock().expect("the faced stock");
     let (mut above, mut below) = (0, 0);
     // Points inside the blank, off its faces.
@@ -211,7 +210,23 @@ fn a_tilted_setup_faces_its_stock_with_the_default_tool() {
         above > 100 && below > 10_000,
         "{above} above, {below} below"
     );
+    (planned, facing, bounds, blank)
+}
 
+/// The facing a tilted setup suggests plans with its default face mill, and
+/// takes the stock that stands above the part along the setup's Z: here a
+/// wedge along the blank's upper edge. Its passes are over that wedge, not
+/// over the whole box round the blank.
+///
+/// Before the stock commit could prove a tilted shoulder clear of the
+/// stock, this facing was refused for the face mill's shoulder.
+#[test]
+fn a_tilted_setup_faces_its_stock_with_the_default_tool() {
+    let part = analyse_step(BLOCK).unwrap();
+    let (_, s, c) = tilted_job();
+    let up = Vec3::new(0., -s, c);
+    let part_top = top_along(part.bbox.min, part.bbox.max, up);
+    let (planned, facing, bounds, blank) = face(BLOCK, None, part_top);
     let (cut, empty, highest) = air(&planned, &facing, &blank, 12.5, 2.0);
     assert!(
         cut > 50.0 && empty < 0.25 * cut,
@@ -220,6 +235,52 @@ fn a_tilted_setup_faces_its_stock_with_the_default_tool() {
     // The tool never lifts more than a clearance height above the blank.
     let blank_top = top_along(bounds.min.to_array(), bounds.max.to_array(), up);
     assert!(highest - blank_top < 15.0, "{highest} over {blank_top}");
+}
+
+/// The plate of `angled-hole.step` has its upper edge cut off by a face
+/// square to this setup, 4 mm below the corner of the plate's own box
+/// along the setup's Z. The part's top in the setup is that face, not the
+/// corner of the box that the part no longer fills: the setup says so, the
+/// facing is aimed there, and with a tool that reaches it leaves the face
+/// bare.
+///
+/// Taking the part's extent from the box round its model box left 4 mm of
+/// stock on the face, and reported the facing as done.
+#[test]
+fn a_tilted_setup_takes_its_part_top_from_the_part_itself() {
+    let part = analyse_step(ANGLED).unwrap();
+    let (job, s, c) = tilted_job();
+    let outline = Planner::default()
+        .outline(&part, job, wavefront::registry())
+        .unwrap();
+    let setup = &outline.plan["setups"][0];
+    let z = |bounds: &serde_json::Value, side: &str| bounds[side][2].as_f64().unwrap();
+    // The blank's top is 1 mm of stock, seen along Y and Z, above the
+    // plate's corner, and the face is 4 mm below that corner.
+    let below = z(&setup["stock"], "max") - z(&setup["part_bounds"], "max");
+    assert!(
+        (below - (s + c + 4.)).abs() < 1e-3,
+        "{}",
+        setup["part_bounds"]
+    );
+    let facing = setup["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|target| target["kind"] == "facing")
+        .expect("a facing target");
+    let aimed = facing["floor_z"].as_f64().unwrap();
+    assert!(
+        (aimed - z(&setup["part_bounds"], "max")).abs() < 1e-3,
+        "{facing}"
+    );
+
+    // The face's height along the setup's Z, in model coordinates. More
+    // stock stands over it than the face mill cuts in one level, so an
+    // endmill faces it: roughing would take it first, and does not plan on
+    // a tilted axis yet (#202).
+    let face_level = 15. * s + 12. * c - 4.;
+    face(ANGLED, Some("em8"), face_level);
 }
 
 #[test]
@@ -276,6 +337,82 @@ fn explore_a_tilted_setup() {
                 "path {}: cut {cut:.1} mm, in air {empty:.1} mm ({:.0}%), highest tip {highest:.3}",
                 path.op.0,
                 100.0 * empty / cut.max(1e-9)
+            );
+        }
+    }
+}
+
+/// The lowest and highest tip of an operation's toolpath along a direction.
+fn tip_range(planned: &Planned, id: &str, up: Vec3) -> (f64, f64) {
+    let path = planned
+        .programs
+        .iter()
+        .flat_map(|program| &program.toolpaths)
+        .find(|path| path.op.0 == id)
+        .unwrap_or_else(|| panic!("{id} has no toolpath"));
+    let mut range = (f64::INFINITY, f64::NEG_INFINITY);
+    for span in &path.spans {
+        let Span::ConstantAxis { moves, .. } = span else {
+            continue;
+        };
+        for motion in moves {
+            let length = motion.curve.length();
+            for end in [0.0, length] {
+                let height = motion.curve.point_at(end).dot(up);
+                range = (range.0.min(height), range.1.max(height));
+            }
+        }
+    }
+    range
+}
+
+#[test]
+#[ignore = "exploration for #199: prints what the angled-hole coupon plans in its tilted setup"]
+fn explore_the_angled_hole_coupon() {
+    let part = analyse_step(ANGLED).unwrap();
+    let (job, s, c) = tilted_job();
+    let up = Vec3::new(0., -s, c);
+    let (bounds, blank) = blank_of(&job, &part);
+    let outline = Planner::default()
+        .outline(&part, job, wavefront::registry())
+        .unwrap();
+    eprintln!("setup stock {}", outline.plan["setups"][0]["stock"]);
+    eprintln!("part bounds {}", outline.plan["setups"][0]["part_bounds"]);
+    for op in &outline.job.operations {
+        eprintln!(
+            "suggested {} {} {:?} enabled {}",
+            op.id, op.kind, op.name, op.enabled
+        );
+    }
+    let mut job = outline.job.clone();
+    for op in &mut job.operations {
+        op.enabled = true;
+        if op.kind == "facing" {
+            // 5.4 mm of stock stands over the angled face, more than the
+            // face mill's cutting height. Roughing would take it first, and
+            // does not plan on a tilted axis yet (#202).
+            op.overrides.insert("tool".into(), serde_json::json!("em8"));
+        }
+    }
+    let planned = Planner::default()
+        .plan_with_final_stock_with_registry(&part, job, wavefront::registry())
+        .unwrap();
+    for outcome in &planned.operation_outcomes {
+        eprintln!(
+            "outcome {} {} {} {}",
+            outcome["id"], outcome["kind"], outcome["status"], outcome["reason"]
+        );
+    }
+    let low = -top_along(bounds.min.to_array(), bounds.max.to_array(), -up);
+    let top = top_along(bounds.min.to_array(), bounds.max.to_array(), up);
+    eprintln!("blank along the setup's Z, in model coordinates: {low:.3} to {top:.3}");
+    for program in &planned.programs {
+        for path in &program.toolpaths {
+            let (cut, empty, _) = air(&planned, &path.op.0, &blank, 2.0, 4.0);
+            let (lowest, highest) = tip_range(&planned, &path.op.0, up);
+            eprintln!(
+                "path {}: cut {cut:.1} mm, in air {empty:.1} mm, tip from {lowest:.3} to {highest:.3}",
+                path.op.0
             );
         }
     }

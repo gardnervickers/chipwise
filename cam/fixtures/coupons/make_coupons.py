@@ -26,6 +26,10 @@ bodies.step     - three solids in one part: drilled-plate.step's plate, a
                   60 x 20 x 5 fixture plate under it (z -6..-1).
 blind-hole-moved.step - blind-hole.step with its hole 6 mm along +X, for
                   re-importing a changed model.
+angled-hole.step - 40 x 30 x 12 plate with one long top edge cut off by a flat
+                  face leaning 30 degrees (4 mm deep along its normal, 9.2 mm
+                  wide) and a 4 mm hole square to that face, through to the
+                  underside: features for a setup tilted to the model.
 
 Add a coupon at the end of COUPONS when a test needs a feature these and the
 cube in ../step-units lack, and commit the STEP file it writes. The STEP
@@ -37,6 +41,7 @@ default job did on each when they were added
 finish and the profile's floor rest cut were switched off by the planner, the
 holes job came back blocked, and the dome took minutes to plan.
 """
+import math
 import os
 import re
 import shutil
@@ -147,6 +152,22 @@ def blind_hole_moved():
     return cut(box(0, 0, 0, 40, 30, 12), cylinder(6, 0, 4, 2.5, 9))
 
 
+def angled_hole():
+    # The face's outward normal leans 30 degrees from +Z toward -Y.
+    s, c = math.sin(math.radians(30)), math.cos(math.radians(30))
+    normal, across = gp_Dir(0, -s, c), (0, c, s)
+    # The plate's highest point along the normal is its edge at y -15, z 12.
+    level = 15 * s + 12 * c - 4
+    corner = gp_Pnt(-30, -s * level - 40 * across[1], c * level - 40 * across[2])
+    above = BRepPrimAPI_MakeBox(gp_Ax2(corner, normal, gp_Dir(1, 0, 0)), 60, 80, 20).Shape()
+    part = cut(box(0, 0, 0, 40, 30, 12), above)
+    # The hole starts above the middle of the face and runs out of the underside.
+    y, z = -11.0, (level - 11 * s) / c
+    start = gp_Pnt(0, y - 2 * s, z + 2 * c)
+    drill = BRepPrimAPI_MakeCylinder(gp_Ax2(start, gp_Dir(0, s, -c)), 2, 20).Shape()
+    return cut(part, drill)
+
+
 def bodies():
     compound = TopoDS_Compound()
     builder = BRep_Builder()
@@ -159,7 +180,8 @@ def bodies():
 COUPONS = {"pocket": pocket, "holes": holes, "dome": dome, "flip": flip, "profile": profile,
            "tall-block": tall_block, "drilled-plate": drilled_plate, "bores": bores,
            "blind-hole": blind_hole, "underside-pocket": underside_pocket,
-           "slots": slots, "bodies": bodies, "blind-hole-moved": blind_hole_moved}
+           "slots": slots, "bodies": bodies, "blind-hole-moved": blind_hole_moved,
+           "angled-hole": angled_hole}
 
 
 def write(shape, path, name):
