@@ -889,6 +889,60 @@ fn short_pass_uses_zigzag_ramp_when_one_leg_cannot_reach_depth() {
     replay(&path, &tool, &stock);
 }
 
+#[test]
+fn ramps_stay_off_a_tab_the_pass_climbs_over() {
+    // The pass runs level for 2 mm, climbs 0.4 mm over a holding tab and
+    // comes back down. What it leaves under the climb is stock, so a ramp
+    // that dipped under the pass there would cut the tab away.
+    let stock = blank(-3.0);
+    let tool = tool(CutterShape::Flat { diameter: 0.8 });
+    let ramp_angle = 0.07;
+    let tab = |x: f64, z: f64| Point3::new(x, 0.0, z);
+    let row = Row::new(
+        [
+            START,
+            tab(2.0, 0.0),
+            tab(3.0, 0.4),
+            tab(4.0, 0.4),
+            tab(5.0, 0.0),
+            END,
+        ],
+        Unit3::Z,
+    );
+    let options = entry_options(vec![
+        EntryStyle::RampAlongPass { ramp_angle },
+        EntryStyle::RampZigzag { ramp_angle },
+    ]);
+    let (path, report) = linked_pattern(
+        &tool,
+        Some(&stock),
+        &[],
+        DQuat::IDENTITY,
+        options,
+        None,
+        &row,
+    )
+    .unwrap();
+    assert!(matches!(
+        report.pieces[0].entry.as_ref(),
+        Some(EntrySelection::Style { index: 1, .. })
+    ));
+    let ramps: Vec<_> = fixed_moves(&path)
+        .filter(|m| m.kind == MoveKind::Ramp)
+        .collect();
+    assert!(ramps.len() >= 2);
+    for ramp in &ramps {
+        for point in [ramp.curve.start(), ramp.curve.end()] {
+            assert!(
+                (-1e-9..=2.0 + 1e-9).contains(&point.x),
+                "ramp reaches x {} over the tab",
+                point.x
+            );
+        }
+    }
+    assert_eq!(ramps.last().unwrap().curve.end(), START);
+}
+
 fn shaped(shape: LeadShape) -> LinkOptions {
     LinkOptions {
         lead_in: vec![LeadStyle::Shape(shape)],
