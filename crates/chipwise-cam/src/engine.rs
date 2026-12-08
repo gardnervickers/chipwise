@@ -594,6 +594,21 @@ impl ChainGeometry {
     }
 }
 
+/// The stock an operation is about to be planned on, for the record a host
+/// asked for with [crate::Planner::set_stock_record].
+pub(crate) fn stock_record(
+    inputs: &JobInputs<'_>,
+    stock: &JobStock,
+) -> Option<std::sync::Arc<dyn chipwise_stockview::StockSnapshot>> {
+    stock.record(|| {
+        let (env, _) = inputs
+            .chain_geometry
+            .environment(inputs.part, inputs.job, inputs.library)
+            .ok()?;
+        Some((env.stock.blank(), env.tolerance.total()))
+    })
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct JobInputs<'a> {
     pub part: &'a Part,

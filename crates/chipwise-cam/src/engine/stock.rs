@@ -89,6 +89,10 @@ type Reported = (Arc<dyn StockSnapshot>, Option<Arc<Finding>>);
 pub(crate) struct JobStock {
     builder: Arc<dyn StockBuilder>,
     initial: OnceCell<Result<Reported, String>>,
+    /// The blank, built for a record of the stock before any operation
+    /// needed it. Kept apart from `initial` so that recording changes
+    /// nothing the plan reports.
+    recorded_blank: OnceCell<Result<Reported, String>>,
     clearance: OnceCell<Arc<dyn StockSnapshot>>,
     bounds: Bounds,
     pending: Option<(Toolpath, Arc<Sweep>)>,
@@ -170,6 +174,7 @@ impl JobStock {
     ) -> Self {
         Self {
             initial: OnceCell::new(),
+            recorded_blank: OnceCell::new(),
             clearance: OnceCell::new(),
             bounds,
             pending: None,
@@ -249,6 +254,7 @@ impl JobStock {
         }
         self.committed = Some(next);
         self.initial.take();
+        self.recorded_blank.take();
         Ok(())
     }
 
@@ -296,12 +302,43 @@ impl JobStock {
 
     fn initial_snapshot(&self, blank: StockBlank, tolerance: f64) -> Result<&Reported, String> {
         self.initial
-            .get_or_init(|| {
-                let Built { stock, coarse } = self.builder.build(blank, tolerance)?;
-                Ok((stock, coarse.map(Arc::new)))
+            .get_or_init(|| match self.recorded_blank.get() {
+                Some(built) => built.clone(),
+                None => self.build(blank, tolerance),
             })
             .as_ref()
             .map_err(Clone::clone)
+    }
+
+    fn build(&self, blank: StockBlank, tolerance: f64) -> Result<Reported, String> {
+        let Built { stock, coarse } = self.builder.build(blank, tolerance)?;
+        Ok((stock, coarse.map(Arc::new)))
+    }
+
+    /// The stock as it stands, for a record kept outside the plan: the cut
+    /// stock, or the blank while nothing is cut. Call it after
+    /// [Self::settle]. `blank` gives the blank and tolerance the plan builds
+    /// its stock from, and is asked only when the blank is not built yet.
+    ///
+    /// The view shares none of the plan's caches, and taking it changes
+    /// nothing the plan computes or reports.
+    pub(crate) fn record(
+        &self,
+        blank: impl FnOnce() -> Option<(StockBlank, f64)>,
+    ) -> Option<Arc<dyn StockSnapshot>> {
+        if let Some(cut) = &self.committed {
+            return Some(cut.stock.fresh_view());
+        }
+        let built = match self.initial.get() {
+            Some(built) => built,
+            None => {
+                let (blank, tolerance) = blank()?;
+                self.recorded_blank
+                    .get_or_init(|| self.build(blank, tolerance))
+            }
+        };
+        let (stock, _) = built.as_ref().ok()?;
+        Some(stock.fresh_view())
     }
 
     /// The stock a setup starts from, in the frame of its document. Call it
@@ -590,6 +627,36 @@ mod size_tests {
             "Stock is modelled at 0.20 mm, coarser than the 0.14 mm the tolerance asks for. \
              Stock checks resolve 0.14 mm."
         );
+    }
+
+    /// A record of the stock taken before any operation needed it builds
+    /// the blank, and the plan reports nothing for that. When an operation
+    /// then needs the blank it is the one already built, and the report is
+    /// made as it would have been.
+    #[test]
+    fn a_record_of_the_blank_changes_nothing_the_plan_reports() {
+        struct Counted(std::sync::atomic::AtomicUsize);
+        impl StockBuilder for Counted {
+            fn identity(&self) -> [u8; 32] {
+                Dexels.identity()
+            }
+            fn build(&self, blank: StockBlank, tolerance: f64) -> Result<Built, String> {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Dexels.build(blank, tolerance)
+            }
+        }
+        let (bounds, blank) = long_blank(400.0);
+        let builder = Arc::new(Counted(Default::default()));
+        let stock = JobStock::shaped(bounds, 0.1, (), builder.clone());
+        assert!(stock.record(|| None).is_none(), "no blank to build from");
+        let record = stock.record(|| Some((blank, 0.1))).unwrap();
+        assert_eq!(stock.coarse(), None);
+        let view = stock.initial_query_view(blank, 0.1).unwrap();
+        assert!(stock.coarse().is_some());
+        assert_eq!(dexel(&record).spacing(), dexel(&view).spacing());
+        assert_eq!(builder.0.load(std::sync::atomic::Ordering::Relaxed), 1);
+        // Once built, a record needs nothing more.
+        assert!(stock.record(|| unreachable!()).is_some());
     }
 
     /// Past twice the pitch asked for, the blank is refused with the
