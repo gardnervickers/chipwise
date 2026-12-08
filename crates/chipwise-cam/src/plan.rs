@@ -1029,7 +1029,9 @@ fn hole_geometry<'a>(
         }
         let axis = v3(&record["axis"])?;
         if axis0.iter().any(|v| v.abs() > 1. - AXIS_TOLERANCE) {
-            return Ok(Err("no setup's tool comes down its axis: add a setup facing it".into()));
+            return Ok(Err(
+                "no setup's tool comes down its axis: add a setup facing it".into(),
+            ));
         }
         return Ok(Err(format!(
             "oblique axis [{}, {}, {}]: needs a setup this bridge does not make",
@@ -2465,10 +2467,7 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
                 }
             }
         }
-        if ops.is_empty()
-            && holes.is_empty()
-            && setup_slots.is_empty()
-            && options.setups.is_empty()
+        if ops.is_empty() && holes.is_empty() && setup_slots.is_empty() && options.setups.is_empty()
         {
             continue;
         }

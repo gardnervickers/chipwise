@@ -885,7 +885,12 @@ async fn an_opened_part_is_an_empty_job_until_toolpaths_are_asked_for() {
     let count = |job: &Value| ops(job).filter(|op| op["enabled"] == true).count();
     assert_eq!(count(&planned), 0, "{}", planned["setups"]);
     let asked = job
-        .edit("POST", "/setups/top/auto-toolpaths", json!({}), rev(&planned))
+        .edit(
+            "POST",
+            "/setups/top/auto-toolpaths",
+            json!({}),
+            rev(&planned),
+        )
         .await;
     let planned = job.plan(rev(&asked)).await;
     assert!(count(&planned) > 0, "{}", planned["setups"]);

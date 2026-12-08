@@ -462,7 +462,11 @@ impl SetupAxes {
     /// model's +X, or for the left and right faces along its +Z and -Z.
     pub fn facing(face: &str) -> Option<Self> {
         let &(_, z) = FACES.iter().find(|(name, _)| *name == face)?;
-        let x = if z[0] == 0. { [1., 0., 0.] } else { [0., 0., -z[0]] };
+        let x = if z[0] == 0. {
+            [1., 0., 0.]
+        } else {
+            [0., 0., -z[0]]
+        };
         Some(Self {
             z: SetupAxis::along(z),
             x: SetupAxis::along(x),
@@ -507,9 +511,11 @@ impl SetupAxes {
         let mut rows = [x, y, z];
         for row in &mut rows {
             let Some(axis) = (0..3).find(|&i| row[i].abs() > 1. - 1e-6) else {
-                return Err("Tilted setups are not supported yet: pick a face or edge that \
+                return Err(
+                    "Tilted setups are not supported yet: pick a face or edge that \
                     runs along the model's X, Y or Z, or tilt the operation instead"
-                    .into());
+                        .into(),
+                );
             };
             *row = std::array::from_fn(|i| if i == axis { row[i].signum() } else { 0. });
         }
@@ -1035,7 +1041,10 @@ mod setup_axes_tests {
             [[-1., 0., 0.], [0., -1., 0.], [0., 0., 1.]]
         );
         assert_eq!(rows(top.flipped(1)), rows(top.flipped(0)));
-        assert_eq!(rows(top.flipped(2)), rows(SetupAxes::facing("bottom").unwrap()));
+        assert_eq!(
+            rows(top.flipped(2)),
+            rows(SetupAxes::facing("bottom").unwrap())
+        );
         let quarter = top.turned().unwrap();
         assert_eq!(rows(quarter), [[0., 1., 0.], [-1., 0., 0.], [0., 0., 1.]]);
         let mut turned = top;
