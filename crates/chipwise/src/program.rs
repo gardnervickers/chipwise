@@ -33,6 +33,8 @@ pub struct LoweredSetup {
     pub assemblies: BTreeMap<String, Assembly>,
     /// The setup's fixtures for these operations, in the part frame.
     pub fixtures: Vec<ResolvedFixture>,
+    /// How far every tool must stay from those fixtures, in mm.
+    pub fixture_clearance_mm: f64,
 }
 
 /// The plan's record of a setup, or of the first setup when none is named.
@@ -295,6 +297,9 @@ impl LoweredSetup {
             library,
             assemblies,
             fixtures,
+            fixture_clearance_mm: resolved_setup["fixture_clearance_mm"]
+                .as_f64()
+                .unwrap_or(0.0),
         })
     }
 }

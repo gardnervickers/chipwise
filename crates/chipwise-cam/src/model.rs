@@ -447,6 +447,11 @@ pub struct Setup {
     /// default jaws sized to the setup's stock.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub vise: Option<crate::fixtures::Vise>,
+    /// How far, in mm, every tool must stay from this setup's fixtures. The
+    /// replay holds posted programs to it; absent means touching is the
+    /// limit (#154).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fixture_clearance: Option<f64>,
     /// The part's line that turns on the machine's table rotary. The work
     /// zero is placed on it; only its position along the line is chosen.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -510,6 +515,7 @@ impl Default for Setup {
             origin: Origin::default(),
             secondary_roughing: false,
             vise: None,
+            fixture_clearance: None,
             rotary_axis: None,
         }
     }

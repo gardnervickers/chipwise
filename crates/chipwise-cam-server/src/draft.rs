@@ -221,6 +221,15 @@ impl Draft {
         }
         // A setup's rotary line comes from its own setting, resolved on the part.
         for setup in &mut job.setups {
+            setup.fixture_clearance = match self
+                .setup_settings
+                .get(&setup.id)
+                .map(|values| &values["fixtureClearance"])
+                .filter(|value| !value.is_null())
+            {
+                Some(value) => Some(setup_fixture_clearance(value)?),
+                None => None,
+            };
             setup.vise = match self
                 .setup_settings
                 .get(&setup.id)
@@ -1537,7 +1546,11 @@ impl Draft {
                     values["vise"] = vise;
                     continue;
                 }
-                "origin" | "wcs" | "fixture" | "note" | "rotaryAxis" | "vise" => {}
+                "fixtureClearance" if !value.is_null() => {
+                    setup_fixture_clearance(value)?;
+                }
+                "origin" | "wcs" | "fixture" | "note" | "rotaryAxis" | "vise"
+                | "fixtureClearance" => {}
                 _ => return Err(format!("unknown setup setting {key}")),
             }
             match (key.as_str(), index) {
@@ -1583,7 +1596,15 @@ impl Draft {
 /// refuses. The command and the snapshot both use this.
 pub(crate) fn settable(_setup: &Setup) -> (Vec<&'static str>, Map<String, Value>) {
     (
-        vec!["origin", "wcs", "fixture", "note", "rotaryAxis", "vise"],
+        vec![
+            "origin",
+            "wcs",
+            "fixture",
+            "note",
+            "rotaryAxis",
+            "vise",
+            "fixtureClearance",
+        ],
         Map::new(),
     )
 }
@@ -1724,6 +1745,14 @@ fn native_stock(value: &Value, part: Bounds) -> Result<Stock, String> {
         },
         _ => return Err("stock mode must be offset, box, explicit, cylinder or body".into()),
     })
+}
+
+/// How far, in mm, every tool keeps from a setup's fixtures.
+fn setup_fixture_clearance(value: &Value) -> Result<f64, String> {
+    value
+        .as_f64()
+        .filter(|mm| (0.0..=50.0).contains(mm))
+        .ok_or_else(|| "fixture clearance must be between 0 and 50 mm".into())
 }
 
 /// A setup's own vise, from its saved settings.

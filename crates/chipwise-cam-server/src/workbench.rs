@@ -312,6 +312,10 @@ fn entity_kinds() -> Value {
                     with(mm.clone(), json!({"scope":"setup","tier":"standard","visibleWhen":{"key":"kind","in":["vise"]}}))),
                 with(field("clearance","Clearance above jaws","number","fixtures.vise.clearance",setup_setting("vise.clearance")),
                     with(mm.clone(), json!({"scope":"setup","tier":"standard","visibleWhen":{"key":"kind","in":["vise"]}}))),
+                // Every tool keeps this far from the setup's fixtures, and
+                // the replay checks the posted program against it.
+                with(field("fixtureClearance","Keep tools this far from fixtures","number","fixtureClearance",setup_setting("fixtureClearance")),
+                    with(mm.clone(), json!({"scope":"setup","default":0}))),
                 with(field("underStockClearance","Clearance under stock","number","fixtures.vise.underStockClearance",setup_setting("vise.underStockClearance")),
                     with(mm.clone(), json!({"scope":"setup","tier":"standard","source":"fixtures.vise.underStockClearanceSource","visibleWhen":{"key":"kind","in":["vise"]}}))),
             ],
@@ -524,6 +528,7 @@ const FIELD_STEPS: &[(&str, &str, &str)] = &[
     ("fixture", "gripDepth", "fixture"),
     ("fixture", "clearance", "fixture"),
     ("fixture", "underStockClearance", "fixture"),
+    ("fixture", "fixtureClearance", "fixture"),
     ("setup", "keepOut", "fixture"),
     ("setup", "operatorNote", "placement"),
     ("setup", "originX", "zero"),

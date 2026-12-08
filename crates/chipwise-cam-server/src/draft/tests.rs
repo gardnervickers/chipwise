@@ -1095,3 +1095,34 @@ fn each_setup_keeps_its_own_vise() {
         .unwrap_err();
     assert!(error.contains("vise.jawWidth"), "{error}");
 }
+
+#[test]
+fn each_setup_states_its_own_fixture_clearance() {
+    let part = example_part();
+    let mut draft = Draft::new("bracket.step", &part.sha256);
+    draft.add_setup("top", None).unwrap();
+    draft.add_setup("bottom", None).unwrap();
+    let ids: Vec<String> = draft.engine.setups.iter().map(|s| s.id.clone()).collect();
+    draft
+        .edit(
+            "setupSettings",
+            Some(&ids[1]),
+            &json!({"fixtureClearance":2.5}),
+            None,
+            &part,
+        )
+        .unwrap();
+    let native = draft.prepare(&part).unwrap();
+    assert_eq!(native.setups[0].fixture_clearance, None);
+    assert_eq!(native.setups[1].fixture_clearance, Some(2.5));
+    let error = draft
+        .edit(
+            "setupSettings",
+            Some(&ids[1]),
+            &json!({"fixtureClearance":-1}),
+            None,
+            &part,
+        )
+        .unwrap_err();
+    assert!(error.contains("fixture clearance"), "{error}");
+}

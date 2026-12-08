@@ -528,8 +528,11 @@ pub fn clearance_findings(
             .iter()
             .map(|fixture| fixture.mesh.bounds())
             .collect();
+        // The setup's stated clearance from its fixtures is part of the
+        // claim checked, not only touching.
         let options = SweepOptions {
             tolerance: CLEARANCE_TOLERANCE_MM,
+            required_margin: lowered.fixture_clearance_mm,
             ..SweepOptions::default()
         };
         for (tool, assembly) in assemblies.iter().enumerate() {
@@ -542,9 +545,24 @@ pub fn clearance_findings(
             let chords =
                 clearance::chords(machine, &motion.moves, tool, CLEARANCE_CHORD_MM, &to_part)?;
             let bands = assembly.bounding_cylinders();
-            let contacts =
+            let mut contacts =
                 clearance::sweep_scene(&scene, assembly, &chords, options, Some((&bounds, &bands)))
                     .map_err(|error| error.to_string())?;
+            // The scene holds every fixture of the setup's operations; each
+            // operation answers only to the fixtures in place while it runs.
+            contacts.retain(|contact| {
+                let Some((name, _)) = &contact.witness else {
+                    return true;
+                };
+                let op = chords[contact.chord]
+                    .op
+                    .and_then(|index| context.ops.get(index));
+                lowered
+                    .fixtures
+                    .iter()
+                    .find(|fixture| &fixture.name == name)
+                    .is_none_or(|fixture| op.is_none_or(|op| fixture.applies_to(op)))
+            });
             findings.extend(clearance::fixture_findings(&chords, &contacts, context));
         }
     }

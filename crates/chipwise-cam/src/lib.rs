@@ -2210,6 +2210,8 @@ fn normalize_geometry(
         document["work_offset_number"] = json!(setup.offset_number()?);
         document["work_offset_source"] = json!(offset_source);
         document["workholding"] = json!({"value":workholding,"source":source});
+        // The margin every tool keeps from this setup's fixtures (#154).
+        document["fixture_clearance_mm"] = json!(setup.fixture_clearance.unwrap_or(0.0));
         // Heights of cuts that turn the part are radii from this line.
         if let Some(line) = rotary_plan::height_line(job, part, &setup)? {
             document["rotary_line"] = line;
