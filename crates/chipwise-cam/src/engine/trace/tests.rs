@@ -373,6 +373,7 @@ fn a_trace_lead_that_cannot_start_in_air_refuses_the_toolpath() {
         let planned = planner.plan_preview(&part, job).unwrap();
         NextRegistry::production()
             .plan_operation(&planned, &id)
+            .map(|_| ())
             .map_err(|error| error.to_string())
     };
     // The cube's blank stands around the picked edges, so no lead at depth
