@@ -578,3 +578,74 @@ impl Layer {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::f64::consts::SQRT_2;
+
+    use super::*;
+
+    /// A round cutter of radius r that touches both walls of a square corner
+    /// leaves r(√2 − 1) on the corner's bisector. A fillet takes its own
+    /// share of that, and a round end or an open mouth has no corner.
+    #[test]
+    fn end_corners_report_what_a_round_cutter_cannot_reach() {
+        // A 12 mm slot along X, 11 mm deep, cut with an 8 mm cutter.
+        let radius = 4.0;
+        let leftovers = |ends, allowance: f64| {
+            let slot = Slot {
+                a: Point2::new(2.0, 42.0),
+                b: Point2::new(33.0, 42.0),
+                ends,
+                width: 12.0,
+                top: 0.0,
+                floor: -11.0,
+            };
+            let finish = slot.width / 2.0 - radius - allowance;
+            Profile::new(slot, radius, allowance, &[], 1e-6)
+                .unwrap()
+                .leftovers(-11.0, finish)
+        };
+        let unreached = radius * (SQRT_2 - 1.0);
+
+        // Only the closed end has corners: one on each wall, at the floor.
+        let square = leftovers([SlotEnd::Open, SlotEnd::Square], 0.0);
+        assert_eq!(
+            square.iter().map(|corner| corner.at).collect::<Vec<_>>(),
+            [
+                Point3::new(33.0, 36.0, -11.0),
+                Point3::new(33.0, 48.0, -11.0)
+            ]
+        );
+        for corner in &square {
+            assert_eq!(corner.radius_mm, radius);
+            assert!((corner.remaining_mm - unreached).abs() < 1e-12);
+        }
+        assert_eq!(leftovers([SlotEnd::Square, SlotEnd::Square], 0.0).len(), 4);
+
+        // Stock left on the walls moves the corner in with them; what the
+        // cutter cannot reach stays the same.
+        let allowed = leftovers([SlotEnd::Open, SlotEnd::Square], 0.1);
+        assert_eq!(allowed.len(), 2);
+        for (corner, y) in allowed.iter().zip([36.1, 47.9]) {
+            assert!((corner.at - Point3::new(32.9, y, -11.0)).length() < 1e-12);
+            assert!((corner.remaining_mm - unreached).abs() < 1e-12);
+        }
+
+        // A 1 mm fillet leaves (r − 1)(√2 − 1); one of the cutter's own
+        // radius or larger leaves nothing.
+        let filleted = leftovers([SlotEnd::Open, SlotEnd::Filleted(1.0)], 0.0);
+        assert_eq!(filleted.len(), 2);
+        for corner in &filleted {
+            assert!((corner.remaining_mm - (radius - 1.0) * (SQRT_2 - 1.0)).abs() < 1e-12);
+        }
+        for clean in [
+            [SlotEnd::Open, SlotEnd::Filleted(radius)],
+            [SlotEnd::Open, SlotEnd::Filleted(5.0)],
+            [SlotEnd::Open, SlotEnd::Round],
+            [SlotEnd::Round, SlotEnd::Round],
+        ] {
+            assert!(leftovers(clean, 0.0).is_empty(), "{clean:?}");
+        }
+    }
+}
