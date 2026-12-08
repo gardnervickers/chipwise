@@ -423,9 +423,6 @@ pub fn setup_sheet(
             }
         }
     }
-    if let Some(vise) = job.pointer_mut("/fixtures/vise") {
-        omit_null(vise, "axis");
-    }
     for setup in job
         .get_mut("setups")
         .and_then(Value::as_array_mut)

@@ -48,7 +48,7 @@ fn job_workholding_defaults_to_visible_vise_and_explicit_modes_remove_its_limit(
     );
 
     let mut job = checked.job;
-    job.fixtures = serde_json::from_value(json!({"vise":{"gripDepth":6.}})).unwrap();
+    job.setups[0].vise = Some(serde_json::from_value(json!({"gripDepth":6.})).unwrap());
     for (mode, value) in [
         (Workholding::None, "none"),
         (Workholding::Clamps, "clamps"),
@@ -148,12 +148,14 @@ fn default_cube_workholding_across_material_catalog() {
 fn tiny_vise_workholding_refuses_facing() {
     let part = analyse_step(BRACKET).unwrap();
     let job = Job {
-        fixtures: serde_json::from_value(json!({"vise":{"gripDepth":0.05}})).unwrap(),
         stock: Stock::Offsets {
             min: [2., 2., 1.],
             max: [2., 2., 3.],
         },
-        setups: vec![Default::default()],
+        setups: vec![chipwise_cam::Setup {
+            vise: Some(serde_json::from_value(json!({"gripDepth":0.05})).unwrap()),
+            ..Default::default()
+        }],
         ..Job::default()
     };
     let mut planner = Planner::default();
