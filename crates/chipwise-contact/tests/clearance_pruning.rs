@@ -134,8 +134,24 @@ fn sampled_axis(seed: &mut Seed, index: usize) -> Unit3 {
     }
 }
 
+/// A spread of the seeded poses over each obstacle, for the suite: both tools
+/// on the mold and every sampled axis family.
 #[test]
+fn seeded_pose_queries_agree_with_the_aabb_reference() {
+    check_pose_queries(5);
+}
+
+#[test]
+#[ignore = "release oracle: 512 seeded poses, 128 of them on the whole mold"]
 fn pose_queries_agree_with_the_aabb_reference() {
+    check_pose_queries(1);
+}
+
+/// Query seeded poses on the mold, a boss, a peak and a box with a wall and a
+/// jaw, taking every `stride`-th pose of each obstacle's 128, and compare
+/// gouge, clearance, accessibility and the checker with the pre-pruning
+/// reference.
+fn check_pose_queries(stride: usize) {
     let mold = mold::mold();
     let boss = tessellated_boss(96, 8);
     let peak = peak();
@@ -169,7 +185,7 @@ fn pose_queries_agree_with_the_aabb_reference() {
             ]);
         }
         let [current, legacy] = scenes(&obstacles);
-        for i in 0..128 {
+        for i in (0..128).step_by(stride) {
             let tool = if name == "mold" && i % 8 < 2 {
                 &long
             } else {
