@@ -1010,8 +1010,7 @@ fn endpoint_tangent(pass: &ResolvedPass, lead: Lead, incoming: bool) -> Option<U
     let index = if incoming { 0 } else { pass.samples.len() - 2 };
     let pair = &pass.samples[index..=index + 1];
     let curve = lead
-        .extension
-        .or(lead.motion)
+        .outermost()
         .map_or_else(|| resolved_curve(pass, index, pair), |motion| motion.curve);
     let length = curve.length();
     (length > CURVE_EPS).then(|| curve.tangent_at(if incoming { 0.0 } else { length }))

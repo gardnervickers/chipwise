@@ -13,7 +13,6 @@ chipwise-cam-server default_finishing_after_roughing  # 349
 chipwise-cam default_sample_workholding_adequacy  # 334
 chipwise-cam default_sample_facing_leaves_a_cutting_skin_for_the_flat_finish  # 242
 chipwise-cam-server mold_wavefront_graze_job_plans_and_replays_without_dangers  # 230 (NixOS box, release, 4 jobs)
-chipwise-cam-server default_sample_jobs_generate_every_enabled_operation  # 227
 chipwise-cam manifold_bottom_facing_plans_after_the_top_contour  # 196
 chipwise-camcheck fast_reports_prove_every_reference_and_mutation  # 183
 chipwise-cam a_canceled_plan_stops_without_changing_the_next_one  # 135

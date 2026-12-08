@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { atTime, buildTimeline, decodeVolume, jointsAt, motionAt, poseAt, sweepAt } from '../sim.js';
+import { atTime, buildTimeline, decodeVolume, heldCut, jointsAt, motionAt, poseAt, sweepAt } from '../sim.js';
 
 const identity = [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1];
 const rotary = (name = 'A', axis = [1,0,0], center = [0,0,0], sign = 1, moves) =>
@@ -382,4 +382,20 @@ test('motionAt names the move type, programmed and achieved feed and spindle spe
   });
   assert.deepEqual(motionAt(typed, atTime(typed, .5)), { move:'rapid', feed:0, actual:0, rpm:9500 });
   assert.deepEqual(motionAt(typed, atTime(typed, 2)), { move:'cut', feed:1200, actual:300, rpm:9500 });
+});
+
+test('a tool being chosen stands at the first cut only until the playhead reaches it', () => {
+  const timeline = timelineFor([
+    segment(0, 1, [0,0,10,0], [5,0,10,0], { kind:0 }),
+    segment(1, 2, [5,0,10,0], [5,0,-1,0]),
+    segment(2, 3, [5,0,-1,0], [9,0,-1,0]),
+  ]);
+  assert.equal(heldCut(timeline, 'op-1'), 1);
+  assert.equal(heldCut(timeline, 'op-1', .5), 1);
+  assert.equal(heldCut(timeline, 'op-1', 1), 1);
+  assert.equal(heldCut(timeline, 'op-1', 1.5), -1);
+  assert.equal(heldCut(timeline, 'op-1', 2.5), -1);
+  assert.equal(heldCut(timeline, 'other', 0), -1);
+  const rapids = timelineFor([segment(0, 1, [0,0,10,0], [5,0,10,0], { kind:0 })]);
+  assert.equal(heldCut(rapids, 'op-1', 0), -1);
 });
