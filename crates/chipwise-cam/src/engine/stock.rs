@@ -70,8 +70,6 @@ pub(crate) struct EntryStock {
     pub(crate) faces: Bounds,
     /// A box no stock lies outside of, for clearance. Never smaller than
     /// the stock, and never larger than the blank.
-    // Heights still clear the blank; reading this instead is #175.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) enclosure: Bounds,
     pub(crate) source: EntrySource,
 }
