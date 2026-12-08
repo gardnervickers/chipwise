@@ -5,7 +5,7 @@ use chipwise_geom::{
     Bvh, Containment, FaceId, MeshBuildOptions, Point2, Point3, SurfaceHint, TriMesh, Unit3,
 };
 use chipwise_stockview::{
-    AnalyticStock, CommitOptions, CylinderChart, DexelStock, Grid2, StockBlank, StockView,
+    AnalyticStock, CommitOptions, CylinderChart, DexelStock, Grid2, StockBlank, StockView, measure,
 };
 use std::f64::consts::PI;
 use support::*;
@@ -118,9 +118,7 @@ fn partly_machined_prism() {
     }
     let second = ball(0.5, 1.2);
     let grid = Grid2::new(rect(q(6.975, 3.225), q(7.025, 7.025)), [1, 76]).unwrap();
-    let drop = stock
-        .drop_field(&xy(0.0), grid, second.cutter().profile(), 0.1)
-        .unwrap();
+    let drop = measure::drop_field(&stock, &xy(0.0), grid, second.cutter().profile(), 0.1).unwrap();
     check(drop.tip_heights_mm[75].unwrap(), 4.1, bound);
     let d = grid.center(0, 0).unwrap().y - 3.0;
     check(
@@ -135,9 +133,8 @@ fn rotary_groove_and_seam_straddling_flat() {
     let h = 0.15;
     let stock = rotary(h);
     let chart = |r| CylinderChart::new(Point3::ZERO, Unit3::X, Point3::Z, r).unwrap();
-    let on_groove = stock
-        .cylinder_section(&chart(4.6), Some([-6.5, 6.5]), h * 0.6)
-        .unwrap();
+    let on_groove =
+        measure::cylinder_section(&stock, &chart(4.6), Some([-6.5, 6.5]), h * 0.6).unwrap();
     assert_eq!(on_groove.components.len(), 2);
     let mut groove = Vec::new();
     let mut holes = Vec::new();
@@ -168,9 +165,8 @@ fn rotary_groove_and_seam_straddling_flat() {
     // Chart Y's polar reference puts the same cut a quarter turn away
     // from the seam. The axial and lifted angular oracles stay identical.
     let shifted = CylinderChart::new(Point3::ZERO, Unit3::X, Point3::Y, 4.6).unwrap();
-    let shifted_section = stock
-        .cylinder_section(&shifted, Some([-6.5, 6.5]), h * 0.6)
-        .unwrap();
+    let shifted_section =
+        measure::cylinder_section(&stock, &shifted, Some([-6.5, 6.5]), h * 0.6).unwrap();
     let loops: Vec<_> = shifted_section
         .components
         .iter()
@@ -180,15 +176,13 @@ fn rotary_groove_and_seam_straddling_flat() {
     assert_eq!(loops.len(), 1);
     check_rotary_flat(&shifted, &loops[0].points, PI / 2.0, false, h);
 
-    let bitmap = stock
-        .cylinder_section_raster(&chart(4.6), [-6.5, 6.5], h)
-        .unwrap();
+    let bitmap = measure::cylinder_section_raster(&stock, &chart(4.6), [-6.5, 6.5], h).unwrap();
     let [nx, ny] = bitmap.grid.dimensions();
     for x in 0..nx {
         assert_eq!(bitmap.at(x, ny), bitmap.at(x, 0));
     }
 
-    let below = stock.cylinder_section(&chart(3.0), None, h).unwrap();
+    let below = measure::cylinder_section(&stock, &chart(3.0), None, h).unwrap();
     assert_eq!(below.components.len(), 1);
     assert_eq!(below.components[0].boundaries.len(), 2);
     assert!(
@@ -488,11 +482,10 @@ fn analytic_sections_and_heights_match_uncut_dexels() {
     .unwrap();
     let chart = CylinderChart::new(Point3::ZERO, Unit3::X, Point3::Z, 2.0).unwrap();
     let boundary_chart = CylinderChart::new(Point3::ZERO, Unit3::X, Point3::Z, 3.0).unwrap();
-    let boundary = analytic
-        .cylinder_section_raster(&boundary_chart, [-4.0, 4.0], 0.13)
-        .unwrap();
+    let boundary =
+        measure::cylinder_section_raster(&analytic, &boundary_chart, [-4.0, 4.0], 0.13).unwrap();
     assert!(boundary.material.iter().all(|&material| material));
-    let band = analytic.cylinder_section(&chart, None, 1.0).unwrap();
+    let band = measure::cylinder_section(&analytic, &chart, None, 1.0).unwrap();
     assert_eq!(band.components.len(), 1);
     let band = &band.components[0];
     assert_eq!(band.boundaries[0].points[0], Point2::new(-4.0, 0.0));
@@ -508,7 +501,7 @@ fn analytic_cylinder_chart_finds_thin_seam_patch_and_oblique_intersection() {
     )
     .unwrap();
     let chart = CylinderChart::new(Point3::ZERO, Unit3::X, Point3::Z, 1.0).unwrap();
-    let material = stock.cylinder_section(&chart, None, 2.0).unwrap();
+    let material = measure::cylinder_section(&stock, &chart, None, 2.0).unwrap();
     assert_eq!(material.components.len(), 1);
     let boundary = &material.components[0].boundaries[0];
     assert_eq!(boundary.winding, 0);
@@ -526,7 +519,7 @@ fn analytic_cylinder_chart_finds_thin_seam_patch_and_oblique_intersection() {
     };
     let stock = AnalyticStock::new(blank, 0.001).unwrap();
     let chart = CylinderChart::new(Point3::ZERO, Unit3::X, Point3::Z, 1.2).unwrap();
-    let section = stock.cylinder_section(&chart, None, 0.5).unwrap();
+    let section = measure::cylinder_section(&stock, &chart, None, 0.5).unwrap();
     assert_eq!(section.components.len(), 1);
     let boundaries = &section.components[0].boundaries;
     assert_eq!([boundaries[0].winding, boundaries[1].winding], [-1, 1]);

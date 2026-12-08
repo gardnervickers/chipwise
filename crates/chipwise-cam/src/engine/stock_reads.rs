@@ -16,10 +16,10 @@ use std::sync::{Arc, Mutex};
 use chipwise_contact::ContactBackend;
 use chipwise_geom::{Aabb2, Aabb3, ChartGeometry, Point3, TriMesh, Unit3};
 use chipwise_stockview::{
-    Bitmap, CommitOptions, CommitRecord, CutterColumnAudit, CylinderChart, CylinderSection,
-    DropField, Engagement, EngagementBand, EngagementDensity, EngagementSummary, FlatCutterSweep,
-    Grid2, HeightField, Occupancy, PlaneFrame, PlaneSection, Pose, Profile, RestRegion, SourceLog,
-    StockDistance, StockError, StockScenes, StockView, ToolTable, Toolpath,
+    Bitmap, CommitOptions, CommitRecord, CutterColumnAudit, Engagement, EngagementBand,
+    EngagementDensity, EngagementSummary, FlatCutterSweep, Grid2, HeightField, Occupancy,
+    PlaneFrame, PlaneSection, Pose, Profile, RestRegion, SourceLog, StockDistance, StockError,
+    StockScenes, StockView, ToolTable, Toolpath,
 };
 
 type Answer<T> = Result<T, StockError>;
@@ -204,17 +204,6 @@ impl StockView for Recorder<'_> {
         self.ask(move |stock| stock.heightfield(&frame, grid))
     }
 
-    fn drop_field(
-        &self,
-        frame: &PlaneFrame,
-        grid: Grid2,
-        cutter: &Profile,
-        allowance: f64,
-    ) -> Answer<Arc<DropField>> {
-        let (frame, cutter) = (*frame, cutter.clone());
-        self.ask(move |stock| stock.drop_field(&frame, grid, &cutter, allowance))
-    }
-
     fn section(
         &self,
         frame: &PlaneFrame,
@@ -242,31 +231,6 @@ impl StockView for Recorder<'_> {
 
     fn sampling_error(&self) -> f64 {
         self.ask(|stock| stock.sampling_error())
-    }
-
-    fn section_raster(&self, frame: &PlaneFrame, domain: Aabb2, pitch: f64) -> Answer<Arc<Bitmap>> {
-        let frame = *frame;
-        self.ask(move |stock| stock.section_raster(&frame, domain, pitch))
-    }
-
-    fn cylinder_section(
-        &self,
-        chart: &CylinderChart,
-        axial_clip: Option<[f64; 2]>,
-        pitch: f64,
-    ) -> Answer<Arc<CylinderSection>> {
-        let chart = *chart;
-        self.ask(move |stock| stock.cylinder_section(&chart, axial_clip, pitch))
-    }
-
-    fn cylinder_section_raster(
-        &self,
-        chart: &CylinderChart,
-        axial_domain: [f64; 2],
-        pitch: f64,
-    ) -> Answer<Arc<Bitmap>> {
-        let chart = *chart;
-        self.ask(move |stock| stock.cylinder_section_raster(&chart, axial_domain, pitch))
     }
 
     fn section_on(
