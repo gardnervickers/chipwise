@@ -165,7 +165,16 @@ impl Job {
 
     /// Upload a STEP file with the job file checked in for that part, if any.
     pub(crate) async fn upload_step(name: &str, step: &[u8]) -> Self {
-        let saved = job_file(name);
+        use sha2::{Digest, Sha256};
+        // The job file names the part it was saved with; open it as this upload.
+        let saved = job_file(name).map(|saved| {
+            let mut saved: Value = serde_json::from_str(&saved).unwrap();
+            saved["engine"]["step"] = json!({
+                "filename": name,
+                "sha256": format!("{:x}", Sha256::digest(step)),
+            });
+            saved.to_string()
+        });
         Self::upload(name, step, saved.as_deref()).await
     }
 

@@ -679,7 +679,7 @@ fn workbench_finishing_targets_resolve_edges_and_features_to_faces() {
         let mut job = base.job.clone();
         let operation = job.operations.iter_mut().find(|op| &op.id == id).unwrap();
         operation.set_targets(targets);
-        assert!(operation.targets.is_none());
+        assert!(operation.geometry.is_none());
         base.validate_target_edit(job.clone(), id, &part).unwrap();
         let selected = planner
             .plan_preview_with_registry(&part, job, &registry)

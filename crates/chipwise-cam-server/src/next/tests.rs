@@ -167,7 +167,7 @@ async fn upload(
 
 /// Open a STEP file with `saved`, or with the part's job file.
 async fn submit_step(app: &Router, filename: &str, step: &[u8], saved: Option<&Value>) -> String {
-    let job_file = crate::test_jobs::job_file(filename);
+    let job_file = crate::test_jobs::job_file_for(filename, step);
     let saved = saved.or(job_file.as_ref());
     let mut body = format!(
         "--test\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\n\r\n"

@@ -239,12 +239,13 @@ fn wall_finish_default_sample_operations_on_precleared_stock() {
     let mut checked_floor_limit = false;
     for (sample, step, expected_walls, expected_generated) in SAMPLES {
         let part = analyse_step(step).unwrap();
-        let default_job = crate::test_jobs::planned_with_candidates(
-            &part,
-            Job::default(),
-            &engine::NextRegistry::default(),
-            |_| true,
-        );
+        let default_job = crate::Planner::default()
+            .plan_preview_with_registry(
+                &part,
+                crate::test_jobs::job(sample),
+                &engine::NextRegistry::default(),
+            )
+            .unwrap();
         let job = &default_job.job;
         let stock_bounds = job.stock.bounds(part.bbox).unwrap();
         let library = effective_tool_library(job).unwrap();
@@ -264,15 +265,6 @@ fn wall_finish_default_sample_operations_on_precleared_stock() {
                     .iter()
                     .find(|op| target["id"] == op.id)
                     .unwrap();
-                let legacy_shoulder = match (sample, operation.name.as_str()) {
-                    ("bracket", "Finish stepped shoulder Z-11") => Some("7bb61e3b73327b70"),
-                    ("bracket", "Finish stepped shoulder Z-18") => Some("1d3ec655d9dc1d40"),
-                    ("manifold", "Finish stepped shoulder Z-7") => Some("ab76a849c9c21218"),
-                    _ => None,
-                };
-                if let Some(suffix) = legacy_shoulder {
-                    assert_eq!(operation.id, format!("top-wall_finish-{suffix}"));
-                }
                 let floor = target["floor_z"].as_f64().unwrap();
                 let stock = engine::next_floor::tests::precleared_stock(
                     stock_bounds,

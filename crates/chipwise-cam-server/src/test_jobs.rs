@@ -17,3 +17,14 @@ pub(crate) fn job_file(name: &str) -> Option<Value> {
         .find_map(|dir| std::fs::read(cam.join(format!("{dir}/jobs/{part}.chipwise.json"))).ok())
         .map(|bytes| serde_json::from_slice(&bytes).unwrap())
 }
+
+/// The job file for an uploaded STEP file, naming that upload as its part.
+pub(crate) fn job_file_for(name: &str, step: &[u8]) -> Option<Value> {
+    use sha2::{Digest, Sha256};
+    let mut job = job_file(name)?;
+    job["engine"]["step"] = serde_json::json!({
+        "filename": name.rsplit('/').next().unwrap_or(name),
+        "sha256": format!("{:x}", Sha256::digest(step)),
+    });
+    Some(job)
+}

@@ -1128,7 +1128,11 @@ mod tests {
             .iter()
             .flat_map(|setup| &setup.toolpaths)
             .map(|path| path.op.0.as_str())
-            .filter(|id| id.contains(surface))
+            .filter(|id| {
+                job.operations
+                    .iter()
+                    .any(|op| op.id == *id && op.kind == surface)
+            })
             .collect();
         assert_eq!(published.len(), 1, "{published:?}");
 

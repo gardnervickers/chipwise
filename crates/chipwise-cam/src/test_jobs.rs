@@ -46,6 +46,8 @@ pub(crate) fn author(job: &mut Job, candidate: &serde_json::Value) -> String {
         kind: candidate["kind"].as_str().unwrap().into(),
         geometry: Some(serde_json::json!({"template": candidate["id"]})),
         enabled: true,
+        // Candidates keep the order of the targets they cut.
+        order: candidate["order"].as_u64().map(|order| order as u32),
         ..crate::Operation::default()
     });
     id

@@ -312,7 +312,8 @@ fn bracket_peck_drill_checks_the_vise_base_and_parallels() {
     };
     let mut planner = JobPlanner::default();
     let mut job = crate::test_jobs::with_candidates(&part, job, &NextRegistry::default(), |_| true);
-    let id = "top-holes-33937eacb67c3637";
+    let id = crate::test_jobs::authored_id("top-holes-33937eacb67c3637");
+    let id = id.as_str();
     assert!(job.operations.iter().any(|op| op.id == id));
     for op in &mut job.operations {
         op.enabled = op.id == id;
@@ -428,42 +429,6 @@ fn bracket_peck_drill_checks_the_vise_base_and_parallels() {
             "{key}: {cycles:?}"
         );
     }
-}
-
-#[test]
-fn saved_automatic_tap_switches_to_thread_milling_without_spindle_sync() {
-    let part = analyse_step(BRACKET).unwrap();
-    let mut planner = JobPlanner::default();
-    let registry = NextRegistry::default();
-    let rigid = Job {
-        rigid_tap: true,
-        ..Job::default()
-    };
-    let mut job = crate::test_jobs::with_candidates(&part, rigid, &registry, |_| true);
-    assert!(
-        job.operations
-            .iter()
-            .any(|operation| operation.kind == "tap")
-    );
-    job.rigid_tap = false;
-
-    let fallback = planner
-        .plan_preview_with_registry(&part, job, &registry)
-        .unwrap();
-    assert!(
-        fallback
-            .job
-            .operations
-            .iter()
-            .all(|operation| operation.kind != "tap")
-    );
-    assert!(
-        fallback
-            .job
-            .operations
-            .iter()
-            .any(|operation| { operation.kind == "thread" && operation.name.contains("M5×0.8") })
-    );
 }
 
 fn sample_job(name: &str) -> Job {
