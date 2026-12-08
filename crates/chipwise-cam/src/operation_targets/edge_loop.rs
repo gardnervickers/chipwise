@@ -209,7 +209,10 @@ impl Part {
                 return Err(format!("Boundary edge {id} was supplied twice."));
             }
             let ends = <[usize; 2]>::deserialize(&self.mesh["edge_vertices"][index])
-                .map_err(|_| format!("Unknown or unresolved boundary edge {id}."))?;
+                .map_err(|_| {
+                    "A picked edge is no longer in the model. Re-pick or remove the chain that uses it."
+                        .to_owned()
+                })?;
             let flat = Vec::<f64>::deserialize(&self.mesh["edges"][index])
                 .map_err(|_| format!("Missing polyline for boundary edge {id}."))?;
             let (points, tail) = flat.as_chunks::<3>();

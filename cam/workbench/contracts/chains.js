@@ -77,6 +77,12 @@ export function chainsFor(op) {
   return op.targets?.chains?.length ? op.targets.chains : op.resolvedTargets?.chains ?? [];
 }
 
+// How many of a saved chain's edges the current model lacks. Without the
+// model's edge list nothing is known to be missing.
+export function missingEdges(chain, known) {
+  return known ? chain.edges.filter((id) => !known.has(id)).length : 0;
+}
+
 export function hasChainSource(targets) {
   return !!(targets?.features?.length || targets?.faces?.length || targets?.edges?.length || targets?.filter);
 }
