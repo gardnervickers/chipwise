@@ -129,6 +129,86 @@ fn in_process_stock_within_finishing_stepover_needs_no_roughing() {
     );
 }
 
+/// The stock a profile is planned on can stand lower than the top the
+/// profile is given, which is the top of the blank: an earlier cut took it
+/// down. Here a wide cutter has taken the whole blank down 2.5 mm. The
+/// profile's cutting levels start at the stock that is there, so no level
+/// is cut in the air above it. Its ramps still start above the top it was
+/// given, in the open air over the whole blank: a start just above the
+/// stock itself is inside the blank's box, where the linker has to prove
+/// its way in and, on the default bracket job, could not (#203).
+#[test]
+fn levels_start_at_the_stock_and_entries_above_the_blank() {
+    let (case, contour) = coupons::roughing_boss(5.0);
+    let stock_top = contour.top - 2.5;
+    // One short pass of a cutter wider than the blank.
+    let mut wide = case.tools[0].clone();
+    wide.definition.id = "wide-tool".into();
+    wide.definition.geometry.diameter = Some(24.0);
+    wide.definition.geometry.shank_diameter = Some(24.0);
+    let tool = ToolId(wide.definition.id.clone());
+    let lowered = Toolpath {
+        op: OpId("earlier-cut".into()),
+        tool: tool.clone(),
+        spans: vec![Span::ConstantAxis {
+            axis: Unit3::Z,
+            moves: vec![Move {
+                curve: Curve3::line(
+                    Point3::new(-1.0, 0.0, stock_top),
+                    Point3::new(1.0, 0.0, stock_top),
+                )
+                .unwrap(),
+                kind: MoveKind::Cut,
+                feed: Feed::PerMinute(180.0),
+                tag: Default::default(),
+            }],
+        }],
+        tolerance: Default::default(),
+    };
+    let mut tools = ToolTable::new();
+    tools.insert(tool, wide.assembly().unwrap());
+    let stock = incoming_cylinder(&case, 0.1)
+        .commit(&lowered, &tools, CommitOptions::default())
+        .unwrap();
+
+    let mut run = Run::xyz();
+    run.entry[0] = EntryStyle::FromOutsideStock { max_distance: 30.0 };
+    let path = oracle::plan_in_process(
+        &case,
+        &contour,
+        &contour.from_stock(STOCK_CUTTING),
+        &run,
+        &stock,
+    )
+    .unwrap();
+    let highest_cut = cuts(&path)
+        .flat_map(|cut| [cut.curve.start().z, cut.curve.end().z])
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert!(cuts(&path).count() > 0);
+    assert!(
+        highest_cut < stock_top - 0.1,
+        "a level is cut at Z{highest_cut}, above stock that stands to Z{stock_top}"
+    );
+    let ramps: Vec<_> = path
+        .spans
+        .iter()
+        .flat_map(|span| match span {
+            Span::ConstantAxis { moves, .. } => moves.as_slice(),
+            _ => &[],
+        })
+        .filter(|movement| movement.kind == MoveKind::Ramp)
+        .collect();
+    let highest_ramp = ramps
+        .iter()
+        .flat_map(|ramp| [ramp.curve.start().z, ramp.curve.end().z])
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert!(
+        !ramps.is_empty() && highest_ramp >= contour.top,
+        "ramps start at Z{highest_ramp}, inside the blank's box (top Z{})",
+        contour.top
+    );
+}
+
 fn incoming_cylinder(case: &Case, spacing: f64) -> DexelStock {
     let StockShape::Cylinder { start, end, radius } = case.stock else {
         panic!("expected cylindrical stock");

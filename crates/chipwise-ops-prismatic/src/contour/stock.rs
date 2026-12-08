@@ -18,7 +18,8 @@ use chipwise_stockview::{Grid2, PlaneFrame, PlaneSection};
 use chipwise_toolpath::{Feed, MoveKind};
 
 use super::{
-    Boundary, Contour, MAX_PASSES, MetricFrame, PreparedContour, Side, TabPlacement, Tabs, positive,
+    Boundary, Compensation, Contour, MAX_PASSES, MetricFrame, PreparedContour, Side, TabPlacement,
+    Tabs, positive,
 };
 
 /// Cutting limits and feeds for an exterior profile that may encounter uncut stock.
@@ -164,23 +165,33 @@ impl Contour {
         ramped_entries: bool,
         lateral_leads: bool,
     ) -> Result<(PreparedContour, StockReport), PlanError> {
-        match self.from_stock_top(ctx)? {
-            Some(lowered) => lowered.prepare_from_top(ctx, cutting, ramped_entries, lateral_leads),
-            None => self.prepare_from_top(ctx, cutting, ramped_entries, lateral_leads),
-        }
+        // Wear compensation changes on a lead the linker places from the
+        // pass's own top, so those profiles keep the top they were given.
+        let levels_top = if self.compensation == Compensation::Wear {
+            self.top
+        } else {
+            self.stock_top(ctx)?.unwrap_or(self.top)
+        };
+        self.prepare_from_top(ctx, cutting, ramped_entries, lateral_leads, levels_top)
     }
 
-    /// This profile starting at the top of the stock that is there, when
-    /// that is below the top it was given: the top of the blank's box, which
-    /// earlier cuts may have taken down, and which a blank that is not a box
-    /// square to the chart never reaches over most of its plan. Levels above
-    /// the stock would be cut in air.
+    /// The top of the stock that is there, when it is below the top this
+    /// profile was given: the top of the blank's box, which earlier cuts may
+    /// have taken down, and which a blank that is not a box square to the
+    /// chart never reaches over most of its plan. Levels above the stock
+    /// would be cut in air.
+    ///
+    /// Only the cutting levels start there. Entries still start above the
+    /// top the profile was given, which is open air above the whole blank:
+    /// a start half a millimetre above the stock itself is inside the
+    /// blank's box, where the linker has to prove its way in and may not be
+    /// able to.
     ///
     /// The stock's top is the highest of its heights over a grid on the
     /// plan of everything standing above the floor. A grid can miss a peak
     /// narrower than its pitch, a quarter of the cutter's diameter at most;
     /// the first level then takes that much more than a step there.
-    fn from_stock_top(&self, ctx: &PatternCtx<'_>) -> Result<Option<Self>, PlanError> {
+    fn stock_top(&self, ctx: &PatternCtx<'_>) -> Result<Option<f64>, PlanError> {
         let (Some(stock), Some(StandardChart::Plane(frame))) = (ctx.stock, ctx.chart.standard())
         else {
             return Ok(None);
@@ -207,20 +218,18 @@ impl Contour {
             .fold(f64::NEG_INFINITY, |highest, &height| highest.max(height));
         let top = self.floor + highest;
         // A top within a micron of the given one is the given one.
-        Ok(
-            (top > self.floor + 1e-6 && top < self.top - 1e-3).then(|| Self {
-                top,
-                ..self.clone()
-            }),
-        )
+        Ok((top > self.floor + 1e-6 && top < self.top - 1e-3).then_some(top))
     }
 
+    /// `levels_top` is where the cutting levels start: [Self::top], or the
+    /// stock's own top below it.
     fn prepare_from_top(
         &self,
         ctx: &PatternCtx<'_>,
         cutting: StockCutting,
         ramped_entries: bool,
         lateral_leads: bool,
+        levels_top: f64,
     ) -> Result<(PreparedContour, StockReport), PlanError> {
         let finishing_only = || {
             self.prepare(ctx).map(|prepared| {
@@ -394,7 +403,7 @@ impl Contour {
         if layouts.iter().all(Vec::is_empty) {
             return finishing_only();
         }
-        let height = self.top - self.floor;
+        let height = levels_top - self.floor;
         let depth_count = (height / cutting.rough_stepdown).ceil() as usize;
         let rough_step = height / depth_count as f64;
         if depth_count > MAX_PASSES {
@@ -445,9 +454,9 @@ impl Contour {
                     let depth = if level == depth_count {
                         self.floor
                     } else {
-                        self.top - rough_step * level as f64
+                        levels_top - rough_step * level as f64
                     };
-                    let previous = self.top - rough_step * (level - 1) as f64;
+                    let previous = levels_top - rough_step * (level - 1) as f64;
                     let layer = if level == depth_count {
                         incoming.clone()
                     } else {
@@ -524,6 +533,10 @@ impl Contour {
                 planned.extend(finish.prepare(ctx)?.passes);
                 continue;
             }
+            // Finishing passes beside roughing rings are entered by a ramp
+            // from above the given top or by a lead at depth, both placed
+            // below. Their levels start where the stock does.
+            finish.top = levels_top;
 
             let count = self.finishing.map_or(1, |finish| finish.count);
             let step = self.finishing.map_or(0.0, |finish| finish.stepover);

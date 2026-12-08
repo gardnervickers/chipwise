@@ -285,10 +285,10 @@ fn a_tilted_setup_takes_its_part_top_from_the_part_itself() {
 }
 
 /// The outside profile of a plate modelled off the model axes, after its
-/// top is faced, starts at the faced top: the stock that is there. It used
-/// to start at the top of the box round the blank, 15 mm higher, and ramp
-/// down through air with a full loop on the way: over 400 mm of cutting
-/// feed above the plate (#203).
+/// top is faced, starts its cutting levels at the faced top: the stock that
+/// is there. It used to start them at the top of the box round the blank,
+/// 15 mm higher, with a full loop in the air on the way down (#203). Its
+/// ramps still come down from above the blank's box.
 #[test]
 fn a_profile_starts_at_the_stock_that_is_there() {
     let part = analyse_step(TILTED_PLATE).unwrap();
@@ -334,7 +334,10 @@ fn a_profile_starts_at_the_stock_that_is_there() {
         let Span::ConstantAxis { moves, .. } = span else {
             continue;
         };
-        for motion in moves.iter().filter(|motion| motion.kind.is_cutting()) {
+        let level_cuts = moves
+            .iter()
+            .filter(|motion| motion.kind == chipwise_toolpath::MoveKind::Cut);
+        for motion in level_cuts {
             let length = motion.curve.length();
             let steps = (length / 0.5).ceil().max(1.0) as usize;
             for i in 0..steps {
@@ -349,11 +352,8 @@ fn a_profile_starts_at_the_stock_that_is_there() {
             }
         }
     }
-    // What is left above the plate is the feed down to the first level.
-    assert!(
-        above < 30.0,
-        "{above:.1} mm of cutting feed above the plate"
-    );
+    // No level is cut above the plate.
+    assert!(above < 1.0, "{above:.1} mm of cutting above the plate");
     assert!(
         below > 500.0,
         "{below:.1} mm of cutting at the plate's levels"
