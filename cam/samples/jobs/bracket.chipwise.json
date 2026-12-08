@@ -1,0 +1,552 @@
+{
+  "engine": {
+    "schema_version": 2,
+    "step": {
+      "filename": "bracket.step",
+      "sha256": "118a654a7f4e7d6e785a3ad91130f636d32a9db59b8e359142c476f12139bbaf"
+    },
+    "units": "mm",
+    "material": "aluminum",
+    "machine": "generic-mill",
+    "machine_overrides": {
+      "powerKw": null,
+      "rpmMin": null,
+      "rpmMax": null,
+      "maxFeed": null,
+      "rigidTap": null
+    },
+    "tools": {
+      "restrict": false,
+      "allowed": [
+        "em2",
+        "em3",
+        "em4",
+        "em6",
+        "em8",
+        "em10",
+        "em12",
+        "bm3",
+        "bm6",
+        "bull6r1",
+        "cm6",
+        "cm10",
+        "cm4-long",
+        "spot1",
+        "spot-long",
+        "drill2.5",
+        "drill3.3",
+        "drill4.2",
+        "drill5",
+        "drill5.5",
+        "drill6",
+        "drill6.8",
+        "drill8.5",
+        "drill9",
+        "drill10",
+        "tap-m4",
+        "tap-m5",
+        "tap-m5-long",
+        "tap-m6",
+        "tap-m7",
+        "tap-m8",
+        "tap-m9",
+        "tap-m10",
+        "fm25",
+        "tm3",
+        "tm3-long",
+        "tm6",
+        "em6-2fl",
+        "drill2.8",
+        "drill3.8",
+        "drill4.8",
+        "drill5.8",
+        "drill7.8",
+        "drill9.8",
+        "reamer3",
+        "reamer4",
+        "reamer5",
+        "reamer6",
+        "reamer8",
+        "reamer10"
+      ],
+      "shortestStickout": true,
+      "maxStickout": null
+    },
+    "prefs": {
+      "pocketRoughing": null,
+      "maxEngagementPct": null,
+      "finishAllowance": {
+        "walls": 0.3,
+        "floors": 0.2
+      },
+      "cutDirection": "climb",
+      "autoChamfer": false,
+      "autoFlip": true,
+      "plasticFinish": false,
+      "keepOperationOrder": false,
+      "feedsFeel": null
+    },
+    "finish_tolerance_mm": 0.1,
+    "wcs": "G54",
+    "postprocessor": "linuxcnc",
+    "post_options": {
+      "air_via_m7": false,
+      "tool_change_policy": "machine",
+      "g28": true,
+      "units": "mm",
+      "pathMode": "blend",
+      "blendTolerance": 0.01,
+      "naiveCamTolerance": 0.01,
+      "line_numbers": false,
+      "comments": true
+    },
+    "stock": {
+      "kind": "offsets",
+      "min": [
+        2.0,
+        2.0,
+        1.0
+      ],
+      "max": [
+        2.0,
+        2.0,
+        1.0
+      ]
+    },
+    "setups": [
+      {
+        "id": "top",
+        "side": "top",
+        "work_offset": "G54",
+        "origin": {
+          "reference": "stock",
+          "xy": "min_min",
+          "z": "top"
+        },
+        "secondary_roughing": false,
+        "generated": "flip_primary"
+      },
+      {
+        "id": "bottom",
+        "side": "bottom",
+        "fixture": "vise",
+        "work_offset": "G55",
+        "origin": {
+          "reference": "part",
+          "xy": "min_min",
+          "z": "bottom"
+        },
+        "secondary_roughing": false,
+        "generated": "flip"
+      }
+    ],
+    "fixtures": {
+      "vise": null,
+      "items": []
+    },
+    "tool_library": {
+      "tools": [],
+      "only_use_these": false
+    },
+    "operations": [
+      {
+        "id": "68b6f06b-974e-420e-9308-1b850707361d",
+        "setup": "top",
+        "kind": "facing",
+        "command": "face_stock",
+        "method": "face",
+        "enabled": true,
+        "order": 0,
+        "overrides": {},
+        "geometry": {
+          "template": "top-facing-94b94e787248beee"
+        }
+      },
+      {
+        "id": "0fa84b40-48f3-4501-a47a-46f6ae2f9458",
+        "setup": "top",
+        "kind": "roughing",
+        "command": "clear_material",
+        "method": "adaptive",
+        "enabled": true,
+        "order": 1,
+        "overrides": {},
+        "geometry": {
+          "template": "top-roughing-94b94e787248beee"
+        }
+      },
+      {
+        "id": "ca7a80a3-2247-43d0-98d1-94e6dfa886a4",
+        "setup": "top",
+        "kind": "flat_finish",
+        "command": "finish_faces",
+        "method": "flat",
+        "enabled": true,
+        "order": 2,
+        "overrides": {},
+        "geometry": {
+          "template": "top-flat_finish-d66e49bb11d36682"
+        }
+      },
+      {
+        "id": "12be6bb0-b3a8-43b8-8b0a-4bb6525a1cc3",
+        "setup": "top",
+        "kind": "spot",
+        "command": "machine_holes",
+        "method": "spot",
+        "enabled": true,
+        "order": 3,
+        "overrides": {},
+        "geometry": {
+          "template": "top-spot-f0fad318c0566cea"
+        }
+      },
+      {
+        "id": "b3a7f428-aa59-4c53-92f6-9a61dd96e062",
+        "setup": "top",
+        "kind": "spot",
+        "command": "machine_holes",
+        "method": "spot",
+        "enabled": true,
+        "order": 4,
+        "overrides": {},
+        "geometry": {
+          "template": "top-spot-c09dec7209e14905"
+        }
+      },
+      {
+        "id": "f3a0766a-fc61-41a9-8f07-b99c36c6db31",
+        "setup": "top",
+        "kind": "holes",
+        "command": "machine_holes",
+        "method": "drill",
+        "enabled": true,
+        "order": 5,
+        "overrides": {},
+        "geometry": {
+          "template": "top-holes-f0fad318c0566cea"
+        }
+      },
+      {
+        "id": "f1890e6c-6f0d-4d92-8c56-f4482aac06fc",
+        "setup": "top",
+        "kind": "holes",
+        "command": "machine_holes",
+        "method": "drill",
+        "enabled": true,
+        "order": 6,
+        "overrides": {},
+        "geometry": {
+          "template": "top-holes-c09dec7209e14905"
+        }
+      },
+      {
+        "id": "c7b54e4d-4ff3-4d51-91bf-d046b7f486a5",
+        "setup": "top",
+        "kind": "thread",
+        "command": "thread",
+        "method": "thread_mill",
+        "enabled": true,
+        "order": 7,
+        "overrides": {},
+        "geometry": {
+          "template": "top-thread-c0128579c13ab368"
+        }
+      },
+      {
+        "id": "7cb771a6-8939-4aa0-a081-b35be05c4b9f",
+        "setup": "top",
+        "kind": "flat_finish",
+        "command": "finish_faces",
+        "method": "flat",
+        "enabled": true,
+        "order": 8,
+        "overrides": {},
+        "geometry": {
+          "template": "top-flat_finish-7b510eb9549272b9"
+        }
+      },
+      {
+        "id": "dc80f554-bd82-42b9-a5fd-f96284bed4ec",
+        "setup": "top",
+        "kind": "slot",
+        "command": "mill_slot",
+        "method": "slot",
+        "enabled": true,
+        "order": 9,
+        "overrides": {},
+        "geometry": {
+          "template": "top-slot-016296e3242698e0"
+        }
+      },
+      {
+        "id": "de249d14-7bb2-48ec-af05-2d843d386af2",
+        "setup": "top",
+        "kind": "flat_finish",
+        "command": "finish_faces",
+        "method": "flat",
+        "enabled": true,
+        "order": 11,
+        "overrides": {},
+        "geometry": {
+          "template": "top-flat_finish-c4c5dd7eb1aa8c2b"
+        }
+      },
+      {
+        "id": "27deb032-9195-4e46-b4f6-87e5b50696ed",
+        "setup": "top",
+        "kind": "wall_finish",
+        "command": "finish_faces",
+        "method": "wall",
+        "enabled": true,
+        "order": 12,
+        "overrides": {},
+        "geometry": {
+          "template": "top-wall_finish-7bb61e3b73327b70"
+        }
+      },
+      {
+        "id": "2658199a-447f-4d19-a28f-5db55f7a0b99",
+        "setup": "top",
+        "kind": "wall_finish",
+        "command": "finish_faces",
+        "method": "wall",
+        "enabled": true,
+        "order": 13,
+        "overrides": {},
+        "geometry": {
+          "template": "top-wall_finish-1d3ec655d9dc1d40"
+        }
+      },
+      {
+        "id": "c1cdb698-743e-4b19-8a50-f44e6b6900ec",
+        "setup": "top",
+        "kind": "spot",
+        "command": "machine_holes",
+        "method": "spot",
+        "enabled": true,
+        "order": 14,
+        "overrides": {},
+        "geometry": {
+          "template": "top-spot-33937eacb67c3637"
+        }
+      },
+      {
+        "id": "cc35a3fd-abf3-4e94-8022-705994a4f562",
+        "setup": "top",
+        "kind": "spot",
+        "command": "machine_holes",
+        "method": "spot",
+        "enabled": true,
+        "order": 15,
+        "overrides": {},
+        "geometry": {
+          "template": "top-spot-25b144d8ea8f5041"
+        }
+      },
+      {
+        "id": "b22b4ac0-eb92-469e-9d0c-582115d58def",
+        "setup": "top",
+        "kind": "holes",
+        "command": "machine_holes",
+        "method": "peck",
+        "enabled": true,
+        "order": 16,
+        "overrides": {},
+        "geometry": {
+          "template": "top-holes-33937eacb67c3637"
+        }
+      },
+      {
+        "id": "eccc72fc-dfa8-4706-a6d3-07857db7c76f",
+        "setup": "top",
+        "kind": "holes",
+        "command": "machine_holes",
+        "method": "bore",
+        "enabled": true,
+        "order": 17,
+        "overrides": {},
+        "geometry": {
+          "template": "top-holes-25b144d8ea8f5041"
+        }
+      },
+      {
+        "id": "13c78725-e1a5-46b0-9a5d-86f4d3a1a6da",
+        "setup": "top",
+        "kind": "counterbore",
+        "command": "machine_holes",
+        "method": "counterbore",
+        "enabled": true,
+        "order": 18,
+        "overrides": {},
+        "geometry": {
+          "template": "top-counterbore-8f954bb3fcbebfb7"
+        }
+      },
+      {
+        "id": "76c9f4ca-635d-4aab-ab1e-b08ed9a1bd9e",
+        "setup": "top",
+        "kind": "slot",
+        "command": "mill_slot",
+        "method": "slot",
+        "enabled": true,
+        "order": 19,
+        "overrides": {},
+        "geometry": {
+          "template": "top-slot-78f234ceb06d9593"
+        }
+      },
+      {
+        "id": "4d00a32d-72f1-40fc-b0d8-0bcd0682d5e2",
+        "setup": "top",
+        "kind": "outside_profile",
+        "command": "profile",
+        "method": "contour",
+        "enabled": true,
+        "order": 20,
+        "overrides": {},
+        "geometry": {
+          "template": "top-outside_profile-a4505e7fe97c2e80"
+        }
+      },
+      {
+        "id": "27d10f99-37db-46c6-acb7-9a73949cff1c",
+        "setup": "top",
+        "kind": "edge_chamfer",
+        "command": "chamfer",
+        "method": "chamfer",
+        "enabled": true,
+        "order": 21,
+        "overrides": {},
+        "geometry": {
+          "template": "top-edge_chamfer-64fab203ea8e4572"
+        }
+      },
+      {
+        "id": "a74a887d-12a3-4a8e-b3ac-f9462d74d312",
+        "setup": "bottom",
+        "kind": "facing",
+        "command": "face_stock",
+        "method": "face",
+        "enabled": true,
+        "order": 0,
+        "overrides": {},
+        "geometry": {
+          "template": "bottom-facing-94b94e787248beee"
+        }
+      },
+      {
+        "id": "2e07b818-84f8-483f-a863-57d3e22a40fa",
+        "setup": "bottom",
+        "kind": "outside_profile",
+        "command": "profile",
+        "method": "contour",
+        "enabled": true,
+        "order": 1,
+        "overrides": {},
+        "geometry": {
+          "template": "bottom-outside_profile-56cabc99dddb2139"
+        }
+      }
+    ],
+    "coolant": "auto"
+  },
+  "settings": {
+    "material": "aluminum",
+    "machine": {
+      "profileId": "generic-mill"
+    },
+    "post": "linuxcnc",
+    "coolant": "auto",
+    "wcs": "G54",
+    "origin": {
+      "x": "min",
+      "y": "min",
+      "z": "stockTop"
+    },
+    "stock": {
+      "mode": "offset",
+      "sides": 2.0,
+      "top": 1.0,
+      "bottom": 1.0
+    },
+    "prefs": {
+      "cutDirection": "climb",
+      "autoChamfer": false,
+      "autoFlip": true,
+      "plasticFinish": false,
+      "keepOperationOrder": false,
+      "finishAllowance": {
+        "walls": 0.3,
+        "floors": 0.2
+      }
+    },
+    "tools": {
+      "restrict": false,
+      "shortestStickout": true,
+      "allowed": [
+        "em2",
+        "em3",
+        "em4",
+        "em6",
+        "em8",
+        "em10",
+        "em12",
+        "bm3",
+        "bm6",
+        "bull6r1",
+        "cm6",
+        "cm10",
+        "cm4-long",
+        "spot1",
+        "spot-long",
+        "drill2.5",
+        "drill3.3",
+        "drill4.2",
+        "drill5",
+        "drill5.5",
+        "drill6",
+        "drill6.8",
+        "drill8.5",
+        "drill9",
+        "drill10",
+        "tap-m4",
+        "tap-m5",
+        "tap-m5-long",
+        "tap-m6",
+        "tap-m7",
+        "tap-m8",
+        "tap-m9",
+        "tap-m10",
+        "fm25",
+        "tm3",
+        "tm3-long",
+        "tm6",
+        "em6-2fl",
+        "drill2.8",
+        "drill3.8",
+        "drill4.8",
+        "drill5.8",
+        "drill7.8",
+        "drill9.8",
+        "reamer3",
+        "reamer4",
+        "reamer5",
+        "reamer6",
+        "reamer8",
+        "reamer10"
+      ]
+    },
+    "simulation": {
+      "tolerance": 0.1
+    }
+  },
+  "fixtures": {
+    "items": []
+  },
+  "ops": {},
+  "setup_fixtures": {},
+  "deleted": [],
+  "accepted": [],
+  "plastic_finish_edited": false
+}
