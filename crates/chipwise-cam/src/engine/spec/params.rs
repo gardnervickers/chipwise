@@ -121,6 +121,17 @@ pub const SLOTTING_SPINDLE_RPM: Param<f64> = Param::new(&settings::SLOTTING_SPIN
 pub const SLOTTING_STEPDOWN: Param<f64> = Param::new(&settings::SLOTTING_STEPDOWN);
 pub const SLOTTING_FEED: Param<f64> = Param::new(&settings::SLOTTING_FEED);
 
+pub const LEAD_IN_RADIUS: Param<f64> = Param::new(&settings::LEAD_IN_RADIUS);
+pub const LEAD_IN_SWEEP: Param<f64> = Param::new(&settings::LEAD_IN_SWEEP);
+pub const LEAD_IN_LINE: Param<f64> = Param::new(&settings::LEAD_IN_LINE);
+pub const LEAD_IN_PERPENDICULAR: Param<bool> = Param::new(&settings::LEAD_IN_PERPENDICULAR);
+pub const LEAD_IN_VERTICAL: Param<f64> = Param::new(&settings::LEAD_IN_VERTICAL);
+pub const LEAD_OUT_DIFFERENT: Param<bool> = Param::new(&settings::LEAD_OUT_DIFFERENT);
+pub const LEAD_OUT_RADIUS: Param<f64> = Param::new(&settings::LEAD_OUT_RADIUS);
+pub const LEAD_OUT_SWEEP: Param<f64> = Param::new(&settings::LEAD_OUT_SWEEP);
+pub const LEAD_OUT_LINE: Param<f64> = Param::new(&settings::LEAD_OUT_LINE);
+pub const LEAD_OUT_PERPENDICULAR: Param<bool> = Param::new(&settings::LEAD_OUT_PERPENDICULAR);
+pub const LEAD_OUT_VERTICAL: Param<f64> = Param::new(&settings::LEAD_OUT_VERTICAL);
 pub const START_POINT: Param<Value> = Param::new(&settings::START_POINT);
 pub const LEAD_IN_TYPE: Param<str> = Param::new(&settings::LEAD_IN_TYPE);
 pub const LEAD_IN_SIZE: Param<f64> = Param::new(&settings::LEAD_IN_SIZE);

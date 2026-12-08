@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use chipwise_camcore::{
-    link::StockLinking,
+    link::{LeadStyle, StockLinking},
     pipeline::{
         CollisionResponse, MoveFeeds, OpInput, PlanError, PlanErrorKind, Projection, Stage,
     },
@@ -23,7 +23,7 @@ use super::spec::params::{
 };
 use super::{
     NextPlanError, NextPlanInput, NextPlanner, OperationExecution, PlanChain, PlannedOperation,
-    input_error,
+    input_error, leads::Leads,
 };
 use crate::Operation;
 
@@ -227,8 +227,19 @@ impl NextPlanner for Planner {
             direction,
             lead_radius_mm: (cutter_radius * 0.5).clamp(0.25, 2.0),
         };
+        let leads = Leads::of(operation, options.lead_radius_mm).map_err(error)?;
+        let (Some(lead_in), Some(lead_out)) = (leads.lead_in, leads.lead_out) else {
+            return Err(error(
+                "Wall finishing needs a lead-in and a lead-out arc or line, so the tool reaches depth off the wall."
+                    .into(),
+            ));
+        };
         let pattern = WallFinish::new(bands.clone(), options).with_mesh_reserve(reserve);
         let mut links = pattern.link_options();
+        // The user's lead comes first; the pattern's tangent line stays as
+        // the fallback for a slot too narrow to turn an arc in.
+        links.lead_in[0] = LeadStyle::Shape(lead_in);
+        links.lead_out[0] = LeadStyle::Shape(lead_out);
         if let Some(clearance) = operation.overrides.get(CLEARANCE.key()) {
             let z = CLEARANCE
                 .decode(Some(clearance))

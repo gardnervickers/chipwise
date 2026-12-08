@@ -35,6 +35,7 @@ pub(crate) mod heights;
 pub(crate) mod stock_reads;
 pub use frame::OperationFrame;
 mod holes;
+mod leads;
 pub(crate) use holes::{breakthroughs, hole_notes};
 pub(crate) mod indexed;
 mod next_floor;

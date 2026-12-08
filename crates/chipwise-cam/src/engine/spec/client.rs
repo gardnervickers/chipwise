@@ -209,6 +209,17 @@ pub(super) const WALL_FINISH_FIELDS: &[&Setting] = &[
     &LEAVE_FLOORS,
     &FLOOR_Z,
     &SPRING_PASSES,
+    &LEAD_IN_RADIUS,
+    &LEAD_IN_SWEEP,
+    &LEAD_IN_LINE,
+    &LEAD_IN_PERPENDICULAR,
+    &LEAD_IN_VERTICAL,
+    &LEAD_OUT_DIFFERENT,
+    &LEAD_OUT_RADIUS,
+    &LEAD_OUT_SWEEP,
+    &LEAD_OUT_LINE,
+    &LEAD_OUT_PERPENDICULAR,
+    &LEAD_OUT_VERTICAL,
     &TOOL,
 ];
 pub(super) const DRILL_FIELDS: &[&Setting] = &[

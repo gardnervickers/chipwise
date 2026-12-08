@@ -1159,6 +1159,7 @@ static SPECS: &[StrategySpec] = &[
                     &SPRING_PASSES,
                     &RA
                 ],
+                LEADS,
                 CLEARANCE_LAST,
             ),
             capabilities::WALL,

@@ -253,7 +253,29 @@ settings! {
     MODE = ("mode", "", "Mode", None, ValueKind::Text, Some(Text("rigid")), Essential, maps = false, server_validates = false, choices = TAP_MODES, family = SettingFamily::Threads);
 }
 
-const DEFINITIONS: &[&[&Setting]] = &[CATALOG_FIELDS, HOLE_GEOMETRY, HOLDING_TABS, LEGACY];
+const LEAD_OUT_VISIBLE: VisibleWhen = VisibleWhen::Truthy {
+    key: "leadOutDifferent",
+};
+
+// One lead block for every toolpath that enters and leaves along the cut:
+// a horizontal arc, a straight segment on its outer end and a vertical arc.
+// A zero size leaves that part out.
+settings! {
+    pub const LEADS: Leads;
+    LEAD_IN_RADIUS = ("leadInRadius", "lead_in_radius_mm", "Lead-in radius", Mm, NonNegative, None, Advanced);
+    LEAD_IN_SWEEP = ("leadInSweep", "lead_in_sweep_deg", "Lead-in sweep angle", Deg, Positive, Some(Number(90.0)), Advanced);
+    LEAD_IN_LINE = ("leadInLine", "lead_in_line_mm", "Lead-in line length", Mm, NonNegative, Some(Number(0.0)), Advanced);
+    LEAD_IN_PERPENDICULAR = ("leadInPerpendicular", "lead_in_perpendicular", "Perpendicular lead-in line", None, ValueKind::Bool("Choose whether the lead-in line is perpendicular."), Some(Bool(false)), Advanced);
+    LEAD_IN_VERTICAL = ("leadInVertical", "lead_in_vertical_radius_mm", "Vertical lead-in radius", Mm, NonNegative, Some(Number(0.0)), Advanced);
+    LEAD_OUT_DIFFERENT = ("leadOutDifferent", "lead_out_different", "Different lead out", None, ValueKind::Bool("Choose whether the lead out differs from the lead in."), Some(Bool(false)), Advanced);
+    LEAD_OUT_RADIUS = ("leadOutRadius", "lead_out_radius_mm", "Lead-out radius", Mm, NonNegative, None, Advanced, visible_when = Some(LEAD_OUT_VISIBLE));
+    LEAD_OUT_SWEEP = ("leadOutSweep", "lead_out_sweep_deg", "Lead-out sweep angle", Deg, Positive, Some(Number(90.0)), Advanced, visible_when = Some(LEAD_OUT_VISIBLE));
+    LEAD_OUT_LINE = ("leadOutLine", "lead_out_line_mm", "Lead-out line length", Mm, NonNegative, Some(Number(0.0)), Advanced, visible_when = Some(LEAD_OUT_VISIBLE));
+    LEAD_OUT_PERPENDICULAR = ("leadOutPerpendicular", "lead_out_perpendicular", "Perpendicular lead-out line", None, ValueKind::Bool("Choose whether the lead-out line is perpendicular."), Some(Bool(false)), Advanced, visible_when = Some(LEAD_OUT_VISIBLE));
+    LEAD_OUT_VERTICAL = ("leadOutVertical", "lead_out_vertical_radius_mm", "Vertical lead-out radius", Mm, NonNegative, Some(Number(0.0)), Advanced, visible_when = Some(LEAD_OUT_VISIBLE));
+}
+
+const DEFINITIONS: &[&[&Setting]] = &[CATALOG_FIELDS, HOLE_GEOMETRY, HOLDING_TABS, LEADS, LEGACY];
 
 fn definitions() -> impl Iterator<Item = &'static Setting> {
     DEFINITIONS.iter().flat_map(|family| family.iter().copied())
