@@ -280,12 +280,6 @@ pub trait StockView: Send + Sync {
         None
     }
 
-    /// Prove that the interior of a box contains no remaining stock.
-    /// False leaves the query inconclusive. Callers pad closed swept bounds.
-    fn excludes_clearance_box(&self, _bounds: Aabb3) -> bool {
-        false
-    }
-
     /// Prove that prior cutting motion removed the entire closed box.
     /// Available independently of dexel sampling for finishing stock checks.
     fn cutting_history_covers_box(&self, _bounds: Aabb3) -> bool {
@@ -629,6 +623,32 @@ fn cached<T>(
     }
 }
 
+/// Prove that the interior of a box contains no remaining stock. False
+/// leaves the question open.
+fn clearance_box_is_empty<M: StockModel>(model: &M, bounds: Aabb3) -> bool {
+    if bounds.is_empty() {
+        return false;
+    }
+    if model.is_empty() || !model.bounds().intersects(&bounds) {
+        return true;
+    }
+    // The blank's signed distance is a lower bound throughout the box.
+    let center = bounds.center();
+    let reach = (bounds.max - center).length();
+    let pad = 64.0 * f64::EPSILON * (1.0 + center.abs().max_element() + reach);
+    if model.analytic().is_some() {
+        model.exterior_radius(center, reach) > reach + pad
+    } else {
+        // Rays sample a curved blank only at cell centres, so votes near
+        // its surface can leave a box outside the blank unproved. Stock
+        // never extends beyond the initial blank.
+        model.excludes_box(bounds)
+            || model
+                .dexel_blank()
+                .is_some_and(|blank| blank.signed_distance(center) > reach + pad)
+    }
+}
+
 impl<M: StockModel> StockView for M {
     fn commit_prepared(
         &self,
@@ -774,7 +794,7 @@ impl<M: StockModel> StockView for M {
                     .max_element()
                     .max(1.0)
                     * (16.0 * f64::EPSILON);
-                proved(self.excludes_clearance_box(bounds.expanded(pad)))
+                proved(clearance_box_is_empty(self, bounds.expanded(pad)))
             }
             Region::Cylinder { start, end, radius } => proved(StockModel::excludes_axial_cylinder(
                 self, start, end, radius,
@@ -832,30 +852,6 @@ impl<M: StockModel> StockView for M {
         // away from its centre. Account for that displacement in the estimate.
         self.dexel_blank()
             .map(|blank| blank.support_height(axis) + self.pitch() / 2.0_f64.sqrt())
-    }
-
-    fn excludes_clearance_box(&self, bounds: Aabb3) -> bool {
-        if bounds.is_empty() {
-            return false;
-        }
-        if self.is_empty() || !self.bounds().intersects(&bounds) {
-            return true;
-        }
-        // The blank's signed distance is a lower bound throughout the box.
-        let center = bounds.center();
-        let reach = (bounds.max - center).length();
-        let pad = 64.0 * f64::EPSILON * (1.0 + center.abs().max_element() + reach);
-        if self.analytic().is_some() {
-            self.exterior_radius(center, reach) > reach + pad
-        } else {
-            // Rays sample a curved blank only at cell centres, so votes near
-            // its surface can leave a box outside the blank unproved. Stock
-            // never extends beyond the initial blank.
-            StockModel::excludes_box(self, bounds)
-                || self
-                    .dexel_blank()
-                    .is_some_and(|blank| blank.signed_distance(center) > reach + pad)
-        }
     }
 
     fn cutting_history_covers_box(&self, bounds: Aabb3) -> bool {

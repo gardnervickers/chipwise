@@ -314,10 +314,6 @@ impl StockView for Recorder<'_> {
         self.ask(move |stock| stock.entry_support_height(axis))
     }
 
-    fn excludes_clearance_box(&self, bounds: Aabb3) -> bool {
-        self.ask(move |stock| stock.excludes_clearance_box(bounds))
-    }
-
     fn cutting_history_covers_box(&self, bounds: Aabb3) -> bool {
         self.ask(move |stock| stock.cutting_history_covers_box(bounds))
     }
