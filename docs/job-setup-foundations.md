@@ -120,39 +120,54 @@ plus shift: [f64;3] in setup axes
 centres, centre). `Pick` covers "click a vertex/edge/hole". This replaces
 `Origin {reference, xy, z, x, y, custom, offset}`.
 
-**Stock.**
+**Stock.** As built (74a57a1f), the job's blank in model coordinates:
 
 ```
-SetupStock =
-  | Previous                                   // what the earlier setups leave (not allowed on the first setup)
-  | Box { size: Relative{ +X,-X,+Y,-Y,+Z,-Z offsets in setup axes } | Fixed{ size:[x,y,z], align: per-axis Min|Center|Max } }
-  | Round { axis: X|Y|Z (setup axes), diameter: Relative{radial} | Fixed{d}, length: Relative{ends} | Fixed{l} }
-  | Body { body: BodyId }                      // another solid in the STEP
+Stock =
+  | Relative { xMin, xMax, yMin, yMax, zMin, zMax }      // part box grown per side
+  | Fixed    { size: [x,y,z], place: [center | {fromMin:d} | {fromMax:d}; 3] }
+  | Bounds   { min, max }                                // e.g. a stock body's bounds
+  | Round    { axis: x|y|z, diameter: {fixed:d}|{grow:g}, length: {fixed:l}|{grow:ends} }
 ```
 
-- Correctness requirement: the blank encloses the part (checked as today; for
-  a body, the part must lie inside the body's mesh, checked by bounds first
-  and by the stock view's containment).
-- `Previous` reuses the existing entry-stock chain (#176/#186). For a setup
-  after the first, `Previous` is the default. Its picture is the simulated
-  stock, so its preview is as slow as the simulation; the setup preview shows
-  the previous blank outline until that is ready.
+The UI shows the six relative offsets in the current setup's axes and maps
+them to model sides; the stored blank does not move when a setup is turned.
+A setup after the first starts from what the earlier ones leave (entry
+stock, #176/#186). Any kind is allowed on a rotary (4th-axis) setup: round,
+box, body or the previous setup's stock (Gardner, 2026-12-08).
 
-**Heights.** `SetupHeights { safe: f64, retract: f64 }` in setup Z above the
-stock top. Ops read them as their default `Retract` and clearance slots; an op
-override still wins. The linker stays in charge of safety (heights only raise
-the transfer plane, as `engine/heights.rs` already says).
+- Correctness requirement: the blank encloses the part (checked; for a body,
+  by bounds first and the stock view's containment later).
 
-**Rotary.** `RotarySetup { line: RotaryLine (from a pick), a_positive:
-Clockwise|CounterClockwise looking from the chuck }`. Zero on the line, as
-today. Only on a machine with a rotary.
+**Three pick slots, unset = generated** (Gardner, 2026-12-08). A setup flow
+has one pick each for the part, the stock and the fixture:
 
-**Bodies.** `BodySelection { part: Vec<BodyId>, stock: Option<BodyId>,
-fixtures: Vec<BodyId> }`. `BodyId` is the solid index in the STEP plus a
-fingerprint (volume, bounds) so re-import can match it. Analysis and planning
-see only the part bodies. A one-solid STEP selects it automatically; a
-multi-solid STEP opens with no part body chosen and planning refuses until one
-is.
+| Slot | Picked | Unset (generated) |
+| --- | --- | --- |
+| Part | one body | the STEP's only solid; a multi-solid STEP asks |
+| Stock | a body (`Bounds` from it now, its mesh later) | `Relative` 2/2/2/2/1/1 around the part |
+| Fixture | a body | the default vise sized to the stock (`Setup.vise` unset) |
+
+`BodySelection { part: Option<BodyId>, stock: Option<BodyId>, fixture:
+Option<BodyId> }`; one part body, since the UI picks one.
+
+**Heights.** `SetupHeights { safe: Height, retract: Height }` where `Height
+{ from: StockTop | ModelTop | Face(pick), offset: mm }` along setup Z. Ops
+read them as their default `Retract` and clearance slots; an op override
+still wins. The linker stays in charge of safety (heights only raise the
+transfer plane, as `engine/heights.rs` already says).
+
+**Rotary.** `Setup.rotary_axis: RotaryLine` from a face/edge pick (exists),
+zero on the line. A-direction convention: the line's direction points from
+the chuck toward the tailstock (+X on the sample machines), and +A turns by
+the right-hand rule about that direction, i.e. counter-clockwise seen from
+the tailstock end looking toward the chuck. The setup stores
+`aSense: positive | negative` against that convention. A "4th axis" switch
+in the UI sets the rotary line and, by default, round stock along it.
+
+**Bodies.** `BodyId` is the solid index in the STEP plus a fingerprint
+(volume, bounds) so re-import can match it. Analysis and planning see only
+the part body.
 
 **Re-import.** `PUT /api/jobs/{id}/model` with a new STEP. Faces and edges in
 the new file are matched to the old by kind, normal/axis, centroid and area
@@ -193,6 +208,34 @@ Resolved setup (what the viewport draws):
   heights: { safe, retract },
   problems: [ "Pick a planar face or straight edge", ... ] }
 ```
+
+### Built so far (2026-12-08)
+
+- `POST /api/jobs/{id}/setups` body: `faceUp` (default `top`) or `axes`, plus
+  any edit key below and any setup setting (`origin`, `wcs`, `fixture`,
+  `vise`, `note`, `rotaryAxis`, `fixtureClearance`). IDs are the face name,
+  numbered when taken (`top`, `top-2`). The response's `setup` is the new
+  setup's view.
+- `PATCH /api/jobs/{id}/setups/{setup}` edit keys, applied in this order:
+  `faceUp`; `axes` (`{"z":{"direction":[..],"from":{"face":3}},"x":{..}}`);
+  `z`, then `x` or `y`, each `{"pick":"face-3"|"edge-7"}` or
+  `{"direction":[x,y,z]}` (a picked line points the way the axis already
+  runs; a new Z keeps X, or another old axis, square to it); `flip`
+  (`"x"|"y"|"z"`); `turn` (quarter turns about Z). Other keys are the
+  setup's settings, as above.
+- `DELETE /api/jobs/{id}/setups/{setup}`, body `{"withOps":true}` to drop
+  its operations too.
+- `POST /api/jobs/{id}/setups/{setup}/preview`: same body as PATCH, applies
+  nothing. Returns `faceUp`, `axes`, `frame {rotation, origin}`, `compass
+  {x,y,z}` (model directions), `stock` and `part` boxes in the setup frame,
+  and `snaps {stock, model}`: 27 points each, `{x,y,z: min|center|max,
+  point: [model xyz]}`, and the job `rev`.
+- `POST /api/jobs/{id}/setups/{setup}/auto-toolpaths`: adds the recognized
+  operations for that setup (`keepEdited`, default true).
+
+Not yet: an empty job on open (the job still starts with suggestions),
+heights, body roles, re-import, and the client stock/origin settings still
+use the workbench's existing keys.
 
 ## 4. Slices (side branches, in order)
 

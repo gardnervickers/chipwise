@@ -7,6 +7,7 @@ use std::{
 
 mod bulk_feeds;
 mod compat;
+mod setups;
 #[cfg(test)]
 mod tests;
 mod tool_library;
@@ -857,11 +858,13 @@ impl Draft {
                 json!({})
             }
             "suggest" => self.suggest(body)?,
-            "setup" => {
-                let side = string(&body["side"], "side")?;
-                let fixture = optional_text(body, "fixture")?;
-                let setup_id = self.add_setup(side, fixture)?;
-                json!({"setupId":setup_id})
+            "setup" => self.create_setup(body, part)?,
+            "setupEdit" => self.edit_setup(op_id.ok_or("missing setup ID")?, body, part)?,
+            "setupDelete" => self.delete_setup(op_id.ok_or("missing setup ID")?, body)?,
+            "autoToolpaths" => {
+                let mut request = body.clone();
+                request["setup"] = json!(op_id.ok_or("missing setup ID")?);
+                self.suggest(&request)?
             }
             "setupSettings" => {
                 let id = op_id.ok_or("missing setup ID")?;
@@ -894,7 +897,13 @@ impl Draft {
         let axes = chipwise_cam::SetupAxes::facing(face).ok_or("unknown setup side")?;
         let fixture = fixture.map(setup_fixture).transpose()?;
         let id = (1..)
-            .map(|n| if n == 1 { face.to_owned() } else { format!("{face}-{n}") })
+            .map(|n| {
+                if n == 1 {
+                    face.to_owned()
+                } else {
+                    format!("{face}-{n}")
+                }
+            })
             .find(|id| !self.engine.setups.iter().any(|setup| setup.id == *id))
             .expect("an unused setup ID");
         self.engine.setups.push(Setup {
