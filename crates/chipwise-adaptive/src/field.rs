@@ -260,8 +260,10 @@ impl Domain {
         }
     }
 
-    /// Whether node `(i, j)` lies in the domain opened by `open_radius`.
+    /// Whether node `(i, j)` lies in the domain opened by `open_radius`, or
+    /// within half that radius of it: the opening rounds off every corner
+    /// of the domain, and the stock there would be left for no reason.
     pub fn open_at(&self, i: usize, j: usize) -> bool {
-        f64::from(self.opened.at(i, j)) <= self.open_radius + 0.5
+        f64::from(self.opened.at(i, j)) <= self.open_radius * 1.5 + 1.0
     }
 }

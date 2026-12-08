@@ -206,6 +206,10 @@ impl Model for AnalyticStock {
         self.rest_pitch()
     }
 
+    fn sampling_error(&self) -> f64 {
+        0.0
+    }
+
     fn occupancy(&self, point: Point3) -> Occupancy {
         let distance = self.blank.signed_distance(point);
         Occupancy {

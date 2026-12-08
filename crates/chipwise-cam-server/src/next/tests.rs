@@ -49,6 +49,8 @@ mod picked_roughing;
 mod rotary_commands;
 #[path = "tests/saved_samples.rs"]
 mod saved_samples;
+#[path = "tests/spindle_start.rs"]
+mod spindle_start;
 #[path = "tests/workbench_preview.rs"]
 mod workbench_preview;
 #[path = "tests/wrapped.rs"]
@@ -318,6 +320,7 @@ async fn unsupported_kind_is_named_and_engine_routes_are_gone() {
             "slot",
             "spot",
             "spot_drill",
+            chipwise_cam::spec::targets::STEEP_SHALLOW_FINISH,
             "swarf_finish",
             "tap",
             "tapping",
@@ -678,6 +681,7 @@ impl NextPlanner for FacingPlanner {
                 ..LinkOptions::default()
             },
         )
+        .map(|planned| planned.with_spindle_rpm(10_000.0))
     }
 }
 

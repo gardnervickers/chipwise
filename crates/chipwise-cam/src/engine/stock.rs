@@ -91,13 +91,20 @@ impl Sweep {
 }
 
 impl JobStock {
+    #[cfg(test)]
     pub(crate) fn new(bounds: Bounds, tolerance: f64) -> Self {
+        Self::shaped(bounds, tolerance, ())
+    }
+
+    /// A blank keyed by its shape as well as its bounds: a box and a bar
+    /// with equal bounds must not share committed stock (#121).
+    pub(crate) fn shaped(bounds: Bounds, tolerance: f64, shape: impl serde::Serialize) -> Self {
         Self {
             initial: OnceCell::new(),
             clearance: OnceCell::new(),
             bounds,
             pending: None,
-            blank_key: digest((bounds, tolerance)).map(|paths| StockKey {
+            blank_key: digest((bounds, tolerance, shape)).map(|paths| StockKey {
                 paths,
                 assemblies: [0; 32],
             }),
@@ -266,4 +273,29 @@ fn discretize(blank: StockBlank, bounds: Bounds, tolerance: f64) -> Result<Dexel
     .map_err(|error| {
         format!("Cannot represent in-process stock at the {tolerance} mm job tolerance: {error}")
     })
+}
+
+#[cfg(test)]
+mod blank_key_tests {
+    use super::*;
+
+    /// A box and a bar with equal bounds start from different stock, so
+    /// their commits must not share cache entries (#121).
+    #[test]
+    fn equal_bounds_of_another_shape_key_differently() {
+        let bounds = Bounds {
+            min: [-30.0, -30.0, -1.0],
+            max: [30.0, 30.0, 21.0],
+        };
+        let boxed = JobStock::shaped(bounds, 0.01, None::<([f64; 3], [f64; 3], f64)>);
+        let bar = JobStock::shaped(
+            bounds,
+            0.01,
+            Some(([0.0, 0.0, -1.0], [0.0, 0.0, 21.0], 30.0)),
+        );
+        let paths = |stock: &JobStock| stock.key().map(|key| key.paths);
+        assert_ne!(paths(&boxed), paths(&bar));
+        assert_ne!(boxed.material_key(), bar.material_key());
+        assert_eq!(paths(&boxed), paths(&JobStock::new(bounds, 0.01)));
+    }
 }

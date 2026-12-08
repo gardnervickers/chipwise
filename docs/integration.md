@@ -7,8 +7,9 @@ full suite runs once per batch instead of once per branch.
 
 1. Review your own change, run focused tests for what you changed, then run
    `nix develop -c scripts/preflight.sh` (about two minutes). Preflight runs
-   every golden and ratchet test in the workspace, builds every test binary
-   and runs the Node tests, which is where most red gates came from. If a
+   every golden and ratchet test in the workspace and every test that lists
+   the toolpath kinds, builds every test binary and runs the Node tests,
+   which is where most red gates came from. If a
    golden moved on purpose, `scripts/preflight.sh --bless` regenerates every
    golden in one go (Rust first, then the Node fixtures that read them) and
    lists what changed; review that diff before committing. Ratchet

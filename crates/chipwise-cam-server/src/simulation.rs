@@ -16,18 +16,19 @@ use std::{
 
 use axum::body::Bytes;
 use chipwise_cam::{Bounds, NO_TOOLPATHS, Part, Planned, SetupProgram};
-use chipwise_gcode::contract::Severity;
+use chipwise_finding::{Class, Finding, Severity, code};
 use chipwise_kinematics::{Kinematics, Setup};
 use chipwise_sim::{
     lowered,
     motion::{MotionProgram, MoveKind, OperationLines, Timing, decode_with_tools},
     playback,
     stock::{
-        RegionKind, RemovalAuthorization, Settings, Simulation, StockShape, StockTransfer,
+        RemovalAuthorization, Settings, Simulation, StockShape, StockTransfer,
         simulate_with_transfer_and_removal_until,
     },
-    tool::{Component, Tool},
+    tool::Tool,
 };
+use chipwise_verify::{Context, motion_findings, stock_findings};
 use serde_json::{Value, json};
 
 use crate::{
@@ -223,6 +224,18 @@ impl SetupSimulation {
             .ok_or(NO_TOOLPATHS)?;
         let started = Instant::now();
         let mut issues = Vec::new();
+        let op_ids: Vec<_> = program
+            .toolpaths
+            .iter()
+            .map(|path| path.op.0.clone())
+            .collect();
+        let context = Context {
+            setup: Some(setup_id),
+            ops: &op_ids,
+            tolerance,
+            mesh_deflection,
+            excess: false,
+        };
         // Replay the program the post writes, decoded the way the controller
         // reads it. A setup that cannot be posted still replays its planned
         // motion so it stays viewable; the post failure blocks export.
@@ -267,17 +280,14 @@ impl SetupSimulation {
                     None,
                     &posted.gauge_lengths,
                 );
-                for finding in motion
-                    .findings
-                    .iter()
-                    .filter(|finding| finding.severity == Severity::Error)
-                {
-                    issues.push(json!({
-                        "kind":"limit", "severity":"error", "message":finding.message,
-                        "line":finding.line, "t":finding.t, "xyz":finding.location,
-                        "op":finding.op.and_then(|op| program.toolpaths.get(op)).map(|path| &path.op.0),
-                    }));
-                }
+                // The problem list carries what blocks the program; the
+                // decoder's warnings stay in the replay's own report.
+                issues.extend(
+                    motion_findings(&motion, &context)
+                        .iter()
+                        .filter(|finding| finding.severity == Severity::Error)
+                        .map(issue),
+                );
                 (
                     lowered,
                     motion,
@@ -289,9 +299,11 @@ impl SetupSimulation {
                 // The planner already supplies located issues for a retained
                 // collision. Replay those paths using their canonical clock.
                 if !crate::program::has_collision(planned, &program.setup) {
-                    issues.push(json!({
-                        "kind":"limit", "severity":"error", "t":0., "line":null,
-                        "message":format!("The setup program could not be posted: {reason}"),
+                    issues.push(issue(&Finding {
+                        setup: Some(setup_id.to_owned()),
+                        t: Some(0.),
+                        detail: Some(reason),
+                        ..Finding::new(code::NOT_POSTED, Class::Unsupported, Severity::Error)
                     }));
                 }
                 let lowered =
@@ -354,66 +366,21 @@ impl SetupSimulation {
         )?;
         log_timing(rev, "simulation stock replay", started);
         finished_faces::review(&stock, setup_id, planned, canceled, &mut issues)?;
-        for collision in &stock.collisions {
-            let component = collision.component;
-            let kind = if component == Component::Cutter {
-                "rapid_into_stock"
-            } else {
-                "collision"
-            };
-            let message = match component {
-                Component::Cutter if collision.rotary => {
-                    "Cutter contacts stock during a rotary rapid"
-                }
-                Component::Cutter => "Cutter contacts stock during a rapid",
-                Component::Shank => "Shank contacts remaining stock",
-                Component::Holder => "Holder contacts remaining stock",
-            };
-            let mut issue = json!({
-                "kind":kind, "severity":"error", "message":message,
-                "line":null, "t":collision.t,
-                "xyz":collision.location, "op":operation_id(&ops, collision.op),
-                "contact_body":"stock", "tool_part":component, "volumeMm3":collision.volume_mm3,
-            });
-            if let Some(source) = collision.source {
-                issue["source"] = json!(source);
-            }
-            issues.push(issue);
-        }
-        for region in &stock.regions {
-            if region.kind != RegionKind::Gouge {
-                continue;
-            }
-            let size: [f64; 3] = std::array::from_fn(|i| region.max[i] - region.min[i]);
-            let unresolved = region.max_mm - tolerance <= mesh_deflection;
-            let mut issue = json!({
-                "kind":"gouge",
-                "severity":if unresolved { "warning" } else { "error" },
-                "message":if unresolved { "Apparent gouge is within the STEP mesh deflection" }
-                    else { "Cutter removes material inside the part" },
-                "status":unresolved.then_some("unresolved"),
-                "contact_body":"part", "tool_part":"cutter",
-                "t":region.t, "line":null,
-                "op":operation_id(&ops, region.op),
-                "xyz":region.location, "depth":region.max_mm, "volumeMm3":region.volume_mm3,
-                "bounds":{"min":region.min,"max":region.max},
-                "regionSize":size, "regionFingerprint":region.fingerprint,
-            });
-            if let Some(source) = region.source {
-                issue["source"] = json!(source);
-            }
-            issues.push(issue);
-        }
+        issues.extend(stock_findings(&stock, &context).iter().map(issue));
         if !transferred
             && planned.plan["setups"]
                 .get(0)
                 .and_then(|first| first["id"].as_str())
                 != Some(setup_id)
         {
-            issues.push(json!({
-                "kind":"limit", "severity":"note",
-                "message":"This setup starts from its stock box because previous setup stock transfer is unavailable.",
-                "t":0., "line":null,
+            issues.push(issue(&Finding {
+                setup: Some(setup_id.to_owned()),
+                t: Some(0.),
+                ..Finding::new(
+                    code::STOCK_FROM_BLANK,
+                    Class::Inconclusive,
+                    Severity::Note,
+                )
             }));
         }
         Ok(Self {
@@ -554,8 +521,38 @@ fn lowered_motion(lowered: &LoweredSetup, frame: &geometry::Frame) -> MotionProg
     }
 }
 
-fn operation_id(ops: &[Operation], index: Option<usize>) -> Option<&str> {
-    Some(ops.get(index?)?.id.as_str())
+/// A replay finding as a row of the setup's problem list. Its text and its
+/// place in the list derive from the finding's typed fields.
+fn issue(finding: &Finding) -> Value {
+    let mut issue = json!({
+        "kind":chipwise_verify::kind(finding), "severity":finding.severity,
+        "code":finding.code, "class":finding.class, "message":finding.text(),
+        "line":finding.line, "t":finding.t, "xyz":finding.at.map(|at| at.xyz),
+        "op":finding.op,
+    });
+    if let Some(body) = &finding.body {
+        issue["contact_body"] = json!(body.kind());
+    }
+    if let Some(part) = finding.tool_part {
+        issue["tool_part"] = json!(part);
+    }
+    if let Some(volume) = finding.volume_mm3 {
+        issue["volumeMm3"] = json!(volume);
+    }
+    if let Some(source) = finding.source {
+        issue["source"] = json!(source);
+    }
+    if let Some(bounds) = finding.bounds {
+        let size: [f64; 3] = std::array::from_fn(|i| bounds.max[i] - bounds.min[i]);
+        issue["bounds"] = json!(bounds);
+        issue["regionSize"] = json!(size);
+        issue["depth"] = json!(finding.observed);
+        issue["regionFingerprint"] = json!(finding.fingerprint);
+    }
+    if finding.class == Class::Inconclusive && finding.code == code::GOUGE_WITHIN_MESH {
+        issue["status"] = json!("unresolved");
+    }
+    issue
 }
 
 fn operations(program: &SetupProgram, motion: &MotionProgram) -> Vec<Operation> {
@@ -600,4 +597,69 @@ pub(crate) fn simulation_tools(lowered: &LoweredSetup) -> Result<BTreeMap<u32, T
             Ok((number, tool))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use chipwise_finding::{At, Body, Bounds, Frame, ToolPart};
+
+    use super::*;
+
+    #[test]
+    fn a_finding_becomes_a_problem_row_from_its_typed_fields() {
+        let gouge = Finding {
+            setup: Some("top".into()),
+            op: Some("op-3".into()),
+            at: Some(At {
+                frame: Frame::Setup,
+                xyz: [1., 2., 3.],
+            }),
+            bounds: Some(Bounds {
+                min: [0., 1., 2.],
+                max: [2., 4., 3.],
+            }),
+            line: Some(40),
+            t: Some(7.5),
+            observed: Some(0.2),
+            limit: Some(0.05),
+            tool_part: Some(ToolPart::Cutter),
+            body: Some(Body::Part),
+            fingerprint: Some("cells".into()),
+            ..Finding::new(code::GOUGE, Class::Gouge, Severity::Error)
+        };
+        let row = issue(&gouge);
+        assert_eq!(
+            row,
+            json!({
+                "kind":"gouge", "severity":"error", "code":"replay.gouge", "class":"gouge",
+                "message":"Cutter removes material inside the part",
+                "line":40, "t":7.5, "xyz":[1., 2., 3.], "op":"op-3",
+                "contact_body":"part", "tool_part":"cutter",
+                "bounds":{"min":[0., 1., 2.], "max":[2., 4., 3.]},
+                "regionSize":[2., 3., 1.], "depth":0.2, "regionFingerprint":"cells",
+            })
+        );
+
+        let within_mesh = Finding {
+            severity: Severity::Warning,
+            class: Class::Inconclusive,
+            code: code::GOUGE_WITHIN_MESH,
+            ..gouge
+        };
+        let row = issue(&within_mesh);
+        assert_eq!(row["kind"], "gouge");
+        assert_eq!(row["severity"], "warning");
+        assert_eq!(row["status"], "unresolved");
+
+        let holder = Finding {
+            tool_part: Some(ToolPart::Holder),
+            body: Some(Body::Stock),
+            ..Finding::new(code::TOOL_CONTACT, Class::Collision, Severity::Error)
+        };
+        let row = issue(&holder);
+        assert_eq!(row["kind"], "collision");
+        assert_eq!(row["message"], "Holder contacts remaining stock");
+        assert_eq!(row["contact_body"], "stock");
+        assert!(row.get("bounds").is_none());
+    }
 }

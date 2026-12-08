@@ -4,10 +4,12 @@
 //! Planning is deterministic, so a planner given the same answers to every
 //! question it asked produces the same result. A later plan whose incoming
 //! stock answers every recorded question the same way can therefore reuse
-//! the result although cuts elsewhere changed the stock. Questions whose
-//! answer is a live view (distance sources, clearance scenes, trial commits)
-//! or whose arguments cannot be kept are not replayable; they make the
-//! record opaque, and the operation keeps the whole-stock key.
+//! the result although cuts elsewhere changed the stock. A live view is
+//! replayable when every question asked of it is recorded too: distance
+//! sources and clearance scenes log theirs, and a trial commit is replayed
+//! on the other stock with the questions asked of its successor. Questions
+//! whose arguments cannot be kept make the record opaque, and the operation
+//! keeps the whole-stock key.
 
 use std::sync::{Arc, Mutex};
 
@@ -16,7 +18,7 @@ use chipwise_geom::{Aabb2, Aabb3, ChartGeometry, Point3, TriMesh, Unit3};
 use chipwise_stockview::{
     Bitmap, CommitOptions, CommitRecord, CutterColumnAudit, CylinderChart, CylinderSection,
     DropField, Engagement, EngagementBand, EngagementDensity, EngagementSummary, FlatCutterSweep,
-    Grid2, HeightField, Occupancy, PlaneFrame, PlaneSection, Pose, Profile, RestRegion,
+    Grid2, HeightField, Occupancy, PlaneFrame, PlaneSection, Pose, Profile, RestRegion, SourceLog,
     StockDistance, StockError, StockScenes, StockView, ToolTable, Toolpath,
 };
 
@@ -43,6 +45,16 @@ impl Reads {
         }
     }
 
+    /// Whether this stock answers every question recorded so far as before.
+    /// An opaque record holds for no stock.
+    fn holds(&self, stock: &dyn StockView) -> bool {
+        self.0
+            .lock()
+            .expect("stock read log")
+            .as_ref()
+            .is_some_and(|checks| checks.iter().all(|check| check(stock)))
+    }
+
     /// The replayable record, or `None` if any read was opaque.
     pub(crate) fn finish(self) -> Option<ReadLog> {
         let checks = self.0.into_inner().expect("stock read log")?;
@@ -61,13 +73,89 @@ impl ReadLog {
     }
 }
 
+/// A commit record as its readers see it. Planners read its collisions,
+/// with their times, and the volume it removed. A record without collisions
+/// is the same answer at any position on the replay clock, so a cut that only
+/// lengthens earlier machining does not change it.
+fn commit_answer(record: &CommitRecord) -> Option<String> {
+    let mut value = serde_json::to_value(record).ok()?;
+    if record.collisions.is_empty() {
+        value.as_object_mut()?.remove("time_s");
+    }
+    serde_json::to_string(&value).ok()
+}
+
 /// A stock view that records each question and its answer.
 pub(crate) struct Recorder<'a> {
-    pub(crate) inner: &'a dyn StockView,
-    pub(crate) reads: &'a Reads,
+    inner: View<'a>,
+    reads: Log<'a>,
+}
+
+enum View<'a> {
+    Borrowed(&'a dyn StockView),
+    /// The successor of a recorded commit.
+    Owned(Arc<dyn StockView>),
+}
+
+enum Log<'a> {
+    Borrowed(&'a Reads),
+    /// Questions asked of a successor, replayed on the successor of the
+    /// same commit to another stock.
+    Owned(Arc<Reads>),
+}
+
+impl<'a> Recorder<'a> {
+    pub(crate) fn new(inner: &'a dyn StockView, reads: &'a Reads) -> Self {
+        Self {
+            inner: View::Borrowed(inner),
+            reads: Log::Borrowed(reads),
+        }
+    }
 }
 
 impl Recorder<'_> {
+    fn inner(&self) -> &dyn StockView {
+        match &self.inner {
+            View::Borrowed(inner) => *inner,
+            View::Owned(inner) => inner.as_ref(),
+        }
+    }
+
+    fn reads(&self) -> &Reads {
+        match &self.reads {
+            Log::Borrowed(reads) => reads,
+            Log::Owned(reads) => reads,
+        }
+    }
+
+    /// A commit whose successor records the questions asked of it. The
+    /// record holds for a stock on which the same commit gives the same
+    /// outcome and a successor that answers those questions as before.
+    fn record_commit(
+        &self,
+        commit: impl Fn(&dyn StockView) -> Answer<Arc<dyn StockView>> + Send + Sync + 'static,
+    ) -> Answer<Arc<dyn StockView>> {
+        let result = commit(self.inner());
+        let after = Arc::new(Reads::new());
+        let expected = result
+            .as_ref()
+            .map(|_| ())
+            .map_err(|error| format!("{error:?}"));
+        let successor = after.clone();
+        self.reads()
+            .push(Box::new(move |stock| match (commit(stock), &expected) {
+                (Ok(next), Ok(())) => successor.holds(next.as_ref()),
+                (Err(error), Err(message)) => format!("{error:?}") == *message,
+                _ => false,
+            }));
+        result.map(|next| {
+            Arc::new(Recorder {
+                inner: View::Owned(next),
+                reads: Log::Owned(after),
+            }) as Arc<dyn StockView>
+        })
+    }
+
     fn ask<T: PartialEq + Send + Sync + 'static>(
         &self,
         question: impl Fn(&dyn StockView) -> T + Send + Sync + 'static,
@@ -75,16 +163,29 @@ impl Recorder<'_> {
     where
         T: Clone,
     {
-        let answer = question(self.inner);
+        let answer = question(self.inner());
         let expected = answer.clone();
-        self.reads
+        self.reads()
             .push(Box::new(move |stock| question(stock) == expected));
         answer
     }
 
     fn opaque(&self) -> &dyn StockView {
-        self.reads.opaque();
-        self.inner
+        self.reads().opaque();
+        self.inner()
+    }
+
+    /// A log for a live view, kept as one question: whether another
+    /// snapshot's distance source answers everything the view was asked.
+    fn source_log(&self) -> SourceLog {
+        let log = SourceLog::default();
+        let replay = log.clone();
+        self.reads().push(Box::new(move |stock| {
+            stock
+                .distance_source()
+                .is_ok_and(|source| replay.holds(&source))
+        }));
+        log
     }
 }
 
@@ -127,6 +228,20 @@ impl StockView for Recorder<'_> {
     fn section_above(&self, frame: &PlaneFrame, pitch: f64) -> Answer<Arc<PlaneSection>> {
         let frame = *frame;
         self.ask(move |stock| stock.section_above(&frame, pitch))
+    }
+
+    fn section_above_in(
+        &self,
+        frame: &PlaneFrame,
+        clip: Aabb2,
+        pitch: f64,
+    ) -> Answer<Arc<PlaneSection>> {
+        let frame = *frame;
+        self.ask(move |stock| stock.section_above_in(&frame, clip, pitch))
+    }
+
+    fn sampling_error(&self) -> f64 {
+        self.ask(|stock| stock.sampling_error())
     }
 
     fn section_raster(&self, frame: &PlaneFrame, domain: Aabb2, pitch: f64) -> Answer<Arc<Bitmap>> {
@@ -236,11 +351,12 @@ impl StockView for Recorder<'_> {
     }
 
     fn distance_source(&self) -> Answer<StockDistance<'_>> {
-        self.opaque().distance_source()
+        self.inner().logged_distance_source(self.source_log())
     }
 
     fn clearance_scenes(&self, backend: ContactBackend) -> Answer<Arc<StockScenes<'_>>> {
-        self.opaque().clearance_scenes(backend)
+        self.inner()
+            .logged_clearance_scenes(backend, self.source_log())
     }
 
     fn clearance_bounds(&self) -> Answer<Option<Aabb3>> {
@@ -281,7 +397,8 @@ impl StockView for Recorder<'_> {
         tools: &ToolTable,
         options: CommitOptions,
     ) -> Answer<Arc<dyn StockView>> {
-        self.opaque().commit(toolpath, tools, options)
+        let (toolpath, tools) = (toolpath.clone(), tools.clone());
+        self.record_commit(move |stock| stock.commit(&toolpath, &tools, options))
     }
 
     fn commit_prepared(
@@ -290,14 +407,26 @@ impl StockView for Recorder<'_> {
         tools: &ToolTable,
         options: CommitOptions,
     ) -> Answer<Arc<dyn StockView>> {
-        self.opaque().commit_prepared(toolpath, tools, options)
+        let (toolpath, tools) = (toolpath.clone(), tools.clone());
+        self.record_commit(move |stock| stock.commit_prepared(&toolpath, &tools, options))
     }
 
     fn last_commit(&self) -> Option<&CommitRecord> {
-        self.opaque().last_commit()
+        let record = self.inner().last_commit();
+        let expected = record.map(commit_answer);
+        self.reads().push(Box::new(move |stock| {
+            stock.last_commit().map(commit_answer) == expected
+        }));
+        record
     }
 
     fn audit_flat_cutter(&self, motion: FlatCutterSweep) -> CutterColumnAudit {
-        self.opaque().audit_flat_cutter(motion)
+        // The audit has no equality; its Debug text keeps every field exactly.
+        let audit = self.inner().audit_flat_cutter(motion);
+        let expected = format!("{audit:?}");
+        self.reads().push(Box::new(move |stock| {
+            format!("{:?}", stock.audit_flat_cutter(motion)) == expected
+        }));
+        audit
     }
 }

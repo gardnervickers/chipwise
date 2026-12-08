@@ -4,8 +4,8 @@ use crate::{
     commit::Motion, positive, views::profile_key,
 };
 use chipwise_cutter::{BandSurface, SegmentRole};
+use chipwise_dexel::stock::planning::PlanningStock;
 use chipwise_geom::{Point3, Unit3, Vec3, glam::DQuat};
-use chipwise_sim::stock::planning::PlanningStock;
 use rayon::prelude::*;
 use serde::Serialize;
 use std::{

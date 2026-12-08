@@ -9,8 +9,8 @@ use chipwise_ops_prismatic::adaptive::DEFAULT_RAMP_ANGLE;
 
 use crate::{
     clearance::ClearedColumns,
-    plan::{HelixEntry, LINK_MARGIN, LevelGap},
-    polygon_flow::{missed_arrival_gaps, takes_skipped_load},
+    plan::{HelixEntry, LINK_MARGIN},
+    polygon_flow::takes_skipped_load,
     section::{Level, MoveKind, PathPoint, Point},
 };
 
@@ -22,6 +22,8 @@ const STAY_DOWN_BIAS: f64 = 2.0;
 const HOP_RADII: f64 = 4.0;
 /// Two chart points closer than this are the same point.
 const SAME_POINT_MM: f64 = 1e-6;
+/// Most times one pass is split around moves the judge refuses.
+const MAX_PASS_SPLITS: usize = 4;
 /// Acceleration assumed when timing a move, mm/s^2.
 const ACCELERATION: f64 = 1000.0;
 
@@ -116,7 +118,8 @@ impl Heights {
 
 pub(super) struct Driven {
     pub(super) passes: usize,
-    pub(super) gaps: Vec<LevelGap>,
+    /// Passes, and pieces of passes, that no arrival reached.
+    pub(super) missed: Vec<Vec<Point>>,
 }
 
 /// Offers `path`, which starts where the tool is, and reports the index of
@@ -358,6 +361,8 @@ pub(super) fn level(
     let mut accepted = 0;
     let mut skipped: Vec<usize> = Vec::new();
     let mut skipped_orbits: Vec<Vec<Point>> = Vec::new();
+    // Refused pieces of passes that were otherwise cut.
+    let mut lost: Vec<Vec<Point>> = Vec::new();
     // Whether the tool stands where the planner's own route to the next
     // pass begins.
     let mut on_plan = false;
@@ -407,7 +412,8 @@ pub(super) fn level(
         if cut.len() < 2 || cut.windows(2).any(|pair| pair[0] == pair[1]) {
             return Err(format!("Invalid level {} removing chord", level.level));
         }
-        if !skipped.is_empty() || !skipped_orbits.is_empty() {
+        let lost_before = lost.len();
+        if !skipped.is_empty() || !skipped_orbits.is_empty() || !lost.is_empty() {
             let earlier: Vec<&[Point]> = (0..index)
                 .filter(|n| !skipped.contains(n))
                 .map(|n| passes[n].as_slice())
@@ -416,6 +422,7 @@ pub(super) fn level(
                 .iter()
                 .map(|&n| passes[n].as_slice())
                 .chain(skipped_orbits.iter().map(Vec::as_slice))
+                .chain(lost.iter().map(Vec::as_slice))
                 .collect();
             if takes_skipped_load(level.tool_radius, &earlier, &missed, cut) {
                 skipped.push(index);
@@ -427,50 +434,92 @@ pub(super) fn level(
             .get(index)
             .and_then(|route| route.as_deref())
             .filter(|_| on_plan);
-        let mut cut_ok = false;
-        for mut path in arrivals(*tail, cut[0], depth, level, heights, stay_down) {
-            let arrival = path.len();
-            path.extend(
-                cut[1..]
-                    .iter()
-                    .map(|&point| at(point, depth, MoveKind::Cut)),
-            );
-            match offer(*tail, &path, first_pass + accepted) {
-                Ok(()) => {
-                    commit(*tail, &path, stock);
-                    *tail = path.last().copied();
-                    cut_ok = true;
-                    break;
+        // A pass the judge refuses part-way keeps what it accepts: the
+        // moves before the refused point are offered again on their own,
+        // then the rest with that point left out. Only what stays refused
+        // is reported.
+        let mut pieces = std::collections::VecDeque::from([cut.clone()]);
+        let mut splits = 0;
+        let mut whole = true;
+        let mut cut_any = false;
+        while let Some(piece) = pieces.pop_front() {
+            let stay_down = stay_down.filter(|_| whole);
+            let mut refused_at = None;
+            let mut cut_ok = false;
+            for mut path in arrivals(*tail, piece[0], depth, level, heights, stay_down) {
+                let arrival = path.len();
+                path.extend(
+                    piece[1..]
+                        .iter()
+                        .map(|&point| at(point, depth, MoveKind::Cut)),
+                );
+                match offer(*tail, &path, first_pass + accepted) {
+                    Ok(()) => {
+                        commit(*tail, &path, stock);
+                        *tail = path.last().copied();
+                        cut_ok = true;
+                        break;
+                    }
+                    // The cut itself was refused: no other arrival changes
+                    // that.
+                    Err(refused) if refused >= arrival => {
+                        refused_at = Some(refused + 1 - arrival);
+                        break;
+                    }
+                    Err(_) => {}
                 }
-                // The cut itself was refused: no other arrival changes that.
-                Err(refused) if refused >= arrival => break,
-                Err(_) => {}
             }
-        }
-        if cut_ok {
-            accepted += 1;
-        } else {
+            if cut_ok {
+                accepted += 1;
+                cut_any = true;
+                continue;
+            }
+            whole = false;
             if std::env::var_os("CHIPWISE_CAM_LINK_DEBUG").is_some() {
                 eprintln!(
-                    "pass skipped level={} index={index} start={:?} tail={:?} points={}",
+                    "pass skipped level={} index={index} start={:?} tail={:?} points={} refused at {refused_at:?}",
                     level.level,
-                    cut[0],
+                    piece[0],
                     tail.map(|t| (t.x, t.y, t.z_chart_depth)),
-                    cut.len()
+                    piece.len()
                 );
             }
+            match refused_at.filter(|at| splits < MAX_PASS_SPLITS && (1..piece.len()).contains(at))
+            {
+                Some(at) => {
+                    splits += 1;
+                    // The rest carries on from the last accepted point,
+                    // straight past the refused one.
+                    if piece.len() - at >= 2 {
+                        let mut rest = vec![piece[at - 1]];
+                        rest.extend_from_slice(&piece[at + 1..]);
+                        pieces.push_front(rest);
+                    } else {
+                        lost.push(piece[at - 1..].to_vec());
+                    }
+                    if at >= 2 {
+                        pieces.push_front(piece[..at].to_vec());
+                    }
+                }
+                None => lost.push(piece),
+            }
+        }
+        if !cut_any {
+            // Reported whole below.
+            lost.truncate(lost_before);
             skipped.push(index);
         }
-        on_plan = cut_ok;
+        on_plan = whole;
     }
     if entries.next().is_some() {
         return Err("Level entry order does not match its passes".into());
     }
     let mut missed: Vec<Vec<Point>> = skipped.into_iter().map(|n| passes[n].clone()).collect();
     missed.extend(skipped_orbits);
+    missed.extend(lost);
     Ok(Driven {
         passes: accepted,
-        gaps: missed_arrival_gaps(level, stock, &missed),
+        missed,
     })
 }
 

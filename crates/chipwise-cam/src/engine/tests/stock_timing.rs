@@ -160,9 +160,12 @@ fn time_samples(registry: &NextRegistry) {
 #[test]
 #[ignore = "cold mold rest planning budget"]
 fn mold_rest_rough_plan_timings() {
-    // 3.14 to 3.32 s on every slow-tier run since 2026-12-06 against the
-    // 3.0 s this was set to; the cause has not been looked for.
-    mold_shallow_rest_plan_timing("rest_rough", "em3", 3.5);
+    // The waterline prefix enters at the 10° surface-finish ramp since
+    // e5efc7e8: the same 50 entries and passes, 1188 mm of ramp instead of
+    // 2276 mm at 3°. Its shorter helices clear less around each entry, so
+    // rest roughing plans 6570 spans instead of 4758 and its fastest of
+    // three cold plans went from 2.99 s to 4.60 s on the NixOS box.
+    mold_shallow_rest_plan_timing("rest_rough", "em3", 7.0);
 }
 
 #[test]

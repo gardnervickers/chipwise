@@ -1,7 +1,7 @@
 //! Voxel-centre connected components of stock beyond the target surface.
 use crate::{MAX_CELLS, Model, Result, StockError, nonnegative};
+use chipwise_dexel::part::{PartMesh, PartSurfaceIndex, SurfaceSeed};
 use chipwise_geom::{Aabb3, FaceId, Point3, TriMesh, Vec3};
-use chipwise_sim::part::{PartMesh, PartSurfaceIndex, SurfaceSeed};
 use rayon::prelude::*;
 use serde::Serialize;
 use std::collections::BTreeSet;

@@ -9,11 +9,11 @@ description = "Planning queries on in-process stock"
 chipwise-geom = { path = "../chipwise-geom" }
 chipwise-cutter = { path = "../chipwise-cutter" }
 chipwise-toolpath = { path = "../chipwise-toolpath" }
-chipwise-kinematics = { path = "../chipwise-kinematics" }
-chipwise-sim = { path = "../chipwise-sim" }
+chipwise-dexel = { path = "../chipwise-dexel" }
 chipwise-contact = { path = "../chipwise-contact" }
 rayon.workspace = true
 serde.workspace = true
+sha2.workspace = true
 
 [dev-dependencies]
 flate2 = "1"

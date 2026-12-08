@@ -29,6 +29,65 @@ pub(super) fn face_wires(
     Ok(chains)
 }
 
+/// Facing at a picked face's level. Rows cover the face and run out over the
+/// stock around it; the planner stands them off any part material above.
+pub(super) fn facing_geometry(
+    operation: &Operation,
+    templates: &[Value],
+    surface: &SurfaceTargets<'_>,
+) -> Result<Value, String> {
+    let part = surface.part;
+    let faces = &operation
+        .targets
+        .as_ref()
+        .ok_or("Missing facing targets.")?
+        .faces;
+    let transform = plan::setup_transform(surface.setup)?;
+    let mut levels = faces.iter().map(|&id| {
+        serde_json::from_value::<[f64; 3]>(part.analysis["faces"][id as usize]["centroid"].clone())
+            .map(|centroid| transform(centroid)[2])
+            .map_err(|_| format!("Face-{id} has no centroid."))
+    });
+    let level = levels
+        .next()
+        .ok_or("No planar machining face was selected.")??;
+    for other in levels {
+        if (other? - level).abs() > 1e-3 {
+            return Err("Pick facing faces at one level.".into());
+        }
+    }
+    let mut geometry = match geometry_without_chains(operation, templates, surface) {
+        Ok(geometry) => geometry,
+        // A lower face has no facing template of its own.
+        Err(_) => {
+            let mut template = templates
+                .iter()
+                .find(|t| t["kind"] == kinds::FACING && t.get("refusal").is_none())
+                .cloned()
+                .ok_or("No qualified facing is available in this setup.")?;
+            let fields = template.as_object_mut().ok_or("Invalid facing template.")?;
+            fields.remove("flip_preparation_z");
+            fields.insert("floor_z".into(), json!(level));
+            template
+        }
+    };
+    let triangles = super::selected_triangles(
+        &part.mesh["positions"],
+        &part.mesh["indices"],
+        &part.mesh["faces"],
+        faces,
+    )?;
+    let step = triangles.len().div_ceil(64).max(1);
+    let seeds: Vec<_> = triangles
+        .iter()
+        .step_by(step)
+        .map(|[a, b, c]| [0, 1, 2].map(|i| (a[i] + b[i] + c[i]) / 3.0))
+        .collect();
+    geometry["target_faces"] = json!(faces);
+    geometry["stand_off_points"] = json!(seeds);
+    Ok(geometry)
+}
+
 /// Preserve genuinely 3D finishing selections as surface contact targets.
 /// A known planar area still has to supply its complete floor topology.
 pub(super) fn area_faces(
@@ -221,7 +280,9 @@ pub(super) fn slot_chains(
     surface: &SurfaceTargets<'_>,
     templates: &[Value],
 ) -> Result<Vec<GeometryChain>, String> {
-    let mut paths = face_wires(surface, &targets.faces)?;
+    // A slot feature and its own floor face name the same outline once.
+    let mut faces = targets.faces.clone();
+    let mut paths = Vec::new();
     for feature in &targets.features {
         let mut slots = templates.iter().filter(|slot| {
             slot["kind"] == kinds::SLOT
@@ -238,7 +299,11 @@ pub(super) fn slot_chains(
         }
         let floors = slot_floors(slot, surface)?;
         if !floors.is_empty() {
-            paths.extend(face_wires(surface, &floors)?);
+            for floor in floors {
+                if !faces.contains(&floor) {
+                    faces.push(floor);
+                }
+            }
             continue;
         }
         let level = |key: &str| {
@@ -260,7 +325,9 @@ pub(super) fn slot_chains(
         }?;
         paths.push(rim);
     }
-    Ok(paths)
+    let mut chains = face_wires(surface, &faces)?;
+    chains.extend(paths);
+    Ok(chains)
 }
 
 /// Compose per-face regions only when the machining faces share one level.

@@ -155,7 +155,6 @@ async fn edits_answered_before_their_plan_can_follow_each_other() {
 }
 
 #[tokio::test]
-#[ignore = "Adaptive Wavefront's whole-stock roughing leaves 6.8 mm of open-pocket stock, more than the floor finish takes"]
 async fn bracket_open_pocket_floor_plans_after_added_adaptive() {
     let (job, fresh) = bracket().await;
     let slot = ops(&fresh)

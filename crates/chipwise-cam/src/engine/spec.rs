@@ -773,6 +773,44 @@ static SPECS: &[StrategySpec] = &[
         )
     },
     StrategySpec {
+        client_kinds: client_aliases!("steepShallow" => ClientDisplay::named("Steep and shallow finish")),
+        inspector_fields: client::STEEP_SHALLOW_FIELDS,
+        overrides: client::STEEP_SHALLOW,
+        chain: Chain::Finishing,
+        // No gate coupon backs the combined pass; its cells are app_supported.
+        app_supported: capabilities::SETUP_FIXED,
+        targets: targets::SURFACE,
+        cutting: cutting::PARALLEL,
+        naming: naming::STEEP_SHALLOW,
+        finishing: FinishClass::Surface,
+        template: Some(TemplateSpec::ROUGHING_FLOOR),
+        ..StrategySpec::new(
+            ui_kinds!(
+                "3D steep and shallow finishing",
+                Finishing,
+                targets::STEEP_SHALLOW_FINISH
+            ),
+            fields!(
+                &[&STAY_DOWN],
+                COMMON_CUT,
+                TOOL_PLUNGE,
+                &[
+                    &CROSSOVER_SLOPE,
+                    &SLOPE_OVERLAP,
+                    &STEPDOWN,
+                    &STEPOVER,
+                    &PASS_ANGLE,
+                    &LINKING,
+                    &RAMP_ANGLE
+                ],
+                FINISH_SELECTION,
+                CLEARANCE_LAST
+            ),
+            capabilities::UNMAPPED,
+            || Box::new(next_surface::FinishingPlanner),
+        )
+    },
+    StrategySpec {
         client_kinds: client_aliases!("scallop" => ClientDisplay::named("Scallop finish")),
         inspector_fields: client::FINISH_3D_FIELDS,
         overrides: client::FINISH_3D,
@@ -1483,7 +1521,7 @@ mod tests {
     #[test]
     fn production_registry_preserves_kind_order_and_planner_families() {
         let registry = NextRegistry::production();
-        assert_eq!(registry.planners.len(), 27);
+        assert_eq!(registry.planners.len(), 28);
         let former_registry = [
             ("bore", type_name::<holes::Planner>()),
             ("counterbore", type_name::<holes::Planner>()),
@@ -1511,6 +1549,10 @@ mod tests {
             ("slot", type_name::<next_slot::Planner>()),
             ("spot", type_name::<holes::Planner>()),
             ("spot_drill", type_name::<holes::Planner>()),
+            (
+                "steep_shallow_finish",
+                type_name::<next_surface::FinishingPlanner>(),
+            ),
             ("swarf_finish", type_name::<next_swarf::Planner>()),
             ("tap", type_name::<holes::Planner>()),
             ("tapping", type_name::<holes::Planner>()),
@@ -1554,7 +1596,7 @@ mod tests {
 
     #[test]
     fn native_and_ui_kinds_are_unique() {
-        assert_eq!(specs().len(), 27);
+        assert_eq!(specs().len(), 28);
         let mut native = BTreeSet::new();
         let mut ui = BTreeSet::new();
         for strategy in specs() {

@@ -3478,6 +3478,719 @@
     }
   },
   {
+    "id": "steepShallow",
+    "name": "3D steep and shallow finishing",
+    "nativeKind": "steep_shallow_finish",
+    "editableParams": [
+      "stayDown",
+      "rpm",
+      "feed",
+      "stickout",
+      "toolId",
+      "plunge",
+      "crossoverSlope",
+      "slopeOverlap",
+      "stepdown",
+      "stepover",
+      "passAngle",
+      "linking",
+      "rampAngle",
+      "ra",
+      "floorZ",
+      "cutDirection",
+      "containment",
+      "boundary",
+      "avoid",
+      "height",
+      "slopeMin",
+      "slopeMax",
+      "clearance",
+      "heights"
+    ],
+    "schema": {
+      "fields": [
+        {
+          "key": "rpm",
+          "native": "spindle_rpm",
+          "label": "Spindle",
+          "unit": "rpm",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "feeds"
+        },
+        {
+          "key": "feed",
+          "native": "feed_mm_min",
+          "label": "Feed",
+          "unit": "mm/min",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "feeds"
+        },
+        {
+          "key": "plunge",
+          "native": "plunge_mm_min",
+          "label": "Plunge / ramp",
+          "unit": "mm/min",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "feeds"
+        },
+        {
+          "key": "stickout",
+          "native": "stickout_mm",
+          "label": "Stickout",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "tool"
+        },
+        {
+          "key": "clearance",
+          "native": "clearance_z_mm",
+          "label": "Clearance Z",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "Signed",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "heights"
+        },
+        {
+          "key": "retract",
+          "native": null,
+          "label": "Retract Z",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "Signed",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": false,
+          "family": "heights"
+        },
+        {
+          "key": "heights",
+          "native": "heights",
+          "label": "Heights",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "Heights",
+          "choices": null,
+          "default": null,
+          "tier": "panel",
+          "editable": true,
+          "family": "heights",
+          "widget": "heights"
+        },
+        {
+          "key": "lead",
+          "native": null,
+          "label": "Lead in/out",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": false,
+          "family": "leads"
+        },
+        {
+          "key": "coolant",
+          "native": null,
+          "label": "Coolant",
+          "unit": "",
+          "type": "choice",
+          "valueKind": "Text",
+          "choices": [
+            {
+              "value": "job",
+              "label": "Job setting"
+            },
+            {
+              "value": "auto",
+              "label": "Auto"
+            },
+            {
+              "value": "flood",
+              "label": "Flood (M8)"
+            },
+            {
+              "value": "mist",
+              "label": "Mist (M7)"
+            },
+            {
+              "value": "air",
+              "label": "Air blast (M7)"
+            },
+            {
+              "value": "off",
+              "label": "Off"
+            }
+          ],
+          "default": "job",
+          "tier": "standard",
+          "editable": false,
+          "family": "coolant"
+        },
+        {
+          "key": "stayDown",
+          "native": "max_stay_down_mm",
+          "label": "Stay down within",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "links"
+        },
+        {
+          "key": "crossoverSlope",
+          "native": "crossover_slope_deg",
+          "label": "Steep from",
+          "unit": "°",
+          "type": "number",
+          "valueKind": "Slope",
+          "choices": null,
+          "default": 45.0,
+          "tier": "essential",
+          "editable": true,
+          "family": "finish-limits"
+        },
+        {
+          "key": "slopeOverlap",
+          "native": "slope_overlap_deg",
+          "label": "Overlap",
+          "unit": "°",
+          "type": "number",
+          "valueKind": "Slope",
+          "choices": null,
+          "default": 5.0,
+          "tier": "essential",
+          "editable": true,
+          "family": "finish-limits"
+        },
+        {
+          "key": "stepdown",
+          "native": "stepdown_mm",
+          "label": "Stepdown",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": null,
+          "tier": "essential",
+          "editable": true,
+          "family": "cut"
+        },
+        {
+          "key": "stepover",
+          "native": "stepover_mm",
+          "label": "Stepover",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": null,
+          "tier": "essential",
+          "editable": true,
+          "family": "cut"
+        },
+        {
+          "key": "passAngle",
+          "native": "pass_angle_deg",
+          "label": "Pass angle",
+          "unit": "°",
+          "type": "number",
+          "valueKind": "Signed",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "orientation"
+        },
+        {
+          "key": "linking",
+          "native": "linking",
+          "label": "Rows",
+          "unit": "",
+          "type": "choice",
+          "valueKind": "Choice",
+          "choices": [
+            {
+              "value": "oneWay",
+              "label": "One-way"
+            },
+            {
+              "value": "zigzag",
+              "label": "Zig-zag"
+            }
+          ],
+          "default": "oneWay",
+          "tier": "standard",
+          "editable": true,
+          "family": "links"
+        },
+        {
+          "key": "floorZ",
+          "native": "floor_z_mm",
+          "label": "Finish depth limit Z",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "Signed",
+          "choices": null,
+          "default": null,
+          "tier": "panel",
+          "editable": true,
+          "family": "heights"
+        },
+        {
+          "key": "ra",
+          "native": "surface_finish_ra",
+          "label": "Surface finish Ra",
+          "unit": "µm",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": null,
+          "tier": "standard",
+          "editable": true,
+          "family": "cut"
+        },
+        {
+          "key": "slopeMin",
+          "native": "slope_from_deg",
+          "label": "Slope from",
+          "unit": "°",
+          "type": "number",
+          "valueKind": "Slope",
+          "choices": null,
+          "default": null,
+          "tier": "panel",
+          "editable": true,
+          "family": "finish-limits"
+        },
+        {
+          "key": "slopeMax",
+          "native": "slope_to_deg",
+          "label": "Slope to",
+          "unit": "°",
+          "type": "number",
+          "valueKind": "Slope",
+          "choices": null,
+          "default": null,
+          "tier": "panel",
+          "editable": true,
+          "family": "finish-limits"
+        },
+        {
+          "key": "cutDirection",
+          "native": "cut_direction",
+          "label": "Cut direction",
+          "unit": "",
+          "type": "choice",
+          "valueKind": "Choice",
+          "choices": [
+            {
+              "value": "climb",
+              "label": "Climb"
+            },
+            {
+              "value": "conventional",
+              "label": "Conventional"
+            }
+          ],
+          "default": "climb",
+          "tier": "standard",
+          "editable": true,
+          "family": "cut"
+        },
+        {
+          "key": "toolId",
+          "native": "tool",
+          "label": "Tool",
+          "unit": "",
+          "type": "panel",
+          "valueKind": "Text",
+          "choices": null,
+          "default": null,
+          "tier": "panel",
+          "editable": true,
+          "family": "tool",
+          "widget": "tool"
+        },
+        {
+          "key": "boundary",
+          "native": "boundary",
+          "label": "Boundary",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "Text",
+          "choices": null,
+          "default": null,
+          "tier": "panel",
+          "editable": true,
+          "family": "finish-limits",
+          "widget": "boundary"
+        },
+        {
+          "key": "containment",
+          "native": "containment",
+          "label": "Containment",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "Containment",
+          "choices": null,
+          "default": null,
+          "tier": "panel",
+          "editable": true,
+          "family": "finish-limits",
+          "widget": "containment"
+        },
+        {
+          "key": "avoid",
+          "native": "avoid",
+          "label": "Avoid",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "Text",
+          "choices": null,
+          "default": null,
+          "tier": "panel",
+          "editable": true,
+          "family": "finish-limits",
+          "widget": "avoid"
+        },
+        {
+          "key": "height",
+          "native": "height",
+          "label": "Height",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "Text",
+          "choices": null,
+          "default": null,
+          "tier": "panel",
+          "editable": true,
+          "family": "finish-limits",
+          "widget": "height"
+        },
+        {
+          "key": "rampAngle",
+          "native": "ramp_angle_deg",
+          "label": "Ramp angle",
+          "unit": "°",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "leads"
+        }
+      ],
+      "capabilities": {
+        "library": null,
+        "supported": []
+      },
+      "app_supported": [
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyz"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        }
+      ],
+      "targets": {
+        "featureKinds": [
+          "any"
+        ],
+        "holeKinds": [],
+        "faces": [
+          "upwardSurface"
+        ],
+        "edges": [
+          "openChain",
+          "closedLoop"
+        ],
+        "minCount": 0,
+        "filters": [
+          "allTopFaces",
+          "allOuterTopEdges",
+          "allHoleEdges"
+        ],
+        "picksTargetFaces": false,
+        "contourEdgeTargets": [],
+        "ownsFlatFaces": false,
+        "chainKinds": [
+          "open",
+          "closed"
+        ],
+        "chainExtensions": false,
+        "chainClosures": [
+          "tangent",
+          "closest",
+          "parallel"
+        ]
+      },
+      "heights": {
+        "heights": [
+          {
+            "key": "clearance",
+            "label": "Clearance height",
+            "supported": true,
+            "references": [
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              }
+            ]
+          },
+          {
+            "key": "retract",
+            "label": "Retract height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              }
+            ]
+          },
+          {
+            "key": "feed",
+            "label": "Feed height",
+            "supported": true,
+            "references": [
+              {
+                "value": "disabled",
+                "label": "Disabled"
+              },
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              }
+            ]
+          },
+          {
+            "key": "top",
+            "label": "Top height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "bottom",
+                "label": "Bottom height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              }
+            ]
+          },
+          {
+            "key": "bottom",
+            "label": "Bottom height",
+            "supported": true,
+            "references": [
+              {
+                "value": "clearance",
+                "label": "Clearance height"
+              },
+              {
+                "value": "retract",
+                "label": "Retract height"
+              },
+              {
+                "value": "feed",
+                "label": "Feed height"
+              },
+              {
+                "value": "top",
+                "label": "Top height"
+              },
+              {
+                "value": "stockTop",
+                "label": "Stock top"
+              },
+              {
+                "value": "stockBottom",
+                "label": "Stock bottom"
+              },
+              {
+                "value": "modelTop",
+                "label": "Model top"
+              },
+              {
+                "value": "modelBottom",
+                "label": "Model bottom"
+              },
+              {
+                "value": "selection",
+                "label": "Selection"
+              }
+            ]
+          }
+        ],
+        "retraction": true,
+        "drillTipThroughBottom": false
+      }
+    }
+  },
+  {
     "id": "scallop",
     "name": "3D scallop finishing",
     "nativeKind": "scallop_finish",

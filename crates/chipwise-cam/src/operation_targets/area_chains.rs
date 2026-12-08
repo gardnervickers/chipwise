@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
-use super::{Operation, SurfaceTargets, geometry_without_chains, spec::Resolution};
+use super::{DirectedCurve, Operation, SurfaceTargets, geometry_without_chains, spec::Resolution};
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -163,6 +163,10 @@ fn matching_floors(
     Ok(if matched == wanted { faces } else { Vec::new() })
 }
 
+/// Resolve each STEP chain in its part frame and transform it to the setup
+/// frame. From `projected_contour` onward, only the directed geometry and
+/// the stock closure rule matter. Assemble all contours together so an inner
+/// loop excludes its island from the filled cutting area.
 pub(super) fn region(
     surface: &SurfaceTargets<'_>,
     chains: &[crate::GeometryChain],
@@ -171,25 +175,30 @@ pub(super) fn region(
     let project = crate::plan::setup_transform(surface.setup)?;
     let mut contours = Vec::new();
     for chain in chains {
-        let mut points: Vec<Point2> = surface
-            .part
-            .resolve_chain(chain)?
-            .into_iter()
-            .map(|p| {
-                let [x, y, _] = project(p);
-                Point2::new(x, y)
-            })
-            .collect();
-        points.dedup_by(|a, b| a.distance(*b) < TOL);
-        if !chain.closed {
-            let stock: crate::Bounds = serde_json::from_value(surface.setup["stock"].clone())
-                .map_err(|_| "Open pocket closure requires setup stock bounds.")?;
-            close_to_stock(&mut points, stock, method)?;
-        }
-        contours.push(contour(&points)?);
+        let curve = surface.part.resolve_curve(chain)?.in_frame(&project);
+        contours.push(projected_contour(curve, &surface.setup["stock"], method)?);
     }
     Region2::from_contours(contours, TOL)
         .map_err(|e| format!("Invalid or intersecting selected area loops: {e}"))
+}
+
+fn projected_contour(
+    curve: DirectedCurve,
+    stock: &Value,
+    method: OpenClosure,
+) -> Result<Contour2, String> {
+    let mut points: Vec<_> = curve
+        .points
+        .into_iter()
+        .map(|[x, y, _]| Point2::new(x, y))
+        .collect();
+    points.dedup_by(|a, b| a.distance(*b) < TOL);
+    if !curve.closed {
+        let stock: crate::Bounds = serde_json::from_value(stock.clone())
+            .map_err(|_| "Open pocket closure requires setup stock bounds.")?;
+        close_to_stock(&mut points, stock, method)?;
+    }
+    contour(&points)
 }
 
 fn restrict(
@@ -396,6 +405,17 @@ mod tests {
     }
 
     #[test]
+    fn area_projects_a_directed_curve_that_a_planar_guide_refuses() {
+        let curve = DirectedCurve {
+            points: vec![[0., 0., 0.], [4., 0., 1.], [0., 3., 0.], [0., 0., 0.]],
+            closed: true,
+        };
+        assert!(curve.planar_profile().is_err());
+        let projected = projected_contour(curve, &Value::Null, OpenClosure::Tangent).unwrap();
+        assert_eq!(projected.signed_area(), 6.);
+    }
+
+    #[test]
     fn open_area_closes_to_stock_and_respects_material_side() {
         let path = vec![
             Point2::new(2., 4.),
@@ -552,7 +572,8 @@ mod tests {
         let mut ramps = 0;
         for span in &path.spans {
             if let Span::ConstantAxis { moves, .. } = span {
-                for m in moves.iter().filter(|m| m.kind.is_cutting()) {
+                // Entries run in from outside the stock; the cut stays inside.
+                for m in moves.iter().filter(|m| m.kind == MoveKind::Cut) {
                     for p in [m.curve.start(), m.curve.end()] {
                         assert!(
                             p.x >= part.bbox.min[0] + 5. - 0.03
@@ -565,15 +586,15 @@ mod tests {
                             "{p:?}"
                         );
                     }
-                    cuts += usize::from(m.kind == MoveKind::Cut);
-                    ramps += usize::from(m.kind == MoveKind::Ramp);
+                    cuts += 1;
                 }
+                ramps += moves.iter().filter(|m| m.kind == MoveKind::Ramp).count();
             }
         }
         assert!(cuts > 1);
         assert!(
             ramps > 0,
-            "the bounded end mill needs an entry inside the blank"
+            "rows trimmed inside the blank need an entry move"
         );
     }
 }

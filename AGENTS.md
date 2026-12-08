@@ -5,12 +5,21 @@ Chipwise provides a native Rust feeds-and-speeds backend, Fusion CAM add-ins and
 ## Development
 
 - Use the project Nix flake/development shell for dependencies. Run the complete source suite with `nix develop -c scripts/check.sh`; individual Python checks use `nix develop -c python -m pytest -q`.
-- The integration lane runs the full suite. Workers run focused tests for what they changed, then `nix develop -c scripts/preflight.sh` (about two minutes: every golden and ratchet test, a build of all test binaries, the Node tests) before reporting a branch ready. When a golden moves on purpose, `scripts/preflight.sh --bless` regenerates all of them at once; review the diff. See [CAM acceptance metrics](cam/acceptance/metrics/README.md).
+- The integration lane runs the full suite. Workers run focused tests for what they changed, then `nix develop -c scripts/preflight.sh` (about two minutes: every golden, ratchet and toolpath-kind-list test, a build of all test binaries, the Node tests) before reporting a branch ready. When a golden moves on purpose, `scripts/preflight.sh --bless` regenerates all of them at once; review the diff. See [CAM acceptance metrics](cam/acceptance/metrics/README.md).
 - Work lands on `main` through the [integration lane](docs/integration.md): push a side branch and report it ready; the integrator merges ready branches with `scripts/integrate.sh`.
 - The native calculator lives in `crates/chipwise-feeds/`. Python profile/catalog interfaces and compatible calculation APIs live in `mymill_feeds/`; Fusion adapters live in `fusion_addins/`. Keep calculation code free of Fusion APIs.
 - Python import names, public command aliases and Fusion add-in IDs remain stable for compatibility. Configured Fusion calculations must fail visibly if the selected native backend is missing or incompatible.
 - For gardnervickers repositories use `robo-git` for commits/network operations and `robo-gh` for GitHub APIs. If provisioning is unavailable, report `robo-github-setup` / `sync-robo-github-token`; do not use human credentials, read credential files or change managed authentication.
 - For a local Git worktree use `nix develop` or an explicit `git+file://` reference; avoid `path:.` copies of ignored build output.
+
+## Tests
+
+The whole suite, with no after-merge tier left over, must run in under 5 minutes on the gate host ([#140](https://github.com/gardnervickers/chipwise/issues/140)).
+
+- **Small coupons with known answers.** A test uses the smallest geometry that shows the behaviour: built in the test, or the cube in `cam/fixtures/step-units/`. When a test needs a feature the cube lacks, add a coupon a few centimetres across with that one feature under `cam/fixtures/coupons/`, together with the script that writes it. It asserts an answer known independently of the code under test: a closed-form value, a containment or conservation property, a count, an explicit refusal. Pin a golden only for a format.
+- **A few seconds at most, measured.** A small part is not enough by itself: a default job on a coupon still plans every operation and replays the posted program (about 4 s for the cube, 8 s for a pocket plate and 166 s for a 30 mm dome when this was written; see the [test speed note](docs/research/2026-12-07-test-speed.md)). Test at the lowest level that shows the behaviour: a planner called on a coupon with only the operation under test, a post fed hand-built moves, and the server only for what the server does. A server test adds only the operations it checks. Do not plan a part to check something downstream of planning.
+- **Whole parts are a short, capped list.** The sample parts in `cam/samples/` are inputs only to the integration tests: one per sample, planning its part once and holding every assertion that needs that part. Adding to that list means removing or speeding up something else, so the suite stays under its 5 minutes. A test that is still slow on a coupon counts against the same cap; report the operation's plan time under [#76](https://github.com/gardnervickers/chipwise/issues/76).
+- **No new slow tests.** `scripts/slow-tests.txt` is being emptied. Do not add to it. When you touch a test that plans a sample part, move its checks to a coupon or into that sample's integration test. Existing tests are converted under #140, each with its owner's review of what moved where.
 
 ## External state and validation
 

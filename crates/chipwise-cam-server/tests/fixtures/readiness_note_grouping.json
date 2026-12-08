@@ -479,6 +479,36 @@
       ]
     ]
   ],
+  "steepShallow": [
+    [
+      [
+        "steepShallow: no operation cuts it, so the edge stays sharp",
+        null,
+        1
+      ]
+    ],
+    [
+      [
+        "2 steepShallow notes",
+        "steepShallow: no operation cuts it, so the edge stays sharp",
+        2
+      ]
+    ],
+    [
+      [
+        "2 steepShallow notes",
+        null,
+        2
+      ]
+    ],
+    [
+      [
+        "2 steepShallow notes",
+        "Same reason",
+        2
+      ]
+    ]
+  ],
   "scallop": [
     [
       [

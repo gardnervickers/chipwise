@@ -280,7 +280,9 @@ fn bracket_peck_drill_checks_the_vise_base_and_parallels() {
     // diameter reaches; they differ by the height of its 118° point.
     let drilled = raised.job.operations.iter().find(|op| op.id == id).unwrap();
     let depths = &drilled.readouts["drillDepths"];
-    let tool = drilled.calculated.as_ref().unwrap()["tool"].as_str().unwrap();
+    let tool = drilled.calculated.as_ref().unwrap()["tool"]
+        .as_str()
+        .unwrap();
     let diameter = crate::cutting::default_library()["tools"]
         .as_array()
         .unwrap()

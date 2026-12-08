@@ -98,6 +98,8 @@ pub const PATTERN: Param<str> = Param::new(&settings::PATTERN);
 pub const LINKING: Param<str> = Param::new(&settings::LINKING);
 pub const CUT_DIRECTION: Param<str> = Param::new(&settings::CUT_DIRECTION);
 pub const PASS_ANGLE: Param<f64> = Param::new(&settings::PASS_ANGLE);
+pub const CROSSOVER_SLOPE: Param<f64> = Param::new(&settings::CROSSOVER_SLOPE);
+pub const SLOPE_OVERLAP: Param<f64> = Param::new(&settings::SLOPE_OVERLAP);
 
 pub const BREAKTHROUGH: Param<f64> = Param::new(&settings::BREAKTHROUGH);
 pub const LEAVE_FLOORS: Param<f64> = Param::new(&settings::LEAVE_FLOORS);

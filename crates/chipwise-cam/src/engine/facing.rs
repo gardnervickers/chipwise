@@ -134,6 +134,14 @@ impl NextPlanner for Planner {
             .iter()
             .map(|keep_out| keep_out.mesh.clone())
             .collect();
+        // A picked face stands off higher part material around it.
+        let stand_off: Vec<Point3> = input.geometry["stand_off_points"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|point| serde_json::from_value::<[f64; 3]>(point.clone()).ok())
+            .map(Point3::from)
+            .collect();
         let pattern = Facing {
             params,
             feed_mm_min: feed,
@@ -141,12 +149,25 @@ impl NextPlanner for Planner {
             blank: None,
             keep_outs: &keep_outs,
             assembly: Some(&assembly),
+            stand_off: &stand_off,
         };
         let mut links = link_options(direction);
         let bounded = input.geometry.get("area_region").is_some();
+        if bounded {
+            // A row trimmed to the picked face can start inside the blank.
+            // Prefer a level run in from outside the stock along the row,
+            // which may need to cross the whole blank.
+            let stock = crate::Bounds::deserialize(&input.operation_setup["stock"])
+                .map_err(|error| invalid(format!("Facing stock bounds: {error}")))?;
+            let span =
+                chipwise_trig::hypot(stock.max[0] - stock.min[0], stock.max[1] - stock.min[1]);
+            links.entry.push(EntryStyle::FromOutsideStock {
+                max_distance: span + diameter,
+            });
+        }
         if bounded && tool["type"] == "end_mill" {
-            // A trimmed row can start inside the blank. Descend along that
-            // same row so the cutter remains within the selected footprint.
+            // Otherwise descend along that same row so the cutter remains
+            // within the selected footprint.
             links.entry.push(EntryStyle::RampFollowingPass {
                 ramp_angle: 3.0_f64.to_radians(),
             });

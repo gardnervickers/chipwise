@@ -19,8 +19,8 @@ mod views;
 
 pub use analytic::{AnalyticStock, StockBlank};
 pub use clearance::{
-    LocalClearanceStats, LocalStockClearance, StockAbove, StockDistance, StockScenes,
-    swept_stock_above, swept_stock_clear,
+    LocalClearanceStats, LocalStockClearance, SourceLog, SourceRead, StockAbove, StockDistance,
+    StockScenes, swept_stock_above, swept_stock_clear,
 };
 pub use commit::{
     CommitOptions, CommitRecord, DexelStock, StockContact, StockTimingSummary, ToolTable,
@@ -35,7 +35,7 @@ pub use section::{CylinderChart, CylinderSection, PeriodicComponent, PeriodicLoo
 pub use views::{Bitmap, DropField, Grid2, HeightField};
 
 pub use chipwise_cutter::{Assembly, Profile};
-pub use chipwise_sim::stock::Settings as DexelSettings;
+pub use chipwise_dexel::stock::Settings as DexelSettings;
 pub use chipwise_toolpath::{Pose, ToolId, Toolpath};
 
 use chipwise_contact::ContactBackend;
@@ -96,7 +96,9 @@ impl fmt::Display for StockError {
 impl std::error::Error for StockError {}
 type Result<T> = std::result::Result<T, StockError>;
 
-pub use chipwise_sim::stock::planning::{CutterColumnAudit, CutterColumnVerdict, FlatCutterSweep};
+pub use chipwise_dexel::stock::planning::{
+    CutterColumnAudit, CutterColumnVerdict, FlatCutterSweep,
+};
 
 /// Part-frame planning queries. Returned views share immutable cached data.
 pub trait StockView: Send + Sync {
@@ -124,6 +126,24 @@ pub trait StockView: Send + Sync {
     /// Project all material above the chart plane onto it. This includes
     /// overhangs that a cutter at the plane would pass through on approach.
     fn section_above(&self, frame: &PlaneFrame, pitch: f64) -> Result<Arc<PlaneSection>>;
+    /// [Self::section_above] inside a chart rectangle. Only the rectangle is
+    /// sampled, and material is cut off at its edges as in [Self::section].
+    fn section_above_in(
+        &self,
+        frame: &PlaneFrame,
+        clip: Aabb2,
+        pitch: f64,
+    ) -> Result<Arc<PlaneSection>>;
+    /// The farthest a point can lie from the modelled surface and still be
+    /// placed on the wrong side of it, in millimetres. Zero for an exact
+    /// model.
+    ///
+    /// A sampled model cannot tell a plane it was cut to from a skin thinner
+    /// than this. Read at such a plane, [Self::section] and
+    /// [Self::section_above] may report the whole cut floor as standing or
+    /// as gone, depending on where the plane falls on the model's grid. To
+    /// ask what a cut at a depth left, read this far above the depth.
+    fn sampling_error(&self) -> f64;
     fn section_raster(&self, frame: &PlaneFrame, domain: Aabb2, pitch: f64) -> Result<Arc<Bitmap>>;
     fn cylinder_section(
         &self,
@@ -265,6 +285,23 @@ pub trait StockView: Send + Sync {
         StockScenes::new(self.distance_source()?, backend).map(Arc::new)
     }
 
+    /// [Self::distance_source] that records every question it is asked, and
+    /// its answer, in `log`.
+    fn logged_distance_source(&self, log: SourceLog) -> Result<StockDistance<'_>> {
+        self.distance_source().map(|source| source.logged(log))
+    }
+
+    /// Fresh clearance scenes whose stock records every question it is asked,
+    /// and its answer, in `log`. Unlike [Self::clearance_scenes] they share no
+    /// state with other callers, so no answer comes from another query.
+    fn logged_clearance_scenes(
+        &self,
+        backend: ContactBackend,
+        log: SourceLog,
+    ) -> Result<Arc<StockScenes<'_>>> {
+        StockScenes::new(self.logged_distance_source(log)?, backend).map(Arc::new)
+    }
+
     /// Bounds enclosing the current part-frame material, or `None` if empty.
     /// Native snapshots can answer this without constructing a boundary mesh.
     fn clearance_bounds(&self) -> Result<Option<Aabb3>> {
@@ -355,6 +392,11 @@ trait Model: Sync + Sized {
         None
     }
     fn pitch(&self) -> f64;
+    /// A point's vote on each grid is read at the nearest transverse ray, at
+    /// most half a cell diagonal away.
+    fn sampling_error(&self) -> f64 {
+        self.pitch() / 2.0_f64.sqrt()
+    }
     fn native_dimensions(&self) -> Option<[usize; 3]> {
         None
     }
@@ -449,7 +491,7 @@ struct Cache {
     cylinders: Cached<CylinderSection>,
     bitmaps: Cached<Bitmap>,
     engagement: Cached<engagement::Prepared>,
-    cutting_history: OnceLock<chipwise_sim::stock::planning::CuttingReplay>,
+    cutting_history: OnceLock<chipwise_dexel::stock::planning::CuttingReplay>,
     entry_probe_bounds: OnceLock<Option<Aabb3>>,
     clearance: Arc<ClearanceCache>,
 }
@@ -576,7 +618,20 @@ impl<M: Model + Send> StockView for M {
     }
 
     fn section_above(&self, frame: &PlaneFrame, pitch: f64) -> Result<Arc<PlaneSection>> {
-        section::above(self, frame, pitch)
+        section::above(self, frame, None, pitch)
+    }
+
+    fn section_above_in(
+        &self,
+        frame: &PlaneFrame,
+        clip: Aabb2,
+        pitch: f64,
+    ) -> Result<Arc<PlaneSection>> {
+        section::above(self, frame, Some(clip), pitch)
+    }
+
+    fn sampling_error(&self) -> f64 {
+        Model::sampling_error(self)
     }
 
     fn section_raster(&self, frame: &PlaneFrame, domain: Aabb2, pitch: f64) -> Result<Arc<Bitmap>> {

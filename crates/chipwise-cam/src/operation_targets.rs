@@ -1,4 +1,16 @@
 //! Stable user operation identity and resolution against setup-local STEP geometry.
+//!
+//! For area toolpaths, the geometry engine consumes a planar region. This
+//! module turns a selection on a particular part into that geometry. Picking
+//! a pocket floor supplies its outer and inner trimming chains. Picking the
+//! same edges by hand can describe the same XY region. Keep the source face
+//! available as well: its floor height is needed to decide how deep to cut.
+//!
+//! An ordered curve is the common intermediate. Trace follows the curve
+//! directly, while area operations project it and build a filled region.
+//! This is also the intended entry point for future sketch curves. For a cut
+//! across part of a pocket, a sketch could bound the cut while the selected
+//! floor continues to supply the depth and the loops around its islands.
 use crate::{
     Job, Operation, OperationTargets, Part, TargetFilter,
     spec::{self, Resolution, StrategySpec, TargetPreset, TargetSpec},
@@ -7,6 +19,8 @@ use std::cell::OnceCell;
 
 mod area_chains;
 mod chart_chains;
+mod directed_curve;
+use directed_curve::DirectedCurve;
 mod feature_chains;
 mod guide_chains;
 pub use area_chains::OpenClosure;
@@ -347,18 +361,18 @@ fn resolve_geometry(
                 let floors = feature_chains::area_faces(targets, surface, false)?
                     .ok_or("No planar machining face was selected.")?;
                 let wires = feature_chains::face_wires(surface, &floors)?;
-                if kind == FACING {
-                    // A picked face sets the facing plane over the whole stock
-                    // section, holes included. Its loops stay editable, and
-                    // only explicitly authored chains trim the footprint.
-                    let mut result = geometry_without_chains(operation, templates, surface)?;
-                    result["resolved_chains"] = json!(wires);
-                    return Ok(result);
-                }
                 // Flat and facing templates identify actual floor faces. A pocket's
                 // recognition ID may name only its walls, even when its floor is valid.
                 expanded_targets.faces = floors;
                 expanded_targets.features.clear();
+                if kind == FACING {
+                    // A picked face sets the facing level. Passes run out over
+                    // the stock around it and stand off higher part material.
+                    let mut result =
+                        feature_chains::facing_geometry(&expanded, templates, surface)?;
+                    result["resolved_chains"] = json!(wires);
+                    return Ok(result);
+                }
                 if kind == FLAT_FINISH {
                     // A complete floor is a contact target at its own level.
                     // Distinct floors may project over one another in setup XY.

@@ -21,7 +21,7 @@ mod classic;
 mod guided;
 mod pocket;
 
-pub(crate) use arrival_gap::{missed_arrival_gaps, takes_skipped_load};
+pub(crate) use arrival_gap::{missed_arrival_gaps, takes_skipped_load, uncut_gaps};
 use pocket::Gap;
 const GRID: f64 = 100_000.0;
 const SAG: f64 = 0.008;
@@ -158,6 +158,15 @@ struct Plan {
     passes: Vec<Pass>,
     entries: Vec<HelixEntry>,
     gaps: Vec<Gap>,
+}
+
+/// `rings`, a region of a level's section, limited to the stock that still
+/// stands there. Both are nonzero-filled rings.
+pub(crate) fn standing(region: &[Vec<Point>], stock: &[Vec<Point>]) -> Vec<Vec<Point>> {
+    intersect_64(&rings(region), &rings(stock), FillRule::NonZero)
+        .iter()
+        .map(|path| path.iter().copied().map(mm).collect())
+        .collect()
 }
 
 fn scaled(point: Point) -> Point64 {
