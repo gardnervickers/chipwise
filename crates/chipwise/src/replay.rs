@@ -597,28 +597,24 @@ fn part_findings(
             return Err(superseded());
         }
         let chords = clearance::chords(machine, &motion.moves, tool, CLEARANCE_CHORD_MM, &to_part)?;
-        let mut by_op: BTreeMap<Option<usize>, Vec<clearance::Chord>> = BTreeMap::new();
-        for chord in chords {
-            by_op.entry(chord.op).or_default().push(chord);
-        }
-        for (op, chords) in by_op {
-            // An operation the planner authorized to cut into the part (a
-            // drill, a thread mill, an engraving) is left to the stock
-            // replay, which exempts its authorized removal. Swept against
-            // those volumes the exact check is slow and not yet certain
-            // (#138); everything else is checked here.
-            let authorized = op
-                .and_then(|index| context.ops.get(index))
+        // An operation the planner authorized to cut into the part (a
+        // drill, a thread mill, an engraving) is left to the stock replay,
+        // which exempts its authorized removal. Swept against those volumes
+        // the exact check is slow and not yet certain (#198); every other
+        // chord of the tool is swept in one batch.
+        let authorized = |op: Option<usize>| {
+            op.and_then(|index| context.ops.get(index))
                 .zip(program)
                 .and_then(|(id, program)| program.authorized_removal.get(id))
-                .is_some_and(|volumes| *volumes != Default::default());
-            if authorized {
-                continue;
-            }
-            let gouges = clearance::sweep_part(&scene, assembly, &chords, context.tolerance)
-                .map_err(|error| error.to_string())?;
-            findings.extend(clearance::gouge_findings(&chords, &gouges, context));
-        }
+                .is_some_and(|volumes| *volumes != Default::default())
+        };
+        let chords: Vec<_> = chords
+            .into_iter()
+            .filter(|chord| !authorized(chord.op))
+            .collect();
+        let gouges = clearance::sweep_part(&scene, assembly, &chords, context.tolerance)
+            .map_err(|error| error.to_string())?;
+        findings.extend(clearance::gouge_findings(&chords, &gouges, context));
     }
     Ok(findings)
 }
