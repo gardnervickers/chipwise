@@ -80,6 +80,10 @@ pub(super) struct Distance {
 #[derive(Clone, Copy, Default)]
 pub(super) struct Separation<'a> {
     pub threshold_only: bool,
+    // Stop visiting triangles once a witness is below the cutoff. The
+    // cutoff decision is unchanged; the reported distance and lower bound
+    // can be less refined.
+    pub stop_below_cutoff: bool,
     pub simd: bool,
     pub axial: Option<&'a AxialBounds>,
     pub cartesian: bool,
@@ -134,6 +138,7 @@ pub(super) fn query_body_threshold(
         true,
         Separation {
             threshold_only: true,
+            stop_below_cutoff: false,
             simd,
             cartesian: true,
             axial: None,
@@ -169,6 +174,7 @@ fn distance_impl(
         cartesian,
         simd,
         threshold_only,
+        stop_below_cutoff,
     }: Separation<'_>,
 ) -> Result<Distance, ContactError> {
     let mut result = Distance {
@@ -382,7 +388,9 @@ fn distance_impl(
         let clock = super::profile::clock();
         let upper = scan.upper();
         let mut visit = |triangle: BoundaryTriangle| {
-            if threshold_only && scan.upper() <= precision.cutoff {
+            if threshold_only && scan.upper() <= precision.cutoff
+                || stop_below_cutoff && scan.upper() < precision.cutoff
+            {
                 return;
             }
             #[cfg(test)]

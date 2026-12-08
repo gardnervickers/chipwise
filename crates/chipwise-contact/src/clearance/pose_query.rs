@@ -124,6 +124,10 @@ pub struct ClearanceReport {
 pub struct ClearanceOptions {
     /// Stop as soon as a witness proves a clearance violation.
     pub stop_at_first_violation: bool,
+    /// Stop scanning an obstacle once a witness is below its required
+    /// clearance plus the motion margin. Whether a margin is violated stays
+    /// the same, but reported margins and lower bounds can be less refined.
+    pub stop_at_margin_witness: bool,
 }
 
 /// Both checks needed before accepting a tool pose against the scene.
@@ -367,6 +371,7 @@ pub(super) fn evaluate(
             .flatten();
         let separation = Separation {
             threshold_only: false,
+            stop_below_cutoff: false,
             axial: axial.as_ref(),
             cartesian,
             simd,
@@ -436,6 +441,17 @@ pub(super) fn evaluate(
             } else if is_gouge && overlaps_convex() {
                 removal::distance(source, &scene.authorized_removal, &placed, solid, precision)
             } else {
+                let separation = Separation {
+                    stop_below_cutoff: !is_gouge
+                        && matches!(
+                            mode,
+                            Query::Collision(ClearanceOptions {
+                                stop_at_margin_witness: true,
+                                ..
+                            })
+                        ),
+                    ..separation
+                };
                 narrow::query_distance(source, &placed, solid, exclusion, precision, separation)?
             };
             let lower = distance.lower - debit;
@@ -453,7 +469,8 @@ pub(super) fn evaluate(
                 if matches!(
                     mode,
                     Query::Collision(ClearanceOptions {
-                        stop_at_first_violation: true
+                        stop_at_first_violation: true,
+                        ..
                     })
                 ) && summary.upper() < 0.0
                 {
