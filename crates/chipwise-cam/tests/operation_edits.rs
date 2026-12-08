@@ -3,10 +3,6 @@ use chipwise_cam::{
 };
 use serde_json::json;
 
-#[path = "support/wavefront.rs"]
-mod wavefront;
-
-const MANIFOLD: &[u8] = include_bytes!("../../../cam/samples/manifold.step");
 const CUBE: &[u8] = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
 const BRACKET: &[u8] = include_bytes!("../../../cam/samples/bracket.step");
 
@@ -72,108 +68,48 @@ fn generated_rest_keeps_its_order_and_accepts_picked_targets() {
     assert_eq!(target["target_faces"], json!([28]));
 }
 
+/// Planning resolves heights for its planners but returns only the pins
+/// it was given: a host saving the planned job never pins a computed level
+/// (#118).
 #[test]
-fn edited_chamfer_edges_and_cutting_parameters_survive_replanning() {
-    let part = analyse_step(MANIFOLD).unwrap();
+fn planning_returns_only_the_pins_it_was_given() {
+    let part = analyse_step(BRACKET).unwrap();
     let mut planner = Planner::default();
-    let job: Job = serde_json::from_value(json!({
-        "prefs":{"autoChamfer":true},
-    }))
-    .unwrap();
-    let baseline = planner
-        .plan_preview_with_registry(&part, job, &NextRegistry::default())
-        .unwrap();
-    let geometries = baseline.plan["setups"][0]["operations"].as_array().unwrap();
-    let deburr = geometries
-        .iter()
-        .find(|op| op["kind"] == "edge_chamfer" && op["target_key"] == "job-deburr")
-        .expect("manifold offers edge deburring");
-    let id = deburr["id"].as_str().unwrap();
-    let edges: Vec<String> = deburr["regions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|region| region["target_filter"] == "allOuterTopEdges")
-        .flat_map(|region| region["edge_ids"].as_array().unwrap())
-        .take(2)
-        .map(|edge| edge.as_str().unwrap().to_owned())
-        .collect();
-    assert_eq!(edges.len(), 2);
-    let mut job = baseline.job;
-    let op = job.operations.iter_mut().find(|op| op.id == id).unwrap();
-    op.overrides.insert("tool".into(), json!("cm6"));
-    op.overrides.insert("width_mm".into(), json!(0.35));
-    op.set_targets(OperationTargets {
-        edges: vec![edges[0].clone()],
-        ..Default::default()
-    });
-    let selected = planner
-        .plan_preview_with_registry(&part, job, wavefront::registry())
-        .unwrap();
-    let outcome = selected
-        .operation_outcomes
-        .iter()
-        .find(|op| op["id"] == id)
-        .unwrap();
-    assert!(matches!(
-        outcome["status"].as_str(),
-        Some("skipped" | "planned")
-    ));
-    let geometry = selected.plan["setups"][0]["operations"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|op| op["id"] == id)
-        .unwrap();
-    assert_eq!(geometry["edge_ids"], json!([edges[0]]));
-    let mut job = selected.job;
-    job.operations
-        .iter_mut()
-        .find(|op| op.id == id)
-        .unwrap()
-        .set_targets(OperationTargets {
-            edges: edges.clone(),
-            ..Default::default()
-        });
-    let edited = planner
-        .plan_preview_with_registry(&part, job, wavefront::registry())
-        .unwrap();
-    let reopened_job = serde_json::from_value(serde_json::to_value(&edited.job).unwrap()).unwrap();
-    let reopened = planner
-        .plan_preview_with_registry(&part, reopened_job, wavefront::registry())
-        .unwrap();
-    for planned in [&edited, &reopened] {
-        let op = planned
-            .job
+    let suggested = planner.plan_preview(&part, Job::default()).unwrap().job;
+    assert!(
+        suggested
             .operations
             .iter()
-            .find(|op| op.id == id)
-            .unwrap();
-        assert_eq!(op.overrides["width_mm"], 0.35);
-        assert_eq!(op.overrides["tool"], "cm6");
-        assert!(matches!(op.status.as_deref(), Some("skipped" | "planned")));
-        assert_eq!(op.params["width_mm"]["value"], 0.35);
-        let geometry = planned.plan["setups"][0]["operations"]
-            .as_array()
-            .unwrap()
+            .all(|op| op.overrides.is_empty()),
+        "{:?}",
+        suggested
+            .operations
             .iter()
-            .find(|op| op["id"] == id)
-            .unwrap();
-        assert_eq!(geometry["edge_ids"], json!(edges));
-        let outcome = planned
-            .operation_outcomes
-            .iter()
-            .find(|op| op["id"] == id)
-            .unwrap();
-        assert!(
-            outcome["chamfer_notes"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|note| note["edge"].as_str())
-                .all(|edge| edge.is_empty() || edges.iter().any(|selected| selected == edge))
-        );
-    }
+            .map(|op| (&op.id, &op.overrides))
+            .find(|(_, overrides)| !overrides.is_empty())
+    );
+    let mut job = suggested;
+    let facing = job
+        .operations
+        .iter_mut()
+        .find(|op| op.kind == targets::FACING)
+        .unwrap();
+    let pin = json!({"clearance": {"from": "stockTop", "offset": 10}});
+    facing.overrides.insert("heights".into(), pin.clone());
+    let id = facing.id.clone();
+    let planned = planner.plan_preview(&part, job).unwrap().job;
+    let facing = planned.operations.iter().find(|op| op.id == id).unwrap();
+    // The resolved clearance reached the planner and its readout...
+    assert!(
+        facing.readouts["heights"].is_object(),
+        "{:?}",
+        facing.readouts
+    );
+    // ...but the only pin is the one given.
+    assert_eq!(
+        serde_json::to_value(&facing.overrides).unwrap(),
+        json!({"heights": pin})
+    );
 }
 
 /// Picked chamfer edges and edited cutting values are kept through

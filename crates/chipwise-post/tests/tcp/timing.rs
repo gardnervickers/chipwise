@@ -64,6 +64,30 @@ fn budgeted_blends_are_modal_and_shorten_segmented_timing() {
             .all(|control| control.mode == "G61" && control.tolerance_mm.is_none())
     );
     assert!(blend.cycle_time_jerk_s.unwrap() < exact.cycle_time_jerk_s.unwrap());
+    // Estimating before posting gives each move the G64 P the post wrote.
+    let dialect = chipwise_post::tcp::lookup("linuxcnc-tcp").unwrap();
+    let predicted =
+        chipwise_post::tcp::controller_blend_mm(&job.request(), dialect.as_ref(), &options);
+    // Each decoded block's allowance is the larger rounding at its two ends.
+    for motion in &blend.decoded_moves {
+        let i = motion.move_index;
+        let before = i.checked_sub(1).map_or(0.0, |before| predicted[before]);
+        assert_eq!(motion.blend_mm, before.max(predicted[i]), "move {i}");
+    }
+    assert_eq!(
+        (predicted[0], predicted[38], predicted[39]),
+        (0.0, 0.0025, 0.0)
+    );
+    let times = chipwise_kinematics::jerk_time::move_times(
+        &job.lowered,
+        &job.machine,
+        |i| predicted[i],
+        |_| false,
+    )
+    .unwrap()
+    .unwrap();
+    assert!((times.total_s - blend.cycle_time_jerk_s.unwrap()).abs() < 1e-9);
+    assert!((times.moves.iter().sum::<f64>() - times.total_s).abs() < 1e-9);
     eprintln!(
         "Segmented path jerk estimate: exact {:.3} s, blend {:.3} s",
         exact.cycle_time_jerk_s.unwrap(),

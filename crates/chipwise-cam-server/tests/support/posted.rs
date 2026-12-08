@@ -259,6 +259,16 @@ pub(crate) async fn check_playback_times(job: &Job, snapshot: &Value) {
         assert_eq!(setup["toolChangeTime"], tool_changes);
         let total = manifest["total"].as_f64().unwrap();
         assert!((setup["playbackTime"].as_f64().unwrap() - total).abs() < 1e-4 * total);
+        // The posted replay also times the program as its controller blends it.
+        let machine = manifest["machineTotal"].as_f64().unwrap();
+        let machine_ops: f64 = operations
+            .iter()
+            .map(|path| path["machineTime"].as_f64().unwrap())
+            .sum();
+        assert!(
+            machine_ops > 0. && machine_ops <= machine + 1e-6,
+            "{machine_ops} {machine}"
+        );
         // The setup's time sums planned operation times; playback sums posted
         // ones, so the rounding allowed per operation adds up here.
         assert!(

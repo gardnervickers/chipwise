@@ -6,7 +6,7 @@ import { readField, renderFields, shownFields, stateOf, widgetOf } from './field
 import { feedTable, inFeedTable, readFeed } from './feedtable.js';
 import { compound, partsOf } from './compound.js';
 import { itemsHtml } from './items.js';
-import { chainsFor, chainSources, hasChainSource } from '../contracts/chains.js';
+import { chainsFor, chainSources, hasChainSource, missingEdges } from '../contracts/chains.js';
 import { kindChoice } from '../contracts/proposals.js';
 import { machineNeed } from './adder.js';
 import { depthLine } from './planes.js';
@@ -269,7 +269,8 @@ export class Inspector {
     const lists = fields.filter((f) => f.editable && compound[widgetOf(f)]?.chips && !yields(f));
     const empty = needs ? `<span class="empty warn">No ${what} picked</span>` : `<span class="empty">${cuts || chains.length ? '' : 'Auto'}</span>`;
     let targets = `<div class="sec cuts pick${ctx.live ? '' : ' live'}" data-picklist=""><span class="label">Cuts</span><div class="chips">${cuts || empty}</div>${grow}</div>`;
-    targets += chainEditor(t?.chainKinds, t?.chainClosures, op.targets, ctx.chainDraft, op.resolvedTargets, t?.chainKinds?.length ? chainSources(job, op, t.chainKinds) : [], t?.chainExtensions, op.id);
+    const edgeIds = features?.length ? new Set(features.filter((f) => f.id?.startsWith('edge-')).map((f) => f.id)) : null;
+    targets += chainEditor(t?.chainKinds, t?.chainClosures, op.targets, ctx.chainDraft, op.resolvedTargets, t?.chainKinds?.length ? chainSources(job, op, t.chainKinds) : [], t?.chainExtensions, op.id, edgeIds);
     for (const f of lists) {
       const control = compound[widgetOf(f)];
       const chips = control.chips(f, stateOf(op.params?.[f.key]), {editable:true, geo:ctx.geo});
@@ -516,7 +517,7 @@ function cutChips(manifest, features, op, geo) {
 }
 
 // The server advertises exactly the chain forms an operation consumes.
-export function chainEditor(kinds, closures, targets, draft, resolvedTargets, sources = [], extensions = false, opId = '') {
+export function chainEditor(kinds, closures, targets, draft, resolvedTargets, sources = [], extensions = false, opId = '', known = null) {
   const saved = chainsFor({targets, resolvedTargets});
   if (!kinds?.length && !saved.length) return '';
   const action = (cmd, label, extra = '') => '<button type="button" class="btn quiet" data-action="chain-' + cmd + '" ' + extra + '>' + h(label) + '</button>';
@@ -525,16 +526,19 @@ export function chainEditor(kinds, closures, targets, draft, resolvedTargets, so
   const directed = chain => !chain.closed || !closures?.length;
   const rows = saved.map((chain, i) => {
     const index = 'data-index="' + i + '"';
-    return '<div class="chain-saved"><span>' + h(describe(chain)) + (chain.reversed && directed(chain) ? ' · reversed' : '') + '</span><div class="acts">' +
-      action('show','Focus',index) + action('edit','Edit',index) + (directed(chain) ? action('reverse','Reverse',index) : '') +
+    // A saved chain whose edges the model no longer has needs a repair.
+    const lost = missingEdges(chain, known);
+    const state = lost ? ' · <span class="warn">' + (lost === 1 ? '1 edge' : lost + ' edges') + ' no longer in the model</span>' : '';
+    return '<div class="chain-saved' + (lost ? ' broken' : '') + '"><span>' + h(describe(chain)) + (chain.reversed && directed(chain) ? ' · reversed' : '') + state + '</span><div class="acts">' +
+      (lost ? '' : action('show','Focus',index)) + action('edit', lost ? 'Re-pick' : 'Edit',index) + (directed(chain) && !lost ? action('reverse','Reverse',index) : '') +
       (saved.length > 1 ? action('remove','Remove',index) : '') + '</div></div>';
   });
   const link = targets?.chainSource;
   if (sources.length || link) {
-    const known = sources.some(source => source.id === link);
+    const listed = sources.some(source => source.id === link);
     const options = sources.map(source => '<option value="'+h(source.id)+'"'+(source.id === link ? ' selected' : '')+'>'+h(source.label)+'</option>');
-    if (link && !known) options.push('<option selected value="'+h(link)+'">Unresolved source · '+h(link)+'</option>');
-    rows.unshift('<label>Use chains from <select data-chain-source><option value="">Select a toolpath…</option>'+options.join('')+'</select></label>');
+    if (link && !listed) options.push('<option selected value="'+h(link)+'">Missing toolpath</option>');
+    rows.push('<label>Use chains from <select data-chain-source><option value="">This toolpath</option>'+options.join('')+'</select></label>');
     if (link && saved.length) rows.push(action('detach','Make local copy'));
   }
   if (!link && saved.length && hasChainSource(targets) && targets.chains?.length) rows.push(action('feature','Use feature geometry'));

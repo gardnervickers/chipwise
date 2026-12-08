@@ -352,6 +352,15 @@ pub(crate) fn tcp_options(
     Ok(options)
 }
 
+/// Options as `dialect` applies them: only LinuxCNC TCP blends.
+pub(crate) fn for_dialect(dialect: &dyn tcp::Dialect, options: &tcp::Options) -> tcp::Options {
+    let mut options = options.clone();
+    if dialect.id() != "linuxcnc-tcp" && options.path_mode == Some(chipwise_post::PathMode::Blend) {
+        options.path_mode = Some(chipwise_post::PathMode::Off);
+    }
+    options
+}
+
 pub(crate) fn post_work_offset(
     planned: &Planned,
     program: &SetupProgram,
@@ -414,6 +423,18 @@ pub(crate) struct Lowering {
     dialect: &'static str,
     requested: Value,
     certified: tcp::Options,
+}
+
+impl Lowering {
+    /// Post options with the per-operation blend caps this lowering certified.
+    pub(crate) fn certified(&self) -> &tcp::Options {
+        &self.certified
+    }
+
+    /// The post this lowering was certified for.
+    pub(crate) fn dialect(&self) -> Result<Box<dyn tcp::Dialect>, String> {
+        lookup(self.dialect)
+    }
 }
 
 pub(crate) struct PostHeader<'a> {
@@ -508,10 +529,7 @@ fn post_lowered_setup(
     if crate::program::has_collision(planned, &program.setup) {
         return Err("Resolve the toolpath collision before posting.".into());
     }
-    let mut options = options.clone();
-    if dialect.id() != "linuxcnc-tcp" && options.path_mode == Some(chipwise_post::PathMode::Blend) {
-        options.path_mode = Some(chipwise_post::PathMode::Off);
-    }
+    let mut options = for_dialect(dialect, options);
     let requested = serde_json::to_value(&options).map_err(|error| error.to_string())?;
     let lowering = match replayed
         .filter(|lowering| lowering.dialect == dialect.id() && lowering.requested == requested)
