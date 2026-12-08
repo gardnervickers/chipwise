@@ -268,6 +268,7 @@ dependencies = [
  "chipwise-post",
  "chipwise-s5-adapter",
  "chipwise-sim",
+ "chipwise-stockview",
  "chipwise-toolpath",
  "chipwise-tools",
  "chipwise-verify",

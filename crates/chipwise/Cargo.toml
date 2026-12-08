@@ -22,6 +22,7 @@ chipwise-geom = { path = "../chipwise-geom" }
 chipwise-kinematics = { path = "../chipwise-kinematics" }
 chipwise-post = { path = "../chipwise-post" }
 chipwise-sim = { path = "../chipwise-sim" }
+chipwise-stockview = { path = "../chipwise-stockview" }
 chipwise-toolpath = { path = "../chipwise-toolpath" }
 chipwise-tools = { path = "../chipwise-tools" }
 chipwise-verify = { path = "../chipwise-verify" }
