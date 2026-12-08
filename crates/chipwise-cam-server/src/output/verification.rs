@@ -18,23 +18,32 @@ use crate::{
     simulation::{SimulationError, Simulations},
 };
 
+use chipwise::release;
+
 const ADAPTIVE_STOCK_LEFT: &str = "adaptiveStockLeft";
 
+/// A problem row as the library's release rule reads it.
+pub(crate) fn release_problem(problem: &Value) -> release::Problem<'_> {
+    let mut read = release::Problem::default();
+    read.severity = serde_json::from_value(problem["severity"].clone()).ok();
+    read.kind = problem["kind"].as_str();
+    read.code = problem["code"].as_str();
+    read.accepted = problem["accepted"] == true;
+    read.review_blocks = problem["blocksPost"] == true;
+    read.region_fingerprint = problem["regionFingerprint"].as_str();
+    read
+}
+
 pub(crate) fn blocks_post(problem: &Value) -> bool {
-    problem["accepted"] != true && (problem["severity"] == "error" || problem["blocksPost"] == true)
+    release::blocks_post(&release_problem(problem))
 }
 
 pub(crate) fn can_accept(problem: &Value) -> bool {
-    problem["severity"] == "note"
-        || (problem["kind"] == "left"
-            && problem["severity"] == "warning"
-            && problem["regionFingerprint"].is_string())
+    release::can_accept(&release_problem(problem))
 }
 
 pub(crate) fn region_review_key(problem: &Value) -> Option<String> {
-    problem["regionFingerprint"]
-        .as_str()
-        .map(|fingerprint| format!("region:{fingerprint}"))
+    release::region_review_key(&release_problem(problem))
 }
 
 pub(crate) fn simulation_evidence(

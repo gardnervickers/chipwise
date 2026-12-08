@@ -1,0 +1,72 @@
+//! Errors at the library boundary.
+
+use std::fmt;
+
+/// Why a library call did not produce its result.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Error {
+    /// The host canceled the call. Nothing from the interrupted work is kept.
+    Canceled,
+    /// The part geometry could not be read or analysed.
+    InvalidPart(String),
+    /// The job could not be read, or does not belong to this part.
+    InvalidJob(String),
+    /// Planning refused the job as a whole. A single operation that cannot
+    /// be planned is reported on that operation, not here.
+    Plan(String),
+    /// A result was made from another revision of the document, or from
+    /// another plan.
+    Stale,
+    /// A setup could not be replayed.
+    Simulation(String),
+    /// Posting is refused while these stand: each is a blocking finding or
+    /// a plan-level reason, as one line.
+    Blocked(Vec<String>),
+    /// The post could not write a verified program.
+    Post(String),
+}
+
+impl Error {
+    /// A stable identifier for the kind of error. The wording of the message
+    /// can change; this cannot.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Canceled => "canceled",
+            Self::InvalidPart(_) => "invalid_part",
+            Self::InvalidJob(_) => "invalid_job",
+            Self::Plan(_) => "plan",
+            Self::Stale => "stale",
+            Self::Simulation(_) => "simulation",
+            Self::Blocked(_) => "blocked",
+            Self::Post(_) => "post",
+        }
+    }
+
+    pub(crate) fn plan(message: String) -> Self {
+        if message == chipwise_cam::PLAN_CANCELED {
+            Self::Canceled
+        } else {
+            Self::Plan(message)
+        }
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Canceled => formatter.write_str("Canceled."),
+            Self::Stale => formatter.write_str("The result is from another revision."),
+            Self::Blocked(reasons) => {
+                write!(formatter, "Posting is blocked: {}", reasons.join("; "))
+            }
+            Self::InvalidPart(message)
+            | Self::InvalidJob(message)
+            | Self::Plan(message)
+            | Self::Simulation(message)
+            | Self::Post(message) => formatter.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
