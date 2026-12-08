@@ -14,7 +14,6 @@ chipwise-cam default_sample_workholding_adequacy  # 334
 chipwise-cam default_sample_facing_leaves_a_cutting_skin_for_the_flat_finish  # 242
 chipwise-cam-server mold_wavefront_graze_job_plans_and_replays_without_dangers  # 230 (NixOS box, release, 4 jobs)
 chipwise-cam manifold_bottom_facing_plans_after_the_top_contour  # 196
-chipwise-camcheck fast_reports_prove_every_reference_and_mutation  # 183
 chipwise-cam a_canceled_plan_stops_without_changing_the_next_one  # 135
 chipwise-gate barrel_stepovers_match_stock_on_planar_cylindrical_and_spherical_coupons  # 131, budget also enforced by timing.sh
 chipwise-cam-server default_mold_flip_finishes_the_outside_band  # 108

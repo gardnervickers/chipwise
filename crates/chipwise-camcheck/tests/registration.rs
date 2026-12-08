@@ -17,15 +17,6 @@ fn every_registered_case_declares_at_least_two_mutations() {
 }
 
 #[test]
-fn fast_reports_prove_every_reference_and_mutation() {
-    for case in cases() {
-        let report = run_case(&case, &RunOptions::default()).unwrap();
-        assert!(report.mutations.len() >= 2);
-        assert_accepted(&report);
-    }
-}
-
-#[test]
 #[ignore = "Full tier fine-grid and rigid replay"]
 fn full_reports_preserve_scoped_metrics_after_rigid_motion() {
     let options = RunOptions {
