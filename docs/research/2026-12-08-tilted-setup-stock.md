@@ -62,6 +62,17 @@ So the issue's premise does not hold as written. A tilted setup is not
 other is refused with the default tool, and its part box was wrong. Making
 tilted setups plan comes before making them tight.
 
+### After steps 1 and 2 of section 4
+
+With the part box fixed and the shoulder test able to prove a tilted
+shoulder clear, the suggested facing plans with its default face mill
+`fm25`. Test `a_tilted_setup_faces_its_stock_with_the_default_tool` holds
+it: every sampled point of the blank more than 0.3 mm above the part's top
+along the setup's Z is gone, none more than 0.3 mm below it is, 137 mm of
+cutting with 10 mm (7%) in air by a finer measure (rings of points over the
+cutter's disc), and the highest tip is 6.9 mm above the blank's top.
+Roughing is still refused (#202).
+
 ## 2. What the box round the blank is, and who reads what
 
 `setup["stock"]` is the smallest box square to the setup that contains the
@@ -125,14 +136,16 @@ frame (#195). "Container" means no material lies outside it.
 1. **The part box (C1).** Done on this branch, with a test of the box
    against its closed form.
 2. **An oriented empty-region test in the stock kernel, and the shoulder
-   test on it (A1).** `chipwise-dexel` gains "this oriented box holds no
-   material", decided on the native rays clipped to the box, with the box
-   grown by a cell so that a ray beside the box still votes. The shoulder
-   test uses a thin oriented box round the swept disc in place of the
-   model-aligned one. Requires nothing of other models: the default for a
-   model that cannot answer stays "not proved empty". Cost: kernel code and
-   its tests; no change for square setups, where the oriented box is the
-   same box.
+   test on it (A1).** Done on this branch. `chipwise-dexel` gains
+   `PlanningStock::excludes_oriented_box`: "this oriented box holds no
+   material", decided on the native rays clipped to the box. A point's
+   material is voted by the rays at the centre of its cell, up to half a
+   cell diagonal away, so each ray is tested over the box grown by that
+   much; the proof is conservative by that distance and never unsound (a
+   fixed-seed test checks that no point of a box proved empty holds stock).
+   The shoulder test tries the model-aligned box first, as before, and then
+   the thin box square to the tool, so nothing changes for a square setup.
+   It is the built-in model's own commit; nothing is asked of other models.
 3. **An issue for Wavefront in a tilted setup (A2)**, for the adaptive
    owner. Not mine to build.
 4. **C3**: decide refuse or warn, with the setup-foundations thread, which
@@ -153,7 +166,68 @@ a second, oriented copy of the blank in the plan would be one more private
 description of stock, which #75 and #142 removed. This is a judgment, and
 step 5 is where it gets tested.
 
-## 5. Not verified
+## 5. Answers for Wavefront on a tilted axis (#202)
+
+The adaptive owner asked two things before starting #202.
+
+**Can an operation's stock be modelled in the setup's frame, so the tool
+axis is a ray direction and floors read exactly? Or should tilted reads be
+conservative by `sampling_error()`?**
+
+Neither a second model nor permanent conservatism is needed. Three options:
+
+- *A second dexel grid in the setup's frame.* Floors along the tool axis
+  would read exactly. But the job stock serves every setup and the replay,
+  so cuts would have to reach both grids, and going between them resamples
+  the stock along oblique lines, which loses up to the sampling error each
+  way and cannot be both a container (for clearance) and exact (for rest).
+  It is a second description of the stock, which #75 removed. Rejected.
+- *Conservative reads today.* `section_above_in` already takes a tilted
+  frame. Off the model's ray directions it samples the reconstructed stock
+  along oblique lines, and its contract says so: read `sampling_error()`
+  above the depth. Correct now, with no kernel work. The cost is the one
+  named in the question: stock thinner than the sampling error above a
+  level is not seen, so a level is taken as finished when up to that much
+  is left, or re-cut if the planner reads at the level itself. For
+  roughing, whose allowances are several times the sampling error, this is
+  an operational cost only.
+- *An exact read on the native rays, behind the same call.* Every native
+  ray's ends are exact crossings of that ray with the swept tool, in any
+  orientation. A floor cut to a tilted plane therefore leaves no uncut ray
+  interval above the plane, and a skin left above it leaves one on every
+  ray that pierces it. Reading "what stands above this plane" from the rays
+  themselves, as the kernel already does for a plane square to a ray
+  family, would be exact for a tilted plane too, at a resolution in the
+  plane of about one ray pitch. This is a kernel addition in my layer. It
+  is not built and not verified: I believe it from how `cartesian_height`
+  treats the axial rays.
+
+Recommendation: plan #202 against `section_above_in` with the tilted frame
+and the documented `sampling_error()` lift. If the re-cut or the unseen
+skin then shows in a measurement, I make the read exact inside the stock
+layer and the caller drops the lift. No API changes either way.
+
+**Is `swept_stock_probe` sound for a tilted assembly?**
+
+Yes, and it is weaker there. Its exact path runs only when the tool axis is
+within 1e-9 of a part axis (`part_axis` in `clearance/probe_sweep.rs`). Any
+other fixed or changing axis goes to `swept_stock_clear`, which bounds the
+swept bands with model-aligned boxes and asks the stock to prove each one
+empty. It answers `Clear` only as a proof and `Unknown` otherwise; it never
+answers `Material` for a tilted axis. So a tilted link is never passed
+through stock. What is lost is availability: beside a wall or over a floor
+the tool just cut, the boxes cannot be proved empty, so the answer is
+`Unknown` where a square setup gets `Clear`, and the link lifts. I read the
+entry points and the dispatch for this, not the subdivision proof in
+`sweep.rs`, which predates this work and already serves changing axes.
+
+The same kernel generalisation would lift that: a flat cutter sweep along
+any fixed axis tested against the native rays (the test in
+`cutter_contact.rs` returns unresolved off the part axes today). It comes
+after the oriented empty-box test of step 2, which is its simpler,
+conservative form.
+
+## 6. Not verified
 
 - C3 is read from code, not shown by a test.
 - That facing's 14% is typical. One coupon, one angle, one rough measure

@@ -65,8 +65,10 @@ mod clearance;
 mod cutter_contact;
 pub use cutter_contact::{CutterColumnAudit, CutterColumnVerdict, FlatCutterSweep};
 mod engagement;
+mod oriented;
 mod sparse;
 pub use engagement::{CuttingReplay, EngagementReplay};
+pub use oriented::OrientedBox;
 
 /// Radial law of one axial slab. All dimensions are in millimetres.
 #[derive(Clone, Copy, Debug)]

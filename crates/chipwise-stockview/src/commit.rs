@@ -8,7 +8,7 @@ use chipwise_cutter::{Assembly, BandSurface, ComponentKind, CutterShape, Segment
 use chipwise_dexel::{
     stock::{
         Collision, PoseMove, Settings, StockShape,
-        planning::{self, PlanningStock, ProfileSlab, SlabRadius},
+        planning::{self, OrientedBox, PlanningStock, ProfileSlab, SlabRadius},
     },
     tool::{Component, RevolvedTool},
 };
@@ -545,6 +545,17 @@ impl DexelStock {
         self.apply_with_replay(path, tools, options, false)
     }
 
+    /// Whether a tool shoulder of this radius, this far above the tip,
+    /// stays out of the stock over a move. Proved on the box round the
+    /// swept disc in the part's frame, or failing that, when the tool axis
+    /// is fixed, on the thin box square to the tool: round a tilted disc
+    /// the first reaches into stock the disc never meets.
+    fn shoulder_clear(&self, movement: &PoseMove, height: f64, radius: f64) -> bool {
+        self.excludes_box(shoulder_bounds(movement, height, radius))
+            || shoulder_plate(movement, height, radius)
+                .is_some_and(|plate| self.state.sim.excludes_oriented_box(plate))
+    }
+
     fn apply_with_replay(
         &self,
         path: &Toolpath,
@@ -573,9 +584,10 @@ impl DexelStock {
                     assembly,
                     replay_share(path, options, ToleranceStage::Tessellation),
                     |height, radius| {
-                        replay.moves.iter().all(|motion| {
-                            self.excludes_box(shoulder_bounds(&motion.pose, height, radius))
-                        })
+                        replay
+                            .moves
+                            .iter()
+                            .all(|motion| self.shoulder_clear(&motion.pose, height, radius))
                     },
                 )
             })
@@ -1335,6 +1347,38 @@ fn slabs(
         return Err("Assembly has no volumetric cutting layer".into());
     }
     Ok((slabs, bound))
+}
+
+/// The swept shoulder disc of a move with a fixed tool axis, as a thin box
+/// square to the tool: the disc's travel across the axis by its diameter,
+/// and its travel along the axis thick. `None` for a changing axis.
+fn shoulder_plate(movement: &PoseMove, height: f64, radius: f64) -> Option<OrientedBox> {
+    if movement.from.axis != movement.to.axis {
+        return None;
+    }
+    let axis = Point3::from_array(movement.from.axis);
+    let from = Point3::from_array(movement.from.tip);
+    let travel = Point3::from_array(movement.to.tip) - from;
+    let along = travel.dot(axis);
+    let across = travel - axis * along;
+    let side = if across.length() > 1e-9 {
+        across.normalize()
+    } else {
+        axis.any_orthonormal_vector()
+    };
+    // Square the side to the axis again: the axis is a unit vector only to
+    // rounding, and the box must be orthonormal.
+    let other = axis.cross(side).normalize();
+    let side = other.cross(axis).normalize();
+    Some(OrientedBox {
+        center: (from + travel / 2.0 + axis * height).to_array(),
+        axes: [side.to_array(), other.to_array(), axis.to_array()],
+        half: [
+            across.length() / 2.0 + radius,
+            radius,
+            along.abs() / 2.0 + 1e-9,
+        ],
+    })
 }
 
 // A radial face with a different role from its supporting slab can be
