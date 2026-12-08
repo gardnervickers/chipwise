@@ -7,7 +7,7 @@ use chipwise_cam::{
 };
 use chipwise_geom::{Aabb3, Point3, Vec3};
 use chipwise_stockview::{AnalyticStock, StockBlank, StockView};
-use chipwise_toolpath::Span;
+use chipwise_toolpath::{MoveKind, Span};
 
 #[path = "support/wavefront.rs"]
 mod wavefront;
@@ -358,6 +358,22 @@ fn a_profile_starts_at_the_stock_that_is_there() {
         below > 500.0,
         "{below:.1} mm of cutting at the plate's levels"
     );
+    // No stock stands above the plate after facing, so the tool comes down
+    // to it at rapid: the slow feed of a plunge starts just above the plate
+    // at the highest. One plunge used to be fed from the top of the box
+    // round the turned blank, 24 mm at 208 mm/min.
+    for span in &path.spans {
+        let Span::ConstantAxis { moves, .. } = span else {
+            continue;
+        };
+        for plunge in moves.iter().filter(|m| m.kind == MoveKind::Plunge) {
+            let from = plunge.curve.start().dot(up);
+            assert!(
+                from < plate_top + 2.0,
+                "a plunge is fed from {from:.1} mm, above the plate"
+            );
+        }
+    }
     // The plate's walls are cut: no stock is left beside it.
     let stock = planned.committed_stock().unwrap();
     let beside = |along: Vec3| {

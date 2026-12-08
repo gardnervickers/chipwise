@@ -355,14 +355,23 @@ pub(super) fn axial_approach(
     if !checks.options.allow_rapids_inside_stock_bound {
         // Check the fed remainder and the scene first; only then prove the
         // rapid part, with the rapid margin.
-        let clear = checks.axial_breakpoint(to, from, false)?;
-        if clear.tip != from.tip
-            && let Some(rapid) = Motion::line(from.tip, clear.tip, to.axis, MoveKind::Rapid)
-            && let Some(plunge) = Motion::line(clear.tip, to.tip, to.axis, MoveKind::Plunge)
+        let split = |clear: ToolPose| {
+            Motion::line(from.tip, clear.tip, to.axis, MoveKind::Rapid)
+                .zip(Motion::line(clear.tip, to.tip, to.axis, MoveKind::Plunge))
+        };
+        let proposed = checks.axial_breakpoint(to, from, false)?;
+        if proposed.tip != from.tip
+            && let Some((_, plunge)) = split(proposed)
             && checks.stock_clear(plunge, false, 0.0)?
             && checks.line_clear(motion)?
         {
-            if checks.axial_breakpoint(to, from, true)?.tip == clear.tip {
+            // The proof may settle on a higher split than the height read
+            // proposed. Its longer fed part is then checked as well.
+            let proved = checks.axial_breakpoint(to, from, true)?;
+            if proved.tip != from.tip
+                && let Some((rapid, plunge)) = split(proved)
+                && (proved.tip == proposed.tip || checks.stock_clear(plunge, false, 0.0)?)
+            {
                 return Ok(Some(vec![rapid, plunge]));
             }
         }
