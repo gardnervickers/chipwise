@@ -129,7 +129,7 @@ def contract_tests(root=ROOT):
 
 PATH_ATTR = re.compile(r'#\[path\s*=\s*"([^"]+)"\]')
 # Paths no Rust test reads and no Rust build compiles.
-INERT = re.compile(r"docs/|[^/]+\.md$|tests/[^/]+\.py$|scripts/[^/]+\.(py|sh)$|scripts/slow-tests\.allow\.json$")
+INERT = re.compile(r"docs/|[^/]+\.md$|tests/[^/]+\.py$|scripts/[^/]+\.(py|sh)$|scripts/(slow-tests\.allow\.json|release-oracles\.txt)$")
 TEST_SOURCE = re.compile(r"crates/([^/]+)/tests/.+\.rs$")
 SLOW_LIST = "scripts/slow-tests.txt"
 # Cargo target directories a caller left in a shared build tree are not part

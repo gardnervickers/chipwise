@@ -117,3 +117,10 @@ on the other host (the plan budgets stay on this host). The slow tier is
 being emptied ([#140](https://github.com/gardnervickers/chipwise/issues/140)):
 a test leaves the list, by deleting its line, when its checks have moved to
 coupons or into its sample's integration test, and no test is added to it.
+
+After the slow list, the slow tier runs the release oracles in
+`scripts/release-oracles.txt`: the full-count versions of seeded tests whose
+spread runs in the gate, marked `#[ignore = "release oracle: ..."]` in their
+crates. `scripts/rust_tests.py --tier slow` runs them with
+`--run-ignored ignored-only`, so a host that already runs the slow tier needs
+no change.
