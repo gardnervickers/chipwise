@@ -43,6 +43,24 @@ pub(crate) fn standing(region: &[Vec<Point>], stock: &[Vec<Point>]) -> Vec<Vec<P
         .collect()
 }
 
+/// [standing] for the region a level is to remove, without the pieces
+/// nowhere wider than twice `rim`. The stock's footprint is sampled, good
+/// sideways to a cell, so beside a finished cut it can reach a little into
+/// the region; a strip that thin is not stock a pass can be planned for.
+pub(crate) fn standing_removable(
+    region: &[Vec<Point>],
+    stock: &[Vec<Point>],
+    rim: f64,
+) -> Vec<Vec<Point>> {
+    let left = intersect_64(&rings(region), &rings(stock), FillRule::NonZero);
+    pocket::components(&left)
+        .into_iter()
+        .filter(|part| !offset(part, -rim, EndType::Polygon).is_empty())
+        .flatten()
+        .map(|path| path.into_iter().map(mm).collect())
+        .collect()
+}
+
 fn scaled(point: Point) -> Point64 {
     Point64::new(
         (point[0] * GRID).round() as i64,

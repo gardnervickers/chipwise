@@ -23,7 +23,7 @@ use serde_json::Value;
 
 use super::region::{KeepOuts, RegionBound};
 use crate::{
-    polygon_flow::standing,
+    polygon_flow::{standing, standing_removable},
     section::{Level, Polylines, PostedModel, Section},
 };
 
@@ -529,7 +529,10 @@ impl<'a> Recipe<'a> {
         let now = self.standing(ctx, judge, level, cut_here)?;
         let section = &mut level.section;
         section.stock_polylines = standing(&section.stock_polylines, &now);
-        section.removable_polylines = standing(&section.removable_polylines, &now);
+        // The stock is sampled at this pitch; see `stock_section`.
+        let pitch = ctx.tolerance.total().min(0.1);
+        section.removable_polylines =
+            standing_removable(&section.removable_polylines, &now, 1.5 * pitch);
         Ok(())
     }
 
