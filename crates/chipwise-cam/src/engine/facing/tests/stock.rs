@@ -194,7 +194,7 @@ fn facing_carries_part_frame_stock_across_setup_without_cuts() {
     let setups = ["top", "left", "bottom"]
         .map(|side| JobSetup {
             id: side.into(),
-            side: side.into(),
+            axes: crate::SetupAxes::facing(side).unwrap(),
             origin: Origin {
                 z: OriginZ::PartTop,
                 ..Origin::default()

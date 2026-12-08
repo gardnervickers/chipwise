@@ -43,7 +43,7 @@ async fn indexed_bracket_draft(app: &Router, file: &str, part: &Part, machine: &
         json!({"mode":"offset","sides":0.,"top":0.8,"bottom":0.,"perSide":{"maxY":0.8}});
     draft["settings"]["workholding"] = json!("none");
     draft["settings"]["prefs"]["keepOperationOrder"] = json!(true);
-    draft["engine"]["setups"] = json!([{"id":"top","side":"top","fixture":"none"}]);
+    draft["engine"]["setups"] = json!([{"id":"top","fixture":"none"}]);
     let typed = crate::draft::read_draft(draft.clone()).unwrap();
     let recognized = chipwise_cam::Planner::default()
         .plan_preview_with_registry(part, typed.prepare(part).unwrap(), &NextRegistry::default())

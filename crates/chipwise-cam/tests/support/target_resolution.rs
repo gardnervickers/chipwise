@@ -325,7 +325,7 @@ fn setup_on_side<'a>(geometry: &'a Value, side: &str) -> &'a Value {
         .as_array()
         .unwrap()
         .iter()
-        .find(|setup| setup["side"] == side)
+        .find(|setup| setup["id"] == side)
         .unwrap()
 }
 
@@ -394,7 +394,7 @@ fn api_sample_picks(sample: &str, part: &Part, geometry: &Value, capture: &mut C
                     Setup::default(),
                     Setup {
                         id: "bottom".into(),
-                        side: "bottom".into(),
+                        axes: crate::SetupAxes::facing("bottom").unwrap(),
                         fixture: Some(SetupFixture::Vise),
                         secondary_roughing: true,
                         ..Setup::default()

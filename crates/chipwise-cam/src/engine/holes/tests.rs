@@ -504,7 +504,7 @@ fn production_thread_mill_samples() {
 fn bracket_posted_bores_match_the_part_and_clear_the_drilling_rapids() {
     let part = analyse_step(BRACKET).unwrap();
     let job: Job = serde_json::from_value(json!({
-        "setups":[{"id":"top","side":"top","fixture":"vise","vise":{"underStockClearance":6.0}}],
+        "setups":[{"id":"top","fixture":"vise","vise":{"underStockClearance":6.0}}],
     }))
     .unwrap();
     let plan = JobPlanner::default().plan_preview(&part, job).unwrap();
