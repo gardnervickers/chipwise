@@ -106,6 +106,9 @@ impl FloorFinish {
                 max_width_mm: self.options.stepover_mm,
             }),
             local_stock_clearance: true,
+            // A loop along a wall that still carries its allowance starts
+            // with a straight drop to the floor, not a spiral down the wall.
+            drop_beside_stock_rim: 1.0,
             min_lift_height: 0.25,
             // Stay on the floor from one row or loop to the next where the
             // way across is within the finish limits, up to ten row
