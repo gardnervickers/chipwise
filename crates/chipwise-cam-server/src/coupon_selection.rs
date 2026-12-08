@@ -12,7 +12,7 @@ use chipwise_cam::{
 use serde_json::{Value, json};
 
 use crate::{
-    draft::Draft,
+    draft::{Draft, read_draft},
     geometry,
     presentation::{self, MotionSummary},
     sessions::application_registry,
@@ -291,4 +291,103 @@ fn flipped_contour_picker_resolves_outer_edges_and_walls() {
             .unwrap();
         assert_eq!(op(&bench.snapshot(), &id)["targets"][key], json!(picks));
     }
+}
+
+// A trace can take its chains from another operation. It follows that
+// operation's picks through edits and through a saved job, cannot form a
+// cycle or name a missing source, and holds its source in the job until it
+// is detached.
+#[test]
+fn linked_chains_follow_their_source_and_survive_save_and_restore() {
+    use chipwise_cam::authoring::{CommandId, kind_for};
+    let trace = kind_for(CommandId::Trace, "planar").unwrap();
+    let mut bench = Bench::open("cube.step", CUBE);
+    let features = bench.features("top");
+    let edges: Vec<&str> = tagged(&features, geometry::EDGE, "top");
+    assert_eq!(edges.len(), 4, "{edges:?}");
+    let chain = |i: usize| json!([{"edges":[edges[i]],"closed":false,"reversed":false}]);
+    let source = bench
+        .edit(
+            "add",
+            None,
+            json!({"kind":trace,"setup":"top","targets":{"chains":chain(0)}}),
+        )
+        .unwrap()["opId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let receiver = bench
+        .edit(
+            "add",
+            None,
+            json!({"kind":trace,"setup":"top","targets":{"chainSource":source}}),
+        )
+        .unwrap()["opId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let selected = |bench: &Bench, i: usize| {
+        let snapshot = bench.snapshot();
+        let linked = op(&snapshot, &receiver);
+        assert_eq!(
+            linked["targets"]["chainSource"],
+            source.as_str(),
+            "{linked}"
+        );
+        assert_eq!(
+            linked["resolvedTargets"]["chains"][0]["edges"],
+            chain(i)[0]["edges"],
+            "{linked}"
+        );
+    };
+    selected(&bench, 0);
+    bench
+        .edit(
+            "edit",
+            Some(&source),
+            json!({"targets":{"chains":chain(1)}}),
+        )
+        .unwrap();
+    selected(&bench, 1);
+
+    let saved = serde_json::to_value(&bench.draft).unwrap();
+    bench.draft = read_draft(saved).unwrap();
+    bench.outline_again();
+    selected(&bench, 1);
+
+    let cycle = bench
+        .edit(
+            "edit",
+            Some(&source),
+            json!({"targets":{"chainSource":receiver}}),
+        )
+        .unwrap_err();
+    assert!(cycle.contains("cycle"), "{cycle}");
+    let missing = bench
+        .edit(
+            "edit",
+            Some(&receiver),
+            json!({"targets":{"chainSource":"missing-op"}}),
+        )
+        .unwrap_err();
+    assert!(missing.contains("missing-op"), "{missing}");
+    // The API names the operation; the draft reports its ID.
+    let held = bench.edit("delete", Some(&source), json!({})).unwrap_err();
+    assert!(
+        held.contains(&receiver) && held.contains("Detach"),
+        "{held}"
+    );
+    selected(&bench, 1);
+
+    bench
+        .edit(
+            "edit",
+            Some(&receiver),
+            json!({"targets":{"chains":chain(1)}}),
+        )
+        .unwrap();
+    bench.edit("delete", Some(&source), json!({})).unwrap();
+    let snapshot = bench.snapshot();
+    assert!(ops(&snapshot).all(|op| op["id"] != source.as_str()));
+    assert_eq!(op(&snapshot, &receiver)["targets"]["chains"], chain(1));
 }

@@ -3,7 +3,7 @@
 // (meshes, segments, volumes) and never what kind of toolpath it draws.
 import * as THREE from 'three';
 import { GLTFLoader } from '../vendor/GLTFLoader.js';
-import { atTime, cutterProfile, jointsAt, motionAt, poseAt, revolvedSections } from '../sim.js';
+import { atTime, cutterProfile, heldCut, jointsAt, motionAt, poseAt, revolvedSections } from '../sim.js';
 import { StockVolume } from './volume.js';
 import { PathLayer } from './paths.js';
 
@@ -622,34 +622,34 @@ export class Viewport extends EventTarget {
   }
 
   // While a toolpath's tool is being chosen, its tool and holder stand at
-  // the first cut so their size and reach can be judged against the part.
-  // null hands the tool back to the playhead.
+  // the first cut so their size and reach can be judged against the part,
+  // until the playhead reaches that cut; from there the tool follows the
+  // playhead again. null hands the tool back to the playhead.
   previewTool(target) {
     this.preview = target;
     const playhead = this.playhead;
-    if (!target) {
-      if (playhead) this.setPlayhead(...playhead);
-      else this.showTool(null);
+    if (playhead && (!target || playhead[0] === target.setup)) {
+      this.setPlayhead(...playhead);
       return;
     }
+    if (!target) { this.showTool(null); return; }
     if (this.active !== target.setup && this.setups.has(target.setup)) this.activate(target.setup,true);
-    this.placePreview();
+    this.placePreview(this.previewCut());
     this.placeTool();
     this.dirty();
   }
 
-  // The tool and its pose at the start of the toolpath's first cutting move.
-  placePreview() {
+  // The previewed toolpath's first cutting move while the playhead at t has
+  // not reached it, else -1.
+  previewCut(t) {
     const s = this.setups.get(this.preview.setup);
-    const timeline = s?.timeline;
-    const op = timeline?.ops?.findIndex(({id}) => id === this.preview.op) ?? -1;
-    let index = -1;
-    if (op >= 0 && !s.stale) {
-      for (let i = 0; i < timeline.count; i++) {
-        if (timeline.op[i] === op && timeline.kind[i] !== 0) { index = i; break; }
-      }
-    }
+    return s?.timeline && !s.stale ? heldCut(s.timeline,this.preview.op,t) : -1;
+  }
+
+  // The tool and its pose at the start of the toolpath's first cutting move.
+  placePreview(index) {
     if (index < 0) { this.showTool(null); return; }
+    const timeline = this.setups.get(this.preview.setup).timeline;
     this.motion = null;
     this.pose = poseAt(timeline,jointsAt(timeline,{index,fraction:0}),'part',index);
     this.showTool(timeline.tools[timeline.tool[index]]);
@@ -692,7 +692,10 @@ export class Viewport extends EventTarget {
       const toolIndex = timeline.tool[head.index];
       this.showTool(timeline.tools[toolIndex]);
     }
-    if (this.preview) this.placePreview();
+    if (this.preview?.setup === id) {
+      const cut = this.previewCut(t);
+      if (cut >= 0) this.placePreview(cut);
+    }
     this.placeTool();
     this.dirty();
   }
