@@ -254,6 +254,17 @@ impl NextPlanner for Planner {
             .and_then(|tool| tool["diameter"].as_f64())
             .filter(|diameter| diameter.is_finite() && *diameter > 0.0);
         let (lead_in, lead_out, overlap) = leads(&settings, diameter, wear).map_err(invalid)?;
+        // The leads enter and leave at the start of the loop at full depth,
+        // so the tabs keep the leads' reach away from it.
+        if let Some(tabs) = &mut tabs {
+            let reach = |lead: Lead| match lead {
+                Lead::Shape(shape) => shape.radius + shape.line_length,
+                Lead::Line(size) | Lead::Arc(size) => size,
+                Lead::ArcWithLine(size) => 2.0 * size,
+                Lead::None => 0.0,
+            };
+            tabs.seam_clearance = reach(lead_in).max(reach(lead_out));
+        }
         let pattern = Contour {
             boundaries,
             top,
@@ -297,6 +308,11 @@ impl NextPlanner for Planner {
             EntryStyle::RampAlongPass { ramp_angle },
             EntryStyle::RampZigzag { ramp_angle },
         ];
+        if pattern.tabs.is_some() {
+            // An entry from outside the stock runs in at full depth along
+            // the end of the loop, straight through the last holding tab.
+            links.entry.remove(0);
+        }
         let clearance = params::CLEARANCE
             .get(&settings)
             .map(|value| number(&params::CLEARANCE, Some(value), "clearance height"))
@@ -784,6 +800,7 @@ fn tabs(value: &Value) -> Result<Option<Tabs>, String> {
             "tab corner clearance",
             0.,
         )?,
+        seam_clearance: 0.,
         on_finishing: params::TAB_ON_FINISHING
             .decode(params::TAB_ON_FINISHING.get(value))
             .unwrap_or(true),
