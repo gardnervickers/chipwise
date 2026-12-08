@@ -315,6 +315,41 @@ impl App {
         self.create_session(draft, bytes, "reopen")
     }
 
+    /// Match a changed STEP to a job's part and report what stays attached.
+    /// With `apply`, open the job on the new model as a new job, its picks
+    /// renumbered; the old job is left as it was. Analyses the new STEP, so
+    /// it blocks.
+    pub fn reimport(
+        self: &Arc<Self>,
+        id: &str,
+        filename: &str,
+        bytes: Vec<u8>,
+        apply: bool,
+    ) -> Result<Value, ApiError> {
+        let job = self.find(id)?;
+        let (draft, old) = {
+            let state = job.lock()?;
+            let analyzed = state
+                .analyzed
+                .as_ref()
+                .ok_or_else(|| ApiError::invalid("The job's STEP is still being read"))?;
+            (state.draft.clone(), analyzed.part.clone())
+        };
+        let sha = format!("{:x}", Sha256::digest(&bytes));
+        let new = self.part(0, &sha, &bytes).map_err(ApiError::invalid)?.part;
+        let (mut draft, report) = draft.reimport(&old, &new);
+        let mut result = json!({"report": report});
+        if apply {
+            draft.engine.step.filename = check_filename(filename).map_err(ApiError::invalid)?;
+            draft.engine.step.sha256 = sha.clone();
+            self.store_step(&sha, &bytes)?;
+            let job = self.create_session(draft, bytes, "reimport")?;
+            result["jobId"] = json!(job.id);
+            result["progress"] = json!(format!("/api/jobs/{}/events", job.id));
+        }
+        Ok(result)
+    }
+
     fn create_session(
         self: &Arc<Self>,
         draft: Draft,
