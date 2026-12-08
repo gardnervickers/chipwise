@@ -58,6 +58,7 @@ impl Coupon {
         job
     }
 
+    #[allow(dead_code)]
     pub fn plan(&self, sequence: Vec<Operation>) -> Planned {
         self.plan_with(&mut Planner::default(), self.job(sequence))
     }

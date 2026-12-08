@@ -15,6 +15,9 @@ use crate::{api::router_for, sessions::App};
 use axum::{Router, http::StatusCode};
 
 const HOLES: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/holes.step");
+const CUBE: &[u8] = include_bytes!("../../../../../cam/fixtures/step-units/cube-mm.step");
+const POCKET: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/pocket.step");
+const BLIND_HOLE: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/blind-hole.step");
 const BORES: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/bores.step");
 
 /// The coupon's suggested job as a saved draft that runs only the
@@ -61,7 +64,7 @@ async fn settled(app: &Router, job: &str, revision: u64) -> Value {
     .expect("plan settled")
 }
 
-async fn verified(app: &Router, job: &str, revision: u64) -> Value {
+pub(super) async fn verified(app: &Router, job: &str, revision: u64) -> Value {
     timeout(Duration::from_secs(120), async {
         loop {
             let report = call(
@@ -82,7 +85,7 @@ async fn verified(app: &Router, job: &str, revision: u64) -> Value {
     .expect("verification settled")
 }
 
-fn ops(snapshot: &Value) -> impl Iterator<Item = &Value> {
+pub(super) fn ops(snapshot: &Value) -> impl Iterator<Item = &Value> {
     snapshot["setups"]
         .as_array()
         .unwrap()
@@ -90,7 +93,7 @@ fn ops(snapshot: &Value) -> impl Iterator<Item = &Value> {
         .flat_map(|setup| setup["ops"].as_array().unwrap())
 }
 
-fn op<'a>(snapshot: &'a Value, id: &str) -> &'a Value {
+pub(super) fn op<'a>(snapshot: &'a Value, id: &str) -> &'a Value {
     ops(snapshot)
         .find(|op| op["id"] == id)
         .unwrap_or_else(|| panic!("{id} is not in the job"))

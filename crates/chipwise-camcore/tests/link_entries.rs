@@ -2,7 +2,7 @@ use chipwise_camcore::{
     axis::{Admissible, ChartNormal},
     chart::PlaneChart,
     link::{
-        ClearanceChoice, EntrySelection, EntryStyle, LeadSelection, LeadSide, LeadStyle,
+        ClearanceChoice, EntrySelection, EntryStyle, LeadSelection, LeadShape, LeadSide, LeadStyle,
         LinkOptions, LinkReport, StandardLinker,
     },
     pattern::{Pass, PassInfo, Pattern, PatternCtx},
@@ -884,4 +884,175 @@ fn short_pass_uses_zigzag_ramp_when_one_leg_cannot_reach_depth() {
     }));
     assert_eq!(ramps.last().unwrap().curve.end(), START);
     replay(&path, &tool, &stock);
+}
+
+fn shaped(shape: LeadShape) -> LinkOptions {
+    LinkOptions {
+        lead_in: vec![LeadStyle::Shape(shape)],
+        lead_out: vec![LeadStyle::Shape(shape)],
+        lead_side: LeadSide::Left,
+        stock_margin: 0.1,
+        ..LinkOptions::default()
+    }
+}
+
+/// The lead moves that run into the start of the cut and out of its end.
+fn leads_of(path: &Toolpath) -> (Vec<Curve3>, Vec<Curve3>) {
+    let moves: Vec<_> = fixed_moves(path).collect();
+    let cut = moves.iter().position(|m| m.kind == MoveKind::Cut).unwrap();
+    let last = moves.iter().rposition(|m| m.kind == MoveKind::Cut).unwrap();
+    let lead = |m: &&&Move| m.kind == MoveKind::Lead;
+    let mut lead_in: Vec<_> = moves[..cut].iter().rev().take_while(lead).collect();
+    lead_in.reverse();
+    let curves = |moves: Vec<&&Move>| moves.into_iter().map(|m| m.curve).collect();
+    (
+        curves(lead_in),
+        curves(moves[last + 1..].iter().take_while(lead).collect()),
+    )
+}
+
+#[test]
+fn composed_lead_is_a_vertical_arc_a_line_and_a_swept_arc_tangent_at_every_joint() {
+    let milling = tool(CutterShape::Flat { diameter: 0.5 });
+    let sweep = 60.0_f64.to_radians();
+    let shape = LeadShape {
+        radius: 2.0,
+        sweep,
+        line_length: 1.5,
+        perpendicular: false,
+        vertical_radius: 1.0,
+    };
+    let (path, report) = linked(&milling, None, &[], DQuat::IDENTITY, shaped(shape)).unwrap();
+    let full = LeadSelection::Style {
+        index: 0,
+        scale: 1.0,
+    };
+    assert_eq!(report.pieces[0].lead_in, full);
+    assert_eq!(report.pieces[0].lead_out, full);
+
+    let (lead_in, lead_out) = leads_of(&path);
+    let [rise, line, arc] = lead_in.as_slice() else {
+        panic!("Expected three lead-in moves: {lead_in:?}");
+    };
+    // The arc turns 60° about a centre 2 mm to the left of the start.
+    let (sin, cos) = sweep.sin_cos();
+    let arc_start = Point3::new(-2.0 * sin, 2.0 - 2.0 * cos, 0.0);
+    let leaving = Vec3::new(-cos, sin, 0.0);
+    let line_start = arc_start + leaving * 1.5;
+    assert_eq!(arc.end(), START);
+    assert!((arc.radius().unwrap() - 2.0).abs() < 1e-9);
+    assert!(arc.start().distance(arc_start) < 1e-9);
+    assert!(line.start().distance(line_start) < 1e-9);
+    assert!(rise.start().distance(line_start + leaving + Vec3::Z) < 1e-9);
+    // The tool comes straight down into the vertical arc and every joint is smooth.
+    assert!((rise.tangent_at(0.0).get() + Vec3::Z).length() < 1e-9);
+    for pair in lead_in.windows(2) {
+        assert!(pair[0].end().distance(pair[1].start()) < 1e-9);
+        let before = pair[0].tangent_at(pair[0].length()).get();
+        assert!((before - pair[1].tangent_at(0.0).get()).length() < 1e-9);
+    }
+    assert!((arc.tangent_at(arc.length()).get() - Vec3::X).length() < 1e-9);
+
+    // The lead-out mirrors the lead-in about the middle of the cut.
+    let [arc, line, rise] = lead_out.as_slice() else {
+        panic!("Expected three lead-out moves: {lead_out:?}");
+    };
+    let mirror = |p: Point3| Point3::new(END.x - p.x, p.y, p.z);
+    assert_eq!(arc.start(), END);
+    assert!(arc.end().distance(mirror(arc_start)) < 1e-9);
+    assert!(line.end().distance(mirror(line_start)) < 1e-9);
+    assert!((rise.tangent_at(rise.length()).get() - Vec3::Z).length() < 1e-9);
+    assert!((rise.end().z - 1.0).abs() < 1e-9);
+}
+
+#[test]
+fn composed_lead_shortens_every_part_together_beside_a_wall() {
+    let milling = tool(CutterShape::Flat { diameter: 0.5 });
+    let shape = LeadShape {
+        radius: 2.0,
+        sweep: std::f64::consts::FRAC_PI_2,
+        line_length: 1.0,
+        perpendicular: false,
+        vertical_radius: 0.0,
+    };
+    // The full lead ends inside this wall; the half-size lead stays clear of it.
+    let wall = bounds([-5.0, 2.6, -0.5], [1.0, 4.0, 1.0]);
+    let (path, report) = linked(&milling, None, &[wall], DQuat::IDENTITY, shaped(shape)).unwrap();
+    assert_eq!(
+        report.pieces[0].lead_in,
+        LeadSelection::Style {
+            index: 0,
+            scale: 0.5
+        }
+    );
+    let (lead_in, _) = leads_of(&path);
+    let [line, arc] = lead_in.as_slice() else {
+        panic!("Expected a line and an arc: {lead_in:?}");
+    };
+    assert!((arc.radius().unwrap() - 1.0).abs() < 1e-9);
+    assert!((line.length() - 0.5).abs() < 1e-9);
+    assert!(line.start().distance(Point3::new(-1.0, 1.5, 0.0)) < 1e-9);
+}
+
+#[test]
+fn composed_lead_without_an_arc_is_a_tangent_or_a_square_line() {
+    let milling = tool(CutterShape::Flat { diameter: 0.5 });
+    let line = |perpendicular| {
+        let shape = LeadShape {
+            radius: 0.0,
+            sweep: 0.0,
+            line_length: 2.0,
+            perpendicular,
+            vertical_radius: 0.0,
+        };
+        let (path, _) = linked(&milling, None, &[], DQuat::IDENTITY, shaped(shape)).unwrap();
+        let (lead_in, lead_out) = leads_of(&path);
+        assert_eq!((lead_in.len(), lead_out.len()), (1, 1));
+        (lead_in[0].start(), lead_out[0].end())
+    };
+    assert_eq!(
+        line(false),
+        (Point3::new(-2.0, 0.0, 0.0), Point3::new(8.0, 0.0, 0.0))
+    );
+    assert_eq!(
+        line(true),
+        (Point3::new(0.0, 2.0, 0.0), Point3::new(6.0, 2.0, 0.0))
+    );
+}
+
+#[test]
+fn composed_lead_needs_an_arc_or_a_line_and_a_sweep_up_to_a_half_circle() {
+    let milling = tool(CutterShape::Flat { diameter: 0.5 });
+    let base = LeadShape {
+        radius: 2.0,
+        sweep: std::f64::consts::FRAC_PI_2,
+        line_length: 0.0,
+        perpendicular: false,
+        vertical_radius: 0.0,
+    };
+    for shape in [
+        LeadShape {
+            radius: 0.0,
+            vertical_radius: 1.0,
+            ..base
+        },
+        LeadShape { sweep: 0.0, ..base },
+        LeadShape { sweep: 3.5, ..base },
+        LeadShape {
+            line_length: -1.0,
+            ..base
+        },
+    ] {
+        let err = linked(&milling, None, &[], DQuat::IDENTITY, shaped(shape)).unwrap_err();
+        assert_eq!(err.kind, PlanErrorKind::InvalidInput, "{shape:?}");
+    }
+    // A half circle is allowed and ends beside the start, heading back.
+    let half = LeadShape {
+        sweep: std::f64::consts::PI,
+        ..base
+    };
+    let (path, _) = linked(&milling, None, &[], DQuat::IDENTITY, shaped(half)).unwrap();
+    let (lead_in, _) = leads_of(&path);
+    assert!(lead_in[0].start().distance(Point3::new(0.0, 4.0, 0.0)) < 1e-9);
+    assert!((lead_in[0].length() - std::f64::consts::PI * 2.0).abs() < 1e-9);
 }

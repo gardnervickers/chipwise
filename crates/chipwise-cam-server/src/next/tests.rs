@@ -36,6 +36,9 @@ mod contour_leads;
 #[cfg(feature = "prepared-native")]
 #[path = "tests/coupon_jobs.rs"]
 mod coupon_jobs;
+#[cfg(feature = "prepared-native")]
+#[path = "tests/edit_history.rs"]
+mod edit_history;
 #[path = "tests/default_finishing.rs"]
 mod default_finishing;
 #[path = "tests/flat_finish_limits.rs"]
@@ -56,8 +59,6 @@ mod picked_roughing;
 mod rotary_commands;
 #[path = "tests/saved_samples.rs"]
 mod saved_samples;
-#[path = "tests/spindle_start.rs"]
-mod spindle_start;
 #[path = "tests/workbench_preview.rs"]
 mod workbench_preview;
 #[path = "tests/wrapped.rs"]

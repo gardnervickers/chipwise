@@ -26,25 +26,21 @@ import os
 import shutil
 import subprocess
 import sys
-import xml.etree.ElementTree as ElementTree
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import suite_rules  # noqa: E402
+
 PROFILE = ("--profile", "ci")
 SLOW_TESTS = ROOT / "scripts" / "slow-tests.txt"
-# Gate tests slower than this belong in the slow tier (docs/integration.md).
-GATE_TEST_LIMIT = float(os.environ.get("CHIPWISE_GATE_TEST_LIMIT", "60"))
+# No gate test may take longer than this (scripts/suite_rules.py).
+GATE_TEST_LIMIT = suite_rules.TEST_LIMIT
 
 
 def slow_tests(path=SLOW_TESTS):
     """Return (package, test function) pairs from the slow-tier list."""
-    tests = []
-    for line in path.read_text().splitlines():
-        line = line.split("#", 1)[0].strip()
-        if line:
-            package, name = line.split()
-            tests.append((package, name))
-    return tests
+    return suite_rules.parse_slow_list(path.read_text())
 
 
 def slow_filter(tests):
@@ -101,26 +97,16 @@ def commands(selection, tier, nextest, tests):
 
 def slow_gate_tests(junit, limit=GATE_TEST_LIMIT):
     """(seconds, package, test) for gate tests over the limit in a nextest JUnit report."""
-    if not junit.exists():
-        return []
-    found = []
-    for case in ElementTree.parse(junit).iter("testcase"):
-        seconds = float(case.get("time") or 0)
-        if seconds > limit:
-            package = (case.get("classname") or "").split("::")[0]
-            found.append((seconds, package, case.get("name", "").rsplit("::", 1)[-1]))
-    return sorted(found, reverse=True)
+    return suite_rules.slower_than(junit, limit)
 
 
-def report_slow_gate_tests(junit):
-    """Name gate tests that break the slow-tier rule, so the gate does not creep."""
-    slow = slow_gate_tests(junit)
-    if not slow:
-        return
-    print(f"\n{len(slow)} gate test(s) took over {GATE_TEST_LIMIT:.0f} s. Speed them up or move them to"
-          " scripts/slow-tests.txt (paste these lines):", flush=True)
-    for seconds, package, name in slow:
-        print(f"{package} {name}  # {seconds:.0f}", flush=True)
+def report_gate_test_times(junit):
+    """Name the gate tests over the per-test budget; False when one is over the hard limit."""
+    lines, passed = suite_rules.per_test_verdict(suite_rules.slower_than(junit, suite_rules.TEST_BUDGET),
+                                                *suite_rules.host_load(), suite_rules.limit_enforced())
+    if lines:
+        print("\n" + "\n".join(lines), flush=True)
+    return passed
 
 
 def main(argv):
@@ -136,11 +122,14 @@ def main(argv):
     for command in commands(selection, args.tier, has_nextest(), slow_tests()):
         print("+ " + " ".join(command), flush=True)
         result = subprocess.run(command, cwd=ROOT, env=env)
+        within_limit = True
         if command[:3] == ("cargo", "nextest", "run") and args.tier == "gate":
-            report_slow_gate_tests(Path(os.environ.get("CARGO_TARGET_DIR") or ROOT / "target")
-                                   / "nextest" / "ci" / "junit.xml")
+            within_limit = report_gate_test_times(Path(os.environ.get("CARGO_TARGET_DIR") or ROOT / "target")
+                                                  / "nextest" / "ci" / "junit.xml")
         if result.returncode:
             return result.returncode
+        if not within_limit:
+            return 1
     return 0
 
 

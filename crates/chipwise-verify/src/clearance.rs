@@ -11,13 +11,18 @@
 //! - [sweep_scene] certifies one tool assembly along its chords against a
 //!   scene, and returns each contact or uncertified piece.
 //! - [machine_collision] checks the machine's bodies along one decoded move.
-//! - [fixture_findings] and [machine_finding] turn those into [Finding]s.
+//! - [sweep_part] certifies one cutter along its chords against the finished
+//!   part and returns each gouge deeper than the tolerance. Its answer does
+//!   not depend on the stock grid's ray spacing, so it finds a gouge too
+//!   narrow for the rays to cross.
+//! - [fixture_findings], [machine_finding] and [gouge_findings] turn those
+//!   into [Finding]s.
 
 use chipwise_contact::{
     ContactError, ToolPose,
     clearance::{
         BodyAssembly, ClearanceScene, LinearMove, PoseCurve, SceneObstacle, SweepOptions,
-        SweepStatus, swept_clearance_batch,
+        SweepStatus, swept_clearance_batch, swept_gouge_batch,
     },
 };
 use chipwise_cutter::{Assembly, BoundingCylinder, ComponentKind};
@@ -37,6 +42,9 @@ pub const FIXTURE_CLEARANCE_UNRESOLVED: Code = Code::new("replay.fixture_clearan
 pub const MACHINE_COLLISION: Code = Code::new("replay.machine_collision");
 /// Clearance of the machine's bodies could not be certified along a move.
 pub const MACHINE_CLEARANCE_UNRESOLVED: Code = Code::new("replay.machine_clearance_unresolved");
+
+/// The cutter's path could not be certified clear of the part along a move.
+pub const GOUGE_UNRESOLVED: Code = Code::new("replay.gouge_unresolved");
 
 /// Chord error allowed when a curved or turning move is cut into chords, in
 /// millimetres. It is added to each such chord's bound.
@@ -222,6 +230,95 @@ pub fn sweep_scene(
     Ok(found)
 }
 
+/// Where a cutter gouges the part along a chord, or where the sweep could
+/// not certify that it does not.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Gouge {
+    /// Index of the chord in the slice that was swept.
+    pub chord: usize,
+    /// Parameter of the witness along the chord, from 0 to 1.
+    pub s: f64,
+    /// Witness on the part, or the tip at the middle of an uncertified
+    /// interval.
+    pub point: Point3,
+    /// Depth inside the part in millimetres. `None` when the sweep could
+    /// not certify the chord and found no gouge either.
+    pub depth: Option<f64>,
+}
+
+impl Gouge {
+    /// Time of the witness on its chord, in seconds.
+    pub fn time(&self, chord: &Chord) -> f64 {
+        chord.t0 + self.s * (chord.t1 - chord.t0)
+    }
+}
+
+/// Certify one cutter along its chords against the finished part.
+///
+/// `scene` holds the part, with any authorized removal. A chord gouges when
+/// the cutting surfaces go deeper into the part than `tolerance_mm` plus the
+/// chord's own bound: a path known only to within its bound cannot show a
+/// gouge smaller than that. Returns each gouging or uncertified chord, in
+/// chord order.
+///
+/// Unlike the stock sweep, this does not sample on a grid, so its answer
+/// does not depend on how far apart the stock's rays are.
+pub fn sweep_part(
+    scene: &ClearanceScene<'_>,
+    assembly: &Assembly,
+    chords: &[Chord],
+    tolerance_mm: f64,
+) -> Result<Vec<Gouge>, ContactError> {
+    // The sweep allows a penetration of its tolerance, so chords are grouped
+    // by the allowance each needs: the tolerance alone for a straight
+    // commanded move, the tolerance plus the bound for a blended or chorded
+    // one.
+    let mut batches = [Batch::default(), Batch::default()];
+    for (index, chord) in chords.iter().enumerate() {
+        let batch = &mut batches[usize::from(chord.bound_mm > 0.0)];
+        batch.bound_mm = batch.bound_mm.max(chord.bound_mm);
+        batch
+            .curves
+            .push(LinearMove::for_gouge(chord.from, chord.to, assembly)?);
+        batch.chords.push(index);
+    }
+    let mut found = Vec::new();
+    for batch in batches
+        .into_iter()
+        .filter(|batch| !batch.chords.is_empty())
+    {
+        let options = SweepOptions {
+            tolerance: tolerance_mm + batch.bound_mm,
+            ..SweepOptions::default()
+        };
+        let results = swept_gouge_batch(scene, assembly, &batch.curves, options);
+        for ((chord, curve), report) in batch.chords.into_iter().zip(batch.curves).zip(results) {
+            let (s, point, depth) = match report?.status {
+                SweepStatus::Clear => continue,
+                SweepStatus::Violation { s, report } => (
+                    s,
+                    report
+                        .witness_part_point
+                        .unwrap_or_else(|| curve.pose(s).tip),
+                    Some(report.depth),
+                ),
+                SweepStatus::Unknown { s_range: [a, b] } => {
+                    let s = a.midpoint(b);
+                    (s, curve.pose(s).tip, None)
+                }
+            };
+            found.push(Gouge {
+                chord,
+                s,
+                point,
+                depth,
+            });
+        }
+    }
+    found.sort_by_key(|gouge| gouge.chord);
+    Ok(found)
+}
+
 /// Whether the bands swept along a chord stay outside every obstacle bound.
 fn swept_bounds_clear(
     curve: &LinearMove,
@@ -346,6 +443,65 @@ pub fn fixture_findings(
             tool_part,
             body,
             detail: Some(detail),
+            ..Finding::new(code, class, Severity::Error)
+        });
+    }
+    findings
+}
+
+/// One tool's gouges as findings, located on the part in the part frame.
+///
+/// A run of consecutive gouging chords in one operation is one finding, at
+/// its deepest witness. An uncertified chord is an inconclusive error.
+pub fn gouge_findings(chords: &[Chord], gouges: &[Gouge], context: &Context<'_>) -> Vec<Finding> {
+    let mut findings: Vec<Finding> = Vec::new();
+    let mut last: Option<(usize, Option<usize>, bool)> = None;
+    for gouge in gouges {
+        let chord = &chords[gouge.chord];
+        let certain = gouge.depth.is_some();
+        let continues = last.is_some_and(|(index, op, was_certain)| {
+            index + 1 == gouge.chord && op == chord.op && was_certain == certain
+        });
+        last = Some((gouge.chord, chord.op, certain));
+        if continues {
+            let run = findings.last_mut().expect("a run has a first finding");
+            if gouge.depth > run.observed {
+                run.observed = gouge.depth;
+                run.at = Some(At {
+                    frame: Frame::Part,
+                    xyz: gouge.point.to_array(),
+                });
+                run.t = Some(gouge.time(chord));
+                run.line = crate::line(chord.line);
+            }
+            continue;
+        }
+        let (code, class, detail) = match gouge.depth {
+            Some(_) => (crate::code::GOUGE, Class::Gouge, None),
+            None => (
+                GOUGE_UNRESOLVED,
+                Class::Inconclusive,
+                Some("The cutter could not be confirmed clear of the part here".to_owned()),
+            ),
+        };
+        findings.push(Finding {
+            setup: context.setup.map(str::to_owned),
+            op: context.op(chord.op),
+            at: Some(At {
+                frame: Frame::Part,
+                xyz: gouge.point.to_array(),
+            }),
+            line: crate::line(chord.line),
+            source: chord.source.map(|source| Span {
+                span: source.span,
+                index: source.index,
+            }),
+            t: Some(gouge.time(chord)),
+            observed: gouge.depth,
+            limit: Some(context.tolerance),
+            tool_part: Some(ToolPart::Cutter),
+            body: Some(Body::Part),
+            detail,
             ..Finding::new(code, class, Severity::Error)
         });
     }

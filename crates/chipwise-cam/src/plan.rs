@@ -2444,8 +2444,6 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
                         outside_profile = Some(profile);
                     }
                     let mut surface_finishes = Vec::new();
-                    let mut cross_finish = None;
-                    let mut ball_rest = None;
                     if *name == rough_from {
                         if let Some((z, split, targets)) =
                             triangles.as_deref().and_then(|triangles| {
@@ -2468,18 +2466,11 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
                             // quarter turn. Either reads as the plan's angle.
                             finish["pass_angle_deg"] = json!(0.);
                             if split {
-                                let mut steep = finish.clone();
-                                steep["kind"] = json!(strategy_targets::WATERLINE_FINISH);
-                                steep
-                                    .as_object_mut()
-                                    .expect("finish target")
-                                    .remove("pass_angle_deg");
-                                steep["slope_from_deg"] = json!(FINISH_SLOPE_SPLIT_DEG);
-                                steep["slope_to_deg"] = json!(90.);
-                                // A corner-radius end mill fits smaller floor blends
-                                // than a ball of the same diameter. The shallow pass
-                                // targets the whole surface; waterline still targets
-                                // the steep walls with a ball.
+                                // Steep and shallow surfaces take one pass:
+                                // levels on the steep band, rows on the rest.
+                                finish["kind"] = json!(strategy_targets::STEEP_SHALLOW_FINISH);
+                                // A corner-radius end mill fits smaller floor
+                                // blends than a ball of the same diameter.
                                 let tight_blend = all_features.iter().any(|feature| {
                                     matches!(feature["family"].as_str(), Some("fillets" | "blends"))
                                         && feature["record"]["radius"]
@@ -2490,20 +2481,8 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
                                 });
                                 if tight_blend {
                                     finish["prefer_corner_radius_tool"] = json!(true);
-                                    let mut cross = finish.clone();
-                                    cross["target_key"] = json!("surface-cross-finish");
-                                    cross["cross_finish"] = json!(true);
-                                    cross["pass_angle_deg"] = json!(90.);
-                                    cross_finish = Some(cross);
-                                    let mut rest = finish.clone();
-                                    rest["target_key"] = json!("surface-ball-rest");
-                                    rest["ball_rest"] = json!(true);
-                                    ball_rest = Some(rest);
-                                } else {
-                                    finish["slope_from_deg"] = json!(0.);
-                                    finish["slope_to_deg"] = json!(FINISH_SLOPE_SPLIT_DEG);
                                 }
-                                surface_finishes.extend([finish, steep]);
+                                surface_finishes.push(finish);
                             } else {
                                 surface_finishes.push(finish);
                             }
@@ -2513,8 +2492,6 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
                     // they enter over roughed pockets rather than full stock.
                     ops.extend(solid_ops);
                     ops.extend(surface_finishes);
-                    ops.extend(cross_finish);
-                    ops.extend(ball_rest);
                 }
             }
         }

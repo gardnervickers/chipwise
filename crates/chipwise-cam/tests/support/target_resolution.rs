@@ -380,12 +380,8 @@ fn api_sample_picks(sample: &str, part: &Part, geometry: &Value, capture: &mut C
             let parallel = top
                 .templates
                 .iter()
-                .find(|candidate| {
-                    crate::operation_id("top", "parallel_finish", candidate)
-                        == "top-parallel_finish-94b94e787248beee"
-                        && candidate["kind"] == "parallel_finish"
-                })
-                .expect("mold parallel template used in the API refusal test");
+                .find(|candidate| candidate["kind"] == crate::spec::targets::STEEP_SHALLOW_FINISH)
+                .expect("mold surface finish template");
             top.retarget(
                 capture,
                 parallel,
