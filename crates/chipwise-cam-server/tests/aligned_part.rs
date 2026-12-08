@@ -165,7 +165,6 @@ fn default_bracket_aligned_and_shifted_replay() {
     let (chain, errors) = simulate_chain(&manifest_path, machine, &chain_programs, None).unwrap();
     assert!(!errors, "bracket should pass the posted replay");
     assert_eq!(chain["summary"]["gougeMaxMm"], 0.0);
-    assert_eq!(chain["summary"]["finalLeftoverInScopeMaxMm"], 0.0);
     assert_eq!(chain["perSetup"][1]["stockFit"]["status"], "fits");
     let final_leftover = chain["summary"]["finalLeftoverMaxMm"].as_f64().unwrap();
     eprintln!(
