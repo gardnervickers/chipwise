@@ -402,8 +402,7 @@ async fn create(
                     // on the bar's axis at its left end face, which is where
                     // a rotary's centreline is touched off, and the owner's
                     // 4th-axis mill.
-                    app.create_with(&filename, step.to_vec(), |draft| {
-                        let settings = &mut draft.settings;
+                    app.create_with(&filename, step.to_vec(), |settings| {
                         settings["stock"] =
                             json!({"mode":"cylinder","axis":"x","diameter":diameter,"ends":ends});
                         settings["origin"] = json!({"custom":[0.,0.,0.]});
@@ -411,10 +410,7 @@ async fn create(
                         // The bar is held in the rotary's chuck, not a vise.
                         // The chuck is not modelled yet.
                         settings["workholding"] = json!("none");
-                        Ok(())
                     })?
-                } else if TWO_SIDED_SAMPLES.contains(&sample.as_str()) {
-                    app.create_with(&filename, step.to_vec(), both_sides)?
                 } else {
                     app.create(&filename, step.to_vec())?
                 };
@@ -1794,28 +1790,4 @@ async fn setup_sheet(
         );
     }
     Ok(response)
-}
-
-/// These examples open with their second side set up: nothing turns a part
-/// over on its own (#45).
-const TWO_SIDED_SAMPLES: [&str; 2] = ["bracket", "mold"];
-
-fn both_sides(draft: &mut crate::draft::Draft) -> Result<(), String> {
-    draft.add_setup("top", None)?;
-    draft.add_setup("bottom", None).map(drop)
-}
-
-#[cfg(test)]
-#[test]
-fn two_sided_examples_open_with_the_top_and_its_second_side() {
-    let mut draft = crate::draft::Draft::new("bracket.step", "");
-    both_sides(&mut draft).unwrap();
-    let setups: Vec<_> = draft
-        .engine
-        .setups
-        .iter()
-        .map(|setup| (setup.side.as_str(), setup.secondary_roughing))
-        .collect();
-    assert_eq!(setups, [("top", false), ("bottom", true)]);
-    assert_eq!(TWO_SIDED_SAMPLES, ["bracket", "mold"]);
 }

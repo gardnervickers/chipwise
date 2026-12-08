@@ -220,6 +220,7 @@ export function setupPanel(s, stockPreview = s.job) {
     settingCheck('prefs.keepOperationOrder','Keep operation order',prefs.keepOperationOrder) +
     (!prefs.keepOperationOrder ? hint('The planner groups compatible passes by cutter.') : '') +
     settingCheck('prefs.autoChamfer','Suggest deburr chamfers on all edges',prefs.autoChamfer) +
+    settingCheck('prefs.autoFlip','Automatically add an opposite setup for remaining work',prefs.autoFlip !== false) +
     settingCheck('prefs.plasticFinish','Finish passes for plastics: single full-depth, no spring pass',prefs.plasticFinish));
   const fixturesPanel = setupSection('fixtures','Fixtures & keep-out',fixtureSummary,
     setting('workholding','Workholding',workholding,{options:workholdingOptions}) +

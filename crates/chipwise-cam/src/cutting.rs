@@ -997,6 +997,14 @@ fn calculate_cut(
         None
     };
     let long = long_roughing(&snapshot.tool, kind);
+    // Rest clearing around small corners can require a slender cutter at
+    // full setup reach. Keep the deflection constraint and give the solver
+    // a shallower axial envelope for that cut.
+    let max_doc = if long && operation["adaptive_rest"] == true {
+        max_doc.min(diameter * 0.10)
+    } else {
+        max_doc
+    };
     let authored_doc = operation["authored_stepdown_mm"].as_f64();
     let fixed_doc = authored_doc
         .map(|doc| doc.min(depth.unwrap_or(reach)))
@@ -1005,12 +1013,6 @@ fn calculate_cut(
     let min_doc_mm = if operation["profile_entry"].is_object() && fixed_doc.is_none() {
         // An exterior pass can open into the whole stock allowance. Let the
         // calculator find a shallow pass that meets the deflection limit.
-        Some(max_doc.min(diameter * 0.025))
-    } else if long && operation["adaptive_rest"] == true && fixed_doc.is_none() {
-        // Rest clearing around small corners can require a slender cutter
-        // at full setup reach. It takes the deepest pass its deflection
-        // limit allows under the ordinary roughing cap, down to a shallow
-        // one.
         Some(max_doc.min(diameter * 0.025))
     } else {
         (adaptive && !long && fixed_doc.is_none()).then_some(max_doc.min(diameter * 1.5))

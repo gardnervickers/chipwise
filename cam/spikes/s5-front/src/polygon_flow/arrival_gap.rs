@@ -71,7 +71,6 @@ mod tests {
             tool_radius: 1.0,
             stepover: 0.15,
             max_engagement_rad: 0.7,
-            trochoid: true,
             section: Section {
                 stock_polylines: vec![blank.clone()],
                 removable_polylines: vec![blank],

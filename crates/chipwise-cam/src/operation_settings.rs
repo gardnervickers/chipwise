@@ -40,6 +40,7 @@ pub struct OperationPreferences {
     pub finish_allowance: FinishAllowance,
     pub cut_direction: Option<String>,
     pub auto_chamfer: bool,
+    pub auto_flip: bool,
     pub plastic_finish: Option<bool>,
     pub keep_operation_order: bool,
     /// How hard automatic feeds and speeds push: "gentle", "normal" or
@@ -55,6 +56,7 @@ impl Default for OperationPreferences {
             finish_allowance: FinishAllowance::default(),
             cut_direction: None,
             auto_chamfer: false,
+            auto_flip: true,
             plastic_finish: None,
             keep_operation_order: false,
             feeds_feel: None,

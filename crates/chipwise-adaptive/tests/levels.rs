@@ -18,7 +18,6 @@ fn level(domain: Vec<Vec<P>>, material: Vec<Vec<P>>) -> Output {
         cell: None,
         min_clearing_width: None,
         link_clearance: None,
-        trochoid_width: None,
     })
 }
 
@@ -148,7 +147,6 @@ fn narrow_closed_slot_enters_by_racetrack() {
         cell: None,
         min_clearing_width: Some(2.0),
         link_clearance: None,
-        trochoid_width: None,
     });
     let entry = &out.motions[0];
     assert_eq!(entry.kind, Kind::Helix);
@@ -219,7 +217,6 @@ fn round_bore_is_entered_only_with_helix_room() {
             cell: None,
             min_clearing_width: None,
             link_clearance: Some(clearance),
-            trochoid_width: None,
         })
     };
     let wide = bore(room + 0.05);
@@ -276,74 +273,4 @@ fn wall_pass_reaches_the_corners_of_a_square_pocket() {
             .fold(f64::INFINITY, f64::min);
         assert!(nearest < 0.05, "{corner:?}: {nearest}");
     }
-}
-
-/// A closed slot barely wider than the tool is cut with trochoidal loops:
-/// one helix, one pass, no links, and the slot is cleared to its corners.
-#[test]
-fn narrow_slot_is_cut_with_trochoids() {
-    // Tool radius 3; the centre has a 17 x 3.2 mm strip.
-    let strip = rect(10.0, 10.0, 27.0, 13.2);
-    let stock = rect(7.0, 7.0, 30.0, 16.2);
-    let slot = |trochoid_width| {
-        plan(&Input {
-            radius: 3.0,
-            width_of_cut: 0.9,
-            domain: vec![strip.clone()],
-            material: vec![stock.clone()],
-            cell: None,
-            min_clearing_width: Some(3.0),
-            link_clearance: None,
-            trochoid_width,
-        })
-    };
-    let out = slot(Some(3.75));
-    let kinds: Vec<Kind> = out.motions.iter().map(|m| m.kind).collect();
-    let shape: Vec<String> = out
-        .motions
-        .iter()
-        .map(|m| {
-            let (lo, hi) = m.points.iter().fold(
-                ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]),
-                |(lo, hi), p| {
-                    (
-                        [lo[0].min(p[0]), lo[1].min(p[1])],
-                        [hi[0].max(p[0]), hi[1].max(p[1])],
-                    )
-                },
-            );
-            format!(
-                "{:?} {} points x {:.2}..{:.2} y {:.2}..{:.2}",
-                m.kind,
-                m.points.len(),
-                lo[0],
-                hi[0],
-                lo[1],
-                hi[1]
-            )
-        })
-        .collect();
-    assert_eq!(
-        kinds,
-        [Kind::Helix, Kind::Cut],
-        "{shape:#?} left {}",
-        out.left_area
-    );
-    // What stays is the stock outside the strip's reach: the four corners
-    // of the 23 x 9.2 mm pocket beyond a 3 mm tool, and the wall margin.
-    let corners = 4.0 * (1.0 - std::f64::consts::FRAC_PI_4) * 9.0;
-    assert!(
-        out.left_area < corners + 2.5,
-        "left {} {shape:#?}",
-        out.left_area
-    );
-    for p in cuts(&out) {
-        assert!(
-            (10.0..=27.0).contains(&p[0]) && (10.0..=13.2).contains(&p[1]),
-            "{p:?}"
-        );
-    }
-    // The ordinary passes need many more moves for the same slot.
-    let ordinary = slot(None);
-    assert!(ordinary.motions.len() > 10 * out.motions.len());
 }

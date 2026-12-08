@@ -1,12 +1,9 @@
 // A setup's own settings, sent with the setupSettings command. The origin is
 // sent whole (its axes, what it is measured from, and its shift); other
-// values alone, a grouped one inside its group.
+// values alone.
 export function setupSettingsBody(setup, path, value) {
   const [head, key, index] = path.split('.');
-  if (head !== 'origin') {
-    // One value of a group (the vise); the server keeps the group's others.
-    return key ? {[head]:{[key]:value}} : {[head]:value};
-  }
+  if (head !== 'origin' || !key) return {[head]:value};
   const o = setup.origin ?? {};
   const shift = Array.isArray(o.offset) ? o.offset.map(Number) : [0, 0, 0];
   if (key === 'offset') {

@@ -206,9 +206,6 @@ impl NextPlanner for FinishingPlanner {
             options.spline_stay_down = spline_stay_down;
             options.allow_partial_coverage = partial_coverage;
             set_entry_ramp_angle(&mut options.entry, ramp_angle.to_radians());
-            // Rapid down to just above the incoming stock and feed only the
-            // rest of each entry (#29).
-            options.two_stage_axial_moves = true;
             let job = OpInput {
                 op: OpId(operation.id.clone()),
                 tool: ToolId(tool.into()),
@@ -1046,12 +1043,9 @@ mod tests {
         }
     }
 
-    /// On the dome coupon, so the one surface finish plans in seconds. That
-    /// the mold's own finish generates is checked by its integration test.
     #[test]
-    fn a_faced_dome_generates_its_surface_finish_and_reuses_it() {
-        let part =
-            analyse_step(include_bytes!("../../../../cam/fixtures/coupons/dome.step")).unwrap();
+    fn faced_mold_generates_its_surface_finish_and_reuses_it() {
+        let part = analyse_step(include_bytes!("../../../../cam/samples/mold.step")).unwrap();
         let mut job = Planner::default()
             .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
             .unwrap()

@@ -12,9 +12,9 @@ mod tests;
 mod tool_library;
 
 use chipwise_cam::{
-    BarAxis, Bounds, Coolant, Fixtures, Job, Operation, OperationTargets, Origin, OriginXY,
-    OriginZ, Part, Planned, Reference, Setup, SetupFixture, Stock, TargetFilter, authoring,
-    cutting,
+    BarAxis, Bounds, Coolant, Fixtures, GeneratedSetup, Job, Operation, OperationTargets, Origin,
+    OriginXY, OriginZ, Part, Planned, Reference, Setup, SetupFixture, Stock, TargetFilter,
+    authoring, cutting,
     spec::{self, Unit, ValueKind, settings as fields},
 };
 use chipwise_post::WorkOffset;
@@ -135,7 +135,7 @@ impl Draft {
                 "wcs":"G54",
                 "origin":{"x":"min","y":"min","z":"stockTop"},
                 "stock":{"mode":"offset","sides":2.,"top":1.,"bottom":1.},
-                "prefs":{"cutDirection":"climb","autoChamfer":false,"plasticFinish":false,"keepOperationOrder":false,
+                "prefs":{"cutDirection":"climb","autoChamfer":false,"autoFlip":true,"plasticFinish":false,"keepOperationOrder":false,
                     "finishAllowance":{"walls":0.3,"floors":0.2}},
                 "tools":{"restrict":false,"shortestStickout":true,
                     "allowed":tools.iter().filter_map(|tool| tool["id"].as_str()).collect::<Vec<_>>()},
@@ -221,15 +221,6 @@ impl Draft {
         }
         // A setup's rotary line comes from its own setting, resolved on the part.
         for setup in &mut job.setups {
-            setup.vise = match self
-                .setup_settings
-                .get(&setup.id)
-                .map(|values| &values["vise"])
-                .filter(|value| value.is_object())
-            {
-                Some(value) => Some(setup_vise(value)?),
-                None => None,
-            };
             setup.rotary_axis = match self
                 .setup_settings
                 .get(&setup.id)
@@ -850,8 +841,44 @@ impl Draft {
             "suggest" => self.suggest(body)?,
             "setup" => {
                 let side = string(&body["side"], "side")?;
-                let fixture = optional_text(body, "fixture")?;
-                let setup_id = self.add_setup(side, fixture)?;
+                if !["top", "bottom", "front", "back", "left", "right"].contains(&side) {
+                    return Err("unknown setup side".into());
+                }
+                let fixture = optional_text(body, "fixture")?
+                    .map(setup_fixture)
+                    .transpose()?;
+                let mut manual = Setup {
+                    id: side.into(),
+                    side: side.into(),
+                    fixture,
+                    secondary_roughing: side == "bottom",
+                    ..Setup::default()
+                };
+                let setup_id = if let Some(existing) = self
+                    .engine
+                    .setups
+                    .iter_mut()
+                    .find(|setup| setup.side == side)
+                {
+                    if existing.generated != Some(GeneratedSetup::Flip) {
+                        return Err(format!("{side} setup already exists"));
+                    }
+                    manual.id.clone_from(&existing.id);
+                    manual.work_offset.clone_from(&existing.work_offset);
+                    let id = manual.id.clone();
+                    *existing = manual;
+                    self.setup_fixtures.remove(&id);
+                    // Rebuild the fixture-dependent defaults. Keep operations the
+                    // operator explicitly authored on this side.
+                    self.engine
+                        .operations
+                        .retain(|op| op.setup != id || is_authored(op));
+                    id
+                } else {
+                    let id = manual.id.clone();
+                    self.engine.setups.push(manual);
+                    id
+                };
                 json!({"setupId":setup_id})
             }
             "setupSettings" => {
@@ -873,31 +900,6 @@ impl Draft {
             _ => return Err(format!("unknown edit action {action}")),
         };
         Ok(result)
-    }
-
-    /// Adds a setup on a side of the part. Returns the setup's ID.
-    pub(crate) fn add_setup(
-        &mut self,
-        side: &str,
-        fixture: Option<&str>,
-    ) -> Result<String, String> {
-        if !["top", "bottom", "front", "back", "left", "right"].contains(&side) {
-            return Err("unknown setup side".into());
-        }
-        let fixture = fixture.map(setup_fixture).transpose()?;
-        let manual = Setup {
-            id: side.into(),
-            side: side.into(),
-            fixture,
-            secondary_roughing: side == "bottom",
-            ..Setup::default()
-        };
-        if self.engine.setups.iter().any(|setup| setup.side == side) {
-            return Err(format!("{side} setup already exists"));
-        }
-        let setup_id = manual.id.clone();
-        self.engine.setups.push(manual);
-        Ok(setup_id)
     }
 
     fn setup(&self, id: &str) -> Result<&Setup, String> {
@@ -1436,7 +1438,12 @@ fn validate_settings(settings: &Value) -> Result<(), String> {
         ("machine", &["rigidTap"][..]),
         (
             "prefs",
-            &["autoChamfer", "plasticFinish", "keepOperationOrder"][..],
+            &[
+                "autoChamfer",
+                "autoFlip",
+                "plasticFinish",
+                "keepOperationOrder",
+            ][..],
         ),
         ("tools", &["restrict", "shortestStickout"][..]),
     ] {
@@ -1522,22 +1529,7 @@ impl Draft {
                 "rotaryAxis" if !value.is_null() => {
                     chipwise_cam::rotary_plan::AxisSetting::parse(value)?;
                 }
-                // Only the vise values sent change; null clears one.
-                "vise" if !value.is_null() => {
-                    let mut vise = values["vise"].as_object().cloned().unwrap_or_default();
-                    for (field, field_value) in object(value, "vise")? {
-                        if field_value.is_null() {
-                            vise.remove(field);
-                        } else {
-                            vise.insert(field.clone(), field_value.clone());
-                        }
-                    }
-                    let vise = Value::Object(vise);
-                    setup_vise(&vise)?;
-                    values["vise"] = vise;
-                    continue;
-                }
-                "origin" | "wcs" | "fixture" | "note" | "rotaryAxis" | "vise" => {}
+                "origin" | "wcs" | "fixture" | "note" | "rotaryAxis" => {}
                 _ => return Err(format!("unknown setup setting {key}")),
             }
             match (key.as_str(), index) {
@@ -1581,11 +1573,21 @@ impl Draft {
 
 /// The setupSettings fields a setup accepts, and the reason for each field it
 /// refuses. The command and the snapshot both use this.
-pub(crate) fn settable(_setup: &Setup) -> (Vec<&'static str>, Map<String, Value>) {
-    (
-        vec!["origin", "wcs", "fixture", "note", "rotaryAxis", "vise"],
-        Map::new(),
-    )
+pub(crate) fn settable(setup: &Setup) -> (Vec<&'static str>, Map<String, Value>) {
+    if setup.generated == Some(GeneratedSetup::Flip) {
+        // The planner holds an automatic flip in its own vise model.
+        let mut refused = Map::new();
+        refused.insert(
+            "fixture".into(),
+            json!("The automatic flip is always held in the vise. Add a manual setup on this side to choose its fixture."),
+        );
+        (vec!["origin", "wcs", "note"], refused)
+    } else {
+        (
+            vec!["origin", "wcs", "fixture", "note", "rotaryAxis"],
+            Map::new(),
+        )
+    }
 }
 
 /// The setup IDs a fixture item names; empty when it applies to every setup.
@@ -1726,13 +1728,6 @@ fn native_stock(value: &Value, part: Bounds) -> Result<Stock, String> {
     })
 }
 
-/// A setup's own vise, from its saved settings.
-fn setup_vise(value: &Value) -> Result<chipwise_cam::fixtures::Vise, String> {
-    let mut vise = value.clone();
-    checked_vise(&mut vise)?;
-    serde_json::from_value(vise).map_err(|error| format!("setup vise: {error}"))
-}
-
 fn setup_fixture(fixture: &str) -> Result<SetupFixture, String> {
     match fixture {
         "vise" => Ok(SetupFixture::Vise),
@@ -1746,34 +1741,6 @@ fn setup_fixture(fixture: &str) -> Result<SetupFixture, String> {
 fn native_workholding(choice: &Value) -> Result<chipwise_cam::Workholding, String> {
     serde_json::from_value(choice.clone())
         .map_err(|_| "workholding must be none, vise, clamps or plate".into())
-}
-
-/// A vise's values in range, with cleared values dropped.
-fn checked_vise(vise: &mut Value) -> Result<(), String> {
-    object(vise, "vise")?;
-    for field in [
-        "gripDepth",
-        "jawWidth",
-        "jawThickness",
-        "clearance",
-        "underStockClearance",
-    ] {
-        let min = if matches!(field, "gripDepth" | "clearance" | "underStockClearance") {
-            0.
-        } else {
-            0.0001
-        };
-        if optional_number(vise, field)?.is_some_and(|value| !(min..=1e6).contains(&value)) {
-            return Err(format!("vise.{field} must be between {min} and 1000000 mm"));
-        }
-    }
-    if optional_text(vise, "axis")?.is_some_and(|axis| !["X", "Y", "x", "y"].contains(&axis)) {
-        return Err("vise.axis must be X or Y".into());
-    }
-    vise.as_object_mut()
-        .expect("vise object")
-        .retain(|_, value| !value.is_null());
-    Ok(())
 }
 
 fn native_fixtures(authored: &Value) -> Result<Fixtures, String> {
@@ -1795,7 +1762,29 @@ fn native_fixtures(authored: &Value) -> Result<Fixtures, String> {
         }
     }
     if let Some(vise) = native.get_mut("vise").filter(|vise| !vise.is_null()) {
-        checked_vise(vise)?;
+        object(vise, "vise")?;
+        for field in [
+            "gripDepth",
+            "jawWidth",
+            "jawThickness",
+            "clearance",
+            "underStockClearance",
+        ] {
+            let min = if matches!(field, "gripDepth" | "clearance" | "underStockClearance") {
+                0.
+            } else {
+                0.0001
+            };
+            if optional_number(vise, field)?.is_some_and(|value| !(min..=1e6).contains(&value)) {
+                return Err(format!("vise.{field} must be between {min} and 1000000 mm"));
+            }
+        }
+        if optional_text(vise, "axis")?.is_some_and(|axis| !["X", "Y", "x", "y"].contains(&axis)) {
+            return Err("vise.axis must be X or Y".into());
+        }
+        vise.as_object_mut()
+            .expect("vise object")
+            .retain(|_, value| !value.is_null());
     }
     serde_json::from_value(native)
         .map(Fixtures::Config)

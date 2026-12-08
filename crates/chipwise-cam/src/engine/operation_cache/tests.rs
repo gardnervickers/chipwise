@@ -572,26 +572,14 @@ fn unchanged_bracket_reuses_every_operation_and_late_edit_reuses_prefix() {
     assert!(planner.operations.commits.allocations.is_empty());
 }
 
-/// A preview whose later setup has nothing to cut commits no stock for it.
 #[test]
-fn a_two_setup_preview_does_not_commit_stock_when_the_second_side_cuts_nothing() {
+fn flip_preview_does_not_commit_stock_when_no_flip_cut_is_requested() {
     let part = analyse_step(include_bytes!("../../../../../cam/samples/bracket.step")).unwrap();
     let mut registry = NextRegistry::default();
     let facing = CountingPlanner::default();
     registry.register("facing", facing.clone());
     let mut cache = Planner::default();
-    let sides = Job {
-        setups: ["top", "bottom"]
-            .map(|side| crate::Setup {
-                id: side.into(),
-                side: side.into(),
-                secondary_roughing: side == "bottom",
-                ..crate::Setup::default()
-            })
-            .into(),
-        ..Job::default()
-    };
-    let mut job = cache.outline(&part, sides, &registry).unwrap().job;
+    let mut job = cache.outline(&part, Job::default(), &registry).unwrap().job;
     assert_eq!(job.setups.len(), 2);
     for op in &mut job.operations {
         op.enabled = op.setup == "top" && op.kind == "facing";

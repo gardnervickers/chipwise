@@ -31,6 +31,7 @@ use serde_json::{Value, json};
 use crate::{geometry, output, presentation::DiagnosticLabels, sessions::log_timing};
 
 mod finished_faces;
+pub(crate) mod flip_stock;
 
 pub(crate) const DEFAULT_RESOLUTION: usize = 192;
 
@@ -40,6 +41,9 @@ type SetupCell = Arc<OnceLock<SetupResult>>;
 #[derive(Clone, Debug)]
 pub(crate) enum SimulationError {
     Unavailable(String),
+    MissingPredecessorStock {
+        predecessor: String,
+    },
     /// None of the setup's toolpaths could be lowered. Each has its own
     /// located problem row.
     NothingToReplay {
@@ -74,6 +78,10 @@ impl std::fmt::Display for SimulationError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Unavailable(message) => formatter.write_str(message),
+            Self::MissingPredecessorStock { predecessor } => write!(
+                formatter,
+                "The flip requires checked stock from setup {predecessor}. Resolve that setup and verify again."
+            ),
             Self::NothingToReplay { .. } => {
                 formatter.write_str("none of this setup's toolpaths can run on the machine")
             }
@@ -154,6 +162,8 @@ impl Simulations {
         entry
             .get_or_init(|| {
                 let started = Instant::now();
+                let setup = geometry::display_setup(planned, Some(setup_id))?;
+                let required_predecessor = setup["automatic_flip"]["predecessor"].as_str();
                 let previous_id = planned.plan["setups"]
                     .as_array()
                     .into_iter()
@@ -167,13 +177,32 @@ impl Simulations {
                     if crate::program::has_collision(planned, id) {
                         return None;
                     }
+                    if let Some(required) = required_predecessor {
+                        if id != required
+                            || planned.operation_outcomes.iter().any(|outcome| {
+                                outcome["setup"] == id
+                                    && matches!(
+                                        outcome["status"].as_str(),
+                                        Some(
+                                            "refused"
+                                                | "unavailable"
+                                                | "uncertain"
+                                                | "pending"
+                                                | "noTool"
+                                        )
+                                    )
+                            })
+                        {
+                            return None;
+                        }
+                    }
                     let result = self.get(rev, id, part, planned).ok()?;
                     let this = geometry::display_frame(planned, Some(setup_id)).ok()?;
                     let other = geometry::display_frame(planned, Some(id)).ok()?;
-                    (!result
-                        .issues
-                        .iter()
-                        .any(|issue| issue["severity"] == "error" && issue["kind"] == "limit"))
+                    (!result.issues.iter().any(|issue| {
+                        issue["severity"] == "error"
+                            && (required_predecessor.is_some() || issue["kind"] == "limit")
+                    }))
                     .then(|| (result, this.transform_into(other)))
                 });
                 let transfer = previous
@@ -183,6 +212,13 @@ impl Simulations {
                     return Err(SimulationError::Unavailable(
                         "Simulation revision was superseded".into(),
                     ));
+                }
+                if let Some(predecessor) = required_predecessor
+                    && transfer.is_none()
+                {
+                    return Err(SimulationError::MissingPredecessorStock {
+                        predecessor: predecessor.to_owned(),
+                    });
                 }
                 let result =
                     SetupSimulation::build(setup_id, part, planned, transfer, rev, self.canceled());
@@ -197,6 +233,7 @@ pub(crate) struct SetupSimulation {
     pub(crate) stock: Simulation,
     pub(crate) tolerance: f64,
     pub(crate) issues: Vec<Value>,
+    pub(crate) flip_stock: Option<flip_stock::Coverage>,
     /// [output::program_identity] of the replayed NC; `None` when the setup
     /// could not be posted and its planned motion was replayed instead.
     pub(crate) program: Option<String>,
@@ -265,9 +302,21 @@ impl SetupSimulation {
             timing: &|stage, started| log_timing(rev, stage, started),
         })?;
         // Rows keep the order the replay finds them in: the program's own
-        // findings, the finished-face review, then the stock's.
+        // findings, the flip and finished-face reviews, then the stock's.
         let mut issues: Vec<_> = program_findings.iter().map(issue).collect();
         let ops = operations(program, &op_ids, &motion);
+        let flip_stock = if setup["automatic_flip"].is_object() {
+            Some(flip_stock::review(
+                &stock,
+                setup,
+                part,
+                planned,
+                canceled,
+                &mut issues,
+            )?)
+        } else {
+            None
+        };
         finished_faces::review(&stock, setup_id, planned, canceled, &mut issues)?;
         issues.extend(stock_findings.iter().map(issue));
         issues.extend(blank_note.as_ref().map(issue));
@@ -275,6 +324,7 @@ impl SetupSimulation {
             stock,
             tolerance,
             issues,
+            flip_stock,
             program: program_identity,
             lowering,
             machine_total,

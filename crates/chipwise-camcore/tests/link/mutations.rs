@@ -356,38 +356,44 @@ fn minimum_lift_transfers_clear_the_stock_top_by_its_gap() {
 }
 
 #[test]
-fn two_stage_axial_moves_feed_only_near_the_stock() {
+fn axial_moves_between_pieces_feed_only_near_the_stock() {
     let coupon = web(0.85, 0.20);
     let stock = coupon.stock();
     let scene = coupon.scene();
-    let fed_plunge = |options: LinkOptions| {
-        let (path, _) = coupon.plan(&stock, options, None);
-        audit::audit(&path, &scene, &coupon.assembly, &stock).unwrap();
-        let moves: Vec<_> = path
-            .spans
-            .iter()
-            .filter_map(|span| match span {
-                chipwise_toolpath::Span::ConstantAxis { moves, .. } => Some(moves),
-                _ => None,
-            })
-            .flatten()
-            .collect();
-        moves
-            .iter()
-            .filter(|motion| motion.kind == MoveKind::Plunge)
-            .map(|motion| motion.curve.length())
-            .sum::<f64>()
-    };
     let options = LinkOptions {
         full_retract_between_pieces: true,
         ..web_options()
     };
-    let single = fed_plunge(options.clone());
-    let split = fed_plunge(LinkOptions {
-        two_stage_axial_moves: true,
-        ..options
-    });
-    assert!(split < single, "fed plunge {single} -> {split} mm");
+    let (path, _) = coupon.plan(&stock, options, None);
+    audit::audit(&path, &scene, &coupon.assembly, &stock).unwrap();
+    let moves: Vec<_> = path
+        .spans
+        .iter()
+        .filter_map(|span| match span {
+            chipwise_toolpath::Span::ConstantAxis { moves, .. } => Some(moves),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    // Each approach after the first rapids down its column and feeds the rest.
+    let split: Vec<_> = moves
+        .windows(2)
+        .filter(|pair| {
+            let down = |motion: &chipwise_toolpath::Move| {
+                let d = motion.curve.end() - motion.curve.start();
+                d.z < 0.0 && d.x.hypot(d.y) < 1e-9
+            };
+            pair[0].kind == MoveKind::Rapid
+                && pair[1].kind == MoveKind::Plunge
+                && down(pair[0])
+                && down(pair[1])
+        })
+        .collect();
+    assert!(!split.is_empty());
+    for pair in split {
+        let (rapid, fed) = (pair[0].curve.length(), pair[1].curve.length());
+        assert!(fed < rapid, "rapid {rapid} mm, fed {fed} mm");
+    }
 }
 
 #[test]

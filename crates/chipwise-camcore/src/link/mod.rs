@@ -8,6 +8,7 @@ mod entry;
 mod finish_stock;
 mod in_piece;
 mod lead;
+mod live;
 mod links;
 mod options;
 mod order;
@@ -17,8 +18,8 @@ mod stock;
 pub use clearance::{ContactPoseClearance, lowering_clearance};
 pub use cleared_plane::ClearedPlane;
 pub use options::{
-    ClearanceChoice, EntryProbe, EntryStyle, FinishStockLimits, LeadLog, LeadShape, LeadSide,
-    LeadStyle, LiftProfile, LinkOptions, OrderingMode, StockLinking, WindingBalance,
+    ClearanceChoice, EntryProbe, EntryStyle, FinishStockLimits, LeadShape, LeadSide, LeadStyle,
+    LiftProfile, LinkOptions, OrderingMode, StockLinking, WindingBalance,
 };
 pub use prepared::{
     DecodedPreparedLeg, PreparedAudit, PreparedIntent, PreparedLeg, PreparedSource, PreparedStream,
@@ -55,6 +56,7 @@ use self::{
         Checks, EntryScreen, LineCertificates, LinkAvoids, Motion, StockCertificates, SupportCache,
     },
     clearance::{assembly_radius, clearance_surface},
+    live::LiveStock,
     order::{order, reverse_piece},
     stock::{LocalStock, corners},
 };
@@ -149,20 +151,6 @@ pub enum LeadSelection {
     },
 }
 
-/// Why a lead candidate was passed over.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LeadBlock {
-    /// The outer end of the lead is not in air.
-    Start,
-    /// The lead's own motion is not clear: stock, the part, the workholding
-    /// or a machine body is in its way, or it cannot be built at that size.
-    Path,
-    /// The lead is clear, but no approach to its start or withdrawal from
-    /// its end is.
-    Approach,
-}
-
 /// Accepted approach into a lead or piece.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -195,12 +183,6 @@ pub struct PieceLinkReport {
     pub lead_out: LeadSelection,
     /// Entry when the connector included an approach.
     pub entry: Option<EntrySelection>,
-    /// Why the first lead-in candidate passed over was, when one was.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lead_in_blocked: Option<LeadBlock>,
-    /// Why the first lead-out candidate passed over was, when one was.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lead_out_blocked: Option<LeadBlock>,
 }
 
 /// Diagnostic report for the accepted plan.
@@ -576,6 +558,18 @@ impl<'a> StandardLinker<'a> {
                 } else {
                     None
                 };
+                // Entries and axial moves read their heights from the stock
+                // this batch is checked against.
+                let live = successor
+                    .or(self.stock)
+                    .zip(stock_bounds)
+                    .map(|(stock, bounds)| {
+                        LiveStock::new(
+                            stock,
+                            bounds,
+                            env.assembly.cutter().profile().max_radius(),
+                        )
+                    });
                 let probe_scenes;
                 let local = local_view.map(|stock| {
                     LocalStock::new(stock, self.local_stock, env.scene.backend()).with_scope(scoped)
@@ -601,6 +595,7 @@ impl<'a> StandardLinker<'a> {
                     local_stock: local,
                     entry_screen: None,
                     incoming_stock: self.stock.filter(|_| !rolling),
+                    live: live.as_ref(),
                     finish_stock,
                     count: &count,
                     radius,
@@ -870,9 +865,6 @@ impl<'a> StandardLinker<'a> {
                 first.map_or_else(|| "Invalid linked motion.".into(), ToString::to_string),
             )
         })?;
-        if let Some(log) = &self.options.lead_log {
-            log.record(&state.reports);
-        }
         Ok((
             path.spans,
             LinkReport {

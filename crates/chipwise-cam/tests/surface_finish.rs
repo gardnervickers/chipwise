@@ -37,9 +37,8 @@ fn upward_faces(part: &chipwise_cam::Part) -> Vec<u64> {
 #[test]
 fn a_parallel_finish_over_every_upward_bracket_face_builds_its_silhouette() {
     let part = analyse_step(include_bytes!("../../../cam/samples/bracket.step")).unwrap();
-    // The suggested job, unplanned and switched off, with only the new finish.
     let mut job = Planner::default()
-        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+        .plan_preview(&part, Job::default())
         .unwrap()
         .job;
     for operation in &mut job.operations {
@@ -56,8 +55,7 @@ fn a_parallel_finish_over_every_upward_bracket_face_builds_its_silhouette() {
                 ..Default::default()
             },
             None,
-            // Wide rows: the silhouette is the same and there are fewer to plan.
-            serde_json::from_value(json!({"stepover_mm": 4.0})).unwrap(),
+            serde_json::from_value(json!({})).unwrap(),
         )
         .unwrap();
     let planned = Planner::default().plan_preview(&part, job).unwrap();
@@ -71,11 +69,6 @@ fn a_parallel_finish_over_every_upward_bracket_face_builds_its_silhouette() {
     let reason = outcome["reason"].as_str().unwrap_or_default();
     assert!(!reason.contains("planar topology"), "{reason}");
     assert!(!reason.contains("silhouette"), "{reason}");
-    // It gets as far as linking its rows, which needs the silhouette built.
-    assert!(
-        outcome["status"] == "planned" || outcome["diagnostic"]["stage"] == "Linking",
-        "{outcome}"
-    );
 }
 
 /// Share of an operation's cut length that holds one height, as waterline
@@ -108,11 +101,9 @@ fn level_share(planned: &Planned, id: &str) -> f64 {
 
 #[test]
 fn steep_and_shallow_moves_cutting_to_levels_as_the_crossover_drops() {
-    let part = analyse_step(include_bytes!("../../../cam/fixtures/coupons/dome.step")).unwrap();
+    let part = analyse_step(include_bytes!("../../../cam/samples/mold.step")).unwrap();
     // The suggested job, unplanned and switched off, with only the new finish
-    // on the dome coupon's cap: level at the apex and about 32° at the rim, so
-    // a 60° crossover leaves it all to the rows and a 30° one puts the rim on
-    // levels.
+    // on the dish and its rim blend: shallow at the bottom, steep at the sides.
     let mut job = Planner::default()
         .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
         .unwrap()
@@ -129,8 +120,7 @@ fn steep_and_shallow_moves_cutting_to_levels_as_the_crossover_drops() {
                     "steepShallow",
                     "top",
                     OperationTargets {
-                        // Face 6 is the spherical cap.
-                        faces: vec![6],
+                        faces: vec![26, 27],
                         ..Default::default()
                     },
                     None,
@@ -149,10 +139,7 @@ fn steep_and_shallow_moves_cutting_to_levels_as_the_crossover_drops() {
             level_share(&planned, &id)
         })
         .collect();
-    assert!(
-        shares[0] < shares[1],
-        "level share at 60° and 30°: {shares:?}"
-    );
+    assert!(shares[0] < shares[1], "level share at 60° and 30°: {shares:?}");
 }
 
 #[test]

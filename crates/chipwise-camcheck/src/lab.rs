@@ -563,86 +563,17 @@ mod tests {
         }
     }
 
-    /// Cases small enough to export twice.
-    const SMALL: [&str; 4] = [
-        "coupon/stepped-block/flat0.5",
-        "coupon/cone-frustum/flat0.9",
-        "coupon/scallop-plane/ball2",
-        "coupon/swarf-twisted-wall/flat1.5",
-    ];
-
-    /// The registered cases with these IDs, in this order.
-    fn registered(ids: &[&str]) -> Vec<Case> {
-        let mut all = crate::cases();
-        ids.iter()
-            .map(|id| {
-                let at = all
-                    .iter()
-                    .position(|case| case.id == *id)
-                    .unwrap_or_else(|| panic!("{id} is not registered"));
-                all.swap_remove(at)
-            })
-            .collect()
-    }
-
-    /// Export one case and check it. The Lab mounts it on `machine`.
-    fn exports_on(machine: &str, id: &str) {
-        let scratch = Scratch::new();
-        let out = scratch.0.join("export");
-        let baselines = scratch.0.join("metrics");
-        let cases = registered(&[id]);
-        export(&out, &cases, Tier::Fast, &baselines).unwrap();
-        assert_eq!(check_export(&cases, &out, &out, &baselines), [machine]);
-    }
-
-    // One test for each machine the Lab mounts cases on, with the cheapest
-    // registered case that goes on it.
-
     #[test]
-    fn lab_export_keeps_canonical_sources_on_the_three_axis_mill() {
-        exports_on("xyz", "coupon/stepped-block/flat0.5");
-    }
-
-    #[test]
-    fn lab_export_keeps_canonical_sources_on_the_rotary_table() {
-        exports_on("xyza-table", "coupon/helical-groove/ball4");
-    }
-
-    #[test]
-    fn lab_export_keeps_canonical_sources_on_the_trunnion() {
-        exports_on("xyzac-table-table", "coupon/barrel-plane/taper-barrel");
-    }
-
-    #[test]
-    fn lab_export_keeps_canonical_sources_on_the_two_axis_head() {
-        exports_on("xyzbc-head-head", "coupon/swarf-twisted-wall/flat1.5");
-    }
-
-    #[test]
-    fn lab_export_keeps_canonical_sources_on_the_head_and_table() {
-        exports_on("xyzbc-head-table", "coupon/pocket-box/flat6");
-    }
-
-    #[test]
-    fn lab_export_repeats_byte_for_byte() {
+    fn lab_export_is_deterministic_and_keeps_canonical_sources() {
         let scratch = Scratch::new();
         let a = scratch.0.join("first");
         let b = scratch.0.join("second");
         let baselines = scratch.0.join("metrics");
-        let cases = registered(&SMALL);
+        let registry = crate::cases();
         for out in [&a, &b] {
-            export(out, &cases, Tier::Fast, &baselines).unwrap();
+            export(out, &registry, Tier::Fast, &baselines).unwrap();
         }
-        check_export(&cases, &a, &b, &baselines);
-    }
-
-    /// Check two exports of `registry` (or one, given twice): they agree byte
-    /// for byte, each case's bundle, report and volume are well formed, and
-    /// its timeline names the canonical sources. Returns each case's machine
-    /// profile.
-    fn check_export(registry: &[Case], a: &Path, b: &Path, baselines: &Path) -> Vec<String> {
-        let mut profiles = Vec::new();
-        let index: Value = serde_json::from_slice(&identical_file(a, b, "index.json")).unwrap();
+        let index: Value = serde_json::from_slice(&identical_file(&a, &b, "index.json")).unwrap();
         assert_eq!(index["schema_version"], VERSION);
         assert_eq!(index["tier"], "fast");
         let listed = index["cases"].as_array().unwrap();
@@ -652,10 +583,11 @@ mod tests {
             assert_eq!(entry["passed"], true);
             let prefix = Path::new("cases").join(&case.id);
             let bundle: Value =
-                serde_json::from_slice(&identical_file(a, b, prefix.join("case.json"))).unwrap();
+                serde_json::from_slice(&identical_file(&a, &b, prefix.join("case.json"))).unwrap();
             let report: Value =
-                serde_json::from_slice(&identical_file(a, b, prefix.join("report.json"))).unwrap();
-            let volume = identical_file(a, b, prefix.join("volume.bin"));
+                serde_json::from_slice(&identical_file(&a, &b, prefix.join("report.json")))
+                    .unwrap();
+            let volume = identical_file(&a, &b, prefix.join("volume.bin"));
             assert_eq!(bundle["schema_version"], VERSION);
             assert_eq!(report["schema_version"], VERSION);
             assert_eq!(bundle["case_id"], case.id);
@@ -666,7 +598,6 @@ mod tests {
                     .is_some_and(|moves| !moves.is_empty())
             );
             let machine = &bundle["machine"];
-            profiles.push(machine["profile"].as_str().unwrap().to_owned());
             let profile =
                 chipwise_kinematics::profiles::named(machine["profile"].as_str().unwrap()).unwrap();
             let bodies = machine["bodies"].as_array().unwrap();
@@ -698,16 +629,15 @@ mod tests {
             let mapping = BTreeMap::from([(&case.id, "reference")]);
             write_json(&baselines.join("strategies.json"), &mapping).unwrap();
             assert_eq!(
-                read_baseline(baselines, &case.id, Tier::Fast).unwrap(),
+                read_baseline(&baselines, &case.id, Tier::Fast).unwrap(),
                 Some(report)
             );
             assert!(
-                read_baseline(baselines, &case.id, Tier::Full)
+                read_baseline(&baselines, &case.id, Tier::Full)
                     .unwrap()
                     .is_none()
             );
         }
-        profiles
     }
 
     fn check_sources(case: &Case, timeline: &Value, report: &CaseReport) {

@@ -66,6 +66,7 @@ pub(super) fn facing_geometry(
                 .cloned()
                 .ok_or("No qualified facing is available in this setup.")?;
             let fields = template.as_object_mut().ok_or("Invalid facing template.")?;
+            fields.remove("flip_preparation_z");
             fields.insert("floor_z".into(), json!(level));
             template
         }

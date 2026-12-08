@@ -443,9 +443,7 @@ async fn flat_finish_fresh_samples_require_roughing() {
     let recognized = App::open_with_registry(None, Some(NextRegistry::default())).unwrap();
     let recognized = super::super::router_for(recognized);
     for (sample, step, expected_floors) in [
-        // Bracket and Mold open with their second side set up, which finishes
-        // its own top face.
-        ("bracket", BRACKET, 4),
+        ("bracket", BRACKET, 3),
         (
             "manifold",
             include_bytes!("../../../../cam/samples/manifold.step").as_slice(),
@@ -454,7 +452,7 @@ async fn flat_finish_fresh_samples_require_roughing() {
         (
             "mold",
             include_bytes!("../../../../cam/samples/mold.step").as_slice(),
-            5,
+            4,
         ),
     ] {
         let result = call(

@@ -172,10 +172,11 @@ impl NextPlanner for Planner {
                 ramp_angle: 3.0_f64.to_radians(),
             });
         }
-        if input
-            .chain
-            .stock
-            .is_some_and(|stock| stock.distance_source().is_err())
+        if input.resolved_setup["automatic_flip"].is_object()
+            && input
+                .chain
+                .stock
+                .is_some_and(|stock| stock.distance_source().is_err())
         {
             // Keep using the carried stock for clearance when its full
             // boundary cannot be materialized.

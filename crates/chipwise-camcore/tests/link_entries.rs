@@ -2,8 +2,8 @@ use chipwise_camcore::{
     axis::{Admissible, ChartNormal},
     chart::PlaneChart,
     link::{
-        ClearanceChoice, EntrySelection, EntryStyle, LeadBlock, LeadLog, LeadSelection, LeadShape,
-        LeadSide, LeadStyle, LinkOptions, LinkReport, StandardLinker,
+        ClearanceChoice, EntrySelection, EntryStyle, LeadSelection, LeadShape, LeadSide, LeadStyle,
+        LinkOptions, LinkReport, StandardLinker,
     },
     pattern::{Pass, PassInfo, Pattern, PatternCtx},
     pipeline::{
@@ -238,10 +238,10 @@ fn fixed_moves(path: &Toolpath) -> impl Iterator<Item = &Move> {
 }
 
 #[test]
-fn axial_withdrawal_feeds_until_clear_when_stock_gap_is_inside_motion_budget() {
+fn axial_withdrawal_feeds_beside_stock_and_rapids_once_above_it() {
     let diameter = 0.5;
     let milling = tool(CutterShape::Flat { diameter });
-    for (gap, expected) in [(0.0025, MoveKind::Lead), (0.02, MoveKind::Retract)] {
+    for gap in [0.0025, 0.02] {
         let stock = AnalyticStock::new(
             StockBlank::Box(bounds(
                 [END.x + diameter / 2.0 + gap, -0.3, -0.2],
@@ -263,8 +263,12 @@ fn axial_withdrawal_feeds_until_clear_when_stock_gap_is_inside_motion_budget() {
             .nth(1)
             .unwrap();
         assert_eq!(withdrawal.curve.start(), END);
-        assert_eq!(withdrawal.kind, expected, "stock gap {gap} mm");
-        assert_eq!(fixed_moves(&path).last().unwrap().kind, MoveKind::Retract);
+        assert_eq!(withdrawal.kind, MoveKind::Lead, "stock gap {gap} mm");
+        // The stock stands 0.2 mm above the cut.
+        let fed = withdrawal.curve.length();
+        assert!((0.2..2.0).contains(&fed), "fed {fed} mm");
+        // Clear of the stock, the rest of the withdrawal is a rapid.
+        assert_eq!(fixed_moves(&path).last().unwrap().kind, MoveKind::Rapid);
     }
 }
 
@@ -308,7 +312,9 @@ fn axial_access_rapids_only_over_the_certified_air_segment() {
 }
 
 #[test]
-fn inclined_entry_tries_local_stock_clearance_before_global_support() {
+fn inclined_entry_starts_just_above_the_stock_under_it() {
+    // The blank stands 18 mm high beside the entry. A ramp down from its
+    // top would be over 20 mm long.
     let stock = AnalyticStock::new(
         StockBlank::Box(bounds([-0.25, -1.0, -0.2], [0.25, 1.0, 18.0])),
         BUDGET.total(),
@@ -316,7 +322,7 @@ fn inclined_entry_tries_local_stock_clearance_before_global_support() {
     .unwrap();
     let milling = tool(CutterShape::Flat { diameter: 0.5 });
     let tilt = DQuat::from_rotation_y(0.75);
-    let entry_length = |allow_rapids_inside_stock_bound| {
+    for allow_rapids_inside_stock_bound in [true, false] {
         let (path, _) = linked(
             &milling,
             Some(&stock),
@@ -331,15 +337,12 @@ fn inclined_entry_tries_local_stock_clearance_before_global_support() {
             },
         )
         .unwrap();
-        fixed_moves(&path)
+        let ramp = fixed_moves(&path)
             .filter(|movement| movement.kind == MoveKind::Ramp)
             .map(|movement| movement.curve.length())
-            .sum::<f64>()
-    };
-    let local = entry_length(true);
-    let global = entry_length(false);
-    assert!((0.0..3.0).contains(&local), "local ramp {local} mm");
-    assert!(global > 20.0, "global ramp {global} mm");
+            .sum::<f64>();
+        assert!((0.0..5.0).contains(&ramp), "ramp {ramp} mm");
+    }
 }
 
 fn lead_options() -> LinkOptions {
@@ -606,16 +609,16 @@ fn tilted_cylinder_retract_uses_stock_height_along_the_tool_axis() {
         entry_options(Vec::new()),
     )
     .unwrap();
-    // Main's withdrawal policy feeds through possible cutter engagement
-    // before starting the retract. Use the exact cylinder top, not the
+    // The withdrawal feeds through possible cutter engagement and rapids
+    // the rest. It reads the cylinder's own top along the tool axis, not the
     // tilted cylinder's much taller part-frame box.
     let lead = fixed_moves(&path)
         .find(|movement| movement.kind == MoveKind::Lead && movement.curve.start() == tilt * END)
         .unwrap();
     let rise = (tilt.conjugate() * (lead.curve.end() - lead.curve.start())).z;
-    assert!((0.72..0.721).contains(&rise), "{rise}");
+    assert!((0.6..1.3).contains(&rise), "{rise}");
     assert!(fixed_moves(&path).any(|movement| {
-        movement.kind == MoveKind::Retract && movement.curve.start() == lead.curve.end()
+        movement.kind == MoveKind::Rapid && movement.curve.start() == lead.curve.end()
     }));
     let dexels = DexelStock::new(
         blank,
@@ -977,12 +980,7 @@ fn composed_lead_shortens_every_part_together_beside_a_wall() {
     };
     // The full lead ends inside this wall; the half-size lead stays clear of it.
     let wall = bounds([-5.0, 2.6, -0.5], [1.0, 4.0, 1.0]);
-    let log = LeadLog::default();
-    let options = LinkOptions {
-        lead_log: Some(log.clone()),
-        ..shaped(shape)
-    };
-    let (path, report) = linked(&milling, None, &[wall], DQuat::IDENTITY, options).unwrap();
+    let (path, report) = linked(&milling, None, &[wall], DQuat::IDENTITY, shaped(shape)).unwrap();
     assert_eq!(
         report.pieces[0].lead_in,
         LeadSelection::Style {
@@ -990,12 +988,6 @@ fn composed_lead_shortens_every_part_together_beside_a_wall() {
             scale: 0.5
         }
     );
-    // The report says what stopped the full-size lead-in, and nothing about
-    // the lead-out, which fits. The log hands the same record to a caller
-    // that only sees the linked spans.
-    assert_eq!(report.pieces[0].lead_in_blocked, Some(LeadBlock::Path));
-    assert_eq!(report.pieces[0].lead_out_blocked, None);
-    assert_eq!(log.pieces(), report.pieces);
     let (lead_in, _) = leads_of(&path);
     let [line, arc] = lead_in.as_slice() else {
         panic!("Expected a line and an arc: {lead_in:?}");

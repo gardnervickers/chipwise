@@ -1,8 +1,6 @@
 use chipwise_cam::{Job, Part, Planned, Planner, Stock, Workholding, analyse_step};
 use serde_json::json;
 
-#[path = "support/coupon.rs"]
-mod coupon;
 #[path = "support/wavefront.rs"]
 mod wavefront;
 
@@ -68,19 +66,17 @@ fn job_workholding_defaults_to_visible_vise_and_explicit_modes_remove_its_limit(
 
 #[test]
 fn default_sample_workholding_adequacy() {
-    // Only Manifold's bottom features give its default job a second setup;
-    // nothing turns Bracket or Mold over on its own.
-    let samples: [(&str, &[u8], &[&str]); 3] = [
-        ("Bracket", BRACKET, &["OK"]),
+    let samples = [
+        ("Bracket", BRACKET, ["OK", "WARN"]),
         (
             "Manifold",
             include_bytes!("../../../cam/samples/manifold.step").as_slice(),
-            &["OK", "OK"],
+            ["OK", "OK"],
         ),
         (
             "Mold",
             include_bytes!("../../../cam/samples/mold.step").as_slice(),
-            &["OK"],
+            ["OK", "WARN"],
         ),
     ];
     for (name, bytes, classes) in samples {
@@ -91,8 +87,29 @@ fn default_sample_workholding_adequacy() {
         for (setup, class) in setups.iter().zip(classes) {
             let adequacy = &setup["workholding_adequacy"];
             eprintln!("{name} {} {adequacy}", setup["id"]);
-            assert_eq!(adequacy["classification"], *class, "{name} {adequacy}");
+            assert_eq!(adequacy["classification"], class, "{name} {adequacy}");
             assert!(adequacy["safetyFactor"].as_f64().unwrap() >= 1.);
+        }
+        if name == "Mold" {
+            let flip = &setups[1]["workholding_adequacy"];
+            assert_eq!(flip["supportContactMm2"], 144.);
+            assert_eq!(flip["footprintMm2"], 8_800.);
+            for (key, expected, tolerance) in [
+                ("supportPercent", 1.6364, 0.001),
+                ("overhangMm", 65.00, 0.1),
+                ("axialOverhangMm", 65.00, 0.1),
+                ("safetyFactor", 2.88, 0.03),
+            ] {
+                assert!(
+                    (flip[key].as_f64().unwrap() - expected).abs() < tolerance,
+                    "{key} {flip}"
+                );
+            }
+            // The carried-stock CoG follows the replayed material, so pin only
+            // that it sits inside the support polygon beyond the 1 mm WARN margin.
+            let margin = flip["cogMarginMm"].as_f64().unwrap();
+            assert!((1.0..10.0).contains(&margin), "cogMarginMm {flip}");
+            assert_eq!(flip["heaviestOperation"]["name"], "Mill outside profile");
         }
     }
 }
@@ -193,141 +210,4 @@ fn tiny_vise_workholding_refuses_facing() {
                     && finding["target"]["op"] == heaviest["id"]
             })
     );
-}
-
-/// Each setup sizes its jaws from its own vise; one setup's vise never
-/// reaches another (#45).
-#[test]
-fn each_setup_is_held_in_its_own_vise() {
-    const FLIP: &[u8] = include_bytes!("../../../cam/fixtures/coupons/flip.step");
-    let part = analyse_step(FLIP).unwrap();
-    let vise =
-        |width: f64| serde_json::from_value(json!({"jawWidth":width,"gripDepth":3.0})).unwrap();
-    let job = Job {
-        setups: ["top", "bottom"]
-            .map(|side| chipwise_cam::Setup {
-                id: side.into(),
-                side: side.into(),
-                vise: (side == "bottom").then(|| vise(20.0)),
-                ..chipwise_cam::Setup::default()
-            })
-            .into(),
-        ..Job::default()
-    };
-    let checked = plan(&part, job.clone()).unwrap();
-    let setups = checked.plan["setups"].as_array().unwrap();
-    let jaw_width = |setup: &serde_json::Value| {
-        let jaw = setup["fixtures"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|item| item["kind"] == "vise")
-            .expect("vise jaw");
-        let along = if setup["vise"]["axis"] == "Y" { 1 } else { 0 };
-        jaw["max"][along].as_f64().unwrap() - jaw["min"][along].as_f64().unwrap()
-    };
-    let [top, bottom] = setups.as_slice() else {
-        panic!("two setups: {}", checked.plan["setups"]);
-    };
-    assert_eq!(top["vise"]["jawWidth"], 150.0);
-    assert_eq!(top["vise"]["gripDepthSource"], "auto");
-    assert_eq!(bottom["vise"]["jawWidth"], 20.0);
-    assert_eq!(bottom["vise"]["gripDepth"], 3.0);
-    assert!((jaw_width(top) - 150.0).abs() < 1e-9);
-    assert!((jaw_width(bottom) - 20.0).abs() < 1e-9);
-
-    // A clamp in the top setup holds only that setup.
-    let mut clamped = job;
-    clamped.fixtures =
-        serde_json::from_value(json!({"items":[{"id":"toe","kind":"clamp","setup":"top",
-        "center":[0.0,15.0],"size":[20.0,20.0],"zMin":0.0,"zMax":15.0}]}))
-        .unwrap();
-    let checked = plan(&part, clamped).unwrap();
-    let holding = |index: usize| checked.plan["setups"][index]["workholding"]["value"].clone();
-    assert_eq!((holding(0), holding(1)), (json!("clamps"), json!("vise")));
-}
-
-/// A second side is held on what the first side left. Once the top is
-/// faced, the bottom setup rests on the faced surface, and its jaws and side
-/// limit stand on that surface, not on the far face of the blank (#119).
-#[test]
-fn a_second_side_is_held_on_the_stock_the_first_side_left() {
-    const FLIP: &[u8] = include_bytes!("../../../cam/fixtures/coupons/flip.step");
-    let coupon = coupon::Coupon::open(FLIP);
-    let facing = coupon.suggestion("top", "facing");
-    // The underside pocket, so that the bottom setup plans a path.
-    let pocket = "3c1275d1-1008-407e-ba03-abb216640731";
-    let sequence = || {
-        let mut rough = chipwise_cam::Operation {
-            id: pocket.into(),
-            setup: "bottom".into(),
-            kind: "roughing".into(),
-            targets: Some(serde_json::from_value(json!({"faces":[23]})).unwrap()),
-            ..chipwise_cam::Operation::default()
-        };
-        rough.overrides.insert("tool".into(), json!("em4"));
-        vec![coupon::suggested(&facing), rough]
-    };
-    let z = |value: &serde_json::Value| value.as_f64().unwrap_or_else(|| panic!("{value}"));
-    let jaws = |setup: &serde_json::Value| -> Vec<[f64; 2]> {
-        setup["fixtures"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|item| item["kind"] == "vise")
-            .map(|jaw| [z(&jaw["min"][2]), z(&jaw["max"][2])])
-            .collect()
-    };
-
-    // Before paths are planned nothing is known to be cut: both setups are
-    // shown held on the blank.
-    let outline = coupon.outline(sequence());
-    let [top, bottom] = outline.plan["setups"].as_array().unwrap().as_slice() else {
-        panic!("two setups: {}", outline.plan["setups"]);
-    };
-    for setup in [top, bottom] {
-        assert_eq!(setup["incoming_stock_source"], "blank");
-        assert_eq!(setup["incoming_stock"], setup["stock"]);
-    }
-    let blank = bottom["stock"].clone();
-    let blank_floor = z(&blank["min"][2]);
-    assert_eq!(jaws(bottom).len(), 2);
-    assert!(jaws(bottom).iter().all(|jaw| jaw[0] == blank_floor));
-
-    let planned = coupon.plan(sequence());
-    for id in [facing.as_str(), pocket] {
-        let result = coupon::outcome(&planned, id);
-        assert_eq!(result["status"], "planned", "{result}");
-    }
-    let [top, bottom] = planned.plan["setups"].as_array().unwrap().as_slice() else {
-        panic!("two setups: {}", planned.plan["setups"]);
-    };
-    assert_eq!(top["incoming_stock_source"], "blank");
-    assert_eq!(top["incoming_stock"], top["stock"]);
-    assert_eq!(bottom["incoming_stock_source"], "carried");
-    // Heights and clearance still read the blank.
-    assert_eq!(bottom["stock"], blank);
-
-    // Turned over, the faced top is the surface the part rests on. It is
-    // the part's own face, above the blank's by the stock that was faced off.
-    let seat = z(&bottom["incoming_stock"]["min"][2]);
-    let part_floor = z(&bottom["part_bounds"]["min"][2]);
-    assert!(part_floor - blank_floor > 0.5, "{part_floor} {blank_floor}");
-    assert!((seat - part_floor).abs() < 0.05, "{seat} {part_floor}");
-    let grip = z(&bottom["vise"]["gripDepth"]);
-    assert_eq!(jaws(bottom).len(), 2);
-    for [low, high] in jaws(bottom) {
-        assert_eq!(low, seat);
-        assert!((high - seat - grip).abs() < 1e-9, "{high} {seat} {grip}");
-    }
-    assert!(z(&bottom["vise_lowest_side_z"]["value"]) > seat + grip);
-    // Facing leaves the sides alone, so the jaws meet the full width.
-    assert_eq!(bottom["gripped_stock"], bottom["incoming_stock"]);
-
-    // A setup that plans no paths has nothing cut against its vise. It
-    // stays shown on the blank.
-    let top_only = coupon.plan(vec![coupon::suggested(&facing)]);
-    let bottom = &top_only.plan["setups"][1];
-    assert_eq!(bottom["incoming_stock_source"], "blank");
-    assert_eq!(bottom["incoming_stock"], blank);
 }

@@ -443,10 +443,8 @@ pub struct Setup {
     pub work_offset: String,
     pub origin: Origin,
     pub secondary_roughing: bool,
-    /// This setup's own vise, when it is held in one. Absent means the
-    /// default jaws sized to the setup's stock.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub vise: Option<crate::fixtures::Vise>,
+    pub generated: Option<GeneratedSetup>,
     /// The part's line that turns on the machine's table rotary. The work
     /// zero is placed on it; only its position along the line is chosen.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -500,6 +498,13 @@ impl RotaryLine {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum GeneratedSetup {
+    FlipPrimary,
+    Flip,
+}
+
 impl Default for Setup {
     fn default() -> Self {
         Self {
@@ -509,7 +514,7 @@ impl Default for Setup {
             work_offset: String::new(),
             origin: Origin::default(),
             secondary_roughing: false,
-            vise: None,
+            generated: None,
             rotary_axis: None,
         }
     }
@@ -811,12 +816,7 @@ impl Job {
             (workholding, "job")
         } else if let Some(fixture) = self.default_setup_fixture {
             (fixture.into(), "job")
-        } else if setup.is_some_and(|setup| setup.vise.is_some()) {
-            (Workholding::Vise, "setup")
-        } else if let Some(workholding) = self
-            .fixtures
-            .authored_workholding(setup.map(|setup| setup.id.as_str()))
-        {
+        } else if let Some(workholding) = self.fixtures.authored_workholding() {
             (workholding, "job")
         } else {
             (Workholding::default(), "auto")

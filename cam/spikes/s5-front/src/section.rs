@@ -57,14 +57,7 @@ pub struct Level {
     pub tool_radius: f64,
     pub stepover: f64,
     pub max_engagement_rad: f64,
-    /// Cut narrow straight strips with trochoidal loops.
-    #[serde(default = "on")]
-    pub trochoid: bool,
     pub section: Section,
-}
-
-fn on() -> bool {
-    true
 }
 
 impl Level {

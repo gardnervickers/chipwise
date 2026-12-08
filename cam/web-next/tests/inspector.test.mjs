@@ -269,6 +269,11 @@ test('Job setup exposes the planner’s operation ordering preference', () => {
   assert.match(preserve,/Machining preferences[\s\S]+User order/);
 });
 
+test('Job setup lets the operator disable automatic flips', () => {
+  const op = makeOp(1,'contour');
+  assert.match(setupPanel(jobState(op)),/data-bind="settings:prefs.autoFlip" checked/);
+  assert.match(setupPanel(jobState(op,{autoFlip:false})),/data-bind="settings:prefs.autoFlip"\s*>/);
+});
 
 test('a rotary draft preserves the other machine angle and can restore setup Z', () => {
   const op = makeOp(1,'contour');

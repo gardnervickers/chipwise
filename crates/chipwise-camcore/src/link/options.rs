@@ -1,9 +1,7 @@
 use std::sync::{
-    Arc, Mutex,
+    Arc,
     atomic::{AtomicBool, Ordering},
 };
-
-use super::PieceLinkReport;
 
 use chipwise_geom::{Point3, Unit3};
 use chipwise_toolpath::Clearance;
@@ -78,34 +76,6 @@ impl EntryProbe {
 }
 
 impl PartialEq for EntryProbe {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
-}
-
-/// Receives the per-piece lead choices of the last accepted plan, so a
-/// caller that links through [`Linker`](crate::pipeline::Linker) can still
-/// say which leads were shortened or replaced.
-#[derive(Clone, Debug, Default)]
-pub struct LeadLog(Arc<Mutex<Vec<PieceLinkReport>>>);
-
-impl LeadLog {
-    /// The choices of the last accepted plan, in execution order.
-    pub fn pieces(&self) -> Vec<PieceLinkReport> {
-        self.0
-            .lock()
-            .map(|pieces| pieces.clone())
-            .unwrap_or_default()
-    }
-
-    pub(super) fn record(&self, pieces: &[PieceLinkReport]) {
-        if let Ok(mut log) = self.0.lock() {
-            *log = pieces.to_vec();
-        }
-    }
-}
-
-impl PartialEq for LeadLog {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
@@ -284,9 +254,6 @@ pub struct LinkOptions {
     /// and increasing pass ID throughout the full operation.
     #[serde(skip)]
     pub entry_probe: Option<EntryProbe>,
-    /// Record the accepted lead choices here. It changes no decision.
-    #[serde(skip)]
-    pub lead_log: Option<LeadLog>,
     /// Piece scheduling preference. Default is AsGiven.
     pub ordering: OrderingMode,
     /// Permit reversal of eligible passes when either milling direction is allowed. Default is false.
@@ -373,18 +340,11 @@ pub struct LinkOptions {
     pub reposition_axis_change: f64,
     /// Clearance to uncut stock in mm. The default of 0.4 is twice the roughing planner pitch.
     pub stock_margin: f64,
-    /// Permit rapids within the original stock bound when the stock is proved clear.
-    /// Also use rapid for certified air portions of axial approaches and retracts.
-    /// Try shallow inclined entries where a local stock sweep finds clearance.
-    /// Default is false.
+    /// Permit lateral rapids within the original stock bound when the stock
+    /// is proved clear, and search the stock sweep for the height where an
+    /// axial move changes between rapid and feed. Default is false: axial
+    /// moves take that height from the live stock under the tool.
     pub allow_rapids_inside_stock_bound: bool,
-    /// Two-stage axial moves: rapid the part of an approach or withdrawal
-    /// that the stock sweep proves clear and feed only near the stock, and
-    /// start entries from that local height. Unlike
-    /// `allow_rapids_inside_stock_bound`, lateral moves keep the stock-bound
-    /// policy. Default is false.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub two_stage_axial_moves: bool,
     /// Use rapid for certified air moves and consider an air transfer for
     /// long retraces between previously cut flat-tool stations.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -410,7 +370,6 @@ impl Default for LinkOptions {
             finish_wall_stock: false,
             local_stock_clearance: false,
             entry_probe: None,
-            lead_log: None,
             ordering: OrderingMode::AsGiven,
             allow_reverse: false,
             winding_balance: None,
@@ -448,7 +407,6 @@ impl Default for LinkOptions {
             reposition_axis_change: 10.0_f64.to_radians(),
             stock_margin: 0.4,
             allow_rapids_inside_stock_bound: false,
-            two_stage_axial_moves: false,
             rapid_air_links: false,
             chip_clearance: false,
             join_contact_transitions: false,
@@ -457,12 +415,6 @@ impl Default for LinkOptions {
 }
 
 impl LinkOptions {
-    /// Axial approaches and withdrawals rapid down to, and from, a height the
-    /// stock sweep proves clear.
-    pub(super) fn rapid_axial_breakpoints(&self) -> bool {
-        self.allow_rapids_inside_stock_bound || self.two_stage_axial_moves
-    }
-
     pub(super) fn valid(&self) -> bool {
         let positive = |v: f64| v.is_finite() && v > 0.0;
         let nonnegative = |v: f64| v.is_finite() && v >= 0.0;
