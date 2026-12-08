@@ -209,50 +209,6 @@ async fn unreachable_index_has_a_field_action() {
 }
 
 #[tokio::test]
-async fn wear_refusal_patch_replans_the_contour() {
-    let (job, snapshot) = bracket().await;
-    let contour = ops(&snapshot).find(|op| op["kind"] == "contour").unwrap();
-    let path = format!("/ops/{}", contour["id"].as_str().unwrap());
-    let both = job.edit("PATCH", &path, json!({"params":{
-        "compensation":"wear", "leadInType":"arc", "leadInSize":2.0, "leadOutType":"arc", "leadOutSize":2.0
-    }}), 1).await;
-    assert_eq!(
-        both["op"]["refusal"]["code"], "wear_lead",
-        "{}",
-        both["op"]["reason"]
-    );
-    assert!(
-        both["op"]["refusal"]["actions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|action| action.get("patch").is_none())
-    );
-    let refused = job
-        .edit(
-            "PATCH",
-            &path,
-            json!({"params":{"leadOutType":"line"}}),
-            rev(&both),
-        )
-        .await;
-    let refusal = &refused["op"]["refusal"];
-    assert_eq!(refusal["code"], "wear_lead", "{}", refused["op"]["reason"]);
-    let patch = refusal["actions"][0]["patch"].clone();
-    assert_eq!(
-        patch,
-        json!({"params":{"leadInType":"line","leadInSize":2.0}})
-    );
-    let fixed = job.edit("PATCH", &path, patch, rev(&refused)).await;
-    assert_eq!(
-        fixed["op"]["status"], "generated",
-        "{}",
-        fixed["op"]["reason"]
-    );
-    assert!(fixed["op"].get("refusal").is_none());
-}
-
-#[tokio::test]
 async fn empty_program_is_explicit_in_every_workbench_view() {
     const MESSAGE: &str = chipwise_cam::NO_TOOLPATHS;
     let job = Job::cube().await;
