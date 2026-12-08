@@ -309,3 +309,22 @@ async fn coupon_untargeted_parallel_finish_asks_for_a_pick() {
         planned["readiness"]
     );
 }
+
+// A floor finish with a cutter too large for the pocket leaves a thin floor
+// skin beside the walls. The wall finish starts its lead above that skin and
+// cuts it on the way round; it is not refused for want of an entry (#148).
+#[tokio::test]
+async fn coupon_pocket_wall_finish_enters_over_the_floor_skin_a_larger_cutter_left() {
+    let draft = draft_running("pocket.step", POCKET, |op| {
+        op["kind"] != targets::OUTSIDE_PROFILE
+    })
+    .await;
+    let app = router_for(App::open_with_registry(None, None).unwrap());
+    let (job, snapshot) = upload(&app, "pocket.step", POCKET, Some(&draft)).await;
+    let planned = settled(&app, &job, snapshot["rev"].as_u64().unwrap()).await;
+    let wall = ops(&planned)
+        .find(|op| op["name"].as_str().unwrap().contains("pocket wall"))
+        .expect("the pocket's wall toolpath");
+    assert_eq!(wall["status"], "generated", "{wall}");
+    assert_eq!(wall["enabled"], true, "{wall}");
+}

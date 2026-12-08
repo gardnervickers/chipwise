@@ -262,6 +262,7 @@ fn wall(probe: &Probe<'_>) -> Observation {
             spring_pass: false,
             direction: Direction::Climb,
             lead_radius_mm: 0.35,
+            floor_skin_mm: 0.0,
         },
     );
     probe.plan(&pattern, FLAT, pattern.link_options(), |op| {

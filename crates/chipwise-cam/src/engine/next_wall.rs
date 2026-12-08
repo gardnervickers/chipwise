@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use chipwise_camcore::{
-    link::{LeadStyle, StockLinking},
+    link::{LeadShape, LeadStyle, StockLinking},
     pipeline::{
         CollisionResponse, MoveFeeds, OpInput, PlanError, PlanErrorKind, Projection, Stage,
     },
@@ -226,6 +226,9 @@ impl NextPlanner for Planner {
             spring_pass,
             direction,
             lead_radius_mm: (cutter_radius * 0.5).clamp(0.25, 2.0),
+            // Roughing leaves the job's floor allowance, and a floor finish
+            // with a larger cutter cannot reach it beside the wall.
+            floor_skin_mm: (input.job.prefs.finish_allowance.values().1 - floor_clearance).max(0.0),
         };
         let leads = Leads::of(operation, options.lead_radius_mm).map_err(error)?;
         let (Some(lead_in), Some(lead_out)) = (leads.lead_in, leads.lead_out) else {
@@ -238,8 +241,32 @@ impl NextPlanner for Planner {
         let mut links = pattern.link_options();
         // The user's lead comes first; the pattern's tangent line stays as
         // the fallback for a slot too narrow to turn an arc in.
-        links.lead_in[0] = LeadStyle::Shape(lead_in);
-        links.lead_out[0] = LeadStyle::Shape(lead_out);
+        // Where floor stock stands under the lead, the same lead with a
+        // vertical arc starts above it and cuts down to depth off the wall.
+        let rise = options.lead_radius_mm.max(2.0 * options.floor_skin_mm);
+        for (styles, lead) in [
+            (&mut links.lead_in, lead_in),
+            (&mut links.lead_out, lead_out),
+        ] {
+            let line = styles[1];
+            *styles = vec![LeadStyle::Shape(lead)];
+            if lead.vertical_radius == 0.0 {
+                styles.push(LeadStyle::Shape(LeadShape {
+                    vertical_radius: rise,
+                    ..lead
+                }));
+            }
+            styles.extend([
+                line,
+                LeadStyle::Shape(LeadShape {
+                    radius: 0.0,
+                    sweep: 0.0,
+                    line_length: options.lead_radius_mm,
+                    perpendicular: false,
+                    vertical_radius: rise,
+                }),
+            ]);
+        }
         if let Some(clearance) = operation.overrides.get(CLEARANCE.key()) {
             let z = CLEARANCE
                 .decode(Some(clearance))

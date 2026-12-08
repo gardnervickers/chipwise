@@ -49,6 +49,9 @@ pub struct WallOptions {
     pub direction: Direction,
     /// Nominal radius of the checked tangent leads.
     pub lead_radius_mm: f64,
+    /// Thickest floor stock allowed under the cutter. A floor finish with a
+    /// larger cutter leaves such a skin beside the wall; the pass cuts it.
+    pub floor_skin_mm: f64,
 }
 
 /// Planned passes for one wall band, before fixture trim.
@@ -150,9 +153,10 @@ impl WallFinish {
             stock_linking: StockLinking::Incoming,
             local_stock_clearance: true,
             finish_stock: Some(FinishStockLimits {
-                // Only the operation tolerance is available for axial stock.
-                max_depth_mm: 0.0,
-                skin_mm: 0.0,
+                // Beyond the floor skin, only the operation tolerance is
+                // available for axial stock.
+                max_depth_mm: self.options.floor_skin_mm,
+                skin_mm: self.options.floor_skin_mm,
                 max_width_mm: self.options.max_radial_stock_mm,
             }),
             finish_wall_stock: true,
@@ -209,6 +213,7 @@ impl WallFinish {
                 .is_some_and(|value| !value.is_finite() || value <= 0.0)
             || ![
                 options.radial_allowance_mm,
+                options.floor_skin_mm,
                 options.floor_clearance_mm,
                 self.mesh_reserve_mm,
             ]
@@ -493,6 +498,7 @@ mod tests {
             spring_pass: true,
             direction: Direction::Climb,
             lead_radius_mm: 0.8,
+            floor_skin_mm: 0.0,
         };
         change(&mut options);
         WallFinish::new(
