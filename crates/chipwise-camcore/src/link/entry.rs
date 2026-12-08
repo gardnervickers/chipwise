@@ -667,8 +667,16 @@ pub(super) fn candidates(
             if let Some(frame) = frame {
                 // A section can contain multiple air/stock intervals. Test
                 // actual swept access at each deterministic extension.
+                let tolerance = checks.env.tolerance.share(ToleranceStage::Contact);
                 for fraction in [0.125, 0.25, 0.5, 1.0] {
                     let outer = target.tip - frame.tangent.get() * (fraction * max_distance);
+                    // A closed pass comes back to its start along this
+                    // line. Where it rides up there, as over a holding tab,
+                    // a run-in at the start's depth would cut what the pass
+                    // leaves standing.
+                    if pass_rides_over(pass, target, outer, cutter_radius, tolerance) {
+                        continue;
+                    }
                     if let Some(motion) =
                         Motion::line(outer, target.tip, target.axis, MoveKind::Ramp)
                     {
@@ -821,6 +829,54 @@ fn fixture_ramp(route: &[Curve3], run: f64, rise: f64, legs: u32, axis: Unit3) -
     })
 }
 
+/// Whether a fixed-axis pass rides higher than its start anywhere a cutter
+/// of `radius` reaches on a level move from `outer` to the start. Where the
+/// start pose itself reaches is the pass's own cut and does not count.
+fn pass_rides_over(
+    pass: &ResolvedPass,
+    target: ToolPose,
+    outer: Point3,
+    radius: f64,
+    tolerance: f64,
+) -> bool {
+    if pass
+        .samples
+        .iter()
+        .any(|sample| target.axis.angle_to(&sample.axis) > ANGULAR_EPS)
+    {
+        return false;
+    }
+    let u = target.axis.get();
+    let climb = |point: Point3| (point - target.tip).dot(u);
+    let level = |point: Point3| point - u * climb(point);
+    let (from, to) = (level(outer), target.tip);
+    let run = to - from;
+    let length_squared = run.length_squared();
+    if length_squared <= CURVE_EPS * CURVE_EPS {
+        return false;
+    }
+    let off_run = |point: Point3| {
+        let along = ((point - from).dot(run) / length_squared).clamp(0.0, 1.0);
+        (from + run * along).distance(point)
+    };
+    pass.samples.windows(2).any(|pair| {
+        let (a, b) = (pair[0].tip, pair[1].tip);
+        if climb(a) <= tolerance && climb(b) <= tolerance {
+            return false;
+        }
+        // Sampled an eighth of the cutter radius apart, so a climb is seen
+        // within that distance of where it starts.
+        let steps = (level(a).distance(level(b)) / (radius / 8.0)).ceil().clamp(1.0, 256.0);
+        (0..=steps as u32).any(|step| {
+            let point = a.lerp(b, f64::from(step) / steps);
+            let flat = level(point);
+            climb(point) > tolerance
+                && flat.distance(target.tip) >= radius
+                && off_run(flat) < radius
+        })
+    })
+}
+
 /// The pass's first straight run as (distance along the tangent, height
 /// above the start along the tool axis) at each of its samples.
 fn straight_profile(pass: &ResolvedPass, frame: EndFrame, tolerance: f64) -> Vec<(f64, f64)> {
@@ -969,6 +1025,56 @@ mod tests {
     use crate::pattern::PassInfo;
 
     use super::*;
+
+    #[test]
+    fn a_run_in_under_a_tab_at_the_end_of_a_loop_is_seen() {
+        // A loop that leaves along +X and comes back to its start along
+        // the same line, over a tab between 0.8 and 2 mm before the start.
+        let axis = Unit3::Z;
+        let at = |x: f64, y: f64, z: f64| PoseSample {
+            tip: Point3::new(x, y, z),
+            axis,
+            kind: MoveKind::Cut,
+            feed: Feed::PerMinute(100.0),
+            tag: Default::default(),
+            contact: None,
+        };
+        let loop_of = |tab: f64| ResolvedPass {
+            info: PassInfo::cut(0, 0.0),
+            samples: vec![
+                at(0.0, 0.0, 0.0),
+                at(3.0, 0.0, 0.0),
+                at(3.0, 3.0, 0.0),
+                at(-3.0, 3.0, 0.0),
+                at(-3.0, 0.0, 0.0),
+                at(-2.0, 0.0, tab),
+                at(-1.2, 0.0, tab),
+                at(-0.8, 0.0, 0.0),
+                at(0.0, 0.0, 0.0),
+            ],
+            curves: Vec::new(),
+            guide_parameters: None,
+            axis_decisions: Vec::new(),
+            off_contact: Vec::new(),
+            split_before: None,
+            split_after: None,
+        };
+        let target = ToolPose {
+            tip: Point3::ZERO,
+            axis,
+        };
+        let rides_over = |pass: &ResolvedPass, back: f64| {
+            pass_rides_over(pass, target, Point3::new(-back, 0.0, 0.0), 0.4, 1e-6)
+        };
+        let tabbed = loop_of(0.4);
+        // The cutter on a 0.5 mm run-in reaches back to 0.9 mm, onto the tab.
+        assert!(rides_over(&tabbed, 0.5));
+        assert!(rides_over(&tabbed, 4.0));
+        // A 0.2 mm run-in stops short of it.
+        assert!(!rides_over(&tabbed, 0.2));
+        // Without the tab nothing stands in the way.
+        assert!(!rides_over(&loop_of(0.0), 4.0));
+    }
 
     #[test]
     fn floor_ramp_follows_a_checked_circle_at_bounded_descent() {
