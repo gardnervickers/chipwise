@@ -10,7 +10,10 @@ mod common;
 #[path = "support/proof.rs"]
 mod proof;
 
-use common::{Job, StatusCode, Value, request, response_bytes, rev};
+use common::{
+    Job, StatusCode, Value, assert_program_never_dwells_or_feeds_nowhere, request, response_bytes,
+    rev,
+};
 use proof::rows;
 
 /// Plan the sample's default job once and run the checks every sample shares
@@ -25,7 +28,7 @@ async fn check_sample(name: &'static str) -> Value {
         let url = file["url"].as_str().unwrap();
         let bytes = response_bytes(request("GET", url, "", "", None).await, StatusCode::OK).await;
         let program = String::from_utf8(bytes).unwrap();
-        assert!(program.contains("(OP 1:"), "{name} {}", file["name"]);
+        assert_program_never_dwells_or_feeds_nowhere(file["name"].as_str().unwrap(), &program);
     }
     proof.snapshot
 }
