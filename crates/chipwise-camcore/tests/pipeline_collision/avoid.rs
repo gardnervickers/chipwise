@@ -116,9 +116,12 @@ fn both_linkers_retract_over_a_volume_that_blocks_the_cutting_chord() {
                     found_crossing = true;
                     assert!(!motion.kind.is_cutting());
                 }
-                for index in 0..=100 {
+                // Sample every 0.05 mm, a twelfth of the zone with its
+                // clearance, and no more than 100 steps on a long move.
+                let steps = ((motion.curve.length() / 0.05).ceil() as u32).clamp(1, 100);
+                for index in 0..=steps {
                     let pose = ToolPose {
-                        tip: motion.curve.point_at(f64::from(index) / 100.0),
+                        tip: motion.curve.point_at(f64::from(index) / f64::from(steps)),
                         axis,
                     };
                     let report = clearance(&oracle, &coupon.assembly, pose, 1e-5).unwrap();
