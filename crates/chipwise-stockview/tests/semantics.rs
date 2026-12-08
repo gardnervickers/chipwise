@@ -459,7 +459,7 @@ fn deterministic_queries_and_invalid_or_empty_inputs() {
             measure::cylinder_section(&stock, &chart, Some([1.0, 10.0]), 0.3).unwrap();
         let grid = Grid2::from_pitch(rect(q(0.0, 0.0), q(26.0, 16.0)), 0.5).unwrap();
         let heights = stock.heightfield(&xy(0.0), grid).unwrap();
-        let rest = stock.rest_regions(&part, 0.05).unwrap();
+        let rest = measure::rest_regions(&stock, &part, 0.05).unwrap();
         let pose = Pose {
             tip: p(8.0, 4.0, 4.0),
             axis: Unit3::Z,

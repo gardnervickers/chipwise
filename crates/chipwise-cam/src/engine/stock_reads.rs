@@ -255,10 +255,6 @@ impl StockView for Recorder<'_> {
             .material_intervals_on(chart, depth, fixed, limits, pitch)
     }
 
-    fn rest_regions(&self, part: &TriMesh, tolerance: f64) -> Answer<Vec<RestRegion>> {
-        self.opaque().rest_regions(part, tolerance)
-    }
-
     fn rest_regions_in(
         &self,
         part: &TriMesh,

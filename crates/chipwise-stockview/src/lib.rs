@@ -176,8 +176,6 @@ pub trait StockView: Send + Sync {
         section::material_intervals(self, chart, depth, fixed, limits, pitch)
     }
 
-    fn rest_regions(&self, part: &TriMesh, tolerance: f64) -> Result<Vec<RestRegion>>;
-
     /// Identify excess stock within a part-frame box using the stock's native
     /// sampling pitch. Components can be split at the queried box's boundary.
     fn rest_regions_in(
@@ -185,18 +183,8 @@ pub trait StockView: Send + Sync {
         part: &TriMesh,
         tolerance: f64,
         bounds: Aabb3,
-    ) -> Result<Vec<RestRegion>> {
-        if bounds.is_empty() {
-            return Ok(Vec::new());
-        }
-        // An external implementation can conservatively return intersecting
-        // components if it cannot restrict the underlying classification.
-        Ok(self
-            .rest_regions(part, tolerance)?
-            .into_iter()
-            .filter(|region| bounds.intersects(&region.bounds))
-            .collect())
-    }
+    ) -> Result<Vec<RestRegion>>;
+
     fn engagement(
         &self,
         cutter: &Profile,
@@ -781,10 +769,6 @@ impl<M: StockModel> StockView for M {
         pitch: f64,
     ) -> Result<Arc<Bitmap>> {
         section::chart_bitmap(self, chart, depth, domain, pitch)
-    }
-
-    fn rest_regions(&self, part: &TriMesh, tolerance: f64) -> Result<Vec<RestRegion>> {
-        rest::regions(self, part, tolerance)
     }
 
     fn rest_regions_in(

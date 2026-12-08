@@ -5,11 +5,11 @@
 use std::sync::Arc;
 
 use chipwise_cutter::Profile;
-use chipwise_geom::Aabb2;
+use chipwise_geom::{Aabb2, TriMesh};
 
 use crate::{
-    Bitmap, CylinderChart, CylinderSection, DropField, Grid2, PlaneFrame, Result, StockModel,
-    section, views,
+    Bitmap, CylinderChart, CylinderSection, DropField, Grid2, PlaneFrame, RestRegion, Result,
+    StockModel, rest, section, views,
 };
 
 /// How far a cutter can drop onto the stock at each cell of a plane grid.
@@ -51,4 +51,14 @@ pub fn cylinder_section_raster(
     pitch: f64,
 ) -> Result<Arc<Bitmap>> {
     section::cylinder_bitmap(model, chart, axial_domain, pitch)
+}
+
+/// Excess stock over the whole part. Planners ask for it inside a box, with
+/// [StockView::rest_regions_in](crate::StockView::rest_regions_in).
+pub fn rest_regions(
+    model: &impl StockModel,
+    part: &TriMesh,
+    tolerance: f64,
+) -> Result<Vec<RestRegion>> {
+    rest::regions(model, part, tolerance)
 }

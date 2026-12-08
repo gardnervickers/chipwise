@@ -331,7 +331,7 @@ fn rest_islands_are_connected_and_disappear_after_finishing() {
     let stock = commit(&stock, &block(2.0, -0.5, 4.0, 9.0), &tool);
     let stock = commit(&stock, &block(8.5, -0.5, 4.0, 9.0), &tool);
     let stock = commit(&stock, &block(-0.5, 2.5, 2.5, 6.0), &tool);
-    let regions = stock.rest_regions(&part, 0.01).unwrap();
+    let regions = measure::rest_regions(&stock, &part, 0.01).unwrap();
     assert_eq!(regions.len(), 2);
     check(regions[0].volume_mm3, 1.5 * 2.0 * 0.5, 0.25);
     check(regions[1].volume_mm3, 1.5 * 8.0 * 0.5, 0.5);
@@ -343,7 +343,11 @@ fn rest_islands_are_connected_and_disappear_after_finishing() {
         assert_eq!(region.faces, vec![FaceId(1)]);
     }
     let finished = commit(&stock, &block(-0.5, -0.5, 13.0, 9.0), &tool);
-    assert!(finished.rest_regions(&part, 0.01).unwrap().is_empty());
+    assert!(
+        measure::rest_regions(&finished, &part, 0.01)
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[test]
@@ -379,7 +383,7 @@ fn local_mold_staircase_is_attributed_to_its_sloped_face() {
             &tools,
         );
     }
-    let regions = stock.rest_regions(&part, 0.015).unwrap();
+    let regions = measure::rest_regions(&stock, &part, 0.015).unwrap();
     assert!(!regions.is_empty());
     assert!(regions.iter().map(|r| r.volume_mm3).sum::<f64>() > 1.0);
     for region in regions {
