@@ -494,7 +494,9 @@ impl State {
                         continue;
                     }
                     if checks.station_air(access.start, margin)?
-                        && checks.path(&access.moves, true, 0.0)?
+                        && checks.entering(at(&pass.samples[0]), || {
+                            checks.path(&access.moves, true, 0.0)
+                        })?
                         && let Some(connection) =
                             self.access(checks, surface, &access, tag, None)?
                     {
@@ -507,7 +509,9 @@ impl State {
             for access in entry::fixture_ramps(checks, pass) {
                 stats::link_candidate();
                 if checks.station_air(access.start, checks.options.stock_margin)?
-                    && checks.path(&access.moves, true, 0.0)?
+                    && checks.entering(at(&pass.samples[0]), || {
+                        checks.path(&access.moves, true, 0.0)
+                    })?
                     && let Some(connection) = self.access(checks, surface, &access, tag, None)?
                 {
                     return Ok(Some(connection));

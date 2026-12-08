@@ -196,7 +196,7 @@ impl RunGrid {
         part: &PartMesh,
         canceled: &AtomicBool,
     ) -> Result<Vec<Region>, String> {
-        let grid = sim.grid;
+        let grid = sim.grid();
         let nx = grid.dims[0];
         let mut regions = Vec::new();
         self.visit_components(
@@ -209,8 +209,7 @@ impl RunGrid {
                     && sim.removal.is_some()
                     && let Material::Removed { source, .. } = sim.material(point, indices)
                 {
-                    distance =
-                        distance.min(sim.authorized_distance(&sim.sweeps[source as usize], point));
+                    distance = distance.min(sim.authorized_distance(sim.removal(source), point));
                 }
                 distance as f32
             },
@@ -221,7 +220,7 @@ impl RunGrid {
                     kind,
                     component,
                     members.iter().flat_map(|&id| self.runs[id].indices(nx)),
-                    sim.moves.last().map_or(0.0, RecordedMove::end_time),
+                    sim.end_time(),
                     canceled,
                 )?);
                 Ok(())
@@ -409,7 +408,7 @@ impl Simulation {
         let Classes::Runs(source) = &self.classes else {
             return Ok(None);
         };
-        let grid = self.grid;
+        let grid = self.grid();
         let nx = grid.dims[0];
         let started = std::time::Instant::now();
         let (runs, _) = RunGrid::build(grid, canceled, |row, writer, _| {
@@ -458,7 +457,7 @@ impl Simulation {
         tolerance: f64,
         canceled: &AtomicBool,
     ) -> Result<(), String> {
-        let grid = self.grid;
+        let grid = self.grid();
         let [nx, ny, _] = grid.dims;
         let started = std::time::Instant::now();
         let (runs, samples) = RunGrid::build(grid, canceled, |row, writer, samples| {
@@ -496,7 +495,7 @@ impl Simulation {
         canceled: &AtomicBool,
     ) -> Result<LeftoverReview, String> {
         let maximum = std::sync::atomic::AtomicU64::new(0);
-        let grid = self.grid;
+        let grid = self.grid();
         let ny = grid.dims[1];
         let Classes::Runs(source) = &self.classes else {
             return Ok(LeftoverReview::default());

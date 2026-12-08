@@ -379,14 +379,7 @@ fn sweep_continuation(
         ..
     } = totals;
     let collisions: Vec<_> = collisions.into_values().collect();
-    let stock = Simulation {
-        summary: Summary {
-            remaining_mm3,
-            collisions: collisions.len(),
-            ..Summary::default()
-        },
-        collisions: Vec::new(),
-        regions: Vec::new(),
+    let stock = SweptStock {
         grid,
         rays,
         sweeps: ReplayVec::append(
@@ -397,13 +390,7 @@ fn sweep_continuation(
             }),
         ),
         moves: ReplayVec::append(previous_moves, moves.iter().map(recorded)),
-        classes: Classes::Unclassified,
-        part_columns: Vec::new(),
-        final_deviation: Samples::default(),
-        surface_gouges: Vec::new(),
-        part: None,
-        finish_tolerance: settings.finish_tolerance,
-        removal: None,
+        remaining_mm3,
     };
     let geometry = if moves.is_empty() {
         prior_geometry
@@ -536,7 +523,7 @@ fn recorded(movement: &PoseMove) -> RecordedMove {
 
 /// Native rays plus removal history. This stock has no part deviation labels.
 pub struct PlanningStock {
-    stock: Simulation,
+    stock: SweptStock,
     geometry: Option<Arc<MotionBlock>>,
     box_blank: bool,
     uncut_box: bool,
@@ -690,7 +677,7 @@ impl PlanningStock {
     pub fn remaining_mm3(&self) -> f64 {
         self.sparse_remaining
             .as_ref()
-            .map_or(self.stock.summary.remaining_mm3, |summary| {
+            .map_or(self.stock.remaining_mm3, |summary| {
                 summary.volume(&self.stock)
             })
     }

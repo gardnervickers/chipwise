@@ -146,12 +146,27 @@ impl Job {
     }
 
     pub(crate) async fn upload_step(name: &str, step: &[u8]) -> Self {
+        Self::upload(name, step, true).await
+    }
+
+    /// A part opened as the workbench opens it: an empty job.
+    pub(crate) async fn upload_empty(name: &str, step: &[u8]) -> Self {
+        Self::upload(name, step, false).await
+    }
+
+    async fn upload(name: &str, step: &[u8], auto_toolpaths: bool) -> Self {
         let permit = ACTIVE_JOBS.acquire().await.unwrap();
         let mut data = format!(
             "--step-boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\nContent-Type: application/step\r\n\r\n"
         )
         .into_bytes();
         data.extend_from_slice(step);
+        // Most tests start from the suggested setups and toolpaths.
+        if auto_toolpaths {
+            data.extend_from_slice(
+                b"\r\n--step-boundary\r\nContent-Disposition: form-data; name=\"autoToolpaths\"\r\n\r\ntrue",
+            );
+        }
         data.extend_from_slice(b"\r\n--step-boundary--\r\n");
         let response = request(
             "POST",

@@ -919,8 +919,28 @@ pub fn resolve_for(
     overrides: &Map<String, Value>,
     setup: &Value,
 ) -> Result<Option<Resolved>, String> {
-    let Some(heights) = Heights::from_overrides(overrides)? else {
-        return Ok(None);
+    let own = Heights::from_overrides(overrides)?;
+    // The setup's clearance and retract fill the slots the operation leaves
+    // automatic.
+    let defaults = setup
+        .get("heights")
+        .filter(|value| !value.is_null() && super::spec(kind).is_some())
+        .map(Heights::parse)
+        .transpose()?;
+    let heights = match (own, defaults) {
+        (None, None) => return Ok(None),
+        (own, defaults) => {
+            let mut heights = own.unwrap_or_default();
+            if let Some(defaults) = defaults {
+                if heights.get(Slot::Clearance).is_none() {
+                    heights.clearance = defaults.clearance;
+                }
+                if heights.get(Slot::Retract).is_none() {
+                    heights.retract = defaults.retract;
+                }
+            }
+            heights
+        }
     };
     if heights.is_empty() {
         return Ok(None);

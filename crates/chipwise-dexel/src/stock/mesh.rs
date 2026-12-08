@@ -27,7 +27,7 @@ pub(super) fn contour_bounded(
     contour_with(grid, |index| classes[index], canceled, max_triangles)
 }
 
-pub(super) fn contour_with(
+pub(crate) fn contour_with(
     grid: Grid,
     class_at: impl Fn(usize) -> u8,
     canceled: &AtomicBool,
