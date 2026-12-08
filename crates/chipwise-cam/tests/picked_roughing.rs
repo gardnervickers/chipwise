@@ -510,3 +510,54 @@ fn generated_floor_rest_is_roughed_inside_the_pocket() {
     // The finish it prepares then plans.
     assert_eq!(outcome(&planned, &floor)["status"], "planned");
 }
+
+/// The default job: the outline's suggestions, planned.
+fn default_job(coupon: &Coupon) -> Planned {
+    chipwise_cam::Planner::default()
+        .plan_preview_with_registry(
+            &coupon.part,
+            chipwise_cam::Job::default(),
+            wavefront::registry(),
+        )
+        .unwrap()
+}
+
+// Whole-part roughing leaves slivers along the profile coupon's shoulder:
+// about 5 mm² in all, narrower than any smaller cutter can clear. The
+// default job does not propose a rest rough the planner would only switch
+// off; the slivers stay reported as stock left for the user to pick. The
+// pocket coupon's floor, which a smaller cutter can reach, keeps its rest.
+#[test]
+fn default_job_proposes_rest_roughing_only_where_a_cutter_fits() {
+    let profile = default_job(&Coupon::open(PROFILE));
+    let ops = &profile.job.operations;
+    assert!(
+        !ops.iter().any(|op| op.id.starts_with("top-roughing-rest-")),
+        "{:?}",
+        ops.iter().map(|op| &op.name).collect::<Vec<_>>()
+    );
+    assert!(ops.iter().all(|op| op.enabled), "{ops:?}");
+    assert!(
+        profile
+            .operation_outcomes
+            .iter()
+            .all(|outcome| !outcome["id"].as_str().unwrap().contains("-roughing-rest-"))
+    );
+    let bulk = profile
+        .operation_outcomes
+        .iter()
+        .find(|outcome| outcome["kind"] == "roughing")
+        .expect("whole-part roughing");
+    assert_eq!(bulk["status"], "planned", "{}", **bulk);
+    assert!(!bulk.adaptive_gaps().is_empty(), "stock left is reported");
+
+    let pocket = default_job(&Coupon::open(POCKET));
+    let rest = pocket
+        .job
+        .operations
+        .iter()
+        .find(|op| op.id.starts_with("top-roughing-rest-"))
+        .expect("pocket floor rest is proposed");
+    assert!(rest.enabled, "{rest:?}");
+    assert_eq!(outcome(&pocket, &rest.id)["status"], "planned");
+}

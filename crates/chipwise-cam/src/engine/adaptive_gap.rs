@@ -23,6 +23,17 @@ pub enum AdaptiveGapReason {
 }
 
 impl AdaptiveGapReason {
+    /// The region is too small or too tight for this cutter, rather than
+    /// refused by an engagement, entry or linking limit.
+    pub fn cutter_does_not_fit(self) -> bool {
+        matches!(
+            self,
+            Self::OutsideToolReach
+                | Self::NarrowerThanMinimumClearingWidth
+                | Self::CentreClearanceMargin
+        )
+    }
+
     fn explanation(self) -> &'static str {
         match self {
             Self::EngagementLimitedSlot => "slot too narrow for the engagement setting",

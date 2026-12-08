@@ -909,6 +909,8 @@ fn plan_with_assemblies(
     let mut programs = Vec::with_capacity(job.setups.len());
     let mut cutting_operations = HashSet::new();
     let mut operation_outcomes: Vec<OperationOutcome> = Vec::with_capacity(job.operations.len());
+    // Suggested rest roughs whose cutter fits none of the leftover stock.
+    let mut withdrawn = HashSet::new();
     let mut blocking_reasons = Vec::new();
     let mut blockers = Vec::new();
     let mut unavailable = Vec::new();
@@ -1221,6 +1223,11 @@ fn plan_with_assemblies(
                 && !generated_cut
                 && target["flip_preparation_z"].is_null();
             let operation = &job.operations[operation_index];
+            // A floor rest the outline proposed, rather than one the user added.
+            let suggested_rest = suggested
+                && operation
+                    .id
+                    .starts_with(&format!("{}-roughing-rest-", operation.setup));
             let selection_issues = finish_selection::issues(&operation.kind, Some(part), |key| {
                 operation.overrides.get(key)
             });
@@ -1333,6 +1340,7 @@ fn plan_with_assemblies(
             let mut planning = None;
             let mut adaptive_gaps = Vec::new();
             let mut no_material = false;
+            let mut unreachable_rest = false;
             let mut lengthened_operation = None;
             let planned = match registry.planner_for(operation) {
                 _ if let (true, Some((kind, reason))) = (operation.enabled, &flip_blocker) => {
@@ -1568,6 +1576,13 @@ fn plan_with_assemblies(
                             outcome["reason"] = json!(error.to_string());
                             outcome["diagnostic"] = error.diagnostic(setup);
                             if let engine::NextPlanError::NoAdaptiveCuts { gaps, .. } = error {
+                                // Leftovers the rest cutter cannot fit into
+                                // are not a reason to propose a rest rough:
+                                // they stay visible as stock left, and the
+                                // user can add a toolpath for them.
+                                unreachable_rest = suggested_rest
+                                    && !gaps.is_empty()
+                                    && gaps.iter().all(|gap| gap.reason.cutter_does_not_fit());
                                 adaptive_gaps = gaps;
                             }
                             if let Some(text) = &shortfall
@@ -1608,6 +1623,9 @@ fn plan_with_assemblies(
                 operation.enabled = false;
                 target["enabled"] = json!(false);
                 outcome["status"] = json!("disabled");
+            }
+            if unreachable_rest {
+                withdrawn.insert(id.clone());
             }
             if operation.orientation.is_some() && index.is_some() {
                 let frame = operation_setup.as_ref().unwrap_or(setup);
@@ -1763,6 +1781,13 @@ fn plan_with_assemblies(
             });
         }
         setup["incoming_stock"] = json!(entry_stock);
+        if let Some(targets) = setup_operations.as_array_mut() {
+            targets.retain(|target| {
+                target["id"]
+                    .as_str()
+                    .is_none_or(|id| !withdrawn.contains(id))
+            });
+        }
         setup["operations"] = setup_operations;
         predecessor_setup = Some(setup);
         programs.push(SetupProgram {
@@ -1808,6 +1833,13 @@ fn plan_with_assemblies(
             });
         }
     }
+    // A withdrawn suggestion leaves the job: it was never the user's.
+    job.operations.retain(|op| !withdrawn.contains(&op.id));
+    operation_outcomes.retain(|outcome| {
+        outcome["id"]
+            .as_str()
+            .is_none_or(|id| !withdrawn.contains(id))
+    });
     let final_stock = matches!(
         scope,
         PlanScope::Paths {
