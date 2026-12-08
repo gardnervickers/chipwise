@@ -787,3 +787,87 @@ async fn accepting_the_suggested_zero_sets_each_setup_zero() {
     }
     assert_eq!(snapshot["setups"][0]["zero"]["chosen"], true);
 }
+
+/// Setups are added, turned, flipped, previewed and deleted by ID. A
+/// preview changes nothing; a tilted frame is refused.
+#[tokio::test]
+async fn setups_are_turned_previewed_and_deleted_by_id() {
+    let job = Job::cube().await;
+    let planned = job.plan(1).await;
+    let face = |job: &Value, id: &str| {
+        job["setups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|setup| setup["id"] == id)
+            .map(|setup| {
+                (
+                    setup["side"].clone(),
+                    setup["axes"]["x"]["direction"].clone(),
+                )
+            })
+    };
+    assert_eq!(face(&planned, "top").unwrap().0, "top");
+
+    // A preview of the top turned over: Z points down the model, nothing is saved.
+    let preview = json_request(
+        "POST",
+        &job.path("/setups/top/preview"),
+        json!({"flip":"z"}),
+        None,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(preview["face"], "bottom");
+    assert_eq!(preview["compass"]["z"], json!([0.0, 0.0, -1.0]));
+    assert_eq!(preview["snaps"]["stock"].as_array().unwrap().len(), 27);
+    assert_eq!(preview["rev"], rev(&planned));
+    assert_eq!(face(&get(&job.path("")).await, "top").unwrap().0, "top");
+
+    // A second setup the same way up, turned a quarter turn.
+    let added = job
+        .edit(
+            "POST",
+            "/setups",
+            json!({"face":"top","turn":1}),
+            rev(&planned),
+        )
+        .await;
+    assert_eq!(added["setup"]["id"], "top-2");
+    let planned = job.plan(rev(&added)).await;
+    assert_eq!(
+        face(&planned, "top-2").unwrap(),
+        (json!("top"), json!([0.0, 1.0, 0.0]))
+    );
+    // Its tool comes from the model's +X instead.
+    let edited = job
+        .edit(
+            "PATCH",
+            "/setups/top-2",
+            json!({"z":{"direction":[1, 0, 0]}}),
+            rev(&planned),
+        )
+        .await;
+    let planned = job.plan(rev(&edited)).await;
+    assert_eq!(face(&planned, "top-2").unwrap().0, "right");
+    let tilted = json_request(
+        "PATCH",
+        &job.path("/setups/top-2"),
+        json!({"z":{"direction":[0, 1, 1]}}),
+        Some(rev(&planned)),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    assert!(tilted.to_string().contains("Tilted setups"), "{tilted}");
+
+    let deleted = job
+        .edit(
+            "DELETE",
+            "/setups/top-2",
+            json!({"withOps":true}),
+            rev(&planned),
+        )
+        .await;
+    let planned = job.plan(rev(&deleted)).await;
+    assert!(face(&planned, "top-2").is_none());
+}

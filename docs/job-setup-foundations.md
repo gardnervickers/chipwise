@@ -194,6 +194,34 @@ Resolved setup (what the viewport draws):
   problems: [ "Pick a planar face or straight edge", ... ] }
 ```
 
+### Built so far (2026-12-08)
+
+- `POST /api/jobs/{id}/setups` body: `face` (default `top`) or `axes`, plus
+  any edit key below and any setup setting (`origin`, `wcs`, `fixture`,
+  `vise`, `note`, `rotaryAxis`, `fixtureClearance`). IDs are the face name,
+  numbered when taken (`top`, `top-2`). The response's `setup` is the new
+  setup's view.
+- `PATCH /api/jobs/{id}/setups/{setup}` edit keys, applied in this order:
+  `face`; `axes` (`{"z":{"direction":[..],"from":{"face":3}},"x":{..}}`);
+  `z`, then `x` or `y`, each `{"pick":"face-3"|"edge-7"}` or
+  `{"direction":[x,y,z]}` (a picked line points the way the axis already
+  runs; a new Z keeps X, or another old axis, square to it); `flip`
+  (`"x"|"y"|"z"`); `turn` (quarter turns about Z). Other keys are the
+  setup's settings, as above.
+- `DELETE /api/jobs/{id}/setups/{setup}`, body `{"withOps":true}` to drop
+  its operations too.
+- `POST /api/jobs/{id}/setups/{setup}/preview`: same body as PATCH, applies
+  nothing. Returns `face`, `axes`, `frame {rotation, origin}`, `compass
+  {x,y,z}` (model directions), `stock` and `part` boxes in the setup frame,
+  and `snaps {stock, model}`: 27 points each, `{x,y,z: min|center|max,
+  point: [model xyz]}`, and the job `rev`.
+- `POST /api/jobs/{id}/setups/{setup}/auto-toolpaths`: adds the recognized
+  operations for that setup (`keepEdited`, default true).
+
+Not yet: an empty job on open (the job still starts with suggestions),
+heights, body roles, re-import, and the client stock/origin settings still
+use the workbench's existing keys.
+
 ## 4. Slices (side branches, in order)
 
 1. **Setup model core** (chipwise-cam): `Orientation`, `OriginPoint`,
