@@ -3,6 +3,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use chipwise_cam::{Planned, Planner, engine::NextRegistry};
+use chipwise_stockview::StockView;
 use chipwise_toolpath::Toolpath;
 
 pub use chipwise_cam::CancellationToken;
@@ -42,6 +43,9 @@ pub struct PlanControl {
     pub cancel: CancellationToken,
     /// Called before each operation is planned.
     pub progress: Option<Arc<dyn Fn(Progress<'_>) + Send + Sync>>,
+    /// Keep the stock the last toolpath leaves, for [Plan::final_stock].
+    /// It is one more stock snapshot held for as long as the plan is.
+    pub keep_final_stock: bool,
 }
 
 impl Engine {
@@ -66,11 +70,12 @@ impl Engine {
                 })
             }) as Box<dyn Fn(chipwise_cam::PlanProgress<'_>) + Send>
         }));
-        let planned = planner.plan_with_stock_checks(
-            document.part().inner(),
-            document.job().clone(),
-            registry(),
-        );
+        let (part, job) = (document.part().inner(), document.job().clone());
+        let planned = if control.keep_final_stock {
+            planner.plan_with_final_stock_with_registry(part, job, registry())
+        } else {
+            planner.plan_with_stock_checks(part, job, registry())
+        };
         planner.set_progress(None);
         planned
             .map(|planned| Plan {
@@ -110,6 +115,36 @@ impl Plan {
             .iter()
             .find(|program| program.setup == setup)
             .map_or(&[], |program| &program.toolpaths)
+    }
+
+    /// The stock a setup starts from, in the part frame, when the setups
+    /// before it have cut it. `None` for a setup that starts from the blank.
+    pub fn stock_at_entry(&self, setup: &str) -> Option<Arc<dyn StockView>> {
+        let program = self.program(setup)?;
+        Some(program.entry_stock.clone()?)
+    }
+
+    /// The stock as an operation meets it, in the part frame. The plan
+    /// records it for operations cut at a rotary index; `None` for others.
+    pub fn stock_before(&self, operation: &str) -> Option<Arc<dyn StockView>> {
+        self.planned
+            .programs
+            .iter()
+            .find_map(|program| program.incoming_stock.get(operation))
+            .map(|snapshot| snapshot.clone() as Arc<dyn StockView>)
+    }
+
+    /// The stock after the last toolpath, in the part frame, when the plan
+    /// was asked to keep it with [PlanControl::keep_final_stock].
+    pub fn final_stock(&self) -> Option<Arc<dyn StockView>> {
+        Some(self.planned.committed_stock()?.clone())
+    }
+
+    fn program(&self, setup: &str) -> Option<&chipwise_cam::SetupProgram> {
+        self.planned
+            .programs
+            .iter()
+            .find(|program| program.setup == setup)
     }
 
     /// The job as planned: the authored job with the setups and operations

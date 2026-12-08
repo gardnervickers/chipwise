@@ -412,6 +412,13 @@ pub(super) fn evaluate(
                     legacy_lower_range: None,
                 }
             } else if is_gouge && exclusion.is_none() && permits_cut {
+                let headroom = removal_cylinder::headroom(
+                    obstacle,
+                    &scene.removal_cylinders,
+                    &placed,
+                    solid,
+                    simd,
+                );
                 let mut distance = removal_cylinder::distance(
                     source,
                     &placed,
@@ -419,7 +426,7 @@ pub(super) fn evaluate(
                     precision,
                     separation,
                     &scene.removal_cylinders,
-                    &obstacle.headroom_columns,
+                    &headroom,
                 )?;
                 if distance.lower < precision.cutoff && overlaps_convex() {
                     let convex = removal::distance(

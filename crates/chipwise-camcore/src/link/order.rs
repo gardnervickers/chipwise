@@ -201,8 +201,25 @@ pub(super) fn order(
             env.cancellation.check(&job.op, Stage::Linking)?;
             footprints.push(footprint(pass, job.chart, radius, period));
         }
+        // An area is the pieces whose cutters overlap one another, and only
+        // overlapping cutters order a deeper piece after a shallower one. A
+        // box around an outer contour also covers every feature inside it,
+        // so by area the pieces' paths must come within two cutter radii.
+        let reach = 2.0 * radius + env.tolerance.total();
+        let traces = (by_region && period == Vec2::ZERO && job.chart.uniform_metric()).then(|| {
+            passes
+                .iter()
+                .map(|pass| Trace::new(pass, job.chart, reach))
+                .collect::<Vec<_>>()
+        });
         visit_overlaps(&footprints, period, |a, b| {
             env.cancellation.check(&job.op, Stage::Linking)?;
+            if traces
+                .as_ref()
+                .is_some_and(|traces| !traces[a].near(&traces[b], reach))
+            {
+                return Ok(());
+            }
             if by_region {
                 regions.join(a, b);
             }
@@ -774,6 +791,76 @@ fn footprint(pass: &ResolvedPass, chart: &dyn Chart, radius: f64, period: Vec2) 
     Footprint {
         bounds: (!covered.is_empty()).then_some(covered),
         center: (!bounds.is_empty()).then(|| bounds.center()),
+    }
+}
+
+/// A piece's path in chart space, bucketed into cells.
+/// `None` when part of the path does not map to the chart; such a piece is
+/// near every other.
+struct Trace(Option<BTreeMap<(i64, i64), Vec<Point2>>>);
+
+impl Trace {
+    /// Points on a path lie within a tenth of `reach` of it, so two paths
+    /// within `reach` of each other have points within `SLACK * reach`.
+    const SLACK: f64 = 1.3;
+
+    fn new(pass: &ResolvedPass, chart: &dyn Chart, reach: f64) -> Self {
+        let mut cells = BTreeMap::<_, Vec<Point2>>::new();
+        let mut add = |polyline: &mut dyn Iterator<Item = Point3>| {
+            let mut previous: Option<Point2> = None;
+            for point in polyline {
+                let q = chart.to_chart(point).ok().filter(|q| q.is_finite())?;
+                let from = previous.unwrap_or(q);
+                let steps = (from.distance(q) / (0.2 * reach)).ceil().max(1.0) as usize;
+                for step in 1..=steps {
+                    let point = from.lerp(q, step as f64 / steps as f64);
+                    cells
+                        .entry(Self::cell(point, reach))
+                        .or_default()
+                        .push(point);
+                }
+                previous = Some(q);
+            }
+            Some(())
+        };
+        if add(&mut pass.samples.iter().map(|sample| sample.tip)).is_none() {
+            return Self(None);
+        }
+        // An arc between samples can bow away from its chord.
+        for curve in pass
+            .curves
+            .iter()
+            .filter(|curve| !matches!(curve, Curve3::Line { .. }))
+        {
+            if add(&mut curve.flatten(0.1 * reach).into_iter()).is_none() {
+                return Self(None);
+            }
+        }
+        Self(Some(cells))
+    }
+
+    /// Cells are as wide as the distance `near` accepts.
+    fn cell(point: Point2, reach: f64) -> (i64, i64) {
+        let width = Self::SLACK * reach;
+        (
+            (point.x / width).floor() as i64,
+            (point.y / width).floor() as i64,
+        )
+    }
+
+    /// Whether the paths may come within `reach` of each other.
+    fn near(&self, other: &Self, reach: f64) -> bool {
+        let (Some(a), Some(b)) = (&self.0, &other.0) else {
+            return true;
+        };
+        let (a, b) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+        a.iter().any(|(&(x, y), points)| {
+            (x - 1..=x + 1)
+                .flat_map(|i| (y - 1..=y + 1).map(move |j| (i, j)))
+                .filter_map(|cell| b.get(&cell))
+                .flatten()
+                .any(|q| points.iter().any(|p| p.distance(*q) <= Self::SLACK * reach))
+        })
     }
 }
 
