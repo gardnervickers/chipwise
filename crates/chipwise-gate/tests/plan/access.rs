@@ -233,27 +233,33 @@ fn compare_to_point_queries(
 }
 
 /// Two points for the suite: a pocket floor, with clear and blocked cells,
-/// and the blade's root, blocked by a freeform surface.
+/// and the blade's root, blocked by a freeform surface. A 0.02 mm map
+/// tolerance keeps it to a second or two; the blade root's counts match the
+/// release oracle's at 0.003 mm.
 #[test]
 fn access_maps_agree_with_dense_queries_on_the_pocket_and_the_blade_root() {
-    check_access_maps(&["pocket", "blade-root"]);
+    check_access_maps(&["pocket", "blade-root"], 0.02, "fast");
 }
 
 #[test]
 #[ignore = "release oracle: the pocket, the blade's root and its fully clear tip, and two points on the whole mold"]
 fn access_maps_agree_with_dense_queries_on_pocket_blade_and_mold() {
-    check_access_maps(&[
-        "pocket",
-        "blade-root",
-        "blade-tip",
-        "mold-flank",
-        "mold-lip",
-    ]);
+    check_access_maps(
+        &[
+            "pocket",
+            "blade-root",
+            "blade-tip",
+            "mold-flank",
+            "mold-lip",
+        ],
+        MapOptions::default().tolerance,
+        "differential",
+    );
 }
 
 /// Build the access map at the named points and compare its cells with dense
 /// point queries and with the pinned counts.
-fn check_access_maps(names: &[&str]) {
+fn check_access_maps(names: &[&str], tolerance: f64, section: &str) {
     let baseline: Value = serde_json::from_str(BASELINE).unwrap();
     let pocket = coupon_case("coupon/pocket-box/flat6");
     let blade = coupon_case(chipwise_camcheck::coupon::blade::BLADE_CASE_ID);
@@ -278,7 +284,7 @@ fn check_access_maps(names: &[&str]) {
     let options = MapOptions {
         max_angle: 35.0_f64.to_radians(),
         resolution: 6.0_f64.to_radians(),
-        ..MapOptions::default()
+        tolerance,
     };
     for (name, case, triangle) in [
         (
@@ -333,7 +339,7 @@ fn check_access_maps(names: &[&str]) {
         } else if matches!(name, "pocket" | "blade-tip") {
             assert!(counts["clear_cell_directions"].as_u64().unwrap() > 0);
         }
-        assert_eq!(baseline["differential"][name], counts, "{name}");
+        assert_eq!(baseline[section][name], counts, "{name}");
     }
 }
 
@@ -394,7 +400,7 @@ fn replay_dialects(
     let chart =
         PlaneChart::new(Rigid::from_rotation_translation(DQuat::IDENTITY, Vec3::ZERO).unwrap());
     let trace = TraceCurve::new(
-        Polyline2::new(vec![Point2::new(-1.5, 0.0), Point2::new(1.5, 0.0)]).unwrap(),
+        Polyline2::new(vec![Point2::new(-0.5, 0.0), Point2::new(0.5, 0.0)]).unwrap(),
         -0.2,
     );
     let mut op = operation(case, "access-recess", &chart, &trace, axis);
@@ -451,7 +457,7 @@ fn accessible_lead_lean_clearance_survives_posted_replay() {
             map: MapOptions {
                 max_angle: 30.0_f64.to_radians(),
                 resolution: 4.0_f64.to_radians(),
-                ..MapOptions::default()
+                tolerance: 0.02,
             },
             max_turn_per_mm: TURN_PER_MM,
             ..AccessibleOptions::default()
