@@ -10,7 +10,7 @@
   "crates/chipwise-cam-server/src/next/tests/flat_finish_limits.rs": 2,
   "crates/chipwise-cam-server/src/next/tests/indexed.rs": 3,
   "crates/chipwise-cam-server/src/next/tests/picked_facing.rs": 2,
-  "crates/chipwise-cam-server/src/next/tests/picked_roughing.rs": 9,
+  "crates/chipwise-cam-server/src/next/tests/picked_roughing.rs": 1,
   "crates/chipwise-cam-server/src/output.rs": 3,
   "crates/chipwise-cam-server/src/output/verification.rs": 2,
   "crates/chipwise-cam-server/src/plan_cache/operation_paths.rs": 1,
