@@ -197,9 +197,18 @@ pub fn assembly_for_machine(
 pub struct ResolvedFixture {
     pub name: String,
     pub mesh: TriMesh,
+    /// The operations this fixture is in place for; `None` for every one.
+    pub operations: Option<Vec<String>>,
 }
 
 impl ResolvedFixture {
+    /// Whether the fixture is in place while this operation runs.
+    pub fn applies_to(&self, operation: &str) -> bool {
+        self.operations
+            .as_ref()
+            .is_none_or(|ids| ids.iter().any(|id| id == operation))
+    }
+
     pub fn as_mesh(&self) -> FixtureMesh<'_> {
         FixtureMesh {
             name: &self.name,
@@ -229,6 +238,7 @@ pub(super) fn vise_support(setup: &Value) -> Result<Option<ResolvedFixture>, Str
     Ok(Some(ResolvedFixture {
         name: "Vise base below stock".into(),
         mesh: box_mesh(a.min(b), a.max(b))?,
+        operations: None,
     }))
 }
 
@@ -286,12 +296,21 @@ pub(crate) fn collect_fixture_meshes(
             Ok(ResolvedFixture {
                 name,
                 mesh: box_mesh(a.min(b), a.max(b))?,
+                operations: (item["appliesTo"] != "all").then(|| {
+                    item["appliesTo"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|id| id.as_str().map(str::to_owned))
+                        .collect()
+                }),
             })
         })
         .collect()
 }
 
-fn box_mesh(min: Point3, max: Point3) -> Result<TriMesh, String> {
+/// A closed box mesh between two corners.
+pub fn box_mesh(min: Point3, max: Point3) -> Result<TriMesh, String> {
     let [x0, y0, z0] = min.to_array();
     let [x1, y1, z1] = max.to_array();
     let vertices = vec![

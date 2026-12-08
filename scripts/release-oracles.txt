@@ -1,5 +1,5 @@
-# Release oracles: the full-count versions of seeded tests whose spread runs in
-# the suite. Each is marked #[ignore = "release oracle: ..."] in its crate, so
+# Release oracles: the full-count versions of seeded and dense-query oracle
+# tests whose spread runs in the suite. Each is marked #[ignore = "release oracle: ..."] in its crate, so
 # the gate never runs it; the after-merge slow tier does (scripts/rust_tests.py
 # --tier slow, which the shop Mac runs after each landing).
 #
@@ -13,3 +13,7 @@ chipwise-contact seeded_mold_transverse_fibres_match_locate_and_gouge
 chipwise-contact pose_queries_agree_with_the_aabb_reference
 chipwise-contact random_mold_planes_match_gouge_outside_the_certified_band
 chipwise-contact level_certificate_clears_only_moves_the_swept_reports_clear
+chipwise-gate access_maps_agree_with_dense_queries_on_pocket_blade_and_mold
+chipwise-cam waterline_hint_free_dome_lead_lean_keeps_continuous_sparse_guides
+chipwise-gate blade_lead_lean_wrap_passes_posted_stock_replay
+chipwise-gate swarf_blade_flanks_report_predicted_and_posted_deviation

@@ -441,7 +441,7 @@ def test_match_setup_uses_offset_and_stock_dimensions(tmp_path):
 
 
 @pytest.mark.parametrize("outcome", [
-    "aligned", "skipped", "mismatch", "missing", "duplicate", "partial", "export-error", "cleanup-fail",
+    "aligned", "skipped", "mismatch", "missing", "duplicate", "partial", "export-error", "replay-fail",
 ])
 def test_score_aligns_and_replays_saved_job(tmp_path, monkeypatch, outcome):
     trial = tmp_path / "bracket-trial"
@@ -466,8 +466,7 @@ def test_score_aligns_and_replays_saved_job(tmp_path, monkeypatch, outcome):
     top_setup = {**setup_base, "id": "top", "index": 0, "workOffset": "G54", "stl": "top.stl"}
     bottom_setup = {**setup_base, "id": "bottom", "index": 1, "workOffset": "G55", "stl": "bottom.stl"}
     skip = {"id": "top", "index": 0, "skipped": True, "reason": "No toolpaths to post"}
-    metrics = {"gougeMaxMm": 0.0, "authorizedGougeMaxMm": 0.125, "finalLeftoverMaxMm": 0.25,
-               "finalLeftoverInScopeMaxMm": 0.125 if outcome == "cleanup-fail" else 0.0}
+    metrics = {"gougeMaxMm": 0.0, "authorizedGougeMaxMm": 0.125, "finalLeftoverMaxMm": 0.25}
     fit = {"status": "outsideExpectedBounds", "carried": {"min": [-63, -42, -26]}}
     calls = []
 
@@ -490,20 +489,18 @@ def test_score_aligns_and_replays_saved_job(tmp_path, monkeypatch, outcome):
             ]})
             return subprocess.CompletedProcess(command, 0, "", "")
         ordered = [bottom] if outcome == "skipped" else [top, bottom]
-        assert outcome in ("aligned", "skipped", "partial", "cleanup-fail")
+        assert outcome in ("aligned", "skipped", "partial", "replay-fail")
         assert command == ["/stub/chipwise-gcode", "sim-chain", *map(str, ordered),
                            "--machine", "generic-mill", "--alignment", str(manifest), "--json"]
         rows = [{
             "setupId": program.stem, "program": str(program),
-            "status": "FAIL" if program == bottom and outcome == "cleanup-fail" else "PASS",
+            "status": "FAIL" if program == bottom and outcome == "replay-fail" else "PASS",
             "stockFit": fit if program == bottom and outcome != "skipped" else None,
             "summary": {"gougeMaxMm": 0.0, "authorizedGougeMaxMm": 0.125 if program == top else 0.0,
                         "perSetupLeftoverMaxMm": 16.0 if program == top else 0.25},
         } for program in ordered]
-        if outcome == "cleanup-fail":
-            rows[-1]["flipCleanup"] = {"status": "FAIL"}
         json.dump({"summary": metrics, "perSetup": rows[:1] if outcome == "partial" else rows}, kwargs["stdout"])
-        return subprocess.CompletedProcess(command, int(outcome == "cleanup-fail"), stderr="")
+        return subprocess.CompletedProcess(command, int(outcome == "replay-fail"), stderr="")
 
     monkeypatch.setattr(score_trial.subprocess, "run", run)
     monkeypatch.setattr(score_trial.shutil, "which", lambda name: {
@@ -513,16 +510,14 @@ def test_score_aligns_and_replays_saved_job(tmp_path, monkeypatch, outcome):
                                  "--machine", "generic-mill", "--cam", "/custom/chipwise-cam"])
     report = load(trial / "checks/score.json")
     entry = report["simulator"][bottom.name]
-    if outcome in ("aligned", "skipped", "cleanup-fail"):
-        expected = (1, "FAIL") if outcome == "cleanup-fail" else (0, "PASS")
+    if outcome in ("aligned", "skipped", "replay-fail"):
+        expected = (1, "FAIL") if outcome == "replay-fail" else (0, "PASS")
         assert (exit_code, report["status"]) == expected
         assert report["chain"]["skippedSetups"] == ([skip] if outcome == "skipped" else [])
         assert entry["setup_id"] == "bottom"
         assert entry["scope"] == "chained stock and part"
         assert {key: report[key] for key in metrics} == metrics
         assert entry["perSetupLeftoverMaxMm"] == 0.25
-        if outcome == "cleanup-fail":
-            assert entry["flipCleanupStatus"] == "FAIL"
         if outcome != "skipped":
             assert entry["stockFit"] == fit
             assert report["simulator"][top.name]["perSetupLeftoverMaxMm"] == 16.0

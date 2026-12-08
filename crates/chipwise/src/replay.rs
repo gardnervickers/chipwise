@@ -254,6 +254,19 @@ impl Replay {
                 canceled,
             )?);
             timing("simulation fixture and machine clearance", started);
+        } else {
+            // A setup that could not be posted replays its lowered motion.
+            // Posting is blocked anyway; a fixture in that motion's way is
+            // still worth showing (#154). Machine bodies need the posted
+            // program's joint motion, so they wait for it.
+            program_findings.extend(fixture_findings(
+                &lowered,
+                machine.as_ref(),
+                &motion,
+                &frame,
+                &context,
+                canceled,
+            )?);
         }
         let tools = playback::bind_tools(&mut motion, simulation_tools(&lowered)?)?;
         let transferred = transfer.is_some();
@@ -480,10 +493,99 @@ const CLEARANCE_TOLERANCE_MM: f64 = 0.01;
 /// Longest chord a curved or turning move is cut into for the fixture sweep.
 const CLEARANCE_CHORD_MM: f64 = 2.0;
 
+/// Check the program's motion against the setup's fixtures, with every tool
+/// assembly. Each operation answers to the fixtures in place while it runs,
+/// with the clearance the setup asks for.
+pub fn fixture_findings(
+    lowered: &LoweredSetup,
+    machine: &dyn Kinematics,
+    motion: &MotionProgram,
+    frame: &Frame,
+    context: &Context<'_>,
+    canceled: &AtomicBool,
+) -> Result<Vec<Finding>, String> {
+    let superseded = || "Simulation revision was superseded".to_owned();
+    let to_part = |pose: Pose| Pose {
+        tip: frame.model(pose.tip),
+        axis: frame.model_direction(pose.axis),
+    };
+    let assemblies = tool_assemblies(lowered, motion);
+    let mut findings = Vec::new();
+    if !lowered.fixtures.is_empty() {
+        let mut scene = ClearanceScene::new();
+        for fixture in &lowered.fixtures {
+            scene
+                .add_mesh(&fixture.name, ObstacleKind::Fixture, &fixture.mesh, 0.0)
+                .map_err(|error| error.to_string())?;
+        }
+        let bounds: Vec<_> = lowered
+            .fixtures
+            .iter()
+            .map(|fixture| fixture.mesh.bounds())
+            .collect();
+        // The setup's stated clearance from its fixtures is part of the
+        // claim checked, not only touching.
+        let options = SweepOptions {
+            tolerance: CLEARANCE_TOLERANCE_MM,
+            required_margin: lowered.fixture_clearance_mm,
+            ..SweepOptions::default()
+        };
+        for (tool, assembly) in assemblies.iter().enumerate() {
+            let Some(assembly) = assembly else {
+                continue;
+            };
+            if canceled.load(Ordering::Relaxed) {
+                return Err(superseded());
+            }
+            let chords =
+                clearance::chords(machine, &motion.moves, tool, CLEARANCE_CHORD_MM, &to_part)?;
+            let bands = assembly.bounding_cylinders();
+            let mut contacts =
+                clearance::sweep_scene(&scene, assembly, &chords, options, Some((&bounds, &bands)))
+                    .map_err(|error| error.to_string())?;
+            // The scene holds every fixture of the setup's operations; each
+            // operation answers only to the fixtures in place while it runs.
+            contacts.retain(|contact| {
+                let Some((name, _)) = &contact.witness else {
+                    return true;
+                };
+                let op = chords[contact.chord]
+                    .op
+                    .and_then(|index| context.ops.get(index));
+                lowered
+                    .fixtures
+                    .iter()
+                    .find(|fixture| &fixture.name == name)
+                    .is_none_or(|fixture| op.is_none_or(|op| fixture.applies_to(op)))
+            });
+            findings.extend(clearance::fixture_findings(&chords, &contacts, context));
+        }
+    }
+    Ok(findings)
+}
+
+/// The assembly behind each replay tool index.
+fn tool_assemblies<'a>(
+    lowered: &'a LoweredSetup,
+    motion: &MotionProgram,
+) -> Vec<Option<&'a chipwise_cutter::Assembly>> {
+    motion
+        .tools
+        .iter()
+        .map(|number| {
+            lowered
+                .assignments
+                .iter()
+                .find(|(_, assignment)| assignment.number == *number)
+                .and_then(|(id, _)| lowered.assemblies.get(id))
+        })
+        .collect()
+}
+
 /// Check the decoded program against the bodies the stock sweep does not
 /// model: the setup's fixtures, with every tool assembly, and the machine's
 /// own bodies against the part, the fixtures and the blank. One machine
-/// finding is reported per operation.
+/// finding is reported per separate contact.
 #[allow(clippy::too_many_arguments)]
 pub fn clearance_findings(
     part: &Part,
@@ -498,56 +600,9 @@ pub fn clearance_findings(
     let superseded = || "Simulation revision was superseded".to_owned();
     // The replay runs in the setup's work frame; the bodies are modelled in
     // the part's.
-    let to_part = |pose: Pose| Pose {
-        tip: frame.model(pose.tip),
-        axis: frame.model_direction(pose.axis),
-    };
     let tip_to_part = |tip: [f64; 3]| frame.model(tip);
-    // The assembly behind each replay tool index.
-    let assemblies: Vec<_> = motion
-        .tools
-        .iter()
-        .map(|number| {
-            lowered
-                .assignments
-                .iter()
-                .find(|(_, assignment)| assignment.number == *number)
-                .and_then(|(id, _)| lowered.assemblies.get(id))
-        })
-        .collect();
-    let mut findings = Vec::new();
-    if !lowered.fixtures.is_empty() {
-        let mut scene = ClearanceScene::new();
-        for fixture in &lowered.fixtures {
-            scene
-                .add_mesh(&fixture.name, ObstacleKind::Fixture, &fixture.mesh, 0.0)
-                .map_err(|error| error.to_string())?;
-        }
-        let bounds: Vec<_> = lowered
-            .fixtures
-            .iter()
-            .map(|fixture| fixture.mesh.bounds())
-            .collect();
-        let options = SweepOptions {
-            tolerance: CLEARANCE_TOLERANCE_MM,
-            ..SweepOptions::default()
-        };
-        for (tool, assembly) in assemblies.iter().enumerate() {
-            let Some(assembly) = assembly else {
-                continue;
-            };
-            if canceled.load(Ordering::Relaxed) {
-                return Err(superseded());
-            }
-            let chords =
-                clearance::chords(machine, &motion.moves, tool, CLEARANCE_CHORD_MM, &to_part)?;
-            let bands = assembly.bounding_cylinders();
-            let contacts =
-                clearance::sweep_scene(&scene, assembly, &chords, options, Some((&bounds, &bands)))
-                    .map_err(|error| error.to_string())?;
-            findings.extend(clearance::fixture_findings(&chords, &contacts, context));
-        }
-    }
+    let assemblies = tool_assemblies(lowered, motion);
+    let mut findings = fixture_findings(lowered, machine, motion, frame, context, canceled)?;
     let model = &lowered.lowering.machine;
     if !model.bodies().is_empty() {
         let geometry = ProgramGeometry::new(part, &planned.job)?;
@@ -570,12 +625,8 @@ pub fn clearance_findings(
                     .map_err(|error| error.to_string())
             })
             .collect::<Result<_, _>>()?;
-        let mut hit = None;
+        let mut per_move = Vec::with_capacity(motion.moves.len());
         for movement in &motion.moves {
-            // One finding says the operation collides; the first is where.
-            if movement.op.is_some() && movement.op == hit {
-                continue;
-            }
             if canceled.load(Ordering::Relaxed) {
                 return Err(superseded());
             }
@@ -583,21 +634,43 @@ pub fn clearance_findings(
                 .tool
                 .and_then(|tool| bodies.get(tool))
                 .and_then(Option::as_ref);
-            if let Some(collision) = clearance::machine_collision(
-                &checker,
-                &obstacles,
-                assembly,
-                machine,
-                movement,
-                &tip_to_part,
-            ) {
-                findings.push(clearance::machine_finding(&collision, movement, context));
-                hit = movement.op;
-            }
+            per_move.push((
+                movement.op,
+                clearance::machine_collision(
+                    &checker,
+                    &obstacles,
+                    assembly,
+                    machine,
+                    movement,
+                    &tip_to_part,
+                )
+                .map(|collision| clearance::machine_finding(&collision, movement, context)),
+            ));
         }
+        findings.extend(separate_contacts(per_move));
     }
     findings.sort_by(|a, b| a.t.unwrap_or(0.).total_cmp(&b.t.unwrap_or(0.)));
     Ok(findings)
+}
+
+/// One finding per contact: a run of consecutive colliding moves in one
+/// operation against one body is one contact, located where it starts. A
+/// later, separate contact in the same operation is listed too (#154).
+fn separate_contacts(per_move: Vec<(Option<usize>, Option<Finding>)>) -> Vec<Finding> {
+    let mut contact = None;
+    let mut findings = Vec::new();
+    for (op, finding) in per_move {
+        let Some(finding) = finding else {
+            contact = None;
+            continue;
+        };
+        let run = Some((op, finding.body.clone()));
+        if run != contact {
+            findings.push(finding);
+        }
+        contact = run;
+    }
+    findings
 }
 
 /// When the replay reaches the place a finding names in an operation's
@@ -634,4 +707,37 @@ pub fn simulation_tools(lowered: &LoweredSetup) -> Result<BTreeMap<u32, Tool>, S
             Ok((number, tool))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use chipwise_finding::{Body, Class, Finding, Severity};
+    use chipwise_verify::clearance::MACHINE_COLLISION;
+
+    use super::separate_contacts;
+
+    /// From #154: a run of colliding moves against one body is one contact,
+    /// and a later separate contact in the same operation is listed too.
+    #[test]
+    fn each_separate_machine_contact_is_listed_once() {
+        let hit = |line: usize, body: &str| {
+            Some(Finding {
+                line: Some(line),
+                body: Some(Body::Machine(body.into())),
+                ..Finding::new(MACHINE_COLLISION, Class::Collision, Severity::Error)
+            })
+        };
+        let lines: Vec<_> = separate_contacts(vec![
+            (Some(0), hit(1, "Head")),
+            (Some(0), hit(2, "Head")),
+            (Some(0), None),
+            (Some(0), hit(4, "Head")),
+            (Some(0), hit(5, "Table")),
+            (Some(1), hit(6, "Table")),
+        ])
+        .iter()
+        .map(|finding| finding.line.unwrap())
+        .collect();
+        assert_eq!(lines, [1, 4, 5, 6]);
+    }
 }

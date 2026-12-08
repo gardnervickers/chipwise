@@ -1578,7 +1578,7 @@
               "label": "Zig-zag"
             }
           ],
-          "default": "oneWay",
+          "default": "zigzag",
           "tier": "standard",
           "editable": true,
           "family": "links"
@@ -3982,7 +3982,7 @@
               "label": "Zig-zag"
             }
           ],
-          "default": "oneWay",
+          "default": "zigzag",
           "tier": "standard",
           "editable": true,
           "family": "links"

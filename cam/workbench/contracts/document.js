@@ -33,7 +33,7 @@ export function buildDocument(manifest, job) {
     opSetup: new Map(),
   };
   job.setups.forEach((setup, index) => {
-    const fixture = entity(manifest, 'fixture', `fixture:${setup.id}`, {workholding:setup.workholding, fixtures:setup.fixtures});
+    const fixture = entity(manifest, 'fixture', `fixture:${setup.id}`, {workholding:setup.workholding, fixtures:setup.fixtures, fixtureClearance:setup.fixtureClearance});
     const ops = setup.ops;
     for (const op of ops) { doc.ops.set(op.id, op); doc.opSetup.set(op.id, setup.id); }
     doc.setups.push({

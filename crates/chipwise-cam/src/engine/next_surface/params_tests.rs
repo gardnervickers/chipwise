@@ -166,20 +166,25 @@ fn surface_parallel_parameter_fallbacks() {
         "floor_z_mm": {"value": "bad"},
         "cut_direction": {"value": "unknown"}
     });
-    operation["overrides"] = json!({"linking": "unknown", "pattern": "unknown"});
-    let planned = plan_with_stub(
-        &FinishingPlanner,
-        &json!({"floor_z": -2.}),
-        Some(&json!({"id": "test-tool", "diameter": TOOL_DIAMETER})),
-        &operation,
-        &|input, links| {
-            assert_eq!(input.depth, -2.0);
-            assert!(links.full_retract_between_pieces);
-            Ok(Default::default())
-        },
-    )
-    .unwrap();
-    assert_eq!(planned.spindle_rpm, Some(1000.));
+    // Rows cut both ways and step across to the next row unless one-way
+    // rows are asked for. An unknown value is the default.
+    for (linking, one_way) in [("unknown", false), ("zigzag", false), ("oneWay", true)] {
+        operation["overrides"] = json!({"linking": linking, "pattern": "unknown"});
+        let planned = plan_with_stub(
+            &FinishingPlanner,
+            &json!({"floor_z": -2.}),
+            Some(&json!({"id": "test-tool", "diameter": TOOL_DIAMETER})),
+            &operation,
+            &|input, links| {
+                assert_eq!(input.depth, -2.0);
+                assert_eq!(links.full_retract_between_pieces, one_way, "{linking}");
+                assert_eq!(links.cutting_step_max_length == 0.0, one_way, "{linking}");
+                Ok(Default::default())
+            },
+        )
+        .unwrap();
+        assert_eq!(planned.spindle_rpm, Some(1000.));
+    }
 }
 
 #[test]

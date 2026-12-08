@@ -11,7 +11,7 @@ Use the job's `fixtures` object for clamps and protected regions, and each setup
 }
 ```
 
-Coordinates and dimensions are in millimeters in the active setup's work frame. Boxes accept XY center and size, XY min and max with a Z range, or full XYZ min and max. A height is measured from stock top. Corner keep-outs are anchored to the part bounding box. A through-depth keep-out covers the surrounding stock at that footprint. The optional `appliesTo` field takes `"all"` or a list of operation IDs. A physical obstacle still has to clear every operation that runs with it installed.
+Coordinates and dimensions are in millimeters in the active setup's work frame. Boxes accept XY center and size, XY min and max with a Z range, or full XYZ min and max. A height is measured from the top of the stock the setup starts from, which on a later setup is what the earlier setups left. Corner keep-outs are anchored to the part bounding box. A through-depth keep-out covers that stock at its footprint. The optional `appliesTo` field takes `"all"` or a list of operation IDs. A physical obstacle still has to clear every operation that runs with it installed.
 
 A setup marked `fixture: "vise"` uses a default grip of max(6 mm, 15% of its stock height), 150 mm jaws along X, and 15 mm jaw thickness. The setup's own `vise` (`{"gripDepth": 6, "jawWidth": 150, "axis": "X", "jawThickness": 15, "clearance": 1}`) overrides those defaults for that setup only; there is no job-wide vise. Use `gripDepth: 0` to omit the jaw geometry and side-depth limit. Setup choices `clamp` and `none` also omit the vise.
 

@@ -17,11 +17,6 @@ pub struct SetupContext {
     stock_source: Option<String>,
     part: Bounds,
     grip_depth: Option<f64>,
-    flip_note: Option<String>,
-    flip_touch_off: Option<String>,
-    flip_touch_off_labels: Option<[String; 3]>,
-    flip_touch_off_summary: Option<String>,
-    flip_jaws: Option<[Bounds; 2]>,
 }
 
 impl SetupContext {
@@ -38,48 +33,8 @@ impl SetupContext {
             .find(|setup| setup["id"] == id)?;
         let stock = Option::<Bounds>::deserialize(&geometry["incoming_stock"]).ok()?;
         let part = serde_json::from_value(geometry["part_bounds"].clone()).ok()?;
-        let flip = &geometry["automatic_flip"];
-        let touch = &flip["touch_off"];
-        let word = |axis: &str, mm: f64| {
-            if mm.abs() >= 0.005 {
-                format!("{axis}{mm:.2}")
-            } else {
-                format!("{axis}0")
-            }
-        };
-        let words = touch["x_mm"]
-            .as_f64()
-            .zip(touch["y_mm"].as_f64())
-            .map(|(x, y)| [word("X", x), word("Y", y), "Z0".into()]);
-        let flip_touch_off = words.as_ref().and_then(|[wx, wy, wz]| {
-            let [x, y, z] = [
-                touch["x"].as_str()?,
-                touch["y"].as_str()?,
-                touch["z"].as_str()?,
-            ];
-            Some(format!("{wx} = {x}, {wy} = {y}, {wz} = {z}"))
-        });
-        let flip_touch_off_labels = <[String; 3]>::deserialize(&touch["labels"]).ok();
-        let flip_touch_off_summary = words
-            .as_ref()
-            .zip(flip_touch_off_labels.as_ref())
-            .map(|([wx, wy, wz], [x, y, z])| format!("{wx} {x}\n{wy} {y}\n{wz} {z}"));
-        let flip_jaws = flip["predecessor"].as_str().and_then(|_| {
-            let jaws = geometry["fixtures"]
-                .as_array()?
-                .iter()
-                .filter(|fixture| fixture["kind"] == "vise")
-                .map(Bounds::deserialize)
-                .collect::<Result<Vec<_>, _>>()
-                .ok()?;
-            jaws.try_into().ok()
-        });
         Some(Self {
-            origin: if flip["predecessor"].is_string() {
-                setup.origin
-            } else {
-                planned.job.origin.unwrap_or(setup.origin)
-            },
+            origin: planned.job.origin.unwrap_or(setup.origin),
             origin_model: serde_json::from_value(geometry["origin_model"].clone()).ok()?,
             rotation: serde_json::from_value(geometry["rotation"].clone()).ok()?,
             index,
@@ -94,11 +49,6 @@ impl SetupContext {
                 .map(str::to_owned),
             part,
             grip_depth: geometry["vise"]["gripDepth"].as_f64(),
-            flip_note: flip["operator_note"].as_str().map(str::to_owned),
-            flip_touch_off,
-            flip_touch_off_labels,
-            flip_touch_off_summary,
-            flip_jaws,
         })
     }
 
@@ -111,18 +61,11 @@ impl SetupContext {
         if self.index == 0 {
             return None;
         }
-        if let Some(jaws) = self.flip_jaws {
-            return Some(jaws[0].max[2]);
-        }
         let (stock, grip) = self.stock.zip(self.grip_depth)?;
         (grip > 0.0 && grip <= stock.max[2] - stock.min[2]).then_some(stock.min[2] + grip)
     }
 
     pub fn operator_note(&self, wcs: &str) -> Option<String> {
-        if let Some(note) = &self.flip_note {
-            let touch_off = self.flip_touch_off.as_deref()?;
-            return Some(format!("Before loading, set {wcs}. {touch_off}. {note}"));
-        }
         let previous = self.previous_side.as_deref()?;
         let orientation = if matches!(
             (previous, self.side.as_str()),
@@ -181,9 +124,6 @@ impl SetupContext {
     }
 
     pub fn touch_off(&self) -> String {
-        if let Some(touch_off) = &self.flip_touch_off {
-            return touch_off.clone();
-        }
         let at = self.touch_off_point();
         match self
             .origin
@@ -271,17 +211,8 @@ impl SetupContext {
         setup["frame"] = json!({"originModel":self.origin_model, "rotation":self.rotation});
         setup["wcs"] = json!(self.wcs);
         setup["touchOff"] = json!(self.touch_off());
-        if let Some(labels) = &self.flip_touch_off_labels {
-            setup["touchOffLabels"] = json!(labels);
-        }
-        if let Some(summary) = &self.flip_touch_off_summary {
-            setup["touchOffSummary"] = json!(summary);
-        }
         if let Some(note) = self.operator_note(&self.wcs) {
             setup["operatorNote"] = json!(note);
-        }
-        if let Some(jaws) = self.flip_jaws {
-            setup["flipViseJaws"] = json!(jaws);
         }
     }
 }

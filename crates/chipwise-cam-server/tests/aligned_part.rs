@@ -277,3 +277,103 @@ fn replay_manifest_keeps_workbench_operation_labels() {
     assert_eq!(label, "Face casting  customer datum");
     assert!(posts.files[0].text.contains(&format!("(OP 1: {label} )")));
 }
+
+/// From #154: the aligned-part manifest carries each setup's fixtures, the
+/// toolpaths they are in place for and the clearance the setup asks for,
+/// and a standalone replay of the posted file checks them. The cube's facing
+/// stays clear of its vise, breaks a clearance larger than the cube, and
+/// answers only to fixtures in place for it.
+#[test]
+fn a_standalone_replay_checks_the_setup_fixtures_and_clearance() {
+    let part = chipwise_cam::analyse_step(CUBE).unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let step =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../cam/fixtures/step-units/cube-mm.step");
+    let step = step.to_str().unwrap();
+    let mut job = outlined(
+        &part,
+        Job {
+            setups: vec![chipwise_cam::Setup {
+                fixture_clearance: Some(0.5),
+                ..Default::default()
+            }],
+            ..Job::default()
+        },
+    );
+    for operation in &mut job.operations {
+        operation.enabled = operation.kind == "facing";
+    }
+    let job_file = root.join("cube.chipwise.json");
+    fs::write(&job_file, serde_json::to_vec(&job).unwrap()).unwrap();
+    let (programs, aligned) = (root.join("programs"), root.join("aligned"));
+    fs::create_dir(&programs).unwrap();
+    let job_file = job_file.to_str().unwrap();
+    cam(&[
+        "post",
+        step,
+        "--job",
+        job_file,
+        "--post",
+        "linuxcnc",
+        "--out",
+        programs.to_str().unwrap(),
+    ]);
+    cam(&[
+        "aligned-part",
+        step,
+        "--job",
+        job_file,
+        "--out",
+        aligned.to_str().unwrap(),
+    ]);
+    let manifest_path = aligned.join("alignment.json");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    let setup = &manifest["setups"][0];
+    assert!(
+        setup["fixtures"]
+            .as_array()
+            .is_some_and(|fixtures| !fixtures.is_empty()),
+        "the cube sits in a vise: {setup}"
+    );
+    assert!(
+        !setup["assemblies"].as_array().unwrap().is_empty(),
+        "{setup}"
+    );
+    assert_eq!(setup["fixtureClearanceMm"], 0.5);
+    let setup_id = setup["id"].as_str().unwrap().to_owned();
+    let program = fs::read_dir(&programs)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let mut fixture_contacts = |edit: &dyn Fn(&mut Value)| {
+        edit(&mut manifest["setups"][0]);
+        fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        let (report, _) = simulate_aligned_program(
+            &program,
+            Path::new("generic-mill"),
+            &manifest_path,
+            &setup_id,
+            None,
+            None,
+        )
+        .unwrap();
+        report["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|problem| problem["code"] == "replay.fixture_contact")
+            .count()
+    };
+    assert_eq!(fixture_contacts(&|_| {}), 0);
+    assert!(fixture_contacts(&|setup| setup["fixtureClearanceMm"] = 40.0.into()) > 0);
+    // Fixtures in place only for another toolpath are not in the facing's way.
+    let only_another = |setup: &mut Value| {
+        for fixture in setup["fixtures"].as_array_mut().unwrap() {
+            fixture["operations"] = serde_json::json!(["another-toolpath"]);
+        }
+    };
+    assert_eq!(fixture_contacts(&only_another), 0);
+}

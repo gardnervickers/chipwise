@@ -356,6 +356,53 @@ fn minimum_lift_transfers_clear_the_stock_top_by_its_gap() {
 }
 
 #[test]
+fn a_cutting_step_feeds_straight_to_the_next_row_only_when_asked() {
+    // Two rows on either side of a web. Without a cutting step the tool
+    // lifts over the web. With one it feeds across, cutting through it.
+    let coupon = web(0.85, 0.20);
+    let stock = coupon.stock();
+    let scene = coupon.scene();
+    let (_, report) = coupon.plan(&stock, web_options(), None);
+    assert_eq!(report.pieces[1].incoming, LinkKind::MinimumLift);
+
+    let (path, report) = coupon.plan(
+        &stock,
+        LinkOptions {
+            cutting_step_max_length: 2.5,
+            ..web_options()
+        },
+        None,
+    );
+    assert_eq!(report.pieces[1].incoming, LinkKind::StayDown);
+    audit::audit(&path, &scene, &coupon.assembly, &stock).unwrap();
+    let steps: Vec<_> = path
+        .spans
+        .iter()
+        .filter_map(|span| match span {
+            chipwise_toolpath::Span::ConstantAxis { moves, .. } => Some(moves),
+            _ => None,
+        })
+        .flatten()
+        .filter(|motion| motion.kind == MoveKind::Lead)
+        .collect();
+    let [step] = steps.as_slice() else {
+        panic!("expected one fed step between the rows: {steps:?}");
+    };
+    assert!((step.curve.length() - 2.0).abs() < 1e-9);
+
+    // A step longer than the limit is linked through air as before.
+    let (_, report) = coupon.plan(
+        &stock,
+        LinkOptions {
+            cutting_step_max_length: 1.5,
+            ..web_options()
+        },
+        None,
+    );
+    assert_eq!(report.pieces[1].incoming, LinkKind::MinimumLift);
+}
+
+#[test]
 fn axial_moves_between_pieces_feed_only_near_the_stock() {
     let coupon = web(0.85, 0.20);
     let stock = coupon.stock();

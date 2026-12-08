@@ -603,6 +603,24 @@ impl State {
                 return Ok(Some(Connection::new(LinkKind::Direct)));
             }
         }
+        // Rows that cut both ways step from the end of one to the start of
+        // the next. The step is a cut like the rows themselves: the flutes
+        // may meet stock, and the rest of the tool and the part are checked
+        // as on any move.
+        if previous.cut_here
+            && previous.lead.motion.is_none()
+            && lead.motion.is_none()
+            && d > CURVE_EPS
+            && d <= checks.options.cutting_step_max_length
+            && let Some(motion) = Motion::line(from.tip, to.tip, from.axis, MoveKind::Lead)
+        {
+            stats::link_candidate();
+            if checks.checked(motion, true, 0.0)? {
+                let mut connection = Connection::new(LinkKind::StayDown);
+                connection.add([motion], checks, tag);
+                return Ok(Some(connection));
+            }
+        }
         if checks.options.spline_stay_down
             && d > CURVE_EPS
             && d <= checks.options.max_stay_down_distance

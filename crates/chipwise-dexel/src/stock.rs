@@ -2908,7 +2908,7 @@ mod replay_vec;
 mod surface_gouge;
 pub use machine::{MachineMoves, MoveClock, MoveRecord, MoveSource, SweepCompiler, SweepSpan};
 pub use metrics::{
-    DeviationMeasurement, DeviationMetrics, DeviationQuery, DeviationScope, FlipCleanupScope,
+    DeviationMeasurement, DeviationMetrics, DeviationQuery, DeviationScope,
 };
 pub use query::{CylinderGrid, PlaneGrid, SamplingGrid};
 

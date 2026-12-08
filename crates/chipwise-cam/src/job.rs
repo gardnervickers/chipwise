@@ -1639,7 +1639,8 @@ impl CutContext<'_> {
                 json!("The selected engagement or feed exceeds the modeled cutting limits.");
         }
         if vise_limited {
-            values["readouts"]["fixtureNote"] = json!("depth limited by vise, finish in setup 2");
+            values["readouts"]["fixtureNote"] =
+                json!("depth limited by vise; finish the rest from a second setup");
         }
         let effective = operation_metadata::effective_cut(&cut);
         values["effective"] = effective;
