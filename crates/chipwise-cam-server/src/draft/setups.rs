@@ -37,9 +37,15 @@ fn axis_from(
             from: Some(pick),
         });
     }
+    if let Some(points) = fields.get("points") {
+        // From the first picked point toward the second.
+        let [from, to]: [[f64; 3]; 2] = serde_json::from_value(points.clone())
+            .map_err(|_| format!("{name} points must be two XYZ points"))?;
+        return Ok(SetupAxis::along(std::array::from_fn(|i| to[i] - from[i])));
+    }
     let direction: [f64; 3] =
         serde_json::from_value(fields.get("direction").cloned().unwrap_or_default())
-            .map_err(|_| format!("{name} needs a pick or an XYZ direction"))?;
+            .map_err(|_| format!("{name} needs a pick, two points or an XYZ direction"))?;
     Ok(SetupAxis::along(direction))
 }
 
@@ -72,7 +78,16 @@ pub(super) fn edited_axes(
             }
         }
     }
-    if let Some(value) = body.get("x") {
+    if let (Some(x_value), Some(y_value), None) = (body.get("x"), body.get("y"), body.get("z")) {
+        // X and Y picked: Z is X × Y.
+        let [x, y, _] = axes.rows()?;
+        let x = axis_from(part, x_value, x, "x")?;
+        let y = axis_from(part, y_value, y, "y")?;
+        axes = SetupAxes {
+            z: SetupAxis::along(cross(x.direction, y.direction)),
+            x,
+        };
+    } else if let Some(value) = body.get("x") {
         let [x, _, _] = axes.rows()?;
         axes.x = axis_from(part, value, x, "x")?;
     } else if let Some(value) = body.get("y") {
@@ -279,5 +294,53 @@ impl Draft {
             "part": part_box,
             "snaps": {"stock": snaps(frame.stock), "model": snaps(part_box)},
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BLIND_HOLE: &[u8] = include_bytes!("../../../../cam/fixtures/coupons/blind-hole.step");
+
+    /// Z from a hole's cylinder axis, a face's normal, two points, or X and
+    /// Y together.
+    #[test]
+    fn axes_come_from_round_faces_planes_points_and_x_with_y() {
+        let part = chipwise_cam::analyse_step(BLIND_HOLE).unwrap();
+        let faces = part.analysis["faces"].as_array().unwrap();
+        let id = |kind: &str, direction: [f64; 3]| {
+            faces
+                .iter()
+                .find(|face| {
+                    face["kind"] == kind
+                        && (kind != "plane"
+                            || serde_json::from_value::<[f64; 3]>(face["direction"].clone())
+                                .is_ok_and(|d| d == direction))
+                })
+                .and_then(|face| face["id"].as_u64())
+                .unwrap_or_else(|| panic!("no {kind} face"))
+        };
+        let edit = |body: Value| {
+            edited_axes(&part, SetupAxes::default(), body.as_object().unwrap())
+                .map(|axes| axes.rows().unwrap())
+        };
+        // The hole's wall is a cylinder about the model's Z; its axis keeps
+        // pointing up, the way Z already ran.
+        let hole = id("cylinder", [0.; 3]);
+        assert_eq!(
+            edit(json!({"z":{"pick":format!("face-{hole}")}})).unwrap()[2],
+            [0., 0., 1.]
+        );
+        let side = id("plane", [1., 0., 0.]);
+        let rows = edit(json!({"z":{"pick":format!("face-{side}")}})).unwrap();
+        assert_eq!(rows[2], [1., 0., 0.]);
+        assert_eq!(
+            edit(json!({"z":{"points":[[0, 0, 0], [0, -5, 0]]}})).unwrap()[2],
+            [0., -1., 0.]
+        );
+        let rows = edit(json!({"x":{"direction":[0, 1, 0]},"y":{"direction":[0, 0, 1]}})).unwrap();
+        assert_eq!(rows, [[0., 1., 0.], [0., 0., 1.], [1., 0., 0.]]);
+        assert!(edit(json!({"z":{"pick":"vertex-1"}})).is_err());
     }
 }

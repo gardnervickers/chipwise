@@ -218,9 +218,16 @@ Resolved setup (what the viewport draws):
   setup's view.
 - `PATCH /api/jobs/{id}/setups/{setup}` edit keys, applied in this order:
   `faceUp`; `axes` (`{"z":{"direction":[..],"from":{"face":3}},"x":{..}}`);
-  `z`, then `x` or `y`, each `{"pick":"face-3"|"edge-7"}` or
-  `{"direction":[x,y,z]}` (a picked line points the way the axis already
-  runs; a new Z keeps X, or another old axis, square to it); `flip`
+  `z`, then `x` or `y` (or `x` and `y` together, Z = X × Y), each
+  `{"pick":"face-3"|"edge-7"}`, `{"points":[[x,y,z],[x,y,z]]}` (from the
+  first toward the second) or `{"direction":[x,y,z]}`. A planar face gives
+  its normal; a cylindrical or conical face, a straight edge or a circular
+  edge gives its axis, so a part with only curved surfaces orients by its
+  round faces. A picked line points the way the axis already runs; a new Z
+  keeps X, or another old axis, square to it. These cover Fusion's
+  orientation options: model orientation (`faceUp`), Z axis/plane and X,
+  Z and X axes, X and Y axes, and a typed coordinate system (`axes`);
+  `flip`
   (`"x"|"y"|"z"`); `turn` (quarter turns about Z). Other keys are the
   setup's settings, as above.
 - `DELETE /api/jobs/{id}/setups/{setup}`, body `{"withOps":true}` to drop
