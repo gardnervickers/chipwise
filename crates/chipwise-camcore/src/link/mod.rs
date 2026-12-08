@@ -30,7 +30,7 @@ use std::{
     borrow::Cow,
     sync::{
         Arc,
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -618,6 +618,7 @@ impl<'a> StandardLinker<'a> {
                     live: live.as_ref(),
                     finish_stock,
                     count: &count,
+                    entry_gouge: AtomicU64::new(f64::NAN.to_bits()),
                     radius,
                 };
                 if let Some(view) = probe_stock {
