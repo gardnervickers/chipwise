@@ -155,7 +155,7 @@ settings! {
     ROUGHING_FEED = ("roughingFeed", "roughing_feed_mm_min", "Roughing feed", MmPerMin, Positive, None, Standard, family = SettingFamily::Feeds);
     BREAKTHROUGH = ("breakthrough", "breakthrough_mm", "Breakthrough", Mm, NonNegative, None, Standard, family = SettingFamily::Heights);
     COMPENSATION = ("compensation", "compensation", "Compensation", None, Choice(&["computer", "wear"]), Some(Text("computer")), Advanced, choices = options!("computer" => "Computer", "wear" => "Wear"));
-    START_POINT = ("profileStart", "start_point", "Start point (auto or X, Y)", Mm, ValueKind::ProfileStart, None, Advanced, family = SettingFamily::Leads, widget = Some(Widget::ProfileStart));
+    START_POINT = ("profileStart", "start_point", "Start point", Mm, ValueKind::ProfileStart, None, Advanced, family = SettingFamily::Leads, widget = Some(Widget::ProfileStart));
 
     // Native-only scalar overrides can appear in the workbench's extra fields.
     SPOT_DIAMETER = ("spot_diameter_mm", "spot_diameter_mm", "Spot diameter", Mm, Positive, None, Standard, maps = false, server_validates = false, unit_display = Hidden, family = SettingFamily::Holes);

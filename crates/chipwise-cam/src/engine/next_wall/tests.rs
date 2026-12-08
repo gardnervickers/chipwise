@@ -92,6 +92,10 @@ fn wall_finish_parameter_errors() {
                 "test-op: Choose climb or conventional for wall finishing.",
             ),
             (
+                json!({"overrides": {"start_point": "left"}}),
+                "test-op: Profile start must be auto or a setup XY point",
+            ),
+            (
                 json!({"overrides": {"lead_in_radius_mm": -1.}}),
                 "test-op: Lead-in radius must be zero or more.",
             ),

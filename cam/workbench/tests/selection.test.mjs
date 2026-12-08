@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { Manifest } from '../contracts/manifest.js';
-import { Ladder, edgeAngle, faceSlope } from '../contracts/ladder.js';
+import { Ladder, edgeAngle, faceSlope, nearestOnEdge } from '../contracts/ladder.js';
 import { cutsFeature, featureTargets, withTarget, withoutTarget } from '../contracts/proposals.js';
 
 const manifest = new Manifest({
@@ -149,4 +149,16 @@ test('a face gives its slope from flat, whichever way its normal points', () => 
   assert.equal(faceSlope([1, 0, 0]), 90);
   assert.equal(faceSlope([0, 1, 1]), 45);
   assert.equal(faceSlope([0, 0, 0]), null);
+});
+
+test('a start point is the point of the picked edge nearest the cursor', () => {
+  // An L-shaped edge seen from above at 10 pixels per millimetre.
+  const points = [[0, 0, -2], [8, 0, -2], [8, 5, -2]];
+  const seen = points.map(([x, y]) => ({x:x * 10, y:y * 10, behind:false}));
+  assert.deepEqual(nearestOnEdge(points, seen, 30, 4), [3, 0, -2]);
+  assert.deepEqual(nearestOnEdge(points, seen, 86, 25), [8, 2.5, -2]);
+  // Past an end, the end itself.
+  assert.deepEqual(nearestOnEdge(points, seen, -20, 0), [0, 0, -2]);
+  // A segment behind the camera is not picked.
+  assert.equal(nearestOnEdge(points, seen.map((p) => ({...p, behind:true})), 30, 4), null);
 });

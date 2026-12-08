@@ -645,10 +645,13 @@ fn with_operation_steps(mut kinds: Value) -> Value {
             // slope read off a picked face.
             {
                 use chipwise_cam::spec::settings::{
-                    CROSSOVER_SLOPE, PASS_ANGLE, REST_SLOPE, SLOPE_MAX, SLOPE_MIN,
+                    CROSSOVER_SLOPE, PASS_ANGLE, REST_SLOPE, SLOPE_MAX, SLOPE_MIN, START_POINT,
                 };
                 if key == PASS_ANGLE.client {
                     field["pick"] = json!("edgeAngle");
+                } else if key == START_POINT.client {
+                    // A closed pass can start at a point picked on an edge.
+                    field["pick"] = json!("startPoint");
                 } else if [&SLOPE_MIN, &SLOPE_MAX, &REST_SLOPE, &CROSSOVER_SLOPE]
                     .iter()
                     .any(|s| key == s.client)
@@ -717,12 +720,13 @@ fn automatic_rows(fields: &mut Vec<Value>) {
     });
 }
 
-/// Linking has four controls: stay down within, entry, ramp angle and
-/// order, each shown only where the toolpath has it. The rest of its leads
-/// and links are automatic, so they are left out rather than tucked away.
+/// Linking has stay down within, entry, ramp angle and order, and on a
+/// toolpath that leads in and out along its cut, the lead block and the
+/// start point. Each is shown only where the toolpath has it. The rest of
+/// its links are automatic, so they are left out rather than tucked away.
 fn linking_rows(fields: &mut Vec<Value>) {
     use chipwise_cam::spec::settings::{
-        ENTRY, LINK_ORDER, LINKING, PATTERN, RAMP_ANGLE, STAY_DOWN,
+        ENTRY, LEADS, LINK_ORDER, LINKING, PATTERN, RAMP_ANGLE, START_POINT, STAY_DOWN,
     };
     let linking = [SettingFamily::Leads.as_str(), SettingFamily::Links.as_str()];
     // Rows run one way or zig-zag; where a pattern holds zig-zag, that is
@@ -730,8 +734,9 @@ fn linking_rows(fields: &mut Vec<Value>) {
     let rows = !fields.iter().any(|field| field["key"] == PATTERN.client);
     fields.retain(|field| {
         !linking.contains(&field["family"].as_str().unwrap_or_default())
-            || [&STAY_DOWN, &ENTRY, &RAMP_ANGLE, &LINK_ORDER]
+            || [&STAY_DOWN, &ENTRY, &RAMP_ANGLE, &LINK_ORDER, &START_POINT]
                 .iter()
+                .chain(LEADS)
                 .any(|setting| field["key"] == setting.client)
             || rows && field["key"] == LINKING.client
     });
@@ -1063,36 +1068,44 @@ mod tests {
         assert_eq!(seen, [true; 4]);
     }
 
-    /// Linking shows at most stay down within, entry and ramp angle, always
-    /// shown; the other
-    /// leads and links are automatic.
+    /// Linking shows at most stay down within, entry, ramp angle and order,
+    /// and on a toolpath that leads in and out along its cut, the lead block
+    /// and the start point. All are always shown; the other links are automatic.
     #[test]
-    fn linking_shows_only_stay_down_entry_ramp_angle_and_order() {
-        use chipwise_cam::spec::settings::{ENTRY, LINK_ORDER, RAMP_ANGLE, STAY_DOWN};
+    fn linking_shows_stay_down_entry_ramp_angle_order_and_the_lead_block() {
+        use chipwise_cam::spec::settings::{
+            ENTRY, LEADS, LINK_ORDER, RAMP_ANGLE, START_POINT, STAY_DOWN,
+        };
         let manifest = manifest();
         let mut seen = 0;
+        let mut leads = 0;
         for kind in manifest["toolpathKinds"].as_array().unwrap() {
             for field in kind["schema"]["fields"].as_array().unwrap() {
                 if field["step"] != "linking" || field["tier"] == "hidden" {
                     continue;
                 }
+                let key = field["key"].as_str().unwrap();
+                let lead = LEADS.iter().any(|setting| setting.client == key);
                 assert!(
-                    [
+                    lead || [
                         STAY_DOWN.client,
                         ENTRY.client,
                         RAMP_ANGLE.client,
-                        LINK_ORDER.client
+                        LINK_ORDER.client,
+                        START_POINT.client
                     ]
-                    .contains(&field["key"].as_str().unwrap()),
+                    .contains(&key),
                     "{} {}",
                     kind["id"],
                     field["key"]
                 );
+                leads += usize::from(lead);
                 assert_eq!(field["core"], true, "{} {}", kind["id"], field["key"]);
                 seen += 1;
             }
         }
         assert!(seen > 0);
+        assert!(leads > 0);
     }
 
     /// Every toolpath the picker lists says what it is for, and its stage is

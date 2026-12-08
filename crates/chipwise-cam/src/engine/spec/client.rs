@@ -259,6 +259,7 @@ pub(super) const WALL_FINISH_FIELDS: &[&Setting] = &[
     &LEAD_OUT_PERPENDICULAR,
     &LEAD_OUT_VERTICAL,
     &LEAD_OVERLAP,
+    &START_POINT,
     &TOOL,
 ];
 pub(super) const DRILL_FIELDS: &[&Setting] = &[

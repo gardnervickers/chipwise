@@ -372,6 +372,7 @@ fn replan(case: &Case, kind: Coupon) -> (Operation, f64, Vec<String>, WallReport
             },
             floor_skin_mm: 0.0,
             overlap_mm: 0.0,
+            start: None,
         },
     );
     let job = OpInput {
