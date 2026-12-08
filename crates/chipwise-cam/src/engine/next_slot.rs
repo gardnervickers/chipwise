@@ -2,8 +2,10 @@
 
 use chipwise_camcore::pattern::{Pass, Pattern, PatternCtx};
 use chipwise_camcore::pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanError, Projection};
-use chipwise_geom::{Point2, PointIn};
-use chipwise_ops_prismatic::slot::{DEFAULT_RAMP_ANGLE_DEG, Slot, SlotEnd, SlotOptions, Slotting};
+use chipwise_geom::{Point2, Point3, PointIn};
+use chipwise_ops_prismatic::slot::{
+    CornerLeftover, DEFAULT_RAMP_ANGLE_DEG, Slot, SlotEnd, SlotOptions, Slotting,
+};
 use chipwise_toolpath::{OpId, ToolId};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -177,18 +179,10 @@ impl NextPlanner for Planner {
         planned.spindle_rpm = Some(rpm);
         let reports: Vec<_> = pattern.0.iter().filter_map(Slotting::report).collect();
         let to_setup = crate::plan::setup_transform(input.resolved_setup).map_err(invalid)?;
-        let leftovers: Vec<_> = reports.iter().flat_map(|r|r.leftovers.iter()).enumerate().map(|(index, corner)| {
-            let name = format!("Slot corner {}", index + 1);
-            let model = frame.apply_point(PointIn::new(corner.at)).into_inner();
-            let xyz = to_setup(model.to_array());
-            let [x, y, z] = xyz;
-            let radius = corner.radius_mm;
-            let remaining = corner.remaining_mm;
-            json!({
-                "name": name, "xyz": xyz, "radiusMm": radius, "remainingMm": remaining,
-                "text": format!("{name} at setup X{x:.3}, Y{y:.3}, Z{z:.3} mm leaves a {radius:.3} mm radius and {remaining:.3} mm of material at the corner."),
-            })
-        }).collect();
+        let leftovers = corner_readouts(
+            reports.iter().flat_map(|report| report.leftovers.iter()),
+            |at| to_setup(frame.apply_point(PointIn::new(at)).into_inner().to_array()),
+        );
         let execution = planned.execution.get_or_insert_with(|| OperationExecution {
             readouts: json!({}),
             notes: Vec::new(),
@@ -203,6 +197,28 @@ impl NextPlanner for Planner {
         });
         Ok(planned)
     }
+}
+
+/// One readout per corner the cutter could not reach, numbered in cut
+/// order and placed in setup coordinates by `to_setup`.
+fn corner_readouts<'a>(
+    corners: impl Iterator<Item = &'a CornerLeftover>,
+    to_setup: impl Fn(Point3) -> [f64; 3],
+) -> Vec<Value> {
+    corners
+        .enumerate()
+        .map(|(index, corner)| {
+            let name = format!("Slot corner {}", index + 1);
+            let xyz = to_setup(corner.at);
+            let [x, y, z] = xyz;
+            let radius = corner.radius_mm;
+            let remaining = corner.remaining_mm;
+            json!({
+                "name": name, "xyz": xyz, "radiusMm": radius, "remainingMm": remaining,
+                "text": format!("{name} at setup X{x:.3}, Y{y:.3}, Z{z:.3} mm leaves a {radius:.3} mm radius and {remaining:.3} mm of material at the corner."),
+            })
+        })
+        .collect()
 }
 
 fn parameter<'a, T: ?Sized>(operation: &'a Operation, param: &Param<T>) -> Option<&'a Value> {

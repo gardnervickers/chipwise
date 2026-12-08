@@ -539,6 +539,7 @@ impl PointQuery<'_, '_> {
         let mode = Query::Access(self.ball);
         let separation = Separation {
             threshold_only: false,
+            stop_below_cutoff: false,
             axial: None,
             cartesian: super::threshold::enabled(),
             simd: scene.backend() == crate::ContactBackend::Simd,
