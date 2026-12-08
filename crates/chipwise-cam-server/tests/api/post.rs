@@ -160,8 +160,8 @@ async fn mold_default_job_posts_flats_without_cross_finishing_the_top_land() {
     let (posted, program) = post_top(rev(&plan)).await;
     let feed_moves = |op: &Value| posted_feed_moves(&posted, &program, op["id"].as_str().unwrap());
     const TOL: f64 = 0.005;
-    assert_posted_mold_floor(feed_moves(top_finish), -1.0, TOL, true);
-    assert_posted_mold_floor(feed_moves(floor_finish), -13.0, TOL, false);
+    assert_posted_flat_rows(feed_moves(top_finish), -1.0, TOL, true);
+    assert_posted_flat_rows(feed_moves(floor_finish), -13.0, TOL, false);
 
     let land = mold_top_land(top, TOL);
     let mut cross_distance_below_land = 0.0;
@@ -237,7 +237,7 @@ async fn mold_default_job_posts_flats_without_cross_finishing_the_top_land() {
     assert_params(floor, &json!({"linking":"oneWay"}));
     if floor["status"] == "generated" {
         let (posted, program) = post_top(rev(&explicit)).await;
-        assert_posted_mold_floor(posted_feed_moves(&posted, &program, id), -13.0, TOL, true);
+        assert_posted_flat_rows(posted_feed_moves(&posted, &program, id), -13.0, TOL, true);
     } else {
         assert!(
             matches!(floor["status"].as_str(), Some("disabled" | "refused")),
@@ -270,7 +270,7 @@ fn posted_feed_moves<'a>(
         .filter(move |segment| (start..=end).contains(&segment.line) && segment.is_feed())
 }
 
-fn assert_posted_mold_floor<'a>(
+fn assert_posted_flat_rows<'a>(
     feeds: impl Iterator<Item = &'a Segment>,
     depth: f64,
     tolerance: f64,
@@ -799,6 +799,7 @@ async fn a_posted_cube_reports_each_sections_spindle_speed_and_path_control() {
     );
 }
 
+const POCKET_PLATE: &[u8] = include_bytes!("../../../../cam/fixtures/coupons/pocket.step");
 const DRILLED_PLATE: &[u8] = include_bytes!("../../../../cam/fixtures/coupons/drilled-plate.step");
 
 /// The plastic finishing rule and a pause-free program, on a plate with one
@@ -1223,5 +1224,72 @@ async fn a_cube_on_a_plate_posts_four_holding_tabs_and_refuses_bad_ones() {
     assert_eq!(
         refusal["at"],
         json!({"frame":"setup","xyz":[14.7,14.7,STOCK_BOTTOM]})
+    );
+}
+
+/// Flat finishing as posted, on a plate with one closed pocket: the top face
+/// in one-way rows and the pocket floor zig-zag. One-way rows are refused on
+/// the closed floor.
+#[tokio::test]
+async fn a_pocket_plates_flats_post_one_way_on_top_and_zigzag_on_the_floor() {
+    let job = Job::upload_step("pocket.step", POCKET_PLATE).await;
+    let plan = job.plan(1).await;
+    let operation = |name| ops(&plan).find(|op| op["name"] == name).unwrap();
+    let top_finish = operation("Finish top face Z-1");
+    let floor_finish = operation("Finish floor Z-5");
+    assert_eq!(top_finish["status"], "generated", "{top_finish}");
+    assert_eq!(floor_finish["status"], "generated", "{floor_finish}");
+    assert_eq!(top_finish["params"]["linking"]["value"], "oneWay");
+    assert_eq!(floor_finish["params"]["linking"]["value"], "zigzag");
+
+    let post = async |revision| {
+        let posted = json_request(
+            "POST",
+            &job.path("/post"),
+            json!({}),
+            Some(revision),
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(posted["checks"][0]["status"], "pass", "{posted}");
+        let url = posted["files"][0]["url"].as_str().unwrap();
+        let bytes = response_bytes(
+            request("GET", url, "", Body::empty(), None).await,
+            StatusCode::OK,
+        )
+        .await;
+        let program = interpret(
+            std::str::from_utf8(&bytes).unwrap(),
+            &MachineConfig::default(),
+        );
+        (posted, program)
+    };
+    let (posted, program) = post(rev(&plan)).await;
+    let feed_moves = |op: &Value| posted_feed_moves(&posted, &program, op["id"].as_str().unwrap());
+    const TOL: f64 = 0.005;
+    assert_posted_flat_rows(feed_moves(top_finish), -1.0, TOL, true);
+    assert_posted_flat_rows(feed_moves(floor_finish), -5.0, TOL, false);
+
+    let id = floor_finish["id"].as_str().unwrap();
+    let update = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{id}"),
+            json!({"params":{"linking":"oneWay"}}),
+            rev(&plan),
+        )
+        .await;
+    let explicit = job.plan(rev(&update)).await;
+    let floor = op_by_id(&explicit, id);
+    assert_params(floor, &json!({"linking":"oneWay"}));
+    // A closed pocket has no opening to enter a one-way row from.
+    assert_eq!(floor["status"], "refused", "{floor}");
+    assert_eq!(floor["refusal"]["code"], "entry_blocked", "{floor}");
+    assert!(
+        floor["reason"]
+            .as_str()
+            .unwrap()
+            .contains("One-way finishing needs a cleared entry opening"),
+        "{floor}"
     );
 }
