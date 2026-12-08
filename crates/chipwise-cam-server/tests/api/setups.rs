@@ -879,7 +879,31 @@ async fn an_opened_part_is_an_empty_job_until_toolpaths_are_asked_for() {
     let job = Job::upload_empty("test-cube.step", CUBE).await;
     let opened = job.plan(1).await;
     assert_eq!(opened["setups"], json!([]), "{opened}");
-    let added = job.edit("POST", "/setups", json!({}), 1).await;
+    // No machine is picked yet; a setup cannot plan without one.
+    assert!(
+        opened["settings"]["machine"]["profileId"].is_null(),
+        "{}",
+        opened["settings"]
+    );
+    let added = json_request(
+        "POST",
+        &job.path("/setups"),
+        json!({}),
+        Some(1),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    assert!(added.to_string().contains("Pick a machine"), "{added}");
+    let picked = job
+        .edit(
+            "PATCH",
+            "/settings",
+            json!({"machine":{"profileId":"generic-mill"}}),
+            1,
+        )
+        .await;
+    let picked = job.plan(rev(&picked)).await;
+    let added = job.edit("POST", "/setups", json!({}), rev(&picked)).await;
     assert_eq!(added["setup"]["id"], "top");
     let planned = job.plan(rev(&added)).await;
     let count = |job: &Value| ops(job).filter(|op| op["enabled"] == true).count();
@@ -999,7 +1023,16 @@ async fn a_changed_model_keeps_the_zero_on_its_moved_hole() {
     const BLIND_HOLE: &[u8] = include_bytes!("../../../../cam/fixtures/coupons/blind-hole.step");
     const MOVED: &[u8] = include_bytes!("../../../../cam/fixtures/coupons/blind-hole-moved.step");
     let job = Job::upload_empty("blind-hole.step", BLIND_HOLE).await;
-    let opened = job.plan(1).await;
+    job.plan(1).await;
+    let picked = job
+        .edit(
+            "PATCH",
+            "/settings",
+            json!({"machine":{"profileId":"generic-mill"}}),
+            1,
+        )
+        .await;
+    let opened = job.plan(rev(&picked)).await;
     let part = chipwise_cam::analyse_step(BLIND_HOLE).unwrap();
     let wall = part.analysis["faces"]
         .as_array()

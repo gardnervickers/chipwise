@@ -392,6 +392,10 @@ async fn create(
             (
                 app.create_with(&filename, bytes, |draft| {
                     draft.every_face = every_face;
+                    // An empty job starts with no machine picked.
+                    if !every_face {
+                        draft.settings["machine"]["profileId"] = Value::Null;
+                    }
                     Ok(())
                 })?,
                 true,
