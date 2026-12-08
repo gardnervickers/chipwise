@@ -312,7 +312,7 @@ fn bore_roughing_refuses_a_tool_with_no_room_to_enter() {
     assert_eq!(result["status"], "refused", "{result}");
     let reason = result["reason"].as_str().unwrap();
     assert!(
-        reason.contains("no room for a helix entry into the picked Ø16 mm bore")
+        reason.contains("no room to helix into and clear the picked Ø16 mm bore")
             && reason.contains("Select a tool of Ø"),
         "{reason}"
     );
@@ -413,7 +413,8 @@ fn bore_roughing_refuses_a_tool_wider_than_the_bore() {
 }
 
 // A tool that enters the 6 mm through hole but leaves no room to clear it
-// is refused too: adaptive roughing does not slot.
+// is refused up front too, with the largest tool that fits: adaptive
+// roughing does not slot.
 #[test]
 fn bore_roughing_refuses_a_bore_too_narrow_to_clear() {
     let coupon = Coupon::open(BORES);
@@ -426,7 +427,8 @@ fn bore_roughing_refuses_a_bore_too_narrow_to_clear() {
     assert_eq!(result["status"], "refused", "{result}");
     let reason = result["reason"].as_str().unwrap();
     assert!(
-        reason.contains("narrower than the minimum clearing width"),
+        reason.contains("no room to helix into and clear the picked Ø6 mm bore")
+            && reason.contains("Select a tool of Ø"),
         "{reason}"
     );
     assert!(

@@ -148,7 +148,7 @@ impl<'a> Recipe<'a> {
             }
             if diameter > largest + 1e-9 {
                 return Err(format!(
-                    "The selected Ø{diameter} mm tool has no room for a helix entry into the picked Ø{bore} mm bore with the programmed radial allowance. Select a tool of Ø{largest:.1} mm or smaller."
+                    "The selected Ø{diameter} mm tool has no room to helix into and clear the picked Ø{bore} mm bore with the programmed radial allowance. Select a tool of Ø{largest:.1} mm or smaller."
                 ));
             }
         }
