@@ -107,6 +107,14 @@ impl FloorFinish {
             }),
             local_stock_clearance: true,
             min_lift_height: 0.25,
+            // Stay on the floor from one row or loop to the next where the
+            // way across is within the finish limits, up to ten row
+            // spacings away.
+            cutting_step_max_length: if one_way {
+                0.0
+            } else {
+                10.0 * self.options.stepover_mm
+            },
             full_retract_between_pieces: one_way,
             disable_fixture_ramps: one_way,
             entry: if one_way {
