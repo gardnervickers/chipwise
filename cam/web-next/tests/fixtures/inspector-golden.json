@@ -2259,7 +2259,7 @@
     {
       "section": "More parameters / Strategy",
       "key": "profileStart",
-      "label": "Start point (auto or X, Y)",
+      "label": "Start point",
       "unit": "",
       "type": "text",
       "value": ""
@@ -4537,6 +4537,14 @@
       "type": "number",
       "value": "",
       "placeholder": "0"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "profileStart",
+      "label": "Start point",
+      "unit": "",
+      "type": "text",
+      "value": ""
     },
     {
       "section": "More parameters / Cutting data",
@@ -6964,7 +6972,7 @@
     {
       "section": "More parameters / Strategy",
       "key": "profileStart",
-      "label": "Start point (auto or X, Y)",
+      "label": "Start point",
       "unit": "",
       "type": "text",
       "value": ""
@@ -8451,7 +8459,7 @@
     {
       "section": "More parameters / Strategy",
       "key": "profileStart",
-      "label": "Start point (auto or X, Y)",
+      "label": "Start point",
       "unit": "",
       "type": "text",
       "value": ""
@@ -8831,7 +8839,7 @@
     {
       "section": "More parameters / Strategy",
       "key": "profileStart",
-      "label": "Start point (auto or X, Y)",
+      "label": "Start point",
       "unit": "",
       "type": "text",
       "value": ""

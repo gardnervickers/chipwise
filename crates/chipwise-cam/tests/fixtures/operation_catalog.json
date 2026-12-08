@@ -427,6 +427,7 @@
       "cut_direction",
       "spring_passes",
       "surface_finish_ra",
+      "start_point",
       "lead_in_radius_mm",
       "lead_in_sweep_deg",
       "lead_in_line_mm",

@@ -6333,7 +6333,7 @@
         {
           "key": "profileStart",
           "native": "start_point",
-          "label": "Start point (auto or X, Y)",
+          "label": "Start point",
           "unit": "mm",
           "type": "compound",
           "valueKind": "ProfileStart",
@@ -13848,6 +13848,7 @@
       "cutDirection",
       "springPasses",
       "ra",
+      "profileStart",
       "leadInRadius",
       "leadInSweep",
       "leadInLine",
@@ -14296,6 +14297,20 @@
           "tier": "advanced",
           "editable": true,
           "family": "leads"
+        },
+        {
+          "key": "profileStart",
+          "native": "start_point",
+          "label": "Start point",
+          "unit": "mm",
+          "type": "compound",
+          "valueKind": "ProfileStart",
+          "choices": null,
+          "default": null,
+          "tier": "advanced",
+          "editable": true,
+          "family": "leads",
+          "widget": "profileStart"
         },
         {
           "key": "toolId",

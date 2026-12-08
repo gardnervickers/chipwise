@@ -41,7 +41,14 @@ export function shownFields(fields, values, ctx) {
 
 export const CROSSHAIR = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="5"/><path d="M8 0v4M8 12v4M0 8h4M12 8h4"/></svg>';
 
-const PICKS = {edgeAngle:'Pick an edge on the part', faceSlope:'Pick a face on the part'};
+const PICKS = {edgeAngle:'Pick an edge on the part', faceSlope:'Pick a face on the part', startPoint:'Pick the start point on an edge of the part'};
+
+// The button that reads a field's value off the part.
+function pickButton(field, ctx) {
+  const on = ctx.valuePick === field.key;
+  return `<button class="btn pick${on ? ' on' : ''}" data-action="value-pick" data-key="${h(on ? '' : field.key)}"
+    data-pick="${h(field.pick)}" title="${PICKS[field.pick]}" aria-label="${PICKS[field.pick]}">${CROSSHAIR}</button>`;
+}
 
 export function renderFields(fields, values, ctx) {
   const shown = shownFields(fields, values, ctx);
@@ -77,11 +84,7 @@ export function renderField(field, state, ctx) {
     control = `<div class="box${unit ? ' unit' : ''}"><input type="text" inputmode="decimal" id="${id}" data-field="${h(field.key)}"
       value="${h(shown)}" placeholder="${h(placeholder)}" ${editable ? '' : 'disabled'}>${unit ? `<span class="u">${h(unit)}</span>` : ''}</div>`;
     // An angle can be read off an edge picked on the part, a slope off a face.
-    if (PICKS[field.pick] && editable) {
-      const on = ctx.valuePick === field.key;
-      control = `<div class="pickrow">${control}<button class="btn pick${on ? ' on' : ''}" data-action="value-pick" data-key="${h(on ? '' : field.key)}"
-        data-pick="${h(field.pick)}" title="${PICKS[field.pick]}" aria-label="${PICKS[field.pick]}">${CROSSHAIR}</button></div>`;
-    }
+    if (PICKS[field.pick] && editable) control = `<div class="pickrow">${control}${pickButton(field, ctx)}</div>`;
   } else if (!editable && field.type === 'text') {
     // Read-only words read as words, not as a greyed-out box.
     control = `<p class="ro" id="${id}">${h(value ?? '')}</p>`;
@@ -89,6 +92,8 @@ export function renderField(field, state, ctx) {
     const text = value == null ? '' : typeof value === 'object' ? JSON.stringify(value) : String(value);
     control = `<input type="text" id="${id}" data-field="${h(field.key)}" data-kind="${field.type === 'compound' ? 'json' : 'text'}"
       value="${h(text)}" ${editable ? '' : 'disabled'}>`;
+    // A start point can be picked on an edge of the part.
+    if (PICKS[field.pick] && editable) control = `<div class="pickrow">${control}${pickButton(field, ctx)}</div>`;
   }
   return `<div class="${cls}"><label for="${id}" title="${h(field.hint ?? field.label)}">${h(field.label)}${field.scope === 'job' && ctx.setupScoped ? ' <span class="note">· all setups</span>' : ''}</label>${control}${extras(field, state, unit)}</div>`;
 }
