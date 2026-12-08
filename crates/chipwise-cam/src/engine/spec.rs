@@ -733,6 +733,7 @@ static SPECS: &[StrategySpec] = &[
                 COMMON_CUT,
                 TOOL_PLUNGE,
                 &[&STEPDOWN, &LINK_ORDER, &RAMP_ANGLE],
+                LEADS,
                 FINISH_SELECTION,
                 CLEARANCE_LAST
             ),
