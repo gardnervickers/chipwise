@@ -10,13 +10,21 @@ use chipwise_contact::{PoseCurve, ToolPose};
 use chipwise_cutter::{Assembly, BoundingCylinder, ProfileSegment, SegmentRole};
 use chipwise_geom::{Aabb3, Curve3, Point2, Point3, Seg2, Unit3, Vec3};
 
-use crate::StockView;
+use crate::{Region, StockView};
 
 const MAX_BOXES: usize = 8_192;
 const MIN_CELL: f64 = 0.0125;
 const MIN_FINISH_CELL: f64 = MIN_CELL / 4.0;
 const MOTION_CELL: f64 = 0.05;
 const MAX_CACHED_BOXES: usize = 16_384;
+
+/// Whether the stock proves a box empty: the one question every swept check
+/// asks of it, cell by cell. The cells are already grown to cover their own
+/// faces; the probe grows a box once more for the same reason, which only
+/// makes a proof harder by a few units in the last place.
+fn box_is_clear(stock: &dyn StockView, bounds: Aabb3) -> bool {
+    stock.probe(&Region::Box(bounds), 0.0).is_clear()
+}
 
 /// Bounded cache of exact clearance queries for one immutable stock snapshot.
 /// The scope affects caching only. Every query outside it still checks stock.
@@ -76,7 +84,7 @@ impl<'a> LocalStockClearance<'a> {
     pub fn excludes_box(&self, bounds: Aabb3) -> bool {
         if !self.scope.contains_point(bounds.min) || !self.scope.contains_point(bounds.max) {
             self.outside_scope.fetch_add(1, Ordering::Relaxed);
-            return self.stock.excludes_clearance_box(bounds);
+            return box_is_clear(self.stock, bounds);
         }
         let key = (
             bounds.min.to_array().map(f64::to_bits),
@@ -93,7 +101,7 @@ impl<'a> LocalStockClearance<'a> {
         // The stock is immutable for the lifetime of the cache. Concurrent
         // candidates may compute the same answer, and independent queries
         // can run without holding the cache lock over a native grid walk.
-        let clear = self.stock.excludes_clearance_box(bounds);
+        let clear = box_is_clear(self.stock, bounds);
         let mut boxes = self.boxes.lock().unwrap_or_else(|error| error.into_inner());
         if boxes.exclusions.len() < MAX_CACHED_BOXES {
             boxes.exclusions.insert(key, clear);
@@ -154,7 +162,7 @@ pub fn swept_stock_clear(
         return false;
     };
     swept_clear(stock, bounds, path, assembly, cutting, margin, |bounds| {
-        stock.excludes_clearance_box(bounds)
+        box_is_clear(stock, bounds)
     })
 }
 
@@ -220,7 +228,7 @@ pub fn swept_stock_above(
         return StockAbove::Unresolved;
     };
     swept_above(stock, bounds, path, height, radius, |bounds| {
-        stock.excludes_clearance_box(bounds)
+        box_is_clear(stock, bounds)
     })
 }
 

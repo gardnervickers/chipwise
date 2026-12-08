@@ -564,11 +564,16 @@ fn boxes_just_outside_a_curved_dexel_blank_are_excluded() {
         let at = p(30.0, cos * (radius + outside), sin * (radius + outside));
         let half = p(0.001, 0.001, 0.001);
         assert!(
-            stock.excludes_clearance_box(bounds(at - half, at + half)),
+            stock
+                .probe(&Region::Box(bounds(at - half, at + half)), 0.0)
+                .is_clear(),
             "box outside the bar at {at:?}"
         );
         let inside = p(30.0, cos * (radius - outside), sin * (radius - outside));
-        if !stock.excludes_clearance_box(bounds(inside - half, inside + half)) {
+        if !stock
+            .probe(&Region::Box(bounds(inside - half, inside + half)), 0.0)
+            .is_clear()
+        {
             missed += 1;
         }
     }
