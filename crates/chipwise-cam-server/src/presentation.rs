@@ -1626,6 +1626,11 @@ fn calculated_params(
     ] {
         add(key, &calculated[native], "calc");
     }
+    // Until a lead-in radius is set, its row shows the cutter-sized arc the
+    // toolpath leads in on.
+    if let Some(radius) = chipwise_cam::engine::leads::default_lead_radius(op, tool) {
+        add("leadInRadius", &json!(radius), "calc");
+    }
     // The Ramp row shows the feed the planned entry ramps run at. Before a
     // plan reports one, and for toolpaths that ramp at their plunge feed
     // until a ramp feed is set, it shows the plunge feed.

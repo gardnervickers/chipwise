@@ -156,6 +156,25 @@ impl Leads {
     }
 }
 
+/// The arc radius a toolpath leads in on when none is set, for the kinds
+/// that lead in by default: an outside profile under computer compensation
+/// and a wall finish. `tool` is the toolpath's cutter from the tool library.
+pub fn default_lead_radius(operation: &Operation, tool: &Value) -> Option<f64> {
+    use super::spec::{params::COMPENSATION, targets};
+    let leads_by_default = match operation.kind.as_str() {
+        targets::WALL_FINISH => true,
+        // Wear compensation takes a straight lead instead.
+        targets::OUTSIDE_PROFILE => {
+            COMPENSATION.decode(operation.overrides.get(COMPENSATION.key())) != Some("wear")
+        }
+        _ => false,
+    };
+    let diameter = tool["diameter"]
+        .as_f64()
+        .filter(|diameter| *diameter > 0.0)?;
+    leads_by_default.then(|| Leads::default_radius(diameter / 2.0))
+}
+
 /// The end of a cut a lead belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
