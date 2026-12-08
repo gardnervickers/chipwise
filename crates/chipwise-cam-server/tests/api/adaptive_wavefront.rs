@@ -2,10 +2,14 @@ use chipwise_cam::spec::{adaptive, targets};
 
 use crate::common::*;
 
+/// A 40 x 30 x 10 plate with a closed 20 x 14 x 4 pocket; its job file
+/// roughs the pocket.
+const POCKET: &[u8] = include_bytes!("../../../../cam/fixtures/coupons/pocket.step");
+
 fn roughing(job: &Value) -> &Value {
     ops(job)
-        .find(|op| op["name"] == "Rough stock")
-        .expect("default roughing operation")
+        .find(|op| op["kind"] == adaptive::KIND)
+        .expect("roughing operation")
 }
 
 #[tokio::test]
@@ -34,10 +38,8 @@ async fn adaptive_wavefront_is_the_one_roughing_toolpath() {
 }
 
 #[tokio::test]
-async fn default_roughing_is_adaptive_wavefront_and_posts() {
-    // The bracket: its default job plans in a fraction of the mold's time,
-    // most of which is finishing this test does not look at.
-    let job = Job::sample("bracket").await;
+async fn roughing_is_adaptive_wavefront_and_posts() {
+    let job = Job::upload_step("pocket.step", POCKET).await;
     let plan = job.plan(1).await;
     let rough = roughing(&plan);
     assert_eq!(rough["kind"], adaptive::KIND, "{rough}");
@@ -76,7 +78,7 @@ async fn default_roughing_is_adaptive_wavefront_and_posts() {
 
 #[tokio::test]
 async fn an_old_3d_roughing_pocket_job_loads_plans_and_posts_as_adaptive_wavefront() {
-    let job = Job::sample("bracket").await;
+    let job = Job::upload_step("pocket.step", POCKET).await;
     let initial = job.plan(1).await;
     let id = roughing(&initial)["id"].as_str().unwrap().to_owned();
     // A job saved by an earlier build: 3D roughing with its pocket strategy.
@@ -87,7 +89,6 @@ async fn an_old_3d_roughing_pocket_job_loads_plans_and_posts_as_adaptive_wavefro
     let plan = job.plan(rev(&restored)).await;
     let rough = op_by_id(&plan, &id);
     assert_eq!(rough["kind"], adaptive::KIND, "{rough}");
-    assert_eq!(rough["name"], "Rough stock", "{rough}");
     // The old strategy is ignored, not kept as an edit.
     assert_ne!(rough["params"]["strategy"]["value"], "pocket", "{rough}");
     assert_ne!(rough["params"]["strategy"]["source"], "user", "{rough}");

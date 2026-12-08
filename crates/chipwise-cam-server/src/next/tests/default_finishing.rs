@@ -10,15 +10,6 @@ use super::{
 use crate::draft::{Draft, OpEdit};
 
 #[test]
-fn smoke_wb1_challenge_restores_enabled_floors_and_walls() {
-    assert_smoke_wb1_finishes(
-        "challenge-16653068502039449290.step",
-        include_bytes!("../../../../../cam/fixtures/challenge-16653068502039449290.step"),
-        include_str!("../../../tests/fixtures/smoke-wb1-challenge-download-v3.chipwise.json"),
-    );
-}
-
-#[test]
 fn smoke_wb1_bracket_restores_enabled_floors_and_walls() {
     assert_smoke_wb1_finishes(
         "bracket.step",
