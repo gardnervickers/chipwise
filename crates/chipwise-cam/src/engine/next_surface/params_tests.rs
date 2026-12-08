@@ -380,6 +380,8 @@ fn surface_waterline_offers_a_set_lead_before_its_own_entry() {
                 }
                 assert_eq!(links.cutting_leads, leads);
                 assert_eq!(links.lead_log.is_some(), leads);
+                // One level it cannot enter does not refuse the others.
+                assert!(links.allow_partial_coverage);
                 Ok(Default::default())
             },
         )
