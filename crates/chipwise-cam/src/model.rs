@@ -811,7 +811,12 @@ impl Job {
             (workholding, "job")
         } else if let Some(fixture) = self.default_setup_fixture {
             (fixture.into(), "job")
-        } else if let Some(workholding) = self.fixtures.authored_workholding() {
+        } else if setup.is_some_and(|setup| setup.vise.is_some()) {
+            (Workholding::Vise, "setup")
+        } else if let Some(workholding) = self
+            .fixtures
+            .authored_workholding(setup.map(|setup| setup.id.as_str()))
+        {
             (workholding, "job")
         } else {
             (Workholding::default(), "auto")

@@ -53,8 +53,9 @@ export function inWork(item, setup) {
 
 const parts = (item) => ({x:item.center?.[0], y:item.center?.[1], w:item.size?.[0], d:item.size?.[1], z0:item.zMin, z1:item.zMax});
 
-// Whether two work-frame boxes share any volume.
-const overlaps = (a, b) => [0, 1, 2].every((i) => a.min[i] < b.max[i] && b.min[i] < a.max[i]);
+// Whether two work-frame boxes share any volume or touch, as a clamp
+// resting on the stock top does.
+const overlaps = (a, b) => [0, 1, 2].every((i) => a.min[i] <= b.max[i] && b.min[i] <= a.max[i]);
 
 // A block that touches neither the stock nor the workholding: right for a
 // clamp beside the part, but a block meant to sit on the part has likely been

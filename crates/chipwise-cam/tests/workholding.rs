@@ -212,7 +212,7 @@ fn each_setup_is_held_in_its_own_vise() {
             .into(),
         ..Job::default()
     };
-    let checked = plan(&part, job).unwrap();
+    let checked = plan(&part, job.clone()).unwrap();
     let setups = checked.plan["setups"].as_array().unwrap();
     let jaw_width = |setup: &serde_json::Value| {
         let jaw = setup["fixtures"]
@@ -233,4 +233,14 @@ fn each_setup_is_held_in_its_own_vise() {
     assert_eq!(bottom["vise"]["gripDepth"], 3.0);
     assert!((jaw_width(top) - 150.0).abs() < 1e-9);
     assert!((jaw_width(bottom) - 20.0).abs() < 1e-9);
+
+    // A clamp in the top setup holds only that setup.
+    let mut clamped = job;
+    clamped.fixtures =
+        serde_json::from_value(json!({"items":[{"id":"toe","kind":"clamp","setup":"top",
+        "center":[0.0,15.0],"size":[20.0,20.0],"zMin":0.0,"zMax":15.0}]}))
+        .unwrap();
+    let checked = plan(&part, clamped).unwrap();
+    let holding = |index: usize| checked.plan["setups"][index]["workholding"]["value"].clone();
+    assert_eq!((holding(0), holding(1)), (json!("clamps"), json!("vise")));
 }

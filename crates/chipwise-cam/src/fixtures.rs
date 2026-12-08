@@ -52,12 +52,17 @@ impl Fixtures {
                 .any(|item| item.kind == FixtureKind::Clamp && item.in_setup(id))
     }
 
-    pub(crate) fn authored_workholding(&self) -> Option<Workholding> {
+    /// The holding the authored fixtures imply for one setup, or for the
+    /// job when no setup is named. A clamp in one setup never makes
+    /// another setup clamped.
+    pub(crate) fn authored_workholding(&self, setup: Option<&str>) -> Option<Workholding> {
         let (boxes, vise, items) = self.parts();
         if vise.is_some() {
             Some(Workholding::Vise)
         } else if boxes.iter().any(|item| item.kind == FixtureKind::Clamp)
-            || items.iter().any(|item| item.kind == FixtureKind::Clamp)
+            || items.iter().any(|item| {
+                item.kind == FixtureKind::Clamp && setup.is_none_or(|id| item.in_setup(id))
+            })
         {
             Some(Workholding::Clamps)
         } else {
