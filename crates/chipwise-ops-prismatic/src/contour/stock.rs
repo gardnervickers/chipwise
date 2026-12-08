@@ -14,7 +14,7 @@ use chipwise_geom::{
     },
     tolerance::ToleranceStage,
 };
-use chipwise_stockview::PlaneSection;
+use chipwise_stockview::{Grid2, PlaneFrame, PlaneSection, StockView};
 use chipwise_toolpath::{Feed, MoveKind};
 
 use super::{
@@ -125,6 +125,24 @@ impl Pattern for StockContour<'_> {
     }
 }
 
+/// The grid on which the stock's section above a level is read.
+fn section_pitch(ctx: &PatternCtx<'_>) -> f64 {
+    ctx.tolerance.total().max(0.2)
+}
+
+/// The chart's plane at a depth, with the chart's own X and Y.
+fn floor_plane(ctx: &PatternCtx<'_>, frame: &PlaneFrame, depth: f64) -> Result<PlaneFrame, String> {
+    let matrix = frame.to_matrix();
+    let x = Unit3::new(matrix.x_axis.truncate()).ok_or("The chart has no X direction.")?;
+    let y = Unit3::new(matrix.y_axis.truncate()).ok_or("The chart has no Y direction.")?;
+    let origin = ctx
+        .chart
+        .lift(Point2::ZERO, depth)
+        .map_err(|error| error.to_string())?
+        .point;
+    Rigid::from_axes(origin, x, y, 1e-10).map_err(|error| error.to_string())
+}
+
 impl Contour {
     /// Wrap a profile with a planner that roughs material from incoming stock.
     /// Use a fixed chart-normal tool axis for stock-aware cuts.
@@ -140,6 +158,64 @@ impl Contour {
     }
 
     fn prepare_with_stock(
+        &self,
+        ctx: &PatternCtx<'_>,
+        cutting: StockCutting,
+        ramped_entries: bool,
+        lateral_leads: bool,
+    ) -> Result<(PreparedContour, StockReport), PlanError> {
+        match self.from_stock_top(ctx)? {
+            Some(lowered) => lowered.prepare_from_top(ctx, cutting, ramped_entries, lateral_leads),
+            None => self.prepare_from_top(ctx, cutting, ramped_entries, lateral_leads),
+        }
+    }
+
+    /// This profile starting at the top of the stock that is there, when
+    /// that is below the top it was given: the top of the blank's box, which
+    /// earlier cuts may have taken down, and which a blank that is not a box
+    /// square to the chart never reaches over most of its plan. Levels above
+    /// the stock would be cut in air.
+    ///
+    /// The stock's top is the highest of its heights over a grid on the
+    /// plan of everything standing above the floor. A grid can miss a peak
+    /// narrower than its pitch, a quarter of the cutter's diameter at most;
+    /// the first level then takes that much more than a step there.
+    fn from_stock_top(&self, ctx: &PatternCtx<'_>) -> Result<Option<Self>, PlanError> {
+        let (Some(stock), Some(StandardChart::Plane(frame))) = (ctx.stock, ctx.chart.standard())
+        else {
+            return Ok(None);
+        };
+        let failed = |message: String| self.error(ctx, PlanErrorKind::InvalidInput, &message);
+        let plane = floor_plane(ctx, &frame, self.floor).map_err(failed)?;
+        let incoming = stock
+            .section_above(&plane, section_pitch(ctx))
+            .map_err(|error| failed(error.to_string()))?;
+        if incoming.region.components().is_empty() {
+            return Ok(None);
+        }
+        let radius = ctx.cutter.profile().max_radius();
+        let pitch = (radius / 2.0).clamp(0.2, 1.0);
+        let grid = Grid2::from_pitch(incoming.region.bounds(), pitch)
+            .map_err(|error| failed(error.to_string()))?;
+        let heights = stock
+            .heightfield(&plane, grid)
+            .map_err(|error| failed(error.to_string()))?;
+        let highest = heights
+            .heights_mm
+            .iter()
+            .flatten()
+            .fold(f64::NEG_INFINITY, |highest, &height| highest.max(height));
+        let top = self.floor + highest;
+        // A top within a micron of the given one is the given one.
+        Ok(
+            (top > self.floor + 1e-6 && top < self.top - 1e-3).then(|| Self {
+                top,
+                ..self.clone()
+            }),
+        )
+    }
+
+    fn prepare_from_top(
         &self,
         ctx: &PatternCtx<'_>,
         cutting: StockCutting,
@@ -193,20 +269,11 @@ impl Contour {
         let fitting_share = ctx.tolerance.share(ToleranceStage::Fitting);
         let tol = (fitting_share / 8.0).clamp(1e-7, 0.01);
         let options = OffsetOptions { tolerance_mm: tol };
-        let matrix = frame.to_matrix();
-        let x = Unit3::new(matrix.x_axis.truncate()).unwrap();
-        let y = Unit3::new(matrix.y_axis.truncate()).unwrap();
-        let section_pitch = ctx.tolerance.total().max(0.2);
+        let section_pitch = section_pitch(ctx);
         let section = |depth| -> Result<_, PlanError> {
             let map_error =
                 |message: String| self.error(ctx, PlanErrorKind::InvalidInput, &message);
-            let origin = ctx
-                .chart
-                .lift(Point2::ZERO, depth)
-                .map_err(|error| map_error(error.to_string()))?
-                .point;
-            let plane = Rigid::from_axes(origin, x, y, 1e-10)
-                .map_err(|error| map_error(error.to_string()))?;
+            let plane = floor_plane(ctx, &frame, depth).map_err(map_error)?;
             stock
                 .section_above(&plane, section_pitch)
                 .map_err(|error| map_error(error.to_string()))

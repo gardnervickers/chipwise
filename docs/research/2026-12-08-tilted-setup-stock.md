@@ -113,15 +113,16 @@ describes. Measured with the ignored test `explore_the_tilted_plate_coupon`,
 with the planner asked to record the stock before each operation
 (`Planner::set_stock_record`), so "clear of stock" is judged against the
 stock the operation was really planned on, for a generous tool envelope
-(10 mm across, 12 mm of flute):
+(11.2 mm across, so that a 10 mm cutter against a wall counts as touching,
+and 12 mm of flute):
 
 | Operation | Result |
 | --- | --- |
 | The setup's stock box | 42 x 41.4 x 38.7 mm for a 10 mm plate: the box round the box round the plate |
-| Facing, with an endmill | Planned. 3032 mm of cutting, 35 mm (1%) clear of stock. It takes 14.4 mm off the top, which is roughing's work |
+| Facing, with an endmill | Planned. 3032 mm of cutting, 10 mm (under 1%) clear of stock. It takes 14.4 mm off the top, which is roughing's work |
 | Roughing | Refused (#202) |
 | Spot drill, drill two through holes | Planned. Each hole is drilled 13.0 mm from just above the plate: through the 10 mm plate and a drill point more. The stock box plays no part |
-| Outside profile | Planned. 1964 mm of cutting, 1090 mm (55%) clear of the stock it was planned on |
+| Outside profile | Planned. 1964 mm of cutting, 830 mm (42%) clear of the stock it was planned on |
 
 **F7. Drilling is not affected by the box round the blank.** For a drill
 the stock's bottom is only a limit on how far the point may go past the
@@ -132,15 +133,23 @@ depth, so it was dropped before it was committed.
 **F8. The outside profile is where a tilted setup cuts air.** By height
 above the plate's underside: it starts at the top of the box round the
 blank, 15 mm above the faced plate, and ramps down through air with one
-full loop on the way (about 430 mm, all clear of stock). Of its loops at
-the plate's own levels, 236 of 594 mm and 383 of 841 mm are clear of stock:
-the blank, tilted to the plate, does not stand beside the whole outline at
-any one height. Two readers cause this, both in the contour strategy
-(`chipwise-ops-prismatic/src/contour`, `chipwise-cam/src/engine/contour.rs`)
-and neither in the stock layer: its top is the top of the box round the
-blank, and it plans from one projection of everything above its floor, not
-from the stock's section at each level. The stock already answers what it
-would need, level by level (`section_above_in`).
+full loop on the way. That is the contour strategy's top, which was the
+top of the box round the blank (`chipwise-cam/src/engine/contour.rs`), and
+it is #203.
+
+Fixed on this branch for the stock-aware profile
+(`chipwise-ops-prismatic/src/contour/stock.rs`, `from_stock_top`): it
+starts at the highest stock standing above its floor, read from the stock
+view's height field. On this coupon: 1765 mm of cutting, 548 mm (31%)
+clear; the loop and the ramp in air are gone. What is still clear of stock
+is at the plate's own two levels, 218 of 754 mm and 272 of 841 mm. The
+roughing rings there are already clipped to the stock's section above
+each level, and each clipped piece starts and ends a cutter radius out in
+air so that it can be entered; I have not separated that from real waste,
+so it is not counted as a finding.
+
+An earlier figure of 1090 mm (55%) used a 10 mm envelope, which misses a
+10 mm cutter standing against a wall. It overstated the air.
 
 ## 2. What the box round the blank is, and who reads what
 
@@ -228,11 +237,8 @@ frame (#195). "Container" means no material lies outside it.
    designed further here: there is no measurement yet that says which
    reader needs it.
 
-6. **The outside profile in a tilted setup (F8).** Not the stock
-   layer's. It needs the contour strategy to take its top from the stock
-   that is there and to follow the stock's section at each level, both of
-   which the stock view already answers. For its owner, with the numbers
-   above.
+6. **The outside profile's top (F8, #203).** Done on this branch: the
+   stock-aware profile starts at the stock that is there.
 
 A closed-form bound on where a through hole leaves the blank was proposed
 here and built. It was withdrawn with F6 and F7: nothing measured needs it.

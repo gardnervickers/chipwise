@@ -284,6 +284,107 @@ fn a_tilted_setup_takes_its_part_top_from_the_part_itself() {
     face(ANGLED, Some("em8"), face_level);
 }
 
+/// The outside profile of a plate modelled off the model axes, after its
+/// top is faced, starts at the faced top: the stock that is there. It used
+/// to start at the top of the box round the blank, 15 mm higher, and ramp
+/// down through air with a full loop on the way: over 400 mm of cutting
+/// feed above the plate (#203).
+#[test]
+fn a_profile_starts_at_the_stock_that_is_there() {
+    let part = analyse_step(TILTED_PLATE).unwrap();
+    let (job, s, c) = tilted_job();
+    let up = Vec3::new(0., -s, c);
+    let outline = Planner::default()
+        .outline(&part, job, wavefront::registry())
+        .unwrap();
+    let mut job = outline.job.clone();
+    let mut profile = None;
+    for op in &mut job.operations {
+        op.enabled = ["facing", "outside_profile"].contains(&op.kind.as_str());
+        if op.kind == "facing" {
+            // 14 mm stands over the plate, which roughing would take first
+            // and cannot on a tilted axis yet (#202).
+            op.overrides.insert("tool".into(), serde_json::json!("em8"));
+        }
+        if op.kind == "outside_profile" {
+            profile = Some(op.id.clone());
+        }
+    }
+    let profile = profile.expect("the plate's outside profile is suggested");
+    let planned = Planner::default()
+        .plan_with_final_stock_with_registry(&part, job, wavefront::registry())
+        .unwrap();
+    let outcome = planned
+        .operation_outcomes
+        .iter()
+        .find(|outcome| outcome["id"] == profile.as_str())
+        .unwrap();
+    assert_eq!(outcome["status"], "planned", "{}", outcome["reason"]);
+
+    // The plate lies between 0 and 10 mm along the setup's Z, in model
+    // coordinates: it was turned about the middle of its underside.
+    let plate_top = 10.0;
+    let path = planned.programs[0]
+        .toolpaths
+        .iter()
+        .find(|path| path.op.0 == profile)
+        .unwrap();
+    let (mut above, mut below) = (0.0, 0.0);
+    for span in &path.spans {
+        let Span::ConstantAxis { moves, .. } = span else {
+            continue;
+        };
+        for motion in moves.iter().filter(|motion| motion.kind.is_cutting()) {
+            let length = motion.curve.length();
+            let steps = (length / 0.5).ceil().max(1.0) as usize;
+            for i in 0..steps {
+                let tip = motion
+                    .curve
+                    .point_at((i as f64 + 0.5) * length / steps as f64);
+                if tip.dot(up) > plate_top + 0.5 {
+                    above += length / steps as f64;
+                } else {
+                    below += length / steps as f64;
+                }
+            }
+        }
+    }
+    // What is left above the plate is the feed down to the first level.
+    assert!(
+        above < 30.0,
+        "{above:.1} mm of cutting feed above the plate"
+    );
+    assert!(
+        below > 500.0,
+        "{below:.1} mm of cutting at the plate's levels"
+    );
+    // The plate's walls are cut: no stock is left beside it.
+    let stock = planned.committed_stock().unwrap();
+    let beside = |along: Vec3| {
+        // 1 mm outside the wall, halfway up the plate. The plate is 40 by
+        // 30 about the turned axes X and Y' = (0, cos, sin).
+        along + up * 5.0
+    };
+    let across = Vec3::new(0., c, s);
+    for wall in [
+        Vec3::X * 20.6,
+        Vec3::X * -20.6,
+        across * 15.6,
+        across * -15.6,
+    ] {
+        assert!(
+            !stock.occupied(beside(wall).into()).unwrap().inside,
+            "{wall:?}"
+        );
+    }
+    assert!(
+        stock
+            .occupied((up * 5.0 + Vec3::X * 15.0).into())
+            .unwrap()
+            .inside
+    );
+}
+
 #[test]
 #[ignore = "exploration for #199: prints what a tilted setup plans today"]
 fn explore_a_tilted_setup() {
@@ -452,11 +553,12 @@ fn explore(step: &[u8]) {
     eprintln!("blank along the setup's Z, in model coordinates: {low:.3} to {top:.3}");
     for program in &planned.programs {
         for path in &program.toolpaths {
-            // A generous tool: 10 mm across and 12 mm of flute. Air is
-            // judged against the stock the operation was planned on.
+            // A generous tool: 11.2 mm across, so that a 10 mm cutter
+            // touching a wall counts as touching, and 12 mm of flute. Air
+            // is judged against the stock the operation was planned on.
             let before = &program.stock_before[&path.op.0];
-            let (cut, empty, _) = air(&planned, &path.op.0, before.as_ref(), 5.0, 12.0);
-            let (_, in_blank, _) = air(&planned, &path.op.0, &blank, 5.0, 12.0);
+            let (cut, empty, _) = air(&planned, &path.op.0, before.as_ref(), 5.6, 12.0);
+            let (_, in_blank, _) = air(&planned, &path.op.0, &blank, 5.6, 12.0);
             let (lowest, highest) = tip_range(&planned, &path.op.0, up);
             eprintln!(
                 "path {}: cut {cut:.1} mm, {empty:.1} mm clear of the stock before it ({in_blank:.1} mm clear of the blank), tip from {lowest:.3} to {highest:.3}",
@@ -483,7 +585,7 @@ fn explore(step: &[u8]) {
                                 let (sin, cos) =
                                     chipwise_trig::sin_cos(spoke as f64 * 30f64.to_radians());
                                 let side = axis.get().any_orthonormal_vector();
-                                let offset = (side * cos + axis.get().cross(side) * sin) * 5.0;
+                                let offset = (side * cos + axis.get().cross(side) * sin) * 5.6;
                                 before.occupied(centre + offset).unwrap().inside
                                     || before.occupied(centre).unwrap().inside
                             })
