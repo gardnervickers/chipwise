@@ -293,6 +293,11 @@ Resolved setup (what the viewport draws):
   suggestions are only made for features square to the setup; operations
   the operator adds plan as usual. Tight oriented boxes are a follow-up.
 
+- Workbench stock setting `{"mode":"cylinder","axis":"x|y|z", ...}` takes
+  either `"diameter"` (fixed) or `"grow"` (radial allowance round the part,
+  `Size::Grow`, so it follows a changed model), plus `"ends"` (per end) or
+  `"height"` (fixed length).
+
 Not yet: the client stock/origin settings still use the workbench's
 existing keys, and the first setup's zero and work offset still live in
 the job settings (#194, waits for the new setup panel).

@@ -1126,3 +1126,33 @@ fn each_setup_states_its_own_fixture_clearance() {
         .unwrap_err();
     assert!(error.contains("fixture clearance"), "{error}");
 }
+
+/// A cylinder stock setting is a fixed diameter or a radial grow round the
+/// part, never both.
+#[test]
+fn cylinder_stock_is_a_diameter_or_a_radial_grow() {
+    let part = chipwise_cam::Bounds {
+        min: [0., -3., -4.],
+        max: [20., 3., 4.],
+    };
+    let grown = super::native_stock(
+        &json!({"mode":"cylinder","axis":"x","grow":1.,"ends":2.}),
+        part,
+    )
+    .unwrap();
+    assert_eq!(
+        grown,
+        Stock::Round {
+            axis: chipwise_cam::BarAxis::X,
+            diameter: chipwise_cam::Size::Grow(1.),
+            length: chipwise_cam::Size::Grow(2.),
+        }
+    );
+    assert!((grown.bar(part).unwrap().unwrap().radius - 6.).abs() < 1e-12);
+    for refused in [
+        json!({"mode":"cylinder","axis":"x","grow":1.,"diameter":10.}),
+        json!({"mode":"cylinder","axis":"x"}),
+    ] {
+        assert!(super::native_stock(&refused, part).is_err(), "{refused}");
+    }
+}
