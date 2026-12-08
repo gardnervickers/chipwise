@@ -3,7 +3,7 @@ mod support;
 use chipwise_geom::{Point3, Unit3};
 use chipwise_stockview::{
     CommitOptions, CylinderChart, DexelStock, EngagementDensity, Grid2, Pose, StockBlank,
-    StockView, measure,
+    StockView, measure, measure::Engage,
 };
 use rayon::ThreadPoolBuilder;
 use std::{hint::black_box, process::Command, time::Instant};

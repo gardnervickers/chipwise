@@ -4,7 +4,7 @@ mod support;
 use chipwise_geom::{Curve3, Point2, Point3, Unit3, Vec3};
 use chipwise_stockview::{
     BandResolution, CommitOptions, DexelStock, EngagementDensity, EngagementSample, Pose,
-    StockBlank, StockView,
+    StockBlank, measure::Engage,
 };
 use chipwise_toolpath::{Feed, InterpRule, MoveKind, PoseSample, Span};
 use std::{

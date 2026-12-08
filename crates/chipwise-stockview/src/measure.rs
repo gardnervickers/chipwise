@@ -5,11 +5,12 @@
 use std::sync::Arc;
 
 use chipwise_cutter::Profile;
-use chipwise_geom::{Aabb2, TriMesh};
+use chipwise_geom::{Aabb2, TriMesh, Unit3};
 
 use crate::{
-    Bitmap, CylinderChart, CylinderSection, DropField, Grid2, PlaneFrame, RestRegion, Result,
-    StockModel, rest, section, views,
+    Bitmap, CylinderChart, CylinderSection, DropField, Engagement, EngagementDensity,
+    EngagementSummary, Grid2, PlaneFrame, Pose, RestRegion, Result, StockModel, StockView,
+    engagement, rest, section, views,
 };
 
 /// How far a cutter can drop onto the stock at each cell of a plane grid.
@@ -61,4 +62,51 @@ pub fn rest_regions(
     tolerance: f64,
 ) -> Result<Vec<RestRegion>> {
     rest::regions(model, part, tolerance)
+}
+
+/// The single-pose and summarised forms of engagement. Planners ask for many
+/// poses at once, with [StockView::engagement_batch]; the tests of the
+/// engagement model read these.
+pub trait Engage: StockView {
+    /// Engagement of a cutter at one pose.
+    fn engagement(
+        &self,
+        cutter: &Profile,
+        pose: Pose,
+        heading: Unit3,
+        density: EngagementDensity,
+    ) -> Result<Engagement>;
+
+    /// Leading-surface engagement at each pose, summarised. Results keep the
+    /// order, density and per-pose errors of the batch query. An empty query
+    /// returns an empty result without validating the density.
+    fn engagement_summary_batch(
+        &self,
+        cutter: &Profile,
+        queries: &[(Pose, Unit3)],
+        density: EngagementDensity,
+    ) -> Vec<Result<EngagementSummary>>;
+}
+
+impl<M: StockModel> Engage for M {
+    fn engagement(
+        &self,
+        cutter: &Profile,
+        pose: Pose,
+        heading: Unit3,
+        density: EngagementDensity,
+    ) -> Result<Engagement> {
+        engagement::Prepared::cached(self, cutter, density)?.at(self, pose, heading)
+    }
+
+    fn engagement_summary_batch(
+        &self,
+        cutter: &Profile,
+        queries: &[(Pose, Unit3)],
+        density: EngagementDensity,
+    ) -> Vec<Result<EngagementSummary>> {
+        engagement::Prepared::batch(self, cutter, queries, density, |prepared, pose, heading| {
+            prepared.summary_at(self, pose, heading)
+        })
+    }
 }

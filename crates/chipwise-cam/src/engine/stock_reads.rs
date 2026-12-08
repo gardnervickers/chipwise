@@ -17,9 +17,9 @@ use chipwise_contact::ContactBackend;
 use chipwise_geom::{Aabb2, Aabb3, ChartGeometry, Point3, TriMesh, Unit3};
 use chipwise_stockview::{
     Bitmap, CommitOptions, CommitRecord, CutterColumnAudit, Engagement, EngagementBand,
-    EngagementDensity, EngagementSummary, FlatCutterSweep, Grid2, HeightField, Occupancy,
-    PlaneFrame, PlaneSection, Pose, Profile, RestRegion, SourceLog, StockDistance, StockError,
-    StockScenes, StockView, ToolTable, Toolpath,
+    EngagementDensity, FlatCutterSweep, Grid2, HeightField, Occupancy, PlaneFrame, PlaneSection,
+    Pose, Profile, RestRegion, SourceLog, StockDistance, StockError, StockScenes, StockView,
+    ToolTable, Toolpath,
 };
 
 type Answer<T> = Result<T, StockError>;
@@ -264,17 +264,6 @@ impl StockView for Recorder<'_> {
         self.opaque().rest_regions_in(part, tolerance, bounds)
     }
 
-    fn engagement(
-        &self,
-        cutter: &Profile,
-        pose: Pose,
-        heading: Unit3,
-        density: EngagementDensity,
-    ) -> Answer<Engagement> {
-        let cutter = cutter.clone();
-        self.ask(move |stock| stock.engagement(&cutter, pose, heading, density))
-    }
-
     fn engagement_batch(
         &self,
         cutter: &Profile,
@@ -298,16 +287,6 @@ impl StockView for Recorder<'_> {
 
     fn conservative_bounds(&self) -> Answer<Option<Aabb3>> {
         self.ask(|stock| stock.conservative_bounds())
-    }
-
-    fn engagement_summary_batch(
-        &self,
-        cutter: &Profile,
-        queries: &[(Pose, Unit3)],
-        density: EngagementDensity,
-    ) -> Vec<Answer<EngagementSummary>> {
-        let (cutter, queries) = (cutter.clone(), queries.to_vec());
-        self.ask(move |stock| stock.engagement_summary_batch(&cutter, &queries, density))
     }
 
     fn distance_source(&self) -> Answer<StockDistance<'_>> {
