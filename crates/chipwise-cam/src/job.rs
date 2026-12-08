@@ -222,7 +222,19 @@ impl<'a> Library<'a> {
                 .as_f64()
                 .is_none_or(|maximum| diameter(tool) <= maximum)
         };
-        self.preferred(shapes, |tool| fits(tool) && diameter(tool) <= limit)
+        // Inside a closed wall, prefer a cutter that fits its corners and
+        // reaches the floor from the stock top.
+        let corner = target["corner_tool_diameter"].as_f64();
+        let depth = target["wall_depth_mm"].as_f64().unwrap_or(0.0);
+        corner
+            .and_then(|corner| {
+                self.preferred(shapes, |tool| {
+                    fits(tool)
+                        && diameter(tool) <= limit.min(corner) + 1e-8
+                        && reaches_past_wall(tool, depth)
+                })
+            })
+            .or_else(|| self.preferred(shapes, |tool| fits(tool) && diameter(tool) <= limit))
             .or_else(|| {
                 self.tools
                     .iter()
@@ -751,6 +763,21 @@ fn wall_calculation_target(regions: &[Value]) -> Option<Value> {
         combined["max_tool_diameter"] = json!(limit);
     }
     Some(combined)
+}
+
+/// Whether a cutter reaches `depth` below the stock top with its flutes past
+/// a wider shank and its holder clear.
+fn reaches_past_wall(tool: &Value, depth: f64) -> bool {
+    let wider_shank = tool["shank_diameter"]
+        .as_f64()
+        .is_some_and(|shank| shank > diameter(tool) + 1e-8);
+    let flute_reaches = tool["flute_length"]
+        .as_f64()
+        .is_some_and(|flute| flute >= depth);
+    (!wider_shank || flute_reaches)
+        && tool["stickout"]
+            .as_f64()
+            .is_some_and(|stickout| crate::job_policy::minimum_stickout(tool, depth) <= stickout)
 }
 
 pub(crate) fn flat_tool_limit(target: &Value) -> Option<f64> {

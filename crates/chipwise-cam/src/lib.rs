@@ -2758,6 +2758,7 @@ fn normalize_geometry(
         if !job.prefs.keep_operation_order {
             order_finish_preparation(&mut entries, part);
         }
+        fit_floor_finish_to_walls(&mut entries, document, part, &job.prefs);
         if let Some(tools) = tools {
             let targets = automatic_floor_rest(
                 &entries,
@@ -2967,6 +2968,55 @@ fn order_finish_preparation(entries: &mut [(Operation, Value)], part: &Part) {
         for (index, (op, _)) in entries.iter_mut().enumerate() {
             op.order = Some(index as u32);
         }
+    }
+}
+
+/// A floor a wall closes around is preferably finished with a cutter that
+/// fits the wall's concave corners, as the wall finish is. A larger cutter
+/// leaves a skin of floor stock in each corner, under the wall the wall
+/// finish then has to cut. Like the floor rest, it follows the walls the job
+/// finishes. The preference holds only for a cutter that reaches the floor
+/// from the stock top with its holder clear.
+fn fit_floor_finish_to_walls(
+    entries: &mut [(Operation, Value)],
+    setup: &Value,
+    part: &Part,
+    prefs: &JobPreferences,
+) {
+    let stock_top = setup["stock"]["max"][2].as_f64();
+    // The floor finish keeps the wall allowance off the wall, so its centre
+    // turns a corner on an arc only while the cutter radius and allowance
+    // fit inside the corner radius.
+    let allowance = prefs.finish_allowance.values().0;
+    let limits: Vec<_> = entries
+        .iter()
+        .enumerate()
+        .filter(|(_, (op, target))| {
+            requested(op)
+                && op.orientation.is_none()
+                && strategy_targets::owns_flat_faces(&op.kind)
+                && target["top_face"] != true
+                && target["refusal"].is_null()
+        })
+        .filter_map(|(index, (_, target))| {
+            let floor = target["flat_levels"][0]["z"].as_f64()?;
+            let (limit, top) = adjoining_walls(entries, part, target, floor)
+                .filter(|(_, _, band)| band["closed"] == true)
+                .filter_map(|(_, wall, band)| {
+                    let limit = band["concave_corner_radius"]
+                        .as_f64()
+                        .map(|corner| 2.0 * (corner - allowance))
+                        .or_else(|| wall["max_tool_diameter"].as_f64())?;
+                    Some((limit, band["top_z"].as_f64()?))
+                })
+                .reduce(|(a, top_a), (b, top_b)| (a.min(b), top_a.max(top_b)))?;
+            Some((index, limit, stock_top.unwrap_or(top).max(top) - floor))
+        })
+        .collect();
+    for (index, limit, depth) in limits {
+        let target = &mut entries[index].1;
+        target["corner_tool_diameter"] = json!(limit);
+        target["wall_depth_mm"] = json!(depth);
     }
 }
 

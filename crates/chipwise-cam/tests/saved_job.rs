@@ -24,7 +24,9 @@ fn rest_tool(job: &Job) -> &str {
 }
 
 /// The pocket's wall finish adjoins the floor that the default job prepares
-/// with a rest cut, and its 3 mm corners hold that cut to a 6 mm tool. A plan
+/// with a rest cut. Its 3 mm corners hold the floor finish to a 4 mm tool,
+/// which turns them with the wall allowance to spare, and the rest cut to a
+/// 3 mm tool that leaves that finish its corner. A plan
 /// that cannot cut the wall saves it switched off with its reason. The next
 /// plan must shape the same rest cut in the same order. A wall the operator
 /// disabled is no longer requested, so the rest cut is not sized to it.
@@ -37,7 +39,7 @@ fn a_switched_off_wall_finish_still_shapes_the_floor_rest_and_order() {
         .outline(&part, Job::default(), registry)
         .unwrap()
         .job;
-    assert_eq!(rest_tool(&initial), "em6");
+    assert_eq!(rest_tool(&initial), "em3");
     let wall = initial
         .operations
         .iter()
@@ -50,11 +52,11 @@ fn a_switched_off_wall_finish_still_shapes_the_floor_rest_and_order() {
     saved.operations[wall].reason = Some("No admissible entry.".into());
     let switched_off = planner.outline(&part, saved.clone(), registry).unwrap().job;
     assert_eq!(listed(&switched_off), listed(&initial));
-    assert_eq!(rest_tool(&switched_off), "em6");
+    assert_eq!(rest_tool(&switched_off), "em3");
 
     saved.operations[wall].status = None;
     saved.operations[wall].reason = None;
     let disabled = planner.outline(&part, saved, registry).unwrap().job;
     assert_eq!(listed(&disabled), listed(&initial));
-    assert_ne!(rest_tool(&disabled), "em6");
+    assert_ne!(rest_tool(&disabled), "em3");
 }

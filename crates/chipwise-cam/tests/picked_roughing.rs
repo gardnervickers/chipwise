@@ -535,3 +535,36 @@ fn generated_floor_rest_is_roughed_inside_the_pocket() {
     // The finish it prepares then plans.
     assert_eq!(outcome(&planned, &floor)["status"], "planned");
 }
+
+// The pocket's concave corners have a 3 mm radius. A floor finish with the
+// 12 mm whole-part tool cannot reach the floor in them and leaves a skin
+// under the wall the wall finish then meets. The floor is finished with a
+// cutter no wider than the corners allow, like the wall it adjoins.
+#[test]
+fn pocket_floor_finish_fits_the_pocket_corners() {
+    let coupon = Coupon::open(POCKET);
+    let find = |wanted: &dyn Fn(&Operation) -> bool| {
+        let op = coupon.suggested.operations.iter().find(|op| wanted(op));
+        op.expect("suggested operation").id.clone()
+    };
+    let rest = find(&|op| op.id.starts_with("top-roughing-rest-"));
+    let whole = find(&|op| op.kind == "roughing" && op.id != rest);
+    let floor = find(&|op| op.kind == "flat_finish" && op.name.starts_with("Finish floor"));
+    let wall = find(&|op| op.kind == "wall_finish");
+    let planned = coupon.plan(vec![
+        suggested(&coupon.suggestion("top", "facing")),
+        suggested(&whole),
+        suggested(&rest),
+        suggested(&floor),
+        suggested(&wall),
+    ]);
+    assert_eq!(outcome(&planned, &floor)["status"], "planned");
+    // The floor finish keeps the wall allowance off the wall; its cutter
+    // turns each 3 mm corner with that allowance to spare.
+    let leave = allowance(&planned, &floor, "radial_allowance_mm");
+    let diameter = tool_diameter(&planned, &floor);
+    assert!(
+        diameter / 2.0 + leave <= 3.0,
+        "Ø{diameter} floor finisher, {leave} mm wall allowance"
+    );
+}
