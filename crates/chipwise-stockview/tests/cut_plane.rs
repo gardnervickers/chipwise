@@ -49,7 +49,7 @@ fn a_cut_plane_is_read_one_sampling_error_above_it() {
         let frame = xy(depth + lift);
         let at = stock.section(&frame, Some(window()), 0.1).unwrap();
         assert_eq!(at.region.area(), 0.0, "section at depth {depth}");
-        let above = stock.section_above_in(&frame, window(), 0.1).unwrap();
+        let above = stock.section_above(&frame, Some(window()), 0.1).unwrap();
         assert_eq!(above.region.area(), 0.0, "section above depth {depth}");
     }
 }
@@ -60,13 +60,13 @@ fn stock_above_an_uncut_plane_is_read_at_the_plane() {
         let stock = faced(depth);
         // Below the faced floor everything still stands.
         let below = stock
-            .section_above_in(&xy(depth - 1.0), window(), 0.1)
+            .section_above(&xy(depth - 1.0), Some(window()), 0.1)
             .unwrap();
         check(below.region.area(), 64.0, 0.05);
         // Beside it, the uncut rim stands above the cut plane.
         let rim = rect(q(0.0, 0.0), q(20.0, 3.0));
         let frame = xy(depth + stock.sampling_error());
-        let standing = stock.section_above_in(&frame, rim, 0.1).unwrap();
+        let standing = stock.section_above(&frame, Some(rim), 0.1).unwrap();
         check(standing.region.area(), 60.0, 0.05);
     }
 }
@@ -76,8 +76,8 @@ fn a_clipped_read_matches_the_whole_one_inside_the_window() {
     let stock = faced(6.9792);
     let frame = xy(6.9792 + stock.sampling_error());
     let corner = rect(q(1.0, 1.0), q(9.0, 9.0));
-    let clipped = stock.section_above_in(&frame, corner, 0.1).unwrap();
-    let whole = stock.section_above(&frame, 0.1).unwrap();
+    let clipped = stock.section_above(&frame, Some(corner), 0.1).unwrap();
+    let whole = stock.section_above(&frame, None, 0.1).unwrap();
     let mut inside = 0.0;
     let mut differing = 0;
     for i in 0..80 {
@@ -93,7 +93,7 @@ fn a_clipped_read_matches_the_whole_one_inside_the_window() {
     check(inside, clipped.region.area(), 0.5);
     assert!(
         stock
-            .section_above_in(&frame, rect(q(30.0, 30.0), q(31.0, 31.0)), 0.1)
+            .section_above(&frame, Some(rect(q(30.0, 30.0), q(31.0, 31.0))), 0.1)
             .unwrap()
             .region
             .components()
@@ -110,7 +110,7 @@ fn an_exact_blank_has_no_sampling_error() {
     .unwrap();
     assert_eq!(blank.sampling_error(), 0.0);
     let clipped = blank
-        .section_above_in(&xy(5.0), rect(q(-5.0, 2.0), q(5.0, 4.0)), 0.1)
+        .section_above(&xy(5.0), Some(rect(q(-5.0, 2.0), q(5.0, 4.0))), 0.1)
         .unwrap();
     check(clipped.region.area(), 10.0, 1e-6);
 }
@@ -130,7 +130,7 @@ fn stock_above_an_axis_aligned_plane_is_read_exactly_on_the_rays() {
         let stock = faced(depth);
         let above = |z: f64| {
             stock
-                .section_above_in(&xy(z), window(), 0.1)
+                .section_above(&xy(z), Some(window()), 0.1)
                 .unwrap()
                 .region
                 .area()
@@ -168,7 +168,7 @@ fn the_exact_read_holds_along_every_ray_direction() {
     let facing_x = |x: f64| plane(p(x, 0.0, 0.0), Unit3::Y, Unit3::Z);
     let strip = rect(q(2.0, 2.0), q(18.0, 8.0));
     let above = |x: f64| {
-        cut.section_above_in(&facing_x(x), strip, 0.1)
+        cut.section_above(&facing_x(x), Some(strip), 0.1)
             .unwrap()
             .region
             .area()

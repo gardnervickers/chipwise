@@ -240,6 +240,7 @@ impl Pattern for Facing<'_> {
             stock
                 .section_above(
                     &plane_at(ctx, depth).map_err(geometry_error)?,
+                    None,
                     section_pitch,
                 )
                 .map_err(|e| geometry_error(e.to_string()))

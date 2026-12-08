@@ -113,8 +113,8 @@ analytic blank). A plane the stock was cut to lies on the modelled surface,
 so a section read at that plane, or less than `eₛ` above it, can show the
 whole cut floor as standing or as gone, depending on where the plane falls in
 its ray cell. To ask what a cut at a depth left, read `eₛ` above the depth.
-`section_above` and `section_above_in` (the same read restricted to a chart
-rectangle) need no lift when the plane's normal is a ray direction of the
+`section_above`, with or without a chart rectangle to restrict it to,
+needs no lift when the plane's normal is a ray direction of the
 dexel stock: the stock above the plane is then read exactly on the rays
 along that normal, so a cut floor has nothing above it and a skim thinner
 than `eₛ` still does.

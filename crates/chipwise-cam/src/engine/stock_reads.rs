@@ -214,19 +214,14 @@ impl StockView for Recorder<'_> {
         self.ask(move |stock| stock.section(&frame, clip, pitch))
     }
 
-    fn section_above(&self, frame: &PlaneFrame, pitch: f64) -> Answer<Arc<PlaneSection>> {
-        let frame = *frame;
-        self.ask(move |stock| stock.section_above(&frame, pitch))
-    }
-
-    fn section_above_in(
+    fn section_above(
         &self,
         frame: &PlaneFrame,
-        clip: Aabb2,
+        clip: Option<Aabb2>,
         pitch: f64,
     ) -> Answer<Arc<PlaneSection>> {
         let frame = *frame;
-        self.ask(move |stock| stock.section_above_in(&frame, clip, pitch))
+        self.ask(move |stock| stock.section_above(&frame, clip, pitch))
     }
 
     fn sampling_error(&self) -> f64 {
