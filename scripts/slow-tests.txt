@@ -45,7 +45,6 @@ chipwise-cam-server default_bracket_aligned_and_shifted_replay  # 140
 chipwise-cam-server wear_refusal_patch_replans_the_contour  # 139
 chipwise-cam-server invalid_saved_finish_selections_are_local_refusals_on_every_open_path  # 117
 chipwise-cam default_bracket_job_chamfers_after_the_outside_profile  # 113
-chipwise-cam-server setup_sheet_names_work_frame_and_planned_operations  # 111
 chipwise-cam-server manifold_deep_pocket_chip_evacuation_posts_and_replays  # 110
 chipwise-cam-server bracket_flip_preference_can_be_disabled_and_reenabled  # 105
 chipwise-cam-server slot_strategy_reports_corners_and_accepts_allowance_edits  # 99
