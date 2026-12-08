@@ -732,17 +732,38 @@ impl PlanningStock {
     /// Bounds estimated from the surviving intervals along each dexel axis.
     /// This queries the replay directly, without rasterizing a stock mesh.
     pub fn material_extents(&self) -> Option<(Point, Point)> {
+        self.material_extents_in([f64::NEG_INFINITY; 3], [f64::INFINITY; 3])
+    }
+
+    /// [Self::material_extents] of the stock inside a box. A ray counts when
+    /// its line passes through the box, and contributes the part of its
+    /// surviving intervals that lies inside. `None` when the rays along some
+    /// axis find no stock there, as in a box thinner than the ray spacing.
+    pub fn material_extents_in(&self, clip_min: Point, clip_max: Point) -> Option<(Point, Point)> {
+        let grid = self.stock.grid;
         let mut min = [f64::INFINITY; 3];
         let mut max = [f64::NEG_INFINITY; 3];
         for (axis, rays) in self.stock.rays.iter().enumerate() {
-            for ray in rays.iter() {
+            let (u, v) = axes(axis);
+            for (index, ray) in rays.iter().enumerate() {
+                let line = ray_point(grid, axis, index % grid.dims[u], index / grid.dims[u]);
+                if [u, v]
+                    .into_iter()
+                    .any(|side| line[side] < clip_min[side] || line[side] > clip_max[side])
+                {
+                    continue;
+                }
                 for interval in ray
                     .intervals
                     .iter()
                     .filter(|interval| interval.source == UNCUT)
                 {
-                    min[axis] = min[axis].min(interval.range.low);
-                    max[axis] = max[axis].max(interval.range.high);
+                    let low = interval.range.low.max(clip_min[axis]);
+                    let high = interval.range.high.min(clip_max[axis]);
+                    if low < high {
+                        min[axis] = min[axis].min(low);
+                        max[axis] = max[axis].max(high);
+                    }
                 }
             }
             if min[axis] > max[axis] {

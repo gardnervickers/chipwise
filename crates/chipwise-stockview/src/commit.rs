@@ -275,6 +275,16 @@ impl DexelStock {
         self.state.sim.material_extents()
     }
 
+    /// [Self::material_extents] of the material inside a box in the same
+    /// axes. `None` when the model's rays find no material there.
+    pub fn material_extents_in(
+        &self,
+        min: [f64; 3],
+        max: [f64; 3],
+    ) -> Option<([f64; 3], [f64; 3])> {
+        self.state.sim.material_extents_in(min, max)
+    }
+
     /// Farthest extent of material along the line through `origin`, measured
     /// relative to `origin` along `direction`. A line missing stock has no extent.
     pub fn height_at(&self, origin: Point3, direction: Unit3) -> Result<Option<f64>> {

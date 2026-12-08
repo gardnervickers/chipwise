@@ -297,10 +297,6 @@ pub const OUTSIDE_PROFILE: &str = "outside_profile";
 pub(crate) const REST_FINISH: &str = "rest";
 pub(crate) const REST_ROUGH: &str = "rest_rough";
 
-pub(crate) fn is_facing(kind: &str) -> bool {
-    kind == FACING
-}
-
 pub(crate) fn is_roughing(kind: &str) -> bool {
     kind == ROUGHING
 }

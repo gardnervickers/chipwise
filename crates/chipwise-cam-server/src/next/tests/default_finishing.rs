@@ -71,55 +71,65 @@ fn assert_smoke_wb1_finishes(filename: &str, step: &[u8], saved: &str) {
     }
 }
 
+/// A part with a pocket on each side plans both sides as the operator's two
+/// setups. With roughing asked to leave no wall stock and a thin floor skin,
+/// the top pocket's floor finish still follows it, the second side faces and
+/// cuts its own pocket, and both programs post and replay clean in a chain.
 #[tokio::test]
-async fn bracket_smoke_s1_open_pocket_finish_and_flip_after_reduced_allowance() {
-    let mut saved: Value = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/smoke-s1-bracket-blocked.chipwise.json"
-    ))
-    .unwrap();
-    // The saved job also mills a 6 mm pocket with a 4 mm tool. Adaptive
-    // Wavefront leaves a pocket that narrow and reports it, which blocks
-    // export, so that operation is switched off here.
-    let narrow = saved["job"]["engine"]["operations"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .find(|op| op["id"] == "43616883-c9ed-4bd9-add8-ab43fd156843")
-        .unwrap();
-    narrow["enabled"] = json!(false);
+async fn flip_coupon_finishes_after_reduced_allowance_and_posts_both_sides() {
+    const FLIP: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/flip.step");
     let app = App::open_with_registry(None, None).unwrap();
     let router = super::super::super::router_for(app.clone());
-    let route = submit_step(&router, "bracket.step", BRACKET, Some(&saved["job"])).await;
-    let snapshot = wait_for_plan_with_deadline(&router, &route, Duration::from_secs(300)).await;
+    let route = submit_step(&router, "flip.step", FLIP, None).await;
+    let initial = wait_for_plan_with_deadline(&router, &route, Duration::from_secs(300)).await;
+    let rough = initial["setups"][0]["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["name"] == "Rough stock")
+        .expect("top roughing")
+        .clone();
+    let edit = super::call(
+        &router,
+        "PATCH",
+        &format!("{route}/ops/{}", rough["id"].as_str().unwrap()),
+        json!({"rev":initial["rev"], "params":{"leaveWalls":0.0, "leaveFloors":0.1}}),
+        axum::http::StatusCode::OK,
+    )
+    .await;
+    let snapshot = loop {
+        let snapshot = wait_for_plan_with_deadline(&router, &route, Duration::from_secs(300)).await;
+        if snapshot["planRevision"] == edit["rev"] {
+            break snapshot;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
     let setups = snapshot["setups"].as_array().unwrap();
-    let [top, flip] = setups.as_slice() else {
+    let [top, second] = setups.as_slice() else {
         panic!("expected two setups: {}", snapshot["readiness"]);
     };
-    assert_eq!(top["wcs"], "G54");
-    assert_eq!(flip["wcs"], "G55");
-    let top_ops = top["ops"].as_array().unwrap();
-    let rough = top_ops
-        .iter()
-        .find(|op| op["name"] == "Rough open pocket 31 x 12")
-        .expect("restored picked roughing");
-    let finish = top_ops
-        .iter()
-        .find(|op| op["name"] == "Finish open pocket floor Z-11")
-        .expect("restored open-pocket finish");
-    assert_eq!(rough["targets"]["features"], json!(["pockets:4.8"]));
+    assert_eq!(
+        (&top["wcs"], &second["wcs"]),
+        (&json!("G54"), &json!("G55"))
+    );
+    let named = |setup: &Value, name: &str| {
+        setup["ops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|op| op["name"] == name)
+            .cloned()
+            .unwrap_or_else(|| panic!("{} has no {name}", setup["id"]))
+    };
+    let rough = named(top, "Rough stock");
+    let finish = named(top, "Finish floor Z-5");
     assert_eq!(rough["params"]["leaveWalls"]["value"].as_f64(), Some(0.0));
     assert_eq!(rough["params"]["leaveFloors"]["value"], 0.1);
     assert_eq!(rough["status"], "generated", "{}", rough["refusal"]);
     assert!(rough["n"].as_u64().unwrap() < finish["n"].as_u64().unwrap());
     assert_eq!(finish["status"], "generated", "{}", finish["refusal"]);
-    assert!(finish["refusal"].is_null(), "{finish}");
-    for name in ["Face stock", "Mill outside profile"] {
-        let op = flip["ops"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|op| op["name"] == name)
-            .unwrap_or_else(|| panic!("missing flip operation {name}"));
+    for name in ["Face stock", "Finish floor Z-4"] {
+        let op = named(second, name);
         assert_eq!(op["status"], "generated", "{name}: {}", op["refusal"]);
     }
 
@@ -172,7 +182,7 @@ async fn bracket_smoke_s1_open_pocket_finish_and_flip_after_reduced_allowance() 
             stock.collisions.first()
         );
         assert_eq!(stock.summary.gouge_max_mm, 0.0, "{wcs}");
-        eprintln!("Smoke s1 bracket {wcs}: clean posted replay");
+        eprintln!("Flip coupon {wcs}: clean posted replay");
         previous_stock = Some(stock);
     }
 }

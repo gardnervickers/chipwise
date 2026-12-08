@@ -7,25 +7,10 @@ use serde_json::{Map, Value, json};
 use std::cell::OnceCell;
 use std::collections::HashMap;
 
-mod flip;
-mod flip_holding;
 mod operation_geometry;
-pub(crate) use flip::FlipCandidate;
-pub(crate) use flip_holding::FlipHolding;
 pub(crate) use operation_geometry::chamfer_edge_data;
 
 pub const PLAN_FORMAT: &str = "specify-cam-plan";
-
-#[derive(Clone, Copy, serde::Serialize)]
-pub(crate) enum AutomaticFlip {
-    Vise { clearance_mm: f64 },
-    UnsupportedFixture,
-}
-
-struct ResolvedFlip {
-    holding: FlipHolding,
-    profile: Option<Value>,
-}
 
 type V3 = [f64; 3];
 type Rows = [[f64; 3]; 3];
@@ -88,23 +73,9 @@ pub struct Options {
     pub finish_outer: bool,
     /// Depth of the primary gripping band, for an opposite-side profile.
     pub flip_grip: Option<f64>,
-    /// Include opposite-side work that the primary setup leaves in stock.
-    pub flip_detection: Option<FlipDetection>,
     pub setups: Vec<Setup>,
-    /// The origin a saved job gives its automatic flip.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub flip_origin: Option<Origin>,
     /// Use rigid taps for the generated thread operations.
     pub tap_threads: bool,
-}
-
-/// Inputs for finding remaining work from the opposite approach.
-#[derive(Clone, Copy, Debug, serde::Serialize)]
-pub struct FlipDetection {
-    /// Effective vise side-cut limit measured up from the stock bottom.
-    pub vise_side_height_mm: Option<f64>,
-    /// Ignore stock thickness at or below the job's finish tolerance.
-    pub tolerance_mm: f64,
 }
 
 impl Default for Options {
@@ -120,8 +91,6 @@ impl Default for Options {
             origin: None,
             finish_outer: false,
             flip_grip: None,
-            flip_detection: None,
-            flip_origin: None,
             setups: Vec::new(),
             tap_threads: false,
         }
@@ -2046,33 +2015,10 @@ fn upright(feature: &Value, faces: &HashMap<u64, &Value>, rows: &Rows) -> Result
 
 /// The cam plan for an analysis (and optionally its mesh).
 pub fn plan(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result<Value, String> {
-    plan_impl(analysis, mesh, options, None, None)
+    plan_impl(analysis, mesh, options)
 }
 
-pub(crate) fn plan_with_flip(
-    analysis: &Value,
-    mesh: &Value,
-    options: &Options,
-    automatic_flip: Option<AutomaticFlip>,
-) -> Result<Value, String> {
-    plan_impl(analysis, Some(mesh), options, automatic_flip, None)
-}
-
-pub(crate) fn flip_origin() -> Origin {
-    Origin {
-        reference: Reference::Part,
-        z: OriginZ::Bottom,
-        ..Origin::default()
-    }
-}
-
-fn plan_impl(
-    analysis: &Value,
-    mesh: Option<&Value>,
-    options: &Options,
-    automatic_flip: Option<AutomaticFlip>,
-    automatic_setup: Option<&ResolvedFlip>,
-) -> Result<Value, String> {
+fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Result<Value, String> {
     if analysis.get("features").is_none() || analysis.get("dimensioning").is_none() {
         return Err("not a specify-core analysis".into());
     }
@@ -2127,18 +2073,15 @@ fn plan_impl(
     let mut frames: HashMap<&'static str, Frame> = SETUPS
         .iter()
         .map(|(name, _, _)| {
-            let primary = *name == rough_from;
-            if automatic_setup.is_some() && *name == opposite {
-                let origin = options.flip_origin.unwrap_or_else(flip_origin);
-                return (*name, Frame::new(name, stock, stock, part, origin));
-            }
             let origin = options
                 .setups
                 .iter()
                 .find(|s| s.side == *name)
                 .map_or(options.origin.unwrap_or_default(), |s| s.origin);
-            let stock_box = if primary { stock } else { part };
-            (*name, Frame::new(name, stock_box, stock, part, origin))
+            // A later setup starts from what the earlier ones leave, which
+            // is at most the blank. Its heights clear the blank until the
+            // carried stock reaches them (#119).
+            (*name, Frame::new(name, stock, stock, part, origin))
         })
         .collect();
     let part_faces: HashMap<&'static str, f64> = frames
@@ -2221,9 +2164,7 @@ fn plan_impl(
             .setups
             .iter()
             .any(|setup| setup.side == opposite && setup.secondary_roughing);
-        if automatic_setup.is_some() {
-            second_floor = lowest;
-        } else if lowest.is_some() || explicit_flip && options.flip_grip.is_some() {
+        if lowest.is_some() || explicit_flip && options.flip_grip.is_some() {
             let low = lowest.unwrap_or(face_top);
             // Deep enough to take off the web roughing leaves on the first side, too.
             let frame = frames.get_mut(opposite).expect("every setup has a frame");
@@ -2236,7 +2177,7 @@ fn plan_impl(
             );
         }
     }
-    let mut preferred: Vec<&'static str> = if options.setups.is_empty() {
+    let preferred: Vec<&'static str> = if options.setups.is_empty() {
         std::iter::once(rough_from)
             .chain(SETUPS.iter().map(|s| s.0).filter(|n| *n != rough_from))
             .collect()
@@ -2252,9 +2193,6 @@ fn plan_impl(
             })
             .collect()
     };
-    if automatic_setup.is_some() && !preferred.contains(&opposite) {
-        preferred.push(opposite);
-    }
     let faces: HashMap<u64, &Value> = analysis
         .get("faces")
         .and_then(Value::as_array)
@@ -2371,9 +2309,8 @@ fn plan_impl(
         let mut ops: Vec<Value> = vec![];
         let mut outside_profile = None;
         let second = (*name == opposite).then_some(second_floor).flatten();
-        let flip = (*name == opposite).then_some(automatic_setup).flatten();
         let mut opposite_profile = false;
-        if *name == rough_from || second.is_some() || flip.is_some() {
+        if *name == rough_from || second.is_some() {
             let part = bounds(&box_corners(part_lo, part_hi).map(|p| frame.point(p)));
             let (part_top, part_bottom) = (part.1[2], part.0[2]);
             if frame.stock.1[2] - part_top > 1e-6 {
@@ -2388,13 +2325,9 @@ fn plan_impl(
                     })
                     .collect();
                 targets.sort_unstable();
-                let mut facing = json!({
+                ops.push(json!({
                     "kind": strategy_targets::FACING, "floor_z": r(part_top), "target_faces": targets
-                });
-                if flip.is_some() {
-                    facing["required_flip_cut"] = json!(true);
-                }
-                ops.push(facing);
+                }));
             }
             if let Some(m) = mesh
                 && (*name == rough_from || second.is_some())
@@ -2496,10 +2429,7 @@ fn plan_impl(
                     {
                         outside_profile = solid_ops.pop();
                     }
-                    if flip.is_some() {
-                        roughing["required_flip_cut"] = json!(true);
-                        solid_ops.retain(|op| op["top_face"] != true);
-                    } else if second.is_some()
+                    if second.is_some()
                         && options.flip_grip.is_some()
                         && let Some(profile) = operation_geometry::outer_wall_target(
                             m,
@@ -2563,14 +2493,6 @@ fn plan_impl(
                     ops.extend(solid_ops);
                     ops.extend(surface_finishes);
                 }
-            }
-            if let Some(mut profile) = flip.and_then(|flip| flip.profile.clone()) {
-                profile["kind"] = json!(strategy_targets::OUTSIDE_PROFILE);
-                profile["target_key"] = json!("flip-outside");
-                profile["top_z"] = json!(r(part_top));
-                profile["required_flip_cut"] = json!(true);
-                opposite_profile = true;
-                outside_profile = Some(profile);
             }
         }
         if ops.is_empty()
@@ -2726,9 +2648,6 @@ fn plan_impl(
         let config = options.setups.iter().find(|setup| setup.side == *name);
         setup.insert("id".into(), json!(config.map_or(*name, |setup| &setup.id)));
         setup.insert("side".into(), json!(name));
-        if let Some(flip) = flip {
-            setup.insert("automatic_flip".into(), json!(flip.holding));
-        }
         if opposite_profile {
             setup.insert("opposite_profile".into(), json!(true));
         }
@@ -2803,105 +2722,9 @@ fn plan_impl(
         }
     }
 
-    let candidate = options
-        .flip_detection
-        .filter(|_| automatic_setup.is_none())
-        .and_then(|options| {
-            // Existing secondary roughing follows its own coverage path. A setup
-            // added only for holes or slots can still need a flip cleanup plan.
-            if second_floor.is_some() && setups.iter().any(|setup| setup["side"] == opposite) {
-                return None;
-            }
-            flip::detect(
-                setups.iter().find(|setup| setup["side"] == rough_from)?,
-                &frames[rough_from],
-                part,
-                mesh?,
-                triangles.as_deref()?,
-                all_features,
-                options,
-            )
-        });
-    if let (Some(mode), Some(candidate), Some(mesh), Some(triangles)) = (
-        automatic_flip,
-        candidate.as_ref(),
-        mesh,
-        triangles.as_deref(),
-    ) {
-        let origin = options.flip_origin.unwrap_or_else(flip_origin);
-        let opposite_frame = Frame::new(opposite, stock, stock, part, origin);
-        let tolerance = options
-            .flip_detection
-            .expect("automatic flip has detection inputs")
-            .tolerance_mm;
-        let primary = setups
-            .iter()
-            .find(|setup| setup["id"] == candidate.primary_setup)
-            .expect("flip candidate has a primary setup");
-        let resolved = match mode {
-            AutomaticFlip::Vise { clearance_mm } => flip_holding::resolve(
-                candidate,
-                primary,
-                &frames[rough_from],
-                &opposite_frame,
-                part,
-                mesh,
-                triangles,
-                &faces,
-                tolerance,
-                clearance_mm,
-            ),
-            AutomaticFlip::UnsupportedFixture => Err(
-                flip_holding::FlipHoldingRefusal::unsupported_fixture(candidate),
-            ),
-        };
-        let resolved = resolved.and_then(|holding| {
-            let profile = holding.profile_floor_z.map(|floor| {
-                let refuse = |detail| flip_holding::FlipHoldingRefusal::unsupported_cut(candidate, detail);
-                let error = surface_error(mesh, &faces, mesh["deflection_mm"].as_f64().unwrap_or(0.04)).map_err(refuse)?;
-                operation_geometry::outer_wall_target(mesh, triangles, &opposite_frame, &faces, floor, error)
-                    .map_err(refuse)?
-                    .ok_or_else(|| refuse("The lower outside profile has no continuous cutter-accessible outline.".into()))
-            }).transpose()?;
-            Ok(ResolvedFlip { holding, profile })
-        });
-        match resolved {
-            Ok(resolved) => {
-                let mut plan = plan_impl(analysis, Some(mesh), options, None, Some(&resolved))?;
-                plan["flip_candidate"] = json!(candidate);
-                if let Some(primary) = plan["setups"].as_array_mut().and_then(|setups| {
-                    setups
-                        .iter_mut()
-                        .find(|setup| setup["id"] == candidate.primary_setup)
-                }) {
-                    for operation in primary["operations"].as_array_mut().into_iter().flatten() {
-                        if operation["kind"] == strategy_targets::FACING {
-                            operation["flip_preparation_z"] = operation["floor_z"].clone();
-                        }
-                        if let Some(profile) = &candidate.lower_profile
-                            && (operation["kind"] == strategy_targets::OUTSIDE_PROFILE
-                                || operation["kind"] == strategy_targets::WALL_FINISH
-                                    && operation["needs_roughing"] == true)
-                        {
-                            operation["flip_preparation_z"] = json!(profile.primary_z_mm[1]);
-                        }
-                    }
-                }
-                return Ok(plan);
-            }
-            Err(refusal) => {
-                let mut plan = plan_document(analysis, part, setups, covered, skipped, warnings);
-                plan["flip_candidate"] = json!(candidate);
-                plan["flip_refusal"] = json!(refusal);
-                return Ok(plan);
-            }
-        }
-    }
-    let mut plan = plan_document(analysis, part, setups, covered, skipped, warnings);
-    if let Some(candidate) = candidate {
-        plan["flip_candidate"] = json!(candidate);
-    }
-    Ok(plan)
+    Ok(plan_document(
+        analysis, part, setups, covered, skipped, warnings,
+    ))
 }
 
 fn plan_document(

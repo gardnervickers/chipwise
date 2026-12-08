@@ -2,8 +2,8 @@ use chipwise_camcore::{
     axis::{Admissible, ChartNormal},
     chart::PlaneChart,
     link::{
-        ClearanceChoice, EntrySelection, EntryStyle, LeadSelection, LeadShape, LeadSide, LeadStyle,
-        LinkOptions, LinkReport, StandardLinker,
+        ClearanceChoice, EntrySelection, EntryStyle, LeadBlock, LeadLog, LeadSelection, LeadShape,
+        LeadSide, LeadStyle, LinkOptions, LinkReport, StandardLinker,
     },
     pattern::{Pass, PassInfo, Pattern, PatternCtx},
     pipeline::{
@@ -980,7 +980,12 @@ fn composed_lead_shortens_every_part_together_beside_a_wall() {
     };
     // The full lead ends inside this wall; the half-size lead stays clear of it.
     let wall = bounds([-5.0, 2.6, -0.5], [1.0, 4.0, 1.0]);
-    let (path, report) = linked(&milling, None, &[wall], DQuat::IDENTITY, shaped(shape)).unwrap();
+    let log = LeadLog::default();
+    let options = LinkOptions {
+        lead_log: Some(log.clone()),
+        ..shaped(shape)
+    };
+    let (path, report) = linked(&milling, None, &[wall], DQuat::IDENTITY, options).unwrap();
     assert_eq!(
         report.pieces[0].lead_in,
         LeadSelection::Style {
@@ -988,6 +993,12 @@ fn composed_lead_shortens_every_part_together_beside_a_wall() {
             scale: 0.5
         }
     );
+    // The report says what stopped the full-size lead-in, and nothing about
+    // the lead-out, which fits. The log hands the same record to a caller
+    // that only sees the linked spans.
+    assert_eq!(report.pieces[0].lead_in_blocked, Some(LeadBlock::Path));
+    assert_eq!(report.pieces[0].lead_out_blocked, None);
+    assert_eq!(log.pieces(), report.pieces);
     let (lead_in, _) = leads_of(&path);
     let [line, arc] = lead_in.as_slice() else {
         panic!("Expected a line and an arc: {lead_in:?}");
