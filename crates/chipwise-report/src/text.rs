@@ -1,9 +1,9 @@
 use std::fmt::Write;
 
-use minijinja::{context, Environment, Error, ErrorKind};
+use minijinja::{Environment, Error, ErrorKind, context};
 
 use crate::{
-    format::{ascii, wrap, MISSING},
+    format::{MISSING, ascii, wrap},
     model::SheetModel,
 };
 
@@ -179,7 +179,7 @@ pub fn render_text(sheet: &SheetModel) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{build_model, ReportInput};
+    use crate::{ReportInput, build_model};
     use serde_json::json;
 
     #[test]
@@ -229,47 +229,10 @@ mod tests {
         assert!(run_row.contains("G54 stock FL, Z0 top"));
         assert!(run_row.contains("manifold_setup1.ngc 10112 lines"));
         assert!(!run_row.contains("bytes"));
-        assert!(text
-            .lines()
-            .any(|line| line.contains("3D roughing") && line.contains("1884-10110")));
-        assert!(text.lines().all(|line| line.len() <= PAGE_WIDTH));
-    }
-
-    #[test]
-    fn older_flip_snapshots_use_the_detailed_touch_off_in_run_order() {
-        let touch_off = "X110.00 = the part-facing side of the end stop, \
-                         Y0 = the fixed jaw's contact plane, \
-                         Z0 = the common top of the seating parallels";
-        let input: ReportInput = serde_json::from_value(json!({
-            "job": {
-                "setups": [
-                    { "side": "top", "wcs": "G54" },
-                    {
-                        "side": "bottom", "wcs": "G55", "touchOff": touch_off,
-                        "touchOffLabels": ["end stop", "fixed jaw", "top of supports"],
-                        "origin": { "reference": "part", "x": "min", "y": "min", "z": "bottom" },
-                        "flipViseJaws": [
-                            { "min": [0, 0, 0], "max": [1, 1, 6] },
-                            { "min": [0, 3, 0], "max": [1, 4, 6] }
-                        ]
-                    }
-                ]
-            }
-        }))
-        .unwrap();
-        let sheet = build_model(&input);
-        assert_eq!(sheet.setups[1].origin.replace('\n', ", "), touch_off);
-        let text = render_text(&sheet);
-        let (_, run_order) = text.split_once("RUN ORDER\n").unwrap();
-        let run_order = run_order.split_once("\n\n").unwrap().0;
-        for datum in [
-            "G55 X110.00",
-            "end stop",
-            "fixed jaw's",
-            "seating parallels",
-        ] {
-            assert!(run_order.contains(datum), "{run_order}");
-        }
+        assert!(
+            text.lines()
+                .any(|line| line.contains("3D roughing") && line.contains("1884-10110"))
+        );
         assert!(text.lines().all(|line| line.len() <= PAGE_WIDTH));
     }
 }

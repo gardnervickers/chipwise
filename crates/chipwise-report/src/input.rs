@@ -357,11 +357,7 @@ pub struct Setup {
     pub(crate) part_bounds: Option<crate::diagram::Bounds>,
     pub(crate) entry_jaw_top: Option<f64>,
     pub touch_off: String,
-    pub touch_off_labels: Option<[String; 3]>,
-    pub touch_off_summary: Option<String>,
     pub operator_note: String,
-    /// Modeled jaws in work coordinates for a generated flip.
-    pub(crate) flip_vise_jaws: Option<[crate::diagram::Bounds; 2]>,
     pub finished_faces: Option<bool>,
     pub parallels: Option<bool>,
     /// Native cycle estimate, including tool change and dwell time.
