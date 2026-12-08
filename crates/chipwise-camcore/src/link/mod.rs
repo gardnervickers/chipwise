@@ -7,6 +7,7 @@ mod cycles;
 mod entry;
 mod finish_stock;
 mod in_piece;
+mod lead;
 mod links;
 mod options;
 mod order;
@@ -16,8 +17,8 @@ mod stock;
 pub use clearance::{ContactPoseClearance, lowering_clearance};
 pub use cleared_plane::ClearedPlane;
 pub use options::{
-    ClearanceChoice, EntryProbe, EntryStyle, FinishStockLimits, LeadSide, LeadStyle, LiftProfile,
-    LinkOptions, OrderingMode, StockLinking, WindingBalance,
+    ClearanceChoice, EntryProbe, EntryStyle, FinishStockLimits, LeadShape, LeadSide, LeadStyle,
+    LiftProfile, LinkOptions, OrderingMode, StockLinking, WindingBalance,
 };
 pub use prepared::{
     DecodedPreparedLeg, PreparedAudit, PreparedIntent, PreparedLeg, PreparedSource, PreparedStream,

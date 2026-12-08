@@ -144,6 +144,42 @@ fn a_profile_without_tcp_posts_with_pivot_math_only() {
     assert!(super::tcp::pivot_for(pivot.as_ref(), &job.machine).is_none());
 }
 
+/// Five-axis work posts with TCP only. The pivot posts refuse a machine
+/// with two rotaries, and a profile of one that declares no TCP has no
+/// pivot post to fall back to.
+#[test]
+fn two_rotaries_post_with_tcp_only() {
+    let turn = || {
+        vec![line(
+            [10., 5., 30., 0., 0., 0.],
+            [10., 5., 30., 20., 0., 30.],
+        )]
+    };
+    let options = Options::default();
+    for profile in chipwise_kinematics::profiles::NAMES {
+        let mut job = Job::new(profile, turn());
+        if job.machine.rotaries().len() < 2 {
+            continue;
+        }
+        for pivot in ["iso-pivot", PIVOT] {
+            let dialect = super::tcp::lookup(pivot).unwrap();
+            let error = super::tcp::post(&job.request(), dialect.as_ref(), &options).unwrap_err();
+            assert_eq!(error.kind, ErrorKind::Input, "{profile}/{pivot}: {error}");
+            assert!(error.message.contains("only with TCP"), "{error}");
+        }
+        let mut record = job.machine.machine().clone();
+        record.tcp = None;
+        job.machine = MachineModel::from_machine(&record).unwrap();
+        for tcp in ["iso-tcp", "linuxcnc-tcp"] {
+            let dialect = super::tcp::lookup(tcp).unwrap();
+            assert!(super::tcp::pivot_for(dialect.as_ref(), &job.machine).is_none());
+            let error = super::tcp::post(&job.request(), dialect.as_ref(), &options).unwrap_err();
+            assert_eq!(error.kind, ErrorKind::Input, "{profile}/{tcp}: {error}");
+            assert!(error.message.contains("only with TCP"), "{error}");
+        }
+    }
+}
+
 /// A controller whose TCP switch is another tool-length word, such as
 /// Haas's G234, posts with that word and reads back; G43.4 alone is not
 /// assumed. A profile without a plain-angle word refuses ISO TCP.
