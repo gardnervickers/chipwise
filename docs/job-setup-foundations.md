@@ -151,11 +151,14 @@ has one pick each for the part, the stock and the fixture:
 `BodySelection { part: Option<BodyId>, stock: Option<BodyId>, fixture:
 Option<BodyId> }`; one part body, since the UI picks one.
 
-**Heights.** `SetupHeights { safe: Height, retract: Height }` where `Height
-{ from: StockTop | ModelTop | Face(pick), offset: mm }` along setup Z. Ops
-read them as their default `Retract` and clearance slots; an op override
-still wins. The linker stays in charge of safety (heights only raise the
-transfer plane, as `engine/heights.rs` already says).
+**Heights.** As built: `Setup.heights { clearance, retract }`, each an
+operation-style height `{from, offset, point?}` along setup Z, `from` one of
+`stockTop`, `modelTop`, `selection` (a picked point, e.g. on a face, in
+`point`) or `origin` (the work zero). Clearance is the safe height. An
+operation's own clearance or retract wins; slots it leaves automatic take
+the setup's. Set with `PATCH .../setups/{id}` `{"heights":{"retract":{..}}}`
+(each key replaced, null clears). The linker stays in charge of safety
+(heights only raise the transfer plane, as `engine/heights.rs` says).
 
 **Rotary.** `Setup.rotary_axis: RotaryLine` from a face/edge pick (exists),
 zero on the line. A-direction convention: the line's direction points from
@@ -249,7 +252,7 @@ Resolved setup (what the viewport draws):
   face for a job with no setups when asked (`Job.plan_every_face`); #190
   retires that.
 
-Not yet: an unset machine, heights, body roles, re-import; the client
+Not yet: an unset machine, body roles, re-import; the client
 stock/origin settings still use the workbench's existing keys.
 
 ## 4. Slices (side branches, in order)

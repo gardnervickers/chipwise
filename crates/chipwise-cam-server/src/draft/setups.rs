@@ -6,8 +6,28 @@ use serde_json::{Map, Value, json};
 
 use super::{Draft, compat, native_origin, native_stock, object, string};
 
-/// Edit keys that turn the part. The rest are the setup's settings.
-const AXES_KEYS: [&str; 7] = ["faceUp", "axes", "x", "y", "z", "flip", "turn"];
+/// Edit keys that turn the part or set its heights. The rest are the
+/// setup's settings.
+const SETUP_KEYS: [&str; 8] = ["faceUp", "axes", "x", "y", "z", "flip", "turn", "heights"];
+
+/// The setup's heights after an edit: each of clearance and retract is
+/// replaced when sent, and cleared by null.
+fn edited_heights(
+    heights: &chipwise_cam::SetupHeights,
+    body: &Map<String, Value>,
+) -> Result<chipwise_cam::SetupHeights, String> {
+    let Some(value) = body.get("heights") else {
+        return Ok(heights.clone());
+    };
+    let mut merged = serde_json::to_value(heights).map_err(|error| error.to_string())?;
+    for (key, height) in object(value, "heights")? {
+        merged[key.as_str()] = height.clone();
+    }
+    let merged: chipwise_cam::SetupHeights =
+        serde_json::from_value(merged).map_err(|error| format!("heights: {error}"))?;
+    merged.validate()?;
+    Ok(merged)
+}
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     (0..3).map(|i| a[i] * b[i]).sum()
@@ -158,13 +178,16 @@ impl Draft {
         let fields = object(body, "setup")?;
         let index = self.setup_index(id)?;
         let before = self.engine.setups[index].axes;
+        let heights_before = self.engine.setups[index].heights.clone();
         let axes = edited_axes(part, before, fields)?;
+        let heights = edited_heights(&heights_before, fields)?;
         let settings: Map<String, Value> = fields
             .iter()
-            .filter(|(key, _)| !AXES_KEYS.contains(&key.as_str()))
+            .filter(|(key, _)| !SETUP_KEYS.contains(&key.as_str()))
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
         self.engine.setups[index].axes = axes;
+        self.engine.setups[index].heights = heights;
         let applied = if settings.is_empty() {
             self.prepare(part).map(drop)
         } else {
@@ -179,6 +202,7 @@ impl Draft {
         };
         if let Err(reason) = applied {
             self.engine.setups[index].axes = before;
+            self.engine.setups[index].heights = heights_before;
             return Err(reason);
         }
         Ok(json!({"setupId":id}))

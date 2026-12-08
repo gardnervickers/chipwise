@@ -406,6 +406,53 @@ pub struct Setup {
     /// setup. Off, only the operator's own operations plan.
     #[serde(skip_serializing_if = "is_true")]
     pub suggest: bool,
+    /// The clearance (safe) and retract heights this setup's operations
+    /// use unless they set their own.
+    #[serde(skip_serializing_if = "SetupHeights::is_empty")]
+    pub heights: SetupHeights,
+}
+
+/// A setup's default clearance and retract heights: each a reference (stock
+/// top, model top, a picked point or the work zero) plus an offset along
+/// the setup's Z.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SetupHeights {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clearance: Option<crate::spec::heights::Height>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retract: Option<crate::spec::heights::Height>,
+}
+
+impl SetupHeights {
+    pub fn is_empty(&self) -> bool {
+        self.clearance.is_none() && self.retract.is_none()
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        use crate::spec::heights::Reference;
+        for (name, height) in [("clearance", &self.clearance), ("retract", &self.retract)] {
+            let Some(height) = height else {
+                continue;
+            };
+            match height.from {
+                Some(Reference::StockTop | Reference::ModelTop | Reference::Origin) => {}
+                Some(Reference::Selection) if height.point.is_some() => {}
+                _ => {
+                    return Err(format!(
+                        "A setup's {name} height is measured from the stock top, the model \
+                         top, a picked point or the work zero"
+                    ));
+                }
+            }
+            if !height.offset.is_finite() || height.offset.abs() > 1e6 {
+                return Err(format!(
+                    "A setup's {name} height offset must be finite millimetres"
+                ));
+            }
+        }
+        Ok(())
+    }
 }
 
 fn is_true(value: &bool) -> bool {
@@ -611,6 +658,7 @@ impl Default for Setup {
             fixture_clearance: None,
             rotary_axis: None,
             suggest: true,
+            heights: SetupHeights::default(),
         }
     }
 }
@@ -976,6 +1024,7 @@ impl Job {
                 .axes
                 .rows()
                 .map_err(|error| format!("setup {}: {error}", setup.id))?;
+            setup.heights.validate()?;
             if !setup.work_offset.is_empty() {
                 setup.offset_number()?;
             }

@@ -895,3 +895,43 @@ async fn an_opened_part_is_an_empty_job_until_toolpaths_are_asked_for() {
     let planned = job.plan(rev(&asked)).await;
     assert!(count(&planned) > 0, "{}", planned["setups"]);
 }
+
+/// A setup's heights are set, partly changed and cleared through the setup
+/// API; a reference a setup cannot measure from is refused.
+#[tokio::test]
+async fn setup_heights_are_set_and_cleared() {
+    let job = Job::cube().await;
+    let planned = job.plan(1).await;
+    let edited = job
+        .edit(
+            "PATCH",
+            "/setups/top",
+            json!({"heights":{"clearance":{"from":"stockTop","offset":15},
+                "retract":{"from":"modelTop","offset":5}}}),
+            rev(&planned),
+        )
+        .await;
+    let file = get(&job.path("/file")).await;
+    let saved = |file: &Value| file["engine"]["setups"][0]["heights"].clone();
+    assert_eq!(saved(&file)["retract"]["offset"], 5.0, "{}", saved(&file));
+    let edited = job
+        .edit(
+            "PATCH",
+            "/setups/top",
+            json!({"heights":{"retract":null}}),
+            rev(&edited),
+        )
+        .await;
+    let file = get(&job.path("/file")).await;
+    assert_eq!(saved(&file)["clearance"]["offset"], 15.0);
+    assert!(saved(&file)["retract"].is_null());
+    let refused = json_request(
+        "PATCH",
+        &job.path("/setups/top"),
+        json!({"heights":{"retract":{"from":"holeTop"}}}),
+        Some(rev(&edited)),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    assert!(refused.to_string().contains("retract height"), "{refused}");
+}
