@@ -411,8 +411,9 @@ async fn an_acetal_plate_posts_one_full_depth_springless_finish_above_minimum_ch
             finish_moves += 1;
         }
     }
-    // The plate has four straight sides and four corner arcs.
-    assert_eq!(finish_moves, 8, "expected one finish loop");
+    // The plate has four straight sides and four corner arcs, and the loop
+    // starts and ends half-way along one side, which makes that side two moves.
+    assert_eq!(finish_moves, 9, "expected one finish loop");
 
     let id = profile["id"].as_str().unwrap();
     let edited = job

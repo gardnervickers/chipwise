@@ -199,9 +199,15 @@ impl NextPlanner for Planner {
                 .clone()
                 .with_start_near(start, tolerance)
                 .map_err(|error| invalid(error.to_string()))?;
-        } else {
+        } else if !params::TABS
+            .get(&settings)
+            .is_some_and(|tabs| !tabs.is_null() && tabs != &Value::Bool(false))
+        {
             // With no authored start, a closed loop starts half-way along
             // its longest straight edge, where the leads have the most room.
+            // Holding tabs are spaced from the start, and a start in the
+            // middle of a side would push them into the corners, so a
+            // profile with tabs keeps the start its outline gives it.
             for boundary in &mut boundaries {
                 *boundary = boundary
                     .clone()
