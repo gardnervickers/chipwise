@@ -7,8 +7,8 @@ use chipwise_contact::{
 use chipwise_cutter::CutterShape;
 use chipwise_geom::{Aabb3, Curve3, Point3, Unit3};
 use chipwise_stockview::{
-    AnalyticStock, DexelStock, LocalClearanceStats, LocalStockClearance, StockAbove, StockBlank,
-    StockView, swept_stock_above, swept_stock_clear,
+    AnalyticStock, DexelStock, LocalClearanceStats, LocalStockClearance, Region, StockAbove,
+    StockBlank, StockView, swept_stock_above, swept_stock_clear,
 };
 use chipwise_toolpath::{CycleKind, Feed, HoleCycle, HoleTarget, Span};
 use std::{f64::consts::TAU, sync::Arc};
@@ -168,9 +168,10 @@ fn local_stock_clearance_remains_available_above_the_boundary_budget() {
     let empty_corner = bounds(p(10.0, 180.0, 180.0), p(11.0, 181.0, 181.0));
     assert!(enclosure.contains_point(empty_corner.center()));
     assert_eq!(stock.clearance_bounds().unwrap(), Some(enclosure));
-    assert!(stock.excludes_box(empty_corner));
-    assert!(!stock.excludes_box(bounds(p(10.0, 0.0, 0.0), p(11.0, 1.0, 1.0))));
-    assert!(!stock.excludes_box(bounds(Point3::ZERO, Point3::ZERO)));
+    let clear = |bounds| stock.probe(&Region::Box(bounds), 0.0).is_clear();
+    assert!(clear(empty_corner));
+    assert!(!clear(bounds(p(10.0, 0.0, 0.0), p(11.0, 1.0, 1.0))));
+    assert!(!clear(bounds(Point3::ZERO, Point3::ZERO)));
     let coarse = stock.distance_source().unwrap();
     assert!(coarse.contains(p(10.0, 0.0, 0.0)));
     assert!(!coarse.contains(empty_corner.center()));
@@ -189,13 +190,18 @@ fn axial_cylinder_certificate_uses_the_round_shape_of_a_prior_cut() {
     let high = p(10.0, 10.0, 8.5);
     let low = p(10.0, 10.0, 4.25);
     let radius = 2.5;
-    assert!(!original.excludes_axial_cylinder(high, low, radius));
-    assert!(stock.excludes_axial_cylinder(high, low, radius));
-    assert!(stock.excludes_axial_cylinder(low, high, radius));
-    assert!(!stock.excludes_box(bounds(p(7.5, 7.5, 4.25), p(12.5, 12.5, 8.5))));
-    assert!(!stock.excludes_axial_cylinder(high, p(10.0, 10.0, 3.99), radius));
-    assert!(!stock.excludes_axial_cylinder(high, low, 3.01));
-    assert!(!stock.excludes_axial_cylinder(high, p(10.01, 10.0, 4.25), radius));
+    let clear = |stock: &DexelStock, start, end, radius| {
+        let cylinder = Region::Cylinder { start, end, radius };
+        stock.probe(&cylinder, 0.0).is_clear()
+    };
+    assert!(!clear(&original, high, low, radius));
+    assert!(clear(&stock, high, low, radius));
+    assert!(clear(&stock, low, high, radius));
+    let around = Region::Box(bounds(p(7.5, 7.5, 4.25), p(12.5, 12.5, 8.5)));
+    assert!(!stock.probe(&around, 0.0).is_clear());
+    assert!(!clear(&stock, high, p(10.0, 10.0, 3.99), radius));
+    assert!(!clear(&stock, high, low, 3.01));
+    assert!(!clear(&stock, high, p(10.01, 10.0, 4.25), radius));
 }
 
 #[test]
