@@ -95,10 +95,36 @@ pub(crate) fn release(part: &Part, planned: &Planned, draft: &Draft) -> Result<R
             .flatten()
             .filter_map(Value::as_str)
             .collect();
-        return Err(if reasons.is_empty() {
+        // Say where each blocking problem is: the reasons alone name only
+        // its kind.
+        let places: Vec<String> = verification["problems"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|problem| problem["severity"] == "error")
+            .map(|problem| {
+                let at = problem["xyz"]
+                    .as_array()
+                    .filter(|xyz| xyz.len() == 3)
+                    .map(|xyz| format!(" at X {}, Y {}, Z {} mm", xyz[0], xyz[1], xyz[2]))
+                    .unwrap_or_default();
+                format!(
+                    "{} ({}, line {}){at}",
+                    problem["text"].as_str().unwrap_or("Problem"),
+                    problem["op"].as_str().unwrap_or("no operation"),
+                    problem["line"],
+                )
+            })
+            .collect();
+        let detail = if places.is_empty() {
+            reasons.join("\n")
+        } else {
+            places.join("\n")
+        };
+        return Err(if detail.is_empty() {
             "Export is blocked by verification".into()
         } else {
-            format!("Export is blocked by verification\n{}", reasons.join("\n"))
+            format!("Export is blocked by verification\n{detail}")
         });
     }
     Ok(Released {
