@@ -821,10 +821,13 @@ impl<M: StockModel> StockView for M {
                     CutterColumnVerdict::Clear => Presence::Clear,
                     CutterColumnVerdict::Unresolved => Presence::Unknown,
                     CutterColumnVerdict::Contact {
-                        point, depth_mm, ..
+                        point,
+                        depth_mm,
+                        fraction,
                     } => Presence::Material {
                         witness: Point3::from_array(point),
                         depth_mm,
+                        fraction: Some(fraction),
                     },
                 }
             }

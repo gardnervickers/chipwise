@@ -95,6 +95,35 @@ fn the_margin_widens_the_tool_in_every_direction() {
     assert_eq!(at(f64::NAN), Presence::Unknown);
 }
 
+/// Stock found in a sweep comes with where along the move the tool holds
+/// it. A cutter run into the pocket wall holds its witness at that point of
+/// the move: the witness is within the cutter's radius of the tool axis
+/// there, and within its flute.
+#[test]
+fn stock_found_in_a_sweep_says_where_along_the_move() {
+    let stock = faced();
+    let tool = flat(1.0, 5.0);
+    // Toward the wall at X4, half a millimetre above the floor. The
+    // cutter's edge reaches the wall five eighths of the way along.
+    let [from, to] = [p(10.0, 10.0, FLOOR + 0.5), p(2.0, 10.0, FLOOR + 0.5)];
+    let Presence::Material {
+        witness,
+        depth_mm,
+        fraction,
+    } = probe(stock.as_ref(), &tool, from, to, false, 0.0)
+    else {
+        panic!("the move runs into the wall");
+    };
+    let fraction = fraction.expect("a sweep says where");
+    assert!((0.625..=1.0).contains(&fraction), "{fraction}");
+    assert!(depth_mm > 0.0);
+    let tip = from.lerp(to, fraction);
+    let offset = witness - tip;
+    assert!(offset.truncate().length() <= 1.0 + 1e-9, "{witness:?} at {tip:?}");
+    assert!((0.0..=5.0).contains(&offset.z), "{witness:?} at {tip:?}");
+    assert!(witness.x <= 4.0 + 0.14, "{witness:?} is in the wall");
+}
+
 #[test]
 fn a_cutting_move_only_has_to_clear_what_cannot_cut() {
     let stock = faced();
