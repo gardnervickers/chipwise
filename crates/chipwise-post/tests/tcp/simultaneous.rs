@@ -83,6 +83,10 @@ fn simultaneous_fidelity_with_tilt_translation_work_offsets_and_gauge_on_all_pro
             ("iso-tcp", Orientation::Vector),
             ("linuxcnc-pivot", Orientation::Angles),
         ] {
+            // Pivot math is for one rotary. Two rotaries post with TCP only.
+            if dialect == "linuxcnc-pivot" && slots.len() > 1 {
+                continue;
+            }
             let opts = Options {
                 orientation,
                 ..Options::default()

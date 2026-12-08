@@ -15,6 +15,7 @@ use crate::{api::router_for, sessions::App};
 use axum::{Router, http::StatusCode};
 
 const HOLES: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/holes.step");
+const POCKET: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/pocket.step");
 const BORES: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/bores.step");
 
 /// The coupon's suggested job as a saved draft that runs only the
@@ -265,4 +266,46 @@ async fn coupon_bore_rough_skin_is_reported_once_per_feature_after_the_flip() {
         "no bore skin within the allowance: {coverage}"
     );
     assert!(features.len() as u64 <= raw_regions, "{coverage}");
+}
+
+// A new surface finish with no picks, where the plan suggests no surface for
+// it, asks for a pick and blocks readiness; it never plans to nothing
+// without a reason (#36).
+#[tokio::test]
+async fn coupon_untargeted_parallel_finish_asks_for_a_pick() {
+    let draft = draft_running("pocket.step", POCKET, |op| op["kind"] == targets::FACING).await;
+    let app = router_for(App::open_with_registry(None, None).unwrap());
+    let (job, snapshot) = upload(&app, "pocket.step", POCKET, Some(&draft)).await;
+    let parallel = chipwise_cam::spec::native_spec(targets::PARALLEL_FINISH)
+        .unwrap()
+        .client_kinds[0]
+        .id;
+    let added = call(
+        &app,
+        "POST",
+        &format!("{job}/ops"),
+        json!({"rev":snapshot["rev"], "kind":parallel, "setup":"top"}),
+        StatusCode::OK,
+    )
+    .await;
+    let id = added["op"]["id"].as_str().unwrap();
+    let planned = settled(&app, &job, added["rev"].as_u64().unwrap()).await;
+    let finish = op(&planned, id);
+    assert_eq!(finish["status"], "refused", "{finish}");
+    assert!(
+        finish["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("Pick what it should cut"),
+        "{finish}"
+    );
+    assert!(
+        planned["readiness"]["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|blocker| blocker["target"]["op"] == id),
+        "{}",
+        planned["readiness"]
+    );
 }

@@ -370,6 +370,31 @@ fn bore_roughing_refuses_a_tool_wider_than_the_bore() {
     );
 }
 
+// A tool that enters the 6 mm through hole but leaves no room to clear it
+// is refused too: adaptive roughing does not slot.
+#[test]
+fn bore_roughing_refuses_a_bore_too_narrow_to_clear() {
+    let coupon = Coupon::open(BORES);
+    let planned = coupon.plan(vec![picked(
+        "top",
+        json!({"faces":[THROUGH_WALL]}),
+        Some("em4"),
+    )]);
+    let result = outcome(&planned, PICKED);
+    assert_eq!(result["status"], "refused", "{result}");
+    let reason = result["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("narrower than the minimum clearing width"),
+        "{reason}"
+    );
+    assert!(
+        planned
+            .programs
+            .iter()
+            .all(|program| program.toolpaths.is_empty())
+    );
+}
+
 /// Whichever of the bore's two operations runs second finds nothing left
 /// to cut. It is skipped with that reason, stays enabled and blocks nothing.
 /// With `flip`, the job goes on to the flipped setup, which still plans.

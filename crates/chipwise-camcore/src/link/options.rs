@@ -116,6 +116,28 @@ pub enum LeadSide {
     Right,
 }
 
+/// A lead built from up to three parts, listed from the cut outward: a
+/// horizontal arc tangent to the cut, a straight segment and a vertical arc.
+/// A zero size leaves its part out. Sizes are in mm and angles in radians.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LeadShape {
+    /// Radius of the horizontal arc on the clear side.
+    pub radius: f64,
+    /// Angle the horizontal arc turns through, up to a half circle.
+    pub sweep: f64,
+    /// Length of the straight segment on the outer end of the arc. Without
+    /// an arc it starts at the cut endpoint.
+    pub line_length: f64,
+    /// Run the straight segment square to the arc end, away from the arc
+    /// centre, instead of along its tangent. Without an arc it runs square
+    /// to the cut on the clear side.
+    pub perpendicular: bool,
+    /// Radius of a quarter arc in the plane of the tool axis on the outer
+    /// end, so the tool reaches depth away from the cut.
+    pub vertical_radius: f64,
+}
+
 /// A lead candidate. All sizes are in mm and all angles in radians.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -158,6 +180,8 @@ pub enum LeadStyle {
         /// Positive axial pitch per turn.
         pitch: f64,
     },
+    /// Arc, line and vertical arc in one lead.
+    Shape(LeadShape),
     /// Use the cut endpoint directly.
     None,
 }
@@ -458,6 +482,14 @@ impl LinkOptions {
                     }
                     LeadStyle::Ramp { length, angle: a } => positive(length) && angle(a),
                     LeadStyle::Helix { radius, pitch } => positive(radius) && positive(pitch),
+                    LeadStyle::Shape(shape) => {
+                        [shape.radius, shape.line_length, shape.vertical_radius]
+                            .into_iter()
+                            .all(nonnegative)
+                            && (positive(shape.radius) || positive(shape.line_length))
+                            && (shape.radius == 0.0
+                                || (positive(shape.sweep) && shape.sweep <= std::f64::consts::PI))
+                    }
                     LeadStyle::None => true,
                 })
             && self.entry.iter().all(|style| match style {

@@ -139,7 +139,12 @@ also needs an independent interpreter adapter.
 `linuxcnc-pivot` posts the same lowered motion for a controller with identity
 kinematics (`trivkins`) and unwrapped rotary coordinates, which is how most
 4-axis machines are set up. The controller does no pivot compensation, so the
-post applies the profile's kinematics itself.
+post applies the profile's kinematics itself. `iso-pivot` is the same for a
+generic ISO control.
+
+Pivot math is a bridge for a fourth axis whose controller has no TCP. A
+machine with two rotaries posts with TCP only: the pivot posts refuse it, and
+so does a TCP post when its profile declares no `tcp` codes.
 
 | ID | Tool length | Linear words | Rotary words | Feed on turning blocks |
 | --- | --- | --- | --- | --- |
@@ -152,7 +157,7 @@ For example, `G1 X7.5128 Y-6.2029 Z11.1767 A-18.0659 G93 F582.030723`.
   deviation from the lowered path is at most half the post share of the
   tolerance budget for feeds, and 0.05 mm for rapids. The bound is
   `(w² r + 2 w v) / 8` for angular travel `w`, tip travel `v` and distance
-  `r` from the pivots, plus the tool lever when a rotary carries the tool.
+  `r` from the pivot, plus the tool lever when the rotary carries the tool.
   Readback recomputes it for every block.
 - **Feed.** A block that turns a rotary uses inverse time. Its time is the
   lowered feed time for that part of the move, stretched to what an
@@ -165,9 +170,10 @@ For example, `G1 X7.5128 Y-6.2029 Z11.1767 A-18.0659 G93 F582.030723`.
 - **Not available.** Vector orientation, native splines, wear compensation on
   rotary programs and path blending.
 
-Any profile can be posted this way. A profile that declares no `tcp` codes
-can only be posted this way; the TCP dialects refuse it. The CAM app chooses
-the pivot post automatically when a job on such a machine turns a rotary.
+Any profile with one rotary can be posted this way. One that declares no
+`tcp` codes can only be posted this way; the TCP dialects refuse it. The CAM
+app chooses the pivot post automatically when a job on such a machine turns
+the rotary.
 
 ## Contour wear compensation
 

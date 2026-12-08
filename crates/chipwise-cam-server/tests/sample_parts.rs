@@ -15,14 +15,18 @@ mod proof;
 
 use chipwise_gcode::{contract::MachineConfig, linuxcnc::interpret};
 use common::{
-    Job, StatusCode, Value, assert_program_never_dwells_or_feeds_nowhere, ops, request,
-    response_bytes, rev,
+    Job, StatusCode, Value, assert_no_rubbing, assert_program_never_dwells_or_feeds_nowhere,
+    assert_simulation_available, assert_verification_passed, ops, request, response_bytes, rev,
+    test_wait,
 };
 use posted::{
     PostedSetup, assert_posted_flat_rows, check_playback_times, check_sheet_heights,
     distance_fed_below_a_land, land_at, posted_feed_moves,
 };
 use proof::rows;
+use std::time::Duration;
+
+const SAMPLE_PLAN_WAIT: Duration = Duration::from_secs(480);
 
 /// A sample's default job, planned, verified and posted once.
 struct Sample {
@@ -41,7 +45,9 @@ struct Sample {
 /// settings variants belong on the cube or a coupon.
 async fn check_sample(name: &'static str) -> Sample {
     let job = Job::sample(name).await;
-    let plan = job.plan(1).await;
+    // The mold plans for about four minutes on a busy host. Stay under the
+    // ten minutes after which the test runner stops a test.
+    let plan = job.plan_within(1, test_wait().max(SAMPLE_PLAN_WAIT)).await;
     let proof = proof::check_proof(name, &job, rev(&plan)).await;
     let mut programs = Vec::new();
     for file in rows(&proof.post["files"]) {
@@ -51,12 +57,100 @@ async fn check_sample(name: &'static str) -> Sample {
         assert_program_never_dwells_or_feeds_nowhere(file["name"].as_str().unwrap(), &program);
         programs.push(program);
     }
+    assert_default_job_is_complete(name, &proof.snapshot);
+    let verification = job.verify(rev(&plan)).await;
+    // The mold's default job leaves stock for the operator to accept; the
+    // others pass outright.
+    if name == "mold" {
+        assert_simulation_available(&verification);
+    } else {
+        assert_verification_passed(&verification);
+    }
     Sample {
         job,
         snapshot: proof.snapshot,
         post: proof.post,
         programs,
     }
+}
+
+/// Every operation left enabled generated a path. Each one the plan switched
+/// off says why without repeating its own name, and the job says so once,
+/// naming them all. Hole operations are only switched off for holes an
+/// earlier operation already cleared.
+fn assert_default_job_is_complete(name: &str, snapshot: &Value) {
+    assert_no_rubbing(name, snapshot);
+    assert_eq!(snapshot["programEmpty"], false, "{name}");
+    let enabled: Vec<_> = ops(snapshot).filter(|op| op["enabled"] == true).collect();
+    assert!(!enabled.is_empty(), "{name}");
+    for op in &enabled {
+        assert_eq!(op["status"], "generated", "{name}: {op}");
+    }
+    let off: Vec<_> = ops(snapshot).filter(|op| op["enabled"] == false).collect();
+    for op in &off {
+        assert_eq!(op["status"], "disabled", "{name}: {op}");
+        let reason = op["switchedOff"].as_str().unwrap_or_default();
+        assert!(!reason.is_empty(), "{name}: {op}");
+        assert!(!reason.contains(op["name"].as_str().unwrap()), "{reason}");
+        if HOLE_KINDS.contains(&op["kind"].as_str().unwrap()) {
+            let notes = op["readouts"]["holeNotes"].as_array();
+            assert!(
+                notes.is_some_and(|notes| !notes.is_empty()
+                    && notes.iter().all(|note| note["kind"] == "already_cleared")),
+                "{name}: {op}"
+            );
+        }
+    }
+    let notes: Vec<_> = rows(&snapshot["readiness"]["notes"])
+        .filter(|note| note["kind"] == "switchedOff")
+        .collect();
+    assert_eq!(notes.len(), usize::from(!off.is_empty()), "{name}");
+    if let Some(note) = notes.first() {
+        assert_eq!(note["severity"], "warning");
+        assert_eq!(rows(&note["targets"]).count(), off.len());
+        let text = note["text"].as_str().unwrap();
+        for op in &off {
+            assert!(text.contains(op["name"].as_str().unwrap()), "{text}");
+        }
+    }
+}
+
+const HOLE_KINDS: [&str; 8] = [
+    "spot",
+    "drill",
+    "peck",
+    "reaming",
+    "bore",
+    "counterbore",
+    "tap",
+    "threadMill",
+];
+
+/// The enabled thread operations. A default job mills its threads, since
+/// the default machine does not tap rigidly.
+fn assert_threads(name: &str, snapshot: &Value, expected: Option<(&str, f64)>) {
+    let enabled = || ops(snapshot).filter(|op| op["enabled"] == true);
+    let threads: Vec<_> = enabled()
+        .filter(|op| matches!(op["kind"].as_str(), Some("tap" | "threadMill")))
+        .collect();
+    let spots = enabled().filter(|op| op["kind"] == "spot").count();
+    let Some((designation, pitch)) = expected else {
+        assert!(threads.is_empty(), "{name}: {threads:?}");
+        assert_eq!(spots, 0, "{name}");
+        return;
+    };
+    assert!(spots > 0, "{name}");
+    assert_eq!(threads.len(), 1, "{name}: {threads:?}");
+    let thread = threads[0];
+    assert_eq!(thread["kind"], "threadMill", "{name}");
+    assert_eq!(thread["params"]["rigidTap"]["value"], false, "{name}");
+    assert_eq!(thread["params"]["thread"]["value"], designation, "{name}");
+    assert_eq!(thread["params"]["pitch"]["value"], pitch, "{name}");
+    assert!(
+        rows(&snapshot["toolLibrary"])
+            .any(|tool| tool["id"] == thread["toolId"] && tool["kind"] == "threadMill"),
+        "{name}: {thread}"
+    );
 }
 
 /// A two-sided sample posts one program per setup, in G54 then G55, and each
@@ -86,12 +180,24 @@ fn generates(snapshot: &Value, setup: usize, kind: &str, name: &str) -> bool {
 #[tokio::test]
 async fn default_bracket() {
     let sample = check_sample("bracket").await;
+    assert_threads("bracket", &sample.snapshot, Some(("M5×0.8", 0.8)));
+    let enabled = || ops(&sample.snapshot).filter(|op| op["enabled"] == true);
+    // The deep holes take the long spot drill, and each drilled size its drill.
+    assert!(enabled().any(|op| op["kind"] == "spot" && op["toolId"] == "spot-long"));
+    for tool in ["drill6", "drill9"] {
+        assert!(enabled().any(|op| op["toolId"] == tool), "{tool}");
+    }
+    let blind = enabled()
+        .find(|op| op["toolId"] == "drill4.2")
+        .expect("bracket Ø4.2 blind drill");
+    assert!(blind["zMin"].as_f64().is_some_and(|z| z < 0.), "{blind}");
     check_two_sided_sheet("bracket", &sample).await;
 }
 
 #[tokio::test]
 async fn default_manifold() {
     let sample = check_sample("manifold").await;
+    assert_threads("manifold", &sample.snapshot, Some(("M8×1.25", 1.25)));
     let snapshot = &sample.snapshot;
     // Both sides are faced or roughed, profiled and finished, down to the
     // bottom pocket floor.
@@ -134,6 +240,7 @@ async fn default_manifold() {
 #[tokio::test]
 async fn default_mold() {
     let sample = check_sample("mold").await;
+    assert_threads("mold", &sample.snapshot, None);
     let snapshot = &sample.snapshot;
     check_playback_times(&sample.job, snapshot).await;
 

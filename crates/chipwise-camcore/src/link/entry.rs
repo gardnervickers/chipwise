@@ -8,7 +8,7 @@ use chipwise_toolpath::{MAX_WEAR_RADIUS_MM, MoveKind, PoseSample};
 use crate::pipeline::{PlanError, ResolvedPass, resolved_curve};
 
 use super::{
-    EntrySelection, EntryStyle, LeadSelection, LeadSide, LeadStyle,
+    EntrySelection, EntryStyle, LeadSelection, LeadShape, LeadSide, LeadStyle,
     check::{ANGULAR_EPS, CURVE_EPS, Checks, Motion, at, raised},
 };
 
@@ -21,18 +21,25 @@ pub(super) struct Lead {
     pub(super) outer: ToolPose,
     pub(super) motion: Option<Motion>,
     pub(super) extension: Option<Motion>,
+    /// Vertical arc on the outer end of a composed lead.
+    pub(super) vertical: Option<Motion>,
     pub(super) selection: LeadSelection,
 }
 
 impl Lead {
     pub(super) fn motions(self, incoming: bool) -> impl Iterator<Item = Motion> {
         if incoming {
-            [self.extension, self.motion]
+            [self.vertical, self.extension, self.motion]
         } else {
-            [self.motion, self.extension]
+            [self.motion, self.extension, self.vertical]
         }
         .into_iter()
         .flatten()
+    }
+
+    /// The lateral motion farthest from the cut.
+    pub(super) fn outermost(self) -> Option<Motion> {
+        self.vertical.or(self.extension).or(self.motion)
     }
 }
 
@@ -102,6 +109,9 @@ impl EndFrame {
     }
 
     fn lead(self, style: LeadStyle, size: f64, side: Vec3, incoming: bool) -> Option<Lead> {
+        if let LeadStyle::Shape(shape) = style {
+            return self.shaped(shape, size, side, incoming);
+        }
         let p = self.pose.tip;
         let u = self.pose.axis.get();
         let t = self.tangent.get();
@@ -139,7 +149,7 @@ impl EndFrame {
                     1,
                 )
             }
-            LeadStyle::None => None,
+            LeadStyle::Shape(_) | LeadStyle::None => None,
         }?;
         let motion = Motion {
             axis: self.pose.axis,
@@ -169,6 +179,40 @@ impl EndFrame {
             outer: extension.map_or(end, outer_end),
             motion: Some(motion),
             extension,
+            vertical: None,
+            selection: LeadSelection::None,
+        })
+    }
+
+    fn shaped(self, shape: LeadShape, size: f64, side: Vec3, incoming: bool) -> Option<Lead> {
+        let [arc, line, vertical] = super::lead::curves(
+            shape,
+            size,
+            self.pose.tip,
+            self.tangent.get(),
+            side,
+            self.pose.axis.get(),
+            incoming,
+        )?
+        .map(|curve| {
+            curve.map(|curve| Motion {
+                axis: self.pose.axis,
+                curve,
+                kind: MoveKind::Lead,
+            })
+        });
+        // Without an arc the line is the motion that meets the cut.
+        let (motion, extension) = if arc.is_some() {
+            (arc, line)
+        } else {
+            (line, None)
+        };
+        let outer = vertical.or(extension).or(motion)?;
+        Some(Lead {
+            outer: if incoming { outer.start() } else { outer.end() },
+            motion,
+            extension,
+            vertical,
             selection: LeadSelection::None,
         })
     }
@@ -187,6 +231,7 @@ pub(super) fn leads(checks: &Checks<'_, '_, '_>, pass: &ResolvedPass, incoming: 
             outer: at(sample),
             motion: None,
             extension: None,
+            vertical: None,
             selection: LeadSelection::None,
         }];
     }
@@ -198,6 +243,14 @@ pub(super) fn leads(checks: &Checks<'_, '_, '_>, pass: &ResolvedPass, incoming: 
     let mut candidates = Vec::new();
     let mut terminal = LeadSelection::Axial;
     for (index, &style) in styles.iter().enumerate() {
+        // Wear compensation changes on a straight move in the cut plane.
+        let style = match style {
+            LeadStyle::Shape(shape) if wear => LeadStyle::Shape(LeadShape {
+                vertical_radius: 0.0,
+                ..shape
+            }),
+            style => style,
+        };
         if style == LeadStyle::None {
             terminal = LeadSelection::None;
             break;
@@ -213,7 +266,8 @@ pub(super) fn leads(checks: &Checks<'_, '_, '_>, pass: &ResolvedPass, incoming: 
                     LeadStyle::TangentLine { .. }
                         | LeadStyle::Ramp { .. }
                         | LeadStyle::TangentArc { vertical: true, .. }
-                ) {
+                ) || matches!(style, LeadStyle::Shape(shape) if shape.radius == 0.0 && !shape.perpendicular)
+                {
                     1
                 } else {
                     2
@@ -241,6 +295,7 @@ pub(super) fn leads(checks: &Checks<'_, '_, '_>, pass: &ResolvedPass, incoming: 
             outer: at(sample),
             motion: None,
             extension: None,
+            vertical: None,
             selection: terminal,
         });
     }
@@ -248,7 +303,7 @@ pub(super) fn leads(checks: &Checks<'_, '_, '_>, pass: &ResolvedPass, incoming: 
 }
 
 fn valid_wear_lead(lead: Lead, incoming: bool, checks: &Checks<'_, '_, '_>) -> bool {
-    let Some(transition) = lead.extension.or(lead.motion) else {
+    let Some(transition) = lead.outermost() else {
         return false;
     };
     let delta = transition.curve.end() - transition.curve.start();
@@ -372,7 +427,7 @@ pub(super) fn candidates(
         heights.push(rise);
         Ok::<_, PlanError>(heights)
     };
-    let first_lead = lead.and_then(|lead| lead.extension.or(lead.motion));
+    let first_lead = lead.and_then(Lead::outermost);
     let frame = if let Some(motion) = first_lead {
         let tangent = motion.curve.tangent_at(0.0);
         Unit3::new(target.axis.get().cross(tangent.get())).map(|side| EndFrame {
