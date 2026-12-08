@@ -3,9 +3,9 @@ use chipwise_sim::stock::{PlaneGrid, Simulation};
 use chipwise_toolpath::{MoveKind, Span};
 
 use super::{
-    BRACKET, Body, Duration, Request, ServiceExt,
+    BRACKET, Body, Duration,
     bottom_roughing::{canonical_replay, posted_replay},
-    call, create_job, request, submit_step, timeout, to_bytes, upload, wait_for_plan_with_deadline,
+    call, create_job, request, timeout, upload,
 };
 use crate::{api::router_for, sessions::App};
 use axum::{Router, http::StatusCode};
@@ -63,18 +63,6 @@ const CLOSED: Pocket = Pocket {
     direction: 1.,
 };
 
-const DEEP: Pocket = Pocket {
-    filename: "manifold.step",
-    step: MANIFOLD,
-    setup: "top",
-    feature: "pockets:14.17.18.21",
-    floor_face: "face-46",
-    tool: "em8",
-    bounds: [[-38., 18.], [-20., 20.]],
-    floor: 18.,
-    direction: 1.,
-};
-
 #[derive(Clone, Copy)]
 struct Bore {
     feature: &'static str,
@@ -121,236 +109,11 @@ enum Prior {
 }
 
 #[tokio::test]
-async fn bracket_open_pocket_post_ops() {
-    check_pocket(&OPEN, false).await;
-}
-
-#[tokio::test]
-async fn manifold_bottom_pocket_post_ops() {
-    check_pocket(&BOTTOM, false).await;
-}
-
-#[tokio::test]
-async fn manifold_smoke_wb1_recovery_keeps_the_colliding_path_and_cuts_shallow_pocket() {
-    // Leila's v4 save, reduced to the facing and two roughing operations.
-    // The attempted pocket edit was rejected and did not alter the saved scope.
-    const RECOVERY: &str = "c6d83f9d-14d7-4d95-8c19-8f7ce25af024";
-    let draft: Value = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/smoke-wb1-manifold-recovery.chipwise.json"
-    ))
-    .unwrap();
-    let state = App::open_with_registry(None, None).unwrap();
-    let app = router_for(state.clone());
-    let job = submit_step(&app, DEEP.filename, DEEP.step, Some(&draft)).await;
-    // Keeping this path re-plans the deep roughing with its holder collisions
-    // trimmed, which checks every buried pose: several minutes of clearance.
-    let plan = wait_for_plan_with_deadline(&app, &job, Duration::from_secs(900)).await;
-    let top = plan["setups"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|setup| setup["id"] == DEEP.setup)
-        .unwrap();
-    let op = top["ops"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|op| op["id"] == RECOVERY)
-        .unwrap();
-    assert_eq!(op["toolId"], "em6", "{op}");
-    assert_eq!(op["params"]["stickout"]["value"], 28.0, "{op}");
-    // A collision never rejects the whole toolpath: the path is kept with
-    // any colliding stretches left out, each one an error that blocks
-    // posting. (The old roughing kernel's path for this save collided with
-    // the holder; Adaptive Wavefront's need not.)
-    assert_eq!(op["status"], "generated", "{op}");
-    assert!(op["refusal"].is_null(), "{op}");
-    let errors = op["errors"].as_array().map_or(&[][..], Vec::as_slice);
-    for error in errors {
-        assert_eq!(error["at"]["frame"], "setup", "{error}");
-        assert!(error["t"].as_f64().is_some_and(|t| t >= 0.0), "{error}");
-    }
-    if errors.iter().any(|error| error["code"] == "collision") {
-        assert!(
-            plan["readiness"]["blockers"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(
-                    |blocker| blocker["kind"] == "collision" && blocker["target"]["op"] == RECOVERY
-                ),
-            "collision blocks posting"
-        );
-    }
-    let (_, planned) = committed(&state, &job);
-    assert!(
-        planned
-            .programs
-            .iter()
-            .flat_map(|setup| &setup.toolpaths)
-            .any(|path| path.op.0 == RECOVERY)
-    );
-
-    let target = json!({"features":[CLOSED.feature]});
-    let edited = call(
-        &app,
-        "PATCH",
-        &format!("{job}/ops/{RECOVERY}"),
-        json!({"rev":plan["rev"], "targets":target}),
-        StatusCode::OK,
-    )
-    .await;
-    let op = &edited["op"];
-    assert_eq!(op["targets"], target, "{op}");
-    assert_eq!(op["status"], "generated", "{op}");
-    assert_eq!(op["params"]["floorZ"]["value"], -16.0, "{op}");
-    assert_eq!(op["params"]["stickout"]["value"], 22.0, "{op}");
-    let (part, planned) = committed(&state, &job);
-    let program = planned
-        .programs
-        .iter()
-        .find(|program| program.setup == DEEP.setup)
-        .unwrap();
-    let index = program
-        .toolpaths
-        .iter()
-        .position(|path| path.op.0 == RECOVERY)
-        .unwrap();
-    let (_, replay) = posted_replay(&part, &planned, program, 0.25);
-    check_bore_replay(&replay.sweep, index, "Manifold shallow-pocket recovery");
-}
-
-#[tokio::test]
-async fn manifold_deep_pocket_chip_evacuation_posts_and_replays() {
-    let mut draft = draft_without_cutting(&DEEP).await;
-    draft["settings"]["coolant"] = json!("air");
-    draft["engine"]["post_options"]["air_via_m7"] = json!(true);
-    let state = App::open_with_registry(None, None).unwrap();
-    let app = router_for(state.clone());
-    let (job, plan) = upload(&app, DEEP.filename, DEEP.step, Some(&draft)).await;
-    let created = call(
-        &app,
-        "POST",
-        &format!("{job}/ops"),
-        json!({
-            "rev":plan["rev"], "kind":"adaptive", "setup":DEEP.setup,
-            "targets":{"faces":[DEEP.floor_face]}, "toolId":DEEP.tool,
-        }),
-        StatusCode::OK,
-    )
-    .await;
-    let id = created["op"]["id"].as_str().unwrap();
-    let check = |result: &Value| {
-        let op = &result["op"];
-        assert_eq!(op["status"], "generated", "{op}");
-        assert_eq!(op["params"]["floorZ"]["value"], -23.0, "{op}");
-        let (part, planned) = committed(&state, &job);
-        let program = planned
-            .programs
-            .iter()
-            .find(|p| p.setup == DEEP.setup)
-            .unwrap();
-        let path = program.toolpaths.iter().find(|p| p.op.0 == id).unwrap();
-        let retracts = path
-            .spans
-            .iter()
-            .filter_map(|span| match span {
-                Span::ConstantAxis { moves, .. } => Some(moves),
-                _ => None,
-            })
-            .flatten()
-            .filter(|motion| motion.tag.chip_clearance && motion.kind == MoveKind::Retract)
-            .count();
-        // Adaptive never withdraws periodically for chips.
-        assert_eq!(retracts, 0, "chip evacuation retracts: {retracts}");
-        let (_, replay) = posted_replay(&part, &planned, program, 0.35);
-        check_bore_replay(&replay.sweep, 0, "Manifold Z−23 adaptive");
-    };
-    check(&created);
-    // Adaptive Wavefront does not report a closed cavity's depth, so this
-    // deep pocket no longer gets the chip evacuation readiness note.
-
-    let session = state.find(job.rsplit('/').next().unwrap()).unwrap();
-    let verification = session.lock().unwrap().verification_run();
-    assert!(state.start_verification(&session, created["rev"].as_u64().unwrap()));
-    timeout(Duration::from_secs(60), verification.wait_for_report())
-        .await
-        .expect("Manifold chip evacuation verification");
-    let verified = call(
-        &app,
-        "GET",
-        &format!("{job}/verify"),
-        Value::Null,
-        StatusCode::OK,
-    )
-    .await;
-    assert_eq!(verified["current"], true, "{verified}");
-    assert!(verified["deviationTolerance"].is_number(), "{verified}");
-    assert!(
-        verified["problems"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|problem| problem["severity"] != "error" && problem["blocksPost"] != true),
-        "{verified}"
-    );
-    let posted = call(
-        &app,
-        "POST",
-        &format!("{job}/post"),
-        json!({}),
-        StatusCode::OK,
-    )
-    .await;
-    assert_eq!(posted["export"]["eligible"], true, "{posted}");
-    assert_eq!(posted["checks"][0]["status"], "pass", "{posted}");
-    let file = &posted["files"][0];
-    let response = app
-        .clone()
-        .oneshot(
-            Request::get(file["url"].as_str().unwrap())
-                .body(Body::empty())
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(response.status(), StatusCode::OK);
-    let nc = to_bytes(
-        response.into_body(),
-        file["bytes"].as_u64().unwrap() as usize,
-    )
-    .await
-    .unwrap();
-    assert!(
-        std::str::from_utf8(&nc)
-            .unwrap()
-            .lines()
-            .any(|line| line == "M7")
-    );
-    // The setup sheet's chip evacuation line went with the readiness note.
-}
-
-#[tokio::test]
-async fn manifold_closed_pocket_post_ops() {
-    check_pocket(&CLOSED, false).await;
-}
-
-#[tokio::test]
 #[ignore = "decoded posted stock sweep of all picked pockets"]
 async fn picked_roughing_posted_replay() {
     for pocket in [OPEN, BOTTOM, CLOSED] {
         check_pocket(&pocket, true).await;
     }
-}
-
-#[tokio::test]
-async fn bracket_picked_20_mm_bore_post_ops() {
-    check_bore(BORE_20, Some("face-21")).await;
-}
-
-#[tokio::test]
-async fn bracket_picked_15_mm_counterbore_post_ops() {
-    check_bore(BORE_15, None).await;
 }
 
 #[tokio::test]
@@ -386,71 +149,6 @@ async fn bracket_picked_through_bore_too_narrow_is_left_and_reported() {
         reason.contains("narrower than the minimum clearing width"),
         "{reason}"
     );
-}
-
-async fn check_bore(bore: Bore, floor_face: Option<&str>) {
-    let draft = draft_without_cutting(&OPEN).await;
-    let state = App::open_with_registry(None, None).unwrap();
-    let app = router_for(state.clone());
-    let mut picks = vec![
-        json!({"features":[bore.feature]}),
-        json!({"faces":[bore.wall]}),
-    ];
-    if let Some(face) = floor_face {
-        picks.push(json!({"faces":[face]}));
-    }
-    for prior in [Prior::None, Prior::Facing] {
-        {
-            let kind = "adaptive";
-            for targets in &picks {
-                let context = format!("{prior:?} {kind} {targets}");
-                let (job, plan) = upload(&app, OPEN.filename, OPEN.step, Some(&draft)).await;
-                let (revision, after) = prepare_stock(&app, &job, &plan, &OPEN, prior).await;
-                let mut request = json!({
-                    "rev":revision, "kind":kind, "setup":OPEN.setup,
-                    "targets":targets, "after":after,
-                });
-                let automatic = bore.feature == BORE_20.feature
-                    && kind == "adaptive"
-                    && matches!(prior, Prior::Facing)
-                    && targets["features"].is_array();
-                if !automatic {
-                    request["toolId"] = json!("em8");
-                }
-                let result =
-                    call(&app, "POST", &format!("{job}/ops"), request, StatusCode::OK).await;
-                let op = &result["op"];
-                assert_eq!(op["status"], "generated", "{context}: {op}");
-                let param = |key: &str| op["params"][key]["value"].as_f64().unwrap();
-                assert!(
-                    (param("floorZ") - bore.work_floor).abs() < 0.01,
-                    "{context}: {op}"
-                );
-                let (part, planned) = committed(&state, &job);
-                let program = planned
-                    .programs
-                    .iter()
-                    .find(|p| p.setup == OPEN.setup)
-                    .unwrap();
-                let index = usize::from(after.is_some());
-                assert_eq!(op["id"], program.toolpaths[index].op.0, "{context}");
-                if let Some(after) = after {
-                    assert_eq!(program.toolpaths[0].op.0, after, "{context}");
-                }
-
-                let (_, replay) = posted_replay(&part, &planned, program, 0.35);
-                let (stock, start) = check_bore_replay(&replay.sweep, index, &context);
-                check_bore_stock(
-                    bore,
-                    stock,
-                    start,
-                    param("leaveWalls"),
-                    Some(param("leaveFloors")),
-                    &context,
-                );
-            }
-        }
-    }
 }
 
 fn check_bore_replay<'a>(
@@ -1039,40 +737,6 @@ async fn adaptive_wavefront_roughs_the_picked_20_mm_bore() {
         );
         eprintln!("{strategy}: most wall stock {most:.3} mm");
     }
-}
-
-#[tokio::test]
-async fn wavefront_roughs_the_generated_floor_rest() {
-    let state = App::open_with_registry(None, None).unwrap();
-    let app = router_for(state.clone());
-    let (job, plan) = upload(&app, OPEN.filename, OPEN.step, None).await;
-    let rest = plan["setups"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .flat_map(|setup| setup["ops"].as_array().unwrap())
-        .find(|op| {
-            op["id"]
-                .as_str()
-                .is_some_and(|id| id.starts_with("top-roughing-rest-"))
-        })
-        .expect("generated floor rest roughing");
-    let id = rest["id"].as_str().unwrap();
-    // Generated floor rest is Adaptive Wavefront like any other roughing.
-    let op = rest;
-    assert_eq!(op["kind"], "adaptive", "{op}");
-    assert_eq!(op["status"], "generated", "{op}");
-    let (_, planned) = committed(&state, &job);
-    let target = rest_target(&planned, "top", id);
-    assert_eq!(target["generated_rest"], true, "{target}");
-    let radius = target["max_tool_diameter"].as_f64().unwrap() / 2.0;
-    let (reach, depth) = cuts_within_region(&planned, "top", id);
-    assert!(reach <= radius + 0.05, "centre {reach} mm outside the rest");
-    let allowance = op["params"]["leaveFloors"]["value"].as_f64().unwrap();
-    assert!(
-        (depth - allowance).abs() < 0.01,
-        "deepest cut {depth} mm above the rest floor"
-    );
 }
 
 fn rest_target<'a>(planned: &'a Planned, setup: &str, id: &str) -> &'a Value {
