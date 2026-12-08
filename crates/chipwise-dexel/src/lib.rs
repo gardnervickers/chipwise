@@ -10,3 +10,4 @@ pub mod part;
 pub mod stock;
 pub mod sweep;
 pub mod tool;
+mod verdict;

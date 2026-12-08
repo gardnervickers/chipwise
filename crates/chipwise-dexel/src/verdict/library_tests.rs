@@ -1,13 +1,16 @@
 use std::{collections::BTreeSet, f64::consts::TAU};
 
-use chipwise_geom::array::IDENTITY;
+use chipwise_geom::array::{IDENTITY, Pose, add, scale, sub};
 use chipwise_geom::{Point3, RemovalCylinder, Unit3, removal::RemovalVolumes};
 use chipwise_tools::{
     BarrelGeometry, BarrelKind, Geometry, Holder, HolderSegment, ToolKind as LibraryKind,
 };
 
 use super::*;
-use crate::tool::ToolKind;
+use crate::{
+    stock::{CylinderGrid, PlaneGrid, planning},
+    tool::{Component, ToolKind},
+};
 
 const SHAPE: StockShape = StockShape::Box {
     min: [0.0; 3],
@@ -86,10 +89,12 @@ fn repeated_cut_replay_preserves_dexel_snapshot() {
     };
     let replay = simulate_poses(&moves, SHAPE, &tool, None, settings).unwrap();
     let mut hash = Sha256::new();
-    for grid in &replay.rays {
-        for ray in grid.iter() {
-            hash.update((ray.intervals.len() as u32).to_le_bytes());
-            for interval in ray.intervals.iter() {
+    let grid = replay.grid();
+    for axis in 0..3 {
+        let (u, v) = axes(axis);
+        for slot in 0..grid.dims[u] * grid.dims[v] {
+            hash.update((replay.runs(axis, slot).count() as u32).to_le_bytes());
+            for interval in replay.runs(axis, slot) {
                 hash.update(interval.range.low.to_bits().to_le_bytes());
                 hash.update(interval.range.high.to_bits().to_le_bytes());
                 hash.update(interval.source.to_le_bytes());
@@ -470,7 +475,7 @@ fn permitted_removal_keeps_stock_motion_and_attributes_gouge_by_operation() {
         .unwrap();
     assert_eq!(final_scoped, short_metrics);
     let mut encoded = simulate(&moves, short_authorization);
-    let crossings = part_crossings(encoded.grid, &part, &NEVER_CANCELED).unwrap();
+    let crossings = part_crossings(encoded.grid(), &part, &NEVER_CANCELED).unwrap();
     encoded
         .classify_runs(&part, &crossings, encoded.finish_tolerance, &NEVER_CANCELED)
         .unwrap();
@@ -653,7 +658,7 @@ fn authorized_removal_is_spatial_and_uses_the_cut_that_removed_stock() {
         Some(authorization.clone()),
     )
     .unwrap();
-    let crossings = part_crossings(encoded.grid, &part, &NEVER_CANCELED).unwrap();
+    let crossings = part_crossings(encoded.grid(), &part, &NEVER_CANCELED).unwrap();
     encoded
         .classify_runs(
             &part,
@@ -828,7 +833,7 @@ fn encoded_classes_match_dense_regions_metrics_mesh_and_volume() {
     };
     for threads in [1, 4] {
         let mut encoded = replay();
-        let crossings = part_crossings(encoded.grid, &part, &NEVER_CANCELED).unwrap();
+        let crossings = part_crossings(encoded.grid(), &part, &NEVER_CANCELED).unwrap();
         pool(threads).install(|| {
             encoded
                 .classify_runs(
@@ -890,7 +895,7 @@ fn encoded_classes_match_dense_regions_metrics_mesh_and_volume() {
                 .map(|region| region.location);
             assert!(witness.is_some());
             let distance_at = |index| {
-                let point = dense.grid.point(dense.grid.xyz(index));
+                let point = dense.grid().point(dense.grid().xyz(index));
                 part.nearest_surface(point)
                     .filter(|hit| hit.face >= 6 && !(point[0] > 2.7 && point[0] < 3.2))
                     .map(|hit| hit.distance as f32)
