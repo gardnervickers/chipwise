@@ -597,7 +597,9 @@ impl State {
             return Ok(None);
         }
         let margin = checks.options.stock_margin;
-        if d == 0.0 {
+        // A pattern that starts a loop where its last pass ended can be off
+        // by roundoff. That is the same station, not a move to link.
+        if d <= CURVE_EPS {
             stats::link_candidate();
             if previous.cut_here || checks.station_air(to, margin)? {
                 return Ok(Some(Connection::new(LinkKind::Direct)));
@@ -615,7 +617,16 @@ impl State {
             && let Some(motion) = Motion::line(from.tip, to.tip, from.axis, MoveKind::Lead)
         {
             stats::link_candidate();
-            if checks.checked(motion, true, 0.0)? {
+            // A pattern with engagement limits holds the step to them, as
+            // it does its passes.
+            let within_limits = match checks.finish_stock {
+                Some(stock) => {
+                    (to.tip - from.tip).dot(from.axis.get()).abs() <= CURVE_EPS
+                        && stock.link_clear(motion.curve, motion.axis)?
+                }
+                None => true,
+            };
+            if within_limits && checks.checked(motion, true, 0.0)? {
                 let mut connection = Connection::new(LinkKind::StayDown);
                 connection.add([motion], checks, tag);
                 return Ok(Some(connection));

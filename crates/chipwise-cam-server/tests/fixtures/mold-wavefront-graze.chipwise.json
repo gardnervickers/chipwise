@@ -115,7 +115,6 @@
     ],
     "workholding": "plate",
     "fixtures": {
-      "vise": null,
       "items": []
     },
     "tool_library": {
