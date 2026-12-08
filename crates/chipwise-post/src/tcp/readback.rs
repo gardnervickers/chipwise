@@ -172,6 +172,8 @@ pub(super) fn verify(
     let mut mapping = Vec::with_capacity(plan.pieces.len());
     let mut spindle_speeds_rpm = vec![Vec::new(); request.lowered.ops.len()];
     let mut operation_heights = plan.posted.operation_heights.clone();
+    // The operation and end point of the last upward fed move of a withdrawal.
+    let mut fed_withdrawal = None;
     for piece in &plan.pieces {
         let Some(segment) = motions.next() else {
             return Err(fail(
@@ -216,11 +218,22 @@ pub(super) fn verify(
             // The lift at the start of a same-tool transfer establishes its
             // traverse plane. The operation's own retract occurs in its path.
             // A withdrawal feeds while it is beside stock and rapids the
-            // rest, so its upper part is a rapid.
-            let local_retract = matches!(motion.semantic, MoveKind::Retract | MoveKind::Rapid)
+            // rest, so the rapid that carries a fed withdrawal on upward is
+            // part of the retract. A rapid after a canned cycle's return is
+            // not: the cycle's own return plane is its retract.
+            let continues_withdrawal =
+                motion.semantic == MoveKind::Rapid && fed_withdrawal == Some((motion.op, segment.start_work));
+            let local_retract = (motion.semantic == MoveKind::Retract || continues_withdrawal)
                 && !matches!(&request.lowered.items[item],
                     LoweredItem::Reposition(link) if link.reason == RepositionReason::Start);
             record_heights(&mut operation_heights[motion.op], segment, local_retract);
+            let upward = segment.end_work[2] > segment.start_work[2]
+                && segment.start_work[..2] == segment.end_work[..2];
+            fed_withdrawal = (upward
+                && segment.cycle.is_none()
+                && (matches!(motion.semantic, MoveKind::Retract | MoveKind::Lead)
+                    || continues_withdrawal))
+                .then_some((motion.op, segment.end_work));
         }
         if segment.is_feed()
             && segment.spindle_direction != SpindleDirection::Off
