@@ -409,6 +409,8 @@ const CUT_DATA = [
   ['surfaceSpeed', 'Surface speed', (r) => `${num(r.surfaceSpeed, 0)} m/min`],
   ['powerPct', 'Spindle load', (r) => `${num(r.powerPct, 0)}%`],
   ['peakPowerPct', 'Peak spindle load', (r) => `${num(r.peakPowerPct, 0)}%`],
+  ['swarfMaxTiltDeg', 'Tool tilt', (r) => `up to ${num(r.swarfMaxTiltDeg, 1)}°`],
+  ['swarfFlankFaces', 'Flank contact', (r) => `${num(r.swarfFlankFaces, 0)} ${r.swarfFlankFaces === 1 ? 'face' : 'faces'}`],
 ];
 export function cutData(readouts = {}) {
   const out = CUT_DATA.filter(([key]) => Number.isFinite(readouts?.[key])).map(([, label, text]) => [label, text(readouts)]);

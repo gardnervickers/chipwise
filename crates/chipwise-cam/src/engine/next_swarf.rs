@@ -7,7 +7,7 @@ use chipwise_camcore::{
 };
 use chipwise_geom::Point3;
 use chipwise_ops_multiaxis::swarf::{Swarf, SwarfDirection, SwarfInput, SwarfOptions};
-use chipwise_toolpath::{OpId, ToolId};
+use chipwise_toolpath::{OpId, Span, ToolId};
 use serde_json::{Value, json};
 
 use super::spec::params::{
@@ -184,8 +184,29 @@ impl NextPlanner for Planner {
                     worst.1.max(pass.refined.max_undercut.mm),
                 )
             });
+        // How far the tool leans from the setup axis while it cuts, and on
+        // how many faces its flank runs.
+        let tilt = planned.path.as_ref().map_or(0.0, |path| {
+            path.spans
+                .iter()
+                .flat_map(|span| match span {
+                    Span::ConstantAxis { axis, .. } | Span::Spline { axis, .. } => vec![*axis],
+                    Span::Simultaneous { samples, .. } => {
+                        samples.iter().map(|sample| sample.axis).collect()
+                    }
+                    _ => Vec::new(),
+                })
+                .map(|axis| axis.angle_to(&z).to_degrees())
+                .fold(0.0, f64::max)
+        });
+        let faces = report
+            .passes
+            .iter()
+            .filter_map(|pass| pass.face)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len();
         planned.execution = Some(OperationExecution {
-            readouts: json!({"swarfDeviation":report}),
+            readouts: json!({"swarfDeviation":report, "swarfMaxTiltDeg":tilt, "swarfFlankFaces":faces}),
             notes: vec![format!(
                 "Predicted swarf deviation is {overcut:.4} mm overcut and {undercut:.4} mm undercut."
             )],

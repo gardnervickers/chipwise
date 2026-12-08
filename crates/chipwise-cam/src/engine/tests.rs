@@ -312,6 +312,10 @@ fn production_registry_plans_swarf_for_a_selected_step_wall() {
         .unwrap();
     assert!(!passes.is_empty());
     assert!(passes.iter().all(|pass| pass["face"] == wall));
+    // The readouts say how far the tool leans and on how many faces it cuts.
+    assert_eq!(operation.readouts["swarfFlankFaces"], 1);
+    let tilt = operation.readouts["swarfMaxTiltDeg"].as_f64().unwrap();
+    assert!((0.0..=90.0).contains(&tilt), "{tilt}");
 }
 
 #[test]
