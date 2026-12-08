@@ -504,6 +504,8 @@ name = "chipwise-gcode-cli"
 version = "0.1.0"
 dependencies = [
  "chipwise-cam",
+ "chipwise-contact",
+ "chipwise-cutter",
  "chipwise-finding",
  "chipwise-gcode",
  "chipwise-geom",

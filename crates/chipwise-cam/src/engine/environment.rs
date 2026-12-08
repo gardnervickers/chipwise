@@ -309,7 +309,8 @@ pub(crate) fn collect_fixture_meshes(
         .collect()
 }
 
-fn box_mesh(min: Point3, max: Point3) -> Result<TriMesh, String> {
+/// A closed box mesh between two corners.
+pub fn box_mesh(min: Point3, max: Point3) -> Result<TriMesh, String> {
     let [x0, y0, z0] = min.to_array();
     let [x1, y1, z1] = max.to_array();
     let vertices = vec![

@@ -141,6 +141,38 @@ fn write_alignment(
         let stock_size = context
             .stock_size()
             .ok_or_else(|| format!("Setup {id} has no incoming stock size"))?;
+        // The setup's fixtures in its work frame, each with the toolpaths it
+        // is in place for, and the clearance every tool keeps from them, so a
+        // standalone replay checks what the product replay does (#154).
+        let fixtures: Vec<_> = setup["fixtures"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|item| {
+                json!({
+                    "id": item["id"], "min": item["min"], "max": item["max"],
+                    "operations": if item["appliesTo"] == "all" {
+                        serde_json::Value::Null
+                    } else {
+                        item["appliesTo"].clone()
+                    },
+                })
+            })
+            .collect();
+        // Each posted tool's catalog definition and holder, so the replay
+        // can build the assembly that sweeps past the fixtures.
+        let assemblies: Vec<_> = lowered
+            .assignments
+            .iter()
+            .filter_map(|(tool_id, assignment)| {
+                let definition = lowered.definitions.get(tool_id)?;
+                Some(json!({
+                    "number": assignment.number,
+                    "tool": definition,
+                    "holder": lowered.library.holder_for(definition),
+                }))
+            })
+            .collect();
         let stl = format!("{id}.stl");
         let mesh = work_frame_mesh(part, planned, id)?;
         crate::write_atomic(&out.join(&stl), &ascii_stl(&mesh)?)?;
@@ -154,6 +186,9 @@ fn write_alignment(
             "stl": stl,
             "operations": operations,
             "tools": tools,
+            "fixtures": fixtures,
+            "fixtureClearanceMm": setup["fixture_clearance_mm"].as_f64().unwrap_or(0.0),
+            "assemblies": assemblies,
             "toPrevious": to_previous,
         }));
     }
