@@ -1446,7 +1446,7 @@ fn waterline_hint_free_dome_lead_lean_keeps_continuous_sparse_guides() {
                 .samples
                 .iter()
                 .filter(|sample| sample.kind == MoveKind::Cut)
-                .map(|sample| sample.tip.x.hypot(sample.tip.y))
+                .map(|sample| (sample.tip.x * sample.tip.x + sample.tip.y * sample.tip.y).sqrt())
                 .collect();
             !radii.is_empty() && radii.iter().sum::<f64>() / (radii.len() as f64) < 0.5
         })
