@@ -171,7 +171,8 @@ pub use scene::{
 };
 pub use sweep::{
     LinearMove, PolylineMove, PoseCurve, SweepOptions, SweepStatus, SweptClearance, SweptGouge,
-    SweptReport, swept_clearance, swept_clearance_batch, swept_gouge, swept_gouge_batch,
+    SweptReport, swept_clearance, swept_clearance_batch, swept_clearance_status, swept_gouge,
+    swept_gouge_batch,
 };
 
 // WP-11 prepares the complete offset solid instead of splitting by role.

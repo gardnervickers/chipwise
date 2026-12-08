@@ -245,9 +245,10 @@ pub(crate) fn assert_simulation_available(report: &Value) {
             .unwrap()
             .iter()
             .all(|problem| {
-                !problem["text"]
-                    .as_str()
-                    .is_some_and(|text| text.starts_with("Simulation unavailable:"))
+                // Every toolpath lowered: a setup stays viewable without one
+                // that could not be, which is not what these tests accept.
+                let code = problem["code"].as_str().unwrap_or_default();
+                code != "replay.unavailable" && !code.starts_with("lower.")
             }),
         "{report}"
     );

@@ -13,6 +13,7 @@ chipwise-gate = { path = "../chipwise-gate" }
 chipwise-contact = { path = "../chipwise-contact" }
 chipwise-cutter = { path = "../chipwise-cutter" }
 chipwise-feeds = { path = "../chipwise-feeds" }
+chipwise-finding = { path = "../chipwise-finding" }
 chipwise-geom = { path = "../chipwise-geom" }
 chipwise-kinematics = { path = "../chipwise-kinematics" }
 chipwise-ops-multiaxis = { path = "../chipwise-ops-multiaxis" }

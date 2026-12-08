@@ -70,10 +70,6 @@ impl<'a> Job<'a> {
         id.as_str().and_then(|id| self.ops.get(id)).copied()
     }
 
-    fn op_named(&self, name: &str) -> Option<Op<'a>> {
-        self.ops.values().find(|op| op.name() == name).copied()
-    }
-
     fn setup_index(&self, id: &str) -> Option<usize> {
         self.setups.iter().position(|(setup, _)| *setup == id)
     }
@@ -294,8 +290,6 @@ fn rewrite(job: &Job, row: Value) -> Value {
     let target = &row["target"];
     let op = job.op(&target["op"]);
     let raw_text = row["text"].as_str().unwrap_or_default();
-    let simulation_op = simulation_op(raw_text).and_then(|name| job.op_named(name));
-    let op = op.or(simulation_op);
     let setup_id = op
         .map(|op| op.setup)
         .or_else(|| target["setup"].as_str())
@@ -319,6 +313,7 @@ fn rewrite(job: &Job, row: Value) -> Value {
         "accepted",
         "acceptable",
         "accept",
+        "code",
     ] {
         if let Some(value) = row.get(key) {
             issue.insert(key.into(), value.clone());
@@ -388,16 +383,6 @@ fn fixes_from_row(row: &Value, op: Option<Op>) -> Vec<Value> {
         }
     }
     fixes
-}
-
-/// Name of the toolpath a "Simulation unavailable" message is about.
-fn simulation_op(text: &str) -> Option<&str> {
-    let (_, rest) = text.split_once(" at operation \"")?;
-    rest.split_once('"').map(|(name, _)| name)
-}
-
-fn quoted(text: &str) -> Vec<&str> {
-    text.split('"').skip(1).step_by(2).collect()
 }
 
 fn number_after<'t>(text: &'t str, marker: &str) -> Option<&'t str> {
@@ -505,28 +490,34 @@ fn explain(
             },
         );
     }
-    if let Some(rest) = text.strip_prefix("Simulation unavailable: ") {
-        if rest.starts_with("Machine collision") {
-            let names = quoted(rest);
-            let body = names.first().copied().unwrap_or("machine");
-            let machine = job.machine.unwrap_or("selected");
-            if let Some(fix) = job.other_machine_fix() {
-                add_fix(issue, fix);
-            }
-            return (
-                "The part doesn't fit on this machine".into(),
-                format!(
-                    "In the simulation the {} of the {machine} machine runs into the part{}. \
-                     The part and vise are too big for this machine's table, or sit in the wrong place on it. \
-                     Use a machine with room for this part.",
-                    body.to_lowercase(),
-                    op_name
-                        .map(|n| format!(" before \u{201c}{n}\u{201d} starts"))
-                        .unwrap_or_default(),
-                ),
-            );
+    // Findings name their condition by code; the wording is free to change.
+    if row["code"] == "lower.machine_collision" || row["code"] == "replay.machine_collision" {
+        let body = row["machinePart"].as_str().unwrap_or("machine");
+        let machine = job.machine.unwrap_or("selected");
+        if let Some(fix) = job.other_machine_fix() {
+            add_fix(issue, fix);
         }
-        return ("Can't simulate this setup".into(), sentence(rest));
+        return (
+            "The part doesn't fit on this machine".into(),
+            format!(
+                "In the simulation the {} of the {machine} machine runs into the part{}. \
+                 The part and vise are too big for this machine's table, or sit in the wrong place on it. \
+                 Use a machine with room for this part.",
+                body.to_lowercase(),
+                op_name
+                    .map(|n| format!(" during \u{201c}{n}\u{201d}"))
+                    .unwrap_or_default(),
+            ),
+        );
+    }
+    if row["code"] == "replay.unavailable" {
+        let reason = row["reason"]
+            .as_str()
+            .map(|reason| plain(reason, op_name, None));
+        return (
+            "Can't simulate this setup".into(),
+            reason.as_deref().map(sentence).unwrap_or_default(),
+        );
     }
     if row["kind"] == "machine_fit" {
         // Every setup reports the same fit; one row says it for the job.
@@ -1075,7 +1066,7 @@ mod tests {
         vec![
             json!({"id":"blocker:0","severity":"blocks-post","source":"readiness","text":link,"target":{"op":"op3"}}),
             json!({"id":"blocker:1","severity":"blocks-post","source":"readiness","text":"Setup bottom: Face 10 needs a locating wall cut reaching the required grip depth at setup top Z-20.00 mm within 0.10 mm. Restore the primary locating cuts or use a soft-jaw nest or a screwed plate.","target":{"setup":"bottom"}}),
-            json!({"id":"blocker:2","severity":"blocks-post","source":"readiness","text":"Simulation unavailable: Machine collision or clearance violation between \"Right bearing stand\" and \"target\" at operation \"Face stock\", span 2, sample 0 at [-75.1, -50, 29.15000000000427] mm","target":{}}),
+            json!({"id":"blocker:2","severity":"blocks-post","source":"readiness","code":"lower.machine_collision","machinePart":"Right bearing stand","text":"Right bearing stand would hit target","target":{"op":"op1","problem":7}}),
             json!({"id":"blocker:3","severity":"blocks-post","source":"readiness","text":link,"target":{"op":"op3"}}),
             json!({"id":"refusal:op3","severity":"warn","source":"planner","text":"Mill outside profile: No clear approach to the cut","target":{"op":"op3","setup":"top"}}),
             json!({"id":"note:5","severity":"info","source":"plan","kind":"coolant_fallback","text":"The aluminum material profile recommends flood. The xyzac-table-table machine profile does not declare flood. Automatic coolant uses off.","target":{"field":"coolant"}}),

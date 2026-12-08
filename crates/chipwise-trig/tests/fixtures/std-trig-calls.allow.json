@@ -36,7 +36,6 @@
   "crates/chipwise-camcheck/src/roughing.rs": 1,
   "crates/chipwise-camcheck/src/sweep.rs": 4,
   "crates/chipwise-camcheck/src/sweep/cycle.rs": 1,
-  "crates/chipwise-camcheck/src/sweep/fixture.rs": 4,
   "crates/chipwise-camcheck/src/sweep/posted.rs": 1,
   "crates/chipwise-camcheck/src/sweep/reposition.rs": 3,
   "crates/chipwise-camcheck/src/sweep/tests.rs": 3,
