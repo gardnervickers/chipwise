@@ -188,7 +188,7 @@ impl Contour {
         let failed = |message: String| self.error(ctx, PlanErrorKind::InvalidInput, &message);
         let plane = floor_plane(ctx, &frame, self.floor).map_err(failed)?;
         let incoming = stock
-            .section_above(&plane, section_pitch(ctx))
+            .section_above(&plane, None, section_pitch(ctx))
             .map_err(|error| failed(error.to_string()))?;
         if incoming.region.components().is_empty() {
             return Ok(None);
@@ -275,7 +275,7 @@ impl Contour {
                 |message: String| self.error(ctx, PlanErrorKind::InvalidInput, &message);
             let plane = floor_plane(ctx, &frame, depth).map_err(map_error)?;
             stock
-                .section_above(&plane, section_pitch)
+                .section_above(&plane, None, section_pitch)
                 .map_err(|error| map_error(error.to_string()))
         };
         let incoming = section(self.floor)?;

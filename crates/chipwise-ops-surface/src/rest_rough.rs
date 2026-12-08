@@ -408,7 +408,9 @@ pub(crate) fn level_region(
         .map_err(|error| invalid(ctx, error.to_string()))?;
     let section = ctx
         .stock
-        .map(|stock| stock.section_above_in(&section_frame, domain, residue.settings.tolerance_mm))
+        .map(|stock| {
+            stock.section_above(&section_frame, Some(domain), residue.settings.tolerance_mm)
+        })
         .transpose()
         .map_err(|error| invalid(ctx, error.to_string()))?;
     if section

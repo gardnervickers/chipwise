@@ -133,13 +133,13 @@ pub trait StockView: Send + Sync {
     /// the read is exact along that direction and needs no lift: a plane the
     /// stock was cut to has nothing above it, and a skim thinner than the
     /// sampling error still does.
-    fn section_above(&self, frame: &PlaneFrame, pitch: f64) -> Result<Arc<PlaneSection>>;
-    /// [Self::section_above] inside a chart rectangle. Only the rectangle is
-    /// sampled, and material is cut off at its edges as in [Self::section].
-    fn section_above_in(
+    ///
+    /// With a `clip` rectangle of the chart only the rectangle is sampled,
+    /// and material is cut off at its edges as in [Self::section].
+    fn section_above(
         &self,
         frame: &PlaneFrame,
-        clip: Aabb2,
+        clip: Option<Aabb2>,
         pitch: f64,
     ) -> Result<Arc<PlaneSection>>;
     /// The farthest a point can lie from the modelled surface and still be
@@ -664,17 +664,13 @@ impl<M: StockModel> StockView for M {
         section::plane(self, frame, clip, pitch)
     }
 
-    fn section_above(&self, frame: &PlaneFrame, pitch: f64) -> Result<Arc<PlaneSection>> {
-        section::above(self, frame, None, pitch)
-    }
-
-    fn section_above_in(
+    fn section_above(
         &self,
         frame: &PlaneFrame,
-        clip: Aabb2,
+        clip: Option<Aabb2>,
         pitch: f64,
     ) -> Result<Arc<PlaneSection>> {
-        section::above(self, frame, Some(clip), pitch)
+        section::above(self, frame, clip, pitch)
     }
 
     fn sampling_error(&self) -> f64 {

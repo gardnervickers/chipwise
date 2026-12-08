@@ -510,7 +510,7 @@ impl<'a> Recipe<'a> {
         let y = Unit3::new(lift(Point2::Y)?.point - centre.point).ok_or("Invalid chart Y axis")?;
         let frame = Rigid::from_axes(centre.point, x, y, 1e-8).map_err(|err| err.to_string())?;
         let above = stock
-            .section_above_in(&frame, clip, pitch)
+            .section_above(&frame, Some(clip), pitch)
             .map_err(|err| err.to_string())?;
         polylines(&above.region)
     }

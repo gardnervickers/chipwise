@@ -780,7 +780,7 @@ pub fn stock_section(
     // plane is material for a tip at this depth; that read is exact along
     // the tool axis.
     let clip = window.unwrap_or(planar.bounds()).expanded(pitch);
-    let Ok(above) = stock.section_above_in(&frame, clip, pitch) else {
+    let Ok(above) = stock.section_above(&frame, Some(clip), pitch) else {
         return Ok(planar);
     };
     let options = OffsetOptions {

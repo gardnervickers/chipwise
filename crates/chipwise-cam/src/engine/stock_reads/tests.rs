@@ -93,7 +93,9 @@ fn local_reads_hold_until_a_cut_reaches_them() {
     let log = log(&blank, |stock| {
         stock.occupied(Point3::new(7.0, 10.0, 8.0)).unwrap();
         stock.section(&level(8.0), Some(near()), 0.25).unwrap();
-        stock.section_above_in(&level(7.0), near(), 0.25).unwrap();
+        stock
+            .section_above(&level(7.0), Some(near()), 0.25)
+            .unwrap();
         stock
             .heightfield(&level(0.0), Grid2::from_pitch(near(), 0.5).unwrap())
             .unwrap();
