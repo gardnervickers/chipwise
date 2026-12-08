@@ -571,6 +571,19 @@ pub(crate) fn gripped_stock(setup: &Value) -> Result<Bounds, String> {
 
 /// Resolve a setup's fixtures into boxes in its work frame. The vise is
 /// placed on [gripped_stock], so this runs again once that is known.
+/// Whether the setup's axes run along the model's, so the stock's faces are
+/// square to it.
+fn square_to_model(setup: &Value) -> bool {
+    setup["rotation"].as_array().is_none_or(|rows| {
+        rows.iter()
+            .flat_map(|row| row.as_array().into_iter().flatten())
+            .all(|v| {
+                v.as_f64()
+                    .is_some_and(|v| v.abs() < 1e-9 || (v.abs() - 1.).abs() < 1e-9)
+            })
+    })
+}
+
 pub(crate) fn resolve(
     setup: &mut Value,
     fixtures: &Fixtures,
@@ -592,6 +605,18 @@ pub(crate) fn resolve(
         Some(SetupFixture::Clamp | SetupFixture::Plate | SetupFixture::None) => None,
         None => vise,
     };
+    // Jaws are placed against the stock's box in the setup's frame. In a
+    // setup tilted to the model that box is larger than the stock, so the
+    // jaws would sit off its real faces: refuse them rather than check
+    // against jaws that are not where the vise would put them (#199).
+    if vise.is_some() && !square_to_model(setup) {
+        return Err(
+            "The vise cannot hold a setup tilted to the model: its jaws would not sit on the \
+             stock's faces. Hold the part with clamps, a fixture body or no workholding, or \
+             square the setup."
+                .into(),
+        );
+    }
     let transform = plan::setup_transform(setup)?;
     let part = transform_bounds(part, &transform);
     setup["part_bounds"] = json!(part);
