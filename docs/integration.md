@@ -32,57 +32,43 @@ to memory.
    | test(<name>)'`. It must match no test in `scripts/slow-tests.txt`; a module
    filter given to plain `cargo test` pulls slow tests in and stalls the lane.
    Keep the branch mergeable onto current `main`; a branch that conflicts is
-   returned, not resolved by the integrator.
+   returned unless the conflict is a trivial union (see Integrator).
 
 ## Integrator
 
-The integrator owns a dedicated worktree (on the NixOS box,
-`~/src/github.com/gardnervickers/chipwise-wt/integration`) with `cam/vendor`
-copied in from the main checkout. It keeps its Cargo target warm between runs.
+The integrator owns a dedicated worktree on the NixOS box,
+`~/src/github.com/gardnervickers/chipwise-wt/integration`, with `cam/vendor`
+copied in from the main checkout. Its own `ci` target stays warm between
+landings, so landings do not wait for a shared `chipwise-build` slot.
 
-```sh
-scripts/integrate.sh --push <branch>...
-```
+Since 7 December 2026 the full gate is on hold (Gardner: land on targeted
+tests). Branches land through `integration-logs/land-batch.sh`, run as the
+`chipwise-land` systemd user unit:
 
-The script:
+- the queue is `integration-logs/land-queue.txt`, one branch per line:
+  `name|sha|targeted command`, where the command is the handoff's nextest
+  command. Test-speed branches go at the top;
+- each round takes the queued branches in order, skipping any that shares a
+  file with one already picked, and merges them onto the latest `main` with
+  `--no-ff`. A branch that does not merge cleanly moves to
+  `land-conflict.txt` and goes back to its owner. A trivial union, such as two
+  tests appended at the same place or two imports, may be merged on a
+  `claude/` lane branch instead;
+- it runs one scoped `scripts/preflight.sh` (measured against the
+  pre-merge `origin/main`) and then every picked branch's command, and pushes
+  `main` if all pass. The push is not forced;
+- on red with several branches, they go back to the front of the queue and
+  the next round takes half as many (`land-max`), until the failing branch is
+  alone; a branch that fails alone moves to `land-red.txt` and its log goes to
+  its owner. Results are in `integration-logs/land.log`, one log per round.
 
-- fetches `origin/main` and the named branches, and refuses to run if the
-  checkout has tracked changes or another run holds the lock;
-- merges each branch onto the latest `main` with `--no-ff` (skipping branches
-  already on `main` and reporting those that conflict);
-- runs `scripts/preflight.sh` and then the full `scripts/check.sh` once (`CARGO_BUILD_JOBS=8` and `RUST_TEST_THREADS=8` unless set), with
-  logs under `../integration-logs/`, then runs `scripts/timing.sh`, which
-  enforces the gate tier of the per-strategy plan budgets one test at a time
-  with `CHIPWISE_ENFORCE_PLAN_BUDGET=1`. It runs at once, because load only
-  slows a plan down. When a budget fails at a load of `TIMING_MAX_LOAD` (12)
-  or more, `scripts/paired_timing.py` reruns each failed test alternately
-  from main's saved binary and the candidate under the same load, and passes
-  it when the candidate's median is within `TIMING_TOLERANCE` (15%) of main's.
-  On a quiet host, or without a saved base, it waits for the load to drop
-  (up to `TIMING_MAX_WAIT`, 1800 s) and retries the absolute budget once.
-  After each green landing, run `scripts/timing.sh --save-base` on `main` to
-  save the base binaries. Branches checked elsewhere still
-  run `scripts/timing.sh` on this host before landing;
-- on red, splits the set in halves and retries on top of whatever has already
-  passed, until each failing branch is isolated;
-- with `--push`, fast-forwards `origin/main` to the green result. The push is
-  not forced, so a `main` that moved during the run rejects it; rerun.
+After a branch lands, the slow tier runs on the newest `main`: the Rust slow
+tier on the shop Mac and the plan budgets on this box (`slow-runner6.sh`,
+results in `integration-logs/slow.log`).
 
-It exits non-zero when any branch conflicted or failed, after landing the
-green subset. Report each culprit branch with its log to the branch's owner.
-`--no-check` only previews the merges and cannot be combined with `--push`.
-
-Merge continuously, like a merge queue: whenever the gate is free, gate every
-branch that is ready at that moment together in one run, and let a red run
-bisect. Do not wait for a batch to fill, and do not gate ready branches one at
-a time. Preflight keeps batches from going red on cheap failures, so one
-batched run costs about the same as one single-branch run. Hold at most one
-full check at a time.
-
-While the full gate is on hold (Gardner, 2026-12-07), the integrator lands
-each ready branch on its own: it merges the branch onto `origin/main`, runs
-`scripts/preflight.sh` and the branch's named command on the merged tree
-through `chipwise-build`, and pushes only if both pass.
+`scripts/integrate.sh --push <branch>...` is the full gate (preflight, the
+full `scripts/check.sh` and `scripts/timing.sh`, bisecting on red). It is not
+used while the gate is on hold.
 
 ## Test rules the lane enforces
 
