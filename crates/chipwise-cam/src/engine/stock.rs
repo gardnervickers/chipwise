@@ -14,18 +14,76 @@
 use std::{cell::OnceCell, sync::Arc};
 
 use chipwise_cutter::Assembly;
+use chipwise_finding::{Class, Code, Finding, Severity};
 use chipwise_geom::tolerance::ToleranceBudget;
 use chipwise_stockview::{
-    CommitOptions, DexelSettings, DexelStock, StockBlank, StockContact, ToolTable,
+    CommitOptions, DexelSettings, DexelStock, StockBlank, StockContact, StockView, ToolTable,
 };
 use chipwise_toolpath::{Toolpath, ValidateOptions};
 use serde::Serialize;
+use serde_json::Value;
 
 use super::{
     operation_cache::{CommitCache, Key, combine, digest},
     stock_error,
 };
 use crate::Bounds;
+
+/// The planning stock's ray pitch when it is coarser than the job tolerance
+/// asks for, because the blank does not fit the stock model at that pitch.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CoarseStock {
+    pub(crate) pitch_mm: f64,
+    pub(crate) requested_mm: f64,
+}
+
+impl CoarseStock {
+    /// A warning for the plan. It does not block posting: the stock is
+    /// sound at its own resolution, which is what this states.
+    pub(crate) fn finding(self) -> Finding {
+        Finding {
+            resolution: Some(self.pitch_mm),
+            limit: Some(self.requested_mm),
+            detail: Some(format!(
+                "Stock is modelled at {:.2} mm, coarser than the {:.2} mm the tolerance asks for. Stock checks resolve {:.2} mm.",
+                self.pitch_mm,
+                self.requested_mm,
+                self.pitch_mm / 2.0_f64.sqrt()
+            )),
+            ..Finding::new(
+                Code::scoped("stock", "coarse_resolution"),
+                Class::Inconclusive,
+                Severity::Warning,
+            )
+        }
+    }
+}
+
+/// What a setup starts from: a box, in the setup's own frame, around all
+/// the stock present when its first toolpath runs. Retract heights, the
+/// table fit and the vise are measured from it, so it must never be smaller
+/// than the stock. See `docs/research/2026-12-08-setup-entry-stock.md`.
+// Read at the setup boundary once #45 slice 1 is on main (#119).
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct EntryStock {
+    pub(crate) bounds: Bounds,
+    pub(crate) source: EntrySource,
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum EntrySource {
+    /// Nothing is cut yet, or the carried stock is not known.
+    Blank,
+    /// The job stock after the toolpaths before this setup.
+    Carried,
+}
+
+/// How much coarser than the tolerance asks the planning stock may be.
+/// Past this a blank is refused, with the tolerance at which it would fit.
+const MAX_COARSENING: f64 = 2.0;
 
 pub(crate) struct JobStock {
     initial: OnceCell<Result<DexelStock, String>>,
@@ -222,6 +280,51 @@ impl JobStock {
             .map_err(Clone::clone)
     }
 
+    /// The stock a setup starts from, in the frame of its document. Call it
+    /// at the setup boundary, after [Self::settle]: a sweep still pending
+    /// only makes the box larger than it need be, never too small.
+    ///
+    /// Without committed stock this is the blank, which always encloses.
+    /// `None` when the document has no frame.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn entry(&self, setup: &Value) -> Option<EntryStock> {
+        let blank = self.bounds;
+        let carried = self.committed.as_ref().and_then(|stock| {
+            let (min, max) = stock.dexels.material_extents()?;
+            // Extents are exact along each ray axis. Material between rays
+            // is within the sampling error, and none lies outside the blank.
+            let grow = stock.dexels.sampling_error();
+            Some(Bounds {
+                min: std::array::from_fn(|axis| (min[axis] - grow).max(blank.min[axis])),
+                max: std::array::from_fn(|axis| (max[axis] + grow).min(blank.max[axis])),
+            })
+        });
+        let source = if carried.is_some() {
+            EntrySource::Carried
+        } else {
+            EntrySource::Blank
+        };
+        Some(EntryStock {
+            bounds: crate::plan::stock_bounds(carried.unwrap_or(blank), setup, false)?,
+            source,
+        })
+    }
+
+    /// Whether the stock this job planned on is coarser than its tolerance
+    /// asks. `None` until an operation has needed the stock.
+    pub(crate) fn coarse(&self) -> Option<CoarseStock> {
+        let stock = match &self.committed {
+            Some(stock) => &stock.dexels,
+            None => self.initial.get()?.as_ref().ok()?,
+        };
+        let requested = requested_pitch(self.bounds, stock.settings().finish_tolerance);
+        let pitch = stock.spacing().into_iter().fold(0.0, f64::max);
+        (pitch > requested * (1.0 + 1e-9)).then_some(CoarseStock {
+            pitch_mm: pitch,
+            requested_mm: requested,
+        })
+    }
+
     pub(super) fn commit(
         &self,
         path: &Toolpath,
@@ -254,15 +357,31 @@ impl JobStock {
     }
 }
 
-fn discretize(blank: StockBlank, bounds: Bounds, tolerance: f64) -> Result<DexelStock, String> {
-    // The farthest transverse projection onto a native ray is pitch / sqrt(2).
-    // Keep that sampling distance within tolerance and use at least 128 cells
-    // along the longest side when the blank is small relative to tolerance.
-    // The simulator checks the axis and ray-count limits before allocating.
+/// The pitch the job tolerance asks for. The farthest transverse projection
+/// onto a native ray is pitch / sqrt(2): keep that sampling distance within
+/// tolerance, and use at least 128 cells along the longest side when the
+/// blank is small relative to tolerance.
+fn requested_pitch(bounds: Bounds, tolerance: f64) -> f64 {
     let size = (0..3)
         .map(|axis| bounds.max[axis] - bounds.min[axis])
         .fold(0.0, f64::max);
-    let pitch = (tolerance * 2.0_f64.sqrt()).min(size / 128.0);
+    (tolerance * 2.0_f64.sqrt()).min(size / 128.0)
+}
+
+fn discretize(blank: StockBlank, bounds: Bounds, tolerance: f64) -> Result<DexelStock, String> {
+    let requested = requested_pitch(bounds, tolerance);
+    let refused = |error: String| {
+        format!("Cannot represent in-process stock at the {tolerance} mm job tolerance: {error}")
+    };
+    // A blank too large for the stock model at that pitch gets the finest
+    // pitch that fits, up to a limit, and the job is told.
+    let pitch = DexelStock::fitted_spacing(blank, requested).map_err(|e| refused(e.to_string()))?;
+    if pitch > requested * MAX_COARSENING {
+        return Err(refused(format!(
+            "{STOCK_TOO_LARGE} It fits at a tolerance of {:.2} mm or coarser.",
+            fitting_tolerance(pitch)
+        )));
+    }
     DexelStock::new(
         blank,
         DexelSettings {
@@ -270,9 +389,16 @@ fn discretize(blank: StockBlank, bounds: Bounds, tolerance: f64) -> Result<Dexel
             finish_tolerance: tolerance,
         },
     )
-    .map_err(|error| {
-        format!("Cannot represent in-process stock at the {tolerance} mm job tolerance: {error}")
-    })
+    .map_err(|error| refused(error.to_string()))
+}
+
+/// Marks a refusal for size in the reason an operation carries.
+pub(super) const STOCK_TOO_LARGE: &str = "The stock is too large to model at this tolerance.";
+
+/// The smallest tolerance, rounded up to 0.01 mm, at which a stock that
+/// needs this pitch is accepted.
+fn fitting_tolerance(pitch: f64) -> f64 {
+    (pitch / (MAX_COARSENING * 2.0_f64.sqrt()) * 100.0).ceil() / 100.0
 }
 
 #[cfg(test)]
@@ -297,5 +423,246 @@ mod blank_key_tests {
         assert_ne!(paths(&boxed), paths(&bar));
         assert_ne!(boxed.material_key(), bar.material_key());
         assert_eq!(paths(&boxed), paths(&JobStock::new(bounds, 0.01)));
+    }
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::*;
+    use chipwise_geom::{Aabb3, Point3};
+
+    fn long_blank(length: f64) -> (Bounds, StockBlank) {
+        let bounds = Bounds {
+            min: [0.0; 3],
+            max: [length, 20.0, 10.0],
+        };
+        let blank = StockBlank::Box(Aabb3 {
+            min: Point3::from_array(bounds.min),
+            max: Point3::from_array(bounds.max),
+        });
+        (bounds, blank)
+    }
+
+    /// At the default tolerance the pitch asked for fits a 250 mm blank,
+    /// and nothing is reported.
+    #[test]
+    fn a_blank_that_fits_is_modelled_as_the_tolerance_asks() {
+        let (bounds, blank) = long_blank(250.0);
+        let stock = JobStock::new(bounds, 0.1);
+        let view = stock.initial_query_view(blank, 0.1).unwrap();
+        assert!(view.spacing()[0] <= 0.1 * 2.0_f64.sqrt());
+        assert_eq!(stock.coarse(), None);
+    }
+
+    /// A 400 mm blank needs more cells along its length than the stock
+    /// model has. It is modelled at the finest pitch that fits, and the job
+    /// is told (#131).
+    #[test]
+    fn a_longer_blank_is_modelled_coarser_and_reported() {
+        let (bounds, blank) = long_blank(400.0);
+        let stock = JobStock::new(bounds, 0.1);
+        assert_eq!(stock.coarse(), None, "not known before the stock is built");
+        let view = stock.initial_query_view(blank, 0.1).unwrap();
+        let coarse = stock.coarse().expect("a coarser stock is reported");
+        assert_eq!(coarse.pitch_mm, view.spacing()[0]);
+        assert!(
+            coarse.pitch_mm > 0.19 && coarse.pitch_mm < 0.2,
+            "{coarse:?}"
+        );
+        assert!((coarse.requested_mm - 0.1 * 2.0_f64.sqrt()).abs() < 1e-12);
+        let finding = coarse.finding();
+        assert_eq!(finding.code.as_str(), "stock.coarse_resolution");
+        assert!(!finding.blocks_post());
+        assert_eq!(finding.resolution, Some(coarse.pitch_mm));
+        assert_eq!(
+            finding.text(),
+            "Stock is modelled at 0.20 mm, coarser than the 0.14 mm the tolerance asks for. \
+             Stock checks resolve 0.14 mm."
+        );
+    }
+
+    /// Past twice the pitch asked for, the blank is refused with the
+    /// tolerance at which it would fit.
+    #[test]
+    fn a_blank_far_too_large_is_refused_with_the_tolerance_that_fits() {
+        let (bounds, blank) = long_blank(1000.0);
+        let stock = JobStock::new(bounds, 0.1);
+        let Err(reason) = stock.initial_query_view(blank, 0.1) else {
+            panic!("a 1000 mm blank at 0.1 mm should be refused");
+        };
+        assert!(
+            reason.ends_with(
+                "The stock is too large to model at this tolerance. \
+                 It fits at a tolerance of 0.18 mm or coarser."
+            ),
+            "{reason}"
+        );
+        let diagnostic = super::super::refusal::stock_diagnostic(&reason);
+        assert_eq!(diagnostic["code"], "stock_too_large");
+        assert!(
+            diagnostic["detail"]
+                .as_str()
+                .unwrap()
+                .contains("0.18 mm or coarser")
+        );
+        // The tolerance it names is accepted.
+        let fitting = JobStock::new(bounds, 0.18);
+        assert!(fitting.initial_query_view(blank, 0.18).is_ok());
+        assert!(fitting.coarse().is_some());
+    }
+}
+
+#[cfg(test)]
+mod entry_tests {
+    use super::*;
+    use chipwise_cutter::{AssemblyGeometry, Cutter, CutterShape};
+    use chipwise_geom::{Aabb3, Curve3, Point3, Unit3};
+    use chipwise_toolpath::{Feed, Move, MoveKind, OpId, Span, ToolId};
+    use serde_json::json;
+
+    const BLANK: Bounds = Bounds {
+        min: [0.0, 0.0, 0.0],
+        max: [40.0, 30.0, 20.0],
+    };
+
+    fn block() -> DexelStock {
+        DexelStock::new(
+            StockBlank::Box(Aabb3 {
+                min: Point3::from_array(BLANK.min),
+                max: Point3::from_array(BLANK.max),
+            }),
+            DexelSettings {
+                spacing: Some(0.5),
+                finish_tolerance: 0.01,
+            },
+        )
+        .unwrap()
+    }
+
+    /// The block with 2 mm faced off its top, and its +X side milled back
+    /// 4 mm over the top half.
+    fn first_side_cut() -> DexelStock {
+        let tool = ToolId("flat".into());
+        let mut tools = ToolTable::new();
+        tools.insert(
+            tool.clone(),
+            Assembly::new(
+                Cutter::new(CutterShape::Flat { diameter: 20.0 }, 25.0).unwrap(),
+                AssemblyGeometry {
+                    stickout: 30.0,
+                    shank_diameter: 20.0,
+                    neck: None,
+                    gauge_length: None,
+                    spindle_nose: None,
+                },
+                None,
+            )
+            .unwrap(),
+        );
+        let cut = |from: [f64; 3], to: [f64; 3]| Move {
+            curve: Curve3::line(Point3::from_array(from), Point3::from_array(to)).unwrap(),
+            kind: MoveKind::Cut,
+            feed: Feed::PerMinute(600.0),
+            tag: Default::default(),
+        };
+        let path = Toolpath {
+            op: OpId("first side".into()),
+            tool,
+            spans: vec![Span::ConstantAxis {
+                axis: Unit3::Z,
+                moves: vec![
+                    // Face: three passes of a 20 mm cutter at Z18.
+                    cut([-12.0, 5.0, 18.0], [52.0, 5.0, 18.0]),
+                    cut([52.0, 5.0, 18.0], [52.0, 15.0, 18.0]),
+                    cut([52.0, 15.0, 18.0], [-12.0, 15.0, 18.0]),
+                    cut([-12.0, 15.0, 18.0], [-12.0, 25.0, 18.0]),
+                    cut([-12.0, 25.0, 18.0], [52.0, 25.0, 18.0]),
+                    // Side: the cutter's edge at X36, down to Z10.
+                    cut([52.0, 25.0, 18.0], [46.0, 42.0, 10.0]),
+                    cut([46.0, 42.0, 10.0], [46.0, -12.0, 10.0]),
+                ],
+            }],
+            tolerance: Default::default(),
+        };
+        block()
+            .commit(&path, &tools, CommitOptions::default())
+            .unwrap()
+    }
+
+    /// The top setup at the blank's origin, and the same block turned over
+    /// about X with its zero on the old underside.
+    fn top() -> Value {
+        json!({
+            "origin_model": [0.0, 0.0, 0.0],
+            "rotation": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        })
+    }
+
+    fn turned_over() -> Value {
+        json!({
+            "origin_model": [0.0, 30.0, 0.0],
+            "rotation": [[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]],
+        })
+    }
+
+    #[test]
+    fn before_anything_is_cut_a_setup_starts_from_the_blank() {
+        let stock = JobStock::new(BLANK, 0.01);
+        let entry = stock.entry(&top()).unwrap();
+        assert_eq!(entry.source, EntrySource::Blank);
+        assert_eq!(entry.bounds, BLANK);
+        let flipped = stock.entry(&turned_over()).unwrap();
+        assert_eq!(flipped.source, EntrySource::Blank);
+        assert_eq!(flipped.bounds.min, [0.0, 0.0, -20.0]);
+        assert_eq!(flipped.bounds.max, [40.0, 30.0, 0.0]);
+        assert_eq!(stock.entry(&json!({})), None);
+    }
+
+    #[test]
+    fn a_later_setup_starts_from_what_the_first_side_left() {
+        let cut = first_side_cut();
+        let error = cut.sampling_error();
+        let stock = JobStock::with_test_stock(BLANK, 0.01, cut.clone());
+        let entry = stock.entry(&top()).unwrap();
+        assert_eq!(entry.source, EntrySource::Carried);
+        // The faced top, within the stock's resolution, and never below it.
+        assert!(entry.bounds.max[2] >= 18.0 && entry.bounds.max[2] <= 18.0 + error + 1e-9);
+        // The side cut does not reach the bottom half, so X is still full.
+        assert_eq!(entry.bounds.max[0], 40.0);
+        assert_eq!(entry.bounds.min, BLANK.min);
+
+        // Turned over, the faced top is the underside, 18 mm below zero.
+        let flipped = stock.entry(&turned_over()).unwrap();
+        assert_eq!(flipped.source, EntrySource::Carried);
+        assert_eq!(flipped.bounds.max[2], 0.0);
+        assert!(
+            flipped.bounds.min[2] <= -18.0 && flipped.bounds.min[2] >= -18.0 - error - 1e-9,
+            "{flipped:?}"
+        );
+    }
+
+    #[test]
+    fn the_entry_box_encloses_every_point_of_the_carried_stock() {
+        let cut = first_side_cut();
+        let stock = JobStock::with_test_stock(BLANK, 0.01, cut.clone());
+        let entry = stock.entry(&top()).unwrap().bounds;
+        let mut inside = 0;
+        for i in 0..=80 {
+            for j in 0..=60 {
+                for k in 0..=80 {
+                    let point = [i as f64 * 0.5, j as f64 * 0.5, k as f64 * 0.25];
+                    if cut.occupied(Point3::from_array(point)).unwrap().inside {
+                        inside += 1;
+                        assert!(
+                            (0..3).all(|a| point[a] >= entry.min[a] && point[a] <= entry.max[a]),
+                            "stock at {point:?} is outside {entry:?}"
+                        );
+                    }
+                }
+            }
+        }
+        // Most of the block is still there, and the faced layer is not.
+        assert!(inside > 300_000, "{inside}");
+        assert!(!cut.occupied(Point3::new(20.0, 15.0, 19.0)).unwrap().inside);
     }
 }

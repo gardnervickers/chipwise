@@ -1,6 +1,6 @@
 """Preflight finds golden, ratchet and kind-list tests by scanning sources."""
 
-from scripts.preflight import contract_tests, path_includes, rust_command, scope
+from scripts.preflight import BUILD_OUTPUT, contract_tests, path_includes, rust_command, scope
 from scripts.preflight import test_bodies as bodies_in
 from scripts.preflight import test_names as names_in
 from scripts.rust_tests import slow_gate_tests, slow_tests
@@ -106,7 +106,8 @@ def test_scoped_command_builds_only_the_named_crates():
 def test_scope_follows_the_kind_of_file_that_changed():
     workspace = lambda changed, **more: scope(changed, **more)[0] is None  # noqa: E731
     # Nothing a Rust test reads or a Rust build compiles.
-    assert scope({"AGENTS.md", "docs/research/note.md", "tests/test_preflight.py", "scripts/preflight.py"})[0] == []
+    assert scope({"AGENTS.md", "docs/research/note.md", "tests/test_preflight.py", "scripts/preflight.py",
+                  "scripts/slow-tests.allow.json"})[0] == []
     # Test sources reach their own crate.
     assert scope({"crates/chipwise-post/tests/tcp/timing.rs", "README.md"})[0] == ["chipwise-post"]
     # A product change can move a golden it never touches.
@@ -121,6 +122,13 @@ def test_scope_follows_the_kind_of_file_that_changed():
     assert workspace({"tests/fixtures/native-face-apply-normalization.json"})
     # Unknown changes take the whole workspace.
     assert workspace(None)
+
+
+def test_target_directories_left_in_a_build_tree_are_not_part_of_the_change():
+    assert BUILD_OUTPUT.match("target-m4prof/.rustc_info.json")
+    assert BUILD_OUTPUT.match("target/ci/deps/api.d")
+    assert not BUILD_OUTPUT.match("crates/chipwise-cam/tests/target/case.rs")
+    assert not BUILD_OUTPUT.match("targets.md")
 
 
 def test_scope_adds_the_crates_named_on_changed_slow_list_lines():

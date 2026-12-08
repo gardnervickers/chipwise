@@ -529,6 +529,93 @@ fn in_process_commit_unlocks_a_stay_down_that_is_not_an_exact_retrace() {
     assert!(failure.contains("batch availability"), "{failure}");
 }
 
+/// One piece that cuts three overlapping lanes and then feeds back along
+/// the middle one. The stock snapshot predates the piece's own cuts, so the
+/// linker certifies that link from its record of the lanes just cut
+/// ([`ClearedPlane`]). The record is kept only as a certificate (#137): the
+/// independent replay of the same motion into real stock must agree with
+/// every move it lets through.
+fn lanes_with_a_return() -> Coupon {
+    let z = 0.20;
+    let at = |x: f64, y: f64, kind| PoseSample {
+        tip: Point3::new(x, y, z),
+        axis: Unit3::Z,
+        kind,
+        feed: Feed::PerMinute(100.0),
+        contact: None,
+        tag: Default::default(),
+    };
+    let (cut, link) = (MoveKind::Cut, MoveKind::Link);
+    let samples = vec![
+        at(-1.2, 0.0, cut),
+        at(1.2, 0.0, cut),
+        at(1.2, 0.4, cut),
+        at(-1.2, 0.4, cut),
+        at(-1.2, 0.2, cut),
+        at(0.0, 0.2, cut),
+        at(1.2, 0.2, cut),
+        // Back through the middle lane: not a retrace of any one cut.
+        at(-1.2, 0.2, link),
+        at(-1.2, 0.6, cut),
+    ];
+    Coupon::new(
+        Aabb3 {
+            min: Point3::new(-0.8, -0.6, -0.4),
+            max: Point3::new(0.8, 0.6, 0.37),
+        },
+        vec![Pass::Poses {
+            info: PassInfo::cut(0, z),
+            samples,
+        }],
+    )
+}
+
+#[test]
+fn cleared_lane_certificate_agrees_with_the_replayed_stock() {
+    let coupon = lanes_with_a_return();
+    let stock = coupon.stock();
+    // The return runs through stock that stands in the incoming snapshot.
+    assert!(stock.occupied(Point3::new(0.0, 0.2, 0.25)).unwrap().inside);
+    let options = LinkOptions {
+        stock_margin: 0.0,
+        ..LinkOptions::default()
+    };
+    let (path, _) = coupon.plan(&stock, options.clone(), None);
+    let returns = path
+        .spans
+        .iter()
+        .filter_map(|span| match span {
+            chipwise_toolpath::Span::ConstantAxis { moves, .. } => Some(moves),
+            _ => None,
+        })
+        .flatten()
+        .filter(|motion| {
+            motion.kind == MoveKind::Link
+                && matches!(motion.curve, chipwise_geom::Curve3::Line { from, to }
+                    if from.distance(Point3::new(1.2, 0.2, 0.20)) < 1e-9
+                        && to.distance(Point3::new(-1.2, 0.2, 0.20)) < 1e-9)
+        })
+        .count();
+    assert_eq!(returns, 1, "the return link stays down");
+    // The real stock, cut by the same motion in order, finds every
+    // non-cutting move clear, the certified return included.
+    assert!(audit::audit(&path, &coupon.scene(), &coupon.assembly, &stock).unwrap() > 0.0);
+
+    // With a stock margin the certificate does not apply, and the snapshot
+    // alone cannot clear the return.
+    let refused = coupon
+        .try_plan(
+            &stock,
+            LinkOptions {
+                stock_margin: 0.05,
+                ..options
+            },
+            None,
+        )
+        .unwrap_err();
+    assert_eq!(refused.kind, PlanErrorKind::CollisionUnresolved);
+}
+
 #[test]
 fn rolling_commits_an_opening_before_retrying_a_blocked_piece() {
     let (mut coupon, options) = batch_window();

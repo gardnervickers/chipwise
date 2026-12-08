@@ -90,7 +90,8 @@ pub enum Switch {
     },
     /// The controller has no tool-centre-point control. The post applies
     /// the machine's kinematics itself and writes the linear axes in the
-    /// machine-aligned work frame, with G43 for tool length.
+    /// machine-aligned work frame, with G43 for tool length. Only for a
+    /// machine with one rotary.
     Pivot,
 }
 
@@ -263,7 +264,7 @@ impl Dialect for Iso {
         // The profile names the tool-length word that engages TCP: G43.4
         // or another controller's, such as G234. G43.5 is the vector form.
         if !machine.has_tcp() {
-            return Err("This machine profile declares no TCP. Use the ISO pivot post".into());
+            return Err(no_tcp(machine, "ISO"));
         }
         let (on, off) = machine.tcp().block_codes()?;
         let on = match options.orientation {
@@ -326,7 +327,7 @@ impl Dialect for LinuxCnc {
             return Err("LinuxCNC switchkins requires rotary angles".into());
         }
         if !machine.has_tcp() {
-            return Err("This machine profile declares no TCP. Use the LinuxCNC pivot post".into());
+            return Err(no_tcp(machine, "LinuxCNC"));
         }
         let codes = machine.tcp();
         let profile_code = |words: &[String]| {
@@ -383,19 +384,8 @@ impl Dialect for LinuxCncPivot {
     fn supports_xy_cubic_splines(&self) -> bool {
         true
     }
-    fn switch(&self, _machine: &MachineModel, options: &Options) -> Result<Switch, String> {
-        if !options.controller.is_empty() {
-            return Err(
-                "The LinuxCNC pivot post does not define additional controller options".into(),
-            );
-        }
-        if options.orientation != Orientation::Angles {
-            return Err("The pivot post writes rotary angles".into());
-        }
-        if options.tcp_on_m.is_some() || options.tcp_off_m.is_some() {
-            return Err("The pivot post does not switch TCP".into());
-        }
-        Ok(Switch::Pivot)
+    fn switch(&self, machine: &MachineModel, options: &Options) -> Result<Switch, String> {
+        pivot_switch(machine, options, "LinuxCNC")
     }
 }
 
@@ -417,18 +407,47 @@ impl Dialect for IsoPivot {
     fn descriptor(&self) -> Descriptor {
         ISO
     }
-    fn switch(&self, _machine: &MachineModel, options: &Options) -> Result<Switch, String> {
-        if !options.controller.is_empty() {
-            return Err("The ISO pivot post does not define additional controller options".into());
-        }
-        if options.orientation != Orientation::Angles {
-            return Err("The pivot post writes rotary angles".into());
-        }
-        if options.tcp_on_m.is_some() || options.tcp_off_m.is_some() {
-            return Err("The pivot post does not switch TCP".into());
-        }
-        Ok(Switch::Pivot)
+    fn switch(&self, machine: &MachineModel, options: &Options) -> Result<Switch, String> {
+        pivot_switch(machine, options, "ISO")
     }
+}
+
+/// Refusal of a TCP post on a profile that declares no TCP. Only a machine
+/// with one rotary has a pivot post to use instead.
+fn no_tcp(machine: &MachineModel, controller: &str) -> String {
+    if machine.rotaries().len() > 1 {
+        format!("This machine profile declares no TCP. {FIVE_AXIS_NEEDS_TCP}")
+    } else {
+        format!("This machine profile declares no TCP. Use the {controller} pivot post")
+    }
+}
+
+const FIVE_AXIS_NEEDS_TCP: &str =
+    "Five-axis work posts only with TCP. Pivot math is for a single rotary axis";
+
+/// Validate a pivot post's machine and options. Pivot math bridges a
+/// fourth axis whose controller has no TCP. A machine with two rotaries
+/// posts with TCP only.
+fn pivot_switch(
+    machine: &MachineModel,
+    options: &Options,
+    controller: &str,
+) -> Result<Switch, String> {
+    if machine.rotaries().len() > 1 {
+        return Err(FIVE_AXIS_NEEDS_TCP.into());
+    }
+    if !options.controller.is_empty() {
+        return Err(format!(
+            "The {controller} pivot post does not define additional controller options"
+        ));
+    }
+    if options.orientation != Orientation::Angles {
+        return Err("The pivot post writes rotary angles".into());
+    }
+    if options.tcp_on_m.is_some() || options.tcp_off_m.is_some() {
+        return Err("The pivot post does not switch TCP".into());
+    }
+    Ok(Switch::Pivot)
 }
 
 /// Discover the built-in posts.
@@ -442,11 +461,12 @@ pub fn registry() -> Vec<Box<dyn Dialect>> {
 }
 
 /// The pivot post to run in place of `dialect` on `machine`: the same
-/// controller's post without TCP, when the machine turns the part or tool
-/// and its profile declares no TCP. `None` keeps `dialect`, which then
-/// still refuses a machine without TCP if it needs one.
+/// controller's post without TCP, when the machine has one rotary and its
+/// profile declares no TCP. `None` keeps `dialect`, which then still
+/// refuses a machine without TCP if it needs one. That includes every
+/// machine with two rotaries, which posts with TCP only.
 pub fn pivot_for(dialect: &dyn Dialect, machine: &MachineModel) -> Option<Box<dyn Dialect>> {
-    if machine.has_tcp() || machine.rotaries().is_empty() {
+    if machine.has_tcp() || machine.rotaries().len() != 1 {
         return None;
     }
     dialect.without_tcp().and_then(lookup)

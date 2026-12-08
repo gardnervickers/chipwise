@@ -1,0 +1,393 @@
+//! What the workbench offers and accepts as picks, checked on coupons.
+//!
+//! A job's outline recognises its setups, operations and their geometry
+//! without planning a toolpath, and it is what target edits are validated
+//! against. These tests open a coupon the way a session does (outline, draft,
+//! snapshot) and edit the draft directly, so none of them plans a path.
+
+use chipwise_cam::{
+    Part, Planned, Planner, analyse_step,
+    spec::{self, adaptive},
+};
+use serde_json::{Value, json};
+
+use crate::{
+    draft::{Draft, read_draft},
+    geometry,
+    presentation::{self, MotionSummary},
+    sessions::application_registry,
+};
+
+const CUBE: &[u8] = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
+const POCKET: &[u8] = include_bytes!("../../../cam/fixtures/coupons/pocket.step");
+const HOLES: &[u8] = include_bytes!("../../../cam/fixtures/coupons/holes.step");
+const FLIP: &[u8] = include_bytes!("../../../cam/fixtures/coupons/flip.step");
+
+/// A coupon open on the workbench, before anything is planned.
+struct Bench {
+    part: Part,
+    draft: Draft,
+    outline: Planned,
+}
+
+impl Bench {
+    fn open(name: &str, step: &[u8]) -> Self {
+        let part = analyse_step(step).unwrap();
+        let mut draft = Draft::new(name, &part.sha256);
+        let outline = Planner::default()
+            .outline(&part, draft.prepare(&part).unwrap(), application_registry())
+            .unwrap();
+        draft.reconcile(&outline);
+        Self {
+            part,
+            draft,
+            outline,
+        }
+    }
+
+    /// Apply a workbench edit and outline the edited job, as a session does
+    /// before it plans. A refused edit leaves the bench as it was.
+    fn edit(&mut self, action: &str, id: Option<&str>, body: Value) -> Result<Value, String> {
+        let mut draft = self.draft.clone();
+        let result = draft.edit(action, id, &body, Some(&self.outline), &self.part)?;
+        self.draft = draft;
+        self.outline_again();
+        Ok(result)
+    }
+
+    fn outline_again(&mut self) {
+        self.outline = Planner::default()
+            .outline(
+                &self.part,
+                self.draft.prepare(&self.part).unwrap(),
+                application_registry(),
+            )
+            .unwrap();
+        self.draft.reconcile(&self.outline);
+    }
+
+    fn snapshot(&self) -> Value {
+        presentation::snapshot(
+            "coupon",
+            1,
+            &self.draft,
+            Some(&self.part),
+            Some(&self.outline),
+            false,
+            false,
+            &MotionSummary::default(),
+            None,
+            false,
+            None,
+        )
+    }
+
+    fn features(&self, setup: &str) -> Vec<Value> {
+        let features = geometry::features(&self.part, &self.outline, Some(setup)).unwrap();
+        features.as_array().unwrap().clone()
+    }
+}
+
+fn ops(snapshot: &Value) -> impl Iterator<Item = &Value> {
+    snapshot["setups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|setup| setup["ops"].as_array().unwrap())
+}
+
+fn op<'a>(snapshot: &'a Value, id: &str) -> &'a Value {
+    ops(snapshot)
+        .find(|op| op["id"] == id)
+        .unwrap_or_else(|| panic!("{id} is not in the snapshot"))
+}
+
+fn has_picks(targets: &Value) -> bool {
+    targets.as_object().is_some_and(|picks| !picks.is_empty())
+}
+
+/// Ids of the features of one kind carrying a tag, sorted.
+fn tagged<'a>(features: &'a [Value], kind: &str, tag: &str) -> Vec<&'a str> {
+    let mut ids: Vec<_> = features
+        .iter()
+        .filter(|feature| {
+            feature["kind"] == kind && feature["tags"].as_array().unwrap().contains(&json!(tag))
+        })
+        .map(|feature| feature["id"].as_str().unwrap())
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
+// Every target set a job offers for an operation is one that operation
+// accepts back unchanged.
+fn offered_targets_are_accepted_back(name: &str, step: &[u8]) {
+    let mut bench = Bench::open(name, step);
+    let initial = bench.snapshot();
+    let offered: Vec<&Value> = ops(&initial)
+        .filter(|op| op["enabled"] == true && has_picks(&op["targets"]))
+        .collect();
+    assert!(!offered.is_empty(), "{name} offers no picks");
+    // Each set is checked against the job as it was offered; the job is
+    // outlined once more with all of them taken back.
+    let mut draft = bench.draft.clone();
+    for op in &offered {
+        let id = op["id"].as_str().unwrap();
+        draft
+            .edit(
+                "edit",
+                Some(id),
+                &json!({"targets":op["targets"]}),
+                Some(&bench.outline),
+                &bench.part,
+            )
+            .unwrap_or_else(|reason| panic!("{name} {}: {}: {reason}", op["name"], op["targets"]));
+    }
+    bench.draft = draft;
+    bench.outline_again();
+    let taken = bench.snapshot();
+    for before in offered {
+        let id = before["id"].as_str().unwrap();
+        let after = op(&taken, id);
+        assert_eq!(after["targets"], before["targets"], "{name} {id}");
+        assert_eq!(after["targetsAuthored"], true, "{name} {id}");
+        assert_eq!(before["targetsAuthored"], false, "{name} {id}");
+    }
+}
+
+#[test]
+fn cube_offered_targets_are_accepted_back() {
+    offered_targets_are_accepted_back("cube.step", CUBE);
+}
+
+#[test]
+fn pocket_offered_targets_are_accepted_back() {
+    offered_targets_are_accepted_back("pocket.step", POCKET);
+}
+
+#[test]
+fn holes_offered_targets_are_accepted_back() {
+    offered_targets_are_accepted_back("holes.step", HOLES);
+}
+
+#[test]
+fn flip_offered_targets_are_accepted_back() {
+    offered_targets_are_accepted_back("flip.step", FLIP);
+}
+
+// Whole-part roughing covers fillets, steps and risers, but only pockets,
+// bores and floors aim it, so it offers no picks of its own (#35).
+#[test]
+fn whole_part_roughing_can_be_aimed_at_a_pocket_and_released() {
+    let mut bench = Bench::open("pocket.step", POCKET);
+    let initial = bench.snapshot();
+    let rough = ops(&initial)
+        .find(|op| op["kind"] == adaptive::KIND && op["name"] == "Rough stock")
+        .expect("whole-part roughing")
+        .clone();
+    let id = rough["id"].as_str().unwrap();
+    assert_eq!(rough["targets"], json!({}), "{rough}");
+    assert_eq!(rough["targetsAuthored"], false, "{rough}");
+
+    let pockets: Vec<_> = bench
+        .features("top")
+        .into_iter()
+        .filter(|feature| {
+            Some(feature["kind"].as_str().unwrap()) == geometry::feature_kind("pockets")
+        })
+        .collect();
+    assert_eq!(pockets.len(), 1, "{pockets:?}");
+    let pocket = pockets[0]["id"].clone();
+    bench
+        .edit("edit", Some(id), json!({"targets":{"features":[pocket]}}))
+        .unwrap();
+    let aimed = bench.snapshot();
+    let aimed = op(&aimed, id);
+    assert_eq!(aimed["targets"], json!({"features":[pocket]}), "{aimed}");
+    assert_eq!(aimed["targetsAuthored"], true, "{aimed}");
+
+    bench.edit("edit", Some(id), json!({"targets":{}})).unwrap();
+    let whole = bench.snapshot();
+    let whole = op(&whole, id);
+    assert_eq!(whole["targets"], json!({}), "{whole}");
+    assert_eq!(whole["targetsAuthored"], false, "{whole}");
+
+    // A face the part does not have is refused, and the job keeps its picks.
+    let refused = bench
+        .edit("edit", Some(id), json!({"targets":{"faces":["face-9999"]}}))
+        .unwrap_err();
+    assert!(
+        refused.starts_with("Geometry selection was not applied."),
+        "{refused}"
+    );
+    assert_eq!(op(&bench.snapshot(), id)["targets"], json!({}));
+}
+
+// A contour on an added bottom setup offers the outer edges of the face that
+// is then on top, and takes them back as edges or as the walls below them.
+#[test]
+fn flipped_contour_picker_resolves_outer_edges_and_walls() {
+    let mut bench = Bench::open("cube.step", CUBE);
+    bench
+        .edit("setup", None, json!({"side":"bottom","fixture":"vise"}))
+        .unwrap();
+    let snapshot = bench.snapshot();
+    let flip = snapshot["setups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|setup| setup["side"] == "bottom")
+        .expect("added bottom setup");
+    assert_eq!(flip["wcs"], "G55", "{flip}");
+    let setup = flip["id"].as_str().unwrap().to_owned();
+
+    let features = bench.features(&setup);
+    // A cube has four edges around each end face and four walls between them.
+    let outer = tagged(&features, geometry::EDGE, "outer");
+    assert_eq!(outer.len(), 4, "{outer:?}");
+    assert_eq!(tagged(&features, geometry::EDGE, "contour-edge"), outer);
+    let top = tagged(&features, geometry::EDGE, "top");
+    assert_eq!(top, outer);
+    let walls = tagged(&features, geometry::FACE, "outer-wall");
+    assert_eq!(walls.len(), 4, "{walls:?}");
+    // The flipped setup's top edges are not the first setup's.
+    let first = bench.features("top");
+    let first_outer = tagged(&first, geometry::EDGE, "outer");
+    assert_eq!(first_outer.len(), 4);
+    assert!(outer.iter().all(|edge| !first_outer.contains(edge)));
+    // Each outer edge runs along the top of exactly one wall.
+    for edge in &outer {
+        let edge = features.iter().find(|row| row["id"] == *edge).unwrap();
+        let beside = walls
+            .iter()
+            .filter(|wall| edge["faces"].as_array().unwrap().contains(&json!(wall)))
+            .count();
+        assert_eq!(beside, 1, "{edge}");
+    }
+
+    let contour = spec::native_spec(spec::targets::OUTSIDE_PROFILE)
+        .unwrap()
+        .client_kinds[0]
+        .id;
+    let added = bench
+        .edit(
+            "add",
+            None,
+            json!({"kind":contour,"setup":setup,"targets":{"filter":"allOuterTopEdges"}}),
+        )
+        .unwrap();
+    let id = added["opId"].as_str().unwrap().to_owned();
+    let contour = bench.snapshot();
+    let contour = op(&contour, &id);
+    assert_eq!(contour["targets"], json!({"filter":"allOuterTopEdges"}));
+    assert_eq!(
+        contour["resolvedTargets"]["edges"],
+        json!(outer),
+        "{contour}"
+    );
+    for (key, picks) in [("edges", &outer), ("faces", &walls)] {
+        bench
+            .edit("edit", Some(&id), json!({"targets":{(key):picks}}))
+            .unwrap();
+        assert_eq!(op(&bench.snapshot(), &id)["targets"][key], json!(picks));
+    }
+}
+
+// A trace can take its chains from another operation. It follows that
+// operation's picks through edits and through a saved job, cannot form a
+// cycle or name a missing source, and holds its source in the job until it
+// is detached.
+#[test]
+fn linked_chains_follow_their_source_and_survive_save_and_restore() {
+    use chipwise_cam::authoring::{CommandId, kind_for};
+    let trace = kind_for(CommandId::Trace, "planar").unwrap();
+    let mut bench = Bench::open("cube.step", CUBE);
+    let features = bench.features("top");
+    let edges: Vec<&str> = tagged(&features, geometry::EDGE, "top");
+    assert_eq!(edges.len(), 4, "{edges:?}");
+    let chain = |i: usize| json!([{"edges":[edges[i]],"closed":false,"reversed":false}]);
+    let source = bench
+        .edit(
+            "add",
+            None,
+            json!({"kind":trace,"setup":"top","targets":{"chains":chain(0)}}),
+        )
+        .unwrap()["opId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let receiver = bench
+        .edit(
+            "add",
+            None,
+            json!({"kind":trace,"setup":"top","targets":{"chainSource":source}}),
+        )
+        .unwrap()["opId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let selected = |bench: &Bench, i: usize| {
+        let snapshot = bench.snapshot();
+        let linked = op(&snapshot, &receiver);
+        assert_eq!(
+            linked["targets"]["chainSource"],
+            source.as_str(),
+            "{linked}"
+        );
+        assert_eq!(
+            linked["resolvedTargets"]["chains"][0]["edges"],
+            chain(i)[0]["edges"],
+            "{linked}"
+        );
+    };
+    selected(&bench, 0);
+    bench
+        .edit(
+            "edit",
+            Some(&source),
+            json!({"targets":{"chains":chain(1)}}),
+        )
+        .unwrap();
+    selected(&bench, 1);
+
+    let saved = serde_json::to_value(&bench.draft).unwrap();
+    bench.draft = read_draft(saved).unwrap();
+    bench.outline_again();
+    selected(&bench, 1);
+
+    let cycle = bench
+        .edit(
+            "edit",
+            Some(&source),
+            json!({"targets":{"chainSource":receiver}}),
+        )
+        .unwrap_err();
+    assert!(cycle.contains("cycle"), "{cycle}");
+    let missing = bench
+        .edit(
+            "edit",
+            Some(&receiver),
+            json!({"targets":{"chainSource":"missing-op"}}),
+        )
+        .unwrap_err();
+    assert!(missing.contains("missing-op"), "{missing}");
+    // The API names the operation; the draft reports its ID.
+    let held = bench.edit("delete", Some(&source), json!({})).unwrap_err();
+    assert!(
+        held.contains(&receiver) && held.contains("Detach"),
+        "{held}"
+    );
+    selected(&bench, 1);
+
+    bench
+        .edit(
+            "edit",
+            Some(&receiver),
+            json!({"targets":{"chains":chain(1)}}),
+        )
+        .unwrap();
+    bench.edit("delete", Some(&source), json!({})).unwrap();
+    let snapshot = bench.snapshot();
+    assert!(ops(&snapshot).all(|op| op["id"] != source.as_str()));
+    assert_eq!(op(&snapshot, &receiver)["targets"]["chains"], chain(1));
+}

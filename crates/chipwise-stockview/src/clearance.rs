@@ -1,17 +1,19 @@
 //! Stock adapter for part-frame clearance scenes.
+mod probe_sweep;
 mod reads;
 mod sweep;
 
 use std::sync::Arc;
 
 use reads::{Question, TriangleDigest, inside_digest, nearest_digest, point_bits, points_digest};
+pub use probe_sweep::swept_stock_probe;
 pub use reads::{SourceLog, SourceRead};
 pub use sweep::{
     LocalClearanceStats, LocalStockClearance, StockAbove, swept_stock_above, swept_stock_clear,
 };
 
 use crate::{
-    Model, Result, StockBlank, StockError,
+    Result, StockBlank, StockError, StockModel,
     section::{circle_segments, corners},
     views::geometry,
 };
@@ -90,7 +92,7 @@ pub(crate) trait Occupied: Send + Sync {
     fn radius(&self, point: Point3, limit: f64) -> f64;
 }
 
-impl<M: Model + Send> Occupied for M {
+impl<M: StockModel> Occupied for M {
     fn material(&self, point: Point3) -> bool {
         point.is_finite() && self.contains(point)
     }
@@ -104,25 +106,36 @@ impl<M: Model + Send> Occupied for M {
     }
 }
 
-pub(crate) fn source<M: Model + Send>(model: &M) -> Result<StockDistance<'_>> {
+/// A stock model's material behind a shared handle. See
+/// [StockModel::shared].
+pub struct SharedStock(Arc<dyn Occupied>);
+
+impl SharedStock {
+    pub fn new(model: impl StockModel + 'static) -> Self {
+        Self(Arc::new(model))
+    }
+}
+
+pub(crate) fn source<M: StockModel>(model: &M) -> Result<StockDistance<'_>> {
     source_with(model, OccupancySource::Borrowed(model))
 }
 
-pub(crate) fn owned_source(model: &impl Model) -> Result<StockDistance<'static>> {
-    source_with(model, OccupancySource::Owned(model.owned_occupancy()))
+pub(crate) fn owned_source(
+    model: &impl StockModel,
+    shared: SharedStock,
+) -> Result<StockDistance<'static>> {
+    source_with(model, OccupancySource::Owned(shared.0))
 }
 
 fn source_with<'a>(
-    model: &impl Model,
+    model: &impl StockModel,
     occupancy: OccupancySource<'a>,
 ) -> Result<StockDistance<'a>> {
-    let mesh = model
-        .cache()
-        .clearance
-        .mesh
-        .get_or_init(|| model.mesh().map(|mesh| mesh.map(Arc::new)))
-        .as_ref()
-        .map_err(Clone::clone)?;
+    let build = || model.mesh().map(|mesh| mesh.map(Arc::new));
+    let mesh = match model.cache() {
+        Some(cache) => cache.clearance.mesh.get_or_init(build).clone()?,
+        None => build()?,
+    };
     if mesh.is_none() && !model.is_empty() {
         return Err(StockError::Geometry(
             "Stock has material without a voxel-centre boundary".into(),

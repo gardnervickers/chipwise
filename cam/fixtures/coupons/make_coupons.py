@@ -12,6 +12,12 @@ profile.step    - 36 x 26 x 8 plate with 5 mm corner radii and a 2 mm step along
                   one long edge.
 tall-block.step - 40 x 30 x 30 block: a deep outside wall and nothing else.
 drilled-plate.step - 40 x 30 x 10 plate with one 5 mm through hole in the middle.
+bores.step      - 44 x 30 x 12 plate: a 16 x 6 flat-bottomed bore and a 6 mm
+                  through hole with a 14 x 4 counterbore.
+blind-hole.step - 40 x 30 x 12 plate with one 5 x 8 flat-bottomed blind hole,
+                  which the default job bores with the 3 mm end mill.
+underside-pocket.step - pocket.step upside down: a 40 x 30 x 10 plate with the
+                  closed 20 x 14 x 4 pocket, 3 mm corners, opening downward.
 
 Add a coupon at the end of COUPONS when a test needs a feature these and the
 cube in ../step-units lack, and commit the STEP file it writes. The STEP
@@ -107,8 +113,22 @@ def drilled_plate():
     return cut(box(0, 0, 0, 40, 30, 10), cylinder(0, 0, -1, 2.5, 12))
 
 
+def bores():
+    part = cut(box(0, 0, 0, 44, 30, 12), cylinder(-11, 0, 6, 8, 7))
+    return cut(part, cylinder(11, 0, -1, 3, 14), cylinder(11, 0, 8, 7, 5))
+
+
+def blind_hole():
+    return cut(box(0, 0, 0, 40, 30, 12), cylinder(0, 0, 4, 2.5, 9))
+
+
+def underside_pocket():
+    return cut(box(0, 0, 0, 40, 30, 10), rounded(0, 0, -2, 20, 14, 3, 6))
+
+
 COUPONS = {"pocket": pocket, "holes": holes, "dome": dome, "flip": flip, "profile": profile,
-           "tall-block": tall_block, "drilled-plate": drilled_plate}
+           "tall-block": tall_block, "drilled-plate": drilled_plate, "bores": bores,
+           "blind-hole": blind_hole, "underside-pocket": underside_pocket}
 
 
 def write(shape, path, name):

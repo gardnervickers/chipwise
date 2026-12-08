@@ -17,14 +17,13 @@ mod finish;
 mod libraries;
 #[path = "api/post.rs"]
 mod post;
+#[allow(dead_code)] // tests/sample_parts.rs uses the rest.
 #[path = "support/posted.rs"]
 mod posted;
 #[path = "api/refusals.rs"]
 mod refusals;
 #[path = "api/samples.rs"]
 mod samples;
-#[path = "api/selection.rs"]
-mod selection;
 #[path = "api/setups.rs"]
 mod setups;
 #[path = "api/stock.rs"]

@@ -12,30 +12,36 @@ mod analytic;
 mod analytic_shell;
 mod clearance;
 mod commit;
+pub mod conformance;
 mod engagement;
+mod probe;
 mod rest;
 mod section;
 mod views;
 
 pub use analytic::{AnalyticStock, StockBlank};
 pub use clearance::{
-    LocalClearanceStats, LocalStockClearance, SourceLog, SourceRead, StockAbove, StockDistance,
-    StockScenes, swept_stock_above, swept_stock_clear,
+    LocalClearanceStats, LocalStockClearance, SharedStock, SourceLog, SourceRead, StockAbove,
+    StockDistance, StockScenes, swept_stock_above, swept_stock_clear, swept_stock_probe,
 };
 pub use commit::{
-    CommitOptions, CommitRecord, DexelStock, StockContact, StockTimingSummary, ToolTable,
+    CommitOptions, CommitRecord, DexelStock, Lowered, LoweredMove, StockContact,
+    StockTimingSummary, ToolTable, lowered,
 };
 pub use engagement::{
     AngleInterval, BandResolution, Engagement, EngagementBand, EngagementDensity,
     EngagementHeading, EngagementSample, EngagementSeries, EngagementSummary,
     EngagementSummarySample,
 };
+pub use probe::{Presence, Region};
 pub use rest::RestRegion;
 pub use section::{CylinderChart, CylinderSection, PeriodicComponent, PeriodicLoop, PlaneSection};
 pub use views::{Bitmap, DropField, Grid2, HeightField};
 
 pub use chipwise_cutter::{Assembly, Profile};
 pub use chipwise_dexel::stock::Settings as DexelSettings;
+/// A stock contact reported by a commit, and the part of the tool it names.
+pub use chipwise_dexel::{stock::Collision, tool::Component};
 pub use chipwise_toolpath::{Pose, ToolId, Toolpath};
 
 use chipwise_contact::ContactBackend;
@@ -382,25 +388,115 @@ pub trait StockView: Send + Sync {
     fn audit_flat_cutter(&self, _motion: FlatCutterSweep) -> CutterColumnAudit {
         CutterColumnAudit::unresolved()
     }
+
+    /// Whether a region is free of stock, as one three-valued answer. This
+    /// asks [Self::excludes_box], [Self::excludes_axial_cylinder] or
+    /// [Self::audit_flat_cutter] by the region's shape.
+    ///
+    /// `tolerance` is how far stock may reach into the region and still be
+    /// ignored. Boxes and cylinders are tested without it, which is
+    /// stricter. A cutter sweep needs a positive tolerance and an axis along
+    /// a part axis; otherwise the answer is [Presence::Unknown].
+    fn probe(&self, region: &Region, tolerance: f64) -> Presence {
+        let proved = |clear| {
+            if clear {
+                Presence::Clear
+            } else {
+                Presence::Unknown
+            }
+        };
+        match *region {
+            Region::Box(bounds) => proved(self.excludes_box(bounds)),
+            Region::Cylinder { start, end, radius } => {
+                proved(self.excludes_axial_cylinder(start, end, radius))
+            }
+            Region::FlatCutterSweep {
+                from,
+                to,
+                axis,
+                radius,
+                flute,
+            } => {
+                let audit = self.audit_flat_cutter(FlatCutterSweep {
+                    from: from.to_array(),
+                    to: to.to_array(),
+                    axis: axis.get().to_array(),
+                    radius_mm: radius,
+                    flute_mm: flute,
+                    tolerance_mm: tolerance,
+                });
+                match audit.verdict {
+                    CutterColumnVerdict::Clear => Presence::Clear,
+                    CutterColumnVerdict::Unresolved => Presence::Unknown,
+                    CutterColumnVerdict::Contact {
+                        point, depth_mm, ..
+                    } => Presence::Material {
+                        witness: Point3::from_array(point),
+                        depth_mm,
+                    },
+                }
+            }
+        }
+    }
 }
 
 const MAX_CELLS: usize = 64_000_000;
 
-trait Model: Sync + Sized {
+/// What a stock model supplies: one immutable snapshot of the material left,
+/// in the part frame and in millimetres. Every model is a [StockView]; the
+/// planning queries are derived from these methods.
+///
+/// A model owes its callers four things, which [conformance::check] tests:
+///
+/// - **Sound certificates.** A region reported free of stock holds no point
+///   for which [Self::contains] is true deeper inside it than
+///   [Self::sampling_error]. Every certificate defaults to "not proved", and
+///   callers treat that as not clear.
+/// - **Conservative commits.** A successor never contains a point its
+///   predecessor did not, and keeps every point farther than the commit
+///   tolerance plus [Self::sampling_error] from the swept cutter.
+/// - **Immutable snapshots.** A commit changes no answer of the snapshot it
+///   started from.
+/// - **Determinism.** The same question returns the same bits, whatever the
+///   thread count and whatever was asked before.
+pub trait StockModel: Send + Sync + Sized {
+    /// A box enclosing all material this snapshot could hold.
     fn bounds(&self) -> Aabb3;
-    fn entry_probe_bounds(&self) -> Option<Aabb3> {
-        None
+
+    /// True when no material is left.
+    fn is_empty(&self) -> bool {
+        false
     }
+
+    /// The model's native sampling distance. Features thinner than this may
+    /// be missed. An exact model returns the pitch at which derived views
+    /// should sample it.
     fn pitch(&self) -> f64;
-    /// A point's vote on each grid is read at the nearest transverse ray, at
-    /// most half a cell diagonal away.
+
+    /// The farthest a point can lie from the modelled surface and still be
+    /// placed on the wrong side of it. The default is half the diagonal of a
+    /// square cell of [Self::pitch].
     fn sampling_error(&self) -> f64 {
         self.pitch() / 2.0_f64.sqrt()
     }
-    fn native_dimensions(&self) -> Option<[usize; 3]> {
-        None
+
+    /// Whether the point is in material.
+    fn contains(&self, point: Point3) -> bool;
+
+    fn contains_batch(&self, points: &[Point3], inside: &mut [bool]) {
+        for (&point, inside) in points.iter().zip(inside) {
+            *inside = point.is_finite() && self.contains(point);
+        }
     }
-    fn occupancy(&self, point: Point3) -> Occupancy;
+
+    /// [Self::contains] with a certified lower bound on the distance to the
+    /// surface, when the model has one.
+    fn occupancy(&self, point: Point3) -> Occupancy {
+        Occupancy {
+            inside: self.contains(point),
+            distance_lower_bound_mm: None,
+        }
+    }
 
     fn occupancy_batch(&self, points: &[Point3]) -> Vec<Result<Occupancy>> {
         points
@@ -409,53 +505,74 @@ trait Model: Sync + Sized {
             .collect()
     }
 
-    fn contains(&self, point: Point3) -> bool {
-        self.occupancy(point).inside
-    }
-
-    fn contains_batch(&self, points: &[Point3], inside: &mut [bool]) {
-        for (&point, inside) in points.iter().zip(inside) {
-            *inside = point.is_finite() && self.contains(point);
-        }
-    }
-
+    /// The signed distance from `point` along `direction` to the farthest
+    /// material on that line, or `None` when the line meets none.
     fn height(&self, point: Point3, direction: Unit3) -> Result<Option<f64>>;
 
     fn has_material_above(&self, point: Point3, direction: Unit3) -> Result<bool> {
         Ok(self.height(point, direction)?.is_some_and(|z| z >= 0.0))
     }
 
-    fn cache(&self) -> &Cache;
-
-    fn owned_occupancy(&self) -> Arc<dyn clearance::Occupied>;
-
-    fn is_empty(&self) -> bool {
-        false
+    /// A radius up to `distance` around `point` certified free of material.
+    /// Zero claims nothing. The default uses the gap to [Self::bounds] and,
+    /// inside them, the largest cube [Self::excludes_box] proves empty. The
+    /// clearance checks need a positive radius to certify a move beside
+    /// stock without meeting it.
+    fn exterior_radius(&self, point: Point3, distance: f64) -> f64 {
+        let bounds = self.bounds();
+        let lower = (bounds.min - point)
+            .max(point - bounds.max)
+            .max(Point3::ZERO)
+            .length();
+        if lower >= distance {
+            return distance;
+        }
+        let pad = (point.abs().max_element() + distance) * 16.0 * f64::EPSILON;
+        let mut radius = distance;
+        for _ in 0..10 {
+            let extent = Point3::splat(radius + pad);
+            let cube = Aabb3 {
+                min: point - extent,
+                max: point + extent,
+            };
+            if StockModel::excludes_box(self, cube) {
+                return radius.max(lower);
+            }
+            radius *= 0.5;
+        }
+        lower
     }
 
-    fn exterior_radius(&self, point: Point3, distance: f64) -> f64;
+    /// Certify that the open box holds no material.
     fn excludes_box(&self, _bounds: Aabb3) -> bool {
         false
     }
 
+    /// Certify that earlier cutting motion removed the whole closed box.
     fn cutting_history_covers_box(&self, _bounds: Aabb3) -> bool {
         false
     }
 
+    /// Certify that the closed cylinder between two distinct points on a
+    /// Cartesian line holds no material.
     fn excludes_axial_cylinder(&self, _start: Point3, _end: Point3, _radius: f64) -> bool {
         false
     }
 
-    fn dexel_blank(&self) -> Option<StockBlank> {
-        None
+    /// Decide whether a flat cutter translating along a straight move meets
+    /// material. The prepared audit refuses a travel move left unresolved.
+    fn audit_flat_cutter(&self, _motion: FlatCutterSweep) -> CutterColumnAudit {
+        CutterColumnAudit::unresolved()
     }
 
-    fn analytic(&self) -> Option<&AnalyticStock> {
-        None
-    }
-
+    /// The surface of the material, for nearest-point and contact queries.
+    /// `None` when the snapshot is empty.
     fn mesh(&self) -> Result<Option<TriMesh>>;
 
+    /// Remove what the toolpath cuts and return the successor. Report a
+    /// non-cutting part of the tool meeting material as a collision in the
+    /// successor's [Self::last_commit]. [lowered] turns the toolpath into
+    /// timed straight moves.
     fn commit(
         &self,
         _path: &Toolpath,
@@ -465,26 +582,61 @@ trait Model: Sync + Sized {
         Err(StockError::AnalyticCommit)
     }
 
+    /// [Self::commit] for one prepared audit move, for models that can
+    /// update less than the whole snapshot. The result must be the same.
     fn commit_prepared(
         &self,
         path: &Toolpath,
         tools: &ToolTable,
         options: CommitOptions,
     ) -> Result<Arc<dyn StockView>> {
-        Model::commit(self, path, tools, options)
+        StockModel::commit(self, path, tools, options)
     }
 
+    /// The record of the commit that produced this snapshot.
     fn last_commit(&self) -> Option<&CommitRecord> {
         None
     }
 
-    fn audit_flat_cutter(&self, _motion: FlatCutterSweep) -> CutterColumnAudit {
-        CutterColumnAudit::unresolved()
+    /// Native occupancy bounds for an entry refusal probe, when they equal
+    /// the bounds of the distance source.
+    fn entry_probe_bounds(&self) -> Option<Aabb3> {
+        None
+    }
+
+    /// Where derived views of this snapshot are kept. A model that returns a
+    /// cache holds one [StockCache] per snapshot and hands out a reference;
+    /// without one every query is computed afresh.
+    fn cache(&self) -> Option<&StockCache> {
+        None
+    }
+
+    /// The same material without this snapshot's cache, for clearance scenes
+    /// that the cache keeps. A model that returns a cache implements this
+    /// with a copy holding a fresh one, so the cache does not own itself.
+    fn shared(&self) -> Option<SharedStock> {
+        None
+    }
+
+    #[doc(hidden)]
+    fn native_dimensions(&self) -> Option<[usize; 3]> {
+        None
+    }
+
+    #[doc(hidden)]
+    fn dexel_blank(&self) -> Option<StockBlank> {
+        None
+    }
+
+    #[doc(hidden)]
+    fn analytic(&self) -> Option<&AnalyticStock> {
+        None
     }
 }
 
+/// Derived views kept with one snapshot. See [StockModel::cache].
 #[derive(Default)]
-struct Cache {
+pub struct StockCache {
     heights: Cached<HeightField>,
     drops: Cached<DropField>,
     planes: Cached<PlaneSection>,
@@ -572,18 +724,29 @@ fn native_point_batches(
     }
 }
 
-impl<M: Model + Send> StockView for M {
+fn cached<T>(
+    slot: Option<&Cached<T>>,
+    key: Key,
+    build: impl FnOnce() -> Result<T>,
+) -> Result<Arc<T>> {
+    match slot {
+        Some(slot) => slot.get(key, build),
+        None => build().map(Arc::new),
+    }
+}
+
+impl<M: StockModel> StockView for M {
     fn commit_prepared(
         &self,
         path: &Toolpath,
         tools: &ToolTable,
         options: CommitOptions,
     ) -> Result<Arc<dyn StockView>> {
-        Model::commit_prepared(self, path, tools, options)
+        StockModel::commit_prepared(self, path, tools, options)
     }
 
     fn audit_flat_cutter(&self, motion: FlatCutterSweep) -> CutterColumnAudit {
-        Model::audit_flat_cutter(self, motion)
+        StockModel::audit_flat_cutter(self, motion)
     }
 
     fn occupied(&self, point: Point3) -> Result<Occupancy> {
@@ -631,7 +794,7 @@ impl<M: Model + Send> StockView for M {
     }
 
     fn sampling_error(&self) -> f64 {
-        Model::sampling_error(self)
+        StockModel::sampling_error(self)
     }
 
     fn section_raster(&self, frame: &PlaneFrame, domain: Aabb2, pitch: f64) -> Result<Arc<Bitmap>> {
@@ -714,7 +877,7 @@ impl<M: Model + Send> StockView for M {
     }
 
     fn conservative_bounds(&self) -> Result<Option<Aabb3>> {
-        Ok((!self.is_empty()).then(|| Model::bounds(self)))
+        Ok((!self.is_empty()).then(|| StockModel::bounds(self)))
     }
 
     fn distance_source(&self) -> Result<StockDistance<'_>> {
@@ -722,14 +885,24 @@ impl<M: Model + Send> StockView for M {
     }
 
     fn clearance_scenes(&self, backend: ContactBackend) -> Result<Arc<StockScenes<'_>>> {
-        let cache = &self.cache().clearance;
-        let scenes = match backend {
-            ContactBackend::Scalar => &cache.scalar_clearance,
-            ContactBackend::Simd => &cache.simd_clearance,
-        };
-        scenes
-            .get_or_init(|| StockScenes::new(clearance::owned_source(self)?, backend).map(Arc::new))
-            .clone()
+        if let Some(cache) = self.cache() {
+            let scenes = match backend {
+                ContactBackend::Scalar => &cache.clearance.scalar_clearance,
+                ContactBackend::Simd => &cache.clearance.simd_clearance,
+            };
+            if let Some(scenes) = scenes.get() {
+                return scenes.clone();
+            }
+            if let Some(shared) = self.shared() {
+                return scenes
+                    .get_or_init(|| {
+                        StockScenes::new(clearance::owned_source(self, shared)?, backend)
+                            .map(Arc::new)
+                    })
+                    .clone();
+            }
+        }
+        StockScenes::new(clearance::source(self)?, backend).map(Arc::new)
     }
 
     fn clearance_bounds(&self) -> Result<Option<Aabb3>> {
@@ -753,7 +926,7 @@ impl<M: Model + Send> StockView for M {
     }
 
     fn excludes_axial_cylinder(&self, start: Point3, end: Point3, radius: f64) -> bool {
-        Model::excludes_axial_cylinder(self, start, end, radius)
+        StockModel::excludes_axial_cylinder(self, start, end, radius)
     }
 
     fn local_clearance_bounds(&self) -> Option<Aabb3> {
@@ -761,10 +934,12 @@ impl<M: Model + Send> StockView for M {
     }
 
     fn entry_probe_bounds(&self) -> Option<Aabb3> {
-        *self
-            .cache()
-            .entry_probe_bounds
-            .get_or_init(|| Model::entry_probe_bounds(self))
+        match self.cache() {
+            Some(cache) => *cache
+                .entry_probe_bounds
+                .get_or_init(|| StockModel::entry_probe_bounds(self)),
+            None => StockModel::entry_probe_bounds(self),
+        }
     }
 
     fn entry_support_height(&self, axis: Unit3) -> Option<f64> {
@@ -794,7 +969,7 @@ impl<M: Model + Send> StockView for M {
             // Rays sample a curved blank only at cell centres, so votes near
             // its surface can leave a box outside the blank unproved. Stock
             // never extends beyond the initial blank.
-            Model::excludes_box(self, bounds)
+            StockModel::excludes_box(self, bounds)
                 || self
                     .dexel_blank()
                     .is_some_and(|blank| blank.signed_distance(center) > reach + pad)
@@ -802,7 +977,7 @@ impl<M: Model + Send> StockView for M {
     }
 
     fn cutting_history_covers_box(&self, bounds: Aabb3) -> bool {
-        Model::cutting_history_covers_box(self, bounds)
+        StockModel::cutting_history_covers_box(self, bounds)
     }
 
     fn commit(
@@ -811,10 +986,10 @@ impl<M: Model + Send> StockView for M {
         tools: &ToolTable,
         options: CommitOptions,
     ) -> Result<Arc<dyn StockView>> {
-        Model::commit(self, toolpath, tools, options)
+        StockModel::commit(self, toolpath, tools, options)
     }
 
     fn last_commit(&self) -> Option<&CommitRecord> {
-        Model::last_commit(self)
+        StockModel::last_commit(self)
     }
 }

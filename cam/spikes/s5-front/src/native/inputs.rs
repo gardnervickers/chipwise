@@ -23,9 +23,8 @@ use serde_json::Value;
 
 use super::region::RegionBound;
 use crate::{
-    clearance::PostedModel,
     polygon_flow::standing,
-    section::{Level, Polylines, Section},
+    section::{Level, Polylines, PostedModel, Section},
 };
 
 // Match the source section dump's declared curve discretization.
@@ -385,28 +384,6 @@ impl<'a> Recipe<'a> {
             entry_feed_mm_min: self.entry_feed,
             flute_length_mm: ctx.cutter.flute_length(),
         })
-    }
-
-    /// Everything the incoming stock holds above the plane at `depth`,
-    /// projected onto it, with the outline's sampling error.
-    pub(super) fn stock_above(
-        &self,
-        ctx: &PatternCtx<'_>,
-        depth: f64,
-    ) -> Result<(Polylines, f64), String> {
-        let stock = ctx
-            .stock
-            .ok_or("Native roughing requires incoming StockView")?;
-        let lift = |at| ctx.chart.lift(at, depth).map_err(|err| err.to_string());
-        let centre = lift(Point2::ZERO)?;
-        let x = Unit3::new(lift(Point2::X)?.point - centre.point).ok_or("Invalid chart X axis")?;
-        let y = Unit3::new(lift(Point2::Y)?.point - centre.point).ok_or("Invalid chart Y axis")?;
-        let frame = Rigid::from_axes(centre.point, x, y, 1e-8).map_err(|err| err.to_string())?;
-        let pitch = ctx.tolerance.total().min(0.1);
-        let above = stock
-            .section_above(&frame, pitch)
-            .map_err(|err| err.to_string())?;
-        Ok((polylines(&above.region)?, pitch))
     }
 
     /// Where the stock as it stands now holds material for a tip at

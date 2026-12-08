@@ -19,6 +19,8 @@ use tempfile::NamedTempFile;
 
 mod aligned_part;
 mod api;
+#[cfg(all(test, feature = "prepared-native"))]
+mod coupon_selection;
 mod draft;
 mod event_log;
 mod geometry;
