@@ -186,11 +186,15 @@ impl Draft {
             job.finish_tolerance_mm = tolerance;
         }
         job.material = string(&settings["material"], "material")?.into();
-        job.machine = cutting::machine_profile(string(
-            &settings["machine"]["profileId"],
-            "machine.profileId",
-        )?)?
-        .name;
+        // A part opened empty has no machine until one is picked, and plans
+        // no setup without one.
+        job.machine = match &settings["machine"]["profileId"] {
+            Value::Null if job.setups.is_empty() => job.machine,
+            Value::Null => {
+                return Err("Pick a machine for this job before planning its setups".into());
+            }
+            profile => cutting::machine_profile(string(profile, "machine.profileId")?)?.name,
+        };
         job.postprocessor = string(&settings["post"], "post")?.into();
         crate::output::lookup(&job.postprocessor)?;
         job.coolant = if settings["coolant"].is_null() {
@@ -474,7 +478,9 @@ impl Draft {
             }
         }
         self.unloaded = unloaded;
-        self.settings["machine"]["profileId"] = json!(engine.machine);
+        if !self.settings["machine"]["profileId"].is_null() {
+            self.settings["machine"]["profileId"] = json!(engine.machine);
+        }
         self.settings["prefs"]["keepOperationOrder"] = json!(engine.prefs.keep_operation_order);
         self.engine = engine;
         self.stamp_authoring();
@@ -867,13 +873,14 @@ impl Draft {
             "suggest" => self.suggest(body)?,
             "bodies" => {
                 // Each slot sent is replaced; null leaves it to be generated.
-                let mut selection = serde_json::to_value(self.engine.bodies)
-                    .map_err(|error| error.to_string())?;
+                let mut selection =
+                    serde_json::to_value(self.engine.bodies).map_err(|error| error.to_string())?;
                 for (key, value) in object(body, "bodies")? {
                     selection[key.as_str()] = value.clone();
                 }
                 let selection: chipwise_cam::bodies::BodySelection =
-                    serde_json::from_value(selection).map_err(|error| format!("bodies: {error}"))?;
+                    serde_json::from_value(selection)
+                        .map_err(|error| format!("bodies: {error}"))?;
                 chipwise_cam::bodies::machined(part, selection)?;
                 self.engine.bodies = selection;
                 json!({"bodies": selection})

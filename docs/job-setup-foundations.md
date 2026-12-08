@@ -267,7 +267,26 @@ Resolved setup (what the viewport draws):
   Faces keep their numbers, so picks stay valid. Solids of one STEP product
   only: a STEP assembly (one product per body) is still refused on upload.
 
-Not yet: an unset machine, re-import; the client
+- Re-import (#192): `POST /api/jobs/{id}/model`, multipart `file` and
+  optional `apply=true`. Faces are matched by kind, area, radius and
+  direction: in place (same centroid) or moved (the one alike face left,
+  nearest, with no tie); edges by their ends and middle. The response's
+  `report` counts kept, moved and lost faces and edges and lists `detached`
+  setups and operations (each with the picks it lost). Setup axes, zero
+  picks, operation targets, chains and tool axes are renumbered; a pick
+  with no match keeps its number and is listed, never moved to another
+  face. With `apply=true` the job opens on the new model as a new job
+  (`jobId`); the old one is untouched, so going back is opening it.
+  Suggested toolpaths whose geometry changed are recognized afresh, so
+  edits made to them do not carry over.
+
+- Machine first (#196): an empty job opens with `settings.machine.profileId`
+  null. It plans nothing until it has setups, and creating or planning a
+  setup without a machine is refused ("Pick a machine for this job before
+  planning its setups"). `PATCH /settings {"machine":{"profileId":...}}`
+  picks one.
+
+Not yet: re-import; the client
 stock/origin settings still use the workbench's existing keys.
 
 ## 4. Slices (side branches, in order)
