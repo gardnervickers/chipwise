@@ -1,4 +1,5 @@
 {
+  "crates/chipwise/src/program.rs": 9,
   "crates/chipwise-cam-server/src/draft.rs": 7,
   "crates/chipwise-cam-server/src/draft/bulk_feeds.rs": 4,
   "crates/chipwise-cam-server/src/draft/tests.rs": 34,
