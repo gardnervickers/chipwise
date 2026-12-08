@@ -157,6 +157,7 @@ fn rectangular_tabs_raise_only_levels_below_the_tab_top_and_skip_the_spring_pass
         width: 0.8,
         height: 0.3,
         corner_clearance: 0.1,
+        seam_clearance: 0.0,
         on_finishing: false,
     });
     profile.spring_pass = true;

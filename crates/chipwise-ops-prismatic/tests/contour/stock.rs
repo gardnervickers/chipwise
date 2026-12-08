@@ -48,6 +48,7 @@ fn stock_entry_ramp_preserves_short_tab_transitions() {
         width: 2.0,
         height: tab_height,
         corner_clearance: 0.0,
+        seam_clearance: 0.0,
         on_finishing: true,
     });
     let (path, _) = oracle::plan_stock(&case, &contour, STOCK_CUTTING, &Run::xyz()).unwrap();
