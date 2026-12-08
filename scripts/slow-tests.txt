@@ -6,7 +6,6 @@
 # the gate (delete its line) once it takes under about 30 s.
 chipwise-cam-server switching_a_spot_drill_off_replans_only_what_reads_its_holes  # 92 on NixOS under load
 chipwise-cam bracket_spot_drill_edits_replan_only_what_cuts_its_holes  # 140 on NixOS at load 50-78
-chipwise-cam edited_chamfer_edges_and_cutting_parameters_survive_replanning  # 218 uncapped, >600 capped
 chipwise-camcheck lab_export_is_deterministic_and_keeps_canonical_sources  # 368
 chipwise-cam-server default_finishing_after_roughing  # 349
 chipwise-cam default_sample_workholding_adequacy  # 334
