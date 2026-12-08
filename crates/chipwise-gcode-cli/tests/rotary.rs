@@ -296,7 +296,10 @@ fn tcp_head_and_table_preserve_programmed_side_cuts() {
             // C and the spindle coincide in the parked A0 pose. Moving out of
             // that singularity in clearance should report a single warning.
             assert_eq!(problems.len(), 1, "{report}");
-            assert_eq!(problems[0]["code"], "controller.tcp_singularity", "{report}");
+            assert_eq!(
+                problems[0]["code"], "controller.tcp_singularity",
+                "{report}"
+            );
             assert_eq!(problems[0]["severity"], "warning", "{report}");
             assert_eq!(problems[0]["line"], marker(&program, "Z19 A0 C0"));
         } else {

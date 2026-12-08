@@ -32,6 +32,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Admissible, Error, Joints, Kinematics, MachineModel, Setup};
 
+#[path = "lower_finding.rs"]
+mod finding;
 #[path = "lower_links.rs"]
 mod links;
 #[path = "lower_motion.rs"]

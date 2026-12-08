@@ -2513,6 +2513,63 @@ mod tests {
         assert_eq!(blockers[1]["target"], json!({"op":"other"}));
     }
 
+    /// Parallel finishing owns its pass angle: an edited angle on a picked
+    /// face is kept, reaches the planner, and blocks nothing.
+    #[test]
+    fn an_edited_pass_angle_on_a_picked_face_is_kept_and_planned() {
+        let mut draft = Draft::new("part.step", "");
+        draft.engine.operations.push(Operation {
+            id: "picked".into(),
+            kind: spec::targets::PARALLEL_FINISH.into(),
+            setup: "top".into(),
+            enabled: false,
+            ..Default::default()
+        });
+        let part = Part {
+            chamfer_surface: None,
+            sha256: String::new(),
+            bbox: chipwise_cam::Bounds {
+                min: [0.; 3],
+                max: [1.; 3],
+            },
+            analysis: json!({}),
+            mesh: json!({}),
+        };
+        draft
+            .edit(
+                "edit",
+                Some("picked"),
+                &json!({"enabled":true,"targets":{"faces":["face-26"]},"params":{"passAngle":45}}),
+                None,
+                &part,
+            )
+            .unwrap();
+        let native = draft.prepare(&part).unwrap();
+        assert!(native.operations[0].enabled);
+        assert_eq!(native.operations[0].overrides["pass_angle_deg"], 45);
+        let mut blockers = Vec::new();
+        let view = operation_view(
+            &draft,
+            &Value::Null,
+            &draft.engine.operations[0],
+            &Value::Null,
+            &json!({"target_faces":[26], "selected_floor_z":-3.0, "pass_angle_deg":45.0}),
+            &json!({"status":"generated"}),
+            1,
+            0.,
+            false,
+            &DiagnosticLabels::new(Some(&draft), None),
+            &mut blockers,
+        );
+        assert_eq!(view["status"], "generated", "{view}");
+        assert_eq!(view["params"]["passAngle"]["value"], 45, "{view}");
+        assert_eq!(view["params"]["passAngle"]["source"], "override");
+        assert_eq!(view["params"]["passAngle"]["valid"], true);
+        assert_eq!(view["targetsAuthored"], true);
+        assert_eq!(view["planFaces"], json!(["face-26"]));
+        assert_eq!(blockers, Vec::<Value>::new());
+    }
+
     #[test]
     fn rest_limits_preview_uses_resolved_contact_faces() {
         let draft = Draft::new("part.step", "");

@@ -33,13 +33,33 @@ pub fn estimate(
 }
 
 /// Estimate with the modal deviation supplied for each flattened move index.
-/// A change in allowance starts a new timing run.
+/// Each move's deviation applies to the corner where it ends.
 pub fn estimate_with_blending(
     lowered: &Lowered,
     machine: &MachineModel,
     blend_tolerance_mm: impl Fn(usize) -> f64,
     native_spline: impl Fn(usize) -> bool,
 ) -> Result<Option<f64>, FeedsError> {
+    Ok(move_times(lowered, machine, blend_tolerance_mm, native_spline)?.map(|times| times.total_s))
+}
+
+/// Jerk-limited seconds attributed to each flattened move.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MoveTimes {
+    /// Motion seconds per flattened move index. A native spline's time is
+    /// carried by its first move.
+    pub moves: Vec<f64>,
+    /// Program seconds, adding dwells and other gaps in the lowered timeline.
+    pub total_s: f64,
+}
+
+/// [estimate_with_blending], keeping each move's share of the time.
+pub fn move_times(
+    lowered: &Lowered,
+    machine: &MachineModel,
+    blend_tolerance_mm: impl Fn(usize) -> f64,
+    native_spline: impl Fn(usize) -> bool,
+) -> Result<Option<MoveTimes>, FeedsError> {
     let Some(jerk_mm_s3) = machine.machine().max_jerk_mm_s3 else {
         return Ok(None);
     };
@@ -52,6 +72,16 @@ pub fn estimate_with_blending(
     else {
         return Ok(None);
     };
+    let count = lowered
+        .items
+        .iter()
+        .map(|item| match item {
+            LoweredItem::Move(_) => 1,
+            LoweredItem::Cycle(cycle) => cycle.expanded.len(),
+            LoweredItem::Reposition(reposition) => reposition.expanded.len(),
+            LoweredItem::Event(_) => 0,
+        })
+        .sum();
     let mut timing = Timing {
         machine,
         limits: Limits {
@@ -60,6 +90,8 @@ pub fn estimate_with_blending(
             deviation_mm: 0.0,
         },
         segments: Vec::new(),
+        owners: Vec::new(),
+        moves: vec![0.0; count],
         previous: None,
         seconds: 0.0,
         lowered_end: 0.0,
@@ -74,13 +106,13 @@ pub fn estimate_with_blending(
     while let Some(item) = items.next() {
         match item {
             LoweredItem::Move(movement) => {
-                timing.set_deviation(blend_tolerance_mm(index))?;
                 let key = (movement.op, movement.source.span, movement.source.index);
                 if let Some(spline) = splines.get(&key) {
                     let native = native_spline(index);
                     if !native {
-                        timing.push_move(movement)?;
+                        timing.push_move(movement, index, blend_tolerance_mm(index))?;
                     }
+                    let first = index;
                     let mut last = movement;
                     let mut velocity_only_s = movement.duration_s;
                     while let Some(LoweredItem::Move(next)) = items.peek().copied() {
@@ -93,8 +125,7 @@ pub fn estimate_with_blending(
                         if native {
                             velocity_only_s += next.duration_s;
                         } else {
-                            timing.set_deviation(blend_tolerance_mm(index))?;
-                            timing.push_move(next)?;
+                            timing.push_move(next, index, blend_tolerance_mm(index))?;
                         }
                     }
                     if native {
@@ -103,75 +134,91 @@ pub fn estimate_with_blending(
                             last,
                             Geometry::spline(&spline.curve),
                             velocity_only_s,
+                            first,
+                            blend_tolerance_mm(index),
                         )?;
                     }
                 } else {
-                    timing.push_move(movement)?;
+                    timing.push_move(movement, index, blend_tolerance_mm(index))?;
                 }
                 index += 1;
             }
             LoweredItem::Cycle(cycle) => {
-                timing.set_deviation(blend_tolerance_mm(index))?;
-                timing.isolated(&cycle.expanded)?;
+                timing.isolated(&cycle.expanded, index, &blend_tolerance_mm)?;
                 index += cycle.expanded.len();
             }
             LoweredItem::Reposition(reposition) => {
-                timing.set_deviation(blend_tolerance_mm(index))?;
-                timing.isolated(&reposition.expanded)?;
+                timing.isolated(&reposition.expanded, index, &blend_tolerance_mm)?;
                 index += reposition.expanded.len();
             }
             LoweredItem::Event(_) => timing.flush()?,
         }
     }
     timing.flush()?;
-    let total = timing.seconds + (lowered.total_time_s - timing.lowered_end).max(0.0);
-    if !total.is_finite() {
+    let total_s = timing.seconds + (lowered.total_time_s - timing.lowered_end).max(0.0);
+    if !total_s.is_finite() {
         return Err(FeedsError::new(
             "Machine cycle time exceeds the supported range",
         ));
     }
-    Ok(Some(total))
+    Ok(Some(MoveTimes {
+        moves: timing.moves,
+        total_s,
+    }))
 }
 
 struct Timing<'a> {
     machine: &'a MachineModel,
     limits: Limits,
     segments: Vec<Segment>,
+    /// Flattened move index and end deviation for each pending segment.
+    owners: Vec<(usize, f64)>,
+    moves: Vec<f64>,
     previous: Option<&'a TcpMove>,
     seconds: f64,
     lowered_end: f64,
 }
 
 impl<'a> Timing<'a> {
-    fn set_deviation(&mut self, deviation_mm: f64) -> Result<(), FeedsError> {
-        if self.limits.deviation_mm != deviation_mm {
-            self.flush()?;
-            self.limits.deviation_mm = deviation_mm;
-        }
-        Ok(())
-    }
-
     fn flush(&mut self) -> Result<(), FeedsError> {
-        self.seconds += jerk::estimate(&self.segments, self.limits)?;
+        let owners = &self.owners;
+        let durations = jerk::durations(&self.segments, self.limits, |i| owners[i].1)?;
+        for ((index, _), seconds) in owners.iter().zip(durations) {
+            self.moves[*index] += seconds;
+            self.seconds += seconds;
+        }
         self.segments.clear();
+        self.owners.clear();
         self.previous = None;
         Ok(())
     }
 
-    fn isolated(&mut self, movements: &'a [TcpMove]) -> Result<(), FeedsError> {
+    fn isolated(
+        &mut self,
+        movements: &'a [TcpMove],
+        first: usize,
+        deviation: impl Fn(usize) -> f64,
+    ) -> Result<(), FeedsError> {
         self.flush()?;
-        for movement in movements {
-            self.push_move(movement)?;
+        for (offset, movement) in movements.iter().enumerate() {
+            self.push_move(movement, first + offset, deviation(first + offset))?;
         }
         self.flush()
     }
 
-    fn push_move(&mut self, movement: &'a TcpMove) -> Result<(), FeedsError> {
+    fn push_move(
+        &mut self,
+        movement: &'a TcpMove,
+        index: usize,
+        deviation_mm: f64,
+    ) -> Result<(), FeedsError> {
         self.push(
             movement,
             movement,
             Geometry::movement(movement),
             movement.duration_s,
+            index,
+            deviation_mm,
         )
     }
 
@@ -181,6 +228,8 @@ impl<'a> Timing<'a> {
         last: &'a TcpMove,
         geometry: Geometry,
         velocity_only_s: f64,
+        index: usize,
+        deviation_mm: f64,
     ) -> Result<(), FeedsError> {
         let rapid = first.feed == Feed::Rapid;
         let gap = (first.start_s - self.lowered_end).max(0.0);
@@ -204,36 +253,93 @@ impl<'a> Timing<'a> {
             // A pure-rotary block has no Cartesian path to schedule.
             self.flush()?;
             self.seconds += velocity_only_s;
+            self.moves[index] += velocity_only_s;
             return Ok(());
         }
-        let profile = self.machine.machine();
-        let axis_cap = self
-            .machine
-            .linear()
-            .iter()
-            .filter_map(|a| a.max_velocity)
-            .fold(f64::INFINITY, f64::min);
-        let feed_cap = match first.feed {
-            Feed::Rapid => profile
-                .max_rapid_mm_min
-                .map_or(axis_cap, |speed| speed / 60.0),
-            Feed::PerMinute(feed) => feed.min(profile.max_feed_mm_min) / 60.0,
-            Feed::PerRevolution(feed) => {
-                (feed * first.spindle_rpm.unwrap_or(0.0)).min(profile.max_feed_mm_min) / 60.0
-            }
-        };
         self.segments.push(Segment {
             length_mm: geometry.length,
-            speed_mm_s: feed_cap
-                .min(axis_cap)
+            speed_mm_s: speed_cap(self.machine, first.feed, first.spindle_rpm)
                 .min(geometry.length / velocity_only_s),
             tangents: geometry.tangents.map(|tangent| tangent.to_array()),
             curvature_per_mm: geometry.curvature,
             curvature_vector_rate_per_mm2: geometry.curvature_rate,
         });
+        if !deviation_mm.is_finite() || deviation_mm < 0.0 {
+            return Err(FeedsError::new("Expected nonnegative blend tolerance"));
+        }
+        self.owners.push((index, deviation_mm));
         self.previous = Some(last);
         Ok(())
     }
+}
+
+/// Path speed limit in mm/s for a feed: the commanded rate within the
+/// profile's feed or rapid limit and the slowest linear joint.
+fn speed_cap(machine: &MachineModel, feed: Feed, spindle_rpm: Option<f64>) -> f64 {
+    let profile = machine.machine();
+    let axis_cap = machine
+        .linear()
+        .iter()
+        .filter_map(|a| a.max_velocity)
+        .fold(f64::INFINITY, f64::min);
+    let feed_cap = match feed {
+        Feed::Rapid => profile
+            .max_rapid_mm_min
+            .map_or(axis_cap, |speed| speed / 60.0),
+        Feed::PerMinute(feed) => feed.min(profile.max_feed_mm_min) / 60.0,
+        Feed::PerRevolution(feed) => {
+            (feed * spindle_rpm.unwrap_or(0.0)).min(profile.max_feed_mm_min) / 60.0
+        }
+    };
+    feed_cap.min(axis_cap)
+}
+
+/// Jerk-limited seconds to run straight legs as one path from rest to rest,
+/// each corner rounded by at most `deviation_mm` (zero for exact path).
+///
+/// For comparing candidate motions before lowering, such as a retrace
+/// against a lift. Each leg is `(from, to, feed)` in tip mm. Returns `None`
+/// when the profile does not supply jerk or XYZ accelerations.
+pub fn polyline_seconds(
+    machine: &MachineModel,
+    legs: &[([f64; 3], [f64; 3], Feed)],
+    deviation_mm: f64,
+) -> Result<Option<f64>, FeedsError> {
+    let Some(jerk_mm_s3) = machine.machine().max_jerk_mm_s3 else {
+        return Ok(None);
+    };
+    let Some(acceleration_mm_s2) = machine
+        .linear()
+        .iter()
+        .try_fold(f64::INFINITY, |value, joint| {
+            joint.max_acceleration.map(|limit| value.min(limit))
+        })
+    else {
+        return Ok(None);
+    };
+    let segments: Vec<_> = legs
+        .iter()
+        .filter_map(|&(from, to, feed)| {
+            let delta = Vec3::from_array(to) - Vec3::from_array(from);
+            let length = delta.length();
+            (length > 0.0).then(|| Segment {
+                length_mm: length,
+                speed_mm_s: speed_cap(machine, feed, None),
+                tangents: [(delta / length).to_array(); 2],
+                curvature_per_mm: 0.0,
+                curvature_vector_rate_per_mm2: 0.0,
+            })
+        })
+        .collect();
+    jerk::estimate(
+        &segments,
+        Limits {
+            acceleration_mm_s2,
+            jerk_mm_s3,
+            deviation_mm,
+        },
+    )
+    .map(Some)
 }
 
 struct Geometry {
@@ -338,4 +444,32 @@ impl Geometry {
 
 fn tip(joints: Joints) -> Vec3 {
     Vec3::new(joints[0], joints[1], joints[2])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn polyline_corners_cost_less_when_blended() {
+        let machine = crate::profiles::named("xyz").unwrap();
+        let feed = Feed::PerMinute(3000.0);
+        let lift = [
+            ([0.0, 0.0, 0.0], [0.0, 0.0, 5.0], feed),
+            ([0.0, 0.0, 5.0], [20.0, 0.0, 5.0], Feed::Rapid),
+            ([20.0, 0.0, 5.0], [20.0, 0.0, 0.0], feed),
+        ];
+        let exact = polyline_seconds(&machine, &lift, 0.0).unwrap().unwrap();
+        let blended = polyline_seconds(&machine, &lift, 0.05).unwrap().unwrap();
+        assert!(0.0 < blended && blended < exact, "{blended} {exact}");
+        // Collinear legs run through without stopping.
+        let straight = [
+            ([0.0; 3], [10.0, 0.0, 0.0], feed),
+            ([10.0, 0.0, 0.0], [20.0, 0.0, 0.0], feed),
+        ];
+        let whole = [([0.0; 3], [20.0, 0.0, 0.0], feed)];
+        let split = polyline_seconds(&machine, &straight, 0.0).unwrap().unwrap();
+        let one = polyline_seconds(&machine, &whole, 0.0).unwrap().unwrap();
+        assert!((split - one).abs() < 1e-9);
+    }
 }
