@@ -108,6 +108,46 @@ pub fn prior_ball_sweeps(bounds: Aabb3, diameter: f64, rows: &[f64]) -> DexelSto
         .unwrap()
 }
 
+/// The stock with everything above `z` cut away between X-1 and X1, by one
+/// pass of a 2 mm flat cutter along Y.
+#[allow(dead_code)]
+pub fn cut_window_above(stock: &DexelStock, z: f64) -> DexelStock {
+    let tool = ToolId("flat".into());
+    let mut tools = ToolTable::new();
+    tools.insert(
+        tool.clone(),
+        Assembly::new(
+            Cutter::new(CutterShape::Flat { diameter: 2.0 }, 6.0).unwrap(),
+            AssemblyGeometry {
+                stickout: 9.0,
+                shank_diameter: 2.0,
+                neck: None,
+                gauge_length: None,
+                spindle_nose: None,
+            },
+            None,
+        )
+        .unwrap(),
+    );
+    let path = Toolpath {
+        op: OpId("prior-flat".into()),
+        tool,
+        tolerance: Default::default(),
+        spans: vec![Span::ConstantAxis {
+            axis: Unit3::Z,
+            moves: vec![Move {
+                curve: Curve3::line(Point3::new(0.0, -8.0, z), Point3::new(0.0, 8.0, z)).unwrap(),
+                kind: MoveKind::Cut,
+                feed: Feed::PerMinute(300.0),
+                tag: Default::default(),
+            }],
+        }],
+    };
+    stock
+        .commit(&path, &tools, CommitOptions::default())
+        .unwrap()
+}
+
 pub fn chart() -> PlaneChart {
     PlaneChart::new(Rigid::from_axes(Point3::ZERO, Unit3::X, Unit3::Y, 1e-9).unwrap())
 }
