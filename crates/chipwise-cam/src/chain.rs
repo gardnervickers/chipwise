@@ -606,6 +606,34 @@ pub fn post(lowering: &LowerOutput, input: PostInput<'_>) -> Result<tcp::Posted,
     Ok(tcp::post(&request, dialect, input.options)?)
 }
 
+/// Jerk-limited seconds for each lowered move as the controller would run
+/// the post: G64 P from the certified per-operation caps on cut runs and
+/// exact path elsewhere. `None` when the profile has no jerk limit.
+pub fn controller_times(
+    lowering: &LowerOutput,
+    dialect: &dyn tcp::Dialect,
+    options: &tcp::Options,
+) -> Result<Option<chipwise_kinematics::jerk_time::MoveTimes>, String> {
+    let request = tcp::Request {
+        lowered: &lowering.lowered,
+        machine: &lowering.machine,
+        setup: &lowering.setup,
+        tools: &BTreeMap::new(),
+        operation_names: &BTreeMap::new(),
+        work_offset: WorkOffset::G54,
+        header_comments: &[],
+        lowering_options: Some(&lowering.options),
+    };
+    let blends = tcp::controller_blend_mm(&request, dialect, options);
+    chipwise_kinematics::jerk_time::move_times(
+        &lowering.lowered,
+        &lowering.machine,
+        |i| blends.get(i).copied().unwrap_or(0.0),
+        |_| false,
+    )
+    .map_err(|error| error.to_string())
+}
+
 /// Bound per-operation blending against the setup's clearance scene.
 /// The caller includes the original stock as a non-cutting assembly obstacle.
 pub fn certify_blending<'scene>(
