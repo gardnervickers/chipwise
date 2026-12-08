@@ -6,6 +6,41 @@ Informs [#140](https://github.com/gardnervickers/chipwise/issues/140) (tests on 
 25b19597 through 7d5468c7. Every number says how it was obtained: **measured** (I ran it or read it from
 a lane log), **derived** (arithmetic on measured numbers) or **guess**.
 
+## Third addendum, same night: the first full check after the conversions
+
+One full `scripts/check.sh` on main 841851ab plus the test rules change, through the shared build
+tree at 22:15 EST (measured; one run; box load 15 to 25 on 32 threads, two other build slots in
+use; 16 test slots with 2 planner threads each; test binaries built beforehand, so no compile time
+is counted). The full gate had been on hold since 18:24, so this is the first one since.
+
+| Step | This run | Lane's gate at 12:20 |
+|---|---|---|
+| check.sh wall clock | 318 s | 254 s |
+| Rust tests (2,053 tests; nextest itself 215 s) | 250 s | 252 s |
+| Python lane (Python tests 145 s) | 203 s | 174 s for the Python tests |
+| CAM acceptance fast tier | 317 s, and it failed | 99 s |
+| Slow tier, outside the suite | 45 tests on the list | 92 tests |
+
+What it shows:
+
+- The suite is 18 s over the 300 s cap, and what sets its time is no longer the Rust tests. The CAM
+  acceptance fast tier is the longest lane at 317 s. One case, `coupon/turbine-blade/ball4`, took
+  140 s; in the lane's gates earlier in the day it took 40 to 64 s, at higher load. The cause is
+  not investigated.
+- Main is red on the full check. The CAM acceptance diff fails on one exact metric:
+  `coupon/helical-groove/ball4`, mutation `reverse-radial-tool-axis`, collisions 966 before and 965
+  now. It landed while landings ran on targeted tests only.
+- The Rust lane takes the same 250 s as at midday with 47 fewer tests on the slow list. Its tests
+  add up to 3,180 s: 142 of them are over the 5 s budget and hold 2,680 s of that, 83 are over
+  10 s (2,287 s), 22 over 30 s (1,175 s) and 5 over 60 s. chipwise-cam-server has 78 of the 142
+  (1,685 s) and chipwise-cam 36 (561 s). The list is in
+  [2026-12-07-gate-tests-over-budget.tsv](2026-12-07-gate-tests-over-budget.tsv).
+- Neither timed check in `scripts/suite_rules.py` can be switched on yet: the suite is over the
+  cap and five gate tests are over the 60 s limit.
+
+Not measured: preflight and the plan budgets (`scripts/timing.sh`), which the lane runs around
+`check.sh`; the slow tier; a second run; a quiet box.
+
 ## Second addendum, same evening: the same jobs on a quieter box
 
 The first coupon measurement below was taken at a box load of 70 to 104 on 32 threads, and it
