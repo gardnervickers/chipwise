@@ -5,6 +5,15 @@ use chipwise::{Document, Engine, EngineOptions, Error, Job, Part, PlanControl};
 /// A 40 x 30 x 10 plate with a closed 20 x 14 x 4 pocket, 3 mm corners.
 const POCKET: &[u8] = include_bytes!("../../../cam/fixtures/coupons/pocket.step");
 
+/// A job the host set up itself: one setup, top face up, with the
+/// operations its features offer.
+fn top_up() -> Job {
+    let mut job = Job::default();
+    job.plan_every_face = false;
+    job.setups = vec![chipwise::job::Setup::default()];
+    job
+}
+
 fn assert_shared<T: Send + Sync>() {}
 
 #[test]
@@ -22,7 +31,7 @@ fn bytes_that_are_not_a_part_are_refused_as_an_invalid_part() {
 #[test]
 fn a_job_saved_for_another_part_is_refused() {
     let part = Part::from_step(POCKET).unwrap();
-    let mut other = Document::new(part.clone(), Job::default());
+    let mut other = Document::new(part.clone(), top_up());
     other.edit(|job| job.material = "6061".into());
     let mut saved: Job = Document::load(part.clone(), &other.save())
         .unwrap()
@@ -36,9 +45,9 @@ fn a_job_saved_for_another_part_is_refused() {
 }
 
 #[test]
-fn the_default_job_plans_and_the_plan_names_its_revision() {
+fn a_job_with_one_setup_plans_and_the_plan_names_its_revision() {
     let engine = Engine::new(EngineOptions::default());
-    let mut document = Document::new(Part::from_step(POCKET).unwrap(), Job::default());
+    let mut document = Document::new(Part::from_step(POCKET).unwrap(), top_up());
     let first = document.rev();
 
     let canceled = PlanControl::default();
@@ -61,7 +70,7 @@ fn the_default_job_plans_and_the_plan_names_its_revision() {
 #[test]
 fn a_plan_hands_out_the_stock_its_last_toolpath_leaves_when_asked_to_keep_it() {
     let engine = Engine::new(EngineOptions::default());
-    let document = Document::new(Part::from_step(POCKET).unwrap(), Job::default());
+    let document = Document::new(Part::from_step(POCKET).unwrap(), top_up());
     let plan = engine.plan(&document, &PlanControl::default()).unwrap();
     assert!(plan.final_stock().is_none());
 
@@ -89,7 +98,7 @@ fn a_plan_hands_out_the_stock_its_last_toolpath_leaves_when_asked_to_keep_it() {
 #[test]
 fn a_plan_asked_to_record_stock_has_it_before_every_planned_operation() {
     let engine = Engine::new(EngineOptions::default());
-    let document = Document::new(Part::from_step(POCKET).unwrap(), Job::default());
+    let document = Document::new(Part::from_step(POCKET).unwrap(), top_up());
     let operations = |plan: &chipwise::Plan| -> Vec<String> {
         plan.setups()
             .flat_map(|setup| plan.toolpaths(setup))
@@ -144,7 +153,7 @@ fn the_engine_plans_on_the_stock_model_the_host_gives_it() {
     let mut options = EngineOptions::default();
     options.stock = Some(builder.clone());
     let engine = Engine::new(options);
-    let document = Document::new(Part::from_step(POCKET).unwrap(), Job::default());
+    let document = Document::new(Part::from_step(POCKET).unwrap(), top_up());
     let toolpaths = match engine.plan(&document, &PlanControl::default()) {
         Ok(plan) => plan
             .setups()
