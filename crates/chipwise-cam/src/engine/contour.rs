@@ -197,6 +197,15 @@ impl NextPlanner for Planner {
                 .clone()
                 .with_start_near(start, tolerance)
                 .map_err(|error| invalid(error.to_string()))?;
+        } else {
+            // With no authored start, a closed loop starts half-way along
+            // its longest straight edge, where the leads have the most room.
+            for boundary in &mut boundaries {
+                *boundary = boundary
+                    .clone()
+                    .with_start_on_longest_edge(tolerance)
+                    .map_err(|error| invalid(error.to_string()))?;
+            }
         }
         release_order(&mut boundaries);
         let ordering = if boundaries
@@ -240,6 +249,12 @@ impl NextPlanner for Planner {
             }
             tabs.height += (bottom - floor).max(0.);
         }
+        let wear = compensation == Compensation::Wear;
+        let diameter = input
+            .tool
+            .and_then(|tool| tool["diameter"].as_f64())
+            .filter(|diameter| diameter.is_finite() && *diameter > 0.0);
+        let (lead_in, lead_out, overlap) = leads(&settings, diameter, wear).map_err(invalid)?;
         let pattern = Contour {
             boundaries,
             top,
@@ -258,13 +273,8 @@ impl NextPlanner for Planner {
             tabs,
             ordering,
             compensation,
+            overlap,
         };
-        let wear = compensation == Compensation::Wear;
-        let diameter = input
-            .tool
-            .and_then(|tool| tool["diameter"].as_f64())
-            .filter(|diameter| diameter.is_finite() && *diameter > 0.0);
-        let (lead_in, lead_out) = leads(&settings, diameter, wear).map_err(invalid)?;
         let lateral_leads = !matches!(lead_in, Lead::None);
         let mut links = pattern.link_options(lead_in, lead_out);
         if input.geometry["regions"]
@@ -663,17 +673,21 @@ fn finishing(settings: &Value, calculated: &Value) -> Result<Option<Finishing>, 
 /// The profile's leads from the shared lead block. With nothing set, wear
 /// compensation takes the straight 2 mm lead its control needs and every
 /// other profile a quarter arc sized to the cutter.
-fn leads(settings: &Value, diameter: Option<f64>, wear: bool) -> Result<(Lead, Lead), String> {
+fn leads(settings: &Value, diameter: Option<f64>, wear: bool) -> Result<(Lead, Lead, f64), String> {
     let get = |key: &'static str| settings.get(key).filter(|value| !value.is_null());
-    if wear && !Leads::keys().into_iter().any(|key| get(key).is_some()) {
-        return Ok((Lead::Line(2.0), Lead::Line(2.0)));
-    }
     // A catalog cutter always has a diameter; 1 mm stands in without one.
     let radius = diameter.map_or(1.0, |diameter| Leads::default_radius(diameter / 2.0));
     let leads =
         Leads::read(get, radius).map_err(|message| message.trim_end_matches('.').to_owned())?;
+    if wear
+        && !Leads::shape_keys()
+            .into_iter()
+            .any(|key| get(key).is_some())
+    {
+        return Ok((Lead::Line(2.0), Lead::Line(2.0), leads.overlap));
+    }
     let lead = |shape: Option<_>| shape.map_or(Lead::None, Lead::Shape);
-    Ok((lead(leads.lead_in), lead(leads.lead_out)))
+    Ok((lead(leads.lead_in), lead(leads.lead_out), leads.overlap))
 }
 
 fn profile_start(settings: &Value, entry: &Value) -> Result<Option<Point2>, String> {

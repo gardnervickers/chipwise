@@ -371,6 +371,7 @@ fn replan(case: &Case, kind: Coupon) -> (Operation, f64, Vec<String>, WallReport
                 Coupon::SteppedShoulder => 1.15,
             },
             floor_skin_mm: 0.0,
+            overlap_mm: 0.0,
         },
     );
     let job = OpInput {

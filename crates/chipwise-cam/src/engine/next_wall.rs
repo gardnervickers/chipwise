@@ -215,6 +215,8 @@ impl NextPlanner for Planner {
             .iter()
             .filter_map(|region| region["wall_mesh_reserve_mm"].as_f64())
             .fold(0.0_f64, f64::max);
+        let default_lead = Leads::default_radius(cutter_radius);
+        let leads = Leads::of(operation, default_lead).map_err(error)?;
         let options = WallOptions {
             stepdown_mm: stepdown,
             radial_allowance_mm: allowance(&LEAVE_WALLS, wall_stock)?,
@@ -225,12 +227,12 @@ impl NextPlanner for Planner {
                 && input.job.prefs.full_depth_finish(&input.job.material),
             spring_pass,
             direction,
-            lead_radius_mm: Leads::default_radius(cutter_radius),
+            lead_radius_mm: default_lead,
+            overlap_mm: leads.overlap,
             // Roughing leaves the job's floor allowance, and a floor finish
             // with a larger cutter cannot reach it beside the wall.
             floor_skin_mm: (input.job.prefs.finish_allowance.values().1 - floor_clearance).max(0.0),
         };
-        let leads = Leads::of(operation, options.lead_radius_mm).map_err(error)?;
         let (Some(lead_in), Some(lead_out)) = (leads.lead_in, leads.lead_out) else {
             return Err(error(
                 "Wall finishing needs a lead-in and a lead-out arc or line, so the tool reaches depth off the wall."

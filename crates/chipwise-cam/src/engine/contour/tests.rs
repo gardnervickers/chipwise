@@ -83,16 +83,21 @@ fn profile_leads_default_to_a_cutter_sized_arc_and_a_straight_lead_under_wear() 
     // A 6 mm cutter leads in on a 1.5 mm arc, a 12 mm cutter on the 2 mm cap.
     assert_eq!(
         leads(&json!({}), Some(6.0), false).unwrap(),
-        (arc(1.5), arc(1.5))
+        (arc(1.5), arc(1.5), 0.0)
     );
     assert_eq!(leads(&json!({}), Some(12.0), false).unwrap().0, arc(2.0));
     assert_eq!(
         leads(&json!({"lead_in_radius_mm": 0.}), Some(6.0), false).unwrap(),
-        (Lead::None, Lead::None)
+        (Lead::None, Lead::None, 0.0)
     );
     assert_eq!(
         leads(&json!({}), None, true).unwrap(),
-        (Lead::Line(2.0), Lead::Line(2.0))
+        (Lead::Line(2.0), Lead::Line(2.0), 0.0)
+    );
+    // An overlap alone leaves the wear default in place.
+    assert_eq!(
+        leads(&json!({"lead_overlap_mm": 1.0}), None, true).unwrap(),
+        (Lead::Line(2.0), Lead::Line(2.0), 1.0)
     );
     // A lead the user set is kept under wear, where the linker judges it.
     assert_eq!(

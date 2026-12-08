@@ -132,6 +132,7 @@ pub const LEAD_OUT_SWEEP: Param<f64> = Param::new(&settings::LEAD_OUT_SWEEP);
 pub const LEAD_OUT_LINE: Param<f64> = Param::new(&settings::LEAD_OUT_LINE);
 pub const LEAD_OUT_PERPENDICULAR: Param<bool> = Param::new(&settings::LEAD_OUT_PERPENDICULAR);
 pub const LEAD_OUT_VERTICAL: Param<f64> = Param::new(&settings::LEAD_OUT_VERTICAL);
+pub const LEAD_OVERLAP: Param<f64> = Param::new(&settings::LEAD_OVERLAP);
 pub const START_POINT: Param<Value> = Param::new(&settings::START_POINT);
 pub const PROFILE_ENTRY: Param<Value> = Param::new(&settings::PROFILE_ENTRY);
 pub const PROFILE_ENTRY_START: Param<Value> = Param::new(&settings::PROFILE_ENTRY_START);

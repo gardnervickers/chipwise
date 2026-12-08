@@ -268,6 +268,7 @@ settings! {
     LEAD_OUT_LINE = ("leadOutLine", "lead_out_line_mm", "Lead-out line length", Mm, NonNegative, Some(Number(0.0)), Advanced, visible_when = Some(LEAD_OUT_VISIBLE));
     LEAD_OUT_PERPENDICULAR = ("leadOutPerpendicular", "lead_out_perpendicular", "Perpendicular lead-out line", None, ValueKind::Bool("Choose whether the lead-out line is perpendicular."), Some(Bool(false)), Advanced, visible_when = Some(LEAD_OUT_VISIBLE));
     LEAD_OUT_VERTICAL = ("leadOutVertical", "lead_out_vertical_radius_mm", "Vertical lead-out radius", Mm, NonNegative, Some(Number(0.0)), Advanced, visible_when = Some(LEAD_OUT_VISIBLE));
+    LEAD_OVERLAP = ("leadOverlap", "lead_overlap_mm", "Finishing overlap", Mm, NonNegative, Some(Number(0.0)), Advanced);
 }
 
 const DEFINITIONS: &[&[&Setting]] = &[CATALOG_FIELDS, HOLE_GEOMETRY, HOLDING_TABS, LEADS, LEGACY];

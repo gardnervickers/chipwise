@@ -255,6 +255,7 @@ impl Planner<'_> {
             tabs: None,
             ordering: Ordering::ByLoop,
             compensation: Compensation::Computer,
+            overlap: 0.0,
         };
         let pattern = contour.from_stock(StockCutting {
             finish_stepover: 0.10,

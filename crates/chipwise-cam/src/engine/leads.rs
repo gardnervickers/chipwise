@@ -8,7 +8,7 @@ use serde_json::Value;
 use super::spec::params::{
     LEAD_IN_LINE, LEAD_IN_PERPENDICULAR, LEAD_IN_RADIUS, LEAD_IN_SWEEP, LEAD_IN_VERTICAL,
     LEAD_OUT_DIFFERENT, LEAD_OUT_LINE, LEAD_OUT_PERPENDICULAR, LEAD_OUT_RADIUS, LEAD_OUT_SWEEP,
-    LEAD_OUT_VERTICAL, Param,
+    LEAD_OUT_VERTICAL, LEAD_OVERLAP, Param,
 };
 use crate::Operation;
 
@@ -17,6 +17,8 @@ use crate::Operation;
 pub(crate) struct Leads {
     pub lead_in: Option<LeadShape>,
     pub lead_out: Option<LeadShape>,
+    /// Distance in mm a closed finishing pass cuts past its start.
+    pub overlap: f64,
 }
 
 struct End {
@@ -46,8 +48,8 @@ const LEAD_OUT: End = End {
 };
 
 impl Leads {
-    /// Native keys of the block.
-    pub(crate) fn keys() -> [&'static str; 11] {
+    /// Native keys of the lead shapes.
+    pub(crate) fn shape_keys() -> [&'static str; 11] {
         [
             LEAD_IN_RADIUS.key(),
             LEAD_IN_SWEEP.key(),
@@ -138,9 +140,17 @@ impl Leads {
                 .decode(Some(value))
                 .ok_or("Different lead out must be on or off.")?,
         };
+        let overlap = match get(LEAD_OVERLAP.key()) {
+            None => 0.0,
+            Some(value) => LEAD_OVERLAP
+                .decode(Some(value))
+                .filter(|overlap| *overlap >= 0.0)
+                .ok_or("Finishing overlap must be zero or more.")?,
+        };
         Ok(Self {
             lead_in,
             lead_out: if different { end(&LEAD_OUT)? } else { lead_in },
+            overlap,
         })
     }
 }
@@ -168,7 +178,8 @@ mod tests {
             read(json!({})).unwrap(),
             Leads {
                 lead_in: Some(arc),
-                lead_out: Some(arc)
+                lead_out: Some(arc),
+                overlap: 0.0,
             }
         );
     }
@@ -178,7 +189,7 @@ mod tests {
         let settings = json!({
             "lead_in_radius_mm": 3.0, "lead_in_sweep_deg": 45.0, "lead_in_line_mm": 2.0,
             "lead_in_perpendicular": true, "lead_in_vertical_radius_mm": 1.0,
-            "lead_out_radius_mm": 0.0, "lead_out_line_mm": 4.0,
+            "lead_out_radius_mm": 0.0, "lead_out_line_mm": 4.0, "lead_overlap_mm": 1.5,
         });
         let leads = read(settings.clone()).unwrap();
         let lead_in = LeadShape {
@@ -190,6 +201,7 @@ mod tests {
         };
         assert_eq!(leads.lead_in, Some(lead_in));
         assert_eq!(leads.lead_out, Some(lead_in));
+        assert_eq!(leads.overlap, 1.5);
 
         let mut apart = settings;
         apart["lead_out_different"] = json!(true);
@@ -223,6 +235,10 @@ mod tests {
             (
                 json!({"lead_out_different": true, "lead_out_line_mm": "long"}),
                 "Lead-out line length must be zero or more.",
+            ),
+            (
+                json!({"lead_overlap_mm": -0.5}),
+                "Finishing overlap must be zero or more.",
             ),
             (
                 json!({"lead_in_perpendicular": 1}),

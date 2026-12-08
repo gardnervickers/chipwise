@@ -211,6 +211,10 @@ pub struct Contour {
     pub ordering: Ordering,
     /// Requested controller compensation. Both modes calculate the nominal tool path.
     pub compensation: Compensation,
+    /// Distance in mm a closed pass on the final wall cuts past its start,
+    /// so the lead-out leaves from a wall the pass has already finished.
+    /// Passes with holding tabs do not overlap.
+    pub overlap: f64,
 }
 
 /// Offset topology observed on one boundary at a planned level.
@@ -372,7 +376,15 @@ impl Contour {
                         })
                         .transpose()
                         .map_err(|error| boundary.tab_error(ctx, step.depth, frame, error))?;
-                    let (contour, tabs) = part_tabs.unwrap_or((ring, Vec::new()));
+                    let (mut contour, tabs) = part_tabs.unwrap_or((ring, Vec::new()));
+                    if self.overlap > 0.0
+                        && tabs.is_empty()
+                        && contour.is_closed()
+                        && (step.finishing || self.finishing.is_none())
+                    {
+                        contour = overlapped(&contour, self.overlap, tolerance)
+                            .map_err(|error| boundary.geometry_error(ctx, step.depth, error))?;
+                    }
                     let pattern = ContourPath {
                         contour,
                         depth: step.depth,
@@ -461,9 +473,13 @@ impl Contour {
             ));
         }
         let height = self.top - self.floor;
-        if !positive(height) || !positive(self.stepdown) || !nonnegative(self.radial_stock) {
+        if !positive(height)
+            || !positive(self.stepdown)
+            || !nonnegative(self.radial_stock)
+            || !nonnegative(self.overlap)
+        {
             return Err(invalid(
-                "Supply a top above the final depth, positive stepdown, and nonnegative radial stock.",
+                "Supply a top above the final depth, positive stepdown, and nonnegative radial stock and overlap.",
             ));
         }
 
@@ -617,6 +633,23 @@ impl Boundary {
         }
         self.contour = rotate_to_nearest(&self.contour, point, tolerance)?;
         Ok(self)
+    }
+
+    /// Start a closed boundary half-way along its longest straight edge,
+    /// where a lead has the most room. A boundary with no straight edge, or
+    /// an open one, keeps its start.
+    pub fn with_start_on_longest_edge(self, tolerance: f64) -> Result<Self, Plane2dError> {
+        let seam = self
+            .contour
+            .segments()
+            .iter()
+            .filter(|segment| matches!(segment, Seg2::Line { .. }))
+            .max_by(|a, b| a.length().total_cmp(&b.length()))
+            .map(|segment| segment.point_at(0.5));
+        match seam {
+            Some(seam) if self.contour.is_closed() => self.with_start_near(seam, tolerance),
+            _ => Ok(self),
+        }
     }
 
     pub(crate) fn location(&self, ctx: &PatternCtx<'_>, depth: f64) -> Option<Point3> {
@@ -798,6 +831,38 @@ impl Tabs {
             .collect();
         Ok((plan.contour().clone(), tabs))
     }
+}
+
+/// A closed ring followed by its first `overlap` mm, as an open path. The
+/// overlap stops short of a second full turn.
+fn overlapped(ring: &Contour2, overlap: f64, tolerance: f64) -> Result<Contour2, Plane2dError> {
+    let mut segments = ring.segments().to_vec();
+    let mut left = overlap.min(ring.length() / 2.0);
+    for &segment in ring.segments() {
+        let length = segment.length();
+        if left <= tolerance {
+            break;
+        }
+        if length <= left + tolerance {
+            segments.push(segment);
+            left -= length;
+            continue;
+        }
+        let to = segment.point_at(left / length);
+        segments.push(match segment {
+            Seg2::Line { from, .. } => Seg2::Line { from, to },
+            Seg2::Arc {
+                from, center, ccw, ..
+            } => Seg2::Arc {
+                from,
+                to,
+                center,
+                ccw,
+            },
+        });
+        break;
+    }
+    Contour2::new(segments, false, tolerance)
 }
 
 fn rotate_to_nearest(

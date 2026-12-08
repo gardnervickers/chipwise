@@ -38,13 +38,13 @@ async fn coupon_outside_profile_enters_and_leaves_on_its_arc_leads() {
         .find(|op| op["name"] == "Mill outside profile")
         .expect("default outside profile");
     let id = contour["id"].as_str().unwrap().to_owned();
-    // The default lead is a quarter arc; a larger one with a line is the
-    // user's to set.
+    // The default lead is a quarter arc; a larger one with a line, and an
+    // overlap past the start of the loop, are the user's to set.
     let edited = call(
         &app,
         "PATCH",
         &format!("{job}/ops/{id}"),
-        json!({"rev":snapshot["rev"], "params":{"leadInRadius":3.0, "leadInLine":1.0}}),
+        json!({"rev":snapshot["rev"], "params":{"leadInRadius":3.0, "leadInLine":1.0, "leadOverlap":1.0}}),
         StatusCode::OK,
     )
     .await;
