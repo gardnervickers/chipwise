@@ -36,6 +36,7 @@ gate=(
     "package(chipwise-cam) & kind(lib) & test(engine::holes::tests)"
     "binary_id(chipwise-contact::clearance_access_map) & test(plan_budget)"
     "binary_id(chipwise-gate::plan) & test(swarf)"
+    "binary_id(chipwise-gate::plan) & test(barrel)"
     "binary_id(chipwise-ops-prismatic::floor_acceptance)"
     "binary_id(chipwise-ops-prismatic::wall_acceptance)"
     "binary_id(chipwise-ops-prismatic::chamfer)"
@@ -44,7 +45,6 @@ gate=(
 )
 slow=(
     "package(chipwise-cam) & kind(lib) & test(engine::tests::stock_timing::mold_rest_) ignored"
-    "binary_id(chipwise-gate::plan) & test(barrel)"
     "binary_id(chipwise-cam::bracket_plan_budget) ignored"
 )
 case "$tier" in
