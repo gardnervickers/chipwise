@@ -52,6 +52,14 @@ pub(super) fn configure_origin(origin: Origin, raw: &Value) -> Result<Origin, St
             native[key] = value.clone();
         }
     }
+    // A picked face or edge, written as the workbench names it (`face-3`).
+    if let Some(pick) = raw.get("pick").filter(|value| !value.is_null()) {
+        let pick = pick
+            .as_str()
+            .ok_or("origin pick must name a face or edge")?;
+        native["pick"] = serde_json::to_value(chipwise_cam::tool_axis::parse_pick(pick)?)
+            .map_err(|error| error.to_string())?;
+    }
     serde_json::from_value(native).map_err(|error| format!("origin: {error}"))
 }
 

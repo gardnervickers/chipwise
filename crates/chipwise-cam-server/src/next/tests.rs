@@ -36,17 +36,17 @@ mod contour_leads;
 #[cfg(feature = "prepared-native")]
 #[path = "tests/coupon_jobs.rs"]
 mod coupon_jobs;
+#[path = "tests/default_finishing.rs"]
+mod default_finishing;
 #[cfg(feature = "prepared-native")]
 #[path = "tests/edit_history.rs"]
 mod edit_history;
-#[path = "tests/default_finishing.rs"]
-mod default_finishing;
 #[path = "tests/flat_finish_limits.rs"]
 mod flat_finish_limits;
-#[path = "tests/indexed.rs"]
-mod indexed;
 #[path = "tests/heights.rs"]
 mod heights;
+#[path = "tests/indexed.rs"]
+mod indexed;
 #[path = "tests/option_time.rs"]
 mod option_time;
 #[path = "tests/picked_facing.rs"]
@@ -177,6 +177,10 @@ async fn submit_step(app: &Router, filename: &str, step: &[u8], saved: Option<&V
                 .as_bytes(),
         );
     }
+    // These tests start from the suggested setups and toolpaths.
+    body.extend_from_slice(
+        b"\r\n--test\r\nContent-Disposition: form-data; name=\"autoToolpaths\"\r\n\r\ntrue",
+    );
     body.extend_from_slice(b"\r\n--test--\r\n");
     let created = request(
         app,

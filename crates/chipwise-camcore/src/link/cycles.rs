@@ -161,6 +161,7 @@ impl StandardLinker<'_> {
             incoming_stock: Some(stock),
             finish_stock: None,
             count: &AtomicUsize::new(0),
+            entry_gouge: std::sync::atomic::AtomicU64::new(f64::NAN.to_bits()),
             radius: assembly_radius(env.assembly),
         };
 

@@ -40,6 +40,11 @@ pub struct Draft {
     deleted: BTreeSet<String>,
     #[serde(default)]
     pub accepted: BTreeSet<String>,
+    /// Plan the part from every face it cuts while the job has no setups,
+    /// with suggested operations. A part opened in the workbench starts
+    /// with no setups and this off unless the operator asks for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub every_face: bool,
     /// Checked stock decisions for each setup. New region keys have a `region:`
     /// prefix. Older files may have setup-wide keys here or in `accepted`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -149,6 +154,7 @@ impl Draft {
             setup_settings: BTreeMap::new(),
             deleted: BTreeSet::new(),
             accepted: BTreeSet::new(),
+            every_face: true,
             stock_reviews: BTreeMap::new(),
             plastic_finish_edited: false,
             unloaded: BTreeSet::new(),
@@ -173,6 +179,7 @@ impl Draft {
 
     pub fn prepare(&self, part: &Part) -> Result<Job, String> {
         let mut job = self.engine.clone();
+        job.plan_every_face = self.every_face;
         let settings = &self.settings;
         validate_settings(settings)?;
         if let Some(tolerance) = settings["simulation"]["tolerance"].as_f64() {
@@ -862,9 +869,14 @@ impl Draft {
             "setupEdit" => self.edit_setup(op_id.ok_or("missing setup ID")?, body, part)?,
             "setupDelete" => self.delete_setup(op_id.ok_or("missing setup ID")?, body)?,
             "autoToolpaths" => {
+                let id = op_id.ok_or("missing setup ID")?;
                 let mut request = body.clone();
-                request["setup"] = json!(op_id.ok_or("missing setup ID")?);
-                self.suggest(&request)?
+                request["setup"] = json!(id);
+                let result = self.suggest(&request)?;
+                if let Some(setup) = self.engine.setups.iter_mut().find(|setup| setup.id == id) {
+                    setup.suggest = true;
+                }
+                result
             }
             "setupSettings" => {
                 let id = op_id.ok_or("missing setup ID")?;
@@ -911,6 +923,8 @@ impl Draft {
             axes,
             fixture,
             secondary_roughing: face == "bottom",
+            // A part opened empty offers toolpaths only when asked.
+            suggest: self.every_face,
             ..Setup::default()
         });
         Ok(id)

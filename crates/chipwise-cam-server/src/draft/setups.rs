@@ -6,8 +6,28 @@ use serde_json::{Map, Value, json};
 
 use super::{Draft, compat, native_origin, native_stock, object, string};
 
-/// Edit keys that turn the part. The rest are the setup's settings.
-const AXES_KEYS: [&str; 7] = ["faceUp", "axes", "x", "y", "z", "flip", "turn"];
+/// Edit keys that turn the part or set its heights. The rest are the
+/// setup's settings.
+const SETUP_KEYS: [&str; 8] = ["faceUp", "axes", "x", "y", "z", "flip", "turn", "heights"];
+
+/// The setup's heights after an edit: each of clearance and retract is
+/// replaced when sent, and cleared by null.
+fn edited_heights(
+    heights: &chipwise_cam::SetupHeights,
+    body: &Map<String, Value>,
+) -> Result<chipwise_cam::SetupHeights, String> {
+    let Some(value) = body.get("heights") else {
+        return Ok(heights.clone());
+    };
+    let mut merged = serde_json::to_value(heights).map_err(|error| error.to_string())?;
+    for (key, height) in object(value, "heights")? {
+        merged[key.as_str()] = height.clone();
+    }
+    let merged: chipwise_cam::SetupHeights =
+        serde_json::from_value(merged).map_err(|error| format!("heights: {error}"))?;
+    merged.validate()?;
+    Ok(merged)
+}
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     (0..3).map(|i| a[i] * b[i]).sum()
@@ -37,9 +57,15 @@ fn axis_from(
             from: Some(pick),
         });
     }
+    if let Some(points) = fields.get("points") {
+        // From the first picked point toward the second.
+        let [from, to]: [[f64; 3]; 2] = serde_json::from_value(points.clone())
+            .map_err(|_| format!("{name} points must be two XYZ points"))?;
+        return Ok(SetupAxis::along(std::array::from_fn(|i| to[i] - from[i])));
+    }
     let direction: [f64; 3] =
         serde_json::from_value(fields.get("direction").cloned().unwrap_or_default())
-            .map_err(|_| format!("{name} needs a pick or an XYZ direction"))?;
+            .map_err(|_| format!("{name} needs a pick, two points or an XYZ direction"))?;
     Ok(SetupAxis::along(direction))
 }
 
@@ -72,7 +98,16 @@ pub(super) fn edited_axes(
             }
         }
     }
-    if let Some(value) = body.get("x") {
+    if let (Some(x_value), Some(y_value), None) = (body.get("x"), body.get("y"), body.get("z")) {
+        // X and Y picked: Z is X × Y.
+        let [x, y, _] = axes.rows()?;
+        let x = axis_from(part, x_value, x, "x")?;
+        let y = axis_from(part, y_value, y, "y")?;
+        axes = SetupAxes {
+            z: SetupAxis::along(cross(x.direction, y.direction)),
+            x,
+        };
+    } else if let Some(value) = body.get("x") {
         let [x, _, _] = axes.rows()?;
         axes.x = axis_from(part, value, x, "x")?;
     } else if let Some(value) = body.get("y") {
@@ -143,13 +178,16 @@ impl Draft {
         let fields = object(body, "setup")?;
         let index = self.setup_index(id)?;
         let before = self.engine.setups[index].axes;
+        let heights_before = self.engine.setups[index].heights.clone();
         let axes = edited_axes(part, before, fields)?;
+        let heights = edited_heights(&heights_before, fields)?;
         let settings: Map<String, Value> = fields
             .iter()
-            .filter(|(key, _)| !AXES_KEYS.contains(&key.as_str()))
+            .filter(|(key, _)| !SETUP_KEYS.contains(&key.as_str()))
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
         self.engine.setups[index].axes = axes;
+        self.engine.setups[index].heights = heights;
         let applied = if settings.is_empty() {
             self.prepare(part).map(drop)
         } else {
@@ -164,6 +202,7 @@ impl Draft {
         };
         if let Err(reason) = applied {
             self.engine.setups[index].axes = before;
+            self.engine.setups[index].heights = heights_before;
             return Err(reason);
         }
         Ok(json!({"setupId":id}))
@@ -219,6 +258,9 @@ impl Draft {
         };
         if let Some(value) = origin {
             setup.origin = compat::configure_origin(native_origin(value)?, value)?;
+        }
+        if let Some(pick) = setup.origin.pick {
+            setup.origin.picked = Some(tool_axis::pick_point(part, pick)?);
         }
         let stock = native_stock(&self.settings["stock"], part.bbox)?;
         let frame = chipwise_cam::plan::setup_coordinates(part.bbox, &stock, &setup)?;
@@ -279,5 +321,85 @@ impl Draft {
             "part": part_box,
             "snaps": {"stock": snaps(frame.stock), "model": snaps(part_box)},
         }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BLIND_HOLE: &[u8] = include_bytes!("../../../../cam/fixtures/coupons/blind-hole.step");
+
+    /// Z from a hole's cylinder axis, a face's normal, two points, or X and
+    /// Y together.
+    #[test]
+    fn axes_come_from_round_faces_planes_points_and_x_with_y() {
+        let part = chipwise_cam::analyse_step(BLIND_HOLE).unwrap();
+        let faces = part.analysis["faces"].as_array().unwrap();
+        let id = |kind: &str, direction: [f64; 3]| {
+            faces
+                .iter()
+                .find(|face| {
+                    face["kind"] == kind
+                        && (kind != "plane"
+                            || serde_json::from_value::<[f64; 3]>(face["direction"].clone())
+                                .is_ok_and(|d| d == direction))
+                })
+                .and_then(|face| face["id"].as_u64())
+                .unwrap_or_else(|| panic!("no {kind} face"))
+        };
+        let edit = |body: Value| {
+            edited_axes(&part, SetupAxes::default(), body.as_object().unwrap())
+                .map(|axes| axes.rows().unwrap())
+        };
+        // The hole's wall is a cylinder about the model's Z; its axis keeps
+        // pointing up, the way Z already ran.
+        let hole = id("cylinder", [0.; 3]);
+        assert_eq!(
+            edit(json!({"z":{"pick":format!("face-{hole}")}})).unwrap()[2],
+            [0., 0., 1.]
+        );
+        let side = id("plane", [1., 0., 0.]);
+        let rows = edit(json!({"z":{"pick":format!("face-{side}")}})).unwrap();
+        assert_eq!(rows[2], [1., 0., 0.]);
+        assert_eq!(
+            edit(json!({"z":{"points":[[0, 0, 0], [0, -5, 0]]}})).unwrap()[2],
+            [0., -1., 0.]
+        );
+        let rows = edit(json!({"x":{"direction":[0, 1, 0]},"y":{"direction":[0, 0, 1]}})).unwrap();
+        assert_eq!(rows, [[0., 1., 0.], [0., 0., 1.], [1., 0., 0.]]);
+        assert!(edit(json!({"z":{"pick":"vertex-1"}})).is_err());
+    }
+
+    /// A zero picked on a hole's wall sits on the hole's centre line in X
+    /// and Y, with Z0 still on the stock top.
+    #[test]
+    fn a_zero_picked_on_a_hole_sits_on_its_centre() {
+        let part = chipwise_cam::analyse_step(BLIND_HOLE).unwrap();
+        let hole = part.analysis["faces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|face| face["kind"] == "cylinder")
+            .and_then(|face| face["id"].as_u64())
+            .unwrap();
+        let mut draft = Draft::new("blind-hole.step", "");
+        draft.add_setup("top", None).unwrap();
+        let preview = draft
+            .setup_preview(
+                "top",
+                &json!({"origin":{"pick":format!("face-{hole}"),"z":"stockTop"}}),
+                &part,
+            )
+            .unwrap();
+        let origin: [f64; 3] = serde_json::from_value(preview["frame"]["origin"].clone()).unwrap();
+        let centre = tool_axis::pick_point(
+            &part,
+            tool_axis::parse_pick(&format!("face-{hole}")).unwrap(),
+        )
+        .unwrap();
+        assert!((origin[0] - centre[0]).abs() < 1e-9 && (origin[1] - centre[1]).abs() < 1e-9);
+        let stock_top = part.bbox.max[2] + 1.;
+        assert!((origin[2] - stock_top).abs() < 1e-9, "{origin:?}");
     }
 }

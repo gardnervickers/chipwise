@@ -82,19 +82,12 @@ fn bounds(min: [f64; 3], max: [f64; 3]) -> Aabb3 {
 }
 
 fn box_mesh(bounds: Aabb3, tilt: DQuat) -> TriMesh {
-    let Aabb3 { min, max } = bounds;
-    let vertices = [
-        min,
-        Point3::new(max.x, min.y, min.z),
-        Point3::new(max.x, max.y, min.z),
-        Point3::new(min.x, max.y, min.z),
-        Point3::new(min.x, min.y, max.z),
-        Point3::new(max.x, min.y, max.z),
-        max,
-        Point3::new(min.x, max.y, max.z),
-    ]
-    .map(|v| tilt * v);
-    let triangles = [
+    boxes_mesh(&[bounds], tilt)
+}
+
+/// One mesh of several boxes.
+fn boxes_mesh(boxes: &[Aabb3], tilt: DQuat) -> TriMesh {
+    const BOX: [[u32; 3]; 12] = [
         [0, 2, 1],
         [0, 3, 2],
         [4, 5, 6],
@@ -108,9 +101,28 @@ fn box_mesh(bounds: Aabb3, tilt: DQuat) -> TriMesh {
         [3, 0, 4],
         [3, 4, 7],
     ];
+    let mut vertices = Vec::new();
+    let mut triangles = Vec::new();
+    for &Aabb3 { min, max } in boxes {
+        let offset = vertices.len() as u32;
+        vertices.extend(
+            [
+                min,
+                Point3::new(max.x, min.y, min.z),
+                Point3::new(max.x, max.y, min.z),
+                Point3::new(min.x, max.y, min.z),
+                Point3::new(min.x, min.y, max.z),
+                Point3::new(max.x, min.y, max.z),
+                max,
+                Point3::new(min.x, max.y, max.z),
+            ]
+            .map(|v| tilt * v),
+        );
+        triangles.extend(BOX.map(|triangle| triangle.map(|index| index + offset)));
+    }
     TriMesh::new(
-        vertices.to_vec(),
-        triangles.to_vec(),
+        vertices,
+        triangles.clone(),
         vec![FaceId(0); triangles.len()],
         vec![FaceInfo {
             id: FaceId(0),
@@ -164,6 +176,31 @@ fn linked_pattern(
     pattern: &dyn Pattern,
 ) -> Result<(Toolpath, LinkReport), PlanError> {
     let part = box_mesh(bounds([-6.0, -6.0, -2.0], [8.0, 6.0, -0.65]), tilt);
+    linked_on_part(
+        assembly,
+        stock,
+        fixtures,
+        tilt,
+        options,
+        incoming_stock,
+        pattern,
+        part,
+        BUDGET,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn linked_on_part(
+    assembly: &Assembly,
+    stock: Option<&dyn StockView>,
+    fixtures: &[Aabb3],
+    tilt: DQuat,
+    options: LinkOptions,
+    incoming_stock: Option<&dyn StockView>,
+    pattern: &dyn Pattern,
+    part: TriMesh,
+    budget: ToleranceBudget,
+) -> Result<(Toolpath, LinkReport), PlanError> {
     let fixture_meshes: Vec<_> = fixtures.iter().map(|b| box_mesh(*b, tilt)).collect();
     let mut scene = ClearanceScene::new();
     scene.add_part("finished floor", &part, 0.0, 0.0).unwrap();
@@ -205,7 +242,7 @@ fn linked_pattern(
         pose_obstacles: None,
         assembly,
         admissible: &Admissible::All,
-        tolerance: BUDGET,
+        tolerance: budget,
         stock: incoming_stock,
         cancellation: Default::default(),
         progress: None,
@@ -222,7 +259,7 @@ fn linked_pattern(
         tolerance: resolved.tolerance,
     };
     path.validate(&ValidateOptions {
-        budget: BUDGET,
+        budget: budget,
         axis_lever: assembly.reach(),
         ..ValidateOptions::default()
     })
@@ -941,6 +978,64 @@ fn ramps_stay_off_a_tab_the_pass_climbs_over() {
         }
     }
     assert_eq!(ramps.last().unwrap().curve.end(), START);
+}
+
+#[test]
+fn a_helix_that_would_sit_in_the_part_is_passed_over() {
+    // Under this budget a cut may sit 0.1 mm in the part. An entry may not.
+    let coarse = ToleranceBudget::new(0.1, [0.03, 0.03, 0.02, 0.01, 0.01]).unwrap();
+    let stock = blank(-3.0);
+    let tool = tool(CutterShape::Flat { diameter: 0.8 });
+    let row = Row::new([START, END], Unit3::Z);
+    // The helix of the entry: the side its centre is on, the height it
+    // starts at and the angle it turns through.
+    let helix_on = |ribs: &[Aabb3]| {
+        let mut boxes = vec![bounds([-6.0, -6.0, -2.0], [8.0, 6.0, -0.65])];
+        boxes.extend_from_slice(ribs);
+        let (path, report) = linked_on_part(
+            &tool,
+            Some(&stock),
+            &[],
+            DQuat::IDENTITY,
+            entry_options(vec![EntryStyle::Helix {
+                radius_fraction: 0.6,
+                ramp_angle: 0.20,
+            }]),
+            None,
+            &row,
+            boxes_mesh(&boxes, DQuat::IDENTITY),
+            coarse,
+        )
+        .unwrap();
+        assert!(matches!(
+            report.pieces[0].entry.as_ref(),
+            Some(EntrySelection::Style { index: 0, .. })
+        ));
+        fixed_moves(&path)
+            .find_map(|movement| match movement.curve {
+                Curve3::Helix { center, .. } => Some((
+                    center.y,
+                    movement.curve.start().z,
+                    movement.curve.sweep().unwrap(),
+                )),
+                _ => None,
+            })
+            .expect("the entry is a helix")
+    };
+    // With nothing in the way the helix takes its first side.
+    let (side, rise, sweep) = helix_on(&[]);
+    assert!(side > 0.0);
+    // Ribs of the part beside the start on that side, just outside the
+    // cutter's footprint on the row itself. They stand 0.05 mm above where
+    // the cutter is a sixth of a turn before it arrives, so a helix on
+    // that side would sit about that deep in a rib.
+    let top = rise * (std::f64::consts::TAU / 6.0) / sweep + 0.05;
+    let ribs = [
+        bounds([-1.3, 0.45, -0.66], [-0.75, 0.9, top]),
+        bounds([0.75, 0.45, -0.66], [1.3, 0.9, top]),
+    ];
+    let (side, ..) = helix_on(&ribs);
+    assert!(side < 0.0, "the helix still turns over a rib");
 }
 
 fn shaped(shape: LeadShape) -> LinkOptions {

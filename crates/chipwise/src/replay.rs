@@ -564,6 +564,65 @@ pub fn fixture_findings(
     Ok(findings)
 }
 
+/// Check every tool's motion against the finished part with the exact
+/// contact sweep, which does not depend on the stock's ray spacing (#138).
+/// Operations the planner authorized to cut into the part stay with the
+/// stock replay. A move the sweep cannot certify is an inconclusive finding.
+#[allow(clippy::too_many_arguments)]
+fn part_findings(
+    part: &chipwise_geom::TriMesh,
+    program: Option<&chipwise_cam::SetupProgram>,
+    lowered: &LoweredSetup,
+    machine: &dyn Kinematics,
+    motion: &MotionProgram,
+    frame: &Frame,
+    context: &Context<'_>,
+    canceled: &AtomicBool,
+) -> Result<Vec<Finding>, String> {
+    let superseded = || "Simulation revision was superseded".to_owned();
+    let to_part = |pose: Pose| Pose {
+        tip: frame.model(pose.tip),
+        axis: frame.model_direction(pose.axis),
+    };
+    let mut scene = ClearanceScene::new();
+    scene
+        .add_part("finished part", part, 0.0, 0.0)
+        .map_err(|error| error.to_string())?;
+    let mut findings = Vec::new();
+    for (tool, assembly) in tool_assemblies(lowered, motion).into_iter().enumerate() {
+        let Some(assembly) = assembly else {
+            continue;
+        };
+        if canceled.load(Ordering::Relaxed) {
+            return Err(superseded());
+        }
+        let chords = clearance::chords(machine, &motion.moves, tool, CLEARANCE_CHORD_MM, &to_part)?;
+        let mut by_op: BTreeMap<Option<usize>, Vec<clearance::Chord>> = BTreeMap::new();
+        for chord in chords {
+            by_op.entry(chord.op).or_default().push(chord);
+        }
+        for (op, chords) in by_op {
+            // An operation the planner authorized to cut into the part (a
+            // drill, a thread mill, an engraving) is left to the stock
+            // replay, which exempts its authorized removal. Swept against
+            // those volumes the exact check is slow and not yet certain
+            // (#138); everything else is checked here.
+            let authorized = op
+                .and_then(|index| context.ops.get(index))
+                .zip(program)
+                .and_then(|(id, program)| program.authorized_removal.get(id))
+                .is_some_and(|volumes| *volumes != Default::default());
+            if authorized {
+                continue;
+            }
+            let gouges = clearance::sweep_part(&scene, assembly, &chords, context.tolerance)
+                .map_err(|error| error.to_string())?;
+            findings.extend(clearance::gouge_findings(&chords, &gouges, context));
+        }
+    }
+    Ok(findings)
+}
+
 /// The assembly behind each replay tool index.
 fn tool_assemblies<'a>(
     lowered: &'a LoweredSetup,
@@ -603,19 +662,29 @@ pub fn clearance_findings(
     let tip_to_part = |tip: [f64; 3]| frame.model(tip);
     let assemblies = tool_assemblies(lowered, motion);
     let mut findings = fixture_findings(lowered, machine, motion, frame, context, canceled)?;
+    let geometry = ProgramGeometry::new(part, &planned.job)?;
+    let program = planned
+        .programs
+        .iter()
+        .find(|program| Some(program.setup.as_str()) == context.setup);
+    findings.extend(part_findings(
+        &geometry.part,
+        program,
+        lowered,
+        machine,
+        motion,
+        frame,
+        context,
+        canceled,
+    )?);
     let model = &lowered.lowering.machine;
     if !model.bodies().is_empty() {
-        let geometry = ProgramGeometry::new(part, &planned.job)?;
         let meshes: Vec<_> = lowered
             .fixtures
             .iter()
             .map(|fixture| fixture.as_mesh())
             .collect();
-        let entry = planned
-            .programs
-            .iter()
-            .find(|program| Some(program.setup.as_str()) == context.setup)
-            .and_then(|program| program.entry_stock.as_ref());
+        let entry = program.and_then(|program| program.entry_stock.as_ref());
         let scene = chain::machine_scene(&geometry.part, &meshes, &geometry.stock, entry)?;
         let backend = scene.backend();
         let checker = MachineBodyChecker::with_backend(model, lowered.lowering.setup(), backend)

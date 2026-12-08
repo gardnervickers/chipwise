@@ -58,10 +58,66 @@ fn setting(face: Option<usize>, edge: Option<usize>) -> serde_json::Value {
     .unwrap_or_default()
 }
 
+/// The centre of a picked face or edge, in model coordinates: a planar
+/// face's centroid, the point on a round face's axis nearest its centroid
+/// (a hole's centre line), a round edge's centre or a straight edge's
+/// middle.
+pub fn pick_point(part: &Part, pick: AxisPick) -> Result<[f64; 3], String> {
+    match pick {
+        AxisPick::Face(face) => {
+            let record = part.analysis["faces"]
+                .as_array()
+                .and_then(|faces| faces.iter().find(|f| f["id"].as_u64() == Some(face as u64)))
+                .ok_or_else(|| format!("Face {face} is not in the part"))?;
+            let centroid: [f64; 3] = serde_json::from_value(record["centroid"].clone())
+                .map_err(|_| format!("Face {face} has no centroid"))?;
+            if record["kind"] == "plane" {
+                return Ok(centroid);
+            }
+            let line = crate::rotary_plan::rotary_line(part, &setting(Some(face), None))
+                .map_err(|_| "Pick a planar or round face, or an edge, for the zero".to_string())?;
+            Ok(line.nearest(centroid))
+        }
+        AxisPick::Edge(edge) => {
+            let points: Vec<[f64; 3]> = part.mesh["edges"]
+                .get(edge)
+                .and_then(serde_json::Value::as_array)
+                .ok_or_else(|| format!("Edge {edge} is not in the part"))?
+                .chunks_exact(3)
+                .map(|p| std::array::from_fn(|i| p[i].as_f64().unwrap_or(f64::NAN)))
+                .collect();
+            let line = crate::rotary_plan::rotary_line(part, &setting(None, Some(edge)))?;
+            let (first, last) = (points[0], points[points.len() - 1]);
+            let chord: [f64; 3] = std::array::from_fn(|i| last[i] - first[i]);
+            let along = (0..3)
+                .map(|i| chord[i] * line.direction[i])
+                .sum::<f64>()
+                .abs();
+            let length = chord.iter().map(|v| v * v).sum::<f64>().sqrt();
+            Ok(if length > 1e-6 && along > length * (1. - 1e-6) {
+                std::array::from_fn(|i| (first[i] + last[i]) / 2.)
+            } else {
+                line.point
+            })
+        }
+    }
+}
+
 /// Derive each picked tool direction from the part again. A picked
 /// direction keeps the sense it was given, flipped or not; a pick the part
 /// no longer has keeps its last direction.
 pub(crate) fn relink(part: &Part, job: &mut Job) {
+    // A zero on a picked feature follows it; a lost pick keeps its point.
+    let origins = job
+        .setups
+        .iter_mut()
+        .map(|setup| &mut setup.origin)
+        .chain(job.origin.as_mut());
+    for origin in origins {
+        if let Some(point) = origin.pick.and_then(|pick| pick_point(part, pick).ok()) {
+            origin.picked = Some(point);
+        }
+    }
     for operation in &mut job.operations {
         let Some(Orientation::ToolAxis {
             axis,

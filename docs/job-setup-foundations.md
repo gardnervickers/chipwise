@@ -151,11 +151,14 @@ has one pick each for the part, the stock and the fixture:
 `BodySelection { part: Option<BodyId>, stock: Option<BodyId>, fixture:
 Option<BodyId> }`; one part body, since the UI picks one.
 
-**Heights.** `SetupHeights { safe: Height, retract: Height }` where `Height
-{ from: StockTop | ModelTop | Face(pick), offset: mm }` along setup Z. Ops
-read them as their default `Retract` and clearance slots; an op override
-still wins. The linker stays in charge of safety (heights only raise the
-transfer plane, as `engine/heights.rs` already says).
+**Heights.** As built: `Setup.heights { clearance, retract }`, each an
+operation-style height `{from, offset, point?}` along setup Z, `from` one of
+`stockTop`, `modelTop`, `selection` (a picked point, e.g. on a face, in
+`point`) or `origin` (the work zero). Clearance is the safe height. An
+operation's own clearance or retract wins; slots it leaves automatic take
+the setup's. Set with `PATCH .../setups/{id}` `{"heights":{"retract":{..}}}`
+(each key replaced, null clears). The linker stays in charge of safety
+(heights only raise the transfer plane, as `engine/heights.rs` says).
 
 **Rotary.** `Setup.rotary_axis: RotaryLine` from a face/edge pick (exists),
 zero on the line. A-direction convention: the line's direction points from
@@ -218,9 +221,16 @@ Resolved setup (what the viewport draws):
   setup's view.
 - `PATCH /api/jobs/{id}/setups/{setup}` edit keys, applied in this order:
   `faceUp`; `axes` (`{"z":{"direction":[..],"from":{"face":3}},"x":{..}}`);
-  `z`, then `x` or `y`, each `{"pick":"face-3"|"edge-7"}` or
-  `{"direction":[x,y,z]}` (a picked line points the way the axis already
-  runs; a new Z keeps X, or another old axis, square to it); `flip`
+  `z`, then `x` or `y` (or `x` and `y` together, Z = X × Y), each
+  `{"pick":"face-3"|"edge-7"}`, `{"points":[[x,y,z],[x,y,z]]}` (from the
+  first toward the second) or `{"direction":[x,y,z]}`. A planar face gives
+  its normal; a cylindrical or conical face, a straight edge or a circular
+  edge gives its axis, so a part with only curved surfaces orients by its
+  round faces. A picked line points the way the axis already runs; a new Z
+  keeps X, or another old axis, square to it. These cover Fusion's
+  orientation options: model orientation (`faceUp`), Z axis/plane and X,
+  Z and X axes, X and Y axes, and a typed coordinate system (`axes`);
+  `flip`
   (`"x"|"y"|"z"`); `turn` (quarter turns about Z). Other keys are the
   setup's settings, as above.
 - `DELETE /api/jobs/{id}/setups/{setup}`, body `{"withOps":true}` to drop
@@ -233,9 +243,23 @@ Resolved setup (what the viewport draws):
 - `POST /api/jobs/{id}/setups/{setup}/auto-toolpaths`: adds the recognized
   operations for that setup (`keepEdited`, default true).
 
-Not yet: an empty job on open (the job still starts with suggestions),
-heights, body roles, re-import, and the client stock/origin settings still
-use the workbench's existing keys.
+- Opening a part (`POST /api/jobs` multipart with only `file`) gives an
+  empty job: no setups, nothing planned. A multipart field
+  `autoToolpaths=true` opens it the old way, with setups and suggested
+  toolpaths for every face it cuts (the samples still open that way). A
+  setup created in an empty job offers no toolpaths until
+  `.../auto-toolpaths` (`Setup.suggest`). The engine keeps planning every
+  face for a job with no setups when asked (`Job.plan_every_face`); #190
+  retires that.
+
+- A zero can sit on a picked feature: setup origin `{"pick":"face-3"}` (or
+  `edge-7`) puts X0 Y0 on its centre (a hole's centre line, a planar face's
+  centroid, a round edge's centre, a straight edge's middle); Z0 still
+  comes from `z`. The pick is re-derived every plan, so the zero follows the
+  hole when the part changes.
+
+Not yet: an unset machine, body roles, re-import; the client
+stock/origin settings still use the workbench's existing keys.
 
 ## 4. Slices (side branches, in order)
 
