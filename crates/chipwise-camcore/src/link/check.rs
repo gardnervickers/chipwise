@@ -24,6 +24,7 @@ use crate::select::obstacles::{AvoidHit, AvoidScenes};
 
 use super::{
     ClearedPlane, LinkOptions,
+    live::LiveStock,
     stock::{LocalStock, corners, stock_height},
 };
 
@@ -308,6 +309,8 @@ pub(super) struct Checks<'a, 'job, 'env> {
     pub(super) local_stock: Option<LocalStock<'a>>,
     pub(super) entry_screen: Option<EntryScreen<'a>>,
     pub(super) incoming_stock: Option<&'a dyn StockView>,
+    /// Height fields of the stock these checks run against.
+    pub(super) live: Option<&'a LiveStock<'a>>,
     pub(super) finish_stock: Option<&'a super::finish_stock::Check<'a, 'job, 'env>>,
     pub(super) count: &'a AtomicUsize,
     pub(super) radius: f64,
@@ -1320,7 +1323,7 @@ impl<'a> Checks<'a, '_, '_> {
             return Ok(Some(Vec::new()));
         };
         let withdrawal = |near_kind| {
-            if kind == MoveKind::Retract && self.options.rapid_axial_breakpoints() {
+            if kind == MoveKind::Retract {
                 let clear = self.axial_breakpoint(from, to, true)?;
                 Ok([
                     Motion::line(from.tip, clear.tip, from.axis, near_kind),
@@ -1375,7 +1378,7 @@ impl<'a> Checks<'a, '_, '_> {
             if self.entry_screen.is_some() {
                 return Ok(Some(vec![motion]));
             }
-            if kind == MoveKind::Retract && self.options.rapid_axial_breakpoints() {
+            if kind == MoveKind::Retract {
                 return Ok(Some(withdrawal(MoveKind::Lead)?));
             }
             // The terminal pose can clear the actual stock even when its
@@ -1536,6 +1539,32 @@ impl<'a> Checks<'a, '_, '_> {
         Ok(search(&suffix_clear)?.unwrap_or(far))
     }
 
+    /// Height of the live stock above a tip pose within `radius` of its
+    /// axis, clear of the stock margin. `None` without a height field.
+    pub(super) fn live_top(&self, pose: ToolPose, radius: f64) -> Option<f64> {
+        self.live?
+            .top_over_disc(pose.tip, pose.axis, radius + self.options.stock_margin)
+    }
+
+    /// As [Self::live_top] under the cutter moved by `travel` from a pose.
+    pub(super) fn live_run(&self, from: ToolPose, travel: Vec3, radius: f64) -> Option<f64> {
+        self.live?.top_over_run(
+            from.tip,
+            from.tip + travel,
+            from.axis,
+            radius + self.options.stock_margin,
+        )
+    }
+
+    /// The height above a live stock top where a proposed move changes
+    /// from rapid to feed.
+    pub(super) fn live_reserve(&self) -> f64 {
+        self.options
+            .stock_margin
+            .max(self.motion_execution_margin())
+            + AXIAL_PROBE_GAP_MM
+    }
+
     /// Breakpoint for two-stage axial moves. With rapids allowed inside the
     /// stock bound, search the stock sweep. Otherwise propose a height from a
     /// cheap occupancy probe and, when `prove` is set, prove the rapid part.
@@ -1578,34 +1607,46 @@ impl<'a> Checks<'a, '_, '_> {
             .collect();
         let step = AXIAL_PROBE_STEP_MM.max(length / AXIAL_PROBE_STEPS);
         let levels = (length / step).ceil() as usize;
-        let points: Vec<Point3> = (0..=levels)
-            .flat_map(|level| {
-                let height = (level as f64 * step).min(length);
-                offsets
-                    .iter()
-                    .map(move |offset| near.tip + axis * height + *offset)
-            })
-            .collect();
-        let mut top = None;
-        // Without a stock model to probe, propose the lowest height and let
-        // the proof decide.
-        let probe = self
-            .local_sweep_stock()
-            .or(self.incoming_stock)
-            .map_or_else(Vec::new, |stock| stock.occupied_batch(&points));
-        for (index, occupancy) in probe.into_iter().enumerate() {
-            // Outside the stock model's domain is not stock. The proof, or
-            // the caller's checks, still sweep the result.
-            if matches!(occupancy, Ok(occupancy) if occupancy.inside) {
-                top = Some(index / offsets.len());
-            }
-        }
+        let points = || -> Vec<Point3> {
+            (0..=levels)
+                .flat_map(|level| {
+                    let height = (level as f64 * step).min(length);
+                    offsets
+                        .iter()
+                        .map(move |offset| near.tip + axis * height + *offset)
+                })
+                .collect()
+        };
+        // The live stock under the whole cutter, where it has a height field
+        // along this move.
+        let live = (near.axis.get().dot(axis) >= 1.0 - 1e-9)
+            .then(|| self.live_top(near, radius))
+            .flatten();
+        let stock = live.map_or_else(
+            || {
+                let mut top = None;
+                // Without a stock model to probe, propose the lowest height
+                // and let the proof decide.
+                let probe = self
+                    .local_sweep_stock()
+                    .or(self.incoming_stock)
+                    .map_or_else(Vec::new, |stock| stock.occupied_batch(&points()));
+                for (index, occupancy) in probe.into_iter().enumerate() {
+                    // Outside the stock model's domain is not stock. The proof,
+                    // or the caller's checks, still sweep the result.
+                    if matches!(occupancy, Ok(occupancy) if occupancy.inside) {
+                        top = Some(index / offsets.len());
+                    }
+                }
+                top.map_or(0.0, |level| (level as f64 + 1.0) * step)
+            },
+            |top| top.max(0.0),
+        );
         let margin = self
             .options
             .stock_margin
             .max(self.motion_execution_margin());
-        let distance =
-            top.map_or(0.0, |level| (level as f64 + 1.0) * step) + margin + AXIAL_PROBE_GAP_MM;
+        let distance = stock + margin + AXIAL_PROBE_GAP_MM;
         if distance >= length - AXIAL_CLEARANCE_RESOLUTION_MM {
             return Ok(far);
         }

@@ -334,13 +334,18 @@ fn rails(stock: &DexelStock, frame: &Rigid<Part, Part>, axis: Unit3) -> DexelSto
 fn assert_exterior_rapids(path: &Toolpath, clearance: Clearance) {
     let mut checked = 0;
     for span in &path.spans {
-        let Span::ConstantAxis { moves, .. } = span else {
+        let Span::ConstantAxis { axis, moves } = span else {
             continue;
         };
         for movement in moves.iter().filter(|m| m.kind == MoveKind::Rapid) {
             let Curve3::Line { from, to } = movement.curve else {
                 panic!("expected a checked straight traverse");
             };
+            // An approach or withdrawal rapids along the tool axis down to
+            // just above the stock. Only transfers stay on the surface.
+            if (to - from).cross(axis.get()).length() <= 1e-9 * (to - from).length() {
+                continue;
+            }
             let margin = match clearance {
                 Clearance::Plane { point, normal } => (from - point)
                     .dot(normal.get())

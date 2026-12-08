@@ -62,8 +62,8 @@ the facing allowance, and wider by whatever the first side cut from the
 gripped faces. The linker and the side limit then allow cuts where the real
 jaws are. Before #45 the automatic flip avoided this by seating the part on
 part faces (`plan/flip_holding.rs`, removed by #45). With every setup an
-ordinary setup, nothing does. This is read from the code at `fee83890`; I
-have not run a job that shows it (section 8).
+ordinary setup, nothing does. This is read from the code at `fee83890`, and
+the #45 thread confirmed it (section 8).
 
 **F2. Most clearance readers resolve before any stock is cut.** The geometry
 stage resolves every setup's targets from the box and stores heights in
@@ -176,29 +176,64 @@ the blank. Otherwise the faces are the committed stock's material extents
 clipped to the blank, and the enclosure is the same grown by the sampling
 error and clipped to the blank.
 
-The planning loop calls it once at the top of each setup's iteration, after
-settling the job stock and before the table fit, the stickout pass, the
-vise seating and the operations. It then:
+Contact readers take the box from one place, `fixtures::held_stock(setup)`,
+which reads `setup["incoming_stock"]`. Two writers set that key:
 
-1. writes the faces to `setup["incoming_stock"]` with the source beside it,
-   replacing the lazy capture at the first operation;
-2. for a later setup whose source is `Carried`, resolves the vise again from
-   the faces: jaws, grip, `vise_lowest_side_z`, and the base and parallels
-   that follow from them.
+- The geometry stage writes the blank, with source `blank`, before it
+  resolves fixtures. An outline plan shows this.
+- The planning loop, at the top of the iteration of each setup that has an
+  enabled operation, settles the job stock, calls `entry`, and writes the
+  faces with their source. This is
+  before the table fit, the stickout pass, the vise seating and the
+  operations. When the source is `carried` it resolves the setup's fixtures
+  again, so the jaws, grip, `vise_lowest_side_z`, base and parallels follow
+  the faces. The lazy capture at the first operation is gone.
 
-`fixtures::resolve` takes the contact box as a parameter for this, as agreed
-with the #45 thread. Authored clamps and keep-outs keep their present
-anchor; whether they should follow the carried faces is the fixture owner's
-call (section 6).
+`fixtures::resolve` stays a function of the setup document and the fixture
+configuration. It places authored clamps and keep-outs from `setup["stock"]`
+as before, and the vise from `held_stock`. Whether authored items should
+follow the carried faces is #176, the fixture owner's call.
+
+The server's setup snapshot carries the source as `stockSource` beside
+`stockBounds`.
+
+### The jaws meet the stock inside their grip (#179)
+
+The overall extents give the jaws' height: they stand on the surface the
+part rests on. They do not give the jaws' faces. Where a first side cut the
+outside narrower over the height the jaws grip, the stock overhangs the
+jaws, and jaws placed at the overall width would sit outside the real ones.
+
+So the loop also records `setup["gripped_stock"]`: the entry faces with the
+width and length of the stock that stands within the grip depth of the
+seat. `JobStock::gripped(setup, faces, depth)` reads it from the job stock
+with an extents query clipped to that band (`material_extents_in`, in the
+kernel and on `DexelStock`). The depth is the one `fixtures::resolve` will
+use, from the same `effective_grip`. The jaws and the parallels read
+`fixtures::gripped_stock`. The vise base under the stock and the stock
+height keep the overall extents.
+
+The band's extents are read along rays, so a wall left by passes that stop
+in a row shows its cusps: the jaws are placed at the proudest point, which
+is where a real jaw would touch.
 
 ### When the entry stock is unknown
 
 - **Outline plan.** Nothing is cut against the fixture model, so the blank
   is shown and marked as such (A2).
-- **Stock refused for size, or a failed commit.** The plan already carries a
-  refusal or a failed-sweep blocker, so it is not runnable. To be verified
-  when wiring: that no path exists where a later setup's operations plan
-  against jaws placed from the blank and the plan is still ready.
+- **A setup with no enabled operation.** The same: nothing is planned
+  against its fixtures, so it stays on the blank and marked as such. Fixing
+  its entry stock would commit a sweep that nothing else needs (O2). The
+  operation cache test for a two-setup preview whose second side cuts
+  nothing holds this.
+- **A stock commit that fails** (the stock refused for size, an invalid
+  sweep). The toolpath that failed is refused and taken out of the program
+  (`lib.rs`, the `failed_sweeps` pass), so the job stock without its cut is
+  the stock the program leaves.
+- **A stock commit that reports contacts.** The toolpath stays, with
+  collision errors that block the plan. Later setups are then placed from a
+  stock that has had less removed than the program would remove, in a plan
+  that cannot be posted.
 
 ### What changes for the operator
 
@@ -212,15 +247,15 @@ clear the blank.
 The #45 thread owns which setups exist, their frames and origins, fixtures
 and their panel. This work owns the stock a setup starts from.
 
-1. Done, on main: `EntryStock` and `JobStock::entry` (enclosure only). Now
-   being revised to carry the faces as well.
-2. After #45 slices 1 and 2 land: the call at the setup boundary,
+1. Done: `EntryStock` with faces and enclosure, and `JobStock::entry`.
+2. Done, on top of #45 slices 1 and 2: the call at the setup boundary,
    `setup["incoming_stock"]` and its source written from it, the lazy
-   capture removed, the vise resolved again from the faces. Coupon tests on
-   a two-setup block.
-3. For the #45 thread to decide: the anchor of authored clamps and
-   keep-outs on a later setup, and what the Fixture panel says while the
-   vise is still placed from the blank.
+   capture removed, the vise resolved again from the faces, `stockSource`
+   in the snapshot. Coupon test on the two-setup flip block
+   (`a_second_side_is_held_on_the_stock_the_first_side_left`).
+3. Done: jaw faces from the gripped band (#179).
+4. Open: authored clamps and keep-outs on a later setup (#176, the #45
+   thread); tight default heights (#175).
 
 ## 7. Alternatives considered, and what is deferred
 
@@ -251,19 +286,17 @@ Verified by reading the code:
   (`operation_cache.rs`, `operation_inputs_key`), so resolved jaws and the
   side limit are part of every key. A changed first side that moves the
   jaws cannot reuse a second-side plan made for other jaws.
-  `incoming_stock` would join the key once it is written before planning;
-  no planner reads it, so it is to be left out of the key like
-  `work_offset_source`.
+  `incoming_stock` is part of the key too, which is right now that the
+  drilling planner reads it for the vise base.
 - The work origin does not depend on the setup's box.
 - Rotary and indexed setups derive their box from `setup["stock"]` in the
   geometry stage. They are clearance readers and keep the blank.
 
 Not verified:
 
-- F1 on a running job. The claim rests on `fixtures::resolve`,
-  `vise_support` and `Frame::new` at `fee83890`. The coupon test in S2 is
-  the check; it has to fail before step 2 and pass after.
+- F1 on a machine. The #45 thread confirmed the reading of the code, and
+  the coupon test shows both states: jaws on the blank's far face in an
+  outline plan, on the faced surface once paths are planned.
 - That `material_extents` is within the sampling error for a tilted cut.
   It is exact along each ray axis; the error is the bound for what lies
   between rays.
-- The unknown-stock paths in section 5.

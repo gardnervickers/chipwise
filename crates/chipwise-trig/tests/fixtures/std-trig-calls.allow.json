@@ -47,7 +47,7 @@
   "crates/chipwise-camcore/src/link/check.rs": 12,
   "crates/chipwise-camcore/src/link/clearance.rs": 3,
   "crates/chipwise-camcore/src/link/cycles.rs": 1,
-  "crates/chipwise-camcore/src/link/entry.rs": 7,
+  "crates/chipwise-camcore/src/link/entry.rs": 5,
   "crates/chipwise-camcore/src/link/finish_stock.rs": 1,
   "crates/chipwise-camcore/src/link/order.rs": 7,
   "crates/chipwise-camcore/src/pattern.rs": 1,

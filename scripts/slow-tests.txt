@@ -14,7 +14,6 @@ chipwise-cam default_sample_facing_leaves_a_cutting_skin_for_the_flat_finish  # 
 chipwise-cam-server mold_wavefront_graze_job_plans_and_replays_without_dangers  # 230 (NixOS box, release, 4 jobs)
 chipwise-cam manifold_bottom_facing_plans_after_the_top_contour  # 196
 chipwise-cam a_canceled_plan_stops_without_changing_the_next_one  # 135
-chipwise-gate barrel_stepovers_match_stock_on_planar_cylindrical_and_spherical_coupons  # 131, budget also enforced by timing.sh
 chipwise-cam job_workholding_defaults_to_visible_vise_and_explicit_modes_remove_its_limit  # 71
 # Added after timing the gate on the NixOS box (8 slots, RAYON_NUM_THREADS=2):
 chipwise-cam-server smoke_wb1_bracket_restores_enabled_floors_and_walls
