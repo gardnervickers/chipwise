@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 use crate::{Operation, finish_selection::flat_target_faces};
 
 use super::spec::params::{
-    BOUNDARY_CLEANUP, CUT_DIRECTION, CUT_OVER_HOLES, FEED, FLOOR_SKIN, LEAVE_FLOORS, LEAVE_WALLS,
-    LINKING, PASS_ANGLE, PATTERN, PLUNGE, Param, SPINDLE_RPM, STEPDOWN, STEPOVER,
+    BOUNDARY_CLEANUP, CUT_DIRECTION, CUT_OVER_HOLES, FEED, FLOOR_ENTRY, FLOOR_SKIN, LEAVE_FLOORS,
+    LEAVE_WALLS, LINKING, PASS_ANGLE, PATTERN, PLUNGE, Param, SPINDLE_RPM, STEPDOWN, STEPOVER,
 };
 use super::{
     NextPlanError, NextPlanInput, NextPlanner, OperationExecution, PlanChain, PlannedOperation,
@@ -178,6 +178,22 @@ impl NextPlanner for Planner {
             .decode(FLOOR_SKIN.get(calculated))
             .unwrap_or(nominal_skin);
         let links = pattern.link_options(max_depth, skin.min(max_depth));
+        // How the cutter reaches the floor is the pattern's choice until the
+        // linker offers the entries of #177. A choice that cannot be
+        // honoured yet refuses the toolpath; it is not ignored.
+        match parameter(op, &FLOOR_ENTRY).map(|value| FLOOR_ENTRY.decode(Some(value))) {
+            None | Some(Some("auto")) => {}
+            Some(Some("ramp" | "helix" | "vertical_arc")) => {
+                return Err(error(
+                    "This floor entry is not available yet. Leave the entry on automatic.".into(),
+                ));
+            }
+            Some(_) => {
+                return Err(error(
+                    "Choose automatic, ramp, helix or vertical arc for the floor entry.".into(),
+                ));
+            }
+        }
         let one_way = links.full_retract_between_pieces;
         let job = OpInput {
             op: OpId(op.id.clone()),

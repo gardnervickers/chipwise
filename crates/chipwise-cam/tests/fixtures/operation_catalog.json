@@ -214,6 +214,7 @@
       "linking",
       "boundary_cleanup",
       "cut_over_holes_mm",
+      "floor_entry",
       "cut_direction",
       "containment",
       "clearance_z_mm",
