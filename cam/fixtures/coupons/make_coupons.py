@@ -28,8 +28,12 @@ blind-hole-moved.step - blind-hole.step with its hole 6 mm along +X, for
                   re-importing a changed model.
 angled-hole.step - 40 x 30 x 12 plate with one long top edge cut off by a flat
                   face leaning 30 degrees (4 mm deep along its normal, 9.2 mm
-                  wide) and a 4 mm hole square to that face, through to the
+                  wide) and a 5 mm hole square to that face, through to the
                   underside: features for a setup tilted to the model.
+tilted-plate.step - drilled-plate.step's plate with a second 5 mm through hole
+                  9 mm along its width, turned 30 degrees about X through
+                  the middle of its underside: a part modelled off the model
+                  axes, whose box and blank are tilted to it.
 
 Add a coupon at the end of COUPONS when a test needs a feature these and the
 cube in ../step-units lack, and commit the STEP file it writes. The STEP
@@ -49,8 +53,9 @@ import sys
 import tempfile
 
 from OCC.Core.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
+from OCC.Core.BRepBuilderAPI import BRepBuilderAPI_Transform
 from OCC.Core.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder, BRepPrimAPI_MakeSphere
-from OCC.Core.gp import gp_Ax2, gp_Dir, gp_Pnt
+from OCC.Core.gp import gp_Ax1, gp_Ax2, gp_Dir, gp_Pnt, gp_Trsf
 from OCC.Core.IFSelect import IFSelect_RetDone
 from OCC.Core.Interface import Interface_Static
 from OCC.Core.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
@@ -164,8 +169,16 @@ def angled_hole():
     # The hole starts above the middle of the face and runs out of the underside.
     y, z = -11.0, (level - 11 * s) / c
     start = gp_Pnt(0, y - 2 * s, z + 2 * c)
-    drill = BRepPrimAPI_MakeCylinder(gp_Ax2(start, gp_Dir(0, s, -c)), 2, 20).Shape()
+    drill = BRepPrimAPI_MakeCylinder(gp_Ax2(start, gp_Dir(0, s, -c)), 2.5, 20).Shape()
     return cut(part, drill)
+
+
+def tilted_plate():
+    plate = cut(box(0, 0, 0, 40, 30, 10), cylinder(0, 0, -1, 2.5, 12), cylinder(0, 9, -1, 2.5, 12))
+    turn = gp_Trsf()
+    # Its top then faces 30 degrees from +Z toward -Y, as the angled face does.
+    turn.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(1, 0, 0)), math.radians(30))
+    return BRepBuilderAPI_Transform(plate, turn, True).Shape()
 
 
 def bodies():
@@ -181,7 +194,7 @@ COUPONS = {"pocket": pocket, "holes": holes, "dome": dome, "flip": flip, "profil
            "tall-block": tall_block, "drilled-plate": drilled_plate, "bores": bores,
            "blind-hole": blind_hole, "underside-pocket": underside_pocket,
            "slots": slots, "bodies": bodies, "blind-hole-moved": blind_hole_moved,
-           "angled-hole": angled_hole}
+           "angled-hole": angled_hole, "tilted-plate": tilted_plate}
 
 
 def write(shape, path, name):

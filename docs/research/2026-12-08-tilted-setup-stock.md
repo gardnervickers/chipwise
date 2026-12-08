@@ -76,7 +76,7 @@ Roughing is still refused (#202).
 ### A feature square to the tilted setup
 
 `cam/fixtures/coupons/angled-hole.step` is the same plate with its upper
-edge cut off by a flat face leaning 30 degrees, and a 4 mm hole square to
+edge cut off by a flat face leaning 30 degrees, and a 5 mm hole square to
 that face through to the underside. In the same tilted setup the planner
 suggests facing, roughing, a spot drill and the hole. Measured with the
 ignored test `explore_the_angled_hole_coupon`, after steps 1 and 2:
@@ -94,14 +94,53 @@ one level, so its facing is now refused with "rough the stock first", which
 is true, and roughing waits on #202. With an endmill the facing plans and
 leaves the face bare (`a_tilted_setup_takes_its_part_top_from_the_part_itself`).
 
-**F6. A through hole runs to the lowest corner of the box round the
-blank.** This is the "bottom over a spot" row of section 2, now measured.
-The hole leaves the blank 12.3 mm below the angled face along its own
-axis. Its depth is taken to `setup["stock"]["min"][2]`, the blank's lowest
-point along the setup's Z, 22.8 mm below the face. The suggested hole
-operation is refused: "The remaining stock needs more axial cutting reach
-than this tool provides". The same looseness applies to a hole off the
-centre line of round stock in a square setup. See section 4, step 6.
+**F6. Withdrawn: a through hole is not taken to the box's lowest corner
+here.** An earlier version of this note said the coupon's hole was planned
+22.8 mm deep, to the bottom of the box round the blank, and refused for
+that. That was read from `engine/holes.rs`, not measured, and it was wrong.
+The hole leaves the part through an inclined face, so it is recognized
+with an unknown bottom, not as through, and its depth is its own 12.8 mm.
+The first version of the coupon had a 4 mm hole, whose default tool is a
+3 mm endmill that cannot reach that deep: a true refusal, unrelated to the
+stock box. With a 5 mm hole a drill exists and the hole plans.
+
+### A part modelled off the model axes
+
+`cam/fixtures/coupons/tilted-plate.step` is a 40 x 30 x 10 plate with two
+5 mm through holes, turned 30 degrees about X in the model. The setup is
+tilted to the model to stand square on the plate. This is the case #199
+describes. Measured with the ignored test `explore_the_tilted_plate_coupon`,
+with the planner asked to record the stock before each operation
+(`Planner::set_stock_record`), so "clear of stock" is judged against the
+stock the operation was really planned on, for a generous tool envelope
+(10 mm across, 12 mm of flute):
+
+| Operation | Result |
+| --- | --- |
+| The setup's stock box | 42 x 41.4 x 38.7 mm for a 10 mm plate: the box round the box round the plate |
+| Facing, with an endmill | Planned. 3032 mm of cutting, 35 mm (1%) clear of stock. It takes 14.4 mm off the top, which is roughing's work |
+| Roughing | Refused (#202) |
+| Spot drill, drill two through holes | Planned. Each hole is drilled 13.0 mm from just above the plate: through the 10 mm plate and a drill point more. The stock box plays no part |
+| Outside profile | Planned. 1964 mm of cutting, 1090 mm (55%) clear of the stock it was planned on |
+
+**F7. Drilling is not affected by the box round the blank.** For a drill
+the stock's bottom is only a limit on how far the point may go past the
+hole, not a target. I had built a closed-form bound on where a hole leaves
+the blank and marked hole groups with it; on this coupon it changed no
+depth, so it was dropped before it was committed.
+
+**F8. The outside profile is where a tilted setup cuts air.** By height
+above the plate's underside: it starts at the top of the box round the
+blank, 15 mm above the faced plate, and ramps down through air with one
+full loop on the way (about 430 mm, all clear of stock). Of its loops at
+the plate's own levels, 236 of 594 mm and 383 of 841 mm are clear of stock:
+the blank, tilted to the plate, does not stand beside the whole outline at
+any one height. Two readers cause this, both in the contour strategy
+(`chipwise-ops-prismatic/src/contour`, `chipwise-cam/src/engine/contour.rs`)
+and neither in the stock layer: its top is the top of the box round the
+blank, and it plans from one projection of everything above its floor, not
+from the stock's section at each level. The stock already answers what it
+would need, level by level (`section_above_in`).
 
 ## 2. What the box round the blank is, and who reads what
 
@@ -118,7 +157,7 @@ they take from it (product code only):
 | Takes | Readers | Loose in a tilted setup? |
 | --- | --- | --- |
 | Top Z only | heights (`spec/heights.rs`, `job.rs`), roughing `top_z` (`operation_targets/roughing.rs`, `engine/indexed.rs`), slot top, holes clearance, trace, wall safe distance, slot planner | Exact overall. Loose over a spot: a level started at the overall top where only an edge stands that high. |
-| Bottom Z only | through depths (`holes.rs`, `job.rs`, `roughing/bores.rs`), `full_depth_z` | Exact overall. Loose over a spot: a through hole runs to the lowest corner, not to where its own axis leaves the blank. |
+| Bottom Z only | through depths (`holes.rs`, `job.rs`, `roughing/bores.rs`), `full_depth_z` | Exact overall. Loose over a spot for a milled through hole, whose depth is extended to it. For a drill it is only a limit on the point's travel (F7). |
 | Outline (X and Y) | facing entry distance and keep-outs (`facing.rs`), open sides of a roughing region (`roughing.rs`), picked area clip (`area_chains.rs`), `engine/heights.rs` | Loose: the rectangle, not the silhouette. |
 | The whole box | table fit (`environment.rs`), fixture resolution (`fixtures.rs`), index frames (`engine/indexed.rs`) | A container; loose. |
 | The faces, for contact | vise jaws, base and parallels, through `incoming_stock` and `gripped_stock` (#119, #179) | Not a matter of loose or tight. See C3. |
@@ -189,22 +228,14 @@ frame (#195). "Container" means no material lies outside it.
    designed further here: there is no measurement yet that says which
    reader needs it.
 
-6. **Through depth from the blank along the hole's own axis (F6).** Not
-   built; proposed. The far end of a hole is where its axis leaves the
-   blank, plus the breakthrough. The blank is convex (a box or a round
-   bar), so the distance from a point to where a line leaves it is a
-   concave function of the point, and for a hole of radius r about a centre
-   c it is at most the distance at c plus r times the tangent of the angle
-   between the axis and the face it leaves through. That is closed form on
-   `StockBlank`, exact for a box, and a container for whatever stock is
-   left, because cut stock lies inside the blank. It replaces
-   `setup["stock"]["min"][2]` in `engine/holes.rs`, `job.rs` and
-   `operation_targets/roughing/bores.rs`, taking the deepest of a group's
-   holes where a group shares one depth. For a box blank square to the
-   setup it is the same number as today. For round stock in a square setup
-   it is shallower than today wherever a hole is off the bar's centre line,
-   which moves those depths. Those files are not the stock layer's, so this
-   waits for the coordinator's word.
+6. **The outside profile in a tilted setup (F8).** Not the stock
+   layer's. It needs the contour strategy to take its top from the stock
+   that is there and to follow the stock's section at each level, both of
+   which the stock view already answers. For its owner, with the numbers
+   above.
+
+A closed-form bound on where a through hole leaves the blank was proposed
+here and built. It was withdrawn with F6 and F7: nothing measured needs it.
 
 The issue's own proposal, carrying the blank as an oriented box in the
 plan, is not in this order. The planners that matter already read the real
@@ -281,9 +312,11 @@ conservative form.
   (the test radius is 3 mm, the tool's is 4).
 - Whether any reader of `part_bounds` gouged because of F1 before this fix.
   On this coupon the facing was refused by the shoulder rule first.
-- Slot, trace and contour operations in a tilted setup: none is suggested
-  on either coupon, and none was added by hand for this note.
-- Linking against cut stock in a tilted setup. On both coupons the facing
-  is the first operation, which reads the exact blank. No tilted operation
-  has yet been linked against dexel stock, so whether tilted links lift
-  needlessly there is unmeasured.
+- Slot and trace operations in a tilted setup: none is suggested on any
+  of the three coupons, and none was added by hand for this note.
+- Whether tilted links against cut stock lift needlessly. The tilted
+  plate's spot drill, drilling and outside profile are all linked against
+  cut (dexel) stock and all plan, so such links are not refused. Their
+  lift heights were not compared with a square setup's.
+- The air figures are lower bounds for a tool of at most 10 mm: a point of
+  the path counts as clear only if no stock is within that envelope.
