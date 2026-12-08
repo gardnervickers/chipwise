@@ -435,6 +435,207 @@ mod tests {
         );
     }
 
+    /// Stock 2..-30 around a part 0..-25, upright or flipped about X so the
+    /// tool axis is model -Z and the chart origin is on the model's underside.
+    fn setup(flipped: bool) -> (Value, OperationFrame) {
+        use chipwise_geom::Rigid;
+        let upright = json!({
+            "origin_model": [0.0, 0.0, 0.0],
+            "rotation": [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            "stock": {"min": [-50.0, -50.0, -30.0], "max": [50.0, 50.0, 2.0]},
+            "part_bounds": {"min": [-45.0, -45.0, -25.0], "max": [45.0, 45.0, 0.0]},
+        });
+        if !flipped {
+            let frame = Rigid::from_axes(Point3::ZERO, Unit3::X, Unit3::Y, 1e-9).unwrap();
+            return (
+                upright,
+                OperationFrame {
+                    frame,
+                    axis: Unit3::Z,
+                },
+            );
+        }
+        let down = |axis: Point3| Unit3::new(-axis).unwrap();
+        let frame = Rigid::from_axes(Point3::Z * -25.0, Unit3::X, down(Point3::Y), 1e-9).unwrap();
+        (
+            json!({
+                "origin_model": [0.0, 0.0, -25.0],
+                "rotation": [[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]],
+                "stock": {"min": [-50.0, -50.0, -27.0], "max": [50.0, 50.0, 5.0]},
+                "part_bounds": upright["part_bounds"],
+            }),
+            OperationFrame {
+                frame,
+                axis: down(Point3::Z),
+            },
+        )
+    }
+
+    fn milling(flipped: bool, heights: Value) -> MillingHeights {
+        let (setup, frame) = setup(flipped);
+        let overrides = json!({ "heights": heights });
+        let resolved = super::super::spec::heights::resolve_for(
+            crate::engine::spec::targets::ROUGHING,
+            overrides.as_object().unwrap(),
+            &setup,
+        )
+        .unwrap()
+        .unwrap();
+        MillingHeights::new(resolved, frame)
+    }
+
+    fn line(from: Point3, to: Point3, kind: MoveKind) -> Move {
+        Move {
+            curve: Curve3::Line { from, to },
+            kind,
+            feed: if kind == MoveKind::Rapid {
+                Feed::Rapid
+            } else {
+                Feed::PerMinute(300.)
+            },
+            tag: Default::default(),
+        }
+    }
+
+    fn path(axis: Unit3, moves: Vec<Move>) -> Toolpath {
+        use chipwise_toolpath::{OpId, ToolId};
+        Toolpath {
+            op: OpId("rough".into()),
+            tool: ToolId("mill".into()),
+            tolerance: Default::default(),
+            spans: vec![Span::ConstantAxis { axis, moves }],
+        }
+    }
+
+    /// The retract height is a plane across each setup's own tool axis, so
+    /// after a flip it lies on the other side of the part in model Z.
+    #[test]
+    fn retract_height_is_the_transfer_plane_along_the_setups_own_axis() {
+        let heights = json!({"retract": {"from": "stockTop", "offset": 4}, "retraction": "full"});
+        for (flipped, plane) in [(false, Point3::Z * 6.0), (true, Point3::Z * -34.0)] {
+            let mut options = LinkOptions::default();
+            assert!(!options.full_retract_between_pieces);
+            milling(flipped, heights.clone())
+                .link(&mut options)
+                .unwrap();
+            let at = options.minimum_transfer_plane_point.unwrap();
+            assert!((at - plane).length() < 1e-9, "flipped {flipped}: {at:?}");
+            assert!(options.full_retract_between_pieces);
+        }
+        // Without full retraction the linker keeps its own choice of transfers.
+        let mut options = LinkOptions::default();
+        milling(false, json!({"retract": {"from": "stockTop", "offset": 4}}))
+            .link(&mut options)
+            .unwrap();
+        assert!(!options.full_retract_between_pieces);
+        // A strategy with its own clearance surface cannot take one.
+        let mut own = LinkOptions {
+            clearance: ClearanceChoice::Explicit(Clearance::Plane {
+                point: Point3::Z * 30.0,
+                normal: Unit3::Z,
+            }),
+            ..LinkOptions::default()
+        };
+        let refused = milling(false, heights).link(&mut own).unwrap_err();
+        assert!(refused.contains("cannot use a retract height"), "{refused}");
+    }
+
+    /// Below the feed height the tool only feeds down and only rapids up.
+    #[test]
+    fn rapid_descent_below_the_feed_height_is_fed_at_the_plunge_rate() {
+        // Feed height 2 mm above the stock top, in each setup's own chart.
+        let heights = json!({"feed": {"from": "stockTop", "offset": 2}});
+        for (flipped, feed_z) in [(false, 4.0), (true, 7.0)] {
+            let milling = milling(flipped, heights.clone());
+            let frame = milling.frame.unwrap();
+            let at = |x: f64, level: f64| {
+                frame
+                    .frame
+                    .apply_point(PointIn::new(Point3::new(x, 0.0, level)))
+                    .into_inner()
+            };
+            let mut path = path(
+                frame.axis,
+                vec![
+                    line(at(0., 20.), at(0., -3.), MoveKind::Rapid),
+                    line(at(0., -3.), at(5., -3.), MoveKind::Cut),
+                    line(at(5., -3.), at(5., 20.), MoveKind::Rapid),
+                    line(at(5., 20.), at(9., 20.), MoveKind::Rapid),
+                    line(at(9., 20.), at(9., feed_z), MoveKind::Rapid),
+                    line(at(9., feed_z), at(9., -1.), MoveKind::Rapid),
+                ],
+            );
+            milling.feed(&mut path, 120., &mut []);
+            let Span::ConstantAxis { moves, .. } = &path.spans[0] else {
+                unreachable!()
+            };
+            let seen: Vec<_> = moves
+                .iter()
+                .map(|mv| {
+                    let level = |p: Point3| (milling.level(p) * 1e9).round() / 1e9;
+                    (mv.kind, level(mv.curve.start()), level(mv.curve.end()))
+                })
+                .collect();
+            assert_eq!(
+                seen,
+                [
+                    (MoveKind::Rapid, 20., feed_z),
+                    (MoveKind::Link, feed_z, -3.),
+                    (MoveKind::Cut, -3., -3.),
+                    (MoveKind::Rapid, -3., 20.),
+                    (MoveKind::Rapid, 20., 20.),
+                    (MoveKind::Rapid, 20., feed_z),
+                    (MoveKind::Link, feed_z, -1.),
+                ],
+                "flipped {flipped}"
+            );
+            for mv in moves.iter().filter(|mv| mv.kind == MoveKind::Link) {
+                assert_eq!(mv.feed, Feed::PerMinute(120.));
+                assert!(!mv.tag.rapid_clearance_certified);
+            }
+        }
+    }
+
+    /// The readout measures what the path used along the setup's own axis
+    /// and names the chart those levels are in.
+    #[test]
+    fn a_flipped_setups_report_is_in_its_own_chart() {
+        let (setup, frame) = setup(true);
+        let at = |x: f64, level: f64| {
+            frame
+                .frame
+                .apply_point(PointIn::new(Point3::new(x, 0.0, level)))
+                .into_inner()
+        };
+        // Model Z runs the other way: level 9 above the flipped part is Z-34.
+        assert!((at(0., 9.) - Point3::Z * -34.0).length() < 1e-9);
+        let path = path(
+            frame.axis,
+            vec![
+                line(at(0., 9.), at(4., 9.), MoveKind::Rapid),
+                line(at(4., 9.), at(4., 1.), MoveKind::Rapid),
+                line(at(4., 1.), at(4., -4.), MoveKind::Plunge),
+                line(at(4., -4.), at(8., -4.), MoveKind::Cut),
+                line(at(8., -4.), at(8., 25.), MoveKind::Retract),
+            ],
+        );
+        let report = report(crate::engine::spec::targets::ROUGHING, &setup, &path).unwrap();
+        let used = |height: &str| report["used"][height]["z"].as_f64();
+        assert_eq!(used("clearance"), Some(25.));
+        assert_eq!(used("retract"), Some(9.));
+        assert_eq!(used("feed"), Some(1.));
+        assert_eq!(used("top"), Some(-4.));
+        assert_eq!(used("bottom"), Some(-4.));
+        assert_eq!(
+            report["levels"],
+            json!({"stockTop": 5.0, "stockBottom": -27.0, "modelTop": 0.0, "modelBottom": -25.0})
+        );
+        assert_eq!(report["chart"]["originModel"], setup["origin_model"]);
+        assert_eq!(report["chart"]["rotation"], setup["rotation"]);
+        assert_eq!(report["chart"]["min"], json!([-50.0, -50.0]));
+        assert_eq!(report["chart"]["max"], json!([50.0, 50.0]));
+    }
+
     #[test]
     fn used_levels_come_from_the_motion() {
         let mut used = Used::default();
