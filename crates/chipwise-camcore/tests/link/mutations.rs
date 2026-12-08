@@ -376,6 +376,42 @@ fn a_piece_that_starts_where_the_last_one_ended_needs_no_link() {
 }
 
 #[test]
+fn a_local_transfer_that_may_rapid_is_lifted_to_the_rapid_margin() {
+    // The lift over the web clears the stock by the link margin alone. A
+    // strategy that lets proved transfers rapid gets the lift raised to the
+    // rapid margin, so the transfer is a rapid and not a fed move.
+    let coupon = web(0.85, 0.20);
+    let stock = coupon.stock();
+    let scene = coupon.scene();
+    let transfer = |options: LinkOptions| {
+        let (path, report) = coupon.plan(&stock, options, None);
+        assert_eq!(report.pieces[1].incoming, LinkKind::MinimumLift);
+        audit::audit(&path, &scene, &coupon.assembly, &stock).unwrap();
+        path.spans
+            .iter()
+            .filter_map(|span| match span {
+                chipwise_toolpath::Span::ConstantAxis { moves, .. } => Some(moves),
+                _ => None,
+            })
+            .flatten()
+            .find(|motion| {
+                let d = motion.curve.end() - motion.curve.start();
+                d.z.abs() < 1e-9 && (d.x.abs() - 2.0).abs() < 1e-9
+            })
+            .map(|motion| (motion.kind, motion.curve.start().z))
+            .expect("a transfer across the web")
+    };
+    let (fed, low) = transfer(web_options());
+    assert_eq!(fed, MoveKind::Link);
+    let (rapid, high) = transfer(LinkOptions {
+        rapid_air_links: true,
+        ..web_options()
+    });
+    assert_eq!(rapid, MoveKind::Rapid);
+    assert!(high >= low, "lift {low} -> {high} mm");
+}
+
+#[test]
 fn a_cutting_step_feeds_straight_to_the_next_row_only_when_asked() {
     // Two rows on either side of a web. Without a cutting step the tool
     // lifts over the web. With one it feeds across, cutting through it.

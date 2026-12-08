@@ -936,6 +936,13 @@ impl State {
         let to = access.start;
         let margin =
             checks.options.stock_margin + checks.options.min_lift_stock_gap + 4.0 * CURVE_EPS;
+        // A transfer that may be a rapid is lifted far enough for the rapid
+        // margin, so it is not held at feed for want of a fraction of a mm.
+        let margin = if checks.options.rapid_air_links {
+            margin.max(checks.rapid_margin() + 4.0 * CURVE_EPS)
+        } else {
+            margin
+        };
         let height = checks.options.min_lift_height;
         let axis = from.axis.get();
         // A common local height covers both endpoints and the linear
