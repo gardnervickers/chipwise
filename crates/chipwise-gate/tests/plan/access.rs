@@ -232,8 +232,28 @@ fn compare_to_point_queries(
     })
 }
 
+/// Two points for the suite: a pocket floor, with clear and blocked cells,
+/// and the blade's root, blocked by a freeform surface.
 #[test]
+fn access_maps_agree_with_dense_queries_on_the_pocket_and_the_blade_root() {
+    check_access_maps(&["pocket", "blade-root"]);
+}
+
+#[test]
+#[ignore = "release oracle: the pocket, the blade's root and its fully clear tip, and two points on the whole mold"]
 fn access_maps_agree_with_dense_queries_on_pocket_blade_and_mold() {
+    check_access_maps(&[
+        "pocket",
+        "blade-root",
+        "blade-tip",
+        "mold-flank",
+        "mold-lip",
+    ]);
+}
+
+/// Build the access map at the named points and compare its cells with dense
+/// point queries and with the pinned counts.
+fn check_access_maps(names: &[&str]) {
     let baseline: Value = serde_json::from_str(BASELINE).unwrap();
     let pocket = coupon_case("coupon/pocket-box/flat6");
     let blade = coupon_case(chipwise_camcheck::coupon::blade::BLADE_CASE_ID);
@@ -286,7 +306,10 @@ fn access_maps_agree_with_dense_queries_on_pocket_blade_and_mold() {
         ),
         ("mold-flank", &mold, 36),
         ("mold-lip", &mold, mold_lip),
-    ] {
+    ]
+    .into_iter()
+    .filter(|(name, ..)| names.contains(name))
+    {
         let scene = scene_for(case);
         let assembly = case.tools[0].assembly().unwrap();
         let [a, b, c] = case.part.triangle(triangle).unwrap();
@@ -300,7 +323,10 @@ fn access_maps_agree_with_dense_queries_on_pocket_blade_and_mold() {
         let maps = accessibility_map(&scene, &assembly, &points, &options).unwrap();
         let map_seconds = start.elapsed().as_secs_f64();
         let counts = compare_to_point_queries(&scene, &assembly, &maps[0], options);
-        println!("{name}: {counts:?}, map {map_seconds:.6} s");
+        println!(
+            "{name}: {counts:?}, map {map_seconds:.6} s, with queries {:.6} s",
+            start.elapsed().as_secs_f64()
+        );
         assert!(counts["brute_force_certified"].as_u64().unwrap() > 0);
         if matches!(name, "blade-root" | "mold-flank") {
             assert!(counts["verified_blocked_witnesses"].as_u64().unwrap() > 0);
