@@ -1425,7 +1425,10 @@ fn waterline_hint_free_dome_lead_lean_keeps_continuous_sparse_guides() {
     let bvh = Bvh::new(&case.part);
     let chart = chart(DQuat::IDENTITY, 2.0);
     let mut pattern = waterline(&bvh, 0.25);
-    pattern.max_scallop = Some(0.041);
+    // The loosest scallop that still refines to loops at the apex and keeps
+    // them whole: at 0.10 mm four loops split at an axis corner. Each loop
+    // costs about half a second to resolve, so a finer one only adds time.
+    pattern.max_scallop = Some(0.08);
     let (_, lead_lean, policy) = compare_dome_lead_lean(&case, &chart, &pattern, 0.68);
     assert!(
         lead_lean
@@ -1433,6 +1436,24 @@ fn waterline_hint_free_dome_lead_lean_keeps_continuous_sparse_guides() {
             .iter()
             .all(|pass| pass.split_after != Some(SplitReason::AxisCorner)),
         "waterline loops should follow LeadLean without axis-corner splits"
+    );
+    // The tight loops at the apex are the hard ones for a continuous guide.
+    let apex_loops = lead_lean
+        .passes
+        .iter()
+        .filter(|pass| {
+            let radii: Vec<_> = pass
+                .samples
+                .iter()
+                .filter(|sample| sample.kind == MoveKind::Cut)
+                .map(|sample| (sample.tip.x * sample.tip.x + sample.tip.y * sample.tip.y).sqrt())
+                .collect();
+            !radii.is_empty() && radii.iter().sum::<f64>() / (radii.len() as f64) < 0.5
+        })
+        .count();
+    assert!(
+        apex_loops >= 3,
+        "{apex_loops} loops within 0.5 mm of the apex"
     );
     let cuts = || {
         lead_lean
