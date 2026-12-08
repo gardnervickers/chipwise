@@ -21,7 +21,7 @@ mod classic;
 mod guided;
 mod pocket;
 
-pub(crate) use arrival_gap::{missed_arrival_gaps, takes_skipped_load};
+pub(crate) use arrival_gap::{missed_arrival_gaps, takes_skipped_load, uncut_gaps};
 use pocket::Gap;
 const GRID: f64 = 100_000.0;
 const SAG: f64 = 0.008;
