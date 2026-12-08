@@ -659,8 +659,8 @@ mod tests {
 
     /// From #138: the replay checks the posted motion against the finished
     /// part with the exact contact sweep, so a gouge does not depend on the
-    /// stock's ray spacing. The Bracket's own program has none; a plunge
-    /// 0.5 mm into its top face is one.
+    /// stock's ray spacing. The cube's own program has none; a plunge 0.5 mm
+    /// into its top face is one.
     #[test]
     fn the_replay_finds_a_gouge_without_the_stock_grid() {
         use chipwise_cam::{Planner, analyse_step};
@@ -668,9 +668,9 @@ mod tests {
 
         use crate::{draft::Draft, program::LoweredSetup};
 
-        let bracket = include_bytes!("../../../cam/samples/bracket.step");
-        let part = analyse_step(bracket).unwrap();
-        let draft = Draft::new("bracket.step", "");
+        let cube = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
+        let part = analyse_step(cube).unwrap();
+        let draft = Draft::new("cube.step", "");
         let planned = Planner::default()
             .plan_preview(&part, draft.prepare(&part).unwrap())
             .unwrap();
