@@ -348,6 +348,9 @@ impl NextPlanner for Planner {
             clearance: clearance_choice,
             ordering: OrderingMode::AsGiven,
             allow_rapids_inside_stock_bound: true,
+            // A milled hole pattern moves between its holes inside one
+            // pass. Those moves are rapids where they are proved clear.
+            rapid_air_links: true,
             cycle_transfer_floor_point,
             ..Default::default()
         };
