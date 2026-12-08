@@ -143,6 +143,23 @@ starts at the highest stock standing above its floor, read from the stock
 view's height field. On this coupon: 1765 mm of cutting, 548 mm (31%)
 clear; the loop and the ramp in air are gone.
 
+**That change broke the default bracket job, and was narrowed.** As first
+landed it also moved the profile's ramp starts to half a millimetre above
+the stock's top. That is inside the blank's box, where the linker has to
+prove its way in, and on the bracket it could not: the outside profile was
+switched off with "No admissible entry". The slow tier caught it; no
+targeted test did, and none of the coupons' default jobs shows it. Now only
+the cutting levels start at the stock's top. Ramps start above the top the
+profile was given, as before. On this coupon that puts back two ramps
+through the air above the plate (about 216 mm at ramp feed, some twelve
+seconds worked out from length and feed); the full loop in the air stays
+gone. Why the bracket has no entry at the lower start is not understood,
+and is the next question if the ramps are to start low again. The coupon
+test `levels_start_at_the_stock_and_entries_above_the_blank` holds both
+halves.
+
+The by-pass figures below are from before that narrowing.
+
 What is still clear of stock, by pass (the exploration test prints it):
 
 - The two finishing loops and the innermost roughing ring at each level

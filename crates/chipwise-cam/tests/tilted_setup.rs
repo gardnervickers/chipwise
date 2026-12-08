@@ -334,9 +334,7 @@ fn a_profile_starts_at_the_stock_that_is_there() {
         let Span::ConstantAxis { moves, .. } = span else {
             continue;
         };
-        let level_cuts = moves
-            .iter()
-            .filter(|motion| motion.kind == chipwise_toolpath::MoveKind::Cut);
+        let level_cuts = moves.iter().filter(|motion| motion.kind == MoveKind::Cut);
         for motion in level_cuts {
             let length = motion.curve.length();
             let steps = (length / 0.5).ceil().max(1.0) as usize;
@@ -359,18 +357,20 @@ fn a_profile_starts_at_the_stock_that_is_there() {
         "{below:.1} mm of cutting at the plate's levels"
     );
     // No stock stands above the plate after facing, so the tool comes down
-    // to it at rapid: the slow feed of a plunge starts just above the plate
-    // at the highest. One plunge used to be fed from the top of the box
-    // round the turned blank, 24 mm at 208 mm/min.
+    // to it at rapid: no long slow plunge is fed from above the plate. One
+    // used to be fed from the top of the box round the turned blank, 24 mm
+    // at 208 mm/min. A ramp still starts above that box, and the short feed
+    // onto its start, under a millimetre, is all that is left up there.
     for span in &path.spans {
         let Span::ConstantAxis { moves, .. } = span else {
             continue;
         };
         for plunge in moves.iter().filter(|m| m.kind == MoveKind::Plunge) {
             let from = plunge.curve.start().dot(up);
+            let length = plunge.curve.length();
             assert!(
-                from < plate_top + 2.0,
-                "a plunge is fed from {from:.1} mm, above the plate"
+                from < plate_top + 2.0 || length < 2.0,
+                "a plunge of {length:.1} mm is fed from {from:.1} mm, above the plate"
             );
         }
     }
