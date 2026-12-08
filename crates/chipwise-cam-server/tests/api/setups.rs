@@ -1,5 +1,7 @@
 use crate::common::*;
 
+const FLIP: &[u8] = include_bytes!("../../../../cam/fixtures/coupons/flip.step");
+
 /// The Bracket and Mold examples open with their second side set up (both
 /// through the same sample setup). Each side posts in its own work offset,
 /// and the second side's replay starts from the stock the first left (#45).
@@ -490,27 +492,30 @@ fn readiness(plan: &Value) -> (Value, usize, Vec<Value>) {
     (plan["readiness"]["state"].clone(), blockers.len(), kinds)
 }
 
-/// The automatic flip takes its own origin and work offset; it stays held in
-/// the vise, so a fixture choice for it is refused.
+/// The flip coupon (a pocket on each side) opens with two setups. The second
+/// takes its own origin and work offset without moving the first, and its
+/// fixture is its own to choose.
 #[tokio::test]
 async fn the_second_side_takes_its_own_origin_and_offset() {
-    let job = Job::sample("bracket").await;
+    let job = Job::upload_step("flip.step", FLIP).await;
     let initial = job.plan(1).await;
     let second = &initial["setups"][1];
-    assert_eq!(second["id"], "bottom");
+    let id = second["id"].as_str().unwrap();
     let origin = json!({"x":"center","y":"min","z":"bottom","ref":"part"});
-    let planned = setup_settings(&job, "bottom", json!({"origin": origin, "wcs":"G57"}), 1).await;
+    let planned = setup_settings(&job, id, json!({"origin": origin, "wcs":"G57"}), 1).await;
     let moved = &planned["setups"][1];
     assert_eq!(moved["wcs"], "G57");
     assert_eq!(
         moved["origin"],
         json!({"reference":"part","x":"center","y":"min","z":"bottom"})
     );
-    assert_ne!(moved["frame"]["originModel"], second["frame"]["originModel"]);
+    assert_ne!(
+        moved["frame"]["originModel"],
+        second["frame"]["originModel"]
+    );
     assert_eq!(moved["frame"]["rotation"], second["frame"]["rotation"]);
     assert_eq!(moved["setupSettings"]["wcs"], "G57");
     assert_eq!(planned["setups"][0]["frame"], initial["setups"][0]["frame"]);
-    // The operator's second side takes its own fixture, too.
     assert!(
         moved["settable"]
             .as_array()
@@ -525,11 +530,12 @@ async fn the_second_side_takes_its_own_origin_and_offset() {
 /// leaves the second side in place.
 #[tokio::test]
 async fn centered_origin_keeps_the_second_side_and_names_an_overlapping_fixture() {
-    let job = Job::sample("bracket").await;
+    let job = Job::upload_step("flip.step", FLIP).await;
     let initial = job.plan(1).await;
+    let top = initial["setups"][0]["id"].clone();
     let centered = setup_settings(
         &job,
-        "top",
+        top.as_str().unwrap(),
         json!({"origin":{"x":"center","y":"center","z":"stockTop","ref":"stock"},"wcs":"G56"}),
         1,
     )
@@ -537,13 +543,10 @@ async fn centered_origin_keeps_the_second_side_and_names_an_overlapping_fixture(
     assert_eq!(centered["setups"].as_array().unwrap().len(), 2);
     assert_eq!(readiness(&centered), readiness(&initial));
 
-    let clamp = |setup: Value| {
-        json!({"items":[{"id":"k1","kind":"box","center":[-15,42],"size":[20,30],
-            "zMin":-27,"zMax":10,"appliesTo":"all","setup":setup}]})
-    };
-    let scoped = job
-        .edit("PUT", "/fixtures", clamp(json!("top")), rev(&centered))
-        .await;
+    // The coupon's stock is 44 x 34 x 14 mm, so this box sits inside it.
+    let clamp = json!({"items":[{"id":"k1","kind":"box","center":[-15,0],"size":[10,10],
+        "zMin":-14,"zMax":10,"appliesTo":"all","setup":top}]});
+    let scoped = job.edit("PUT", "/fixtures", clamp, rev(&centered)).await;
     let scoped = job.plan(rev(&scoped)).await;
     assert_eq!(
         scoped["setups"].as_array().unwrap().len(),
@@ -552,10 +555,12 @@ async fn centered_origin_keeps_the_second_side_and_names_an_overlapping_fixture(
         scoped["readiness"]
     );
     let blockers = scoped["readiness"]["blockers"].as_array().unwrap();
+    let named = format!(
+        "Fixture k1 overlaps the stock in setup {}.",
+        top.as_str().unwrap()
+    );
     assert!(
-        blockers
-            .iter()
-            .any(|blocker| blocker["text"] == "Fixture k1 overlaps the stock in setup top."),
+        blockers.iter().any(|blocker| blocker["text"] == named),
         "{blockers:?}"
     );
 }
