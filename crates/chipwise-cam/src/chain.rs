@@ -29,7 +29,7 @@ use chipwise_kinematics::{
     lower::{LowerControl, lower_with_control},
 };
 use chipwise_post::{WorkOffset, tcp};
-use chipwise_stockview::{DexelStock, StockView};
+use chipwise_stockview::{AnalyticStock, DexelStock, StockBlank, StockView};
 use chipwise_toolpath::{MoveKind, Span, Toolpath};
 
 use crate::engine::{NextPlanError, OperationExecution, PlannedOperation};
@@ -64,16 +64,23 @@ pub(crate) fn clearance_scene_with_backend<'scene>(
 }
 
 /// What the machine's own bodies must stay clear of in a setup: the part,
-/// the fixtures and the original blank, all at zero clearance.
+/// the fixtures and the original blank, all at zero clearance. The blank
+/// encloses all later stock. A round blank's boundary is tessellated inside
+/// the true cylinder, so it is grown by that error to still enclose it
+/// (#154), as the posted-program harness does.
 pub fn machine_scene<'scene>(
     part: &'scene TriMesh,
     fixtures: &[FixtureMesh<'scene>],
-    stock: &'scene dyn StockView,
+    stock: &'scene AnalyticStock,
 ) -> Result<ClearanceScene<'scene>, String> {
     let mut scene = clearance_scene(part, fixtures, 0.0).map_err(|error| error.to_string())?;
     let blank = stock.distance_source().map_err(|error| error.to_string())?;
+    let margin = match stock.blank() {
+        StockBlank::Box(_) => 0.0,
+        StockBlank::Cylinder { .. } => stock.tolerance(),
+    };
     scene
-        .add_source("original blank", ObstacleKind::Stock, blank, 0.0, 0.0)
+        .add_source("original blank", ObstacleKind::Stock, blank, margin, 0.0)
         .map_err(|error| error.to_string())?;
     Ok(scene)
 }
@@ -919,5 +926,43 @@ fn pick<T>(items: &mut Vec<T>, keep: &[usize], n: usize) {
             index += 1;
             kept
         });
+    }
+}
+
+#[cfg(test)]
+mod machine_scene_tests {
+    use chipwise_geom::{Aabb3, Point3};
+    use chipwise_stockview::{AnalyticStock, StockBlank};
+
+    use super::machine_scene;
+
+    /// From #154: the machine bodies clear the original blank. A round
+    /// blank's tessellated boundary sits inside the true cylinder, so it is
+    /// held at its tessellation error; a box is exact.
+    #[test]
+    fn a_round_blank_is_grown_by_its_tessellation_error() {
+        let part =
+            crate::engine::environment::box_mesh(Point3::new(0., 0., 0.), Point3::new(1., 1., 1.))
+                .unwrap();
+        let clearance = |blank: StockBlank| {
+            let stock = AnalyticStock::new(blank, 0.05).unwrap();
+            let scene = machine_scene(&part, &[], &stock).unwrap();
+            scene
+                .obstacles()
+                .find(|obstacle| obstacle.name == "original blank")
+                .unwrap()
+                .required_clearance
+        };
+        let boxed = clearance(StockBlank::Box(Aabb3 {
+            min: Point3::new(-1., -1., -1.),
+            max: Point3::new(2., 2., 2.),
+        }));
+        let round = clearance(StockBlank::Cylinder {
+            start: Point3::new(-1., 0.5, 0.5),
+            end: Point3::new(2., 0.5, 0.5),
+            radius: 2.,
+        });
+        assert_eq!(boxed, 0.0);
+        assert!((round - 0.05).abs() < 1e-12, "{round}");
     }
 }
