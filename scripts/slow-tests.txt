@@ -26,7 +26,6 @@ chipwise-cam-server smoke_wb1_bracket_restores_enabled_floors_and_walls
 chipwise-cam-server smoke_wb1_manifold_restores_enabled_floors_and_walls
 chipwise-cam default_bracket_job_chamfers_after_the_outside_profile  # 113
 chipwise-cam-server bracket_flip_preference_can_be_disabled_and_reenabled  # 105
-chipwise-cam-server slot_strategy_reports_corners_and_accepts_allowance_edits  # 99
 chipwise-cam slot_strategy_plans_default_step_slots_on_default_stock  # 82
 chipwise-cam flip_contour_tabs_bridge_the_carried_web # 327
 chipwise-cam-server default_mold # 318
