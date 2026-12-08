@@ -63,12 +63,15 @@ impl CoarseStock {
 /// the stock present when its first toolpath runs. Retract heights, the
 /// table fit and the vise are measured from it, so it must never be smaller
 /// than the stock. See `docs/research/2026-12-08-setup-entry-stock.md`.
+// Read at the setup boundary once #45 slice 1 is on main (#119).
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct EntryStock {
     pub(crate) bounds: Bounds,
     pub(crate) source: EntrySource,
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum EntrySource {
@@ -283,6 +286,7 @@ impl JobStock {
     ///
     /// Without committed stock this is the blank, which always encloses.
     /// `None` when the document has no frame.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn entry(&self, setup: &Value) -> Option<EntryStock> {
         let blank = self.bounds;
         let carried = self.committed.as_ref().and_then(|stock| {
