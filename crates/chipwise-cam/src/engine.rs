@@ -35,7 +35,7 @@ pub(crate) mod heights;
 pub(crate) mod stock_reads;
 pub use frame::OperationFrame;
 mod holes;
-mod leads;
+pub mod leads;
 pub(crate) use holes::{breakthroughs, hole_notes};
 pub(crate) mod indexed;
 mod next_floor;
@@ -345,6 +345,33 @@ pub struct PlannedOperation {
     /// Spindle speed the strategy chose. Dispatch emits the start events.
     #[serde(skip)]
     pub(crate) spindle_rpm: Option<f64>,
+    /// Where planning did something other than what the settings asked for.
+    #[serde(default, skip_serializing_if = "PlanningRecord::is_empty")]
+    pub(crate) record: PlanningRecord,
+}
+
+/// What planning decided that differs from what a toolpath's settings asked
+/// for. It is typed, so whoever presents it chooses the words. Lead outcomes
+/// are its first member; avoidance responses and limit notes are to join it.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+pub struct PlanningRecord {
+    /// Leads that were shortened, replaced or left out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub leads: Vec<leads::LeadOutcome>,
+}
+
+impl PlanningRecord {
+    /// Readout key the record travels under.
+    pub(crate) const READOUT: &'static str = "planningRecord";
+
+    pub fn is_empty(&self) -> bool {
+        self.leads.is_empty()
+    }
+
+    /// The record as plain lines, one for each thing it has to say.
+    pub(crate) fn notes(&self) -> Vec<String> {
+        leads::outcome_notes(&self.leads)
+    }
 }
 
 /// Readouts and notes that depend on the generated path and incoming stock.
