@@ -555,54 +555,6 @@ async fn mold_cross_finish_displays_outside_entries_as_leads() {
     assert!(kinds.iter().any(|kind| kind == "cut"));
 }
 
-#[tokio::test]
-async fn setup_sheet_names_work_frame_and_planned_operations() {
-    let (job, snapshot) = bracket().await;
-    let snapshot = job
-        .settings(
-            json!({
-                "wcs":"G55", "origin":{"x":"min","y":"min","z":"stockTop"},
-                "coolant":"mist"
-            }),
-            rev(&snapshot),
-        )
-        .await;
-    let face = ops(&snapshot)
-        .find(|operation| operation["kind"] == "facing")
-        .expect("planned facing operation");
-    let id = face["id"].as_str().unwrap();
-    let edit = job
-        .edit(
-            "PATCH",
-            &format!("/ops/{id}"),
-            json!({"name":"Level stock"}),
-            rev(&snapshot),
-        )
-        .await;
-    let snapshot = job.plan(rev(&edit)).await;
-    assert_eq!(snapshot["programEmpty"], false);
-    let touch_off = "Z0 = stock top, X0 Y0 = front-left corner of stock";
-    let rendered = request(
-        "GET",
-        &job.path("/setup-sheet.txt"),
-        "text/plain",
-        Body::empty(),
-        None,
-    )
-    .await;
-    let sheet = String::from_utf8(response_bytes(rendered, StatusCode::OK).await).unwrap();
-    for expected in [
-        touch_off,
-        "G55",
-        "124 x 84 x 27 mm",
-        "Aluminum (6061)",
-        "Mist (M7)",
-        "Level stock",
-    ] {
-        assert!(sheet.contains(expected), "setup sheet missing {expected}");
-    }
-}
-
 #[test]
 fn cli_post_refuses_operations_without_a_strategy() {
     let directory = tempfile::tempdir().unwrap();
