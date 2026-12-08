@@ -525,6 +525,124 @@ async fn mold_finish_displays_outside_entries_as_leads() {
     assert!(kinds.iter().any(|kind| kind == "cut"));
 }
 
+#[test]
+fn cli_post_refuses_operations_without_a_strategy() {
+    let directory = tempfile::tempdir().unwrap();
+    let step = directory.path().join("cube.step");
+    let job_file = directory.path().join("cube.json");
+    let program = directory.path().join("cube.ngc");
+    fs::write(&step, CUBE).unwrap();
+    let part = chipwise_cam::analyse_step(CUBE).unwrap();
+    let mut job = chipwise_cam::plan(&part, chipwise_cam::Job::default())
+        .unwrap()
+        .job;
+    job.operations.push(chipwise_cam::Operation {
+        id: "3c1275d1-1008-407e-ba03-abb216640731".into(),
+        setup: job.setups[0].id.clone(),
+        kind: "test_unknown_operation".into(),
+        targets: Some(Default::default()),
+        ..Default::default()
+    });
+    fs::write(&job_file, serde_json::to_vec(&job).unwrap()).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_chipwise-cam"))
+        .arg("post")
+        .arg(step)
+        .arg("--job")
+        .arg(job_file)
+        .arg("--out")
+        .arg(&program)
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("has no strategy yet"));
+    assert!(!program.exists());
+}
+
+/// Post the saved job through the web workbench and the CLI library entry
+/// and require one decision: the same blocked reasons, or the same NC.
+async fn assert_web_and_cli_release_agree(job: &Job, revision: u64) -> Value {
+    let report = job.verify(revision).await;
+    // Post as the workbench does: its program number, file name and the
+    // post's option defaults.
+    let snapshot = get(&job.route).await;
+    let post = snapshot["settings"]["post"].as_str().unwrap_or("linuxcnc");
+    let posts = get("/api/posts").await;
+    let defaults: serde_json::Map<String, Value> = posts
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == post)
+        .and_then(|entry| entry["optionsSchema"]["properties"].as_object())
+        .into_iter()
+        .flatten()
+        .filter(|(_, property)| !property["default"].is_null())
+        .map(|(key, property)| (key.clone(), property["default"].clone()))
+        .collect();
+    let web = json_request(
+        "POST",
+        &job.path("/post"),
+        json!({"programNumber":"O1001", "fileName":"test-cube", "split":"perSetup",
+            "post":post, "options":defaults}),
+        Some(revision),
+        StatusCode::OK,
+    )
+    .await;
+    // Each released file is the program the replay checked.
+    for file in web["files"].as_array().unwrap() {
+        let setup = file["setup"].as_str().unwrap();
+        assert_eq!(
+            report["programs"][setup], file["programIdentity"],
+            "{setup}: {}",
+            web["export"]
+        );
+    }
+    let saved = serde_json::to_vec(&get(&job.path("/file")).await).unwrap();
+    let part = chipwise_cam::analyse_step(CUBE).unwrap();
+    let cli = chipwise_cam_server::post_job_file_for_part(&part, "test-cube.step", &saved, None);
+    let export = &web["export"];
+    if export["eligible"] == true {
+        let cli = cli.unwrap_or_else(|error| panic!("CLI blocked what the web posted: {error}"));
+        let names: Vec<_> = cli.files.iter().map(|file| file.name.as_str()).collect();
+        let web_names: Vec<_> = web["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| file["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, web_names);
+        for file in &cli.files {
+            let response = request(
+                "GET",
+                &job.path(&format!(
+                    "/posted/{}/{}",
+                    web["postKey"].as_str().unwrap(),
+                    file.name
+                )),
+                "application/json",
+                Vec::new(),
+                None,
+            )
+            .await;
+            let text = response_bytes(response, StatusCode::OK).await;
+            assert_eq!(file.text, String::from_utf8(text).unwrap(), "{}", file.name);
+        }
+    } else {
+        let error = match cli {
+            Ok(_) => panic!("CLI posted what the web blocked: {export}"),
+            Err(error) => error,
+        };
+        let reasons = export["blockedReasons"].as_array().unwrap();
+        assert!(!reasons.is_empty(), "{export}");
+        for reason in reasons {
+            assert!(
+                error.contains(reason.as_str().unwrap()),
+                "CLI error lacks {reason}: {error}"
+            );
+        }
+    }
+    web
+}
+
 #[tokio::test]
 async fn web_and_cli_export_share_one_release_decision() {
     let job = Job::cube().await;
