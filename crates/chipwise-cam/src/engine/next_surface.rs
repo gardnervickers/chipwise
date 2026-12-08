@@ -275,9 +275,11 @@ impl NextPlanner for FinishingPlanner {
         };
 
         let parallel = |selection: &Selection| -> Result<PlannedOperation, NextPlanError> {
-            let direction = if matches!(
+            // Rows cut both ways unless one-way rows are asked for, so the
+            // cutter stays on the surface from one row to the next.
+            let direction = if !matches!(
                 LINKING.decode(operation.overrides.get(LINKING.key())),
-                Some("zigzag")
+                Some("oneWay" | "one-way")
             ) || PATTERN.decode(operation.overrides.get(PATTERN.key()))
                 == Some("zigzag")
             {
@@ -296,10 +298,19 @@ impl NextPlanner for FinishingPlanner {
                 } else {
                     0.0
                 });
+            let stepover = positive(&STEPOVER)?;
             let mut options = LinkOptions {
                 ordering: link_order(operation, OrderingMode::AsGiven),
                 stock_linking: StockLinking::Incoming,
                 full_retract_between_pieces: direction != CuttingDirection::Zigzag,
+                // Rows that cut both ways step across to the next row on
+                // the surface. Twice the row spacing covers neighbours
+                // whose ends do not line up.
+                cutting_step_max_length: if direction == CuttingDirection::Zigzag {
+                    2.0 * stepover
+                } else {
+                    0.0
+                },
                 ..LinkOptions::default()
             };
             // A straight raster can usually enter across the blank edge.
@@ -310,7 +321,7 @@ impl NextPlanner for FinishingPlanner {
             });
             let pattern = ParallelFinish {
                 angle: angle.to_radians(),
-                stepover: positive(&STEPOVER)?,
+                stepover,
                 direction,
             };
             submit(
@@ -345,6 +356,10 @@ impl NextPlanner for FinishingPlanner {
                     LinkOptions {
                         ordering: link_order(operation, OrderingMode::ByRegion),
                         stock_linking: StockLinking::Incoming,
+                        // A level steps down the wall to the next one, and
+                        // a flat's row steps across to the next, where the
+                        // two are within twice their spacing.
+                        cutting_step_max_length: 2.0 * positive(&STEPOVER)?.max(stepdown),
                         ..LinkOptions::default()
                     },
                     selection,

@@ -670,7 +670,7 @@
           "label": "Zig-zag"
         }
       ],
-      "value": "oneWay"
+      "value": "zigzag"
     },
     {
       "section": "More parameters / Strategy",
@@ -1338,7 +1338,7 @@
           "label": "Zig-zag"
         }
       ],
-      "value": "oneWay"
+      "value": "zigzag"
     },
     {
       "section": "More parameters / Strategy",
@@ -9070,7 +9070,7 @@
           "label": "Zig-zag"
         }
       ],
-      "value": "oneWay"
+      "value": "zigzag"
     },
     {
       "section": "More parameters / Strategy",
