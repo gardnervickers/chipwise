@@ -1054,3 +1054,40 @@ fn operation_status_becomes_a_note_or_a_failure_with_its_reason() {
     let sheet = build(json!({"job":{"setups":[{"ops":[{"status":"generated"}]}]}}));
     assert!(sheet.setups[0].ops[0].notes.is_empty());
 }
+
+// Lead settings read in plain words, a start picked on an edge says which
+// edge and where, and the detail line states the lead a toolpath enters on
+// whether it was set or left at its default.
+#[test]
+fn lead_settings_read_in_plain_words_and_the_detail_states_the_lead() {
+    let sheet = build(json!({"job":{"setups":[{"ops":[
+        {"params":{"leadInRadius":{"value":2.0,"source":"calc"}}},
+        {"params":{
+            "leadInRadius":{"value":0,"source":"override","calc":2.0},
+            "leadInLine":{"value":3,"source":"override"},
+            "profileStart":{"value":{"edge":"edge-4","at":0.92},"source":"override"},
+        }},
+        {"params":{
+            "leadInRadius":{"value":4,"source":"override","calc":2.0},
+            "leadInLine":{"value":1.5,"source":"override"},
+        }},
+    ]}]}}));
+    let ops = &sheet.setups[0].ops;
+    assert_eq!(ops[0].hint, "lead-in arc 2.0 mm");
+    assert!(ops[0].notes.iter().all(|note| note.tag != "Override"));
+    assert_eq!(ops[1].hint, "lead-in line 3.0 mm");
+    assert_eq!(ops[2].hint, "lead-in arc 4.0 mm with a 1.5 mm line");
+    let overrides: Vec<_> = ops[1]
+        .notes
+        .iter()
+        .filter(|note| note.tag == "Override")
+        .map(|note| note.text.as_str())
+        .collect();
+    for expected in [
+        "lead-in radius set to 0.0, calculated 2.0.",
+        "lead-in line length set to 3.0.",
+        "start point set to edge 4, 92% along.",
+    ] {
+        assert!(overrides.contains(&expected), "{expected}: {overrides:?}");
+    }
+}
