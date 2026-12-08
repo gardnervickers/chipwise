@@ -14,6 +14,7 @@
 use std::{cell::OnceCell, sync::Arc};
 
 use chipwise_cutter::Assembly;
+use chipwise_finding::{Class, Code, Finding, Severity};
 use chipwise_geom::tolerance::ToleranceBudget;
 use chipwise_stockview::{
     CommitOptions, DexelSettings, DexelStock, StockBlank, StockContact, ToolTable,
@@ -26,6 +27,40 @@ use super::{
     stock_error,
 };
 use crate::Bounds;
+
+/// The planning stock's ray pitch when it is coarser than the job tolerance
+/// asks for, because the blank does not fit the stock model at that pitch.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CoarseStock {
+    pub(crate) pitch_mm: f64,
+    pub(crate) requested_mm: f64,
+}
+
+impl CoarseStock {
+    /// A warning for the plan. It does not block posting: the stock is
+    /// sound at its own resolution, which is what this states.
+    pub(crate) fn finding(self) -> Finding {
+        Finding {
+            resolution: Some(self.pitch_mm),
+            limit: Some(self.requested_mm),
+            detail: Some(format!(
+                "Stock is modelled at {:.2} mm, coarser than the {:.2} mm the tolerance asks for. Stock checks resolve {:.2} mm.",
+                self.pitch_mm,
+                self.requested_mm,
+                self.pitch_mm / 2.0_f64.sqrt()
+            )),
+            ..Finding::new(
+                Code::scoped("stock", "coarse_resolution"),
+                Class::Inconclusive,
+                Severity::Warning,
+            )
+        }
+    }
+}
+
+/// How much coarser than the tolerance asks the planning stock may be.
+/// Past this a blank is refused, with the tolerance at which it would fit.
+const MAX_COARSENING: f64 = 2.0;
 
 pub(crate) struct JobStock {
     initial: OnceCell<Result<DexelStock, String>>,
@@ -222,6 +257,21 @@ impl JobStock {
             .map_err(Clone::clone)
     }
 
+    /// Whether the stock this job planned on is coarser than its tolerance
+    /// asks. `None` until an operation has needed the stock.
+    pub(crate) fn coarse(&self) -> Option<CoarseStock> {
+        let stock = match &self.committed {
+            Some(stock) => &stock.dexels,
+            None => self.initial.get()?.as_ref().ok()?,
+        };
+        let requested = requested_pitch(self.bounds, stock.settings().finish_tolerance);
+        let pitch = stock.spacing().into_iter().fold(0.0, f64::max);
+        (pitch > requested * (1.0 + 1e-9)).then_some(CoarseStock {
+            pitch_mm: pitch,
+            requested_mm: requested,
+        })
+    }
+
     pub(super) fn commit(
         &self,
         path: &Toolpath,
@@ -254,15 +304,31 @@ impl JobStock {
     }
 }
 
-fn discretize(blank: StockBlank, bounds: Bounds, tolerance: f64) -> Result<DexelStock, String> {
-    // The farthest transverse projection onto a native ray is pitch / sqrt(2).
-    // Keep that sampling distance within tolerance and use at least 128 cells
-    // along the longest side when the blank is small relative to tolerance.
-    // The simulator checks the axis and ray-count limits before allocating.
+/// The pitch the job tolerance asks for. The farthest transverse projection
+/// onto a native ray is pitch / sqrt(2): keep that sampling distance within
+/// tolerance, and use at least 128 cells along the longest side when the
+/// blank is small relative to tolerance.
+fn requested_pitch(bounds: Bounds, tolerance: f64) -> f64 {
     let size = (0..3)
         .map(|axis| bounds.max[axis] - bounds.min[axis])
         .fold(0.0, f64::max);
-    let pitch = (tolerance * 2.0_f64.sqrt()).min(size / 128.0);
+    (tolerance * 2.0_f64.sqrt()).min(size / 128.0)
+}
+
+fn discretize(blank: StockBlank, bounds: Bounds, tolerance: f64) -> Result<DexelStock, String> {
+    let requested = requested_pitch(bounds, tolerance);
+    let refused = |error: String| {
+        format!("Cannot represent in-process stock at the {tolerance} mm job tolerance: {error}")
+    };
+    // A blank too large for the stock model at that pitch gets the finest
+    // pitch that fits, up to a limit, and the job is told.
+    let pitch = DexelStock::fitted_spacing(blank, requested).map_err(|e| refused(e.to_string()))?;
+    if pitch > requested * MAX_COARSENING {
+        return Err(refused(format!(
+            "{STOCK_TOO_LARGE} It fits at a tolerance of {:.2} mm or coarser.",
+            fitting_tolerance(pitch)
+        )));
+    }
     DexelStock::new(
         blank,
         DexelSettings {
@@ -270,9 +336,16 @@ fn discretize(blank: StockBlank, bounds: Bounds, tolerance: f64) -> Result<Dexel
             finish_tolerance: tolerance,
         },
     )
-    .map_err(|error| {
-        format!("Cannot represent in-process stock at the {tolerance} mm job tolerance: {error}")
-    })
+    .map_err(|error| refused(error.to_string()))
+}
+
+/// Marks a refusal for size in the reason an operation carries.
+pub(super) const STOCK_TOO_LARGE: &str = "The stock is too large to model at this tolerance.";
+
+/// The smallest tolerance, rounded up to 0.01 mm, at which a stock that
+/// needs this pitch is accepted.
+fn fitting_tolerance(pitch: f64) -> f64 {
+    (pitch / (MAX_COARSENING * 2.0_f64.sqrt()) * 100.0).ceil() / 100.0
 }
 
 #[cfg(test)]
@@ -297,5 +370,91 @@ mod blank_key_tests {
         assert_ne!(paths(&boxed), paths(&bar));
         assert_ne!(boxed.material_key(), bar.material_key());
         assert_eq!(paths(&boxed), paths(&JobStock::new(bounds, 0.01)));
+    }
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::*;
+    use chipwise_geom::{Aabb3, Point3};
+
+    fn long_blank(length: f64) -> (Bounds, StockBlank) {
+        let bounds = Bounds {
+            min: [0.0; 3],
+            max: [length, 20.0, 10.0],
+        };
+        let blank = StockBlank::Box(Aabb3 {
+            min: Point3::from_array(bounds.min),
+            max: Point3::from_array(bounds.max),
+        });
+        (bounds, blank)
+    }
+
+    /// At the default tolerance the pitch asked for fits a 250 mm blank,
+    /// and nothing is reported.
+    #[test]
+    fn a_blank_that_fits_is_modelled_as_the_tolerance_asks() {
+        let (bounds, blank) = long_blank(250.0);
+        let stock = JobStock::new(bounds, 0.1);
+        let view = stock.initial_query_view(blank, 0.1).unwrap();
+        assert!(view.spacing()[0] <= 0.1 * 2.0_f64.sqrt());
+        assert_eq!(stock.coarse(), None);
+    }
+
+    /// A 400 mm blank needs more cells along its length than the stock
+    /// model has. It is modelled at the finest pitch that fits, and the job
+    /// is told (#131).
+    #[test]
+    fn a_longer_blank_is_modelled_coarser_and_reported() {
+        let (bounds, blank) = long_blank(400.0);
+        let stock = JobStock::new(bounds, 0.1);
+        assert_eq!(stock.coarse(), None, "not known before the stock is built");
+        let view = stock.initial_query_view(blank, 0.1).unwrap();
+        let coarse = stock.coarse().expect("a coarser stock is reported");
+        assert_eq!(coarse.pitch_mm, view.spacing()[0]);
+        assert!(
+            coarse.pitch_mm > 0.19 && coarse.pitch_mm < 0.2,
+            "{coarse:?}"
+        );
+        assert!((coarse.requested_mm - 0.1 * 2.0_f64.sqrt()).abs() < 1e-12);
+        let finding = coarse.finding();
+        assert_eq!(finding.code.as_str(), "stock.coarse_resolution");
+        assert!(!finding.blocks_post());
+        assert_eq!(finding.resolution, Some(coarse.pitch_mm));
+        assert_eq!(
+            finding.text(),
+            "Stock is modelled at 0.20 mm, coarser than the 0.14 mm the tolerance asks for. \
+             Stock checks resolve 0.14 mm."
+        );
+    }
+
+    /// Past twice the pitch asked for, the blank is refused with the
+    /// tolerance at which it would fit.
+    #[test]
+    fn a_blank_far_too_large_is_refused_with_the_tolerance_that_fits() {
+        let (bounds, blank) = long_blank(1000.0);
+        let stock = JobStock::new(bounds, 0.1);
+        let Err(reason) = stock.initial_query_view(blank, 0.1) else {
+            panic!("a 1000 mm blank at 0.1 mm should be refused");
+        };
+        assert!(
+            reason.ends_with(
+                "The stock is too large to model at this tolerance. \
+                 It fits at a tolerance of 0.18 mm or coarser."
+            ),
+            "{reason}"
+        );
+        let diagnostic = super::super::refusal::stock_diagnostic(&reason);
+        assert_eq!(diagnostic["code"], "stock_too_large");
+        assert!(
+            diagnostic["detail"]
+                .as_str()
+                .unwrap()
+                .contains("0.18 mm or coarser")
+        );
+        // The tolerance it names is accepted.
+        let fitting = JobStock::new(bounds, 0.18);
+        assert!(fitting.initial_query_view(blank, 0.18).is_ok());
+        assert!(fitting.coarse().is_some());
     }
 }

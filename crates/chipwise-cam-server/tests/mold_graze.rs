@@ -1,21 +1,19 @@
 //! Issue #89: Wavefront Adaptive on a saved Mold job placed a rapid on the
 //! faced top through a skin of stock its private grid had marked open. The
 //! prepared audit caught it (contact 0.0014 mm at X24.86 Y1.20 Z35.18) and
-//! refused the toolpath. The stock-opening guard hides that case, so the
-//! test switches it off: the real-stock audit must decide the links alone.
+//! refused the toolpath. That grid is gone: the real-stock audit decides
+//! every link, and this job must plan and replay clean.
 
 use std::{fs, path::Path, process::Command};
 
 use chipwise_gcode_cli::simulate_aligned_program;
 use serde_json::Value;
 
-const GUARD_OFF: (&str, &str) = ("CHIPWISE_CAM_OPEN_GUARD_MM", "0");
 const WAVEFRONT: &str = "75cfb22d-8afc-4f7a-aff1-be9165c9a34b";
 
 fn cam(args: &[&str]) {
     let output = Command::new(env!("CARGO_BIN_EXE_chipwise-cam"))
         .args(args)
-        .env(GUARD_OFF.0, GUARD_OFF.1)
         .output()
         .unwrap();
     assert!(
