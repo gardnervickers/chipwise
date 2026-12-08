@@ -1639,6 +1639,19 @@ fn plan_with_assemblies(
                         operation.readouts["operationNotes"] = json!(execution.notes);
                     }
                 }
+                if !planned.record.is_empty() {
+                    // The typed record travels with the toolpath, and its
+                    // lines join the notes on where the plan stopped short
+                    // of the settings.
+                    operation.readouts[engine::PlanningRecord::READOUT] = json!(planned.record);
+                    let limit_notes = engine::next_wall::LIMIT_NOTES;
+                    let mut lines = operation.readouts[limit_notes]
+                        .as_array()
+                        .cloned()
+                        .unwrap_or_default();
+                    lines.extend(planned.record.notes().into_iter().map(Value::from));
+                    operation.readouts[limit_notes] = json!(lines);
+                }
                 if let Some(path) = planned.path {
                     // What the plan used for each height, beside any heights the user set.
                     if let Some(report) = engine::heights::report(

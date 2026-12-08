@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use chipwise_camcore::{
-    link::StockLinking,
+    link::{LeadShape, LeadStyle, StockLinking},
     pipeline::{
         CollisionResponse, MoveFeeds, OpInput, PlanError, PlanErrorKind, Projection, Stage,
     },
@@ -23,7 +23,7 @@ use super::spec::params::{
 };
 use super::{
     NextPlanError, NextPlanInput, NextPlanner, OperationExecution, PlanChain, PlannedOperation,
-    input_error,
+    input_error, leads::Leads,
 };
 use crate::Operation;
 
@@ -215,6 +215,8 @@ impl NextPlanner for Planner {
             .iter()
             .filter_map(|region| region["wall_mesh_reserve_mm"].as_f64())
             .fold(0.0_f64, f64::max);
+        let default_lead = Leads::default_radius(cutter_radius);
+        let leads = Leads::of(operation, default_lead).map_err(error)?;
         let options = WallOptions {
             stepdown_mm: stepdown,
             radial_allowance_mm: allowance(&LEAVE_WALLS, wall_stock)?,
@@ -225,10 +227,48 @@ impl NextPlanner for Planner {
                 && input.job.prefs.full_depth_finish(&input.job.material),
             spring_pass,
             direction,
-            lead_radius_mm: (cutter_radius * 0.5).clamp(0.25, 2.0),
+            lead_radius_mm: default_lead,
+            overlap_mm: leads.overlap,
+            // Roughing leaves the job's floor allowance, and a floor finish
+            // with a larger cutter cannot reach it beside the wall.
+            floor_skin_mm: (input.job.prefs.finish_allowance.values().1 - floor_clearance).max(0.0),
+        };
+        let (Some(lead_in), Some(lead_out)) = (leads.lead_in, leads.lead_out) else {
+            return Err(error(
+                "Wall finishing needs a lead-in and a lead-out arc or line, so the tool reaches depth off the wall."
+                    .into(),
+            ));
         };
         let pattern = WallFinish::new(bands.clone(), options).with_mesh_reserve(reserve);
         let mut links = pattern.link_options();
+        // The user's lead comes first; the pattern's tangent line stays as
+        // the fallback for a slot too narrow to turn an arc in.
+        // Where floor stock stands under the lead, the same lead with a
+        // vertical arc starts above it and cuts down to depth off the wall.
+        let rise = options.lead_radius_mm.max(2.0 * options.floor_skin_mm);
+        for (styles, lead) in [
+            (&mut links.lead_in, lead_in),
+            (&mut links.lead_out, lead_out),
+        ] {
+            let line = styles[1];
+            *styles = vec![LeadStyle::Shape(lead)];
+            if lead.vertical_radius == 0.0 {
+                styles.push(LeadStyle::Shape(LeadShape {
+                    vertical_radius: rise,
+                    ..lead
+                }));
+            }
+            styles.extend([
+                line,
+                LeadStyle::Shape(LeadShape {
+                    radius: 0.0,
+                    sweep: 0.0,
+                    line_length: options.lead_radius_mm,
+                    perpendicular: false,
+                    vertical_radius: rise,
+                }),
+            ]);
+        }
         if let Some(clearance) = operation.overrides.get(CLEARANCE.key()) {
             let z = CLEARANCE
                 .decode(Some(clearance))

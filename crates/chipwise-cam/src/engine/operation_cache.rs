@@ -10,13 +10,16 @@ use std::{
 };
 
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::{
     JobInputs, NextPlanError, NextPlanner, OperationPathStore, PlannedOperation, prepare_sweep,
     run,
-    spec::targets,
+    spec::{
+        params::{LEAD_IN_LINE, LEAD_IN_PERPENDICULAR, LEAD_IN_RADIUS},
+        targets,
+    },
     stock::{Committed, JobStock, StockKey, Sweep, SweepFailure},
     stock_reads::{ReadLog, Reads},
 };
@@ -385,16 +388,20 @@ impl OperationCache {
                     .starts_with("Wear compensation needs a checked linear lead-in")
                 && operation
                     .overrides
-                    .get("lead_in_type")
-                    .is_some_and(|kind| kind == "arc")
+                    .get(LEAD_IN_LINE.key())
+                    .and_then(Value::as_f64)
+                    .is_none_or(|length| length == 0.0)
             {
                 // The retry and its trial commit read stock outside the record.
                 reads.opaque();
                 let mut candidate = operation.clone();
-                candidate
-                    .overrides
-                    .insert("lead_in_type".into(), "line".into());
-                candidate.overrides.insert("lead_in_mm".into(), 2.0.into());
+                for (key, value) in [
+                    (LEAD_IN_RADIUS.key(), json!(0.0)),
+                    (LEAD_IN_LINE.key(), json!(2.0)),
+                    (LEAD_IN_PERPENDICULAR.key(), json!(true)),
+                ] {
+                    candidate.overrides.insert(key.into(), value);
+                }
                 *linear_lead_proven =
                     run(planner, &candidate, target, inputs, stock, &Reads::new()).is_ok_and(
                         |planned| {

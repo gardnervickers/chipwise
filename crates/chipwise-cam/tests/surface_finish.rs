@@ -154,3 +154,38 @@ fn steep_and_shallow_moves_cutting_to_levels_as_the_crossover_drops() {
         "level share at 60° and 30°: {shares:?}"
     );
 }
+
+#[test]
+fn a_waterline_finishes_a_selected_upright_wall_on_its_own() {
+    let part = analyse_step(include_bytes!("../../../cam/samples/mold.step")).unwrap();
+    let mut job = Planner::default()
+        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+        .unwrap()
+        .job;
+    for operation in &mut job.operations {
+        operation.enabled = false;
+    }
+    // Face 10 is the Mold's 10 mm upright step wall.
+    let id = job
+        .add_operation(
+            "waterline",
+            "top",
+            OperationTargets {
+                faces: vec![10],
+                ..Default::default()
+            },
+            None,
+            serde_json::from_value(json!({})).unwrap(),
+        )
+        .unwrap();
+    let planned = Planner::default().plan_preview(&part, job).unwrap();
+    let outcomes = serde_json::to_value(&planned.operation_outcomes).unwrap();
+    let outcome = outcomes
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|outcome| outcome["id"] == id.as_str())
+        .unwrap();
+    assert_eq!(outcome["status"], "planned", "{outcome}");
+    assert!(level_share(&planned, &id) > 0.5);
+}

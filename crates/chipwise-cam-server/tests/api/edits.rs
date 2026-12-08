@@ -1,4 +1,5 @@
 use axum::http::{Request, header};
+use chipwise_cam::spec::targets;
 use tower::ServiceExt;
 
 use crate::common::*;
@@ -425,10 +426,11 @@ async fn rest_kinds_are_editable_and_pencil_reports_an_invalid_face() {
         .unwrap();
     let fields = profile["editableParams"].as_array().unwrap();
     for key in [
-        "leadInType",
-        "leadInSize",
-        "leadOutType",
-        "leadOutSize",
+        "leadInRadius",
+        "leadInSweep",
+        "leadInLine",
+        "leadOutDifferent",
+        "leadOutRadius",
         "profileStart",
         "breakthrough",
         "stickout",
@@ -486,18 +488,47 @@ async fn old_job_engine_fields_are_ignored_on_restore() {
     );
 }
 
+/// The slots coupon planned once: a 12 mm slot open at one edge with a
+/// square end, and a closed 6 mm slot with round ends.
+async fn slots_coupon() -> (Job, Value) {
+    let job = Job::upload_step(
+        "slots.step",
+        include_bytes!("../../../../cam/fixtures/coupons/slots.step"),
+    )
+    .await;
+    let snapshot = job.plan(1).await;
+    (job, snapshot)
+}
+
+fn slot_named<'a>(snapshot: &'a Value, name: &str) -> &'a Value {
+    ops(snapshot)
+        .find(|op| op["kind"] == targets::SLOT && op["name"] == name)
+        .unwrap_or_else(|| {
+            panic!(
+                "no {name} among {:?}",
+                ops(snapshot)
+                    .map(|op| format!("{} {} {}", op["kind"], op["name"], op["status"]))
+                    .collect::<Vec<_>>()
+            )
+        })
+}
+
+/// A slot that ends square reports the two corners its cutter cannot
+/// reach, as readouts and as notes, and takes allowance edits.
 #[tokio::test]
-async fn slot_strategy_reports_corners_and_accepts_allowance_edits() {
-    let (job, snapshot) = bracket().await;
-    let slot = ops(&snapshot)
-        .find(|op| op["kind"] == "slot" && op["name"] == "Mill 12 mm slot")
-        .unwrap();
+async fn a_square_ended_slot_reports_its_corners_and_accepts_allowance_edits() {
+    let (job, snapshot) = slots_coupon().await;
+    let slot = slot_named(&snapshot, "Mill 12 mm slot");
     assert_eq!(slot["status"], "generated", "{slot}");
     let id = slot["id"].as_str().unwrap();
     let corners = slot["readouts"]["slot"]["leftovers"].as_array().unwrap();
     assert_eq!(corners.len(), 2, "{slot}");
     for corner in corners {
-        assert!(corner["remainingMm"].as_f64().is_some_and(|mm| mm > 0.0));
+        // A cutter of radius r leaves r(sqrt 2 - 1) in a square corner.
+        let radius = corner["radiusMm"].as_f64().unwrap();
+        let remaining = corner["remainingMm"].as_f64().unwrap();
+        let unreached = radius * (std::f64::consts::SQRT_2 - 1.0);
+        assert!((remaining - unreached).abs() < 1e-9, "{corner}");
         assert!(
             snapshot["readiness"]["notes"]
                 .as_array()
@@ -530,10 +561,8 @@ async fn slot_strategy_reports_corners_and_accepts_allowance_edits() {
 
 #[tokio::test]
 async fn a_slot_ramps_at_its_own_ramp_feed() {
-    let (job, snapshot) = bracket().await;
-    let slot = ops(&snapshot)
-        .find(|op| op["kind"] == "slot" && op["name"] == "Mill 6 mm slot")
-        .unwrap();
+    let (job, snapshot) = slots_coupon().await;
+    let slot = slot_named(&snapshot, "Mill 6 mm slot");
     assert_eq!(slot["status"], "generated", "{slot}");
     let id = slot["id"].as_str().unwrap().to_owned();
     // Unset, it ramps at the plunge feed, and its Ramp row says so.
