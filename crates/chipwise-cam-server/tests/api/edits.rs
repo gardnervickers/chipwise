@@ -154,6 +154,64 @@ async fn edits_answered_before_their_plan_can_follow_each_other() {
     assert_eq!(facing(&planned)["params"]["speed"]["value"], 4321);
 }
 
+/// A roughing toolpath added for a pocket floor is planned ahead of that
+/// floor's finish, which still plans once it is switched back on.
+#[tokio::test]
+async fn pocket_floor_finish_plans_after_an_added_adaptive() {
+    let job = Job::upload_step(
+        "pocket.step",
+        include_bytes!("../../../../cam/fixtures/coupons/pocket.step"),
+    )
+    .await;
+    let initial = job.plan(1).await;
+    let top = &initial["setups"][0];
+    let finish = ops(&initial)
+        .find(|op| {
+            op["kind"] == "flatFinish"
+                && op["name"]
+                    .as_str()
+                    .is_some_and(|name| name.starts_with("Finish floor"))
+        })
+        .expect("the pocket floor finish");
+    assert_eq!(finish["status"], "generated", "{finish}");
+    let finish_id = finish["id"].as_str().unwrap();
+    let finish_path = format!("/ops/{finish_id}");
+    let rough = ops(&initial)
+        .find(|op| op["name"] == "Rough stock")
+        .expect("default roughing");
+    let disabled = job
+        .edit(
+            "PATCH",
+            &finish_path,
+            json!({"enabled": false}),
+            rev(&initial),
+        )
+        .await;
+    let added = job
+        .edit(
+            "POST",
+            "/ops",
+            json!({
+                "kind": "adaptive", "setup": top["id"], "after": rough["id"],
+                "targets": finish["targets"]
+            }),
+            rev(&disabled),
+        )
+        .await;
+    assert_eq!(added["op"]["status"], "generated", "{}", added["op"]);
+    let reenabled = job
+        .edit("PATCH", &finish_path, json!({"enabled": true}), rev(&added))
+        .await;
+    let snapshot = job.plan(rev(&reenabled)).await;
+    let finish = op_by_id(&snapshot, finish_id);
+    let adaptive = op_by_id(&snapshot, added["op"]["id"].as_str().unwrap());
+    assert_eq!(adaptive["status"], "generated", "{adaptive}");
+    assert!(adaptive["n"].as_u64().unwrap() < finish["n"].as_u64().unwrap());
+    assert_eq!(finish["enabled"], true, "{finish}");
+    assert_eq!(finish["status"], "generated", "{finish}");
+    assert!(finish["refusal"].is_null(), "{finish}");
+}
+
 #[tokio::test]
 async fn bracket_open_pocket_floor_plans_after_added_adaptive() {
     let (job, fresh) = bracket().await;
