@@ -36,6 +36,12 @@ impl PassResolver<'_, '_, '_> {
     }
 
     fn recovered_pose_clear(&self, sample: &PoseSample) -> Result<bool, PlanError> {
+        // The searches below try many blocked poses, and the report on a
+        // buried tool is slow because it resolves how deep the tool is. A
+        // boundary point inside the tool proves the same verdict first.
+        if self.proves_blocked(sample) {
+            return Ok(false);
+        }
         Ok(
             self.pose_clear(&self.pose_report(sample, Stage::Clearance)?)
                 && self.avoid_pose(sample, Stage::Clearance)?.is_none()
