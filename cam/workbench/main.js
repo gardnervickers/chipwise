@@ -880,16 +880,20 @@ function changeItems(el, change) {
   if (error) { toast(error, true); el?.focus(); return; }
   const body = {...structuredClone(S.job.fixtures ?? {}), items};
   S.items = items;
-  enqueue(change.op === 'add' ? 'Add a keep-out block' : change.op === 'remove' ? 'Remove a keep-out block' : 'Change a keep-out block',
+  const label = {add:{clamps:'Add toe clamps', plate:'Add a fixture plate'}[change.preset] ?? 'Add a keep-out block',
+    remove:'Remove a fixture block', place:'Place a fixture block'}[change.op] ?? 'Change a fixture block';
+  enqueue(label,
     (id) => api.fixtures(id, body)).then(() => { if (S.items === items) S.items = null; });
 }
 $('#rbody').addEventListener('change', (e) => {
   const part = e.target.dataset.itemPart;
   if (part) changeItems(e.target, {id:e.target.closest('[data-item]').dataset.item, part, value:e.target.value});
+  if ('itemPlace' in e.target.dataset && e.target.value)
+    changeItems(e.target, {op:'place', id:e.target.closest('[data-item]').dataset.item, at:e.target.value});
 });
 $('#rbody').addEventListener('click', (e) => {
   const b = e.target.closest('[data-item-op]');
-  if (b) changeItems(null, {op:b.dataset.itemOp, id:b.closest('[data-item]')?.dataset.item});
+  if (b) changeItems(null, {op:b.dataset.itemOp, preset:b.dataset.itemPreset, id:b.closest('[data-item]')?.dataset.item});
 });
 
 // The pencil by a toolpath's name reopens the picker to change its kind.
