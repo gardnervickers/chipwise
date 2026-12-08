@@ -14,14 +14,9 @@ chipwise-cam-server mold_wavefront_graze_job_plans_and_replays_without_dangers  
 chipwise-cam-server default_sample_jobs_generate_every_enabled_operation  # 227
 chipwise-cam manifold_bottom_facing_plans_after_the_top_contour  # 196
 chipwise-camcheck fast_reports_prove_every_reference_and_mutation  # 183
-chipwise-cam-server mold_default_holding_tabs_post_and_retain_four_bridges  # 180
-chipwise-cam-server default_bracket_and_manifold_setup_sheet_heights_match_posted_moves  # 164
-chipwise-cam-server mold_default_job_posts_flats_without_cross_finishing_the_top_land  # 151
-chipwise-cam-server mold_cross_finish_displays_outside_entries_as_leads  # 151
 chipwise-cam a_canceled_plan_stops_without_changing_the_next_one  # 135
 chipwise-gate barrel_stepovers_match_stock_on_planar_cylindrical_and_spherical_coupons  # 131, budget also enforced by timing.sh
 chipwise-cam-server default_mold_flip_finishes_the_outside_band  # 108
-chipwise-cam-server playback_and_cycle_times_reconcile_for_each_operation_and_setup  # 84
 chipwise-cam bracket_flip_accepts_the_final_cut_after_rough_facing  # 83
 chipwise-cam-server manual_setup_replaces_generated_flip_across_history_and_file_restore  # 72
 chipwise-cam job_workholding_defaults_to_visible_vise_and_explicit_modes_remove_its_limit  # 71
