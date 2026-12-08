@@ -1179,8 +1179,19 @@ fn modeled_bore(
             });
         let mouth = origin + axis.get() * hi;
         let floor = origin + axis.get() * lo;
-        // Hole recognition rounds the axial step depth to two decimals.
-        if mouth.distance(nominal_mouth) > 0.01 || floor.distance(nominal_floor) > 0.01 {
+        // The wall must lie on the programmed axis and within the programmed
+        // span. A stepped hole's narrower wall starts below its mouth, at a
+        // counterbore floor, and a through hole's ends at the part while the
+        // drill runs on past it. Hole recognition rounds the axial step
+        // depth to two decimals.
+        let along = |point: Point3| (point - nominal_mouth).dot(axis.get());
+        let offset = mouth - nominal_mouth;
+        let off_axis = (offset - axis.get() * offset.dot(axis.get())).length();
+        if off_axis > 0.01
+            || along(mouth) > 0.01
+            || along(floor) < along(nominal_floor) - 0.01
+            || hi - lo <= 0.0
+        {
             return None;
         }
         RemovalCylinder::new(mouth, axis, hi - lo, radius)
