@@ -328,6 +328,41 @@ pub(crate) fn assert_no_rubbing(job: &str, snapshot: &Value) {
     assert!(notes.is_empty(), "{job}: {notes:?}");
 }
 
+/// Every feed move of a posted program runs with the spindle on at a
+/// positive speed (#115).
+#[allow(dead_code)] // tests/sample_parts.rs checks every sample's programs with it.
+pub(crate) fn assert_spindle_on_for_every_cut(name: &str, program: &str) {
+    let (mut on, mut speed, mut motion, mut cuts) = (false, 0.0, "G0", 0);
+    for (number, line) in program.lines().enumerate() {
+        let code = line.split(['(', ';']).next().unwrap_or("");
+        let words: Vec<&str> = code.split_ascii_whitespace().collect();
+        for word in &words {
+            match *word {
+                "M3" | "M03" | "M4" | "M04" => on = true,
+                "M5" | "M05" | "M6" | "M06" => on = false,
+                "G0" | "G00" => motion = "G0",
+                "G1" | "G01" | "G2" | "G02" | "G3" | "G03" => motion = "G1",
+                _ => {}
+            }
+            if let Some(s) = word.strip_prefix('S').and_then(|s| s.parse::<f64>().ok()) {
+                speed = s;
+            }
+        }
+        let moves = words
+            .iter()
+            .any(|word| matches!(word.as_bytes().first(), Some(b'X' | b'Y' | b'Z')));
+        if moves && motion == "G1" {
+            cuts += 1;
+            assert!(
+                on && speed > 0.0,
+                "{name} line {}: feed move with the spindle off: {line}",
+                number + 1
+            );
+        }
+    }
+    assert!(cuts > 0, "{name}: {program}");
+}
+
 /// A posted program must not pause in the cut or feed nowhere: no G4, G82 or
 /// G89, every feed positive, no dwell word on a drilling cycle, and no feed
 /// move that ends where it starts.

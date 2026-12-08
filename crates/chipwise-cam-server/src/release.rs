@@ -135,7 +135,7 @@ pub(crate) fn release(part: &Part, planned: &Planned, draft: &Draft) -> Result<R
 
 #[cfg(test)]
 mod tests {
-    use chipwise_cam::{Planner, analyse_step};
+    use chipwise_cam::{Planner, analyse_step, spec::targets};
 
     use super::*;
 
@@ -224,9 +224,30 @@ mod tests {
     fn a_warm_box_to_bar_replay_matches_a_fresh_one() {
         let cube = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
         let part = analyse_step(cube).unwrap();
-        let job = Draft::new("cube.step", "").prepare(&part).unwrap();
+        // Facing cuts what the blank adds over the part, which is all this
+        // needs. The other operations only add planning time: the outside
+        // profile alone plans for about 19 s on the bar.
+        let mut job = Planner::default()
+            .outline(
+                &part,
+                Draft::new("cube.step", "").prepare(&part).unwrap(),
+                chipwise_cam::engine::NextRegistry::production(),
+            )
+            .unwrap()
+            .job;
+        job.prefs.keep_operation_order = true;
+        for op in &mut job.operations {
+            op.enabled = op.kind == targets::FACING;
+        }
+        assert_eq!(job.operations.iter().filter(|op| op.enabled).count(), 1);
         let mut warm = Planner::default();
         let boxed = checked(&part, &mut warm, job.clone());
+        for programs in [&boxed["programs"], &boxed["evidence"]] {
+            assert!(
+                programs.as_object().is_some_and(|map| !map.is_empty()),
+                "{boxed}"
+            );
+        }
         assert_eq!(boxed, checked(&part, &mut Planner::default(), job.clone()));
 
         let mut bar = job;
