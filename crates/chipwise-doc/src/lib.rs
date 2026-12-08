@@ -1,0 +1,26 @@
+//! The Chipwise CAM library a host links and drives in process.
+//!
+//! One module per layer; each layer's types are usable without the layers
+//! above it. The workbench server is one client of this crate.
+//!
+//! ```no_run
+//! use chipwise_doc::{Document, Engine, EngineOptions, Job, Part, PlanControl};
+//! # fn main() -> Result<(), chipwise_doc::Error> {
+//! # let bytes = Vec::new();
+//! let engine = Engine::new(EngineOptions::default());
+//! let document = Document::new(Part::from_step(&bytes)?, Job::default());
+//! let plan = engine.plan(&document, &PlanControl::default())?;
+//! for setup in plan.setups() {
+//!     println!("{setup}: {} toolpaths", plan.toolpaths(setup).len());
+//! }
+//! # Ok(())
+//! # }
+//! ```
+
+pub mod error;
+pub mod job;
+pub mod plan;
+
+pub use error::Error;
+pub use job::{Document, Job, Part, Rev};
+pub use plan::{CancellationToken, Engine, EngineOptions, Plan, PlanControl, Progress};

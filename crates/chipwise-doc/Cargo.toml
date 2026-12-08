@@ -1,0 +1,18 @@
+[package]
+name = "chipwise-doc"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Embeddable CAM library: job, stock, toolpaths, simulation and posting for any host"
+publish = false
+
+[features]
+# Adaptive Wavefront plans every roughing operation.
+default = ["prepared-native"]
+prepared-native = ["dep:chipwise-s5-adapter", "chipwise-s5-adapter/prepared-native"]
+
+[dependencies]
+chipwise-cam = { path = "../chipwise-cam" }
+chipwise-s5-adapter = { path = "../../cam/spikes/s5-front", optional = true }
+chipwise-toolpath = { path = "../chipwise-toolpath" }
+serde_json.workspace = true

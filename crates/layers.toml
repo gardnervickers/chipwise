@@ -36,6 +36,9 @@ chipwise-gate-extension = { rank = 130, tier = "harness" }
 
 chipwise-cam = { rank = 200, tier = "app" }
 chipwise-s5-adapter = { rank = 200, tier = "app" }
+# The library a host links: job, stock, toolpaths, simulation and posting.
+# No HTTP; the server is one client of it.
+chipwise-doc = { rank = 200, tier = "app" }
 chipwise-cam-server = { rank = 200, tier = "app" }
 chipwise-report = { rank = 200, tier = "app" }
 chipwise-part-insight = { rank = 200, tier = "app" }

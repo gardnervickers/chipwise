@@ -307,6 +307,7 @@ dependencies = [
  "chipwise-camcore",
  "chipwise-contact",
  "chipwise-cutter",
+ "chipwise-doc",
  "chipwise-finding",
  "chipwise-gcode",
  "chipwise-gcode-cli",
@@ -410,6 +411,16 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "chipwise-doc"
+version = "0.1.0"
+dependencies = [
+ "chipwise-cam",
+ "chipwise-s5-adapter",
+ "chipwise-toolpath",
+ "serde_json",
 ]
 
 [[package]]

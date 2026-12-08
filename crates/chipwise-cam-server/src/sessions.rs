@@ -2433,25 +2433,8 @@ mod tests {
     }
 }
 
-/// Without Adaptive Wavefront, roughing reports that it is not available in
-/// this build.
-#[cfg(not(feature = "prepared-native"))]
+/// The library's strategies: the built-in ones, with Adaptive Wavefront
+/// planning every roughing operation when it is built in.
 pub(crate) fn application_registry() -> &'static NextRegistry {
-    NextRegistry::production()
-}
-
-/// The built-in strategies, with Adaptive Wavefront planning every roughing
-/// operation.
-#[cfg(feature = "prepared-native")]
-pub(crate) fn application_registry() -> &'static NextRegistry {
-    use chipwise_s5_adapter::{NativeAdapter, PolygonFlow, Settings};
-    static REGISTRY: std::sync::OnceLock<NextRegistry> = std::sync::OnceLock::new();
-    REGISTRY.get_or_init(|| {
-        let mut registry = NextRegistry::with_builtin_strategies();
-        registry.register(
-            chipwise_cam::spec::targets::ROUGHING,
-            NativeAdapter::new(PolygonFlow, Settings::default()),
-        );
-        registry
-    })
+    chipwise_doc::plan::registry()
 }

@@ -1,0 +1,156 @@
+//! Layer 3: toolpath generation.
+
+use std::sync::{Arc, Mutex, PoisonError};
+
+use chipwise_cam::{Planned, Planner, engine::NextRegistry};
+use chipwise_toolpath::Toolpath;
+
+pub use chipwise_cam::CancellationToken;
+
+use crate::{Document, Error, Rev};
+
+/// What an [Engine] is built with.
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct EngineOptions {}
+
+/// The planners and the caches shared between calls. One engine serves any
+/// number of documents, from any thread.
+pub struct Engine {
+    // The planner's caches are warm across edits of one document. Plans
+    // through one engine run one at a time.
+    planner: Mutex<Planner>,
+}
+
+/// One operation is about to be planned.
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub struct Progress<'a> {
+    pub operation: &'a str,
+    /// Operations finished in this pass.
+    pub done: usize,
+    pub total: usize,
+    /// Shared tool assemblies can require the operations to be planned again.
+    pub pass: usize,
+}
+
+/// How the host follows and stops one [Engine::plan] call.
+#[derive(Clone, Default)]
+#[non_exhaustive]
+pub struct PlanControl {
+    /// Cancel this to stop the plan. It returns [Error::Canceled].
+    pub cancel: CancellationToken,
+    /// Called before each operation is planned.
+    pub progress: Option<Arc<dyn Fn(Progress<'_>) + Send + Sync>>,
+}
+
+impl Engine {
+    pub fn new(_options: EngineOptions) -> Self {
+        Self {
+            planner: Mutex::new(Planner::default()),
+        }
+    }
+
+    /// Generate the toolpaths of every enabled operation, each checked
+    /// against the stock the operations before it leave.
+    pub fn plan(&self, document: &Document, control: &PlanControl) -> Result<Plan, Error> {
+        let mut planner = self.planner.lock().unwrap_or_else(PoisonError::into_inner);
+        planner.set_cancellation(control.cancel.clone());
+        planner.set_progress(control.progress.clone().map(|report| {
+            Box::new(move |progress: chipwise_cam::PlanProgress<'_>| {
+                report(Progress {
+                    operation: progress.operation,
+                    done: progress.done,
+                    total: progress.total,
+                    pass: progress.pass,
+                })
+            }) as Box<dyn Fn(chipwise_cam::PlanProgress<'_>) + Send>
+        }));
+        let planned = planner.plan_with_stock_checks(
+            document.part().inner(),
+            document.job().clone(),
+            registry(),
+        );
+        planner.set_progress(None);
+        planned
+            .map(|planned| Plan {
+                rev: document.rev(),
+                planned: Arc::new(planned),
+            })
+            .map_err(Error::plan)
+    }
+}
+
+/// The toolpaths planned for one revision of a document.
+#[derive(Clone)]
+pub struct Plan {
+    rev: Rev,
+    planned: Arc<Planned>,
+}
+
+impl Plan {
+    /// The document revision this plan was made from.
+    pub fn rev(&self) -> Rev {
+        self.rev
+    }
+
+    /// Setup ids, in machining order.
+    pub fn setups(&self) -> impl Iterator<Item = &str> {
+        self.planned
+            .programs
+            .iter()
+            .map(|program| program.setup.as_str())
+    }
+
+    /// A setup's toolpaths in execution order, in the part frame. Empty for
+    /// an unknown setup.
+    pub fn toolpaths(&self, setup: &str) -> &[Toolpath] {
+        self.planned
+            .programs
+            .iter()
+            .find(|program| program.setup == setup)
+            .map_or(&[], |program| &program.toolpaths)
+    }
+
+    /// The job as planned: the authored job with the setups and operations
+    /// the plan proposed or resolved.
+    pub fn job(&self) -> &chipwise_cam::Job {
+        &self.planned.job
+    }
+
+    /// Plan-wide notes for the operator.
+    pub fn warnings(&self) -> &[String] {
+        &self.planned.warnings
+    }
+
+    /// The core plan record, for crates of this workspace.
+    #[doc(hidden)]
+    pub fn planned(&self) -> &Planned {
+        &self.planned
+    }
+}
+
+/// Every built-in strategy. Without Adaptive Wavefront, roughing reports
+/// that it is not available in this build.
+#[cfg(not(feature = "prepared-native"))]
+#[doc(hidden)]
+pub fn registry() -> &'static NextRegistry {
+    NextRegistry::production()
+}
+
+/// The built-in strategies, with Adaptive Wavefront planning every roughing
+/// operation.
+#[cfg(feature = "prepared-native")]
+#[doc(hidden)]
+pub fn registry() -> &'static NextRegistry {
+    use chipwise_s5_adapter::{NativeAdapter, PolygonFlow, Settings};
+    static REGISTRY: std::sync::OnceLock<NextRegistry> = std::sync::OnceLock::new();
+    REGISTRY.get_or_init(|| {
+        let mut registry = NextRegistry::with_builtin_strategies();
+        registry.register(
+            chipwise_cam::spec::targets::ROUGHING,
+            NativeAdapter::new(PolygonFlow, Settings::default()),
+        );
+        registry
+    })
+}
