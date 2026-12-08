@@ -63,6 +63,24 @@ pub(crate) fn feature_count(part: &Part) -> usize {
 
 pub(crate) use chipwise::program::plan_setup as display_setup;
 
+/// The setup a view is drawn in; with no setup planned yet (an empty job),
+/// the model's own frame.
+fn shown_setup<'a>(
+    planned: &'a Planned,
+    setup: Option<&str>,
+    model: &'a Value,
+) -> Result<&'a Value, String> {
+    let none = planned.plan["setups"].as_array().is_none_or(Vec::is_empty);
+    if setup.is_none() && none {
+        return Ok(model);
+    }
+    display_setup(planned, setup)
+}
+
+fn model_frame() -> Value {
+    json!({"origin_model":[0.0, 0.0, 0.0], "rotation":[[1, 0, 0], [0, 1, 0], [0, 0, 1]]})
+}
+
 pub(crate) fn display_bounds(part: &Part, planned: &Planned) -> Result<Bounds, String> {
     let frame = display_frame(planned, None)?;
     // Supported setup rotations are signed axis permutations, so opposite
@@ -107,7 +125,8 @@ pub(crate) fn mesh(
     what: &str,
     setup: Option<&str>,
 ) -> Result<Vec<u8>, String> {
-    let setup = display_setup(planned, setup)?;
+    let model = model_frame();
+    let setup = shown_setup(planned, setup, &model)?;
     let frame = Frame::from_setup(setup)?;
     let mut glb = Glb::default();
     match what {
@@ -161,7 +180,8 @@ pub(crate) fn features(
     planned: &Planned,
     setup: Option<&str>,
 ) -> Result<Value, String> {
-    let setup = display_setup(planned, setup)?;
+    let model = model_frame();
+    let setup = shown_setup(planned, setup, &model)?;
     let frame = Frame::from_setup(setup)?;
     let hole_edge_labels = &setup["hole_edge_labels"];
     let hole_edge_diameters = &setup["hole_edge_diameters"];

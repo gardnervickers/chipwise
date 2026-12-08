@@ -881,6 +881,11 @@ async fn an_opened_part_is_an_empty_job_until_toolpaths_are_asked_for() {
     let job = Job::upload_empty("test-cube.step", CUBE).await;
     let opened = job.plan(1).await;
     assert_eq!(opened["setups"], json!([]), "{opened}");
+    // The model is shown in its own frame before any setup exists.
+    let features = get(&job.path("/features")).await;
+    assert!(!features.as_array().unwrap().is_empty(), "{features}");
+    let mesh = request("GET", &job.path("/mesh?what=part"), "", Body::empty(), None).await;
+    assert!(!response_bytes(mesh, StatusCode::OK).await.is_empty());
     // No machine is picked yet; a setup cannot plan without one.
     assert!(
         opened["settings"]["machine"]["profileId"].is_null(),
