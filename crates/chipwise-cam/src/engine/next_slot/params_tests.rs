@@ -129,3 +129,35 @@ fn slot_tool_note_errors() {
         ],
     );
 }
+
+/// Each corner the cutter could not reach is named in cut order and
+/// reported where it is in the setup, with what it leaves.
+#[test]
+fn slot_corner_readouts_are_numbered_and_placed_in_the_setup() {
+    use chipwise_geom::Point3;
+    use chipwise_ops_prismatic::slot::CornerLeftover;
+
+    let corners = [36.0, 48.0].map(|y| CornerLeftover {
+        at: Point3::new(33.0, y, -11.0),
+        radius_mm: 4.0,
+        remaining_mm: 1.65,
+    });
+    // The setup origin is 10 mm along X and 2 mm above the chart's.
+    let readouts = super::corner_readouts(corners.iter(), |at| [at.x - 10.0, at.y, at.z - 2.0]);
+    assert_eq!(
+        readouts,
+        [
+            json!({
+                "name": "Slot corner 1", "xyz": [23.0, 36.0, -13.0],
+                "radiusMm": 4.0, "remainingMm": 1.65,
+                "text": "Slot corner 1 at setup X23.000, Y36.000, Z-13.000 mm leaves a 4.000 mm radius and 1.650 mm of material at the corner.",
+            }),
+            json!({
+                "name": "Slot corner 2", "xyz": [23.0, 48.0, -13.0],
+                "radiusMm": 4.0, "remainingMm": 1.65,
+                "text": "Slot corner 2 at setup X23.000, Y48.000, Z-13.000 mm leaves a 4.000 mm radius and 1.650 mm of material at the corner.",
+            }),
+        ]
+    );
+    assert!(super::corner_readouts([].iter(), |at| at.to_array()).is_empty());
+}
