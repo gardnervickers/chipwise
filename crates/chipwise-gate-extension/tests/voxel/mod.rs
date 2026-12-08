@@ -72,6 +72,33 @@ fn conformance_catches_a_commit_that_removes_too_much() {
     );
 }
 
+#[test]
+fn a_voxel_stock_conforms_as_a_snapshot() {
+    let report = conformance::check_snapshot(Arc::new(VoxelStock::new(blank(), 0.5)), blank());
+    assert_eq!(report.violations, Vec::<String>::new());
+    assert_eq!(report.commit_error, None);
+}
+
+#[test]
+fn conformance_catches_a_commit_that_hides_its_contacts() {
+    let stock = VoxelStock::with_fault(blank(), 0.5, Fault::HidesContacts);
+    let report = conformance::check_snapshot(Arc::new(stock), blank());
+    assert_eq!(
+        report.violations,
+        ["a rapid through the uncut blank reported no contact"]
+    );
+}
+
+#[test]
+fn conformance_catches_a_fingerprint_that_ignores_the_material() {
+    let stock = VoxelStock::with_fault(blank(), 0.5, Fault::OneFingerprint);
+    let report = conformance::check_snapshot(Arc::new(stock), blank());
+    assert_eq!(
+        report.violations,
+        ["a cut that removed stock kept the material fingerprint"]
+    );
+}
+
 /// A 6 mm flat endmill with 8 mm of flute.
 fn endmill() -> ToolTable {
     let mut tools = ToolTable::new();
