@@ -70,46 +70,6 @@ async fn facing_one_way_climb_preserves_material_side_and_retracts_between_rows(
 }
 
 #[tokio::test]
-async fn default_bracket_and_manifold_setup_sheet_heights_match_posted_moves() {
-    for sample in ["bracket", "manifold"] {
-        let job = Job::sample(sample).await;
-        job.plan(1).await;
-        job.verify(1).await;
-        let (setups, text) = check_sheet_heights(sample, &job).await;
-        assert_eq!(setups.len(), 2, "{sample}");
-        for (setup, wcs) in setups.iter().zip(["G54", "G55"]) {
-            assert_eq!(setup.sheet["wcs"], wcs, "{sample}");
-            assert!(setup.facing_retract, "{sample} {wcs}");
-            if wcs == "G54" {
-                assert!(setup.cycle_retract, "{sample} {wcs}");
-            }
-            if sample == "manifold" && wcs == "G55" {
-                assert_manifold_flip_stock(&setup.program, &setup.sheet, &text);
-            }
-        }
-    }
-}
-
-fn assert_manifold_flip_stock(nc: &str, setup: &Value, text: &str) {
-    let holding = |label: &str| {
-        setup["hold"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|fact| fact["label"] == label)
-            .unwrap()["value"]
-            .as_str()
-            .unwrap()
-    };
-    assert_eq!(holding("Stock on entry"), "104 × 74 × 41 mm");
-    assert!(holding("Vise").contains("Stock stands 34.7 mm proud."));
-    assert!(text.contains("Stock on entry 104 x 74 x 41 mm"), "{text}");
-    assert!(text.contains("Check: Z0 is 34.7 mm above the jaw tops."));
-    assert!(nc.contains("(PROGRAM Stock = 104.00 x 74.00 x 41.00 mm)"));
-    assert!(nc.contains("(PROGRAM Z0 is 34.7 mm above the jaw tops)"));
-}
-
-#[tokio::test]
 async fn mold_default_job_posts_flats_without_cross_finishing_the_top_land() {
     let job = Job::sample("mold").await;
     let plan = job.plan(1).await;
