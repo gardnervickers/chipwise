@@ -1,6 +1,6 @@
 """Preflight finds golden, ratchet and kind-list tests by scanning sources."""
 
-from scripts.preflight import contract_tests, rust_command
+from scripts.preflight import contract_tests, path_includes, rust_command, scope
 from scripts.preflight import test_bodies as bodies_in
 from scripts.preflight import test_names as names_in
 from scripts.rust_tests import slow_gate_tests, slow_tests
@@ -90,6 +90,72 @@ def test_nextest_command_builds_the_workspace_and_selects_only_contracts():
     command = rust_command([("chipwise-cam", "a")], True)
     assert "--workspace" in command
     assert command[-2:] == ["-E", "(package(chipwise-cam) & test(/(^|::)a$/))"]
+
+
+def test_scoped_command_builds_only_the_named_crates():
+    tests = [("chipwise-cam", "a"), ("chipwise-post", "b")]
+    command = rust_command(tests, True, ["chipwise-cam", "chipwise-geom"])
+    assert "--workspace" not in command
+    assert command[command.index("-p"):command.index("-p") + 4] == ["-p", "chipwise-cam", "-p", "chipwise-geom"]
+    assert command[-2:] == ["-E", "(package(chipwise-cam) & test(/(^|::)a$/))"]
+    # A crate without a contract test is still built.
+    assert rust_command(tests, True, ["chipwise-geom"])[-3:] == ["-p", "chipwise-geom", "--no-run"]
+    assert rust_command(tests, False, ["chipwise-geom"])[-4:] == ["-p", "chipwise-geom", "--tests", "--no-run"]
+
+
+def test_scope_follows_the_kind_of_file_that_changed():
+    workspace = lambda changed, **more: scope(changed, **more)[0] is None  # noqa: E731
+    # Nothing a Rust test reads or a Rust build compiles.
+    assert scope({"AGENTS.md", "docs/research/note.md", "tests/test_preflight.py", "scripts/preflight.py"})[0] == []
+    # Test sources reach their own crate.
+    assert scope({"crates/chipwise-post/tests/tcp/timing.rs", "README.md"})[0] == ["chipwise-post"]
+    # A product change can move a golden it never touches.
+    assert workspace({"crates/chipwise-cam/src/job.rs"})
+    assert workspace({"crates/chipwise-cam/src/job/tests.rs"})
+    # Fixtures and goldens are read across crates; build files and the web sources reach everything.
+    assert workspace({"crates/chipwise-report/tests/fixtures/real-mold/mold.ngc"})
+    assert workspace({"cam/fixtures/coupons/pocket.step"})
+    assert workspace({"Cargo.lock"})
+    assert workspace({"cam/web-next/views.js"})
+    assert workspace({"crates/chipwise-gcode/CONTRACT.md"})
+    assert workspace({"tests/fixtures/native-face-apply-normalization.json"})
+    # Unknown changes take the whole workspace.
+    assert workspace(None)
+
+
+def test_scope_adds_the_crates_named_on_changed_slow_list_lines():
+    packages, _ = scope({"scripts/slow-tests.txt", "crates/chipwise-cam/tests/flip.rs"},
+                        slow_packages={"chipwise-cam-server"})
+    assert packages == ["chipwise-cam", "chipwise-cam-server"]
+    assert scope({"scripts/slow-tests.txt"})[0] == []
+
+
+def test_scope_follows_path_includes_into_other_crates(tmp_path):
+    def write(path, text):
+        file = tmp_path / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text)
+
+    write("crates/chipwise-a/tests/support/shared.rs", "pub fn helper() {}")
+    write("crates/chipwise-a/tests/other.rs", "#[test] fn t() {}")
+    write("crates/chipwise-b/tests/uses.rs", '#[path = "../../chipwise-a/tests/support/shared.rs"]\nmod shared;')
+    write("crates/chipwise-c/src/lib.rs",
+          '#[cfg(test)]\n#[allow(dead_code)]\n#[path = "../tests/unit/cases.rs"]\nmod cases;')
+    write("crates/chipwise-d/src/lib.rs",
+          '#[cfg(test)]\nuse std::fmt;\n#[path = "../tests/replay/mod.rs"]\nmod replay;')
+    includes = path_includes(tmp_path)
+    assert sorted(includes, key=str) == [
+        ("crates/chipwise-a/tests/support", "chipwise-b"),
+        ("crates/chipwise-c/tests/unit", "chipwise-c"),
+        ("crates/chipwise-d/tests/replay", None),
+    ]
+    # The shared file, and the child modules beside it, reach the including crate.
+    assert scope({"crates/chipwise-a/tests/support/shared.rs"}, includes=includes)[0] == ["chipwise-a", "chipwise-b"]
+    assert scope({"crates/chipwise-a/tests/support/shared/more.rs"}, includes=includes)[0] == ["chipwise-a", "chipwise-b"]
+    assert scope({"crates/chipwise-a/tests/other.rs"}, includes=includes)[0] == ["chipwise-a"]
+    assert scope({"crates/chipwise-c/tests/unit/cases.rs"}, includes=includes)[0] == ["chipwise-c"]
+    # Included from src/ without a test guard: it may be product code.
+    assert scope({"crates/chipwise-d/tests/replay/mod.rs"}, includes=includes)[0] is None
 
 
 def test_slow_gate_tests_reads_nextest_junit(tmp_path):
