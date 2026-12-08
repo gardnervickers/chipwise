@@ -540,9 +540,9 @@ impl SetupAxes {
     /// The setup's X, Y and Z in model coordinates, as rotation rows that
     /// take a model direction into the setup.
     ///
-    /// X is made square to Z. Only frames whose axes run along the model's
-    /// axes are supported: the planner's stock and part boxes are boxes in
-    /// both frames.
+    /// X is made square to Z. A setup may be tilted to the model: the
+    /// planner then holds the blank as the box round it in the setup's
+    /// frame, which is larger than the blank (#195).
     pub fn rows(&self) -> Result<[[f64; 3]; 3], String> {
         let unit = |v: [f64; 3], name: &str| {
             let n = v.iter().map(|c| c * c).sum::<f64>().sqrt();
@@ -564,15 +564,12 @@ impl SetupAxes {
             z[0] * x[1] - z[1] * x[0],
         ];
         let mut rows = [x, y, z];
+        // An axis within a millionth of a model axis runs along it exactly,
+        // so picks on square faces give exact frames.
         for row in &mut rows {
-            let Some(axis) = (0..3).find(|&i| row[i].abs() > 1. - 1e-6) else {
-                return Err(
-                    "Tilted setups are not supported yet: pick a face or edge that \
-                    runs along the model's X, Y or Z, or tilt the operation instead"
-                        .into(),
-                );
-            };
-            *row = std::array::from_fn(|i| if i == axis { row[i].signum() } else { 0. });
+            if let Some(axis) = (0..3).find(|&i| row[i].abs() > 1. - 1e-6) {
+                *row = std::array::from_fn(|i| if i == axis { row[i].signum() } else { 0. });
+            }
         }
         Ok(rows)
     }
@@ -1116,10 +1113,10 @@ mod setup_axes_tests {
         assert_eq!(rows(turned), rows(top));
     }
 
-    /// A picked X that leans toward Z is squared to it; a tilted or
-    /// degenerate pick is refused.
+    /// A picked X that leans toward Z is squared to it; a tilted frame is
+    /// kept as given and a degenerate pick is refused.
     #[test]
-    fn picked_axes_are_squared_and_tilted_frames_refused() {
+    fn picked_axes_are_squared_and_tilted_frames_kept() {
         let leaning = SetupAxes {
             z: SetupAxis::along([0., 0., 2.]),
             x: SetupAxis::along([0., 3., 1.]),
@@ -1129,7 +1126,18 @@ mod setup_axes_tests {
             z: SetupAxis::along([0., 1., 1.]),
             x: SetupAxis::along([1., 0., 0.]),
         };
-        assert!(tilted.rows().unwrap_err().contains("Tilted setups"));
+        let [x, y, z] = rows(tilted);
+        let h = 0.5f64.sqrt();
+        assert_eq!(x, [1., 0., 0.]);
+        assert!(
+            (y[1] - h).abs() < 1e-12 && (y[2] + h).abs() < 1e-12,
+            "{y:?}"
+        );
+        assert!(
+            (z[1] - h).abs() < 1e-12 && (z[2] - h).abs() < 1e-12,
+            "{z:?}"
+        );
+        assert_eq!(tilted.face(), None);
         let parallel = SetupAxes {
             z: SetupAxis::along([0., 0., 1.]),
             x: SetupAxis::along([0., 0., -4.]),
@@ -1140,6 +1148,43 @@ mod setup_axes_tests {
             x: SetupAxis::along([1., 0., 0.]),
         };
         assert!(empty.rows().is_err());
+    }
+
+    /// A setup tilted 30 degrees about X holds the blank as the box round
+    /// it in the setup's frame, and its outline plans.
+    #[test]
+    fn a_tilted_setup_plans_in_the_box_round_the_blank() {
+        let part = crate::analyse_step(include_bytes!(
+            "../../../cam/fixtures/coupons/blind-hole.step"
+        ))
+        .unwrap();
+        let (s, c) = 30f64.to_radians().sin_cos();
+        let setup = Setup {
+            axes: SetupAxes {
+                z: SetupAxis::along([0., -s, c]),
+                x: SetupAxis::along([1., 0., 0.]),
+            },
+            ..Setup::default()
+        };
+        let job = Job {
+            stock: Stock::grown([0.; 3], [0.; 3]),
+            setups: vec![setup.clone()],
+            ..Job::default()
+        };
+        let frame = crate::plan::setup_coordinates(part.bbox, &job.stock, &setup).unwrap();
+        // The 30 x 12 section turned 30 degrees: 30 cos + 12 sin by 30 sin + 12 cos.
+        let size: [f64; 3] = std::array::from_fn(|i| frame.stock.max[i] - frame.stock.min[i]);
+        assert!((size[0] - 40.).abs() < 1e-9);
+        assert!((size[1] - (30. * c + 12. * s)).abs() < 1e-9, "{size:?}");
+        assert!((size[2] - (30. * s + 12. * c)).abs() < 1e-9, "{size:?}");
+        let planned = crate::Planner::default()
+            .outline(&part, job, &crate::engine::NextRegistry::default())
+            .unwrap();
+        let rotation = &planned.plan["setups"][0]["rotation"];
+        assert!(
+            (rotation[2][2].as_f64().unwrap() - c).abs() < 1e-12,
+            "{rotation}"
+        );
     }
 
     /// Two setups may hold the part the same way up; their IDs must differ.

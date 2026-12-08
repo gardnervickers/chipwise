@@ -286,8 +286,16 @@ Resolved setup (what the viewport draws):
   planning its setups"). `PATCH /settings {"machine":{"profileId":...}}`
   picks one.
 
-Not yet: re-import; the client
-stock/origin settings still use the workbench's existing keys.
+- Tilted setups (#195): any right-handed frame is accepted; axes within a
+  millionth of a model axis snap to it. The planner holds the blank as the
+  box round it in the setup's frame, which is larger than the blank, so a
+  tilted setup faces and clears some air (conservative). Recognized
+  suggestions are only made for features square to the setup; operations
+  the operator adds plan as usual. Tight oriented boxes are a follow-up.
+
+Not yet: the client stock/origin settings still use the workbench's
+existing keys, and the first setup's zero and work offset still live in
+the job settings (#194, waits for the new setup panel).
 
 ## 4. Slices (side branches, in order)
 
