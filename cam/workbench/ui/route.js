@@ -132,7 +132,7 @@ export function setupChips({manifest, doc, job, setupId}) {
 
 // The right card for one step: the fields it holds, each section routed to
 // the entity that owns it, plus what the step itself adds.
-export function stepCard({manifest, doc, job, setupId, step, items, picking = false, zeroPicking = false, snapBox = 'stock'}) {
+export function stepCard({manifest, doc, job, setupId, step, items, picking = false, zeroPicking = false, snapBox = 'stock', nav: withNav = true}) {
   const setup = doc.setups.find((s) => s.id === setupId);
   const route = routeOf(manifest, setup?.record);
   const at = route.findIndex((s) => s.id === step);
@@ -164,7 +164,7 @@ export function stepCard({manifest, doc, job, setupId, step, items, picking = fa
   const nav = `<div class="sec stepnav">${prev ? `<button class="btn" data-step-go="${h(prev.id)}">← ${h(prev.label)}</button>` : '<span></span>'}
     ${next ? `<button class="btn primary" data-step-go="${h(next.id)}">${h(next.label)} →</button>`
       : `<button class="btn primary" data-zero-accept="${h(setupId)}">${zeroOf(setup?.record).set ? 'Toolpaths →' : 'Set this zero · Toolpaths →'}</button>`}</div>`;
-  return {title:meta?.label ?? '', count:`step ${at + 1} of ${route.length}`, html:body + nav, fields};
+  return {title:meta?.label ?? '', count:`step ${at + 1} of ${route.length}`, html:withNav ? body + nav : body, fields};
 }
 
 // The rotary axis: where it came from and which way it runs, set by picking

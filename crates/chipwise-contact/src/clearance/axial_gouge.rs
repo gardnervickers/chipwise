@@ -15,6 +15,11 @@ use super::{
 /// away from that cap so a ball witnessing excessive penetration into any
 /// pose also fits at the deepest pose. The moving tool's burial probe still
 /// needs its own continuous check.
+///
+/// The same containment holds against the part less its authorized removal
+/// cylinders, since a pose's bound is a minimum over the points of the tool:
+/// one deep pose certifies a drill retracting up the hole it has just cut,
+/// whose flank runs along the removal's wall all the way (#198).
 pub(super) fn certify(
     scene: &ClearanceScene<'_>,
     profile: &Profile,
@@ -25,7 +30,7 @@ pub(super) fn certify(
 ) -> Option<SweptGouge> {
     if options.validate().is_err()
         || options.max_evaluations < 2
-        || !scene.authorized_removal.is_empty()
+        || scene.authorized_removal.cells().next().is_some()
         || path
             .covered_radius()
             .is_some_and(|covered| !covered.is_finite() || covered < radius)
@@ -144,9 +149,10 @@ mod tests {
     use super::super::{
         ClearanceScene, DistanceSource, LinearMove, MeshSource, SweepOptions, SweepStatus, gouge,
         swept_gouge,
-        test_support::{bore, box_mesh},
+        test_support::{bore, box_mesh, counterbored_hole},
     };
     use super::*;
+    use chipwise_geom::{RemovalCylinder, removal::RemovalVolumes};
 
     fn drill() -> Cutter {
         Cutter::new(
@@ -233,5 +239,48 @@ mod tests {
         let descent = LinearMove::for_gouge(shallow, deep, &tool).unwrap();
         let report = swept_gouge(&scene, &tool, &descent, options).unwrap();
         assert!(matches!(report.status, SweepStatus::Violation { report, .. } if report.buried));
+    }
+
+    /// From #198: a drill plunging through and retracting up the hole it
+    /// cuts below a counterbore. Its flank runs along the removal's wall the
+    /// whole way, so no pose clears it by more than the tolerance and a
+    /// sampled sweep took minutes. The deepest pose proves either move.
+    #[test]
+    fn a_drill_in_its_own_removal_certifies_from_the_deepest_pose() {
+        let part = counterbored_hole();
+        let mut scene = ClearanceScene::new();
+        scene.add_part("plate", &part, 0.0, 0.0).unwrap();
+        scene.set_authorized_removal(RemovalVolumes::from_cylinders(vec![
+            RemovalCylinder::new(Point3::Z * 7.0, Unit3::Z, 7.0, 2.5).unwrap(),
+        ]));
+        let tool = Cutter::new(
+            CutterShape::Drill {
+                diameter: 5.0,
+                point_angle: 118_f64.to_radians(),
+            },
+            14.0,
+        )
+        .unwrap();
+        let options = SweepOptions {
+            tolerance: 0.1,
+            ..Default::default()
+        };
+        let pose = |x, z| ToolPose {
+            tip: Point3::new(x, 0.0, z),
+            axis: Unit3::Z,
+        };
+        for (from, to) in [(10.5, -2.5), (-2.5, 13.0)] {
+            let path = LinearMove::for_gouge(pose(0.0, from), pose(0.0, to), &tool).unwrap();
+            let report = swept_gouge(&scene, &tool, &path, options).unwrap();
+            assert!(matches!(report.status, SweepStatus::Clear), "{report:?}");
+            assert_eq!(report.evaluations, 1);
+        }
+        // Off its axis, the same plunge cuts the wall outside the removal.
+        let path = LinearMove::for_gouge(pose(0.3, 10.5), pose(0.3, -2.5), &tool).unwrap();
+        let report = swept_gouge(&scene, &tool, &path, options).unwrap();
+        assert!(
+            matches!(report.status, SweepStatus::Violation { .. }),
+            "{report:?}"
+        );
     }
 }

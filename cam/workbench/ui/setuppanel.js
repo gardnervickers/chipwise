@@ -1,0 +1,231 @@
+// The job and setup panels: the machine for the job, the bodies of the
+// file, and one setup at a time in three tabs (WCS, Stock, Workholding).
+// Pure: HTML from the job snapshot and the panel's own state, plus the
+// mapping between the setup's axes (what the panel shows) and the model's
+// (what the job stores). Buttons carry data-sp="<action>" and main.js acts.
+import { h } from '../format.js';
+import { originWords } from './snaps.js';
+
+const AX = ['X', 'Y', 'Z'];
+const MODEL_SIDES = [['minX', 'maxX'], ['minY', 'maxY'], ['bottom', 'top']];
+const r1 = (v) => Math.round(v * 10) / 10;
+const mm = (v) => `${r1(v)}`;
+
+// For each setup axis, the model axis it runs along and which way.
+export function axisMap(rotation) {
+  const rows = rotation ?? [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+  return rows.map((row) => {
+    const k = [0, 1, 2].reduce((best, i) => Math.abs(row[i]) > Math.abs(row[best]) ? i : best, 0);
+    return {k, s: Math.sign(row[k]) || 1};
+  });
+}
+
+// The model-side allowances of an offset stock: [[min, max] per model axis].
+function modelAllowances(stock) {
+  const side = stock?.sides ?? 0, per = stock?.perSide ?? {};
+  return [[per.minX ?? side, per.maxX ?? side], [per.minY ?? side, per.maxY ?? side], [stock?.bottom ?? 0, stock?.top ?? 0]];
+}
+
+// Relative stock as the panel shows it: per setup axis, which side gets the
+// allowance (n: minus, c: both, p: plus) and how much.
+export function relativeRows(stock, rotation) {
+  const model = modelAllowances(stock);
+  return axisMap(rotation).map(({k, s}, i) => {
+    const [lo, hi] = s > 0 ? model[k] : [model[k][1], model[k][0]];
+    const side = Math.abs(lo - hi) < 1e-9 ? 'c' : lo > 0 && hi > 0 ? (lo > hi ? 'n' : 'p') : lo > 0 ? 'n' : 'p';
+    return {axis: AX[i], side, amt: Math.max(lo, hi)};
+  });
+}
+
+// The stock setting for relative rows in setup axes.
+export function relativeStock(rows, rotation) {
+  const model = [[0, 0], [0, 0], [0, 0]];
+  axisMap(rotation).forEach(({k, s}, i) => {
+    const {side, amt} = rows[i];
+    const lo = side === 'p' ? 0 : amt, hi = side === 'n' ? 0 : amt;
+    model[k] = s > 0 ? [lo, hi] : [hi, lo];
+  });
+  return {mode: 'offset', perSide: {minX: model[0][0], maxX: model[0][1], minY: model[1][0], maxY: model[1][1]},
+    bottom: model[2][0], top: model[2][1]};
+}
+
+// A model-axis triple shown in setup axes, and back.
+export const toSetup = (v, rotation) => axisMap(rotation).map(({k}) => v[k]);
+export function toModel(v, rotation) {
+  const out = [0, 0, 0];
+  axisMap(rotation).forEach(({k}, i) => { out[k] = v[i]; });
+  return out;
+}
+const modelAxisOf = (setupAxis, rotation) => 'xyz'[axisMap(rotation)['xyz'.indexOf(setupAxis)].k];
+const setupAxisOf = (modelAxis, rotation) => 'xyz'[axisMap(rotation).findIndex(({k}) => k === 'xyz'.indexOf(modelAxis))];
+
+// What the stock is, in the panel's words.
+export function stockKind(stock, bodies) {
+  if (bodies?.selection?.stock != null) return {kind: 'body', mode: ''};
+  if (stock?.mode === 'cylinder') return {kind: 'round', mode: stock.radial != null ? 'rel' : 'fixed'};
+  if (stock?.mode === 'box' || stock?.mode === 'explicit') return {kind: 'box', mode: 'fixed'};
+  return {kind: 'box', mode: 'rel'};
+}
+
+// The radius that just holds the part's section across a round bar's axis.
+function sectionRadius(partBounds, k) {
+  const [a, b] = [0, 1, 2].filter((i) => i !== k);
+  const w = partBounds.max[a] - partBounds.min[a], d = partBounds.max[b] - partBounds.min[b];
+  return Math.hypot(w, d) / 2;
+}
+
+// A round stock setting: relative grows the part's section by `radial`, the
+// ends by `ends`; fixed has its own diameter and length.
+export function roundStock({axis, mode, radial = 2, ends = 1, diameter, length}, modelBounds) {
+  const k = 'xyz'.indexOf(axis);
+  if (mode === 'rel') {
+    const dia = 2 * (sectionRadius(modelBounds, k) + radial);
+    return {mode: 'cylinder', axis, diameter: Math.ceil(dia * 10) / 10, ends, radial};
+  }
+  const extent = modelBounds.max[k] - modelBounds.min[k];
+  return {mode: 'cylinder', axis, diameter: diameter ?? Math.ceil(2 * sectionRadius(modelBounds, k) + 4),
+    height: Math.max(length ?? extent + 2, extent)};
+}
+
+// ---------- HTML ----------
+
+const seg = (items, value, act, extra = '') => `<div class="seg sp-seg" role="group"${extra}>${items.map(([v, label, off, tip]) =>
+  `<button data-sp="${act}" data-v="${h(v)}" aria-pressed="${v === value}"${off ? ' disabled' : ''}${tip ? ` title="${h(tip)}"` : ''}>${label}</button>`).join('')}</div>`;
+
+const stepper = (label, key, value, {unit = 'mm', step = 0.5, min = null} = {}) =>
+  `<div class="sp-step"><button class="ico" data-sp="step" data-key="${h(key)}" data-d="${-step}" aria-label="Less ${h(label)}"${min != null && value - step < min - 1e-9 ? ' disabled' : ''}>−</button>
+    <input class="num" data-sp-num="${h(key)}" value="${h(mm(value))}" inputmode="decimal" aria-label="${h(label)}"><span class="u">${unit}</span>
+    <button class="ico" data-sp="step" data-key="${h(key)}" data-d="${step}" aria-label="More ${h(label)}">+</button></div>`;
+
+function machineSub(m) {
+  const axes = `X Y Z${m.rotaryAxes?.length ? ' + ' + m.rotaryAxes.join(' ') : ''}`;
+  const travel = m.travelX ? ` · ${m.travelX} × ${m.travelY} × ${m.travelZ}` : '';
+  return `${axes}${travel} · ${Math.round(m.rpmMax)} rpm`;
+}
+
+export function machineHtml(machines, current) {
+  return `<div class="sp-list">${machines.map((m) => `<button class="sp-card${m.id === current ? ' on' : ''}" data-sp="machine" data-v="${h(m.id)}">
+    <b>${h(m.name)}</b><small>${h(machineSub(m))}</small></button>`).join('')}</div>`;
+}
+
+const ROLES = [['part', 'Part'], ['stock', 'Stock'], ['fixture', 'Fixture']];
+export function bodiesHtml(bodies, role) {
+  const sel = bodies?.selection ?? {};
+  const name = (id) => `Body ${id + 1}`;
+  const size = (b) => [0, 1, 2].map((k) => mm(b.bounds.max[k] - b.bounds.min[k])).join(' × ');
+  const slots = ROLES.map(([r, label]) => {
+    const v = sel[r];
+    const value = v != null ? name(v) : r === 'part' ? 'Every other body' : r === 'stock' ? 'Made from the part' : 'Generated';
+    return `<div class="sp-slot"><button class="sp-card${role === r ? ' on' : ''}" data-sp="role" data-v="${r}"><small>${label}</small><b>${h(value)}</b></button>
+      ${v != null ? `<button class="ico" data-sp="unbody" data-v="${r}" aria-label="Clear the ${label.toLowerCase()} body" title="Clear">✕</button>` : ''}</div>`;
+  }).join('');
+  const list = (bodies?.bodies ?? []).map((b) => {
+    const role = ROLES.find(([r]) => sel[r] === b.id)?.[1];
+    return `<button class="sp-card sm" data-sp="body" data-v="${b.id}"><b>${name(b.id)}${role ? ` · ${role}` : ''}</b><small>${size(b)} mm · ${b.faces} faces</small></button>`;
+  }).join('');
+  return `${slots}<div class="sp-sub label">Bodies in the file</div><div class="sp-list">${list}</div>`;
+}
+
+const AXIS_ROWS = {zx: ['z', 'x'], zy: ['z', 'y'], xy: ['x', 'y']};
+
+// Where an axis of the setup comes from, in words.
+function axisSource(setup, axis) {
+  const rows = setup.frame?.rotation ?? [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+  const dir = rows['xyz'.indexOf(axis)];
+  const from = setup.axes?.[axis]?.from;
+  const k = [0, 1, 2].find((i) => Math.abs(dir[i]) > 0.999);
+  const along = k != null ? `Model ${dir[k] > 0 ? '+' : '−'}${AX[k]}` : 'At an angle';
+  if (from?.face != null) return `Face · ${along}`;
+  if (from?.edge != null) return `Edge · ${along}`;
+  return along;
+}
+
+export function wcsHtml(ctx) {
+  const {setup, orient, armed, zeroPick, snapBox, pendingX} = ctx;
+  const rows = AXIS_ROWS[orient] ?? [];
+  const axisRows = rows.map((axis) => {
+    const on = armed === axis;
+    const label = on ? (axis === 'y' && pendingX ? 'Now pick Y…' : 'Pick a face or edge…') : axisSource(setup, axis);
+    return `<div class="sp-axis"><span class="an a-${axis}">${axis.toUpperCase()}</span>
+      <button class="sp-src${on ? ' on' : ''}" data-sp="arm" data-v="${axis}" aria-pressed="${on}">${h(label)}</button>
+      <button class="ico" data-sp="flip" data-v="${axis}" title="Flip ${axis.toUpperCase()}" aria-label="Flip ${axis.toUpperCase()}">⇅</button></div>`;
+  }).join('');
+  const origin = setup.origin ?? {};
+  const shift = origin.offset ?? [0, 0, 0];
+  const src = zeroPick ? snapBox : Array.isArray(origin.custom) ? 'point' : origin.reference === 'part' ? 'model' : 'stock';
+  const wcs = setup.wcs ?? 'G54';
+  return `<div class="sp-sec"><div class="sp-head"><span class="label">Orientation</span>
+      <span class="sp-tools"><button class="btn quiet small" data-sp="turn">↻ 90°</button><button class="btn quiet small" data-sp="reset">Reset</button></span></div>
+    ${seg([['model', 'Model'], ['zx', 'Z + X'], ['zy', 'Z + Y'], ['xy', 'X + Y']], orient, 'orient')}
+    ${axisRows ? `<div class="sp-axes">${axisRows}</div>` : ''}</div>
+  <div class="sp-sec"><div class="sp-head"><span class="label">Zero</span><span class="sp-now">${h(originWords(origin) || 'Stock top, front-left')}</span></div>
+    ${seg([['stock', 'Stock box'], ['model', 'Model box'], ['point', 'Point on part']], zeroPick ? snapBox : src, 'zero')}
+    ${zeroPick ? `<p class="sp-hint">Click a ${snapBox === 'point' ? 'point on the part' : 'point on the box'} to put the zero there.</p>` : ''}</div>
+  <div class="sp-sec"><span class="label">Work offset</span>
+    ${seg(['G54', 'G55', 'G56', 'G57', 'G58', 'G59'].map((g) => [g, g]), wcs, 'wcs', ' style="width:100%"')}</div>
+  <div class="sp-sec"><span class="label">Shift the zero</span>
+    <div class="sp-shift">${AX.map((a, i) => `<label><span class="an a-${a.toLowerCase()}">${a}</span>${stepper(`${a} shift`, `shift.${i}`, shift[i] ?? 0)}</label>`).join('')}</div></div>`;
+}
+
+export function stockHtml(ctx) {
+  const {job, setup, index, bodies} = ctx;
+  if (index > 0) {
+    return `<div class="sp-sec"><p class="sp-note">Setup ${index + 1} starts from what Setup ${index} leaves.</p></div>`;
+  }
+  const stock = job.settings?.stock ?? {};
+  const {kind, mode} = stockKind(stock, bodies);
+  const rot = setup.frame?.rotation;
+  const locked = kind === 'body';
+  const hasBody = bodies?.selection?.stock != null;
+  const kinds = [['box', 'Box', locked, locked ? 'The stock comes from the file' : ''], ['round', 'Round', locked, locked ? 'The stock comes from the file' : '']];
+  if (hasBody) kinds.push(['body', 'From the file']);
+  let body = '';
+  if (locked) {
+    body = `<p class="sp-note">The stock is Body ${bodies.selection.stock + 1} from the file, so there is nothing to size here.</p>
+      <button class="btn" data-sp="unbody" data-v="stock">Stop using the body</button>`;
+  } else {
+    body += seg([['rel', 'Relative to the part'], ['fixed', 'Fixed size']], mode, 'smode', ' style="width:100%"');
+    if (kind === 'round') {
+      body += `<div class="sp-row"><span class="sp-lab">Axis along</span>${seg(AX.map((a) => [a.toLowerCase(), a]), setupAxisOf(stock.axis ?? 'z', rot), 'raxis')}</div>`;
+      if (mode === 'rel') body += `<div class="sp-row"><span class="sp-lab">Radial</span>${stepper('Radial', 'radial', stock.radial ?? 2, {min: 0})}</div>
+        <div class="sp-row"><span class="sp-lab">Ends</span>${stepper('Ends', 'ends', stock.ends ?? 1, {min: 0})}</div>`;
+      else body += `<div class="sp-row"><span class="sp-lab">Diameter</span>${stepper('Diameter', 'diameter', stock.diameter ?? 0, {step: 1, min: 1})}</div>
+        <div class="sp-row"><span class="sp-lab">Length</span>${stepper('Length', 'length', stock.height ?? 0, {step: 1, min: 1})}</div>`;
+    } else if (mode === 'fixed') {
+      const size = toSetup(stock.size ?? setup.stockSize ?? [0, 0, 0], rot);
+      body += ['Width X', 'Depth Y', 'Height Z'].map((label, i) =>
+        `<div class="sp-row"><span class="sp-lab">${label}</span>${stepper(label, `size.${i}`, size[i], {step: 1, min: 1})}</div>`).join('');
+    } else {
+      body += `<div class="sp-rel">${relativeRows(stock, rot).map((row, i) => `<div class="sp-row"><span class="an a-${row.axis.toLowerCase()}">${row.axis}</span>
+        ${seg([['n', '−'], ['c', 'Centre'], ['p', '+']], row.side, `side.${i}`, ` aria-label="${row.axis} allowance side"`)}
+        ${stepper(`${row.axis} allowance`, `rel.${i}`, row.amt, {min: 0})}</div>`).join('')}</div>`;
+    }
+  }
+  const size = setup.stockSize ? setup.stockSize.map(mm).join(' × ') : '';
+  return `<div class="sp-sec">${seg(kinds, kind, 'skind', ' style="width:100%"')}
+    ${size ? `<p class="sp-size num">${kind === 'round' ? `Ø${mm(stock.diameter)} × ${mm(setup.stockSize[2])}` : size} mm</p>` : ''}</div>
+    <div class="sp-sec">${body}</div>`;
+}
+
+// Workholding: the setup's fixture fields as the manifest describes them,
+// or the body from the file that holds the part.
+export function holdHtml(ctx) {
+  const {fixtureBody, fields} = ctx;
+  if (fixtureBody != null) {
+    return `<div class="sp-sec"><p class="sp-note">Body ${fixtureBody + 1} from the file holds the part.</p>
+      <button class="btn" data-sp="unbody" data-v="fixture">Stop using the body</button></div>`;
+  }
+  return fields;
+}
+
+export function panelHtml(ctx) {
+  const {tab} = ctx;
+  const tabs = [['wcs', 'WCS'], ['stock', 'Stock'], ['hold', 'Workholding']];
+  const inner = tab === 'stock' ? stockHtml(ctx) : tab === 'hold' ? holdHtml(ctx) : wcsHtml(ctx);
+  return `<div class="sp">
+    <div class="sp-tabs" role="tablist">${tabs.map(([id, label]) => `<button role="tab" data-sp="tab" data-v="${id}" aria-selected="${id === tab}">${label}</button>`).join('')}</div>
+    <div class="sp-body">${inner}</div>
+    <div class="sp-foot"><button class="btn quiet danger" data-sp="delete">Delete setup</button><button class="btn primary" data-sp="done">Done</button></div></div>`;
+}
+
+export { modelAxisOf };

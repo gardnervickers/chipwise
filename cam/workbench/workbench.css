@@ -372,7 +372,7 @@ details>.fields,details>.stack{margin-top:10px}
 #start p{color:var(--ink-2);margin:0 0 14px}
 .samples{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:10px 0 4px}
 .samples .btn{padding:10px}
-#drop{border:1.5px dashed var(--hair);border-radius:12px;padding:16px;text-align:center;color:var(--ink-2)}
+#drop{display:block;margin:14px 0 12px;border:1.5px dashed var(--hair);border-radius:12px;padding:16px;text-align:center;color:var(--ink-2)}
 #drop.over{border-color:var(--cyan);color:var(--cyan)}
 #progress{height:3px;background:var(--glass-2);border-radius:2px;overflow:hidden;margin-top:12px}
 #progress i{display:block;height:100%;width:0;background:var(--cyan);transition:width .3s}
@@ -459,15 +459,6 @@ details>.fields,details>.stack{margin-top:10px}
 .fld .ro{margin:0;min-height:35px;display:flex;align-items:center;font-size:13px;line-height:1.4;color:var(--ink)}
 
 /* The job's route: Setup, Toolpaths, Check, Post, and the job's machine. */
-#machine select{background:var(--glass-2);border:1px solid var(--hair);border-radius:99px;color:var(--ink);font:13px var(--f-body);padding:4px 10px;max-width:180px}
-#route{display:flex;align-items:center;gap:4px;flex:none}
-#route button{display:flex;align-items:center;gap:6px;padding:4px 11px 4px 5px;border-radius:99px;font-size:13.5px;color:var(--ink-2);white-space:nowrap}
-#route button .no{width:19px;height:19px;border-radius:50%;border:1px solid var(--hair);display:grid;place-items:center;font:600 11px var(--f-num)}
-#route button:hover{color:var(--ink)}
-#route button[aria-current=step]{color:var(--ink);background:rgba(143,214,255,.13);box-shadow:inset 0 0 0 1px rgba(143,214,255,.5)}
-#route button[aria-current=step] .no{border-color:var(--cyan);color:var(--cyan)}
-#route .dots{width:14px;border-top:1.5px dotted var(--hair)}
-@media (max-width:1280px){#route button{font-size:0;gap:0;padding:4px}#route button .no{font-size:11px}}
 
 /* The Setup stage: the current setup's steps in the left pane. */
 #left.routing #addbtn,#left.routing #hint,#left.routing #total{display:none}
@@ -505,12 +496,10 @@ details>.fields,details>.stack{margin-top:10px}
 .obody>.sec:first-child{padding-top:2px}
 summary i.dot{display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--cyan);margin-left:6px;vertical-align:middle}
 /* A setup's steps as chips above its toolpaths; an unset zero is an error. */
-.schips{display:flex;flex-wrap:wrap;gap:4px;padding:4px 8px 6px 33px}
 .schip{font-size:11.5px;padding:2px 8px;border-radius:99px;border:1px solid var(--hair);color:var(--ink-2);white-space:nowrap}
 .schip:hover{color:var(--ink);border-color:rgba(143,214,255,.5)}
 .schip.warn{color:var(--amber-ink);border-color:rgba(245,165,36,.45)}
 .schip.err{color:var(--bad);border-color:currentColor;background:rgba(255,107,107,.08)}
-#route button.err .no{border-color:var(--bad);color:var(--bad)}
 
 /* Tool library drawer: slides over the left pane, the viewport stays live. */
 #drawer{left:max(16px,env(safe-area-inset-left,0px));top:74px;z-index:12;width:min(440px,calc(100% - 32px));max-height:calc(100% - 74px - 132px);
@@ -638,3 +627,74 @@ summary i.dot{display:inline-block;width:6px;height:6px;border-radius:50%;backgr
 .chain-editor .chain-modes button[aria-pressed=true]{background:var(--scribe);color:var(--dye-1)}
 
 .chain-controls{display:grid;gap:8px;border:0;margin:0;padding:0;min-width:0}
+
+/* job head: the job's machine and bodies, above its setups */
+#jobhead{display:flex;gap:6px;padding:0 10px 8px}
+#jobhead .jh{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px;text-align:left;padding:6px 10px;border-radius:9px;border:1px solid var(--hair)}
+#jobhead .jh:hover{border-color:rgba(143,214,255,.55)}
+#jobhead .jh.on{background:rgba(143,214,255,.12);border-color:var(--cyan)}
+#jobhead .jh small{font:600 10.5px var(--f-label);letter-spacing:.1em;text-transform:uppercase;color:var(--ink-2)}
+#jobhead .jh b{font-weight:500;font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#jobhead .jh.need{border-style:dashed;border-color:var(--amber)}
+#jobhead .jh.need b{color:var(--amber-ink)}
+#jobhead .jh:last-child:not(:first-child){flex:0 0 auto}
+.setup span.t b{display:block;font-weight:600;font-size:13.5px}
+.setup span.t small{display:block;font-size:12px;color:var(--ink-2)}
+.addsetup{display:flex;align-items:center;gap:10px;padding:8px 8px 6px 5px;margin-top:6px;border-radius:10px;color:var(--ink-2);width:100%;text-align:left;border-top:1px solid var(--hair)}
+.addsetup:hover{color:var(--ink);background:var(--glass-2)}
+.addsetup .plus{width:24px;height:24px;border-radius:50%;display:grid;place-items:center;border:1.5px dashed var(--ink-2)}
+.addsetup svg{width:11px;height:11px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round}
+
+/* the job and setup panels in the right pane */
+.sp{display:flex;flex-direction:column;min-height:0}
+.sp-tabs{display:flex;gap:18px;border-bottom:1px solid var(--hair);margin:0 0 2px}
+.sp-tabs button{padding:6px 1px 8px;margin-bottom:-1px;border-bottom:2px solid transparent;color:var(--ink-2);font-size:14px}
+.sp-tabs button:hover{color:var(--ink)}
+.sp-tabs button[aria-selected=true]{color:var(--ink);border-bottom-color:var(--cyan);font-weight:600}
+.sp-sec{padding:12px 0;display:flex;flex-direction:column;gap:8px}
+.sp-sec+.sp-sec{border-top:1px solid var(--hair)}
+.sp-head{display:flex;align-items:center;gap:8px;justify-content:space-between}
+.sp-tools{display:flex;gap:2px}
+.sp-now{font-size:13px;color:var(--ink);text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+.sp-hint{margin:0;font-size:12.5px;color:var(--ink-2);line-height:1.35}
+.sp-note{margin:0;font-size:13px;color:var(--ink-2);line-height:1.4}
+.sp-size{margin:0;color:var(--ink-2)}
+.sp-seg{margin:0;width:100%}
+.sp-seg button{flex:1;padding:5px 6px;font-size:13px;white-space:nowrap}
+.sp-seg button:disabled{opacity:.35}
+.an{width:22px;flex:none;font:600 13px var(--f-num);text-align:center}
+.a-x{color:#ff7a7a} .a-y{color:#62d892} .a-z{color:#6cb4ff}
+.sp-axes{display:flex;flex-direction:column;gap:6px}
+.sp-axis{display:flex;align-items:center;gap:6px}
+.sp-src{flex:1;min-width:0;text-align:left;padding:6px 10px;border-radius:8px;border:1px solid var(--hair);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sp-src:hover{border-color:rgba(143,214,255,.55)}
+.sp-src.on{border-color:var(--cyan);background:rgba(143,214,255,.12);color:var(--cyan)}
+.sp-axis .ico,.sp-slot .ico{border:1px solid var(--hair);height:31px;width:31px;font-size:14px}
+.sp-row{display:flex;align-items:center;gap:8px}
+.sp-row .sp-seg{flex:1;width:auto}
+.sp-rel .sp-row .sp-seg{flex:0 0 auto;width:auto}
+.sp-rel .sp-row .sp-seg button{flex:none;min-width:30px}
+.sp-rel{display:flex;flex-direction:column;gap:8px}
+.sp-lab{width:72px;flex:none;font-size:13px;color:var(--ink-2)}
+.sp-step{display:flex;align-items:center;gap:0;border:1px solid var(--hair);border-radius:8px;height:31px;flex:1;min-width:0}
+.sp-step .ico{width:26px;height:29px;border-radius:7px;font-size:15px}
+.sp-step input{flex:1;min-width:0;width:40px;background:none;border:0;color:var(--ink);text-align:right;padding:0 2px;font-size:13px}
+.sp-step .u{font-size:11.5px;color:var(--ink-2);padding:0 2px 0 3px}
+.sp-shift{display:flex;flex-direction:column;gap:6px}
+.sp-shift label{display:flex;align-items:center;gap:6px}
+.sp-list{display:flex;flex-direction:column;gap:6px;padding:10px 0}
+.sp-card{display:flex;flex-direction:column;gap:2px;text-align:left;padding:9px 12px;border-radius:10px;border:1px solid var(--hair);width:100%}
+.sp-card:hover{border-color:rgba(143,214,255,.55)}
+.sp-card.on{border-color:var(--cyan);background:rgba(143,214,255,.12)}
+.sp-card b{font-weight:600;font-size:14px}
+.sp-card small{font-size:12px;color:var(--ink-2)}
+.sp-card.sm{padding:7px 10px}
+.sp-slot{display:flex;gap:6px;align-items:stretch;margin-top:6px}
+.sp-slot .ico{height:auto}
+.sp-sub{margin:12px 0 0}
+.sp-foot{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:12px 0 8px;border-top:1px solid var(--hair)}
+.sp-foot .btn.primary{padding:8px 22px;font-weight:600}
+#right.panel{max-height:calc(100% - 218px - 16px);width:340px}
+#right.panel .inner{width:338px}
+.sp-shift .sp-step{flex:0 0 150px}
+.setup .num:empty{display:none}
