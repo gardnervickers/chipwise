@@ -304,8 +304,9 @@ fn a_second_side_is_held_on_the_stock_the_first_side_left() {
     assert_eq!(top["incoming_stock_source"], "blank");
     assert_eq!(top["incoming_stock"], top["stock"]);
     assert_eq!(bottom["incoming_stock_source"], "carried");
-    // Heights and clearance still read the blank.
-    assert_eq!(bottom["stock"], blank);
+    // Heights and clearance read what this setup starts from as well (#175,
+    // `a_later_setup_clears_the_stock_it_starts_from`), not the blank.
+    assert_ne!(bottom["stock"], blank);
 
     // Turned over, the faced top is the surface the part rests on. It is
     // the part's own face, above the blank's by the stock that was faced off.
