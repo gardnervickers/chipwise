@@ -1,5 +1,7 @@
 #[path = "contour/coupons.rs"]
 mod coupons;
+#[path = "contour/finishing.rs"]
+mod finishing;
 #[path = "contour/oracle.rs"]
 mod oracle;
 #[path = "contour/stock.rs"]
