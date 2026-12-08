@@ -1794,8 +1794,11 @@ fn native_fixtures(authored: &Value) -> Result<Fixtures, String> {
             }
         }
     }
-    if let Some(vise) = native.get_mut("vise").filter(|vise| !vise.is_null()) {
-        checked_vise(vise)?;
+    if native.get("vise").is_some_and(|vise| !vise.is_null()) {
+        return Err("A vise is set on each setup's workholding, not on the job.".into());
+    }
+    if let Some(fields) = native.as_object_mut() {
+        fields.remove("vise");
     }
     serde_json::from_value(native)
         .map(Fixtures::Config)

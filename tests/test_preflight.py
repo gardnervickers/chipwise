@@ -107,7 +107,7 @@ def test_scope_follows_the_kind_of_file_that_changed():
     workspace = lambda changed, **more: scope(changed, **more)[0] is None  # noqa: E731
     # Nothing a Rust test reads or a Rust build compiles.
     assert scope({"AGENTS.md", "docs/research/note.md", "tests/test_preflight.py", "scripts/preflight.py",
-                  "scripts/slow-tests.allow.json"})[0] == []
+                  "scripts/slow-tests.allow.json", "scripts/release-oracles.txt"})[0] == []
     # Test sources reach their own crate.
     assert scope({"crates/chipwise-post/tests/tcp/timing.rs", "README.md"})[0] == ["chipwise-post"]
     # A product change can move a golden it never touches.

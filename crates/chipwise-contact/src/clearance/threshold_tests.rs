@@ -458,7 +458,19 @@ fn loose_travel_bound_keeps_an_unresolved_legacy_span_unresolved() {
 /// The level certificate never clears a move the swept reports refuse, on
 /// the mold with vise jaws and a holder, at heights through the part.
 #[test]
+fn level_certificate_clears_only_a_few_dozen_moves_the_swept_reports_clear() {
+    check_level_certificate(40);
+}
+
+#[test]
+#[ignore = "release oracle: 300 seeded moves at each of 6 heights through the mold"]
 fn level_certificate_clears_only_moves_the_swept_reports_clear() {
+    check_level_certificate(300);
+}
+
+/// Try this many seeded short moves at each of six heights, and require the
+/// swept reports to clear every move the certificate clears.
+fn check_level_certificate(moves: usize) {
     let part_mesh = mold();
     let jaws = jaws();
     let mut scene = ClearanceScene::new();
@@ -474,7 +486,7 @@ fn level_certificate_clears_only_moves_the_swept_reports_clear() {
         let Some(certificate) = checker.level_certificate(Unit3::Z, height) else {
             continue;
         };
-        for _ in 0..300 {
+        for _ in 0..moves {
             let mut point = || {
                 Point3::new(
                     bounds.min.x - 10.0 + (bounds.max.x - bounds.min.x + 20.0) * seed.uniform(),
@@ -502,4 +514,5 @@ fn level_certificate_clears_only_moves_the_swept_reports_clear() {
     }
     // The certificate is useful, not only safe.
     assert!(certified > tried / 10, "{certified} of {tried}");
+    println!("level certificate cleared {certified} of {tried} seeded moves");
 }

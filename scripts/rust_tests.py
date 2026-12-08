@@ -11,6 +11,9 @@ Without nextest the gate tier falls back to `cargo test`.
 Tiers: the tests listed in scripts/slow-tests.txt form the slow tier, which
 runs after a batch lands on main (docs/integration.md). `gate` (the default)
 runs everything else, `slow` runs only the slow tier and `all` runs both.
+The slow and all tiers then run the release oracles listed in
+scripts/release-oracles.txt: #[ignore]d full-count versions of seeded tests
+whose spread runs in the gate.
 
 Parallelism: CHIPWISE_TEST_JOBS tests at once (default RUST_TEST_THREADS, else
 8; 4 for the slow tier), each with a rayon pool of RAYON_NUM_THREADS threads
@@ -34,6 +37,7 @@ import suite_rules  # noqa: E402
 
 PROFILE = ("--profile", "ci")
 SLOW_TESTS = ROOT / "scripts" / "slow-tests.txt"
+RELEASE_ORACLES = ROOT / "scripts" / "release-oracles.txt"
 # No gate test may take longer than this (scripts/suite_rules.py).
 GATE_TEST_LIMIT = suite_rules.TEST_LIMIT
 
@@ -41,6 +45,11 @@ GATE_TEST_LIMIT = suite_rules.TEST_LIMIT
 def slow_tests(path=SLOW_TESTS):
     """Return (package, test function) pairs from the slow-tier list."""
     return suite_rules.parse_slow_list(path.read_text())
+
+
+def release_oracles(path=RELEASE_ORACLES):
+    """Return (package, test function) pairs of the #[ignore]d release oracles."""
+    return suite_rules.parse_slow_list(path.read_text()) if path.exists() else []
 
 
 def slow_filter(tests):
@@ -68,7 +77,7 @@ def doc_selection(selection):
     return [arg for name in names if name in libraries for arg in ("-p", name)]
 
 
-def commands(selection, tier, nextest, tests):
+def commands(selection, tier, nextest, tests, oracles=()):
     if not nextest:
         if tier != "gate":
             raise SystemExit("the slow tier needs cargo-nextest; run inside `nix develop`")
@@ -88,6 +97,14 @@ def commands(selection, tier, nextest, tests):
         # Selected packages without a slow test would make nextest report "no tests to run".
         run += ["-E", slow_filter(tests), "--no-tests=pass"]
     result = [tuple(run)]
+    if tier != "gate" and oracles:
+        # The release oracles are #[ignore]d, so they need a run of their own.
+        oracle_run = ["cargo", "nextest", "run", "--locked", "--cargo-profile", "ci", "--profile", "slow",
+                      "--test-threads", jobs, *selection]
+        if os.environ.get("CHIPWISE_TEST_PARTITION"):
+            oracle_run += ["--partition", os.environ["CHIPWISE_TEST_PARTITION"]]
+        result.append((*oracle_run, "--run-ignored", "ignored-only", "-E", slow_filter(oracles),
+                       "--no-tests=pass"))
     if tier != "slow":
         docs = doc_selection(selection)
         if docs:
@@ -119,7 +136,7 @@ def main(argv):
     env = os.environ.copy()
     # The slow tier runs fewer, heavier tests, so each gets a bigger pool.
     env.setdefault("RAYON_NUM_THREADS", "4" if args.tier == "slow" else "2")
-    for command in commands(selection, args.tier, has_nextest(), slow_tests()):
+    for command in commands(selection, args.tier, has_nextest(), slow_tests(), release_oracles()):
         print("+ " + " ".join(command), flush=True)
         result = subprocess.run(command, cwd=ROOT, env=env)
         within_limit = True

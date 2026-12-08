@@ -720,13 +720,13 @@ fn automatic_rows(fields: &mut Vec<Value>) {
     });
 }
 
-/// Linking has stay down within, entry and ramp angle, and on a toolpath
-/// that leads in and out along its cut, the lead block and the start point.
-/// Each is shown only where the toolpath has it. The rest of its links are
-/// automatic, so they are left out rather than tucked away.
+/// Linking has stay down within, entry, ramp angle and order, and on a
+/// toolpath that leads in and out along its cut, the lead block and the
+/// start point. Each is shown only where the toolpath has it. The rest of
+/// its links are automatic, so they are left out rather than tucked away.
 fn linking_rows(fields: &mut Vec<Value>) {
     use chipwise_cam::spec::settings::{
-        ENTRY, LEADS, LINKING, PATTERN, RAMP_ANGLE, START_POINT, STAY_DOWN,
+        ENTRY, LEADS, LINK_ORDER, LINKING, PATTERN, RAMP_ANGLE, START_POINT, STAY_DOWN,
     };
     let linking = [SettingFamily::Leads.as_str(), SettingFamily::Links.as_str()];
     // Rows run one way or zig-zag; where a pattern holds zig-zag, that is
@@ -734,7 +734,7 @@ fn linking_rows(fields: &mut Vec<Value>) {
     let rows = !fields.iter().any(|field| field["key"] == PATTERN.client);
     fields.retain(|field| {
         !linking.contains(&field["family"].as_str().unwrap_or_default())
-            || [&STAY_DOWN, &ENTRY, &RAMP_ANGLE, &START_POINT]
+            || [&STAY_DOWN, &ENTRY, &RAMP_ANGLE, &LINK_ORDER, &START_POINT]
                 .iter()
                 .chain(LEADS)
                 .any(|setting| field["key"] == setting.client)
@@ -1068,12 +1068,14 @@ mod tests {
         assert_eq!(seen, [true; 4]);
     }
 
-    /// Linking shows at most stay down within, entry and ramp angle, and on
-    /// a toolpath that leads in and out along its cut, the lead block and
-    /// the start point. All are always shown; the other links are automatic.
+    /// Linking shows at most stay down within, entry, ramp angle and order,
+    /// and on a toolpath that leads in and out along its cut, the lead block
+    /// and the start point. All are always shown; the other links are automatic.
     #[test]
-    fn linking_shows_stay_down_entry_ramp_angle_and_the_lead_block() {
-        use chipwise_cam::spec::settings::{ENTRY, LEADS, RAMP_ANGLE, START_POINT, STAY_DOWN};
+    fn linking_shows_stay_down_entry_ramp_angle_order_and_the_lead_block() {
+        use chipwise_cam::spec::settings::{
+            ENTRY, LEADS, LINK_ORDER, RAMP_ANGLE, START_POINT, STAY_DOWN,
+        };
         let manifest = manifest();
         let mut seen = 0;
         let mut leads = 0;
@@ -1089,6 +1091,7 @@ mod tests {
                         STAY_DOWN.client,
                         ENTRY.client,
                         RAMP_ANGLE.client,
+                        LINK_ORDER.client,
                         START_POINT.client
                     ]
                     .contains(&key),
