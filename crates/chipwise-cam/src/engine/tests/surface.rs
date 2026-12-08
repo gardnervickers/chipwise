@@ -249,6 +249,8 @@ fn links(ordering: OrderingMode) -> LinkOptions {
     }
 }
 
+/// Run the gate on the operation, then repeat it: the second run must post
+/// the same bytes.
 fn run(
     case: &Case,
     op: &OpInput<'_>,
@@ -257,8 +259,41 @@ fn run(
     faces: &[&str],
     ordering: OrderingMode,
 ) -> GateRun {
+    gate(
+        case,
+        op,
+        machine,
+        setup,
+        faces,
+        ordering,
+        GateRun::run_twice,
+    )
+}
+
+/// As [run] without the repeat, for a long run of a strategy that another
+/// test already posts twice.
+fn run_once(
+    case: &Case,
+    op: &OpInput<'_>,
+    machine: &str,
+    setup: Setup,
+    faces: &[&str],
+    ordering: OrderingMode,
+) -> GateRun {
+    gate(case, op, machine, setup, faces, ordering, GateRun::run)
+}
+
+fn gate(
+    case: &Case,
+    op: &OpInput<'_>,
+    machine: &str,
+    setup: Setup,
+    faces: &[&str],
+    ordering: OrderingMode,
+    runner: fn(&Slice<'_>) -> GateRun,
+) -> GateRun {
     let targets = faces.iter().map(|face| (*face).into()).collect::<Vec<_>>();
-    GateRun::run(&Slice {
+    runner(&Slice {
         preparation: &[],
         case,
         operation: op,
@@ -283,7 +318,6 @@ fn verified(report: GateRun) -> Toolpath {
             .filter(|gate| !gate.pass)
             .collect::<Vec<_>>()
     );
-    assert!(report.stages.contains(&Stage::Determinism));
     for gate in report.gates.iter().filter(|gate| {
         gate.name.starts_with("leftover") || gate.name.starts_with("cusp") || gate.name == "gouge"
     }) {
@@ -1500,7 +1534,7 @@ fn waterline_lead_lean_finishes_the_dome_on_five_axes() {
         0.68,
     );
     timed_plan(&case, &op, OrderingMode::ByRegion, "xyzbc-head-head");
-    let path = verified(run(
+    let path = verified(run_once(
         &case,
         &op,
         "xyzbc-head-head",

@@ -1,7 +1,7 @@
 use std::f64::consts::TAU;
 
 use chipwise_camcore::{axis::ChartNormal, chart::CylinderChart, pattern::LineDirection};
-use chipwise_gate::{GateRun, Slice};
+use chipwise_gate::{GateRun, Slice, Stage};
 use chipwise_geom::{Point3, Unit3};
 use chipwise_ops_rotary::finish::{self, FinishStyle, RotaryFinish, RotaryRough, Stepover};
 use chipwise_sim::stock::StockShape;
@@ -28,6 +28,22 @@ fn finish_lobe_for(
     sweep: Option<f64>,
     dialect: &str,
 ) -> (Toolpath, String) {
+    finish_lobe_runs(style, stepover, reach, sweep, &[dialect], false)
+        .pop()
+        .unwrap()
+}
+
+/// One plan posted for each dialect: the canonical path and each posted
+/// program. With `twice` the first dialect's run is repeated and must post
+/// the same bytes.
+fn finish_lobe_runs(
+    style: FinishStyle,
+    stepover: Stepover,
+    reach: f64,
+    sweep: Option<f64>,
+    dialects: &[&str],
+    twice: bool,
+) -> Vec<(Toolpath, String)> {
     let case = part();
     let chart = CylinderChart::with_seam(Point3::ZERO, Unit3::X, ENVELOPE, Unit3::Y).unwrap();
     let pattern = RotaryFinish {
@@ -47,32 +63,43 @@ fn finish_lobe_for(
     link_options.ordering = finish::link_options().ordering;
     // The levels ride up onto the lobe; keep the tool down across (#61).
     link_options.join_contact_transitions = true;
-    let report = GateRun::run(&Slice {
+    let slice = Slice {
         preparation: &[],
         case: &case,
         operation: &op,
         machine: "xyza-table",
-        dialect,
+        dialect: dialects[0],
         setup: Default::default(),
         assembly: None,
         target_faces: &["lobe".into()],
         spacing_mm: 0.22,
         link_options,
-    });
-    // A sector leaves the rest of the lobe as it was: only the leftover
-    // gate on the whole lobe may fail, and only outside the sector.
-    if let Some(sweep) = sweep {
-        assert!(report.posted_text.is_some(), "{:?}", report.failure);
-        for gate in report.gates.iter().filter(|gate| !gate.pass) {
-            assert!(gate.name.starts_with("leftover/"), "{gate:?}");
-            let point = gate.location.as_ref().unwrap().point_mm.unwrap();
-            let angle = point.z.atan2(point.y).rem_euclid(TAU) * ENVELOPE;
-            assert!(angle > sweep, "stock left inside the sector at {point:?}");
-        }
-    } else {
-        assert!(report.failure.is_none(), "{:?}", report.failure);
+    };
+    let mut reports = GateRun::run_dialects(&slice, dialects);
+    if twice {
+        let first = reports.remove(0).repeat(&slice);
+        assert!(first.stages.contains(&Stage::Determinism));
+        reports.insert(0, first);
     }
-    (report.canonical.unwrap(), report.posted_text.unwrap())
+    reports
+        .into_iter()
+        .map(|report| {
+            // A sector leaves the rest of the lobe as it was: only the leftover
+            // gate on the whole lobe may fail, and only outside the sector.
+            if let Some(sweep) = sweep {
+                assert!(report.posted_text.is_some(), "{:?}", report.failure);
+                for gate in report.gates.iter().filter(|gate| !gate.pass) {
+                    assert!(gate.name.starts_with("leftover/"), "{gate:?}");
+                    let point = gate.location.as_ref().unwrap().point_mm.unwrap();
+                    let angle = point.z.atan2(point.y).rem_euclid(TAU) * ENVELOPE;
+                    assert!(angle > sweep, "stock left inside the sector at {point:?}");
+                }
+            } else {
+                assert!(report.failure.is_none(), "{:?}", report.failure);
+            }
+            (report.canonical.unwrap(), report.posted_text.unwrap())
+        })
+        .collect()
 }
 
 fn cuts(path: &Toolpath) -> Vec<&PoseSample> {
@@ -209,29 +236,35 @@ fn a_sector_finish_stays_inside_its_quarter_turn() {
     }
 }
 
-/// One helical finish posted with TCP and with pivot math, for both
-/// controller families: every program replays onto the same canonical tool
-/// tip within the post's tolerance, and only the TCP posts switch TCP on.
+/// One helical finish, planned once and posted with TCP and with pivot math
+/// for both controller families: every program replays onto the canonical
+/// tool tip within the post's tolerance, and only the TCP posts switch TCP
+/// on. The first is posted a second time and gives the same bytes.
 #[test]
 fn tcp_and_pivot_posts_replay_to_the_same_tip() {
-    let mut paths = Vec::new();
-    for (dialect, tcp) in [
+    let dialects = [
         ("iso-tcp", true),
         ("iso-pivot", false),
         ("linuxcnc-tcp", true),
         ("linuxcnc-pivot", false),
-    ] {
-        let (path, program) =
-            finish_lobe_for(FinishStyle::Helix, Stepover::Cusp(0.03), 0.6, None, dialect);
+    ];
+    let runs = finish_lobe_runs(
+        FinishStyle::Helix,
+        Stepover::Cusp(0.03),
+        0.6,
+        None,
+        &dialects.map(|(dialect, _)| dialect),
+        true,
+    );
+    assert_eq!(runs.len(), dialects.len());
+    for ((dialect, tcp), (_, program)) in dialects.into_iter().zip(runs) {
         assert_eq!(program.contains("G93"), !tcp, "{dialect}");
         assert_eq!(
             program.contains("G43.4") || program.contains("M428"),
             tcp,
             "{dialect}"
         );
-        paths.push(path);
     }
-    assert!(paths.windows(2).all(|pair| pair[0] == pair[1]));
 }
 
 /// Write the helical finish as a static Lab case for viewing:
@@ -293,7 +326,8 @@ fn rings_rough_the_lobe_in_levels_without_gouging() {
     link_options.ordering = finish::link_options().ordering;
     // The levels ride up onto the lobe; keep the tool down across (#61).
     link_options.join_contact_transitions = true;
-    let report = GateRun::verify(&Slice {
+    // The only roughing run, so it is also the one that posts twice.
+    let report = GateRun::verify_twice(&Slice {
         preparation: &[],
         case: &case,
         operation: &op,
