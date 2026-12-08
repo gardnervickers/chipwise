@@ -35,7 +35,16 @@ pub enum Presence {
     /// The model found stock it cannot rule out. `witness` is in or beside
     /// the region and `depth_mm` is a lower bound on how far the stock
     /// reaches into it.
-    Material { witness: Point3, depth_mm: f64 },
+    ///
+    /// For a swept region `fraction` is where along the sweep, from 0 at its
+    /// start to 1 at its end, the tool holds the witness: its closest
+    /// approach to it. `None` for a region that is not a sweep, or from a
+    /// model that does not say.
+    Material {
+        witness: Point3,
+        depth_mm: f64,
+        fraction: Option<f64>,
+    },
     /// Neither. Callers treat this as not clear.
     Unknown,
 }

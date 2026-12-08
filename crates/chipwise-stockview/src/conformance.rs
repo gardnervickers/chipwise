@@ -554,7 +554,14 @@ fn certificates(
         let bounds = region_bounds(&region);
         match stock.probe(&region, PROBE_TOLERANCE_MM) {
             Presence::Unknown => {}
-            Presence::Material { witness, depth_mm } => {
+            Presence::Material {
+                witness,
+                depth_mm,
+                fraction,
+            } => {
+                if fraction.is_some_and(|fraction| !(0.0..=1.0).contains(&fraction)) {
+                    report.fail(|| format!("{stage}: witness at {fraction:?} of {region:?}"));
+                }
                 if !bounds.expanded(error + 1e-6).contains_point(witness) {
                     report.fail(|| format!("{stage}: witness {witness:?} is outside {region:?}"));
                 }
@@ -649,7 +656,9 @@ fn probes(stock: &dyn StockView, regions: &[Candidate]) -> Vec<(u8, [u64; 4])> {
             |candidate| match stock.probe(&candidate.region, PROBE_TOLERANCE_MM) {
                 Presence::Clear => (0, [0; 4]),
                 Presence::Unknown => (1, [0; 4]),
-                Presence::Material { witness, depth_mm } => (
+                Presence::Material {
+                    witness, depth_mm, ..
+                } => (
                     2,
                     [
                         witness.x.to_bits(),
