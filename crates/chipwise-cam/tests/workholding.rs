@@ -251,7 +251,7 @@ fn each_setup_is_held_in_its_own_vise() {
 fn a_second_side_is_held_on_the_stock_the_first_side_left() {
     const FLIP: &[u8] = include_bytes!("../../../cam/fixtures/coupons/flip.step");
     let coupon = coupon::Coupon::open(FLIP);
-    let facing = coupon.suggestion("top", "facing");
+    let facing = coupon.candidate("top", "facing");
     // The underside pocket, so that the bottom setup plans a path.
     let pocket = "3c1275d1-1008-407e-ba03-abb216640731";
     let sequence = || {
@@ -263,7 +263,7 @@ fn a_second_side_is_held_on_the_stock_the_first_side_left() {
             ..chipwise_cam::Operation::default()
         };
         rough.overrides.insert("tool".into(), json!("em4"));
-        vec![coupon::suggested(&facing), rough]
+        vec![coupon::candidate_op(&facing), rough]
     };
     let z = |value: &serde_json::Value| value.as_f64().unwrap_or_else(|| panic!("{value}"));
     let jaws = |setup: &serde_json::Value| -> Vec<[f64; 2]> {
@@ -323,7 +323,7 @@ fn a_second_side_is_held_on_the_stock_the_first_side_left() {
 
     // A setup that plans no paths has nothing cut against its vise. It
     // stays shown on the blank.
-    let top_only = coupon.plan(vec![coupon::suggested(&facing)]);
+    let top_only = coupon.plan(vec![coupon::candidate_op(&facing)]);
     let bottom = &top_only.plan["setups"][1];
     assert_eq!(bottom["incoming_stock_source"], "blank");
     assert_eq!(bottom["incoming_stock"], blank);
