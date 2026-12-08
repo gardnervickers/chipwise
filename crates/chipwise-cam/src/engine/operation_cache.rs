@@ -54,6 +54,7 @@ pub(crate) fn scope(
     inputs: &Value,
     machine: &chipwise_feeds::MachineProfile,
     registry_revision: u64,
+    stock_builder: [u8; 32],
 ) -> Option<Key> {
     // Local inputs are keyed separately so editing one operation does not
     // invalidate the prefix or an unchanged suffix.
@@ -74,6 +75,8 @@ pub(crate) fn scope(
         crate::catalogs::external_machine_fingerprint().ok()?,
         registry_revision,
         super::uses_swarf(job),
+        // A plan made on one stock model is never reused on another.
+        stock_builder,
     ))
 }
 

@@ -456,9 +456,21 @@ pub struct Planner {
     cancellation: CancellationToken,
     geometry: Option<(String, Value, Arc<Value>)>,
     operations: engine::operation_cache::OperationCache,
+    stock_builder: Option<Arc<dyn chipwise_stockview::StockBuilder>>,
 }
 
 impl Planner {
+    /// Plans on the stock `builder` makes from a job's blank, in place of
+    /// the built-in stock model. Plans cached under one builder are not
+    /// reused under another.
+    pub fn with_stock_builder(
+        mut self,
+        builder: Arc<dyn chipwise_stockview::StockBuilder>,
+    ) -> Self {
+        self.stock_builder = Some(builder);
+        self
+    }
+
     /// Selects the contact backend for operations planned by this instance.
     pub fn with_contact_backend(mut self, backend: chipwise_contact::ContactBackend) -> Self {
         self.contact_backend = backend;
@@ -909,9 +921,20 @@ fn plan_with_assemblies(
         .stock
         .bar(part.bbox)?
         .map(|bar| (bar.start, bar.end, bar.radius));
-    let mut job_stock = engine::stock::JobStock::shaped(stock, job.finish_tolerance_mm, bar);
-    let cache_scope =
-        engine::operation_cache::scope(part, &job, &library, &machine_profile, registry.revision);
+    let stock_builder = cache
+        .stock_builder
+        .clone()
+        .unwrap_or_else(|| Arc::new(engine::stock::Dexels));
+    let cache_scope = engine::operation_cache::scope(
+        part,
+        &job,
+        &library,
+        &machine_profile,
+        registry.revision,
+        stock_builder.identity(),
+    );
+    let mut job_stock =
+        engine::stock::JobStock::shaped(stock, job.finish_tolerance_mm, bar, stock_builder);
     let operation_indices: HashMap<_, _> = job
         .operations
         .iter()
@@ -1987,7 +2010,7 @@ fn plan_with_assemblies(
         blocking_reasons,
     };
     // The stock a large blank was planned on, when it is coarser than asked.
-    warnings.extend(job_stock.coarse().map(|coarse| coarse.finding().text()));
+    warnings.extend(job_stock.coarse().map(|coarse| coarse.text()));
     let mut notes: Vec<_> = warnings.iter().map(|warning| json!(warning)).collect();
     notes.extend(adequacy_notes);
     let air_blast = matches!(job.coolant, Coolant::Air | Coolant::Auto)

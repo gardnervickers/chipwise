@@ -64,8 +64,10 @@ by content. Nothing here changes that.
 
 ### Correctness
 
-- **C1. Results unchanged for the built-in model.** Plans, keys and cache
-  behaviour with `DexelStock` are the same before and after.
+- **C1. Results unchanged for the built-in model.** Plans and cache
+  behaviour with `DexelStock` are the same before and after. (As built, the
+  keys themselves change once, when the builder's identity joins them in
+  piece 4: a persisted path cache starts cold one time.)
 - **C2. A cache key identifies content.** Two snapshots with the same
   fingerprint answer every planner question the same. A model that cannot
   promise that must not return a fingerprint, and then its plans are not
@@ -79,7 +81,10 @@ by content. Nothing here changes that.
 ### Availability
 
 - **A1. A model that offers less still plans.** Without a fingerprint:
-  no operation or commit reuse. Without a memory estimate: charged a fixed
+  an operation that read cut stock is planned again each time. (As built,
+  an operation that read the blank, and the commits, are still reused:
+  their keys are the builder's identity, the blank and the toolpaths, not a
+  fingerprint.) Without shared-allocation accounting: charged its whole
   size per snapshot. Without extents: later setups are held on the blank
   (the `blank` source of #119). None of these stops a plan.
 
@@ -260,7 +265,30 @@ Piece 4 is what lets a host supply a model.
 - **M1** (#124): the replay transfer stays as it is (4.4).
 - **The setup thread** (#186, #45): `entry_stock` changes type in piece 1.
 
-## 8. Not verified
+## 8. As built
+
+Pieces 1 to 4 are in. What differs from the proposal above:
+
+- The trait is `StockSnapshot`, not `JobStock` (4.1).
+- `StockBuilder::identity` is folded into two keys, because the planner
+  has two caches that outlive a job: the operation cache's scope, and the
+  job stock's blank key, which every commit key is chained from.
+- `Planner::with_stock_builder` is the app's option. The document API's
+  `EngineOptions::stock` passes it through.
+- `Lowered::contacts` places a model's collisions on the toolpath's own
+  items, so an outside model writes `commit_with_contacts` in three lines
+  after `lowered`.
+- The outside-model test is `chipwise-cam/tests/outside_stock.rs`: facing
+  and an outside profile planned on the voxel stock of
+  `chipwise-gate-extension`'s tests. That crate ranks below the app, so the
+  test includes the model's source file. The voxel model implements the
+  four required methods only: no fingerprint, no extents.
+- The gate keeps building its own `DexelStock` for its cases, and takes an
+  outside model through `GateRun::verify_with_stock` as before. It does not
+  use the builder.
+- S2 (conformance checks for `StockSnapshot`) is not done.
+
+## 9. Not verified
 
 - That every reader of `incoming_stock`, `entry_stock` and
   `committed_stock()` uses only `StockView` methods. Read for `chain.rs`
