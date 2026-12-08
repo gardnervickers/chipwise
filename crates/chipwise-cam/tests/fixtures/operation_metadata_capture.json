@@ -1,5 +1,5 @@
 {
-  "caseCount": 354,
+  "caseCount": 351,
   "cases": [
     {"case":"name//missing-geometry","input":{"kind":"","geometry":null},"result":"Machining operation"},
     {"case":"name/adaptive/missing-geometry","input":{"kind":"adaptive","geometry":null},"result":"Adaptive"},
@@ -348,10 +348,7 @@
     {"case":"default/mold/top-flat_finish-6b185d53ab513083","input":{"setup":"top","kind":"flat_finish"},"result":"Finish floor Z-11"},
     {"case":"default/mold/top-roughing-rest-3232f58e64ff9385","input":{"setup":"top","kind":"roughing"},"result":"Rough floor rest Z-13"},
     {"case":"default/mold/top-flat_finish-b526a64d38cd0353","input":{"setup":"top","kind":"flat_finish"},"result":"Finish floor Z-13"},
-    {"case":"default/mold/top-parallel_finish-94b94e787248beee","input":{"setup":"top","kind":"parallel_finish"},"result":"Parallel surface finish"},
-    {"case":"default/mold/top-waterline_finish-94b94e787248beee","input":{"setup":"top","kind":"waterline_finish"},"result":"Waterline finish — steep walls"},
-    {"case":"default/mold/top-parallel_finish-acce26915cf2086f","input":{"setup":"top","kind":"parallel_finish"},"result":"Cross finish surface"},
-    {"case":"default/mold/top-parallel_finish-be3dcc38178570ba","input":{"setup":"top","kind":"parallel_finish"},"result":"Rest finish shallow contours"},
+    {"case":"default/mold/top-steep_shallow_finish-94b94e787248beee","input":{"setup":"top","kind":"steep_shallow_finish"},"result":"Steep and shallow finish"},
     {"case":"default/mold/top-outside_profile-3d44badbb7e2c4ec","input":{"setup":"top","kind":"outside_profile"},"result":"Mill outside profile"},
     {"case":"default/mold/bottom-facing-94b94e787248beee","input":{"setup":"bottom","kind":"facing"},"result":"Face stock"},
     {"case":"default/mold/bottom-outside_profile-56cabc99dddb2139","input":{"setup":"bottom","kind":"outside_profile"},"result":"Mill outside profile"}

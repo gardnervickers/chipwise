@@ -1946,14 +1946,11 @@ mod tests {
         // emits more progress than it holds, so the outcome is read from the
         // lossless event log instead.
         let root = tempfile::tempdir().unwrap();
-        let app = App::open(None, None, Some(root.path().to_owned())).unwrap();
-        let bytes = include_bytes!("../../../cam/samples/bracket.step");
-        let job = app.create("bracket.step", bytes.to_vec()).unwrap();
-        let (past, mut live) = job.subscribe().unwrap();
-        let mut events = Vec::from(past);
-        while !events.iter().any(|event| event["op"].is_string()) {
-            events.push(live.recv().await.unwrap());
-        }
+        let (registry, started, finish) = held_facing();
+        let app = App::open(None, Some(registry), Some(root.path().to_owned())).unwrap();
+        let bytes = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
+        let job = app.create("cube.step", bytes.to_vec()).unwrap();
+        running(started).await;
         let revise = |rev| {
             let mut state = job.lock().unwrap();
             assert!(state.working);
@@ -1968,6 +1965,7 @@ mod tests {
         };
         let second = revise(2);
         let third = revise(3);
+        finish.send(()).unwrap();
         assert!(second.await.unwrap().is_none());
         let snapshot = third.await.unwrap().unwrap();
         assert_eq!(snapshot["planRevision"], 3);
@@ -2039,14 +2037,15 @@ mod tests {
         }
     }
 
-    /// Facing that stands still the first time it is planned, until the test
-    /// lets it go. A plan is then known to be running without a slow part.
-    struct HeldFacing {
+    /// A strategy that stands still the first time it is planned, until the
+    /// test lets it go. A plan is then known to be running without a slow
+    /// part.
+    struct Held {
         started: Mutex<Option<std::sync::mpsc::Sender<()>>>,
         release: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
     }
 
-    impl chipwise_cam::engine::NextPlanner for HeldFacing {
+    impl chipwise_cam::engine::NextPlanner for Held {
         fn plan(
             &self,
             _: chipwise_cam::engine::NextPlanInput<'_>,
@@ -2063,23 +2062,32 @@ mod tests {
         }
     }
 
-    /// A registry whose only strategy is [`HeldFacing`], when the first
-    /// facing plan started, and the handle that lets it finish.
+    /// Make `kind` a [`Held`] strategy in the registry. Returns when its
+    /// first plan started and the handle that lets it finish.
+    fn hold(
+        registry: &mut NextRegistry,
+        kind: &str,
+    ) -> (std::sync::mpsc::Receiver<()>, std::sync::mpsc::Sender<()>) {
+        let (started, running) = std::sync::mpsc::channel();
+        let (finish, release) = std::sync::mpsc::channel();
+        registry.register(
+            kind,
+            Held {
+                started: Mutex::new(Some(started)),
+                release: Mutex::new(Some(release)),
+            },
+        );
+        (running, finish)
+    }
+
+    /// A registry whose only strategy is a held facing.
     fn held_facing() -> (
         NextRegistry,
         std::sync::mpsc::Receiver<()>,
         std::sync::mpsc::Sender<()>,
     ) {
-        let (started, running) = std::sync::mpsc::channel();
-        let (finish, release) = std::sync::mpsc::channel();
         let mut registry = NextRegistry::default();
-        registry.register(
-            chipwise_cam::spec::targets::FACING,
-            HeldFacing {
-                started: Mutex::new(Some(started)),
-                release: Mutex::new(Some(release)),
-            },
-        );
+        let (running, finish) = hold(&mut registry, chipwise_cam::spec::targets::FACING);
         (registry, running, finish)
     }
 
@@ -2100,7 +2108,7 @@ mod tests {
         tokio::task::spawn_blocking(move || started.recv_timeout(Duration::from_secs(60)))
             .await
             .unwrap()
-            .expect("the resumed job's plan started");
+            .expect("the held plan started");
     }
 
     /// A job being opened stops a resumed job's plan that is already
@@ -2139,16 +2147,14 @@ mod tests {
     /// while the rest of the job is still being planned.
     #[tokio::test(flavor = "multi_thread")]
     async fn toolpaths_made_so_far_simulate_before_the_plan_is_done() {
-        let app = App::open(None, None, None).unwrap();
-        let bracket = include_bytes!("../../../cam/samples/bracket.step");
-        let job = app.create("bracket.step", bracket.to_vec()).unwrap();
-        let (_, mut live) = job.subscribe().unwrap();
-        loop {
-            let event = live.recv().await.unwrap();
-            if event["type"] == "built" {
-                break;
-            }
-        }
+        // Facing is planned for real. The floor finish after it is held, so
+        // the plan is known to be unfinished with one toolpath made.
+        let mut registry = NextRegistry::with_builtin_strategies();
+        let (started, finish) = hold(&mut registry, chipwise_cam::spec::targets::FLAT_FINISH);
+        let app = App::open(None, Some(registry), None).unwrap();
+        let cube = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
+        let job = app.create("cube.step", cube.to_vec()).unwrap();
+        running(started).await;
         let (rev, planned, simulations, part, built) = {
             let mut state = job.lock().unwrap();
             assert!(state.working, "the plan is still being made");
@@ -2194,6 +2200,7 @@ mod tests {
         );
         assert!(manifest["total"].as_f64().unwrap() > 0.);
         job.lock().unwrap().cancellation.cancel();
+        finish.send(()).unwrap();
     }
 
     /// After a restart every open tab resumes its saved job the same way. The
@@ -2289,11 +2296,11 @@ mod tests {
         let job = Arc::new(Session::new(
             "test".into(),
             1,
-            Draft::new("bracket.step", ""),
+            Draft::new("cube.step", ""),
             None,
         ));
-        let bytes = include_bytes!("../../../cam/samples/bracket.step");
-        app.analyze(&job, 1, "bracket", bytes).unwrap();
+        let bytes = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
+        app.analyze(&job, 1, "cube", bytes).unwrap();
         app.plan(&job, 1, false).unwrap();
         job.lock().unwrap().verifying = true;
         app.publish_verification(&job, 1, Err("Check failed".into()));

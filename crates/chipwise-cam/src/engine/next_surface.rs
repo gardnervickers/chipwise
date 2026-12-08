@@ -313,7 +313,9 @@ impl NextPlanner for FinishingPlanner {
                 selection,
             )
         };
-        let waterline = |selection: &Selection| -> Result<PlannedOperation, NextPlanError> {
+        let waterline = |selection: &Selection,
+                         stepdown: f64|
+         -> Result<PlannedOperation, NextPlanError> {
             let mesh = input.part_mesh().map_err(error)?;
             let part = Bvh::new(mesh).with_simd_candidates(
                 input.contact_backend == chipwise_contact::ContactBackend::Simd,
@@ -321,7 +323,7 @@ impl NextPlanner for FinishingPlanner {
             let pattern = Waterline {
                 part: &part,
                 allowance,
-                stepdown: positive(&STEPDOWN)?,
+                stepdown,
                 detect_flats: true,
                 flat_angle_tolerance: 0.1_f64.to_radians(),
                 stepover: positive(&STEPOVER)?,
@@ -477,7 +479,7 @@ impl NextPlanner for FinishingPlanner {
         } else if kind == FinishKind::Parallel {
             parallel(&selection)?
         } else if kind == FinishKind::Waterline {
-            waterline(&selection)?
+            waterline(&selection, positive(&STEPDOWN)?)?
         } else {
             // Steep first, then the shallow rows, each over its own band
             // of the slopes the selection allows.
@@ -493,7 +495,19 @@ impl NextPlanner for FinishingPlanner {
                 ));
             }
             let (steep, shallow) = slope_bands(&selection, crossover, overlap);
-            let steep = waterline(&steep);
+            // Levels as far apart as the rows' cusp allows on the shallowest
+            // slope of the steep band: there a level spacing s along the
+            // axis leaves the same cusp as rows s / sin(slope) apart. A
+            // stepdown set on the toolpath wins.
+            let stepdown = match wanted(&STEPDOWN)? {
+                Some(stepdown) if stepdown > 0.0 => stepdown,
+                _ => {
+                    let shallowest = steep.slope.map_or(0.0, |(low, _)| low);
+                    let matched = positive(&STEPOVER)? * chipwise_trig::sin(shallowest);
+                    matched.max(positive(&STEPDOWN)?)
+                }
+            };
+            let steep = waterline(&steep, stepdown);
             let shallow = parallel(&shallow);
             match (steep, shallow) {
                 (Ok(steep), Ok(shallow)) => followed_by(steep, shallow),
@@ -734,8 +748,11 @@ fn boundary_tolerance(stock: crate::Bounds, limit: usize) -> Option<f64> {
 pub(super) fn selection(input: &NextPlanInput<'_>) -> Result<Selection, NextPlanError> {
     // Generated finish geometry also carries target_faces for display. Only
     // the resolver's authored face set restricts cutting contact.
+    // Steep and shallow always keeps to its faces: unbounded, its levels
+    // would follow every wall of the part.
     let target = if input.geometry["selected_floor_z"].is_number()
-        || crate::operation_targets::rest_kind(&input.operation.kind)
+        || (crate::operation_targets::rest_kind(&input.operation.kind)
+            || input.operation.kind == super::spec::targets::STEEP_SHALLOW_FINISH)
             && input.geometry["target_faces"].is_array()
     {
         Target::Faces(
@@ -1030,63 +1047,29 @@ mod tests {
     }
 
     #[test]
-    fn faced_mold_generates_cross_finish_and_explains_entry_refusals() {
+    fn faced_mold_generates_its_surface_finish_and_reuses_it() {
         let part = analyse_step(include_bytes!("../../../../cam/samples/mold.step")).unwrap();
         let mut job = Planner::default()
             .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
             .unwrap()
             .job;
+        let surface = super::super::spec::targets::STEEP_SHALLOW_FINISH;
         for operation in &mut job.operations {
-            operation.enabled &= matches!(
-                operation.kind.as_str(),
-                "facing" | "parallel_finish" | "waterline_finish"
-            );
+            operation.enabled &= ["facing", surface].contains(&operation.kind.as_str());
         }
         let mut planner = Planner::default();
-        ENTRY_PROBE_REFUSALS.set(0);
         let cold = planner.plan_preview(&part, job.clone()).unwrap();
 
-        let operation = |id| cold.job.operations.iter().find(|op| op.id == id).unwrap();
+        // The suggested surface finish is one steep-and-shallow pass, and
+        // it keeps the rows and levels it can enter.
         let published: Vec<_> = cold
             .programs
             .iter()
             .flat_map(|setup| &setup.toolpaths)
             .map(|path| path.op.0.as_str())
-            // Other registered strategies may also publish; only check finishing.
-            .filter(|id| id.contains("-parallel_finish-") || id.contains("-waterline_finish-"))
+            .filter(|id| id.contains(surface))
             .collect();
-        // The parallel finish keeps the rows it can enter; the waterline and
-        // the ball rest pass still refuse at their first entry.
-        assert_eq!(
-            published,
-            [
-                "top-parallel_finish-94b94e787248beee",
-                "top-parallel_finish-acce26915cf2086f"
-            ]
-        );
-        // At the finishing entry angle one of the two refusals comes from
-        // its entry-probe prefix; the other comes from the full linker.
-        assert_eq!(ENTRY_PROBE_REFUSALS.get(), 1);
-
-        for (id, guidance) in [(
-            "top-waterline_finish-94b94e787248beee",
-            "finish a shallower band",
-        )] {
-            let refused = operation(id);
-            assert!(refused.enabled);
-            assert_eq!(refused.status.as_deref(), Some("refused"));
-            let reason = refused.reason.as_deref().unwrap();
-            assert!(reason.contains("Rough an entry opening"), "{reason}");
-            assert!(reason.contains(guidance), "{reason}");
-            assert!(reason.contains("near setup X"), "{reason}");
-        }
-        let rest = operation("top-parallel_finish-be3dcc38178570ba");
-        assert!(rest.enabled);
-        assert_eq!(rest.status.as_deref(), Some("refused"));
-        let reason = rest.reason.as_deref().unwrap();
-        // The coarse stock bound lets rest finishing reach the entry probe.
-        assert!(reason.contains("Rough an entry opening"), "{reason}");
-        assert!(!reason.contains("lattice"), "{reason}");
+        assert_eq!(published.len(), 1, "{published:?}");
 
         let warm = planner.plan_preview(&part, job).unwrap();
         let activity: Vec<_> = warm
@@ -1100,7 +1083,7 @@ mod tests {
             .iter()
             .filter(|outcome| outcome.planning.is_some())
             .count();
-        assert!(planned >= 5);
+        assert!(planned >= 2, "{planned}");
         assert_eq!(activity.len(), planned);
         assert!(
             activity

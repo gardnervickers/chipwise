@@ -15,6 +15,9 @@ use crate::{api::router_for, sessions::App};
 use axum::{Router, http::StatusCode};
 
 const HOLES: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/holes.step");
+const CUBE: &[u8] = include_bytes!("../../../../../cam/fixtures/step-units/cube-mm.step");
+const POCKET: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/pocket.step");
+const BLIND_HOLE: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/blind-hole.step");
 const BORES: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/bores.step");
 
 /// The coupon's suggested job as a saved draft that runs only the
@@ -61,7 +64,7 @@ async fn settled(app: &Router, job: &str, revision: u64) -> Value {
     .expect("plan settled")
 }
 
-async fn verified(app: &Router, job: &str, revision: u64) -> Value {
+pub(super) async fn verified(app: &Router, job: &str, revision: u64) -> Value {
     timeout(Duration::from_secs(120), async {
         loop {
             let report = call(
@@ -82,7 +85,7 @@ async fn verified(app: &Router, job: &str, revision: u64) -> Value {
     .expect("verification settled")
 }
 
-fn ops(snapshot: &Value) -> impl Iterator<Item = &Value> {
+pub(super) fn ops(snapshot: &Value) -> impl Iterator<Item = &Value> {
     snapshot["setups"]
         .as_array()
         .unwrap()
@@ -90,7 +93,7 @@ fn ops(snapshot: &Value) -> impl Iterator<Item = &Value> {
         .flat_map(|setup| setup["ops"].as_array().unwrap())
 }
 
-fn op<'a>(snapshot: &'a Value, id: &str) -> &'a Value {
+pub(super) fn op<'a>(snapshot: &'a Value, id: &str) -> &'a Value {
     ops(snapshot)
         .find(|op| op["id"] == id)
         .unwrap_or_else(|| panic!("{id} is not in the job"))
@@ -265,4 +268,163 @@ async fn coupon_bore_rough_skin_is_reported_once_per_feature_after_the_flip() {
         "no bore skin within the allowance: {coverage}"
     );
     assert!(features.len() as u64 <= raw_regions, "{coverage}");
+}
+
+// A new surface finish with no picks, where the plan suggests no surface for
+// it, asks for a pick and blocks readiness; it never plans to nothing
+// without a reason (#36).
+#[tokio::test]
+async fn coupon_untargeted_parallel_finish_asks_for_a_pick() {
+    let draft = draft_running("pocket.step", POCKET, |op| op["kind"] == targets::FACING).await;
+    let app = router_for(App::open_with_registry(None, None).unwrap());
+    let (job, snapshot) = upload(&app, "pocket.step", POCKET, Some(&draft)).await;
+    let parallel = chipwise_cam::spec::native_spec(targets::PARALLEL_FINISH)
+        .unwrap()
+        .client_kinds[0]
+        .id;
+    let added = call(
+        &app,
+        "POST",
+        &format!("{job}/ops"),
+        json!({"rev":snapshot["rev"], "kind":parallel, "setup":"top"}),
+        StatusCode::OK,
+    )
+    .await;
+    let id = added["op"]["id"].as_str().unwrap();
+    let planned = settled(&app, &job, added["rev"].as_u64().unwrap()).await;
+    let finish = op(&planned, id);
+    assert_eq!(finish["status"], "refused", "{finish}");
+    assert!(
+        finish["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("Pick what it should cut"),
+        "{finish}"
+    );
+    assert!(
+        planned["readiness"]["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|blocker| blocker["target"]["op"] == id),
+        "{}",
+        planned["readiness"]
+    );
+}
+
+// The blind-hole coupon's 5 mm hole is flat-bottomed, 8 mm deep in the
+// 12 mm plate: it is suggested as a bore, milled to its floor, and stays so
+// when the stock gains material underneath.
+#[tokio::test]
+async fn coupon_flat_bottomed_blind_hole_is_milled_to_its_floor() {
+    let draft = draft_running("blind-hole.step", BLIND_HOLE, |op| {
+        // Without facing, the stock over the part keeps the short 3 mm
+        // cutter's shank from reaching the floor.
+        let id = op["id"].as_str().unwrap();
+        ["top-facing-", "top-spot-", "top-holes-"]
+            .iter()
+            .any(|prefix| id.starts_with(prefix))
+    })
+    .await;
+    let app = router_for(App::open_with_registry(None, None).unwrap());
+    let (job, snapshot) = upload(&app, "blind-hole.step", BLIND_HOLE, Some(&draft)).await;
+    let blind = |snapshot: &Value| {
+        let hole = ops(snapshot)
+            .find(|op| op["name"] == "Machine 1 × Ø5 mm")
+            .expect("suggested Ø5 flat-bottomed blind hole")
+            .clone();
+        assert_eq!(hole["status"], "generated", "{hole}");
+        assert_eq!(hole["enabled"], true, "{hole}");
+        // The stock top is 1 mm over the part: the floor at part Z4 is 9 mm down.
+        assert_eq!(hole["zMin"], -9.0, "{hole}");
+        // A flat floor needs an end mill, and one that fits the hole.
+        let tool = snapshot["toolLibrary"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["id"] == hole["toolId"])
+            .unwrap_or_else(|| panic!("{hole}"));
+        assert_eq!(tool["kind"], "flat", "{tool}");
+        assert!(tool["diameter"].as_f64().unwrap() < 5.0, "{tool}");
+        hole
+    };
+    let before = blind(&snapshot);
+    let edit = call(
+        &app,
+        "PATCH",
+        &format!("{job}/settings"),
+        json!({"rev":snapshot["rev"], "stock":{"bottom":7}}),
+        StatusCode::OK,
+    )
+    .await;
+    let thicker = settled(&app, &job, edit["rev"].as_u64().unwrap()).await;
+    let after = blind(&thicker);
+    assert_eq!(after["toolId"], before["toolId"]);
+}
+
+// The authored options of `parallel_finish_keeps_picked_faces_and_authored_options`
+// also plan: after facing, a one-way conventional flat finish and a parallel
+// finish contained to part of the same face each generate a path that cuts.
+#[tokio::test]
+async fn coupon_one_way_flat_finish_and_contained_parallel_finish_generate() {
+    let draft = draft_running("cube.step", CUBE, |op| {
+        op["kind"] == targets::FACING || op["kind"] == targets::FLAT_FINISH
+    })
+    .await;
+    let app = router_for(App::open_with_registry(None, None).unwrap());
+    let (job, snapshot) = upload(&app, "cube.step", CUBE, Some(&draft)).await;
+    let client = |native: &str| {
+        chipwise_cam::spec::native_spec(native)
+            .unwrap()
+            .client_kinds[0]
+            .id
+    };
+    let flat = ops(&snapshot)
+        .find(|op| op["kind"] == client(targets::FLAT_FINISH))
+        .expect("suggested flat finish");
+    let id = flat["id"].as_str().unwrap();
+    let picks = json!({"faces":[flat["targets"]["faces"][0]]});
+    let cuts = |op: &Value| {
+        assert_eq!(op["status"], "generated", "{op}");
+        assert!(
+            op["timeBreakdown"]["cutting"].as_f64().unwrap() > 0.0,
+            "{op}"
+        );
+    };
+    let edited = call(
+        &app,
+        "PATCH",
+        &format!("{job}/ops/{id}"),
+        json!({
+            "rev":snapshot["rev"], "targets":picks,
+            "params":{"linking":"oneWay","cutDirection":"conventional"}
+        }),
+        StatusCode::OK,
+    )
+    .await;
+    let planned = settled(&app, &job, edited["rev"].as_u64().unwrap()).await;
+    let flat = op(&planned, id);
+    cuts(flat);
+    assert_eq!(flat["params"]["linking"]["value"], "oneWay", "{flat}");
+    assert_eq!(flat["params"]["cutDirection"]["value"], "conventional");
+
+    let containment = json!({"minX": 0.0, "maxX": 10.0, "minY": 0.0, "maxY": 20.0});
+    let added = call(
+        &app,
+        "POST",
+        &format!("{job}/ops"),
+        json!({
+            "rev":planned["rev"], "kind":client(targets::PARALLEL_FINISH), "setup":"top",
+            "targets":picks, "after":id, "toolId":"em6",
+            "params":{"floorZ":-1.07,"stickout":25,"containment":containment}
+        }),
+        StatusCode::OK,
+    )
+    .await;
+    let finish_id = added["op"]["id"].as_str().unwrap();
+    let planned = settled(&app, &job, added["rev"].as_u64().unwrap()).await;
+    let finish = op(&planned, finish_id);
+    cuts(finish);
+    assert_eq!(finish["params"]["containment"]["value"], containment);
+    cuts(op(&planned, id));
 }
