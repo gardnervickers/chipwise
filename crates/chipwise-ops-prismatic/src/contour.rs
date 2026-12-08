@@ -127,10 +127,6 @@ pub struct Tabs {
     pub height: f64,
     /// Minimum distance from a tab to a non-tangent joint.
     pub corner_clearance: f64,
-    /// Extra distance from a tab to the start of the loop, beyond the cutter
-    /// radius the tab already keeps: the reach of a lead that enters or
-    /// leaves there at full depth.
-    pub seam_clearance: f64,
     /// Also carry tabs on finishing and spring passes.
     pub on_finishing: bool,
 }
@@ -525,7 +521,6 @@ impl Contour {
             if !positive(tabs.width)
                 || !(self.floor < tab_top && tab_top <= self.top)
                 || !nonnegative(tabs.corner_clearance)
-                || !nonnegative(tabs.seam_clearance)
                 || matches!(&tabs.placement, TabPlacement::Count(0))
                 || matches!(&tabs.placement, TabPlacement::Spacing(value) if !positive(*value))
                 || matches!(&tabs.shape, TabShape::Trapezoid { rise_per_mm } if !positive(*rise_per_mm))
@@ -806,7 +801,7 @@ impl Tabs {
                 height_mm: self.height,
                 tool_radius_mm: radius,
                 corner_clearance_mm: self.corner_clearance,
-                seam_clearance_mm: tolerance + self.seam_clearance,
+                seam_clearance_mm: tolerance,
                 placement,
                 shape: self.effective_shape(tolerance),
             },

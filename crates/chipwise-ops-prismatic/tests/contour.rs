@@ -173,7 +173,6 @@ fn holding_tab_retains_width_and_height() {
         width: coupons::TAB_WIDTH,
         height: coupons::TAB_HEIGHT,
         corner_clearance: 0.1,
-        seam_clearance: 0.0,
         on_finishing: false,
     });
     let run = Run::xyz();
