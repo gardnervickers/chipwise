@@ -240,6 +240,11 @@ pub(crate) struct SetupSimulation {
     /// options reuses.
     pub(crate) lowering: Option<output::Lowering>,
     pub(crate) transferred: bool,
+    /// Jerk-limited seconds as the post's controller blends the program,
+    /// beside the playback clock's exact-stop timing: the total and each
+    /// operation's motion. Only a posted replay has the certified blends.
+    machine_total: Option<f64>,
+    machine_ops: BTreeMap<String, f64>,
     motion: MotionProgram,
     machine: Box<dyn Kinematics>,
     tools: Vec<Tool>,
@@ -466,6 +471,26 @@ impl SetupSimulation {
                 ..Finding::new(code::STOCK_FROM_BLANK, Class::Inconclusive, Severity::Note)
             }));
         }
+        let controller = lowering.as_ref().and_then(|lowering| {
+            let dialect = lowering.dialect().ok()?;
+            chipwise_cam::chain::controller_times(
+                &lowering.setup.lowering,
+                dialect.as_ref(),
+                lowering.certified(),
+            )
+            .ok()
+            .flatten()
+        });
+        let mut machine_ops = BTreeMap::new();
+        if let Some(times) = &controller {
+            let lowered = &lowered.lowering.lowered;
+            for (movement, seconds) in lowered.moves().zip(&times.moves) {
+                *machine_ops
+                    .entry(lowered.ops[movement.op].0.clone())
+                    .or_default() += seconds;
+            }
+        }
+        let machine_total = controller.map(|times| times.total_s);
         Ok(Self {
             stock,
             tolerance,
@@ -473,6 +498,8 @@ impl SetupSimulation {
             flip_stock,
             program: program_identity,
             lowering,
+            machine_total,
+            machine_ops,
             transferred,
             motion,
             machine,
@@ -501,6 +528,7 @@ impl SetupSimulation {
                 json!({
                     "id":op.id, "name":labels.operation(&op.id).unwrap_or("Machining pass"),
                     "colorIndex":op.color_index, "t0":op.t0, "t1":op.t1, "tool":op.tool,
+                    "machineTime":self.machine_ops.get(&op.id),
                 })
             })
             .collect();
@@ -508,7 +536,7 @@ impl SetupSimulation {
             "rev":rev,"setup":setup,"source":if self.program.is_some() { "posted" } else { "lowered" },"joints":joints.iter().map(|joint| joint.as_str()).collect::<Vec<_>>(),
             "kinematics":playback::kinematics(self.machine.as_ref()),
             "tools":self.tools, "ops":ops,
-            "segments":playback::segments(&self.motion.moves, &joints), "total":self.motion.total, "timing":self.motion.timing,
+            "segments":playback::segments(&self.motion.moves, &joints), "total":self.motion.total, "machineTotal":self.machine_total, "timing":self.motion.timing,
             "volume":{"url":url,"dims":volume.dims,"min":volume.min,"max":volume.max,"timeScale":volume.time_scale},
             "summary":{
                 "remainingMm3":spec.remaining_mm3, "leftoverMaxMm":spec.leftover_max_mm,
