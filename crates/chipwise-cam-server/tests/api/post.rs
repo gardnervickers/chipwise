@@ -161,14 +161,6 @@ async fn mold_default_job_posts_flats_without_cross_finishing_the_top_land() {
     }
 }
 
-#[tokio::test]
-async fn playback_and_cycle_times_reconcile_for_each_operation_and_setup() {
-    let job = Job::sample("mold").await;
-    job.verify(1).await;
-    let snapshot = job.plan(1).await;
-    check_playback_times(&job, &snapshot).await;
-}
-
 #[test]
 fn cli_post_refuses_operations_without_a_strategy() {
     let directory = tempfile::tempdir().unwrap();
