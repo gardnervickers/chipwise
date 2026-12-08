@@ -22,7 +22,6 @@ chipwise-cam job_workholding_defaults_to_visible_vise_and_explicit_modes_remove_
 chipwise-cam-server smoke_wb1_bracket_restores_enabled_floors_and_walls
 chipwise-cam-server smoke_wb1_manifold_restores_enabled_floors_and_walls
 chipwise-cam default_bracket_job_chamfers_after_the_outside_profile  # 113
-chipwise-cam-server slot_strategy_reports_corners_and_accepts_allowance_edits  # 99
 chipwise-cam slot_strategy_plans_default_step_slots_on_default_stock  # 82
 chipwise-cam-server default_mold # 318
 chipwise-cam unchanged_manifold_reuses_every_operation # 258

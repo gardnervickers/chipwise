@@ -17,7 +17,6 @@
   "crates/chipwise-cam-server/src/presentation.rs": 45,
   "crates/chipwise-cam-server/src/presentation/diagnostics.rs": 6,
   "crates/chipwise-cam-server/src/presentation/refusal.rs": 12,
-  "crates/chipwise-cam-server/src/program.rs": 9,
   "crates/chipwise-cam-server/src/spec_parity.rs": 62,
   "crates/chipwise-cam/src/catalogs.rs": 4,
   "crates/chipwise-cam/src/cutting.rs": 32,
