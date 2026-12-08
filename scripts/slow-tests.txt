@@ -23,7 +23,6 @@ chipwise-camcheck fast_reports_prove_every_reference_and_mutation  # 183
 chipwise-cam-server multipart_jobs_generate_holes_and_report_authored_breakthrough_obstructions  # 174
 chipwise-cam-server default_bracket_and_manifold_setup_sheet_heights_match_posted_moves  # 164
 chipwise-cam-server mold_default_job_posts_flats_without_cross_finishing_the_top_land  # 151
-chipwise-cam-server mold_cross_finish_displays_outside_entries_as_leads  # 151
 chipwise-cam-server mold_refusals_report_entry_in_setup_coordinates_and_count_each_op_once  # 144
 chipwise-cam-server manifold_verifies_with_top_roughing_enabled  # 141, budget also enforced by timing.sh
 chipwise-cam a_canceled_plan_stops_without_changing_the_next_one  # 135
