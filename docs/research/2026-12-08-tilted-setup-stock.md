@@ -62,6 +62,17 @@ So the issue's premise does not hold as written. A tilted setup is not
 other is refused with the default tool, and its part box was wrong. Making
 tilted setups plan comes before making them tight.
 
+### After steps 1 and 2 of section 4
+
+With the part box fixed and the shoulder test able to prove a tilted
+shoulder clear, the suggested facing plans with its default face mill
+`fm25`. Test `a_tilted_setup_faces_its_stock_with_the_default_tool` holds
+it: every sampled point of the blank more than 0.3 mm above the part's top
+along the setup's Z is gone, none more than 0.3 mm below it is, 137 mm of
+cutting with 10 mm (7%) in air by a finer measure (rings of points over the
+cutter's disc), and the highest tip is 6.9 mm above the blank's top.
+Roughing is still refused (#202).
+
 ## 2. What the box round the blank is, and who reads what
 
 `setup["stock"]` is the smallest box square to the setup that contains the
@@ -125,14 +136,16 @@ frame (#195). "Container" means no material lies outside it.
 1. **The part box (C1).** Done on this branch, with a test of the box
    against its closed form.
 2. **An oriented empty-region test in the stock kernel, and the shoulder
-   test on it (A1).** `chipwise-dexel` gains "this oriented box holds no
-   material", decided on the native rays clipped to the box, with the box
-   grown by a cell so that a ray beside the box still votes. The shoulder
-   test uses a thin oriented box round the swept disc in place of the
-   model-aligned one. Requires nothing of other models: the default for a
-   model that cannot answer stays "not proved empty". Cost: kernel code and
-   its tests; no change for square setups, where the oriented box is the
-   same box.
+   test on it (A1).** Done on this branch. `chipwise-dexel` gains
+   `PlanningStock::excludes_oriented_box`: "this oriented box holds no
+   material", decided on the native rays clipped to the box. A point's
+   material is voted by the rays at the centre of its cell, up to half a
+   cell diagonal away, so each ray is tested over the box grown by that
+   much; the proof is conservative by that distance and never unsound (a
+   fixed-seed test checks that no point of a box proved empty holds stock).
+   The shoulder test tries the model-aligned box first, as before, and then
+   the thin box square to the tool, so nothing changes for a square setup.
+   It is the built-in model's own commit; nothing is asked of other models.
 3. **An issue for Wavefront in a tilted setup (A2)**, for the adaptive
    owner. Not mine to build.
 4. **C3**: decide refuse or warn, with the setup-foundations thread, which

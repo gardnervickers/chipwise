@@ -14,8 +14,9 @@ mod wavefront;
 
 const BLOCK: &[u8] = include_bytes!("../../../cam/fixtures/coupons/blind-hole.step");
 
-/// Cutting length of an operation, and how much of it has no stock within
-/// `radius` of the tool's axis over its lowest `flute` millimetres.
+/// Cutting length of an operation, and how much of it is in air: no blank
+/// anywhere in the tool's lowest `flute` millimetres, sampled over discs of
+/// `radius`. Also the highest tip along the tool axis.
 fn air(
     planned: &Planned,
     id: &str,
@@ -37,9 +38,18 @@ fn air(
         let axis = axis.get();
         let side = axis.any_orthonormal_vector();
         let other = axis.cross(side);
+        // Rings of twelve points out to the rim, at five heights.
+        let disc: Vec<Vec3> = (0..=4)
+            .flat_map(|ring| {
+                (0..12).map(move |spoke| {
+                    let (sin, cos) = chipwise_trig::sin_cos(spoke as f64 * 30f64.to_radians());
+                    (side * cos + other * sin) * (radius * ring as f64 / 4.0)
+                })
+            })
+            .collect();
         for motion in moves {
             let length = motion.curve.length();
-            let steps = (length / 0.25).ceil().max(1.0) as usize;
+            let steps = (length / 0.5).ceil().max(1.0) as usize;
             let step = length / steps as f64;
             for i in 0..steps {
                 let tip = motion.curve.point_at((i as f64 + 0.5) * step);
@@ -48,11 +58,10 @@ fn air(
                     continue;
                 }
                 cut += step;
-                let touches = (0..=8).any(|k| {
-                    let centre = tip + axis * (0.02 + flute * k as f64 / 8.0);
-                    [Vec3::ZERO, side, -side, other, -other]
-                        .into_iter()
-                        .any(|offset| blank.occupied(centre + offset * radius).unwrap().inside)
+                let touches = (0..5).any(|level| {
+                    let centre = tip + axis * (0.02 + flute * level as f64 / 4.0);
+                    disc.iter()
+                        .any(|&offset| blank.occupied(centre + offset).unwrap().inside)
                 });
                 if !touches {
                     empty += step;
@@ -105,20 +114,124 @@ fn a_tilted_setup_knows_where_its_part_is() {
     assert!((below - (s + c)).abs() < 1e-3, "{part} in {stock}");
 }
 
+/// The highest a box reaches along a direction.
+fn top_along(min: [f64; 3], max: [f64; 3], up: Vec3) -> f64 {
+    (0..8)
+        .map(|corner| {
+            Vec3::from_array(std::array::from_fn(|axis| {
+                if corner >> axis & 1 == 0 {
+                    min[axis]
+                } else {
+                    max[axis]
+                }
+            }))
+            .dot(up)
+        })
+        .fold(f64::NEG_INFINITY, f64::max)
+}
+
+fn blank_of(job: &Job, part: &chipwise_cam::Part) -> (Aabb3, AnalyticStock) {
+    let bounds = job.stock.bounds(part.bbox).unwrap();
+    let bounds = Aabb3 {
+        min: Point3::from_array(bounds.min),
+        max: Point3::from_array(bounds.max),
+    };
+    let blank = AnalyticStock::new(StockBlank::Box(bounds), 0.01).unwrap();
+    (bounds, blank)
+}
+
+/// The facing a tilted setup suggests plans with its default face mill, and
+/// takes the stock that stands above the part along the setup's Z: here a
+/// wedge along the blank's upper edge. Its passes are over that wedge, not
+/// over the whole box round the blank.
+///
+/// Before the stock commit could prove a tilted shoulder clear of the
+/// stock, this facing was refused for the face mill's shoulder.
+#[test]
+fn a_tilted_setup_faces_its_stock_with_the_default_tool() {
+    let part = analyse_step(BLOCK).unwrap();
+    let (job, s, c) = tilted_job();
+    let (bounds, blank) = blank_of(&job, &part);
+    let outline = Planner::default()
+        .outline(&part, job, wavefront::registry())
+        .unwrap();
+    let mut job = outline.job.clone();
+    let mut facing = None;
+    for op in &mut job.operations {
+        op.enabled = op.kind == "facing";
+        if op.enabled {
+            assert!(!op.overrides.contains_key("tool"), "the default tool");
+            facing = Some(op.id.clone());
+        }
+    }
+    let facing = facing.expect("a tilted setup suggests facing");
+    let planned = Planner::default()
+        .plan_with_final_stock_with_registry(&part, job, wavefront::registry())
+        .unwrap();
+    let outcome = planned
+        .operation_outcomes
+        .iter()
+        .find(|outcome| outcome["id"] == facing.as_str())
+        .unwrap();
+    assert_eq!(outcome["status"], "planned", "{}", outcome["reason"]);
+
+    // Heights along the setup's Z, in model coordinates.
+    let up = Vec3::new(0., -s, c);
+    let part_top = top_along(part.bbox.min, part.bbox.max, up);
+    let stock = planned.committed_stock().expect("the faced stock");
+    let (mut above, mut below) = (0, 0);
+    // Points inside the blank, off its faces.
+    for i in 0..42 {
+        for j in 0..32 {
+            for k in 0..28 {
+                let cell = Vec3::new(i as f64 + 0.5, j as f64 + 0.5, k as f64 * 0.5 + 0.25);
+                let point = bounds.min + cell;
+                if !blank.occupied(point).unwrap().inside {
+                    continue;
+                }
+                let height = point.dot(up) - part_top;
+                let inside = stock.occupied(point).unwrap().inside;
+                if height > 0.3 {
+                    above += 1;
+                    assert!(
+                        !inside,
+                        "stock left {height:.2} mm above the part at {point:?}"
+                    );
+                } else if height < -0.3 {
+                    below += 1;
+                    assert!(
+                        inside,
+                        "stock missing {height:.2} mm below the part's top at {point:?}"
+                    );
+                }
+            }
+        }
+    }
+    assert!(
+        above > 100 && below > 10_000,
+        "{above} above, {below} below"
+    );
+
+    let (cut, empty, highest) = air(&planned, &facing, &blank, 12.5, 2.0);
+    assert!(
+        cut > 50.0 && empty < 0.25 * cut,
+        "{empty:.1} of {cut:.1} mm in air"
+    );
+    // The tool never lifts more than a clearance height above the blank.
+    let blank_top = top_along(bounds.min.to_array(), bounds.max.to_array(), up);
+    assert!(highest - blank_top < 15.0, "{highest} over {blank_top}");
+}
+
 #[test]
 #[ignore = "exploration for #199: prints what a tilted setup plans today"]
 fn explore_a_tilted_setup() {
     let part = analyse_step(BLOCK).unwrap();
     let (job, s, c) = tilted_job();
-    let bounds = job.stock.bounds(part.bbox).unwrap();
-    let blank = AnalyticStock::new(
-        StockBlank::Box(Aabb3 {
-            min: Point3::from_array(bounds.min),
-            max: Point3::from_array(bounds.max),
-        }),
-        0.01,
-    )
-    .unwrap();
+    let (bounds, blank) = blank_of(&job, &part);
+    let bounds = chipwise_cam::Bounds {
+        min: bounds.min.to_array(),
+        max: bounds.max.to_array(),
+    };
     let outline = Planner::default()
         .outline(&part, job.clone(), wavefront::registry())
         .unwrap();
@@ -144,11 +257,6 @@ fn explore_a_tilted_setup() {
     }
     for op in &mut job.operations {
         op.enabled = true;
-        if op.kind == "facing" {
-            // The default face mill's shoulder is refused by the stock
-            // commit in a tilted setup; an endmill has none.
-            op.overrides.insert("tool".into(), serde_json::json!("em8"));
-        }
     }
     let planned = Planner::default()
         .plan_with_final_stock_with_registry(&part, job, wavefront::registry())
@@ -159,32 +267,11 @@ fn explore_a_tilted_setup() {
             outcome["id"], outcome["kind"], outcome["status"], outcome["reason"]
         );
     }
-    let top = (0..8)
-        .map(|i| {
-            let corner = Vec3::new(
-                if i & 1 == 0 {
-                    bounds.min[0]
-                } else {
-                    bounds.max[0]
-                },
-                if i & 2 == 0 {
-                    bounds.min[1]
-                } else {
-                    bounds.max[1]
-                },
-                if i & 4 == 0 {
-                    bounds.min[2]
-                } else {
-                    bounds.max[2]
-                },
-            );
-            corner.dot(Vec3::new(0., -s, c))
-        })
-        .fold(f64::NEG_INFINITY, f64::max);
+    let top = top_along(bounds.min, bounds.max, Vec3::new(0., -s, c));
     eprintln!("blank top along the setup's Z, in model coordinates: {top:.3}");
     for program in &planned.programs {
         for path in &program.toolpaths {
-            let (cut, empty, highest) = air(&planned, &path.op.0, &blank, 3.0, 6.0);
+            let (cut, empty, highest) = air(&planned, &path.op.0, &blank, 12.5, 2.0);
             eprintln!(
                 "path {}: cut {cut:.1} mm, in air {empty:.1} mm ({:.0}%), highest tip {highest:.3}",
                 path.op.0,
