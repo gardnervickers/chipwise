@@ -92,6 +92,23 @@ impl<'a> LiveStock<'a> {
         Some(layer.top(layer.chart(tip), radius) - tip.dot(axis.get()))
     }
 
+    /// As [Self::top_over_disc], but only over samples wholly inside the
+    /// disc, so stock just outside its edge does not count.
+    pub(super) fn top_inside_disc(&self, tip: Point3, axis: Unit3, radius: f64) -> Option<f64> {
+        let layer = self.layer(axis)?;
+        let inset = 2.0 * layer.field.grid.pitch().length();
+        if radius <= inset {
+            return None;
+        }
+        Some(layer.top(layer.chart(tip), radius - inset) - tip.dot(axis.get()))
+    }
+
+    /// Whether the stock proves a cylinder along one of its own axes empty.
+    /// False leaves it unresolved.
+    pub(super) fn excludes_axial_cylinder(&self, start: Point3, end: Point3, radius: f64) -> bool {
+        self.stock.excludes_axial_cylinder(start, end, radius)
+    }
+
     /// As [Self::top_over_disc] for a disc moved from `from` to `to`,
     /// measured above `from`.
     pub(super) fn top_over_run(

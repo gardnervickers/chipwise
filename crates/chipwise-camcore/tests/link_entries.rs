@@ -1038,6 +1038,50 @@ fn a_helix_that_would_sit_in_the_part_is_passed_over() {
     assert!(side < 0.0, "the helix still turns over a rib");
 }
 
+#[test]
+fn a_start_beside_a_wall_is_entered_by_a_fed_drop() {
+    // The blank's side stands 0.1 mm inside the cutter's rim at the start
+    // of the row and 0.6 mm above it, so no station at the start is open
+    // air below the top of the blank. With no other entry offered the row
+    // cannot be entered; with a rim allowance it is dropped onto.
+    let stock = blank(0.9);
+    let tool = tool(CutterShape::Flat { diameter: 2.0 });
+    let plan = |drop_beside_stock_rim: f64| {
+        linked(
+            &tool,
+            Some(&stock),
+            &[],
+            DQuat::IDENTITY,
+            LinkOptions {
+                drop_beside_stock_rim,
+                ..entry_options(Vec::new())
+            },
+        )
+    };
+    assert_entry_failure(&plan(0.0).unwrap_err());
+
+    let (path, report) = plan(0.2).unwrap();
+    assert_eq!(
+        report.pieces[0].entry,
+        Some(EntrySelection::DropBesideStock)
+    );
+    // The approach from the clearance height comes first, then the drop.
+    let entry: Vec<_> = fixed_moves(&path)
+        .take_while(|m| m.kind != MoveKind::Cut)
+        .collect();
+    let [.., fast, slow] = entry.as_slice() else {
+        panic!("expected a fast drop and a plunge through the skin: {entry:?}");
+    };
+    assert_eq!(fast.kind, MoveKind::Ramp);
+    assert_eq!(slow.kind, MoveKind::Plunge);
+    // It starts above the blank and comes straight down onto the start.
+    assert!(fast.curve.start().z > 0.6);
+    assert_eq!(fast.curve.start().truncate(), START.truncate());
+    assert_eq!(slow.curve.end(), START);
+    assert!(slow.curve.length() < 0.5, "{}", slow.curve.length());
+    replay(&path, &tool, &stock);
+}
+
 fn shaped(shape: LeadShape) -> LinkOptions {
     LinkOptions {
         lead_in: vec![LeadStyle::Shape(shape)],

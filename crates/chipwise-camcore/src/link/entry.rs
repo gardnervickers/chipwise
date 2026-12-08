@@ -15,6 +15,9 @@ use super::{
 const LEAD_SCALES: [f64; 3] = [1.0, 0.5, 0.25];
 const MAX_ENTRY_TURNS: u32 = 256;
 const MAX_RAMP_MOVES: usize = 4096;
+/// Height above the skin over a start where a drop beside stock slows from
+/// its fast feed to a plunge, in mm.
+const AXIAL_SKIN_RESERVE_MM: f64 = 0.2;
 
 #[derive(Clone, Copy)]
 pub(super) struct Lead {
@@ -384,6 +387,54 @@ pub(super) fn axial_approach(
     } else {
         Ok(None)
     }
+}
+
+/// A straight fed drop onto the start of a pass that stands beside stock:
+/// a wall that still carries its allowance, or the next row's uncut band.
+/// No station there is open air below the top of that stock, so the tool
+/// starts above it and feeds down. The cutter inside its outer rim is
+/// proved clear of stock down to the skin over the start, so only the rim
+/// shaves on the way, and the last of the drop is a plunge through the skin.
+pub(super) fn drop_beside_stock(
+    checks: &Checks<'_, '_, '_>,
+    target: ToolPose,
+) -> Result<Option<Access>, PlanError> {
+    let rim = checks.options.drop_beside_stock_rim;
+    let radius = checks.env.assembly.cutter().profile().max_radius();
+    let Some(live) = checks.live.filter(|_| rim > 0.0 && radius > 2.0 * rim) else {
+        return Ok(None);
+    };
+    let (Some(over_cutter), Some(over_core)) = (
+        checks.live_top(target, radius),
+        live.top_inside_disc(target.tip, target.axis, radius - rim),
+    ) else {
+        return Ok(None);
+    };
+    let tolerance = checks.env.tolerance.total();
+    let start = over_cutter.max(0.0) + checks.live_reserve();
+    let skin = over_core.max(0.0) + tolerance + AXIAL_SKIN_RESERVE_MM;
+    // Nothing to gain where the stock beside the start is no higher than
+    // the skin over it: the ordinary entries start that low already.
+    if start - skin <= checks.live_reserve() {
+        return Ok(None);
+    }
+    let axis = target.axis.get();
+    let (top, above_skin) = (target.tip + axis * start, target.tip + axis * skin);
+    if !live.excludes_axial_cylinder(above_skin, top, radius - rim) {
+        return Ok(None);
+    }
+    let moves: Vec<_> = [
+        Motion::line(top, above_skin, target.axis, MoveKind::Ramp),
+        Motion::line(above_skin, target.tip, target.axis, MoveKind::Plunge),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    Ok(moves.first().map(|first| Access {
+        start: first.start(),
+        moves: moves.clone(),
+        selection: EntrySelection::DropBesideStock,
+    }))
 }
 
 pub(super) fn candidates(

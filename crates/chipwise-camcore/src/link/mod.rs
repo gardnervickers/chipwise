@@ -178,6 +178,8 @@ pub enum EntrySelection {
     },
     /// A checked ramp within the surviving part of a fixture-clipped pass.
     FixtureRamp,
+    /// A fed drop beside stock that only the cutter's rim touches.
+    DropBesideStock,
 }
 
 /// Accepted choices in execution order, attributed to the original piece.
