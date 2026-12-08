@@ -17,7 +17,10 @@ use chipwise_sim::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::simulation::{Input, ReplayOptions, read_profile, read_program, read_stock, replay};
+use crate::{
+    fixtures::{FixtureBox, FixtureCheck, ToolAssembly},
+    simulation::{Input, ReplayOptions, read_profile, read_program, read_stock, replay},
+};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -85,6 +88,14 @@ struct Setup {
     stl: PathBuf,
     operations: Vec<Operation>,
     tools: Vec<Tool>,
+    /// The setup's fixtures in its work frame, the clearance every tool
+    /// keeps from them, and the tool assemblies that sweep past them.
+    #[serde(default)]
+    fixtures: Vec<FixtureBox>,
+    #[serde(default)]
+    fixture_clearance_mm: f64,
+    #[serde(default)]
+    assemblies: Vec<ToolAssembly>,
     to_previous: Option<Transform>,
 }
 
@@ -185,6 +196,11 @@ impl Alignment {
         ReplayOptions {
             operations: Some(&setup.operations),
             setup_tools: Some(&setup.tools),
+            fixtures: Some(FixtureCheck {
+                fixtures: &setup.fixtures,
+                clearance_mm: setup.fixture_clearance_mm,
+                assemblies: &setup.assemblies,
+            }),
             mesh_deflection: self.mesh_deflection_mm,
             finish_tolerance: self.finish_tolerance_mm,
             ..ReplayOptions::default()

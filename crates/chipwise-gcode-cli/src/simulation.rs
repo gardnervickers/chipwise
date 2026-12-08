@@ -123,6 +123,8 @@ pub(crate) struct ReplayOptions<'a> {
     pub(crate) timeline: bool,
     pub(crate) face_ids: Option<&'a [usize]>,
     pub(crate) setup_tools: Option<&'a [Tool]>,
+    /// The setup's fixtures, checked against every tool (#154).
+    pub(crate) fixtures: Option<crate::fixtures::FixtureCheck<'a>>,
 }
 
 impl Default for ReplayOptions<'_> {
@@ -135,6 +137,7 @@ impl Default for ReplayOptions<'_> {
             timeline: true,
             face_ids: None,
             setup_tools: None,
+            fixtures: None,
         }
     }
 }
@@ -265,6 +268,18 @@ pub(crate) fn replay(
     };
     let mut findings = motion_findings(&motion, &context);
     findings.extend(stock_findings(&stock, &context));
+    if let Some(check) = &options.fixtures {
+        let ids: Option<Vec<&str>> = options
+            .operations
+            .map(|operations| operations.iter().map(|op| op.op_id.as_str()).collect());
+        findings.extend(crate::fixtures::findings(
+            check,
+            machine.as_ref(),
+            &motion,
+            &context,
+            ids.as_deref(),
+        )?);
+    }
     let errors = findings.iter().any(Finding::blocks_post);
     let problems: Vec<_> = findings
         .iter()
