@@ -11,6 +11,7 @@ flip.step       - 40 x 30 x 12 plate with a 16 x 12 x 4 pocket on top and a
 profile.step    - 36 x 26 x 8 plate with 5 mm corner radii and a 2 mm step along
                   one long edge.
 tall-block.step - 40 x 30 x 30 block: a deep outside wall and nothing else.
+drilled-plate.step - 40 x 30 x 10 plate with one 5 mm through hole in the middle.
 
 Add a coupon at the end of COUPONS when a test needs a feature these and the
 cube in ../step-units lack, and commit the STEP file it writes. The STEP
@@ -102,8 +103,12 @@ def tall_block():
     return box(0, 0, 0, 40, 30, 30)
 
 
+def drilled_plate():
+    return cut(box(0, 0, 0, 40, 30, 10), cylinder(0, 0, -1, 2.5, 12))
+
+
 COUPONS = {"pocket": pocket, "holes": holes, "dome": dome, "flip": flip, "profile": profile,
-           "tall-block": tall_block}
+           "tall-block": tall_block, "drilled-plate": drilled_plate}
 
 
 def write(shape, path, name):

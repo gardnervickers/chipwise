@@ -6,6 +6,50 @@ Informs [#140](https://github.com/gardnervickers/chipwise/issues/140) (tests on 
 25b19597 through 7d5468c7. Every number says how it was obtained: **measured** (I ran it or read it from
 a lane log), **derived** (arithmetic on measured numbers) or **guess**.
 
+## Second addendum, same evening: the same jobs on a quieter box
+
+The first coupon measurement below was taken at a box load of 70 to 104 on 32 threads, and it
+overstated every time. In the evening the load fell to 12 to 19 and I ran the default job on each
+coupon and each sample again through the server (measured; one run each, 2 planner threads, one job
+at a time, ci build, branch claude/project-thread-lil5ld at f4089aae). "Before" is the number this
+note gave earlier in the day; for the samples it is the sum of the three columns under "Inside one
+slow test".
+
+| Part | Plan and verify, quieter box | Before |
+|---|---|---|
+| 10 mm cube fixture | 1.2 s | 4.4 s |
+| 40 x 30 x 10 plate with one drilled hole | 1.0 s | 2.8 s (load about 330) |
+| 36 x 26 plate with a step and rounded corners | 1.7 s | 8.5 s |
+| 40 x 30 x 30 block | 1.7 s | 8.4 s |
+| 40 x 30 plate with a closed pocket | 2.3 s | 8.0 s |
+| two-sided plate, a pocket on each side | 7.0 s | 22.4 s |
+| plate with four holes | 10.7 s | 45.2 s |
+| 30 mm block with a 3 mm spherical cap | 46.9 s | 166.3 s |
+| bracket sample | 34.7 s | 74 s (4 planner threads) |
+| manifold sample | 97.3 s | 245 s (4 planner threads) |
+| mold sample | 248.0 s | 376 s (4 planner threads) |
+
+Posting the planned job took 0.00 to 0.42 s in every case.
+
+What this corrects in the first addendum and in the short answer:
+
+- A server test that plans a simple coupon once takes one to two and a half seconds on a box that
+  is not overloaded. "Even the cube costs about 4 s" was the load, not the cube. The two server
+  tests written for #140 since then run in 0.8 s (cube) and 1.5 s (drilled plate, which plans three
+  times) at this load; the cube test took 6.7 to 9.8 s when it was written.
+- Small parts are still not enough for hole patterns (10.7 s, one hole operation dominates, #147),
+  for two-sided parts (7.0 s) and above all for surface finishing (46.9 s for a 3 mm cap). Those
+  checks belong below the server or wait on the planner (#76).
+- The samples: one default plan of each, run side by side, is 248 s of wall time for the mold at 2
+  planner threads. The 5 minute cap can hold that only if the three sample tests start first and
+  everything else finishes alongside them. It leaves no room for a second plan of the mold.
+- The lesson for every number in this note: single timings on this box were off by 1.5 to 5 times
+  with load, and coupons were inflated more than samples. Ratios between runs taken at different
+  loads, including the "4 to 40 times" and "2.2 times" in the first addendum, are not reliable.
+
+Not measured: the whole suite. The full gate has been on hold since the evening, so there is no
+gate time yet for the state of main after the first conversions.
+
 ## Addendum, same day: the first coupon measurement
 
 Written after the note below was delivered. It corrects the estimate for item 1 in "What to adopt".
