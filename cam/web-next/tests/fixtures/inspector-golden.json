@@ -2197,34 +2197,8 @@
     },
     {
       "section": "More parameters / Strategy",
-      "key": "leadInType",
-      "label": "Lead in",
-      "unit": "",
-      "type": "select",
-      "choices": [
-        {
-          "value": "line",
-          "label": "Line"
-        },
-        {
-          "value": "arc",
-          "label": "Arc"
-        },
-        {
-          "value": "arc_with_line",
-          "label": "Arc with line"
-        },
-        {
-          "value": "none",
-          "label": "None"
-        }
-      ],
-      "value": "line"
-    },
-    {
-      "section": "More parameters / Strategy",
-      "key": "leadInSize",
-      "label": "Lead-in length or radius",
+      "key": "leadInRadius",
+      "label": "Lead-in radius",
       "unit": "mm",
       "type": "number",
       "value": "",
@@ -2232,38 +2206,55 @@
     },
     {
       "section": "More parameters / Strategy",
-      "key": "leadOutType",
-      "label": "Lead out",
-      "unit": "",
-      "type": "select",
-      "choices": [
-        {
-          "value": "line",
-          "label": "Line"
-        },
-        {
-          "value": "arc",
-          "label": "Arc"
-        },
-        {
-          "value": "arc_with_line",
-          "label": "Arc with line"
-        },
-        {
-          "value": "none",
-          "label": "None"
-        }
-      ],
-      "value": "line"
+      "key": "leadInSweep",
+      "label": "Lead-in sweep angle",
+      "unit": "°",
+      "type": "number",
+      "value": "",
+      "placeholder": "90"
     },
     {
       "section": "More parameters / Strategy",
-      "key": "leadOutSize",
-      "label": "Lead-out length or radius",
+      "key": "leadInLine",
+      "label": "Lead-in line length",
       "unit": "mm",
       "type": "number",
       "value": "",
-      "placeholder": "Unset"
+      "placeholder": "0"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "leadInPerpendicular",
+      "label": "Perpendicular lead-in line",
+      "unit": "",
+      "type": "checkbox",
+      "value": false
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "leadInVertical",
+      "label": "Vertical lead-in radius",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "0"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "leadOutDifferent",
+      "label": "Different lead out",
+      "unit": "",
+      "type": "checkbox",
+      "value": false
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "leadOverlap",
+      "label": "Finishing overlap",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "0"
     },
     {
       "section": "More parameters / Strategy",
@@ -4443,6 +4434,111 @@
       "placeholder": "0"
     },
     {
+      "section": "More parameters / Strategy",
+      "key": "leadInRadius",
+      "label": "Lead-in radius",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "leadInSweep",
+      "label": "Lead-in sweep angle",
+      "unit": "°",
+      "type": "number",
+      "value": "",
+      "placeholder": "90"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "leadInLine",
+      "label": "Lead-in line length",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "0"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "leadInPerpendicular",
+      "label": "Perpendicular lead-in line",
+      "unit": "",
+      "type": "checkbox",
+      "value": false
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "leadInVertical",
+      "label": "Vertical lead-in radius",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "0"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "leadOutDifferent",
+      "label": "Different lead out",
+      "unit": "",
+      "type": "checkbox",
+      "value": false
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "leadOutRadius",
+      "label": "Lead-out radius",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "leadOutSweep",
+      "label": "Lead-out sweep angle",
+      "unit": "°",
+      "type": "number",
+      "value": "",
+      "placeholder": "90"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "leadOutLine",
+      "label": "Lead-out line length",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "0"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "leadOutPerpendicular",
+      "label": "Perpendicular lead-out line",
+      "unit": "",
+      "type": "checkbox",
+      "value": false
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "leadOutVertical",
+      "label": "Vertical lead-out radius",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "0"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "leadOverlap",
+      "label": "Finishing overlap",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "0"
+    },
+    {
       "section": "More parameters / Cutting data",
       "key": "plunge",
       "label": "Plunge / ramp",
@@ -5687,6 +5783,102 @@
     },
     {
       "section": "More parameters / Strategy",
+      "key": "leadInRadius",
+      "label": "Lead-in radius",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "leadInSweep",
+      "label": "Lead-in sweep angle",
+      "unit": "°",
+      "type": "number",
+      "value": "",
+      "placeholder": "90"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "leadInLine",
+      "label": "Lead-in line length",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "0"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "leadInPerpendicular",
+      "label": "Perpendicular lead-in line",
+      "unit": "",
+      "type": "checkbox",
+      "value": false
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "leadInVertical",
+      "label": "Vertical lead-in radius",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "0"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "leadOutDifferent",
+      "label": "Different lead out",
+      "unit": "",
+      "type": "checkbox",
+      "value": false
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "leadOutRadius",
+      "label": "Lead-out radius",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "leadOutSweep",
+      "label": "Lead-out sweep angle",
+      "unit": "°",
+      "type": "number",
+      "value": "",
+      "placeholder": "90"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "leadOutLine",
+      "label": "Lead-out line length",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "0"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "leadOutPerpendicular",
+      "label": "Perpendicular lead-out line",
+      "unit": "",
+      "type": "checkbox",
+      "value": false
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "leadOutVertical",
+      "label": "Vertical lead-out radius",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "0"
+    },
+    {
+      "section": "More parameters / Strategy",
       "key": "cutDirection",
       "label": "Cut Direction",
       "unit": "",
@@ -6710,34 +6902,8 @@
     },
     {
       "section": "More parameters / Strategy",
-      "key": "leadInType",
-      "label": "Lead in",
-      "unit": "",
-      "type": "select",
-      "choices": [
-        {
-          "value": "line",
-          "label": "Line"
-        },
-        {
-          "value": "arc",
-          "label": "Arc"
-        },
-        {
-          "value": "arc_with_line",
-          "label": "Arc with line"
-        },
-        {
-          "value": "none",
-          "label": "None"
-        }
-      ],
-      "value": "line"
-    },
-    {
-      "section": "More parameters / Strategy",
-      "key": "leadInSize",
-      "label": "Lead-in length or radius",
+      "key": "leadInRadius",
+      "label": "Lead-in radius",
       "unit": "mm",
       "type": "number",
       "value": "",
@@ -6745,38 +6911,55 @@
     },
     {
       "section": "More parameters / Strategy",
-      "key": "leadOutType",
-      "label": "Lead out",
-      "unit": "",
-      "type": "select",
-      "choices": [
-        {
-          "value": "line",
-          "label": "Line"
-        },
-        {
-          "value": "arc",
-          "label": "Arc"
-        },
-        {
-          "value": "arc_with_line",
-          "label": "Arc with line"
-        },
-        {
-          "value": "none",
-          "label": "None"
-        }
-      ],
-      "value": "line"
+      "key": "leadInSweep",
+      "label": "Lead-in sweep angle",
+      "unit": "°",
+      "type": "number",
+      "value": "",
+      "placeholder": "90"
     },
     {
       "section": "More parameters / Strategy",
-      "key": "leadOutSize",
-      "label": "Lead-out length or radius",
+      "key": "leadInLine",
+      "label": "Lead-in line length",
       "unit": "mm",
       "type": "number",
       "value": "",
-      "placeholder": "Unset"
+      "placeholder": "0"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "leadInPerpendicular",
+      "label": "Perpendicular lead-in line",
+      "unit": "",
+      "type": "checkbox",
+      "value": false
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "leadInVertical",
+      "label": "Vertical lead-in radius",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "0"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "leadOutDifferent",
+      "label": "Different lead out",
+      "unit": "",
+      "type": "checkbox",
+      "value": false
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "leadOverlap",
+      "label": "Finishing overlap",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "0"
     },
     {
       "section": "More parameters / Strategy",
@@ -8206,34 +8389,8 @@
     },
     {
       "section": "More parameters / Strategy",
-      "key": "leadInType",
-      "label": "Lead in",
-      "unit": "",
-      "type": "select",
-      "choices": [
-        {
-          "value": "line",
-          "label": "Line"
-        },
-        {
-          "value": "arc",
-          "label": "Arc"
-        },
-        {
-          "value": "arc_with_line",
-          "label": "Arc with line"
-        },
-        {
-          "value": "none",
-          "label": "None"
-        }
-      ],
-      "value": "line"
-    },
-    {
-      "section": "More parameters / Strategy",
-      "key": "leadInSize",
-      "label": "Lead-in length or radius",
+      "key": "leadInRadius",
+      "label": "Lead-in radius",
       "unit": "mm",
       "type": "number",
       "value": "",
@@ -8241,38 +8398,55 @@
     },
     {
       "section": "More parameters / Strategy",
-      "key": "leadOutType",
-      "label": "Lead out",
-      "unit": "",
-      "type": "select",
-      "choices": [
-        {
-          "value": "line",
-          "label": "Line"
-        },
-        {
-          "value": "arc",
-          "label": "Arc"
-        },
-        {
-          "value": "arc_with_line",
-          "label": "Arc with line"
-        },
-        {
-          "value": "none",
-          "label": "None"
-        }
-      ],
-      "value": "line"
+      "key": "leadInSweep",
+      "label": "Lead-in sweep angle",
+      "unit": "°",
+      "type": "number",
+      "value": "",
+      "placeholder": "90"
     },
     {
       "section": "More parameters / Strategy",
-      "key": "leadOutSize",
-      "label": "Lead-out length or radius",
+      "key": "leadInLine",
+      "label": "Lead-in line length",
       "unit": "mm",
       "type": "number",
       "value": "",
-      "placeholder": "Unset"
+      "placeholder": "0"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "leadInPerpendicular",
+      "label": "Perpendicular lead-in line",
+      "unit": "",
+      "type": "checkbox",
+      "value": false
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "leadInVertical",
+      "label": "Vertical lead-in radius",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "0"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "leadOutDifferent",
+      "label": "Different lead out",
+      "unit": "",
+      "type": "checkbox",
+      "value": false
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "leadOverlap",
+      "label": "Finishing overlap",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "0"
     },
     {
       "section": "More parameters / Strategy",
@@ -8595,34 +8769,8 @@
     },
     {
       "section": "More parameters / Strategy",
-      "key": "leadInType",
-      "label": "Lead in",
-      "unit": "",
-      "type": "select",
-      "choices": [
-        {
-          "value": "line",
-          "label": "Line"
-        },
-        {
-          "value": "arc",
-          "label": "Arc"
-        },
-        {
-          "value": "arc_with_line",
-          "label": "Arc with line"
-        },
-        {
-          "value": "none",
-          "label": "None"
-        }
-      ],
-      "value": "line"
-    },
-    {
-      "section": "More parameters / Strategy",
-      "key": "leadInSize",
-      "label": "Lead-in length or radius",
+      "key": "leadInRadius",
+      "label": "Lead-in radius",
       "unit": "mm",
       "type": "number",
       "value": "",
@@ -8630,38 +8778,55 @@
     },
     {
       "section": "More parameters / Strategy",
-      "key": "leadOutType",
-      "label": "Lead out",
-      "unit": "",
-      "type": "select",
-      "choices": [
-        {
-          "value": "line",
-          "label": "Line"
-        },
-        {
-          "value": "arc",
-          "label": "Arc"
-        },
-        {
-          "value": "arc_with_line",
-          "label": "Arc with line"
-        },
-        {
-          "value": "none",
-          "label": "None"
-        }
-      ],
-      "value": "line"
+      "key": "leadInSweep",
+      "label": "Lead-in sweep angle",
+      "unit": "°",
+      "type": "number",
+      "value": "",
+      "placeholder": "90"
     },
     {
       "section": "More parameters / Strategy",
-      "key": "leadOutSize",
-      "label": "Lead-out length or radius",
+      "key": "leadInLine",
+      "label": "Lead-in line length",
       "unit": "mm",
       "type": "number",
       "value": "",
-      "placeholder": "Unset"
+      "placeholder": "0"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "leadInPerpendicular",
+      "label": "Perpendicular lead-in line",
+      "unit": "",
+      "type": "checkbox",
+      "value": false
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "leadInVertical",
+      "label": "Vertical lead-in radius",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "0"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "leadOutDifferent",
+      "label": "Different lead out",
+      "unit": "",
+      "type": "checkbox",
+      "value": false
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "leadOverlap",
+      "label": "Finishing overlap",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "0"
     },
     {
       "section": "More parameters / Strategy",

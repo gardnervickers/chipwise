@@ -7,12 +7,12 @@ use serde_json::json;
 
 use crate::{
     WorkFrameMesh,
-    geometry::{Frame, display_frame, simulation_face_ids},
+    geometry::{Frame, display_frame},
     output, plan_for_part,
     presentation::DiagnosticLabels,
     read_job_with_draft,
     setup_context::SetupContext,
-    simulation::{flip_stock::cleanup_scope, simulation_tools},
+    simulation::simulation_tools,
     work_frame_mesh,
 };
 
@@ -53,7 +53,6 @@ fn write_alignment(
     let dialect = output::lookup("linuxcnc")?;
     let options = output::tcp_options(planned, None)?;
     let mut previous: Option<Frame> = None;
-    let mut face_ids = None;
     for (index, setup) in setups.iter().enumerate() {
         let id = setup["id"].as_str().ok_or("Missing setup ID")?;
         if id.is_empty() || id.contains(['/', '\\']) || id.chars().any(char::is_control) {
@@ -84,7 +83,7 @@ fn write_alignment(
             &options,
             output::PostHeader {
                 number,
-                labels,
+                operation_names: &output::operation_names(labels, program),
                 override_comments: &[],
             },
         )?;
@@ -144,14 +143,6 @@ fn write_alignment(
             .ok_or_else(|| format!("Setup {id} has no incoming stock size"))?;
         let stl = format!("{id}.stl");
         let mesh = work_frame_mesh(part, planned, id)?;
-        let cleanup = if setup["automatic_flip"].is_object() {
-            if face_ids.is_none() {
-                face_ids = Some(simulation_face_ids(part, mesh.triangles.len())?);
-            }
-            Some(cleanup_scope(setup, planned)?)
-        } else {
-            None
-        };
         crate::write_atomic(&out.join(&stl), &ascii_stl(&mesh)?)?;
         alignment.push(json!({
             "id": id,
@@ -164,7 +155,6 @@ fn write_alignment(
             "operations": operations,
             "tools": tools,
             "toPrevious": to_previous,
-            "flipCleanup": cleanup,
         }));
     }
     crate::write_atomic(
@@ -173,7 +163,6 @@ fn write_alignment(
             "finishToleranceMm": planned.job.finish_tolerance_mm,
             "meshDeflectionMm": part.mesh["deflection_mm"].as_f64().unwrap_or_default(),
             "setups": alignment,
-            "faceIds": face_ids,
         }))?,
     )?;
     Ok(())

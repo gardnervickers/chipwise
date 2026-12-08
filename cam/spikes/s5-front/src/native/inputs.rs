@@ -29,6 +29,8 @@ use crate::{
 
 // Match the source section dump's declared curve discretization.
 const SECTION_CHORD_MM: f64 = 0.01;
+const KEEP_OUTS_COVER: &str = "The setup's keep-outs cover all the stock this toolpath would rough. \
+     Move a keep-out or exclude this toolpath from it.";
 /// Room kept between the widest part of the tool and a setup keep-out's
 /// footprint, mm.
 const KEEP_OUT_CLEARANCE_MM: f64 = 1.0;
@@ -52,6 +54,8 @@ pub(super) struct Recipe<'a> {
     /// The picked footprint joined to air through its open ends.
     approach: Option<Region2>,
     centre_limit: Option<Region2>,
+    /// Cut narrow straight strips with trochoidal loops.
+    trochoid: bool,
     /// Setup keep-outs in the chart: where tool centres may not go, and the
     /// stock the operation leaves standing under them.
     keep_outs: Option<(Region2, Region2)>,
@@ -135,11 +139,19 @@ impl<'a> Recipe<'a> {
         };
         if let Some(bore) = min_bore_diameter(input.geometry)
             && let Some(diameter) = input.tool.and_then(|tool| tool["diameter"].as_f64())
-            && diameter + 2.0 * params.radial_allowance >= bore
         {
-            return Err(format!(
-                "The selected tool cannot fit the picked Ø{bore} mm bore with the programmed radial allowance. Select a smaller tool or reduce the allowance."
-            ));
+            let largest =
+                chipwise_cam::spec::adaptive::largest_tool_for_bore(bore, params.radial_allowance);
+            if diameter + 2.0 * params.radial_allowance >= bore {
+                return Err(format!(
+                    "The selected tool cannot fit the picked Ø{bore} mm bore with the programmed radial allowance. Select a smaller tool or reduce the allowance."
+                ));
+            }
+            if diameter > largest + 1e-9 {
+                return Err(format!(
+                    "The selected Ø{diameter} mm tool has no room to helix into and clear the picked Ø{bore} mm bore with the programmed radial allowance. Select a tool of Ø{largest:.1} mm or smaller."
+                ));
+            }
         }
         let cut_feed = number("feed_mm_min")?;
         let entry_feed = number("plunge_mm_min")?;
@@ -241,6 +253,12 @@ impl<'a> Recipe<'a> {
             bores,
             geometry: input.geometry,
             side_floor: lowest_side_depth(input.operation_setup),
+            trochoid: input
+                .operation
+                .overrides
+                .get(chipwise_cam::spec::adaptive::TROCHOIDAL_SLOTS)
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
             keep_outs,
             region,
             approach,
@@ -320,6 +338,23 @@ impl<'a> Recipe<'a> {
                     .map_err(|e| e.to_string())
             })
             .collect::<Result<Vec<_>, _>>()?;
+        // Keep-outs that cover everything the toolpath would cut are the
+        // reason it cuts nothing, and are named as that.
+        if let Some(kept_off) = &kept_off
+            && schedule
+                .iter()
+                .all(|scheduled| scheduled.section.removable.components().is_empty())
+        {
+            for &level in &base {
+                let open = kept_off
+                    .inner
+                    .section(ctx, level, &self.params)
+                    .map_err(|e| e.to_string())?;
+                if !open.removable.components().is_empty() {
+                    return Err(KEEP_OUTS_COVER.into());
+                }
+            }
+        }
         let sections: Vec<_> = schedule
             .iter()
             .map(|scheduled| &scheduled.section)
@@ -524,6 +559,7 @@ impl<'a> Recipe<'a> {
             tool_radius: ctx.cutter.profile().max_radius(),
             stepover: self.params.stepover,
             max_engagement_rad: self.params.max_engagement,
+            trochoid: self.trochoid,
             section,
         };
         level.validate(&[]).map_err(str::to_owned)?;

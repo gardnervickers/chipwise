@@ -120,3 +120,60 @@ fn an_exact_blank_has_no_sampling_error() {
 fn native_pitch() -> f64 {
     (20.0_f64 / 143.0).max(10.0 / 72.0)
 }
+
+/// A plane whose normal is a ray direction is read exactly along that
+/// direction, with no lift: nothing stands above a floor the stock was cut
+/// to, and a skim thinner than half a cell still does.
+#[test]
+fn stock_above_an_axis_aligned_plane_is_read_exactly_on_the_rays() {
+    for depth in DEPTHS {
+        let stock = faced(depth);
+        let above = |z: f64| {
+            stock
+                .section_above_in(&xy(z), window(), 0.1)
+                .unwrap()
+                .region
+                .area()
+        };
+        // At the cut plane itself, at any alignment with the grid.
+        assert_eq!(above(depth), 0.0, "at the floor, depth {depth}");
+        // A plane 0.03 mm below the floor has a 0.03 mm skim over all of it.
+        check(above(depth - 0.03), 64.0, 0.05);
+        check(above(depth - 1e-6), 64.0, 0.05);
+        // And nothing stands above a plane just over the floor.
+        assert_eq!(above(depth + 0.03), 0.0, "above the floor, depth {depth}");
+    }
+}
+
+/// The same read along a horizontal ray direction: a wall faced back in X.
+#[test]
+fn the_exact_read_holds_along_every_ray_direction() {
+    let blank = DexelStock::new(
+        StockBlank::Box(bounds(Point3::ZERO, p(20.0, 20.0, 10.0))),
+        settings(PITCH),
+    )
+    .unwrap();
+    // The tool lies along +X and faces the X20 side back to X 17.0486.
+    let wall = 17.0486;
+    let tools = table(&[("flat", flat(6.0, 8.0))]);
+    let rows = [p(wall, -8.0, 5.0), p(wall, 28.0, 5.0)];
+    let cut = blank
+        .commit(
+            &path("side", "flat", vec![lines(Unit3::X, &rows)]),
+            &tools,
+            CommitOptions::default(),
+        )
+        .unwrap();
+    // A chart whose normal is +X: chart X is part Y, chart Y is part Z.
+    let facing_x = |x: f64| plane(p(x, 0.0, 0.0), Unit3::Y, Unit3::Z);
+    let strip = rect(q(2.0, 2.0), q(18.0, 8.0));
+    let above = |x: f64| {
+        cut.section_above_in(&facing_x(x), strip, 0.1)
+            .unwrap()
+            .region
+            .area()
+    };
+    assert_eq!(above(wall), 0.0);
+    check(above(wall - 0.03), 96.0, 0.05);
+    assert_eq!(above(wall + 0.03), 0.0);
+}

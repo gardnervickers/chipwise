@@ -283,8 +283,18 @@ fn slot_pocket(
     level: &Level,
     face: u64,
 ) -> Option<SlotPocket> {
-    let record = &feature["record"];
-    if feature["family"] != "pockets" || !record["end_radius"].is_null() {
+    // A rectangular blind slot is the same shape as an open pocket with
+    // sharp corners; the recogniser only reports it in other terms.
+    let blind_slot;
+    let record = if feature["family"] == "rectangular_blind_slots" {
+        blind_slot = blind_slot_as_pocket(&feature["record"])?;
+        &blind_slot
+    } else if feature["family"] == "pockets" {
+        &feature["record"]
+    } else {
+        return None;
+    };
+    if !record["end_radius"].is_null() {
         return None;
     }
     let axis = |key: &str| ["x", "y", "z"].iter().position(|a| record[key] == *a);
@@ -397,6 +407,29 @@ fn slot_pocket(
         })
     });
     Some(SlotPocket { sharp_floor, slot })
+}
+
+/// A rectangular blind slot's record in the terms of a pocket's: its extent
+/// along its axis, its centre across it, and its depth range, from its
+/// centre and sizes.
+fn blind_slot_as_pocket(slot: &Value) -> Option<Value> {
+    let axis = |key: &str| ["x", "y", "z"].iter().position(|a| slot[key] == *a);
+    let (l, w, d) = (axis("axis")?, axis("width_axis")?, axis("depth_axis")?);
+    let at = |axis: usize| slot["at"][axis].as_f64();
+    let (length, width, depth) = (
+        slot["length"].as_f64()?,
+        slot["width"].as_f64()?,
+        slot["depth"].as_f64()?,
+    );
+    Some(json!({
+        "width_axis": slot["width_axis"], "long_axis": slot["axis"],
+        "width": width, "length": length, "depth": depth,
+        "w_center": at(w)?,
+        "lo": at(l)? - length / 2., "hi": at(l)? + length / 2.,
+        "d_lo": at(d)? - depth / 2., "d_hi": at(d)? + depth / 2.,
+        "open_sign": slot["depth_sign"],
+        "end_radius": null, "corner_radius": null,
+    }))
 }
 
 fn replace_slot_floor(slot: &mut Value, floor: &mut Value) {
@@ -774,4 +807,46 @@ pub(super) fn exterior_contour_edges(
             .then(|| id.to_string())
         })
         .collect()
+}
+
+#[cfg(test)]
+mod blind_slot_tests {
+    use super::*;
+
+    /// A 12 mm slot, 28 mm long and 11 mm deep, centred at X-6, Y0, Z10.5
+    /// and open upward, reads as a pocket from X-20 to X8 and Z5 to Z16.
+    #[test]
+    fn a_rectangular_blind_slot_reads_as_a_sharp_cornered_pocket() {
+        let slot = json!({
+            "axis": "x", "open_sign": -1, "length": 28.0, "width_axis": "y",
+            "depth_axis": "z", "depth_sign": 1, "width": 12.0, "depth": 11.0,
+            "at": [-6.0, 0.0, 10.5],
+        });
+        assert_eq!(
+            blind_slot_as_pocket(&slot),
+            Some(json!({
+                "width_axis": "y", "long_axis": "x",
+                "width": 12.0, "length": 28.0, "depth": 11.0,
+                "w_center": 0.0, "lo": -20.0, "hi": 8.0, "d_lo": 5.0, "d_hi": 16.0,
+                "open_sign": 1, "end_radius": null, "corner_radius": null,
+            }))
+        );
+        // Along another axis the same sizes land on the other coordinates.
+        let turned = json!({
+            "axis": "y", "length": 28.0, "width_axis": "x", "depth_axis": "z",
+            "depth_sign": 1, "width": 12.0, "depth": 11.0, "at": [3.0, -6.0, 10.5],
+        });
+        let pocket = blind_slot_as_pocket(&turned).unwrap();
+        assert_eq!(pocket["long_axis"], "y");
+        assert_eq!(pocket["w_center"], 3.0);
+        assert_eq!(
+            (pocket["lo"].as_f64(), pocket["hi"].as_f64()),
+            (Some(-20.0), Some(8.0))
+        );
+        // A record without its centre is not a slot to plan.
+        assert_eq!(
+            blind_slot_as_pocket(&json!({"axis": "x", "width_axis": "y"})),
+            None
+        );
+    }
 }

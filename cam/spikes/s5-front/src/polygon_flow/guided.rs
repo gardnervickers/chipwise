@@ -57,7 +57,10 @@ pub(super) fn plan(level: &Level) -> Result<LevelPlan, String> {
         cell: None,
         min_clearing_width: Some(min_clearing_width(radius)),
         // Room the kernel keeps between a proposed link and the stock.
-        link_clearance: Some(LINK_MARGIN + 2.5 * radius / 24.0),
+        link_clearance: Some(chipwise_cam::spec::adaptive::link_clearance(radius)),
+        trochoid_width: level
+            .trochoid
+            .then(|| chipwise_cam::spec::adaptive::trochoid_width(radius)),
     };
     let out = planned(input);
     let mut passes = Vec::new();

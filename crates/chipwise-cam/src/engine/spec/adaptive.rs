@@ -39,12 +39,55 @@ pub fn min_clearing_width(radius: f64) -> f64 {
     (0.5 * radius).max(3.0)
 }
 
+/// Free width for the tool centre below which a straight strip is cut with
+/// trochoidal loops instead of the ordinary passes. Above the minimum
+/// clearing width the ordinary passes still fit, but in a strip barely
+/// wider than that they shrink to short orbits joined by links.
+pub fn trochoid_width(radius: f64) -> f64 {
+    (1.25 * radius).max(min_clearing_width(radius))
+}
+
+/// Operation setting: cut narrow slots with trochoidal loops. On unless set
+/// to `false`; off, narrow strips are left and reported.
+pub const TROCHOIDAL_SLOTS: &str = "trochoidal_slots";
+
 /// The largest tool diameter Adaptive Wavefront clears a pocket `span`
 /// wide with, leaving `allowance` on each wall: the tool, the allowances
 /// and [`min_clearing_width`] must fit across it.
 pub fn largest_tool_for(span: f64, allowance: f64) -> f64 {
     let room = span - 2.0 * allowance;
     (room - 3.0).min(room / 1.25)
+}
+
+/// Room (mm) the kernel keeps between a proposed link and the stock, and
+/// its helix entries from the walls, for a tool of `radius`.
+pub fn link_clearance(radius: f64) -> f64 {
+    0.05 + 2.5 * radius / 24.0
+}
+
+/// The largest tool diameter Adaptive Wavefront enters a round bore of
+/// `diameter` with, leaving `allowance` on the wall: the tool-centre circle
+/// must hold the kernel's smallest helix and its minimum clearing width.
+pub fn largest_tool_for_bore(diameter: f64, allowance: f64) -> f64 {
+    let fits = |tool: f64| {
+        let radius = 0.5 * tool;
+        let room = 0.5 * diameter - allowance - radius;
+        room >= chipwise_adaptive::min_helix_room(radius, link_clearance(radius))
+            && 2.0 * room >= min_clearing_width(radius)
+    };
+    let (mut low, mut high) = (0.0, diameter);
+    if !fits(low) {
+        return 0.0;
+    }
+    for _ in 0..60 {
+        let mid = 0.5 * (low + high);
+        if fits(mid) {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    low
 }
 
 /// The roughing planner of a registry the application has not given
@@ -75,6 +118,20 @@ mod tests {
                 "{span}"
             );
         }
+    }
+
+    // A 16 mm bore with 0.3 mm on the wall leaves a 12 mm tool's centre
+    // 1.7 mm of radius, short of its 1.5 mm orbit inside a 0.675 mm wall
+    // inset; an 8 mm tool has 3.7 mm.
+    #[test]
+    fn the_largest_tool_for_a_bore_leaves_room_for_a_helix() {
+        let largest = largest_tool_for_bore(16.0, 0.3);
+        assert!((8.0..12.0).contains(&largest), "{largest}");
+        let radius = 0.5 * largest;
+        let room = 8.0 - 0.3 - radius;
+        let needed = chipwise_adaptive::min_helix_room(radius, link_clearance(radius));
+        assert!((room - needed).abs() < 1e-6, "{room} {needed}");
+        assert_eq!(largest_tool_for_bore(2.0, 0.3), 0.0);
     }
 
     #[test]

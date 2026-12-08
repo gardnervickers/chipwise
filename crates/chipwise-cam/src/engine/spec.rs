@@ -912,13 +912,10 @@ static SPECS: &[StrategySpec] = &[
                     &RA,
                     &BREAKTHROUGH,
                     &COMPENSATION,
-                    &LEAD_IN_TYPE,
-                    &LEAD_IN_SIZE,
-                    &LEAD_OUT_TYPE,
-                    &LEAD_OUT_SIZE,
                     &START_POINT,
                     &RAMP_ANGLE,
                 ],
+                LEADS,
                 CLEARANCE_LAST,
             ),
             capabilities::CONTOUR,
@@ -1160,6 +1157,7 @@ static SPECS: &[StrategySpec] = &[
                     &SPRING_PASSES,
                     &RA
                 ],
+                LEADS,
                 CLEARANCE_LAST,
             ),
             capabilities::WALL,
@@ -1279,7 +1277,8 @@ static SPECS: &[StrategySpec] = &[
                     &TRACE_DEPTH_FROM,
                     &TRACE_DEPTH,
                     &RAMP_ANGLE
-                ]
+                ],
+                LEADS,
             ),
             capabilities::TRACE,
             || Box::new(trace::Planner),

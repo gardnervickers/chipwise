@@ -33,8 +33,9 @@
     "Invalid heights: invalid type: string \"1,2\", expected struct Heights",
     "Invalid heights: unknown field `minX`, expected one of `clearance`, `retract`, `feed`, `top`, `bottom`, `retraction`, `drillTipThroughBottom`, `breakThroughDepth`",
     "Choose whether to leave holding tabs.",
-    "Choose one of arc, arc_with_line, line, none.",
-    "Choose one of nearest, pattern.",
+    "Choose whether the lead-in line is perpendicular.",
+    "Choose whether the lead out differs from the lead in.",
+    "Choose whether the lead-out line is perpendicular.",
     "Choose one of one-way, oneWay, zigzag.",
     "Enter a percentage up to 100.",
     "Choose one of parallel, zigzag, offset, offset-outside-in.",
@@ -588,53 +589,149 @@
       "finish": false,
       "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
     },
-    "leadInSize": {
-      "client": "leadInSize",
+    "leadInLine": {
+      "client": "leadInLine",
       "unit": "mm",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
     },
-    "leadInType": {
-      "client": "leadInType",
+    "leadInPerpendicular": {
+      "client": "leadInPerpendicular",
       "unit": "",
       "finish": false,
-      "errors": "33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33"
+      "errors": "33 0 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 0 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33"
     },
-    "leadOutSize": {
-      "client": "leadOutSize",
+    "leadInRadius": {
+      "client": "leadInRadius",
       "unit": "mm",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
     },
-    "leadOutType": {
-      "client": "leadOutType",
-      "unit": "",
-      "finish": false,
-      "errors": "33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33"
-    },
-    "lead_in_mm": {
-      "client": "leadInSize",
-      "unit": "",
+    "leadInSweep": {
+      "client": "leadInSweep",
+      "unit": "°",
       "finish": false,
       "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
     },
-    "lead_in_type": {
-      "client": "leadInType",
+    "leadInVertical": {
+      "client": "leadInVertical",
+      "unit": "mm",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "leadOutDifferent": {
+      "client": "leadOutDifferent",
       "unit": "",
       "finish": false,
-      "errors": "33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33"
+      "errors": "34 0 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 0 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34"
     },
-    "lead_out_mm": {
-      "client": "leadOutSize",
+    "leadOutLine": {
+      "client": "leadOutLine",
+      "unit": "mm",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "leadOutPerpendicular": {
+      "client": "leadOutPerpendicular",
+      "unit": "",
+      "finish": false,
+      "errors": "35 0 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 0 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35"
+    },
+    "leadOutRadius": {
+      "client": "leadOutRadius",
+      "unit": "mm",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "leadOutSweep": {
+      "client": "leadOutSweep",
+      "unit": "°",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "leadOutVertical": {
+      "client": "leadOutVertical",
+      "unit": "mm",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "leadOverlap": {
+      "client": "leadOverlap",
+      "unit": "mm",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "lead_in_line_mm": {
+      "client": "leadInLine",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "lead_in_perpendicular": {
+      "client": "leadInPerpendicular",
+      "unit": "",
+      "finish": false,
+      "errors": "33 0 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 0 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33"
+    },
+    "lead_in_radius_mm": {
+      "client": "leadInRadius",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "lead_in_sweep_deg": {
+      "client": "leadInSweep",
       "unit": "",
       "finish": false,
       "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
     },
-    "lead_out_type": {
-      "client": "leadOutType",
+    "lead_in_vertical_radius_mm": {
+      "client": "leadInVertical",
       "unit": "",
       "finish": false,
-      "errors": "33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33 33"
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "lead_out_different": {
+      "client": "leadOutDifferent",
+      "unit": "",
+      "finish": false,
+      "errors": "34 0 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 0 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34"
+    },
+    "lead_out_line_mm": {
+      "client": "leadOutLine",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "lead_out_perpendicular": {
+      "client": "leadOutPerpendicular",
+      "unit": "",
+      "finish": false,
+      "errors": "35 0 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 0 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35"
+    },
+    "lead_out_radius_mm": {
+      "client": "leadOutRadius",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "lead_out_sweep_deg": {
+      "client": "leadOutSweep",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "lead_out_vertical_radius_mm": {
+      "client": "leadOutVertical",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "lead_overlap_mm": {
+      "client": "leadOverlap",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
     },
     "leave": {
       "client": "leave",
@@ -666,17 +763,11 @@
       "finish": false,
       "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
     },
-    "link_order": {
-      "client": "linkOrder",
-      "unit": "",
-      "finish": false,
-      "errors": "34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34 34"
-    },
     "linking": {
       "client": "linking",
       "unit": "",
       "finish": false,
-      "errors": "35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35 35"
+      "errors": "36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36 36"
     },
     "machine": {
       "client": "machine",
@@ -730,7 +821,7 @@
       "client": "radialEngagementPct",
       "unit": "",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 36 36 36 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 36 36 36 1 1 1 1"
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 37 37 37 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 37 37 37 1 1 1 1"
     },
     "max_fanning_deg_per_mm": {
       "client": "maxFanning",
@@ -904,7 +995,7 @@
       "client": "pattern",
       "unit": "",
       "finish": false,
-      "errors": "37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37 37"
+      "errors": "38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38"
     },
     "peck": {
       "client": "peck",
@@ -976,7 +1067,7 @@
       "client": "profileStart",
       "unit": "mm",
       "finish": false,
-      "errors": "38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 0 0 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 0 0 38"
+      "errors": "39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 0 0 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 0 0 39"
     },
     "ra": {
       "client": "ra",
@@ -988,7 +1079,7 @@
       "client": "radialEngagementPct",
       "unit": "%",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 36 36 36 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 36 36 36 1 1 1 1"
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 37 37 37 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 37 37 37 1 1 1 1"
     },
     "radialPasses": {
       "client": "radialPasses",
@@ -1096,7 +1187,7 @@
       "client": "restSource",
       "unit": "",
       "finish": false,
-      "errors": "39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39"
+      "errors": "40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40"
     },
     "restTolerance": {
       "client": "restTolerance",
@@ -1120,7 +1211,7 @@
       "client": "restSource",
       "unit": "",
       "finish": false,
-      "errors": "39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39"
+      "errors": "40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40"
     },
     "rest_tolerance_mm": {
       "client": "restTolerance",
@@ -1156,7 +1247,7 @@
       "client": "rotaryExtent",
       "unit": "",
       "finish": false,
-      "errors": "40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40 40"
+      "errors": "41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41 41"
     },
     "rough3d": {
       "client": "rough3d",
@@ -1210,7 +1301,7 @@
       "client": "rpm",
       "unit": "rpm",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 41 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 42 42 42 42 0 0 0 1 1 1 1"
+      "errors": "1 1 1 1 1 1 2 2 42 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 43 43 43 43 0 0 0 1 1 1 1"
     },
     "rpmMax": {
       "client": "rpmMax",
@@ -1252,7 +1343,7 @@
       "client": "side",
       "unit": "",
       "finish": false,
-      "errors": "43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43"
+      "errors": "44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44"
     },
     "slopeMax": {
       "client": "slopeMax",
@@ -1288,13 +1379,13 @@
       "client": "slotFinishEnd",
       "unit": "",
       "finish": false,
-      "errors": "44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44"
+      "errors": "45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45"
     },
     "slot_start_end": {
       "client": "slotStartEnd",
       "unit": "",
       "finish": false,
-      "errors": "44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44"
+      "errors": "45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45"
     },
     "slot_width_mm": {
       "client": "slotWidth",
@@ -1306,7 +1397,7 @@
       "client": "rpm",
       "unit": "",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 41 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 42 42 42 42 0 0 0 1 1 1 1"
+      "errors": "1 1 1 1 1 1 2 2 42 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 43 43 43 43 0 0 0 1 1 1 1"
     },
     "spot_diameter_mm": {
       "client": "spot_diameter_mm",
@@ -1330,7 +1421,7 @@
       "client": "profileStart",
       "unit": "",
       "finish": false,
-      "errors": "38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 0 0 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 38 0 0 38"
+      "errors": "39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 0 0 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 39 0 0 39"
     },
     "stepdown": {
       "client": "stepdown",
@@ -1354,7 +1445,7 @@
       "client": "stepoverPct",
       "unit": "%",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 36 36 36 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 36 36 36 1 1 1 1"
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 37 37 37 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 37 37 37 1 1 1 1"
     },
     "stepover_mm": {
       "client": "stepover",
@@ -1396,7 +1487,7 @@
       "client": "strategy",
       "unit": "",
       "finish": false,
-      "errors": "45 45 45 45 0 0 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 0 0 45 45 45 45 45 45 45 45 45 45 45 45 45"
+      "errors": "46 46 46 46 0 0 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 0 0 46 46 46 46 46 46 46 46 46 46 46 46 46"
     },
     "surface_finish_ra": {
       "client": "ra",
@@ -1408,7 +1499,7 @@
       "client": "tabCount",
       "unit": "tabs",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 12 0 12 0 0 46 46 1 1 1 1 1 1 1 1 1 1 2 2 12 0 12 0 0 46 46 1 1 1 1"
+      "errors": "1 1 1 1 1 1 2 2 12 0 12 0 0 47 47 1 1 1 1 1 1 1 1 1 1 2 2 12 0 12 0 0 47 47 1 1 1 1"
     },
     "tabHeight": {
       "client": "tabHeight",
@@ -1420,13 +1511,13 @@
       "client": "tabPlacement",
       "unit": "",
       "finish": false,
-      "errors": "47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47 47"
+      "errors": "48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48"
     },
     "tabPositions": {
       "client": "tabPositions",
       "unit": "",
       "finish": false,
-      "errors": "48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48 48"
+      "errors": "49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49"
     },
     "tabWidth": {
       "client": "tabWidth",
@@ -1444,7 +1535,7 @@
       "client": "tapMode",
       "unit": "",
       "finish": false,
-      "errors": "49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49"
+      "errors": "50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50"
     },
     "tap_drill_mm": {
       "client": "tap_drill_mm",
@@ -1462,19 +1553,19 @@
       "client": "tapMode",
       "unit": "",
       "finish": false,
-      "errors": "49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49"
+      "errors": "50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50"
     },
     "threadDirection": {
       "client": "threadDirection",
       "unit": "",
       "finish": false,
-      "errors": "50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50"
+      "errors": "51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51"
     },
     "threadHand": {
       "client": "threadHand",
       "unit": "",
       "finish": false,
-      "errors": "51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51"
+      "errors": "52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52"
     },
     "threadMill": {
       "client": "threadMill",
@@ -1486,13 +1577,13 @@
       "client": "threadDirection",
       "unit": "",
       "finish": false,
-      "errors": "50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50"
+      "errors": "51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51"
     },
     "thread_hand": {
       "client": "threadHand",
       "unit": "",
       "finish": false,
-      "errors": "51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51"
+      "errors": "52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52"
     },
     "tipOffset": {
       "client": "tipOffset",
@@ -1929,35 +2020,99 @@
           null,
           "TTTTTT"
         ],
-        "leadInSize": [
+        "leadInLine": [
           null,
           "TTTTTT"
         ],
-        "leadInType": [
+        "leadInPerpendicular": [
           null,
           "TTTTTT"
         ],
-        "leadOutSize": [
+        "leadInRadius": [
           null,
           "TTTTTT"
         ],
-        "leadOutType": [
+        "leadInSweep": [
           null,
           "TTTTTT"
         ],
-        "lead_in_mm": [
+        "leadInVertical": [
           null,
           "TTTTTT"
         ],
-        "lead_in_type": [
+        "leadOutDifferent": [
           null,
           "TTTTTT"
         ],
-        "lead_out_mm": [
+        "leadOutLine": [
           null,
           "TTTTTT"
         ],
-        "lead_out_type": [
+        "leadOutPerpendicular": [
+          null,
+          "TTTTTT"
+        ],
+        "leadOutRadius": [
+          null,
+          "TTTTTT"
+        ],
+        "leadOutSweep": [
+          null,
+          "TTTTTT"
+        ],
+        "leadOutVertical": [
+          null,
+          "TTTTTT"
+        ],
+        "leadOverlap": [
+          null,
+          "TTTTTT"
+        ],
+        "lead_in_line_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "lead_in_perpendicular": [
+          null,
+          "TTTTTT"
+        ],
+        "lead_in_radius_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "lead_in_sweep_deg": [
+          null,
+          "TTTTTT"
+        ],
+        "lead_in_vertical_radius_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "lead_out_different": [
+          null,
+          "TTTTTT"
+        ],
+        "lead_out_line_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "lead_out_perpendicular": [
+          null,
+          "TTTTTT"
+        ],
+        "lead_out_radius_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "lead_out_sweep_deg": [
+          null,
+          "TTTTTT"
+        ],
+        "lead_out_vertical_radius_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "lead_overlap_mm": [
           null,
           "TTTTTT"
         ],
@@ -1978,10 +2133,6 @@
           "TTTTTT"
         ],
         "line": [
-          null,
-          "TTTTTT"
-        ],
-        "link_order": [
           null,
           "TTTTTT"
         ],
@@ -3348,36 +3499,100 @@
           null,
           "FFFFFF"
         ],
-        "leadInSize": [
-          "lead_in_mm",
+        "leadInLine": [
+          "lead_in_line_mm",
           "FFFFFF"
         ],
-        "leadInType": [
-          "lead_in_type",
+        "leadInPerpendicular": [
+          "lead_in_perpendicular",
           "FFFFFF"
         ],
-        "leadOutSize": [
-          "lead_out_mm",
+        "leadInRadius": [
+          "lead_in_radius_mm",
           "FFFFFF"
         ],
-        "leadOutType": [
-          "lead_out_type",
+        "leadInSweep": [
+          "lead_in_sweep_deg",
           "FFFFFF"
         ],
-        "lead_in_mm": [
-          "lead_in_mm",
+        "leadInVertical": [
+          "lead_in_vertical_radius_mm",
           "FFFFFF"
         ],
-        "lead_in_type": [
-          "lead_in_type",
+        "leadOutDifferent": [
+          "lead_out_different",
           "FFFFFF"
         ],
-        "lead_out_mm": [
-          "lead_out_mm",
+        "leadOutLine": [
+          "lead_out_line_mm",
           "FFFFFF"
         ],
-        "lead_out_type": [
-          "lead_out_type",
+        "leadOutPerpendicular": [
+          "lead_out_perpendicular",
+          "FFFFFF"
+        ],
+        "leadOutRadius": [
+          "lead_out_radius_mm",
+          "FFFFFF"
+        ],
+        "leadOutSweep": [
+          "lead_out_sweep_deg",
+          "FFFFFF"
+        ],
+        "leadOutVertical": [
+          "lead_out_vertical_radius_mm",
+          "FFFFFF"
+        ],
+        "leadOverlap": [
+          "lead_overlap_mm",
+          "FFFFFF"
+        ],
+        "lead_in_line_mm": [
+          "lead_in_line_mm",
+          "FFFFFF"
+        ],
+        "lead_in_perpendicular": [
+          "lead_in_perpendicular",
+          "FFFFFF"
+        ],
+        "lead_in_radius_mm": [
+          "lead_in_radius_mm",
+          "FFFFFF"
+        ],
+        "lead_in_sweep_deg": [
+          "lead_in_sweep_deg",
+          "FFFFFF"
+        ],
+        "lead_in_vertical_radius_mm": [
+          "lead_in_vertical_radius_mm",
+          "FFFFFF"
+        ],
+        "lead_out_different": [
+          "lead_out_different",
+          "FFFFFF"
+        ],
+        "lead_out_line_mm": [
+          "lead_out_line_mm",
+          "FFFFFF"
+        ],
+        "lead_out_perpendicular": [
+          "lead_out_perpendicular",
+          "FFFFFF"
+        ],
+        "lead_out_radius_mm": [
+          "lead_out_radius_mm",
+          "FFFFFF"
+        ],
+        "lead_out_sweep_deg": [
+          "lead_out_sweep_deg",
+          "FFFFFF"
+        ],
+        "lead_out_vertical_radius_mm": [
+          "lead_out_vertical_radius_mm",
+          "FFFFFF"
+        ],
+        "lead_overlap_mm": [
+          "lead_overlap_mm",
           "FFFFFF"
         ],
         "leaveFloors": [
@@ -3579,10 +3794,6 @@
         ],
         "heights": [
           "heights",
-          "FFFFFF"
-        ],
-        "link_order": [
-          "link_order",
           "FFFFFF"
         ],
         "linking": [
@@ -4944,10 +5155,6 @@
           "heights",
           "FFFFFF"
         ],
-        "link_order": [
-          "link_order",
-          "FFFFFF"
-        ],
         "linking": [
           "linking",
           "FFFFFF"
@@ -5372,6 +5579,102 @@
           "floor_z_mm",
           "FFFFFF"
         ],
+        "leadInLine": [
+          "lead_in_line_mm",
+          "FFFFFF"
+        ],
+        "leadInPerpendicular": [
+          "lead_in_perpendicular",
+          "FFFFFF"
+        ],
+        "leadInRadius": [
+          "lead_in_radius_mm",
+          "FFFFFF"
+        ],
+        "leadInSweep": [
+          "lead_in_sweep_deg",
+          "FFFFFF"
+        ],
+        "leadInVertical": [
+          "lead_in_vertical_radius_mm",
+          "FFFFFF"
+        ],
+        "leadOutDifferent": [
+          "lead_out_different",
+          "FFFFFF"
+        ],
+        "leadOutLine": [
+          "lead_out_line_mm",
+          "FFFFFF"
+        ],
+        "leadOutPerpendicular": [
+          "lead_out_perpendicular",
+          "FFFFFF"
+        ],
+        "leadOutRadius": [
+          "lead_out_radius_mm",
+          "FFFFFF"
+        ],
+        "leadOutSweep": [
+          "lead_out_sweep_deg",
+          "FFFFFF"
+        ],
+        "leadOutVertical": [
+          "lead_out_vertical_radius_mm",
+          "FFFFFF"
+        ],
+        "leadOverlap": [
+          "lead_overlap_mm",
+          "FFFFFF"
+        ],
+        "lead_in_line_mm": [
+          "lead_in_line_mm",
+          "FFFFFF"
+        ],
+        "lead_in_perpendicular": [
+          "lead_in_perpendicular",
+          "FFFFFF"
+        ],
+        "lead_in_radius_mm": [
+          "lead_in_radius_mm",
+          "FFFFFF"
+        ],
+        "lead_in_sweep_deg": [
+          "lead_in_sweep_deg",
+          "FFFFFF"
+        ],
+        "lead_in_vertical_radius_mm": [
+          "lead_in_vertical_radius_mm",
+          "FFFFFF"
+        ],
+        "lead_out_different": [
+          "lead_out_different",
+          "FFFFFF"
+        ],
+        "lead_out_line_mm": [
+          "lead_out_line_mm",
+          "FFFFFF"
+        ],
+        "lead_out_perpendicular": [
+          "lead_out_perpendicular",
+          "FFFFFF"
+        ],
+        "lead_out_radius_mm": [
+          "lead_out_radius_mm",
+          "FFFFFF"
+        ],
+        "lead_out_sweep_deg": [
+          "lead_out_sweep_deg",
+          "FFFFFF"
+        ],
+        "lead_out_vertical_radius_mm": [
+          "lead_out_vertical_radius_mm",
+          "FFFFFF"
+        ],
+        "lead_overlap_mm": [
+          "lead_overlap_mm",
+          "FFFFFF"
+        ],
         "plunge": [
           "plunge_mm_min",
           "FFFFFF"
@@ -5463,6 +5766,102 @@
         ],
         "heights": [
           "heights",
+          "FFFFFF"
+        ],
+        "leadInLine": [
+          "lead_in_line_mm",
+          "FFFFFF"
+        ],
+        "leadInPerpendicular": [
+          "lead_in_perpendicular",
+          "FFFFFF"
+        ],
+        "leadInRadius": [
+          "lead_in_radius_mm",
+          "FFFFFF"
+        ],
+        "leadInSweep": [
+          "lead_in_sweep_deg",
+          "FFFFFF"
+        ],
+        "leadInVertical": [
+          "lead_in_vertical_radius_mm",
+          "FFFFFF"
+        ],
+        "leadOutDifferent": [
+          "lead_out_different",
+          "FFFFFF"
+        ],
+        "leadOutLine": [
+          "lead_out_line_mm",
+          "FFFFFF"
+        ],
+        "leadOutPerpendicular": [
+          "lead_out_perpendicular",
+          "FFFFFF"
+        ],
+        "leadOutRadius": [
+          "lead_out_radius_mm",
+          "FFFFFF"
+        ],
+        "leadOutSweep": [
+          "lead_out_sweep_deg",
+          "FFFFFF"
+        ],
+        "leadOutVertical": [
+          "lead_out_vertical_radius_mm",
+          "FFFFFF"
+        ],
+        "leadOverlap": [
+          "lead_overlap_mm",
+          "FFFFFF"
+        ],
+        "lead_in_line_mm": [
+          "lead_in_line_mm",
+          "FFFFFF"
+        ],
+        "lead_in_perpendicular": [
+          "lead_in_perpendicular",
+          "FFFFFF"
+        ],
+        "lead_in_radius_mm": [
+          "lead_in_radius_mm",
+          "FFFFFF"
+        ],
+        "lead_in_sweep_deg": [
+          "lead_in_sweep_deg",
+          "FFFFFF"
+        ],
+        "lead_in_vertical_radius_mm": [
+          "lead_in_vertical_radius_mm",
+          "FFFFFF"
+        ],
+        "lead_out_different": [
+          "lead_out_different",
+          "FFFFFF"
+        ],
+        "lead_out_line_mm": [
+          "lead_out_line_mm",
+          "FFFFFF"
+        ],
+        "lead_out_perpendicular": [
+          "lead_out_perpendicular",
+          "FFFFFF"
+        ],
+        "lead_out_radius_mm": [
+          "lead_out_radius_mm",
+          "FFFFFF"
+        ],
+        "lead_out_sweep_deg": [
+          "lead_out_sweep_deg",
+          "FFFFFF"
+        ],
+        "lead_out_vertical_radius_mm": [
+          "lead_out_vertical_radius_mm",
+          "FFFFFF"
+        ],
+        "lead_overlap_mm": [
+          "lead_overlap_mm",
           "FFFFFF"
         ],
         "leaveFloors": [
@@ -5592,10 +5991,6 @@
         ],
         "heights": [
           "heights",
-          "FFFFFF"
-        ],
-        "link_order": [
-          "link_order",
           "FFFFFF"
         ],
         "max_stay_down_mm": [

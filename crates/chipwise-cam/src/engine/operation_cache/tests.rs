@@ -295,7 +295,7 @@ impl NextPlanner for WearLead {
     ) -> Result<PlannedOperation, NextPlanError> {
         use chipwise_camcore::pipeline::{PlanError, PlanErrorKind, Stage};
         let op = input.operation;
-        if op.overrides.get("lead_in_type") == Some(&json!("arc"))
+        if op.overrides.get("lead_in_line_mm").is_none()
             || op.overrides.get("test_no_lead_fits") == Some(&json!(true))
         {
             return Err(NextPlanError::Pipeline {
@@ -326,11 +326,9 @@ fn a_wear_lead_refusal_reports_whether_a_line_lead_in_would_plan() {
     );
     let [first, second, third] = test.ids.each_ref().map(String::as_str);
     let mut job = test.job.clone();
-    for id in [first, second] {
-        operation(&mut job, id)
-            .overrides
-            .insert("lead_in_type".into(), json!("arc"));
-    }
+    operation(&mut job, third)
+        .overrides
+        .insert("lead_in_line_mm".into(), json!(2.0));
     operation(&mut job, second)
         .overrides
         .insert("test_no_lead_fits".into(), json!(true));
@@ -574,14 +572,26 @@ fn unchanged_bracket_reuses_every_operation_and_late_edit_reuses_prefix() {
     assert!(planner.operations.commits.allocations.is_empty());
 }
 
+/// A preview whose later setup has nothing to cut commits no stock for it.
 #[test]
-fn flip_preview_does_not_commit_stock_when_no_flip_cut_is_requested() {
+fn a_two_setup_preview_does_not_commit_stock_when_the_second_side_cuts_nothing() {
     let part = analyse_step(include_bytes!("../../../../../cam/samples/bracket.step")).unwrap();
     let mut registry = NextRegistry::default();
     let facing = CountingPlanner::default();
     registry.register("facing", facing.clone());
     let mut cache = Planner::default();
-    let mut job = cache.outline(&part, Job::default(), &registry).unwrap().job;
+    let sides = Job {
+        setups: ["top", "bottom"]
+            .map(|side| crate::Setup {
+                id: side.into(),
+                side: side.into(),
+                secondary_roughing: side == "bottom",
+                ..crate::Setup::default()
+            })
+            .into(),
+        ..Job::default()
+    };
+    let mut job = cache.outline(&part, sides, &registry).unwrap().job;
     assert_eq!(job.setups.len(), 2);
     for op in &mut job.operations {
         op.enabled = op.setup == "top" && op.kind == "facing";

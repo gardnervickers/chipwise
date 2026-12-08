@@ -5740,12 +5740,20 @@
       "ra",
       "breakthrough",
       "compensation",
-      "leadInType",
-      "leadInSize",
-      "leadOutType",
-      "leadOutSize",
       "profileStart",
       "rampAngle",
+      "leadInRadius",
+      "leadInSweep",
+      "leadInLine",
+      "leadInPerpendicular",
+      "leadInVertical",
+      "leadOutDifferent",
+      "leadOutRadius",
+      "leadOutSweep",
+      "leadOutLine",
+      "leadOutPerpendicular",
+      "leadOutVertical",
+      "leadOverlap",
       "clearance",
       "heights"
     ],
@@ -6147,42 +6155,12 @@
           "family": "cut"
         },
         {
-          "key": "leadInType",
-          "native": "lead_in_type",
-          "label": "Lead in",
-          "unit": "",
-          "type": "choice",
-          "valueKind": "Choice",
-          "choices": [
-            {
-              "value": "line",
-              "label": "Line"
-            },
-            {
-              "value": "arc",
-              "label": "Arc"
-            },
-            {
-              "value": "arc_with_line",
-              "label": "Arc with line"
-            },
-            {
-              "value": "none",
-              "label": "None"
-            }
-          ],
-          "default": "line",
-          "tier": "advanced",
-          "editable": true,
-          "family": "leads"
-        },
-        {
-          "key": "leadInSize",
-          "native": "lead_in_mm",
-          "label": "Lead-in length or radius",
+          "key": "leadInRadius",
+          "native": "lead_in_radius_mm",
+          "label": "Lead-in radius",
           "unit": "mm",
           "type": "number",
-          "valueKind": "Positive",
+          "valueKind": "NonNegative",
           "choices": null,
           "default": null,
           "tier": "advanced",
@@ -6190,44 +6168,164 @@
           "family": "leads"
         },
         {
-          "key": "leadOutType",
-          "native": "lead_out_type",
-          "label": "Lead out",
-          "unit": "",
-          "type": "choice",
-          "valueKind": "Choice",
-          "choices": [
-            {
-              "value": "line",
-              "label": "Line"
-            },
-            {
-              "value": "arc",
-              "label": "Arc"
-            },
-            {
-              "value": "arc_with_line",
-              "label": "Arc with line"
-            },
-            {
-              "value": "none",
-              "label": "None"
-            }
-          ],
-          "default": "line",
+          "key": "leadInSweep",
+          "native": "lead_in_sweep_deg",
+          "label": "Lead-in sweep angle",
+          "unit": "°",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": 90.0,
           "tier": "advanced",
           "editable": true,
           "family": "leads"
         },
         {
-          "key": "leadOutSize",
-          "native": "lead_out_mm",
-          "label": "Lead-out length or radius",
+          "key": "leadInLine",
+          "native": "lead_in_line_mm",
+          "label": "Lead-in line length",
           "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": 0.0,
+          "tier": "advanced",
+          "editable": true,
+          "family": "leads"
+        },
+        {
+          "key": "leadInPerpendicular",
+          "native": "lead_in_perpendicular",
+          "label": "Perpendicular lead-in line",
+          "unit": "",
+          "type": "bool",
+          "valueKind": "Bool",
+          "choices": null,
+          "default": false,
+          "tier": "advanced",
+          "editable": true,
+          "family": "leads"
+        },
+        {
+          "key": "leadInVertical",
+          "native": "lead_in_vertical_radius_mm",
+          "label": "Vertical lead-in radius",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": 0.0,
+          "tier": "advanced",
+          "editable": true,
+          "family": "leads"
+        },
+        {
+          "key": "leadOutDifferent",
+          "native": "lead_out_different",
+          "label": "Different lead out",
+          "unit": "",
+          "type": "bool",
+          "valueKind": "Bool",
+          "choices": null,
+          "default": false,
+          "tier": "advanced",
+          "editable": true,
+          "family": "leads"
+        },
+        {
+          "key": "leadOutRadius",
+          "native": "lead_out_radius_mm",
+          "label": "Lead-out radius",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": null,
+          "tier": "advanced",
+          "editable": true,
+          "family": "leads",
+          "visibleWhen": {
+            "key": "leadOutDifferent",
+            "truthy": true
+          }
+        },
+        {
+          "key": "leadOutSweep",
+          "native": "lead_out_sweep_deg",
+          "label": "Lead-out sweep angle",
+          "unit": "°",
           "type": "number",
           "valueKind": "Positive",
           "choices": null,
-          "default": null,
+          "default": 90.0,
+          "tier": "advanced",
+          "editable": true,
+          "family": "leads",
+          "visibleWhen": {
+            "key": "leadOutDifferent",
+            "truthy": true
+          }
+        },
+        {
+          "key": "leadOutLine",
+          "native": "lead_out_line_mm",
+          "label": "Lead-out line length",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": 0.0,
+          "tier": "advanced",
+          "editable": true,
+          "family": "leads",
+          "visibleWhen": {
+            "key": "leadOutDifferent",
+            "truthy": true
+          }
+        },
+        {
+          "key": "leadOutPerpendicular",
+          "native": "lead_out_perpendicular",
+          "label": "Perpendicular lead-out line",
+          "unit": "",
+          "type": "bool",
+          "valueKind": "Bool",
+          "choices": null,
+          "default": false,
+          "tier": "advanced",
+          "editable": true,
+          "family": "leads",
+          "visibleWhen": {
+            "key": "leadOutDifferent",
+            "truthy": true
+          }
+        },
+        {
+          "key": "leadOutVertical",
+          "native": "lead_out_vertical_radius_mm",
+          "label": "Vertical lead-out radius",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": 0.0,
+          "tier": "advanced",
+          "editable": true,
+          "family": "leads",
+          "visibleWhen": {
+            "key": "leadOutDifferent",
+            "truthy": true
+          }
+        },
+        {
+          "key": "leadOverlap",
+          "native": "lead_overlap_mm",
+          "label": "Finishing overlap",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": 0.0,
           "tier": "advanced",
           "editable": true,
           "family": "leads"
@@ -13750,6 +13848,18 @@
       "cutDirection",
       "springPasses",
       "ra",
+      "leadInRadius",
+      "leadInSweep",
+      "leadInLine",
+      "leadInPerpendicular",
+      "leadInVertical",
+      "leadOutDifferent",
+      "leadOutRadius",
+      "leadOutSweep",
+      "leadOutLine",
+      "leadOutPerpendicular",
+      "leadOutVertical",
+      "leadOverlap",
       "clearance",
       "heights"
     ],
@@ -14010,6 +14120,182 @@
           "tier": "standard",
           "editable": true,
           "family": "threads"
+        },
+        {
+          "key": "leadInRadius",
+          "native": "lead_in_radius_mm",
+          "label": "Lead-in radius",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": null,
+          "tier": "advanced",
+          "editable": true,
+          "family": "leads"
+        },
+        {
+          "key": "leadInSweep",
+          "native": "lead_in_sweep_deg",
+          "label": "Lead-in sweep angle",
+          "unit": "°",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": 90.0,
+          "tier": "advanced",
+          "editable": true,
+          "family": "leads"
+        },
+        {
+          "key": "leadInLine",
+          "native": "lead_in_line_mm",
+          "label": "Lead-in line length",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": 0.0,
+          "tier": "advanced",
+          "editable": true,
+          "family": "leads"
+        },
+        {
+          "key": "leadInPerpendicular",
+          "native": "lead_in_perpendicular",
+          "label": "Perpendicular lead-in line",
+          "unit": "",
+          "type": "bool",
+          "valueKind": "Bool",
+          "choices": null,
+          "default": false,
+          "tier": "advanced",
+          "editable": true,
+          "family": "leads"
+        },
+        {
+          "key": "leadInVertical",
+          "native": "lead_in_vertical_radius_mm",
+          "label": "Vertical lead-in radius",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": 0.0,
+          "tier": "advanced",
+          "editable": true,
+          "family": "leads"
+        },
+        {
+          "key": "leadOutDifferent",
+          "native": "lead_out_different",
+          "label": "Different lead out",
+          "unit": "",
+          "type": "bool",
+          "valueKind": "Bool",
+          "choices": null,
+          "default": false,
+          "tier": "advanced",
+          "editable": true,
+          "family": "leads"
+        },
+        {
+          "key": "leadOutRadius",
+          "native": "lead_out_radius_mm",
+          "label": "Lead-out radius",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": null,
+          "tier": "advanced",
+          "editable": true,
+          "family": "leads",
+          "visibleWhen": {
+            "key": "leadOutDifferent",
+            "truthy": true
+          }
+        },
+        {
+          "key": "leadOutSweep",
+          "native": "lead_out_sweep_deg",
+          "label": "Lead-out sweep angle",
+          "unit": "°",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": 90.0,
+          "tier": "advanced",
+          "editable": true,
+          "family": "leads",
+          "visibleWhen": {
+            "key": "leadOutDifferent",
+            "truthy": true
+          }
+        },
+        {
+          "key": "leadOutLine",
+          "native": "lead_out_line_mm",
+          "label": "Lead-out line length",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": 0.0,
+          "tier": "advanced",
+          "editable": true,
+          "family": "leads",
+          "visibleWhen": {
+            "key": "leadOutDifferent",
+            "truthy": true
+          }
+        },
+        {
+          "key": "leadOutPerpendicular",
+          "native": "lead_out_perpendicular",
+          "label": "Perpendicular lead-out line",
+          "unit": "",
+          "type": "bool",
+          "valueKind": "Bool",
+          "choices": null,
+          "default": false,
+          "tier": "advanced",
+          "editable": true,
+          "family": "leads",
+          "visibleWhen": {
+            "key": "leadOutDifferent",
+            "truthy": true
+          }
+        },
+        {
+          "key": "leadOutVertical",
+          "native": "lead_out_vertical_radius_mm",
+          "label": "Vertical lead-out radius",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": 0.0,
+          "tier": "advanced",
+          "editable": true,
+          "family": "leads",
+          "visibleWhen": {
+            "key": "leadOutDifferent",
+            "truthy": true
+          }
+        },
+        {
+          "key": "leadOverlap",
+          "native": "lead_overlap_mm",
+          "label": "Finishing overlap",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": 0.0,
+          "tier": "advanced",
+          "editable": true,
+          "family": "leads"
         },
         {
           "key": "toolId",
@@ -17166,7 +17452,19 @@
       "stepdown",
       "depthFrom",
       "traceDepth",
-      "rampAngle"
+      "rampAngle",
+      "leadInRadius",
+      "leadInSweep",
+      "leadInLine",
+      "leadInPerpendicular",
+      "leadInVertical",
+      "leadOutDifferent",
+      "leadOutRadius",
+      "leadOutSweep",
+      "leadOutLine",
+      "leadOutPerpendicular",
+      "leadOutVertical",
+      "leadOverlap"
     ],
     "schema": {
       "fields": [
@@ -17375,6 +17673,169 @@
           "family": "leads"
         },
         {
+          "key": "leadInRadius",
+          "native": "lead_in_radius_mm",
+          "label": "Lead-in radius",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": null,
+          "tier": "advanced",
+          "editable": true,
+          "family": "leads"
+        },
+        {
+          "key": "leadInSweep",
+          "native": "lead_in_sweep_deg",
+          "label": "Lead-in sweep angle",
+          "unit": "°",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": 90.0,
+          "tier": "advanced",
+          "editable": true,
+          "family": "leads"
+        },
+        {
+          "key": "leadInLine",
+          "native": "lead_in_line_mm",
+          "label": "Lead-in line length",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": 0.0,
+          "tier": "advanced",
+          "editable": true,
+          "family": "leads"
+        },
+        {
+          "key": "leadInPerpendicular",
+          "native": "lead_in_perpendicular",
+          "label": "Perpendicular lead-in line",
+          "unit": "",
+          "type": "bool",
+          "valueKind": "Bool",
+          "choices": null,
+          "default": false,
+          "tier": "advanced",
+          "editable": true,
+          "family": "leads"
+        },
+        {
+          "key": "leadInVertical",
+          "native": "lead_in_vertical_radius_mm",
+          "label": "Vertical lead-in radius",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": 0.0,
+          "tier": "advanced",
+          "editable": true,
+          "family": "leads"
+        },
+        {
+          "key": "leadOutDifferent",
+          "native": "lead_out_different",
+          "label": "Different lead out",
+          "unit": "",
+          "type": "bool",
+          "valueKind": "Bool",
+          "choices": null,
+          "default": false,
+          "tier": "advanced",
+          "editable": true,
+          "family": "leads"
+        },
+        {
+          "key": "leadOutRadius",
+          "native": "lead_out_radius_mm",
+          "label": "Lead-out radius",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": null,
+          "tier": "advanced",
+          "editable": true,
+          "family": "leads",
+          "visibleWhen": {
+            "key": "leadOutDifferent",
+            "truthy": true
+          }
+        },
+        {
+          "key": "leadOutSweep",
+          "native": "lead_out_sweep_deg",
+          "label": "Lead-out sweep angle",
+          "unit": "°",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": 90.0,
+          "tier": "advanced",
+          "editable": true,
+          "family": "leads",
+          "visibleWhen": {
+            "key": "leadOutDifferent",
+            "truthy": true
+          }
+        },
+        {
+          "key": "leadOutLine",
+          "native": "lead_out_line_mm",
+          "label": "Lead-out line length",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": 0.0,
+          "tier": "advanced",
+          "editable": true,
+          "family": "leads",
+          "visibleWhen": {
+            "key": "leadOutDifferent",
+            "truthy": true
+          }
+        },
+        {
+          "key": "leadOutPerpendicular",
+          "native": "lead_out_perpendicular",
+          "label": "Perpendicular lead-out line",
+          "unit": "",
+          "type": "bool",
+          "valueKind": "Bool",
+          "choices": null,
+          "default": false,
+          "tier": "advanced",
+          "editable": true,
+          "family": "leads",
+          "visibleWhen": {
+            "key": "leadOutDifferent",
+            "truthy": true
+          }
+        },
+        {
+          "key": "leadOutVertical",
+          "native": "lead_out_vertical_radius_mm",
+          "label": "Vertical lead-out radius",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": 0.0,
+          "tier": "advanced",
+          "editable": true,
+          "family": "leads",
+          "visibleWhen": {
+            "key": "leadOutDifferent",
+            "truthy": true
+          }
+        },
+        {
           "key": "toolId",
           "native": "tool",
           "label": "Tool",
@@ -17400,6 +17861,19 @@
           "tier": "hidden",
           "editable": true,
           "family": "heights"
+        },
+        {
+          "key": "leadOverlap",
+          "native": "lead_overlap_mm",
+          "label": "Finishing overlap",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": 0.0,
+          "tier": "hidden",
+          "editable": true,
+          "family": "leads"
         }
       ],
       "capabilities": {
