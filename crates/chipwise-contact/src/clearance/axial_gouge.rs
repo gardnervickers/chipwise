@@ -147,7 +147,7 @@ mod tests {
     use super::super::{
         ClearanceScene, DistanceSource, LinearMove, MeshSource, SweepOptions, SweepStatus, gouge,
         swept_gouge,
-        test_support::{bore, box_mesh, counterbored_hole},
+        test_support::{bore, box_mesh, counterbored_hole, tilted_axis},
     };
     use super::*;
     use chipwise_geom::{RemovalCylinder, removal::RemovalVolumes};
@@ -286,14 +286,9 @@ mod tests {
     /// removal was never prepared. The deepest pose still covers the move.
     #[test]
     fn a_tilted_drill_in_its_own_removal_certifies_without_prepared_headroom() {
-        let tilt = 0.3_f64;
-        let rotate = |p: Point3| {
-            Point3::new(
-                p.x * tilt.cos() + p.z * tilt.sin(),
-                p.y,
-                p.z * tilt.cos() - p.x * tilt.sin(),
-            )
-        };
+        // A turn of 0.3 rad about +Y, taking +Z to the tilted axis.
+        let Vec3 { x: sin, z: cos, .. } = tilted_axis(0.3, 0.0).get();
+        let rotate = |p: Point3| Point3::new(p.x * cos + p.z * sin, p.y, p.z * cos - p.x * sin);
         let plate = counterbored_hole();
         let part = TriMesh::new(
             plate.vertices().iter().copied().map(rotate).collect(),
