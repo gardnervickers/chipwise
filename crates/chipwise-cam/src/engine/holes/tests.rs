@@ -306,10 +306,7 @@ fn bracket_peck_drill_checks_the_vise_base_and_parallels() {
     let mut job = sample_job("bracket");
     job.workholding = Some(Workholding::Vise);
     job.setups[0].vise = Some(serde_json::from_value(json!({"underStockClearance":0.0})).unwrap());
-    job.stock = Stock::Offsets {
-        min: [2., 2., 1.],
-        max: [2., 2., 1.],
-    };
+    job.stock = Stock::grown([2., 2., 1.], [2., 2., 1.]);
     let mut planner = JobPlanner::default();
     let mut job = planner
         .plan_preview_with_registry(&part, job, &NextRegistry::default())
@@ -475,10 +472,7 @@ fn saved_automatic_tap_switches_to_thread_milling_without_spindle_sync() {
 fn sample_job(name: &str) -> Job {
     let mut job = Job {
         setups: vec![Setup::default()],
-        stock: Stock::Offsets {
-            min: [0.; 3],
-            max: [0.; 3],
-        },
+        stock: Stock::grown([0.; 3], [0.; 3]),
         rigid_tap: true,
         workholding: Some(Workholding::None),
         ..Job::default()
@@ -504,7 +498,7 @@ fn production_thread_mill_samples() {
 fn bracket_posted_bores_match_the_part_and_clear_the_drilling_rapids() {
     let part = analyse_step(BRACKET).unwrap();
     let job: Job = serde_json::from_value(json!({
-        "setups":[{"id":"top","side":"top","fixture":"vise","vise":{"underStockClearance":6.0}}],
+        "setups":[{"id":"top","fixture":"vise","vise":{"underStockClearance":6.0}}],
     }))
     .unwrap();
     let plan = JobPlanner::default().plan_preview(&part, job).unwrap();
@@ -1240,7 +1234,7 @@ fn save_job(directory: &Path, name: &str, thread_mill: bool, part: &Part, plan: 
             "material":job.material,"machine":{"profileId":job.machine,"rigidTap":job.rigid_tapping()},
             "post":job.postprocessor,"coolant":job.coolant,"wcs":setup["work_offset"],
             "origin":{"custom":setup["origin_model"]},
-            "stock":{"mode":"explicit","min":stock.min,"max":stock.max},"workholding":"none",
+            "stock":{"kind":"bounds","min":stock.min,"max":stock.max},"workholding":"none",
             "prefs":job.prefs,"tools":job.tools,"simulation":{"tolerance":job.finish_tolerance_mm},
         },"fixtures":{"items":[]}}
     });

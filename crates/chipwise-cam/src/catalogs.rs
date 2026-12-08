@@ -73,7 +73,7 @@ pub(crate) fn machine_model(id: &str) -> Result<MachineModel, String> {
 pub(crate) fn job_machine_model(job: &crate::Job) -> Result<MachineModel, String> {
     let definition = machine_profile(&job.machine)?;
     // Bar stock on a rotary is planned by turning the bar.
-    let turns = matches!(job.stock, crate::Stock::Bar { .. })
+    let turns = matches!(job.stock, crate::Stock::Round { .. })
         || job.operations.iter().any(|operation| {
             operation.orientation.is_some()
                 || crate::engine::spec::turns_during_cut(&operation.kind)

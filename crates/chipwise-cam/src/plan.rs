@@ -16,40 +16,9 @@ type V3 = [f64; 3];
 type Rows = [[f64; 3]; 3];
 type Tri = [V3; 3];
 
-/// The directions a tool can come from, by the hole axis it enters along (from the opening into
-/// the hole), as rotations (rows) that turn that axis to -Z. Each is a proper rotation.
-const SETUPS: [(&str, V3, Rows); 6] = [
-    (
-        "top",
-        [0., 0., -1.],
-        [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]],
-    ),
-    (
-        "bottom",
-        [0., 0., 1.],
-        [[1., 0., 0.], [0., -1., 0.], [0., 0., -1.]],
-    ),
-    (
-        "front",
-        [0., 1., 0.],
-        [[1., 0., 0.], [0., 0., 1.], [0., -1., 0.]],
-    ),
-    (
-        "back",
-        [0., -1., 0.],
-        [[1., 0., 0.], [0., 0., -1.], [0., 1., 0.]],
-    ),
-    (
-        "left",
-        [1., 0., 0.],
-        [[0., 0., 1.], [0., 1., 0.], [-1., 0., 0.]],
-    ),
-    (
-        "right",
-        [-1., 0., 0.],
-        [[0., 0., -1.], [0., 1., 0.], [1., 0., 0.]],
-    ),
-];
+/// The part faces a plan with no setups of its own tries, in order: the
+/// first is where roughing runs.
+const FACES: [&str; 6] = ["top", "bottom", "front", "back", "left", "right"];
 /// An axis counts as along a setup direction within this (cosine); oblique holes are skipped.
 const AXIS_TOLERANCE: f64 = 1e-6;
 /// Families made on a lathe.
@@ -64,7 +33,6 @@ pub struct Options {
     pub top_stock: f64,
     pub bottom_stock: f64,
     pub skin: f64,
-    pub rough_from: String,
     /// Rough the part again from the opposite side, for pockets that open away from the
     /// rough-from setup. That setup faces off the bottom stock and the web as well.
     pub second_side: bool,
@@ -85,7 +53,6 @@ impl Default for Options {
             top_stock: 1.,
             bottom_stock: 0.,
             skin: 0.5,
-            rough_from: "top".into(),
             second_side: false,
             stock: None,
             origin: None,
@@ -94,17 +61,6 @@ impl Default for Options {
             setups: Vec::new(),
             tap_threads: false,
         }
-    }
-}
-
-fn opposite_of(name: &str) -> &'static str {
-    match name {
-        "top" => "bottom",
-        "bottom" => "top",
-        "front" => "back",
-        "back" => "front",
-        "left" => "right",
-        _ => "left",
     }
 }
 
@@ -145,19 +101,12 @@ pub(crate) fn show(x: f64) -> String {
 fn show3(p: V3) -> String {
     format!("[{}, {}, {}]", show(p[0]), show(p[1]), show(p[2]))
 }
-fn setup_for(axis: V3) -> Result<Option<&'static str>, String> {
-    let a = unit(axis)?;
-    Ok(SETUPS
-        .iter()
-        .find(|(_, d, _)| dot(a, *d) > 1. - AXIS_TOLERANCE)
-        .map(|(n, _, _)| *n))
-}
-fn rows_of(name: &str) -> &'static Rows {
-    &SETUPS
-        .iter()
-        .find(|(n, _, _)| *n == name)
-        .expect("known setup")
-        .2
+#[cfg(test)]
+/// Rotation rows of a setup with the named part face toward the tool.
+fn face_rows(name: &str) -> Rows {
+    crate::model::SetupAxes::facing(name)
+        .and_then(|axes| axes.rows().ok())
+        .expect("a known part face")
 }
 fn box_corners(lo: V3, hi: V3) -> [V3; 8] {
     let mut out = [[0.; 3]; 8];
@@ -186,12 +135,7 @@ pub fn setup_coordinates(
     setup: &Setup,
 ) -> Result<SetupCoordinates, String> {
     let stock = stock.bounds(part)?;
-    let side = SETUPS
-        .iter()
-        .find(|(side, _, _)| *side == setup.side)
-        .map(|(side, _, _)| *side)
-        .ok_or_else(|| format!("unknown setup side {}", setup.side))?;
-    let frame = Frame::new(side, stock, stock, part, setup.origin);
+    let frame = Frame::new(setup.axes.rows()?, stock, stock, part, setup.origin);
     Ok(SetupCoordinates {
         rotation: frame.rows,
         origin_model: frame.origin_model,
@@ -243,13 +187,13 @@ struct Frame {
 
 impl Frame {
     fn new(
-        name: &str,
+        rows: Rows,
         stock_box: Bounds,
         model_stock: Bounds,
         part: Bounds,
         origin: Origin,
     ) -> Self {
-        let rows = rows_of(name);
+        let rows = &rows;
         let rotated = |b: Bounds| bounds(&box_corners(b.min, b.max).map(|p| rotate(rows, p)));
         let (lo, hi) = rotated(if origin.reference == Reference::Stock {
             model_stock
@@ -746,8 +690,8 @@ fn surface_error(
     Ok(worst + 1e-4 * 3f64.sqrt())
 }
 
-struct Entry {
-    setup: &'static str,
+struct Entry<'a> {
+    setup: &'a str,
     axis: V3,
     mouth: V3,
     reversed: bool,
@@ -951,12 +895,12 @@ fn threads(analysis: &Value, warnings: &mut Vec<String>) -> HashMap<String, Thre
 }
 
 struct Context<'a> {
-    frames: &'a HashMap<&'static str, Frame>,
-    preferred: &'a [&'static str],
+    frames: &'a HashMap<&'a str, Frame>,
+    preferred: &'a [&'a str],
     triangles: Option<&'a [Tri]>,
     mesh_faces: Option<&'a [Value]>,
     faces: &'a HashMap<u64, &'a Value>,
-    part_faces: &'a HashMap<&'static str, f64>,
+    part_faces: &'a HashMap<&'a str, f64>,
     all_features: &'a [Value],
 }
 
@@ -1018,11 +962,11 @@ impl Context<'_> {
 }
 
 /// A hole as setup-frame geometry, or why it is skipped.
-fn hole_geometry(
+fn hole_geometry<'a>(
     feature: &Value,
-    cx: &Context,
+    cx: &Context<'a>,
     thread: Option<&Thread>,
-) -> Result<Result<(&'static str, Hole, Vec<String>), String>, String> {
+) -> Result<Result<(&'a str, Hole, Vec<String>), String>, String> {
     let record = &feature["record"];
     let id = feature["id"].as_str().unwrap_or("").to_string();
     let axis0 = unit(v3(&record["axis"])?)?;
@@ -1046,7 +990,13 @@ fn hole_geometry(
     let mut options: Vec<Entry> = vec![];
     let mut blocked: Vec<&str> = vec![];
     for (axis, mouth, reversed) in entries {
-        let Some(setup) = setup_for(axis)? else {
+        // The first setup whose tool comes down this axis. Setups that face
+        // the same way see the same material above the opening.
+        let Some(&setup) = cx
+            .preferred
+            .iter()
+            .find(|name| dot(cx.frames[**name].rows[2], axis) < AXIS_TOLERANCE - 1.)
+        else {
             continue;
         };
         let steps = if reversed { vec![] } else { steps_of(record)? };
@@ -1075,6 +1025,9 @@ fn hole_geometry(
             )));
         }
         let axis = v3(&record["axis"])?;
+        if axis0.iter().any(|v| v.abs() > 1. - AXIS_TOLERANCE) {
+            return Ok(Err("no setup's tool comes down its axis: add a setup facing it".into()));
+        }
         return Ok(Err(format!(
             "oblique axis [{}, {}, {}]: needs a setup this bridge does not make",
             show(r(axis[0])),
@@ -1352,7 +1305,10 @@ fn thread_operations(holes: &[Hole]) -> Vec<Value> {
 
 /// A closed slot with round ends as an operation of its own, cut to size: which setup, and the
 /// operation. None if it is not that shape or no setup can reach it; roughing is then all it gets.
-fn slot_operation(feature: &Value, cx: &Context) -> Result<Option<(&'static str, Value)>, String> {
+fn slot_operation<'a>(
+    feature: &Value,
+    cx: &Context<'a>,
+) -> Result<Option<(&'a str, Value)>, String> {
     let record = &feature["record"];
     let index = |key: &str| {
         ["x", "y", "z"]
@@ -1390,10 +1346,10 @@ fn slot_operation(feature: &Value, cx: &Context) -> Result<Option<(&'static str,
         p
     };
     for name in cx.preferred {
-        if rows_of(name)[2][depth_axis].abs() < 0.99 {
+        let frame = &cx.frames[name];
+        if frame.rows[2][depth_axis].abs() < 0.99 {
             continue;
         }
-        let frame = &cx.frames[name];
         let mesh = frame.triangles(triangles);
         let (a, b) = (
             frame.point(model(lo + radius, d_lo)),
@@ -1630,7 +1586,7 @@ fn edge_operations(
     triangles: &[Tri],
     cx: &Context,
     faces: &HashMap<u64, &Value>,
-    setup: &'static str,
+    setup: &str,
     part_top: f64,
     floor: f64,
     holes: &[Hole],
@@ -1638,7 +1594,7 @@ fn edge_operations(
 ) -> Result<(Vec<Value>, Vec<String>), String> {
     let nothing = (vec![], vec![]);
     let frame = &cx.frames[setup];
-    let rows = rows_of(setup);
+    let rows = &frame.rows;
     let Some(ranges) = mesh["faces"].as_array() else {
         return Ok(nothing);
     };
@@ -2035,20 +1991,28 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
         }
     }
     let (part_lo, part_hi) = part_box.ok_or("the analysis has no part bounds")?;
-    let rough_from: &'static str = SETUPS
-        .iter()
-        .map(|s| s.0)
-        .find(|n| *n == options.rough_from)
-        .ok_or_else(|| {
-            format!(
-                "rough_from must be one of {}",
-                SETUPS.map(|s| s.0).join(", ")
-            )
-        })?;
+    // A job with no setups of its own tries every part face, roughing from
+    // the top.
+    let faces_tried: Vec<Setup>;
+    let setups: &[Setup] = if options.setups.is_empty() {
+        faces_tried = FACES
+            .iter()
+            .map(|face| Setup {
+                id: (*face).into(),
+                axes: crate::model::SetupAxes::facing(face).expect("a known part face"),
+                origin: options.origin.unwrap_or_default(),
+                ..Setup::default()
+            })
+            .collect();
+        &faces_tried
+    } else {
+        &options.setups
+    };
+    let rough_from: &str = &setups[0].id;
 
     // The stock is the part's box grown by the margins: top and bottom along the rough-from
     // direction, the margin across it.
-    let up = rows_of(rough_from)[2];
+    let up = setups[0].axes.rows()?[2];
     let (mut stock_lo, mut stock_hi) = (part_lo, part_hi);
     for i in 0..3 {
         let (grow_lo, grow_hi) = if up[i] > 0.5 {
@@ -2069,22 +2033,25 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
         min: part_lo,
         max: part_hi,
     };
-    let opposite = opposite_of(rough_from);
-    let mut frames: HashMap<&'static str, Frame> = SETUPS
+    // A later setup starts from what the earlier ones leave, which is at
+    // most the blank. Its heights clear the blank until the carried stock
+    // reaches them (#119).
+    let mut frames: HashMap<&str, Frame> = setups
         .iter()
-        .map(|(name, _, _)| {
-            let origin = options
-                .setups
-                .iter()
-                .find(|s| s.side == *name)
-                .map_or(options.origin.unwrap_or_default(), |s| s.origin);
-            // A later setup starts from what the earlier ones leave, which
-            // is at most the blank. Its heights clear the blank until the
-            // carried stock reaches them (#119).
-            (*name, Frame::new(name, stock, stock, part, origin))
+        .map(|setup| {
+            let rows = setup.axes.rows()?;
+            Ok((
+                setup.id.as_str(),
+                Frame::new(rows, stock, stock, part, setup.origin),
+            ))
         })
-        .collect();
-    let part_faces: HashMap<&'static str, f64> = frames
+        .collect::<Result<_, String>>()?;
+    // The setup that turns the part over from the rough-from setup.
+    let opposite: Option<&str> = setups
+        .iter()
+        .find(|setup| frames[setup.id.as_str()].rows[2] == up.map(|v| -v))
+        .map(|setup| setup.id.as_str());
+    let part_faces: HashMap<&str, f64> = frames
         .iter()
         .map(|(n, fr)| {
             (
@@ -2101,7 +2068,9 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
     // Second-side roughing: floors that face the opposite setup's tool, below the part's face
     // there, which roughing from the rough-from side cannot reach. Hole floors are drilled.
     let mut second_floor: Option<f64> = None;
-    if let (true, Some(m), Some(all)) = (options.second_side, mesh, triangles.as_deref()) {
+    if let (true, Some(m), Some(all), Some(opposite)) =
+        (options.second_side, mesh, triangles.as_deref(), opposite)
+    {
         let holes: Vec<_> = analysis["features"]
             .as_array()
             .into_iter()
@@ -2163,7 +2132,7 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
         let explicit_second_side = options
             .setups
             .iter()
-            .any(|setup| setup.side == opposite && setup.secondary_roughing);
+            .any(|setup| setup.id == opposite && setup.secondary_roughing);
         if lowest.is_some() || explicit_second_side && options.second_side_grip.is_some() {
             let low = lowest.unwrap_or(face_top);
             // Deep enough to take off the web roughing leaves on the first side, too.
@@ -2177,22 +2146,7 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
             );
         }
     }
-    let preferred: Vec<&'static str> = if options.setups.is_empty() {
-        std::iter::once(rough_from)
-            .chain(SETUPS.iter().map(|s| s.0).filter(|n| *n != rough_from))
-            .collect()
-    } else {
-        options
-            .setups
-            .iter()
-            .filter_map(|setup| {
-                SETUPS
-                    .iter()
-                    .find(|entry| entry.0 == setup.side)
-                    .map(|entry| entry.0)
-            })
-            .collect()
-    };
+    let preferred: Vec<&str> = setups.iter().map(|setup| setup.id.as_str()).collect();
     let faces: HashMap<u64, &Value> = analysis
         .get("faces")
         .and_then(Value::as_array)
@@ -2228,8 +2182,8 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
         part_faces: &part_faces,
         all_features,
     };
-    let mut by_setup: HashMap<&'static str, Vec<Hole>> = HashMap::new();
-    let mut slots: HashMap<&'static str, Vec<Value>> = HashMap::new();
+    let mut by_setup: HashMap<&str, Vec<Hole>> = HashMap::new();
+    let mut slots: HashMap<&str, Vec<Value>> = HashMap::new();
     let (mut skipped, mut covered, mut warnings) = (vec![], vec![], vec![]);
     let asked = threads(analysis, &mut warnings);
     if mesh.is_none() {
@@ -2275,7 +2229,7 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
             // Cut by its slot's operation.
         } else if family == "fillets"
             && feature["record"]["side"] == "convex"
-            && !upright(feature, &faces, rows_of(rough_from))?
+            && !upright(feature, &faces, &frames[rough_from].rows)?
         {
             skipped.push(skip(id, format!("r{} edge round: not reached from the roughing setup with its wall at size, so it stays sharp (break it by hand)", show(f(&feature["record"], "radius")?))));
         } else if ["chamfers", "oriented_chamfers"].contains(&family) {
@@ -2293,7 +2247,7 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
                 id,
                 format!("{family}: no operation of its own; give the mesh to rough it"),
             ));
-        } else if reachable(feature, &faces, rows_of(rough_from))? {
+        } else if reachable(feature, &faces, &frames[rough_from].rows)? {
             covered.push(json!(id));
         } else {
             skipped.push(skip(id, format!("{family}: faces away from the {rough_from} setup, where roughing runs; not planned")));
@@ -2308,7 +2262,7 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
         let setup_slots = slots.remove(name).unwrap_or_default();
         let mut ops: Vec<Value> = vec![];
         let mut outside_profile = None;
-        let second = (*name == opposite).then_some(second_floor).flatten();
+        let second = (Some(*name) == opposite).then_some(second_floor).flatten();
         let mut opposite_profile = false;
         if *name == rough_from || second.is_some() {
             let part = bounds(&box_corners(part_lo, part_hi).map(|p| frame.point(p)));
@@ -2498,7 +2452,7 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
         if ops.is_empty()
             && holes.is_empty()
             && setup_slots.is_empty()
-            && !options.setups.iter().any(|setup| setup.side == *name)
+            && options.setups.is_empty()
         {
             continue;
         }
@@ -2645,9 +2599,7 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
             }
         }
         let mut setup = Map::new();
-        let config = options.setups.iter().find(|setup| setup.side == *name);
-        setup.insert("id".into(), json!(config.map_or(*name, |setup| &setup.id)));
-        setup.insert("side".into(), json!(name));
+        setup.insert("id".into(), json!(name));
         if opposite_profile {
             setup.insert("opposite_profile".into(), json!(true));
         }
@@ -2758,7 +2710,7 @@ mod drill_point_tests {
             min: [0., 0., 0.],
             max: [10., 10., 10.],
         };
-        let frame = Frame::new("top", stock, stock, stock, Origin::default());
+        let frame = Frame::new(face_rows("top"), stock, stock, stock, Origin::default());
         let cone = json!({"kind": "cone"});
         let triangles = [
             [[4., 4., 3.], [6., 4., 3.], [5., 5., 0.5]],
@@ -2797,7 +2749,7 @@ mod finish_surface_tests {
             max: [10., 10., 10.],
         };
         // Zeroed on the stock top: model Z10 is Z0.
-        let frame = Frame::new("top", stock, stock, stock, Origin::default());
+        let frame = Frame::new(face_rows("top"), stock, stock, stock, Origin::default());
         // A facet that drops `fall` over 1 mm leans atan(fall) from level:
         // 0.5 is about 27 degrees, 2 about 63.
         let facet = |fall: f64, z: f64| [[2., 2., z], [3., 2., z - fall], [2., 3., z]];

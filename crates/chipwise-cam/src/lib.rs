@@ -40,8 +40,8 @@ pub use catalogs::job_library as effective_tool_library;
 pub use chipwise_ops_rotary::indexed::Orientation;
 pub use model::{
     BarAxis, BarBlank, Bounds, Coolant, DEFAULT_FINISH_TOLERANCE_MM, GeometryFrame, Job, Operation,
-    OperationRegion, Origin, OriginAxis, OriginXY, OriginZ, Reference, RotaryLine, Setup,
-    SetupFixture, SideOffsets, StepReference, Stock, ToolLibrary, Workholding,
+    OperationRegion, Origin, OriginAxis, OriginXY, OriginZ, Place, Reference, RotaryLine, Setup,
+    SetupAxes, SetupAxis, SetupFixture, Size, StepReference, Stock, ToolLibrary, Workholding,
 };
 pub use settings::{JobPreferences, MachineOverrides, ToolSelection};
 
@@ -750,12 +750,17 @@ fn plan_with_assemblies(
     let rigid_tap = job.rigid_tapping();
     rotary_plan::seat_on_rotary(&mut job, part)?;
     let stock = job.stock.bounds(part.bbox)?;
+    // Roughing runs in the first setup, or from the top when the job has no
+    // setups of its own.
     let rough_from = job
         .setups
         .first()
-        .map_or_else(|| "top".to_owned(), |setup| setup.side.clone());
+        .map_or_else(|| "top".to_owned(), |setup| setup.id.clone());
+    let rough_up = job.setups.first().map_or(Ok([0., 0., 1.]), |setup| {
+        setup.axes.rows().map(|rows| rows[2])
+    })?;
     let plastic_finish = job.prefs.full_depth_finish(&job.material);
-    let finish_outer = plastic_finish || settings::has_side_stock(part.bbox, stock, &rough_from);
+    let finish_outer = plastic_finish || settings::has_side_stock(part.bbox, stock, rough_up);
     let primary_frame = plan::setup_coordinates(
         part.bbox,
         &job.stock,
@@ -814,7 +819,6 @@ fn plan_with_assemblies(
     }
     let options = plan::Options {
         stock: Some(stock),
-        rough_from: rough_from.clone(),
         second_side: !rotary_bar
             && (implicit_primary || job.setups.iter().any(|setup| setup.secondary_roughing)),
         setups: settings::effective_setups(&job),
@@ -829,7 +833,7 @@ fn plan_with_assemblies(
         cache.geometry(part, &options)?
     };
     let mut geometry = (*setup_geometry).clone();
-    let stock_result = settings::stock_result(part.bbox, stock, &rough_from);
+    let stock_result = settings::stock_result(part.bbox, stock, rough_up);
     geometry["stock_result"] = json!(stock_result);
     let mut warnings = geometry["warnings"]
         .as_array()
@@ -1850,7 +1854,7 @@ fn plan_with_assemblies(
         &mut geometry,
         operation_outcomes.iter().map(|outcome| &outcome.value),
         &cutting_operations,
-        &options.rough_from,
+        &rough_from,
     ));
     let empty = programs.iter().all(|program| program.toolpaths.is_empty());
     let operations: HashMap<_, _> = job
@@ -2154,7 +2158,7 @@ fn normalize_geometry(
     if auto && let Some(offset) = settings::setup_offset_override(job, true) {
         used_offsets.insert(offset.code().into());
     }
-    let standalone_bottom = setups.len() == 1 && setups[0]["side"] == "bottom";
+    let standalone_bottom = setups.len() == 1 && setups[0]["rotation"][2] == json!([0, 0, -1]);
     // Turned operations resolve their targets in their own index frame.
     let rotary_model = (rotary_plan::carries_bar(job, part)?
         || job
@@ -2171,14 +2175,12 @@ fn normalize_geometry(
             .as_str()
             .ok_or("missing setup ID")?
             .to_owned();
-        let side = document["side"]
-            .as_str()
-            .ok_or("missing setup side")?
-            .to_owned();
         let mut setup = if auto {
             Setup {
                 id: id.clone(),
-                side,
+                // A job with no setups of its own plans one for each part
+                // face it cuts, named by the face.
+                axes: SetupAxes::facing(&id).ok_or("missing setup face")?,
                 origin: job.origin.unwrap_or_default(),
                 secondary_roughing: setup_index > 0
                     && document["operations"].as_array().is_some_and(|ops| {
@@ -2237,7 +2239,7 @@ fn normalize_geometry(
             part.bbox,
         )?;
         let frame = GeometryFrame {
-            side: setup.side.clone(),
+            rotation: setup.axes.rows()?,
             origin_model: serde_json::from_value(document["origin_model"].clone())
                 .map_err(|error| format!("setup origin: {error}"))?,
         };

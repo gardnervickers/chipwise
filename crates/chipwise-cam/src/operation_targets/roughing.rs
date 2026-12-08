@@ -531,7 +531,7 @@ mod tests {
         .unwrap();
         let setup = crate::Setup {
             id: "front".into(),
-            side: "front".into(),
+            axes: crate::SetupAxes::facing("front").unwrap(),
             ..crate::Setup::default()
         };
         let coordinates =

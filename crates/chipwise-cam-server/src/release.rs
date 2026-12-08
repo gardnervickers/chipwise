@@ -209,11 +209,11 @@ mod tests {
 
         let mut bar = job;
         let size: [f64; 3] = std::array::from_fn(|i| part.bbox.max[i] - part.bbox.min[i]);
-        bar.stock = chipwise_cam::Stock::Bar {
+        bar.stock = chipwise_cam::Stock::Round {
             axis: chipwise_cam::BarAxis::Z,
             // 1.5 × the wider side exceeds the diagonal of the square section.
-            diameter: 1.5 * size[0].max(size[1]),
-            ends: 1.,
+            diameter: chipwise_cam::Size::Fixed(1.5 * size[0].max(size[1])),
+            length: chipwise_cam::Size::Grow(1.),
         };
         let warm_bar = checked(&part, &mut warm, bar.clone());
         let fresh_bar = checked(&part, &mut Planner::default(), bar);

@@ -9,8 +9,9 @@ pub struct SetupContext {
     origin_model: [f64; 3],
     rotation: [[f64; 3]; 3],
     index: usize,
-    previous_side: Option<String>,
-    side: String,
+    /// The rotation rows of the setup before this one.
+    previous_rotation: Option<[[f64; 3]; 3]>,
+    face: Option<&'static str>,
     wcs: String,
     stock: Option<Bounds>,
     /// `blank`, or `carried` once the earlier setups' paths are planned.
@@ -38,10 +39,11 @@ impl SetupContext {
             origin_model: serde_json::from_value(geometry["origin_model"].clone()).ok()?,
             rotation: serde_json::from_value(geometry["rotation"].clone()).ok()?,
             index,
-            previous_side: index
-                .checked_sub(1)
-                .map(|previous| planned.job.setups[previous].side.clone()),
-            side: setup.side.clone(),
+            previous_rotation: match index.checked_sub(1) {
+                Some(previous) => Some(planned.job.setups[previous].axes.rows().ok()?),
+                None => None,
+            },
+            face: setup.axes.face(),
             wcs: geometry["work_offset"].as_str()?.into(),
             stock,
             stock_source: geometry["incoming_stock_source"]
@@ -66,17 +68,17 @@ impl SetupContext {
     }
 
     pub fn operator_note(&self, wcs: &str) -> Option<String> {
-        let previous = self.previous_side.as_deref()?;
-        let orientation = if matches!(
-            (previous, self.side.as_str()),
-            ("top", "bottom") | ("bottom", "top")
-        ) {
+        let [x0, _, z0] = self.previous_rotation?;
+        let [x, _, z] = self.rotation;
+        let reversed = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).all(|(a, b)| *a == -b);
+        let orientation = if x == x0 && reversed(z, z0) {
             "Flip 180 degrees about X. Back edge to front.".into()
+        } else if z == z0 && x != x0 {
+            "Turn the part about Z as shown on the sheet, the same face up.".into()
+        } else if let Some(face) = self.face {
+            format!("Refixture with the {face} face up as shown on the sheet.")
         } else {
-            format!(
-                "Refixture with the {} face up as shown on the sheet.",
-                self.side
-            )
+            "Refixture as shown on the sheet.".into()
         };
         let index = self.index + 1;
         Some(format!(
