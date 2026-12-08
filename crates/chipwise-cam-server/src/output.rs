@@ -30,8 +30,8 @@ pub fn posts() -> Value {
         .collect::<Vec<_>>())
 }
 
-use chipwise_doc::post::post_setup_reusing;
-pub(crate) use chipwise_doc::post::{
+use chipwise::post::post_setup_reusing;
+pub(crate) use chipwise::post::{
     Lowering, PostHeader, clean_stem, lookup, post_setup_with_lowering, post_work_offset,
     program_file_name, program_identity, program_number, setup_index, tcp_options,
 };

@@ -12,13 +12,13 @@ path = "src/main.rs"
 [features]
 # The new adaptive planner is built in by default; posting it stays blocked.
 default = ["prepared-native"]
-prepared-native = ["dep:chipwise-s5-adapter", "chipwise-s5-adapter/prepared-native", "chipwise-doc/prepared-native"]
+prepared-native = ["dep:chipwise-s5-adapter", "chipwise-s5-adapter/prepared-native", "chipwise/prepared-native"]
 
 [dependencies]
 axum = { version = "0.8", features = ["multipart"] }
 base64 = "0.22"
 chipwise-cam = { path = "../chipwise-cam" }
-chipwise-doc = { path = "../chipwise-doc", default-features = false }
+chipwise = { path = "../chipwise", default-features = false }
 chipwise-s5-adapter = { path = "../../cam/spikes/s5-front", optional = true }
 chipwise-camcheck = { path = "../chipwise-camcheck" } # WP-07 Lab
 chipwise-contact = { path = "../chipwise-contact" }

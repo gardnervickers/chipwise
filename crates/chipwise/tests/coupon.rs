@@ -4,7 +4,7 @@
 #[path = "../examples/coupon.rs"]
 mod coupon;
 
-use chipwise_doc::{
+use chipwise::{
     Document, Engine, EngineOptions, Error, Job, Part, PlanControl, PostRequest, SimControl,
 };
 
@@ -93,13 +93,13 @@ fn the_library_links_no_http_or_async_runtime() {
         );
     }
     let mut reached = std::collections::BTreeSet::new();
-    let mut queue = vec!["chipwise-doc"];
+    let mut queue = vec!["chipwise"];
     while let Some(name) = queue.pop() {
         if reached.insert(name) {
             queue.extend(dependencies.get(name).into_iter().flatten());
         }
     }
     for banned in ["axum", "hyper", "tokio", "tower", "chipwise-cam-server"] {
-        assert!(!reached.contains(banned), "chipwise-doc reaches {banned}");
+        assert!(!reached.contains(banned), "chipwise reaches {banned}");
     }
 }

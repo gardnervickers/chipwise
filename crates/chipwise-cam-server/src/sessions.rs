@@ -2436,5 +2436,5 @@ mod tests {
 /// The library's strategies: the built-in ones, with Adaptive Wavefront
 /// planning every roughing operation when it is built in.
 pub(crate) fn application_registry() -> &'static NextRegistry {
-    chipwise_doc::plan::registry()
+    chipwise::plan::registry()
 }

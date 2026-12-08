@@ -35,7 +35,8 @@ configuration layer on top and stays in the server.
 
 ## Shape
 
-One facade crate, `chipwise-doc` (the roadmap's working name), with one
+One facade crate, `chipwise` (the roadmap's working name was
+`chipwise-doc`), with one
 module per layer. Each layer's types are usable without the layers above it.
 
 | Layer | Module | Host calls | Backed by |
@@ -123,7 +124,7 @@ batch host that behaves like a CAD plug-in would:
 - It plans, reads the in-process stock after the first operation, runs the
   simulator on the posted program, prints the typed findings and writes the
   NC file.
-- It is one file, about 150 lines, an example target of `chipwise-doc`
+- It is one file, about 150 lines, an example target of `chipwise`
   (`examples/coupon.rs`), so it adds no crate. One coupon test runs it on
   `cam/fixtures/coupons/` in a few seconds and checks a known answer: stock
   volume removed, zero blocking findings, a stable program hash. That test is
@@ -141,7 +142,7 @@ rewriting it.
 
 | # | Slice | Touches | Owner to agree |
 | --- | --- | --- | --- |
-| S1 | Crate `chipwise-doc`: `Engine`, `Document`, `Part`, `Error`, `plan`, full registry; coupon app plans | new crate; `layers.toml` | none (depends on `chipwise-s5-adapter` as the server does) |
+| S1 | Crate `chipwise`: `Engine`, `Document`, `Part`, `Error`, `plan`, full registry; coupon app plans | new crate; `layers.toml` | none (depends on `chipwise-s5-adapter` as the server does) |
 | S2 | Program assembly and posting move from the server (`program.rs`, the pure half of `output.rs`); server calls the facade | server, facade | none |
 | S3 | Replay moves: `SetupSimulation::build` split into the replay (facade) and the playback manifest (server); `Engine::simulate`, `verify` | `simulation.rs` | M1 thread |
 | S4 | Typed release rule in the facade; server's JSON decision reads it | `release.rs`, `output/verification.rs` | M1 thread; #134 |
@@ -158,6 +159,4 @@ depends on it.
 
 ## Open questions
 
-- Crate name: `chipwise-doc` is the roadmap's working name. Since the crate is
-  the whole library surface, plain `chipwise` may read better at release.
 - #134 decides what `post` may accept past.

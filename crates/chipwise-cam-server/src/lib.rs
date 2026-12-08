@@ -30,10 +30,10 @@ mod part_cache;
 mod plan_cache;
 mod plan_queue;
 mod presentation;
-use chipwise_doc::program;
+use chipwise::program;
 mod release;
 mod sessions;
-use chipwise_doc::setup_context;
+use chipwise::setup_context;
 mod simulation;
 #[cfg(test)]
 mod spec_parity;

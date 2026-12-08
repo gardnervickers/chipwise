@@ -6,12 +6,12 @@
 //! the NC file.
 //!
 //! ```text
-//! cargo run -p chipwise-doc --example coupon -- part.step out-dir
+//! cargo run -p chipwise --example coupon -- part.step out-dir
 //! ```
 
 use std::{error::Error, fs, path::Path};
 
-use chipwise_doc::{
+use chipwise::{
     Document, Engine, EngineOptions, Job, Part, PlanControl, PostRequest, ProgramFile, SimControl,
     Verification,
 };
@@ -25,7 +25,7 @@ pub struct Run {
     pub files: Vec<ProgramFile>,
 }
 
-pub fn run(step: &[u8], name: &str) -> Result<Run, chipwise_doc::Error> {
+pub fn run(step: &[u8], name: &str) -> Result<Run, chipwise::Error> {
     let engine = Engine::new(EngineOptions::default());
     let mut job = Job::default();
     job.step.filename = name.to_owned();

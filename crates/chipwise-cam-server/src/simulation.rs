@@ -16,8 +16,8 @@ use std::{
 
 use axum::body::Bytes;
 use chipwise_cam::{NO_TOOLPATHS, Part, Planned, SetupProgram};
-pub(crate) use chipwise_doc::replay::simulation_tools;
-use chipwise_doc::replay::{Replay, ReplayError, ReplayInput};
+pub(crate) use chipwise::replay::simulation_tools;
+use chipwise::replay::{Replay, ReplayError, ReplayInput};
 use chipwise_finding::{Body, Class, Finding, Frame, code};
 use chipwise_kinematics::Kinematics;
 use chipwise_sim::{
@@ -507,7 +507,7 @@ fn operations(
 
 #[cfg(test)]
 mod tests {
-    use chipwise_doc::replay::clearance_findings;
+    use chipwise::replay::clearance_findings;
     use chipwise_finding::{At, Body, Bounds, Frame, Severity, ToolPart};
     use chipwise_sim::motion::{MoveKind, Timing};
     use chipwise_verify::{Context, clearance};

@@ -4,8 +4,8 @@
 //! above it. The workbench server is one client of this crate.
 //!
 //! ```no_run
-//! use chipwise_doc::{Document, Engine, EngineOptions, Job, Part, PlanControl};
-//! # fn main() -> Result<(), chipwise_doc::Error> {
+//! use chipwise::{Document, Engine, EngineOptions, Job, Part, PlanControl};
+//! # fn main() -> Result<(), chipwise::Error> {
 //! # let bytes = Vec::new();
 //! let engine = Engine::new(EngineOptions::default());
 //! let document = Document::new(Part::from_step(&bytes)?, Job::default());

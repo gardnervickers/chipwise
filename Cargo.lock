@@ -255,6 +255,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "chipwise"
+version = "0.1.0"
+dependencies = [
+ "chipwise-cam",
+ "chipwise-contact",
+ "chipwise-cutter",
+ "chipwise-finding",
+ "chipwise-geom",
+ "chipwise-kinematics",
+ "chipwise-post",
+ "chipwise-s5-adapter",
+ "chipwise-sim",
+ "chipwise-toolpath",
+ "chipwise-tools",
+ "chipwise-verify",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "chipwise-adaptive"
 version = "0.1.0"
 dependencies = [
@@ -302,12 +323,12 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
+ "chipwise",
  "chipwise-cam",
  "chipwise-camcheck",
  "chipwise-camcore",
  "chipwise-contact",
  "chipwise-cutter",
- "chipwise-doc",
  "chipwise-finding",
  "chipwise-gcode",
  "chipwise-gcode-cli",
@@ -408,27 +429,6 @@ dependencies = [
  "chipwise-tools",
  "chipwise-trig",
  "rayon",
- "serde",
- "serde_json",
- "sha2 0.10.9",
-]
-
-[[package]]
-name = "chipwise-doc"
-version = "0.1.0"
-dependencies = [
- "chipwise-cam",
- "chipwise-contact",
- "chipwise-cutter",
- "chipwise-finding",
- "chipwise-geom",
- "chipwise-kinematics",
- "chipwise-post",
- "chipwise-s5-adapter",
- "chipwise-sim",
- "chipwise-toolpath",
- "chipwise-tools",
- "chipwise-verify",
  "serde",
  "serde_json",
  "sha2 0.10.9",

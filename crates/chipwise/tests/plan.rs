@@ -1,6 +1,6 @@
 //! A host plans a coupon through the library surface alone.
 
-use chipwise_doc::{Document, Engine, EngineOptions, Error, Job, Part, PlanControl};
+use chipwise::{Document, Engine, EngineOptions, Error, Job, Part, PlanControl};
 
 /// A 40 x 30 x 10 plate with a closed 20 x 14 x 4 pocket, 3 mm corners.
 const POCKET: &[u8] = include_bytes!("../../../cam/fixtures/coupons/pocket.step");
@@ -10,7 +10,7 @@ fn assert_shared<T: Send + Sync>() {}
 #[test]
 fn an_engine_is_shared_between_threads() {
     assert_shared::<Engine>();
-    assert_shared::<chipwise_doc::Plan>();
+    assert_shared::<chipwise::Plan>();
 }
 
 #[test]

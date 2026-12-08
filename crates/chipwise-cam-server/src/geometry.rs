@@ -18,11 +18,11 @@ use std::{
 
 use crate::presentation::rounded;
 
-use chipwise_doc::frame::dot;
-pub(crate) use chipwise_doc::frame::{Frame, Vec3, setup_frame as display_frame};
-pub(crate) use chipwise_doc::mesh::simulation_face_ids;
-pub use chipwise_doc::mesh::{WorkFrameMesh, work_frame_mesh};
-use chipwise_doc::mesh::{face_triangles, part_indices, part_positions, position};
+use chipwise::frame::dot;
+pub(crate) use chipwise::frame::{Frame, Vec3, setup_frame as display_frame};
+pub(crate) use chipwise::mesh::simulation_face_ids;
+pub use chipwise::mesh::{WorkFrameMesh, work_frame_mesh};
+use chipwise::mesh::{face_triangles, part_indices, part_positions, position};
 
 fn read<T: DeserializeOwned>(value: &Value, label: &str) -> Result<T, String> {
     T::deserialize(value).map_err(|error| format!("{label}: {error}"))
@@ -61,7 +61,7 @@ pub(crate) fn feature_count(part: &Part) -> usize {
         .len()
 }
 
-pub(crate) use chipwise_doc::program::plan_setup as display_setup;
+pub(crate) use chipwise::program::plan_setup as display_setup;
 
 pub(crate) fn display_bounds(part: &Part, planned: &Planned) -> Result<Bounds, String> {
     let frame = display_frame(planned, None)?;
