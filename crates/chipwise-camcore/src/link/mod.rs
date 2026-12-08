@@ -680,7 +680,8 @@ impl<'a> StandardLinker<'a> {
                     }
                     let before = link_profile.as_ref().map(|_| count.load(Ordering::Relaxed));
                     let mark = self.options.skip_unlinkable.then(|| state.checkpoint());
-                    let result = state.piece(&checks, surface, pass.as_ref(), *item);
+                    let result =
+                        state.piece(&checks, surface, pass.as_ref(), *item, simulate && linked > 0);
                     if result.is_ok() && mark.is_some() {
                         last_piece = mark;
                     }
