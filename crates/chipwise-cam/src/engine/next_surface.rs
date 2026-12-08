@@ -1046,9 +1046,12 @@ mod tests {
         }
     }
 
+    /// On the dome coupon, so the one surface finish plans in seconds. That
+    /// the mold's own finish generates is checked by its integration test.
     #[test]
-    fn faced_mold_generates_its_surface_finish_and_reuses_it() {
-        let part = analyse_step(include_bytes!("../../../../cam/samples/mold.step")).unwrap();
+    fn a_faced_dome_generates_its_surface_finish_and_reuses_it() {
+        let part =
+            analyse_step(include_bytes!("../../../../cam/fixtures/coupons/dome.step")).unwrap();
         let mut job = Planner::default()
             .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
             .unwrap()
