@@ -43,6 +43,7 @@ fn kind_literals_outside_strategy_specs_stay_within_their_file_allowance() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut found = BTreeMap::new();
     for dir in [
+        "crates/chipwise/src",
         "crates/chipwise-cam/src",
         "crates/chipwise-cam-server/src",
         "crates/chipwise-report/src",
