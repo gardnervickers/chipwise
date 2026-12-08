@@ -117,21 +117,7 @@ pub(crate) fn feature_count(part: &Part) -> usize {
         .len()
 }
 
-pub(crate) fn display_setup<'a>(
-    planned: &'a Planned,
-    setup: Option<&str>,
-) -> Result<&'a Value, String> {
-    let setups = values(&planned.plan["setups"]);
-    if let Some(id) = setup {
-        return setups
-            .iter()
-            .find(|setup| setup["id"] == id)
-            .ok_or_else(|| format!("unknown setup {id:?}"));
-    }
-    setups
-        .first()
-        .ok_or_else(|| "plan has no display setup".into())
-}
+pub(crate) use chipwise_doc::program::plan_setup as display_setup;
 
 pub(crate) fn display_frame(planned: &Planned, setup: Option<&str>) -> Result<Frame, String> {
     Frame::from_setup(display_setup(planned, setup)?)

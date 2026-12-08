@@ -22,9 +22,9 @@ use chipwise_post::{
 };
 use chipwise_toolpath::{MachineEvent, Span};
 
-use crate::geometry;
+use serde_json::Value;
 
-pub(crate) struct LoweredSetup {
+pub struct LoweredSetup {
     pub lowering: chain::LowerOutput,
     pub definitions: BTreeMap<String, chipwise_tools::Tool>,
     pub assignments: BTreeMap<String, ToolAssignment>,
@@ -35,8 +35,24 @@ pub(crate) struct LoweredSetup {
     pub fixtures: Vec<ResolvedFixture>,
 }
 
+/// The plan's record of a setup, or of the first setup when none is named.
+pub fn plan_setup<'a>(planned: &'a Planned, setup: Option<&str>) -> Result<&'a Value, String> {
+    let setups = planned.plan["setups"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    if let Some(id) = setup {
+        return setups
+            .iter()
+            .find(|setup| setup["id"] == id)
+            .ok_or_else(|| format!("unknown setup {id:?}"));
+    }
+    setups
+        .first()
+        .ok_or_else(|| "plan has no display setup".into())
+}
+
 /// An enabled operation in this setup has a path retained for collision review.
-pub(crate) fn has_collision(planned: &Planned, setup_id: &str) -> bool {
+pub fn has_collision(planned: &Planned, setup_id: &str) -> bool {
     planned
         .operation_outcomes
         .iter()
@@ -44,7 +60,7 @@ pub(crate) fn has_collision(planned: &Planned, setup_id: &str) -> bool {
 }
 
 impl LoweredSetup {
-    pub(crate) fn build(
+    pub fn build(
         part: &Part,
         planned: &Planned,
         program: &SetupProgram,
@@ -56,7 +72,7 @@ impl LoweredSetup {
 
     /// Lower for viewing only: a move that hits a machine body or cannot
     /// reposition keeps its nominal motion. The result cannot be posted.
-    pub(crate) fn build_preview(
+    pub fn build_preview(
         part: &Part,
         planned: &Planned,
         program: &SetupProgram,
@@ -65,7 +81,7 @@ impl LoweredSetup {
         Self::build_inner(part, planned, program, canceled, None, true)
     }
 
-    pub(crate) fn build_for_post(
+    pub fn build_for_post(
         part: &Part,
         planned: &Planned,
         program: &SetupProgram,
@@ -75,7 +91,7 @@ impl LoweredSetup {
     }
 
     /// [Self::build_for_post] that stops once `canceled` is set.
-    pub(crate) fn build_for_post_until(
+    pub fn build_for_post_until(
         part: &Part,
         planned: &Planned,
         program: &SetupProgram,
@@ -98,7 +114,7 @@ impl LoweredSetup {
         }
         let env = ProgramGeometry::new(part, &planned.job)?;
         let library = import_library(&effective_tool_library(&planned.job)?)?;
-        let resolved_setup = geometry::display_setup(planned, Some(&program.setup))?;
+        let resolved_setup = plan_setup(planned, Some(&program.setup))?;
         let mut setup = setup_mount(resolved_setup)?;
         // Seat the work on the machine's table bodies. Planning reports a setup
         // that does not fit, so its replay checks only the part and fixtures.

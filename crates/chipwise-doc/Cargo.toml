@@ -14,5 +14,11 @@ prepared-native = ["dep:chipwise-s5-adapter", "chipwise-s5-adapter/prepared-nati
 [dependencies]
 chipwise-cam = { path = "../chipwise-cam" }
 chipwise-s5-adapter = { path = "../../cam/spikes/s5-front", optional = true }
+chipwise-cutter = { path = "../chipwise-cutter" }
+chipwise-kinematics = { path = "../chipwise-kinematics" }
+chipwise-post = { path = "../chipwise-post" }
 chipwise-toolpath = { path = "../chipwise-toolpath" }
+chipwise-tools = { path = "../chipwise-tools" }
+serde.workspace = true
+sha2.workspace = true
 serde_json.workspace = true

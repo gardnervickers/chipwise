@@ -43,7 +43,10 @@ fn the_default_job_plans_and_the_plan_names_its_revision() {
 
     let canceled = PlanControl::default();
     canceled.cancel.cancel();
-    assert_eq!(engine.plan(&document, &canceled).err(), Some(Error::Canceled));
+    assert_eq!(
+        engine.plan(&document, &canceled).err(),
+        Some(Error::Canceled)
+    );
 
     let plan = engine.plan(&document, &PlanControl::default()).unwrap();
     assert_eq!(plan.rev(), first);
