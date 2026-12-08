@@ -435,7 +435,7 @@ fn longest_row_angle(
             .max_by(|a, b| a.length().total_cmp(&b.length()));
         if let Some(edge) = longest {
             let d = edge.to() - edge.from();
-            let angle = d.y.atan2(d.x).rem_euclid(std::f64::consts::PI);
+            let angle = chipwise_trig::atan2(d.y, d.x).rem_euclid(std::f64::consts::PI);
             if candidates
                 .iter()
                 .all(|&known: &f64| (known - angle).abs() > 1.0e-6)
