@@ -25,17 +25,21 @@ fn outside_profile(material: &str, prefs: &JobPreferences, wanted: Value) -> Out
     let outline = Planner::default()
         .outline(&part, defaults.clone(), NextRegistry::production())
         .unwrap();
-    let mut normalized = (*outline.setup_geometry).clone();
-    crate::normalize_operations(&mut normalized, &mut defaults.clone(), &part, Some(&tools))
-        .unwrap();
     let setup = &outline.setup_geometry["setups"][0];
+    let candidate = crate::test_jobs::candidates(&outline)
+        .into_iter()
+        .find(|candidate| candidate["setup"] == setup["id"] && candidate["kind"] == "outside_profile")
+        .expect("the block's outside profile");
+    let mut job = defaults.clone();
+    let id = crate::test_jobs::author(&mut job, &candidate);
+    let mut normalized = (*outline.setup_geometry).clone();
+    crate::normalize_operations(&mut normalized, &mut job, &part, Some(&tools)).unwrap();
     let inputs = crate::cutting_setup(setup);
-    let mut operation = outline
-        .job
+    let mut operation = job
         .operations
         .iter()
-        .find(|op| op.setup == setup["id"] && op.kind == "outside_profile")
-        .expect("the block's outside profile")
+        .find(|op| op.id == id)
+        .unwrap()
         .clone();
     let target = normalized["setups"][0]["operations"]
         .as_array()

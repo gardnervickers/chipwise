@@ -1113,10 +1113,7 @@ mod tests {
     fn a_faced_dome_generates_its_surface_finish_and_reuses_it() {
         let part =
             analyse_step(include_bytes!("../../../../cam/fixtures/coupons/dome.step")).unwrap();
-        let mut job = Planner::default()
-            .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
-            .unwrap()
-            .job;
+        let mut job = crate::test_jobs::with_candidates(&part, Job::default(), &NextRegistry::default(), |_| true);
         let surface = super::super::spec::targets::STEEP_SHALLOW_FINISH;
         for operation in &mut job.operations {
             operation.enabled &= ["facing", surface].contains(&operation.kind.as_str());

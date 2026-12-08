@@ -37,9 +37,12 @@ fn flat_finish_default_sample_operations_on_precleared_stock() {
         let part = analyse_step(step).unwrap();
         // Resolve the default job's exact operations and feeds without
         // cutting its rectangular blank or changing its fixtures.
-        let default_job = crate::Planner::default()
-            .plan_preview_with_registry(&part, Job::default(), &engine::NextRegistry::default())
-            .unwrap();
+        let default_job = crate::test_jobs::planned_with_candidates(
+            &part,
+            Job::default(),
+            &engine::NextRegistry::default(),
+            |_| true,
+        );
         let job = &default_job.job;
         let stock_bounds = job.stock.bounds(part.bbox).unwrap();
         let library = effective_tool_library(job).unwrap();

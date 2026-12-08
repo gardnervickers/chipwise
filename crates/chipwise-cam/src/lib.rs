@@ -3,6 +3,8 @@
 pub mod authoring;
 pub mod auto_index;
 mod candidates;
+#[cfg(test)]
+mod test_jobs;
 mod catalogs;
 pub mod chain;
 mod chamfer_surface;
@@ -2405,8 +2407,10 @@ fn normalize_geometry(
                     suggestions.insert(template_id.clone());
                 }
             }
+            // A candidate is cut only by an operation the job names it
+            // with; nothing is suggested.
             if saved.is_none() {
-                suggestions.insert(template_id.clone());
+                continue;
             }
             let mut operation = saved.unwrap_or_else(|| Operation {
                 // A standalone bottom setup faces to size by default. Offer
@@ -2595,7 +2599,7 @@ fn normalize_geometry(
                 let target_id = operation_id(&id, "roughing-rest", &geometry);
                 let saved = authored.remove(&target_id);
                 if saved.is_none() {
-                    suggestions.insert(target_id.clone());
+                    continue;
                 }
                 let mut operation = saved.unwrap_or_default();
                 operation.id = target_id;

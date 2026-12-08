@@ -311,10 +311,7 @@ fn bracket_peck_drill_checks_the_vise_base_and_parallels() {
         max: [2., 2., 1.],
     };
     let mut planner = JobPlanner::default();
-    let mut job = planner
-        .plan_preview_with_registry(&part, job, &NextRegistry::default())
-        .unwrap()
-        .job;
+    let mut job = crate::test_jobs::with_candidates(&part, job, &NextRegistry::default(), |_| true);
     let id = "top-holes-33937eacb67c3637";
     assert!(job.operations.iter().any(|op| op.id == id));
     for op in &mut job.operations {
@@ -442,10 +439,7 @@ fn saved_automatic_tap_switches_to_thread_milling_without_spindle_sync() {
         rigid_tap: true,
         ..Job::default()
     };
-    let mut job = planner
-        .plan_preview_with_registry(&part, rigid, &registry)
-        .unwrap()
-        .job;
+    let mut job = crate::test_jobs::with_candidates(&part, rigid, &registry, |_| true);
     assert!(
         job.operations
             .iter()

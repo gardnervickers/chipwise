@@ -85,10 +85,7 @@ struct Coupon {
 impl Coupon {
     fn new() -> Self {
         let part = analyse_step(SAMPLE).unwrap();
-        let mut job = Planner::default()
-            .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
-            .unwrap()
-            .job;
+        let mut job = crate::test_jobs::with_candidates(&part, Job::default(), &NextRegistry::default(), |_| true);
         let first = job
             .operations
             .iter()
@@ -527,7 +524,7 @@ fn unchanged_bracket_reuses_every_operation_and_late_edit_reuses_prefix() {
     let part = analyse_step(include_bytes!("../../../../../cam/samples/bracket.step")).unwrap();
     let mut planner = Planner::default();
     planner.operations.commits.max_bytes = stock_cache_limit::FLOOR_BYTES;
-    let job = Job::default();
+    let job = crate::test_jobs::job("bracket");
     let cold = assert_unchanged_plan("bracket", &part, &job, &mut planner);
 
     let mut paths = cold.programs.iter().flat_map(|setup| &setup.toolpaths);
@@ -591,7 +588,7 @@ fn a_two_setup_preview_does_not_commit_stock_when_the_second_side_cuts_nothing()
             .into(),
         ..Job::default()
     };
-    let mut job = cache.outline(&part, sides, &registry).unwrap().job;
+    let mut job = crate::test_jobs::with_candidates(&part, sides, &registry, |_| true);
     assert_eq!(job.setups.len(), 2);
     for op in &mut job.operations {
         op.enabled = op.setup == "top" && op.kind == "facing";

@@ -30,6 +30,21 @@ fn production_facing_uses_the_bottom_mount() {
         ..Job::default()
     };
     let mut planner = Planner::default();
+    let candidates = crate::test_jobs::candidates(
+        &planner
+            .outline(&part, job.clone(), NextRegistry::production())
+            .unwrap(),
+    );
+    let candidate = |kind: &str, name: &str| {
+        candidates
+            .iter()
+            .find(|candidate| {
+                candidate["kind"] == kind && candidate["name"].as_str().unwrap().starts_with(name)
+            })
+            .unwrap()
+    };
+    let mut job = job;
+    crate::test_jobs::author(&mut job, candidate("facing", ""));
     let planned = planner.plan_preview(&part, job).unwrap();
     let path = &planned.programs[0]
         .toolpaths
@@ -44,13 +59,7 @@ fn production_facing_uses_the_bottom_mount() {
     assert!(cuts > 0);
 
     let mut job = planned.job;
-    let finish = job
-        .operations
-        .iter_mut()
-        .find(|op| op.setup == "bottom" && op.name.starts_with("Finish top face"))
-        .unwrap();
-    assert!(!finish.enabled);
-    finish.enabled = true;
+    crate::test_jobs::author(&mut job, candidate("flat_finish", "Finish top face"));
     let with_finish = planner
         .outline(&part, job, NextRegistry::production())
         .unwrap();
@@ -67,10 +76,7 @@ fn production_facing_uses_the_bottom_mount() {
 fn fractional_stepover_uses_the_same_cutting_calculation_as_millimetres() {
     let part = analyse_step(SAMPLE).unwrap();
     let mut planner = Planner::default();
-    let mut job = planner
-        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
-        .unwrap()
-        .job;
+    let mut job = crate::test_jobs::with_candidates(&part, Job::default(), &NextRegistry::default(), |_| true);
     let index = job
         .operations
         .iter()
@@ -609,10 +615,7 @@ fn facing_parameter_errors() {
 fn facing_cuts(overrides: &[(&str, Value)]) -> (Vec<chipwise_toolpath::Move>, f64) {
     let part = analyse_step(SAMPLE).unwrap();
     let mut planner = Planner::default();
-    let mut job = planner
-        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
-        .unwrap()
-        .job;
+    let mut job = crate::test_jobs::with_candidates(&part, Job::default(), &NextRegistry::default(), |_| true);
     let op = job
         .operations
         .iter_mut()
@@ -725,10 +728,7 @@ fn extensions_change_the_swept_area_without_moving_the_floor() {
 fn a_skim_deeper_than_the_stepdown_is_refused() {
     let part = analyse_step(SAMPLE).unwrap();
     let mut planner = Planner::default();
-    let mut job = planner
-        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
-        .unwrap()
-        .job;
+    let mut job = crate::test_jobs::with_candidates(&part, Job::default(), &NextRegistry::default(), |_| true);
     let op = job
         .operations
         .iter_mut()

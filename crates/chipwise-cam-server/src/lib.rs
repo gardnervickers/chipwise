@@ -37,6 +37,8 @@ use chipwise::setup_context;
 mod simulation;
 #[cfg(test)]
 mod spec_parity;
+#[cfg(test)]
+mod test_jobs;
 
 pub use aligned_part::{write_aligned_job_parts, write_aligned_parts};
 pub use api::{router, router_with_event_log};

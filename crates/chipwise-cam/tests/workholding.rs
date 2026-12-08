@@ -1,6 +1,8 @@
 use chipwise_cam::{Job, Part, Planned, Planner, Stock, Workholding, analyse_step};
 use serde_json::json;
 
+#[path = "support/candidates.rs"]
+mod candidates;
 #[path = "support/coupon.rs"]
 mod coupon;
 #[path = "support/wavefront.rs"]
@@ -110,6 +112,7 @@ fn default_cube_workholding_across_material_catalog() {
             material: name.into(),
             ..Job::default()
         };
+        let job = candidates::with_candidates(&part, job, |_| true);
         let planned = plan(&part, job).unwrap();
         let adequacy = &planned.plan["setups"][0]["workholding_adequacy"];
         eprintln!(
@@ -160,14 +163,7 @@ fn tiny_vise_workholding_refuses_facing() {
         }],
         ..Job::default()
     };
-    let mut planner = Planner::default();
-    let mut job = planner
-        .outline(&part, job, chipwise_cam::engine::NextRegistry::production())
-        .unwrap()
-        .job;
-    for op in &mut job.operations {
-        op.enabled = op.kind == "facing";
-    }
+    let job = candidates::with_candidates(&part, job, |candidate| candidate["kind"] == "facing");
     let planned = plan(&part, job).unwrap();
     let assessment = &planned.plan["setups"][0]["workholding_adequacy"];
     assert_eq!(assessment["classification"], "REFUSE", "{assessment}");

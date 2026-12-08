@@ -109,21 +109,14 @@ fn production_registry_plans_an_authored_scallop_finish() {
         .expect("cube top face")
         .id;
     let mut planner = Planner::default();
-    let mut job = planner
-        .plan_preview_with_registry(
-            &part,
-            Job {
+    let mut job = crate::test_jobs::with_candidates(&part, Job {
                 stock: Stock::Offsets {
                     min: [0.0, 0.0, 0.0],
                     max: [0.0, 0.0, 0.04],
                 },
                 default_setup_fixture: Some(SetupFixture::None),
                 ..Job::default()
-            },
-            &NextRegistry::default(),
-        )
-        .unwrap()
-        .job;
+            }, &NextRegistry::default(), |_| true);
     for operation in &mut job.operations {
         operation.enabled = false;
     }
@@ -165,17 +158,10 @@ fn app_ball_scallop_measures_mold_ridges_without_replanning() {
 
     const CUSP_MM: f64 = 0.02;
     let part = crate::analyse_step(crate::engine::tests::MOLD).unwrap();
-    let mut job = Planner::default()
-        .plan_preview_with_registry(
-            &part,
-            Job {
+    let mut job = crate::test_jobs::with_candidates(&part, Job {
                 default_setup_fixture: Some(SetupFixture::None),
                 ..Job::default()
-            },
-            &NextRegistry::default(),
-        )
-        .unwrap()
-        .job;
+            }, &NextRegistry::default(), |_| true);
     for operation in &mut job.operations {
         operation.enabled = false;
     }

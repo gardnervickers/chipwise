@@ -86,10 +86,7 @@ fn trace_edges(
 ) -> (Vec<f64>, f64) {
     let part = analyse_step(SAMPLE).unwrap();
     let mut planner = AppPlanner::default();
-    let mut job = planner
-        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
-        .unwrap()
-        .job;
+    let mut job = crate::test_jobs::with_candidates(&part, Job::default(), &NextRegistry::default(), |_| true);
     let setup = job.setups[0].id.clone();
     let targets = OperationTargets {
         edges: pick(&part),
@@ -174,10 +171,7 @@ fn picked_edges_trace_at_a_depth_below_their_reference() {
 fn a_negative_trace_depth_is_refused() {
     let part = analyse_step(SAMPLE).unwrap();
     let mut planner = AppPlanner::default();
-    let mut job = planner
-        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
-        .unwrap()
-        .job;
+    let mut job = crate::test_jobs::with_candidates(&part, Job::default(), &NextRegistry::default(), |_| true);
     let setup = job.setups[0].id.clone();
     let targets = OperationTargets {
         edges: top_corner_edges(&part),
@@ -218,10 +212,7 @@ fn guide_chains_trace_opposite_cube_edges_without_cutting_across() {
     });
     let expected = picks.each_ref().map(|c| part.resolve_chain(c).unwrap());
     let mut planner = AppPlanner::default();
-    let mut job = planner
-        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
-        .unwrap()
-        .job;
+    let mut job = crate::test_jobs::with_candidates(&part, Job::default(), &NextRegistry::default(), |_| true);
     let setup = job.setups[0].id.clone();
     let id = job
         .add_operation(
@@ -289,10 +280,7 @@ fn picked_edges_ramp_into_each_level_along_the_stroke() {
     let part = analyse_step(SAMPLE).unwrap();
     let ramps = |angle: f64| {
         let mut planner = AppPlanner::default();
-        let mut job = planner
-            .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
-            .unwrap()
-            .job;
+        let mut job = crate::test_jobs::with_candidates(&part, Job::default(), &NextRegistry::default(), |_| true);
         let setup = job.setups[0].id.clone();
         let targets = OperationTargets {
             edges: top_corner_edges(&part),

@@ -82,10 +82,7 @@ fn chamfer_workbench_samples() {
         // The outside faces begin on size. Facing removes the authored axial
         // allowance, so the chamfer planner reads the committed snapshot.
         job.prefs.keep_operation_order = true;
-        let mut job = AppPlanner::default()
-            .plan_preview_with_registry(&part, job, &NextRegistry::default())
-            .unwrap()
-            .job;
+        let mut job = crate::test_jobs::with_candidates(&part, job, &NextRegistry::default(), |_| true);
         job.step.filename = format!("{}.step", if bottom { "bracket" } else { name });
         let chosen = job
             .operations
@@ -603,10 +600,7 @@ fn default_bracket_job_chamfers_after_the_outside_profile() {
     // The manifold default job has no chamfer operation.
     for (name, step) in [("bracket", BRACKET)] {
         let part = analyse_step(step).unwrap();
-        let job = AppPlanner::default()
-            .plan_preview_with_registry(&part, Job::default(), NextRegistry::production())
-            .unwrap()
-            .job;
+        let job = crate::test_jobs::with_candidates(&part, Job::default(), NextRegistry::production(), |_| true);
         let position = |kind| job.operations.iter().position(|op| op.kind == kind);
         let chamfer = position("edge_chamfer").expect("default chamfer");
         let profile = position("outside_profile").expect("default outside profile");
@@ -636,33 +630,6 @@ fn default_bracket_job_chamfers_after_the_outside_profile() {
             .expect("chamfer path");
         assert!(path.cutting_length() > 0.0, "{name}");
     }
-}
-
-#[test]
-fn default_bracket_switches_no_chamfer_off() {
-    // Top-face corner cones open away from the flipped setup's spindle.
-    let part = analyse_step(BRACKET).unwrap();
-    let planned = AppPlanner::default()
-        .plan_with_final_stock(&part, Job::default())
-        .unwrap();
-    // Without Adaptive Wavefront, which the application registers, the
-    // roughing suggestions are switched off here; no chamfer may be.
-    let chamfers: Vec<_> = planned
-        .job
-        .operations
-        .iter()
-        .filter(|op| op.kind == "edge_chamfer")
-        .map(|op| op.id.as_str())
-        .collect();
-    assert!(!chamfers.is_empty());
-    let disabled: Vec<_> = planned
-        .operation_outcomes
-        .iter()
-        .filter(|outcome| outcome["status"] == "disabled")
-        .filter(|outcome| chamfers.iter().any(|id| outcome["id"] == *id))
-        .map(|outcome| outcome["id"].clone())
-        .collect();
-    assert!(disabled.is_empty(), "{disabled:?}");
 }
 
 #[test]
@@ -803,10 +770,7 @@ fn chamfer_parameter_errors() {
 #[test]
 fn a_pinned_tip_offset_is_never_replaced() {
     let part = analyse_step(BRACKET).unwrap();
-    let job = AppPlanner::default()
-        .plan_preview_with_registry(&part, Job::default(), NextRegistry::production())
-        .unwrap()
-        .job;
+    let job = crate::test_jobs::with_candidates(&part, Job::default(), NextRegistry::production(), |_| true);
     let id = job
         .operations
         .iter()

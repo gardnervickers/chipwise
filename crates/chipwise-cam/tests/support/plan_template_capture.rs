@@ -42,8 +42,14 @@ fn record_job(
     sample: &str,
     variant: &str,
     part: &Part,
-    mut job: Job,
+    job: Job,
 ) -> Job {
+    // A job with nothing named cuts every candidate.
+    let mut job = if job.operations.is_empty() {
+        crate::test_jobs::outlined_with_candidates(part, job, NextRegistry::production())
+    } else {
+        job
+    };
     let outline = Planner::default()
         .outline(part, job.clone(), NextRegistry::production())
         .unwrap();

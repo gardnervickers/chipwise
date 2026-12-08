@@ -168,6 +168,7 @@ fn bottom_setup_profiles_along_its_mounted_axis() {
         }],
         ..Job::default()
     };
+    let job = crate::test_jobs::with_candidates(&part, job, &NextRegistry::default(), |_| true);
     let planned = Planner::default().plan_preview(&part, job).unwrap();
     let [program] = planned.programs.as_slice() else {
         panic!("expected a single bottom setup");
@@ -355,10 +356,7 @@ fn bracket_wear_profiles_through_the_app() {
         ..Job::default()
     };
     let registry = NextRegistry::default();
-    let mut job = planner
-        .plan_preview_with_registry(&part, job, &registry)
-        .unwrap()
-        .job;
+    let mut job = crate::test_jobs::with_candidates(&part, job, &registry, |_| true);
     let mut profiles = Vec::new();
     for operation in &mut job.operations {
         operation.enabled = operation.kind == "outside_profile";
@@ -1283,10 +1281,7 @@ fn tabs_and_wear_change_the_profile_motion() {
         workholding: Some(crate::Workholding::Plate),
         ..Job::default()
     };
-    let mut job = planner
-        .plan_preview_with_registry(&part, job, &registry)
-        .unwrap()
-        .job;
+    let mut job = crate::test_jobs::with_candidates(&part, job, &registry, |_| true);
     let profile = job
         .operations
         .iter()

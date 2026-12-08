@@ -3,6 +3,8 @@ use chipwise_geom::Vec3;
 use chipwise_toolpath::{MoveKind, Span};
 use serde_json::json;
 
+#[path = "support/candidates.rs"]
+mod candidates;
 #[path = "support/wavefront.rs"]
 mod wavefront;
 
@@ -82,7 +84,7 @@ fn facing_allowance_follows_the_enabled_matching_finish_and_preserves_overrides(
     let part = analyse_step(BRACKET).unwrap();
     let mut planner = Planner::default();
     let registry = NextRegistry::production();
-    let initial = planner.outline(&part, Job::default(), registry).unwrap();
+    let initial = planner.outline(&part, candidates::with_candidates(&part, Job::default(), |_| true), registry).unwrap();
     let mut job = initial.job;
     let facing = job
         .operations

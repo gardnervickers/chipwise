@@ -1,3 +1,5 @@
+#[path = "support/candidates.rs"]
+mod candidates;
 use chipwise_cam::{
     Job, OperationTargets, Part, Planned, Planner, Stock, Workholding, analyse_step,
     effective_tool_library,
@@ -42,7 +44,7 @@ fn bracket_operation(kind: &str) -> (Part, Planner, Job, String) {
         ..Job::default()
     };
     let mut job = planner
-        .plan_preview_with_registry(&part, job, &NextRegistry::default())
+        .plan_preview_with_registry(&part, candidates::with_candidates(&part, job, |_| true), &NextRegistry::default())
         .unwrap()
         .job;
     let mut id = None;
@@ -426,18 +428,14 @@ fn check_finishing_fixture_trim(kind: &str) {
     let registry = NextRegistry::production();
     let mut planner = Planner::default();
     let mut job = planner
-        .plan_preview_with_registry(
-            &part,
-            Job {
+        .plan_preview_with_registry(&part, candidates::with_candidates(&part, Job {
                 workholding: Some(Workholding::None),
                 stock: Stock::Offsets {
                     min: [0.; 3],
                     max: [0., 0., 0.15],
                 },
                 ..Job::default()
-            },
-            &NextRegistry::default(),
-        )
+            }, |_| true), &NextRegistry::default())
         .unwrap()
         .job;
     for operation in &mut job.operations {

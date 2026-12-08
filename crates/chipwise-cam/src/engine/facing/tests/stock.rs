@@ -17,10 +17,7 @@ fn facing_one_way_returns_above_oversize_stock() {
     };
     let stock_top = job.stock.bounds(part.bbox).unwrap().max[2];
     let mut planner = Planner::default();
-    let mut job = planner
-        .plan_preview_with_registry(&part, job, &NextRegistry::default())
-        .unwrap()
-        .job;
+    let mut job = crate::test_jobs::with_candidates(&part, job, &NextRegistry::default(), |_| true);
     for op in &mut job.operations {
         op.enabled = op.kind == "facing";
         if op.enabled {
@@ -82,10 +79,7 @@ fn facing_committed_stock_matches_posted_replay() {
         ..Job::default()
     };
     let mut planner = Planner::default();
-    let mut job = planner
-        .plan_preview_with_registry(&part, job, &NextRegistry::default())
-        .unwrap()
-        .job;
+    let mut job = crate::test_jobs::with_candidates(&part, job, &NextRegistry::default(), |_| true);
     let first = job
         .operations
         .iter()
@@ -203,18 +197,11 @@ fn facing_carries_part_frame_stock_across_setup_without_cuts() {
         })
         .to_vec();
     let mut planner = Planner::default();
-    let mut job = planner
-        .plan_preview_with_registry(
-            &part,
-            Job {
+    let mut job = crate::test_jobs::with_candidates(&part, Job {
                 setups,
                 workholding: Some(Workholding::None),
                 ..Job::default()
-            },
-            &NextRegistry::default(),
-        )
-        .unwrap()
-        .job;
+            }, &NextRegistry::default(), |_| true);
     for op in &mut job.operations {
         op.enabled = op.kind == "facing" && op.setup == "top";
     }

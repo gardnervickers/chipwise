@@ -95,6 +95,27 @@ pub(crate) fn rev(job: &Value) -> u64 {
     job["rev"].as_u64().expect("numeric job revision")
 }
 
+/// The job file of a part the tests upload, `jobs/<part>.chipwise.json`
+/// beside its STEP file. A new part's job is empty: tests that plan
+/// toolpaths on a part author them in its job file.
+pub(crate) fn job_file(name: &str) -> Option<String> {
+    let part = match name.trim_end_matches(".step") {
+        "test-cube" => "cube-mm",
+        part => part,
+    };
+    let cam = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../cam");
+    [
+        "samples",
+        "fixtures",
+        "fixtures/coupons",
+        "fixtures/step-units",
+    ]
+    .iter()
+    .find_map(|dir| {
+        std::fs::read_to_string(cam.join(format!("{dir}/jobs/{part}.chipwise.json"))).ok()
+    })
+}
+
 pub(crate) struct Job {
     pub(crate) id: String,
     pub(crate) route: String,
@@ -122,19 +143,16 @@ impl Job {
         }
     }
 
+    /// A sample part with its job file, `cam/samples/jobs/<name>.chipwise.json`.
     pub(crate) async fn sample(name: &str) -> Self {
         // Wait for the sample slot before reserving a slot in the shared job queue.
         let sample_permit = ACTIVE_SAMPLES.acquire().await.unwrap();
-        let permit = ACTIVE_JOBS.acquire().await.unwrap();
-        let created = json_request(
-            "POST",
-            "/api/jobs",
-            json!({"sample": name}),
-            None,
-            StatusCode::ACCEPTED,
-        )
-        .await;
-        Self::created(created, permit, Some(sample_permit))
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join(format!("../../cam/samples/{name}.step"));
+        let step = std::fs::read(path).unwrap();
+        let mut job = Self::upload_step(&format!("{name}.step"), &step).await;
+        job._sample_permit = Some(sample_permit);
+        job
     }
 
     pub(crate) async fn cube() -> Self {
@@ -145,12 +163,24 @@ impl Job {
         Self::upload_step("test-cube.step", step).await
     }
 
+    /// Upload a STEP file with the job file checked in for that part, if any.
     pub(crate) async fn upload_step(name: &str, step: &[u8]) -> Self {
+        let saved = job_file(name);
+        Self::upload(name, step, saved.as_deref()).await
+    }
+
+    /// Upload a STEP file, with a saved job file to open it with.
+    pub(crate) async fn upload(name: &str, step: &[u8], saved: Option<&str>) -> Self {
         let permit = ACTIVE_JOBS.acquire().await.unwrap();
-        let mut data = format!(
+        let mut data = Vec::new();
+        if let Some(saved) = saved {
+            data.extend(format!(
+                "--step-boundary\r\nContent-Disposition: form-data; name=\"saved\"\r\nContent-Type: application/json\r\n\r\n{saved}\r\n"
+            ).bytes());
+        }
+        data.extend(format!(
             "--step-boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\nContent-Type: application/step\r\n\r\n"
-        )
-        .into_bytes();
+        ).bytes());
         data.extend_from_slice(step);
         data.extend_from_slice(b"\r\n--step-boundary--\r\n");
         let response = request(

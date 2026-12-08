@@ -386,10 +386,7 @@ fn sample_contact_backend_timing() {
         ),
     ] {
         let part = analyse_step(step).unwrap();
-        let mut job = Planner::default()
-            .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
-            .unwrap()
-            .job;
+        let mut job = crate::test_jobs::with_candidates(&part, Job::default(), &NextRegistry::default(), |_| true);
         for operation in &mut job.operations {
             operation.enabled &= matches!(
                 operation.kind.as_str(),

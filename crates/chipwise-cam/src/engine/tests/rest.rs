@@ -709,10 +709,7 @@ fn check_mold_pencil_residue(mut case: Case, post: &chipwise_camcheck::posted::P
     }
 }
 pub(super) fn mold_rest_prefix(part: &crate::Part) -> (Job, String) {
-    let mut job = Planner::default()
-        .plan_preview_with_registry(part, Job::default(), &NextRegistry::default())
-        .unwrap()
-        .job;
+    let mut job = crate::test_jobs::with_candidates(part, Job::default(), &NextRegistry::default(), |_| true);
     for setup in &mut job.setups {
         setup.fixture = Some(crate::SetupFixture::None);
     }

@@ -1,3 +1,5 @@
+#[path = "support/candidates.rs"]
+mod candidates;
 use chipwise_cam::{
     Job, Operation, OperationTargets, Planner, analyse_step, engine::NextRegistry, spec::targets,
 };
@@ -6,68 +8,6 @@ use serde_json::json;
 const CUBE: &[u8] = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
 const BRACKET: &[u8] = include_bytes!("../../../cam/samples/bracket.step");
 
-#[test]
-fn generated_rest_keeps_its_order_and_accepts_picked_targets() {
-    let part = analyse_step(BRACKET).unwrap();
-    let mut planner = Planner::default();
-    let registry = NextRegistry::production();
-    let mut job = Job::default();
-    // Fresh jobs slot this pocket. A saved floor still needs its rest pass.
-    job.operations.push(Operation {
-        id: "top-flat_finish-016296e3242698e0".into(),
-        setup: "top".into(),
-        kind: targets::FLAT_FINISH.into(),
-        ..Operation::default()
-    });
-    let baseline = planner.outline(&part, job, registry).unwrap();
-    let geometry = baseline.plan["setups"][0]["operations"].as_array().unwrap();
-    let at_pocket = |op: &&serde_json::Value| op["target_faces"] == json!([6]);
-    let rest = geometry
-        .iter()
-        .filter(at_pocket)
-        .find(|op| op["generated_rest"] == true)
-        .expect("automatic open pocket preparation");
-    let finish = geometry
-        .iter()
-        .filter(at_pocket)
-        .find(|op| op["kind"] == targets::FLAT_FINISH)
-        .expect("open pocket floor finish");
-    let rest_id = rest["id"].as_str().unwrap();
-    let finish_id = finish["id"].as_str().unwrap();
-    let order = |id: &str| {
-        baseline
-            .job
-            .operations
-            .iter()
-            .find(|op| op.id == id)
-            .unwrap()
-            .order
-            .unwrap()
-    };
-    assert!(order(rest_id) < order(finish_id));
-
-    let mut job = baseline.job.clone();
-    job.operations
-        .iter_mut()
-        .find(|op| op.id == rest_id)
-        .unwrap()
-        .set_targets(OperationTargets {
-            faces: vec![28],
-            ..Default::default()
-        });
-    baseline
-        .validate_target_edit(job.clone(), rest_id, &part)
-        .unwrap();
-    let edited = planner.outline(&part, job, registry).unwrap();
-    let target = edited.plan["setups"][0]["operations"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|op| op["id"] == rest_id)
-        .unwrap();
-    assert_eq!(target["target_faces"], json!([28]));
-}
-
 /// Planning resolves heights for its planners but returns only the pins
 /// it was given: a host saving the planned job never pins a computed level
 /// (#118).
@@ -75,7 +15,8 @@ fn generated_rest_keeps_its_order_and_accepts_picked_targets() {
 fn planning_returns_only_the_pins_it_was_given() {
     let part = analyse_step(BRACKET).unwrap();
     let mut planner = Planner::default();
-    let suggested = planner.plan_preview(&part, Job::default()).unwrap().job;
+    let authored = candidates::with_candidates(&part, Job::default(), |_| true);
+    let suggested = planner.plan_preview(&part, authored).unwrap().job;
     assert!(
         suggested
             .operations
@@ -118,37 +59,36 @@ fn planning_returns_only_the_pins_it_was_given() {
 fn cube_chamfer_edge_and_cutting_edits_survive_replanning() {
     let part = analyse_step(CUBE).unwrap();
     let mut planner = Planner::default();
-    let job: Job = serde_json::from_value(json!({
-        "prefs":{"autoChamfer":true},
-    }))
-    .unwrap();
-    let baseline = planner
-        .plan_preview_with_registry(&part, job, &NextRegistry::default())
+    let outline = planner
+        .outline(&part, Job::default(), &NextRegistry::default())
         .unwrap();
-    let geometries = baseline.plan["setups"][0]["operations"].as_array().unwrap();
-    let deburr = geometries
+    let edges: Vec<String> = candidates::candidates(&outline)
         .iter()
-        .find(|op| op["kind"] == "edge_chamfer" && op["target_key"] == "job-deburr")
-        .expect("the cube offers edge deburring");
-    let id = deburr["id"].as_str().unwrap();
-    let edges: Vec<String> = deburr["regions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|region| region["target_filter"] == "allOuterTopEdges")
-        .flat_map(|region| region["edge_ids"].as_array().unwrap())
+        .filter(|candidate| {
+            candidate["kind"] == "edge_chamfer" && candidate["target_filter"] == "allOuterTopEdges"
+        })
+        .flat_map(|candidate| candidate["edge_ids"].as_array().unwrap().clone())
         .take(2)
         .map(|edge| edge.as_str().unwrap().to_owned())
         .collect();
-    assert_eq!(edges.len(), 2);
-    let mut job = baseline.job;
+    assert_eq!(edges.len(), 2, "the cube offers its top edges");
+    let mut job = Job::default();
+    let id = job
+        .add_operation(
+            "edge_chamfer",
+            "top",
+            OperationTargets {
+                edges: vec![edges[0].clone()],
+                ..Default::default()
+            },
+            None,
+            Default::default(),
+        )
+        .unwrap();
+    let id = id.as_str();
     let op = job.operations.iter_mut().find(|op| op.id == id).unwrap();
     op.overrides.insert("tool".into(), json!("cm6"));
     op.overrides.insert("width_mm".into(), json!(0.35));
-    op.set_targets(OperationTargets {
-        edges: vec![edges[0].clone()],
-        ..Default::default()
-    });
     let selected = planner
         .plan_preview_with_registry(&part, job, NextRegistry::production())
         .unwrap();

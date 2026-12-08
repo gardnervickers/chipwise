@@ -1,0 +1,54 @@
+//! Jobs that cut a part's candidates: the operations its recognized targets
+//! offer. A new part's job is empty; tests author what they plan.
+
+use chipwise_cam::{Job, Operation, Part, Planned, Planner, engine::NextRegistry};
+use serde_json::{Value, json};
+
+/// Every setup's candidates in a plan, each with its setup's ID added.
+#[allow(dead_code)]
+pub fn candidates(planned: &Planned) -> Vec<Value> {
+    planned.plan["setups"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|setup| {
+            setup["candidates"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|candidate| {
+                    let mut candidate = candidate.clone();
+                    candidate["setup"] = setup["id"].clone();
+                    candidate
+                })
+        })
+        .collect()
+}
+
+/// Add an enabled operation to `job` that cuts `candidate`; returns its ID.
+#[allow(dead_code)]
+pub fn author(job: &mut Job, candidate: &Value) -> String {
+    let id = uuid::Uuid::new_v4().to_string();
+    job.operations.push(Operation {
+        id: id.clone(),
+        setup: candidate["setup"].as_str().unwrap().into(),
+        kind: candidate["kind"].as_str().unwrap().into(),
+        geometry: Some(json!({"template": candidate["id"]})),
+        enabled: true,
+        ..Operation::default()
+    });
+    id
+}
+
+/// `job` with an operation for each candidate `keep` accepts, from an
+/// outline of `job` on `part` with the production strategies.
+#[allow(dead_code)]
+pub fn with_candidates(part: &Part, mut job: Job, keep: impl Fn(&Value) -> bool) -> Job {
+    let outline = Planner::default()
+        .outline(part, job.clone(), NextRegistry::production())
+        .unwrap();
+    for candidate in candidates(&outline).iter().filter(|candidate| keep(candidate)) {
+        author(&mut job, candidate);
+    }
+    job
+}
