@@ -2,7 +2,7 @@
 //! only the operations each test names. The expected positions come from the
 //! coupon dimensions in `cam/fixtures/coupons/make_coupons.py`.
 
-use chipwise_cam::{Operation, Planned};
+use chipwise_cam::{Job, Operation, Planned};
 use chipwise_geom::Point3;
 use chipwise_toolpath::{MoveKind, Span};
 use serde_json::{Value, json};
@@ -488,9 +488,29 @@ fn bore_roughing_refuses_a_bore_too_narrow_to_clear() {
 
 /// Whichever of the bore's two operations runs second finds nothing left
 /// to cut. It is skipped with that reason, stays enabled and blocks nothing.
-/// With `flip`, the job goes on to the flipped setup, which still plans.
-fn second_bore_cut_is_skipped(adaptive_first: bool, flip: bool) {
-    let coupon = Coupon::open(BORES);
+/// With `second_side`, the job goes on to the operator's second setup,
+/// which still plans.
+fn second_bore_cut_is_skipped(adaptive_first: bool, second_side: bool) {
+    // Nothing turns the part over on its own: the second side is the
+    // operator's setup (#45).
+    let coupon = if second_side {
+        Coupon::open_with(
+            BORES,
+            Job {
+                setups: ["top", "bottom"]
+                    .map(|side| chipwise_cam::Setup {
+                        id: side.into(),
+                        side: side.into(),
+                        secondary_roughing: side == "bottom",
+                        ..chipwise_cam::Setup::default()
+                    })
+                    .into(),
+                ..Job::default()
+            },
+        )
+    } else {
+        Coupon::open(BORES)
+    };
     let bore = coupon
         .suggested
         .operations
@@ -516,8 +536,8 @@ fn second_bore_cut_is_skipped(adaptive_first: bool, flip: bool) {
         sequence.extend([suggested(&bore), adaptive]);
         (bore.as_str(), PICKED)
     };
-    if flip {
-        // The flip grips the walls the outside profile cuts.
+    if second_side {
+        // The second side grips the walls the outside profile cuts.
         sequence.push(suggested(&coupon.suggestion("top", "outside_profile")));
         sequence.push(suggested(&coupon.suggestion("bottom", "facing")));
     }
@@ -537,21 +557,20 @@ fn second_bore_cut_is_skipped(adaptive_first: bool, flip: bool) {
         .unwrap();
     assert!(op.enabled, "the skipped operation stays in the job");
     let top = program(&planned, "top");
-    assert_eq!(top.len(), if flip { 3 } else { 2 }, "{top:?}");
+    assert_eq!(top.len(), if second_side { 3 } else { 2 }, "{top:?}");
     assert_eq!(top[1], first);
     assert!(
         planned.readiness["blockers"]
             .as_array()
             .unwrap()
             .iter()
-            .all(|blocker| blocker["target"]["op"] != second
-                && blocker["kind"] != "missing_predecessor_stock"),
+            .all(|blocker| blocker["target"]["op"] != second),
         "{}",
         planned.readiness
     );
-    if flip {
-        let flipped = outcome(&planned, &coupon.suggestion("bottom", "facing"));
-        assert_eq!(flipped["status"], "planned", "{flipped}");
+    if second_side {
+        let facing = outcome(&planned, &coupon.suggestion("bottom", "facing"));
+        assert_eq!(facing["status"], "planned", "{facing}");
         assert_eq!(program(&planned, "bottom").len(), 1);
     }
 }
@@ -562,7 +581,7 @@ fn suggested_bore_is_skipped_after_roughing_clears_it() {
 }
 
 #[test]
-fn picked_bore_roughing_is_skipped_after_the_suggested_bore_and_the_flip_still_plans() {
+fn picked_bore_roughing_is_skipped_after_the_suggested_bore_and_the_second_side_still_plans() {
     second_bore_cut_is_skipped(false, true);
 }
 

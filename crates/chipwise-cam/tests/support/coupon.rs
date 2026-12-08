@@ -14,9 +14,15 @@ pub struct Coupon {
 
 impl Coupon {
     pub fn open(step: &[u8]) -> Self {
+        Self::open_with(step, Job::default())
+    }
+
+    /// A coupon with the job suggested from `job`, such as one that names
+    /// the setups the operator sets up.
+    pub fn open_with(step: &[u8], job: Job) -> Self {
         let part = analyse_step(step).unwrap();
         let suggested = Planner::default()
-            .outline(&part, Job::default(), wavefront::registry())
+            .outline(&part, job, wavefront::registry())
             .unwrap()
             .job;
         Self { part, suggested }
