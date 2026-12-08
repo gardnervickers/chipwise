@@ -12,6 +12,90 @@ use chipwise_geom::{SurfaceCurvature, Unit3};
 const BASELINE: &str =
     include_str!("../../../../cam/acceptance/metrics/barrel/coupons.fast.baseline.json");
 
+/// The acceptance baselines of the three barrel coupons. The CAM acceptance
+/// fast tier replays each coupon and its mutations against stock on every
+/// full check and compares the result with these.
+const ACCEPTANCE: [&str; 3] = [
+    include_str!(
+        "../../../../cam/acceptance/metrics/barrel/coupon/barrel-plane/taper-barrel.fast.json"
+    ),
+    include_str!(
+        "../../../../cam/acceptance/metrics/barrel/coupon/barrel-cylinder/taper-barrel.fast.json"
+    ),
+    include_str!(
+        "../../../../cam/acceptance/metrics/barrel/coupon/barrel-sphere/taper-barrel.fast.json"
+    ),
+];
+
+/// Planning each barrel coupon: within the plan budget, at more than twice a
+/// ball mill's stepover for the same crest, and to the recorded steps and
+/// point count. What only a replay against stock shows (the crest left
+/// between passes, gouging, collisions, the mutations) is in the coupon's
+/// acceptance baseline, which must record this test's baseline values.
+#[test]
+fn barrel_coupons_plan_within_budget_at_twice_the_ball_stepover() {
+    let baselines: serde_json::Value = serde_json::from_str(BASELINE).unwrap();
+    assert_eq!(baselines["pitch_mm"].as_f64(), Some(SPACING_MM));
+    assert_eq!(baselines["target_crest_mm"].as_f64(), Some(CUSP_MM));
+    for (surface, acceptance) in [Surface::Plane, Surface::Cylinder, Surface::Sphere]
+        .into_iter()
+        .zip(ACCEPTANCE)
+    {
+        let timer = Instant::now();
+        let (case, stepovers) = build(surface).unwrap();
+        let plan_time_s = timer.elapsed().as_secs_f64();
+        if std::env::var_os("CHIPWISE_ENFORCE_PLAN_BUDGET").is_some_and(|value| value == "1") {
+            assert!(
+                plan_time_s < 1.0,
+                "{} planning: {plan_time_s:.6} s",
+                case.id
+            );
+        }
+        let points: usize = case.operations[0]
+            .path
+            .spans
+            .iter()
+            .map(|span| match span {
+                chipwise_toolpath::Span::Simultaneous { samples, .. } => samples.len(),
+                _ => 0,
+            })
+            .sum();
+        let ratio = stepovers.barrel_mm / stepovers.ball_mm;
+        assert!(ratio >= 2.0, "{}: stepover ratio {ratio:.6}", case.id);
+        let baseline = &baselines["cases"][&case.id];
+        for (field, actual) in [
+            ("barrel_step_mm", stepovers.barrel_mm),
+            ("ball4_step_mm", stepovers.ball_mm),
+        ] {
+            let expected = baseline[field].as_f64().unwrap();
+            assert!(
+                (actual - expected).abs() <= 0.000_002,
+                "{} {field}: {actual:.6}, expected {expected:.6}",
+                case.id
+            );
+        }
+        assert_eq!(points, baseline["point_count"].as_u64().unwrap() as usize);
+
+        let acceptance: serde_json::Value = serde_json::from_str(acceptance).unwrap();
+        assert_eq!(acceptance["case_id"], case.id.as_str());
+        assert_eq!(acceptance["passed"], true);
+        assert_eq!(acceptance["spacing_mm"].as_f64(), Some(SPACING_MM));
+        assert!(acceptance["mutations"].as_array().unwrap().len() >= 2);
+        let metrics = &acceptance["metrics"];
+        let crest = metrics["expectations"]["barrel/inter-pass-crest"]["value"]
+            .as_f64()
+            .unwrap();
+        assert!(
+            (crest - baseline["max_crest_mm"].as_f64().unwrap()).abs() <= SPACING_MM * 0.5,
+            "{}: crest {crest:.6}",
+            case.id
+        );
+        assert_eq!(metrics["gouge_max_mm"], baseline["gouge_mm"]);
+        assert_eq!(metrics["sweep_move_count"], baseline["sweep_move_count"]);
+        assert_eq!(metrics["collisions"], serde_json::json!([]));
+    }
+}
+
 #[test]
 fn barrel_stepovers_match_stock_on_planar_cylindrical_and_spherical_coupons() {
     let baselines: serde_json::Value = serde_json::from_str(BASELINE).unwrap();
