@@ -1778,9 +1778,22 @@ fn native_stock(value: &Value, part: Bounds) -> Result<Stock, String> {
                 }
                 (None, None) => Size::Grow(0.),
             };
+            // A bar given by its diameter, or grown round the part by a
+            // radial allowance so it follows a changed model.
+            let diameter = match (
+                optional_number(value, "diameter")?,
+                optional_number(value, "grow")?,
+            ) {
+                (Some(_), Some(_)) => {
+                    return Err("stock takes a diameter or a radial grow, not both".into());
+                }
+                (Some(diameter), None) => Size::Fixed(diameter),
+                (None, Some(grow)) => Size::Grow(grow),
+                (None, None) => return Err("stock needs a diameter or a radial grow".into()),
+            };
             Stock::Round {
                 axis,
-                diameter: Size::Fixed(number(&value["diameter"], "stock.diameter")?),
+                diameter,
                 length,
             }
         }
