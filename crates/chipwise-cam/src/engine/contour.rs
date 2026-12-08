@@ -13,7 +13,7 @@ use chipwise_camcore::{
     pipeline::{CollisionResponse, MoveFeeds, OpInput, Projection},
 };
 use chipwise_geom::{
-    Point2, Vec3,
+    Point2, Point3, PointIn, Vec3,
     plane2d::{Contour2, TabPlacement, TabShape},
 };
 use chipwise_ops_prismatic::contour::{
@@ -149,7 +149,11 @@ impl NextPlanner for Planner {
             .get(&settings)
             .or_else(|| params::PROFILE_ENTRY.get(input.geometry))
             .unwrap_or(&Value::Null);
-        let profile_start = profile_start(&settings, profile_entry).map_err(invalid)?;
+        let to_chart = frame.frame.inverse();
+        let profile_start = profile_start(&settings, profile_entry, input.part, |point| {
+            to_chart.apply_point(PointIn::new(point)).into_inner()
+        })
+        .map_err(invalid)?;
         let radial_stock = optional_number(
             &params::LEAVE_WALLS,
             params::LEAVE_WALLS
@@ -636,13 +640,25 @@ fn leads(settings: &Value, diameter: Option<f64>, wear: bool) -> Result<(Lead, L
     Ok((lead(leads.lead_in), lead(leads.lead_out), leads.overlap))
 }
 
-pub(super) fn profile_start(settings: &Value, entry: &Value) -> Result<Option<Point2>, String> {
+/// Where a closed pass starts: nothing for automatic, a setup XY point, or a
+/// pick on a part edge (`{"edge": 12, "at": 0.4}`, the edge and how far
+/// along it). A pick is read off the part each time, through `to_chart`
+/// from the part frame to the setup chart, so the start follows the model.
+pub(super) fn profile_start(
+    settings: &Value,
+    entry: &Value,
+    part: &crate::Part,
+    to_chart: impl Fn(Point3) -> Point3,
+) -> Result<Option<Point2>, String> {
     let value = params::START_POINT
         .get(settings)
         .or_else(|| params::PROFILE_ENTRY_START.get(entry))
         .unwrap_or(&Value::Null);
     if value.is_null() || value == "auto" {
         return Ok(None);
+    }
+    if value.is_object() {
+        return picked_start(value, part, to_chart).map(Some);
     }
     let point: [f64; 2] = serde_json::from_value(value.clone())
         .map_err(|_| "Profile start must be auto or a setup XY point")?;
@@ -651,6 +667,54 @@ pub(super) fn profile_start(settings: &Value, entry: &Value) -> Result<Option<Po
         return Err("Profile start must be finite".into());
     }
     Ok(Some(point))
+}
+
+/// The setup XY of a start picked on a part edge: the point `at` of the way
+/// along the edge, from 0 at its first end to 1 at its last.
+fn picked_start(
+    pick: &Value,
+    part: &crate::Part,
+    to_chart: impl Fn(Point3) -> Point3,
+) -> Result<Point2, String> {
+    let edge = match &pick["edge"] {
+        Value::String(id) => id.strip_prefix("edge-").unwrap_or(id).parse().ok(),
+        other => other.as_u64(),
+    }
+    .ok_or("The picked start point names no edge")?;
+    let at = pick["at"]
+        .as_f64()
+        .filter(|at| (0.0..=1.0).contains(at))
+        .ok_or("The picked start point must be between the ends of its edge")?;
+    let points: Vec<Point3> = part.mesh["edges"]
+        .get(edge as usize)
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            format!("The start point's edge {edge} is no longer in the part. Pick it again.")
+        })?
+        .chunks_exact(3)
+        .filter_map(|p| Some(Point3::new(p[0].as_f64()?, p[1].as_f64()?, p[2].as_f64()?)))
+        .map(to_chart)
+        .collect();
+    let length: f64 = points
+        .windows(2)
+        .map(|pair| pair[0].distance(pair[1]))
+        .sum();
+    if points.len() < 2 || !length.is_finite() || length <= 0.0 {
+        return Err(format!(
+            "The start point's edge {edge} has no usable geometry"
+        ));
+    }
+    let mut left = at * length;
+    for pair in points.windows(2) {
+        let step = pair[0].distance(pair[1]);
+        if left <= step {
+            let point = pair[0] + (pair[1] - pair[0]) * if step > 0.0 { left / step } else { 0.0 };
+            return Ok(Point2::new(point.x, point.y));
+        }
+        left -= step;
+    }
+    let last = points[points.len() - 1];
+    Ok(Point2::new(last.x, last.y))
 }
 
 fn tabs(value: &Value) -> Result<Option<Tabs>, String> {

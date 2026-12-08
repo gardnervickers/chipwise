@@ -1160,14 +1160,14 @@ function edgeAtCursor(detail) {
   return ladder.nearestEdge((p) => viewport.project(p), detail.x - r.left, detail.y - r.top, null, 12);
 }
 
-// The point of an edge nearest the cursor, in the setup frame.
+// The point of an edge nearest the cursor and how far along the edge it is.
 function pointOnEdge(points, detail) {
   const r = viewport.canvas.getBoundingClientRect();
   return nearestOnEdge(points, viewport.projectAll(points), detail.x - r.left, detail.y - r.top);
 }
 
 // A value read off the part: an angle from a picked edge (an upright edge
-// gives none), a start point on a picked edge, or a slope from a picked face.
+// gives none), a place along a picked edge, or a slope from a picked face.
 function pickValue({op:opId, key, pick}, detail) {
   let value;
   if (pick === 'edgeAngle') {
@@ -1176,10 +1176,12 @@ function pickValue({op:opId, key, pick}, detail) {
     value = edgeAngle(edge.points);
     if (value == null) { toast('That edge runs straight up the part. Pick one that runs across it.', true); return; }
   } else if (pick === 'startPoint') {
+    // The start is kept as a place along the picked edge, so it follows the
+    // part when the model or the setup changes.
     const edge = edgeAtCursor(detail);
-    const at = edge && pointOnEdge(edge.points, detail);
-    if (!at) return;
-    value = `${at[0].toFixed(3)}, ${at[1].toFixed(3)}`;
+    const place = edge && pointOnEdge(edge.points, detail);
+    if (!place) return;
+    value = {edge:edge.id, at:Math.round(place.at * 1e4) / 1e4};
   } else {
     const hit = viewport.pick(detail.x, detail.y);
     if (!hit) return;

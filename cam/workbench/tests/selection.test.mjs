@@ -151,14 +151,15 @@ test('a face gives its slope from flat, whichever way its normal points', () => 
   assert.equal(faceSlope([0, 0, 0]), null);
 });
 
-test('a start point is the point of the picked edge nearest the cursor', () => {
+test('a start point is the point of the picked edge nearest the cursor, kept as a place along that edge', () => {
   // An L-shaped edge seen from above at 10 pixels per millimetre.
   const points = [[0, 0, -2], [8, 0, -2], [8, 5, -2]];
   const seen = points.map(([x, y]) => ({x:x * 10, y:y * 10, behind:false}));
-  assert.deepEqual(nearestOnEdge(points, seen, 30, 4), [3, 0, -2]);
-  assert.deepEqual(nearestOnEdge(points, seen, 86, 25), [8, 2.5, -2]);
+  // 3 mm along 13 mm of edge, then half-way up its second leg.
+  assert.deepEqual(nearestOnEdge(points, seen, 30, 4), {point:[3, 0, -2], at:3 / 13});
+  assert.deepEqual(nearestOnEdge(points, seen, 86, 25), {point:[8, 2.5, -2], at:10.5 / 13});
   // Past an end, the end itself.
-  assert.deepEqual(nearestOnEdge(points, seen, -20, 0), [0, 0, -2]);
+  assert.deepEqual(nearestOnEdge(points, seen, -20, 0), {point:[0, 0, -2], at:0});
   // A segment behind the camera is not picked.
   assert.equal(nearestOnEdge(points, seen.map((p) => ({...p, behind:true})), 30, 4), null);
 });

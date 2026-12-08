@@ -229,11 +229,16 @@ impl NextPlanner for Planner {
             direction,
             lead_radius_mm: default_lead,
             overlap_mm: leads.overlap,
-            start: super::contour::profile_start(
-                &Value::Object(operation.overrides.clone()),
-                &Value::Null,
-            )
-            .map_err(error)?,
+            start: {
+                let to_chart = frame.inverse();
+                super::contour::profile_start(
+                    &Value::Object(operation.overrides.clone()),
+                    &Value::Null,
+                    input.part,
+                    |point| to_chart.apply_point(PointIn::new(point)).into_inner(),
+                )
+                .map_err(error)?
+            },
             // Roughing leaves the job's floor allowance, and a floor finish
             // with a larger cutter cannot reach it beside the wall.
             floor_skin_mm: (input.job.prefs.finish_allowance.values().1 - floor_clearance).max(0.0),

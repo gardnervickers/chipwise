@@ -89,7 +89,10 @@ export function renderField(field, state, ctx) {
     // Read-only words read as words, not as a greyed-out box.
     control = `<p class="ro" id="${id}">${h(value ?? '')}</p>`;
   } else {
-    const text = value == null ? '' : typeof value === 'object' ? JSON.stringify(value) : String(value);
+    // A place picked along an edge reads as words; typing over it gives a new value.
+    const picked = value && typeof value === 'object' && value.edge != null && value.at != null;
+    const text = value == null ? '' : picked ? `${String(value.edge).replace('edge-', 'Edge ')}, ${Math.round(value.at * 100)}% along`
+      : typeof value === 'object' ? JSON.stringify(value) : String(value);
     control = `<input type="text" id="${id}" data-field="${h(field.key)}" data-kind="${field.type === 'compound' ? 'json' : 'text'}"
       value="${h(text)}" ${editable ? '' : 'disabled'}>`;
     // A start point can be picked on an edge of the part.

@@ -63,10 +63,59 @@ fn bulges_and_explicit_start_are_in_the_setup_chart() {
     });
     let boundary = boundaries(&geometry, &Value::Null, 0.01).unwrap().remove(0);
     let entry = json!({"start_xy_mm":[4.,0.]});
-    let point = profile_start(&Value::Null, &entry).unwrap().unwrap();
+    let point = profile_start(&Value::Null, &entry, &edge_part(), |point| point)
+        .unwrap()
+        .unwrap();
     let boundary = boundary.with_start_near(point, 0.01).unwrap();
     assert_eq!(boundary.contour.segments()[0].from(), point);
     assert!(boundary.contour.to_bulges().iter().any(|v| v[2] != 0.));
+}
+
+/// A part with one L-shaped edge, 8 mm along X then 4 mm along Y.
+fn edge_part() -> Part {
+    Part {
+        chamfer_surface: None,
+        sha256: String::new(),
+        bbox: crate::Bounds {
+            min: [0.; 3],
+            max: [8., 4., 0.],
+        },
+        analysis: json!({}),
+        mesh: json!({"edges":[[0.,0.,0., 8.,0.,0., 8.,4.,0.]]}),
+    }
+}
+
+// A start picked on an edge is read off the part each time, in the setup
+// chart, so it follows the model. An edge the part no longer has is said.
+#[test]
+fn a_start_picked_on_an_edge_follows_the_part() {
+    use chipwise_geom::Point2;
+
+    let start = |pick: Value, part: &Part, shift: f64| {
+        profile_start(&json!({"start_point": pick}), &Value::Null, part, |point| {
+            point + Vec3::new(shift, 0.0, 0.0)
+        })
+    };
+    let part = edge_part();
+    // Half-way along 12 mm of edge is 6 mm along its first, 8 mm leg.
+    let half = start(json!({"edge": 0, "at": 0.5}), &part, 0.0);
+    assert_eq!(half.unwrap(), Some(Point2::new(6.0, 0.0)));
+    // The workbench's edge name, three quarters along, in a shifted setup.
+    let late = start(json!({"edge": "edge-0", "at": 0.75}), &part, 10.0);
+    assert_eq!(late.unwrap(), Some(Point2::new(18.0, 1.0)));
+    // The same pick on a changed part moves with its edge.
+    let mut longer = edge_part();
+    longer.mesh = json!({"edges":[[0.,0.,0., 16.,0.,0., 16.,8.,0.]]});
+    let moved = start(json!({"edge": 0, "at": 0.5}), &longer, 0.0);
+    assert_eq!(moved.unwrap(), Some(Point2::new(12.0, 0.0)));
+    assert_eq!(
+        start(json!({"edge": 3, "at": 0.5}), &part, 0.0).unwrap_err(),
+        "The start point's edge 3 is no longer in the part. Pick it again."
+    );
+    assert_eq!(
+        start(json!({"edge": 0, "at": 1.5}), &part, 0.0).unwrap_err(),
+        "The picked start point must be between the ends of its edge"
+    );
 }
 
 #[test]
