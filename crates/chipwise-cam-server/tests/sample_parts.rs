@@ -219,7 +219,8 @@ async fn default_manifold() {
     }
 
     // The flipped setup starts from the stock the first one left, standing
-    // proud of the jaws by the depth the first profile reached.
+    // proud of the jaws by the depth the first profile reached. The default
+    // grip is 15% of that 41 mm carried stock, 6.15 mm.
     let (setups, text) = check_two_sided_sheet("manifold", &sample).await;
     let flip = &setups[1];
     let holding = |label: &str| {
@@ -230,12 +231,16 @@ async fn default_manifold() {
             .unwrap()
     };
     assert_eq!(holding("Stock on entry"), "104 × 74 × 41 mm");
-    assert!(holding("Vise").contains("Stock stands 34.7 mm proud."));
+    assert!(
+        holding("Vise").contains("Stock stands 34.9 mm proud."),
+        "{}",
+        holding("Vise")
+    );
     assert!(text.contains("Stock on entry 104 x 74 x 41 mm"), "{text}");
-    assert!(text.contains("Check: Z0 is 34.7 mm above the jaw tops."));
+    assert!(text.contains("Check: Z0 is 34.9 mm above the jaw tops."), "{text}");
     let program = &flip.program;
     assert!(program.contains("(PROGRAM Stock = 104.00 x 74.00 x 41.00 mm)"));
-    assert!(program.contains("(PROGRAM Z0 is 34.7 mm above the jaw tops)"));
+    assert!(program.contains("(PROGRAM Z0 is 34.9 mm above the jaw tops)"));
 }
 
 #[tokio::test]
