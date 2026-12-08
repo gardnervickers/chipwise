@@ -183,6 +183,7 @@ impl Fixtures {
             "origin_model":frame.origin_model,
             "stock":frame.stock,
             "incoming_stock":frame.stock,
+            "gripped_stock":frame.stock,
         });
         resolve(&mut setup, self, fixture, part)
     }
@@ -553,8 +554,16 @@ pub(crate) fn held_stock(setup: &Value) -> Result<Bounds, String> {
         .map_err(|error| format!("setup entry stock: {error}"))
 }
 
+/// The stock as the jaws meet it: [held_stock] with the width that stands
+/// within the grip depth of the surface it rests on. A first side that cuts
+/// the outside narrower leaves less between the jaws than above them (#179).
+pub(crate) fn gripped_stock(setup: &Value) -> Result<Bounds, String> {
+    serde_json::from_value(setup["gripped_stock"].clone())
+        .map_err(|error| format!("setup gripped stock: {error}"))
+}
+
 /// Resolve a setup's fixtures into boxes in its work frame. The vise is
-/// placed on [held_stock], so this runs again once that is known.
+/// placed on [gripped_stock], so this runs again once that is known.
 pub(crate) fn resolve(
     setup: &mut Value,
     fixtures: &Fixtures,
@@ -606,7 +615,7 @@ pub(crate) fn resolve(
     boxes.extend(authored_items(setup, items, stock, part, &transform)?);
     if let Some(vise) = vise {
         // The jaws grip and seat on the stock that is there.
-        let stock = held_stock(setup)?;
+        let stock = gripped_stock(setup)?;
         let depth = fixtures
             .effective_grip(fixture, stock.max[2] - stock.min[2])
             .expect("resolved vise");
@@ -687,7 +696,7 @@ pub(crate) fn seat_automatic_vise(
     let Some(deepest) = drills.iter().map(|drill| drill.tip_z).reduce(f64::min) else {
         return Ok(());
     };
-    let stock = held_stock(setup)?;
+    let stock = gripped_stock(setup)?;
     let [xmin, ymin, bottom] = stock.min;
     let [xmax, ymax, _] = stock.max;
     let margin = 2.0 * tolerance;

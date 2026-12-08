@@ -923,12 +923,17 @@ fn plan_with_assemblies(
                 let workholding: Workholding =
                     serde_json::from_value(setup["workholding"]["value"].clone())
                         .map_err(|error| format!("setup workholding: {error}"))?;
-                fixtures::resolve(
-                    setup,
-                    &job.fixtures.for_setup(own_vise),
-                    Some(workholding.into()),
-                    part.bbox,
-                )?;
+                let fixture: Option<SetupFixture> = Some(workholding.into());
+                let held = job.fixtures.for_setup(own_vise);
+                // The jaws close on what stands within their grip of the
+                // seat, which may be narrower than the stock above it.
+                let height = entry.faces.max[2] - entry.faces.min[2];
+                let gripped = held
+                    .effective_grip(fixture, height)
+                    .and_then(|depth| job_stock.gripped(setup, entry.faces, depth))
+                    .unwrap_or(entry.faces);
+                setup["gripped_stock"] = json!(gripped);
+                fixtures::resolve(setup, &held, fixture, part.bbox)?;
             }
         }
         let setup_inputs = cutting_setup(setup);
@@ -2180,6 +2185,7 @@ fn normalize_geometry(
         // Until paths are planned every setup is shown held on the blank.
         document["incoming_stock"] = document["stock"].clone();
         document["incoming_stock_source"] = json!(engine::stock::EntrySource::Blank);
+        document["gripped_stock"] = document["stock"].clone();
         fixtures::resolve(
             document,
             &job.fixtures.for_setup(setup.vise.as_ref()),

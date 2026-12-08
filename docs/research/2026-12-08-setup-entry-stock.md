@@ -197,14 +197,25 @@ follow the carried faces is #176, the fixture owner's call.
 The server's setup snapshot carries the source as `stockSource` beside
 `stockBounds`.
 
-### Limit: the jaws' faces are the overall extents
+### The jaws meet the stock inside their grip (#179)
 
-The jaws' height is right: they stand on the surface the part rests on.
-Their faces across the vise are the carried stock's overall extents. Where
-the first side cut the outside narrower over the height the jaws grip, the
-real jaws close further in than the modelled ones. Taking the jaw faces
-from the stock inside the gripped band fixes it and needs a clipped extents
-query in the kernel: #179.
+The overall extents give the jaws' height: they stand on the surface the
+part rests on. They do not give the jaws' faces. Where a first side cut the
+outside narrower over the height the jaws grip, the stock overhangs the
+jaws, and jaws placed at the overall width would sit outside the real ones.
+
+So the loop also records `setup["gripped_stock"]`: the entry faces with the
+width and length of the stock that stands within the grip depth of the
+seat. `JobStock::gripped(setup, faces, depth)` reads it from the job stock
+with an extents query clipped to that band (`material_extents_in`, in the
+kernel and on `DexelStock`). The depth is the one `fixtures::resolve` will
+use, from the same `effective_grip`. The jaws and the parallels read
+`fixtures::gripped_stock`. The vise base under the stock and the stock
+height keep the overall extents.
+
+The band's extents are read along rays, so a wall left by passes that stop
+in a row shows its cusps: the jaws are placed at the proudest point, which
+is where a real jaw would touch.
 
 ### When the entry stock is unknown
 
@@ -242,9 +253,9 @@ and their panel. This work owns the stock a setup starts from.
    capture removed, the vise resolved again from the faces, `stockSource`
    in the snapshot. Coupon test on the two-setup flip block
    (`a_second_side_is_held_on_the_stock_the_first_side_left`).
-3. Open: jaw faces from the gripped band (#179); authored clamps and
-   keep-outs on a later setup (#176, the #45 thread); tight default heights
-   (#175).
+3. Done: jaw faces from the gripped band (#179).
+4. Open: authored clamps and keep-outs on a later setup (#176, the #45
+   thread); tight default heights (#175).
 
 ## 7. Alternatives considered, and what is deferred
 

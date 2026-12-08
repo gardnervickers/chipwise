@@ -321,6 +321,8 @@ fn a_second_side_is_held_on_the_stock_the_first_side_left() {
         assert!((high - seat - grip).abs() < 1e-9, "{high} {seat} {grip}");
     }
     assert!(z(&bottom["vise_lowest_side_z"]["value"]) > seat + grip);
+    // Facing leaves the sides alone, so the jaws meet the full width.
+    assert_eq!(bottom["gripped_stock"], bottom["incoming_stock"]);
 
     // A setup that plans no paths has nothing cut against its vise. It
     // stays shown on the blank.

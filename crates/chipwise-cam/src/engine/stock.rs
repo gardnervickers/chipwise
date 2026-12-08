@@ -316,6 +316,32 @@ impl JobStock {
         })
     }
 
+    /// The stock as a vise's jaws meet it, in the setup's frame: `faces`
+    /// with the width and length of what stands within `depth` of the
+    /// surface the setup rests on. `None` without committed stock, or when
+    /// none of its rays passes through that band.
+    pub(crate) fn gripped(&self, setup: &Value, faces: Bounds, depth: f64) -> Option<Bounds> {
+        let stock = &self.committed.as_ref()?.dexels;
+        let mut band = faces;
+        band.max[2] = faces.min[2] + depth;
+        let band = crate::plan::stock_bounds(band, setup, true)?;
+        let (min, max) = stock.material_extents_in(band.min, band.max)?;
+        let found = crate::plan::stock_bounds(Bounds { min, max }, setup, false)?;
+        // Material is never outside the faces, and the height is theirs.
+        Some(Bounds {
+            min: [
+                found.min[0].max(faces.min[0]),
+                found.min[1].max(faces.min[1]),
+                faces.min[2],
+            ],
+            max: [
+                found.max[0].min(faces.max[0]),
+                found.max[1].min(faces.max[1]),
+                faces.max[2],
+            ],
+        })
+    }
+
     /// Whether the stock this job planned on is coarser than its tolerance
     /// asks. `None` until an operation has needed the stock.
     pub(crate) fn coarse(&self) -> Option<CoarseStock> {
@@ -656,6 +682,35 @@ mod entry_tests {
             flipped.enclosure.min[2] <= -18.0 && flipped.enclosure.min[2] >= -18.0 - error - 1e-6,
             "{flipped:?}"
         );
+    }
+
+    #[test]
+    fn the_jaws_meet_the_stock_that_stands_in_their_grip() {
+        // The first side milled +X back to 36 over its top half. Held the
+        // same way up, the jaws close on the full-width bottom half.
+        let stock = JobStock::with_test_stock(BLANK, 0.01, first_side_cut());
+        let faces = stock.entry(&top()).unwrap().faces;
+        assert_eq!(stock.gripped(&top(), faces, 6.0), Some(faces));
+
+        // Turned over, the milled half is at the bottom, between the jaws,
+        // and the full width overhangs them.
+        let faces = stock.entry(&turned_over()).unwrap().faces;
+        assert_eq!(faces.max[0], 40.0);
+        let gripped = stock.gripped(&turned_over(), faces, 6.0).unwrap();
+        assert!((gripped.max[0] - 36.0).abs() < 1e-6, "{gripped:?}");
+        assert_eq!(
+            Bounds {
+                max: [faces.max[0], gripped.max[1], gripped.max[2]],
+                ..gripped
+            },
+            faces
+        );
+        // A grip that reaches past the milled half meets the full width.
+        assert_eq!(stock.gripped(&turned_over(), faces, 9.0), Some(faces));
+
+        // Nothing is known of a blank that has not been cut.
+        let uncut = JobStock::new(BLANK, 0.01);
+        assert_eq!(uncut.gripped(&top(), BLANK, 6.0), None);
     }
 
     #[test]
