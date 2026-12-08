@@ -240,7 +240,10 @@ impl NextPlanner for Planner {
                 ));
             }
         };
-        let stroke = |path: Polyline2, start_level: f64, final_level: f64, plunge_entry| Trace {
+        let stroke = |path: Polyline2,
+                      start_level: f64,
+                      final_level: f64,
+                      plunge_entry: Option<f64>| Trace {
             path: TracePath::Continuous(path),
             start_level,
             final_level,
