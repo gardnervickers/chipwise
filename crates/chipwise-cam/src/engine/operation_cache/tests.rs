@@ -320,8 +320,10 @@ impl NextPlanner for WearLead {
 #[test]
 fn a_wear_lead_refusal_reports_whether_a_line_lead_in_would_plan() {
     let mut test = Coupon::new();
-    test.registry
-        .register("facing", WearLead(test.planner.clone()));
+    test.registry.register(
+        crate::engine::spec::targets::FACING,
+        WearLead(test.planner.clone()),
+    );
     let [first, second, third] = test.ids.each_ref().map(String::as_str);
     let mut job = test.job.clone();
     for id in [first, second] {

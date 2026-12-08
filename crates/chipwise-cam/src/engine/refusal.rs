@@ -311,7 +311,7 @@ mod tests {
         let failure = |kind, message: &str, proven| NextPlanError::Pipeline {
             linear_lead_proven: proven,
             source: Box::new(PlanError::new(
-                &OpId("finish".into()),
+                &OpId("op".into()),
                 Stage::Linking,
                 Some(Point3::new(11., 24., 32.)),
                 kind,

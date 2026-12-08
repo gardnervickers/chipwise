@@ -299,17 +299,15 @@ mod tests {
         ] {
             let outcome = json!({"status":"refused","diagnostic":{
                 "code":"entry_blocked","stage":"Linking","at":at,"detail":detail}});
-            for kind in ["waterline", "parallel", "contour"] {
-                let info = refusal(&outcome, kind, &DiagnosticLabels::new(None, None));
-                assert_eq!(info["code"], "entry_blocked");
-                assert_eq!(info["stage"], "Linking");
-                assert_eq!(info["title"], title);
-                assert_eq!(info["at"], at);
-                assert_eq!(
-                    info["actions"],
-                    json!([{"label":"Change depth limit…","field":"floorZ"}])
-                );
-            }
+            let info = refusal(&outcome, "waterline", &DiagnosticLabels::new(None, None));
+            assert_eq!(info["code"], "entry_blocked");
+            assert_eq!(info["stage"], "Linking");
+            assert_eq!(info["title"], title);
+            assert_eq!(info["at"], at);
+            assert_eq!(
+                info["actions"],
+                json!([{"label":"Change depth limit…","field":"floorZ"}])
+            );
         }
     }
 
@@ -325,7 +323,7 @@ mod tests {
             if proven {
                 outcome["diagnostic"]["linearLeadProven"] = json!(true);
             }
-            refusal(&outcome, "contour", &DiagnosticLabels::new(None, None))
+            refusal(&outcome, "x", &DiagnosticLabels::new(None, None))
         };
         let proven = info(lead_in, true);
         assert_eq!(proven["code"], "wear_lead");

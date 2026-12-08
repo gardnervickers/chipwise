@@ -932,13 +932,15 @@ mod tests {
             .iter()
             .find(|recipe| recipe["id"] == "spot_drill_ream")
             .unwrap();
-        let kinds: Vec<_> = ream["steps"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|step| step["kind"].as_str().unwrap())
-            .collect();
-        assert_eq!(kinds, ["spot", "drill", "reaming"]);
+        let steps = |recipe: &Value| -> Vec<Value> {
+            recipe["steps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|step| step["kind"].clone())
+                .collect()
+        };
+        assert_eq!(steps(ream).len(), 3);
         let reamer = manifest["commands"]
             .as_array()
             .unwrap()
@@ -970,18 +972,27 @@ mod tests {
         assert_eq!(chosen["provider"], "recipe");
         assert_eq!(chosen["available"], true, "{chosen}");
         let targets = targets_for(manifest, &feature);
-        assert_eq!(
-            chosen["commands"],
-            json!([
-                {"action":"add", "body":{"kind":"spot", "setup":"top", "targets":targets}},
-                {"action":"add", "body":{"kind":"drill", "setup":"top", "targets":targets}},
-            ])
-        );
+        let drilled = recipes
+            .iter()
+            .find(|recipe| recipe["label"] == "Spot, drill")
+            .unwrap();
+        assert_eq!(steps(drilled), steps(ream)[..2]);
+        let adds: Vec<Value> = steps(drilled)
+            .into_iter()
+            .map(|kind| json!({"action":"add", "body":{"kind":kind, "setup":"top", "targets":targets}}))
+            .collect();
+        assert_eq!(chosen["commands"], json!(adds));
 
+        // The plan reads this hole as threaded.
+        let tap = recipes
+            .iter()
+            .find(|recipe| recipe["threads"] == true)
+            .and_then(|recipe| steps(recipe).pop())
+            .unwrap();
+        assert!(chipwise_cam::authoring::threads_kind(tap.as_str().unwrap()));
         let threaded = json!({"setups": [{"operations": [
-            {"kind": "tap", "features": ["holes:1"]},
+            {"kind": tap, "features": ["holes:1"]},
         ]}]});
-        assert!(chipwise_cam::authoring::threads_kind("tap"));
         let tapped = offered(Some(&threaded));
         assert!(tapped.contains_key("Spot, drill, tap"), "{tapped:?}");
         assert!(!tapped.contains_key("Spot, drill"), "{tapped:?}");

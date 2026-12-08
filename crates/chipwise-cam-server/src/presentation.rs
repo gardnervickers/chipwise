@@ -2390,7 +2390,7 @@ mod tests {
         let mut draft = Draft::new("part.step", "");
         draft.engine.operations.push(Operation {
             id: "floor".into(),
-            kind: "flat_finish".into(),
+            kind: spec::targets::FLAT_FINISH.into(),
             setup: "top".into(),
             enabled: false,
             ..Default::default()
@@ -2449,7 +2449,7 @@ mod tests {
         let draft = Draft::new("part.step", "");
         let op = Operation {
             id: "steep".into(),
-            kind: "waterline_finish".into(),
+            kind: spec::targets::PARALLEL_FINISH.into(),
             enabled: true,
             ..Default::default()
         };

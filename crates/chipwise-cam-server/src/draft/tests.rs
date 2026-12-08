@@ -833,15 +833,20 @@ fn bulk_cutting_edits_apply_by_tool_selection_and_material_or_not_at_all() {
         readouts: json!({"surfaceSpeed": 240.0, "chipLoad": 0.05}),
         ..Operation::default()
     };
-    let mut bore = milled("bore", "holes", "em6");
-    bore.calculated = Some(json!({"tool": "em6", "operation_kind": "bore"}));
-    let mut drill = milled("drill", "holes", "dr6");
-    drill.calculated = Some(json!({"tool": "dr6", "operation_kind": "drill"}));
+    let hole = |id: &str, tool: &str, cycle: &str| {
+        let mut op = milled(id, "holes", tool);
+        op.calculated = Some(json!({"tool": tool, "operation_kind": cycle}));
+        op
+    };
     draft.engine.operations = vec![
-        milled("face", "facing", "em12"),
-        bore,
-        milled("profile", "outside_profile", "em6"),
-        drill,
+        milled("face-1", chipwise_cam::spec::targets::FACING, "em12"),
+        hole("bore-1", "em6", "bore"),
+        milled(
+            "profile-1",
+            chipwise_cam::spec::targets::OUTSIDE_PROFILE,
+            "em6",
+        ),
+        hole("drill-1", "dr6", "drill"),
     ];
     let material = draft.settings["material"].clone();
     assert!(material.is_string());
@@ -864,31 +869,34 @@ fn bulk_cutting_edits_apply_by_tool_selection_and_material_or_not_at_all() {
 
     // By tool: both operations that cut with it, and no other.
     let by_tool = bulk(&mut draft, json!({"tool": "em6"}), "feed", 600.).unwrap();
-    assert_eq!(by_tool["bulkEdit"]["applied"], json!(["bore", "profile"]));
+    assert_eq!(
+        by_tool["bulkEdit"]["applied"],
+        json!(["bore-1", "profile-1"])
+    );
     assert_eq!(by_tool["bulkEdit"]["skipped"], json!([]));
-    assert_eq!(edited(&draft, "bore", "feed"), Some(600.));
-    assert_eq!(edited(&draft, "profile", "feed"), Some(600.));
-    assert_eq!(edited(&draft, "face", "feed"), None);
-    assert_eq!(edited(&draft, "drill", "feed"), None);
+    assert_eq!(edited(&draft, "bore-1", "feed"), Some(600.));
+    assert_eq!(edited(&draft, "profile-1", "feed"), Some(600.));
+    assert_eq!(edited(&draft, "face-1", "feed"), None);
+    assert_eq!(edited(&draft, "drill-1", "feed"), None);
 
     // By selection.
-    let selected = json!({"ops": ["face", "drill"]});
+    let selected = json!({"ops": ["face-1", "drill-1"]});
     bulk(&mut draft, selected.clone(), "rpm", 4500.).unwrap();
-    assert_eq!(edited(&draft, "face", "rpm"), Some(4500.));
-    assert_eq!(edited(&draft, "drill", "rpm"), Some(4500.));
-    assert_eq!(edited(&draft, "bore", "rpm"), None);
+    assert_eq!(edited(&draft, "face-1", "rpm"), Some(4500.));
+    assert_eq!(edited(&draft, "drill-1", "rpm"), Some(4500.));
+    assert_eq!(edited(&draft, "bore-1", "rpm"), None);
 
     // Surface speed scales the planned 6000 rpm at 240 m/min to 320 m/min.
-    bulk(&mut draft, json!({"ops": ["face"]}), "surfaceSpeed", 320.).unwrap();
-    assert_eq!(edited(&draft, "face", "rpm"), Some(8000.));
+    bulk(&mut draft, json!({"ops": ["face-1"]}), "surfaceSpeed", 320.).unwrap();
+    assert_eq!(edited(&draft, "face-1", "rpm"), Some(8000.));
 
     // Chip load scales the planned 1200 mm/min at 0.05 mm to 0.06 mm. A
     // drill feeds per revolution, so it is skipped and named.
     let chip = bulk(&mut draft, selected.clone(), "chipLoad", 0.06).unwrap();
-    assert_eq!(chip["bulkEdit"]["applied"], json!(["face"]));
-    assert_eq!(chip["bulkEdit"]["skipped"][0]["id"], "drill");
-    assert_eq!(edited(&draft, "face", "feed"), Some(1440.));
-    assert_eq!(edited(&draft, "drill", "feed"), None);
+    assert_eq!(chip["bulkEdit"]["applied"], json!(["face-1"]));
+    assert_eq!(chip["bulkEdit"]["skipped"][0]["id"], "drill-1");
+    assert_eq!(edited(&draft, "face-1", "feed"), Some(1440.));
+    assert_eq!(edited(&draft, "drill-1", "feed"), None);
 
     // By material: every operation's speeds and feeds to 90%.
     let scaled = bulk(
@@ -900,9 +908,9 @@ fn bulk_cutting_edits_apply_by_tool_selection_and_material_or_not_at_all() {
     .unwrap();
     assert_eq!(
         scaled["bulkEdit"]["applied"],
-        json!(["face", "bore", "profile", "drill"])
+        json!(["face-1", "bore-1", "profile-1", "drill-1"])
     );
-    for id in ["face", "bore", "profile", "drill"] {
+    for id in ["face-1", "bore-1", "profile-1", "drill-1"] {
         assert_eq!(edited(&draft, id, "rpm"), Some(5400.), "{id}");
         assert_eq!(edited(&draft, id, "feed"), Some(1080.), "{id}");
         assert_eq!(edited(&draft, id, "plunge"), Some(270.), "{id}");
@@ -922,7 +930,7 @@ fn bulk_cutting_edits_apply_by_tool_selection_and_material_or_not_at_all() {
     assert_eq!(serde_json::to_value(&draft).unwrap(), before);
     let unknown = bulk(
         &mut draft,
-        json!({"ops": ["face", "missing"]}),
+        json!({"ops": ["face-1", "missing"]}),
         "rpm",
         5000.,
     );

@@ -204,7 +204,8 @@ fn cycles_feed_from_the_feed_height_and_travel_at_the_retract_height() {
 #[test]
 fn a_drill_tip_through_the_bottom_adds_its_point_and_the_break_through() {
     // A 6 mm, 118 degree drill through a 10 mm plate, 5 mm of stock below.
-    let point = 3.0 / 59_f64.to_radians().tan();
+    // Point length of a 6 mm, 118 degree drill: 3 / tan(59 degrees).
+    let point = 1.802_581_857_082_680_8;
     let tip = |heights: Value, exit_clear: Value| {
         let mut group = json!({"diameter": 6.0, "top_z": 0.0, "bottom_z": -10.0,
             "bottom": "through"});

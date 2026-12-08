@@ -2074,7 +2074,7 @@ mod tests {
         let (finish, release) = std::sync::mpsc::channel();
         let mut registry = NextRegistry::default();
         registry.register(
-            "facing",
+            chipwise_cam::spec::targets::FACING,
             HeldFacing {
                 started: Mutex::new(Some(started)),
                 release: Mutex::new(Some(release)),

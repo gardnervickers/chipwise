@@ -33,7 +33,7 @@ async fn an_option_carries_the_time_it_adds_and_timing_changes_nothing() {
             .await
         }
     };
-    let add = json!([{"action":"add", "body":{"kind":"facing", "setup":setup["id"]}}]);
+    let add = json!([{"action":"add", "body":{"kind":FACING, "setup":setup["id"]}}]);
     let timed = time(add.clone(), StatusCode::OK).await;
     assert_eq!(timed["busy"], false, "{timed}");
     // The stand-in facing cuts one 11 mm line at 120 mm/min: 5.5 s, and
@@ -41,7 +41,7 @@ async fn an_option_carries_the_time_it_adds_and_timing_changes_nothing() {
     let seconds = timed["seconds"].as_f64().expect("the option's time");
     assert!((5.5..60.0).contains(&seconds), "{timed}");
     // An option that does not apply has no time.
-    let unknown = json!([{"action":"add", "body":{"kind":"facing", "setup":"no-such-setup"}}]);
+    let unknown = json!([{"action":"add", "body":{"kind":FACING, "setup":"no-such-setup"}}]);
     assert_eq!(
         time(unknown, StatusCode::OK).await,
         json!({"seconds": null, "busy": false})
