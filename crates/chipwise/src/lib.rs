@@ -22,6 +22,7 @@
 
 pub mod error;
 pub mod job;
+pub mod machines;
 pub mod output;
 pub mod plan;
 pub mod release;

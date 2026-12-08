@@ -12,6 +12,15 @@ use chipwise::{
 const POCKET: &[u8] = include_bytes!("../../../cam/fixtures/coupons/pocket.step");
 
 /// The pocket holds 20 x 14 x 4 mm less its four 3 mm corner fillets.
+/// A job the host set up itself: one setup, top face up, with the
+/// operations its features offer.
+fn top_up() -> Job {
+    let mut job = Job::default();
+    job.plan_every_face = false;
+    job.setups = vec![chipwise::job::Setup::default()];
+    job
+}
+
 const POCKET_MM3: f64 = (20. * 14. - (4. - std::f64::consts::PI) * 9.) * 4.;
 
 #[test]
@@ -43,7 +52,7 @@ fn the_coupon_host_faces_and_roughs_the_pocket_and_posts_what_it_verified() {
 #[test]
 fn a_result_from_another_revision_is_refused() {
     let engine = Engine::new(EngineOptions::default());
-    let mut document = Document::new(Part::from_step(POCKET).unwrap(), Job::default());
+    let mut document = Document::new(Part::from_step(POCKET).unwrap(), top_up());
     let plan = engine.plan(&document, &PlanControl::default()).unwrap();
     let verification = engine
         .verify(&document, &plan, &SimControl::default())

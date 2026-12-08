@@ -4,4 +4,8 @@
 //! planners ask: [crate::Plan::stock_at_entry], [crate::Plan::stock_before]
 //! and [crate::Plan::final_stock].
 
-pub use chipwise_stockview::StockView;
+//!
+//! A host that brings its own stock model gives the engine a
+//! [StockBuilder] in [crate::EngineOptions::stock].
+
+pub use chipwise_stockview::{Built, StockBlank, StockBuilder, StockSnapshot, StockView};

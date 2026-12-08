@@ -158,6 +158,13 @@ pub(crate) struct CommitCache {
     misses: Vec<String>,
 }
 
+impl CommitCache {
+    /// Hold at most `bytes` of snapshots from now on.
+    pub(crate) fn set_max_bytes(&mut self, bytes: u64) {
+        self.max_bytes = bytes;
+    }
+}
+
 impl Default for CommitCache {
     fn default() -> Self {
         Self {

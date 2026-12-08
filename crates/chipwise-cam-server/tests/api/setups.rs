@@ -855,7 +855,7 @@ async fn setups_are_turned_previewed_and_deleted_by_id() {
         .edit(
             "PATCH",
             "/setups/top-2",
-            json!({"z":{"direction":[0, 1, 1]}}),
+            json!({"z":{"direction":[0, 1, 1]},"fixture":"none"}),
             rev(&planned),
         )
         .await;

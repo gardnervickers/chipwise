@@ -1,9 +1,9 @@
 //! A second host of the library, unlike the workbench: one batch run with
 //! no session, no proposals shown to anyone and no web shapes.
 //!
-//! It takes a STEP file, keeps a facing and a roughing toolpath, replays the
-//! posted program against the stock, prints what the replay found and writes
-//! the NC file.
+//! It takes a STEP file, sets it up top face up, keeps a facing and a
+//! roughing toolpath, replays the posted program against the stock, prints
+//! what the replay found and writes the NC file.
 //!
 //! ```text
 //! cargo run -p chipwise --example coupon -- part.step out-dir
@@ -13,7 +13,7 @@ use std::{error::Error, fs, path::Path};
 
 use chipwise::{
     Document, Engine, EngineOptions, Job, Part, PlanControl, PostRequest, ProgramFile, SimControl,
-    Verification,
+    Verification, job::Setup,
 };
 
 /// The toolpaths this host makes.
@@ -27,17 +27,23 @@ pub struct Run {
 
 pub fn run(step: &[u8], name: &str) -> Result<Run, chipwise::Error> {
     let engine = Engine::new(EngineOptions::default());
+    // The host says how the part is held: one setup, top face up. Nothing
+    // is planned for faces it did not ask for.
     let mut job = Job::default();
     job.step.filename = name.to_owned();
+    job.plan_every_face = false;
+    job.setups = vec![Setup::default()];
     let mut document = Document::new(Part::from_step(step)?, job);
-    // The first plan resolves the job: its setups and the operations the
-    // part offers. This host keeps two of them.
+    // The first plan lists the operations the setup's features offer. This
+    // host keeps two of them as its own and turns the offer off.
     let offered = engine.plan(&document, &PlanControl::default())?;
     document.edit(|job| {
         *job = offered.job().clone();
-        for operation in &mut job.operations {
-            operation.enabled &= KINDS.contains(&operation.kind.as_str());
+        for setup in &mut job.setups {
+            setup.suggest = false;
         }
+        job.operations
+            .retain(|operation| KINDS.contains(&operation.kind.as_str()));
     });
     let plan = engine.plan(&document, &PlanControl::default())?;
     let verification = engine.verify(&document, &plan, &SimControl::default())?;
