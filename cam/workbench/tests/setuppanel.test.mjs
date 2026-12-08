@@ -1,0 +1,43 @@
+// The setup panel shows relative stock in the setup's axes and stores it
+// on the model's sides.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { relativeRows, relativeStock, roundStock, stockKind, toModel, toSetup } from '../ui/setuppanel.js';
+
+const I = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+// Flipped over X: setup Y is model -Y, setup Z is model -Z.
+const FLIP = [[1, 0, 0], [0, -1, 0], [0, 0, -1]];
+// Front face up: setup Z is model -Y, setup Y is model +Z.
+const FRONT = [[1, 0, 0], [0, 0, 1], [0, -1, 0]];
+
+test('the default offset reads as centred allowances', () => {
+  assert.deepEqual(relativeRows({mode: 'offset', sides: 2, top: 1, bottom: 1}, I),
+    [{axis: 'X', side: 'c', amt: 2}, {axis: 'Y', side: 'c', amt: 2}, {axis: 'Z', side: 'c', amt: 1}]);
+});
+
+test('a one-sided allowance lands on the model side the setup axis points at', () => {
+  const rows = [{axis: 'X', side: 'c', amt: 2}, {axis: 'Y', side: 'p', amt: 3}, {axis: 'Z', side: 'p', amt: 1}];
+  // Setup +Y and +Z are model -Y and the bottom when flipped.
+  assert.deepEqual(relativeStock(rows, FLIP),
+    {mode: 'offset', perSide: {minX: 2, maxX: 2, minY: 3, maxY: 0}, bottom: 1, top: 0});
+  assert.deepEqual(relativeRows(relativeStock(rows, FLIP), FLIP), rows);
+  // Setup +Z is model -Y with the front face up; setup +Y is the top.
+  assert.deepEqual(relativeStock(rows, FRONT),
+    {mode: 'offset', perSide: {minX: 2, maxX: 2, minY: 1, maxY: 0}, bottom: 0, top: 3});
+});
+
+test('sizes move between setup and model axes', () => {
+  assert.deepEqual(toSetup([120, 80, 25], FRONT), [120, 25, 80]);
+  assert.deepEqual(toModel([120, 25, 80], FRONT), [120, 80, 25]);
+});
+
+test('round stock holds the part section plus the radial allowance', () => {
+  const bounds = {min: [0, 0, 0], max: [30, 40, 10]};
+  const rel = roundStock({axis: 'z', mode: 'rel', radial: 2, ends: 1}, bounds);
+  assert.deepEqual(rel, {mode: 'cylinder', axis: 'z', diameter: 54, ends: 1, radial: 2});
+  assert.deepEqual(stockKind(rel), {kind: 'round', mode: 'rel'});
+  const fixed = roundStock({axis: 'z', mode: 'fixed', diameter: 60, length: 5}, bounds);
+  assert.equal(fixed.height, 10, 'never shorter than the part');
+  assert.deepEqual(stockKind(fixed), {kind: 'round', mode: 'fixed'});
+  assert.deepEqual(stockKind({mode: 'offset'}, {selection: {stock: 1}}), {kind: 'body', mode: ''});
+});
