@@ -92,6 +92,22 @@ fn wall_finish_parameter_errors() {
                 "test-op: Choose climb or conventional for wall finishing.",
             ),
             (
+                json!({"overrides": {"lead_in_radius_mm": -1.}}),
+                "test-op: Lead-in radius must be zero or more.",
+            ),
+            (
+                json!({"overrides": {"lead_in_sweep_deg": 200.}}),
+                "test-op: Lead-in sweep angle must be more than 0° and at most 180°.",
+            ),
+            (
+                json!({"overrides": {"lead_in_radius_mm": 0.}}),
+                "test-op: Wall finishing needs a lead-in and a lead-out arc or line, so the tool reaches depth off the wall.",
+            ),
+            (
+                json!({"overrides": {"lead_out_different": true, "lead_out_radius_mm": 0.}}),
+                "test-op: Wall finishing needs a lead-in and a lead-out arc or line, so the tool reaches depth off the wall.",
+            ),
+            (
                 json!({"calculated": {"spring_passes": "bad"}}),
                 "test-op: Wall finishing supports zero or one spring pass.",
             ),

@@ -1,6 +1,6 @@
 //! Whole-level properties on small synthetic sections.
 
-use chipwise_adaptive::{Input, Kind, Output, P, plan};
+use chipwise_adaptive::{Input, Kind, Output, P, min_helix_room, plan};
 
 const R: f64 = 6.0;
 const W: f64 = 1.5;
@@ -194,6 +194,50 @@ fn bore_spiral_closes_its_last_lap() {
         "left {}",
         out.left_area
     );
+}
+
+/// A round bore whose centre region is just wider than the helix room is
+/// entered by a round orbit; one just narrower has no entry at all.
+#[test]
+fn round_bore_is_entered_only_with_helix_room() {
+    let circle = |radius: f64| -> Vec<P> {
+        (0..180)
+            .map(|k| {
+                let a = k as f64 / 180.0 * std::f64::consts::TAU;
+                [20.0 + radius * a.cos(), 20.0 + radius * a.sin()]
+            })
+            .collect()
+    };
+    let clearance = 0.05 + 2.5 * R / 24.0;
+    let room = min_helix_room(R, clearance);
+    let bore = |centre_radius: f64| {
+        plan(&Input {
+            radius: R,
+            width_of_cut: W,
+            domain: vec![circle(centre_radius)],
+            material: vec![circle(centre_radius + R)],
+            cell: None,
+            min_clearing_width: None,
+            link_clearance: Some(clearance),
+        })
+    };
+    let wide = bore(room + 0.05);
+    let entry = wide.motions.iter().find(|m| m.kind == Kind::Helix);
+    let entry = entry.expect("no helix entry");
+    let reach = entry
+        .points
+        .iter()
+        .map(|p| (p[0] - 20.0).hypot(p[1] - 20.0))
+        .fold(0.0, f64::max);
+    assert!(reach >= 0.25 * R - 0.01, "orbit {reach}");
+    assert!(reach <= room + 0.05 - clearance, "orbit {reach}");
+    let narrow = bore(room - 0.3);
+    assert!(
+        narrow.motions.iter().all(|m| m.kind != Kind::Helix),
+        "{:?}",
+        narrow.motions.iter().map(|m| m.kind).collect::<Vec<_>>()
+    );
+    assert!(narrow.left_area > 0.9 * narrow.target_area);
 }
 
 /// A small pocket in a large part is planned in a window round its stock,

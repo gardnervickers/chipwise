@@ -240,6 +240,16 @@ fn simplify_by(points: &[P], tolerance: impl Fn(usize) -> f64) -> Vec<P> {
         .collect()
 }
 
+/// The smallest radius of a round tool-centre region a tool of `radius`
+/// enters by a round helix, with the caller's `link_clearance` and the
+/// default cell: the smallest orbit inside the wall inset, plus one coarse
+/// cell for the grid the clearance is measured on. A narrower round region
+/// has no entry and is left.
+pub fn min_helix_room(radius: f64, link_clearance: f64) -> f64 {
+    let cg = radius / 128.0 * COARSE as f64;
+    MIN_ORBIT * radius + link_clearance.max(WALL_MARGIN + cg) + cg
+}
+
 pub fn plan(input: &Input) -> Output {
     let r = input.radius;
     let c = input.cell.unwrap_or(r / 128.0);

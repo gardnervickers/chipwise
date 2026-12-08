@@ -100,6 +100,7 @@ fn contour(probe: &Probe<'_>, stock_aware: bool) -> Observation {
         tabs: None,
         ordering: Ordering::ByLoop,
         compensation: Compensation::Computer,
+        overlap: 0.0,
     };
     let links = LinkOptions {
         entry: stock_entry(),
@@ -262,6 +263,8 @@ fn wall(probe: &Probe<'_>) -> Observation {
             spring_pass: false,
             direction: Direction::Climb,
             lead_radius_mm: 0.35,
+            floor_skin_mm: 0.0,
+            overlap_mm: 0.0,
         },
     );
     probe.plan(&pattern, FLAT, pattern.link_options(), |op| {

@@ -57,7 +57,6 @@ pub(super) const FLOOR_PATTERNS: &[SettingChoice] = options!(
     "parallel" => "Parallel", "zigzag" => "Zig-zag",
     "offset" => "Offset, inside out", "offset-outside-in" => "Offset, outside in",
 );
-const PROFILE_LEADS: &[SettingChoice] = options!("line" => "Line", "arc" => "Arc", "arc_with_line" => "Arc with line", "none" => "None");
 // Only implemented processes are offered. Saved floating or manual modes
 // still read, and planning refuses them.
 const TAP_MODES: &[SettingChoice] =
@@ -155,10 +154,6 @@ settings! {
     ROUGHING_FEED = ("roughingFeed", "roughing_feed_mm_min", "Roughing feed", MmPerMin, Positive, None, Standard, family = SettingFamily::Feeds);
     BREAKTHROUGH = ("breakthrough", "breakthrough_mm", "Breakthrough", Mm, NonNegative, None, Standard, family = SettingFamily::Heights);
     COMPENSATION = ("compensation", "compensation", "Compensation", None, Choice(&["computer", "wear"]), Some(Text("computer")), Advanced, choices = options!("computer" => "Computer", "wear" => "Wear"));
-    LEAD_IN_TYPE = ("leadInType", "lead_in_type", "Lead in", None, Choice(&["arc", "arc_with_line", "line", "none"]), Some(Text("line")), Advanced, choices = PROFILE_LEADS, family = SettingFamily::Leads);
-    LEAD_IN_SIZE = ("leadInSize", "lead_in_mm", "Lead-in length or radius", Mm, Positive, None, Advanced, family = SettingFamily::Leads);
-    LEAD_OUT_TYPE = ("leadOutType", "lead_out_type", "Lead out", None, Choice(&["arc", "arc_with_line", "line", "none"]), Some(Text("line")), Advanced, choices = PROFILE_LEADS, family = SettingFamily::Leads);
-    LEAD_OUT_SIZE = ("leadOutSize", "lead_out_mm", "Lead-out length or radius", Mm, Positive, None, Advanced, family = SettingFamily::Leads);
     START_POINT = ("profileStart", "start_point", "Start point (auto or X, Y)", Mm, ValueKind::ProfileStart, None, Advanced, family = SettingFamily::Leads, widget = Some(Widget::ProfileStart));
 
     // Native-only scalar overrides can appear in the workbench's extra fields.
@@ -253,7 +248,30 @@ settings! {
     MODE = ("mode", "", "Mode", None, ValueKind::Text, Some(Text("rigid")), Essential, maps = false, server_validates = false, choices = TAP_MODES, family = SettingFamily::Threads);
 }
 
-const DEFINITIONS: &[&[&Setting]] = &[CATALOG_FIELDS, HOLE_GEOMETRY, HOLDING_TABS, LEGACY];
+const LEAD_OUT_VISIBLE: VisibleWhen = VisibleWhen::Truthy {
+    key: "leadOutDifferent",
+};
+
+// One lead block for every toolpath that enters and leaves along the cut:
+// a horizontal arc, a straight segment on its outer end and a vertical arc.
+// A zero size leaves that part out.
+settings! {
+    pub const LEADS: Leads;
+    LEAD_IN_RADIUS = ("leadInRadius", "lead_in_radius_mm", "Lead-in radius", Mm, NonNegative, None, Advanced);
+    LEAD_IN_SWEEP = ("leadInSweep", "lead_in_sweep_deg", "Lead-in sweep angle", Deg, Positive, Some(Number(90.0)), Advanced);
+    LEAD_IN_LINE = ("leadInLine", "lead_in_line_mm", "Lead-in line length", Mm, NonNegative, Some(Number(0.0)), Advanced);
+    LEAD_IN_PERPENDICULAR = ("leadInPerpendicular", "lead_in_perpendicular", "Perpendicular lead-in line", None, ValueKind::Bool("Choose whether the lead-in line is perpendicular."), Some(Bool(false)), Advanced);
+    LEAD_IN_VERTICAL = ("leadInVertical", "lead_in_vertical_radius_mm", "Vertical lead-in radius", Mm, NonNegative, Some(Number(0.0)), Advanced);
+    LEAD_OUT_DIFFERENT = ("leadOutDifferent", "lead_out_different", "Different lead out", None, ValueKind::Bool("Choose whether the lead out differs from the lead in."), Some(Bool(false)), Advanced);
+    LEAD_OUT_RADIUS = ("leadOutRadius", "lead_out_radius_mm", "Lead-out radius", Mm, NonNegative, None, Advanced, visible_when = Some(LEAD_OUT_VISIBLE));
+    LEAD_OUT_SWEEP = ("leadOutSweep", "lead_out_sweep_deg", "Lead-out sweep angle", Deg, Positive, Some(Number(90.0)), Advanced, visible_when = Some(LEAD_OUT_VISIBLE));
+    LEAD_OUT_LINE = ("leadOutLine", "lead_out_line_mm", "Lead-out line length", Mm, NonNegative, Some(Number(0.0)), Advanced, visible_when = Some(LEAD_OUT_VISIBLE));
+    LEAD_OUT_PERPENDICULAR = ("leadOutPerpendicular", "lead_out_perpendicular", "Perpendicular lead-out line", None, ValueKind::Bool("Choose whether the lead-out line is perpendicular."), Some(Bool(false)), Advanced, visible_when = Some(LEAD_OUT_VISIBLE));
+    LEAD_OUT_VERTICAL = ("leadOutVertical", "lead_out_vertical_radius_mm", "Vertical lead-out radius", Mm, NonNegative, Some(Number(0.0)), Advanced, visible_when = Some(LEAD_OUT_VISIBLE));
+    LEAD_OVERLAP = ("leadOverlap", "lead_overlap_mm", "Finishing overlap", Mm, NonNegative, Some(Number(0.0)), Advanced);
+}
+
+const DEFINITIONS: &[&[&Setting]] = &[CATALOG_FIELDS, HOLE_GEOMETRY, HOLDING_TABS, LEADS, LEGACY];
 
 fn definitions() -> impl Iterator<Item = &'static Setting> {
     DEFINITIONS.iter().flat_map(|family| family.iter().copied())
@@ -356,10 +374,6 @@ settings! {
     SLOTTING_FEED = ("slotting_feed_mm_min", "slotting_feed_mm_min", "Slotting feed", MmPerMin, Positive, None, Hidden, family = SettingFamily::Feeds);
     PROFILE_ENTRY = ("profile_entry", "profile_entry", "Profile entry", None, ValueKind::Text, None, Hidden, compound = true, family = SettingFamily::Leads, widget = Some(Widget::ProfileStart));
     PROFILE_ENTRY_START = ("start_xy_mm", "start_xy_mm", "Profile start coordinates", Mm, ValueKind::ProfileStart, None, Hidden, family = SettingFamily::Leads, widget = Some(Widget::Point));
-    PROFILE_ENTRY_LEAD_IN = ("lead_in", "lead_in", "Profile entry lead in", None, ValueKind::Text, None, Hidden, compound = true, family = SettingFamily::Leads, widget = Some(Widget::Geometry));
-    PROFILE_ENTRY_LEAD_OUT = ("lead_out", "lead_out", "Profile entry lead out", None, ValueKind::Text, None, Hidden, compound = true, family = SettingFamily::Leads, widget = Some(Widget::Geometry));
-    PROFILE_ENTRY_LEAD_KIND = ("kind", "kind", "Profile entry lead type", None, ValueKind::Text, None, Hidden, family = SettingFamily::Leads);
-    PROFILE_ENTRY_LEAD_SIZE = ("size_mm", "size_mm", "Profile entry lead size", Mm, Signed, None, Hidden, family = SettingFamily::Leads);
     TAB_SPACING = ("spacing_mm", "spacing_mm", "Tab spacing", Mm, Positive, None, Hidden, family = SettingFamily::Tabs);
     TAB_WIDTH_MM = ("width_mm", "width_mm", "Tab width", Mm, Positive, None, Hidden, family = SettingFamily::Tabs);
     TAB_HEIGHT_MM = ("height_mm", "height_mm", "Tab height", Mm, Positive, None, Hidden, family = SettingFamily::Tabs);

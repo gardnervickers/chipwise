@@ -182,11 +182,8 @@ function refusalPanel(s, op, color, fields) {
     if (action.patch) buttons.push(button(action.label,'refusal-patch',{value:i,style:i === 0 ? 'primary' : 'small',disabled:s.pending}));
     else if (action.field) buttons.push(button(action.label,'refusal-field',{value:action.field}));
   }
-  const lead = actions.find(({patch}) => patch?.params?.leadInType)?.patch.params;
-  const oldLead = op.params?.leadInType?.value;
-  const leadName = (type) => fields.leadInType?.choices?.find(({value}) => value === type)?.label || type;
-  const change = oldLead && lead && Number.isFinite(lead.leadInSize)
-    ? `Lead in ${leadName(oldLead)} → ${leadName(lead.leadInType)} ${lead.leadInSize.toFixed(2)} mm` : '';
+  const lead = actions.find(({patch}) => patch?.params?.leadInLine)?.patch.params;
+  const change = lead && Number.isFinite(lead.leadInLine) ? `Lead in → Line ${lead.leadInLine.toFixed(2)} mm` : '';
   return `<section class="op-refusal note ${color}">
     <strong>${h(title)}</strong>${detail ? `<p>${h(detail)}</p>` : ''}
     ${xyz ? `<p class="mono">Setup ${xyz.map((v,i) => 'XYZ'[i] + v.toFixed(2)).join(' ')}</p>` : ''}
