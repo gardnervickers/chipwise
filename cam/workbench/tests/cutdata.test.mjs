@@ -19,3 +19,10 @@ test('a drill shows its tip travel beside its full-diameter depth', () => {
     [['Tip travel · full diameter', '12.35 · 10.5 mm']]);
   assert.deepEqual(cutData({drillDepths:{tipTravelMm:12}}), []);
 });
+
+test('a swarf finish shows how far the tool leans and on how many faces it cuts', () => {
+  assert.deepEqual(cutData({swarfMaxTiltDeg:12.345, swarfFlankFaces:2}),
+    [['Tool tilt', 'up to 12.3°'], ['Flank contact', '2 faces']]);
+  assert.deepEqual(cutData({swarfMaxTiltDeg:0, swarfFlankFaces:1}),
+    [['Tool tilt', 'up to 0°'], ['Flank contact', '1 face']]);
+});
