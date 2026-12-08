@@ -402,11 +402,13 @@ pub(crate) fn issue(finding: &Finding) -> Value {
     if let Some(source) = finding.source {
         issue["source"] = json!(source);
     }
+    if let Some(depth) = finding.observed {
+        issue["depth"] = json!(depth);
+    }
     if let Some(bounds) = finding.bounds {
         let size: [f64; 3] = std::array::from_fn(|i| bounds.max[i] - bounds.min[i]);
         issue["bounds"] = json!(bounds);
         issue["regionSize"] = json!(size);
-        issue["depth"] = json!(finding.observed);
         issue["regionFingerprint"] = json!(finding.fingerprint);
     }
     if finding.class == Class::Inconclusive && finding.code == code::GOUGE_WITHIN_MESH {
@@ -653,6 +655,93 @@ mod tests {
             fixture_hits(&lowered, over) > 0,
             "the plunge breaks the clearance"
         );
+    }
+
+    /// From #138: the replay checks the posted motion against the finished
+    /// part with the exact contact sweep, so a gouge does not depend on the
+    /// stock's ray spacing. The Bracket's own program has none; a plunge
+    /// 0.5 mm into its top face is one.
+    #[test]
+    fn the_replay_finds_a_gouge_without_the_stock_grid() {
+        use chipwise_cam::{Planner, analyse_step};
+        use chipwise_sim::motion::JointMove;
+
+        use crate::{draft::Draft, program::LoweredSetup};
+
+        let bracket = include_bytes!("../../../cam/samples/bracket.step");
+        let part = analyse_step(bracket).unwrap();
+        let draft = Draft::new("bracket.step", "");
+        let planned = Planner::default()
+            .plan_preview(&part, draft.prepare(&part).unwrap())
+            .unwrap();
+        let program = &planned.programs[0];
+        let setup = program.setup.as_str();
+        let simulation = Simulations::default()
+            .get(1, setup, &part, &planned)
+            .unwrap();
+        let gouges: Vec<_> = simulation
+            .issues
+            .iter()
+            .filter(|issue| {
+                issue["code"] == "replay.gouge" || issue["code"] == "replay.gouge_unresolved"
+            })
+            .collect();
+        assert!(gouges.is_empty(), "{gouges:#?}");
+
+        let frame = geometry::display_frame(&planned, Some(setup)).unwrap();
+        let lowered = LoweredSetup::build(&part, &planned, program, None).unwrap();
+        let first = &program.toolpaths[0];
+        let ops = vec![first.op.0.clone()];
+        let context = Context {
+            setup: Some(setup),
+            ops: &ops,
+            tolerance: simulation.tolerance,
+            mesh_deflection: 0.,
+            excess: false,
+        };
+        let (min, max) = (part.bbox.min, part.bbox.max);
+        let top = frame.work([(min[0] + max[0]) / 2., (min[1] + max[1]) / 2., max[2]]);
+        let into = [top[0], top[1], top[2] - 0.5];
+        let joints = |[x, y, z]: [f64; 3]| [x, y, z, 0., 0., 0.];
+        let mut plunge = JointMove::new(
+            MoveKind::Linear,
+            joints([into[0], into[1], into[2] + 50.]),
+            joints(into),
+            5.,
+            9.,
+        );
+        plunge.tool = Some(0);
+        plunge.op = Some(0);
+        let motion = MotionProgram {
+            moves: vec![plunge],
+            tools: vec![lowered.assignments[&first.tool.0].number],
+            findings: Vec::new(),
+            total: 9.,
+            timing: Timing::Feed,
+            max_tip_feed_ratio: 1.,
+            winding_turns: 0.,
+            winding_turns_by_axis: BTreeMap::new(),
+        };
+        let findings = clearance_findings(
+            &part,
+            &planned,
+            &lowered,
+            simulation.machine.as_ref(),
+            &motion,
+            &frame,
+            &context,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let gouge = findings
+            .iter()
+            .find(|finding| finding.code == chipwise_finding::code::GOUGE)
+            .unwrap_or_else(|| panic!("the plunge gouges the top face: {findings:#?}"));
+        assert!(
+            gouge.observed.is_some_and(|depth| depth > 0.4),
+            "{gouge:#?}"
+        );
+        assert_eq!(gouge.op.as_deref(), Some(first.op.0.as_str()));
     }
 
     /// From #146: a drill's rapid retract runs up the hole it has just
