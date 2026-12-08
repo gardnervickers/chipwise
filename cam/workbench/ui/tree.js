@@ -1,11 +1,11 @@
-// The left pane: job-level rows (stock, machine), then each setup with its
-// own workholding row and its toolpaths. Setups collapse.
+// The left pane's job list: each setup with its toolpaths, then a row that
+// adds a setup. A setup row opens that setup; setups collapse.
 import { $, clock, h } from '../format.js';
 import { elapsed, rowText } from '../contracts/progress.js';
 import { badgeHtml } from './adder.js';
 
 export class Tree {
-  constructor(pane, {onSelect, onSetup, onReorder, onAdd, onFocus}) {
+  constructor(pane, {onSelect, onSetup, onOpen, onReorder, onAdd, onAddSetup, onFocus}) {
     this.pane = pane;
     this.list = $('#tree', pane);
     this.shut = new Set();
@@ -40,6 +40,7 @@ export class Tree {
       // "Add toolpath" opens the add pane for that setup.
       const add = e.target.closest('[data-addop]');
       if (add) { onAdd?.(add.dataset.addop); return; }
+      if (e.target.closest('[data-addsetup]')) { onAddSetup?.(); return; }
       // The lock works in one setup only, or back in the whole job.
       const lock = e.target.closest('[data-focus]');
       if (lock) { onFocus?.(lock.dataset.focus); return; }
@@ -53,7 +54,7 @@ export class Tree {
         } else this.shut.delete(id);
         setup.setAttribute('aria-expanded', String(!this.shut.has(id)));
         setup.nextElementSibling.classList.toggle('shut', this.shut.has(id));
-        if (!fold) onSelect(`setup:${id}`, 'setup');
+        if (!fold) onOpen?.(id);
         onSetup?.(id);
         return;
       }
@@ -67,22 +68,21 @@ export class Tree {
   }
 
   render(doc, opts) {
-    const {selected, current, done, total, planning = null, focus = null, chips = () => '', experimental = () => false} = opts;
-    // Each setup shows its steps (part, stock, workholding, zero) as a row of
-    // chips above its toolpaths; the machine lives in the top bar.
+    const {selected, current, done, total, planning = null, focus = null, open = null, sub = () => '', canAdd = true, experimental = () => false} = opts;
     let out = '';
     this.orders = new Map(doc.setups.map((s) => [s.id, s.ops.map((op) => op.id)]));
     for (const setup of doc.setups) {
       const shut = this.shut.has(setup.id);
       const mode = focus === setup.id ? ' focus' : focus ? ' away' : '';
       const lock = focus === setup.id ? `Work in the whole job again` : `Work in Setup ${setup.index+1} only`;
-      out += `<button class="setup${selected === setup.entity.id ? ' on' : ''}${mode}" data-setup="${h(setup.id)}" aria-expanded="${!shut}">
-        <span class="sq">S${setup.index+1}</span><span class="label t fade">Setup ${setup.index+1} · ${h(setup.name)}</span>
-        <span class="num fade">${clock(setup.time)}</span>
+      out += `<button class="setup${open === setup.id ? ' on' : ''}${mode}" data-setup="${h(setup.id)}" aria-expanded="${!shut}">
+        <span class="sq">S${setup.index+1}</span><span class="t fade"><b>Setup ${setup.index+1}</b><small>${h(sub(setup.id))}</small></span>
+        <span class="num fade">${setup.time ? clock(setup.time) : ''}</span>
         <span class="lock fade" role="button" data-focus="${h(setup.id)}" title="${lock}" aria-label="${lock}" aria-pressed="${focus === setup.id}">${LOCK}</span>
         <span class="chev fade" title="Fold"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5 8 6l-3.5 3.5"/></svg></span></button>
-        <div class="kids${shut ? ' shut' : ''}"><div><div class="schips">${chips(setup.id)}</div>${setup.ops.map((op) => opRow(op, {selected, current, done, plan:planning?.state.get(op.id), took:elapsed(planning), lab:experimental(op)})).join('')}${addRow(setup, selected === `add:${setup.id}`)}</div></div>`;
+        <div class="kids${shut ? ' shut' : ''}"><div>${setup.ops.map((op) => opRow(op, {selected, current, done, plan:planning?.state.get(op.id), took:elapsed(planning), lab:experimental(op)})).join('')}${addRow(setup, selected === `add:${setup.id}`)}</div></div>`;
     }
+    if (canAdd) out += `<button class="addsetup fade" data-addsetup><span class="plus"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M6 2v8M2 6h8"/></svg></span>Setup</button>`;
     this.list.innerHTML = out;
     $('#total').textContent = total ? clock(total) : '';
     // Follow the playhead only when the current row changes, so a re-render

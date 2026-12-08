@@ -286,7 +286,8 @@ export class Viewport extends EventTarget {
     }
     s.frame = frame;
     this.placeOrigin(s, wcs);
-    if (!this.active) this.activate(id,false);
+    // The setup in view sits again on its new stock (a new size moves its centre).
+    if (!this.active || this.active === id && !this.transition) this.activate(id,false);
     this.layoutMachine();
   }
 

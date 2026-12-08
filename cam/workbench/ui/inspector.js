@@ -175,6 +175,18 @@ export class Inspector {
     this.syncToolStep();
   }
 
+  // A job panel (machine, bodies, a setup): its own HTML, plus any entity
+  // fields it borrows from a setup step, which edit as they do there.
+  showPanel(title, html, fields = []) {
+    this.target = {type:'panel'};
+    this.fields = new Map(fields.map(({key, field}) => [key, field]));
+    this.routes = new Map(fields.map(({key, entity}) => [key, {type:entity.type, id:entity.id, entity}]));
+    this.title(title);
+    this.render(html);
+    this.open();
+    this.syncToolStep();
+  }
+
   open() {
     this.pane.classList.remove('shut','fold');
     $('#rfold').setAttribute('aria-expanded','true');

@@ -23,12 +23,13 @@ import { elapsed, planText, publishedPlan, rowText } from './contracts/progress.
 import { edgeSnaps, nearestSnap, partSnapsNear, setupSnaps, snapOrigin } from './ui/snaps.js';
 import { Scrubber } from './ui/scrubber.js';
 import { selectionHtml, suggestedOption } from './ui/options.js';
-import { STAGES, axisBody, firstUnzeroed, gateStep, routeHtml, routeOf, setupChips, setItemsRenderer, stepCard, zeroBody, zeroOf } from './ui/route.js';
+import { axisBody, firstUnzeroed, gateStep, routeOf, setItemsRenderer, stepCard, zeroBody, zeroOf } from './ui/route.js';
 import { downloads, issuesMenu, postMenu, setSheetUrl } from './ui/menus.js';
 import { Shop } from './ui/shop.js';
 import { ToolDrawer } from './ui/drawer.js';
 import { stateOf, widgetOf } from './ui/fields.js';
 import { compound } from './ui/compound.js';
+import { bodiesHtml, machineHtml, modelAxisOf, panelHtml, relativeRows, relativeStock, roundStock, stockKind, toModel as setupToModel, toSetup } from './ui/setuppanel.js';
 
 const SAMPLES = [['bracket','Bracket'],['manifold','Manifold'],['mold','Mold'],['shaft','Shaft (4th axis)'],['bearing-block','Bearing block (4th axis)']];
 const STORE = 'chipwise.workbench.job';
@@ -55,12 +56,19 @@ const S = {
   stage:null,   // where on the job's route: setup, toolpaths, check or post
   step:null,    // the open step of the Setup stage
   routeSetup:null, // the setup the Setup stage is on
+  panel:null,   // the open job panel: {kind:'machine'} | {kind:'bodies', role} | {kind:'setup', id, tab}
+  orient:new Map(), // setup → how its axes are picked: model, zx, zy or xy
+  armed:null,   // the setup axis the next click on the part sets
+  pendingX:null, // X picked first in X + Y, waiting for Y
+  bodies:null,  // the file's solids and which is part, stock and fixture
 };
 
 const viewport = new Viewport($('#gl'), $('#cube'));
 const tree = new Tree($('#left'), {onSelect:select, onReorder:(setup, order) =>
   enqueue('Reorder toolpaths', (id) => api.reorder(id, {setup, order})),
   onSetup:showSetup,
+  onOpen:(id) => openPanel({kind:'setup', id, tab:S.panel?.kind === 'setup' ? S.panel.tab : 'wcs'}),
+  onAddSetup:() => addSetup(),
   onAdd:openAdder,
   onFocus:(id) => setFocus(S.focus === id ? null : id)});
 const inspector = new Inspector($('#right'), {onEdit:edit, onAction:action, onFeature:(id) => viewport.setHighlight(selectionFaces(), featureById(id)?.faces ?? []),
@@ -129,7 +137,9 @@ async function attach(id) {
   const job = await api.job(id);
   S.unsubscribe?.();
   Object.assign(S, {jobId:id, job:null, sceneKey:null, planKey:null, firstPlan:true, selected:null, current:null, t:0, post:{},
-    gen:null, published:null, anchor:null, focus:null, progress:null, phase:null, ready:0, sel:null, items:null, stage:null, step:null, routeSetup:null});
+    gen:null, published:null, anchor:null, focus:null, progress:null, phase:null, ready:0, sel:null, items:null, stage:null, step:null, routeSetup:null,
+    panel:null, armed:null, pendingX:null, bodies:null});
+  S.orient.clear();
   S.prints.clear();
   S.pending.clear();
   S.chainReview = null;
@@ -143,6 +153,9 @@ async function attach(id) {
   $('#start').hidden = true;
   S.unsubscribe = subscribe(api.events(id), onEvent);
   apply(job);
+  loadBodies();
+  // A new job starts with its machine, then its first setup.
+  if (!job.settings?.machine?.profileId) openPanel({kind:'machine'});
 }
 
 let refreshTimer = 0;
@@ -448,7 +461,8 @@ async function loadGeometry(job) {
       if (error.status !== 409 && error.status !== 425) console.warn('geometry', setup.id, error);
     }
   }));
-  if (S.firstView !== job.jobId) { S.firstView = job.jobId; viewport.home(false); }
+  // An empty job has nothing to frame yet; its first setup does.
+  if (S.firstView !== job.jobId && job.setups.length) { S.firstView = job.jobId; viewport.home(false); }
   viewport.layoutMachine();
   if (S.job?.rev === rev) renderInspector();
 }
@@ -721,13 +735,7 @@ function targetFaces(op) {
 
 function renderTree() {
   if (!S.doc) return;
-  renderRoute();
-  if (S.stage === 'setup') {
-    $('#tree').innerHTML = routeHtml({manifest:S.manifest, doc:S.doc, job:S.job, setupId:S.routeSetup, open:S.step});
-    $('#left').classList.add('routing');
-    return;
-  }
-  $('#left').classList.remove('routing');
+  renderJobHead();
   const done = new Set();
   for (const s of S.timeline.spans) if (s.t1 <= S.t + 1e-6) done.add(s.op);
   // The job line and the outlines of what no toolpath cuts change only with
@@ -742,7 +750,7 @@ function renderTree() {
   }
   tree.render(S.doc, {selected:S.selected, current:S.selected && !S.doc.ops.has(S.selected) ? null : S.current, done, total:S.timeline.total,
     planning:planning(), focus:S.focus, experimental:(op) => opIsExperimental(S.manifest, op),
-    chips:(id) => setupChips({manifest:S.manifest, doc:S.doc, job:S.job, setupId:id})});
+    open:S.panel?.kind === 'setup' ? S.panel.id : null, sub:setupSub, canAdd:Boolean(S.job?.settings?.machine?.profileId)});
 }
 
 // ---------- adding a toolpath ----------
@@ -765,7 +773,7 @@ function leaveAdding() {
 // "Add a toolpath" takes over the settings pane for one setup. With a
 // toolpath to switch, the same picker changes that toolpath's kind.
 function openAdder(setupId, switching = null) {
-  if (S.stage !== 'toolpaths') { S.stage = 'toolpaths'; renderRoute(); }
+  S.stage = 'toolpaths';
   if (S.focus && setupId !== S.focus) setFocus(setupId);
   S.sel?.abort.abort();
   S.sel = null;
@@ -1032,7 +1040,8 @@ function withPending(op) {
 function renderInspector() {
   $('#right').classList.toggle('adding', !!S.adding);
   // The layer switches sit under the pane; the picker uses their room.
-  $('#layers').classList.toggle('under', !!S.adding);
+  $('#layers').classList.toggle('under', !!S.adding || !!S.panel);
+  $('#right').classList.toggle('panel', !!S.panel);
   if (!S.adding) hideKindCard();
   renderPane();
   syncPlanes();
@@ -1040,6 +1049,7 @@ function renderInspector() {
 }
 
 function renderPane() {
+  if (S.panel && S.doc) return renderPanel();
   if (S.stage === 'setup' && S.doc) return renderStep();
   if (S.adding && S.doc) return renderAdder();
   if (S.sel && S.doc && !S.selected) return renderSelection();
@@ -1056,35 +1066,10 @@ function renderPane() {
 
 // ---------- the job's route ----------
 
-// The top bar's route and machine. The machine is picked once for the job.
-function renderRoute() {
-  const nav = $('#route');
-  const unzeroed = S.job && firstUnzeroed(S.job);
-  nav.hidden = !S.job;
-  nav.innerHTML = STAGES.map(([id, label], i) => {
-    // A setup with no zero is an error on Setup, not a lock on the rest.
-    const err = id === 'setup' && unzeroed;
-    return `${i ? '<span class="dots" aria-hidden="true"></span>' : ''}<button data-stage="${id}" aria-current="${S.stage === id ? 'step' : 'false'}"${err ? ` class="err" title="Setup ${S.job.setups.indexOf(unzeroed) + 1} has no zero yet"` : ''}><span class="no">${i + 1}</span>${label}</button>`;
-  }).join('');
-  const field = S.manifest?.entity('machine').fields.find((f) => f.step === 'machine');
-  const pick = $('#machinepick');
-  $('#machine').hidden = !field || !S.job;
-  if (!field || !S.job) return;
-  const value = valueOf(get(S.doc.machine.record, field.read));
-  const html = S.manifest.library(field.library).map((m) => `<option value="${h(m.id)}"${m.id === value ? ' selected' : ''}>${h(m.name)}</option>`).join('');
-  if (pick.dataset.html !== html) { pick.innerHTML = html; pick.dataset.html = html; }
-  pick.value = value ?? '';
-}
-
-$('#machinepick').addEventListener('change', (e) => {
-  const field = S.manifest.entity('machine').fields.find((f) => f.step === 'machine');
-  edit(S.doc.machine, field, e.target.value);
-  e.target.blur();
-});
-
 // Moves along the route. The Setup stage opens the step that still needs
 // something (zero, until it is set) on the setup in view.
 function setStage(stage, {setup, step} = {}) {
+  if (stage === 'setup') { openPanel({kind:'setup', id:setup ?? S.routeSetup ?? viewport.active ?? S.job?.setups[0]?.id, tab:'wcs'}); return; }
   if (stage === 'check') { setStage('toolpaths'); openMenu('issues'); return; }
   if (stage === 'post') { setStage('toolpaths'); openMenu('post'); return; }
   S.stage = stage;
@@ -1218,7 +1203,7 @@ function orient(opId, request, label) {
 
 // Whether a click in the view picks the open setup's zero.
 function zeroPicking() {
-  return Boolean(S.zeroPick) && S.stage === 'setup' && viewport.active === S.zeroPick;
+  return Boolean(S.zeroPick) && (S.stage === 'setup' || S.panel?.kind === 'setup') && viewport.active === S.zeroPick;
 }
 
 // The snaps of the setup being zeroed. Mid-height snaps only when the
@@ -1253,7 +1238,7 @@ function nearPart(setupId, hit) {
 function syncSnaps() {
   const op = heightPicking();
   if (op) { viewport.setSnaps(heightSnaps(op), S.snapHot); return; }
-  if (!zeroPicking()) { viewport.setSnaps([]); return; }
+  if (!zeroPicking()) { viewport.setSnaps([], null, stockBox()); return; }
   const setup = S.job.setups.find((x) => x.id === S.zeroPick);
   const box = S.snapBox ?? 'stock';
   viewport.setSnaps(zeroSnaps(), S.snapHot, box === 'point' ? [] : [{box:box === 'stock' ? setup.stockBounds : setup.partBounds, ref:box}]);
@@ -1343,6 +1328,303 @@ document.addEventListener('click', (e) => {
   }
   else if (d.axisReset) enqueue('Use the suggested rotary axis', (id) => api.commands(id, [{action:'setupSettings', target:d.axisReset, body:{rotaryAxis:null}}]));
 });
+
+// ---------- the job and its setups ----------
+
+// The left pane's head: the file, then the job's machine and its bodies.
+function renderJobHead() {
+  const job = S.job;
+  $('#jobname').textContent = job?.file?.name ?? 'Job';
+  const id = job?.settings?.machine?.profileId;
+  const machine = S.manifest.library('machines').find((m) => m.id === id);
+  const many = (S.bodies?.bodies?.length ?? 0) > 1;
+  const on = (kind) => S.panel?.kind === kind ? ' on' : '';
+  $('#jobhead').innerHTML = `<button class="jh${on('machine')}${machine ? '' : ' need'}" data-jp="machine"><small>Machine</small><b>${h(machine?.name ?? 'Pick a machine')}</b></button>
+    ${many ? `<button class="jh${on('bodies')}" data-jp="bodies"><small>Bodies</small><b>${S.bodies.bodies.length}</b></button>` : ''}`;
+}
+
+// A setup row's second line: its work offset and which way is up.
+function setupSub(id) {
+  const setup = S.job?.setups.find((s) => s.id === id);
+  if (!setup) return '';
+  const z = setup.frame?.rotation?.[2] ?? setup.axes?.z?.direction ?? [0, 0, 1];
+  const k = [0, 1, 2].find((i) => Math.abs(z[i]) > 0.999);
+  const up = k == null ? 'tilted' : `${z[k] > 0 ? '+' : '−'}${'XYZ'[k]} up`;
+  return `${setup.wcs ?? 'G54'} · ${up}`;
+}
+
+$('#jobhead').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-jp]');
+  if (!b) return;
+  const kind = b.dataset.jp;
+  if (S.panel?.kind === kind) closePanel();
+  else openPanel({kind, role:'part'});
+});
+
+async function loadBodies() {
+  const id = S.jobId;
+  try {
+    const bodies = await api.bodies(id);
+    if (S.jobId !== id) return;
+    S.bodies = bodies;
+    renderTree();
+    if (S.panel) renderInspector();
+  } catch { /* a server without bodies */ }
+}
+
+function openPanel(panel) {
+  if (!panel || panel.kind === 'setup' && !S.job?.setups.some((s) => s.id === panel.id)) return;
+  leaveAdding();
+  S.sel?.abort.abort();
+  S.sel = null;
+  S.selected = null;
+  S.panel = panel;
+  disarm();
+  S.zeroPick = null;
+  S.snapHot = null;
+  if (panel.kind === 'setup') showSetup(panel.id);
+  renderTree();
+  renderInspector();
+  syncSnaps();
+}
+
+function closePanel() {
+  S.panel = null;
+  disarm();
+  S.zeroPick = null;
+  S.snapHot = null;
+  $('#lens').hidden = true;
+  syncSnaps();
+  renderTree();
+  renderInspector();
+}
+
+function disarm() {
+  S.armed = null;
+  S.pendingX = null;
+  viewport.setLines();
+  viewport.setHighlight(selectionFaces());
+}
+
+function renderPanel() {
+  const panel = S.panel;
+  if (panel.kind === 'machine') {
+    inspector.showPanel('Machine', `<p class="sp-hint">One machine for the whole job.</p>${machineHtml(S.manifest.library('machines'), S.job?.settings?.machine?.profileId)}`);
+    return;
+  }
+  if (panel.kind === 'bodies') {
+    inspector.showPanel('Bodies', `<p class="sp-hint">Pick a slot, then the body that fills it.</p>${bodiesHtml(S.bodies, panel.role)}`);
+    return;
+  }
+  const setup = S.job.setups.find((s) => s.id === panel.id);
+  if (!setup) { closePanel(); return; }
+  const index = S.job.setups.indexOf(setup);
+  let fields = [], extra = '';
+  if (panel.tab === 'hold') {
+    const card = stepCard({manifest:S.manifest, doc:S.doc, job:S.job, setupId:setup.id, step:'fixture', items:S.items, nav:false});
+    fields = card.fields;
+    extra = card.html;
+  }
+  const html = panelHtml({tab:panel.tab, job:S.job, setup, index, bodies:S.bodies, fixtureBody:S.bodies?.selection?.fixture ?? null, fields:extra,
+    orient:S.orient.get(setup.id) ?? 'zx', armed:S.armed, pendingX:S.pendingX, zeroPick:zeroPicking(), snapBox:S.snapBox ?? 'stock'});
+  inspector.showPanel(`Setup ${index + 1}`, html, fields);
+}
+
+// While the Stock tab is open, the stock's box is drawn round the part.
+function stockBox() {
+  const setup = S.panel?.kind === 'setup' && S.panel.tab === 'stock' && setupOf();
+  return setup?.stockBounds ? [{box:setup.stockBounds, ref:'stock'}] : [];
+}
+
+// A new setup: the first looks down on the part as modelled, the next ones
+// from underneath. It opens on its WCS tab.
+function addSetup() {
+  if (!S.job?.settings?.machine?.profileId) { openPanel({kind:'machine'}); return; }
+  const n = S.job.setups.length;
+  enqueue('Add a setup', async (id) => {
+    const result = await api.addSetup(id, n ? {faceUp:'bottom'} : {});
+    const added = result?.setup?.id ?? result?.setupId;
+    if (result?.job) apply(result.job);
+    if (added) openPanel({kind:'setup', id:added, tab:'wcs'});
+    return result;
+  });
+}
+
+function editSetup(label, body) {
+  const id = S.panel?.id;
+  if (!id) return;
+  return enqueue(label, (job) => api.editSetup(job, id, body));
+}
+
+// The job's stock: every key written, so one kind's values never linger
+// under another's.
+const STOCK_KEYS = ['sides', 'perSide', 'top', 'bottom', 'size', 'min', 'max', 'axis', 'diameter', 'ends', 'height', 'radial'];
+function setStock(label, stock) {
+  const body = Object.fromEntries(STOCK_KEYS.map((k) => [k, null]));
+  enqueue(label, (id) => api.settings(id, {stock:{...body, ...stock}}));
+}
+
+function setupOf(panel = S.panel) { return S.job?.setups.find((s) => s.id === panel?.id); }
+const modelBounds = () => S.job?.file?.modelBounds ?? S.job?.file?.bounds;
+
+// A numeric control in the panel moved to `value`.
+function panelNumber(key, value) {
+  const setup = setupOf();
+  if (!setup || !Number.isFinite(value)) return;
+  const stock = S.job.settings.stock ?? {};
+  const rot = setup.frame?.rotation;
+  const [name, at] = key.split('.');
+  if (name === 'shift') {
+    const offset = [...(setup.origin?.offset ?? [0, 0, 0])];
+    offset[+at] = value;
+    editSetup('Shift the zero', {origin:{...originOf(setup), offset}});
+  } else if (name === 'rel') {
+    const rows = relativeRows(stock, rot);
+    rows[+at].amt = Math.max(0, value);
+    setStock(`Stock ${rows[+at].axis} allowance`, relativeStock(rows, rot));
+  } else if (name === 'size') {
+    const size = toSetup(stock.size ?? setup.stockSize ?? [0, 0, 0], rot);
+    size[+at] = Math.max(1, value);
+    setStock('Stock size', {mode:'box', size:setupToModel(size, rot)});
+  } else if (['radial', 'ends', 'diameter', 'length'].includes(name)) {
+    const mode = stock.radial != null ? 'rel' : 'fixed';
+    const round = {axis:stock.axis ?? 'z', mode, radial:stock.radial ?? 2, ends:stock.ends ?? 1, diameter:stock.diameter, length:stock.height, [name]:Math.max(0, value)};
+    setStock(`Stock ${name}`, roundStock(round, modelBounds()));
+  }
+}
+
+// The origin as the setup has it, to edit one part of it.
+function originOf(setup) {
+  const o = setup.origin ?? {};
+  return Array.isArray(o.custom) ? {custom:o.custom, offset:o.offset} : {x:o.x, y:o.y, z:o.z, ref:o.reference ?? 'stock', offset:o.offset};
+}
+
+function panelAction(act, v, b) {
+  const panel = S.panel;
+  if (act === 'machine') {
+    const first = !S.job.settings?.machine?.profileId;
+    enqueue('Pick the machine', (id) => api.settings(id, {machine:{profileId:v}})).then(() => {
+      if (!first || S.job?.setups.length) return;
+      if ((S.bodies?.bodies?.length ?? 0) > 1) openPanel({kind:'bodies', role:'part'});
+      else addSetup();
+    });
+    return;
+  }
+  if (act === 'role') { S.panel = {...panel, role:v}; renderInspector(); return; }
+  if (act === 'body' || act === 'unbody') {
+    const role = act === 'body' ? panel.role : v;
+    const selection = {...(S.bodies?.selection ?? {})};
+    for (const r of ['part', 'stock', 'fixture']) if (act === 'body' && selection[r] === +v) selection[r] = null;
+    selection[role] = act === 'body' ? +v : null;
+    enqueue(act === 'body' ? `Body ${+v + 1} is the ${role}` : `No ${role} body`, (id) => api.pickBodies(id, selection)).then(loadBodies);
+    return;
+  }
+  const setup = setupOf();
+  if (!setup) return;
+  const rot = setup.frame?.rotation;
+  const stock = S.job.settings.stock ?? {};
+  if (act === 'tab') { S.panel = {...panel, tab:v}; disarm(); S.zeroPick = null; renderInspector(); return; }
+  if (act === 'done') { closePanel(); return; }
+  if (act === 'delete') {
+    const n = S.job.setups.indexOf(setup) + 1;
+    enqueue(`Delete Setup ${n}`, (id) => api.deleteSetup(id, setup.id, {withOps:true})).then(() => closePanel());
+    return;
+  }
+  if (act === 'orient') {
+    S.orient.set(setup.id, v);
+    disarm();
+    if (v === 'model') editSetup('Orientation as modelled', {faceUp:'top'});
+    else { S.armed = AXIS_FIRST[v]; renderInspector(); }
+    return;
+  }
+  if (act === 'arm') { const on = S.armed === v; disarm(); S.armed = on ? null : v; S.zeroPick = null; renderInspector(); return; }
+  if (act === 'flip') { editSetup(`Flip ${v.toUpperCase()}`, {flip:v}); return; }
+  if (act === 'turn') { editSetup('Turn 90° about Z', {turn:1}); return; }
+  if (act === 'reset') { S.orient.set(setup.id, 'model'); disarm(); editSetup('Orientation as modelled', {faceUp:'top'}); return; }
+  if (act === 'zero') {
+    disarm();
+    const same = S.zeroPick === setup.id && (S.snapBox ?? 'stock') === v;
+    S.snapBox = v;
+    S.zeroPick = same ? null : setup.id;
+    S.snapHot = null;
+    renderInspector();
+    return;
+  }
+  if (act === 'wcs') { editSetup(`Work offset ${v}`, {wcs:v}); return; }
+  if (act === 'step') {
+    const input = $(`[data-sp-num="${CSS.escape(b.dataset.key)}"]`, $('#rbody'));
+    panelNumber(b.dataset.key, Math.round((parseFloat(input?.value) + parseFloat(b.dataset.d)) * 100) / 100);
+    return;
+  }
+  if (act === 'skind' || act === 'smode') {
+    const now = stockKind(stock, S.bodies);
+    const kind = act === 'skind' ? v : now.kind, mode = act === 'smode' ? v : now.mode || 'rel';
+    if (kind === now.kind && mode === now.mode) return;
+    if (kind === 'round') setStock('Round stock', roundStock({axis:modelAxisOf('z', rot), mode}, modelBounds()));
+    else if (mode === 'fixed') setStock('Fixed stock size', {mode:'box', size:(setup.stockSize ?? [0, 0, 0]).map((x) => Math.ceil(x))});
+    else setStock('Stock relative to the part', {mode:'offset', sides:2, top:1, bottom:1});
+    return;
+  }
+  if (act === 'raxis') {
+    const mode = stock.radial != null ? 'rel' : 'fixed';
+    setStock(`Round stock along ${v.toUpperCase()}`, roundStock({axis:modelAxisOf(v, rot), mode, radial:stock.radial ?? 2, ends:stock.ends ?? 1, diameter:stock.diameter}, modelBounds()));
+    return;
+  }
+  if (act.startsWith('side.')) {
+    const rows = relativeRows(stock, rot);
+    const i = +act.split('.')[1];
+    rows[i].side = v;
+    setStock(`Stock ${rows[i].axis} ${v === 'c' ? 'both sides' : v === 'p' ? 'plus side' : 'minus side'}`, relativeStock(rows, rot));
+    return;
+  }
+}
+
+const AXIS_FIRST = {zx:'z', zy:'z', xy:'x'};
+const AXIS_NEXT = {zx:{z:'x'}, zy:{z:'y'}, xy:{x:'y'}};
+
+$('#right').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-sp]');
+  if (!b || !S.panel || b.disabled) return;
+  panelAction(b.dataset.sp, b.dataset.v, b);
+});
+$('#right').addEventListener('change', (e) => {
+  const key = e.target.dataset?.spNum;
+  if (key && S.panel) panelNumber(key, parseFloat(e.target.value));
+});
+$('#right').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && e.target.dataset?.spNum) e.target.blur();
+});
+
+// A face or edge clicked while an axis is armed sets that axis. In X + Y
+// the X waits for the Y, since together they make Z.
+function pickSetupAxis(aim) {
+  const edge = aim.feature && S.manifest.feature(aim.feature.kind).address === 'edges' ? String(aim.feature.id) : null;
+  const face = aim.hit?.face != null ? String(aim.hit.face) : null;
+  const pick = edge ? (edge.startsWith('edge-') ? edge : `edge-${edge}`) : face ? (face.startsWith('face-') ? face : `face-${face}`) : null;
+  const setup = setupOf();
+  if (!pick || !setup) return;
+  const mode = S.orient.get(setup.id) ?? 'zx';
+  const axis = S.armed;
+  const next = AXIS_NEXT[mode]?.[axis] ?? null;
+  if (mode === 'xy' && axis === 'x') { S.pendingX = pick; S.armed = 'y'; renderInspector(); return; }
+  const body = mode === 'xy' && axis === 'y' && S.pendingX ? {x:{pick:S.pendingX}, y:{pick}} : {[axis]:{pick}};
+  disarm();
+  S.armed = next;
+  editSetup(`${axis.toUpperCase()} from the part`, body);
+  renderInspector();
+}
+
+// While an axis is armed, the edge near the cursor or else the face under
+// it lights up: what a click would aim the axis along.
+function axisHover(detail) {
+  $('#lens').hidden = true;
+  S.hover = null;
+  const aim = aimAtCursor(detail);
+  const edge = aim.feature && S.manifest.feature(aim.feature.kind).address === 'edges';
+  viewport.setLines(edge ? edgeLines(aim.feature) : []);
+  viewport.setHighlight(selectionFaces(), !edge && aim.hit?.face != null ? [aim.hit.face] : []);
+  viewport.canvas.style.cursor = aim.hit || edge ? 'crosshair' : 'grab';
+}
 
 // ---------- height planes ----------
 
@@ -2211,6 +2493,7 @@ function hover(detail) {
   }
   // Picking a rotary axis: any face or edge will do, so no feature tags.
   if (S.axisPick && S.stage === 'setup' || S.orientPick && S.stage !== 'setup') { $('#lens').hidden = true; S.hover = null; viewport.canvas.style.cursor = 'crosshair'; return; }
+  if (S.armed && S.panel?.kind === 'setup') { axisHover(detail); return; }
   if (zeroPicking()) { zeroHover(detail); return; }
   const open = S.live?.slot && openOp();
   if (open && S.live.op === open.id) {
@@ -2272,6 +2555,7 @@ viewport.addEventListener('click', ({detail}) => {
 });
 
 function click(detail) {
+  if (S.armed && S.panel?.kind === 'setup') { pickSetupAxis(aimAtCursor(detail)); return; }
   if (S.valuePick && S.valuePick.op === openOp()?.id && S.stage !== 'setup') { pickValue(S.valuePick, detail); return; }
   if (S.axisPick && S.stage === 'setup') { pickAxis(S.axisPick, aimAtCursor(detail)); return; }
   if (S.orientPick && S.stage !== 'setup') { pickOrientation(S.orientPick, aimAtCursor(detail)); return; }
@@ -2559,10 +2843,12 @@ window.addEventListener('keydown', (e) => {
   }
   // On an open toolpath, keys 1 to 5 jump to its steps.
   if (S.stage !== 'setup' && /^[1-9]$/.test(e.key) && !e.ctrlKey && !e.metaKey && !e.altKey && inspector.openStepAt(e.key - 1)) return;
+  if (e.key === 'Escape' && S.armed) { disarm(); renderInspector(); return; }
   if (e.key === 'Escape' && S.axisPick) { S.axisPick = null; renderInspector(); return; }
   if (e.key === 'Escape' && S.orientPick) { S.orientPick = null; renderInspector(); return; }
   if (e.key === 'Escape' && S.valuePick) { S.valuePick = null; viewport.setLines(); viewport.setHighlight(selectionFaces()); renderInspector(); return; }
   if (e.key === 'Escape' && S.zeroPick) { S.zeroPick = null; S.snapHot = null; $('#lens').hidden = true; renderInspector(); return; }
+  if (e.key === 'Escape' && S.panel && $('#menu').hidden) { closePanel(); return; }
   if (e.key === 'Escape' && S.stage === 'setup' && S.step && $('#menu').hidden) { S.step = null; renderTree(); renderInspector(); return; }
   if (e.key === 'Escape') {
     if (leaveAdding()) return;
