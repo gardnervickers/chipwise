@@ -72,7 +72,7 @@ pub struct Options {
     pub origin: Option<Origin>,
     pub finish_outer: bool,
     /// Depth of the primary gripping band, for an opposite-side profile.
-    pub flip_grip: Option<f64>,
+    pub second_side_grip: Option<f64>,
     pub setups: Vec<Setup>,
     /// Use rigid taps for the generated thread operations.
     pub tap_threads: bool,
@@ -90,7 +90,7 @@ impl Default for Options {
             stock: None,
             origin: None,
             finish_outer: false,
-            flip_grip: None,
+            second_side_grip: None,
             setups: Vec::new(),
             tap_threads: false,
         }
@@ -2160,11 +2160,11 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
                 lowest = Some(lowest.map_or(a[2], |l: f64| l.min(a[2])));
             }
         }
-        let explicit_flip = options
+        let explicit_second_side = options
             .setups
             .iter()
             .any(|setup| setup.side == opposite && setup.secondary_roughing);
-        if lowest.is_some() || explicit_flip && options.flip_grip.is_some() {
+        if lowest.is_some() || explicit_second_side && options.second_side_grip.is_some() {
             let low = lowest.unwrap_or(face_top);
             // Deep enough to take off the web roughing leaves on the first side, too.
             let frame = frames.get_mut(opposite).expect("every setup has a frame");
@@ -2172,7 +2172,7 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
             let floor = low.min(face_top - options.skin - 0.3);
             second_floor = Some(
                 options
-                    .flip_grip
+                    .second_side_grip
                     .map_or(floor, |grip| floor.min(frame.stock.1[2] - grip - 0.2)),
             );
         }
@@ -2430,7 +2430,7 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
                         outside_profile = solid_ops.pop();
                     }
                     if second.is_some()
-                        && options.flip_grip.is_some()
+                        && options.second_side_grip.is_some()
                         && let Some(profile) = operation_geometry::outer_wall_target(
                             m,
                             triangles.as_deref().expect("qualified mesh"),

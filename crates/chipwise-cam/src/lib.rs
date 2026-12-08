@@ -749,7 +749,7 @@ fn plan_with_assemblies(
         ),
     )?;
     let primary_fixture = job.effective_workholding(job.setups.first());
-    let flip_grip = job
+    let second_side_grip = job
         .fixtures
         .for_setup(job.setups.first().and_then(|setup| setup.vise.as_ref()))
         .effective_grip(
@@ -797,7 +797,7 @@ fn plan_with_assemblies(
         setups: settings::effective_setups(&job),
         origin: job.origin,
         finish_outer,
-        flip_grip,
+        second_side_grip,
         tap_threads: rigid_tap && saved_tapping.unwrap_or(true),
         ..plan::Options::default()
     };

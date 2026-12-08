@@ -594,8 +594,10 @@ pub(crate) fn resolve(
         setup["fixtures"] = json!([]);
         return Ok(());
     }
-    let stock: Bounds =
-        serde_json::from_value(setup["stock"].clone()).map_err(|e| e.to_string())?;
+    // Authored blocks stand on the stock the setup starts from: a toe
+    // clamp's height is from the top that is there, and a through keep-out
+    // spans the material that is left (#176).
+    let stock = held_stock(setup)?;
     let mut boxes = Vec::new();
     let all = AppliesTo::default();
     for (index, fixture) in legacy.iter().enumerate() {
@@ -814,4 +816,55 @@ pub(crate) fn plan_blockers(geometry: &Value) -> Vec<Value> {
         }
     }
     blockers
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A later setup's authored blocks follow the stock it starts from, not
+    /// the blank: a first side that took 2 mm off this side's top puts a
+    /// toe clamp 2 mm lower (#176).
+    #[test]
+    fn authored_blocks_stand_on_the_stock_the_setup_starts_from() {
+        let blank = Bounds {
+            min: [0., 0., -20.],
+            max: [100., 60., 0.],
+        };
+        let carried = Bounds {
+            max: [100., 60., -2.],
+            ..blank
+        };
+        let part = Bounds {
+            min: [10., 10., -18.],
+            max: [90., 50., -5.],
+        };
+        let fixtures: Fixtures = serde_json::from_value(json!({"items":[
+            {"id":"toe","kind":"clamp","center":[0.0,30.0],"size":[40.0,20.0],"height":15.0},
+            {"id":"through","kind":"keepout","center":[50.0,30.0],"size":[10.0,10.0],"depth":"all"},
+        ]}))
+        .unwrap();
+        let resolved = |incoming: Bounds| {
+            let mut setup = json!({"id":"bottom","origin_model":[0.0,0.0,0.0],
+                "rotation":[[1.0,0.0,0.0],[0.0,1.0,0.0],[0.0,0.0,1.0]],
+                "stock":blank, "incoming_stock":incoming, "gripped_stock":incoming});
+            resolve(&mut setup, &fixtures, Some(SetupFixture::Clamp), part).unwrap();
+            let z = |id: &str| {
+                let item = setup["fixtures"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|item| item["id"] == id)
+                    .unwrap()
+                    .clone();
+                [
+                    item["min"][2].as_f64().unwrap(),
+                    item["max"][2].as_f64().unwrap(),
+                ]
+            };
+            (z("toe"), z("through"))
+        };
+        assert_eq!(resolved(blank), ([0., 15.], [-20., 0.]));
+        assert_eq!(resolved(carried), ([-2., 13.], [-20., -2.]));
+    }
 }

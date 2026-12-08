@@ -4,29 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chipwise_geom::array::Point;
 use rayon::prelude::*;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use super::{LEFTOVER, Material, NEVER_CANCELED, RecordedSweep, Simulation, profile_phase};
-
-/// Final-stock scope machined by an automatic flip setup.
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct FlipCleanupScope {
-    pub bottom_z: f64,
-    pub bottom_faces: BTreeSet<usize>,
-    pub profile_floor_z: Option<f64>,
-    pub profile_faces: BTreeSet<usize>,
-}
-
-impl FlipCleanupScope {
-    pub fn contains(&self, point: Point, face: usize) -> bool {
-        point[2] > self.bottom_z + 1e-6
-            || self.bottom_faces.contains(&face)
-            || self
-                .profile_floor_z
-                .is_some_and(|floor| point[2] >= floor && self.profile_faces.contains(&face))
-    }
-}
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DeviationScope<'a> {
