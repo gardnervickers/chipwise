@@ -386,17 +386,25 @@ impl<'a> Checks<'a, '_, '_> {
     /// touch the part: it ends on the first pose of its cut, so it may sit
     /// as deep as that pose does and no deeper than the sweep can resolve.
     pub(super) fn entering<T>(&self, cut_start: ToolPose, entry: impl FnOnce() -> T) -> T {
+        self.joining(&[cut_start], entry)
+    }
+
+    /// As [Self::entering] for moves that join several cut poses: they may
+    /// sit as deep in the part as the deepest of those poses.
+    pub(super) fn joining<T>(&self, cuts: &[ToolPose], moves: impl FnOnce() -> T) -> T {
         let total = self.env.tolerance.total();
-        let depth = self
-            .fixed
-            .pose_report(cut_start.tip, cut_start.axis)
-            .map_or(f64::NAN, |report| {
-                (report.gouge.depth.max(0.0) + ENTRY_GOUGE_MM).min(total)
-            });
-        self.entry_gouge.store(depth.to_bits(), Ordering::Relaxed);
-        let result = entry();
-        self.entry_gouge
-            .store(f64::NAN.to_bits(), Ordering::Relaxed);
+        let depth = cuts
+            .iter()
+            .map(|cut| {
+                self.fixed
+                    .pose_report(cut.tip, cut.axis)
+                    .map_or(f64::NAN, |report| report.gouge.depth.max(0.0))
+            })
+            .fold(0.0, f64::max);
+        let depth = (depth + ENTRY_GOUGE_MM).min(total);
+        let outer = self.entry_gouge.swap(depth.to_bits(), Ordering::Relaxed);
+        let result = moves();
+        self.entry_gouge.store(outer, Ordering::Relaxed);
         result
     }
 
@@ -1367,7 +1375,28 @@ impl<'a> Checks<'a, '_, '_> {
             })
     }
 
+    /// The moves that withdraw the tool from `from` to `to`. Where `from`
+    /// ends a cut they are held out of the part as an entry is, unless
+    /// only the cut's own tolerance lets the tool leave at all.
     pub(super) fn release(
+        &self,
+        from: ToolPose,
+        to: ToolPose,
+        cut_here: bool,
+        kind: MoveKind,
+    ) -> Result<Option<Vec<Motion>>, PlanError> {
+        if !cut_here {
+            return self.release_checked(from, to, cut_here, kind);
+        }
+        self.entry_held.store(false, Ordering::Relaxed);
+        let held = self.joining(&[from], || self.release_checked(from, to, cut_here, kind))?;
+        if held.is_none() && self.entry_held.swap(false, Ordering::Relaxed) {
+            return self.release_checked(from, to, cut_here, kind);
+        }
+        Ok(held)
+    }
+
+    fn release_checked(
         &self,
         from: ToolPose,
         to: ToolPose,

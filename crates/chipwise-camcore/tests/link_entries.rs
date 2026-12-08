@@ -55,6 +55,23 @@ impl Pattern for Row {
     }
 }
 
+/// Rows cut one after another, each its own pass.
+struct Rows(Vec<Row>);
+
+impl Pattern for Rows {
+    fn generate(&self, _: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+        Ok(self
+            .0
+            .iter()
+            .zip(1..)
+            .map(|(row, id)| Pass::Poses {
+                info: PassInfo::cut(id, 0.0),
+                samples: row.0.clone(),
+            })
+            .collect())
+    }
+}
+
 fn tool(shape: CutterShape) -> Assembly {
     let diameter = match shape {
         CutterShape::Flat { diameter } | CutterShape::Drill { diameter, .. } => diameter,
@@ -248,7 +265,6 @@ fn linked_on_part(
         progress: None,
     };
     let resolved = resolve(&job, &env)?;
-    assert_eq!(resolved.passes.len(), 1);
     assert_eq!(resolved.passes[0].samples[0].tip, tilt * START);
     let (spans, report) =
         StandardLinker::new(options, stock).link_with_report(&resolved.passes, &job, &env)?;
@@ -1036,6 +1052,54 @@ fn a_helix_that_would_sit_in_the_part_is_passed_over() {
     ];
     let (side, ..) = helix_on(&ribs);
     assert!(side < 0.0, "the helix still turns over a rib");
+}
+
+#[test]
+fn a_link_that_would_sit_in_the_part_goes_over_it() {
+    // Two rows 1 mm apart, cut there and back with a 0.8 mm cutter, leave
+    // a strip 0.2 mm wide between them that neither row touches. Under
+    // this budget a cut may sit 0.1 mm in the part. A link may not.
+    let coarse = ToleranceBudget::new(0.1, [0.03, 0.03, 0.02, 0.01, 0.01]).unwrap();
+    let tool = tool(CutterShape::Flat { diameter: 0.8 });
+    let across = Vec3::Y;
+    let rows = Rows(vec![
+        Row::new([START, END], Unit3::Z),
+        Row::new([END + across, START + across], Unit3::Z),
+    ]);
+    // The lowest the tool is while a move that is not a cut carries it
+    // over the middle of the strip.
+    let crossing = |ribs: &[Aabb3]| {
+        let mut boxes = vec![bounds([-6.0, -6.0, -2.0], [8.0, 6.0, -0.01])];
+        boxes.extend_from_slice(ribs);
+        let (path, _) = linked_on_part(
+            &tool,
+            None,
+            &[],
+            DQuat::IDENTITY,
+            LinkOptions {
+                cutting_step_max_length: 2.0,
+                ..LinkOptions::default()
+            },
+            None,
+            &rows,
+            boxes_mesh(&boxes, DQuat::IDENTITY),
+            coarse,
+        )
+        .unwrap();
+        fixed_moves(&path)
+            .filter(|movement| movement.kind != MoveKind::Cut)
+            .filter_map(|movement| {
+                let (from, to) = (movement.curve.start(), movement.curve.end());
+                ((from.y - 0.5) * (to.y - 0.5) < 0.0).then(|| from.z.min(to.z))
+            })
+            .fold(f64::INFINITY, f64::min)
+    };
+    // Over a bare floor the tool steps straight across at the rows' height.
+    assert_eq!(crossing(&[]), 0.0);
+    // A rib of the part in the strip stands 0.05 mm above the cutter's
+    // end, so the same step would sit that deep in it.
+    let rib = bounds([5.7, 0.45, -0.02], [6.3, 0.55, 0.05]);
+    assert!(crossing(&[rib]) >= 0.05, "the link still crosses the rib");
 }
 
 #[test]
