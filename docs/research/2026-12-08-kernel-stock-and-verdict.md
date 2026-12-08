@@ -133,7 +133,9 @@ impl Deref for Simulation { type Target = SweptStock; }
 
 - The swept-stock methods of section 1 move to `impl SweptStock`.
   `Simulation` dereferences to it, so every caller of `sim.contains(..)`
-  compiles unchanged.
+  compiles unchanged. `StockTransfer::new` takes either type (`impl
+  AsRef<SweptStock>`), because two callers let its parameter infer the
+  type of a variable that holds a `Simulation`.
 - `PlanningStock` holds a `SweptStock` (C2). `StockTransfer` borrows one.
 - `simulate_input` becomes `sweep(..) -> (SweptStock, Vec<Collision>)`
   followed by `Simulation::judge(stock, collisions, part, settings,

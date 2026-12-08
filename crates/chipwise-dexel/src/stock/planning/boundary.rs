@@ -5,13 +5,13 @@ use std::ops::{Range, RangeInclusive};
 use rayon::prelude::*;
 
 use super::{
-    AIR, Grid, MAX_VOXELS, NEVER_CANCELED, Ray, STOCK, Simulation, StockMesh, UNCUT, axes,
+    AIR, Grid, MAX_VOXELS, NEVER_CANCELED, Ray, STOCK, StockMesh, SweptStock, UNCUT, axes,
     mesh as contour,
 };
 
 const MAX_TRIANGLES: usize = 2_000_000;
 
-pub(super) fn mesh(sim: &Simulation, box_blank: bool) -> Result<StockMesh, String> {
+pub(super) fn mesh(sim: &SweptStock, box_blank: bool) -> Result<StockMesh, String> {
     if let Some(rectangle) = retained_box(sim) {
         return Ok(contour_box(sim.grid, rectangle));
     }
@@ -41,7 +41,7 @@ fn fits_lattice_budget(dims: [usize; 3]) -> bool {
 
 // Match the outer midpoint arithmetic used by marching tetrahedra. The
 // f32 export can move a boundary outside the original sampling grid.
-pub(super) fn boundary_within_grid(sim: &Simulation, box_blank: bool) -> bool {
+pub(super) fn boundary_within_grid(sim: &SweptStock, box_blank: bool) -> bool {
     let grid = sim.grid;
     let within = |axis: usize, low: f64, high: f64| {
         f64::from(low as f32) >= grid.min[axis] && f64::from(high as f32) <= grid.max[axis]
@@ -90,7 +90,7 @@ pub(super) fn boundary_within_grid(sim: &Simulation, box_blank: bool) -> bool {
 }
 
 fn sampled_contour(
-    sim: &Simulation,
+    sim: &SweptStock,
     grid: Grid,
     retained: Option<&[Vec<usize>; 3]>,
 ) -> Result<StockMesh, String> {
@@ -115,7 +115,7 @@ fn sampled_contour(
 const VOTES_PER_WORD: usize = u64::BITS as usize / 2;
 
 fn sampled_classes(
-    sim: &Simulation,
+    sim: &SweptStock,
     dims: [usize; 3],
     retained: Option<&[Vec<usize>; 3]>,
 ) -> Vec<u8> {
@@ -200,7 +200,7 @@ fn fill_votes(ray: &Ray, centres: &[f64], words: &mut [u64]) {
 /// anywhere on that slab. Retain every potentially changed slice, and the
 /// two endpoints of each run of unchanged slices. The longitudinal interval
 /// bounds are inclusive here so a tie between adjacent archives is harmless.
-fn retained_samples(sim: &Simulation) -> [Vec<usize>; 3] {
+fn retained_samples(sim: &SweptStock) -> [Vec<usize>; 3] {
     let grid = sim.grid;
     let centres: [Vec<_>; 3] = std::array::from_fn(|axis| {
         (0..grid.dims[axis])
@@ -244,7 +244,7 @@ fn retained_samples(sim: &Simulation) -> [Vec<usize>; 3] {
     })
 }
 
-fn compressed_contour(sim: &Simulation, retained: &[Vec<usize>; 3]) -> Result<StockMesh, String> {
+fn compressed_contour(sim: &SweptStock, retained: &[Vec<usize>; 3]) -> Result<StockMesh, String> {
     let dims = std::array::from_fn(|axis| retained[axis].len());
     let compact = Grid {
         min: [0.0; 3],
@@ -287,7 +287,7 @@ fn compressed_contour(sim: &Simulation, retained: &[Vec<usize>; 3]) -> Result<St
 /// them. Every corner of a coarse cell that holds native stock, or the half
 /// native cell around it, is then stock, so the mesh encloses the native
 /// contour. Coarsen further if the triangle budget is exceeded.
-fn coarse_bound(sim: &Simulation) -> Result<StockMesh, String> {
+fn coarse_bound(sim: &SweptStock) -> Result<StockMesh, String> {
     for coarse in coarse_grids(sim.grid) {
         let classes = coarse_classes(sim, coarse);
         if let Some(mesh) =
@@ -319,7 +319,7 @@ fn coarse_grids(native: Grid) -> impl Iterator<Item = Grid> {
     })
 }
 
-fn coarse_classes(sim: &Simulation, coarse: Grid) -> Vec<u8> {
+fn coarse_classes(sim: &SweptStock, coarse: Grid) -> Vec<u8> {
     let native = sim.grid;
     let reach: [f64; 3] = std::array::from_fn(|i| coarse.pitch[i] + native.pitch[i]);
     let strides = coarse.dims.map(|n| n.div_ceil(64));
@@ -418,12 +418,12 @@ fn set_span(bits: &mut [u64], first: usize, last: usize) {
 
 /// If all three ray grids agree on one cuboid of uncut sample centres, the
 /// majority classifier is exactly that cuboid. Check the rays directly.
-fn retained_box(sim: &Simulation) -> Option<[Range<usize>; 3]> {
+fn retained_box(sim: &SweptStock) -> Option<[Range<usize>; 3]> {
     let x = box_along(sim, 0)?;
     (box_along(sim, 1)? == x && box_along(sim, 2)? == x).then_some(x)
 }
 
-fn box_along(sim: &Simulation, axis: usize) -> Option<[Range<usize>; 3]> {
+fn box_along(sim: &SweptStock, axis: usize) -> Option<[Range<usize>; 3]> {
     let grid = sim.grid;
     let (u, v) = axes(axis);
     let centres: Vec<_> = (0..grid.dims[axis])

@@ -14,7 +14,7 @@ impl Remaining {
 
     // Preserve the dense replay's floating-point sum and traversal order on
     // demand. Clearance only needs the exact zero test.
-    pub(super) fn volume(&self, stock: &Simulation) -> f64 {
+    pub(super) fn volume(&self, stock: &SweptStock) -> f64 {
         *self.volume.get_or_init(|| {
             let mut total = 0.0;
             for (axis, rays) in stock.rays.iter().enumerate() {
