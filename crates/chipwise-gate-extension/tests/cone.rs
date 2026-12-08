@@ -598,7 +598,7 @@ fn verify_ring_on(
     };
     match stock {
         Some(stock) => GateRun::verify_with_stock(&run, stock),
-        None => GateRun::verify(&run),
+        None => GateRun::verify_twice(&run),
     }
 }
 

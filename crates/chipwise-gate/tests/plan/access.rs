@@ -376,6 +376,21 @@ fn replay(
     dialect: &str,
     assembly: Option<&Assembly>,
 ) -> GateRun {
+    replay_dialects(case, axis, machine, &[dialect], assembly, false)
+        .pop()
+        .unwrap()
+}
+
+/// One plan on a machine, posted and replayed for each dialect. With `twice`
+/// the first dialect's run is repeated and must post the same bytes.
+fn replay_dialects(
+    case: &Case,
+    axis: &dyn AxisPolicy,
+    machine: &str,
+    dialects: &[&str],
+    assembly: Option<&Assembly>,
+    twice: bool,
+) -> Vec<GateRun> {
     let chart =
         PlaneChart::new(Rigid::from_rotation_translation(DQuat::IDENTITY, Vec3::ZERO).unwrap());
     let trace = TraceCurve::new(
@@ -386,12 +401,12 @@ fn replay(
     op.projection = Projection::ToolAxis;
     op.allowance = 0.0;
     op.depth = -0.2;
-    GateRun::run(&Slice {
+    let slice = Slice {
         preparation: &[],
         case,
         operation: &op,
         machine,
-        dialect,
+        dialect: dialects[0],
         setup: Setup::default(),
         assembly,
         target_faces: &["floor".into()],
@@ -404,7 +419,13 @@ fn replay(
             stock_margin: 0.05,
             ..stock_entry()
         },
-    })
+    };
+    let mut runs = GateRun::run_dialects(&slice, dialects);
+    if twice {
+        let first = runs.remove(0).repeat(&slice);
+        runs.insert(0, first);
+    }
+    runs
 }
 
 #[test]
@@ -444,8 +465,17 @@ fn accessible_lead_lean_clearance_survives_posted_replay() {
         let check_axis = |axis: Unit3| {
             assert!(Admissible::project_for_machine(&model, &mount, axis).error_rad < 1e-10);
         };
-        for dialect in dialects {
-            let run = replay(&cavity, &accessible, machine, dialect, None);
+        // The first machine's plan is also posted a second time.
+        let runs = replay_dialects(
+            &cavity,
+            &accessible,
+            machine,
+            &dialects,
+            None,
+            machine == machines[0],
+        );
+        assert_eq!(runs.len(), dialects.len());
+        for (dialect, run) in dialects.into_iter().zip(runs) {
             assert!(
                 run.failure.is_none(),
                 "{machine}/{dialect}: {:?}",

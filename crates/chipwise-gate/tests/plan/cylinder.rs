@@ -43,7 +43,7 @@ fn cylinder_trace_crosses_the_seam() {
     let trace = TraceCurve::shortest_wrap(Polyline2::new(points).unwrap(), -GROOVE_DEPTH + 0.03);
     let mut op = operation(&case, "seam-trace", &chart, &trace, &ChartNormal);
     op.allowance = 0.0;
-    let report = GateRun::verify(&Slice {
+    let report = GateRun::verify_twice(&Slice {
         preparation: &[],
         case: &case,
         operation: &op,

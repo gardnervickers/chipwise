@@ -67,7 +67,13 @@ fn sphere_contours_on_all_three_five_axis_profiles() {
         ("xyzbc-head-table", "linuxcnc-tcp"),
         ("xyzbc-head-head", "iso-tcp"),
     ] {
-        let report = GateRun::verify(&Slice {
+        // The first profile also posts the same bytes twice.
+        let verify: fn(&Slice<'_>) -> Result<GateRun, String> = if machine == "xyzac-table-table" {
+            GateRun::verify_twice
+        } else {
+            GateRun::verify
+        };
+        let report = verify(&Slice {
             preparation: &[],
             case: &case,
             operation: &op,

@@ -64,7 +64,7 @@ fn verify(
     let region = Region2::rectangle(Point2::new(-2.0, -1.6), Point2::new(2.0, 1.6)).unwrap();
     let mut operation = operation(&case, "plane-lines", &chart, pattern, policy);
     operation.region = Some(&region);
-    GateRun::verify(&Slice {
+    GateRun::verify_twice(&Slice {
         preparation: &[],
         case: &case,
         operation: &operation,

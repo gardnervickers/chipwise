@@ -54,7 +54,7 @@ fn scallop_lead_lean_on_an_oblique_chart() {
     let selection = selected(case.face_sets[FACE].iter().copied(), None);
     let op = operation(&case, "scallop-lead-lean", &chart, &pattern, &policy, -0.1);
     let op = op.with_selection(&selection);
-    let path = verified(run(
+    let path = verified(run_once(
         &case,
         &op.as_input(),
         "xyzbc-head-head",
