@@ -252,6 +252,12 @@ Resolved setup (what the viewport draws):
   face for a job with no setups when asked (`Job.plan_every_face`); #190
   retires that.
 
+- A zero can sit on a picked feature: setup origin `{"pick":"face-3"}` (or
+  `edge-7`) puts X0 Y0 on its centre (a hole's centre line, a planar face's
+  centroid, a round edge's centre, a straight edge's middle); Z0 still
+  comes from `z`. The pick is re-derived every plan, so the zero follows the
+  hole when the part changes.
+
 Not yet: an unset machine, body roles, re-import; the client
 stock/origin settings still use the workbench's existing keys.
 

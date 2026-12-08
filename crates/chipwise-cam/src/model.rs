@@ -351,6 +351,14 @@ pub struct Origin {
     /// Shift of the zero from the point chosen above, along the setup's axes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub offset: Option<[f64; 3]>,
+    /// A picked face or edge whose centre sets X0 and Y0, such as a hole's
+    /// wall or rim. Z0 still comes from `z`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pick: Option<chipwise_ops_rotary::indexed::AxisPick>,
+    /// The picked centre in model coordinates, derived from `pick` each
+    /// plan; kept when the part no longer has the pick.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub picked: Option<[f64; 3]>,
 }
 
 impl Origin {
