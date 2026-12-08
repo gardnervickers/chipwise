@@ -4,6 +4,7 @@ Studies and reviews that inform upcoming work. Each is linked from the GitHub is
 
 | Note | Informs |
 | --- | --- |
+| [A setup's entry stock](2026-12-08-setup-entry-stock.md) (Dec 8 2026) | A later setup's stock box from the stock carried into it (#119), with #45 |
 | [Test speed: where the time goes, how other CAM libraries test, and what to adopt](2026-12-07-test-speed.md) (Dec 7 2026) | Tests on small coupons, suite under 5 minutes (#140), check time (#9), plan-time targets (#76) |
 | [Stock layer boundary](2026-12-07-stock-layer-boundary.md) (Dec 7 2026) | Stock model crate and query trait (#127), large blanks (#131), one stock model (#75) |
 | [Toolpath geometry selection and field audit](issue-83-geometry-picker.md), [Fusion chain options](issue-83-chain-options.md) and [strategy integration](issue-83-chain-integration.md) | Open and closed chains, pocket helpers, and pickable geometry (#83) |
