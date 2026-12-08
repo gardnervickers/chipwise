@@ -181,7 +181,7 @@ fn side_edge_loop_plans_in_the_indexed_operation_chart() {
     let job: Job = serde_json::from_value(json!({
         "machine":"xyza-table","workholding":"none",
         "stock":{"kind":"offset","sides":0,"top":0},
-        "setups":[{"id":"top","side":"top","fixture":"none"}],
+        "setups":[{"id":"top","fixture":"none"}],
     }))
     .unwrap();
     let mut planner = Planner::default();

@@ -23,19 +23,19 @@ pub(crate) fn notes<'a>(
                 .as_array()
                 .into_iter()
                 .flatten()
-                .map(move |op| (&setup["side"], op))
+                .map(move |op| (&setup["id"], op))
         });
     let mut covered = HashSet::new();
     let mut attempted = HashMap::new();
     let mut finished_faces = HashSet::new();
     let mut roughing = false;
-    for (side, op) in operations {
+    for (setup, op) in operations {
         let Some(id) = op["id"].as_str() else {
             continue;
         };
         let status = statuses.get(id).copied().unwrap_or("requested");
         let cuts = status == "planned" && cutting.contains(id);
-        roughing |= side == rough_from && op["kind"] == "roughing" && cuts;
+        roughing |= setup == rough_from && op["kind"] == "roughing" && cuts;
         // A spot, counterbore or thread alone does not machine the pilot hole.
         if matches!(
             op["kind"].as_str(),
@@ -204,13 +204,13 @@ mod tests {
             {"id":"third", "family":"pockets"}
         ]});
         let mut geometry = json!({"setups":[
-            {"side":"top", "operations":[
+            {"id":"top", "operations":[
                 {"id":"floors", "kind":"flat_finish", "regions":[
                     {"id":"floors-0", "features":["first"]},
                     {"id":"floors-1", "features":["second"]}
                 ]}
             ]},
-            {"side":"bottom", "operations":[{"id":"rough", "kind":"roughing"}]}
+            {"id":"bottom", "operations":[{"id":"rough", "kind":"roughing"}]}
         ], "covered_by_roughing":["third"]});
         let outcomes = [
             json!({"id":"floors", "status":"refused"}),

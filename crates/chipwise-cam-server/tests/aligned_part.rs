@@ -200,7 +200,7 @@ fn alignment_records_setup_without_toolpaths() {
                 chipwise_cam::Setup::default(),
                 chipwise_cam::Setup {
                     id: "bottom".into(),
-                    side: "bottom".into(),
+                    axes: chipwise_cam::SetupAxes::facing("bottom").unwrap(),
                     ..Default::default()
                 },
             ],

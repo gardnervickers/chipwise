@@ -884,29 +884,27 @@ impl Draft {
         Ok(result)
     }
 
-    /// Adds a setup on a side of the part. Returns the setup's ID.
+    /// Adds a setup with a part face toward the tool. Returns the setup's
+    /// ID: the face's name, numbered when another setup already has it.
     pub(crate) fn add_setup(
         &mut self,
-        side: &str,
+        face: &str,
         fixture: Option<&str>,
     ) -> Result<String, String> {
-        if !["top", "bottom", "front", "back", "left", "right"].contains(&side) {
-            return Err("unknown setup side".into());
-        }
+        let axes = chipwise_cam::SetupAxes::facing(face).ok_or("unknown setup side")?;
         let fixture = fixture.map(setup_fixture).transpose()?;
-        let manual = Setup {
-            id: side.into(),
-            side: side.into(),
+        let id = (1..)
+            .map(|n| if n == 1 { face.to_owned() } else { format!("{face}-{n}") })
+            .find(|id| !self.engine.setups.iter().any(|setup| setup.id == *id))
+            .expect("an unused setup ID");
+        self.engine.setups.push(Setup {
+            id: id.clone(),
+            axes,
             fixture,
-            secondary_roughing: side == "bottom",
+            secondary_roughing: face == "bottom",
             ..Setup::default()
-        };
-        if self.engine.setups.iter().any(|setup| setup.side == side) {
-            return Err(format!("{side} setup already exists"));
-        }
-        let setup_id = manual.id.clone();
-        self.engine.setups.push(manual);
-        Ok(setup_id)
+        });
+        Ok(id)
     }
 
     fn setup(&self, id: &str) -> Result<&Setup, String> {

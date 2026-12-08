@@ -478,7 +478,7 @@ mod tests {
             min: [0.0, 0.0, -10.0],
             max: [10.0, 10.0, 0.0],
         };
-        let frame = Frame::new("top", bounds, bounds, bounds, Origin::default());
+        let frame = Frame::new(face_rows("top"), bounds, bounds, bounds, Origin::default());
         let low = [0.0, 4.0, -4.0];
         let high = [0.0, 4.04, 0.0];
         let triangles = [

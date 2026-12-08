@@ -209,7 +209,7 @@ fn each_setup_is_held_in_its_own_vise() {
         setups: ["top", "bottom"]
             .map(|side| chipwise_cam::Setup {
                 id: side.into(),
-                side: side.into(),
+                axes: chipwise_cam::SetupAxes::facing(side).unwrap(),
                 vise: (side == "bottom").then(|| vise(20.0)),
                 ..chipwise_cam::Setup::default()
             })
@@ -346,7 +346,7 @@ fn a_later_setup_clears_the_stock_it_starts_from() {
         setups: ["top", "bottom"]
             .map(|side| chipwise_cam::Setup {
                 id: side.into(),
-                side: side.into(),
+                axes: chipwise_cam::SetupAxes::facing(side).unwrap(),
                 secondary_roughing: side == "bottom",
                 ..chipwise_cam::Setup::default()
             })
