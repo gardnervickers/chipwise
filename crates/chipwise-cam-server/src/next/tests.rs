@@ -36,6 +36,9 @@ mod contour_leads;
 #[cfg(feature = "prepared-native")]
 #[path = "tests/coupon_jobs.rs"]
 mod coupon_jobs;
+#[cfg(feature = "prepared-native")]
+#[path = "tests/edit_history.rs"]
+mod edit_history;
 #[path = "tests/default_finishing.rs"]
 mod default_finishing;
 #[path = "tests/flat_finish_limits.rs"]
