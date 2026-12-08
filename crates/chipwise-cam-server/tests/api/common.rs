@@ -321,3 +321,57 @@ pub(crate) fn assert_no_rubbing(job: &str, snapshot: &Value) {
         .collect();
     assert!(notes.is_empty(), "{job}: {notes:?}");
 }
+
+/// A posted program must not pause in the cut or feed nowhere: no G4, G82 or
+/// G89, every feed positive, no dwell word on a drilling cycle, and no feed
+/// move that ends where it starts.
+pub(crate) fn assert_program_never_dwells_or_feeds_nowhere(name: &str, program: &str) {
+    let mut previous_tip = None;
+    for line in program.lines() {
+        let code = line.split('(').next().unwrap();
+        let words = code.split_whitespace();
+        assert!(
+            words
+                .clone()
+                .all(|word| !matches!(word, "G4" | "G82" | "G89")),
+            "{name}: {line}"
+        );
+        assert!(
+            words
+                .filter_map(|word| word.strip_prefix('F')?.parse::<f64>().ok())
+                .all(|feed| feed > 0.0),
+            "{name}: {line}"
+        );
+        if code
+            .split_whitespace()
+            .any(|word| matches!(word, "G81" | "G83"))
+        {
+            assert!(
+                !code.split_whitespace().any(|word| word.starts_with('P')),
+                "{name}: {line}"
+            );
+        }
+        let motion = code
+            .split_whitespace()
+            .find(|word| matches!(*word, "G0" | "G1" | "G2" | "G3"));
+        if let Some(motion) = motion {
+            let tip = ['X', 'Y', 'Z'].map(|axis| {
+                code.split_whitespace()
+                    .find_map(|word| word.strip_prefix(axis)?.parse::<f64>().ok())
+            });
+            if let [Some(x), Some(y), Some(z)] = tip {
+                if motion == "G1" {
+                    assert_ne!(previous_tip, Some([x, y, z]), "{name}: {line}");
+                }
+                previous_tip = Some([x, y, z]);
+            } else {
+                previous_tip = None;
+            }
+        } else if code
+            .split_whitespace()
+            .any(|word| matches!(word, "M6" | "G28" | "G80" | "G81" | "G83"))
+        {
+            previous_tip = None;
+        }
+    }
+}
