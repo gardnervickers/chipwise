@@ -2533,6 +2533,22 @@ impl PassResolver<'_, '_, '_> {
             })
     }
 
+    /// Whether a boundary point proves that [Self::pose_report] at this sample
+    /// fails [Self::pose_clear], without reading the report. A miss proves
+    /// nothing. Counted as the pose check it stands in for.
+    pub(super) fn proves_blocked(&self, sample: &PoseSample) -> bool {
+        let blocked = self
+            .checker
+            .proves_blocked(pose(sample), self.context.env.tolerance.total());
+        if blocked {
+            stats::record(|work| {
+                work.pose_clearance_checks += 1;
+                work.pose_gouge_checks += 1;
+            });
+        }
+        blocked
+    }
+
     /// The machine's finding at a sample, when the environment models it.
     pub(super) fn machine_pose(&self, sample: &PoseSample) -> Option<PoseHit> {
         let obstacles = self.context.env.pose_obstacles?;

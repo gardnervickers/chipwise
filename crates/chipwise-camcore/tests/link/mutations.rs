@@ -356,6 +356,26 @@ fn minimum_lift_transfers_clear_the_stock_top_by_its_gap() {
 }
 
 #[test]
+fn a_piece_that_starts_where_the_last_one_ended_needs_no_link() {
+    // The second row starts a roundoff away from the end of the first.
+    let p = |x, y| Point3::new(x, y, 0.20);
+    let coupon = Coupon::new(
+        Aabb3 {
+            min: Point3::new(-0.48, -0.8, -0.50),
+            max: Point3::new(0.48, 0.8, 0.85),
+        },
+        vec![
+            row(1, p(-1.0, -0.6), p(-1.0, 0.0)),
+            row(2, p(-1.0, 1.0e-9), p(-1.0, 0.6)),
+        ],
+    );
+    let stock = coupon.stock();
+    let (path, report) = coupon.plan(&stock, web_options(), None);
+    assert_eq!(report.pieces[1].incoming, LinkKind::Direct);
+    audit::audit(&path, &coupon.scene(), &coupon.assembly, &stock).unwrap();
+}
+
+#[test]
 fn a_cutting_step_feeds_straight_to_the_next_row_only_when_asked() {
     // Two rows on either side of a web. Without a cutting step the tool
     // lifts over the web. With one it feeds across, cutting through it.

@@ -37,6 +37,14 @@ async fn profile_with(params: Value) -> (Vec<MoveKind>, Value) {
         .find(|op| op["name"] == "Mill outside profile")
         .expect("default outside profile");
     let id = contour["id"].as_str().unwrap().to_owned();
+    // Until a lead-in radius is set, its field shows the cutter-sized arc
+    // the profile leads in on.
+    let radius = &contour["params"]["leadInRadius"];
+    assert_eq!(radius["source"], "calc", "{contour}");
+    assert!(
+        radius["value"].as_f64().is_some_and(|radius| radius > 0.0),
+        "{contour}"
+    );
     let edited = call(
         &app,
         "PATCH",
