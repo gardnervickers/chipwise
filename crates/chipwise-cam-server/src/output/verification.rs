@@ -108,7 +108,6 @@ pub(crate) fn simulation_evidence(
                     "setup":setup.setup, "problems":problems, "program":simulation.program,
                     "evidenceKey":key,
                     "leftover":{"tolerance_mm":simulation.tolerance},
-                    "finalStock":simulation.flip_stock,
                 })
             }
             Err(error) => {
@@ -122,13 +121,6 @@ pub(crate) fn simulation_evidence(
                     })
                 };
                 match &error {
-                    SimulationError::MissingPredecessorStock { predecessor } => {
-                        problems.push(json!({
-                            "kind":"missing_predecessor_stock", "severity":"error", "t":0.,
-                            "code":"missing_predecessor_stock", "predecessor":predecessor,
-                            "message":error.to_string(),
-                        }));
-                    }
                     SimulationError::Unavailable(message) => {
                         problems.push(unavailable(message.clone()));
                     }
@@ -171,92 +163,6 @@ fn evidence_key(
         "program": simulation.program, "incoming": incoming,
     });
     format!("{:x}", Sha256::digest(inputs.to_string()))
-}
-
-#[cfg(test)]
-#[test]
-fn automatic_flip_requires_its_predecessor_stock() {
-    use chipwise_cam::{Planner, analyse_step};
-
-    let bracket = include_bytes!("../../../../cam/samples/bracket.step");
-    let part = analyse_step(bracket).unwrap();
-    let draft = Draft::new("bracket.step", "");
-    let mut planned = Planner::default()
-        .plan_preview(&part, draft.prepare(&part).unwrap())
-        .unwrap();
-    let primary = planned.programs[0].setup.clone();
-    let flip = planned.programs[1].setup.clone();
-    assert!(!planned.programs[1].toolpaths.is_empty());
-    planned.programs[0].toolpaths.clear();
-
-    let simulations = Simulations::default();
-    let evidence = simulation_evidence(&part, &planned, &simulations, 1, |_| {}).unwrap();
-    let report = format_verification(&part, &planned, &draft, 1, "", &evidence);
-    let problems = report["problems"].as_array().unwrap();
-    let problem = problems
-        .iter()
-        .find(|problem| problem["code"] == "missing_predecessor_stock")
-        .expect("mandatory transfer has a typed finding");
-    assert_eq!(problem["setup"], flip);
-    assert_eq!(problem["predecessor"], primary);
-    assert!(blocks_post(problem));
-}
-
-#[cfg(test)]
-#[test]
-fn a_refused_flip_cleanup_cut_is_not_offered_for_deferral() {
-    use chipwise_cam::{Planner, analyse_step};
-
-    let bracket = include_bytes!("../../../../cam/samples/bracket.step");
-    let part = analyse_step(bracket).unwrap();
-    let draft = Draft::new("bracket.step", "");
-    let planned = Planner::default()
-        .plan_preview(&part, draft.prepare(&part).unwrap())
-        .unwrap();
-    let flip = planned.programs[1].setup.clone();
-    let ops_in = |setup: &str| -> Vec<(String, bool)> {
-        values(&planned.plan["setups"])
-            .iter()
-            .filter(|plan_setup| plan_setup["id"] == setup)
-            .flat_map(|plan_setup| values(&plan_setup["operations"]))
-            .map(|op| {
-                (
-                    op["id"].as_str().unwrap().to_owned(),
-                    op["required_flip_cut"] == true,
-                )
-            })
-            .collect()
-    };
-    let cleanup = ops_in(&flip)
-        .into_iter()
-        .find_map(|(id, required)| required.then_some(id))
-        .expect("the flip has a required cleanup cut");
-    let other = ops_in(&planned.programs[0].setup)
-        .into_iter()
-        .find_map(|(id, required)| (!required).then_some(id))
-        .expect("the first setup has an ordinary toolpath");
-
-    // Refuse both, as a verification that could not finish them would.
-    let mut value = serde_json::to_value(&planned).unwrap();
-    for outcome in value["operation_outcomes"].as_array_mut().unwrap() {
-        if outcome["id"] == cleanup || outcome["id"] == other {
-            outcome["status"] = json!("refused");
-            outcome["reason"] = json!("Test refusal");
-        }
-    }
-    let planned: Planned = serde_json::from_value(value).unwrap();
-    let simulations = Simulations::default();
-    let evidence = simulation_evidence(&part, &planned, &simulations, 1, |_| {}).unwrap();
-    let report = format_verification(&part, &planned, &draft, 1, "", &evidence);
-    let problem = |op: &str| {
-        values(&report["problems"])
-            .iter()
-            .find(|problem| problem["op"] == op && problem["source"] == "operationOutcome")
-            .cloned()
-            .unwrap_or_else(|| panic!("{op} has an outcome problem: {report:#}"))
-    };
-    assert!(problem(&cleanup)["fix"].is_null());
-    assert_eq!(problem(&other)["fix"]["label"], "Defer this operation");
 }
 
 #[cfg(test)]
@@ -551,11 +457,7 @@ pub(crate) fn format_verification(
             "setup":outcome["setup"], "op":outcome["id"], "text":labels.text(text), "t":null, "line":null,
             "accepted":false,
         });
-        // Switching off a flip's required cleanup cut only trades this
-        // problem for a blocked flip, so it is not offered as a fix.
-        if !required_flip_cut(planned, &outcome["id"]) {
-            problem["fix"] = json!({"label":"Defer this operation","patch":{"op":outcome["id"],"enabled":false}});
-        }
+        problem["fix"] = json!({"label":"Defer this operation","patch":{"op":outcome["id"],"enabled":false}});
         problems.push(problem);
     }
     for finding in values(&planned.readiness["blockers"])
@@ -597,14 +499,6 @@ fn region_fingerprint(setup: &str, issue: &Value) -> Option<String> {
     let native = issue["regionFingerprint"].as_str()?;
     let evidence = json!(["cells-v1", setup, native, blocks_post]);
     Some(format!("{:x}", Sha256::digest(evidence.to_string())))
-}
-
-/// Whether the plan made this operation as a cut an automatic flip needs.
-fn required_flip_cut(planned: &Planned, op: &Value) -> bool {
-    values(&planned.plan["setups"])
-        .iter()
-        .flat_map(|setup| values(&setup["operations"]))
-        .any(|target| target["id"] == *op && target["required_flip_cut"] == true)
 }
 
 fn values(value: &Value) -> &[Value] {

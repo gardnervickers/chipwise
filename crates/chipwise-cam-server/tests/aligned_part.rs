@@ -142,6 +142,8 @@ fn aligned_and_shifted_replay(step: &str, name: &str, job: &Job, top_layer_mm3: 
         translate_stl_x(&part, &shifted, 0.5);
         let shifted_report = simulate(Some(&shifted));
         let shifted_gouge = shifted_report["summary"]["gougeMaxMm"].as_f64().unwrap();
+        // The top side's outside profile meets the shifted part; the second
+        // side only faces and cleans up, so any gouge there shows the shift.
         assert!(
             gouge_operations(&shifted_report).any(|op| op == profile)
                 && shifted_gouge > aligned_gouge,

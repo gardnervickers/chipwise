@@ -880,16 +880,20 @@ function changeItems(el, change) {
   if (error) { toast(error, true); el?.focus(); return; }
   const body = {...structuredClone(S.job.fixtures ?? {}), items};
   S.items = items;
-  enqueue(change.op === 'add' ? 'Add a keep-out block' : change.op === 'remove' ? 'Remove a keep-out block' : 'Change a keep-out block',
+  const label = {add:{'toe-clamps':'Add toe clamps', 'fixture-plate':'Add a fixture plate'}[change.preset] ?? 'Add a keep-out block',
+    remove:'Remove a fixture block', place:'Place a fixture block'}[change.op] ?? 'Change a fixture block';
+  enqueue(label,
     (id) => api.fixtures(id, body)).then(() => { if (S.items === items) S.items = null; });
 }
 $('#rbody').addEventListener('change', (e) => {
   const part = e.target.dataset.itemPart;
   if (part) changeItems(e.target, {id:e.target.closest('[data-item]').dataset.item, part, value:e.target.value});
+  if ('itemPlace' in e.target.dataset && e.target.value)
+    changeItems(e.target, {op:'place', id:e.target.closest('[data-item]').dataset.item, at:e.target.value});
 });
 $('#rbody').addEventListener('click', (e) => {
   const b = e.target.closest('[data-item-op]');
-  if (b) changeItems(null, {op:b.dataset.itemOp, id:b.closest('[data-item]')?.dataset.item});
+  if (b) changeItems(null, {op:b.dataset.itemOp, preset:b.dataset.itemPreset, id:b.closest('[data-item]')?.dataset.item});
 });
 
 // The pencil by a toolpath's name reopens the picker to change its kind.
@@ -1626,9 +1630,11 @@ function edit(target, field, value, reset) {
   const write = field.write;
   if (!write) return;
   const clear = reset || value?.source === 'calc';
-  if (write.route === 'command' && target.type === 'setup') {
+  if (write.route === 'command' && (target.type === 'setup' || target.type === 'fixture')) {
     // The latest record: a plan may have landed since the card was drawn.
-    const setup = S.job.setups.find((x) => x.id === target.entity.record.id) ?? target.entity.record;
+    // A setup's workholding writes that setup's own settings.
+    const id = target.type === 'fixture' ? target.entity.id.split(':')[1] : target.entity.record.id;
+    const setup = S.job.setups.find((x) => x.id === id) ?? target.entity.record;
     enqueue(`Change ${field.label}`, (id) => api.commands(id, [{action:write.action, target:setup.id,
       body:setupSettingsBody(setup, write.path, clear ? null : value)}]));
     return;

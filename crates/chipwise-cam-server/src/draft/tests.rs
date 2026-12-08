@@ -1051,3 +1051,47 @@ fn bulk_cutting_edits_apply_by_tool_selection_and_material_or_not_at_all() {
     assert!(unknown.is_err());
     assert_eq!(serde_json::to_value(&draft).unwrap(), before);
 }
+
+#[test]
+fn each_setup_keeps_its_own_vise() {
+    let part = example_part();
+    let mut draft = Draft::new("bracket.step", &part.sha256);
+    draft.add_setup("top", None).unwrap();
+    draft.add_setup("bottom", None).unwrap();
+    let ids: Vec<String> = draft.engine.setups.iter().map(|s| s.id.clone()).collect();
+    let set = |draft: &mut Draft, id: &str, vise: Value| {
+        draft
+            .edit(
+                "setupSettings",
+                Some(id),
+                &json!({"vise":vise}),
+                None,
+                &part,
+            )
+            .unwrap();
+    };
+    set(&mut draft, &ids[1], json!({"jawWidth":100.0}));
+    // A second value keeps the first; null clears one.
+    set(&mut draft, &ids[1], json!({"gripDepth":8.0}));
+    set(
+        &mut draft,
+        &ids[0],
+        json!({"jawWidth":200.0, "clearance":2.0}),
+    );
+    set(&mut draft, &ids[0], json!({"clearance":null}));
+    let native = draft.prepare(&part).unwrap();
+    let vise = |index: usize| native.setups[index].vise.clone().unwrap();
+    assert_eq!((vise(0).jaw_width, vise(0).grip_depth), (200.0, None));
+    assert_eq!(vise(0).clearance, 1.0, "default clearance once cleared");
+    assert_eq!((vise(1).jaw_width, vise(1).grip_depth), (100.0, Some(8.0)));
+    let error = draft
+        .edit(
+            "setupSettings",
+            Some(&ids[1]),
+            &json!({"vise":{"jawWidth":-1}}),
+            None,
+            &part,
+        )
+        .unwrap_err();
+    assert!(error.contains("vise.jawWidth"), "{error}");
+}

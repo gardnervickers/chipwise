@@ -13,13 +13,12 @@ use chipwise_camcore::{
     pipeline::{CollisionResponse, MoveFeeds, OpInput, Projection},
 };
 use chipwise_geom::{
-    Point2, PointIn, Unit3, UnitIn, Vec3,
-    plane2d::{Contour2, OffsetOptions, Region2, TabPlacement, TabShape},
+    Point2, Vec3,
+    plane2d::{Contour2, TabPlacement, TabShape},
 };
 use chipwise_ops_prismatic::contour::{
     Boundary, Compensation, Contour, Direction, Finishing, Lead, Ordering, Side, StockCutting, Tabs,
 };
-use chipwise_stockview::{DexelStock, PlaneFrame};
 use chipwise_toolpath::{OpId, ToolId};
 use serde_json::{Value, json};
 
@@ -210,20 +209,7 @@ impl NextPlanner for Planner {
         let mut tabs =
             tabs(params::TABS.get(&settings).unwrap_or(&Value::Null)).map_err(tab_error)?;
         if let Some(tabs) = &mut tabs {
-            let flip = input.resolved_setup["automatic_flip"].is_object()
-                && input.geometry["required_flip_cut"] == true
-                && boundaries
-                    .iter()
-                    .all(|boundary| boundary.side == Side::Outside && boundary.contour.is_closed());
-            let bottom = if flip {
-                let incoming = input.chain.job_stock().query_view().ok_or_else(|| {
-                    tab_error("Holding tabs on a flip need a carried stock snapshot.".into())
-                })?;
-                flip_web_bottom(&incoming, frame.frame, &boundaries, radial_stock, tolerance)
-                    .map_err(tab_error)?
-            } else {
-                stock.min[2]
-            };
+            let bottom = stock.min[2];
             if floor > bottom + 1e-6 {
                 let adjustment = if crate::fixtures::lowest_side_depth(input.operation_setup)
                     .is_some_and(|limit| limit > bottom + 1e-6)
@@ -450,60 +436,6 @@ impl NextPlanner for Planner {
             .readouts[RAMP_FEED_READOUT] = json!(ramp_used);
         planned.spindle_rpm = Some(spindle);
         Ok(planned)
-    }
-}
-
-fn flip_web_bottom(
-    stock: &DexelStock,
-    frame: PlaneFrame,
-    boundaries: &[Boundary],
-    radial_stock: f64,
-    tolerance: f64,
-) -> Result<f64, String> {
-    // Look beneath the flipped part, alongside the retained wall. The clamped
-    // part extends farther down than this web. Allow for transverse dexel error
-    // so the finished wall itself does not count as stock outside the profile.
-    let down = frame.apply_unit(UnitIn::new(Unit3::NEG_Z)).into_inner();
-    let wall = Region2::from_contours(
-        boundaries
-            .iter()
-            .map(|boundary| boundary.contour.clone())
-            .collect(),
-        tolerance,
-    )
-    .map_err(|error| error.to_string())?;
-    let probes = wall
-        .offset(
-            radial_stock + 2.0 * tolerance,
-            OffsetOptions {
-                tolerance_mm: (tolerance / 8.0).clamp(1e-7, 0.01),
-            },
-        )
-        .map_err(|error| error.to_string())?;
-    let mut remaining_samples = 100_000_usize;
-    let mut bottom = f64::INFINITY;
-    for component in probes.region.components() {
-        for segment in component.outer.segments() {
-            let count = (segment.length() / tolerance).ceil() as usize;
-            remaining_samples = remaining_samples.checked_sub(count).ok_or_else(|| {
-                "The flip contour exceeds the carried stock sampling limit.".to_owned()
-            })?;
-            for sample in 0..count {
-                let xy = segment.point_at((sample as f64 + 0.5) / count as f64);
-                let origin = frame.apply_point(PointIn::new(xy.extend(0.0))).into_inner();
-                if let Some(height) = stock
-                    .height_at(origin, down)
-                    .map_err(|error| error.to_string())?
-                {
-                    bottom = bottom.min(-height);
-                }
-            }
-        }
-    }
-    if bottom.is_finite() {
-        Ok(bottom)
-    } else {
-        Err("No carried web was found alongside the flip contour.".into())
     }
 }
 

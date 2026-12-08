@@ -39,9 +39,9 @@ mod workholding;
 pub use catalogs::job_library as effective_tool_library;
 pub use chipwise_ops_rotary::indexed::Orientation;
 pub use model::{
-    BarAxis, BarBlank, Bounds, Coolant, DEFAULT_FINISH_TOLERANCE_MM, GeneratedSetup, GeometryFrame,
-    Job, Operation, OperationRegion, Origin, OriginAxis, OriginXY, OriginZ, Reference, RotaryLine,
-    Setup, SetupFixture, SideOffsets, StepReference, Stock, ToolLibrary, Workholding,
+    BarAxis, BarBlank, Bounds, Coolant, DEFAULT_FINISH_TOLERANCE_MM, GeometryFrame, Job, Operation,
+    OperationRegion, Origin, OriginAxis, OriginXY, OriginZ, Reference, RotaryLine, Setup,
+    SetupFixture, SideOffsets, StepReference, Stock, ToolLibrary, Workholding,
 };
 pub use settings::{JobPreferences, MachineOverrides, ToolSelection};
 
@@ -547,25 +547,15 @@ impl Planner {
         }
     }
 
-    fn geometry(
-        &mut self,
-        part: &Part,
-        options: &plan::Options,
-        automatic_flip: Option<plan::AutomaticFlip>,
-    ) -> Result<Arc<Value>, String> {
-        let key = json!([options, automatic_flip]);
+    fn geometry(&mut self, part: &Part, options: &plan::Options) -> Result<Arc<Value>, String> {
+        let key = json!(options);
         if let Some((sha256, prior_key, geometry)) = &self.geometry
             && *sha256 == part.sha256
             && *prior_key == key
         {
             return Ok(geometry.clone());
         }
-        let geometry = Arc::new(plan::plan_with_flip(
-            &part.analysis,
-            &part.mesh,
-            options,
-            automatic_flip,
-        )?);
+        let geometry = Arc::new(plan::plan(&part.analysis, Some(&part.mesh), options)?);
         self.geometry = Some((part.sha256.clone(), key, geometry.clone()));
         Ok(geometry)
     }
@@ -709,18 +699,7 @@ fn plan_with_assemblies(
         .collect();
     tool_axis::relink(part, &mut job);
     job.validate(&part.sha256)?;
-    // A saved automatic flip keeps its origin and work offset when replanned.
-    let saved_flips: Vec<Setup> = job
-        .setups
-        .iter()
-        .filter(|setup| setup.generated == Some(GeneratedSetup::Flip))
-        .cloned()
-        .collect();
-    let generated_flips: HashSet<_> = saved_flips.iter().map(|setup| setup.id.clone()).collect();
-    job.setups
-        .retain(|setup| !generated_flips.contains(&setup.id));
-    let implicit_primary = job.setups.is_empty()
-        || matches!(job.setups.as_slice(), [setup] if setup.generated == Some(GeneratedSetup::FlipPrimary));
+    let implicit_primary = job.setups.is_empty();
     job.step.sha256.clone_from(&part.sha256);
     cutting::validate_material(&job.material)?;
     if job
@@ -772,6 +751,7 @@ fn plan_with_assemblies(
     let primary_fixture = job.effective_workholding(job.setups.first());
     let flip_grip = job
         .fixtures
+        .for_setup(job.setups.first().and_then(|setup| setup.vise.as_ref()))
         .effective_grip(
             Some(primary_fixture.into()),
             primary_frame.stock.max[2] - primary_frame.stock.min[2],
@@ -818,49 +798,14 @@ fn plan_with_assemblies(
         origin: job.origin,
         finish_outer,
         flip_grip,
-        flip_detection: Some(plan::FlipDetection {
-            vise_side_height_mm: flip_grip.map(|grip| grip + job.fixtures.vise_side_clearance()),
-            tolerance_mm: job.finish_tolerance_mm,
-        }),
         tap_threads: rigid_tap && saved_tapping.unwrap_or(true),
-        flip_origin: saved_flips.first().map(|setup| setup.origin),
         ..plan::Options::default()
     };
-    let automatic_flip = (implicit_primary && job.prefs.auto_flip && !rotary_bar).then(|| {
-        if primary_fixture == Workholding::Vise
-            && job.fixtures.supports_automatic_flip_vise(
-                job.setups
-                    .first()
-                    .map_or(rough_from.as_str(), |setup| setup.id.as_str()),
-            )
-        {
-            plan::AutomaticFlip::Vise {
-                clearance_mm: job.fixtures.vise_side_clearance(),
-            }
-        } else {
-            plan::AutomaticFlip::UnsupportedFixture
-        }
-    });
     let setup_geometry = {
         let _timing = timing::stage("setup geometry");
-        cache.geometry(part, &options, automatic_flip)?
+        cache.geometry(part, &options)?
     };
     let mut geometry = (*setup_geometry).clone();
-    for document in geometry["setups"].as_array_mut().into_iter().flatten() {
-        if document["automatic_flip"].is_object()
-            && let Some(saved) = saved_flips.iter().find(|setup| document["id"] == setup.id)
-        {
-            document["saved_flip"] = json!(saved);
-        }
-    }
-    job.operations.retain(|op| {
-        !generated_flips.contains(&op.setup)
-            || op.targets.is_some()
-            || op.geometry.is_some()
-            || geometry["setups"]
-                .as_array()
-                .is_some_and(|setups| setups.iter().any(|setup| setup["id"] == op.setup))
-    });
     let stock_result = settings::stock_result(part.bbox, stock, &rough_from);
     geometry["stock_result"] = json!(stock_result);
     let mut warnings = geometry["warnings"]
@@ -898,7 +843,6 @@ fn plan_with_assemblies(
         "shortestStickout":{"value":shortest_stickout,"source":if job.tools.shortest_stickout.is_some() {"job"} else {"auto"}},
         "maxStickout":{"value":job.tools.max_stickout,"source":if job.tools.max_stickout.is_some() {"job"} else {"auto"}},
         "plasticFinish":{"value":plastic_finish,"source":if job.prefs.plastic_finish.is_some() {"job"} else {"auto"}},
-        "autoFlip":{"value":job.prefs.auto_flip,"source":"job"},
         "stock":{"value":job.stock,"source":"job","result":geometry["stock_result"]},
         "workholding":{"value":workholding,"source":workholding_source},
         "wcs":{"value":job.post_options.work_offset.or(job.wcs).map(|wcs| wcs.code()),
@@ -950,90 +894,6 @@ fn plan_with_assemblies(
             blocking_reasons.push(blocker["text"].as_str().expect("fit text").to_owned());
             blockers.push(blocker);
         }
-        let flip_blocker = if let Some(predecessor) =
-            setup["automatic_flip"]["predecessor"].as_str().filter(|_| {
-                !outline
-                    && job
-                        .operations
-                        .iter()
-                        .any(|op| op.setup == setup_id && op.enabled && registry.supports(&op.kind))
-            }) {
-            let previous_cuts_ready = programs.last().is_some_and(|program: &SetupProgram| {
-                program.setup == predecessor && !program.toolpaths.is_empty()
-            }) && !failed_sweeps
-                .iter()
-                .any(|(id, _)| job.operations[operation_indices[id]].setup == predecessor)
-                && !operation_outcomes.iter().any(|outcome| {
-                    outcome["setup"] == predecessor && outcome.collision_errors().next().is_some()
-                });
-            let carried_stock = if previous_cuts_ready {
-                match job_stock.settle(&mut cache.operations.commits) {
-                    Ok(()) => job_stock.query_view(),
-                    Err(error) => {
-                        failed_sweeps.push(error);
-                        None
-                    }
-                }
-            } else {
-                None
-            };
-            let center = carried_stock
-                .as_ref()
-                .and_then(|stock| workholding::carried_center(setup, stock));
-            if let Some(center) = center {
-                carried_centers.insert(setup_id.clone(), center);
-            }
-            let blocker = match (carried_stock, predecessor_setup) {
-                (Some(stock), Some(primary)) => match fixtures::verify_flip_preparation(
-                    setup,
-                    primary,
-                    &cutting_operations,
-                    job.finish_tolerance_mm,
-                )
-                .and_then(|()| {
-                    fixtures::verify_flip_seating(setup, &stock, job.finish_tolerance_mm, center)
-                }) {
-                    Ok(()) => None,
-                    Err(refusal) => {
-                        let diagnostic = json!(refusal);
-                        let text = format!(
-                            "Setup {setup_id}: {} Restore the primary locating cuts or use a soft-jaw nest or a screwed plate.",
-                            diagnostic["detail"]
-                                .as_str()
-                                .unwrap_or("Cannot seat the carried stock."),
-                        );
-                        Some(json!({
-                            "kind":"flip_workholding_refused", "severity":"error", "text":text,
-                            "target":{"setup":setup_id, "fixture":diagnostic["fixture"], "faces":refusal.face.into_iter().collect::<Vec<_>>()},
-                            "diagnostic":diagnostic,
-                        }))
-                    }
-                },
-                _ => {
-                    let face = &setup["automatic_flip"]["seat_face"];
-                    Some(json!({
-                        "kind":"missing_predecessor_stock", "severity":"error",
-                        "text":format!("Setup {setup_id} needs a checked stock replay from setup {predecessor} to confirm that face {face} can seat on the supports. Generate the locating cuts and resolve any stock replay errors in setup {predecessor}."),
-                        "target":{"setup":setup_id, "predecessor":predecessor},
-                    }))
-                }
-            };
-            blocker.map(|blocker| {
-                let reason = blocker["text"]
-                    .as_str()
-                    .expect("flip blocker has text")
-                    .to_owned();
-                let kind = blocker["kind"]
-                    .as_str()
-                    .expect("flip blocker has kind")
-                    .to_owned();
-                blockers.push(blocker);
-                blocking_reasons.push(reason.clone());
-                (kind, reason)
-            })
-        } else {
-            None
-        };
         let mut entry_stock = plan::stock_bounds(stock, setup, false);
         let mut capture_entry_stock = predecessor_setup.is_some();
         let setup_inputs = cutting_setup(setup);
@@ -1057,8 +917,7 @@ fn plan_with_assemblies(
         let mut authorized_removal = BTreeMap::new();
         let mut rotary_indexes = BTreeMap::new();
         let mut incoming_stock = BTreeMap::new();
-        let mut measure_carried_center =
-            predecessor_setup.is_some() && setup["automatic_flip"].is_null();
+        let mut measure_carried_center = predecessor_setup.is_some();
         let mut near = [0.0; 6];
         let mount = rotary
             .then(|| engine::environment::setup_mount(setup))
@@ -1158,7 +1017,12 @@ fn plan_with_assemblies(
         if let Some(reconciled) = assemblies.stickouts_for(&setup_id) {
             setup_stickouts.extend(reconciled.iter().map(|(id, &length)| (id.clone(), length)));
         }
-        if job.fixtures.automatic_vise(setup) {
+        let own_vise = job
+            .setups
+            .iter()
+            .find(|own| own.id == setup_id)
+            .and_then(|own| own.vise.as_ref());
+        if job.fixtures.for_setup(own_vise).automatic_vise(setup) {
             let mut drills = Vec::new();
             let inputs = job::CutContext {
                 setup_stickouts: Some(&setup_stickouts),
@@ -1215,11 +1079,7 @@ fn plan_with_assemblies(
                 .get(&id)
                 .ok_or("operation is missing from the job")?;
             let mut outcome = outcomes.remove(&id).ok_or("missing operation outcome")?;
-            let generated_cut = target["required_flip_cut"] == true;
-            let suggested = production_registry
-                && suggestions.contains(&id)
-                && !generated_cut
-                && target["flip_preparation_z"].is_null();
+            let suggested = production_registry && suggestions.contains(&id);
             let operation = &job.operations[operation_index];
             let selection_issues = finish_selection::issues(&operation.kind, Some(part), |key| {
                 operation.overrides.get(key)
@@ -1335,12 +1195,6 @@ fn plan_with_assemblies(
             let mut no_material = false;
             let mut lengthened_operation = None;
             let planned = match registry.planner_for(operation) {
-                _ if let (true, Some((kind, reason))) = (operation.enabled, &flip_blocker) => {
-                    outcome["status"] = json!("skipped");
-                    outcome["reason"] = json!(reason);
-                    outcome["diagnostic"] = json!({"code":kind,"stage":"Stock"});
-                    None
-                }
                 _ if operation.enabled && refused_inputs => {
                     outcome["status"] = json!("refused");
                     outcome["reason"] = target["refusal"].clone();
@@ -1599,7 +1453,6 @@ fn plan_with_assemblies(
             // from facing visible so the user can resolve them.
             if suggested
                 && facing_handoffs[target_index].finish_skin_mm.is_none()
-                && flip_blocker.is_none()
                 && !no_material
                 && outcome["status"] != "planned"
                 && outcome["status"] != "planning"
@@ -1683,48 +1536,6 @@ fn plan_with_assemblies(
                     }
                     toolpaths.push(path);
                 }
-            }
-            // A skipped cleanup that found no material does not need a
-            // toolpath. A picked pocket with no stock does not prove that the
-            // generated operation's entire locating surface was machined, and
-            // verify_flip_preparation still checks the locator faces.
-            let preparation_satisfied = cutting_operations.contains(&id)
-                || no_material
-                    && (strategy_targets::is_facing(&operation.kind)
-                        || strategy_targets::is_roughing(&operation.kind)
-                            && target["roughing_region"].is_null());
-            if generated_cut
-                && !outline
-                && flip_blocker.is_none()
-                && (!preparation_satisfied
-                    || outcome["fixture_leftovers"]
-                        .as_array()
-                        .is_some_and(|fixtures| !fixtures.is_empty()))
-            {
-                let fixture = outcome["fixture_leftovers"][0].as_str();
-                let reason = outcome["reason"]
-                    .as_str()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| {
-                        fixture.map_or_else(
-                            || "A required cleanup cut has no toolpath.".into(),
-                            |fixture| {
-                                format!("Fixture {fixture} blocks part of a required cleanup cut.")
-                            },
-                        )
-                    });
-                let text = format!(
-                    "Setup {setup_id}: {reason} Review the tool reach and jaw clearance, or use soft jaws or a plate."
-                );
-                blocking_reasons.push(text.clone());
-                blockers.push(json!({
-                    "kind":"flip_workholding_refused", "severity":"error", "text":text,
-                    "target":{"setup":setup_id, "op":id, "faces":target["target_faces"]},
-                    "diagnostic":{
-                        "code":"required_flip_cut", "grip_available_mm":setup["automatic_flip"]["grip_available_mm"],
-                        "fixture":fixture, "cut":outcome["diagnostic"],
-                    }
-                }));
             }
             if let Some(notes) = outcome
                 .get("readouts")
@@ -2123,33 +1934,6 @@ fn plan_with_assemblies(
             "diagnostic":data,
         }))
     }));
-    if let Some(refusal) = geometry.get("flip_refusal") {
-        let reason = fixtures::flip_refusal_reason(&geometry, &job.fixtures).unwrap_or_else(|| {
-            format!(
-                "{} {}",
-                refusal["detail"]
-                    .as_str()
-                    .unwrap_or("Automatic flip workholding is unavailable."),
-                refusal["suggestion"]
-                    .as_str()
-                    .unwrap_or("Choose a fixture for the second setup."),
-            )
-        });
-        notes.push(json!({
-            "kind":"flip_workholding_refused", "severity":"warning", "text":reason,
-            "target":{"setup":geometry["flip_candidate"]["primary_setup"], "oppositeSide":refusal["setup"], "faces":refusal["face_ids"]},
-            "diagnostic":refusal,
-        }));
-    } else if let Some(candidate) = geometry.get("flip_candidate")
-        && !geometry["setups"].as_array().is_some_and(|setups| {
-            setups
-                .iter()
-                .any(|setup| setup["automatic_flip"].is_object())
-        })
-        && let Ok(candidate) = plan::FlipCandidate::deserialize(candidate)
-    {
-        notes.push(candidate.readiness_note());
-    }
     if coolant.value != coolant.recommended
         && let Some(reason) = &coolant.reason
     {
@@ -2293,14 +2077,8 @@ fn normalize_geometry(
     let mut outcomes = HashMap::new();
     let mut suggestions = HashSet::new();
     let rigid_tap = job.rigid_tapping();
-    let proposed_flip = plan["flip_candidate"].is_object();
     let setups = plan["setups"].as_array_mut().ok_or("plan has no setups")?;
     let auto = job.setups.is_empty();
-    let flip_primary = auto
-        && proposed_flip
-        && setups
-            .iter()
-            .all(|setup| setup["id"] == setups[0]["id"] || setup["automatic_flip"].is_object());
     let mut used_offsets = settings::effective_setups(job)
         .into_iter()
         .map(|setup| setup.work_offset)
@@ -2330,37 +2108,7 @@ fn normalize_geometry(
             .as_str()
             .ok_or("missing setup side")?
             .to_owned();
-        let generated_flip = document["automatic_flip"].is_object();
-        let mut setup = if generated_flip {
-            // Keep the origin and work offset a saved job gives this flip.
-            let saved = document
-                .as_object_mut()
-                .and_then(|document| document.remove("saved_flip"))
-                .and_then(|saved| serde_json::from_value::<Setup>(saved).ok())
-                .or_else(|| {
-                    job.setups
-                        .iter()
-                        .find(|saved| {
-                            saved.id == id && saved.generated == Some(GeneratedSetup::Flip)
-                        })
-                        .cloned()
-                });
-            Setup {
-                id: id.clone(),
-                origin: saved
-                    .as_ref()
-                    .map_or_else(plan::flip_origin, |saved| saved.origin),
-                side,
-                fixture: Some(SetupFixture::Vise),
-                work_offset: saved.map(|saved| saved.work_offset).unwrap_or_default(),
-                secondary_roughing: document["operations"].as_array().is_some_and(|ops| {
-                    ops.iter()
-                        .any(|op| op["kind"] == strategy_targets::ROUGHING)
-                }),
-                generated: Some(GeneratedSetup::Flip),
-                ..Setup::default()
-            }
-        } else if auto {
+        let mut setup = if auto {
             Setup {
                 id: id.clone(),
                 side,
@@ -2370,8 +2118,6 @@ fn normalize_geometry(
                         ops.iter()
                             .any(|op| op["kind"] == strategy_targets::ROUGHING)
                     }),
-                generated: (setup_index == 0 && flip_primary)
-                    .then_some(GeneratedSetup::FlipPrimary),
                 ..Setup::default()
             }
         } else {
@@ -2381,23 +2127,9 @@ fn normalize_geometry(
                 .ok_or("invalid setup ID")?
                 .clone()
         };
-        let (workholding, source) = if generated_flip {
-            (Workholding::Vise, "auto")
-        } else {
-            job.workholding_setting(Some(&setup))
-        };
-        let offset_override = (!generated_flip)
-            .then(|| settings::setup_offset_override(job, setup_index == 0))
-            .flatten();
-        let automatic = chipwise_post::WorkOffset::CODES
-            .iter()
-            .copied()
-            .find(|offset| !used_offsets.contains(*offset));
-        // A flip that keeps the offset it would be given anyway is still automatic.
-        let offset_source = if offset_override.is_some()
-            || !setup.work_offset.is_empty()
-                && !(generated_flip && automatic == Some(setup.work_offset.as_str()))
-        {
+        let (workholding, source) = job.workholding_setting(Some(&setup));
+        let offset_override = settings::setup_offset_override(job, setup_index == 0);
+        let offset_source = if offset_override.is_some() || !setup.work_offset.is_empty() {
             "job"
         } else {
             "auto"
@@ -2416,9 +2148,7 @@ fn normalize_geometry(
             used_offsets.insert(setup.work_offset.clone());
         }
         normalized_setups.push(setup.clone());
-        if !generated_flip {
-            settings::configure_setup(job, setup_index == 0, &mut setup);
-        }
+        settings::configure_setup(job, setup_index == 0, &mut setup);
         document["work_offset"] = json!(setup.work_offset);
         document["work_offset_number"] = json!(setup.offset_number()?);
         document["work_offset_source"] = json!(offset_source);
@@ -2427,7 +2157,12 @@ fn normalize_geometry(
         if let Some(line) = rotary_plan::height_line(job, part, &setup)? {
             document["rotary_line"] = line;
         }
-        fixtures::resolve(document, &job.fixtures, Some(workholding.into()), part.bbox)?;
+        fixtures::resolve(
+            document,
+            &job.fixtures.for_setup(setup.vise.as_ref()),
+            Some(workholding.into()),
+            part.bbox,
+        )?;
         let frame = GeometryFrame {
             side: setup.side.clone(),
             origin_model: serde_json::from_value(document["origin_model"].clone())
@@ -2744,12 +2479,6 @@ fn normalize_geometry(
                 Err(error) => json!({"refusal": error}),
             };
             apply_workbench_targets(&mut geometry, &operation, resolve_in, &surface);
-            // A user-added operation can reuse the geometry of a required
-            // flip cut, but cannot inherit that cut's workholding role.
-            if let Some(fields) = geometry.as_object_mut() {
-                fields.shift_remove("required_flip_cut");
-                fields.shift_remove("flip_preparation_z");
-            }
             rotary_plan::fit_wrapped_tool(&operation.kind, &mut geometry, part);
             operation_metadata::name_operation(&mut operation, &geometry);
             bind_operation(&mut geometry, &operation);
@@ -2779,10 +2508,6 @@ fn normalize_geometry(
                 operation.kind = strategy_targets::ROUGHING.into();
                 operation.order = operation.order.or(order);
                 apply_workbench_targets(&mut geometry, &operation, &templates, &surface);
-                if let Some(fields) = geometry.as_object_mut() {
-                    fields.shift_remove("required_flip_cut");
-                    fields.shift_remove("flip_preparation_z");
-                }
                 rotary_plan::fit_wrapped_tool(&operation.kind, &mut geometry, part);
                 operation_metadata::name_operation(&mut operation, &geometry);
                 bind_operation(&mut geometry, &operation);

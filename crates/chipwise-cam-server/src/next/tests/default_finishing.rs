@@ -72,7 +72,7 @@ fn assert_smoke_wb1_finishes(filename: &str, step: &[u8], saved: &str) {
 }
 
 #[tokio::test]
-async fn bracket_smoke_s1_open_pocket_finish_and_flip_after_reduced_allowance() {
+async fn bracket_smoke_s1_open_pocket_finish_and_second_side_after_reduced_allowance() {
     let mut saved: Value = serde_json::from_str(include_str!(
         "../../../tests/fixtures/smoke-s1-bracket-blocked.chipwise.json"
     ))
@@ -92,11 +92,11 @@ async fn bracket_smoke_s1_open_pocket_finish_and_flip_after_reduced_allowance() 
     let route = submit_step(&router, "bracket.step", BRACKET, Some(&saved["job"])).await;
     let snapshot = wait_for_plan_with_deadline(&router, &route, Duration::from_secs(300)).await;
     let setups = snapshot["setups"].as_array().unwrap();
-    let [top, flip] = setups.as_slice() else {
+    let [top, second] = setups.as_slice() else {
         panic!("expected two setups: {}", snapshot["readiness"]);
     };
     assert_eq!(top["wcs"], "G54");
-    assert_eq!(flip["wcs"], "G55");
+    assert_eq!(second["wcs"], "G55");
     let top_ops = top["ops"].as_array().unwrap();
     let rough = top_ops
         .iter()
@@ -113,13 +113,13 @@ async fn bracket_smoke_s1_open_pocket_finish_and_flip_after_reduced_allowance() 
     assert!(rough["n"].as_u64().unwrap() < finish["n"].as_u64().unwrap());
     assert_eq!(finish["status"], "generated", "{}", finish["refusal"]);
     assert!(finish["refusal"].is_null(), "{finish}");
-    for name in ["Face stock", "Mill outside profile"] {
-        let op = flip["ops"]
+    for name in ["Face stock", "Rough outside wall stock"] {
+        let op = second["ops"]
             .as_array()
             .unwrap()
             .iter()
             .find(|op| op["name"] == name)
-            .unwrap_or_else(|| panic!("missing flip operation {name}"));
+            .unwrap_or_else(|| panic!("missing second-side operation {name}"));
         assert_eq!(op["status"], "generated", "{name}: {}", op["refusal"]);
     }
 

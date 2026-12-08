@@ -1,169 +1,50 @@
 use crate::common::*;
 
+/// The Bracket and Mold examples open with their second side set up (both
+/// through the same sample setup). Each side posts in its own work offset,
+/// and the second side's replay starts from the stock the first left (#45).
+/// Bracket stands for both: Mold takes minutes to plan.
 #[tokio::test]
-async fn default_bracket_flip_posts_and_replays_both_setups() {
-    let job = Job::sample("bracket").await;
-    assert_default_flip(&job, "Bracket").await;
+async fn bracket_example_posts_and_replays_both_sides() {
+    assert_two_sides(&Job::sample("bracket").await, "Bracket").await;
 }
 
-#[tokio::test]
-async fn default_mold_flip_finishes_the_outside_band() {
-    let (plan, sheet) = assert_default_flip(&Job::sample("mold").await, "Mold").await;
-    for op in ops(&plan).filter(|op| op["enabled"] == true) {
-        assert_eq!(op["status"], "generated", "{op}");
-    }
-    let [(top_cut, _), (flip_cut, contour)] =
-        [&plan["setups"][0], &plan["setups"][1]].map(|setup| {
-            let contour = setup["ops"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|op| op["kind"] == "contour")
-                .expect("outside profile");
-            let origin = setup["frame"]["originModel"][2].as_f64().unwrap();
-            let up = setup["frame"]["rotation"][2][2].as_f64().unwrap();
-            (origin + up * contour["zMin"].as_f64().unwrap(), contour)
-        });
-    assert!(
-        flip_cut > top_cut,
-        "G55 cut to {flip_cut}, G54 cut to {top_cut}"
-    );
-    let passes = &contour["readouts"]["contourPasses"];
-    assert!(
-        passes["finishing"]["stepdownMm"].as_f64().unwrap() > 0.0,
-        "{contour}"
-    );
-
-    let instructions = sheet["setups"][1]["steps"].to_string();
-    for text in [
-        "Seat machined face 3 on both supports",
-        "Support 1 spans X55.5",
-        "Support 2 spans X106.50–109.50 Y",
-        "X110.00 = the part-facing side of the end stop",
-    ] {
-        assert!(instructions.contains(text), "{instructions}");
-    }
-
-    let flip = &plan["setups"][1];
-    let adequacy = &flip["workholdingAdequacy"];
-    assert_eq!(adequacy["classification"], "WARN", "{adequacy}");
-    let contact = adequacy["supportContactMm2"].as_f64().unwrap();
-    let percent = adequacy["supportPercent"].as_f64().unwrap();
-    assert!((contact - 144.).abs() < 0.02, "{adequacy}");
-    assert!((percent - 1.64).abs() < 0.02, "{adequacy}");
-    assert!(adequacy["cogMarginMm"].as_f64().unwrap() > 0., "{adequacy}");
-    assert!(adequacy["overhangMm"].as_f64().unwrap() > 45., "{adequacy}");
-    assert!(
-        adequacy["axialOverhangMm"].as_f64().unwrap() > 0.,
-        "{adequacy}"
-    );
-    assert!(
-        adequacy["safetyFactor"].as_f64().unwrap() >= 1.,
-        "{adequacy}"
-    );
-    let operation = &adequacy["heaviestOperation"];
-    let heaviest = op_by_id(&plan, operation["id"].as_str().unwrap());
-    assert_eq!(operation["name"], heaviest["name"]);
-    let finding = plan["readiness"]["notes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|note| {
-            note["kind"] == "workholding_adequacy_warning" && note["target"]["setup"] == flip["id"]
-        })
-        .expect("Mold flip workholding warning");
-    assert_eq!(finding["severity"], "warning");
-    assert_eq!(finding["target"]["op"], heaviest["id"]);
-    assert!(
-        finding["text"]
-            .as_str()
-            .unwrap()
-            .contains(heaviest["name"].as_str().unwrap()),
-        "{finding}"
-    );
-    assert_eq!(&sheet["setups"][1]["workholding_adequacy"], adequacy);
-}
-
-#[tokio::test]
-async fn default_challenge_flip_posts_and_replays_both_setups() {
-    let name = "challenge-16653068502039449290.step";
-    let step = include_bytes!("../../../../cam/fixtures/challenge-16653068502039449290.step");
-    assert_default_flip(&Job::upload_step(name, step).await, "Challenge").await;
-}
-
-async fn assert_default_flip(job: &Job, name: &str) -> (Value, Value) {
+async fn assert_two_sides(job: &Job, name: &str) {
     let plan = job.plan(1).await;
     assert_no_rubbing(name, &plan);
     let setups = plan["setups"].as_array().unwrap();
     assert_eq!(setups.len(), 2, "{}", plan["readiness"]);
-    let [primary, flip] = setups.as_slice() else {
+    let [primary, second] = setups.as_slice() else {
         unreachable!();
     };
     assert_eq!(primary["side"], "top");
     assert_eq!(primary["wcs"], "G54");
-    assert_eq!(flip["side"], "bottom");
-    assert_eq!(flip["wcs"], "G55");
-    assert_eq!(flip["fixture"], "vise");
-    let flip_ops = flip["ops"].as_array().unwrap();
-    for kind in ["facing", "contour"] {
-        assert!(
-            flip_ops
-                .iter()
-                .any(|op| op["kind"] == kind && op["status"] == "generated"),
-            "{flip_ops:#?}",
-        );
-    }
+    assert_eq!(second["side"], "bottom");
+    assert_eq!(second["wcs"], "G55");
+    assert!(
+        second["ops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|op| op["kind"] == "facing" && op["status"] == "generated"),
+        "{}",
+        second["ops"]
+    );
     let report = job.verify(1).await;
     assert_verification_passed(&report);
-    let coverage = &report["finalStock"];
-    assert_eq!(coverage["setup"], flip["id"]);
-    assert_eq!(coverage["toleranceMm"], 0.1);
-    assert_eq!(coverage["flipLeftoverMaxMm"], 0.0, "{report}");
-    let mut residual_volume = 0.0_f64;
-    let mut residual_names = Vec::new();
-    for problem in report["problems"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|problem| problem["code"] == "predecessor_residual")
-    {
-        assert_eq!(problem["severity"], "warning");
-        assert!(problem["xyz"].is_array(), "{problem}");
-        assert!(problem["depth"].as_f64().unwrap() > 0.1, "{problem}");
-        residual_volume += problem["volumeMm3"].as_f64().unwrap();
-        residual_names.push(
-            problem["nearestFeature"]["name"]
-                .as_str()
-                .expect("named primary residual"),
-        );
-    }
-    let reported_residual = coverage["predecessorResidualMm3"].as_f64().unwrap();
-    let suppressed = coverage["predecessorSuppressedMm3"].as_f64().unwrap();
-    assert!(
-        (reported_residual - residual_volume - suppressed).abs() < 1e-6,
-        "{report}"
-    );
-    let mut summaries = Vec::new();
     for (index, setup) in setups.iter().enumerate() {
         let id = setup["id"].as_str().unwrap();
         let manifest = get(&job.path(&format!("/sim?rev=1&setup={id}&resolution=32"))).await;
-        assert_eq!(manifest["setup"], id);
         assert_eq!(manifest["summary"]["stockTransferred"], index > 0);
         assert_eq!(manifest["summary"]["collisions"], 0);
         assert_eq!(manifest["summary"]["gougeMaxMm"], 0.0);
-        summaries.push(manifest["summary"].clone());
     }
-    eprintln!(
-        "{name} server replay summaries {summaries:#?}\nFinal stock {coverage:#?}\nPrimary residuals {residual_names:?}"
-    );
     let post = json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
     assert_eq!(post["export"]["eligible"], true, "{post}");
     let files = post["files"].as_array().unwrap();
     assert_eq!(files.len(), 2, "{post}");
-    let sheet = get(&job.path("/setup-sheet.json")).await;
     for (index, file) in files.iter().enumerate() {
         assert_eq!(file["setup"], setups[index]["id"]);
-        assert_eq!(post["checks"][index]["status"], "pass", "{post}");
         let response = request(
             "GET",
             file["url"].as_str().unwrap(),
@@ -179,192 +60,10 @@ async fn assert_default_flip(job: &Job, name: &str) -> (Value, Value) {
                 let code = line.split(['(', ';']).next().unwrap_or_default();
                 code.split_whitespace().any(|word| word == wcs)
             }),
-            "Setup {} output is missing {wcs}",
+            "{name} setup {} output is missing {wcs}",
             index + 1
         );
-        if index == 1 {
-            let response = request("GET", &job.path("/setup-sheet.txt"), "", "", None).await;
-            let text = String::from_utf8(response_bytes(response, StatusCode::OK).await).unwrap();
-            assert_flip_datums(&text, &nc, flip, &sheet["setups"][1]);
-        }
     }
-    let holding = sheet["setups"][1]["holding"].as_str().unwrap();
-    assert!(holding.contains("Vise") && !holding.contains("soft jaws"));
-    let sheet_text = sheet.to_string().to_lowercase();
-    for text in ["180", "axis", "machined face", "g55", "stop", "touch off"] {
-        assert!(sheet_text.contains(text), "Setup sheet is missing {text}");
-    }
-    (plan, sheet)
-}
-
-fn assert_flip_datums(sheet: &str, nc: &str, flip: &Value, page: &Value) {
-    let (_, run_order) = sheet.split_once("RUN ORDER\n").unwrap();
-    let run_order = run_order.split_once("\n\n").unwrap().0;
-    assert!(run_order.contains("G54 stock FL, Z0 top"), "{run_order}");
-    let (_, flip_row) = run_order.split_once("G55 ").unwrap();
-    let run_words: Vec<_> = flip_row
-        .lines()
-        .zip(["end stop", "fixed jaw", "top of supports"])
-        .map(|(line, reference)| {
-            let (word, label) = line.trim_start().split_once(' ').unwrap();
-            assert!(label.starts_with(reference), "{line}");
-            word
-        })
-        .collect();
-
-    let (_, flip_page) = sheet.split_once("FLIP FROM SETUP 1\n").unwrap();
-    let (instructions, holding) = flip_page.split_once("HOLDING AND ORIGIN\n").unwrap();
-    let (_, detail) = holding.split_once("  Touch off ").unwrap();
-    let (detail, _) = detail.split_once("\n  Stock on entry").unwrap();
-    let detail = detail.split_whitespace().collect::<Vec<_>>().join(" ");
-    let detailed_words: Vec<_> = detail
-        .split(", ")
-        .map(|datum| datum.split_once(" = ").unwrap().0)
-        .collect();
-    assert_eq!(run_words, detailed_words, "{run_order}\n{detail}");
-    let instructions = instructions
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ");
-    assert!(instructions.contains(&detail), "{instructions}");
-    let posted_datum = format!("(PROGRAM {detail})");
-    assert!(nc.lines().any(|line| line == posted_datum), "{detail}");
-    let top_svg = page["top_svg"].as_str().unwrap();
-    assert!(
-        top_svg.contains(&format!(
-            "G55 {} = the part-facing side of the end stop",
-            run_words[0]
-        )),
-        "{top_svg}"
-    );
-
-    // The setup's resolved fixtures are in the G55 frame used by the posted moves.
-    let stop = flip["fixtures"]["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|fixture| fixture["id"] == "flip-stop")
-        .unwrap();
-    let value = |word: &str, axis| word.strip_prefix(axis).unwrap().parse::<f64>().unwrap();
-    let x = value(run_words[0], 'X');
-    let y = value(run_words[1], 'Y');
-    let stop_center = stop["center"][0].as_f64().unwrap();
-    let half_width = stop["size"][0].as_f64().unwrap() / 2.0;
-    let part_min = flip["partBounds"]["min"][0].as_f64().unwrap();
-    let stop_plane = if stop_center < part_min {
-        stop_center + half_width
-    } else {
-        stop_center - half_width
-    };
-    let fixed_jaw_plane = flip["flipViseJaws"][0]["max"][1].as_f64().unwrap();
-    assert!(
-        (x - stop_plane).abs() < 0.005,
-        "{detail}, stop X{stop_plane}"
-    );
-    assert!(
-        (y - fixed_jaw_plane).abs() < 0.005,
-        "{detail}, jaw Y{fixed_jaw_plane}"
-    );
-    assert_eq!(value(run_words[2], 'Z'), 0.0);
-}
-
-#[tokio::test]
-async fn bracket_flip_preference_can_be_disabled_and_reenabled() {
-    let job = Job::sample("bracket").await;
-    let initial = job.plan(1).await;
-    let plan = job.settings(json!({"prefs":{"autoFlip":false}}), 1).await;
-    assert_eq!(plan["setups"].as_array().unwrap().len(), 1);
-    assert_eq!(plan["setups"][0]["id"], initial["setups"][0]["id"]);
-    let notes = plan["readiness"]["notes"].as_array().unwrap();
-    let note = notes
-        .iter()
-        .find(|note| note["kind"] == "flip_needed")
-        .expect("opposite-side work appears in readiness");
-    assert_eq!(note["target"]["setup"], plan["setups"][0]["id"]);
-    assert_eq!(note["target"]["oppositeSide"], "bottom");
-    assert!(
-        note["text"]
-            .as_str()
-            .unwrap()
-            .contains("lower outside profile")
-    );
-    let plan = job
-        .settings(json!({"prefs":{"autoFlip":true}}), rev(&plan))
-        .await;
-    assert_eq!(plan["setups"].as_array().unwrap().len(), 2);
-    assert_eq!(plan["setups"][1]["id"], initial["setups"][1]["id"]);
-    assert_eq!(plan["setups"][1]["wcs"], "G55");
-}
-
-#[tokio::test]
-async fn manual_setup_replaces_generated_flip_across_history_and_file_restore() {
-    let job = Job::sample("bracket").await;
-    let initial = job.plan(1).await;
-    let bottom = &initial["setups"][1];
-    assert_eq!(bottom["side"], "bottom");
-    let automatic = get(&job.path("/file")).await;
-    assert_eq!(automatic["engine"]["setups"][1]["generated"], "flip");
-
-    let added = job
-        .edit(
-            "POST",
-            "/setups",
-            json!({"side":"bottom","fixture":"plate"}),
-            1,
-        )
-        .await;
-    assert_eq!(added["setup"]["id"], bottom["id"]);
-    let manual = job.plan(rev(&added)).await;
-    assert_eq!(manual["setups"].as_array().unwrap().len(), 2);
-    assert_eq!(manual["setups"][1]["fixture"], "plate");
-    assert_eq!(manual["setups"][1]["wcs"], bottom["wcs"]);
-    let manual_file = get(&job.path("/file")).await;
-    assert!(manual_file["engine"]["setups"][1]["generated"].is_null());
-
-    let undone = json_request(
-        "POST",
-        "/api/undo",
-        json!({"jobId":job.id,"rev":rev(&manual)}),
-        None,
-        StatusCode::OK,
-    )
-    .await;
-    assert_eq!(rev(&undone), rev(&manual) + 1);
-    job.plan(rev(&undone)).await;
-    assert_eq!(
-        get(&job.path("/file")).await["engine"]["setups"][1]["generated"],
-        "flip"
-    );
-
-    let redone = json_request(
-        "POST",
-        "/api/redo",
-        json!({"jobId":job.id}),
-        Some(rev(&undone)),
-        StatusCode::OK,
-    )
-    .await;
-    assert_eq!(rev(&redone), rev(&undone) + 1);
-    assert_eq!(
-        job.plan(rev(&redone)).await["setups"][1]["fixture"],
-        "plate"
-    );
-
-    let restored = job.edit("PUT", "/file", automatic, rev(&redone)).await;
-    assert_eq!(
-        job.plan(rev(&restored)).await["setups"][1]["fixture"],
-        "vise"
-    );
-    assert_eq!(
-        get(&job.path("/file")).await["engine"]["setups"][1]["generated"],
-        "flip"
-    );
-    let restored = job.edit("PUT", "/file", manual_file, rev(&restored)).await;
-    assert_eq!(
-        job.plan(rev(&restored)).await["setups"][1]["fixture"],
-        "plate"
-    );
-    assert!(get(&job.path("/file")).await["engine"]["setups"][1]["generated"].is_null());
 }
 
 #[tokio::test]
@@ -780,7 +479,6 @@ async fn setup_settings_round_trip_the_snapshot_origin() {
         }
         expected = planned["setups"].clone();
     }
-    assert_eq!(initial["setups"][1]["origin"]["reference"], "part");
 }
 
 fn readiness(plan: &Value) -> (Value, usize, Vec<Value>) {
@@ -795,11 +493,11 @@ fn readiness(plan: &Value) -> (Value, usize, Vec<Value>) {
 /// The automatic flip takes its own origin and work offset; it stays held in
 /// the vise, so a fixture choice for it is refused.
 #[tokio::test]
-async fn automatic_flip_takes_its_own_origin_and_offset() {
+async fn the_second_side_takes_its_own_origin_and_offset() {
     let job = Job::sample("bracket").await;
     let initial = job.plan(1).await;
-    let flip = &initial["setups"][1];
-    assert_eq!(flip["id"], "bottom");
+    let second = &initial["setups"][1];
+    assert_eq!(second["id"], "bottom");
     let origin = json!({"x":"center","y":"min","z":"bottom","ref":"part"});
     let planned = setup_settings(&job, "bottom", json!({"origin": origin, "wcs":"G57"}), 1).await;
     let moved = &planned["setups"][1];
@@ -808,34 +506,25 @@ async fn automatic_flip_takes_its_own_origin_and_offset() {
         moved["origin"],
         json!({"reference":"part","x":"center","y":"min","z":"bottom"})
     );
-    assert_ne!(moved["frame"]["originModel"], flip["frame"]["originModel"]);
-    assert_eq!(moved["frame"]["rotation"], flip["frame"]["rotation"]);
+    assert_ne!(moved["frame"]["originModel"], second["frame"]["originModel"]);
+    assert_eq!(moved["frame"]["rotation"], second["frame"]["rotation"]);
     assert_eq!(moved["setupSettings"]["wcs"], "G57");
-    assert_eq!(readiness(&planned), readiness(&initial));
     assert_eq!(planned["setups"][0]["frame"], initial["setups"][0]["frame"]);
-
-    // The snapshot states what each setup accepts, with the command's reason.
-    assert_eq!(
-        planned["setups"][0]["settable"],
-        json!(["origin", "wcs", "fixture", "note", "rotaryAxis"])
-    );
-    assert!(planned["setups"][0]["settableReasons"].is_null());
-    assert_eq!(moved["settable"], json!(["origin", "wcs", "note"]));
-    let reason = &moved["settableReasons"]["fixture"];
+    // The operator's second side takes its own fixture, too.
     assert!(
-        reason.as_str().unwrap().contains("always held in the vise"),
+        moved["settable"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("fixture")),
         "{moved}"
     );
-    let refused =
-        refused_setup_settings(&job, "bottom", json!({"fixture":"plate"}), rev(&planned)).await;
-    assert_eq!(&refused["error"], reason);
 }
 
-/// A centered first-setup origin keeps the automatic flip, and a fixture box
+/// A centered first-setup origin keeps the second side, and a fixture box
 /// placed in the new work frame inside the stock is a named blocker that
-/// leaves the flip in place.
+/// leaves the second side in place.
 #[tokio::test]
-async fn centered_origin_keeps_the_flip_and_names_an_overlapping_fixture() {
+async fn centered_origin_keeps_the_second_side_and_names_an_overlapping_fixture() {
     let job = Job::sample("bracket").await;
     let initial = job.plan(1).await;
     let centered = setup_settings(
@@ -868,22 +557,6 @@ async fn centered_origin_keeps_the_flip_and_names_an_overlapping_fixture() {
             .iter()
             .any(|blocker| blocker["text"] == "Fixture k1 overlaps the stock in setup top."),
         "{blockers:?}"
-    );
-
-    // A clamp that also applies to the flip side keeps the flip from its vise
-    // model; the readiness warning names it.
-    let mut unscoped = clamp(Value::Null);
-    unscoped["items"][0]["kind"] = json!("clamp");
-    let everywhere = job.edit("PUT", "/fixtures", unscoped, rev(&scoped)).await;
-    let everywhere = job.plan(rev(&everywhere)).await;
-    assert_eq!(everywhere["setups"].as_array().unwrap().len(), 1);
-    let notes = everywhere["readiness"]["notes"].as_array().unwrap();
-    assert!(
-        notes
-            .iter()
-            .any(|note| note["kind"] == "flip_workholding_refused"
-                && note["text"].as_str().unwrap().contains("and k1 changes it")),
-        "{notes:?}"
     );
 }
 

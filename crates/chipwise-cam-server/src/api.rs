@@ -402,7 +402,8 @@ async fn create(
                     // on the bar's axis at its left end face, which is where
                     // a rotary's centreline is touched off, and the owner's
                     // 4th-axis mill.
-                    app.create_with(&filename, step.to_vec(), |settings| {
+                    app.create_with(&filename, step.to_vec(), |draft| {
+                        let settings = &mut draft.settings;
                         settings["stock"] =
                             json!({"mode":"cylinder","axis":"x","diameter":diameter,"ends":ends});
                         settings["origin"] = json!({"custom":[0.,0.,0.]});
@@ -410,6 +411,14 @@ async fn create(
                         // The bar is held in the rotary's chuck, not a vise.
                         // The chuck is not modelled yet.
                         settings["workholding"] = json!("none");
+                        Ok(())
+                    })?
+                } else if matches!(sample.as_str(), "bracket" | "mold") {
+                    // These examples open with their second side set up:
+                    // nothing turns a part over on its own.
+                    app.create_with(&filename, step.to_vec(), |draft| {
+                        draft.add_setup("top", None)?;
+                        draft.add_setup("bottom", None).map(drop)
                     })?
                 } else {
                     app.create(&filename, step.to_vec())?

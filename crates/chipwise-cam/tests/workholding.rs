@@ -66,17 +66,19 @@ fn job_workholding_defaults_to_visible_vise_and_explicit_modes_remove_its_limit(
 
 #[test]
 fn default_sample_workholding_adequacy() {
-    let samples = [
-        ("Bracket", BRACKET, ["OK", "WARN"]),
+    // Only Manifold's bottom features give its default job a second setup;
+    // nothing turns Bracket or Mold over on its own.
+    let samples: [(&str, &[u8], &[&str]); 3] = [
+        ("Bracket", BRACKET, &["OK"]),
         (
             "Manifold",
             include_bytes!("../../../cam/samples/manifold.step").as_slice(),
-            ["OK", "OK"],
+            &["OK", "OK"],
         ),
         (
             "Mold",
             include_bytes!("../../../cam/samples/mold.step").as_slice(),
-            ["OK", "WARN"],
+            &["OK"],
         ),
     ];
     for (name, bytes, classes) in samples {
@@ -87,29 +89,8 @@ fn default_sample_workholding_adequacy() {
         for (setup, class) in setups.iter().zip(classes) {
             let adequacy = &setup["workholding_adequacy"];
             eprintln!("{name} {} {adequacy}", setup["id"]);
-            assert_eq!(adequacy["classification"], class, "{name} {adequacy}");
+            assert_eq!(adequacy["classification"], *class, "{name} {adequacy}");
             assert!(adequacy["safetyFactor"].as_f64().unwrap() >= 1.);
-        }
-        if name == "Mold" {
-            let flip = &setups[1]["workholding_adequacy"];
-            assert_eq!(flip["supportContactMm2"], 144.);
-            assert_eq!(flip["footprintMm2"], 8_800.);
-            for (key, expected, tolerance) in [
-                ("supportPercent", 1.6364, 0.001),
-                ("overhangMm", 65.00, 0.1),
-                ("axialOverhangMm", 65.00, 0.1),
-                ("safetyFactor", 2.88, 0.03),
-            ] {
-                assert!(
-                    (flip[key].as_f64().unwrap() - expected).abs() < tolerance,
-                    "{key} {flip}"
-                );
-            }
-            // The carried-stock CoG follows the replayed material, so pin only
-            // that it sits inside the support polygon beyond the 1 mm WARN margin.
-            let margin = flip["cogMarginMm"].as_f64().unwrap();
-            assert!((1.0..10.0).contains(&margin), "cogMarginMm {flip}");
-            assert_eq!(flip["heaviestOperation"]["name"], "Mill outside profile");
         }
     }
 }
@@ -210,4 +191,56 @@ fn tiny_vise_workholding_refuses_facing() {
                     && finding["target"]["op"] == heaviest["id"]
             })
     );
+}
+
+/// Each setup sizes its jaws from its own vise; one setup's vise never
+/// reaches another (#45).
+#[test]
+fn each_setup_is_held_in_its_own_vise() {
+    const FLIP: &[u8] = include_bytes!("../../../cam/fixtures/coupons/flip.step");
+    let part = analyse_step(FLIP).unwrap();
+    let vise =
+        |width: f64| serde_json::from_value(json!({"jawWidth":width,"gripDepth":3.0})).unwrap();
+    let job = Job {
+        setups: ["top", "bottom"]
+            .map(|side| chipwise_cam::Setup {
+                id: side.into(),
+                side: side.into(),
+                vise: (side == "bottom").then(|| vise(20.0)),
+                ..chipwise_cam::Setup::default()
+            })
+            .into(),
+        ..Job::default()
+    };
+    let checked = plan(&part, job.clone()).unwrap();
+    let setups = checked.plan["setups"].as_array().unwrap();
+    let jaw_width = |setup: &serde_json::Value| {
+        let jaw = setup["fixtures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["kind"] == "vise")
+            .expect("vise jaw");
+        let along = if setup["vise"]["axis"] == "Y" { 1 } else { 0 };
+        jaw["max"][along].as_f64().unwrap() - jaw["min"][along].as_f64().unwrap()
+    };
+    let [top, bottom] = setups.as_slice() else {
+        panic!("two setups: {}", checked.plan["setups"]);
+    };
+    assert_eq!(top["vise"]["jawWidth"], 150.0);
+    assert_eq!(top["vise"]["gripDepthSource"], "auto");
+    assert_eq!(bottom["vise"]["jawWidth"], 20.0);
+    assert_eq!(bottom["vise"]["gripDepth"], 3.0);
+    assert!((jaw_width(top) - 150.0).abs() < 1e-9);
+    assert!((jaw_width(bottom) - 20.0).abs() < 1e-9);
+
+    // A clamp in the top setup holds only that setup.
+    let mut clamped = job;
+    clamped.fixtures =
+        serde_json::from_value(json!({"items":[{"id":"toe","kind":"clamp","setup":"top",
+        "center":[0.0,15.0],"size":[20.0,20.0],"zMin":0.0,"zMax":15.0}]}))
+        .unwrap();
+    let checked = plan(&part, clamped).unwrap();
+    let holding = |index: usize| checked.plan["setups"][index]["workholding"]["value"].clone();
+    assert_eq!((holding(0), holding(1)), (json!("clamps"), json!("vise")));
 }
