@@ -8,9 +8,8 @@
 use chipwise_ops_prismatic::adaptive::DEFAULT_RAMP_ANGLE;
 
 use crate::{
-    clearance::ClearedColumns,
-    plan::{HelixEntry, LINK_MARGIN},
     polygon_flow::takes_skipped_load,
+    section::{HelixEntry, LINK_MARGIN},
     section::{Level, MoveKind, PathPoint, Point},
 };
 
@@ -93,6 +92,8 @@ impl Rates {
 /// The heights travel may use, in chart depth.
 #[derive(Clone, Copy)]
 pub(super) struct Heights {
+    /// Top of the blank.
+    pub(super) blank_top: f64,
     /// Above the blank by the linking clearance.
     pub(super) above_blank: f64,
     /// Rapids across are allowed at or above this.
@@ -328,29 +329,12 @@ fn helix(orbit: &[Point], top: f64, depth: f64) -> Result<Vec<PathPoint>, String
     Ok(path)
 }
 
-/// Records accepted cutting motion in the planners' view of the stock.
-fn commit(from: Option<PathPoint>, path: &[PathPoint], stock: &mut ClearedColumns) {
-    let mut previous = from;
-    for &point in path {
-        if let Some(previous) = previous
-            && !matches!(
-                point.kind,
-                MoveKind::Rapid | MoveKind::Retract | MoveKind::Link
-            )
-        {
-            stock.stamp(previous, point);
-        }
-        previous = Some(point);
-    }
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn level(
     level: &Level,
     passes: Vec<Vec<Point>>,
     entries: Vec<HelixEntry>,
     proposed: Vec<Option<Vec<Point>>>,
-    stock: &mut ClearedColumns,
     tail: &mut Option<PathPoint>,
     heights: Heights,
     first_pass: usize,
@@ -372,7 +356,7 @@ pub(super) fn level(
             let mut entered = false;
             // Start just above this level where the levels above opened the
             // pocket, else from above the blank.
-            for top in [level.top, stock.model.blank_max[2]].map(|z| z + LINK_MARGIN) {
+            for top in [level.top, heights.blank_top].map(|z| z + LINK_MARGIN) {
                 let descent = helix(&entry.orbit, top, depth)?;
                 let start = descent[0];
                 let mut refused_descent = false;
@@ -383,7 +367,6 @@ pub(super) fn level(
                     path.extend_from_slice(&descent[1..]);
                     match offer(*tail, &path, first_pass + accepted) {
                         Ok(()) => {
-                            commit(*tail, &path, stock);
                             *tail = path.last().copied();
                             entered = true;
                             break;
@@ -455,7 +438,6 @@ pub(super) fn level(
                 );
                 match offer(*tail, &path, first_pass + accepted) {
                     Ok(()) => {
-                        commit(*tail, &path, stock);
                         *tail = path.last().copied();
                         cut_ok = true;
                         break;

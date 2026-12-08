@@ -5,6 +5,11 @@ use chipwise_geom::{Aabb2, Point2, Vec2};
 /// The XY footprint of previously cut lines at a single flat-tool depth.
 /// A non-cutting shortcut can reuse this footprint at the same axis and
 /// depth. The caller still checks non-cutting tool surfaces and fixed obstacles.
+///
+/// This is a certificate, not a stock model (#137): it is derived from the
+/// cuts of the one piece being linked, whose stock snapshot predates them,
+/// and is dropped with the piece. The link tests replay a move it certifies
+/// into real stock and require the stock to agree.
 pub struct ClearedPlane {
     radius: f64,
     execution_margin: f64,

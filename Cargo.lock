@@ -262,14 +262,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "chipwise-adaptive-classic"
-version = "0.1.0"
-dependencies = [
- "chipwise-trig",
- "clipper2-rust",
-]
-
-[[package]]
 name = "chipwise-cam"
 version = "0.1.0"
 dependencies = [
@@ -644,7 +636,6 @@ name = "chipwise-s5-adapter"
 version = "0.1.0"
 dependencies = [
  "chipwise-adaptive",
- "chipwise-adaptive-classic",
  "chipwise-cam",
  "chipwise-camcore",
  "chipwise-cutter",

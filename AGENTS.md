@@ -9,6 +9,7 @@ Chipwise provides a native Rust feeds-and-speeds backend, Fusion CAM add-ins and
 - Work lands on `main` through the [integration lane](docs/integration.md): push a side branch and report it ready; the integrator merges ready branches with `scripts/integrate.sh`.
 - The native calculator lives in `crates/chipwise-feeds/`. Python profile/catalog interfaces and compatible calculation APIs live in `mymill_feeds/`; Fusion adapters live in `fusion_addins/`. Keep calculation code free of Fusion APIs.
 - Python import names, public command aliases and Fusion add-in IDs remain stable for compatibility. Configured Fusion calculations must fail visibly if the selected native backend is missing or incompatible.
+- Strategies and adapters read stock only through the stock query interface, `chipwise_stockview::StockView`. They keep no record of stock or of cleared material of their own; `chipwise-camcore/tests/private_stock_models.rs` is the ratchet.
 - For gardnervickers repositories use `robo-git` for commits/network operations and `robo-gh` for GitHub APIs. If provisioning is unavailable, report `robo-github-setup` / `sync-robo-github-token`; do not use human credentials, read credential files or change managed authentication.
 - For a local Git worktree use `nix develop` or an explicit `git+file://` reference; avoid `path:.` copies of ignored build output.
 
