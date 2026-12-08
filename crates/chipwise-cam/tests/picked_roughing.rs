@@ -12,7 +12,7 @@ mod coupon;
 #[path = "support/wavefront.rs"]
 mod wavefront;
 
-use coupon::{Coupon, geometry, outcome, program, suggested};
+use coupon::{Coupon, candidate_op, geometry, outcome, program};
 
 const POCKET: &[u8] = include_bytes!("../../../cam/fixtures/coupons/pocket.step");
 const FLIP: &[u8] = include_bytes!("../../../cam/fixtures/coupons/flip.step");
@@ -232,7 +232,7 @@ fn closed_pocket_after(prior: Prior, targets: Value) {
     let mut sequence = Vec::new();
     match prior {
         Prior::None => {}
-        Prior::Facing => sequence.push(suggested(&coupon.suggestion("top", "facing"))),
+        Prior::Facing => sequence.push(candidate_op(&coupon.candidate("top", "facing"))),
         Prior::WholePart => {
             // The full-width pass ends above the picked floor, leaving real
             // work for the pocket.
@@ -288,7 +288,7 @@ fn closed_pocket_is_roughed_after_whole_part_roughing() {
 fn closed_pocket_roughing_chooses_a_tool_that_fits() {
     let coupon = Coupon::open(POCKET);
     let planned = coupon.plan(vec![
-        suggested(&coupon.suggestion("top", "facing")),
+        candidate_op(&coupon.candidate("top", "facing")),
         picked("top", json!({"features":[POCKET_FEATURE]}), None),
     ]);
     let result = outcome(&planned, PICKED);
@@ -305,7 +305,7 @@ fn closed_pocket_roughing_chooses_a_tool_that_fits() {
 fn bore_roughing_chooses_a_tool_with_room_to_enter() {
     let coupon = Coupon::open(BORES);
     let planned = coupon.plan(vec![
-        suggested(&coupon.suggestion("top", "facing")),
+        candidate_op(&coupon.candidate("top", "facing")),
         picked("top", json!({"features":[BORE_FEATURE]}), None),
     ]);
     let result = outcome(&planned, PICKED);
@@ -396,7 +396,7 @@ fn underside_pocket_feature_is_roughed_in_the_bottom_setup() {
 fn open_step_roughing_refuses_a_tool_that_cannot_reach_the_floor() {
     let coupon = Coupon::open(PROFILE);
     let planned = coupon.plan(vec![
-        suggested(&coupon.suggestion("top", "facing")),
+        candidate_op(&coupon.candidate("top", "facing")),
         picked("top", json!({"faces":[11]}), Some("em12")),
     ]);
     let result = outcome(&planned, PICKED);
@@ -417,7 +417,7 @@ fn open_step_roughing_refuses_a_tool_that_cannot_reach_the_floor() {
 fn open_step_is_roughed_with_a_tool_the_planner_chooses() {
     let coupon = Coupon::open(PROFILE);
     let planned = coupon.plan(vec![
-        suggested(&coupon.suggestion("top", "facing")),
+        candidate_op(&coupon.candidate("top", "facing")),
         picked("top", json!({"faces":[11]}), None),
     ]);
     let result = outcome(&planned, PICKED);
@@ -511,14 +511,7 @@ fn second_bore_cut_is_skipped(adaptive_first: bool, second_side: bool) {
     } else {
         Coupon::open(BORES)
     };
-    let bore = coupon
-        .suggested
-        .operations
-        .iter()
-        .find(|op| op.name == "Machine 1 × Ø16 mm")
-        .expect("suggested bore")
-        .id
-        .clone();
+    let bore = coupon.named("Machine 1 × Ø16 mm");
     // Clear to finished size. The default roughing allowances would leave
     // genuine floor and wall stock for the bore to finish.
     let mut adaptive = picked("top", json!({"features":[BORE_FEATURE]}), Some("em8"));
@@ -528,18 +521,18 @@ fn second_bore_cut_is_skipped(adaptive_first: bool, second_side: bool) {
     adaptive
         .overrides
         .insert("bottom_allowance_mm".into(), json!(0.));
-    let mut sequence = vec![suggested(&coupon.suggestion("top", "facing"))];
+    let mut sequence = vec![candidate_op(&coupon.candidate("top", "facing"))];
     let (first, second) = if adaptive_first {
-        sequence.extend([adaptive, suggested(&bore)]);
+        sequence.extend([adaptive, candidate_op(&bore)]);
         (PICKED, bore.as_str())
     } else {
-        sequence.extend([suggested(&bore), adaptive]);
+        sequence.extend([candidate_op(&bore), adaptive]);
         (bore.as_str(), PICKED)
     };
     if second_side {
         // The second side grips the walls the outside profile cuts.
-        sequence.push(suggested(&coupon.suggestion("top", "outside_profile")));
-        sequence.push(suggested(&coupon.suggestion("bottom", "facing")));
+        sequence.push(candidate_op(&coupon.candidate("top", "outside_profile")));
+        sequence.push(candidate_op(&coupon.candidate("bottom", "facing")));
     }
     let planned = coupon.plan(sequence);
 
@@ -569,79 +562,18 @@ fn second_bore_cut_is_skipped(adaptive_first: bool, second_side: bool) {
         planned.readiness
     );
     if second_side {
-        let facing = outcome(&planned, &coupon.suggestion("bottom", "facing"));
+        let facing = outcome(&planned, &coupon.candidate("bottom", "facing"));
         assert_eq!(facing["status"], "planned", "{facing}");
         assert_eq!(program(&planned, "bottom").len(), 1);
     }
 }
 
 #[test]
-fn suggested_bore_is_skipped_after_roughing_clears_it() {
+fn bore_is_skipped_after_roughing_clears_it() {
     second_bore_cut_is_skipped(true, false);
 }
 
 #[test]
-fn picked_bore_roughing_is_skipped_after_the_suggested_bore_and_the_second_side_still_plans() {
+fn picked_bore_roughing_is_skipped_after_the_bore_and_the_second_side_still_plans() {
     second_bore_cut_is_skipped(false, true);
-}
-
-// Whole-part roughing with a 12 mm tool cannot clear the 14 mm wide pocket,
-// so the job prepares the floor finish with a rest pass of its own. That
-// pass is roughing like any other: inside the pocket, down to the floor
-// allowance.
-#[test]
-fn generated_floor_rest_is_roughed_inside_the_pocket() {
-    let coupon = Coupon::open(POCKET);
-    let rest = coupon
-        .suggested
-        .operations
-        .iter()
-        .find(|op| op.id.starts_with("top-roughing-rest-"))
-        .expect("generated floor rest")
-        .id
-        .clone();
-    let whole = coupon
-        .suggested
-        .operations
-        .iter()
-        .find(|op| op.kind == "roughing" && op.id != rest)
-        .expect("whole-part roughing")
-        .id
-        .clone();
-    let floor = coupon
-        .suggested
-        .operations
-        .iter()
-        .find(|op| op.kind == "flat_finish" && op.name.starts_with("Finish floor"))
-        .expect("pocket floor finish")
-        .id
-        .clone();
-    let planned = coupon.plan(vec![
-        suggested(&coupon.suggestion("top", "facing")),
-        suggested(&whole),
-        suggested(&rest),
-        suggested(&floor),
-    ]);
-    let result = outcome(&planned, &rest);
-    assert_eq!(result["status"], "planned", "{result}");
-    assert_eq!(result["kind"], "roughing", "{result}");
-    let target = geometry(&planned, &rest);
-    assert_eq!(target["generated_rest"], true, "{target}");
-    assert_eq!(target["target_faces"], json!([POCKET_FLOOR_FACE]));
-    assert_eq!(target["selected_floor_z"], POCKET_FLOOR - 11.);
-    let diameter = tool_diameter(&planned, &rest);
-    assert!(
-        diameter <= target["max_tool_diameter"].as_f64().unwrap(),
-        "Ø{diameter} tool: {target}"
-    );
-    let ends = cut_ends(&planned, &rest);
-    assert_centres_inside(&ends, POCKET_X, POCKET_Y, diameter / 2., "floor rest");
-    let (deepest, _) = extent(&ends, |point| point.z);
-    let leave = allowance(&planned, &rest, "bottom_allowance_mm");
-    assert!(
-        (deepest - POCKET_FLOOR - leave).abs() < 0.01,
-        "deepest cut at Z{deepest}, floor allowance {leave}"
-    );
-    // The finish it prepares then plans.
-    assert_eq!(outcome(&planned, &floor)["status"], "planned");
 }

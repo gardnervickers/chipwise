@@ -534,7 +534,8 @@ pub(crate) fn snapshot(
             let mut view = json!({"id":setup.id, "name":name, "side":setup.side, "wcs":setup.work_offset,
                 "fixture":fixture, "time":time, "toolChangeTime":tool_change_time, "ops":ops,
                 "playbackTime":motion_summary.setup_times.get(&setup.id).copied().unwrap_or_default(),
-                "workholding":workholding_setting});
+                "workholding":workholding_setting,
+                "candidates":native["candidates"]});
             if !stale && let Some(assessment) = native.get("workholding_adequacy") {
                 let mut assessment = assessment.clone();
                 if let Some(summary) = assessment["summary"].as_str() {

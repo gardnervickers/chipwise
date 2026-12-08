@@ -463,7 +463,7 @@ pub(crate) fn hole_recipes(
             .as_array()
             .into_iter()
             .flatten()
-            .flat_map(|setup| setup["operations"].as_array().into_iter().flatten())
+            .flat_map(|setup| setup["candidates"].as_array().into_iter().flatten())
             .any(|target| {
                 target["kind"]
                     .as_str()
@@ -990,7 +990,7 @@ mod tests {
             .and_then(|recipe| steps(recipe).pop())
             .unwrap();
         assert!(chipwise_cam::authoring::threads_kind(tap.as_str().unwrap()));
-        let threaded = json!({"setups": [{"operations": [
+        let threaded = json!({"setups": [{"candidates": [
             {"kind": tap, "features": ["holes:1"]},
         ]}]});
         let tapped = offered(Some(&threaded));

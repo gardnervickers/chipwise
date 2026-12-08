@@ -2,6 +2,7 @@
 
 pub mod authoring;
 pub mod auto_index;
+mod candidates;
 mod catalogs;
 pub mod chain;
 mod chamfer_surface;
@@ -2318,6 +2319,7 @@ fn normalize_geometry(
             templates.splice(at..at, turned);
         }
         let templates = templates;
+        document["candidates"] = candidates::candidates(&id, &templates);
         let surface = operation_targets::SurfaceTargets::new(part, document);
         let index_templates = |operation: &Operation| -> Option<Result<IndexTemplates, String>> {
             let model = rotary_model.as_ref()?;
@@ -2515,7 +2517,27 @@ fn normalize_geometry(
                 _ => (templates.as_slice(), None),
             };
             let surface = index_surface.as_ref().unwrap_or(&surface);
-            let mut geometry = match if let Some(Err(refusal)) = &turned {
+            // A hole drilled at an index is placed in that index's chart,
+            // as the candidate it cuts is.
+            let indexed_hole = operation
+                .geometry
+                .as_ref()
+                .and_then(|geometry| geometry["template"].as_str())
+                .and_then(|template| {
+                    templates.iter().find(|candidate| {
+                        candidate.get("hole").is_some()
+                            && candidate["kind"] == operation.kind
+                            && crate::operation_id(&operation.setup, &operation.kind, candidate)
+                                == template
+                    })
+                });
+            let mut geometry = match if let Some(hole) = indexed_hole {
+                match &turned {
+                    Some(Ok(turned)) => rotary_plan::hole_in_chart(hole, &turned.setup),
+                    Some(Err(refusal)) => Err(refusal.clone()),
+                    None => Err("This hole needs the machine's rotary".into()),
+                }
+            } else if let Some(Err(refusal)) = &turned {
                 Err(refusal.clone())
             } else if selected {
                 operation_targets::geometry(&operation, resolve_in, &surface)

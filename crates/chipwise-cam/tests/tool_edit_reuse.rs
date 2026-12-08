@@ -9,7 +9,7 @@ mod coupon;
 #[path = "support/wavefront.rs"]
 mod wavefront;
 
-use coupon::{Coupon, outcome, suggested};
+use coupon::{Coupon, candidate_op, outcome};
 
 const HOLES: &[u8] = include_bytes!("../../../cam/fixtures/coupons/holes.step");
 
@@ -44,21 +44,15 @@ fn source(planned: &Planned, id: &str) -> &'static str {
 #[test]
 fn moving_a_spot_drill_onto_a_shared_tool_replans_only_that_tools_spots() {
     let coupon = Coupon::open(HOLES);
-    let facing = coupon.suggestion("top", "facing");
-    let spots: Vec<String> = coupon
-        .suggested
-        .operations
-        .iter()
-        .filter(|op| op.kind == "spot")
-        .map(|op| op.id.clone())
-        .collect();
+    let facing = coupon.candidate("top", "facing");
+    let spots = coupon.candidates_of("top", "spot");
     assert_eq!(spots.len(), 3, "{spots:?}");
     let [moved, sharing, apart] = [&spots[0], &spots[1], &spots[2]];
 
     let mut job = coupon.job(
         std::iter::once(&facing)
             .chain(&spots)
-            .map(|id| suggested(id))
+            .map(|id| candidate_op(id))
             .collect(),
     );
     let tool = |job: &mut chipwise_cam::Job, id: &str, tool: &str| {

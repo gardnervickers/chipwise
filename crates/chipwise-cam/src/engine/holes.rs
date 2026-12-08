@@ -199,7 +199,13 @@ impl NextPlanner for Planner {
                 } else {
                     false
                 };
-                let bore_volume = (cuts_modeled_wall && operation.geometry.is_none())
+                // A recognized hole, suggested or cut by name, has a
+                // modeled wall; geometry supplied directly may not.
+                let recognized = operation
+                    .geometry
+                    .as_ref()
+                    .is_none_or(|geometry| geometry.get("template").is_some());
+                let bore_volume = (cuts_modeled_wall && recognized)
                     .then(|| {
                         let bottom = group["bottom_z"]
                             .as_f64()

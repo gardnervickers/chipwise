@@ -7,7 +7,7 @@ mod coupon;
 mod wavefront;
 
 use chipwise_cam::{Operation, Planner};
-use coupon::{Coupon, outcome, suggested};
+use coupon::{Coupon, authored_id, candidate_op, outcome};
 use serde_json::json;
 
 const HOLES: &[u8] = include_bytes!("../../../cam/fixtures/coupons/holes.step");
@@ -21,14 +21,7 @@ const TAP: &str = "5b0c7a52-6f1e-4c2d-9d3a-2e7f1a9c4b61";
 #[test]
 fn tap_authorizes_its_thread_cylinder() {
     let coupon = Coupon::open(HOLES);
-    let drill = coupon
-        .suggested
-        .operations
-        .iter()
-        .find(|op| op.name == "Machine 1 × Ø4.2 mm")
-        .expect("suggested 4.2 mm hole")
-        .id
-        .clone();
+    let drill = coupon.named("Machine 1 × Ø4.2 mm");
     let tap = Operation {
         id: TAP.into(),
         setup: "top".into(),
@@ -37,8 +30,8 @@ fn tap_authorizes_its_thread_cylinder() {
         ..Operation::default()
     };
     let mut job = coupon.job(vec![
-        suggested(&coupon.suggestion("top", "facing")),
-        suggested(&drill),
+        candidate_op(&coupon.candidate("top", "facing")),
+        candidate_op(&drill),
         tap,
     ]);
     job.rigid_tap = true;
@@ -81,16 +74,16 @@ fn tap_authorizes_its_thread_cylinder() {
 fn drill_under_a_counterbore_authorizes_its_wall() {
     let coupon = Coupon::open(BORES);
     let drill = coupon
-        .suggested
-        .operations
+        .candidates
         .iter()
-        .find(|op| op.kind == "holes" && op.name.contains("Ø6 mm"))
-        .expect("suggested 6 mm hole")
-        .id
-        .clone();
+        .find(|candidate| {
+            candidate["kind"] == "holes" && candidate["name"].as_str().unwrap().contains("Ø6 mm")
+        })
+        .map(|candidate| authored_id(candidate["id"].as_str().unwrap()))
+        .expect("6 mm hole");
     let planned = coupon.plan(vec![
-        suggested(&coupon.suggestion("top", "facing")),
-        suggested(&drill),
+        candidate_op(&coupon.candidate("top", "facing")),
+        candidate_op(&drill),
     ]);
     let result = outcome(&planned, &drill);
     assert_eq!(result["status"], "planned", "{result}");
