@@ -307,7 +307,7 @@ mod tests {
             "code":"breakthrough_fixture", "stage":"Clearance",
             "raiseMm":2.7038, "depthLimitZ":-26.5,
         }});
-        let info = refusal(&raise, "drill", &labels);
+        let info = refusal(&raise, "x", &labels);
         assert_eq!(info["code"], "breakthrough_fixture");
         assert_eq!(info["title"], "Fixture blocks drill breakthrough");
         assert_eq!(
@@ -326,7 +326,7 @@ mod tests {
 
         // An authored fixture in the way cannot be cleared by raising the stock.
         let fixture = json!({"diagnostic":{"code":"breakthrough_fixture","depthLimitZ":-26.5}});
-        let info = refusal(&fixture, "drill", &labels);
+        let info = refusal(&fixture, "x", &labels);
         assert_eq!(info["actions"][0]["field"], "fixtures");
         assert_eq!(info["actions"][1]["patch"]["params"]["depthZ"], -26.5);
     }

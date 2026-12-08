@@ -5,7 +5,10 @@
 //! against. These tests open a coupon the way a session does (outline, draft,
 //! snapshot) and edit the draft directly, so none of them plans a path.
 
-use chipwise_cam::{Part, Planned, Planner, analyse_step};
+use chipwise_cam::{
+    Part, Planned, Planner, analyse_step,
+    spec::{self, adaptive},
+};
 use serde_json::{Value, json};
 
 use crate::{
@@ -30,7 +33,7 @@ struct Bench {
 impl Bench {
     fn open(name: &str, step: &[u8]) -> Self {
         let part = analyse_step(step).unwrap();
-        let mut draft = Draft::new(&format!("{name}.step"), &part.sha256);
+        let mut draft = Draft::new(name, &part.sha256);
         let outline = Planner::default()
             .outline(&part, draft.prepare(&part).unwrap(), application_registry())
             .unwrap();
@@ -154,32 +157,32 @@ fn offered_targets_are_accepted_back(name: &str, step: &[u8]) {
 
 #[test]
 fn cube_offered_targets_are_accepted_back() {
-    offered_targets_are_accepted_back("cube", CUBE);
+    offered_targets_are_accepted_back("cube.step", CUBE);
 }
 
 #[test]
 fn pocket_offered_targets_are_accepted_back() {
-    offered_targets_are_accepted_back("pocket", POCKET);
+    offered_targets_are_accepted_back("pocket.step", POCKET);
 }
 
 #[test]
 fn holes_offered_targets_are_accepted_back() {
-    offered_targets_are_accepted_back("holes", HOLES);
+    offered_targets_are_accepted_back("holes.step", HOLES);
 }
 
 #[test]
 fn flip_offered_targets_are_accepted_back() {
-    offered_targets_are_accepted_back("flip", FLIP);
+    offered_targets_are_accepted_back("flip.step", FLIP);
 }
 
 // Whole-part roughing covers fillets, steps and risers, but only pockets,
 // bores and floors aim it, so it offers no picks of its own (#35).
 #[test]
 fn whole_part_roughing_can_be_aimed_at_a_pocket_and_released() {
-    let mut bench = Bench::open("pocket", POCKET);
+    let mut bench = Bench::open("pocket.step", POCKET);
     let initial = bench.snapshot();
     let rough = ops(&initial)
-        .find(|op| op["kind"] == "adaptive" && op["name"] == "Rough stock")
+        .find(|op| op["kind"] == adaptive::KIND && op["name"] == "Rough stock")
         .expect("whole-part roughing")
         .clone();
     let id = rough["id"].as_str().unwrap();
@@ -189,7 +192,9 @@ fn whole_part_roughing_can_be_aimed_at_a_pocket_and_released() {
     let pockets: Vec<_> = bench
         .features("top")
         .into_iter()
-        .filter(|feature| feature["kind"] == "pocket")
+        .filter(|feature| {
+            Some(feature["kind"].as_str().unwrap()) == geometry::feature_kind("pockets")
+        })
         .collect();
     assert_eq!(pockets.len(), 1, "{pockets:?}");
     let pocket = pockets[0]["id"].clone();
@@ -222,7 +227,7 @@ fn whole_part_roughing_can_be_aimed_at_a_pocket_and_released() {
 // is then on top, and takes them back as edges or as the walls below them.
 #[test]
 fn flipped_contour_picker_resolves_outer_edges_and_walls() {
-    let mut bench = Bench::open("cube", CUBE);
+    let mut bench = Bench::open("cube.step", CUBE);
     bench
         .edit("setup", None, json!({"side":"bottom","fixture":"vise"}))
         .unwrap();
@@ -238,16 +243,16 @@ fn flipped_contour_picker_resolves_outer_edges_and_walls() {
 
     let features = bench.features(&setup);
     // A cube has four edges around each end face and four walls between them.
-    let outer = tagged(&features, "edge", "outer");
+    let outer = tagged(&features, geometry::EDGE, "outer");
     assert_eq!(outer.len(), 4, "{outer:?}");
-    assert_eq!(tagged(&features, "edge", "contour-edge"), outer);
-    let top = tagged(&features, "edge", "top");
+    assert_eq!(tagged(&features, geometry::EDGE, "contour-edge"), outer);
+    let top = tagged(&features, geometry::EDGE, "top");
     assert_eq!(top, outer);
-    let walls = tagged(&features, "face", "outer-wall");
+    let walls = tagged(&features, geometry::FACE, "outer-wall");
     assert_eq!(walls.len(), 4, "{walls:?}");
     // The flipped setup's top edges are not the first setup's.
     let first = bench.features("top");
-    let first_outer = tagged(&first, "edge", "outer");
+    let first_outer = tagged(&first, geometry::EDGE, "outer");
     assert_eq!(first_outer.len(), 4);
     assert!(outer.iter().all(|edge| !first_outer.contains(edge)));
     // Each outer edge runs along the top of exactly one wall.
@@ -260,11 +265,15 @@ fn flipped_contour_picker_resolves_outer_edges_and_walls() {
         assert_eq!(beside, 1, "{edge}");
     }
 
+    let contour = spec::native_spec(spec::targets::OUTSIDE_PROFILE)
+        .unwrap()
+        .client_kinds[0]
+        .id;
     let added = bench
         .edit(
             "add",
             None,
-            json!({"kind":"contour","setup":setup,"targets":{"filter":"allOuterTopEdges"}}),
+            json!({"kind":contour,"setup":setup,"targets":{"filter":"allOuterTopEdges"}}),
         )
         .unwrap();
     let id = added["opId"].as_str().unwrap().to_owned();

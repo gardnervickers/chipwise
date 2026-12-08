@@ -4,7 +4,10 @@
 
 use std::collections::BTreeSet;
 
-use chipwise_cam::engine::NextRegistry;
+use chipwise_cam::{
+    engine::NextRegistry,
+    spec::{adaptive, targets},
+};
 use serde_json::{Value, json};
 
 use super::{Duration, call, create_job, sleep, timeout, upload};
@@ -99,7 +102,10 @@ fn op<'a>(snapshot: &'a Value, id: &str) -> &'a Value {
 // refused.
 #[tokio::test]
 async fn coupon_through_drills_need_the_gap_under_the_stock() {
-    let draft = draft_running("holes.step", HOLES, |op| op["kind"] == "holes").await;
+    let draft = draft_running("holes.step", HOLES, |op| {
+        op["id"].as_str().unwrap().starts_with("top-holes-")
+    })
+    .await;
     let app = router_for(App::open_with_registry(None, None).unwrap());
     let (job, snapshot) = upload(&app, "holes.step", HOLES, Some(&draft)).await;
     let setup = &snapshot["setups"][0];
@@ -196,20 +202,21 @@ async fn coupon_through_drills_need_the_gap_under_the_stock() {
 async fn coupon_bore_rough_skin_is_reported_once_per_feature_after_the_flip() {
     // The flip grips the walls the top outside profile cuts.
     let draft = draft_running("bores.step", BORES, |op| {
-        op["kind"] == "facing" || op["kind"] == "outside_profile" && op["setup"] == "top"
+        op["kind"] == targets::FACING
+            || op["kind"] == targets::OUTSIDE_PROFILE && op["setup"] == "top"
     })
     .await;
     let app = router_for(App::open_with_registry(None, None).unwrap());
     let (job, snapshot) = upload(&app, "bores.step", BORES, Some(&draft)).await;
     let facing = ops(&snapshot)
-        .find(|op| op["kind"] == "facing")
+        .find(|op| op["kind"] == targets::FACING)
         .expect("top facing");
     let created = call(
         &app,
         "POST",
         &format!("{job}/ops"),
         json!({
-            "rev":snapshot["rev"], "kind":"adaptive", "setup":"top", "toolId":"em8",
+            "rev":snapshot["rev"], "kind":adaptive::KIND, "setup":"top", "toolId":"em8",
             "targets":{"features":["holes:6"]}, "after":facing["id"],
         }),
         StatusCode::OK,

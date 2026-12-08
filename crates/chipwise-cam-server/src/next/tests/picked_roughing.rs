@@ -1191,7 +1191,7 @@ async fn check_coupon_bore(bore: Bore, prior: Prior, targets: Value) {
         "POST",
         &format!("{job}/ops"),
         json!({
-            "rev":revision, "kind":"adaptive", "setup":BORES_COUPON.setup,
+            "rev":revision, "kind":chipwise_cam::spec::adaptive::KIND, "setup":BORES_COUPON.setup,
             "targets":targets, "after":after, "toolId":"em8",
         }),
         StatusCode::OK,
@@ -1279,7 +1279,7 @@ async fn coupon_pocket_roughing_verifies_and_posts_with_air_blast() {
         "POST",
         &format!("{job}/ops"),
         json!({
-            "rev":plan["rev"], "kind":"adaptive", "setup":pocket.setup,
+            "rev":plan["rev"], "kind":chipwise_cam::spec::adaptive::KIND, "setup":pocket.setup,
             "targets":{"faces":[pocket.floor_face]}, "toolId":pocket.tool,
         }),
         StatusCode::OK,
