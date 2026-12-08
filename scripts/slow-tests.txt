@@ -27,9 +27,6 @@ chipwise-cam-server bracket_in_a_vise_reports_that_it_does_not_fit_the_trunnion 
 chipwise-cam-server model_frame_fixtures_round_trip_and_stay_with_the_part # 109
 chipwise-cam-server keep_outs_add_to_the_automatic_vise_and_parallels # 99
 chipwise-cam-server shaft_flat_finish_after_roughing_on_bar_stock # 86
-chipwise-contact sweep_queries_agree_with_the_aabb_reference_and_dense_samples # 83
-chipwise-contact long_moves_match_pre_pruning_and_legacy_sweeps # 77
-chipwise-contact seeded_mold_transverse_fibres_match_locate_and_gouge # 73
 chipwise-gate sphere_contours_on_all_three_five_axis_profiles # 65
 chipwise-cam-server setup_rotary_axis_is_suggested_set_and_seats_the_zero # 65
 chipwise-cam-server automatic_indexing_splits_an_operation_into_visits # 83

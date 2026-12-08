@@ -108,8 +108,24 @@ fn sign(report: &GougeReport) -> Option<bool> {
     }
 }
 
+/// One random plane through the mold for each allowance, for the suite.
 #[test]
+fn a_few_random_mold_planes_match_gouge_outside_the_certified_band() {
+    check_random_mold_planes(1, [40, 25, 30]);
+}
+
+#[test]
+#[ignore = "release oracle: 16 random planes through the mold, one for each of 8 cutters and 2 allowances"]
 fn random_mold_planes_match_gouge_outside_the_certified_band() {
+    check_random_mold_planes(8, [120, 120, 200]);
+}
+
+/// Build the blocked region on a random plane through the mold for the first
+/// `cutters` of a shuffled list of eight cutter shapes, at each of two
+/// allowances, and compare probes outside the certified band with gouge
+/// queries. `least` is how many free, blocked and loop-displaced probes the
+/// run must have classified.
+fn check_random_mold_planes(cutters: usize, least: [usize; 3]) {
     let mesh = mold();
     let bvh = Bvh::new(&mesh);
     let shapes = [
@@ -161,7 +177,7 @@ fn random_mold_planes_match_gouge_outside_the_certified_band() {
             let j = ((i + 1) as f64 * inputs.uniform()) as usize;
             shape_order.swap(i, j);
         }
-        for index in shape_order {
+        for index in shape_order.into_iter().take(cutters) {
             let shape = &shapes[index];
             let cutter = fully_cutting(shape.clone());
             let (frame, axis, roll) = random_frame(&mut inputs);
@@ -244,11 +260,12 @@ fn random_mold_planes_match_gouge_outside_the_certified_band() {
         }
     }
     assert!(
-        free_probes >= 120 && blocked_probes >= 120 && displaced_probes >= 200,
+        free_probes >= least[0] && blocked_probes >= least[1] && displaced_probes >= least[2],
         "free {free_probes}, blocked {blocked_probes}, displaced {displaced_probes}"
     );
     println!(
-        "16 random mold planes, {} classified ({free_probes} free, {blocked_probes} blocked, {displaced_probes} displaced from loops), {in_band_probes} in certified band, maximum {max_fibres} fibres",
+        "{} random mold planes, {} classified ({free_probes} free, {blocked_probes} blocked, {displaced_probes} displaced from loops), {in_band_probes} in certified band, maximum {max_fibres} fibres",
+        2 * cutters,
         free_probes + blocked_probes,
     );
 }
