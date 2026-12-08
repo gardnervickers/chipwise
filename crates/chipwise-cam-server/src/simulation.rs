@@ -1041,6 +1041,46 @@ mod tests {
         assert!(row["xyzPart"].is_array());
     }
 
+    /// From #146: a drill's rapid retract runs up the hole it has just
+    /// drilled, with the cutter and the wall on the same cylinder. That is
+    /// not contact, and the four-hole plate's default job must not be
+    /// blocked by it.
+    #[test]
+    fn a_drill_retracting_up_its_own_hole_is_not_contact() {
+        use chipwise_cam::{Planner, analyse_step};
+
+        use crate::draft::Draft;
+
+        let plate = include_bytes!("../../../cam/fixtures/coupons/holes.step");
+        let part = analyse_step(plate).unwrap();
+        let draft = Draft::new("holes.step", "");
+        let planned = Planner::default()
+            .plan_preview(&part, draft.prepare(&part).unwrap())
+            .unwrap();
+        let mut replayed = 0;
+        for program in planned.programs.iter().filter(|p| !p.toolpaths.is_empty()) {
+            let simulation = Simulations::default()
+                .get(1, &program.setup, &part, &planned)
+                .unwrap();
+            assert!(simulation.program.is_some(), "{} posts", program.setup);
+            let contacts: Vec<_> = simulation
+                .stock
+                .collisions
+                .iter()
+                .map(|collision| json!(collision))
+                .collect();
+            assert!(contacts.is_empty(), "{}: {contacts:#?}", program.setup);
+            let blocking: Vec<_> = simulation
+                .issues
+                .iter()
+                .filter(|issue| issue["class"] == "collision")
+                .collect();
+            assert!(blocking.is_empty(), "{}: {blocking:#?}", program.setup);
+            replayed += 1;
+        }
+        assert!(replayed > 0);
+    }
+
     #[test]
     fn a_finding_becomes_a_problem_row_from_its_typed_fields() {
         let gouge = Finding {
