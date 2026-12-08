@@ -894,8 +894,43 @@ fn plan_with_assemblies(
             blocking_reasons.push(blocker["text"].as_str().expect("fit text").to_owned());
             blockers.push(blocker);
         }
-        let mut entry_stock = plan::stock_bounds(stock, setup, false);
-        let mut capture_entry_stock = predecessor_setup.is_some();
+        let own_vise = job
+            .setups
+            .iter()
+            .find(|own| own.id == setup_id)
+            .and_then(|own| own.vise.as_ref());
+        // What this setup starts from is fixed here, before anything in it
+        // is planned. Its vise grips and seats on what the earlier setups
+        // left, not on the blank. A setup that plans no paths has nothing
+        // cut against its fixtures: it stays shown on the blank, and the
+        // stock is not committed for it.
+        let plans_paths = !outline
+            && setup["operations"].as_array().is_some_and(|targets| {
+                targets.iter().any(|target| {
+                    target["id"]
+                        .as_str()
+                        .and_then(|id| operation_indices.get(id))
+                        .is_some_and(|&index| job.operations[index].enabled)
+                })
+            });
+        if plans_paths && let Err(error) = job_stock.settle(&mut cache.operations.commits) {
+            failed_sweeps.push(error);
+        }
+        if plans_paths && let Some(entry) = job_stock.entry(setup) {
+            setup["incoming_stock"] = json!(entry.faces);
+            setup["incoming_stock_source"] = json!(entry.source);
+            if entry.source == engine::stock::EntrySource::Carried {
+                let workholding: Workholding =
+                    serde_json::from_value(setup["workholding"]["value"].clone())
+                        .map_err(|error| format!("setup workholding: {error}"))?;
+                fixtures::resolve(
+                    setup,
+                    &job.fixtures.for_setup(own_vise),
+                    Some(workholding.into()),
+                    part.bbox,
+                )?;
+            }
+        }
         let setup_inputs = cutting_setup(setup);
         let cut_context = job::CutContext {
             tools: &tools,
@@ -1017,11 +1052,6 @@ fn plan_with_assemblies(
         if let Some(reconciled) = assemblies.stickouts_for(&setup_id) {
             setup_stickouts.extend(reconciled.iter().map(|(id, &length)| (id.clone(), length)));
         }
-        let own_vise = job
-            .setups
-            .iter()
-            .find(|own| own.id == setup_id)
-            .and_then(|own| own.vise.as_ref());
         if job.fixtures.for_setup(own_vise).automatic_vise(setup) {
             let mut drills = Vec::new();
             let inputs = job::CutContext {
@@ -1237,15 +1267,6 @@ fn plan_with_assemblies(
                         && let Some(center) = workholding::carried_center(setup, &stock)
                     {
                         carried_centers.insert(setup_id.clone(), center);
-                    }
-                    // The first operation sees the carried material after the last
-                    // pending sweep and before this setup removes anything.
-                    if std::mem::take(&mut capture_entry_stock)
-                        && let Some(snapshot) = job_stock.query_view()
-                    {
-                        entry_stock = snapshot.material_extents().and_then(|(min, max)| {
-                            plan::stock_bounds(Bounds { min, max }, setup, false)
-                        });
                     }
                     let job_inputs = || engine::JobInputs {
                         part,
@@ -1573,7 +1594,6 @@ fn plan_with_assemblies(
                 planning,
             });
         }
-        setup["incoming_stock"] = json!(entry_stock);
         setup["operations"] = setup_operations;
         predecessor_setup = Some(setup);
         programs.push(SetupProgram {
@@ -2157,6 +2177,9 @@ fn normalize_geometry(
         if let Some(line) = rotary_plan::height_line(job, part, &setup)? {
             document["rotary_line"] = line;
         }
+        // Until paths are planned every setup is shown held on the blank.
+        document["incoming_stock"] = document["stock"].clone();
+        document["incoming_stock_source"] = json!(engine::stock::EntrySource::Blank);
         fixtures::resolve(
             document,
             &job.fixtures.for_setup(setup.vise.as_ref()),

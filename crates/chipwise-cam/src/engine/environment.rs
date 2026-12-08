@@ -214,7 +214,7 @@ pub(super) fn vise_support(setup: &Value) -> Result<Option<ResolvedFixture>, Str
     let Some(gap) = setup["vise"]["underStockClearance"].as_f64() else {
         return Ok(None);
     };
-    let stock: Bounds = read(&setup["stock"], "vise stock bounds")?;
+    let stock = crate::fixtures::held_stock(setup)?;
     let (frame, _) = operation_frame(setup)?;
     let floor = stock.min[2] - gap;
     let [xmin, ymin, _] = stock.min;

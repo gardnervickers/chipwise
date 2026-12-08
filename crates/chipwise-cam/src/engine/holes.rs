@@ -579,7 +579,8 @@ fn breakthrough_refusal(
     let tip = error.location?;
     let axis = strategy.axis.get();
     let to_setup = crate::plan::setup_transform(input.resolved_setup).ok()?;
-    let stock_bottom = input.resolved_setup["stock"]["min"][2].as_f64()?;
+    // What lies under the part starts at the surface it rests on.
+    let stock_bottom = crate::fixtures::held_stock(input.resolved_setup).ok()?.min[2];
     if to_setup(contact_at.to_array())[2] > stock_bottom + 1e-6
         || to_setup(tip.to_array())[2] >= stock_bottom
         || !strategy.holes.iter().any(|hole| {

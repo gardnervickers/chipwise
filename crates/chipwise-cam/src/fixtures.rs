@@ -182,6 +182,7 @@ impl Fixtures {
             "rotation":frame.rotation,
             "origin_model":frame.origin_model,
             "stock":frame.stock,
+            "incoming_stock":frame.stock,
         });
         resolve(&mut setup, self, fixture, part)
     }
@@ -540,6 +541,20 @@ fn authored_items(
     Ok(boxes)
 }
 
+/// The stock a setup starts from, whose faces its workholding touches. The
+/// geometry stage records the blank; planning replaces it with what the
+/// earlier setups left, before anything in the setup is planned (#119).
+///
+/// `setup["stock"]` is the blank for every setup and answers a different
+/// question: where material could be, for heights and clearance. A vise
+/// placed from it would sit lower than the real one on a second side.
+pub(crate) fn held_stock(setup: &Value) -> Result<Bounds, String> {
+    serde_json::from_value(setup["incoming_stock"].clone())
+        .map_err(|error| format!("setup entry stock: {error}"))
+}
+
+/// Resolve a setup's fixtures into boxes in its work frame. The vise is
+/// placed on [held_stock], so this runs again once that is known.
 pub(crate) fn resolve(
     setup: &mut Value,
     fixtures: &Fixtures,
@@ -590,6 +605,8 @@ pub(crate) fn resolve(
     }
     boxes.extend(authored_items(setup, items, stock, part, &transform)?);
     if let Some(vise) = vise {
+        // The jaws grip and seat on the stock that is there.
+        let stock = held_stock(setup)?;
         let depth = fixtures
             .effective_grip(fixture, stock.max[2] - stock.min[2])
             .expect("resolved vise");
@@ -661,7 +678,7 @@ pub(crate) struct DrillBreakthrough {
     pub tip_z: f64,
 }
 
-/// Seat the blank on clear edge parallels wherever the default jaws can do so.
+/// Seat the stock on clear edge parallels wherever the default jaws can do so.
 pub(crate) fn seat_automatic_vise(
     setup: &mut Value,
     drills: &[DrillBreakthrough],
@@ -670,8 +687,7 @@ pub(crate) fn seat_automatic_vise(
     let Some(deepest) = drills.iter().map(|drill| drill.tip_z).reduce(f64::min) else {
         return Ok(());
     };
-    let stock: Bounds = serde_json::from_value(setup["stock"].clone())
-        .map_err(|error| format!("Automatic vise stock bounds: {error}"))?;
+    let stock = held_stock(setup)?;
     let [xmin, ymin, bottom] = stock.min;
     let [xmax, ymax, _] = stock.max;
     let margin = 2.0 * tolerance;

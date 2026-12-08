@@ -62,8 +62,6 @@ impl CoarseStock {
 /// The stock present when a setup's first toolpath runs, as two boxes in
 /// the setup's own frame. They answer different questions and are not
 /// interchangeable. See `docs/research/2026-12-08-setup-entry-stock.md`.
-// Read at the setup boundary once #45 is on main (#119).
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct EntryStock {
     /// Where the stock's outer faces are, for workholding that touches
@@ -72,11 +70,12 @@ pub(crate) struct EntryStock {
     pub(crate) faces: Bounds,
     /// A box no stock lies outside of, for clearance. Never smaller than
     /// the stock, and never larger than the blank.
+    // Heights still clear the blank; reading this instead is #175.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) enclosure: Bounds,
     pub(crate) source: EntrySource,
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum EntrySource {
@@ -291,7 +290,6 @@ impl JobStock {
     ///
     /// Without committed stock both boxes are the blank. `None` when the
     /// document has no frame.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn entry(&self, setup: &Value) -> Option<EntryStock> {
         let blank = self.bounds;
         let carried = self.committed.as_ref().and_then(|stock| {
