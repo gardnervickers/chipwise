@@ -63,16 +63,7 @@ pub struct Posted {
 pub const POST_CONFIRMATION: &str = "POST ANYWAY";
 
 pub(crate) fn post_override_allowed(problem: &Value) -> bool {
-    // A toolpath that could not be lowered or posted has no program to
-    // release, whatever the operator confirms.
-    let no_program = problem["code"]
-        .as_str()
-        .is_some_and(|code| code.starts_with("lower.") || code.starts_with("post."));
-    !no_program
-        && matches!(
-            problem["kind"].as_str(),
-            Some("left" | "gouge" | "collision" | "rapid_into_stock")
-        )
+    chipwise::release::post_override_allowed(&verification::release_problem(problem))
 }
 
 pub fn post(

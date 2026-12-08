@@ -1,6 +1,6 @@
 //! Output: the verified NC program of each setup.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use chipwise_finding::Finding;
 
@@ -10,6 +10,7 @@ use crate::{
         PostHeader, clean_stem, lookup, post_setup_reusing, program_file_name, program_identity,
         program_number, setup_index, tcp_options,
     },
+    release::{self, Problem},
     verify::Verification,
 };
 
@@ -19,6 +20,9 @@ use crate::{
 pub struct PostRequest {
     /// File name without its extension. The part's file name when `None`.
     pub file_stem: Option<String>,
+    /// [Finding::id] of each finding the operator accepted. Only a finding
+    /// that [release::can_accept] allows is accepted.
+    pub accepted: BTreeSet<String>,
 }
 
 /// One setup's NC program.
@@ -54,7 +58,12 @@ impl Engine {
         blocked.extend(
             verification
                 .findings()
-                .filter(|finding| finding.blocks_post())
+                .filter(|finding| {
+                    let problem = Problem::of(finding);
+                    let accepted =
+                        release::can_accept(&problem) && request.accepted.contains(&finding.id());
+                    release::blocks_post(&problem.accepted(accepted))
+                })
                 .map(Finding::text),
         );
         if !blocked.is_empty() {

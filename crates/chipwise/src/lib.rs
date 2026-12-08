@@ -24,6 +24,7 @@ pub mod error;
 pub mod job;
 pub mod output;
 pub mod plan;
+pub mod release;
 pub mod verify;
 // Program assembly and posting as the server calls them today. The typed
 // surface over them comes with the replay.
