@@ -8,7 +8,7 @@
 use std::sync::{Arc, Mutex};
 
 use chipwise_geom::{Aabb2, Aabb3, Point2, Point3, Rigid, Unit3, UnitIn};
-use chipwise_stockview::{Grid2, HeightField, PlaneFrame, StockView};
+use chipwise_stockview::{Grid2, HeightField, PlaneFrame, Region, StockView};
 
 use super::stock::corners;
 
@@ -106,7 +106,8 @@ impl<'a> LiveStock<'a> {
     /// Whether the stock proves a cylinder along one of its own axes empty.
     /// False leaves it unresolved.
     pub(super) fn excludes_axial_cylinder(&self, start: Point3, end: Point3, radius: f64) -> bool {
-        self.stock.excludes_axial_cylinder(start, end, radius)
+        let cylinder = Region::Cylinder { start, end, radius };
+        self.stock.probe(&cylinder, 0.0).is_clear()
     }
 
     /// As [Self::top_over_disc] for a disc moved from `from` to `to`,

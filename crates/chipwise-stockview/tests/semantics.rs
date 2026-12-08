@@ -9,7 +9,7 @@ use chipwise_geom::{Curve3, Point3, Unit3, tolerance::ToleranceBudget};
 use chipwise_sim::verdict::simulate_poses;
 use chipwise_stockview::{
     AnalyticStock, CommitOptions, CylinderChart, DexelStock, EngagementDensity, EngagementHeading,
-    Grid2, Pose, StockBlank, StockError, StockView,
+    Grid2, Pose, StockBlank, StockError, StockView, measure,
 };
 use chipwise_toolpath::{
     Clearance, CycleKind, Feed, HoleCycle, HoleTarget, InterpRule, MachineEvent, MoveKind,
@@ -455,12 +455,11 @@ fn deterministic_queries_and_invalid_or_empty_inputs() {
         let part = mold();
         let chart = CylinderChart::new(p(0.0, 7.0, 4.5), Unit3::X, Point3::Z, 2.0).unwrap();
         let section = stock.section(&xy(5.8), None, 0.17).unwrap();
-        let cylindrical = stock
-            .cylinder_section(&chart, Some([1.0, 10.0]), 0.3)
-            .unwrap();
+        let cylindrical =
+            measure::cylinder_section(&stock, &chart, Some([1.0, 10.0]), 0.3).unwrap();
         let grid = Grid2::from_pitch(rect(q(0.0, 0.0), q(26.0, 16.0)), 0.5).unwrap();
         let heights = stock.heightfield(&xy(0.0), grid).unwrap();
-        let rest = stock.rest_regions(&part, 0.05).unwrap();
+        let rest = measure::rest_regions(&stock, &part, 0.05).unwrap();
         let pose = Pose {
             tip: p(8.0, 4.0, 4.0),
             axis: Unit3::Z,
@@ -519,8 +518,7 @@ fn deterministic_queries_and_invalid_or_empty_inputs() {
     let outside = rect(q(-100.0, 100.0), q(-99.0, 101.0));
     let grid = Grid2::from_pitch(outside, 0.1).unwrap();
     assert!(
-        stock
-            .section_raster(&xy(0.0), outside, 0.1)
+        measure::section_raster(&stock, &xy(0.0), outside, 0.1)
             .unwrap()
             .material
             .iter()

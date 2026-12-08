@@ -12,7 +12,7 @@ use chipwise_contact::{
 };
 use chipwise_cutter::{BoundingCylinder, CutterShape, SegmentRole};
 use chipwise_geom::{Aabb3, Curve3, Point3, Unit3, Vec3, tolerance::ToleranceStage};
-use chipwise_stockview::{LocalStockClearance, StockScenes, StockView, swept_stock_clear};
+use chipwise_stockview::{LocalStockClearance, Region, StockScenes, StockView, swept_stock_clear};
 use chipwise_toolpath::{CompensationSide, CubicSpline, Feed, MoveKind, PoseSample};
 use rayon::prelude::*;
 
@@ -2238,7 +2238,7 @@ impl<'a> Checks<'a, '_, '_> {
             return Ok(stock.excludes_box(parked));
         }
         if let Some(stock) = self.local_sweep_stock() {
-            return Ok(stock.excludes_clearance_box(parked));
+            return Ok(stock.probe(&Region::Box(parked), 0.0).is_clear());
         }
         let fallback = self.fallback_stock(pose.tip)?;
         let Some(stock) = self.stock.or(fallback) else {
