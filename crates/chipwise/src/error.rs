@@ -15,6 +15,8 @@ pub enum Error {
     /// Planning refused the job as a whole. A single operation that cannot
     /// be planned is reported on that operation, not here.
     Plan(String),
+    /// The machines a host supplied could not be installed.
+    Catalog(String),
     /// A result was made from another revision of the document, or from
     /// another plan.
     Stale,
@@ -36,6 +38,7 @@ impl Error {
             Self::InvalidPart(_) => "invalid_part",
             Self::InvalidJob(_) => "invalid_job",
             Self::Plan(_) => "plan",
+            Self::Catalog(_) => "catalog",
             Self::Stale => "stale",
             Self::Simulation(_) => "simulation",
             Self::Blocked(_) => "blocked",
@@ -63,6 +66,7 @@ impl fmt::Display for Error {
             Self::InvalidPart(message)
             | Self::InvalidJob(message)
             | Self::Plan(message)
+            | Self::Catalog(message)
             | Self::Simulation(message)
             | Self::Post(message) => formatter.write_str(message),
         }

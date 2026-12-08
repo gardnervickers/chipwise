@@ -39,6 +39,7 @@ pub mod verification;
 mod workholding;
 
 pub use catalogs::job_library as effective_tool_library;
+pub use catalogs::{bundled_machines_only, install_machines, machines_in_directory};
 pub use chipwise_ops_rotary::indexed::Orientation;
 pub use model::{
     BarAxis, BarBlank, Bounds, Coolant, DEFAULT_FINISH_TOLERANCE_MM, GeometryFrame, Job, Operation,
@@ -474,6 +475,13 @@ impl Planner {
         builder: Arc<dyn chipwise_stockview::StockBuilder>,
     ) -> Self {
         self.stock_builder = Some(builder);
+        self
+    }
+
+    /// Bounds the stock snapshots this planner's cache holds to `bytes`, in
+    /// place of a share of the machine's free memory.
+    pub fn with_stock_cache_bytes(mut self, bytes: u64) -> Self {
+        self.operations.commits.set_max_bytes(bytes);
         self
     }
 

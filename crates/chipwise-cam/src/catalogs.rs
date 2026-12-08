@@ -117,17 +117,40 @@ struct ExternalMachines {
     fingerprint: Option<String>,
 }
 
+static CATALOG: OnceLock<Result<ExternalMachines, String>> = OnceLock::new();
+
 fn external_machines() -> &'static Result<ExternalMachines, String> {
-    static CATALOG: OnceLock<Result<ExternalMachines, String>> = OnceLock::new();
     CATALOG.get_or_init(|| {
         std::env::var_os("CHIPWISE_MACHINE_PROFILES").map_or_else(
             || Ok(ExternalMachines::default()),
-            |directory| load_external_machines(Path::new(&directory)),
+            |directory| machines_in_directory(Path::new(&directory)).and_then(catalog_of),
         )
     })
 }
 
-fn load_external_machines(directory: &Path) -> Result<ExternalMachines, String> {
+/// Give this process its machines beside the bundled ones, in place of the
+/// `CHIPWISE_MACHINE_PROFILES` directory. An empty list means the bundled
+/// machines only.
+///
+/// The catalog is one per process and is fixed by its first use: this
+/// fails once a plan has looked a machine up, or after another install.
+pub fn install_machines(machines: Vec<MachineModel>) -> Result<(), String> {
+    let catalog = catalog_of(machines)?;
+    CATALOG
+        .set(Ok(catalog))
+        .map_err(|_| "The machine catalog is already in use.".to_owned())
+}
+
+/// Fix this process's machines as the bundled ones alone, unless a catalog
+/// is already installed or in use. A host that links the library calls
+/// this so the environment never decides what a job plans on.
+pub fn bundled_machines_only() {
+    let _ = CATALOG.set(Ok(ExternalMachines::default()));
+}
+
+/// The machine profiles in `directory`, in file name order: every `.json`,
+/// `.yaml` and `.yml` file, with the body meshes each names.
+pub fn machines_in_directory(directory: &Path) -> Result<Vec<MachineModel>, String> {
     let list_error = |error| {
         format!(
             "Cannot list machine profiles in {}: {error}",
@@ -148,18 +171,25 @@ fn load_external_machines(directory: &Path) -> Result<ExternalMachines, String> 
         }
     }
     paths.sort_unstable();
+    paths
+        .iter()
+        .map(|path| {
+            MachineModel::from_path(path)
+                .map_err(|error| format!("Machine profile {}: {error}", path.display()))
+        })
+        .collect()
+}
+
+fn catalog_of(models: Vec<MachineModel>) -> Result<ExternalMachines, String> {
     let mut machines = BTreeMap::new();
-    for path in paths {
-        let model = MachineModel::from_path(&path)
-            .map_err(|error| format!("Machine profile {}: {error}", path.display()))?;
+    for model in models {
         let name = &model.machine().name;
         if name.trim().is_empty()
             || bundled_machines().contains_key(chipwise_tools::canonical_machine_id(name))
             || machines.contains_key(name)
         {
             return Err(format!(
-                "Invalid or duplicate machine profile name {name:?} in {}",
-                path.display()
+                "Invalid or duplicate machine profile name {name:?}"
             ));
         }
         machines.insert(name.clone(), model);
@@ -205,14 +235,19 @@ mod tests {
     fn local_catalog_loads_mesh_profiles_by_name() {
         let directory =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../chipwise-kinematics/tests/fixtures");
-        let catalog = load_external_machines(&directory).unwrap();
+        let catalog = machines_in_directory(&directory)
+            .and_then(catalog_of)
+            .unwrap();
         let machine = &catalog.machines["stl-test-profile"];
         assert_eq!(machine.bodies()[0].mesh.triangles().len(), 4);
         assert_eq!(catalog.machines.len(), 1);
         assert_eq!(catalog.fingerprint.as_ref().unwrap().len(), 64);
         assert_eq!(
             catalog.fingerprint,
-            load_external_machines(&directory).unwrap().fingerprint
+            machines_in_directory(&directory)
+                .and_then(catalog_of)
+                .unwrap()
+                .fingerprint
         );
     }
 }
