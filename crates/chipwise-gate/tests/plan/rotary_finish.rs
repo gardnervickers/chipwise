@@ -1,5 +1,6 @@
 use std::f64::consts::TAU;
 
+use chipwise_camcheck::Case;
 use chipwise_camcore::{axis::ChartNormal, chart::CylinderChart, pattern::LineDirection};
 use chipwise_gate::{GateRun, Slice, Stage};
 use chipwise_geom::{Point3, Unit3};
@@ -290,33 +291,35 @@ fn export_lobe_helix_lab_case() {
     .unwrap();
 }
 
-/// Rough the lobe out of a larger bar with a flat end mill: rings at levels
-/// stepping in toward the axis, each riding up onto the lobe where it stands
-/// higher. The posted, replayed program removes stock and never gouges.
-#[test]
-fn rings_rough_the_lobe_in_levels_without_gouging() {
+/// Rough the lobe out of a bar of this radius with a flat end mill, in levels
+/// of this stepdown over this axial reach, through the gate.
+fn rough_lobe(
+    bar_radius: f64,
+    reach: f64,
+    stepdown: f64,
+    run: fn(&Slice<'_>) -> GateRun,
+) -> (Case, GateRun) {
     let mut case = part();
     case.stock = StockShape::Cylinder {
         start: [-1.2, 0.0, 0.0],
         end: [1.2, 0.0, 0.0],
-        radius: 13.0,
+        radius: bar_radius,
     };
     case.tools = vec![tool(ToolKind::FlatEndmill, 4.0, 8.0)];
     let chart = CylinderChart::with_seam(Point3::ZERO, Unit3::X, ENVELOPE, Unit3::Y).unwrap();
-    let stepdown = 1.0;
     let pattern = RotaryRough {
         finish: RotaryFinish {
             style: FinishStyle::Rings,
-            axial: [-0.8, 0.8],
+            axial: [-reach, reach],
             start_arc: 0.0,
             sweep: None,
             // Down to the lowest point of the lobe, 7 mm from the axis.
             level: (RADIUS - ECCENTRICITY) - ENVELOPE - 0.1,
-            envelope_radius: 13.0,
+            envelope_radius: bar_radius,
             stepover: Stepover::Distance(1.6),
             direction: LineDirection::Zigzag,
         },
-        top_level: 13.0 - ENVELOPE,
+        top_level: bar_radius - ENVELOPE,
         stepdown,
     };
     let mut op = operation(&case, "rotary-rough", &chart, &pattern, &ChartNormal);
@@ -326,8 +329,7 @@ fn rings_rough_the_lobe_in_levels_without_gouging() {
     link_options.ordering = finish::link_options().ordering;
     // The levels ride up onto the lobe; keep the tool down across (#61).
     link_options.join_contact_transitions = true;
-    // The only roughing run, so it is also the one that posts twice.
-    let report = GateRun::verify_twice(&Slice {
+    let report = run(&Slice {
         preparation: &[],
         case: &case,
         operation: &op,
@@ -338,8 +340,17 @@ fn rings_rough_the_lobe_in_levels_without_gouging() {
         target_faces: &["lobe".into()],
         spacing_mm: 0.2,
         link_options,
-    })
-    .unwrap();
+    });
+    (case, report)
+}
+
+/// Rough the lobe out of a larger bar with a flat end mill: rings at levels
+/// stepping in toward the axis, each riding up onto the lobe where it stands
+/// higher. The posted, replayed program removes stock and never gouges.
+#[test]
+fn rings_rough_the_lobe_in_levels_without_gouging() {
+    let (case, report) = rough_lobe(13.0, 0.8, 1.0, GateRun::run);
+    assert!(report.failure.is_none(), "{:?}", report.failure);
     let path = report.canonical.unwrap();
     let samples = cuts(&path);
     radial_and_in_range(&samples);
@@ -354,4 +365,13 @@ fn rings_rough_the_lobe_in_levels_without_gouging() {
     let metrics = report.metrics.unwrap();
     assert!(metrics.removed_volume_mm3 > 0.0);
     assert!(metrics.gouge_max_mm <= case.tolerance_mm);
+}
+
+/// One level of the same roughing on a bar just larger than the lobe, run
+/// twice: the second run posts the same bytes.
+#[test]
+fn rotary_roughing_posts_the_same_bytes_twice() {
+    let (_, report) = rough_lobe(11.2, 0.8, 5.0, GateRun::run_twice);
+    assert!(report.failure.is_none(), "{:?}", report.failure);
+    assert_eq!(report.stages.last(), Some(&Stage::Determinism));
 }
