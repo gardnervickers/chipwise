@@ -2519,7 +2519,7 @@ mod tests {
     fn an_edited_pass_angle_on_a_picked_face_is_kept_and_planned() {
         let mut draft = Draft::new("part.step", "");
         draft.engine.operations.push(Operation {
-            id: "finish".into(),
+            id: "picked".into(),
             kind: spec::targets::PARALLEL_FINISH.into(),
             setup: "top".into(),
             enabled: false,
@@ -2538,7 +2538,7 @@ mod tests {
         draft
             .edit(
                 "edit",
-                Some("finish"),
+                Some("picked"),
                 &json!({"enabled":true,"targets":{"faces":["face-26"]},"params":{"passAngle":45}}),
                 None,
                 &part,
