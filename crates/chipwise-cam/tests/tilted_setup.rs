@@ -14,14 +14,15 @@ mod wavefront;
 
 const BLOCK: &[u8] = include_bytes!("../../../cam/fixtures/coupons/blind-hole.step");
 const ANGLED: &[u8] = include_bytes!("../../../cam/fixtures/coupons/angled-hole.step");
+const TILTED_PLATE: &[u8] = include_bytes!("../../../cam/fixtures/coupons/tilted-plate.step");
 
-/// Cutting length of an operation, and how much of it is in air: no blank
+/// Cutting length of an operation, and how much of it is in air: no stock
 /// anywhere in the tool's lowest `flute` millimetres, sampled over discs of
 /// `radius`. Also the highest tip along the tool axis.
 fn air(
     planned: &Planned,
     id: &str,
-    blank: &AnalyticStock,
+    blank: &dyn StockView,
     radius: f64,
     flute: f64,
 ) -> (f64, f64, f64) {
@@ -369,7 +370,17 @@ fn tip_range(planned: &Planned, id: &str, up: Vec3) -> (f64, f64) {
 #[test]
 #[ignore = "exploration for #199: prints what the angled-hole coupon plans in its tilted setup"]
 fn explore_the_angled_hole_coupon() {
-    let part = analyse_step(ANGLED).unwrap();
+    explore(ANGLED);
+}
+
+#[test]
+#[ignore = "exploration for #199: prints what the tilted plate plans in its tilted setup"]
+fn explore_the_tilted_plate_coupon() {
+    explore(TILTED_PLATE);
+}
+
+fn explore(step: &[u8]) {
+    let part = analyse_step(step).unwrap();
     let (job, s, c) = tilted_job();
     let up = Vec3::new(0., -s, c);
     let (bounds, blank) = blank_of(&job, &part);
@@ -394,26 +405,98 @@ fn explore_the_angled_hole_coupon() {
             op.overrides.insert("tool".into(), serde_json::json!("em8"));
         }
     }
-    let planned = Planner::default()
+    let mut planner = Planner::default();
+    planner.set_stock_record(true);
+    let planned = planner
         .plan_with_final_stock_with_registry(&part, job, wavefront::registry())
         .unwrap();
     for outcome in &planned.operation_outcomes {
         eprintln!(
-            "outcome {} {} {} {}",
-            outcome["id"], outcome["kind"], outcome["status"], outcome["reason"]
+            "outcome {} {} {} {} tool {}",
+            outcome["id"], outcome["kind"], outcome["status"], outcome["reason"], outcome["tool"]
         );
+    }
+    for target in planned.plan["setups"][0]["operations"].as_array().unwrap() {
+        if target["centers"].is_array() {
+            eprintln!(
+                "target {} {}: centers {} top {} bottom_z {} bottom {}",
+                target["id"],
+                target["kind"],
+                target["centers"],
+                target["top_z"],
+                target["bottom_z"],
+                target["bottom"],
+            );
+        }
+    }
+    for program in &planned.programs {
+        for path in &program.toolpaths {
+            for span in &path.spans {
+                if let Span::Cycle { holes, cycle, .. } = span {
+                    for hole in holes {
+                        eprintln!(
+                            "cycle {} {:?}: top {:?} depth {:.3}, top along Z {:.3}",
+                            path.op.0,
+                            cycle.kind,
+                            hole.top,
+                            hole.depth,
+                            hole.top.dot(up)
+                        );
+                    }
+                }
+            }
+        }
     }
     let low = -top_along(bounds.min.to_array(), bounds.max.to_array(), -up);
     let top = top_along(bounds.min.to_array(), bounds.max.to_array(), up);
     eprintln!("blank along the setup's Z, in model coordinates: {low:.3} to {top:.3}");
     for program in &planned.programs {
         for path in &program.toolpaths {
-            let (cut, empty, _) = air(&planned, &path.op.0, &blank, 2.0, 4.0);
+            // A generous tool: 10 mm across and 12 mm of flute. Air is
+            // judged against the stock the operation was planned on.
+            let before = &program.stock_before[&path.op.0];
+            let (cut, empty, _) = air(&planned, &path.op.0, before.as_ref(), 5.0, 12.0);
+            let (_, in_blank, _) = air(&planned, &path.op.0, &blank, 5.0, 12.0);
             let (lowest, highest) = tip_range(&planned, &path.op.0, up);
             eprintln!(
-                "path {}: cut {cut:.1} mm, in air {empty:.1} mm, tip from {lowest:.3} to {highest:.3}",
+                "path {}: cut {cut:.1} mm, {empty:.1} mm clear of the stock before it ({in_blank:.1} mm clear of the blank), tip from {lowest:.3} to {highest:.3}",
                 path.op.0
             );
+            // Cutting length by tip height, in 1 mm bands, with its air.
+            let mut bands = std::collections::BTreeMap::<i64, (f64, f64)>::new();
+            for span in &path.spans {
+                let Span::ConstantAxis { axis, moves } = span else {
+                    continue;
+                };
+                for motion in moves.iter().filter(|motion| motion.kind.is_cutting()) {
+                    let length = motion.curve.length();
+                    let steps = (length / 0.5).ceil().max(1.0) as usize;
+                    for i in 0..steps {
+                        let tip = motion
+                            .curve
+                            .point_at((i as f64 + 0.5) * length / steps as f64);
+                        let band = bands.entry(tip.dot(up).floor() as i64).or_default();
+                        band.0 += length / steps as f64;
+                        let touches = (0..5).any(|level| {
+                            let centre = tip + axis.get() * (0.02 + 3.0 * level as f64);
+                            (0..12).any(|spoke| {
+                                let (sin, cos) =
+                                    chipwise_trig::sin_cos(spoke as f64 * 30f64.to_radians());
+                                let side = axis.get().any_orthonormal_vector();
+                                let offset = (side * cos + axis.get().cross(side) * sin) * 5.0;
+                                before.occupied(centre + offset).unwrap().inside
+                                    || before.occupied(centre).unwrap().inside
+                            })
+                        });
+                        if !touches {
+                            band.1 += length / steps as f64;
+                        }
+                    }
+                }
+            }
+            for (band, (cut, empty)) in bands {
+                eprintln!("  tip {band:>3} mm: cut {cut:.1} mm, {empty:.1} mm clear");
+            }
         }
     }
 }
