@@ -24,24 +24,12 @@ use chipwise_ops_prismatic::adaptive::link_options;
 use chipwise_toolpath::{OpId, ToolId};
 use serde_json::Value;
 
-use crate::{clearance::ClearedColumns, plan::Planned, section::Level};
+use crate::section::{Level, LevelPlan, PostedModel};
 
-/// How far below a plane the incoming stock must end before the enclosure
-/// treats a column as open down to that plane.
-const OPEN_GUARD_MM: f64 = 0.25;
-
-fn open_guard() -> f64 {
-    // Diagnostic override, for reproducing what the guard prevents.
-    std::env::var("CHIPWISE_CAM_OPEN_GUARD_MM")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(OPEN_GUARD_MM)
-}
-
-/// One chronological level in physical chart millimetres. The adapter
-/// validates links and commits the certified swept output after each level.
+/// Plans one chronological level in physical chart millimetres. The adapter
+/// offers what it proposes to the judge.
 pub trait LevelPlanner: Send + Sync {
-    fn plan(&self, level: &Level, incoming: &ClearedColumns) -> Result<Planned, String>;
+    fn plan(&self, level: &Level) -> Result<LevelPlan, String>;
 }
 
 /// Reserved planner setting. Every admitted preview uses constant cut feed.
@@ -212,7 +200,9 @@ impl Pattern for LivePattern<'_> {
     }
 
     fn generate_prepared(&self, ctx: &PatternCtx<'_>) -> Result<PreparedStream, PlanError> {
-        self.generate(ctx, None)
+        // Every move is decided against the judge's stock; there is no
+        // other stock model to plan against.
+        Pattern::generate(self, ctx).map(|_| unreachable!("generate refuses"))
     }
 
     fn generate_prepared_judged(
@@ -220,7 +210,7 @@ impl Pattern for LivePattern<'_> {
         ctx: &PatternCtx<'_>,
         judge: &mut dyn PreparedJudge,
     ) -> Result<PreparedStream, PlanError> {
-        self.generate(ctx, Some(judge))
+        self.generate(ctx, judge)
     }
 }
 
@@ -263,7 +253,7 @@ const NO_MATERIAL: &str = "Nothing left to rough.";
 const FRAGMENT_REMOVAL_MM2: f64 = 0.5;
 
 impl LivePattern<'_> {
-    fn rates(&self, model: crate::clearance::PostedModel) -> drive::Rates {
+    fn rates(&self, model: PostedModel) -> drive::Rates {
         let (feed, rapid) = self.machine_rates;
         drive::Rates {
             rapid,
@@ -277,7 +267,7 @@ impl LivePattern<'_> {
     fn generate(
         &self,
         ctx: &PatternCtx<'_>,
-        judge: Option<&mut dyn PreparedJudge>,
+        judge: &mut dyn PreparedJudge,
     ) -> Result<PreparedStream, PlanError> {
         self.prepare(ctx, judge).map_err(|message| {
             let kind = if message == NO_MATERIAL {
@@ -292,15 +282,9 @@ impl LivePattern<'_> {
     fn prepare(
         &self,
         ctx: &PatternCtx<'_>,
-        mut judge: Option<&mut dyn PreparedJudge>,
+        judge: &mut dyn PreparedJudge,
     ) -> Result<PreparedStream, String> {
-        // Diagnostic: link with the adapter's own stock model, as before
-        // the judge existed.
-        if std::env::var_os("CHIPWISE_CAM_PRIVATE_LINKS").is_some() {
-            judge = None;
-        }
         let mut tail = None;
-        let mut judged = false;
         let mut prepared =
             prepared::Schedule::new(ctx.op.clone(), self.tool.clone(), self.recipe.frame.axis);
         let mut clock = StageClock::default();
@@ -311,7 +295,6 @@ impl LivePattern<'_> {
         let mut pass_count = 0;
         // Depths that accepted cuts have been made at.
         let mut cut_depths: Vec<u64> = Vec::new();
-        let mut incoming = None;
         let model = self.recipe.stock_model(ctx)?;
         let rapid_floor = self
             .rapid_floor
@@ -321,12 +304,10 @@ impl LivePattern<'_> {
                 .check(ctx.op, Stage::Pattern)
                 .map_err(|err| err.to_string())?;
             let mut level = clock.time(1, || self.recipe.level(ctx, index, &scheduled))?;
-            if let Some(judge) = judge.as_deref() {
-                // The judge carries the one stock model: the incoming stock
-                // after every accepted move.
-                let cut_here = cut_depths.contains(&level.depth.to_bits());
-                clock.time(1, || self.recipe.roll(ctx, judge, &mut level, cut_here))?;
-            }
+            // The judge carries the one stock model: the incoming stock
+            // after every accepted move.
+            let cut_here = cut_depths.contains(&level.depth.to_bits());
+            clock.time(1, || self.recipe.roll(ctx, judge, &mut level, cut_here))?;
             // Diagnostic: write each level's section for inspection.
             if let Some(dir) = std::env::var_os("CHIPWISE_CAM_LEVEL_DUMP") {
                 let name = format!("{}.{index}.json", ctx.op.0);
@@ -334,49 +315,26 @@ impl LivePattern<'_> {
                     let _ = std::fs::write(std::path::Path::new(&dir).join(name), json);
                 }
             }
-            if incoming.is_none() {
-                incoming = ClearedColumns::new(&level, model);
-            }
-            let stock = incoming
-                .as_mut()
-                .ok_or("Live stock enclosure exceeds adapter limits")?;
-            // The enclosure starts as a full box. Open the columns the real
-            // stock leaves empty at this level's top and floor: the corners
-            // round a bar, and what earlier operations cut away. Without
-            // the projection the box stands, which is safe.
-            //
-            // A column is opened down to a plane only when the stock ends a
-            // guard below it. A plane that coincides with a stock face (the
-            // level top on a faced blank) has a skin of real stock within
-            // the stock model's tolerance of it; the projection at the plane
-            // itself can miss that skin, and travel placed on it grazes.
-            // Only the private-grid links read these heights; the judge
-            // asks the real stock.
-            let private_links = judge.is_none();
-            clock.time(2, || {
-                for plane in [level.top, level.depth]
-                    .into_iter()
-                    .filter(|_| private_links)
-                {
-                    if let Ok((above, error)) = self.recipe.stock_above(ctx, plane - open_guard()) {
-                        stock.open_above(&above, plane, error);
-                    }
-                }
-            });
-            let mut plan = clock.time(3, || self.planner.plan(&level, stock))?;
-            let gaps = plan.take_gaps().filter(|gap| {
+            let plan = clock.time(3, || self.planner.plan(&level))?;
+            let LevelPlan {
+                passes,
+                entries,
+                proposed,
+                gaps,
+            } = plan;
+            let gaps = gaps.into_iter().filter(|gap| {
                 // Refinement limits the centre domain to the selected pocket.
                 // Material outside that scope belongs to the base levels.
                 scheduled.source != "additional"
                     || gap.reason != AdaptiveGapReason::OutsideToolReach
             });
-            if let Some(judge) = judge.as_deref_mut().filter(|_| plan.asks_judge()) {
+            {
                 // The judge holds the real stock after every accepted leg
                 // and decides each arrival. The enclosure only records the
                 // cuts for the planner's next level.
-                judged = true;
                 prepared.travel_feed = Some(self.rates(model).travel);
                 let heights = drive::Heights {
+                    blank_top: model.blank_max[2],
                     above_blank: model.blank_max[2] + self.clearance_margin,
                     rapid_floor,
                     retract: self.heights.retract,
@@ -384,14 +342,12 @@ impl LivePattern<'_> {
                     full_retraction: self.heights.full_retraction,
                     rates: self.rates(model),
                 };
-                let (passes, entries, proposed) = plan.into_passes()?;
                 let driven = clock.time(4, || {
                     drive::level(
                         &level,
                         passes,
                         entries,
                         proposed,
-                        stock,
                         &mut tail,
                         heights,
                         pass_count,
@@ -421,50 +377,7 @@ impl LivePattern<'_> {
                     cut_depths.push(level.depth.to_bits());
                 }
                 pass_count += driven.passes;
-                continue;
             }
-            let mut certified = if plan.uses_field_links() {
-                // Connect the first actual cut to the preceding certified
-                // pose. A failed first station can then be skipped by the
-                // same arrival search used for the rest of the floor.
-                let mut staged = stock.clone();
-                let certified =
-                    plan.certify_from(&level, &mut staged, rapid_floor, prepared.tail())?;
-                if certified.exit_ready {
-                    *stock = staged;
-                    certified
-                } else {
-                    certified.leave_for_later(&level, stock)
-                }
-            } else {
-                let bridge_start = prepared.stream.legs.len();
-                let bridge = prepared.bridge(
-                    index,
-                    pass_count,
-                    plan.anchor(),
-                    &self.recipe.frame,
-                    stock,
-                    self.clearance_margin,
-                    rapid_floor,
-                );
-                let certified = plan.certify(&level, stock, rapid_floor)?;
-                if certified.path.is_empty() {
-                    prepared.stream.legs.truncate(bridge_start);
-                } else {
-                    bridge?;
-                }
-                certified
-            };
-            let skipped = std::mem::take(&mut certified.skipped);
-            prepared.append(
-                index,
-                pass_count,
-                &certified,
-                &self.recipe.frame,
-                model,
-                gaps.chain(skipped),
-            )?;
-            pass_count += certified.pass_ends.len();
         }
         // Stock left only in fragments too small to be worth a cut, or only
         // where this tool cannot go, is nothing left to rough, not a
@@ -489,8 +402,9 @@ impl LivePattern<'_> {
                 Some(GapReport::NoCuts(prepared.gaps));
             return Err("Native adapter did not generate a cutting pass".into());
         }
-        if let (true, Some(judge)) = (judged, judge) {
+        {
             let heights = drive::Heights {
+                blank_top: model.blank_max[2],
                 above_blank: model.blank_max[2] + self.clearance_margin,
                 rapid_floor,
                 retract: self.heights.retract,
@@ -503,8 +417,6 @@ impl LivePattern<'_> {
                     .offer(judge, tail, &path, 0, pass_count, &self.recipe.frame, model)
                     .map_err(|_| "Prepared terminal retract has no clear axial column")?;
             }
-        } else if let Some(stock) = incoming.as_ref() {
-            prepared.retract(&self.recipe.frame, stock, self.clearance_margin)?;
         }
         clock.report(&ctx.op.0);
         *self.gaps.lock().expect("prepared gap collection") =

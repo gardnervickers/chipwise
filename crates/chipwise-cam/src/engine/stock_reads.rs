@@ -430,3 +430,6 @@ impl StockView for Recorder<'_> {
         audit
     }
 }
+
+#[cfg(test)]
+mod tests;

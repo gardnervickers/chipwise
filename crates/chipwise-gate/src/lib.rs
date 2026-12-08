@@ -137,11 +137,25 @@ pub struct GateRun {
 impl GateRun {
     /// Retain intermediate artifacts and repeat passing runs for byte determinism.
     pub fn run(slice: &Slice<'_>) -> Self {
+        Self::run_on(slice, None)
+    }
+
+    /// As [Self::run], planning and linking against the caller's stock
+    /// snapshot in place of one built from the case blank. The snapshot must
+    /// be that blank with the slice's preparation cuts taken, because the
+    /// posted replay still starts from the case blank on its own stock. A
+    /// snapshot that reaches outside the blank is refused; one that differs
+    /// inside it is the caller's error.
+    pub fn run_with_stock(slice: &Slice<'_>, stock: &dyn StockView) -> Self {
+        Self::run_on(slice, Some(stock))
+    }
+
+    fn run_on(slice: &Slice<'_>, planning: Option<&dyn StockView>) -> Self {
         let mut report = Self::default();
-        report.failure = report.execute(slice).err();
+        report.failure = report.execute(slice, planning).err();
         if report.failure.is_none() {
             let mut repeat = Self::default();
-            report.failure = match repeat.execute(slice) {
+            report.failure = match repeat.execute(slice, planning) {
                 Err(error) => Some(failure(
                     Stage::Determinism,
                     format!("Repeat failed: {error}"),
@@ -165,14 +179,26 @@ impl GateRun {
 
     /// Return the report when the slice and its repeat pass all gates.
     pub fn verify(slice: &Slice<'_>) -> Result<Self, String> {
-        let report = Self::run(slice);
-        match &report.failure {
+        Self::run(slice).passed()
+    }
+
+    /// As [Self::verify], with the planning stock of [Self::run_with_stock].
+    pub fn verify_with_stock(slice: &Slice<'_>, stock: &dyn StockView) -> Result<Self, String> {
+        Self::run_with_stock(slice, stock).passed()
+    }
+
+    fn passed(self) -> Result<Self, String> {
+        match &self.failure {
             Some(failure) => Err(failure.to_string()),
-            None => Ok(report),
+            None => Ok(self),
         }
     }
 
-    fn execute(&mut self, slice: &Slice<'_>) -> Result<(), Failure> {
+    fn execute(
+        &mut self,
+        slice: &Slice<'_>,
+        planning: Option<&dyn StockView>,
+    ) -> Result<(), Failure> {
         let case = slice.case;
         let job = slice.operation;
         let configure = |detail: &str| failure(Stage::Configure, detail);
@@ -210,10 +236,31 @@ impl GateRun {
         let stock = AnalyticStock::new(blank(case.stock), tolerance.total())
             .map_err(|e| failure(Stage::Configure, e))?;
         chain::lookup_dialect(slice.dialect)?;
-        let prepared = prepare_planning_stock(slice, &stock, tolerance)?;
-        let stock: &dyn StockView = prepared
-            .as_ref()
-            .map_or(&stock, |prepared| prepared as &dyn StockView);
+        if let Some(planning) = planning {
+            // The posted replay starts from the case blank. A snapshot that
+            // reaches outside it cannot be that blank with cuts taken.
+            let bounds = |view: &dyn StockView| {
+                view.conservative_bounds()
+                    .map_err(|e| failure(Stage::Configure, e))
+            };
+            if let (Some(given), Some(blank)) = (bounds(planning)?, bounds(&stock)?) {
+                let within = blank.expanded(planning.sampling_error() + tolerance.total());
+                if !within.contains_point(given.min) || !within.contains_point(given.max) {
+                    return Err(configure(
+                        "The planning stock reaches outside the case blank",
+                    ));
+                }
+            }
+        }
+        let prepared = match planning {
+            Some(_) => None,
+            None => prepare_planning_stock(slice, &stock, tolerance)?,
+        };
+        let stock: &dyn StockView = planning.unwrap_or_else(|| {
+            prepared
+                .as_ref()
+                .map_or(&stock, |prepared| prepared as &dyn StockView)
+        });
         let fixtures: Vec<_> = case
             .fixtures
             .iter()
