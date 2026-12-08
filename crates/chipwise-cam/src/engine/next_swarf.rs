@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use super::spec::params::{
     CUT_DIRECTION, FEED, FLOOR_OFFSET, LEAVE_WALLS, MAX_FANNING, MAX_SEGMENT, MAX_TILT,
-    NEAR_RULED_TOLERANCE, PLUNGE, Param, STEPDOWN,
+    NEAR_RULED_TOLERANCE, PLUNGE, Param, SPINDLE_RPM, STEPDOWN,
 };
 use super::{
     NextPlanError, NextPlanInput, NextPlanner, OperationExecution, PlanChain, PlannedOperation,
@@ -170,8 +170,11 @@ impl NextPlanner for Planner {
             clearance_margin: links.safe_distance + links.retract_distance,
             parameters: Default::default(),
         };
+        // Read last, so a bad setting is reported before a missing speed.
+        let rpm = positive_feed(&SPINDLE_RPM)?;
         let selected = job.with_selection(&selection);
         let mut planned = chain(&selected.as_input(), links)?;
+        planned.spindle_rpm = Some(rpm);
         let report = pattern
             .report()
             .ok_or_else(|| error("The swarf planner returned no deviation report".into()))?;

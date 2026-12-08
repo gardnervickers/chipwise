@@ -219,6 +219,8 @@ Axial operations accept a closed hole rim or an open circular arc from an interr
 
 An open roughing boundary can specify `targets.openClosure` from the operation's `chainClosures` list. For an open guide on a method advertising `chainExtensions`, set `startExtension` and `endExtension` on the chain in millimetres. Extensions follow the chosen traversal direction. A linked operation can select `targets.chainSource` using the donor's operation ID. Geometry validity and compatibility are evaluated in the receiver's setup.
 
+A face picked for Face stock sets the facing level. Passes cover that face and run out over the stock around it, standing off any part material above the level. Only the stock connected to the picked face is faced.
+
 For adaptive roughing, pick the pocket feature, floor face, or corresponding rim chains. A floor with an island contributes both its outer and inner loops. To restrict this target further, set `params.containment` to a rectangle with `minX`, `maxX`, `minY` and `maxY` in setup millimetres. These limits apply to the cutter center. For a 6 mm cutter whose full width must stay left of X40, set `maxX` to 37. The resulting bounds stay fixed after a tool or target change. In the workbench, **Stay inside → Setup XY limits** edits a saved rectangle. A floor or Bottom reference supplies depth independently of this rectangle.
 
 Filtered operations can include `resolvedTargets` with the native target IDs. Use them when seeding an explicit geometry edit.
@@ -400,8 +402,13 @@ is a separate property and comes from `GET /api/next/kinds`.
 The workbench lowers canonical toolpaths through the `xyz` kinematics
 profile, posts each setup with the job's post and default options, and
 replays the decoded NC in the simulator (`/sim` manifest `source: "posted"`).
-A setup the post refuses replays its lowered motion (`source: "lowered"`)
-with an error finding, so it stays viewable but cannot export. Each
+A setup that cannot be lowered or posted replays its lowered motion
+(`source: "lowered"`), so it stays viewable but cannot export. Each failure
+is an error on its own toolpath, with a `lower.*` or `post.*` code and its
+place when the failing layer knows it. A toolpath that cannot be lowered at
+all is left out of that replay and the rest of the setup still simulates; a
+move that hits a machine body keeps its nominal motion and is marked. Only a
+setup with nothing left to replay reports `replay.unavailable`. Each
 verification report lists `programs`: the identity of every replayed setup
 program, a SHA-256 of its NC without comments. `POST /post` returns each
 file's `programIdentity` and blocks a file whose identity differs from the
@@ -414,6 +421,22 @@ fixture and initial stock meshes remain independently available. The
 standalone G-code checker and simulator can still read existing controller
 files. For TCP post capabilities and differences from the retired XYZ
 post, see the [post documentation](../crates/chipwise-post/README.md).
+
+The replay also checks the decoded program against the setup's fixtures,
+with every tool assembly, and against the machine's own bodies. Contact is
+an error with code `replay.fixture_contact` or `replay.machine_collision`,
+located on the body it meets; a sweep that cannot be certified is
+`replay.fixture_clearance_unresolved` or
+`replay.machine_clearance_unresolved` and also blocks export.
+
+A problem that comes from the replay carries `code`, a stable name such as
+`replay.gouge`, `replay.rapid_into_stock`, `controller.joint_limit` or
+`lower.machine_collision`, and
+`class` (`collision`, `gouge`, `excess`, `skipped`, `unreachable`,
+`unsupported`, `inconclusive` or `stale`). Decide from `code`, `class` and
+`severity`; `text` is for people and may be reworded. The record behind
+these fields is `chipwise_finding::Finding`, and `chipwise-gcode sim`
+reports the same codes.
 
 A posted LinuxCNC wear contour stops before compensation if the tool-table diameter entry is outside the allowed wear range.
 

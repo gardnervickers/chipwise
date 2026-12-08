@@ -7,6 +7,7 @@ use serde_json::json;
 mod wavefront;
 
 const MANIFOLD: &[u8] = include_bytes!("../../../cam/samples/manifold.step");
+const CUBE: &[u8] = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
 const BRACKET: &[u8] = include_bytes!("../../../cam/samples/bracket.step");
 
 #[test]
@@ -173,4 +174,145 @@ fn edited_chamfer_edges_and_cutting_parameters_survive_replanning() {
                 .all(|edge| edge.is_empty() || edges.iter().any(|selected| selected == edge))
         );
     }
+}
+
+/// Picked chamfer edges and edited cutting values are kept through
+/// replanning and through a save and reopen of the job.
+#[test]
+fn cube_chamfer_edge_and_cutting_edits_survive_replanning() {
+    let part = analyse_step(CUBE).unwrap();
+    let mut planner = Planner::default();
+    let job: Job = serde_json::from_value(json!({
+        "prefs":{"autoChamfer":true},
+    }))
+    .unwrap();
+    let baseline = planner
+        .plan_preview_with_registry(&part, job, &NextRegistry::default())
+        .unwrap();
+    let geometries = baseline.plan["setups"][0]["operations"].as_array().unwrap();
+    let deburr = geometries
+        .iter()
+        .find(|op| op["kind"] == "edge_chamfer" && op["target_key"] == "job-deburr")
+        .expect("the cube offers edge deburring");
+    let id = deburr["id"].as_str().unwrap();
+    let edges: Vec<String> = deburr["regions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|region| region["target_filter"] == "allOuterTopEdges")
+        .flat_map(|region| region["edge_ids"].as_array().unwrap())
+        .take(2)
+        .map(|edge| edge.as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(edges.len(), 2);
+    let mut job = baseline.job;
+    let op = job.operations.iter_mut().find(|op| op.id == id).unwrap();
+    op.overrides.insert("tool".into(), json!("cm6"));
+    op.overrides.insert("width_mm".into(), json!(0.35));
+    op.set_targets(OperationTargets {
+        edges: vec![edges[0].clone()],
+        ..Default::default()
+    });
+    let selected = planner
+        .plan_preview_with_registry(&part, job, NextRegistry::production())
+        .unwrap();
+    let outcome = selected
+        .operation_outcomes
+        .iter()
+        .find(|op| op["id"] == id)
+        .unwrap();
+    assert!(matches!(
+        outcome["status"].as_str(),
+        Some("skipped" | "planned")
+    ));
+    let geometry = selected.plan["setups"][0]["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["id"] == id)
+        .unwrap();
+    assert_eq!(geometry["edge_ids"], json!([edges[0]]));
+    let mut job = selected.job;
+    job.operations
+        .iter_mut()
+        .find(|op| op.id == id)
+        .unwrap()
+        .set_targets(OperationTargets {
+            edges: edges.clone(),
+            ..Default::default()
+        });
+    let edited = planner
+        .plan_preview_with_registry(&part, job, NextRegistry::production())
+        .unwrap();
+    let reopened_job = serde_json::from_value(serde_json::to_value(&edited.job).unwrap()).unwrap();
+    let reopened = planner
+        .plan_preview_with_registry(&part, reopened_job, NextRegistry::production())
+        .unwrap();
+    for planned in [&edited, &reopened] {
+        let op = planned
+            .job
+            .operations
+            .iter()
+            .find(|op| op.id == id)
+            .unwrap();
+        assert_eq!(op.overrides["width_mm"], 0.35);
+        assert_eq!(op.overrides["tool"], "cm6");
+        assert!(matches!(op.status.as_deref(), Some("skipped" | "planned")));
+        assert_eq!(op.params["width_mm"]["value"], 0.35);
+        let geometry = planned.plan["setups"][0]["operations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|op| op["id"] == id)
+            .unwrap();
+        assert_eq!(geometry["edge_ids"], json!(edges));
+        let outcome = planned
+            .operation_outcomes
+            .iter()
+            .find(|op| op["id"] == id)
+            .unwrap();
+        assert!(
+            outcome["chamfer_notes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|note| note["edge"].as_str())
+                .all(|edge| edge.is_empty() || edges.iter().any(|selected| selected == edge))
+        );
+    }
+}
+
+/// Picks a method change set aside are lost, not absent: the operation
+/// refuses rather than widening to every candidate (#117).
+#[test]
+fn parked_picks_refuse_rather_than_widen_to_every_candidate() {
+    let part = analyse_step(BRACKET).unwrap();
+    let mut planner = Planner::default();
+    let registry = NextRegistry::production();
+    let facing = "00000000-0000-4000-8000-000000000117".to_owned();
+    let mut job = Job::default();
+    job.operations.push(Operation {
+        id: facing.clone(),
+        setup: "top".into(),
+        kind: targets::FACING.into(),
+        targets: Some(OperationTargets::default()),
+        unresolved_targets: Some(OperationTargets {
+            features: vec!["holes:16.35".into()],
+            ..OperationTargets::default()
+        }),
+        ..Operation::default()
+    });
+    let outlined = planner.outline(&part, job, registry).unwrap();
+    let geometry = outlined.plan["setups"][0]["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["id"] == facing.as_str())
+        .unwrap();
+    assert!(
+        geometry["refusal"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("cannot use the previous selection")),
+        "{geometry}"
+    );
 }

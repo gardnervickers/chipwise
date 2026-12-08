@@ -43,6 +43,13 @@ mod next_surface;
 mod next_swarf;
 pub(crate) mod next_wall;
 pub(crate) mod operation_cache;
+
+/// Replan every operation whose cached result is reused for changed stock
+/// and panic unless the fresh plan has the same bytes.
+#[doc(hidden)]
+pub fn verify_read_reuse_for_test(enabled: bool) {
+    operation_cache::VERIFY_READ_REUSE.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
 pub mod ramp_feed;
 pub(crate) mod refusal;
 mod rest;
@@ -635,10 +642,9 @@ pub(crate) fn run(
         .map_err(|message| input_error(operation, message))?;
     let stock_view = stock.query_view();
     // The planner reads incoming stock through this recorder only.
-    let recorder = stock_view.as_ref().map(|stock| stock_reads::Recorder {
-        inner: stock as &dyn StockView,
-        reads,
-    });
+    let recorder = stock_view
+        .as_ref()
+        .map(|stock| stock_reads::Recorder::new(stock as &dyn StockView, reads));
     if recorder.is_none() {
         reads.opaque();
     }
@@ -845,6 +851,19 @@ pub(crate) fn run(
             (planned, _) => planned,
         }
     })?;
+    // A cutting path must start the spindle; an adapter that chose no speed
+    // is refused here rather than posted with the spindle off.
+    if planned.spindle_rpm.is_none()
+        && planned
+            .path
+            .as_ref()
+            .is_some_and(|path| path.cutting_length() > 0.0)
+    {
+        return Err(input_error(
+            operation,
+            "This toolpath has no spindle speed. Set the spindle speed or recalculate its cutting data.",
+        ));
+    }
     spindle::emit(operation, &mut planned);
     Ok(planned)
 }

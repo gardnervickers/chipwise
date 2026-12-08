@@ -309,6 +309,8 @@ impl LivePattern<'_> {
             .iter()
             .any(|scheduled| !scheduled.section.removable.components().is_empty());
         let mut pass_count = 0;
+        // Depths that accepted cuts have been made at.
+        let mut cut_depths: Vec<u64> = Vec::new();
         let mut incoming = None;
         let model = self.recipe.stock_model(ctx)?;
         let rapid_floor = self
@@ -318,7 +320,13 @@ impl LivePattern<'_> {
             ctx.cancellation
                 .check(ctx.op, Stage::Pattern)
                 .map_err(|err| err.to_string())?;
-            let level = clock.time(1, || self.recipe.level(ctx, index, &scheduled))?;
+            let mut level = clock.time(1, || self.recipe.level(ctx, index, &scheduled))?;
+            if let Some(judge) = judge.as_deref() {
+                // The judge carries the one stock model: the incoming stock
+                // after every accepted move.
+                let cut_here = cut_depths.contains(&level.depth.to_bits());
+                clock.time(1, || self.recipe.roll(ctx, judge, &mut level, cut_here))?;
+            }
             // Diagnostic: write each level's section for inspection.
             if let Some(dir) = std::env::var_os("CHIPWISE_CAM_LEVEL_DUMP") {
                 let name = format!("{}.{index}.json", ctx.op.0);
@@ -400,7 +408,18 @@ impl LivePattern<'_> {
                         },
                     )
                 })?;
-                prepared.add_gaps(&self.recipe.frame, gaps.chain(driven.gaps));
+                // What a skipped pass was to remove is reported where the
+                // real stock still holds it.
+                let uncut = if driven.missed.is_empty() {
+                    Vec::new()
+                } else {
+                    let standing = self.recipe.standing(ctx, judge, level.depth, true)?;
+                    crate::polygon_flow::uncut_gaps(&level, &standing, &driven.missed)
+                };
+                prepared.add_gaps(&self.recipe.frame, gaps.chain(uncut));
+                if driven.passes > 0 {
+                    cut_depths.push(level.depth.to_bits());
+                }
                 pass_count += driven.passes;
                 continue;
             }

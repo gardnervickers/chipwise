@@ -206,11 +206,16 @@ pub(crate) fn plane_bitmap(
 pub(crate) fn above(
     model: &impl Model,
     frame: &PlaneFrame,
+    clip: Option<Aabb2>,
     pitch: f64,
 ) -> Result<Arc<PlaneSection>> {
     positive(pitch, "Section pitch must be positive and finite")?;
+    if let Some(rect) = clip {
+        Grid2::new(rect, [1, 1])?;
+    }
     let mut key = frame_key(frame);
     key.extend([pitch.to_bits(), 0]);
+    key.extend(clip.into_iter().flat_map(rect_key));
     model.cache().planes.get(key, || {
         let inverse = frame.inverse();
         let points =
@@ -226,9 +231,16 @@ pub(crate) fn above(
                 region: Region2::default(),
             });
         }
-        let domain = Aabb2 {
-            min: extent.min.truncate(),
-            max: extent.max.truncate(),
+        let Some(domain) = intersect(
+            Aabb2 {
+                min: extent.min.truncate(),
+                max: extent.max.truncate(),
+            },
+            clip,
+        ) else {
+            return Ok(PlaneSection {
+                region: Region2::default(),
+            });
         };
         let tolerance = pitch * 1e-7;
         if let Some(analytic) = model.analytic() {
@@ -237,7 +249,7 @@ pub(crate) fn above(
             let polygon = match analytic.blank() {
                 StockBlank::Box(bounds) => Some(box_projection(bounds, frame, domain)),
                 StockBlank::Cylinder { start, end, radius }
-                    if (end - start).normalize().cross(axis).length() < 1e-12 =>
+                    if clip.is_none() && (end - start).normalize().cross(axis).length() < 1e-12 =>
                 {
                     let center = inverse
                         .apply_point(PointIn::new(start))

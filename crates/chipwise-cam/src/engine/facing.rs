@@ -134,6 +134,14 @@ impl NextPlanner for Planner {
             .iter()
             .map(|keep_out| keep_out.mesh.clone())
             .collect();
+        // A picked face stands off higher part material around it.
+        let stand_off: Vec<Point3> = input.geometry["stand_off_points"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|point| serde_json::from_value::<[f64; 3]>(point.clone()).ok())
+            .map(Point3::from)
+            .collect();
         let pattern = Facing {
             params,
             feed_mm_min: feed,
@@ -141,6 +149,7 @@ impl NextPlanner for Planner {
             blank: None,
             keep_outs: &keep_outs,
             assembly: Some(&assembly),
+            stand_off: &stand_off,
         };
         let mut links = link_options(direction);
         let bounded = input.geometry.get("area_region").is_some();

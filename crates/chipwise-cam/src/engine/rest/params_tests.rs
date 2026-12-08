@@ -234,6 +234,7 @@ fn rest_malformed_values_that_use_defaults_reach_the_chain() {
     operation["calculated"] = json!({
         "params": {"floor_z_mm": {"value": "bad"}},
         "feed_mm_min": 100.0,
+        "spindle_rpm": 10000.0,
         "plunge_mm_min": "bad",
         "stepover_mm": "bad",
         "stepdown_mm": "bad"

@@ -19,7 +19,7 @@ use chipwise_kinematics::{
     lower::timing::{ArcGeometry, PathBounds, Profile, Rates, TcpPath, TcpTrace},
 };
 use chipwise_tools::RotarySide;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 const MAX_SAMPLES: usize = 1_048_576;
 const CHORD_TOLERANCE: f64 = 0.01;
@@ -61,12 +61,7 @@ pub enum Feed {
     InverseTime(f64),
 }
 
-/// Identifies the move or sample in its canonical motion span.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
-pub struct MoveSource {
-    pub span: u32,
-    pub index: u32,
-}
+pub use chipwise_dexel::stock::MoveSource;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]

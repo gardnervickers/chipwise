@@ -360,15 +360,19 @@ fn resolve_geometry(
             FACING | FLAT_FINISH => {
                 let floors = feature_chains::area_faces(targets, surface, false)?
                     .ok_or("No planar machining face was selected.")?;
-                let wires = if kind == FACING {
-                    feature_chains::facing_wires(surface, &floors)?
-                } else {
-                    feature_chains::face_wires(surface, &floors)?
-                };
+                let wires = feature_chains::face_wires(surface, &floors)?;
                 // Flat and facing templates identify actual floor faces. A pocket's
                 // recognition ID may name only its walls, even when its floor is valid.
                 expanded_targets.faces = floors;
                 expanded_targets.features.clear();
+                if kind == FACING {
+                    // A picked face sets the facing level. Passes run out over
+                    // the stock around it and stand off higher part material.
+                    let mut result =
+                        feature_chains::facing_geometry(&expanded, templates, surface)?;
+                    result["resolved_chains"] = json!(wires);
+                    return Ok(result);
+                }
                 if kind == FLAT_FINISH {
                     // A complete floor is a contact target at its own level.
                     // Distinct floors may project over one another in setup XY.
@@ -377,13 +381,6 @@ fn resolve_geometry(
                     return Ok(result);
                 }
                 expanded_targets.chains = wires;
-                if kind == FACING {
-                    // The picked faces still count as faced, e.g. as a flip seat.
-                    let faces = expanded_targets.faces.clone();
-                    let mut result = geometry(&expanded, templates, surface)?;
-                    result["target_faces"] = json!(faces);
-                    return Ok(result);
-                }
             }
             _ if surface_pick => {
                 if let Some(floors) = feature_chains::area_faces(targets, surface, true)? {

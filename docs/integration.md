@@ -5,14 +5,13 @@ full suite runs once per batch instead of once per branch.
 
 ## Workers
 
-1. Review your own change, run focused tests for what you changed, then run
-   `nix develop -c scripts/preflight.sh` (about two minutes). Preflight runs
-   every golden and ratchet test in the workspace, builds every test binary
-   and runs the Node tests, which is where most red gates came from. If a
-   golden moved on purpose, `scripts/preflight.sh --bless` regenerates every
-   golden in one go (Rust first, then the Node fixtures that read them) and
-   lists what changed; review that diff before committing. Ratchet
-   allowlists are never blessed. Do not run the full suite.
+1. Review your own change and run focused tests for what you changed, through
+   `chipwise-build`. Do not run preflight or the full suite: the lane runs
+   preflight with your targeted tests when it lands the branch. If a golden
+   moved on purpose, `scripts/preflight.sh --bless` regenerates every golden in
+   one go (Rust first, then the Node fixtures that read them) and lists what
+   changed; review that diff before committing. Ratchet allowlists are never
+   blessed. Name the tests that cover your change when you report it ready.
 2. Push to a side branch: `robo-git push origin HEAD:<branch>`. Never push `main`.
 3. Report the branch name as ready. Keep it rebased or mergeable onto current
    `main`; a branch that conflicts is returned, not resolved by the integrator.

@@ -8,13 +8,13 @@ use chipwise_cam::{
     },
     fixtures::lowest_side_depth,
 };
-use chipwise_camcore::pattern::PatternCtx;
+use chipwise_camcore::pattern::{PatternCtx, PreparedJudge};
 use chipwise_cutter::CutterShape;
 use chipwise_geom::{Point2, Point3, PointIn, Region2, Rigid, Unit3, Vec3, VecIn};
 use chipwise_ops_prismatic::{
     adaptive::{
         AdaptiveSection, LevelFamily, PlanarBore, PlanarFloor, PlanarLevels, RoughingLevel,
-        RoughingParams, refined_sections,
+        RoughingParams, refined_sections, stock_section,
     },
     facing::CutDirection,
 };
@@ -24,6 +24,7 @@ use serde_json::Value;
 use super::region::RegionBound;
 use crate::{
     clearance::PostedModel,
+    polygon_flow::standing,
     section::{Level, Polylines, Section},
 };
 
@@ -406,6 +407,55 @@ impl<'a> Recipe<'a> {
             .section_above(&frame, pitch)
             .map_err(|err| err.to_string())?;
         Ok((polylines(&above.region)?, pitch))
+    }
+
+    /// Where the stock as it stands now holds material for a tip at
+    /// `depth`. Before any cut at that depth this is its planar section
+    /// there. After one, the stock's surface lies in the plane itself and
+    /// its sampling still reads a skin there, so the footprint of what
+    /// stands above a plane one tolerance higher is taken instead.
+    pub(super) fn standing(
+        &self,
+        ctx: &PatternCtx<'_>,
+        judge: &dyn PreparedJudge,
+        depth: f64,
+        cut_here: bool,
+    ) -> Result<Polylines, String> {
+        if !cut_here {
+            let now =
+                stock_section(ctx, judge.stock(), depth).map_err(|error| error.to_string())?;
+            return polylines(&now);
+        }
+        let depth = depth + ctx.tolerance.total();
+        let lift = |at| ctx.chart.lift(at, depth).map_err(|err| err.to_string());
+        let centre = lift(Point2::ZERO)?;
+        let x = Unit3::new(lift(Point2::X)?.point - centre.point).ok_or("Invalid chart X axis")?;
+        let y = Unit3::new(lift(Point2::Y)?.point - centre.point).ok_or("Invalid chart Y axis")?;
+        let frame = Rigid::from_axes(centre.point, x, y, 1e-8).map_err(|err| err.to_string())?;
+        let pitch = ctx.tolerance.total().min(0.1);
+        let above = judge
+            .stock()
+            .section_above(&frame, pitch)
+            .map_err(|err| err.to_string())?;
+        polylines(&above.region)
+    }
+
+    /// Limits `level`, sectioned when the operation was scheduled, to the
+    /// stock as it stands now: what the levels and passes before it have
+    /// cut is neither stock nor material to remove. `cut_here` says a level
+    /// at the same depth has already been cut.
+    pub(super) fn roll(
+        &self,
+        ctx: &PatternCtx<'_>,
+        judge: &dyn PreparedJudge,
+        level: &mut Level,
+        cut_here: bool,
+    ) -> Result<(), String> {
+        let now = self.standing(ctx, judge, level.depth, cut_here)?;
+        let section = &mut level.section;
+        section.stock_polylines = standing(&section.stock_polylines, &now);
+        section.removable_polylines = standing(&section.removable_polylines, &now);
+        Ok(())
     }
 
     pub(super) fn level(

@@ -29,41 +29,63 @@ pub(super) fn face_wires(
     Ok(chains)
 }
 
-/// The footprint a picked facing face limits: its outer outline plus any inner
-/// loop walled by material rising above it. A hole below the face is crossed.
-pub(super) fn facing_wires(
+/// Facing at a picked face's level. Rows cover the face and run out over the
+/// stock around it; the planner stands them off any part material above.
+pub(super) fn facing_geometry(
+    operation: &Operation,
+    templates: &[Value],
     surface: &SurfaceTargets<'_>,
-    faces: &[u64],
-) -> Result<Vec<GeometryChain>, String> {
+) -> Result<Value, String> {
     let part = surface.part;
+    let faces = &operation
+        .targets
+        .as_ref()
+        .ok_or("Missing facing targets.")?
+        .faces;
     let transform = plan::setup_transform(surface.setup)?;
-    let level = |face: usize| {
-        let centroid: [f64; 3] =
-            serde_json::from_value(part.analysis["faces"][face]["centroid"].clone()).ok()?;
-        Some(transform(centroid)[2])
+    let mut levels = faces.iter().map(|&id| {
+        serde_json::from_value::<[f64; 3]>(part.analysis["faces"][id as usize]["centroid"].clone())
+            .map(|centroid| transform(centroid)[2])
+            .map_err(|_| format!("Face-{id} has no centroid."))
+    });
+    let level = levels
+        .next()
+        .ok_or("No planar machining face was selected.")??;
+    for other in levels {
+        if (other? - level).abs() > 1e-3 {
+            return Err("Pick facing faces at one level.".into());
+        }
+    }
+    let mut geometry = match geometry_without_chains(operation, templates, surface) {
+        Ok(geometry) => geometry,
+        // A lower face has no facing template of its own.
+        Err(_) => {
+            let mut template = templates
+                .iter()
+                .find(|t| t["kind"] == kinds::FACING && t.get("refusal").is_none())
+                .cloned()
+                .ok_or("No qualified facing is available in this setup.")?;
+            let fields = template.as_object_mut().ok_or("Invalid facing template.")?;
+            fields.remove("flip_preparation_z");
+            fields.insert("floor_z".into(), json!(level));
+            template
+        }
     };
-    let mut owners: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
-    for (face, wires) in part.mesh["face_wires"].as_array().into_iter().flatten().enumerate() {
-        let edges = Vec::<Vec<(usize, bool)>>::deserialize(wires).unwrap_or_default();
-        for (edge, _) in edges.into_iter().flatten() {
-            owners.entry(format!("edge-{edge}")).or_default().insert(face);
-        }
-    }
-    let mut chains = Vec::new();
-    for &id in faces {
-        let floor = level(id as usize).ok_or_else(|| format!("Face-{id} has no centroid."))?;
-        for (index, chain) in part.face_chains(id as usize)?.into_iter().enumerate() {
-            let raised = chain.edges.iter().any(|edge| {
-                owners.get(edge).into_iter().flatten().any(|&face| {
-                    face != id as usize && level(face).is_some_and(|z| z > floor + 1e-3)
-                })
-            });
-            if index == 0 || raised {
-                chains.push(chain);
-            }
-        }
-    }
-    Ok(chains)
+    let triangles = super::selected_triangles(
+        &part.mesh["positions"],
+        &part.mesh["indices"],
+        &part.mesh["faces"],
+        faces,
+    )?;
+    let step = triangles.len().div_ceil(64).max(1);
+    let seeds: Vec<_> = triangles
+        .iter()
+        .step_by(step)
+        .map(|[a, b, c]| [0, 1, 2].map(|i| (a[i] + b[i] + c[i]) / 3.0))
+        .collect();
+    geometry["target_faces"] = json!(faces);
+    geometry["stand_off_points"] = json!(seeds);
+    Ok(geometry)
 }
 
 /// Preserve genuinely 3D finishing selections as surface contact targets.

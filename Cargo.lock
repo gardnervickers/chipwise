@@ -278,6 +278,7 @@ dependencies = [
  "chipwise-contact",
  "chipwise-cutter",
  "chipwise-feeds",
+ "chipwise-finding",
  "chipwise-gate",
  "chipwise-geom",
  "chipwise-kinematics",
@@ -312,6 +313,9 @@ dependencies = [
  "chipwise-cam",
  "chipwise-camcheck",
  "chipwise-camcore",
+ "chipwise-contact",
+ "chipwise-cutter",
+ "chipwise-finding",
  "chipwise-gcode",
  "chipwise-gcode-cli",
  "chipwise-geom",
@@ -323,6 +327,7 @@ dependencies = [
  "chipwise-toolpath",
  "chipwise-tools",
  "chipwise-trig",
+ "chipwise-verify",
  "clap",
  "futures-util",
  "mime_guess",
@@ -350,6 +355,7 @@ dependencies = [
  "chipwise-stockview",
  "chipwise-toolpath",
  "chipwise-tools",
+ "chipwise-verify",
  "rayon",
  "serde",
  "serde_json",
@@ -400,7 +406,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "chipwise-dexel"
+version = "0.1.0"
+dependencies = [
+ "ahash",
+ "chipwise-cutter",
+ "chipwise-geom",
+ "chipwise-tools",
+ "chipwise-trig",
+ "rayon",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "chipwise-feeds"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "chipwise-finding"
 version = "0.1.0"
 dependencies = [
  "serde",
@@ -459,11 +489,13 @@ name = "chipwise-gcode-cli"
 version = "0.1.0"
 dependencies = [
  "chipwise-cam",
+ "chipwise-finding",
  "chipwise-gcode",
  "chipwise-geom",
  "chipwise-kinematics",
  "chipwise-sim",
  "chipwise-tools",
+ "chipwise-verify",
  "serde",
  "serde_json",
 ]
@@ -492,6 +524,7 @@ dependencies = [
  "chipwise-contact",
  "chipwise-cutter",
  "chipwise-feeds",
+ "chipwise-finding",
  "chipwise-geom",
  "chipwise-toolpath",
  "chipwise-tools",
@@ -582,6 +615,7 @@ dependencies = [
 name = "chipwise-post"
 version = "0.1.0"
 dependencies = [
+ "chipwise-finding",
  "chipwise-gcode",
  "chipwise-geom",
  "chipwise-kinematics",
@@ -627,17 +661,12 @@ dependencies = [
 name = "chipwise-sim"
 version = "0.1.0"
 dependencies = [
- "ahash",
- "chipwise-cutter",
+ "chipwise-dexel",
  "chipwise-gcode",
- "chipwise-geom",
  "chipwise-kinematics",
  "chipwise-tools",
- "chipwise-trig",
- "rayon",
  "serde",
  "serde_json",
- "sha2 0.10.9",
 ]
 
 [[package]]
@@ -646,9 +675,8 @@ version = "0.1.0"
 dependencies = [
  "chipwise-contact",
  "chipwise-cutter",
+ "chipwise-dexel",
  "chipwise-geom",
- "chipwise-kinematics",
- "chipwise-sim",
  "chipwise-toolpath",
  "flate2",
  "rayon",
@@ -681,6 +709,21 @@ name = "chipwise-trig"
 version = "0.1.0"
 dependencies = [
  "libm",
+ "serde_json",
+]
+
+[[package]]
+name = "chipwise-verify"
+version = "0.1.0"
+dependencies = [
+ "chipwise-contact",
+ "chipwise-cutter",
+ "chipwise-finding",
+ "chipwise-gcode",
+ "chipwise-geom",
+ "chipwise-kinematics",
+ "chipwise-sim",
+ "chipwise-trig",
  "serde_json",
 ]
 

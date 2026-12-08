@@ -4,7 +4,10 @@
 //! Multi-setup single-file output and mapping display chords to physical NC
 //! lines are deferred until production strategies can exercise them.
 
-use chipwise_cam::{NO_TOOLPATHS, Part, Planned, SetupProgram, chain};
+use chipwise_cam::{
+    NO_TOOLPATHS, Part, Planned, SetupProgram,
+    chain::{self, ChainError},
+};
 use chipwise_post::{WorkOffset, tcp};
 use chipwise_report::program_facts::{ProgramFacts, extract_program_facts};
 use chipwise_toolpath::MAX_WEAR_RADIUS_MM;
@@ -54,10 +57,16 @@ pub struct Posted {
 pub const POST_CONFIRMATION: &str = "POST ANYWAY";
 
 pub(crate) fn post_override_allowed(problem: &Value) -> bool {
-    matches!(
-        problem["kind"].as_str(),
-        Some("left" | "gouge" | "collision" | "rapid_into_stock")
-    )
+    // A toolpath that could not be lowered or posted has no program to
+    // release, whatever the operator confirms.
+    let no_program = problem["code"]
+        .as_str()
+        .is_some_and(|code| code.starts_with("lower.") || code.starts_with("post."));
+    !no_program
+        && matches!(
+            problem["kind"].as_str(),
+            Some("left" | "gouge" | "collision" | "rapid_into_stock")
+        )
 }
 
 pub fn post(
@@ -219,7 +228,7 @@ pub fn post(
                 files.push((name, posted.text));
             }
             Err(error) => {
-                let reason = labels.text(&error);
+                let reason = labels.text(&error.line());
                 skipped_setups.insert(setup.setup.clone(), reason.clone());
                 let reason = format!("Setup {}: {reason}", setup.setup);
                 checks.push(json!({
@@ -365,7 +374,7 @@ pub(crate) fn post_setup(
     labels: &DiagnosticLabels,
     override_comments: &[String],
 ) -> Result<tcp::Posted, String> {
-    post_setup_reusing(
+    Ok(post_setup_reusing(
         part,
         planned,
         program,
@@ -377,7 +386,7 @@ pub(crate) fn post_setup(
             override_comments,
         },
         None,
-    )
+    )?)
 }
 
 /// [post_setup] that reuses the replay's lowering when its options match.
@@ -389,7 +398,7 @@ fn post_setup_reusing(
     options: &tcp::Options,
     header: PostHeader<'_>,
     replayed: Option<&Lowering>,
-) -> Result<tcp::Posted, String> {
+) -> Result<tcp::Posted, ChainError> {
     post_lowered_setup(
         part, planned, program, dialect, options, header, None, replayed,
     )
@@ -420,7 +429,7 @@ pub(crate) fn post_setup_with_lowering(
     dialect: &dyn tcp::Dialect,
     options: &tcp::Options,
     header: PostHeader<'_>,
-) -> Result<(tcp::Posted, Arc<LoweredSetup>), String> {
+) -> Result<(tcp::Posted, Arc<LoweredSetup>), ChainError> {
     post_lowered_setup(part, planned, program, dialect, options, header, None, None)
         .map(|(posted, lowering)| (posted, lowering.setup))
 }
@@ -432,7 +441,7 @@ pub(crate) fn post_setup_for_replay(
     planned: &Planned,
     program: &SetupProgram,
     canceled: &std::sync::atomic::AtomicBool,
-) -> Result<(tcp::Posted, Lowering), String> {
+) -> Result<(tcp::Posted, Lowering), ChainError> {
     let dialect = lookup(&planned.job.postprocessor)?;
     let options = tcp_options(planned, None)?;
     let number = program_number(
@@ -495,7 +504,7 @@ fn post_lowered_setup(
     }: PostHeader<'_>,
     canceled: Option<&std::sync::atomic::AtomicBool>,
     replayed: Option<&Lowering>,
-) -> Result<(tcp::Posted, Lowering), String> {
+) -> Result<(tcp::Posted, Lowering), ChainError> {
     if crate::program::has_collision(planned, &program.setup) {
         return Err("Resolve the toolpath collision before posting.".into());
     }
@@ -792,6 +801,16 @@ fn omit_null(value: &mut Value, key: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failure_to_lower_or_post_cannot_be_confirmed_past() {
+        let replayed = json!({"kind":"collision","code":"replay.tool_contact"});
+        assert!(post_override_allowed(&replayed));
+        for code in ["lower.machine_collision", "post.travel_exceeded"] {
+            let failed = json!({"kind":"collision","code":code});
+            assert!(!post_override_allowed(&failed), "{code}");
+        }
+    }
 
     #[test]
     fn setup_sheet_lists_fixture_leftover_once_after_verification() {

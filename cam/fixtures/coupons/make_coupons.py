@@ -1,0 +1,139 @@
+"""Writes the test coupons (mm): small parts with one kind of feature each.
+
+usage: nix develop .#trials -c python cam/fixtures/coupons/make_coupons.py [OUT [NAME ...]]
+
+pocket.step     - 40 x 30 x 10 plate with a closed 20 x 14 x 4 pocket, 3 mm corners.
+holes.step      - 40 x 30 x 10 plate: two 5 mm through holes, a 4.2 x 8 blind hole
+                  and a 5 mm through hole with a 9 x 3 counterbore.
+dome.step       - 30 x 30 x 10 block with a spherical cap 3 high (20 mm radius).
+flip.step       - 40 x 30 x 12 plate with a 16 x 12 x 4 pocket on top and a
+                  12 x 10 x 3 pocket underneath.
+profile.step    - 36 x 26 x 8 plate with 5 mm corner radii and a 2 mm step along
+                  one long edge.
+tall-block.step - 40 x 30 x 30 block: a deep outside wall and nothing else.
+drilled-plate.step - 40 x 30 x 10 plate with one 5 mm through hole in the middle.
+
+Add a coupon at the end of COUPONS when a test needs a feature these and the
+cube in ../step-units lack, and commit the STEP file it writes. The STEP
+writer numbers each product by its place in the run, so every run writes all
+coupons in order and keeps the ones asked for: a rerun then writes the same
+bytes, and a new coupon at the end leaves the others unchanged. What the
+default job did on each when they were added
+(2026-12-07) is in docs/research/2026-12-07-test-speed.md: the pocket's wall
+finish and the profile's floor rest cut were switched off by the planner, the
+holes job came back blocked, and the dome took minutes to plan.
+"""
+import os
+import re
+import shutil
+import sys
+import tempfile
+
+from OCC.Core.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
+from OCC.Core.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder, BRepPrimAPI_MakeSphere
+from OCC.Core.gp import gp_Ax2, gp_Dir, gp_Pnt
+from OCC.Core.IFSelect import IFSelect_RetDone
+from OCC.Core.Interface import Interface_Static
+from OCC.Core.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
+from OCC.Core.STEPControl import STEPControl_AsIs, STEPControl_Writer
+
+
+def box(cx, cy, z0, lx, ly, h):
+    return BRepPrimAPI_MakeBox(gp_Pnt(cx - lx / 2, cy - ly / 2, z0), lx, ly, h).Shape()
+
+
+def cylinder(cx, cy, z0, r, h):
+    return BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(cx, cy, z0), gp_Dir(0, 0, 1)), r, h).Shape()
+
+
+def fuse(a, *others):
+    for b in others:
+        a = BRepAlgoAPI_Fuse(a, b).Shape()
+    return a
+
+
+def cut(a, *others):
+    for b in others:
+        a = BRepAlgoAPI_Cut(a, b).Shape()
+    return a
+
+
+def unified(shape):
+    """Merge the coplanar faces a boolean leaves behind."""
+    unify = ShapeUpgrade_UnifySameDomain(shape, True, True, True)
+    unify.Build()
+    return unify.Shape()
+
+
+def rounded(cx, cy, z0, lx, ly, r, h):
+    """A rectangular prism with rounded vertical corners."""
+    corners = [cylinder(cx + sx * (lx / 2 - r), cy + sy * (ly / 2 - r), z0, r, h)
+               for sx in (-1, 1) for sy in (-1, 1)]
+    return unified(fuse(box(cx, cy, z0, lx - 2 * r, ly, h), box(cx, cy, z0, lx, ly - 2 * r, h), *corners))
+
+
+def pocket():
+    return cut(box(0, 0, 0, 40, 30, 10), rounded(0, 0, 6, 20, 14, 3, 6))
+
+
+def holes():
+    part = box(0, 0, 0, 40, 30, 10)
+    part = cut(part, cylinder(-13, -8, -1, 2.5, 12), cylinder(-13, 8, -1, 2.5, 12))
+    part = cut(part, cylinder(0, 0, 2, 2.1, 9))
+    return cut(part, cylinder(13, 0, -1, 2.5, 12), cylinder(13, 0, 7, 4.5, 4))
+
+
+def dome():
+    radius, height, top = 20.0, 3.0, 10.0
+    sphere = BRepPrimAPI_MakeSphere(gp_Pnt(0, 0, top + height - radius), radius).Shape()
+    cap = BRepAlgoAPI_Common(sphere, box(0, 0, top, 60, 60, height + 1)).Shape()
+    return unified(fuse(box(0, 0, 0, 30, 30, top), cap))
+
+
+def flip():
+    part = box(0, 0, 0, 40, 30, 12)
+    return cut(part, rounded(-6, 0, 8, 16, 12, 3, 6), rounded(8, 0, -2, 12, 10, 3, 5))
+
+
+def profile():
+    return cut(rounded(0, 0, 0, 36, 26, 5, 8), box(0, 12, 6, 40, 4, 4))
+
+
+def tall_block():
+    return box(0, 0, 0, 40, 30, 30)
+
+
+def drilled_plate():
+    return cut(box(0, 0, 0, 40, 30, 10), cylinder(0, 0, -1, 2.5, 12))
+
+
+COUPONS = {"pocket": pocket, "holes": holes, "dome": dome, "flip": flip, "profile": profile,
+           "tall-block": tall_block, "drilled-plate": drilled_plate}
+
+
+def write(shape, path, name):
+    Interface_Static.SetCVal("write.step.schema", "AP214")
+    Interface_Static.SetCVal("write.step.unit", "MM")
+    writer = STEPControl_Writer()
+    writer.Transfer(shape, STEPControl_AsIs)
+    if writer.Write(path) != IFSelect_RetDone:
+        raise SystemExit(f"could not write {path}")
+    # Keep the header free of the date and host so a rerun writes the same bytes.
+    text = open(path).read()
+    text = re.sub(r"FILE_NAME\(.*?\);", f"FILE_NAME('{name}','',(''),(''),'make_coupons.py','','');", text, flags=re.S)
+    open(path, "w").write(text)
+
+
+if __name__ == "__main__":
+    out = sys.argv[1] if len(sys.argv) > 1 else os.path.dirname(os.path.abspath(__file__))
+    wanted = sys.argv[2:] or list(COUPONS)
+    unknown = sorted(set(wanted) - set(COUPONS))
+    if unknown:
+        raise SystemExit(f"unknown coupon: {', '.join(unknown)}")
+    with tempfile.TemporaryDirectory() as scratch:
+        for name, build in COUPONS.items():
+            path = os.path.join(scratch, f"{name}.step")
+            write(build(), path, name)
+            if name in wanted:
+                shutil.copyfile(path, os.path.join(out, f"{name}.step"))
+                print(name, os.path.getsize(path), "bytes")

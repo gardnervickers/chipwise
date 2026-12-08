@@ -1,14 +1,14 @@
 use super::*;
 use crate::{DexelStock, StockView, fixtures::*};
-use chipwise_geom::Aabb3;
-use chipwise_kinematics::Pose as SimPose;
-use chipwise_sim::{
+use chipwise_dexel::{
     stock::{
         PoseMove, StockShape,
         planning::{ProfileSlab, SlabRadius, sweep},
     },
     tool::Component,
 };
+use chipwise_geom::Aabb3;
+use chipwise_geom::array::Pose as SimPose;
 use chipwise_toolpath::MoveKind;
 use std::{collections::BTreeMap, hint::black_box, time::Instant};
 

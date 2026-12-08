@@ -116,23 +116,11 @@ impl NextPlanner for Planner {
         let heights =
             heights::resolve_for(&operation.kind, &operation.overrides, input.operation_setup)
                 .map_err(invalid)?;
-        // As in Fusion, a cycle feeds from the feed height, its R plane, and
-        // returns between holes to the retract height. Without a feed
-        // height the retract height is the R plane.
-        let level = |slot| heights.as_ref().and_then(|h| h.get(slot));
-        let feed_height = level(Slot::Feed).filter(|level| *level != Level::Disabled);
-        let clearance = match feed_height {
-            Some(_) => level(Slot::Retract).and_then(Level::at).or(clearance),
-            None => clearance,
-        };
-        let r_plane = match feed_height.or(level(Slot::Retract)) {
-            Some(Level::At(level)) => Some(RPlane::Level(level)),
-            Some(Level::Hole {
-                anchor: HoleAnchor::Top,
-                offset,
-            }) => Some(RPlane::AboveMouth(offset)),
-            _ => None,
-        };
+        let CycleLevels {
+            initial: clearance,
+            r_plane,
+            transfer_floor,
+        } = CycleLevels::read(heights.as_ref(), clearance);
         let axial_stock = axial_stock(operation).map_err(invalid)?;
         let radial_stock = number(&params::LEAVE_WALLS)?
             .or(number(&params::STOCK_TO_LEAVE)?)
@@ -352,17 +340,10 @@ impl NextPlanner for Planner {
             location: error.location.map(|point| point.to_array()),
             message: error.message,
         };
-        // Below a feed height R plane, the retract height stays the floor
-        // for moves between holes.
-        let cycle_transfer_floor_point = match (feed_height, level(Slot::Retract)) {
-            (Some(_), Some(Level::At(retract))) => Some(
-                chart
-                    .lift(Point2::ZERO, retract)
-                    .map_err(|error| invalid(error.to_string()))?
-                    .point,
-            ),
-            _ => None,
-        };
+        let cycle_transfer_floor_point = transfer_floor
+            .map(|retract| chart.lift(Point2::ZERO, retract).map(|lifted| lifted.point))
+            .transpose()
+            .map_err(|error| invalid(error.to_string()))?;
         let mut link_options = LinkOptions {
             clearance: clearance_choice,
             ordering: OrderingMode::AsGiven,
@@ -534,6 +515,47 @@ impl NextPlanner for Planner {
             execution,
             ..Default::default()
         })
+    }
+}
+
+/// The planes a hole cycle moves between, from the operation's heights.
+struct CycleLevels {
+    /// The plane the tool starts from and returns to between holes.
+    initial: Option<f64>,
+    r_plane: Option<RPlane>,
+    /// The lowest level for moves between holes, when the cycles feed from
+    /// an R plane below it.
+    transfer_floor: Option<f64>,
+}
+
+impl CycleLevels {
+    /// As in Fusion, a cycle feeds from the feed height, its R plane, and
+    /// returns between holes to the retract height. Without a feed height
+    /// the retract height is the R plane and `clearance` the initial plane.
+    fn read(heights: Option<&Resolved>, clearance: Option<f64>) -> Self {
+        let level = |slot| heights.and_then(|h| h.get(slot));
+        let feed_height = level(Slot::Feed).filter(|level| *level != Level::Disabled);
+        let retract = level(Slot::Retract).and_then(Level::at);
+        let r_plane = match feed_height.or(level(Slot::Retract)) {
+            Some(Level::At(level)) => Some(RPlane::Level(level)),
+            Some(Level::Hole {
+                anchor: HoleAnchor::Top,
+                offset,
+            }) => Some(RPlane::AboveMouth(offset)),
+            _ => None,
+        };
+        match feed_height {
+            Some(_) => Self {
+                initial: retract.or(clearance),
+                r_plane,
+                transfer_floor: retract,
+            },
+            None => Self {
+                initial: clearance,
+                r_plane,
+                transfer_floor: None,
+            },
+        }
     }
 }
 

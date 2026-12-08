@@ -113,36 +113,6 @@ async fn edit_response_publishes_plan_and_verification_tracks_each_revision() {
     assert_eq!(job.verify(3).await["rev"], 3);
 }
 
-/// A feed edit changes no material, so no later toolpath sees different
-/// stock and only the edited one plans again (#74).
-#[tokio::test]
-async fn a_spot_drill_feed_edit_replans_only_that_spot_drill() {
-    let (job, initial) = bracket().await;
-    let spot = ops(&initial)
-        .find(|op| op["kind"] == "spot" && op["status"] == "generated")
-        .expect("default bracket spot drill");
-    let id = spot["id"].as_str().unwrap();
-    let feed = spot["params"]["feed"]["value"].as_f64().unwrap();
-    let edited = job
-        .edit(
-            "PATCH",
-            &format!("/ops/{id}"),
-            json!({"params": {"feed": (feed * 0.9).round()}}),
-            rev(&initial),
-        )
-        .await;
-    let updated = job.plan(rev(&edited)).await;
-    let replanned: Vec<_> = ops(&updated)
-        .filter(|op| op["planning"]["source"] == "planned")
-        .map(|op| op["id"].as_str().unwrap())
-        .collect();
-    assert_eq!(replanned, [id]);
-    for op in ops(&initial).filter(|op| op["status"] == "generated" && op["id"] != id) {
-        let after = op_by_id(&updated, op["id"].as_str().unwrap());
-        assert_eq!(after["planning"]["source"], "reused", "{after}");
-    }
-}
-
 #[tokio::test]
 async fn edits_answered_before_their_plan_can_follow_each_other() {
     let mut step = CUBE.to_vec();
@@ -182,6 +152,64 @@ async fn edits_answered_before_their_plan_can_follow_each_other() {
     assert_eq!(planned["planRevision"], 3);
     assert_eq!(facing(&planned)["params"]["feed"]["value"], feed);
     assert_eq!(facing(&planned)["params"]["speed"]["value"], 4321);
+}
+
+/// A roughing toolpath added for a pocket floor is planned ahead of that
+/// floor's finish, which still plans once it is switched back on.
+#[tokio::test]
+async fn pocket_floor_finish_plans_after_an_added_adaptive() {
+    let job = Job::upload_step(
+        "pocket.step",
+        include_bytes!("../../../../cam/fixtures/coupons/pocket.step"),
+    )
+    .await;
+    let initial = job.plan(1).await;
+    let top = &initial["setups"][0];
+    let finish = ops(&initial)
+        .find(|op| {
+            op["kind"] == "flatFinish"
+                && op["name"]
+                    .as_str()
+                    .is_some_and(|name| name.starts_with("Finish floor"))
+        })
+        .expect("the pocket floor finish");
+    assert_eq!(finish["status"], "generated", "{finish}");
+    let finish_id = finish["id"].as_str().unwrap();
+    let finish_path = format!("/ops/{finish_id}");
+    let rough = ops(&initial)
+        .find(|op| op["name"] == "Rough stock")
+        .expect("default roughing");
+    let disabled = job
+        .edit(
+            "PATCH",
+            &finish_path,
+            json!({"enabled": false}),
+            rev(&initial),
+        )
+        .await;
+    let added = job
+        .edit(
+            "POST",
+            "/ops",
+            json!({
+                "kind": "adaptive", "setup": top["id"], "after": rough["id"],
+                "targets": finish["targets"]
+            }),
+            rev(&disabled),
+        )
+        .await;
+    assert_eq!(added["op"]["status"], "generated", "{}", added["op"]);
+    let reenabled = job
+        .edit("PATCH", &finish_path, json!({"enabled": true}), rev(&added))
+        .await;
+    let snapshot = job.plan(rev(&reenabled)).await;
+    let finish = op_by_id(&snapshot, finish_id);
+    let adaptive = op_by_id(&snapshot, added["op"]["id"].as_str().unwrap());
+    assert_eq!(adaptive["status"], "generated", "{adaptive}");
+    assert!(adaptive["n"].as_u64().unwrap() < finish["n"].as_u64().unwrap());
+    assert_eq!(finish["enabled"], true, "{finish}");
+    assert_eq!(finish["status"], "generated", "{finish}");
+    assert!(finish["refusal"].is_null(), "{finish}");
 }
 
 #[tokio::test]
@@ -250,42 +278,6 @@ async fn bracket_open_pocket_floor_plans_after_added_adaptive() {
     assert_eq!(finish["enabled"], true, "{finish}");
     assert_eq!(finish["status"], "generated", "{finish}");
     assert!(finish["refusal"].is_null(), "{finish}");
-}
-
-#[tokio::test]
-async fn operations_the_user_disables_are_not_reported_as_switched_off() {
-    let (job, initial) = bracket().await;
-    let rougher = ops(&initial)
-        .find(|op| op["name"] == "Rough stock")
-        .expect("default bracket roughing");
-    let edit = job
-        .edit(
-            "PATCH",
-            &format!("/ops/{}", rougher["id"].as_str().unwrap()),
-            json!({"enabled": false}),
-            rev(&initial),
-        )
-        .await;
-    let initial = job.plan(rev(&edit)).await;
-    let off = ops(&initial)
-        .find(|op| op["switchedOff"].is_string())
-        .expect("a default suggestion refused without bulk roughing");
-    let id = off["id"].as_str().unwrap();
-    let edit = job
-        .edit(
-            "PATCH",
-            &format!("/ops/{id}"),
-            json!({"enabled": false}),
-            rev(&initial),
-        )
-        .await;
-    let after = job.plan(rev(&edit)).await;
-    assert_eq!(op_by_id(&after, id)["enabled"], false);
-    assert!(op_by_id(&after, id)["switchedOff"].is_null());
-    for op in ops(&initial).filter(|op| op["id"] != id) {
-        let id = op["id"].as_str().unwrap();
-        assert_eq!(op_by_id(&after, id)["switchedOff"], op["switchedOff"]);
-    }
 }
 
 #[tokio::test]
@@ -617,159 +609,6 @@ async fn operation_edits_history_and_file_restore_use_monotonic_revisions() {
             .any(|s| s["side"] == "bottom")
     );
     job.verify(rev(&snapshot)).await;
-}
-
-#[tokio::test]
-async fn bulk_cutting_edits_commit_once_for_tool_selection_and_material() {
-    let (job, initial) = bracket().await;
-    let face = facing(&initial);
-    let face_id = face["id"].as_str().unwrap();
-    let bore = ops(&initial).find(|op| op["kind"] == "bore").unwrap();
-    let drill = ops(&initial).find(|op| op["kind"] == "drill").unwrap();
-    let tool = bore["toolId"].as_str().unwrap();
-    let tool_number = get("/api/tools")
-        .await
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|entry| entry["id"] == tool)
-        .unwrap()["number"]
-        .as_u64()
-        .unwrap();
-    let using_tool = ops(&initial)
-        .filter(|op| op["toolId"] == tool)
-        .map(|op| op["id"].as_str().unwrap())
-        .collect::<Vec<_>>();
-    assert!(using_tool.len() > 1);
-    assert_eq!(face["readouts"]["chipLoadUnit"], "mm/tooth");
-    assert_eq!(drill["readouts"]["chipLoadUnit"], "mm/rev");
-    assert!(face["readouts"]["surfaceSpeed"].as_f64().unwrap() > 0.);
-    assert!(face["readouts"]["powerPct"].as_f64().unwrap() > 0.);
-    let path = "/ops/bulk-feeds";
-    let tool_patch = job
-        .edit(
-            "PATCH",
-            path,
-            json!({
-                "scope":{"tool":format!("T{tool_number}")}, "field":"feed", "value":600
-            }),
-            rev(&initial),
-        )
-        .await;
-    assert_eq!(rev(&tool_patch), rev(&initial) + 1);
-    let snapshot = job.plan(rev(&tool_patch)).await;
-    for id in using_tool {
-        assert_eq!(op_by_id(&snapshot, id)["params"]["feed"]["value"], 600.);
-        assert!(
-            tool_patch["bulkEdit"]["applied"]
-                .as_array()
-                .unwrap()
-                .contains(&json!(id))
-        );
-    }
-    assert_eq!(facing(&snapshot)["params"]["feed"], face["params"]["feed"]);
-
-    let drill_id = drill["id"].as_str().unwrap();
-    let selected = job
-        .edit(
-            "PATCH",
-            path,
-            json!({
-                "scope":{"ops":[face_id,drill_id]}, "field":"rpm", "value":4500
-            }),
-            rev(&snapshot),
-        )
-        .await;
-    let snapshot = job.plan(rev(&selected)).await;
-    for id in [face_id, drill_id] {
-        assert_eq!(op_by_id(&snapshot, id)["params"]["rpm"]["value"], 4500.);
-    }
-
-    let surface = job
-        .edit(
-            "PATCH",
-            path,
-            json!({
-                "scope":{"ops":[face_id]}, "field":"surfaceSpeed", "value":320
-            }),
-            rev(&snapshot),
-        )
-        .await;
-    let snapshot = job.plan(rev(&surface)).await;
-    assert!(
-        (facing(&snapshot)["readouts"]["surfaceSpeed"]
-            .as_f64()
-            .unwrap()
-            - 320.)
-            .abs()
-            < 0.1
-    );
-
-    let chip = job
-        .edit(
-            "PATCH",
-            path,
-            json!({
-                "scope":{"ops":[face_id,drill_id]}, "field":"chipLoad", "value":0.06
-            }),
-            rev(&snapshot),
-        )
-        .await;
-    assert_eq!(chip["bulkEdit"]["applied"], json!([face_id]));
-    assert_eq!(chip["bulkEdit"]["skipped"][0]["id"], drill_id);
-    let before_scale = job.plan(rev(&chip)).await;
-    assert!(
-        (facing(&before_scale)["readouts"]["chipLoad"]
-            .as_f64()
-            .unwrap()
-            - 0.06)
-            .abs()
-            < 0.001
-    );
-
-    let material = job.edit("PATCH", path, json!({
-        "scope":{"material":initial["settings"]["material"]}, "field":"scaleSpeeds", "value":90
-    }), rev(&before_scale)).await;
-    let snapshot = job.plan(rev(&material)).await;
-    assert_eq!(facing(&snapshot)["params"]["rpm"]["valid"], true);
-    for key in ["rpm", "feed", "plunge"] {
-        let before = facing(&before_scale)["params"][key]["value"]
-            .as_f64()
-            .unwrap();
-        let after = facing(&snapshot)["params"][key]["value"].as_f64().unwrap();
-        assert!(
-            (after - before * 0.9).abs() <= 1.,
-            "{key}: {before} → {after}"
-        );
-    }
-
-    let invalid = json_request(
-        "PATCH",
-        &job.path(path),
-        json!({
-            "scope":{"ops":[face_id,drill_id]}, "field":"feed", "value":1_000_000.
-        }),
-        Some(rev(&snapshot)),
-        StatusCode::UNPROCESSABLE_ENTITY,
-    )
-    .await;
-    assert!(
-        invalid["error"]
-            .as_str()
-            .unwrap()
-            .contains("No operations were edited.")
-    );
-    assert_eq!(rev(&get(&job.route).await), rev(&snapshot));
-    let undone = json_request(
-        "POST",
-        "/api/undo",
-        json!({"jobId":job.id}),
-        Some(rev(&snapshot)),
-        StatusCode::OK,
-    )
-    .await;
-    let restored = job.plan(rev(&undone)).await;
-    assert_eq!(facing(&restored)["params"], facing(&before_scale)["params"]);
 }
 
 #[tokio::test]

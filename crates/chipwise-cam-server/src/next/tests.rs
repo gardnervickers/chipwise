@@ -39,6 +39,10 @@ mod default_finishing;
 mod flat_finish_limits;
 #[path = "tests/indexed.rs"]
 mod indexed;
+#[path = "tests/heights.rs"]
+mod heights;
+#[path = "tests/option_time.rs"]
+mod option_time;
 #[path = "tests/picked_facing.rs"]
 mod picked_facing;
 // Roughing plans only with Adaptive Wavefront.
@@ -49,6 +53,8 @@ mod picked_roughing;
 mod rotary_commands;
 #[path = "tests/saved_samples.rs"]
 mod saved_samples;
+#[path = "tests/spindle_start.rs"]
+mod spindle_start;
 #[path = "tests/workbench_preview.rs"]
 mod workbench_preview;
 #[path = "tests/wrapped.rs"]
@@ -677,6 +683,7 @@ impl NextPlanner for FacingPlanner {
                 ..LinkOptions::default()
             },
         )
+        .map(|planned| planned.with_spindle_rpm(10_000.0))
     }
 }
 
