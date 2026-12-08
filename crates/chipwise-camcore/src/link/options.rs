@@ -334,6 +334,12 @@ pub struct LinkOptions {
     pub lift_profile: LiftProfile,
     /// Maximum direct fed link length in mm. Default is 2.
     pub direct_link_max_length: f64,
+    /// Longest step in mm that may be cut straight from the end of one
+    /// piece to the start of the next, as between rows that cut both ways.
+    /// Its flutes may meet stock; a longer or blocked step is linked
+    /// through air. Default is 0, which never cuts a step.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub cutting_step_max_length: f64,
     /// Require a transfer on the retract surface between pieces, bypassing
     /// direct links, stay-down links and local lifts. Default is false.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -394,6 +400,10 @@ pub struct LinkOptions {
     pub join_contact_transitions: bool,
 }
 
+fn is_zero(value: &f64) -> bool {
+    *value == 0.0
+}
+
 impl Default for LinkOptions {
     fn default() -> Self {
         let ramp_angle = 3.0_f64.to_radians();
@@ -429,6 +439,7 @@ impl Default for LinkOptions {
             spline_stay_down: false,
             lift_profile: LiftProfile::LiftLineDrop,
             direct_link_max_length: 2.0,
+            cutting_step_max_length: 0.0,
             full_retract_between_pieces: false,
             disable_fixture_ramps: false,
             allow_partial_coverage: false,
@@ -456,6 +467,7 @@ impl LinkOptions {
         [
             self.max_stay_down_distance,
             self.direct_link_max_length,
+            self.cutting_step_max_length,
             self.safe_distance,
             self.retract_distance,
             self.stock_margin,

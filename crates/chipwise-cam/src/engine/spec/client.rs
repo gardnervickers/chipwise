@@ -534,6 +534,7 @@ pub(super) const PARALLEL: &[(&str, SettingOverride)] = &[
         "linking",
         SettingOverride {
             label: Some("Rows"),
+            default: Some(DefaultValue::Text("zigzag")),
             ..STANDARD
         },
     ),
@@ -556,6 +557,7 @@ pub(super) const STEEP_SHALLOW: &[(&str, SettingOverride)] = &[
         "linking",
         SettingOverride {
             label: Some("Rows"),
+            default: Some(DefaultValue::Text("zigzag")),
             ..STANDARD
         },
     ),
