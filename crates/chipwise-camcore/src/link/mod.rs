@@ -17,8 +17,8 @@ mod stock;
 pub use clearance::{ContactPoseClearance, lowering_clearance};
 pub use cleared_plane::ClearedPlane;
 pub use options::{
-    ClearanceChoice, EntryProbe, EntryStyle, FinishStockLimits, LeadShape, LeadSide, LeadStyle,
-    LiftProfile, LinkOptions, OrderingMode, StockLinking, WindingBalance,
+    ClearanceChoice, EntryProbe, EntryStyle, FinishStockLimits, LeadLog, LeadShape, LeadSide,
+    LeadStyle, LiftProfile, LinkOptions, OrderingMode, StockLinking, WindingBalance,
 };
 pub use prepared::{
     DecodedPreparedLeg, PreparedAudit, PreparedIntent, PreparedLeg, PreparedSource, PreparedStream,
@@ -149,6 +149,21 @@ pub enum LeadSelection {
     },
 }
 
+/// Why a lead candidate was passed over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LeadBlock {
+    /// The lead cannot be built at that size on this path.
+    Shape,
+    /// Stock stands at the start of the lead or along it.
+    Stock,
+    /// The part, the workholding or a machine body is in the way of the lead.
+    Scene,
+    /// The lead is clear, but no approach to its start or withdrawal from
+    /// its end is.
+    Approach,
+}
+
 /// Accepted approach into a lead or piece.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -181,6 +196,12 @@ pub struct PieceLinkReport {
     pub lead_out: LeadSelection,
     /// Entry when the connector included an approach.
     pub entry: Option<EntrySelection>,
+    /// Why the first lead-in candidate passed over was, when one was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_in_blocked: Option<LeadBlock>,
+    /// Why the first lead-out candidate passed over was, when one was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_out_blocked: Option<LeadBlock>,
 }
 
 /// Diagnostic report for the accepted plan.
@@ -850,6 +871,9 @@ impl<'a> StandardLinker<'a> {
                 first.map_or_else(|| "Invalid linked motion.".into(), ToString::to_string),
             )
         })?;
+        if let Some(log) = &self.options.lead_log {
+            log.record(&state.reports);
+        }
         Ok((
             path.spans,
             LinkReport {

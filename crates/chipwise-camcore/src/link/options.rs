@@ -1,7 +1,9 @@
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, Ordering},
 };
+
+use super::PieceLinkReport;
 
 use chipwise_geom::{Point3, Unit3};
 use chipwise_toolpath::Clearance;
@@ -76,6 +78,34 @@ impl EntryProbe {
 }
 
 impl PartialEq for EntryProbe {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+/// Receives the per-piece lead choices of the last accepted plan, so a
+/// caller that links through [`Linker`](crate::pipeline::Linker) can still
+/// say which leads were shortened or replaced.
+#[derive(Clone, Debug, Default)]
+pub struct LeadLog(Arc<Mutex<Vec<PieceLinkReport>>>);
+
+impl LeadLog {
+    /// The choices of the last accepted plan, in execution order.
+    pub fn pieces(&self) -> Vec<PieceLinkReport> {
+        self.0
+            .lock()
+            .map(|pieces| pieces.clone())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn record(&self, pieces: &[PieceLinkReport]) {
+        if let Ok(mut log) = self.0.lock() {
+            *log = pieces.to_vec();
+        }
+    }
+}
+
+impl PartialEq for LeadLog {
     fn eq(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
     }
@@ -254,6 +284,9 @@ pub struct LinkOptions {
     /// and increasing pass ID throughout the full operation.
     #[serde(skip)]
     pub entry_probe: Option<EntryProbe>,
+    /// Record the accepted lead choices here. It changes no decision.
+    #[serde(skip)]
+    pub lead_log: Option<LeadLog>,
     /// Piece scheduling preference. Default is AsGiven.
     pub ordering: OrderingMode,
     /// Permit reversal of eligible passes when either milling direction is allowed. Default is false.
@@ -377,6 +410,7 @@ impl Default for LinkOptions {
             finish_wall_stock: false,
             local_stock_clearance: false,
             entry_probe: None,
+            lead_log: None,
             ordering: OrderingMode::AsGiven,
             allow_reverse: false,
             winding_balance: None,

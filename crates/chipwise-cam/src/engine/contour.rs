@@ -8,7 +8,7 @@
 //! shared Selection API.
 
 use chipwise_camcore::{
-    link::EntryStyle,
+    link::{EntryStyle, LeadLog},
     pattern::Pattern,
     pipeline::{CollisionResponse, MoveFeeds, OpInput, Projection},
 };
@@ -25,7 +25,11 @@ use serde_json::{Value, json};
 
 use super::ramp_feed::RAMP_FEED_READOUT;
 use super::spec::params::{self, Param};
-use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, leads::Leads};
+use super::{
+    NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation,
+    leads::{Leads, fallback_notes},
+    next_wall::LIMIT_NOTES,
+};
 
 mod stock_links;
 
@@ -411,6 +415,9 @@ impl NextPlanner for Planner {
             clearance_margin: links.safe_distance,
             parameters: Default::default(),
         };
+        // The linker's record of which leads went in as set.
+        let lead_log = LeadLog::default();
+        links.lead_log = Some(lead_log.clone());
         let (mut planned, stock_report) = if let Some(from_stock) = &from_stock {
             let (planned, report) = stock_links::plan(chain, op, links, from_stock)?;
             (planned, Some(report))
@@ -452,13 +459,19 @@ impl NextPlanner for Planner {
                 notes,
             });
         }
-        planned
+        let execution = planned
             .execution
             .get_or_insert_with(|| super::OperationExecution {
                 readouts: json!({}),
                 notes: Vec::new(),
-            })
-            .readouts[RAMP_FEED_READOUT] = json!(ramp_used);
+            });
+        execution.readouts[RAMP_FEED_READOUT] = json!(ramp_used);
+        // A lead that was shortened or replaced is said on the toolpath.
+        let lead_notes = fallback_notes(&lead_log.pieces());
+        if !lead_notes.is_empty() {
+            execution.readouts[LIMIT_NOTES] = json!(lead_notes);
+            execution.notes.extend(lead_notes);
+        }
         planned.spindle_rpm = Some(spindle);
         Ok(planned)
     }

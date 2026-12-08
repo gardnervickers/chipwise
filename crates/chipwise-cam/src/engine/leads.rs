@@ -2,7 +2,7 @@
 //! cut: a horizontal arc, a straight segment on its outer end and a vertical
 //! arc, for the lead in and for the lead out.
 
-use chipwise_camcore::link::LeadShape;
+use chipwise_camcore::link::{LeadBlock, LeadSelection, LeadShape, PieceLinkReport};
 use serde_json::Value;
 
 use super::spec::params::{
@@ -155,6 +155,72 @@ impl Leads {
     }
 }
 
+/// One plain line for each end of the cut whose lead did not go in as set:
+/// how many passes took a shorter lead, a different one or none, and what
+/// was in the way of the first. `pieces` is the linker's record of the plan.
+pub(crate) fn fallback_notes(pieces: &[PieceLinkReport]) -> Vec<String> {
+    let end = |name: &str,
+               used: fn(&PieceLinkReport) -> LeadSelection,
+               blocked: fn(&PieceLinkReport) -> Option<LeadBlock>| {
+        // A pass takes part when it was offered a lead: it has one, or one
+        // was passed over. Passes that bring their own entry are left out.
+        let offered = pieces
+            .iter()
+            .filter(|piece| {
+                blocked(piece).is_some() || matches!(used(piece), LeadSelection::Style { .. })
+            })
+            .count();
+        let changed: Vec<_> = pieces
+            .iter()
+            .filter(|piece| blocked(piece).is_some())
+            .collect();
+        let first = changed.first()?;
+        let count = |want: fn(LeadSelection) -> bool| {
+            changed.iter().filter(|piece| want(used(piece))).count()
+        };
+        let shorter = count(|used| matches!(used, LeadSelection::Style { index: 0, .. }));
+        let different =
+            count(|used| matches!(used, LeadSelection::Style { index, .. } if index > 0));
+        let none = changed.len() - shorter - different;
+        let parts: Vec<_> = [
+            (shorter, "a shorter lead"),
+            (different, "a different lead"),
+            (none, "no lead"),
+        ]
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, what)| format!("{count} with {what}"))
+        .collect();
+        let why = match blocked(first)? {
+            LeadBlock::Shape => "The lead cannot be drawn at that size there.",
+            LeadBlock::Stock => "Stock stands in the way of the lead.",
+            LeadBlock::Scene => "The part or the workholding is in the way of the lead.",
+            LeadBlock::Approach => "The tool has no clear way to or from the lead.",
+        };
+        Some(format!(
+            "{name} did not fit as set on {} of {offered} {}: {}. {why}",
+            changed.len(),
+            if offered == 1 { "pass" } else { "passes" },
+            parts.join(", "),
+        ))
+    };
+    [
+        end(
+            "Lead-in",
+            |piece| piece.lead_in,
+            |piece| piece.lead_in_blocked,
+        ),
+        end(
+            "Lead-out",
+            |piece| piece.lead_out,
+            |piece| piece.lead_out_blocked,
+        ),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -247,5 +313,51 @@ mod tests {
         ] {
             assert_eq!(read(settings).unwrap_err(), message);
         }
+    }
+
+    #[test]
+    fn leads_that_did_not_fit_are_named_in_one_line_per_end() {
+        use chipwise_camcore::link::LinkKind;
+
+        let piece = |lead_in, lead_in_blocked, lead_out, lead_out_blocked| PieceLinkReport {
+            piece_index: 0,
+            pass_id: 0,
+            reversed: false,
+            incoming: LinkKind::Start,
+            lead_in,
+            lead_out,
+            entry: None,
+            lead_in_blocked,
+            lead_out_blocked,
+        };
+        let style = |index, scale| LeadSelection::Style { index, scale };
+        let full = style(0, 1.0);
+        // Every lead as set, and a pass that brings its own entry: no note.
+        assert!(
+            fallback_notes(&[
+                piece(full, None, full, None),
+                piece(LeadSelection::None, None, LeadSelection::None, None),
+            ])
+            .is_empty()
+        );
+        let notes = fallback_notes(&[
+            piece(full, None, full, None),
+            piece(style(0, 0.5), Some(LeadBlock::Scene), full, None),
+            piece(style(1, 1.0), Some(LeadBlock::Stock), full, None),
+            piece(
+                LeadSelection::None,
+                Some(LeadBlock::Scene),
+                LeadSelection::Axial,
+                Some(LeadBlock::Approach),
+            ),
+            piece(LeadSelection::None, None, LeadSelection::None, None),
+        ]);
+        assert_eq!(
+            notes,
+            [
+                "Lead-in did not fit as set on 3 of 4 passes: 1 with a shorter lead, 1 with a different lead, 1 with no lead. The part or the workholding is in the way of the lead.",
+                "Lead-out did not fit as set on 1 of 4 passes: 1 with no lead. The tool has no clear way to or from the lead.",
+            ]
+        );
     }
 }

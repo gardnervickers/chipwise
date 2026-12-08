@@ -11,7 +11,7 @@ use crate::pattern::PassSection;
 use crate::pipeline::{PlanError, PlanErrorKind, ResolvedPass, SplitReason, resolved_curve, stats};
 
 use super::{
-    EntrySelection, EntryStyle, LiftProfile, LinkKind, PieceLinkReport, canonical,
+    EntrySelection, EntryStyle, LeadBlock, LiftProfile, LinkKind, PieceLinkReport, canonical,
     check::{ANGULAR_EPS, CURVE_EPS, Checks, Motion, at, raised},
     clearance::{chord_outside, exit, raise, transfer},
     cut_spans,
@@ -155,6 +155,9 @@ impl State {
         } else {
             None
         };
+        // Why the first lead candidate passed over was, for the report.
+        let mut lead_in_blocked = None;
+        let mut lead_out_blocked = None;
         for cutting in [false, true]
             .into_iter()
             .take(1 + usize::from(wear.is_some()))
@@ -166,12 +169,15 @@ impl State {
                 if bare.is_some() && lead.motion.is_none() {
                     continue;
                 }
-                if valid_lead(checks, lead, true, cutting)?
-                    && let Some(connection) =
-                        self.connect(checks, surface, pass, lead, &tag, cutting)?
+                if let Some(block) = lead_block(checks, lead, true, cutting)? {
+                    lead_in_blocked.get_or_insert(block);
+                } else if let Some(connection) =
+                    self.connect(checks, surface, pass, lead, &tag, cutting)?
                 {
                     selected = Some((lead, connection));
                     break;
+                } else {
+                    lead_in_blocked.get_or_insert(LeadBlock::Approach);
                 }
             }
         }
@@ -223,12 +229,15 @@ impl State {
             .take(1 + usize::from(wear.is_some()))
         {
             for &out in &exit_choices {
-                if valid_lead(checks, out, false, cutting)?
-                    && (out.motion.is_none()
-                        || self.withdraw(checks, upper, out.outer, cutting)?.is_some())
+                if let Some(block) = lead_block(checks, out, false, cutting)? {
+                    lead_out_blocked.get_or_insert(block);
+                } else if out.motion.is_none()
+                    || self.withdraw(checks, upper, out.outer, cutting)?.is_some()
                 {
                     exit_lead = Some((out, cutting));
                     break;
+                } else {
+                    lead_out_blocked.get_or_insert(LeadBlock::Approach);
                 }
             }
             if exit_lead.is_some() {
@@ -315,6 +324,8 @@ impl State {
             lead_in: lead.selection,
             lead_out: out.selection,
             entry: connection.entry,
+            lead_in_blocked,
+            lead_out_blocked,
         });
         Ok(true)
     }
@@ -1040,22 +1051,32 @@ fn valid_lead(
     incoming: bool,
     cutting: bool,
 ) -> Result<bool, PlanError> {
+    Ok(lead_block(checks, lead, incoming, cutting)?.is_none())
+}
+
+/// The first check a lead candidate fails, or `None` for a lead that passes.
+fn lead_block(
+    checks: &Checks<'_, '_, '_>,
+    lead: Lead,
+    incoming: bool,
+    cutting: bool,
+) -> Result<Option<LeadBlock>, PlanError> {
     stats::link_candidate();
     if checks.options.cutting_leads {
         if lead.motion.is_some() && !entry::air(checks, lead.outer)? {
-            return Ok(false);
+            return Ok(Some(LeadBlock::Stock));
         }
         for motion in lead.motions(incoming) {
-            if !checks.checked(motion, true, 0.0)? {
-                return Ok(false);
+            if let Some(block) = checks.blocked(motion, true, 0.0)? {
+                return Ok(Some(block));
             }
         }
-        return Ok(true);
+        return Ok(None);
     }
     for motion in lead.motions(incoming) {
-        if !checks.checked(motion, cutting, checks.options.stock_margin)? {
-            return Ok(false);
+        if let Some(block) = checks.blocked(motion, cutting, checks.options.stock_margin)? {
+            return Ok(Some(block));
         }
     }
-    Ok(true)
+    Ok(None)
 }
