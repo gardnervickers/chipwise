@@ -3,7 +3,7 @@ use chipwise_cam::{
     engine::{
         NextPlanInput, OperationFrame,
         roughing_picks::{
-            extend_open_mouth, has_keep_outs, min_bore_diameter, picked_levels, picked_scope,
+            extend_open_mouth, keep_out_triangles, min_bore_diameter, picked_levels, picked_scope,
         },
     },
     fixtures::lowest_side_depth,
@@ -21,7 +21,7 @@ use chipwise_ops_prismatic::{
 use rayon::prelude::*;
 use serde_json::Value;
 
-use super::region::RegionBound;
+use super::region::{KeepOuts, RegionBound};
 use crate::{
     polygon_flow::standing,
     section::{Level, Polylines, PostedModel, Section},
@@ -29,6 +29,9 @@ use crate::{
 
 // Match the source section dump's declared curve discretization.
 const SECTION_CHORD_MM: f64 = 0.01;
+/// Room kept between the widest part of the tool and a setup keep-out's
+/// footprint, mm.
+const KEEP_OUT_CLEARANCE_MM: f64 = 1.0;
 /// Least stock a roughing level leaves on a floor, mm.
 const MIN_FLOOR_SKIN_MM: f64 = 0.005;
 
@@ -49,6 +52,9 @@ pub(super) struct Recipe<'a> {
     /// The picked footprint joined to air through its open ends.
     approach: Option<Region2>,
     centre_limit: Option<Region2>,
+    /// Setup keep-outs in the chart: where tool centres may not go, and the
+    /// stock the operation leaves standing under them.
+    keep_outs: Option<(Region2, Region2)>,
 }
 
 pub(super) struct Scheduled {
@@ -59,15 +65,6 @@ pub(super) struct Scheduled {
 
 impl<'a> Recipe<'a> {
     pub(super) fn resolve(input: &'a NextPlanInput<'a>) -> Result<Self, String> {
-        // Keep-outs are not part of its stock model yet, so it would cut
-        // through one rather than around it.
-        if has_keep_outs(input) {
-            return Err(
-                "Adaptive Wavefront does not rough around setup keep-outs yet. \
-                 Remove the setup's keep-outs or exclude this toolpath from them."
-                    .into(),
-            );
-        }
         let region: Option<Region2> = input
             .geometry
             .get("roughing_region")
@@ -175,6 +172,47 @@ impl<'a> Recipe<'a> {
         } else {
             reserved_bores(input.part, frame)
         };
+        // The tool, shank and holder stay off every setup keep-out, at every
+        // level: its footprint grown by the widest of them and a clearance
+        // is closed to tool centres. The judge still checks every move
+        // against the keep-out's real shape.
+        let footprint: Vec<[Point2; 3]> = keep_out_triangles(input)?
+            .iter()
+            .map(|triangle| {
+                triangle.map(|point| {
+                    frame
+                        .frame
+                        .inverse()
+                        .apply_point(PointIn::new(point))
+                        .into_inner()
+                        .truncate()
+                })
+            })
+            .collect();
+        let keep_outs = if footprint.is_empty() {
+            None
+        } else {
+            let options = chipwise_geom::OffsetOptions {
+                tolerance_mm: 0.005,
+            };
+            let invalid = |error| format!("Projecting the setup keep-outs: {error}");
+            let shadow = Region2::union_triangles(&footprint, options).map_err(invalid)?;
+            let tool = input.tool.ok_or("Adaptive Wavefront needs a tool")?;
+            let width = |key: &str| tool[key].as_f64().unwrap_or(0.0);
+            let radius = 0.5 * width("diameter");
+            let reach = 0.5
+                * width("diameter")
+                    .max(width("shank_diameter"))
+                    .max(width("holder_diameter"))
+                + KEEP_OUT_CLEARANCE_MM;
+            let grow = |by: f64| {
+                shadow
+                    .offset(by, options)
+                    .map(|grown| grown.region)
+                    .map_err(invalid)
+            };
+            Some((grow(reach)?, grow((reach - radius).max(0.0))?))
+        };
         // With prior cuts, a picked floor is approached through its open
         // ends, like any cleared area. On the blank, and for picked bores,
         // the footprint itself is the clearing region.
@@ -203,6 +241,7 @@ impl<'a> Recipe<'a> {
             bores,
             geometry: input.geometry,
             side_floor: lowest_side_depth(input.operation_setup),
+            keep_outs,
             region,
             approach,
             centre_limit,
@@ -239,6 +278,15 @@ impl<'a> Recipe<'a> {
         let family: &dyn LevelFamily = match &bounded {
             Some(bounded) => bounded,
             None => unbounded,
+        };
+        let kept_off = self.keep_outs.as_ref().map(|(centres, material)| KeepOuts {
+            inner: family,
+            centres,
+            material,
+        });
+        let family: &dyn LevelFamily = match &kept_off {
+            Some(kept_off) => kept_off,
+            None => family,
         };
         let stepped = family.levels(ctx, &self.params).map_err(|error| {
             // Nothing above the floor is nothing left to rough, not a fault.
