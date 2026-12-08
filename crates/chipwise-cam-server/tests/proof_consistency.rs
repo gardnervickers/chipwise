@@ -201,7 +201,7 @@ async fn check_case(case: Case) {
         }
         Case::UserDisabledFinish => {
             let finish = ops(&initial)
-                .find(|op| op["name"] == "Cross finish surface")
+                .find(|op| op["name"] == "Steep and shallow finish")
                 .unwrap();
             assert_eq!(finish["status"], "generated");
             let id = finish["id"].as_str().unwrap();

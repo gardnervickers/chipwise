@@ -36,7 +36,7 @@
   "crates/chipwise-cam/src/engine/next_floor.rs": 1,
   "crates/chipwise-cam/src/engine/next_floor/tests.rs": 1,
   "crates/chipwise-cam/src/engine/next_slot.rs": 1,
-  "crates/chipwise-cam/src/engine/next_surface.rs": 7,
+  "crates/chipwise-cam/src/engine/next_surface.rs": 5,
   "crates/chipwise-cam/src/engine/next_wall.rs": 1,
   "crates/chipwise-cam/src/engine/next_wall/tests.rs": 3,
   "crates/chipwise-cam/src/engine/operation_cache.rs": 1,

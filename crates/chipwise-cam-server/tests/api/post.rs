@@ -497,7 +497,7 @@ async fn mold_default_job_posts_planned_cross_finish_spindle_speed() {
     let job = Job::sample("mold").await;
     let plan = job.plan(1).await;
     let cross = ops(&plan)
-        .find(|op| op["name"] == "Cross finish surface")
+        .find(|op| op["name"] == "Steep and shallow finish")
         .expect("default cross finish operation");
     assert_eq!(cross["status"], "generated", "{cross}");
     let planned_rpm = cross["params"]["rpm"]["value"].as_f64().unwrap();
@@ -593,7 +593,7 @@ async fn mold_default_job_posts_flats_without_cross_finishing_the_top_land() {
     };
     let top_finish = operation("Finish top face Z-1");
     let floor_finish = operation("Finish floor Z-13");
-    let cross_finish = operation("Cross finish surface");
+    let cross_finish = operation("Steep and shallow finish");
     assert_eq!(top_finish["status"], "generated", "{top_finish}");
     assert_eq!(floor_finish["status"], "generated", "{floor_finish}");
     assert_eq!(cross_finish["status"], "generated", "{cross_finish}");
@@ -985,45 +985,16 @@ async fn playback_and_cycle_times_reconcile_for_each_operation_and_setup() {
 }
 
 #[tokio::test]
-async fn mold_cross_finish_displays_outside_entries_as_leads() {
+async fn mold_finish_displays_outside_entries_as_leads() {
     let job = Job::sample("mold").await;
     let initial = job.plan(1).await;
-    let mut saved = get(&job.path("/file")).await;
-    // Exercise the outside approach before the neighboring flats and their
-    // rest roughing clear the entry stock.
-    let floor_kind = chipwise_cam::spec::spec(chipwise_cam::spec::targets::FLAT_FINISH)
-        .unwrap()
-        .client_kinds[0]
-        .id;
-    for floor in ops(&initial).filter(|op| op["kind"] == floor_kind) {
-        let id = floor["id"].as_str().unwrap();
-        let operation = saved["engine"]["operations"]
-            .as_array_mut()
-            .unwrap()
-            .iter_mut()
-            .find(|op| op["id"] == id)
-            .unwrap();
-        operation["enabled"] = json!(false);
-        saved["ops"][id]["enabledEdited"] = json!(true);
-    }
-    let restored = job.edit("PUT", "/file", saved, rev(&initial)).await;
-    let initial = job.plan(rev(&restored)).await;
+    // The top-face finish lays rows that enter from beyond the part.
     let finish = ops(&initial)
-        .find(|op| op["name"] == "Cross finish surface")
+        .find(|op| op["name"] == "Finish top face Z-1")
         .unwrap();
     let id = finish["id"].as_str().unwrap();
-    let edit = job
-        .edit(
-            "PATCH",
-            &format!("/ops/{id}"),
-            json!({"params":{"containment":{"minX":5,"maxX":50,"minY":5,"maxY":70}}}),
-            rev(&initial),
-        )
-        .await;
-    assert_eq!(edit["op"]["status"], "generated", "{}", edit["op"]);
-    let revision = rev(&edit);
-    let updated = job.plan(revision).await;
-    let finish = op_by_id(&updated, id);
+    assert_eq!(finish["status"], "generated", "{finish}");
+    let revision = rev(&initial);
     let paths = get(&job.path(&format!("/toolpaths?ops={}&rev={revision}", finish["n"]))).await;
     let path = &paths["ops"][0];
     assert_eq!(path["id"], id);
@@ -1036,21 +1007,20 @@ async fn mold_cross_finish_displays_outside_entries_as_leads() {
         let [x0, y0, _, x1, y1, _] = std::array::from_fn(|i| {
             f32::from_le_bytes(segment[4 * i..4 * i + 4].try_into().unwrap())
         });
-        if y0 > 70.0 && y1 == 70.0 {
+        // The part spans X2..112, Y2..82 in the setup; a move from beyond
+        // it onto it is an approach, shown as a lead.
+        let inside = |x: f32, y: f32| (2.0..=112.0).contains(&x) && (2.0..=82.0).contains(&y);
+        if !inside(x0, y0) && inside(x1, y1) && kind != "rapid" {
             assert_eq!(kind, "lead");
             entries += 1;
         }
         if kind == "lead" && lead_ends.len() < 5 {
             lead_ends.push(([x0, y0], [x1, y1]));
         }
-        if kind == "cut" {
-            assert!([x0, x1].iter().all(|x| (5.0..=50.0).contains(x)));
-            assert!([y0, y1].iter().all(|y| (5.0..=70.0).contains(y)));
-        }
     }
     assert!(
         entries > 0,
-        "expected an outside lead into Y70: {lead_ends:?}"
+        "expected an outside lead onto the part: {lead_ends:?}"
     );
     assert!(kinds.iter().any(|kind| kind == "cut"));
 }

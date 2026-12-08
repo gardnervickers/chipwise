@@ -68,29 +68,25 @@ async fn mold_refusals_report_entry_in_setup_coordinates_and_count_each_op_once(
             .await;
         revision = rev(&disabled);
     }
-    // The steep-wall waterline still refuses at its first entry; the
-    // parallel finish keeps the rows it can enter.
-    let entry_id = "top-waterline_finish-94b94e787248beee";
-    let parallel_id = "top-parallel_finish-94b94e787248beee";
-    let path = format!("/ops/{parallel_id}");
-    let enabled = job
+    // Over unroughed stock a waterline on the suggested surface refuses at
+    // its first entry.
+    let setup = initial["setups"][0]["id"].as_str().unwrap();
+    let surface = ops(&initial)
+        .find(|op| op["name"] == "Steep and shallow finish")
+        .unwrap();
+    let added = job
         .edit(
-            "PATCH",
-            &format!("/ops/{entry_id}"),
-            json!({"enabled": true}),
+            "POST",
+            "/ops",
+            json!({"kind": "waterline", "setup": setup, "targets": surface["targets"],
+                "toolId": surface["toolId"], "params": {"slopeMin": 45}}),
             revision,
         )
         .await;
-    job.verify(rev(&enabled)).await;
-    let snapshot = job.plan(rev(&enabled)).await;
-    let entry = op_by_id(&snapshot, entry_id);
-    assert!(!entry["targets"]["faces"].as_array().unwrap().is_empty());
-    assert_eq!(entry["planFaces"], json!([]));
-    assert_eq!(entry["targetsAuthored"], false);
-    let steep = ops(&snapshot).find(|op| op["kind"] == "waterline").unwrap();
-    assert_eq!(steep["params"]["slopeMin"]["value"], 45.);
-    assert_eq!(steep["params"]["slopeMax"]["value"], 90.);
-    assert_eq!(steep["params"]["slopeMin"]["source"], "auto");
+    let entry_id = added["op"]["id"].as_str().unwrap().to_owned();
+    job.verify(rev(&added)).await;
+    let snapshot = job.plan(rev(&added)).await;
+    let entry = op_by_id(&snapshot, &entry_id);
     let refusal = &entry["refusal"];
     assert_eq!(refusal["code"], "entry_blocked", "{entry}");
     assert_eq!(refusal["stage"], "Linking");
@@ -124,12 +120,14 @@ async fn mold_refusals_report_entry_in_setup_coordinates_and_count_each_op_once(
     // and no blocker is about the setting itself.
     let face = job
         .edit(
-            "PATCH",
-            &path,
-            json!({"enabled":true,"targets":{"faces":["face-26"]},"params":{"passAngle":45}}),
+            "POST",
+            "/ops",
+            json!({"kind": "parallel", "setup": setup, "targets": {"faces": ["face-26"]},
+                "toolId": surface["toolId"], "params": {"passAngle": 45}}),
             rev(&snapshot),
         )
         .await;
+    let parallel_id = face["op"]["id"].as_str().unwrap().to_owned();
     assert_eq!(
         face["op"]["params"]["passAngle"]["value"], 45,
         "{}",
@@ -138,7 +136,7 @@ async fn mold_refusals_report_entry_in_setup_coordinates_and_count_each_op_once(
     job.verify(rev(&face)).await;
     let checked = job.plan(rev(&face)).await;
     assert_eq!(
-        op_by_id(&checked, parallel_id)["planFaces"],
+        op_by_id(&checked, &parallel_id)["planFaces"],
         json!(["face-26"])
     );
     let blockers = checked["readiness"]["blockers"].as_array().unwrap();
