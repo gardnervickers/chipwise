@@ -988,3 +988,101 @@ async fn bodies_are_picked_as_stock_and_fixture() {
     .await;
     assert!(twice.to_string().contains("not two of them"), "{twice}");
 }
+
+/// A changed model is matched to the job before it is swapped in: the
+/// report says what moved, and the job opened on the new model keeps its
+/// zero on the moved hole.
+#[tokio::test]
+async fn a_changed_model_keeps_the_zero_on_its_moved_hole() {
+    use std::time::Duration;
+    use tokio::time::{sleep, timeout};
+    const BLIND_HOLE: &[u8] = include_bytes!("../../../../cam/fixtures/coupons/blind-hole.step");
+    const MOVED: &[u8] = include_bytes!("../../../../cam/fixtures/coupons/blind-hole-moved.step");
+    let job = Job::upload_empty("blind-hole.step", BLIND_HOLE).await;
+    let opened = job.plan(1).await;
+    let part = chipwise_cam::analyse_step(BLIND_HOLE).unwrap();
+    let wall = part.analysis["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|face| face["kind"] == "cylinder")
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let added = job
+        .edit(
+            "POST",
+            "/setups",
+            json!({"origin":{"pick":format!("face-{wall}"),"z":"stockTop"}}),
+            rev(&opened),
+        )
+        .await;
+    job.plan(rev(&added)).await;
+    let upload = |apply: bool| {
+        let mut data = b"--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"moved.step\"\r\n\r\n".to_vec();
+        data.extend_from_slice(MOVED);
+        data.extend_from_slice(
+            format!("\r\n--b\r\nContent-Disposition: form-data; name=\"apply\"\r\n\r\n{apply}\r\n--b--\r\n")
+                .as_bytes(),
+        );
+        data
+    };
+    let checked = response_bytes(
+        request(
+            "POST",
+            &job.path("/model"),
+            "multipart/form-data; boundary=b",
+            upload(false),
+            None,
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    let checked: Value = serde_json::from_slice(&checked).unwrap();
+    assert!(
+        checked["report"]["faces"]["moved"].as_u64().unwrap() >= 1,
+        "{checked}"
+    );
+    assert_eq!(checked["report"]["detached"], json!([]));
+    assert!(checked["jobId"].is_null());
+    let applied = response_bytes(
+        request(
+            "POST",
+            &job.path("/model"),
+            "multipart/form-data; boundary=b",
+            upload(true),
+            None,
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    let applied: Value = serde_json::from_slice(&applied).unwrap();
+    let moved = format!("/api/jobs/{}", applied["jobId"].as_str().unwrap());
+    let preview = timeout(test_wait(), async {
+        loop {
+            let response = request(
+                "POST",
+                &format!("{moved}/setups/top/preview"),
+                "application/json",
+                b"{}".to_vec(),
+                None,
+            )
+            .await;
+            if response.status() == StatusCode::OK {
+                return serde_json::from_slice::<Value>(
+                    &response_bytes(response, StatusCode::OK).await,
+                )
+                .unwrap();
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        (preview["frame"]["origin"][0].as_f64().unwrap() - 6.).abs() < 1e-9,
+        "{preview}"
+    );
+}

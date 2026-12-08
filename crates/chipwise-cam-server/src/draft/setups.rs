@@ -208,6 +208,39 @@ impl Draft {
         Ok(json!({"setupId":id}))
     }
 
+    /// This draft moved onto a changed model: every pick renumbered to the
+    /// new part's faces and edges, and what could not be matched reported.
+    pub fn reimport(&self, old: &Part, new: &Part) -> (Draft, Value) {
+        use chipwise_cam::reimport;
+        let matches = reimport::matches(old, new);
+        let mut draft = self.clone();
+        let mut detached = reimport::renumber(&mut draft.engine, &matches);
+        for (id, values) in &mut draft.setup_settings {
+            let picks = reimport::renumber_value(values, &matches);
+            if !picks.is_empty() {
+                detached.push(reimport::Detached {
+                    kind: "setup",
+                    id: id.clone(),
+                    picks,
+                });
+            }
+        }
+        for (id, edit) in &mut draft.ops {
+            if let Some(targets) = edit.targets.as_mut() {
+                let picks = reimport::renumber_value(targets, &matches);
+                if !picks.is_empty() {
+                    detached.push(reimport::Detached {
+                        kind: "operation",
+                        id: id.clone(),
+                        picks,
+                    });
+                }
+            }
+        }
+        let report = reimport::report(old, &matches, detached);
+        (draft, json!(report))
+    }
+
     /// Remove a setup. Its operations go with it only when asked.
     pub(super) fn delete_setup(&mut self, id: &str, body: &Value) -> Result<Value, String> {
         self.setup_index(id)?;

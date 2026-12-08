@@ -24,6 +24,8 @@ slots.step      - 40 x 40 x 16 plate with two slots: one 12 mm wide and 11 mm de
 bodies.step     - three solids in one part: drilled-plate.step's plate, a
                   44 x 34 x 12 stock block around it (z -1..11) and a
                   60 x 20 x 5 fixture plate under it (z -6..-1).
+blind-hole-moved.step - blind-hole.step with its hole 6 mm along +X, for
+                  re-importing a changed model.
 
 Add a coupon at the end of COUPONS when a test needs a feature these and the
 cube in ../step-units lack, and commit the STEP file it writes. The STEP
@@ -141,6 +143,10 @@ def slots():
     return cut(part, obround)
 
 
+def blind_hole_moved():
+    return cut(box(0, 0, 0, 40, 30, 12), cylinder(6, 0, 4, 2.5, 9))
+
+
 def bodies():
     compound = TopoDS_Compound()
     builder = BRep_Builder()
@@ -153,7 +159,7 @@ def bodies():
 COUPONS = {"pocket": pocket, "holes": holes, "dome": dome, "flip": flip, "profile": profile,
            "tall-block": tall_block, "drilled-plate": drilled_plate, "bores": bores,
            "blind-hole": blind_hole, "underside-pocket": underside_pocket,
-           "slots": slots, "bodies": bodies}
+           "slots": slots, "bodies": bodies, "blind-hole-moved": blind_hole_moved}
 
 
 def write(shape, path, name):

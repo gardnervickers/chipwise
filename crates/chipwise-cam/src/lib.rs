@@ -28,6 +28,7 @@ pub use operation_settings::{
 pub use operation_targets::GeometryChain;
 pub mod plan;
 mod problems;
+pub mod reimport;
 pub mod rotary_plan;
 mod settings;
 mod stickout;

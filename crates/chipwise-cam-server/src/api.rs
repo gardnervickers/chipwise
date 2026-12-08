@@ -101,6 +101,10 @@ pub(super) fn router_for(app: Arc<App>) -> Router {
         .route("/api/jobs/{id}/setups", post(setup))
         .route("/api/jobs/{id}/bodies", get(bodies).put(pick_bodies))
         .route(
+            "/api/jobs/{id}/model",
+            post(reimport).layer(DefaultBodyLimit::max(MAX_STEP_BYTES + 8192)),
+        )
+        .route(
             "/api/jobs/{id}/setups/{setup}",
             patch(edit_setup).delete(delete_setup),
         )
@@ -1136,6 +1140,50 @@ targeted_edit!(change_method, "method", "Change operation method");
 targeted_edit!(accept, "accept", "Accept verification note");
 targeted_edit!(edit_setup, "setupEdit", "Edit setup");
 job_edit!(pick_bodies, "bodies", "Pick bodies");
+
+/// Match a changed STEP to the job's part. The report says which faces
+/// and edges are kept, moved or lost, and which setups and operations lose
+/// a pick. With `apply=true` the job opens on the new model as a new job.
+async fn reimport(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Result<Json<Value>, ApiError> {
+    let mut multipart = Multipart::from_request(request, &app)
+        .await
+        .map_err(|error| ApiError::new(error.status(), error.body_text()))?;
+    let (mut step, mut apply) = (None, false);
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|error| ApiError::new(error.status(), error.body_text()))?
+    {
+        match field.name() {
+            Some("apply") => {
+                apply = field
+                    .text()
+                    .await
+                    .map_err(|error| ApiError::new(error.status(), error.body_text()))?
+                    == "true";
+            }
+            Some("file") => {
+                let filename = field.file_name().unwrap_or("part.step").to_owned();
+                let bytes = field
+                    .bytes()
+                    .await
+                    .map_err(|error| ApiError::new(error.status(), error.body_text()))?;
+                step = Some((filename, bytes.to_vec()));
+            }
+            _ => {}
+        }
+    }
+    let (filename, bytes) =
+        step.ok_or_else(|| ApiError::invalid("Multipart upload requires a file field"))?;
+    let result = tokio::task::spawn_blocking(move || app.reimport(&id, &filename, bytes, apply))
+        .await
+        .map_err(ApiError::internal)??;
+    Ok(Json(result))
+}
 
 /// The part's solids, and which the job machines, holds as stock or uses
 /// as its fixture. An unpicked slot is generated.
