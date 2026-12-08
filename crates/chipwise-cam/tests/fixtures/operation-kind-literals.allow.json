@@ -1,4 +1,5 @@
 {
+  "crates/chipwise/src/program.rs": 9,
   "crates/chipwise-cam-server/src/draft.rs": 7,
   "crates/chipwise-cam-server/src/draft/bulk_feeds.rs": 4,
   "crates/chipwise-cam-server/src/draft/tests.rs": 34,
@@ -17,7 +18,6 @@
   "crates/chipwise-cam-server/src/presentation.rs": 45,
   "crates/chipwise-cam-server/src/presentation/diagnostics.rs": 6,
   "crates/chipwise-cam-server/src/presentation/refusal.rs": 12,
-  "crates/chipwise-cam-server/src/program.rs": 9,
   "crates/chipwise-cam-server/src/simulation/flip_stock.rs": 3,
   "crates/chipwise-cam-server/src/spec_parity.rs": 62,
   "crates/chipwise-cam/src/catalogs.rs": 4,
