@@ -35,10 +35,7 @@ fn bracket_operation(kind: &str) -> (Part, Planner, Job, String) {
     let mut planner = Planner::default();
     let job = Job {
         workholding: Some(Workholding::Plate),
-        stock: Stock::Offsets {
-            min: [22., 22., 0.],
-            max: [22., 22., 1.],
-        },
+        stock: Stock::grown([22., 22., 0.], [22., 22., 1.]),
         ..Job::default()
     };
     let mut job = planner
@@ -430,10 +427,7 @@ fn check_finishing_fixture_trim(kind: &str) {
             &part,
             Job {
                 workholding: Some(Workholding::None),
-                stock: Stock::Offsets {
-                    min: [0.; 3],
-                    max: [0., 0., 0.15],
-                },
+                stock: Stock::grown([0.; 3], [0., 0., 0.15]),
                 ..Job::default()
             },
             &NextRegistry::default(),

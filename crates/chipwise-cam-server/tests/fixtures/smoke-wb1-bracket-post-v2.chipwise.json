@@ -86,17 +86,7 @@
       "comments": true
     },
     "stock": {
-      "kind": "offsets",
-      "min": [
-        2.0,
-        2.0,
-        1.0
-      ],
-      "max": [
-        2.0,
-        2.0,
-        1.0
-      ]
+      "kind": "relative", "xMin": 2.0, "xMax": 2.0, "yMin": 2.0, "yMax": 2.0, "zMin": 1.0, "zMax": 1.0
     },
     "setups": [
       {

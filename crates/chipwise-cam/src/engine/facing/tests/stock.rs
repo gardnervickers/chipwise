@@ -8,10 +8,7 @@ fn facing_one_way_returns_above_oversize_stock() {
     let part = analyse_step(SAMPLE).unwrap();
     let job = Job {
         setups: vec![JobSetup::default()],
-        stock: Stock::Offsets {
-            min: [2.0, 2.0, 1.0],
-            max: [2.0, 2.0, 1.6],
-        },
+        stock: Stock::grown([2.0, 2.0, 1.0], [2.0, 2.0, 1.6]),
         workholding: Some(Workholding::None),
         ..Job::default()
     };
@@ -74,10 +71,7 @@ fn facing_committed_stock_matches_posted_replay() {
     let part = analyse_step(SAMPLE).unwrap();
     let job = Job {
         setups: vec![JobSetup::default()],
-        stock: Stock::Offsets {
-            min: [2.0, 2.0, 1.0],
-            max: [2.0, 2.0, 1.6],
-        },
+        stock: Stock::grown([2.0, 2.0, 1.0], [2.0, 2.0, 1.6]),
         workholding: Some(Workholding::None),
         ..Job::default()
     };

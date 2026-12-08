@@ -64,10 +64,7 @@ fn chamfer_workbench_samples() {
     ] {
         let part = analyse_step(step).unwrap();
         let mut job = Job {
-            stock: Stock::Offsets {
-                min: [0., 0., if bottom { 0.5 } else { 0.0 }],
-                max: [0., 0., if bottom { 0.0 } else { 0.5 }],
-            },
+            stock: Stock::grown([0., 0., if bottom { 0.5 } else { 0.0 }], [0., 0., if bottom { 0.0 } else { 0.5 }]),
             setups: vec![if bottom {
                 Setup {
                     id: "bottom".into(),
@@ -587,7 +584,7 @@ fn save_job(dir: &Path, name: &str, part: &Part, job: &Job) {
         "job":{"engine":job,"settings":{"material":job.material,"machine":{"profileId":job.machine},
             "post":job.postprocessor,"coolant":job.coolant,"wcs":"G54",
             "origin":{"x":"min","y":"min","z":"stockTop"},
-            "stock":{"mode":"explicit","min":bounds.min,"max":bounds.max},
+            "stock":{"kind":"bounds","min":bounds.min,"max":bounds.max},
             "prefs":job.prefs,"tools":job.tools,"simulation":{"tolerance":job.finish_tolerance_mm}},
             "fixtures":{"items":[]}},
     });
