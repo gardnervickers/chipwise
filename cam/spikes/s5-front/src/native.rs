@@ -364,12 +364,27 @@ impl LivePattern<'_> {
                         },
                     )
                 })?;
+                // Diagnostic: how much of the level's material the real
+                // stock still holds after its accepted cuts.
+                if std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some() && driven.passes > 0 {
+                    let standing = self.recipe.standing(ctx, judge, &level, true)?;
+                    let left = crate::polygon_flow::standing(
+                        &level.section.removable_polylines,
+                        &standing,
+                    );
+                    eprintln!(
+                        "adaptive level {index} depth {:.3}: {:.1} of {:.1} mm2 still standing",
+                        level.depth,
+                        crate::section::area(&left),
+                        crate::section::area(&level.section.removable_polylines),
+                    );
+                }
                 // What a skipped pass was to remove is reported where the
                 // real stock still holds it.
                 let uncut = if driven.missed.is_empty() {
                     Vec::new()
                 } else {
-                    let standing = self.recipe.standing(ctx, judge, level.depth, true)?;
+                    let standing = self.recipe.standing(ctx, judge, &level, true)?;
                     crate::polygon_flow::uncut_gaps(&level, &standing, &driven.missed)
                 };
                 prepared.add_gaps(&self.recipe.frame, gaps.chain(uncut));
