@@ -1,19 +1,19 @@
+//! Picked roughing through the server, on coupons a few centimetres across:
+//! posted replays against the stock and one job from upload to posted file.
+//! Coupon dimensions are in `cam/fixtures/coupons/make_coupons.py`; what the
+//! planner alone decides is tested in chipwise-cam's `tests/picked_roughing.rs`.
+
 use chipwise_cam::{Part, Planned};
 use chipwise_sim::stock::{PlaneGrid, Simulation};
-use chipwise_toolpath::{MoveKind, Span};
 
 use super::{
-    BRACKET, Body, Duration,
-    bottom_roughing::{canonical_replay, posted_replay},
-    call, create_job, request, timeout, upload,
+    Body, Duration, bottom_roughing::posted_replay, call, create_job, request, timeout, upload,
 };
 use crate::{api::router_for, sessions::App};
 use axum::{Router, http::StatusCode};
 use chipwise_cam::engine::NextRegistry;
 use serde_json::{Value, json};
 use std::sync::Arc;
-
-const MANIFOLD: &[u8] = include_bytes!("../../../../../cam/samples/manifold.step");
 
 struct Pocket {
     filename: &'static str,
@@ -27,42 +27,6 @@ struct Pocket {
     direction: f64,
 }
 
-const OPEN: Pocket = Pocket {
-    filename: "bracket.step",
-    step: BRACKET,
-    setup: "top",
-    feature: "pockets:4.8",
-    floor_face: "face-6",
-    tool: "em8",
-    bounds: [[-62., -29.], [-6., 6.]],
-    floor: 15.,
-    direction: 1.,
-};
-
-const BOTTOM: Pocket = Pocket {
-    filename: "manifold.step",
-    step: MANIFOLD,
-    setup: "bottom",
-    feature: "pockets:33.36.37.40",
-    floor_face: "face-51",
-    tool: "em12",
-    bounds: [[-25., 25.], [-15., 15.]],
-    floor: 8.,
-    direction: -1.,
-};
-
-const CLOSED: Pocket = Pocket {
-    filename: "manifold.step",
-    step: MANIFOLD,
-    setup: "top",
-    feature: "pockets:22.25.26.29",
-    floor_face: "face-47",
-    tool: "em8",
-    bounds: [[25.5, 39.5], [-15., 15.]],
-    floor: 25.,
-    direction: 1.,
-};
-
 #[derive(Clone, Copy)]
 struct Bore {
     feature: &'static str,
@@ -73,82 +37,10 @@ struct Bore {
     work_floor: f64,
 }
 
-// Bracket model coordinates, except for the work-coordinate floor readout.
-const BORE_20: Bore = Bore {
-    feature: "holes:20",
-    wall: "face-20",
-    center: [-25., 15.],
-    radius: 10.,
-    floor: 19.,
-    work_floor: -7.,
-};
-
-const BORE_15: Bore = Bore {
-    feature: "holes:16.35",
-    wall: "face-35",
-    center: [-30., -25.],
-    radius: 7.5,
-    floor: 17.,
-    work_floor: -9.,
-};
-
-const BORE_THROUGH: Bore = Bore {
-    feature: "holes:16.35",
-    wall: "face-16",
-    center: [-30., -25.],
-    radius: 4.5,
-    floor: -1.,
-    work_floor: -27.,
-};
-
 #[derive(Clone, Copy, Debug)]
 enum Prior {
     None,
     Facing,
-    WholePart,
-}
-
-#[tokio::test]
-#[ignore = "decoded posted stock sweep of all picked pockets"]
-async fn picked_roughing_posted_replay() {
-    for pocket in [OPEN, BOTTOM, CLOSED] {
-        check_pocket(&pocket, true).await;
-    }
-}
-
-#[tokio::test]
-async fn bracket_picked_through_bore_too_narrow_is_left_and_reported() {
-    // The 7.5 mm tool leaves its centre 1.5 mm of room in this 9 mm bore.
-    // Adaptive Wavefront does not slot: it leaves the bore and says so.
-    let bore = BORE_THROUGH;
-    let mut draft = draft_without_cutting(&OPEN).await;
-    draft["engine"]["tool_library"]["tools"] = json!([{
-        "id":"em75-through", "name":"7.5 mm flat end mill", "type":"end_mill",
-        "number":64, "diameter":7.5, "flute_length":29., "shank_diameter":7.5,
-        "overall_length":65., "stickout":30., "flutes":3, "tool_material":"carbide",
-        "holder_length":35., "holder_diameter":16.,
-    }]);
-    let state = App::open_with_registry(None, None).unwrap();
-    let app = router_for(state.clone());
-    let (job, plan) = upload(&app, OPEN.filename, OPEN.step, Some(&draft)).await;
-    let result = call(
-        &app,
-        "POST",
-        &format!("{job}/ops"),
-        json!({
-            "rev":plan["rev"], "kind":"adaptive", "setup":OPEN.setup,
-            "targets":{"faces":[bore.wall]}, "toolId":"em75-through",
-        }),
-        StatusCode::OK,
-    )
-    .await;
-    let op = &result["op"];
-    assert_eq!(op["status"], "refused", "{op}");
-    let reason = op["reason"].as_str().unwrap();
-    assert!(
-        reason.contains("narrower than the minimum clearing width"),
-        "{reason}"
-    );
 }
 
 fn check_bore_replay<'a>(
@@ -189,83 +81,6 @@ fn check_bore_replay<'a>(
     (stock, start)
 }
 
-#[tokio::test]
-async fn bracket_refuses_tool_that_cannot_fit_picked_counterbore() {
-    let draft = draft_without_cutting(&OPEN).await;
-    let state = App::open_with_registry(None, None).unwrap();
-    let app = router_for(state.clone());
-    {
-        let kind = "adaptive";
-        let (job, plan) = upload(&app, OPEN.filename, OPEN.step, Some(&draft)).await;
-        let result = call(
-            &app,
-            "POST",
-            &format!("{job}/ops"),
-            json!({
-                "rev":plan["rev"], "kind":kind, "setup":OPEN.setup,
-                "targets":{"features":[BORE_15.feature]}, "toolId":"em12",
-                "params":{"leaveWalls":1.5},
-            }),
-            StatusCode::OK,
-        )
-        .await;
-        let op = &result["op"];
-        assert_eq!(op["status"], "refused", "{kind}: {op}");
-        let reason = op["reason"].as_str().unwrap().to_ascii_lowercase();
-        assert!(
-            reason.contains("tool") && reason.contains("bore"),
-            "{kind}: {op}"
-        );
-        let (_, planned) = committed(&state, &job);
-        assert!(
-            planned
-                .programs
-                .iter()
-                .all(|program| program.toolpaths.is_empty())
-        );
-    }
-}
-
-#[tokio::test]
-async fn bracket_refuses_12_mm_tool_in_12_mm_open_pocket() {
-    let draft = draft_without_cutting(&OPEN).await;
-    let state = App::open_with_registry(None, None).unwrap();
-    let app = router_for(state.clone());
-    let (job, plan) = upload(&app, OPEN.filename, OPEN.step, Some(&draft)).await;
-    let (revision, facing) = prepare_stock(&app, &job, &plan, &OPEN, Prior::Facing).await;
-    {
-        let kind = "adaptive";
-        let result = call(
-            &app,
-            "POST",
-            &format!("{job}/ops"),
-            json!({
-                "rev":revision, "kind":kind, "setup":OPEN.setup,
-                "targets":{"features":[OPEN.feature]}, "toolId":"em12", "after":facing,
-            }),
-            StatusCode::OK,
-        )
-        .await;
-        let op = &result["op"];
-        assert_eq!(op["status"], "refused", "{op}");
-        assert!(
-            op["reason"]
-                .as_str()
-                .unwrap()
-                .contains("The selected tool cannot reach the picked roughing floor"),
-            "{op}",
-        );
-        let (_, planned) = committed(&state, &job);
-        assert!(
-            planned
-                .programs
-                .iter()
-                .flat_map(|setup| &setup.toolpaths)
-                .all(|path| op["id"] != path.op.0)
-        );
-    }
-}
-
 async fn draft_without_cutting(pocket: &Pocket) -> Value {
     let recognized =
         router_for(App::open_with_registry(None, Some(NextRegistry::default())).unwrap());
@@ -284,125 +99,6 @@ async fn draft_without_cutting(pocket: &Pocket) -> Value {
     }
 
     draft
-}
-
-async fn check_pocket(pocket: &Pocket, replay: bool) {
-    let draft = draft_without_cutting(pocket).await;
-    let state = App::open_with_registry(None, None).unwrap();
-    let app = router_for(state.clone());
-    let kind = "adaptive";
-    for (prior, pick_feature) in [
-        (Prior::None, true),
-        (Prior::None, false),
-        (Prior::Facing, true),
-        (Prior::Facing, false),
-        (Prior::WholePart, false),
-        (Prior::WholePart, true),
-    ] {
-        let (job, plan) = upload(&app, pocket.filename, pocket.step, Some(&draft)).await;
-        let features = call(
-            &app,
-            "GET",
-            &format!("{job}/features?setup={}", pocket.setup),
-            Value::Null,
-            StatusCode::OK,
-        )
-        .await;
-        let features = features.as_array().unwrap();
-        assert!(
-            features
-                .iter()
-                .any(|feature| feature["id"] == pocket.feature)
-        );
-        let floor_z = features
-            .iter()
-            .find(|face| face["id"] == pocket.floor_face)
-            .unwrap()["z"]
-            .as_f64()
-            .unwrap();
-        // Exercise both kinds of picks after each kind of prior stock.
-        let targets = if pick_feature {
-            json!({"features":[pocket.feature]})
-        } else {
-            json!({"faces":[pocket.floor_face]})
-        };
-        let (revision, prior_id) = prepare_stock(&app, &job, &plan, pocket, prior).await;
-        let mut request = json!({
-            "rev":revision, "kind":kind, "setup":pocket.setup, "targets":targets, "after":prior_id,
-        });
-        // Exercise the automatic fitting tool when a user selects the
-        // open pocket after facing and leaves the tool choice unchanged.
-        let automatic =
-            pocket.filename == OPEN.filename && matches!(prior, Prior::Facing) && pick_feature;
-        if !automatic {
-            request["toolId"] = json!(pocket.tool);
-        }
-        let result = call(&app, "POST", &format!("{job}/ops"), request, StatusCode::OK).await;
-        let op = &result["op"];
-        assert_eq!(
-            op["status"], "generated",
-            "{} {prior:?} {pick_feature}: {op}",
-            pocket.filename
-        );
-        assert!((op["params"]["floorZ"]["value"].as_f64().unwrap() - floor_z).abs() < 0.01);
-        let (part, planned) = committed(&state, &job);
-        let program = planned
-            .programs
-            .iter()
-            .find(|p| p.setup == pocket.setup)
-            .unwrap();
-        let index = program
-            .toolpaths
-            .iter()
-            .position(|path| op["id"] == path.op.0)
-            .unwrap();
-        assert_eq!(index, usize::from(prior_id.is_some()));
-        if let Some(prior_id) = prior_id {
-            assert_eq!(program.toolpaths[0].op.0, prior_id);
-        }
-        let deepest = program.toolpaths[index]
-            .spans
-            .iter()
-            .filter_map(|span| match span {
-                Span::ConstantAxis { moves, .. } => Some(moves),
-                _ => None,
-            })
-            .flatten()
-            .filter(|motion| motion.kind == MoveKind::Cut)
-            .flat_map(|motion| [motion.curve.start(), motion.curve.end()])
-            .map(|point| (point.z - pocket.floor) * pocket.direction)
-            .fold(f64::INFINITY, f64::min);
-        let allowance = op["params"]["leaveFloors"]["value"].as_f64().unwrap();
-        assert!(
-            (deepest - allowance).abs() < 0.01,
-            "{} {prior:?} {kind}: {deepest}",
-            pocket.filename
-        );
-
-        if replay {
-            let (_, replay) = posted_replay(&part, &planned, program, 0.35);
-            let sweep = &replay.sweep;
-            let stock = &sweep.simulation;
-            assert!(sweep.fixture_collisions.is_empty());
-            assert!(sweep.part_collisions.is_empty());
-            assert!(stock.collisions.is_empty(), "{:?}", stock.collisions);
-            assert_eq!(stock.summary.gouge_max_mm, 0.);
-            let start = sweep
-                .motion
-                .moves
-                .iter()
-                .find(|motion| motion.op == Some(index))
-                .unwrap()
-                .t0;
-            let removed_samples = assert_confined_removal(pocket, stock, start);
-            eprintln!(
-                "{} {} {prior:?} {kind}: {} posted moves, {removed_samples} removal samples, no gouges or collisions",
-                pocket.filename,
-                pocket.setup,
-                sweep.motion.moves.len(),
-            );
-        }
-    }
 }
 
 async fn prepare_stock(
@@ -433,21 +129,6 @@ async fn prepare_stock(
                 "PATCH",
                 &format!("{job}/ops/{id}"),
                 json!({"enabled":true, "rev":revision}),
-                StatusCode::OK,
-            )
-            .await
-        }
-        Prior::WholePart => {
-            // The full-width roughing pass ends above the picked floor,
-            // leaving real work for the following operation.
-            call(
-                app,
-                "POST",
-                &format!("{job}/ops"),
-                json!({
-                    "rev":revision, "kind":"adaptive", "setup":pocket.setup, "toolId":"em12",
-                    "params":{"floorZ":-3.}
-                }),
                 StatusCode::OK,
             )
             .await
@@ -639,163 +320,6 @@ fn check_bore_wall(
     most
 }
 
-#[tokio::test]
-async fn adaptive_wavefront_roughs_the_picked_closed_pocket() {
-    let pocket = &CLOSED;
-    let draft = draft_without_cutting(pocket).await;
-    let state = App::open_with_registry(None, None).unwrap();
-    let app = router_for(state.clone());
-    {
-        let strategy = "adaptive";
-        let (job, plan) = upload(&app, pocket.filename, pocket.step, Some(&draft)).await;
-        let (revision, after) = prepare_stock(&app, &job, &plan, pocket, Prior::Facing).await;
-        let result = call(
-            &app,
-            "POST",
-            &format!("{job}/ops"),
-            json!({
-                "rev":revision, "kind":strategy, "setup":pocket.setup, "toolId":pocket.tool,
-                "targets":{"features":[pocket.feature]}, "after":after,
-            }),
-            StatusCode::OK,
-        )
-        .await;
-        let op = &result["op"];
-        assert_eq!(op["status"], "generated", "{strategy}: {op}");
-        let (_, planned) = committed(&state, &job);
-        let id = op["id"].as_str().unwrap();
-        // An 8 mm tool in a closed pocket keeps every centre inside it.
-        let (reach, depth) = cuts_within_region(&planned, pocket.setup, id);
-        assert!(reach <= 0.05, "{strategy}: centre {reach} mm outside");
-        let allowance = op["params"]["leaveFloors"]["value"].as_f64().unwrap();
-        assert!(
-            (depth - allowance).abs() < 0.01,
-            "{strategy}: deepest cut {depth} mm above the picked floor"
-        );
-    }
-}
-
-#[tokio::test]
-async fn adaptive_wavefront_roughs_the_picked_20_mm_bore() {
-    let bore = BORE_20;
-    let draft = draft_without_cutting(&OPEN).await;
-    let state = App::open_with_registry(None, None).unwrap();
-    let app = router_for(state.clone());
-    {
-        let strategy = "adaptive";
-        let (job, plan) = upload(&app, OPEN.filename, OPEN.step, Some(&draft)).await;
-        let (revision, after) = prepare_stock(&app, &job, &plan, &OPEN, Prior::Facing).await;
-        let result = call(
-            &app,
-            "POST",
-            &format!("{job}/ops"),
-            json!({
-                "rev":revision, "kind":strategy, "setup":OPEN.setup, "toolId":"em8",
-                "targets":{"features":[bore.feature]}, "after":after,
-            }),
-            StatusCode::OK,
-        )
-        .await;
-        let op = &result["op"];
-        assert_eq!(op["status"], "generated", "{strategy}: {op}");
-        let param = |key: &str| op["params"][key]["value"].as_f64().unwrap();
-        assert!((param("floorZ") - bore.work_floor).abs() < 0.01, "{op}");
-        let (part, planned) = committed(&state, &job);
-        let id = op["id"].as_str().unwrap();
-        let (reach, depth) = cuts_within_region(&planned, OPEN.setup, id);
-        assert!(
-            reach <= 0.05,
-            "{strategy}: centre {reach} mm outside the bore"
-        );
-        assert!(
-            (depth - param("leaveFloors")).abs() < 0.01,
-            "{strategy}: deepest cut {depth} mm above the bore floor"
-        );
-        let program = planned
-            .programs
-            .iter()
-            .find(|p| p.setup == OPEN.setup)
-            .unwrap();
-        let index = program
-            .toolpaths
-            .iter()
-            .position(|path| path.op.0 == id)
-            .unwrap();
-        // Replay it as planned.
-        let sweep = canonical_replay(&part, &planned, program, 0.35);
-        let (stock, start) = check_bore_replay(&sweep, index, strategy);
-        // It does not follow the wall with a finishing pass. Its last ring
-        // leaves up to about 0.35 mm over the allowance on this bore.
-        let most = check_bore_wall(
-            bore,
-            stock,
-            start,
-            param("leaveWalls"),
-            Some(param("leaveFloors")),
-            0.4,
-            strategy,
-        );
-        eprintln!("{strategy}: most wall stock {most:.3} mm");
-    }
-}
-
-fn rest_target<'a>(planned: &'a Planned, setup: &str, id: &str) -> &'a Value {
-    crate::geometry::display_setup(planned, Some(setup)).unwrap()["operations"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|target| target["id"] == id)
-        .unwrap_or_else(|| panic!("{id} has no target geometry"))
-}
-
-/// How far, in mm, the farthest cutting centre lies outside the picked
-/// footprint, and the height of the deepest cut above the picked floor,
-/// both in the setup frame. Arc cuts are judged at their ends.
-fn cuts_within_region(planned: &Planned, setup: &str, id: &str) -> (f64, f64) {
-    use chipwise_geom::{Point2, Region2};
-    let target = rest_target(planned, setup, id);
-    let region: Region2 = serde_json::from_value(target["roughing_region"].clone()).unwrap();
-    let floor = target["selected_floor_z"].as_f64().unwrap();
-    let frame = crate::geometry::display_setup(planned, Some(setup)).unwrap();
-    let origin: [f64; 3] = serde_json::from_value(frame["origin_model"].clone()).unwrap();
-    let rotation: [[f64; 3]; 3] = serde_json::from_value(frame["rotation"].clone()).unwrap();
-    let local = |p: chipwise_geom::Point3| {
-        let d = [p.x - origin[0], p.y - origin[1], p.z - origin[2]];
-        rotation.map(|row| row[0] * d[0] + row[1] * d[1] + row[2] * d[2])
-    };
-    let path = planned
-        .programs
-        .iter()
-        .flat_map(|program| &program.toolpaths)
-        .find(|path| path.op.0 == id)
-        .unwrap_or_else(|| panic!("{id} has no toolpath"));
-    let mut reach = f64::NEG_INFINITY;
-    let mut depth = f64::INFINITY;
-    let mut cuts = 0;
-    for motion in path
-        .spans
-        .iter()
-        .filter_map(|span| match span {
-            Span::ConstantAxis { moves, .. } => Some(moves),
-            _ => None,
-        })
-        .flatten()
-        .filter(|motion| motion.kind == MoveKind::Cut)
-    {
-        cuts += 1;
-        for point in [motion.curve.start(), motion.curve.end()].map(local) {
-            reach = reach.max(-region.signed_clearance(Point2::new(point[0], point[1])));
-            depth = depth.min(point[2] - floor);
-        }
-    }
-    assert!(cuts > 0, "{id} has no cutting moves");
-    (reach.max(0.0), depth)
-}
-
-// The same checks on coupons a few centimetres across. Their dimensions are
-// in `cam/fixtures/coupons/make_coupons.py`; what the planner alone decides
-// is tested in chipwise-cam's `tests/picked_roughing.rs`.
-
 const POCKET_COUPON: Pocket = Pocket {
     filename: "pocket.step",
     step: include_bytes!("../../../../../cam/fixtures/coupons/pocket.step"),
@@ -928,9 +452,13 @@ async fn coupon_pocket_roughing_verifies_and_posts_with_air_blast() {
         StatusCode::OK,
     )
     .await;
+    let features = features.as_array().unwrap();
+    assert!(
+        features
+            .iter()
+            .any(|feature| feature["id"] == pocket.feature)
+    );
     let floor_z = features
-        .as_array()
-        .unwrap()
         .iter()
         .find(|face| face["id"] == pocket.floor_face)
         .unwrap()["z"]
