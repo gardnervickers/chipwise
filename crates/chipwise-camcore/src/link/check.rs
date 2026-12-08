@@ -1578,6 +1578,12 @@ impl<'a> Checks<'a, '_, '_> {
         if self.options.allow_rapids_inside_stock_bound {
             return self.rapid_axial_breakpoint(near, far);
         }
+        // Without a stock model there is no stock under the tool to read,
+        // only an enclosing box that grows when the part is turned. Keep
+        // the move whole, as the enclosure alone would have it.
+        if self.virtual_stock {
+            return Ok(far);
+        }
         let length = near.tip.distance(far.tip);
         if !length.is_finite() || length <= CURVE_EPS {
             return Ok(far);

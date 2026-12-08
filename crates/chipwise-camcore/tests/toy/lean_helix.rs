@@ -224,11 +224,23 @@ fn check_helix_transform(frame: Rigid<Part, Part>, standard: bool) {
         let fraction = f64::from(i) / 1024.0;
         compare(baseline.cut_pose(fraction), rotated.cut_pose(fraction));
     }
+    // A withdrawal feeds while it is beside stock and rapids the rest.
+    // Where it changes speed is read from a sampled height of the stock,
+    // which does not turn with the part, so compare each connection whole.
     let links = |path| {
-        gates::segments(path)
-            .into_iter()
-            .filter(|segment| segment.kind != MoveKind::Cut)
-            .collect::<Vec<_>>()
+        let mut links: Vec<gates::Segment> = Vec::new();
+        for segment in gates::segments(path) {
+            if segment.kind == MoveKind::Cut {
+                continue;
+            }
+            match links.last_mut() {
+                Some(last) if last.to.tip == segment.from.tip && last.to.axis == segment.from.axis => {
+                    last.to = segment.to;
+                }
+                _ => links.push(segment),
+            }
+        }
+        links
     };
     let (a, b) = (links(&baseline.path), links(&rotated.path));
     assert_eq!(a.len(), 2);

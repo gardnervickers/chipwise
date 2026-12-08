@@ -4,7 +4,7 @@ use std::f64::consts::PI;
 
 use chipwise_contact::DistanceSource;
 use chipwise_geom::{
-    Aabb2, FaceId, Point2, Point3, Polyline3, TriMesh, Vec2,
+    Aabb2, Aabb3, FaceId, Point2, Point3, Polyline3, TriMesh, Vec2,
     plane2d::{BooleanOp, Contour2, OffsetOptions, Plane2dError, Region2, Seg2},
     region::restrict_faces,
     tolerance::ToleranceStage,
@@ -13,7 +13,7 @@ use chipwise_stockview::StockView;
 
 use super::{AvoidGeometry, BoundaryGeometry, Target, ToolContainment, projection};
 use crate::{
-    chart::ChartGeometry,
+    chart::{ChartGeometry, StandardChart},
     pipeline::{OpInput, PlanEnv, PlanError, PlanErrorKind, Stage},
 };
 
@@ -319,7 +319,14 @@ pub(crate) fn derive_region(
                 if is_empty(region) {
                     return Err(empty(&name));
                 }
-                if check_material {
+                // A stock silhouette is the union of every triangle of the
+                // stock's boundary. Skip building it when a point well inside
+                // the region is already known to lie over stock.
+                if check_material
+                    && !env.stock.is_some_and(|stock| {
+                        stock_under_region(chart, stock, region, options.tolerance_mm)
+                    })
+                {
                     let material_name = if env.stock.is_some() {
                         "the incoming stock"
                     } else {
@@ -465,6 +472,84 @@ fn stock_triangles(stock: &dyn StockView) -> Result<Vec<[Point3; 3]>, String> {
             .map_err(|error| error.to_string())?;
     }
     Ok(triangles)
+}
+
+/// Whether some point well inside the region has stock on the chart normal
+/// through it, so that the region and the stock's silhouette share area.
+///
+/// This certifies an overlap and never rules one out: false means only that
+/// none of the few points tried was found over stock, and the caller then
+/// builds the silhouette. The stock is asked whether points along each normal
+/// are in material, which needs no boundary mesh. A point is tried only when
+/// it is further inside the region than the boundary approximation and the
+/// stock's sampling error together, so that material on its normal is area
+/// the two share.
+fn stock_under_region(
+    chart: &dyn ChartGeometry,
+    stock: &dyn StockView,
+    region: &Region2,
+    tolerance: f64,
+) -> bool {
+    if !matches!(chart.standard(), Some(StandardChart::Plane(_))) {
+        return false;
+    }
+    let Ok(Some(bounds)) = stock.conservative_bounds() else {
+        return false;
+    };
+    let area = region.bounds();
+    if area.is_empty() {
+        return false;
+    }
+    let margin = 16.0 * tolerance + stock.sampling_error();
+    // The middle of the region's box first, then the points around it.
+    const FRACTIONS: [f64; 3] = [0.5, 0.25, 0.75];
+    FRACTIONS
+        .into_iter()
+        .flat_map(|u| FRACTIONS.map(|v| area.min + area.extent() * Vec2::new(u, v)))
+        .filter(|&q| region.signed_clearance(q) > margin)
+        .any(|q| stock_on_normal(chart, stock, bounds, q))
+}
+
+/// Whether a point on the chart normal through the chart point is in stock.
+fn stock_on_normal(
+    chart: &dyn ChartGeometry,
+    stock: &dyn StockView,
+    bounds: Aabb3,
+    q: Point2,
+) -> bool {
+    let Ok(lifted) = chart.lift(q, 0.0) else {
+        return false;
+    };
+    let (origin, direction) = (lifted.point, lifted.normal.get());
+    // The part of the normal line inside the stock's box.
+    let (mut near, mut far) = (f64::NEG_INFINITY, f64::INFINITY);
+    for axis in 0..3 {
+        let (from, step) = (origin[axis], direction[axis]);
+        let (low, high) = (bounds.min[axis], bounds.max[axis]);
+        if step == 0.0 {
+            if from < low || from > high {
+                return false;
+            }
+        } else {
+            let (a, b) = ((low - from) / step, (high - from) / step);
+            near = near.max(a.min(b));
+            far = far.min(a.max(b));
+        }
+    }
+    if !(near.is_finite() && far.is_finite() && near < far) {
+        return false;
+    }
+    const SAMPLES: u32 = 32;
+    let points: Vec<_> = (0..SAMPLES)
+        .map(|i| {
+            let along = (f64::from(i) + 0.5) / f64::from(SAMPLES);
+            origin + direction * (near + (far - near) * along)
+        })
+        .collect();
+    stock
+        .occupied_batch(&points)
+        .into_iter()
+        .any(|occupancy| occupancy.is_ok_and(|occupancy| occupancy.inside))
 }
 
 struct Construction<'a> {
@@ -1228,6 +1313,55 @@ mod tests {
         assert!(matches!(
             derive(&chart, &stock_only, None, 0.0, false),
             Err(error) if error.kind == PlanErrorKind::RegionEmpty
+        ));
+    }
+
+    /// The quick answer to "is this region over stock" says yes only where a
+    /// point inside the region has stock on its normal, and otherwise leaves
+    /// the question to the silhouette.
+    #[test]
+    fn a_region_over_stock_is_certified_from_a_point_inside_it() {
+        let rectangle = |x: [f64; 2]| {
+            Region2::rectangle(Point2::new(x[0], -3.0), Point2::new(x[1], 3.0)).unwrap()
+        };
+        let tolerance = 0.001;
+        for tilt in [0.0, 0.4] {
+            let chart = plane(tilt);
+            // The blank reaches 6 mm along the chart's first coordinate.
+            let corners = [Point2::new(-6.0, -5.0), Point2::new(6.0, 5.0)];
+            let lifted = corners
+                .into_iter()
+                .flat_map(|q| [-1.0, 1.0].map(|depth| chart.lift(q, depth).unwrap().point));
+            let stock =
+                AnalyticStock::new(StockBlank::Box(Aabb3::from_points(lifted)), 0.1).unwrap();
+            let over = |x| stock_under_region(&chart, &stock, &rectangle(x), tolerance);
+            // Wholly over the blank, and with only its middle over it.
+            assert!(over([-4.0, 4.0]), "tilt {tilt}");
+            assert!(over([2.0, 8.0]), "tilt {tilt}");
+            if tilt == 0.0 {
+                // Beside the blank, where the silhouette also finds nothing.
+                assert!(!over([8.0, 12.0]));
+                // Over the blank only at its edge: none of the points tried
+                // is, so the silhouette decides, and it finds the overlap.
+                assert!(!over([5.25, 9.25]));
+            }
+        }
+        // A wrapped chart is always left to the silhouette.
+        let chart = CylinderChart::with_seam(Point3::ZERO, Unit3::X, 10.0, Unit3::Z).unwrap();
+        let stock = AnalyticStock::new(
+            StockBlank::Cylinder {
+                start: Point3::new(-5.0, 0.0, 0.0),
+                end: Point3::new(5.0, 0.0, 0.0),
+                radius: 11.0,
+            },
+            0.1,
+        )
+        .unwrap();
+        assert!(!stock_under_region(
+            &chart,
+            &stock,
+            &rectangle([-4.0, 4.0]),
+            tolerance
         ));
     }
 }
