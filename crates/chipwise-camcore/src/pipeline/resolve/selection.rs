@@ -1,7 +1,7 @@
 //! Sample predicates and chart-containment checks on resolved motion.
 
 use chipwise_contact::{PoseCurve, ToolPose};
-use chipwise_geom::{FaceId, Point2, Point3, tolerance::ToleranceStage};
+use chipwise_geom::{Aabb3, FaceId, Point2, Point3, tolerance::ToleranceStage};
 use chipwise_toolpath::{MoveTag, PoseSample};
 
 use crate::{
@@ -49,22 +49,14 @@ impl PassResolver<'_, '_, '_> {
         if let Target::Faces(faces) = &selection.target
             && !(tip_only && sample.contact.is_none())
             && !sample.contact.is_some_and(|contact| {
-                let face = if explicit {
-                    self.context
-                        .env
-                        .part_bvh
-                        .closest_point(
-                            contact.point,
-                            self.context.env.tolerance.share(ToleranceStage::Contact),
-                        )
-                        .map(|hit| hit.face)
+                if explicit {
+                    self.touches_face(contact.point, faces)
                 } else {
                     match sample.tag.source.as_slice() {
-                        [face] => Some(FaceId(*face)),
-                        _ => None,
+                        [face] => faces.contains(&FaceId(*face)),
+                        _ => false,
                     }
-                };
-                face.is_some_and(|face| faces.contains(&face))
+                }
             })
         {
             return Some(SplitReason::OffTarget);
@@ -107,6 +99,28 @@ impl PassResolver<'_, '_, '_> {
             }
         }
         None
+    }
+
+    /// Whether a contact lies on one of `faces`. A contact on an edge
+    /// touches every face that meets there, so a cutter flank finishing a
+    /// selected wall up to its rim stays on target.
+    fn touches_face(&self, point: Point3, faces: &[FaceId]) -> bool {
+        let env = self.context.env;
+        let reach = env.tolerance.share(ToleranceStage::Contact);
+        let bvh = env.part_bvh;
+        let Some(nearest) = bvh.closest_point(point, reach) else {
+            return false;
+        };
+        if faces.contains(&nearest.face) {
+            return true;
+        }
+        let mut near = Vec::new();
+        let bounds = Aabb3::from_points([point]).expanded(reach);
+        bvh.triangles_in_aabb(&bounds, &mut near).is_ok()
+            && near.into_iter().any(|triangle| {
+                bvh.closest_point_on_triangle(point, triangle)
+                    .is_some_and(|hit| hit.distance <= reach && faces.contains(&hit.face))
+            })
     }
 
     pub(super) fn check_only_samples(

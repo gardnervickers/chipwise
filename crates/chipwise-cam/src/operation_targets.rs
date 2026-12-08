@@ -881,9 +881,22 @@ fn selected_surface(template: &Value, faces: &[u64]) -> Result<Value, String> {
         &template["face_ranges"],
         &unique,
     )?;
-    let upward = triangles
-        .iter()
-        .filter(|[a, b, c]| (b[0] - a[0]) * (c[1] - a[1]) > (b[1] - a[1]) * (c[0] - a[0]));
+    // A deliberately selected wall is finished where the cutter can reach
+    // it: upright triangles count with those facing up; only undercuts,
+    // which face down, are out of reach from above.
+    let upward = triangles.iter().filter(|[a, b, c]| {
+        let (u, v) = (
+            [b[0] - a[0], b[1] - a[1], b[2] - a[2]],
+            [c[0] - a[0], c[1] - a[1], c[2] - a[2]],
+        );
+        let normal = [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ];
+        let length = normal.iter().map(|n| n * n).sum::<f64>().sqrt();
+        length > 0.0 && normal[2] >= -1e-6 * length
+    });
     let (low, high) = upward
         .flatten()
         .map(|point| point[2])
@@ -891,7 +904,7 @@ fn selected_surface(template: &Value, faces: &[u64]) -> Result<Value, String> {
             (low.min(z), high.max(z))
         });
     if low > high {
-        return Err("selected faces have no upward-facing 3D finishing area in this setup".into());
+        return Err("selected faces face only downward in this setup, out of reach from above".into());
     }
     let error = template["surface_error_mm"].as_f64().unwrap_or(0.);
     let mut geometry = template.clone();
