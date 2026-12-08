@@ -282,6 +282,76 @@ fn operation_edits_reuse_the_prefix_and_stop_when_path_bytes_match() {
     test.assert_calls(&[first, third, second]);
 }
 
+/// Plans like [`CountingPlanner`], except that an arc lead-in is refused
+/// the way the linker refuses one under wear compensation, and so is every
+/// lead-in of an operation marked `test_no_lead_fits`.
+struct WearLead(CountingPlanner);
+
+impl NextPlanner for WearLead {
+    fn plan(
+        &self,
+        input: NextPlanInput<'_>,
+        chain: &PlanChain<'_>,
+    ) -> Result<PlannedOperation, NextPlanError> {
+        use chipwise_camcore::pipeline::{PlanError, PlanErrorKind, Stage};
+        let op = input.operation;
+        if op.overrides.get("lead_in_type") == Some(&json!("arc"))
+            || op.overrides.get("test_no_lead_fits") == Some(&json!(true))
+        {
+            return Err(NextPlanError::Pipeline {
+                linear_lead_proven: false,
+                source: Box::new(PlanError::new(
+                    &OpId(op.id.clone()),
+                    Stage::Linking,
+                    None,
+                    PlanErrorKind::NoAdmissibleEntry,
+                    "Wear compensation needs a checked linear lead-in, at least as long as the maximum wear radius. Choose a line or an arc with a line.",
+                )),
+                stage: "Plan".into(),
+                message: String::new(),
+            });
+        }
+        self.0.plan(input, chain)
+    }
+}
+
+/// A wear refusal over an arc lead-in says a 2 mm line lead-in would plan
+/// only after planning the operation that way and committing its cut.
+#[test]
+fn a_wear_lead_refusal_reports_whether_a_line_lead_in_would_plan() {
+    let mut test = Coupon::new();
+    test.registry.register(
+        crate::engine::spec::targets::FACING,
+        WearLead(test.planner.clone()),
+    );
+    let [first, second, third] = test.ids.each_ref().map(String::as_str);
+    let mut job = test.job.clone();
+    for id in [first, second] {
+        operation(&mut job, id)
+            .overrides
+            .insert("lead_in_type".into(), json!("arc"));
+    }
+    operation(&mut job, second)
+        .overrides
+        .insert("test_no_lead_fits".into(), json!(true));
+    let planned = test.plan(&mut Planner::default(), &job);
+    let diagnostic = |id: &str| {
+        let outcome = planned
+            .operation_outcomes
+            .iter()
+            .find(|outcome| outcome["id"] == id)
+            .unwrap();
+        assert_eq!(outcome["status"], "refused", "{id}");
+        outcome["diagnostic"].clone()
+    };
+    assert_eq!(diagnostic(first)["code"], "wear_lead");
+    assert_eq!(diagnostic(first)["linearLeadProven"], true);
+    assert_eq!(diagnostic(second)["code"], "wear_lead");
+    assert!(diagnostic(second).get("linearLeadProven").is_none());
+    // The trial with a line lead-in is not the operation's result.
+    test.assert_paths(&planned, &[third]);
+}
+
 #[test]
 fn corrupt_and_evicted_entries_are_misses() {
     let test = Coupon::new();
@@ -342,7 +412,9 @@ fn oversize_stock_is_refused_at_the_authored_tolerance() {
         .as_str()
         .unwrap();
     assert!(
-        reason.contains("0.001 mm job tolerance") && reason.contains("budget"),
+        reason.contains("0.001 mm job tolerance")
+            && reason.contains("too large to model at this tolerance")
+            && reason.contains("It fits at a tolerance of 0.02 mm or coarser"),
         "{reason}"
     );
 }

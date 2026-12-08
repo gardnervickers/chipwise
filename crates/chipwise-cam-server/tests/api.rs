@@ -13,12 +13,13 @@ mod coolant;
 mod edits;
 #[path = "api/finish.rs"]
 mod finish;
-#[path = "api/heights.rs"]
-mod heights;
 #[path = "api/libraries.rs"]
 mod libraries;
 #[path = "api/post.rs"]
 mod post;
+#[allow(dead_code)] // tests/sample_parts.rs uses the rest.
+#[path = "support/posted.rs"]
+mod posted;
 #[path = "api/refusals.rs"]
 mod refusals;
 #[path = "api/samples.rs"]

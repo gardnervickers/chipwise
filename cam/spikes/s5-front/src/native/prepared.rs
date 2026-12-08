@@ -1,4 +1,5 @@
-//! Preserve the spike's certified connectors at the prepared native boundary.
+//! The prepared stream of moves the judge has accepted, and the stock the
+//! operation reports left.
 
 use chipwise_cam::engine::{AdaptiveGap, OperationFrame};
 use chipwise_camcore::{
@@ -8,17 +9,11 @@ use chipwise_camcore::{
 use chipwise_geom::{Point3, PointIn, Unit3};
 use chipwise_toolpath::{Feed, MoveKind as Kind, OpId, ToolId};
 
-use crate::{
-    certification::uses_entry_feed,
-    clearance::{ClearedColumns, PostedModel},
-    plan::{Certified, LevelGap, lifted_path, path_seconds},
-    section::{MoveKind, PathPoint},
-};
+use crate::section::{LevelGap, MoveKind, PathPoint, PostedModel};
 
 pub(super) struct Schedule {
     pub(super) stream: PreparedStream,
     pub(super) gaps: Vec<AdaptiveGap>,
-    tail: Option<(PathPoint, PreparedSource)>,
     /// Running chord id for motion offered to the judge.
     chord: u32,
     /// Feed for level travel in air, when it is not the cutting feed.
@@ -35,105 +30,9 @@ impl Schedule {
                 legs: Vec::new(),
             },
             gaps: Vec::new(),
-            tail: None,
             chord: 0,
             travel_feed: None,
         }
-    }
-
-    pub(super) fn tail(&self) -> Option<PathPoint> {
-        self.tail.map(|(point, _)| point)
-    }
-
-    pub(super) fn bridge(
-        &mut self,
-        level: usize,
-        pass: usize,
-        anchor: Option<PathPoint>,
-        frame: &OperationFrame,
-        stock: &ClearedColumns,
-        clearance: f64,
-        rapid_floor: f64,
-    ) -> Result<(), String> {
-        let (Some((from, _)), Some(to)) = (self.tail, anchor) else {
-            return Ok(());
-        };
-        if !stock.clear_posted_axial(from.xy(), from.z_chart_depth)
-            || !stock.clear_posted_axial(to.xy(), to.z_chart_depth)
-        {
-            return Err(format!(
-                "Prepared interlevel connector has no clear axial column at level {level}"
-            ));
-        }
-        let high = (stock.model.blank_max[2] + clearance)
-            .max(from.z_chart_depth)
-            .max(to.z_chart_depth);
-        let mut transfer = lifted_path(from, to, stock, high, rapid_floor, [to.xy()]);
-        if rapid_floor > high && from.xy() != to.xy() {
-            let full = lifted_path(from, to, stock, rapid_floor, rapid_floor, [to.xy()]);
-            if path_seconds(from, &full, stock) < path_seconds(from, &transfer, stock) {
-                transfer = full;
-            }
-        }
-        let mut previous = from;
-        for (j, point) in transfer.into_iter().enumerate() {
-            self.push(
-                previous,
-                point,
-                frame,
-                stock.model,
-                PreparedSource {
-                    level: id(level)?,
-                    pass: id(pass)?,
-                    chord: id(j)?,
-                },
-            );
-            previous = point;
-        }
-        Ok(())
-    }
-
-    pub(super) fn append(
-        &mut self,
-        level: usize,
-        first_pass: usize,
-        certified: &Certified,
-        frame: &OperationFrame,
-        model: PostedModel,
-        gaps: impl Iterator<Item = LevelGap>,
-    ) -> Result<(), String> {
-        let mut pass = first_pass;
-        let mut ends = certified.pass_ends.iter().copied().peekable();
-        for (j, pair) in certified.path.windows(2).enumerate() {
-            let chord = j + 1;
-            if ends.peek().is_some_and(|&end| end < chord) {
-                ends.next();
-                pass += 1;
-            }
-            self.push(
-                pair[0],
-                pair[1],
-                frame,
-                model,
-                PreparedSource {
-                    level: id(level)?,
-                    pass: id(pass)?,
-                    chord: id(chord + 3)?,
-                },
-            );
-        }
-        if let Some(&tail) = certified.path.last() {
-            self.tail = Some((
-                tail,
-                PreparedSource {
-                    level: id(level)?,
-                    pass: id(pass)?,
-                    chord: u32::MAX,
-                },
-            ));
-        }
-        self.add_gaps(frame, gaps);
-        Ok(())
     }
 
     /// Offers `path`, which continues from `from`, to the judge. Accepted
@@ -229,36 +128,6 @@ impl Schedule {
         }));
     }
 
-    pub(super) fn retract(
-        &mut self,
-        frame: &OperationFrame,
-        stock: &ClearedColumns,
-        clearance: f64,
-    ) -> Result<(), String> {
-        let Some((from, source)) = self.tail else {
-            return Ok(());
-        };
-        let top = stock.model.blank_max[2] + clearance;
-        if from.z_chart_depth >= top {
-            return Ok(());
-        }
-        if !stock.clear_posted_axial(from.xy(), from.z_chart_depth) {
-            return Err("Prepared terminal retract has no clear axial column".into());
-        }
-        self.push(
-            from,
-            PathPoint {
-                kind: MoveKind::Retract,
-                z_chart_depth: top,
-                ..from
-            },
-            frame,
-            stock.model,
-            source,
-        );
-        Ok(())
-    }
-
     fn push(
         &mut self,
         from: PathPoint,
@@ -310,10 +179,12 @@ impl Schedule {
     }
 }
 
+/// Whether the move from `a` to `b` descends into stock at the entry feed.
+fn uses_entry_feed(a: PathPoint, b: PathPoint) -> bool {
+    b.kind.is_entry()
+        || (b.kind == MoveKind::Link && a.xy() == b.xy() && b.z_chart_depth < a.z_chart_depth)
+}
+
 /// Shorter than this, two poses are one. The toolpath's own continuity
 /// limit is 1e-6 mm.
 const MIN_LEG_MM: f64 = 1e-5;
-
-fn id(value: usize) -> Result<u32, String> {
-    u32::try_from(value).map_err(|_| "Prepared motion source index overflow".into())
-}

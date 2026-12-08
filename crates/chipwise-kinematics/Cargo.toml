@@ -8,6 +8,7 @@ description = "Machine joint and tool pose transforms for Chipwise CAM"
 chipwise-contact = { path = "../chipwise-contact" }
 chipwise-cutter = { path = "../chipwise-cutter" }
 chipwise-feeds = { path = "../chipwise-feeds" }
+chipwise-finding = { path = "../chipwise-finding" }
 chipwise-tools = { path = "../chipwise-tools" }
 chipwise-geom = { path = "../chipwise-geom" }
 chipwise-toolpath = { path = "../chipwise-toolpath" }

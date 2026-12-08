@@ -42,6 +42,11 @@ impl Frame {
         self.direction(std::array::from_fn(|i| point[i] - self.origin[i]))
     }
 
+    /// A direction in this setup's work frame, in the model frame.
+    pub(crate) fn model_direction(self, direction: Vec3) -> Vec3 {
+        std::array::from_fn(|i| (0..3).map(|j| self.rows[j][i] * direction[j]).sum())
+    }
+
     pub(crate) fn model(self, point: Vec3) -> Vec3 {
         std::array::from_fn(|i| {
             self.origin[i] + (0..3).map(|j| self.rows[j][i] * point[j]).sum::<f64>()
@@ -543,6 +548,65 @@ mod tests {
                 .iter()
                 .all(|m| m["feed"] == 240.0 && m["move"] == "link")
         );
+    }
+
+    #[test]
+    fn entries_links_and_retracts_display_as_leads_and_keep_their_move_type() {
+        use chipwise_geom::{Point3, Unit3};
+        use chipwise_toolpath::{Move, OpId, ToolId};
+
+        let kinds = [
+            (MoveKind::Rapid, "rapid", "rapid"),
+            (MoveKind::Lead, "lead", "lead"),
+            (MoveKind::Plunge, "plunge", "plunge"),
+            (MoveKind::Ramp, "lead", "ramp"),
+            (MoveKind::Cut, "cut", "cut"),
+            (MoveKind::Link, "lead", "link"),
+            (MoveKind::Retract, "lead", "retract"),
+        ];
+        let moves = kinds
+            .iter()
+            .enumerate()
+            .map(|(index, &(kind, ..))| Move {
+                curve: Curve3::Line {
+                    from: Point3::new(index as f64, 0.0, 0.0),
+                    to: Point3::new(index as f64 + 1.0, 0.0, 0.0),
+                },
+                kind,
+                feed: Feed::PerMinute(100.0 + index as f64),
+                tag: Default::default(),
+            })
+            .collect();
+        let path = Toolpath {
+            op: OpId("shape".into()),
+            tool: ToolId("T1".into()),
+            spans: vec![Span::ConstantAxis {
+                axis: Unit3::Z,
+                moves,
+            }],
+            tolerance: Default::default(),
+        };
+        let mut encoded = Vec::new();
+        write_display_operation(
+            &mut encoded,
+            &path,
+            Frame {
+                origin: [0.0; 3],
+                rows: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            },
+        )
+        .unwrap();
+        let preview: Value = serde_json::from_slice(&encoded).unwrap();
+        let shown: Vec<_> = values(&preview["kinds"])
+            .iter()
+            .map(|kind| kind.as_str().unwrap())
+            .collect();
+        assert_eq!(shown, kinds.map(|(_, shown, _)| shown));
+        let played: Vec<_> = values(&preview["motions"])
+            .iter()
+            .map(|motion| motion["move"].as_str().unwrap())
+            .collect();
+        assert_eq!(played, kinds.map(|(.., played)| played));
     }
 
     #[test]

@@ -5,6 +5,7 @@
 pub(crate) use chipwise_cam::verification::stock_review;
 use chipwise_cam::verification::{fixture_leftover_message, leftover_count};
 use chipwise_cam::{Bounds, NO_TOOLPATHS, Part, Planned};
+use chipwise_finding::{Class, Finding, Severity, code};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -111,12 +112,25 @@ pub(crate) fn simulation_evidence(
             }
             Err(error) => {
                 incoming = None;
-                problems.push(match &error {
-                    SimulationError::Unavailable(message) => json!({
-                        "kind":"limit", "severity":"error", "t":0.,
-                        "message":format!("Simulation unavailable: {message}"),
-                    }),
-                });
+                let unavailable = |reason: String| {
+                    crate::simulation::issue(&Finding {
+                        setup: Some(setup.setup.clone()),
+                        t: Some(0.),
+                        detail: Some(reason),
+                        ..Finding::new(code::UNAVAILABLE, Class::Inconclusive, Severity::Error)
+                    })
+                };
+                match &error {
+                    SimulationError::Unavailable(message) => {
+                        problems.push(unavailable(message.clone()));
+                    }
+                    // Each toolpath says why it cannot run; one more row
+                    // says the setup has no simulation.
+                    SimulationError::NothingToReplay { issues } => {
+                        problems.extend(issues.iter().cloned());
+                        problems.push(unavailable(error.to_string()));
+                    }
+                }
                 json!({"setup":setup.setup, "problems":problems})
             }
         };
@@ -366,6 +380,7 @@ pub(crate) fn format_verification(
                 "volumeMm3",
                 "code",
                 "class",
+                "machinePart",
                 "predecessor",
                 "source",
                 "fixture",
@@ -412,6 +427,9 @@ pub(crate) fn format_verification(
                 }
                 problem["bounds"] = json!(bounds);
             }
+            if let Some(reason) = issue["reason"].as_str() {
+                problem["reason"] = json!(labels.text(reason));
+            }
             if let Some(fingerprint) = region_fingerprint(setup_id, issue) {
                 problem["regionFingerprint"] = json!(fingerprint);
             }
@@ -439,11 +457,7 @@ pub(crate) fn format_verification(
             "setup":outcome["setup"], "op":outcome["id"], "text":labels.text(text), "t":null, "line":null,
             "accepted":false,
         });
-        // Switching off a flip's required cleanup cut only trades this
-        // problem for a blocked flip, so it is not offered as a fix.
-        if !required_flip_cut(planned, &outcome["id"]) {
-            problem["fix"] = json!({"label":"Defer this operation","patch":{"op":outcome["id"],"enabled":false}});
-        }
+        problem["fix"] = json!({"label":"Defer this operation","patch":{"op":outcome["id"],"enabled":false}});
         problems.push(problem);
     }
     for finding in values(&planned.readiness["blockers"])
@@ -485,14 +499,6 @@ fn region_fingerprint(setup: &str, issue: &Value) -> Option<String> {
     let native = issue["regionFingerprint"].as_str()?;
     let evidence = json!(["cells-v1", setup, native, blocks_post]);
     Some(format!("{:x}", Sha256::digest(evidence.to_string())))
-}
-
-/// Whether the plan made this operation as a cut an automatic flip needs.
-fn required_flip_cut(planned: &Planned, op: &Value) -> bool {
-    values(&planned.plan["setups"])
-        .iter()
-        .flat_map(|setup| values(&setup["operations"]))
-        .any(|target| target["id"] == *op && target["required_flip_cut"] == true)
 }
 
 fn values(value: &Value) -> &[Value] {

@@ -228,6 +228,10 @@ pub struct Finding {
     /// The part of the tool assembly involved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_part: Option<ToolPart>,
+    /// The named machine body involved, when the machine and not the tool
+    /// assembly makes the contact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_part: Option<String>,
     /// What it met.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<Body>,
@@ -259,6 +263,7 @@ impl Finding {
             resolution: None,
             volume_mm3: None,
             tool_part: None,
+            machine_part: None,
             body: None,
             fingerprint: None,
             detail: None,

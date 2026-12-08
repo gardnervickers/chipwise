@@ -1,7 +1,7 @@
 //! Planar and periodically connected material charts.
 use crate::{
-    Bitmap, Grid2, MAX_CELLS, Model, PlaneFrame, Result, StockBlank, StockError, StockView, bits,
-    positive,
+    Bitmap, Grid2, MAX_CELLS, PlaneFrame, Result, StockBlank, StockError, StockModel, StockView,
+    bits, positive,
     views::{frame_key, geometry, lift, rect_key},
 };
 use chipwise_geom::{
@@ -121,7 +121,7 @@ pub struct PeriodicLoop {
 }
 
 pub(crate) fn plane(
-    model: &impl Model,
+    model: &impl StockModel,
     frame: &PlaneFrame,
     clip: Option<Aabb2>,
     pitch: f64,
@@ -133,7 +133,7 @@ pub(crate) fn plane(
     let mut key = frame_key(frame);
     key.push(pitch.to_bits());
     key.extend(clip.into_iter().flat_map(rect_key));
-    model.cache().planes.get(key, || {
+    crate::cached(model.cache().map(|cache| &cache.planes), key, || {
         let inverse = frame.inverse();
         let projected =
             corners(model.bounds()).map(|p| inverse.apply_point(PointIn::new(p)).into_inner());
@@ -179,7 +179,7 @@ pub(crate) fn plane(
 }
 
 pub(crate) fn plane_bitmap(
-    model: &impl Model,
+    model: &impl StockModel,
     frame: &PlaneFrame,
     domain: Aabb2,
     pitch: f64,
@@ -198,13 +198,13 @@ pub(crate) fn plane_bitmap(
         .chain(frame_key(frame))
         .chain(grid.key())
         .collect();
-    model.cache().bitmaps.get(key, || {
+    crate::cached(model.cache().map(|cache| &cache.bitmaps), key, || {
         Ok(bitmap(grid, false, |p| model.contains(lift(frame, p))))
     })
 }
 
 pub(crate) fn above(
-    model: &impl Model,
+    model: &impl StockModel,
     frame: &PlaneFrame,
     clip: Option<Aabb2>,
     pitch: f64,
@@ -216,7 +216,7 @@ pub(crate) fn above(
     let mut key = frame_key(frame);
     key.extend([pitch.to_bits(), 0]);
     key.extend(clip.into_iter().flat_map(rect_key));
-    model.cache().planes.get(key, || {
+    crate::cached(model.cache().map(|cache| &cache.planes), key, || {
         let inverse = frame.inverse();
         let points =
             corners(model.bounds()).map(|p| inverse.apply_point(PointIn::new(p)).into_inner());
@@ -326,7 +326,7 @@ fn box_projection(bounds: Aabb3, frame: &PlaneFrame, domain: Aabb2) -> Vec<Point
 }
 
 pub(crate) fn cylinder(
-    model: &impl Model,
+    model: &impl StockModel,
     chart: &CylinderChart,
     clip: Option<[f64; 2]>,
     pitch: f64,
@@ -340,7 +340,7 @@ pub(crate) fn cylinder(
         .chain(bits([pitch]))
         .chain(clip.into_iter().flatten().map(f64::to_bits))
         .collect();
-    model.cache().cylinders.get(key, || {
+    crate::cached(model.cache().map(|cache| &cache.cylinders), key, || {
         let mut axial = corners(model.bounds()).map(|p| (p - chart.origin).dot(chart.axis.get()));
         axial.sort_unstable_by(f64::total_cmp);
         let mut limits = [axial[0], axial[7]];
@@ -417,7 +417,7 @@ pub(crate) fn cylinder(
 }
 
 pub(crate) fn cylinder_bitmap(
-    model: &impl Model,
+    model: &impl StockModel,
     chart: &CylinderChart,
     axial: [f64; 2],
     pitch: f64,
@@ -428,7 +428,7 @@ pub(crate) fn cylinder_bitmap(
         .chain(chart.key())
         .chain(grid.key())
         .collect();
-    model.cache().bitmaps.get(key, || {
+    crate::cached(model.cache().map(|cache| &cache.bitmaps), key, || {
         Ok(bitmap(grid, true, |p| model.contains(chart.lift_point(p))))
     })
 }

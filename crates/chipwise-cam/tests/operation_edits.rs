@@ -3,10 +3,7 @@ use chipwise_cam::{
 };
 use serde_json::json;
 
-#[path = "support/wavefront.rs"]
-mod wavefront;
-
-const MANIFOLD: &[u8] = include_bytes!("../../../cam/samples/manifold.step");
+const CUBE: &[u8] = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
 const BRACKET: &[u8] = include_bytes!("../../../cam/samples/bracket.step");
 
 #[test]
@@ -71,9 +68,55 @@ fn generated_rest_keeps_its_order_and_accepts_picked_targets() {
     assert_eq!(target["target_faces"], json!([28]));
 }
 
+/// Planning resolves heights for its planners but returns only the pins
+/// it was given: a host saving the planned job never pins a computed level
+/// (#118).
 #[test]
-fn edited_chamfer_edges_and_cutting_parameters_survive_replanning() {
-    let part = analyse_step(MANIFOLD).unwrap();
+fn planning_returns_only_the_pins_it_was_given() {
+    let part = analyse_step(BRACKET).unwrap();
+    let mut planner = Planner::default();
+    let suggested = planner.plan_preview(&part, Job::default()).unwrap().job;
+    assert!(
+        suggested
+            .operations
+            .iter()
+            .all(|op| op.overrides.is_empty()),
+        "{:?}",
+        suggested
+            .operations
+            .iter()
+            .map(|op| (&op.id, &op.overrides))
+            .find(|(_, overrides)| !overrides.is_empty())
+    );
+    let mut job = suggested;
+    let facing = job
+        .operations
+        .iter_mut()
+        .find(|op| op.kind == targets::FACING)
+        .unwrap();
+    let pin = json!({"clearance": {"from": "stockTop", "offset": 10}});
+    facing.overrides.insert("heights".into(), pin.clone());
+    let id = facing.id.clone();
+    let planned = planner.plan_preview(&part, job).unwrap().job;
+    let facing = planned.operations.iter().find(|op| op.id == id).unwrap();
+    // The resolved clearance reached the planner and its readout...
+    assert!(
+        facing.readouts["heights"].is_object(),
+        "{:?}",
+        facing.readouts
+    );
+    // ...but the only pin is the one given.
+    assert_eq!(
+        serde_json::to_value(&facing.overrides).unwrap(),
+        json!({"heights": pin})
+    );
+}
+
+/// Picked chamfer edges and edited cutting values are kept through
+/// replanning and through a save and reopen of the job.
+#[test]
+fn cube_chamfer_edge_and_cutting_edits_survive_replanning() {
+    let part = analyse_step(CUBE).unwrap();
     let mut planner = Planner::default();
     let job: Job = serde_json::from_value(json!({
         "prefs":{"autoChamfer":true},
@@ -86,7 +129,7 @@ fn edited_chamfer_edges_and_cutting_parameters_survive_replanning() {
     let deburr = geometries
         .iter()
         .find(|op| op["kind"] == "edge_chamfer" && op["target_key"] == "job-deburr")
-        .expect("manifold offers edge deburring");
+        .expect("the cube offers edge deburring");
     let id = deburr["id"].as_str().unwrap();
     let edges: Vec<String> = deburr["regions"]
         .as_array()
@@ -107,7 +150,7 @@ fn edited_chamfer_edges_and_cutting_parameters_survive_replanning() {
         ..Default::default()
     });
     let selected = planner
-        .plan_preview_with_registry(&part, job, wavefront::registry())
+        .plan_preview_with_registry(&part, job, NextRegistry::production())
         .unwrap();
     let outcome = selected
         .operation_outcomes
@@ -135,11 +178,11 @@ fn edited_chamfer_edges_and_cutting_parameters_survive_replanning() {
             ..Default::default()
         });
     let edited = planner
-        .plan_preview_with_registry(&part, job, wavefront::registry())
+        .plan_preview_with_registry(&part, job, NextRegistry::production())
         .unwrap();
     let reopened_job = serde_json::from_value(serde_json::to_value(&edited.job).unwrap()).unwrap();
     let reopened = planner
-        .plan_preview_with_registry(&part, reopened_job, wavefront::registry())
+        .plan_preview_with_registry(&part, reopened_job, NextRegistry::production())
         .unwrap();
     for planned in [&edited, &reopened] {
         let op = planned

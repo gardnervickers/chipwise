@@ -146,7 +146,7 @@ function setupStart(setup, index, checked, problems, generated) {
   if (!checked) return 'Awaiting verification';
   // Verification emits this note whenever replay could not transfer the preceding stock.
   if (problems.some(({code}) => code === 'replay.stock_from_blank')) return box;
-  if (problems.some(({text}) => text?.startsWith('Simulation unavailable:'))) return 'Simulation unavailable';
+  if (problems.some(({code}) => code === 'replay.unavailable')) return 'Simulation unavailable';
   return `Result of Setup ${index}`;
 }
 

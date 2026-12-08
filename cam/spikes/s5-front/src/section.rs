@@ -6,30 +6,6 @@ use serde::{Deserialize, Serialize};
 
 pub type Point = [f64; 2];
 pub type Polylines = Vec<Vec<Point>>;
-pub type Path = Vec<PathPoint>;
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PassFamily {
-    OffsetRing,
-    WallOffset,
-    CornerPeel,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct PassTag {
-    /// Chord indices are destination point indices in the emitted path.
-    pub first_chord: usize,
-    pub last_chord: usize,
-    pub family: PassFamily,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct LeadTag {
-    /// A lead may contain loaded Cut and swept-clear Lead or Link chords.
-    pub first_chord: usize,
-    pub last_chord: usize,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 pub enum MoveKind {
@@ -44,10 +20,6 @@ pub enum MoveKind {
 }
 
 impl MoveKind {
-    pub fn is_cut_pass(self) -> bool {
-        matches!(self, Self::Cut | Self::WallContour)
-    }
-
     pub fn is_entry(self) -> bool {
         matches!(self, Self::Plunge | Self::Ramp)
     }
@@ -129,22 +101,41 @@ impl Level {
     }
 }
 
-pub fn bounds(loops: &[Vec<Point>]) -> Option<(Point, Point)> {
-    let mut points = loops.iter().flatten().copied();
-    let first = points.next()?;
-    Some(points.fold((first, first), |(low, high), point| {
-        (
-            [low[0].min(point[0]), low[1].min(point[1])],
-            [high[0].max(point[0]), high[1].max(point[1])],
-        )
-    }))
+/// Feeds and blank extent of the operation being planned, in its chart.
+#[derive(Clone, Copy)]
+pub struct PostedModel {
+    pub cut_feed_mm_min: f64,
+    pub entry_feed_mm_min: f64,
+    pub flute_length_mm: f64,
+    pub blank_min: [f64; 3],
+    pub blank_max: [f64; 3],
 }
 
-pub fn segments(loops: &[Vec<Point>]) -> impl Iterator<Item = (Point, Point)> + Clone + '_ {
-    loops.iter().flat_map(|line| {
-        line.iter()
-            .copied()
-            .zip(line.iter().copied().cycle().skip(1))
-            .filter(|(a, b)| a != b)
-    })
+/// Height kept above a plane that travel crosses, mm.
+pub(crate) const LINK_MARGIN: f64 = 0.05;
+
+/// A helical descent into a closed pocket, made before pass `before_pass`.
+pub(crate) struct HelixEntry {
+    pub(crate) before_pass: usize,
+    /// One counterclockwise turn, closed by repeating the first point.
+    pub(crate) orbit: Vec<Point>,
+}
+
+/// Stock a level leaves, with the reason.
+pub(crate) struct LevelGap {
+    pub(crate) reason: chipwise_cam::engine::AdaptiveGapReason,
+    pub(crate) area_mm2: f64,
+    /// Rings in the level chart, with holes wound in the opposite direction.
+    pub(crate) rings: Vec<Vec<[f64; 2]>>,
+    pub(crate) depth: f64,
+}
+
+/// One level as the planner proposes it. The judge decides every move.
+pub struct LevelPlan {
+    /// The ordered cutting passes, as chart points.
+    pub(crate) passes: Vec<Vec<Point>>,
+    pub(crate) entries: Vec<HelixEntry>,
+    /// For each pass, the floor route the planner proposes to its start.
+    pub(crate) proposed: Vec<Option<Vec<Point>>>,
+    pub(crate) gaps: Vec<LevelGap>,
 }

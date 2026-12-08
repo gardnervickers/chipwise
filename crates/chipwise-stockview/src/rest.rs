@@ -1,5 +1,5 @@
 //! Voxel-centre connected components of stock beyond the target surface.
-use crate::{MAX_CELLS, Model, Result, StockError, nonnegative};
+use crate::{MAX_CELLS, Result, StockError, StockModel, nonnegative};
 use chipwise_dexel::part::{PartMesh, PartSurfaceIndex, SurfaceSeed};
 use chipwise_geom::{Aabb3, FaceId, Point3, TriMesh, Vec3};
 use rayon::prelude::*;
@@ -24,7 +24,7 @@ struct Cell {
 }
 
 pub(crate) fn regions(
-    model: &impl Model,
+    model: &impl StockModel,
     part: &TriMesh,
     tolerance: f64,
 ) -> Result<Vec<RestRegion>> {
@@ -39,7 +39,7 @@ pub(crate) fn regions(
 }
 
 pub(crate) fn regions_in(
-    model: &impl Model,
+    model: &impl StockModel,
     part: &TriMesh,
     tolerance: f64,
     bounds: Aabb3,
@@ -54,7 +54,7 @@ pub(crate) fn regions_in(
     )
 }
 
-fn regions_with<const OPTIMIZED: bool, M: Model>(
+fn regions_with<const OPTIMIZED: bool, M: StockModel>(
     model: &M,
     part: &TriMesh,
     tolerance: f64,
@@ -281,7 +281,7 @@ fn classify_run(
     start: usize,
     point: &impl Fn(usize) -> Point3,
     crossings: &[f64],
-    model: &impl Model,
+    model: &impl StockModel,
     part: &PartMesh,
     nearest: &PartSurfaceIndex<'_>,
     seed: &mut SurfaceSeed,

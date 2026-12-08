@@ -2806,3 +2806,54 @@ mod drill_point_tests {
         assert_eq!(cx.drill_point_z(&json!({"faces": [2]}), &frame, rim), None);
     }
 }
+
+#[cfg(test)]
+mod finish_surface_tests {
+    use super::*;
+
+    /// A sculpted face gets one finish, split into a shallow and a steep
+    /// band only when it has surface on both sides of 45 degrees.
+    #[test]
+    fn a_surface_is_split_only_when_it_is_both_steep_and_shallow() {
+        let stock = Bounds {
+            min: [0., 0., 0.],
+            max: [10., 10., 10.],
+        };
+        // Zeroed on the stock top: model Z10 is Z0.
+        let frame = Frame::new("top", stock, stock, stock, Origin::default());
+        // A facet that drops `fall` over 1 mm leans atan(fall) from level:
+        // 0.5 is about 27 degrees, 2 about 63.
+        let facet = |fall: f64, z: f64| [[2., 2., z], [3., 2., z - fall], [2., 3., z]];
+        let level = facet(0., 8.);
+        let shallow = facet(0.5, 8.);
+        let steep = facet(2., 8.);
+        let part = (stock.min, stock.max);
+        let surface = |kind: &str, family: &str, triangles: &[Tri]| {
+            let analysis = json!({
+                "faces": [{"id": 0, "kind": kind}],
+                "features": [{"family": family, "faces": [0]}],
+            });
+            let mesh = json!({"faces": [[0, triangles.len()]]});
+            finish_surface(&analysis, &mesh, triangles, &frame, part)
+        };
+        assert_eq!(
+            surface("sphere", "fillets", &[level, shallow]),
+            Some((-2.5, false, vec![0]))
+        );
+        assert_eq!(
+            surface("sphere", "fillets", &[level, shallow, steep]),
+            Some((-4., true, vec![0]))
+        );
+        assert_eq!(
+            surface("freeform", "fillets", &[steep]),
+            Some((-4., false, vec![0]))
+        );
+        // A flat face is the flat finish's, and a hole's faces are the
+        // hole's: neither is a surface to finish.
+        assert_eq!(surface("plane", "fillets", &[level]), None);
+        assert_eq!(
+            surface("sphere", HOLE_FEATURE_FAMILY, &[level, shallow, steep]),
+            None
+        );
+    }
+}

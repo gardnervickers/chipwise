@@ -8,7 +8,7 @@ use std::{
 
 use chipwise_contact::{
     ClearanceChecker, DistanceSource, LinearMove, PolylineMove, PoseCurve, SweepOptions,
-    SweepStatus, ToolPose, swept_clearance,
+    SweepStatus, ToolPose, swept_clearance_status,
 };
 use chipwise_cutter::{BoundingCylinder, CutterShape, SegmentRole};
 use chipwise_geom::{Aabb3, Curve3, Point3, Unit3, Vec3, tolerance::ToleranceStage};
@@ -948,7 +948,7 @@ impl<'a> Checks<'a, '_, '_> {
             &stock.solid
         };
         self.count.fetch_add(1, Ordering::Relaxed);
-        let result = swept_clearance(
+        let result = swept_clearance_status(
             scene,
             self.env.assembly,
             path,
@@ -1470,40 +1470,70 @@ impl<'a> Checks<'a, '_, '_> {
         if !length.is_finite() || length <= CURVE_EPS {
             return Ok(far);
         }
-        if suffix_clear(near)? {
-            return Ok(near);
-        }
-
         // Search near the cut first. A prepared surface can be close to the
         // tip even when the stock's global support is far along the tool axis.
-        let mut blocked = 0.0;
-        let mut clear = length;
-        let mut breakpoint = far;
-        let mut distance = margin.max(AXIAL_CLEARANCE_RESOLUTION_MM);
-        while distance < length {
-            let trial = pose(distance);
-            if suffix_clear(trial)? {
-                clear = distance;
-                breakpoint = trial;
-                break;
+        // None means no suffix short of `far` was certified.
+        let search = |suffix_clear: &dyn Fn(ToolPose) -> Result<bool, PlanError>| {
+            if suffix_clear(near)? {
+                return Ok(Some(near));
             }
-            blocked = distance;
-            distance *= 2.0;
-        }
-        while clear - blocked > AXIAL_CLEARANCE_RESOLUTION_MM {
-            let distance = blocked.midpoint(clear);
-            if distance == blocked || distance == clear {
-                break;
-            }
-            let trial = pose(distance);
-            if suffix_clear(trial)? {
-                clear = distance;
-                breakpoint = trial;
-            } else {
+            let mut blocked = 0.0;
+            let mut clear = length;
+            let mut breakpoint = None;
+            let mut distance = margin.max(AXIAL_CLEARANCE_RESOLUTION_MM);
+            while distance < length {
+                let trial = pose(distance);
+                if suffix_clear(trial)? {
+                    clear = distance;
+                    breakpoint = Some(trial);
+                    break;
+                }
                 blocked = distance;
+                distance *= 2.0;
+            }
+            while clear - blocked > AXIAL_CLEARANCE_RESOLUTION_MM {
+                let distance = blocked.midpoint(clear);
+                if distance == blocked || distance == clear {
+                    break;
+                }
+                let trial = pose(distance);
+                if suffix_clear(trial)? {
+                    clear = distance;
+                    breakpoint = Some(trial);
+                } else {
+                    blocked = distance;
+                }
+            }
+            Ok::<_, PlanError>(breakpoint)
+        };
+        // A dexel certificate is sound but can be unresolved where the
+        // boundary mesh would still certify, for example next to a just-cut
+        // plane. Treating unresolved as blocked can only raise the
+        // breakpoint, so search the dexel model first and fall back to the
+        // mesh only when it certifies no suffix at all.
+        if let Some(local) = &self.local_stock {
+            let dexel_clear = |pose: ToolPose| {
+                Ok(
+                    match Motion::line(pose.tip, far.tip, near.axis, MoveKind::Rapid) {
+                        Some(motion) if motion.curve.validate(CURVE_EPS).is_ok() => {
+                            self.stock_enclosure_clear(motion, false, margin)
+                                || swept_stock_clear(
+                                    local.view,
+                                    &motion.path(),
+                                    self.env.assembly,
+                                    false,
+                                    margin,
+                                )
+                        }
+                        _ => false,
+                    },
+                )
+            };
+            if let Some(breakpoint) = search(&dexel_clear)? {
+                return Ok(breakpoint);
             }
         }
-        Ok(breakpoint)
+        Ok(search(&suffix_clear)?.unwrap_or(far))
     }
 
     /// Breakpoint for two-stage axial moves. With rapids allowed inside the

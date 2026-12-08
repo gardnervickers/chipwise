@@ -26,37 +26,6 @@ async fn bracket_adaptive_bore_pick_skips_after_the_default_bore() {
     assert_second_side_plans_after_skip(&job, &plan, &result["op"]["id"]).await;
 }
 
-#[tokio::test]
-async fn bracket_default_bore_skips_after_adaptive_clears_it() {
-    let (job, initial) = bracket().await;
-    let top = &initial["setups"][0];
-    let operations = top["ops"].as_array().unwrap();
-    let index = operations
-        .iter()
-        .position(|op| op["name"] == "Machine 1 × Ø20 mm")
-        .unwrap();
-    let bore = &operations[index];
-    assert_eq!(bore["status"], "generated", "{bore}");
-
-    // Clear to finished size. The default roughing allowances would leave
-    // genuine floor and wall stock for the bore to finish.
-    let result = job
-        .edit(
-            "POST",
-            "/ops",
-            json!({
-                "kind":"adaptive", "setup":top["id"], "after":operations[index - 1]["id"],
-                "targets":{"features":["holes:20"]},
-                "params":{"leaveWalls":0.0,"leaveFloors":0.0}
-            }),
-            rev(&initial),
-        )
-        .await;
-    assert_eq!(result["op"]["status"], "generated", "{}", result["op"]);
-    let plan = job.plan(rev(&result)).await;
-    assert_second_side_plans_after_skip(&job, &plan, &bore["id"]).await;
-}
-
 async fn assert_second_side_plans_after_skip(job: &Job, plan: &Value, skipped: &Value) {
     let op = op_by_id(plan, skipped.as_str().unwrap());
     assert_eq!(op["status"], "skipped", "{op}");

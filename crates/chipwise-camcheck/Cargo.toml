@@ -17,6 +17,7 @@ chipwise-sim = { path = "../chipwise-sim" }
 chipwise-stockview = { path = "../chipwise-stockview" }
 chipwise-contact = { path = "../chipwise-contact" }
 chipwise-tools = { path = "../chipwise-tools" }
+chipwise-verify = { path = "../chipwise-verify" }
 serde.workspace = true
 serde_json.workspace = true
 rayon.workspace = true

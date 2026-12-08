@@ -285,6 +285,69 @@ mod tests {
         assert!(info["detail"].as_str().unwrap().contains("shallower entry"));
     }
 
+    /// A finishing entry refusal points at the depth limit. Nothing it
+    /// offers changes the job by itself.
+    #[test]
+    fn finishing_entry_refusal_keeps_the_witness_and_offers_no_patch() {
+        let at = json!({"frame":"setup","xyz":[12.5,-3.25,-8.0]});
+        for (detail, title) in [
+            ("", "No clear approach to the cut"),
+            (
+                "Incoming stock stands 4.00 mm above the entry.",
+                "Stock is in the way at the entry",
+            ),
+        ] {
+            let outcome = json!({"status":"refused","diagnostic":{
+                "code":"entry_blocked","stage":"Linking","at":at,"detail":detail}});
+            let info = refusal(&outcome, "waterline", &DiagnosticLabels::new(None, None));
+            assert_eq!(info["code"], "entry_blocked");
+            assert_eq!(info["stage"], "Linking");
+            assert_eq!(info["title"], title);
+            assert_eq!(info["at"], at);
+            assert_eq!(
+                info["actions"],
+                json!([{"label":"Change depth limit…","field":"floorZ"}])
+            );
+        }
+    }
+
+    /// The one-press fix is offered only when the planner proved that a
+    /// 2 mm line lead-in plans. Otherwise the lead that fails is named.
+    #[test]
+    fn wear_lead_refusal_offers_the_line_lead_in_only_when_it_was_proven() {
+        let lead_in = "Wear compensation needs a checked linear lead-in, at least as long as the maximum wear radius. Choose a line or an arc with a line.";
+        let lead_out = "Wear compensation needs a checked linear lead-out longer than twice the maximum wear radius. Choose a line or an arc with a line.";
+        let info = |detail: &str, proven: bool| {
+            let mut outcome = json!({"status":"refused","diagnostic":{
+                "code":"wear_lead","stage":"Linking","detail":detail}});
+            if proven {
+                outcome["diagnostic"]["linearLeadProven"] = json!(true);
+            }
+            refusal(&outcome, "x", &DiagnosticLabels::new(None, None))
+        };
+        let proven = info(lead_in, true);
+        assert_eq!(proven["code"], "wear_lead");
+        assert_eq!(proven["title"], "Wear needs a straight lead-in");
+        assert_eq!(
+            proven["actions"],
+            json!([
+                {"label":"Use line, 2 mm","patch":{"params":{"leadInType":"line","leadInSize":2.0}}},
+                {"label":"Change compensation…","field":"compensation"},
+            ])
+        );
+        for (detail, title, field) in [
+            (lead_in, "Wear needs a straight lead-in", "leadInType"),
+            (lead_out, "Wear needs a straight lead-out", "leadOutType"),
+        ] {
+            let unproven = info(detail, false);
+            assert_eq!(unproven["title"], title);
+            let actions = unproven["actions"].as_array().unwrap();
+            assert_eq!(actions[0]["field"], field);
+            assert_eq!(actions[1]["field"], "compensation");
+            assert!(actions.iter().all(|action| action.get("patch").is_none()));
+        }
+    }
+
     #[test]
     fn adaptive_clearance_refusal_offers_cutter_and_floor_actions() {
         let at = json!({"frame":"setup","xyz":[48.19,19.82,-13.02]});
@@ -296,5 +359,38 @@ mod tests {
         assert_eq!(info["at"], at);
         assert_eq!(info["actions"][0]["field"], "toolId");
         assert_eq!(info["actions"][1]["field"], "targets");
+    }
+
+    // A drill that would break through into the vise is refused with the
+    // gap that clears it and the tip height that stops short of it.
+    #[test]
+    fn breakthrough_refusal_offers_parallels_or_a_depth_limit() {
+        let labels = DiagnosticLabels::new(None, None);
+        let raise = json!({"diagnostic":{
+            "code":"breakthrough_fixture", "stage":"Clearance",
+            "raiseMm":2.7038, "depthLimitZ":-26.5,
+        }});
+        let info = refusal(&raise, "x", &labels);
+        assert_eq!(info["code"], "breakthrough_fixture");
+        assert_eq!(info["title"], "Fixture blocks drill breakthrough");
+        assert_eq!(
+            info["actions"],
+            json!([
+                {"label":"Raise on parallels by 2.71 mm…", "field":"underStockClearance"},
+                {"label":"Limit drill tip to Z -26.50 mm", "patch":{"params":{"depthZ":-26.5}}},
+            ])
+        );
+        assert!(
+            info["detail"]
+                .as_str()
+                .unwrap()
+                .ends_with("Limiting depth can leave the hole incomplete.")
+        );
+
+        // An authored fixture in the way cannot be cleared by raising the stock.
+        let fixture = json!({"diagnostic":{"code":"breakthrough_fixture","depthLimitZ":-26.5}});
+        let info = refusal(&fixture, "x", &labels);
+        assert_eq!(info["actions"][0]["field"], "fixtures");
+        assert_eq!(info["actions"][1]["patch"]["params"]["depthZ"], -26.5);
     }
 }

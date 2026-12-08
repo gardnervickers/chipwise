@@ -327,7 +327,7 @@
         {
           "name": "barrel/gouge",
           "metric": "absolute_error",
-          "value": 0.043963,
+          "value": 0.049585,
           "limit": 0.013,
           "pass": false,
           "location": {

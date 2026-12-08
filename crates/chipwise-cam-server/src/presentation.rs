@@ -659,23 +659,7 @@ pub(crate) fn snapshot(
                 .iter()
                 .filter(|outcome| outcome["status"] == "refused")
             {
-                let same_op = |issue: &Value| issue["target"]["op"] == outcome["id"];
-                if let Some(first) = blockers.iter().position(same_op) {
-                    let mut messages = vec![
-                        blockers[first]["text"]
-                            .as_str()
-                            .unwrap_or_default()
-                            .to_owned(),
-                    ];
-                    for issue in blockers.extract_if(first + 1.., |issue| same_op(issue)) {
-                        if let Some(text) = issue["text"].as_str()
-                            && !messages.iter().any(|m| m == text)
-                        {
-                            messages.push(text.to_owned());
-                        }
-                    }
-                    blockers[first]["text"] = json!(messages.join(" "));
-                }
+                one_blocker_for(&mut blockers, &outcome["id"]);
             }
             for reason in plan
                 .export
@@ -2195,6 +2179,29 @@ fn switched_off_reason(reason: &str, name: &str) -> String {
     text.to_owned()
 }
 
+/// A refused operation is counted once: its later blockers are removed and
+/// what they say that the first does not is added to the first.
+fn one_blocker_for(blockers: &mut Vec<Value>, op: &Value) {
+    let same_op = |issue: &Value| issue["target"]["op"] == *op;
+    let Some(first) = blockers.iter().position(same_op) else {
+        return;
+    };
+    let mut messages = vec![
+        blockers[first]["text"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+    ];
+    for issue in blockers.extract_if(first + 1.., |issue| same_op(issue)) {
+        if let Some(text) = issue["text"].as_str()
+            && !messages.iter().any(|m| m == text)
+        {
+            messages.push(text.to_owned());
+        }
+    }
+    blockers[first]["text"] = json!(messages.join(" "));
+}
+
 fn issue(kind: &str, text: &str, target: Value) -> Value {
     json!({"kind":kind, "text":text, "target":target})
 }
@@ -2374,6 +2381,193 @@ mod tests {
         assert_eq!(view["targetsAuthored"], true);
         assert_eq!(view["targets"], json!({"faces":["face-99"]}));
         assert!(view.get("planFaces").is_none());
+    }
+
+    /// A suggestion the plan could not make is reported as switched off
+    /// until the user disables it themselves.
+    #[test]
+    fn an_operation_the_user_disables_is_not_reported_as_switched_off() {
+        let mut draft = Draft::new("part.step", "");
+        draft.engine.operations.push(Operation {
+            id: "floor".into(),
+            kind: spec::targets::FLAT_FINISH.into(),
+            setup: "top".into(),
+            enabled: false,
+            ..Default::default()
+        });
+        let view = |draft: &Draft| {
+            operation_view(
+                draft,
+                &Value::Null,
+                &draft.engine.operations[0],
+                &Value::Null,
+                &json!({}),
+                &json!({"status":"refused","reason":"Finish floor (Pattern) — No pass reaches material."}),
+                1,
+                0.,
+                false,
+                &DiagnosticLabels::new(Some(draft), None),
+                &mut Vec::new(),
+            )
+        };
+        let suggested = view(&draft);
+        assert_eq!(suggested["enabled"], false);
+        assert!(
+            suggested["switchedOff"]
+                .as_str()
+                .is_some_and(|reason| reason.ends_with("No pass reaches material.")),
+            "{suggested}"
+        );
+        let part = Part {
+            chamfer_surface: None,
+            sha256: String::new(),
+            bbox: chipwise_cam::Bounds {
+                min: [0.; 3],
+                max: [1.; 3],
+            },
+            analysis: json!({}),
+            mesh: json!({}),
+        };
+        draft
+            .edit(
+                "edit",
+                Some("floor"),
+                &json!({"enabled": false}),
+                None,
+                &part,
+            )
+            .unwrap();
+        let disabled = view(&draft);
+        assert_eq!(disabled["enabled"], false);
+        assert!(disabled.get("switchedOff").is_none(), "{disabled}");
+    }
+
+    /// A finishing toolpath refused at its entry keeps the faces it was
+    /// aimed at, shows no planned faces, and blocks the job once.
+    #[test]
+    fn a_refused_finish_keeps_its_targets_and_blocks_once() {
+        let draft = Draft::new("part.step", "");
+        let op = Operation {
+            id: "steep".into(),
+            kind: spec::targets::PARALLEL_FINISH.into(),
+            enabled: true,
+            ..Default::default()
+        };
+        let at = json!({"frame":"setup","xyz":[12.5,-3.25,-8.0]});
+        let reason = "Finish steep walls: The cutter cannot reach a finishing pass with a clear approach or withdrawal. Check near setup X12.50, Y-3.25, Z-8.00 mm.";
+        let mut blockers = Vec::new();
+        let view = operation_view(
+            &draft,
+            &Value::Null,
+            &op,
+            &Value::Null,
+            &json!({"target_faces":[26, 27], "slope_from_deg":45.0, "slope_to_deg":90.0}),
+            &json!({"status":"refused","reason":reason,"diagnostic":{
+                "code":"entry_blocked","stage":"Linking","detail":"","at":at}}),
+            1,
+            0.,
+            false,
+            &DiagnosticLabels::new(Some(&draft), None),
+            &mut blockers,
+        );
+        assert_eq!(view["status"], "refused");
+        assert_eq!(view["targetsAuthored"], false);
+        assert_eq!(view["targets"]["faces"], json!(["face-26", "face-27"]));
+        assert_eq!(view["planFaces"], json!([]));
+        // The steep band the plan gave it shows as automatic limits.
+        for (limit, degrees) in [("slopeMin", 45.), ("slopeMax", 90.)] {
+            assert_eq!(view["params"][limit]["value"], degrees, "{limit}");
+            assert_eq!(view["params"][limit]["source"], "auto", "{limit}");
+        }
+        assert_eq!(view["refusal"]["code"], "entry_blocked");
+        assert_eq!(view["refusal"]["stage"], "Linking");
+        assert_eq!(view["refusal"]["at"], at);
+        assert!(
+            view["reason"]
+                .as_str()
+                .unwrap()
+                .contains("setup X12.50, Y-3.25, Z-8.00"),
+            "{view}"
+        );
+        assert_eq!(blockers.len(), 1, "{blockers:?}");
+        assert_eq!(blockers[0]["kind"], "operation");
+        assert_eq!(blockers[0]["target"], json!({"op":"steep"}));
+
+        // The plan's own findings about the same toolpath join that blocker.
+        blockers.push(issue(
+            "collision",
+            "Tool hits the vise.",
+            json!({"op":"other"}),
+        ));
+        let said = blockers[0]["text"].as_str().unwrap().to_owned();
+        blockers.push(issue("operation", &said, json!({"op":"steep"})));
+        blockers.push(issue(
+            "operation",
+            "Rough an entry first.",
+            json!({"op":"steep","field":"floorZ"}),
+        ));
+        one_blocker_for(&mut blockers, &json!("steep"));
+        one_blocker_for(&mut blockers, &json!("no-such-op"));
+        assert_eq!(blockers.len(), 2, "{blockers:?}");
+        assert_eq!(blockers[0]["text"], format!("{said} Rough an entry first."));
+        assert_eq!(blockers[1]["target"], json!({"op":"other"}));
+    }
+
+    /// Parallel finishing owns its pass angle: an edited angle on a picked
+    /// face is kept, reaches the planner, and blocks nothing.
+    #[test]
+    fn an_edited_pass_angle_on_a_picked_face_is_kept_and_planned() {
+        let mut draft = Draft::new("part.step", "");
+        draft.engine.operations.push(Operation {
+            id: "picked".into(),
+            kind: spec::targets::PARALLEL_FINISH.into(),
+            setup: "top".into(),
+            enabled: false,
+            ..Default::default()
+        });
+        let part = Part {
+            chamfer_surface: None,
+            sha256: String::new(),
+            bbox: chipwise_cam::Bounds {
+                min: [0.; 3],
+                max: [1.; 3],
+            },
+            analysis: json!({}),
+            mesh: json!({}),
+        };
+        draft
+            .edit(
+                "edit",
+                Some("picked"),
+                &json!({"enabled":true,"targets":{"faces":["face-26"]},"params":{"passAngle":45}}),
+                None,
+                &part,
+            )
+            .unwrap();
+        let native = draft.prepare(&part).unwrap();
+        assert!(native.operations[0].enabled);
+        assert_eq!(native.operations[0].overrides["pass_angle_deg"], 45);
+        let mut blockers = Vec::new();
+        let view = operation_view(
+            &draft,
+            &Value::Null,
+            &draft.engine.operations[0],
+            &Value::Null,
+            &json!({"target_faces":[26], "selected_floor_z":-3.0, "pass_angle_deg":45.0}),
+            &json!({"status":"generated"}),
+            1,
+            0.,
+            false,
+            &DiagnosticLabels::new(Some(&draft), None),
+            &mut blockers,
+        );
+        assert_eq!(view["status"], "generated", "{view}");
+        assert_eq!(view["params"]["passAngle"]["value"], 45, "{view}");
+        assert_eq!(view["params"]["passAngle"]["source"], "override");
+        assert_eq!(view["params"]["passAngle"]["valid"], true);
+        assert_eq!(view["targetsAuthored"], true);
+        assert_eq!(view["planFaces"], json!(["face-26"]));
+        assert_eq!(blockers, Vec::<Value>::new());
     }
 
     #[test]

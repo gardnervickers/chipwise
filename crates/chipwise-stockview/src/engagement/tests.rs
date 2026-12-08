@@ -74,6 +74,10 @@ fn chronological_fixture(count: usize, tilted: bool) -> (PlanningStock, Vec<Moti
         .enumerate()
         .map(|(item, pose)| Motion {
             pose,
+            ends: [pose.from, pose.to].map(|end| Pose {
+                tip: chipwise_geom::Point3::from_array(end.tip),
+                axis: Unit3::new(chipwise_geom::Vec3::from_array(end.axis)).unwrap(),
+            }),
             kind: MoveKind::Cut,
             span: 0,
             item,

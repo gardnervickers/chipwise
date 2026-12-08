@@ -248,7 +248,10 @@ pub(crate) fn stock_diagnostic(reason: &str) -> Value {
         || reason.contains(" cells per axis budget")
         || reason.contains(" byte dexel archive budget")
         || reason.contains("exceeds the planning budget of ") && reason.contains(" dexel rays");
-    if size_limit {
+    if let Some(at) = reason.find(super::stock::STOCK_TOO_LARGE) {
+        // Carries the tolerance at which the stock would fit.
+        json!({"code":"stock_too_large", "stage":"Stock", "detail":&reason[at..]})
+    } else if size_limit {
         json!({"code":"stock_too_large", "stage":"Stock", "detail":"The stock is too large to check at this tolerance."})
     } else {
         json!({"code":"unspecified", "stage":"Stock", "detail":""})
@@ -296,6 +299,61 @@ mod tests {
             travel["detail"],
             "The X axis would leave its travel at this point."
         );
+    }
+
+    /// A blocked entry and a wear lead are told apart by what the linker
+    /// reported, and both keep where it happened in setup coordinates.
+    #[test]
+    fn entry_and_wear_lead_refusals_are_classified_with_their_setup_location() {
+        use chipwise_camcore::pipeline::{PlanError, Stage};
+        use chipwise_geom::Point3;
+        use chipwise_toolpath::OpId;
+
+        // The setup origin is at model [10, 20, 30], turned a quarter about X.
+        let setup = json!({"origin_model":[10.,20.,30.],"rotation":[[1,0,0],[0,0,1],[0,-1,0]]});
+        let failure = |kind, message: &str, proven| NextPlanError::Pipeline {
+            linear_lead_proven: proven,
+            source: Box::new(PlanError::new(
+                &OpId("op".into()),
+                Stage::Linking,
+                Some(Point3::new(11., 24., 32.)),
+                kind,
+                message,
+            )),
+            stage: "Plan".into(),
+            message: String::new(),
+        };
+        let at = json!({"frame":"setup","xyz":[1.,2.,-4.]});
+        let entry = failure(
+            PlanErrorKind::NoAdmissibleEntry,
+            "No entry clears the stock. Incoming stock stands 4.00 mm above the entry.",
+            false,
+        )
+        .diagnostic(&setup);
+        assert_eq!(entry["code"], "entry_blocked");
+        assert_eq!(entry["stage"], "Linking");
+        assert_eq!(
+            entry["detail"],
+            "Incoming stock stands 4.00 mm above the entry."
+        );
+        assert_eq!(entry["at"], at);
+        let bare = failure(PlanErrorKind::NoAdmissibleEntry, "No entry.", false).diagnostic(&setup);
+        assert_eq!(bare["code"], "entry_blocked");
+        assert_eq!(bare["detail"], "");
+
+        let lead = "Wear compensation needs a checked linear lead-in, at least as long as the maximum wear radius. Choose a line or an arc with a line.";
+        for kind in [
+            PlanErrorKind::NoAdmissibleEntry,
+            PlanErrorKind::CollisionUnresolved,
+        ] {
+            let wear = failure(kind, lead, false).diagnostic(&setup);
+            assert_eq!(wear["code"], "wear_lead");
+            assert_eq!(wear["detail"], lead);
+            assert_eq!(wear["at"], at);
+            assert!(wear.get("linearLeadProven").is_none());
+        }
+        let proven = failure(PlanErrorKind::NoAdmissibleEntry, lead, true).diagnostic(&setup);
+        assert_eq!(proven["linearLeadProven"], true);
     }
 
     #[test]

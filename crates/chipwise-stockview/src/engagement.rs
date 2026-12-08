@@ -1,7 +1,7 @@
 //! Leading-surface contact, with signed angular intervals by axial band.
 use crate::{
-    AnalyticStock, Model, Pose, Profile, Result, StockBlank, StockError, analytic::linear_angles,
-    commit::Motion, positive, views::profile_key,
+    AnalyticStock, Pose, Profile, Result, StockBlank, StockError, StockModel,
+    analytic::linear_angles, commit::Motion, positive, views::profile_key,
 };
 use chipwise_cutter::{BandSurface, SegmentRole};
 use chipwise_dexel::stock::planning::PlanningStock;
@@ -168,7 +168,7 @@ pub(crate) struct Prepared {
 
 impl Prepared {
     pub(crate) fn cached(
-        model: &impl Model,
+        model: &impl StockModel,
         cutter: &Profile,
         density: EngagementDensity,
     ) -> Result<Arc<Self>> {
@@ -180,19 +180,24 @@ impl Prepared {
         .chain(profile_key(cutter))
         .collect();
         density.validate()?;
-        model.cache().engagement.get(key, || {
+        crate::cached(model.cache().map(|cache| &cache.engagement), key, || {
             Self::new(cutter, density, model.analytic().is_some())
         })
     }
 
-    pub(crate) fn at(&self, model: &impl Model, pose: Pose, heading: Unit3) -> Result<Engagement> {
+    pub(crate) fn at(
+        &self,
+        model: &impl StockModel,
+        pose: Pose,
+        heading: Unit3,
+    ) -> Result<Engagement> {
         self.at_with::<false, true>(model, pose, heading, None)
             .map(Evaluated::into_full)
     }
 
     pub(crate) fn summary_at(
         &self,
-        model: &impl Model,
+        model: &impl StockModel,
         pose: Pose,
         heading: Unit3,
     ) -> Result<EngagementSummary> {
@@ -202,7 +207,7 @@ impl Prepared {
 
     pub(crate) fn engaged_flanks_above(
         &self,
-        model: &impl Model,
+        model: &impl StockModel,
         pose: Pose,
         heading: Unit3,
         height: f64,
@@ -213,7 +218,7 @@ impl Prepared {
 
     fn at_with<const BATCH: bool, const BANDS: bool>(
         &self,
-        model: &impl Model,
+        model: &impl StockModel,
         pose: Pose,
         heading: Unit3,
         flank_height: Option<f64>,
@@ -237,7 +242,7 @@ impl Prepared {
     }
 
     pub(crate) fn batch<T: Send>(
-        model: &impl Model,
+        model: &impl StockModel,
         cutter: &Profile,
         queries: &[(Pose, Unit3)],
         density: EngagementDensity,
