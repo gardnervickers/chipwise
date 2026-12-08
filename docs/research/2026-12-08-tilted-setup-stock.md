@@ -153,7 +153,68 @@ a second, oriented copy of the blank in the plan would be one more private
 description of stock, which #75 and #142 removed. This is a judgment, and
 step 5 is where it gets tested.
 
-## 5. Not verified
+## 5. Answers for Wavefront on a tilted axis (#202)
+
+The adaptive owner asked two things before starting #202.
+
+**Can an operation's stock be modelled in the setup's frame, so the tool
+axis is a ray direction and floors read exactly? Or should tilted reads be
+conservative by `sampling_error()`?**
+
+Neither a second model nor permanent conservatism is needed. Three options:
+
+- *A second dexel grid in the setup's frame.* Floors along the tool axis
+  would read exactly. But the job stock serves every setup and the replay,
+  so cuts would have to reach both grids, and going between them resamples
+  the stock along oblique lines, which loses up to the sampling error each
+  way and cannot be both a container (for clearance) and exact (for rest).
+  It is a second description of the stock, which #75 removed. Rejected.
+- *Conservative reads today.* `section_above_in` already takes a tilted
+  frame. Off the model's ray directions it samples the reconstructed stock
+  along oblique lines, and its contract says so: read `sampling_error()`
+  above the depth. Correct now, with no kernel work. The cost is the one
+  named in the question: stock thinner than the sampling error above a
+  level is not seen, so a level is taken as finished when up to that much
+  is left, or re-cut if the planner reads at the level itself. For
+  roughing, whose allowances are several times the sampling error, this is
+  an operational cost only.
+- *An exact read on the native rays, behind the same call.* Every native
+  ray's ends are exact crossings of that ray with the swept tool, in any
+  orientation. A floor cut to a tilted plane therefore leaves no uncut ray
+  interval above the plane, and a skin left above it leaves one on every
+  ray that pierces it. Reading "what stands above this plane" from the rays
+  themselves, as the kernel already does for a plane square to a ray
+  family, would be exact for a tilted plane too, at a resolution in the
+  plane of about one ray pitch. This is a kernel addition in my layer. It
+  is not built and not verified: I believe it from how `cartesian_height`
+  treats the axial rays.
+
+Recommendation: plan #202 against `section_above_in` with the tilted frame
+and the documented `sampling_error()` lift. If the re-cut or the unseen
+skin then shows in a measurement, I make the read exact inside the stock
+layer and the caller drops the lift. No API changes either way.
+
+**Is `swept_stock_probe` sound for a tilted assembly?**
+
+Yes, and it is weaker there. Its exact path runs only when the tool axis is
+within 1e-9 of a part axis (`part_axis` in `clearance/probe_sweep.rs`). Any
+other fixed or changing axis goes to `swept_stock_clear`, which bounds the
+swept bands with model-aligned boxes and asks the stock to prove each one
+empty. It answers `Clear` only as a proof and `Unknown` otherwise; it never
+answers `Material` for a tilted axis. So a tilted link is never passed
+through stock. What is lost is availability: beside a wall or over a floor
+the tool just cut, the boxes cannot be proved empty, so the answer is
+`Unknown` where a square setup gets `Clear`, and the link lifts. I read the
+entry points and the dispatch for this, not the subdivision proof in
+`sweep.rs`, which predates this work and already serves changing axes.
+
+The same kernel generalisation would lift that: a flat cutter sweep along
+any fixed axis tested against the native rays (the test in
+`cutter_contact.rs` returns unresolved off the part axes today). It comes
+after the oriented empty-box test of step 2, which is its simpler,
+conservative form.
+
+## 6. Not verified
 
 - C3 is read from code, not shown by a test.
 - That facing's 14% is typical. One coupon, one angle, one rough measure
