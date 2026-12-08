@@ -470,11 +470,11 @@ impl<'a> Recipe<'a> {
     }
 
     /// Where the stock as it stands now holds material for `level`. Before
-    /// any cut at its depth this is the planar section there. After one, the
-    /// stock's surface lies in the plane itself and its sampling still reads
-    /// a skin there, so the footprint of what stands above a plane one
-    /// sampling error higher is taken instead, inside the level's own
-    /// stock outline.
+    /// any cut at its depth this is the section the level was scheduled
+    /// with, read again. After one, the stock's surface lies in the plane
+    /// itself, so the footprint of what stands strictly above the plane is
+    /// taken, inside the level's own stock outline; that read is exact
+    /// along the tool axis.
     pub(super) fn standing(
         &self,
         ctx: &PatternCtx<'_>,
@@ -503,7 +503,7 @@ impl<'a> Recipe<'a> {
             max: Point2::new(high[0], high[1]),
         }
         .expanded(pitch);
-        let depth = level.depth + stock.sampling_error();
+        let depth = level.depth;
         let lift = |at| ctx.chart.lift(at, depth).map_err(|err| err.to_string());
         let centre = lift(Point2::ZERO)?;
         let x = Unit3::new(lift(Point2::X)?.point - centre.point).ok_or("Invalid chart X axis")?;

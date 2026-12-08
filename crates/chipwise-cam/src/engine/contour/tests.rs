@@ -163,7 +163,7 @@ fn bottom_setup_profiles_along_its_mounted_axis() {
     let job = Job {
         setups: vec![Setup {
             id: "bottom".into(),
-            side: "bottom".into(),
+            axes: crate::SetupAxes::facing("bottom").unwrap(),
             ..Setup::default()
         }],
         ..Job::default()
@@ -201,7 +201,7 @@ fn indexed_contour_refuses_wear_before_planning_motion() {
     let job = serde_json::from_value(json!({
         "machine":"xyza-table",
         "workholding":"none",
-        "setups":[{"id":"top","side":"top"}],
+        "setups":[{"id":"top"}],
         "operations":[{
             "id":"5398e9d8-8381-4ff9-9f6e-8cbf390cfa96",
             "setup":"top",
@@ -970,7 +970,7 @@ fn save_workbench_job(directory: &Path, name: &str, part: &Part, plan: &Planned)
                 "material":job.material,"machine":{"profileId":job.machine},
                 "post":job.postprocessor,"coolant":job.coolant,"wcs":setup["work_offset"],
                 "origin":{"custom":setup["origin_model"]},
-                "stock":{"mode":"explicit","min":stock.min,"max":stock.max},
+                "stock":{"kind":"bounds","min":stock.min,"max":stock.max},
                 "workholding":job.effective_workholding(job.setups.first()),
                 "prefs":job.prefs,"tools":job.tools,
                 "simulation":{"tolerance":job.finish_tolerance_mm},

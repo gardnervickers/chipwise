@@ -130,10 +130,10 @@ fn mold_partial_chart_containment_cuts_only_where_the_cutter_finds_surface() {
     // The 6 mm cutter can touch the part edge even with its center just
     // outside the stock. Its edge cannot reach from the rest of the sweep.
     let min_supported_y = part.bbox.min[1] - origin.y - 3.0 - planned.job.finish_tolerance_mm;
-    let crate::Stock::Offsets { min: margin, .. } = &planned.job.stock else {
+    let crate::Stock::Relative { y_min, .. } = planned.job.stock else {
         panic!("the default Mold blank is the part plus offsets");
     };
-    let blank_front = part.bbox.min[1] - margin[1];
+    let blank_front = part.bbox.min[1] - y_min;
     let mut cuts = 0;
     for span in &path.spans {
         if let Span::ConstantAxis { moves, .. } = span {
@@ -180,8 +180,8 @@ fn side_edge_loop_plans_in_the_indexed_operation_chart() {
     assert_eq!(edges.len(), 4);
     let job: Job = serde_json::from_value(json!({
         "machine":"xyza-table","workholding":"none",
-        "stock":{"kind":"offset","sides":0,"top":0},
-        "setups":[{"id":"top","side":"top","fixture":"none"}],
+        "stock":{"kind":"relative","xMin":0,"xMax":0,"yMin":0,"yMax":0,"zMin":0,"zMax":0},
+        "setups":[{"id":"top","fixture":"none"}],
     }))
     .unwrap();
     let mut planner = Planner::default();
@@ -331,10 +331,7 @@ fn production_registry_plans_swarf_for_a_selected_step_wall() {
                 machine: "generic-tcp-trunnion".into(),
                 workholding: Some(crate::Workholding::None),
                 setups: vec![Setup::default()],
-                stock: Stock::Offsets {
-                    min: [0.0; 3],
-                    max: [0.0; 3],
-                },
+                stock: Stock::grown([0.0; 3], [0.0; 3]),
                 ..Job::default()
             },
             &NextRegistry::default(),
@@ -414,10 +411,7 @@ fn swarf_finish_plans_with_its_limits_and_refuses_a_boundary() {
                     machine: "generic-tcp-trunnion".into(),
                     workholding: Some(crate::Workholding::None),
                     setups: vec![Setup::default()],
-                    stock: Stock::Offsets {
-                        min: [0.0; 3],
-                        max: [0.0; 3],
-                    },
+                    stock: Stock::grown([0.0; 3], [0.0; 3]),
                     ..Job::default()
                 },
                 &NextRegistry::default(),

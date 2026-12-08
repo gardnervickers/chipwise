@@ -446,10 +446,7 @@ pub(super) fn mold_draft_well_chain(part: &crate::Part) -> (Job, [String; 4]) {
         custom: Some([0.0, 0.0, part.bbox.max[2]]),
         ..Default::default()
     });
-    job.stock = crate::Stock::Offsets {
-        min: [0.0; 3],
-        max: [0.0, 0.0, 0.5],
-    };
+    job.stock = crate::Stock::grown([0.0; 3], [0.0, 0.0, 0.5]);
     // The built-in 3 mm ball has a 4 mm shank starting 10 mm from the tip.
     // Use a long-reach cutter whose shank stays above this 12 mm well.
     job.tool_library.tools.push(json!({

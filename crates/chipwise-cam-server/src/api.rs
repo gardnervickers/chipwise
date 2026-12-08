@@ -99,6 +99,15 @@ pub(super) fn router_for(app: Arc<App>) -> Router {
             post(auto_index::suggest),
         )
         .route("/api/jobs/{id}/setups", post(setup))
+        .route(
+            "/api/jobs/{id}/setups/{setup}",
+            patch(edit_setup).delete(delete_setup),
+        )
+        .route("/api/jobs/{id}/setups/{setup}/preview", post(setup_preview))
+        .route(
+            "/api/jobs/{id}/setups/{setup}/auto-toolpaths",
+            post(auto_toolpaths),
+        )
         .route("/api/jobs/{id}/verify", get(verification).post(verify))
         .route("/api/jobs/{id}/verify/stock", get(deviation))
         .route("/api/jobs/{id}/sim", get(simulation))
@@ -1107,6 +1116,30 @@ targeted_edit!(split_indexes, "split_indexes", "Split into fixed indexes");
 targeted_edit!(delete_op, "delete", "Delete operation");
 targeted_edit!(change_method, "method", "Change operation method");
 targeted_edit!(accept, "accept", "Accept verification note");
+targeted_edit!(edit_setup, "setupEdit", "Edit setup");
+targeted_edit!(delete_setup, "setupDelete", "Delete setup");
+targeted_edit!(auto_toolpaths, "autoToolpaths", "Add suggested toolpaths");
+
+/// A setup as an edit would leave it, for live dragging and hovering. Reads
+/// the job and applies nothing.
+async fn setup_preview(
+    State(app): State<Arc<App>>,
+    Path((id, setup)): Path<(String, String)>,
+    JsonInput(body): JsonInput<Value>,
+) -> Result<Json<Value>, ApiError> {
+    let job = app.find(&id)?;
+    let state = job.lock()?;
+    let part = state
+        .part
+        .clone()
+        .ok_or_else(|| ApiError::invalid("No analyzed STEP"))?;
+    let mut preview = state
+        .draft
+        .setup_preview(&setup, &body, &part)
+        .map_err(ApiError::invalid)?;
+    preview["rev"] = json!(state.rev);
+    Ok(Json(preview))
+}
 
 #[derive(Clone)]
 struct ErrorJob(String);
@@ -1814,8 +1847,8 @@ fn two_sided_examples_open_with_the_top_and_its_second_side() {
         .engine
         .setups
         .iter()
-        .map(|setup| (setup.side.as_str(), setup.secondary_roughing))
+        .map(|setup| (setup.axes.face(), setup.secondary_roughing))
         .collect();
-    assert_eq!(setups, [("top", false), ("bottom", true)]);
+    assert_eq!(setups, [(Some("top"), false), (Some("bottom"), true)]);
     assert_eq!(TWO_SIDED_SAMPLES, ["bracket", "mold"]);
 }

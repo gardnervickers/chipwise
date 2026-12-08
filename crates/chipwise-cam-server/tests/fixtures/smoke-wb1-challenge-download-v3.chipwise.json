@@ -86,22 +86,12 @@
       "comments": true
     },
     "stock": {
-      "kind": "offsets",
-      "min": [
-        2.0,
-        2.0,
-        1.0
-      ],
-      "max": [
-        2.0,
-        2.0,
-        1.0
-      ]
+      "kind": "relative", "xMin": 2.0, "xMax": 2.0, "yMin": 2.0, "yMax": 2.0, "zMin": 1.0, "zMax": 1.0
     },
     "setups": [
       {
         "id": "top",
-        "side": "top",
+        "axes": {"z":{"direction":[0,0,1]},"x":{"direction":[1,0,0]}},
         "work_offset": "G54",
         "origin": {
           "reference": "stock",
@@ -114,7 +104,7 @@
       },
       {
         "id": "bottom",
-        "side": "bottom",
+        "axes": {"z":{"direction":[0,0,-1]},"x":{"direction":[1,0,0]}},
         "fixture": "vise",
         "work_offset": "G55",
         "origin": {

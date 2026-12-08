@@ -370,7 +370,7 @@ fn settings_patch_projects_e3_job_fields() {
     ));
     assert!(matches!(
         prepared.stock,
-        Stock::Explicit {
+        Stock::Bounds {
             min: [-65., -45., -1.],
             max: [65., 45., 28.]
         }

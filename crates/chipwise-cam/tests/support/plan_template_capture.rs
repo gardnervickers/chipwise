@@ -129,7 +129,7 @@ fn plan_template_capture_matches_the_golden() {
                 Setup::default(),
                 Setup {
                     id: "bottom".into(),
-                    side: "bottom".into(),
+                    axes: crate::SetupAxes::facing("bottom").unwrap(),
                     fixture: Some(SetupFixture::Vise),
                     secondary_roughing: true,
                     ..Setup::default()
