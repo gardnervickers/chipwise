@@ -9,8 +9,9 @@ use std::{collections::BTreeSet, sync::Arc};
 use chipwise_geom::{Aabb3, Point3, Unit3, Vec3};
 use chipwise_stockview::{
     AnalyticStock, CommitOptions, DexelStock, StockBlank, StockError, StockSnapshot, StockView,
-    ToolTable, Toolpath,
+    ToolTable, Toolpath, lowered,
 };
+use chipwise_toolpath::{MoveKind, Span};
 use support::*;
 
 const PITCH: f64 = 0.14;
@@ -133,6 +134,44 @@ fn a_snapshot_is_a_stock_view_for_whoever_plans_on_it() {
     assert!(!view.occupied(p(10.0, 10.0, 9.0)).unwrap().inside);
     assert!(view.occupied(p(10.0, 10.0, 5.0)).unwrap().inside);
     assert!(DexelStock::behind(stock.as_ref()).is_some());
+}
+
+/// An outside model lowers a toolpath with [lowered] and places its own
+/// collisions with [chipwise_stockview::Lowered::contacts]. The built-in
+/// model's collisions, placed that way, are the contacts it reports itself.
+#[test]
+fn contacts_placed_on_a_lowered_path_are_the_built_in_models_own() {
+    let stock = blank();
+    let tools = table(&[("flat", flat(3.0, 8.0))]);
+    // A slot cut into the block from outside, then a rapid on through it.
+    let crash = path(
+        "crash",
+        "flat",
+        vec![Span::ConstantAxis {
+            axis: Unit3::Z,
+            moves: vec![
+                movement(p(-5.0, 10.0, 8.0), p(5.0, 10.0, 8.0), MoveKind::Cut, 600.0),
+                movement(
+                    p(5.0, 10.0, 8.0),
+                    p(15.0, 10.0, 8.0),
+                    MoveKind::Rapid,
+                    5000.0,
+                ),
+            ],
+        }],
+    );
+    let (next, contacts) = stock
+        .commit_with_contacts(&crash, &tools, CommitOptions::default())
+        .unwrap();
+    assert_eq!(contacts.len(), 1, "{contacts:?}");
+    assert_eq!((contacts[0].span, contacts[0].item), (0, 1));
+    assert_eq!(contacts[0].kind, MoveKind::Rapid);
+
+    let record = next.last_commit().unwrap();
+    let reach = tools.get(&id("flat")).unwrap().reach();
+    let lowered = lowered(&crash, CommitOptions::default(), 0.0, None, reach).unwrap();
+    let placed = lowered.contacts(&record.collisions);
+    assert_eq!(format!("{placed:?}"), format!("{contacts:?}"));
 }
 
 #[test]

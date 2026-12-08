@@ -408,6 +408,14 @@ material's extents and centre of volume for setting up the next setup, and
 a commit that returns the contacts it found.
 
 The fingerprints, extents and centre are optional. A model that returns
-`None` still plans: its snapshots are not reused from a cache, and a later
+`None` still plans: what was planned on its snapshots is planned again where
+it would have been reused from a cache, and a later
 setup is held on the blank. `DexelStock` supplies all of them. An
 `Arc<dyn StockSnapshot>` is an `Arc<dyn StockView>` for whoever plans on it.
+
+A `StockBuilder` makes a job's first snapshot from its blank, and is where
+an application's model is chosen. The application caches plans on what the
+builder returns, so the builder must build the same snapshot for the same
+blank and tolerance, and its `identity` must differ from that of any builder
+that would build another. A model's `commit_with_contacts` can lower the
+toolpath with `lowered` and place its collisions with `Lowered::contacts`.

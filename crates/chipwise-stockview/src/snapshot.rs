@@ -3,24 +3,29 @@
 //! bound them by, the stock's extents for setting up the next setup, and a
 //! commit that reports contacts.
 //!
-//! The optional answers degrade a feature, never a result. A model without
-//! a fingerprint is not reused from a cache; one without extents leaves a
-//! later setup held on the blank. See
+//! The optional answers degrade a feature, never a result. An operation
+//! that read a snapshot without a fingerprint is planned again where it
+//! would have been reused from a cache; a model without extents leaves a
+//! later setup held on the blank.
+//!
+//! [StockBuilder] is where an application chooses its model: it makes a
+//! job's first snapshot from the blank. See
 //! `docs/research/2026-12-09-app-holds-a-stock-view.md`.
 
 use std::{any::Any, sync::Arc};
 
+use chipwise_finding::Finding;
 use chipwise_geom::{Aabb3, Point3};
 use chipwise_toolpath::Toolpath;
 
-use crate::{CommitOptions, DexelStock, Result, StockContact, StockView, ToolTable};
+use crate::{CommitOptions, DexelStock, Result, StockBlank, StockContact, StockView, ToolTable};
 
 /// One immutable snapshot of a job's stock, as the application keeps it.
 pub trait StockSnapshot: StockView {
     /// Identity of the material, for cache keys. Two snapshots of one model
     /// with equal fingerprints answer every planner question the same.
-    /// `None` when the model cannot promise that; such a snapshot is never
-    /// reused from a cache.
+    /// `None` when the model cannot promise that; what was planned on such
+    /// a snapshot is never reused from a cache.
     fn material_fingerprint(&self) -> Option<[u8; 32]> {
         None
     }
@@ -78,6 +83,35 @@ pub trait StockSnapshot: StockView {
     /// The concrete model, for the few callers that hand one model's
     /// snapshot to that model's own machinery.
     fn as_any(&self) -> &dyn Any;
+}
+
+/// A job's first snapshot, and what its builder has to say about it.
+pub struct Built {
+    pub stock: Arc<dyn StockSnapshot>,
+    /// Reported with the plan when the model settled on a resolution
+    /// coarser than the tolerance asks for.
+    pub coarse: Option<Finding>,
+}
+
+/// Makes a job's first snapshot from its blank. This is where an
+/// application's stock model is chosen.
+///
+/// An application caches plans on what a builder returns, and its caches
+/// can outlive a job. Two things follow, and both are required for a cached
+/// plan to be correct:
+///
+/// - the same blank and tolerance build the same snapshot, and
+/// - [Self::identity] differs between builders that would not.
+pub trait StockBuilder: Send + Sync {
+    /// Names this builder and every setting that changes what it builds.
+    /// The application folds it into its cache keys, so nothing planned
+    /// under one identity is reused under another.
+    fn identity(&self) -> [u8; 32];
+
+    /// The uncut stock for `blank`, resolving features of about `tolerance`
+    /// millimetres. The error is shown to the user as the reason the job's
+    /// operations cannot be planned.
+    fn build(&self, blank: StockBlank, tolerance: f64) -> std::result::Result<Built, String>;
 }
 
 impl StockSnapshot for DexelStock {

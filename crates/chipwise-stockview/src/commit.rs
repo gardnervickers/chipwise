@@ -861,6 +861,39 @@ pub struct Lowered {
     pub chord_bound_mm: f64,
 }
 
+impl Lowered {
+    /// Place collisions on the toolpath's own items, as
+    /// [crate::StockSnapshot::commit_with_contacts] reports them. A
+    /// collision's `line` is the one-based index of the move it happened on
+    /// and its `t` a time within that move, on the stock's clock.
+    ///
+    /// Panics when a collision names a line that is not one of these moves.
+    pub fn contacts(&self, collisions: &[Collision]) -> Vec<StockContact> {
+        collisions
+            .iter()
+            .map(|hit| {
+                let motion = &self.moves[hit.line - 1];
+                // An arc, spline or hole may contribute many moves for one item.
+                let key = (motion.span, motion.item);
+                let first = self.moves.partition_point(|m| (m.span, m.item) < key);
+                let end = self.moves.partition_point(|m| (m.span, m.item) <= key);
+                let start = self.moves[first].time_s[0];
+                let duration = self.moves[end - 1].time_s[1] - start;
+                let [t0, t1] = motion.time_s;
+                let along = ((hit.t - t0) / (t1 - t0)).clamp(0.0, 1.0);
+                StockContact {
+                    kind: motion.kind,
+                    span: motion.span,
+                    item: motion.item,
+                    fraction: ((hit.t - start) / duration).clamp(0.0, 1.0),
+                    tip: motion.from.tip.lerp(motion.to.tip, along),
+                    component: hit.component,
+                }
+            })
+            .collect()
+    }
+}
+
 /// Validate a toolpath and lower it to timed straight moves, as
 /// [crate::DexelStock] does before it sweeps them. A model's
 /// [crate::StockModel::commit] starts here.
