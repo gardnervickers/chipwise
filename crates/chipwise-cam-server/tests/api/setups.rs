@@ -850,15 +850,17 @@ async fn setups_are_turned_previewed_and_deleted_by_id() {
         .await;
     let planned = job.plan(rev(&edited)).await;
     assert_eq!(face(&planned, "top-2").unwrap().0, "right");
-    let tilted = json_request(
-        "PATCH",
-        &job.path("/setups/top-2"),
-        json!({"z":{"direction":[0, 1, 1]}}),
-        Some(rev(&planned)),
-        StatusCode::UNPROCESSABLE_ENTITY,
-    )
-    .await;
-    assert!(tilted.to_string().contains("Tilted setups"), "{tilted}");
+    // Tilted between two model axes it faces no part face.
+    let tilted = job
+        .edit(
+            "PATCH",
+            "/setups/top-2",
+            json!({"z":{"direction":[0, 1, 1]}}),
+            rev(&planned),
+        )
+        .await;
+    let planned = job.plan(rev(&tilted)).await;
+    assert!(face(&planned, "top-2").unwrap().0.is_null());
 
     let deleted = job
         .edit(
