@@ -55,7 +55,7 @@ fn saved_machine_alias_migrates_and_rigid_tap_reaches_operation_params() {
 #[test]
 fn automatic_coolant_uses_the_material_and_machine_and_preserves_explicit_off() {
     let part = analyse_step(MM).unwrap();
-    let initial = plan(&part, candidates::with_candidates(&part, Job::default(), |_| true)).unwrap();
+    let initial = plan(&part, candidates::job_file("cube-mm")).unwrap();
     assert_eq!(
         serde_json::to_value(&initial.job).unwrap()["coolant"],
         "auto"
@@ -129,7 +129,7 @@ fn automatic_coolant_uses_the_material_and_machine_and_preserves_explicit_off() 
 #[test]
 fn operations_without_a_strategy_block_export_until_disabled() {
     let part = analyse_step(MM).unwrap();
-    let defaults = plan(&part, candidates::with_candidates(&part, Job::default(), |_| true)).unwrap();
+    let defaults = plan(&part, candidates::job_file("cube-mm")).unwrap();
     assert!(defaults.has_toolpaths());
     assert!(defaults.export.eligible);
     let mut job = defaults.job;

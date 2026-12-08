@@ -1804,7 +1804,7 @@ mod tests {
         let permit = app.planners.permit().await;
         let _verification_permit = app.verifiers.acquire().await.unwrap();
         let cube = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
-        let job = app.create("cube.step", cube.to_vec()).unwrap();
+        let job = app.reopen(crate::test_jobs::draft_for("cube.step", cube), Some(cube.to_vec())).unwrap();
         let router = crate::api::router_for(app.clone());
         let request = |method, tail, expected| {
             let router = router.clone();
@@ -1949,7 +1949,7 @@ mod tests {
         let (registry, started, finish) = held_facing();
         let app = App::open(None, Some(registry), Some(root.path().to_owned())).unwrap();
         let bytes = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
-        let job = app.create("cube.step", bytes.to_vec()).unwrap();
+        let job = app.reopen(crate::test_jobs::draft_for("cube.step", bytes), Some(bytes.to_vec())).unwrap();
         running(started).await;
         let revise = |rev| {
             let mut state = job.lock().unwrap();
@@ -2011,12 +2011,12 @@ mod tests {
         let cube = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
         let saved = {
             let app = App::open(Some(workspace.path().to_owned()), None, None).unwrap();
-            app.create("saved.step", cube.to_vec()).unwrap().id.clone()
+            app.reopen(crate::test_jobs::draft_for("saved.step", cube), Some(cube.to_vec())).unwrap().id.clone()
         };
         let app = App::open(Some(workspace.path().to_owned()), None, None).unwrap();
         let held = app.planners.permit().await;
         let resumed = app.find(&saved).unwrap();
-        let opened = app.create("cube.step", cube.to_vec()).unwrap();
+        let opened = app.reopen(crate::test_jobs::draft_for("cube.step", cube), Some(cube.to_vec())).unwrap();
         drop(held);
         let planned = |job: &Arc<Session>| job.lock().unwrap().plan_revision.is_some();
         let deadline = Instant::now() + Duration::from_secs(120);
@@ -2123,7 +2123,7 @@ mod tests {
         let resumed = app.find(&saved).unwrap();
         running(started).await;
         let stopped = resumed.lock().unwrap().cancellation.clone();
-        let opened = app.create("cube.step", cube.to_vec()).unwrap();
+        let opened = app.reopen(crate::test_jobs::draft_for("cube.step", cube), Some(cube.to_vec())).unwrap();
         assert!(stopped.is_cancelled(), "the running plan was not stopped");
         finish.send(()).unwrap();
         let planned = |job: &Arc<Session>| job.lock().unwrap().plan_revision.is_some();
@@ -2153,7 +2153,7 @@ mod tests {
         let (started, finish) = hold(&mut registry, chipwise_cam::spec::targets::FLAT_FINISH);
         let app = App::open(None, Some(registry), None).unwrap();
         let cube = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
-        let job = app.create("cube.step", cube.to_vec()).unwrap();
+        let job = app.reopen(crate::test_jobs::draft_for("cube.step", cube), Some(cube.to_vec())).unwrap();
         running(started).await;
         let (rev, planned, simulations, part, built) = {
             let mut state = job.lock().unwrap();
@@ -2384,7 +2384,7 @@ mod tests {
         .unwrap();
         let plan = Arc::new(
             Planner::default()
-                .plan_preview(&part, chipwise_cam::Job::default())
+                .plan_preview(&part, crate::test_jobs::draft("cube.step").engine)
                 .unwrap(),
         );
         let first = app.simulation_cache("first", 1, &run, &plan);

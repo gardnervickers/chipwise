@@ -161,7 +161,7 @@ mod tests {
     }
 
     fn checked(part: &Part, planner: &mut Planner, job: chipwise_cam::Job) -> Value {
-        let draft = Draft::new("cube.step", "");
+        let draft = crate::test_jobs::draft("cube.step");
         let planned = planner.plan_preview(part, job).unwrap();
         verify(
             part,
@@ -187,7 +187,7 @@ mod tests {
         let mut job = Planner::default()
             .outline(
                 &part,
-                Draft::new("cube.step", "").prepare(&part).unwrap(),
+                crate::test_jobs::draft("cube.step").prepare(&part).unwrap(),
                 chipwise_cam::engine::NextRegistry::production(),
             )
             .unwrap()
@@ -230,9 +230,7 @@ mod tests {
         // A pocket on each side: two setups that plan in seconds.
         let flip = include_bytes!("../../../cam/fixtures/coupons/flip.step");
         let part = analyse_step(flip).unwrap();
-        let mut draft = Draft::new("flip.step", "");
-        draft.add_setup("top", None).unwrap();
-        draft.add_setup("bottom", None).unwrap();
+        let draft = crate::test_jobs::draft("flip.step");
         let mut planner = Planner::default();
         let job = draft.prepare(&part).unwrap();
         let before = planner.plan_preview(&part, job.clone()).unwrap();
@@ -278,7 +276,7 @@ mod tests {
     fn a_toolpath_that_cannot_be_lowered_fails_alone_and_blocks_release() {
         let cube = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
         let part = analyse_step(cube).unwrap();
-        let draft = Draft::new("cube.step", "");
+        let draft = crate::test_jobs::draft("cube.step");
         let mut planned = Planner::default()
             .plan_preview(&part, draft.prepare(&part).unwrap())
             .unwrap();
@@ -388,7 +386,7 @@ mod tests {
     fn an_overcut_beyond_tolerance_is_located_and_blocks_release() {
         let cube = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
         let part = analyse_step(cube).unwrap();
-        let draft = Draft::new("cube.step", "");
+        let draft = crate::test_jobs::draft("cube.step");
         let mut planner = Planner::default();
         let mut job = draft.prepare(&part).unwrap();
         job.finish_tolerance_mm = 0.05;

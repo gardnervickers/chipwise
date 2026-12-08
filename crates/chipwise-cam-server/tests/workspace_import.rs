@@ -64,7 +64,22 @@ async fn json_request(
     serde_json::from_slice(&bytes).unwrap()
 }
 
+/// The cube's job file, opening the upload, when the upload is the cube.
+fn cube_job(step: &[u8]) -> Option<Value> {
+    use sha2::{Digest, Sha256};
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../cam/fixtures/step-units/jobs/cube-mm.chipwise.json");
+    let mut file: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let sha = format!("{:x}", Sha256::digest(step));
+    (file["engine"]["step"]["sha256"] == sha.as_str()).then(|| {
+        file["engine"]["step"]["filename"] = json!("uploaded.step");
+        file
+    })
+}
+
 async fn upload(app: &Router, step: &[u8], saved: Option<&Value>, status: StatusCode) -> Value {
+    let cube = saved.is_none().then(|| cube_job(step)).flatten();
+    let saved = saved.or(cube.as_ref());
     let boundary = "chipwise-workspace-import";
     let mut body = format!(
         "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"uploaded.step\"\r\n\r\n",

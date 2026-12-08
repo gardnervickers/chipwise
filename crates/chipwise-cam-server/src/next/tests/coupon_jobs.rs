@@ -106,7 +106,7 @@ pub(super) fn op<'a>(snapshot: &'a Value, id: &str) -> &'a Value {
 #[tokio::test]
 async fn coupon_through_drills_need_the_gap_under_the_stock() {
     let draft = draft_running("holes.step", HOLES, |op| {
-        op["id"].as_str().unwrap().starts_with("top-holes-")
+        op["kind"] == "holes"
     })
     .await;
     let app = router_for(App::open_with_registry(None, None).unwrap());

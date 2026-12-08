@@ -22,13 +22,30 @@ struct Setup {
     stl: String,
 }
 
-/// The job's operations as the planner lists them, without their toolpaths,
-/// so a test can enable only the cuts it needs before it plans.
-fn outlined(part: &chipwise_cam::Part, job: Job) -> Job {
-    chipwise_cam::Planner::default()
-        .outline(part, job, chipwise_cam::engine::NextRegistry::production())
-        .unwrap()
-        .job
+/// The job with an operation for each candidate the part offers, as the
+/// planner lists them without their toolpaths, so a test can enable only
+/// the cuts it needs before it plans.
+fn outlined(part: &chipwise_cam::Part, mut job: Job) -> Job {
+    let outline = |job: Job| {
+        chipwise_cam::Planner::default()
+            .outline(part, job, chipwise_cam::engine::NextRegistry::production())
+            .unwrap()
+    };
+    let offered = outline(job.clone());
+    for setup in offered.plan["setups"].as_array().unwrap() {
+        for candidate in setup["candidates"].as_array().into_iter().flatten() {
+            job.operations.push(chipwise_cam::Operation {
+                id: uuid::Uuid::new_v4().to_string(),
+                setup: setup["id"].as_str().unwrap().into(),
+                kind: candidate["kind"].as_str().unwrap().into(),
+                geometry: Some(serde_json::json!({"template": candidate["id"]})),
+                order: candidate["order"].as_u64().map(|order| order as u32),
+                enabled: true,
+                ..Default::default()
+            });
+        }
+    }
+    outline(job).job
 }
 
 fn cam(args: &[&str]) {

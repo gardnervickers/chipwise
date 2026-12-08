@@ -72,7 +72,7 @@ fn cube_chamfer_edge_and_cutting_edits_survive_replanning() {
         .map(|edge| edge.as_str().unwrap().to_owned())
         .collect();
     assert_eq!(edges.len(), 2, "the cube offers its top edges");
-    let mut job = Job::default();
+    let mut job = outline.job.clone();
     let id = job
         .add_operation(
             "edge_chamfer",

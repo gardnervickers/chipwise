@@ -71,7 +71,11 @@ fn samples(capture: &mut Capture) {
     ] {
         let part = chipwise_cam::analyse_step(bytes).unwrap();
         let outline = chipwise_cam::Planner::default()
-            .outline(&part, Job::default(), NextRegistry::production())
+            .outline(
+                &part,
+                crate::test_jobs::draft(sample).engine,
+                NextRegistry::production(),
+            )
             .unwrap();
         let mut draft = Draft::new(sample, "");
         draft.engine = outline.job;

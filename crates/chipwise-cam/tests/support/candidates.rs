@@ -54,3 +54,16 @@ pub fn with_candidates(part: &Part, mut job: Job, keep: impl Fn(&Value) -> bool)
     }
     job
 }
+
+/// The engine job of a part's checked-in job file, by part name: a sample
+/// such as `bracket`, a coupon such as `pocket`, or `cube-mm`.
+#[allow(dead_code)]
+pub fn job_file(part: &str) -> Job {
+    let cam = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../cam");
+    let file = ["samples", "fixtures", "fixtures/coupons", "fixtures/step-units"]
+        .iter()
+        .find_map(|dir| std::fs::read(cam.join(format!("{dir}/jobs/{part}.chipwise.json"))).ok())
+        .unwrap_or_else(|| panic!("{part} has no job file"));
+    let file: Value = serde_json::from_slice(&file).unwrap();
+    serde_json::from_value(file["engine"].clone()).unwrap()
+}

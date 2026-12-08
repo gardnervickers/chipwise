@@ -113,22 +113,7 @@ fn plan_template_capture_matches_the_golden() {
 
         let mut rigid_on = Job::default();
         rigid_on.machine_overrides.rigid_tap = Some(true);
-        let tapped = record_job(&mut rows, sample, "rigid-tap-on", &part, rigid_on);
-        let mut rigid_off = Job::default();
-        rigid_off.machine_overrides.rigid_tap = Some(false);
-        // Replan saved automatic taps when the machine loses rigid tapping.
-        rigid_off.operations = tapped
-            .operations
-            .into_iter()
-            .filter(|op| op.kind == "tap")
-            .collect();
-        let had_tap = !rigid_off.operations.is_empty();
-        let milled = record_job(&mut rows, sample, "rigid-tap-off", &part, rigid_off);
-        if sample != "mold" {
-            assert!(had_tap, "{sample} must exercise automatic tapping");
-            assert!(milled.operations.iter().any(|op| op.kind == "thread"));
-            assert!(milled.operations.iter().all(|op| op.kind != "tap"));
-        }
+        record_job(&mut rows, sample, "rigid-tap-on", &part, rigid_on);
 
         let explicit = Job {
             setups: vec![

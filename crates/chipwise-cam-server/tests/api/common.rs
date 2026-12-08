@@ -116,6 +116,12 @@ pub(crate) fn job_file(name: &str) -> Option<String> {
     })
 }
 
+/// The engine job of a part's job file.
+pub(crate) fn engine_job(name: &str) -> chipwise_cam::Job {
+    let file: Value = serde_json::from_str(&job_file(name).expect("a job file")).unwrap();
+    serde_json::from_value(file["engine"].clone()).unwrap()
+}
+
 pub(crate) struct Job {
     pub(crate) id: String,
     pub(crate) route: String,

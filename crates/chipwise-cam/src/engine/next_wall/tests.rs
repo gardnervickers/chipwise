@@ -3,7 +3,7 @@ use std::time::Instant;
 use chipwise_toolpath::{MachineEvent, MoveKind, Span};
 
 use super::*;
-use crate::{Job, Operation, analyse_step, effective_tool_library, engine};
+use crate::{Operation, analyse_step, effective_tool_library, engine};
 
 use super::super::trace::params_tests::assert_param_errors;
 

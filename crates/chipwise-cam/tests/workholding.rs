@@ -110,9 +110,8 @@ fn default_cube_workholding_across_material_catalog() {
         let name = material["name"].as_str().unwrap();
         let job = Job {
             material: name.into(),
-            ..Job::default()
+            ..candidates::job_file("cube-mm")
         };
-        let job = candidates::with_candidates(&part, job, |_| true);
         let planned = plan(&part, job).unwrap();
         let adequacy = &planned.plan["setups"][0]["workholding_adequacy"];
         eprintln!(

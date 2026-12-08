@@ -76,7 +76,7 @@ fn cli_post_refuses_operations_without_a_strategy() {
     let program = directory.path().join("cube.ngc");
     fs::write(&step, CUBE).unwrap();
     let part = chipwise_cam::analyse_step(CUBE).unwrap();
-    let mut job = chipwise_cam::plan(&part, chipwise_cam::Job::default())
+    let mut job = chipwise_cam::plan(&part, engine_job("test-cube"))
         .unwrap()
         .job;
     job.operations.push(chipwise_cam::Operation {

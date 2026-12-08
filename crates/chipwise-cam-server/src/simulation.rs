@@ -472,11 +472,9 @@ mod tests {
         use chipwise_cam::{Planner, analyse_step};
         use chipwise_sim::motion::JointMove;
 
-        use crate::draft::Draft;
-
         let bracket = include_bytes!("../../../cam/samples/bracket.step");
         let part = analyse_step(bracket).unwrap();
-        let draft = Draft::new("bracket.step", "");
+        let draft = crate::test_jobs::draft("bracket.step");
         let planned = Planner::default()
             .plan_preview(&part, draft.prepare(&part).unwrap())
             .unwrap();
@@ -663,11 +661,9 @@ mod tests {
     fn a_drill_retracting_up_its_own_hole_is_not_contact() {
         use chipwise_cam::{Planner, analyse_step};
 
-        use crate::draft::Draft;
-
         let plate = include_bytes!("../../../cam/fixtures/coupons/holes.step");
         let part = analyse_step(plate).unwrap();
-        let draft = Draft::new("holes.step", "");
+        let draft = crate::test_jobs::draft("holes.step");
         let planned = Planner::default()
             .plan_preview(&part, draft.prepare(&part).unwrap())
             .unwrap();

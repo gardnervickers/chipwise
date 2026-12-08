@@ -33,7 +33,10 @@ struct Bench {
 impl Bench {
     fn open(name: &str, step: &[u8]) -> Self {
         let part = analyse_step(step).unwrap();
-        let mut draft = Draft::new(name, &part.sha256);
+        // The coupon's job file, or an empty job for a part without one.
+        let mut draft = crate::test_jobs::job_file_for(name, step)
+            .map(|file| crate::draft::read_draft(file).unwrap())
+            .unwrap_or_else(|| Draft::new(name, &part.sha256));
         let outline = Planner::default()
             .outline(&part, draft.prepare(&part).unwrap(), application_registry())
             .unwrap();

@@ -28,3 +28,22 @@ pub(crate) fn job_file_for(name: &str, step: &[u8]) -> Option<Value> {
     });
     Some(job)
 }
+
+/// The workbench draft of a part's job file, or an empty job for a part
+/// without one.
+pub(crate) fn draft(name: &str) -> crate::draft::Draft {
+    job_file(name).map_or_else(
+        || crate::draft::Draft::new(name, ""),
+        |file| crate::draft::read_draft(file).unwrap(),
+    )
+}
+
+/// The workbench draft to open an uploaded STEP file with: its job file
+/// naming that upload, or an empty job for a part without one.
+pub(crate) fn draft_for(name: &str, step: &[u8]) -> crate::draft::Draft {
+    use sha2::{Digest, Sha256};
+    job_file_for(name, step).map_or_else(
+        || crate::draft::Draft::new(name, &format!("{:x}", Sha256::digest(step))),
+        |file| crate::draft::read_draft(file).unwrap(),
+    )
+}
