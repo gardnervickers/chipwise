@@ -129,6 +129,18 @@ export function motionAt({ count, move, moves, feed, actual, rpm }, { index }) {
   return { move:moves[move[index]] ?? null, feed:feed[index], actual:actual?.[index] ?? feed[index], rpm:rpm[index] };
 }
 
+// A toolpath's first cutting move, while the playhead at `time` has not yet
+// reached it: until then a tool being chosen stands there. -1 once the
+// playhead is past it, or when the toolpath has no cutting move.
+export function heldCut({ count, ops, op, kind, t0 }, id, time = -Infinity) {
+  const index = ops.findIndex((o) => o.id === id);
+  if (index < 0) return -1;
+  for (let i = 0; i < count; i++) {
+    if (op[i] === index && kind[i] !== 0) return time <= t0[i] + 1e-6 ? i : -1;
+  }
+  return -1;
+}
+
 export function jointsAt(timeline, { index, fraction }, result = new Float64Array(timeline.joints.length)) {
   if (index < 0) return result.fill(0);
   const { length } = timeline.joints;
