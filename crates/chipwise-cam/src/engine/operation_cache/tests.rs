@@ -3,14 +3,15 @@ use std::{
     time::Instant,
 };
 
-use chipwise_geom::{Curve3, Point3, Unit3};
+use chipwise_geom::{Aabb3, Curve3, Point3, Unit3};
+use chipwise_stockview::{AnalyticStock, StockBlank};
 use chipwise_toolpath::{Feed, Move, MoveKind, OpId, Span, ToolId, Toolpath};
 use serde_json::json;
 
 use super::*;
 use crate::{
     OperationPlanningSource, Planned, Planner, analyse_step,
-    engine::{NextPlanInput, NextRegistry, PlanChain},
+    engine::{NextPlanInput, NextRegistry, PlanChain, stock::dexel},
 };
 
 const SAMPLE: &[u8] = include_bytes!("../../../../../cam/fixtures/step-units/cube-mm.step");
@@ -389,8 +390,8 @@ fn corrupt_and_evicted_entries_are_misses() {
     assert_eq!(bytes(&cold), bytes(&reloaded));
     test.assert_calls(&[first]);
     assert_eq!(
-        cold.committed_stock().unwrap().remaining_mm3(),
-        reloaded.committed_stock().unwrap().remaining_mm3()
+        dexel(cold.committed_stock().unwrap()).remaining_mm3(),
+        dexel(reloaded.committed_stock().unwrap()).remaining_mm3()
     );
 }
 
@@ -470,9 +471,9 @@ fn failed_commits_leave_the_last_good_stock_for_the_suffix() {
                 "{reason}"
             );
         }
-        let stock = plan.committed_stock().unwrap();
+        let stock = dexel(plan.committed_stock().unwrap());
         assert_eq!(
-            control.committed_stock().unwrap().remaining_mm3(),
+            dexel(control.committed_stock().unwrap()).remaining_mm3(),
             stock.remaining_mm3()
         );
         assert_eq!(
@@ -484,6 +485,25 @@ fn failed_commits_leave_the_last_good_stock_for_the_suffix() {
             [first, third]
         );
     }
+}
+
+#[test]
+fn a_stock_model_that_shares_nothing_is_charged_its_whole_size() {
+    let blank = StockBlank::Box(Aabb3 {
+        min: Point3::ZERO,
+        max: Point3::new(20.0, 20.0, 10.0),
+    });
+    let stock = AnalyticStock::new(blank, 0.01).unwrap();
+    let bytes = StockSnapshot::estimated_bytes(&stock);
+    assert!(bytes > 0);
+    let mut cache = CommitCache::default();
+    cache.retain_stock(&stock);
+    cache.retain_stock(&stock);
+    assert_eq!(cache.bytes, 2 * bytes);
+    assert!(cache.allocations.is_empty());
+    cache.release_stock(&stock);
+    cache.release_stock(&stock);
+    assert_eq!(cache.bytes, 0);
 }
 
 #[test]
@@ -514,7 +534,10 @@ fn sweeps_are_only_built_on_demand_and_a_last_path_edit_reuses_the_prefix() {
     test.assert_calls(&[]);
     test.assert_paths(&final_plan, &[first, third]);
     assert_eq!(cache.operations.commits.len(), 2);
-    assert_eq!(final_plan.committed_stock().unwrap().history().len(), 1);
+    assert_eq!(
+        dexel(final_plan.committed_stock().unwrap()).history().len(),
+        1
+    );
     assert!(
         final_plan.operation_outcomes.iter().any(|outcome| {
             outcome["id"] == third && outcome.collision_errors().next().is_some()

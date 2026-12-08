@@ -158,11 +158,11 @@ pub struct SetupProgram {
     pub rotary_indexes: BTreeMap<String, chipwise_kinematics::Joints>,
     /// Incoming material for checked boundaries, shared with the stock cache.
     #[serde(skip)]
-    pub incoming_stock: BTreeMap<String, chipwise_stockview::DexelStock>,
+    pub incoming_stock: BTreeMap<String, Arc<dyn chipwise_stockview::StockSnapshot>>,
     /// The stock this setup starts from, in the part frame, once earlier
     /// setups have cut it. The machine's own bodies clear it (#186).
     #[serde(skip)]
-    pub entry_stock: Option<chipwise_stockview::DexelStock>,
+    pub entry_stock: Option<Arc<dyn chipwise_stockview::StockSnapshot>>,
 }
 
 #[derive(Clone, serde::Deserialize, Serialize)]
@@ -287,7 +287,7 @@ pub struct Planned {
     pub readiness: Value,
     pub effective_post_options: PostOptions,
     #[serde(skip)]
-    committed_stock: Option<chipwise_stockview::DexelStock>,
+    committed_stock: Option<Arc<dyn chipwise_stockview::StockSnapshot>>,
 }
 
 pub const PLAN_CANCELED: &str = "Planning was canceled.";
@@ -327,7 +327,7 @@ impl Planned {
 
     /// In-memory stock after the last accepted canonical toolpath, when
     /// requested with [Planner::plan_with_final_stock].
-    pub fn committed_stock(&self) -> Option<&chipwise_stockview::DexelStock> {
+    pub fn committed_stock(&self) -> Option<&Arc<dyn chipwise_stockview::StockSnapshot>> {
         self.committed_stock.as_ref()
     }
 
@@ -1316,7 +1316,7 @@ fn plan_with_assemblies(
                     }
                     if std::mem::take(&mut measure_carried_center)
                         && let Some(stock) = job_stock.query_view()
-                        && let Some(center) = workholding::carried_center(setup, &stock)
+                        && let Some(center) = workholding::carried_center(setup, stock.as_ref())
                     {
                         carried_centers.insert(setup_id.clone(), center);
                     }

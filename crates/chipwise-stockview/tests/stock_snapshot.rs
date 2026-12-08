@@ -1,5 +1,6 @@
 //! What the application asks of the stock it keeps for a job, on the dexel
-//! model: identity, size, extents and commits through [JobStock].
+//! model and on the exact blank: identity, size, extents and commits through
+//! [StockSnapshot].
 
 mod support;
 
@@ -7,13 +8,14 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use chipwise_geom::{Aabb3, Point3, Unit3, Vec3};
 use chipwise_stockview::{
-    CommitOptions, DexelStock, JobStock, StockBlank, StockView, ToolTable, Toolpath,
+    AnalyticStock, CommitOptions, DexelStock, StockBlank, StockError, StockSnapshot, StockView,
+    ToolTable, Toolpath,
 };
 use support::*;
 
 const PITCH: f64 = 0.14;
 
-fn blank() -> Arc<dyn JobStock> {
+fn blank() -> Arc<dyn StockSnapshot> {
     Arc::new(
         DexelStock::new(
             StockBlank::Box(bounds(Point3::ZERO, p(20.0, 20.0, 10.0))),
@@ -37,7 +39,7 @@ fn pocket() -> (Toolpath, ToolTable) {
     )
 }
 
-fn cut(stock: &dyn JobStock) -> Arc<dyn JobStock> {
+fn cut(stock: &dyn StockSnapshot) -> Arc<dyn StockSnapshot> {
     let (path, tools) = pocket();
     let (next, contacts) = stock
         .commit_with_contacts(&path, &tools, CommitOptions::default())
@@ -106,7 +108,7 @@ fn extents_follow_the_material_and_a_clip() {
 fn views_of_one_snapshot_share_their_allocations_and_caches() {
     let stock = cut(blank().as_ref());
     assert!(stock.estimated_bytes() > 0);
-    let addresses = |stock: &dyn JobStock| {
+    let addresses = |stock: &dyn StockSnapshot| {
         let mut seen = BTreeSet::new();
         stock.visit_allocations(&mut |address, bytes| {
             assert!(bytes > 0);
@@ -125,10 +127,57 @@ fn views_of_one_snapshot_share_their_allocations_and_caches() {
 }
 
 #[test]
-fn a_job_stock_is_a_stock_view_for_whoever_plans_on_it() {
+fn a_snapshot_is_a_stock_view_for_whoever_plans_on_it() {
     let stock = cut(blank().as_ref());
     let view: Arc<dyn StockView> = stock.clone();
     assert!(!view.occupied(p(10.0, 10.0, 9.0)).unwrap().inside);
     assert!(view.occupied(p(10.0, 10.0, 5.0)).unwrap().inside);
-    assert!(stock.as_any().downcast_ref::<DexelStock>().is_some());
+    assert!(DexelStock::behind(stock.as_ref()).is_some());
+}
+
+#[test]
+fn the_exact_blank_measures_itself_and_cannot_be_cut() {
+    let block = bounds(Point3::ZERO, p(20.0, 20.0, 10.0));
+    let stock: Arc<dyn StockSnapshot> =
+        Arc::new(AnalyticStock::new(StockBlank::Box(block), 0.01).unwrap());
+    // No promise of identity, so no cache reuses it.
+    assert_eq!(stock.material_fingerprint(), None);
+    assert_eq!(stock.cutting_fingerprint(), None);
+    // It shares nothing: a cache charges its size.
+    assert!(stock.estimated_bytes() > 0);
+    stock.visit_allocations(&mut |_, _| panic!("the exact blank owns no shared allocation"));
+
+    assert_eq!(stock.extents(None), Some(block));
+    let upper = stock
+        .extents(Some(bounds(p(-5.0, 5.0, 6.0), p(50.0, 50.0, 50.0))))
+        .unwrap();
+    assert_eq!(
+        (upper.min, upper.max),
+        (p(0.0, 5.0, 6.0), p(20.0, 20.0, 10.0))
+    );
+    let beside = bounds(p(30.0, 0.0, 0.0), p(40.0, 20.0, 10.0));
+    assert_eq!(stock.extents(Some(beside)), None);
+    assert_eq!(stock.center_of_volume(), Some(p(10.0, 10.0, 5.0)));
+
+    let bar = StockBlank::Cylinder {
+        start: Point3::ZERO,
+        end: p(40.0, 0.0, 0.0),
+        radius: 5.0,
+    };
+    let bar = AnalyticStock::new(bar, 0.01).unwrap();
+    assert_eq!(
+        bar.extents(None),
+        Some(bounds(p(0.0, -5.0, -5.0), p(40.0, 5.0, 5.0)))
+    );
+    // The box of a clipped cylinder is not the clip of its box.
+    assert_eq!(bar.extents(Some(block)), None);
+    assert_eq!(bar.center_of_volume(), Some(p(20.0, 0.0, 0.0)));
+
+    let (path, tools) = pocket();
+    assert!(matches!(
+        stock.commit_with_contacts(&path, &tools, CommitOptions::default()),
+        Err(StockError::AnalyticCommit)
+    ));
+    assert!(DexelStock::behind(stock.as_ref()).is_none());
+    assert!(DexelStock::behind(stock.fresh_view().as_ref()).is_none());
 }

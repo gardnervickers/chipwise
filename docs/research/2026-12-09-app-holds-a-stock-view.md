@@ -17,7 +17,7 @@ stock out as the interface.
 
 | Where | What it holds or takes |
 | --- | --- |
-| `chipwise-cam/src/engine/stock.rs` | `JobStock`: the blank's snapshot, the committed snapshot, a clearance view. Builds the model (`discretize`). |
+| `chipwise-cam/src/engine/stock.rs` | `StockSnapshot`: the blank's snapshot, the committed snapshot, a clearance view. Builds the model (`discretize`). |
 | `chipwise-cam/src/engine/operation_cache.rs` | The commit cache charges each snapshot's memory. |
 | `chipwise-cam/src/lib.rs` | `SetupProgram::incoming_stock: BTreeMap<String, DexelStock>`, `SetupProgram::entry_stock`, `Planned::committed_stock()`. |
 | `chipwise-cam/src/chain.rs` | `machine_scene(.., entry: Option<&DexelStock>)`; replay of linked boundaries takes `&BTreeMap<String, DexelStock>`. |
@@ -102,12 +102,16 @@ by content. Nothing here changes that.
 
 Two additions to `chipwise-stockview`, and one seam in the app.
 
-### 4.1 `JobStock`: what the app asks of a snapshot
+### 4.1 `StockSnapshot`: what the app asks of a snapshot
+
+(First drafted as `JobStock`. Renamed because the app's own evolving state
+is `engine::stock::JobStock`, and one snapshot of it is what this trait
+describes.)
 
 ```rust
 /// A stock snapshot as the application keeps it: everything a planner asks
 /// (StockView), and what a job needs to cache, measure and evolve it.
-pub trait JobStock: StockView {
+pub trait StockSnapshot: StockView {
     /// Identity of the material, for cache keys. Two snapshots with equal
     /// fingerprints answer every planner question the same. None: this
     /// snapshot is never reused from a cache.
@@ -128,13 +132,13 @@ pub trait JobStock: StockView {
     /// Commit a toolpath, returning the successor and every contact between
     /// the stock and a part of the tool that may not cut.
     fn commit_with_contacts(&self, path: &Toolpath, tools: &ToolTable,
-        options: CommitOptions) -> Result<(Arc<dyn JobStock>, Vec<StockContact>)>;
+        options: CommitOptions) -> Result<(Arc<dyn StockSnapshot>, Vec<StockContact>)>;
 
     /// The same material with fresh query caches, or with the caches of a
     /// predecessor where they still apply. Accelerators: the default is self.
-    fn fresh_view(self: Arc<Self>) -> Arc<dyn JobStock>;
-    fn with_caches_from(self: Arc<Self>, _previous: &dyn JobStock)
-        -> Arc<dyn JobStock>;
+    fn fresh_view(self: Arc<Self>) -> Arc<dyn StockSnapshot>;
+    fn with_caches_from(self: Arc<Self>, _previous: &dyn StockSnapshot)
+        -> Arc<dyn StockSnapshot>;
 }
 ```
 
@@ -143,14 +147,15 @@ Classification of the six groups of section 1:
 | Group | Goes to | Why |
 | --- | --- | --- |
 | A. Build | the seam of 4.2, not the trait | Building is not a question about a snapshot. |
-| B. Identity | `JobStock`, optional | Any cache needs it; a model may not have it (C2, A1). |
-| C. Memory | `JobStock`, required | Any bounded cache needs a number. A model with no sharing returns its size and visits nothing. |
+| B. Identity | `StockSnapshot`, optional | Any cache needs it; a model may not have it (C2, A1). |
+| C. Memory | `StockSnapshot`, required | Any bounded cache needs a number. A model with no sharing returns its size and visits nothing. |
 | D. Evolve and share | `commit_with_contacts` required; the two cache forms are accelerators with defaults | Contacts are how the app refuses a toolpath. Cache carry-over is the dexel model's optimisation. |
-| E. Measure | `JobStock`, optional | #119 and #179 need it; a model may not have it (A1). |
+| E. Measure | `StockSnapshot`, optional | #119 and #179 need it; a model may not have it (A1). |
 | F. Blank | stays with whoever built the model | The app already knows the blank it asked for. |
 
-`DexelStock` implements `JobStock` with what it has today. `AnalyticStock`
-implements it trivially (it never changes).
+`DexelStock` implements `StockSnapshot` with what it has today. `AnalyticStock`
+implements it trivially: it measures itself, shares nothing, promises no
+fingerprint and refuses a commit, as it already does through `StockModel`.
 
 ### 4.2 `StockBuilder`: where the model is chosen
 
@@ -162,7 +167,7 @@ pub trait StockBuilder: Send + Sync {
 }
 
 pub struct Built {
-    pub stock: Arc<dyn JobStock>,
+    pub stock: Arc<dyn StockSnapshot>,
     /// Reported when the model settled on a resolution coarser than the
     /// tolerance asked for: the `stock.coarse_resolution` finding of #131.
     pub coarse: Option<chipwise_finding::Finding>,
@@ -190,24 +195,24 @@ become a finding with a stable code later without changing the seam.
 
 ### 4.3 What the app holds and hands out
 
-- `engine::stock::JobStock` (renamed `JobStockState`, to free the name)
-  holds `Arc<dyn JobStock>` where it holds `DexelStock`.
+- `engine::stock::JobStock`, the app's evolving state, holds
+  `Arc<dyn StockSnapshot>` where it holds `DexelStock`.
 - `SetupProgram::incoming_stock`, `SetupProgram::entry_stock` and
-  `Planned::committed_stock()` hold `Arc<dyn JobStock>`. Their readers (the
+  `Planned::committed_stock()` hold `Arc<dyn StockSnapshot>`. Their readers (the
   linked-boundary replay, `machine_scene`, the server) use only `StockView`
   methods already, except the replay transfer below.
 - A host gets `Arc<dyn StockView>`: the embeddable API's
   `plan.stock_before(op)` and `plan.stock_after(setup)` upcast these
-  handles (`Arc<dyn JobStock>` coerces to `Arc<dyn StockView>`). What a host
+  handles (`Arc<dyn StockSnapshot>` coerces to `Arc<dyn StockView>`). What a host
   needs of the wider trait, such as a setup's stock extents, the API offers
-  as typed accessors on the plan, not by exposing `JobStock`.
+  as typed accessors on the plan, not by exposing `StockSnapshot`.
 
 ### 4.4 Not in this piece: carrying stock into the replay
 
 The posted-program replay can start from a planning snapshot
 (`DexelStock::simulation_transfer`, a borrow of the kernel's swept stock).
 That is a dexel-to-dexel hand-over and is M1's remount work (#124). This
-design leaves it reachable by downcast from `dyn JobStock` (an `as_any`
+design leaves it reachable by downcast from `dyn StockSnapshot` (an `as_any`
 accessor) and does not put it on the interface. An outside model's stock is
 replayed from the blank, as the gate's outside-model test does today.
 
@@ -236,8 +241,8 @@ replayed from the blank, as the gate's outside-model test does today.
 | Piece | Touches | Check |
 | --- | --- | --- |
 | 1. Hand out views: `incoming_stock`, `entry_stock`, `committed_stock()` as `Arc<dyn StockView>` | `chipwise-cam/src/lib.rs`, `chain.rs`, their readers in `chipwise` and the server | compiles; linked-boundary and machine-scene tests |
-| 2. `JobStock` trait in `chipwise-stockview`, implemented by `DexelStock` and `AnalyticStock`; conformance checks for it | `chipwise-stockview` only | conformance suite |
-| 3. The app's job stock and commit cache hold `Arc<dyn JobStock>` | `engine/stock.rs`, `engine/operation_cache.rs`, `workholding.rs` | stock, cache and workholding tests; cache key equality before and after |
+| 2. `StockSnapshot` trait in `chipwise-stockview`, implemented by `DexelStock` and `AnalyticStock`; conformance checks for it | `chipwise-stockview` only | conformance suite |
+| 3. The app's job stock and commit cache hold `Arc<dyn StockSnapshot>` | `engine/stock.rs`, `engine/operation_cache.rs`, `workholding.rs` | stock, cache and workholding tests; cache key equality before and after |
 | 4. `StockBuilder`, default builder, the option to supply one | `engine/stock.rs`, `Planner`, the gate | a plan through the app with the out-of-tree voxel model |
 | 5. Deny `DexelStock` in `chipwise-cam` outside the default builder | `scripts/` | preflight |
 
@@ -267,7 +272,7 @@ Piece 4 is what lets a host supply a model.
 - The memory accounting form. `visit_replay_allocations` walks shared ray
   pages; whether one callback signature serves an outside model as well is
   a guess until piece 2.
-- The cost of `Arc<dyn JobStock>` in `fresh_view` and `with_caches_from`
+- The cost of `Arc<dyn StockSnapshot>` in `fresh_view` and `with_caches_from`
   (`self: Arc<Self>` receivers and object safety). To be settled when the
   trait is written; the alternative is `&self` methods returning a new
   `Arc`.

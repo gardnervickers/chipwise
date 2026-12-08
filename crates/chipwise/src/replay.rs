@@ -680,7 +680,7 @@ pub fn clearance_findings(
             .iter()
             .map(|fixture| fixture.as_mesh())
             .collect();
-        let entry = program.and_then(|program| program.entry_stock.as_ref());
+        let entry = program.and_then(|program| program.entry_stock.as_deref());
         let scene = chain::machine_scene(&geometry.part, &meshes, &geometry.stock, entry)?;
         let backend = scene.backend();
         let checker = MachineBodyChecker::with_backend(model, lowered.lowering.setup(), backend)

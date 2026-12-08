@@ -14,11 +14,11 @@ mod clearance;
 mod commit;
 pub mod conformance;
 mod engagement;
-mod job;
 pub mod measure;
 mod probe;
 mod rest;
 mod section;
+mod snapshot;
 mod views;
 
 pub use analytic::{AnalyticStock, StockBlank};
@@ -35,10 +35,10 @@ pub use engagement::{
     EngagementHeading, EngagementSample, EngagementSeries, EngagementSummary,
     EngagementSummarySample,
 };
-pub use job::JobStock;
 pub use probe::{Presence, Region};
 pub use rest::RestRegion;
 pub use section::{CylinderChart, CylinderSection, PeriodicComponent, PeriodicLoop, PlaneSection};
+pub use snapshot::StockSnapshot;
 pub use views::{Bitmap, DropField, Grid2, HeightField};
 
 pub use chipwise_cutter::{Assembly, Profile};

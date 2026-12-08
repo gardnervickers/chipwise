@@ -1,7 +1,7 @@
 use chipwise_geom::Point3;
 
 use super::*;
-use crate::{Origin, OriginZ, Stock, Workholding};
+use crate::{Origin, OriginZ, Stock, Workholding, engine::stock::dexel};
 
 #[test]
 fn facing_one_way_returns_above_oversize_stock() {
@@ -125,7 +125,7 @@ fn facing_committed_stock_matches_posted_replay() {
     assert_eq!(levels.len(), 1, "{levels:?}");
     assert!((levels[0] - final_z).abs() < 1e-8);
 
-    let planned_stock = planned.committed_stock().unwrap();
+    let planned_stock = dexel(planned.committed_stock().unwrap());
     let [start_commit, end_commit]: [_; 2] = planned_stock.history().try_into().unwrap();
     assert_eq!(start_commit.op, rough.op);
     assert_eq!(end_commit.op, finish.op);
@@ -233,7 +233,7 @@ fn facing_carries_part_frame_stock_across_setup_without_cuts() {
         planned.operation_outcomes
     );
     assert_eq!(bottom.toolpaths[0].op.0, bottom_id);
-    let stock = planned.committed_stock().unwrap();
+    let stock = dexel(planned.committed_stock().unwrap());
     let [top_commit, bottom_commit]: [_; 2] = stock.history().try_into().unwrap();
     assert_eq!(top_commit.op, top.toolpaths[0].op);
     assert_eq!(bottom_commit.op, bottom.toolpaths[0].op);

@@ -9,6 +9,7 @@ use std::{
     time::Instant,
 };
 
+use chipwise_stockview::StockSnapshot;
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -214,16 +215,7 @@ impl CommitCache {
     fn retain(&mut self, entry: &Result<Committed, SweepFailure>) {
         self.bytes += size_of::<CommitEntry>();
         match entry {
-            Ok(stock) => stock.dexels.visit_replay_allocations(|address, bytes| {
-                let count = self.allocations.entry(address).or_default();
-                *count += 1;
-                if *count == 1 {
-                    self.bytes += bytes;
-                    true
-                } else {
-                    false
-                }
-            }),
+            Ok(stock) => self.retain_stock(stock.stock.as_ref()),
             Err(error) => self.bytes += error.heap_bytes(),
         }
     }
@@ -231,20 +223,49 @@ impl CommitCache {
     fn release(&mut self, entry: &Result<Committed, SweepFailure>) {
         self.bytes -= size_of::<CommitEntry>();
         match entry {
-            Ok(stock) => stock.dexels.visit_replay_allocations(|address, bytes| {
-                let Entry::Occupied(mut count) = self.allocations.entry(address) else {
-                    unreachable!("retained replay allocation");
-                };
-                if *count.get() == 1 {
-                    count.remove();
-                    self.bytes -= bytes;
-                    true
-                } else {
-                    *count.get_mut() -= 1;
-                    false
-                }
-            }),
+            Ok(stock) => self.release_stock(stock.stock.as_ref()),
             Err(error) => self.bytes -= error.heap_bytes(),
+        }
+    }
+
+    /// Charge a snapshot's allocations once however many entries share
+    /// them. A model that visits none is charged its whole size.
+    fn retain_stock(&mut self, stock: &dyn StockSnapshot) {
+        let mut shares = false;
+        stock.visit_allocations(&mut |address, bytes| {
+            shares = true;
+            let count = self.allocations.entry(address).or_default();
+            *count += 1;
+            if *count == 1 {
+                self.bytes += bytes;
+                true
+            } else {
+                false
+            }
+        });
+        if !shares {
+            self.bytes += stock.estimated_bytes();
+        }
+    }
+
+    fn release_stock(&mut self, stock: &dyn StockSnapshot) {
+        let mut shares = false;
+        stock.visit_allocations(&mut |address, bytes| {
+            shares = true;
+            let Entry::Occupied(mut count) = self.allocations.entry(address) else {
+                unreachable!("retained replay allocation");
+            };
+            if *count.get() == 1 {
+                count.remove();
+                self.bytes -= bytes;
+                true
+            } else {
+                *count.get_mut() -= 1;
+                false
+            }
+        });
+        if !shares {
+            self.bytes -= stock.estimated_bytes();
         }
     }
 
@@ -264,7 +285,7 @@ impl CommitCache {
                     + result
                         .as_ref()
                         .map_or_else(SweepFailure::heap_bytes, |stock| {
-                            stock.dexels.estimated_bytes()
+                            stock.stock.estimated_bytes()
                         })
             })
             .sum::<usize>();
@@ -325,7 +346,9 @@ impl OperationCache {
             && let Some(((log, result), bytes)) = self.reads.take(local)
         {
             let holds = result.as_ref().map_or(true, |cached| cached.valid())
-                && stock.query_view().is_some_and(|view| log.holds(&view));
+                && stock
+                    .query_view()
+                    .is_some_and(|view| log.holds(view.as_ref()));
             if holds {
                 verify_reuse(planner, operation, target, inputs, &setup, stock, &result);
                 self.reads.insert(local, (log, result.clone()), bytes);

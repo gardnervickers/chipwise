@@ -672,7 +672,7 @@ pub(crate) fn run(
     // The planner reads incoming stock through this recorder only.
     let recorder = stock_view
         .as_ref()
-        .map(|stock| stock_reads::Recorder::new(stock as &dyn StockView, reads));
+        .map(|stock| stock_reads::Recorder::new(stock.as_ref() as &dyn StockView, reads));
     if recorder.is_none() {
         reads.opaque();
     }
@@ -979,7 +979,7 @@ impl OperationChain<'_> {
                     .job_stock()
                     .initial_query_view(env.stock.blank(), env.tolerance.total())
                     .map_err(invalid)?;
-                &rolling_blank
+                rolling_blank.as_ref()
             }
             None => &env.stock,
         };

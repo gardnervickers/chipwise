@@ -5,7 +5,10 @@
 //! dialect options and operation labels the workbench needs; move them onto the gate's
 //! `lower` and `post` once those accept the same inputs.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use chipwise_camcore::{
     link::{ContactPoseClearance, lowering_clearance},
@@ -29,7 +32,7 @@ use chipwise_kinematics::{
     lower::{LowerControl, lower_with_control},
 };
 use chipwise_post::{WorkOffset, tcp};
-use chipwise_stockview::{AnalyticStock, DexelStock, StockBlank, StockView};
+use chipwise_stockview::{AnalyticStock, StockBlank, StockSnapshot, StockView};
 use chipwise_toolpath::{MoveKind, Span, Toolpath};
 
 use crate::engine::{NextPlanError, OperationExecution, PlannedOperation};
@@ -73,7 +76,7 @@ pub fn machine_scene<'scene>(
     part: &'scene TriMesh,
     fixtures: &[FixtureMesh<'scene>],
     blank: &'scene AnalyticStock,
-    entry: Option<&'scene DexelStock>,
+    entry: Option<&'scene dyn StockSnapshot>,
 ) -> Result<ClearanceScene<'scene>, String> {
     let mut scene = clearance_scene(part, fixtures, 0.0).map_err(|error| error.to_string())?;
     let carried = entry.and_then(|stock| {
@@ -451,7 +454,7 @@ pub fn lower_indexed(
     input: LowerInput<'_>,
     control: &LowerControl<'_>,
     indexes: &BTreeMap<String, Joints>,
-    stock: &BTreeMap<String, DexelStock>,
+    stock: &BTreeMap<String, Arc<dyn StockSnapshot>>,
 ) -> Result<LowerOutput, ChainError> {
     lower_program(input, control, Some((indexes, stock)), false)
 }
@@ -461,7 +464,7 @@ pub fn lower_collision_preview(
     input: LowerInput<'_>,
     control: &LowerControl<'_>,
     indexes: &BTreeMap<String, Joints>,
-    stock: &BTreeMap<String, DexelStock>,
+    stock: &BTreeMap<String, Arc<dyn StockSnapshot>>,
 ) -> Result<LowerOutput, ChainError> {
     let indexed = (!indexes.is_empty()).then_some((indexes, stock));
     lower_program(input, control, indexed, true)
@@ -470,7 +473,10 @@ pub fn lower_collision_preview(
 fn lower_program(
     input: LowerInput<'_>,
     control: &LowerControl<'_>,
-    indexed: Option<(&BTreeMap<String, Joints>, &BTreeMap<String, DexelStock>)>,
+    indexed: Option<(
+        &BTreeMap<String, Joints>,
+        &BTreeMap<String, Arc<dyn StockSnapshot>>,
+    )>,
     collision_preview: bool,
 ) -> Result<LowerOutput, ChainError> {
     let mut clearances = Vec::new();
@@ -495,7 +501,9 @@ fn lower_program(
     if let Some((_, stocks)) = indexed {
         for path in input.paths {
             let assembly = input.tools[&path.tool.0].assembly;
-            let stock = stocks.get(&path.op.0).map_or(input.stock, |stock| stock);
+            let stock = stocks
+                .get(&path.op.0)
+                .map_or(input.stock, |stock| stock.as_ref());
             let clearance = lowering_clearance(input.scene, assembly, Some(stock))
                 .map_err(|e| e.to_string())?;
             by_op.insert(path.op.0.clone(), clearance);
