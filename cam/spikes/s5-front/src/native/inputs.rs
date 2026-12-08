@@ -386,33 +386,48 @@ impl<'a> Recipe<'a> {
         })
     }
 
-    /// Where the stock as it stands now holds material for a tip at
-    /// `depth`. Before any cut at that depth this is its planar section
-    /// there. After one, the stock's surface lies in the plane itself and
-    /// its sampling still reads a skin there, so the footprint of what
-    /// stands above a plane one tolerance higher is taken instead.
+    /// Where the stock as it stands now holds material for `level`. Before
+    /// any cut at its depth this is the planar section there. After one, the
+    /// stock's surface lies in the plane itself and its sampling still reads
+    /// a skin there, so the footprint of what stands above a plane one
+    /// sampling error higher is taken instead, inside the level's own
+    /// stock outline.
     pub(super) fn standing(
         &self,
         ctx: &PatternCtx<'_>,
         judge: &dyn PreparedJudge,
-        depth: f64,
+        level: &Level,
         cut_here: bool,
     ) -> Result<Polylines, String> {
+        let stock = judge.stock();
         if !cut_here {
-            let now =
-                stock_section(ctx, judge.stock(), depth).map_err(|error| error.to_string())?;
+            let now = stock_section(ctx, stock, level.depth).map_err(|error| error.to_string())?;
             return polylines(&now);
         }
-        let depth = depth + ctx.tolerance.total();
+        let mut outline = level.section.stock_polylines.iter().flatten();
+        let Some(&first) = outline.next() else {
+            return Ok(Vec::new());
+        };
+        let (low, high) = outline.fold((first, first), |(low, high), p| {
+            (
+                [low[0].min(p[0]), low[1].min(p[1])],
+                [high[0].max(p[0]), high[1].max(p[1])],
+            )
+        });
+        let pitch = ctx.tolerance.total().min(0.1);
+        let clip = chipwise_geom::Aabb2 {
+            min: Point2::new(low[0], low[1]),
+            max: Point2::new(high[0], high[1]),
+        }
+        .expanded(pitch);
+        let depth = level.depth + stock.sampling_error();
         let lift = |at| ctx.chart.lift(at, depth).map_err(|err| err.to_string());
         let centre = lift(Point2::ZERO)?;
         let x = Unit3::new(lift(Point2::X)?.point - centre.point).ok_or("Invalid chart X axis")?;
         let y = Unit3::new(lift(Point2::Y)?.point - centre.point).ok_or("Invalid chart Y axis")?;
         let frame = Rigid::from_axes(centre.point, x, y, 1e-8).map_err(|err| err.to_string())?;
-        let pitch = ctx.tolerance.total().min(0.1);
-        let above = judge
-            .stock()
-            .section_above(&frame, pitch)
+        let above = stock
+            .section_above_in(&frame, clip, pitch)
             .map_err(|err| err.to_string())?;
         polylines(&above.region)
     }
@@ -428,7 +443,7 @@ impl<'a> Recipe<'a> {
         level: &mut Level,
         cut_here: bool,
     ) -> Result<(), String> {
-        let now = self.standing(ctx, judge, level.depth, cut_here)?;
+        let now = self.standing(ctx, judge, level, cut_here)?;
         let section = &mut level.section;
         section.stock_polylines = standing(&section.stock_polylines, &now);
         section.removable_polylines = standing(&section.removable_polylines, &now);
