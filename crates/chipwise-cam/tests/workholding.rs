@@ -333,3 +333,53 @@ fn a_second_side_is_held_on_the_stock_the_first_side_left() {
     assert_eq!(bottom["incoming_stock_source"], "blank");
     assert_eq!(bottom["incoming_stock"], blank);
 }
+
+/// A later setup clears the stock the earlier ones left, not the blank
+/// (#175). Its stock box contains what is there, every target's stock top is
+/// at or below it, and the first side's facing shows as a shallower box than
+/// the blank: what was the blank's top is now this setup's far face.
+#[test]
+fn a_later_setup_clears_the_stock_it_starts_from() {
+    const FLIP: &[u8] = include_bytes!("../../../cam/fixtures/coupons/flip.step");
+    let part = analyse_step(FLIP).unwrap();
+    let job = Job {
+        setups: ["top", "bottom"]
+            .map(|side| chipwise_cam::Setup {
+                id: side.into(),
+                side: side.into(),
+                secondary_roughing: side == "bottom",
+                ..chipwise_cam::Setup::default()
+            })
+            .into(),
+        ..Job::default()
+    };
+    let checked = plan(&part, job).unwrap();
+    let [top, bottom] = checked.plan["setups"].as_array().unwrap().as_slice() else {
+        panic!("two setups");
+    };
+    assert_eq!(bottom["incoming_stock_source"], "carried", "{bottom}");
+    let bounds = |value: &serde_json::Value| -> chipwise_cam::Bounds {
+        serde_json::from_value(value.clone()).unwrap()
+    };
+    let (blank, clear, faces) = (
+        bounds(&top["stock"]),
+        bounds(&bottom["stock"]),
+        bounds(&bottom["incoming_stock"]),
+    );
+    for axis in 0..3 {
+        assert!(
+            clear.min[axis] <= faces.min[axis] + 1e-9,
+            "{clear:?} {faces:?}"
+        );
+        assert!(
+            clear.max[axis] >= faces.max[axis] - 1e-9,
+            "{clear:?} {faces:?}"
+        );
+    }
+    assert!(clear.min[2] > blank.min[2] + 0.5, "{clear:?} {blank:?}");
+    for target in bottom["operations"].as_array().unwrap() {
+        if let Some(z) = target["top_z"].as_f64() {
+            assert!(z <= clear.max[2] + 1e-9, "{} top {z}", target["id"]);
+        }
+    }
+}

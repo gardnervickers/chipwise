@@ -604,6 +604,24 @@ fn plan_inner(
 
 /// One setup-level blocker when the setup's stock and workholding cannot be
 /// mounted on the machine's table bodies at zero rotary angles.
+/// A later setup's clearance starts at the stock the earlier setups left
+/// (#175). Run once at the setup boundary, before anything in the setup
+/// reads its stock, so every reader sees one value: `setup["stock"]` becomes
+/// the entry enclosure, which contains all the material there, and the
+/// stock top each target recorded in the geometry stage comes down to it.
+/// Targets keep the identities they were given from the blank. When the
+/// typed resolved setup of the document API (#125) lands, this belongs in
+/// it.
+fn clear_from_entry(setup: &mut Value, enclosure: Bounds) {
+    let top = enclosure.max[2];
+    setup["stock"] = json!(enclosure);
+    for target in setup["operations"].as_array_mut().into_iter().flatten() {
+        if let Some(z) = target["top_z"].as_f64().filter(|z| *z > top) {
+            target["top_z"] = json!(z.min(top));
+        }
+    }
+}
+
 fn machine_fit_blocker(
     kinematics: &chipwise_kinematics::MachineModel,
     machine: &str,
@@ -934,6 +952,7 @@ fn plan_with_assemblies(
                     .unwrap_or(entry.faces);
                 setup["gripped_stock"] = json!(gripped);
                 fixtures::resolve(setup, &held, fixture, part.bbox)?;
+                clear_from_entry(setup, entry.enclosure);
             }
         }
         let setup_inputs = cutting_setup(setup);
