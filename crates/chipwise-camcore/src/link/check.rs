@@ -23,7 +23,7 @@ use crate::pipeline::{
 use crate::select::obstacles::{AvoidHit, AvoidScenes};
 
 use super::{
-    ClearedPlane, LeadBlock, LinkOptions,
+    ClearedPlane, LinkOptions,
     stock::{LocalStock, corners, stock_height},
 };
 
@@ -1026,39 +1026,27 @@ impl<'a> Checks<'a, '_, '_> {
         cutting: bool,
         margin: f64,
     ) -> Result<bool, PlanError> {
-        Ok(self.blocked(motion, cutting, margin)?.is_none())
-    }
-
-    /// The first check a motion fails, in the order [`Self::checked`]
-    /// applies them, or `None` when it passes them all.
-    pub(super) fn blocked(
-        &self,
-        motion: Motion,
-        cutting: bool,
-        margin: f64,
-    ) -> Result<Option<LeadBlock>, PlanError> {
-        if motion.curve.validate(CURVE_EPS).is_err() {
-            return Ok(Some(LeadBlock::Shape));
+        if motion.curve.validate(CURVE_EPS).is_err()
+            || !self.stock_clear(motion, cutting, margin)?
+        {
+            return Ok(false);
         }
-        if !self.stock_clear(motion, cutting, margin)? {
-            return Ok(Some(LeadBlock::Stock));
-        }
-        let clear = if let Some(screen) = self.entry_screen {
+        if let Some(screen) = self.entry_screen {
             let turns = match motion.curve {
                 Curve3::Helix { turns, .. } => turns,
                 _ => 0,
             };
             let path = motion.path();
-            self.sampled_scene_clear(&path, turns)
+            return Ok(self.sampled_scene_clear(&path, turns)
                 && (!cutting
                     || !screen.sweep_cutting_entries
-                    || self.fixed_scene_blocked_at(&path)?.is_none())
-        } else if self.options.prefer_local_link && self.avoid.is_none() {
-            self.certified_line(motion, false)?
+                    || self.fixed_scene_blocked_at(&path)?.is_none()));
+        }
+        if self.options.prefer_local_link && self.avoid.is_none() {
+            self.certified_line(motion, false)
         } else {
-            self.scene_clear(&motion.path())?
-        };
-        Ok((!clear).then_some(LeadBlock::Scene))
+            self.scene_clear(&motion.path())
+        }
     }
 
     fn sampled_scene_clear(&self, path: &dyn PoseCurve, turns: u32) -> bool {

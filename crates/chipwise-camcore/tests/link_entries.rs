@@ -993,7 +993,7 @@ fn composed_lead_shortens_every_part_together_beside_a_wall() {
     // The report says what stopped the full-size lead-in, and nothing about
     // the lead-out, which fits. The log hands the same record to a caller
     // that only sees the linked spans.
-    assert_eq!(report.pieces[0].lead_in_blocked, Some(LeadBlock::Scene));
+    assert_eq!(report.pieces[0].lead_in_blocked, Some(LeadBlock::Path));
     assert_eq!(report.pieces[0].lead_out_blocked, None);
     assert_eq!(log.pieces(), report.pieces);
     let (lead_in, _) = leads_of(&path);

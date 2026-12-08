@@ -1064,18 +1064,18 @@ fn lead_block(
     stats::link_candidate();
     if checks.options.cutting_leads {
         if lead.motion.is_some() && !entry::air(checks, lead.outer)? {
-            return Ok(Some(LeadBlock::Stock));
+            return Ok(Some(LeadBlock::Start));
         }
         for motion in lead.motions(incoming) {
-            if let Some(block) = checks.blocked(motion, true, 0.0)? {
-                return Ok(Some(block));
+            if !checks.checked(motion, true, 0.0)? {
+                return Ok(Some(LeadBlock::Path));
             }
         }
         return Ok(None);
     }
     for motion in lead.motions(incoming) {
-        if let Some(block) = checks.blocked(motion, cutting, checks.options.stock_margin)? {
-            return Ok(Some(block));
+        if !checks.checked(motion, cutting, checks.options.stock_margin)? {
+            return Ok(Some(LeadBlock::Path));
         }
     }
     Ok(None)

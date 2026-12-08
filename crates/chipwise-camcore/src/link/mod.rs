@@ -153,12 +153,11 @@ pub enum LeadSelection {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LeadBlock {
-    /// The lead cannot be built at that size on this path.
-    Shape,
-    /// Stock stands at the start of the lead or along it.
-    Stock,
-    /// The part, the workholding or a machine body is in the way of the lead.
-    Scene,
+    /// The outer end of the lead is not in air.
+    Start,
+    /// The lead's own motion is not clear: stock, the part, the workholding
+    /// or a machine body is in its way, or it cannot be built at that size.
+    Path,
     /// The lead is clear, but no approach to its start or withdrawal from
     /// its end is.
     Approach,

@@ -224,9 +224,8 @@ pub(crate) fn outcome_notes(outcomes: &[LeadOutcome]) -> Vec<String> {
             .map(|(count, what)| format!("{count} with {what}"))
             .collect();
             let why = match first.blocked {
-                LeadBlock::Shape => "The lead cannot be drawn at that size there.",
-                LeadBlock::Stock => "Stock stands in the way of the lead.",
-                LeadBlock::Scene => "The part or the workholding is in the way of the lead.",
+                LeadBlock::Start => "The start of the lead is not in clear air.",
+                LeadBlock::Path => "Stock, the part or the workholding is in the way of the lead.",
                 LeadBlock::Approach => "The tool has no clear way to or from the lead.",
             };
             Some(format!(
@@ -360,11 +359,11 @@ mod tests {
         );
         let changed = outcomes(&[
             piece(full, None, full, None),
-            piece(style(0, 0.5), Some(LeadBlock::Scene), full, None),
-            piece(style(1, 1.0), Some(LeadBlock::Stock), full, None),
+            piece(style(0, 0.5), Some(LeadBlock::Path), full, None),
+            piece(style(1, 1.0), Some(LeadBlock::Start), full, None),
             piece(
                 LeadSelection::None,
-                Some(LeadBlock::Scene),
+                Some(LeadBlock::Path),
                 LeadSelection::Axial,
                 Some(LeadBlock::Approach),
             ),
@@ -376,13 +375,13 @@ mod tests {
                 pass: 0,
                 end: LeadEnd::In,
                 used: style(0, 0.5),
-                blocked: LeadBlock::Scene,
+                blocked: LeadBlock::Path,
             }
         );
         assert_eq!(
             outcome_notes(&changed),
             [
-                "Lead-in did not fit as set on 3 passes: 1 with a shorter lead, 1 with a different lead, 1 with no lead. The part or the workholding is in the way of the lead.",
+                "Lead-in did not fit as set on 3 passes: 1 with a shorter lead, 1 with a different lead, 1 with no lead. Stock, the part or the workholding is in the way of the lead.",
                 "Lead-out did not fit as set on 1 pass: 1 with no lead. The tool has no clear way to or from the lead.",
             ]
         );
