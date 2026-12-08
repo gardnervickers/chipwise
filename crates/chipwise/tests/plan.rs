@@ -57,3 +57,31 @@ fn the_default_job_plans_and_the_plan_names_its_revision() {
     assert!(document.edit(|job| job.coolant = Default::default()) > first);
     assert_ne!(document.rev(), plan.rev());
 }
+
+#[test]
+fn a_plan_hands_out_the_stock_its_last_toolpath_leaves_when_asked_to_keep_it() {
+    let engine = Engine::new(EngineOptions::default());
+    let document = Document::new(Part::from_step(POCKET).unwrap(), Job::default());
+    let plan = engine.plan(&document, &PlanControl::default()).unwrap();
+    assert!(plan.final_stock().is_none());
+
+    let mut keep = PlanControl::default();
+    keep.keep_final_stock = true;
+    let plan = engine.plan(&document, &keep).unwrap();
+    let stock = plan.final_stock().expect("the final stock");
+    // The pocket is open to the top after roughing: its middle, 2 mm
+    // below the top face, holds no material, and the plate under it does.
+    let bounds = document.part().bounds();
+    let middle = [
+        (bounds.min[0] + bounds.max[0]) / 2.,
+        (bounds.min[1] + bounds.max[1]) / 2.,
+    ];
+    let inside = |z: f64| {
+        stock
+            .occupied([middle[0], middle[1], z].into())
+            .unwrap()
+            .inside
+    };
+    assert!(!inside(bounds.max[2] - 2.));
+    assert!(inside(bounds.min[2] + 2.));
+}
