@@ -335,3 +335,41 @@ fn surface_pieces_go_nearest_first_unless_the_toolpath_keeps_its_pattern_order()
         }
     }
 }
+
+// A waterline pass has no lead unless one is set. A set lead is offered to
+// the linker ahead of the pass's own entry, with the record that says where
+// it did not fit.
+#[test]
+fn surface_waterline_offers_a_set_lead_before_its_own_entry() {
+    use chipwise_camcore::link::LeadStyle;
+
+    for (overrides, leads) in [
+        (json!({}), false),
+        (json!({"lead_in_radius_mm": 1.5}), true),
+    ] {
+        let mut operation = baseline("Waterline");
+        operation["overrides"] = overrides;
+        plan_with_stub(
+            &FinishingPlanner,
+            &json!({"floor_z": -2.}),
+            Some(&json!({"id": "test-tool", "diameter": TOOL_DIAMETER})),
+            &operation,
+            &|_, links| {
+                for styles in [&links.lead_in, &links.lead_out] {
+                    if leads {
+                        let [LeadStyle::Shape(lead), LeadStyle::None] = styles.as_slice() else {
+                            panic!("{styles:?}");
+                        };
+                        assert_eq!(lead.radius, 1.5);
+                    } else {
+                        assert_eq!(styles.as_slice(), [LeadStyle::None]);
+                    }
+                }
+                assert_eq!(links.cutting_leads, leads);
+                assert_eq!(links.lead_log.is_some(), leads);
+                Ok(Default::default())
+            },
+        )
+        .unwrap();
+    }
+}

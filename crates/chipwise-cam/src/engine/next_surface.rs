@@ -2,7 +2,8 @@
 
 use chipwise_camcore::{
     link::{
-        EntryProbe, EntryStyle, LinkOptions, OrderingMode, PARTIAL_COVERAGE_NOTE, StockLinking,
+        EntryProbe, EntryStyle, LeadLog, LeadShape, LeadStyle, LinkOptions, OrderingMode,
+        PARTIAL_COVERAGE_NOTE, StockLinking,
     },
     pattern::{Pass, Pattern, PatternCtx},
     pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanError, Projection},
@@ -35,6 +36,7 @@ use super::spec::params::{
 use super::{
     NextPlanError, NextPlanInput, NextPlanner, OperationExecution, PlanChain, PlannedOperation,
     input_error,
+    leads::{Leads, outcomes},
 };
 
 /// Entry ramp angle for surface finishes, in degrees. A finish enters the
@@ -336,19 +338,40 @@ impl NextPlanner for FinishingPlanner {
                     stepover: positive(&STEPOVER)?,
                     max_scallop: None,
                 };
-                submit(
+                let mut options = LinkOptions {
+                    ordering: link_order(operation, OrderingMode::ByRegion),
+                    stock_linking: StockLinking::Incoming,
+                    ..LinkOptions::default()
+                };
+                // A waterline pass has no lead unless one is set. A lead
+                // that is set comes before the pass's own entry, may cut the
+                // finishing skin on its way to the wall, and is put on the
+                // planning record where it did not fit.
+                let leads = Leads::of(operation, 0.0).map_err(error)?;
+                let lead_log = LeadLog::default();
+                if leads.lead_in.is_some() || leads.lead_out.is_some() {
+                    let styles = |lead: Option<LeadShape>| {
+                        lead.map(LeadStyle::Shape)
+                            .into_iter()
+                            .chain([LeadStyle::None])
+                            .collect()
+                    };
+                    options.lead_in = styles(leads.lead_in);
+                    options.lead_out = styles(leads.lead_out);
+                    options.cutting_leads = true;
+                    options.lead_log = Some(lead_log.clone());
+                }
+                let mut planned = submit(
                     &pattern.fixed(axis.0, feed),
                     &pattern
                         .fixed(axis.0, feed)
                         .prefix(WATERLINE_ENTRY_PROBE_PASSES),
                     WATERLINE_ENTRY_PROBE_PASSES,
-                    LinkOptions {
-                        ordering: link_order(operation, OrderingMode::ByRegion),
-                        stock_linking: StockLinking::Incoming,
-                        ..LinkOptions::default()
-                    },
+                    options,
                     selection,
-                )
+                )?;
+                planned.record.leads.extend(outcomes(&lead_log.pieces()));
+                Ok(planned)
             };
 
         let mut planned = if kind == FinishKind::Scallop {
