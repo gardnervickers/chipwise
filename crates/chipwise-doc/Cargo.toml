@@ -27,3 +27,6 @@ chipwise-verify = { path = "../chipwise-verify" }
 serde.workspace = true
 sha2.workspace = true
 serde_json.workspace = true
+
+[[example]]
+name = "coupon"

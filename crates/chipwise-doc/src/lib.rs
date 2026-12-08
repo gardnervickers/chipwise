@@ -10,16 +10,21 @@
 //! let engine = Engine::new(EngineOptions::default());
 //! let document = Document::new(Part::from_step(&bytes)?, Job::default());
 //! let plan = engine.plan(&document, &PlanControl::default())?;
-//! for setup in plan.setups() {
-//!     println!("{setup}: {} toolpaths", plan.toolpaths(setup).len());
+//! let verification = engine.verify(&document, &plan, &Default::default())?;
+//! for finding in verification.findings() {
+//!     println!("{}", finding.text());
 //! }
+//! let files = engine.post(&document, &plan, &verification, &Default::default())?;
+//! # drop(files);
 //! # Ok(())
 //! # }
 //! ```
 
 pub mod error;
 pub mod job;
+pub mod output;
 pub mod plan;
+pub mod verify;
 // Program assembly and posting as the server calls them today. The typed
 // surface over them comes with the replay.
 #[doc(hidden)]
@@ -35,6 +40,9 @@ pub mod replay;
 #[doc(hidden)]
 pub mod setup_context;
 
+pub use chipwise_finding::Finding;
 pub use error::Error;
 pub use job::{Document, Job, Part, Rev};
+pub use output::{PostRequest, ProgramFile};
 pub use plan::{CancellationToken, Engine, EngineOptions, Plan, PlanControl, Progress};
+pub use verify::{SimControl, Simulation, Verification};

@@ -15,6 +15,16 @@ pub enum Error {
     /// Planning refused the job as a whole. A single operation that cannot
     /// be planned is reported on that operation, not here.
     Plan(String),
+    /// A result was made from another revision of the document, or from
+    /// another plan.
+    Stale,
+    /// A setup could not be replayed.
+    Simulation(String),
+    /// Posting is refused while these stand: each is a blocking finding or
+    /// a plan-level reason, as one line.
+    Blocked(Vec<String>),
+    /// The post could not write a verified program.
+    Post(String),
 }
 
 impl Error {
@@ -26,6 +36,10 @@ impl Error {
             Self::InvalidPart(_) => "invalid_part",
             Self::InvalidJob(_) => "invalid_job",
             Self::Plan(_) => "plan",
+            Self::Stale => "stale",
+            Self::Simulation(_) => "simulation",
+            Self::Blocked(_) => "blocked",
+            Self::Post(_) => "post",
         }
     }
 
@@ -42,9 +56,15 @@ impl fmt::Display for Error {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Canceled => formatter.write_str("Canceled."),
-            Self::InvalidPart(message) | Self::InvalidJob(message) | Self::Plan(message) => {
-                formatter.write_str(message)
+            Self::Stale => formatter.write_str("The result is from another revision."),
+            Self::Blocked(reasons) => {
+                write!(formatter, "Posting is blocked: {}", reasons.join("; "))
             }
+            Self::InvalidPart(message)
+            | Self::InvalidJob(message)
+            | Self::Plan(message)
+            | Self::Simulation(message)
+            | Self::Post(message) => formatter.write_str(message),
         }
     }
 }

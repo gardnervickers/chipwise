@@ -123,6 +123,11 @@ impl Plan {
         &self.planned.warnings
     }
 
+    /// Whether this is the same plan, not merely an equal one.
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.planned, &other.planned)
+    }
+
     /// The core plan record, for crates of this workspace.
     #[doc(hidden)]
     pub fn planned(&self) -> &Planned {

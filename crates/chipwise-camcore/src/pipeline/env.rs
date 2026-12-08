@@ -40,6 +40,11 @@ impl CancellationToken {
         self.0.load(Ordering::Relaxed)
     }
 
+    /// The flag itself, for work that polls an atomic.
+    pub fn flag(&self) -> &AtomicBool {
+        &self.0
+    }
+
     /// Return the operation's cancellation error if requested.
     pub fn check(&self, op: &OpId, stage: Stage) -> Result<(), PlanError> {
         if self.is_cancelled() {

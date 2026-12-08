@@ -1,0 +1,105 @@
+//! The second host end to end: a STEP file to a verified NC program
+//! through the library alone, with no HTTP crate in the build.
+
+#[path = "../examples/coupon.rs"]
+mod coupon;
+
+use chipwise_doc::{
+    Document, Engine, EngineOptions, Error, Job, Part, PlanControl, PostRequest, SimControl,
+};
+
+/// A 40 x 30 x 10 plate with a closed 20 x 14 x 4 pocket, 3 mm corners.
+const POCKET: &[u8] = include_bytes!("../../../cam/fixtures/coupons/pocket.step");
+
+/// The pocket holds 20 x 14 x 4 mm less its four 3 mm corner fillets.
+const POCKET_MM3: f64 = (20. * 14. - (4. - std::f64::consts::PI) * 9.) * 4.;
+
+#[test]
+fn the_coupon_host_faces_and_roughs_the_pocket_and_posts_what_it_verified() {
+    let run = coupon::run(POCKET, "pocket.step").unwrap();
+    let blocking: Vec<_> = run
+        .verification
+        .findings()
+        .filter(|finding| finding.blocks_post())
+        .map(|finding| finding.text())
+        .collect();
+    assert!(blocking.is_empty(), "{blocking:#?}");
+
+    let [setup] = run.verification.setups() else {
+        panic!("one setup");
+    };
+    assert!(setup.posted());
+    // Facing takes the top stock and roughing most of the pocket.
+    let removed: f64 = setup.stock().removed_volume_by_line().values().sum();
+    assert!(removed > POCKET_MM3 * 0.8, "removed {removed} mm3");
+
+    let [file] = run.files.as_slice() else {
+        panic!("one program");
+    };
+    assert!(file.name.starts_with("pocket."), "{}", file.name);
+    assert!(file.text.contains("M30") || file.text.contains("M2"));
+}
+
+#[test]
+fn a_result_from_another_revision_is_refused() {
+    let engine = Engine::new(EngineOptions::default());
+    let mut document = Document::new(Part::from_step(POCKET).unwrap(), Job::default());
+    let plan = engine.plan(&document, &PlanControl::default()).unwrap();
+    let verification = engine
+        .verify(&document, &plan, &SimControl::default())
+        .unwrap();
+    document.edit(|job| job.finish_tolerance_mm *= 0.5);
+    let stale = |result: Result<_, Error>| result.err().map(|error| error.code());
+    assert_eq!(
+        stale(
+            engine
+                .verify(&document, &plan, &SimControl::default())
+                .map(drop)
+        ),
+        Some("stale")
+    );
+    assert_eq!(
+        stale(
+            engine
+                .post(&document, &plan, &verification, &PostRequest::default())
+                .map(drop)
+        ),
+        Some("stale")
+    );
+}
+
+/// The library is what a host links: nothing in it serves HTTP or runs an
+/// async runtime.
+#[test]
+fn the_library_links_no_http_or_async_runtime() {
+    let lock = include_str!("../../../Cargo.lock");
+    let mut dependencies = std::collections::BTreeMap::<&str, Vec<&str>>::new();
+    for package in lock.split("[[package]]").skip(1) {
+        let name = package
+            .lines()
+            .find_map(|line| line.strip_prefix("name = "))
+            .unwrap()
+            .trim_matches('"');
+        let listed = package
+            .split_once("dependencies = [")
+            .map(|(_, rest)| rest.split_once(']').unwrap().0)
+            .unwrap_or_default();
+        dependencies.entry(name).or_default().extend(
+            listed
+                .lines()
+                .map(|line| line.trim().trim_matches(',').trim_matches('"'))
+                .filter_map(|line| line.split(' ').next())
+                .filter(|name| !name.is_empty()),
+        );
+    }
+    let mut reached = std::collections::BTreeSet::new();
+    let mut queue = vec!["chipwise-doc"];
+    while let Some(name) = queue.pop() {
+        if reached.insert(name) {
+            queue.extend(dependencies.get(name).into_iter().flatten());
+        }
+    }
+    for banned in ["axum", "hyper", "tokio", "tower", "chipwise-cam-server"] {
+        assert!(!reached.contains(banned), "chipwise-doc reaches {banned}");
+    }
+}
