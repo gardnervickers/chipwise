@@ -267,6 +267,66 @@ fn mold_poses(seed: &mut Seed, gap: f64) -> [ToolPose; 3] {
 }
 
 #[test]
+fn status_sweep_matches_the_full_sweep() {
+    let mold = mold();
+    let peak = peak();
+    let mut seed = Seed(0x5354_4154_5553_3031);
+    let mut kinds = [0; 3];
+    for (mesh, is_mold) in [(&mold, true), (&peak, false)] {
+        let tool = stepped_tool(if is_mold { 0.12 } else { 0.18 });
+        let center = if is_mold {
+            let bvh = Bvh::new(mesh);
+            bvh.ray_cast(Point3::new(38.0, 27.0, 36.0), Unit3::NEG_Z, 36.0)
+                .unwrap()
+                .point
+        } else {
+            Point3::new(0.13, 0.0, 2.0)
+        };
+        let mut fixture = ClearanceScene::new();
+        fixture
+            .add_mesh("fixed obstacle", ObstacleKind::Fixture, mesh, 0.037)
+            .unwrap();
+        for i in 0..16 {
+            let poses = dense_move_poses(center, i, &mut seed);
+            let linear = LinearMove::new(poses[0], poses[2], &tool).unwrap();
+            let polyline = PolylineMove::new(&poses, &tool).unwrap();
+            let curve: &dyn PoseCurve = if i.is_multiple_of(2) {
+                &linear
+            } else {
+                &polyline
+            };
+            for required_margin in [0.0, 0.024, 0.3] {
+                let limits = SweepOptions {
+                    required_margin,
+                    ..options()
+                };
+                let full = swept_clearance(&fixture, &tool, curve, limits).unwrap();
+                let status = swept_clearance_status(&fixture, &tool, curve, limits).unwrap();
+                let context = (is_mold, i, required_margin);
+                match (&full.status, &status.status) {
+                    (SweepStatus::Violation { s, .. }, SweepStatus::Violation { s: t, .. }) => {
+                        assert_eq!(s, t, "{context:?}");
+                        kinds[0] += 1;
+                    }
+                    (SweepStatus::Violation { .. }, _) | (_, SweepStatus::Violation { .. }) => {
+                        panic!("{context:?}: {full:?} {status:?}")
+                    }
+                    (SweepStatus::Clear, _) => {
+                        assert_eq!(full, status, "{context:?}");
+                        kinds[1] += 1;
+                    }
+                    _ => {
+                        assert_eq!(full, status, "{context:?}");
+                        kinds[2] += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(kinds[0] > 0 && kinds[1] > 0, "{kinds:?}");
+}
+
+#[test]
 fn swept_certificate_agrees_with_2000_intervals_of_dense_sampling() {
     const MOVES_PER_FIXTURE: usize = 24;
     let mold = mold();
