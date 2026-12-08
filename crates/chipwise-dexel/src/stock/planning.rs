@@ -8,6 +8,42 @@ use std::sync::OnceLock;
 // grids instead, including a thin blank that would pass a voxel-only limit.
 const MAX_PLANNING_RAYS: usize = 2_000_000;
 
+fn planning_rays([nx, ny, nz]: [usize; 3]) -> usize {
+    nx * ny + ny * nz + nz * nx
+}
+
+/// The finest spacing, no finer than `requested`, at which a planning stock
+/// of this shape fits the kernel's grid and ray budgets. It is `requested`
+/// itself whenever that fits.
+pub fn fitted_spacing(shape: StockShape, requested: f64) -> Result<f64, String> {
+    if !requested.is_finite() || requested <= 0.0 {
+        return Err("Stock spacing must be finite and positive".into());
+    }
+    let (min, max) = shape.bounds()?;
+    let fits = |spacing: f64| {
+        let cells = Grid::cells(min, max, spacing);
+        cells.iter().all(|&n| n <= MAX_AXIS_CELLS) && planning_rays(cells) <= MAX_PLANNING_RAYS
+    };
+    if fits(requested) {
+        return Ok(requested);
+    }
+    // Both budgets fall as the spacing grows. Start from their continuous
+    // bounds and step up past the rounding of whole cells.
+    let side: [f64; 3] = std::array::from_fn(|i| max[i] - min[i]);
+    let longest = side.into_iter().fold(0.0, f64::max);
+    let faces = side[0] * side[1] + side[1] * side[2] + side[2] * side[0];
+    let mut spacing = requested
+        .max(longest / MAX_AXIS_CELLS as f64)
+        .max((faces / MAX_PLANNING_RAYS as f64).sqrt());
+    for _ in 0..4096 {
+        if fits(spacing) {
+            return Ok(spacing);
+        }
+        spacing *= 1.0 + 1.0 / 1024.0;
+    }
+    Err("Stock bounds are not representable on the planning grid".into())
+}
+
 #[inline]
 fn current_vote(ray: &Ray, coordinate: f64) -> Option<bool> {
     let source = match &ray.intervals {
@@ -212,8 +248,7 @@ fn sweep_continuation(
         .spacing
         .unwrap_or_else(|| 0.2f64.max(longest / 256.0));
     let grid = Grid::with_pitch(min, max, spacing)?;
-    let [nx, ny, nz] = grid.dims;
-    if nx * ny + ny * nz + nz * nx > MAX_PLANNING_RAYS {
+    if planning_rays(grid.dims) > MAX_PLANNING_RAYS {
         return Err(format!(
             "Stock at {spacing:.6} mm pitch exceeds the planning budget of {MAX_PLANNING_RAYS} dexel rays"
         ));
@@ -952,6 +987,49 @@ fn cartesian_axis(direction: Point) -> Option<usize> {
         let (u, v) = axes(axis);
         direction[axis].abs() == 1.0 && direction[u] == 0.0 && direction[v] == 0.0
     })
+}
+
+#[cfg(test)]
+mod fitted_spacing_tests {
+    use super::*;
+
+    fn plate(x: f64, y: f64, z: f64) -> StockShape {
+        StockShape::Box {
+            min: [0.0; 3],
+            max: [x, y, z],
+        }
+    }
+
+    #[test]
+    fn a_spacing_that_fits_is_kept() {
+        assert_eq!(fitted_spacing(plate(100.0, 80.0, 20.0), 0.14), Ok(0.14));
+    }
+
+    #[test]
+    fn a_long_blank_is_limited_by_cells_along_its_length() {
+        let shape = plate(400.0, 20.0, 10.0);
+        let spacing = fitted_spacing(shape, 0.14).unwrap();
+        assert!(spacing >= 400.0 / 2048.0 && spacing < 400.0 / 2048.0 * 1.01);
+        assert!(sweep(&[], shape, &BTreeMap::new(), settings(spacing), None).is_ok());
+        assert!(sweep(&[], shape, &BTreeMap::new(), settings(spacing * 0.99), None).is_err());
+    }
+
+    #[test]
+    fn a_wide_blank_is_limited_by_its_ray_count() {
+        let shape = plate(300.0, 280.0, 100.0);
+        let spacing = fitted_spacing(shape, 0.14).unwrap();
+        // Finer than the cell limit alone would allow.
+        assert!(spacing > 300.0 / 2048.0 * 1.5, "{spacing}");
+        assert!(sweep(&[], shape, &BTreeMap::new(), settings(spacing), None).is_ok());
+        assert!(sweep(&[], shape, &BTreeMap::new(), settings(spacing * 0.98), None).is_err());
+    }
+
+    fn settings(spacing: f64) -> Settings {
+        Settings {
+            spacing: Some(spacing),
+            ..Settings::default()
+        }
+    }
 }
 
 #[cfg(test)]

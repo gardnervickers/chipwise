@@ -51,6 +51,7 @@ const MAX_ARCHIVE_BYTES: u64 = 12 * 1024 * 1024 * 1024;
 const MAX_TILE_INTERVALS: usize = 4_000_000;
 const MAX_PART_CROSSINGS: usize = 32_000_000;
 const MAX_SWEEPS: usize = 2_000_000;
+const MAX_AXIS_CELLS: usize = 2048;
 const UNCUT: u32 = u32::MAX;
 const AIR: u8 = 0;
 const LEFTOVER: u8 = 1;
@@ -485,15 +486,19 @@ impl Grid {
         if (0..3).any(|i| !(max[i] - min[i]).is_finite() || max[i] <= min[i]) {
             return Err("Stock bounds need three finite positive dimensions".into());
         }
-        let dims =
-            std::array::from_fn(|i| (((max[i] - min[i]) / pitch - 1e-9).ceil() as usize).max(1));
-        if dims.iter().any(|&n| n > 2048) {
+        let dims = Self::cells(min, max, pitch);
+        if dims.iter().any(|&n| n > MAX_AXIS_CELLS) {
             return Err(format!(
-                "Stock needs a {}×{}×{} grid at {pitch:.6} mm, exceeding the 2048 cells per axis budget",
+                "Stock needs a {}×{}×{} grid at {pitch:.6} mm, exceeding the {MAX_AXIS_CELLS} cells per axis budget",
                 dims[0], dims[1], dims[2]
             ));
         }
         Self::with_dims(min, max, dims)
+    }
+
+    /// Cells along each axis at a requested pitch.
+    fn cells(min: Point, max: Point, pitch: f64) -> [usize; 3] {
+        std::array::from_fn(|i| (((max[i] - min[i]) / pitch - 1e-9).ceil() as usize).max(1))
     }
 
     fn with_dims(min: Point, max: Point, dims: [usize; 3]) -> Result<Self, String> {

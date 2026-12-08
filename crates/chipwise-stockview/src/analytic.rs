@@ -1,5 +1,5 @@
 //! Closed-form primitives shared by the blank and the dexel initializer.
-use crate::{Cache, Model, Occupancy, Result, StockError, positive};
+use crate::{Occupancy, Result, SharedStock, StockCache, StockError, StockModel, positive};
 use chipwise_geom::{Aabb3, Point3, TriMesh, Unit3, Vec3};
 use serde::Serialize;
 use std::{
@@ -81,7 +81,7 @@ pub struct AnalyticStock {
     blank: StockBlank,
     bounds: Aabb3,
     tolerance: f64,
-    cache: Arc<Cache>,
+    cache: Arc<StockCache>,
 }
 
 impl AnalyticStock {
@@ -115,7 +115,7 @@ impl AnalyticStock {
             blank,
             bounds,
             tolerance,
-            cache: Arc::new(Cache::default()),
+            cache: Arc::new(StockCache::default()),
         })
     }
 
@@ -197,7 +197,7 @@ impl AnalyticStock {
     }
 }
 
-impl Model for AnalyticStock {
+impl StockModel for AnalyticStock {
     fn bounds(&self) -> Aabb3 {
         self.bounds
     }
@@ -230,16 +230,16 @@ impl Model for AnalyticStock {
         self.blank.signed_distance(point).max(0.0)
     }
 
-    fn cache(&self) -> &Cache {
-        &self.cache
+    fn cache(&self) -> Option<&StockCache> {
+        Some(&self.cache)
     }
 
-    fn owned_occupancy(&self) -> Arc<dyn crate::clearance::Occupied> {
+    fn shared(&self) -> Option<SharedStock> {
         // The cached scene keeps its source alive without retaining its cache.
-        Arc::new(Self {
+        Some(SharedStock::new(Self {
             cache: Arc::default(),
             ..self.clone()
-        })
+        }))
     }
 
     fn analytic(&self) -> Option<&AnalyticStock> {

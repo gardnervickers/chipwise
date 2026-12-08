@@ -1734,6 +1734,7 @@ function chainAction(op, name, data) {
     if (name === 'chain-detach' && !chains.length) return;
     const next = name === 'chain-detach' ? overrideChains(targets, chains) : {...targets, chainSource:data.value};
     if (name === 'chain-link') delete next.chains;
+    if (name === 'chain-link' && !data.value) delete next.chainSource;
     S.chain = null;
     viewport.setLines();
     setTargets(op, next);
