@@ -295,7 +295,7 @@ impl NextPlanner for WearLead {
     ) -> Result<PlannedOperation, NextPlanError> {
         use chipwise_camcore::pipeline::{PlanError, PlanErrorKind, Stage};
         let op = input.operation;
-        if op.overrides.get("lead_in_type") == Some(&json!("arc"))
+        if op.overrides.get("lead_in_line_mm").is_none()
             || op.overrides.get("test_no_lead_fits") == Some(&json!(true))
         {
             return Err(NextPlanError::Pipeline {
@@ -326,11 +326,9 @@ fn a_wear_lead_refusal_reports_whether_a_line_lead_in_would_plan() {
     );
     let [first, second, third] = test.ids.each_ref().map(String::as_str);
     let mut job = test.job.clone();
-    for id in [first, second] {
-        operation(&mut job, id)
-            .overrides
-            .insert("lead_in_type".into(), json!("arc"));
-    }
+    operation(&mut job, third)
+        .overrides
+        .insert("lead_in_line_mm".into(), json!(2.0));
     operation(&mut job, second)
         .overrides
         .insert("test_no_lead_fits".into(), json!(true));

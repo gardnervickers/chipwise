@@ -148,7 +148,7 @@ fn parallel_one_way_posts_only_straight_strokes_before_optional_boundary_cleanup
             direction: FloorDirection::Climb,
             detect_z: None,
             pattern: FloorPattern::Parallel {
-                angle_rad: 0.0,
+                angle_rad: Some(0.0),
                 zigzag: false,
             },
             boundary_cleanup,
@@ -273,7 +273,7 @@ fn replan(case: &Case, kind: Coupon) -> Result<(Operation, f64), Error> {
             detect_z: None,
             pattern: match kind {
                 Coupon::FilletedIsland => FloorPattern::Parallel {
-                    angle_rad: 0.0,
+                    angle_rad: Some(0.0),
                     zigzag: true,
                 },
                 Coupon::TwoLevels => FloorPattern::Offset { inside_out: true },

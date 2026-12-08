@@ -12,7 +12,7 @@ export async function checkFeeds(page) {
   await inspector.locator('[data-action="open-panel"][data-value="depth"]').click();
   await page.locator('#param-breakthrough:enabled').waitFor();
   await page.locator('#inspector').getByRole('button',{name:'Cancel',exact:true}).click();
-  const profileKeys = ['leadInType','leadInSize','leadOutType','leadOutSize','profileStart','stickout'];
+  const profileKeys = ['leadInRadius','leadInLine','leadOutDifferent','profileStart','stickout'];
   for (const key of profileKeys) assert.equal(await inspector.locator(`#param-${key}`).isVisible(),false);
   await inspector.getByText('More parameters',{exact:true}).click();
   for (const key of profileKeys) {

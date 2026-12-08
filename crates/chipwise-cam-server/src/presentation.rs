@@ -871,15 +871,16 @@ pub(crate) fn snapshot(
         let operation_refused = blocker["target"]["op"]
             .as_str()
             .is_some_and(|op| unavailable_operations.contains(op));
-        let reviewable = !operation_refused
-            && !problem_id.is_null()
-            && verification.is_some_and(|report| {
+        let overridable = (!problem_id.is_null()).then(|| {
+            verification.is_some_and(|report| {
                 rows(&report["problems"]).any(|problem| {
                     problem["id"] == *problem_id && crate::output::post_override_allowed(problem)
                 })
-            });
+            })
+        });
+        let disposition = chipwise::release::Disposition::of(operation_refused, overridable);
         blocker["safetyCritical"] = json!(critical);
-        blocker["postDisposition"] = json!(if reviewable { "confirm" } else { "resolve" });
+        blocker["postDisposition"] = json!(disposition.as_str());
     }
     for finding in blockers.iter_mut().chain(&mut notes).filter(|finding| {
         matches!(

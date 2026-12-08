@@ -817,7 +817,13 @@ impl PlanningStock {
         self.stock.ray_top(origin, direction)
     }
 
-    /// Returns whether the final stock height along this line is at least zero.
+    /// Whether stock stands beyond the origin along this line. Stock that
+    /// only touches the origin's plane does not count.
+    ///
+    /// Along a grid axis this is exact on the ray through the origin's cell:
+    /// a plane the stock was cut to has nothing above it, and a skim thinner
+    /// than half a cell still does. The cross rays, which speak for a cell
+    /// at its centre, decide only the cells wholly beyond the plane.
     pub fn has_material_above(&self, origin: Point, direction: Point) -> Result<bool, String> {
         if !origin.into_iter().all(f64::is_finite) {
             return Err("Invalid stock query origin".into());
@@ -827,7 +833,9 @@ impl PlanningStock {
                 .cartesian_height(origin, axis, direction[axis], true)
                 .is_some());
         }
-        Ok(self.height(origin, direction)?.is_some_and(|z| z >= 0.0))
+        Ok(self
+            .height(origin, direction)?
+            .is_some_and(|z| z > RAY_SNAP_MM))
     }
 
     fn cartesian_height(
@@ -917,8 +925,67 @@ impl PlanningStock {
             (boundary != if upward { low } else { high } && material(None))
                 .then(|| signed_height(boundary))
         };
+        // The cross rays speak for a cell at its centre. In the cell the
+        // plane passes through, that centre can lie on the wrong side of the
+        // plane, or beyond a skin thinner than half a cell. There the ray
+        // along the query axis is exact: it holds the stock's true extent
+        // above the plane on its own line. The cross rays still say where
+        // the stock ends sideways, as they do in a point's vote.
+        let cross_votes = |cell: usize| {
+            (
+                current_vote(&first_cross[indices[v] + grid.dims[v] * cell], origin[u]),
+                current_vote(&second_cross[cell + len * indices[u]], origin[v]),
+            )
+        };
+        let standing_on_axis = |cell: usize| {
+            let (low, high) = (boundary_at(cell), boundary_at(cell + 1));
+            let beyond = if upward {
+                Range::new(origin[axis] + RAY_SNAP_MM, high)
+            } else {
+                Range::new(low, origin[axis] - RAY_SNAP_MM)
+            };
+            if beyond.low >= beyond.high || !axial.has_material(beyond) {
+                return false;
+            }
+            let mut votes = cross_votes(cell);
+            // Removed at the centre says nothing of a skin that ends short
+            // of it. The cell the skin stands on does.
+            let toward_stock = if upward {
+                cell.checked_sub(1)
+            } else {
+                (cell + 1 < len).then_some(cell + 1)
+            };
+            if votes == (Some(false), Some(false))
+                && let Some(support) = toward_stock
+            {
+                votes = cross_votes(support);
+            }
+            // With the axial ray uncut, a point is stock unless both cross
+            // rays agree that it is not.
+            !(votes.0 == votes.1 && votes.0 != Some(true))
+        };
         (first..len).find_map(|i| {
-            height_in_cell(cell_at(i)).filter(|&height| !above_plane || height >= 0.0)
+            let cell = cell_at(i);
+            if !above_plane {
+                return height_in_cell(cell);
+            }
+            let outer = outer_height(cell);
+            if outer < 0.0 {
+                return None;
+            }
+            let near = signed_height(boundary_at(cell + usize::from(!upward)));
+            if near > 0.0 {
+                // Wholly beyond the plane: the cell's own vote.
+                return height_in_cell(cell).filter(|&height| height >= 0.0);
+            }
+            if standing_on_axis(cell) {
+                return Some(outer);
+            }
+            let centre = signed_height(boundary_at(cell).midpoint(boundary_at(cell + 1)));
+            (centre > 0.0)
+                .then(|| height_in_cell(cell))
+                .flatten()
+                .filter(|&height| height >= 0.0)
         })
     }
 
@@ -1234,6 +1301,9 @@ mod contains_tests {
         }
     }
 
+    /// Away from the cell the plane passes through, where the axial ray is
+    /// read directly, stock stands above a point exactly when the full
+    /// height query finds stock beyond it.
     #[test]
     fn stock_above_matches_full_height_on_both_sides_of_cell_boundaries() {
         let points: Vec<_> = coordinates().collect();
@@ -1255,7 +1325,7 @@ mod contains_tests {
                             let expected = stock.height(point, direction).unwrap();
                             assert_eq!(
                                 stock.has_material_above(point, direction).unwrap(),
-                                expected.is_some_and(|z| z >= 0.0),
+                                expected.is_some_and(|z| z > RAY_SNAP_MM),
                                 "{point:?} toward {direction:?} in {shape:?}, height {expected:?}",
                             );
                         }

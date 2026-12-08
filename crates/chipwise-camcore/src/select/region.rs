@@ -205,8 +205,11 @@ pub(crate) fn derive_region(
         let mesh = subset
             .materialize(env.part)
             .map_err(|detail| geometry("the target faces", detail.into()))?;
+        // A cutter beside an upright face reaches it from a radius away.
+        let reach = within_reach(chart, mesh_triangles(&mesh), radius + env.tolerance.total(), depth)
+            .map_err(|detail| geometry("the target face silhouette", detail))?;
         let shadow = construction
-            .shadow(mesh_triangles(&mesh), 0.0)
+            .shadow(reach, 0.0)
             .map_err(|detail| geometry("the target face silhouette", detail))?;
         construction
             .intersect(&mut result.region, shadow.pattern)
@@ -691,6 +694,47 @@ fn silhouette_contours(
         }
     }
     Ok(traces)
+}
+
+/// The target triangles, with each upright one swept across the tool axis
+/// by `reach` to either side. An upright face casts no shadow along the
+/// axis, yet the tool positions that touch it lie within a radius of it.
+fn within_reach(
+    chart: &dyn ChartGeometry,
+    triangles: impl Iterator<Item = [Point3; 3]>,
+    reach: f64,
+    depth: f64,
+) -> Result<Vec<[Point3; 3]>, Plane2dError> {
+    // Within about 1° of parallel to the axis counts as upright: such a
+    // face's own shadow is a sliver.
+    const UPRIGHT: f64 = 0.02;
+    let mut swept = Vec::new();
+    for triangle @ [a, b, c] in triangles {
+        swept.push(triangle);
+        let normal = (b - a).cross(c - a);
+        let length = normal.length();
+        if length <= 0.0 || reach <= 0.0 {
+            continue;
+        }
+        let axis = chart
+            .lift(chart.to_chart((a + b + c) / 3.0)?, depth)?
+            .normal
+            .get();
+        let along = normal.dot(axis);
+        if along.abs() > UPRIGHT * length {
+            continue;
+        }
+        let Some(out) = (normal - axis * along).try_normalize() else {
+            continue;
+        };
+        for shift in [out * reach, -out * reach] {
+            for [p, q] in [[a, b], [b, c], [c, a]] {
+                swept.push([p, q, q + shift]);
+                swept.push([p, q + shift, p + shift]);
+            }
+        }
+    }
+    Ok(swept)
 }
 
 fn mesh_triangles(mesh: &TriMesh) -> impl Iterator<Item = [Point3; 3]> + '_ {

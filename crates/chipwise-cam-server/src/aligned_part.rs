@@ -83,7 +83,7 @@ fn write_alignment(
             &options,
             output::PostHeader {
                 number,
-                labels,
+                operation_names: &output::operation_names(labels, program),
                 override_comments: &[],
             },
         )?;
