@@ -16,14 +16,19 @@ use crate::operation_targets::{WORKBENCH_TARGETS, roughing::PickedBore};
 
 use super::{NextPlanInput, spec::params::CONTAINMENT};
 
-/// Whether the setup has an authored keep-out that applies to this
-/// operation.
-pub fn has_keep_outs(input: &NextPlanInput<'_>) -> bool {
-    input.resolved_setup["fixtures"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|item| super::environment::is_keep_out(item, &input.operation.id))
+/// The triangles, in the part frame, of every authored setup keep-out that
+/// applies to this operation.
+pub fn keep_out_triangles(
+    input: &NextPlanInput<'_>,
+) -> Result<Vec<[chipwise_geom::Point3; 3]>, String> {
+    let keep_outs = super::environment::keep_out_meshes(input.resolved_setup, &input.operation.id)?;
+    Ok(keep_outs
+        .iter()
+        .flat_map(|keep_out| {
+            (0..keep_out.mesh.triangles().len() as u32)
+                .filter_map(|index| keep_out.mesh.triangle(index))
+        })
+        .collect())
 }
 
 /// Refuse picks that did not resolve to a footprint the roughing can
