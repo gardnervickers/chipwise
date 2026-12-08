@@ -108,9 +108,11 @@ fn level_share(planned: &Planned, id: &str) -> f64 {
 
 #[test]
 fn steep_and_shallow_moves_cutting_to_levels_as_the_crossover_drops() {
-    let part = analyse_step(include_bytes!("../../../cam/samples/mold.step")).unwrap();
+    let part = analyse_step(include_bytes!("../../../cam/fixtures/coupons/dome.step")).unwrap();
     // The suggested job, unplanned and switched off, with only the new finish
-    // on the dish and its rim blend: shallow at the bottom, steep at the sides.
+    // on the dome coupon's cap: level at the apex and about 32° at the rim, so
+    // a 60° crossover leaves it all to the rows and a 30° one puts the rim on
+    // levels.
     let mut job = Planner::default()
         .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
         .unwrap()
@@ -127,7 +129,8 @@ fn steep_and_shallow_moves_cutting_to_levels_as_the_crossover_drops() {
                     "steepShallow",
                     "top",
                     OperationTargets {
-                        faces: vec![26, 27],
+                        // Face 6 is the spherical cap.
+                        faces: vec![6],
                         ..Default::default()
                     },
                     None,
