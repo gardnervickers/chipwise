@@ -1166,11 +1166,19 @@ mod setup_axes_tests {
             },
             ..Setup::default()
         };
-        let job = Job {
+        let mut job = Job {
             stock: Stock::grown([0.; 3], [0.; 3]),
             setups: vec![setup.clone()],
             ..Job::default()
         };
+        // The automatic vise cannot hold it: its jaws would sit on the box,
+        // not the stock's faces.
+        let refused = crate::Planner::default()
+            .outline(&part, job.clone(), &crate::engine::NextRegistry::default())
+            .err()
+            .unwrap();
+        assert!(refused.contains("tilted"), "{refused}");
+        job.workholding = Some(Workholding::None);
         let frame = crate::plan::setup_coordinates(part.bbox, &job.stock, &setup).unwrap();
         // The 30 x 12 section turned 30 degrees: 30 cos + 12 sin by 30 sin + 12 cos.
         let size: [f64; 3] = std::array::from_fn(|i| frame.stock.max[i] - frame.stock.min[i]);
