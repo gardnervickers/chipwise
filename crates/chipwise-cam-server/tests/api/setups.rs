@@ -1049,11 +1049,10 @@ async fn keep_outs_add_to_the_automatic_vise_and_parallels() {
     );
 }
 
-/// A block over a datum pad at the stock corner: Adaptive Wavefront does not
-/// rough around setup keep-outs yet, so roughing says so rather than cutting
-/// through it. (The old roughing planned around it, issue 49.)
+/// A block over a datum pad at the stock corner: Adaptive Wavefront roughs
+/// around it and leaves the stock under it standing (issue 49).
 #[tokio::test]
-async fn keep_out_over_a_datum_pad_stops_roughing_with_a_reason() {
+async fn keep_out_over_a_datum_pad_is_roughed_around() {
     let job = Job::sample("bracket").await;
     let initial = job.plan(1).await;
     // The setup origin is the stock's low corner; the pad guards the part's
@@ -1066,16 +1065,22 @@ async fn keep_out_over_a_datum_pad_stops_roughing_with_a_reason() {
     for op in ops.iter().filter(|op| op["kind"] == "facing") {
         assert_eq!(op["status"], "generated", "{op}");
     }
-    let roughing: Vec<_> = ops.iter().filter(|op| op["kind"] == "adaptive").collect();
-    assert!(!roughing.is_empty());
-    for op in roughing {
-        assert!(
-            op["reason"].as_str().is_some_and(|reason| reason
-                .contains("Adaptive Wavefront does not rough around setup keep-outs yet.")),
-            "{op}"
-        );
-        assert_ne!(op["status"], "generated", "{op}");
-    }
+    let roughing = ops
+        .iter()
+        .find(|op| op["kind"] == "adaptive" && op["name"] == "Rough stock")
+        .expect("whole-stock roughing");
+    assert_eq!(roughing["status"], "generated", "{roughing}");
+    // It cut less than without the pad: the stock under the pad stays.
+    let bare = initial["setups"][0]["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["id"] == roughing["id"])
+        .unwrap();
+    assert!(
+        roughing["time"].as_f64().unwrap() < bare["time"].as_f64().unwrap(),
+        "{roughing}"
+    );
 }
 
 /// Each setup starts on the default zero, the planner's own origin, and

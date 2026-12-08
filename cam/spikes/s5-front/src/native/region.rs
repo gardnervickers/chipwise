@@ -1,4 +1,5 @@
-//! A picked roughing region that bounds cutting but not travel.
+//! Limits on a roughing level's section: a picked region that bounds
+//! cutting but not travel, and setup keep-outs the tool stays off.
 
 use chipwise_camcore::{
     pattern::PatternCtx,
@@ -22,6 +23,87 @@ pub(super) struct RegionBound<'a> {
 impl RegionBound<'_> {
     fn bounded<'a>(&'a self, ctx: &PatternCtx<'a>) -> PatternCtx<'a> {
         scoped(ctx, Some(self.region))
+    }
+}
+
+/// Setup keep-outs the tool stays off at every level. Tool centres keep
+/// out of `centres`; the stock under `material` is not this operation's to
+/// remove and is left standing.
+pub(super) struct KeepOuts<'a> {
+    pub inner: &'a dyn LevelFamily,
+    pub centres: &'a Region2,
+    pub material: &'a Region2,
+}
+
+impl LevelFamily for KeepOuts<'_> {
+    fn levels(
+        &self,
+        ctx: &PatternCtx<'_>,
+        params: &RoughingParams,
+    ) -> Result<Vec<RoughingLevel>, PlanError> {
+        self.inner.levels(ctx, params)
+    }
+
+    fn section(
+        &self,
+        ctx: &PatternCtx<'_>,
+        level: RoughingLevel,
+        params: &RoughingParams,
+    ) -> Result<AdaptiveSection, PlanError> {
+        let section = self.inner.section(ctx, level, params)?;
+        let options = OffsetOptions {
+            tolerance_mm: (ctx.tolerance.total() / 20.0).min(0.005),
+        };
+        let combine = |left: &Region2, right: &Region2, op| {
+            left.boolean(right, op, options)
+                .map(|result| result.region)
+                .map_err(|err| {
+                    PlanError::new(
+                        ctx.op,
+                        Stage::Pattern,
+                        None,
+                        PlanErrorKind::InvalidInput,
+                        format!("Keeping the roughing section off the setup keep-outs: {err}"),
+                    )
+                })
+        };
+        Ok(AdaptiveSection {
+            removable: combine(&section.removable, self.material, BooleanOp::Difference)?,
+            centre_domain: combine(&section.centre_domain, self.centres, BooleanOp::Difference)?,
+            protected: combine(&section.protected, self.material, BooleanOp::Union)?,
+            wall_offset: combine(&section.wall_offset, self.centres, BooleanOp::Union)?,
+            ..section
+        })
+    }
+
+    fn floor_sections(
+        &self,
+        ctx: &PatternCtx<'_>,
+        params: &RoughingParams,
+        schedule: &[RoughingLevel],
+    ) -> Result<Vec<(RoughingLevel, AdaptiveSection)>, PlanError> {
+        self.inner.floor_sections(ctx, params, schedule)
+    }
+
+    fn refines_sloping_pockets(&self) -> bool {
+        self.inner.refines_sloping_pockets()
+    }
+
+    fn uses_chart_lift(&self) -> bool {
+        self.inner.uses_chart_lift()
+    }
+
+    fn deep_cavity_depth(
+        &self,
+        ctx: &PatternCtx<'_>,
+        at: Point2,
+        depth: f64,
+    ) -> Result<Option<f64>, PlanError> {
+        self.inner.deep_cavity_depth(ctx, at, depth)
+    }
+
+    fn lift(&self, ctx: &PatternCtx<'_>, at: Point2, depth: f64) -> Result<ChartPoint, PlanError> {
+        self.inner.lift(ctx, at, depth)
     }
 }
 

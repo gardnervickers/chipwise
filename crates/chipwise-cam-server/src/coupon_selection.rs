@@ -391,3 +391,119 @@ fn linked_chains_follow_their_source_and_survive_save_and_restore() {
     assert!(ops(&snapshot).all(|op| op["id"] != source.as_str()));
     assert_eq!(op(&snapshot, &receiver)["targets"]["chains"], chain(1));
 }
+
+// Picked faces and authored options of a flat finish and of a parallel
+// finish added over the same face: the picks and pins are kept and shown as
+// overrides, an explicit pick of a face another finish owns is accepted as
+// an intended refinish, and resetting a pin returns the calculated value.
+#[test]
+fn parallel_finish_keeps_picked_faces_and_authored_options() {
+    let client = |native: &str| spec::native_spec(native).unwrap().client_kinds[0].id;
+    let (flat_kind, parallel_kind) = (
+        client(spec::targets::FLAT_FINISH),
+        client(spec::targets::PARALLEL_FINISH),
+    );
+    let catalog = presentation::operation_kinds();
+    let parallel = catalog
+        .iter()
+        .find(|kind| kind["id"] == parallel_kind)
+        .unwrap();
+    for key in ["floorZ", "containment"] {
+        assert!(
+            parallel["editableParams"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(key)),
+            "{key}"
+        );
+    }
+
+    let mut bench = Bench::open("cube.step", CUBE);
+    let initial = bench.snapshot();
+    let flat = ops(&initial)
+        .find(|op| op["kind"] == flat_kind)
+        .expect("suggested flat finish");
+    let id = flat["id"].as_str().unwrap();
+    let targets = json!({"faces":[flat["targets"]["faces"][0]]});
+    bench
+        .edit(
+            "edit",
+            Some(id),
+            json!({
+                "enabled":true, "targets":targets,
+                "params":{"linking":"oneWay","cutDirection":"conventional"}
+            }),
+        )
+        .unwrap();
+    let selected = bench.snapshot();
+    let flat = op(&selected, id);
+    assert_eq!(flat["targets"], targets);
+    assert_eq!(flat["targetsAuthored"], true);
+    for (key, value) in [("linking", "oneWay"), ("cutDirection", "conventional")] {
+        assert_eq!(flat["params"][key]["value"], value, "{flat}");
+        assert_eq!(flat["params"][key]["source"], "override", "{flat}");
+    }
+
+    let containment = json!({"minX": 0.0, "maxX": 10.0, "minY": 0.0, "maxY": 20.0});
+    let added = bench
+        .edit(
+            "add",
+            None,
+            json!({
+                "kind":parallel_kind, "setup":"top", "targets":targets, "after":id,
+                "toolId":"em6",
+                "params":{"floorZ":-1.07,"stickout":25,"containment":containment}
+            }),
+        )
+        .unwrap();
+    let finish_id = added["opId"].as_str().unwrap().to_owned();
+    assert!(uuid::Uuid::parse_str(&finish_id).is_ok());
+    // An explicit face selection is an intended refinish, even when an
+    // enabled flat finish also owns that face.
+    let refusal = |bench: &Bench| {
+        bench.outline.plan["setups"][0]["operations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|op| op["id"] == finish_id.as_str())
+            .expect("parallel finish geometry")["refusal"]
+            .clone()
+    };
+    assert!(refusal(&bench).is_null(), "{}", refusal(&bench));
+    bench
+        .edit("edit", Some(id), json!({"enabled":false}))
+        .unwrap();
+    assert!(refusal(&bench).is_null(), "{}", refusal(&bench));
+    let planned = bench.snapshot();
+    let finish = op(&planned, &finish_id).clone();
+    assert_eq!(finish["targets"], targets);
+    assert_eq!(finish["targetsAuthored"], true);
+    assert_eq!(finish["planFaces"], targets["faces"]);
+    assert_eq!(finish["toolId"], "em6");
+    assert_eq!(finish["params"]["containment"]["value"], containment);
+    assert_eq!(finish["params"]["containment"]["source"], "override");
+    assert_eq!(finish["params"]["floorZ"]["value"], -1.07);
+    assert_eq!(finish["params"]["floorZ"]["source"], "override");
+    assert_eq!(finish["params"]["stickout"]["value"], 25.0);
+
+    bench
+        .edit(
+            "edit",
+            Some(&finish_id),
+            json!({"reset":["floorZ","stickout"]}),
+        )
+        .unwrap();
+    let restored = bench.snapshot();
+    let restored = op(&restored, &finish_id);
+    for key in ["floorZ", "stickout"] {
+        assert!(restored["params"][key]["value"].is_number(), "{restored}");
+        assert_ne!(
+            finish["params"][key]["value"],
+            restored["params"][key]["value"]
+        );
+        assert_eq!(
+            finish["params"][key]["calc"],
+            restored["params"][key]["value"]
+        );
+    }
+}
