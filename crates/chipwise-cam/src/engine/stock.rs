@@ -59,15 +59,20 @@ impl CoarseStock {
     }
 }
 
-/// What a setup starts from: a box, in the setup's own frame, around all
-/// the stock present when its first toolpath runs. Retract heights, the
-/// table fit and the vise are measured from it, so it must never be smaller
-/// than the stock. See `docs/research/2026-12-08-setup-entry-stock.md`.
-// Read at the setup boundary once #45 slice 1 is on main (#119).
+/// The stock present when a setup's first toolpath runs, as two boxes in
+/// the setup's own frame. They answer different questions and are not
+/// interchangeable. See `docs/research/2026-12-08-setup-entry-stock.md`.
+// Read at the setup boundary once #45 is on main (#119).
 #[cfg_attr(not(test), allow(dead_code))]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct EntryStock {
-    pub(crate) bounds: Bounds,
+    /// Where the stock's outer faces are, for workholding that touches
+    /// them. Exact for a flat face square to an axis; otherwise within the
+    /// stock's sampling error, to either side.
+    pub(crate) faces: Bounds,
+    /// A box no stock lies outside of, for clearance. Never smaller than
+    /// the stock, and never larger than the blank.
+    pub(crate) enclosure: Bounds,
     pub(crate) source: EntrySource,
 }
 
@@ -282,10 +287,10 @@ impl JobStock {
 
     /// The stock a setup starts from, in the frame of its document. Call it
     /// at the setup boundary, after [Self::settle]: a sweep still pending
-    /// only makes the box larger than it need be, never too small.
+    /// leaves both boxes larger than the stock really is.
     ///
-    /// Without committed stock this is the blank, which always encloses.
-    /// `None` when the document has no frame.
+    /// Without committed stock both boxes are the blank. `None` when the
+    /// document has no frame.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn entry(&self, setup: &Value) -> Option<EntryStock> {
         let blank = self.bounds;
@@ -293,19 +298,22 @@ impl JobStock {
             let (min, max) = stock.dexels.material_extents()?;
             // Extents are exact along each ray axis. Material between rays
             // is within the sampling error, and none lies outside the blank.
-            let grow = stock.dexels.sampling_error();
-            Some(Bounds {
+            let grown = |grow: f64| Bounds {
                 min: std::array::from_fn(|axis| (min[axis] - grow).max(blank.min[axis])),
                 max: std::array::from_fn(|axis| (max[axis] + grow).min(blank.max[axis])),
-            })
+            };
+            Some((grown(0.0), grown(stock.dexels.sampling_error())))
         });
         let source = if carried.is_some() {
             EntrySource::Carried
         } else {
             EntrySource::Blank
         };
+        let (faces, enclosure) = carried.unwrap_or((blank, blank));
+        let in_setup = |bounds| crate::plan::stock_bounds(bounds, setup, false);
         Some(EntryStock {
-            bounds: crate::plan::stock_bounds(carried.unwrap_or(blank), setup, false)?,
+            faces: in_setup(faces)?,
+            enclosure: in_setup(enclosure)?,
             source,
         })
     }
@@ -610,11 +618,13 @@ mod entry_tests {
         let stock = JobStock::new(BLANK, 0.01);
         let entry = stock.entry(&top()).unwrap();
         assert_eq!(entry.source, EntrySource::Blank);
-        assert_eq!(entry.bounds, BLANK);
+        assert_eq!(entry.faces, BLANK);
+        assert_eq!(entry.enclosure, BLANK);
         let flipped = stock.entry(&turned_over()).unwrap();
         assert_eq!(flipped.source, EntrySource::Blank);
-        assert_eq!(flipped.bounds.min, [0.0, 0.0, -20.0]);
-        assert_eq!(flipped.bounds.max, [40.0, 30.0, 0.0]);
+        assert_eq!(flipped.faces, flipped.enclosure);
+        assert_eq!(flipped.faces.min, [0.0, 0.0, -20.0]);
+        assert_eq!(flipped.faces.max, [40.0, 30.0, 0.0]);
         assert_eq!(stock.entry(&json!({})), None);
     }
 
@@ -625,27 +635,36 @@ mod entry_tests {
         let stock = JobStock::with_test_stock(BLANK, 0.01, cut.clone());
         let entry = stock.entry(&top()).unwrap();
         assert_eq!(entry.source, EntrySource::Carried);
-        // The faced top, within the stock's resolution, and never below it.
-        assert!(entry.bounds.max[2] >= 18.0 && entry.bounds.max[2] <= 18.0 + error + 1e-9);
+        // The faced top is flat and square to Z, so its face is read exactly.
+        // The enclosure allows for what the rays could miss.
+        assert!((entry.faces.max[2] - 18.0).abs() < 1e-6, "{entry:?}");
+        assert!(
+            entry.enclosure.max[2] >= 18.0 && entry.enclosure.max[2] <= 18.0 + error + 1e-6,
+            "{entry:?}"
+        );
         // The side cut does not reach the bottom half, so X is still full.
-        assert_eq!(entry.bounds.max[0], 40.0);
-        assert_eq!(entry.bounds.min, BLANK.min);
+        for bounds in [entry.faces, entry.enclosure] {
+            assert_eq!(bounds.max[0], 40.0);
+            assert_eq!(bounds.min, BLANK.min);
+        }
 
-        // Turned over, the faced top is the underside, 18 mm below zero.
+        // Turned over, the faced top is the surface the part rests on,
+        // 18 mm below zero.
         let flipped = stock.entry(&turned_over()).unwrap();
         assert_eq!(flipped.source, EntrySource::Carried);
-        assert_eq!(flipped.bounds.max[2], 0.0);
+        assert_eq!(flipped.faces.max[2], 0.0);
+        assert!((flipped.faces.min[2] + 18.0).abs() < 1e-6, "{flipped:?}");
         assert!(
-            flipped.bounds.min[2] <= -18.0 && flipped.bounds.min[2] >= -18.0 - error - 1e-9,
+            flipped.enclosure.min[2] <= -18.0 && flipped.enclosure.min[2] >= -18.0 - error - 1e-6,
             "{flipped:?}"
         );
     }
 
     #[test]
-    fn the_entry_box_encloses_every_point_of_the_carried_stock() {
+    fn the_entry_enclosure_holds_every_point_of_the_carried_stock() {
         let cut = first_side_cut();
         let stock = JobStock::with_test_stock(BLANK, 0.01, cut.clone());
-        let entry = stock.entry(&top()).unwrap().bounds;
+        let entry = stock.entry(&top()).unwrap().enclosure;
         let mut inside = 0;
         for i in 0..=80 {
             for j in 0..=60 {

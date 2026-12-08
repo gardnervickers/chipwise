@@ -1,96 +1,165 @@
 # A setup's entry stock (#119)
 
-8 December 2026. Design for issue #119. Code references are against
-`claude/project-thread-nvm4up` at `625a513f` (the #45 slice that removes the
-automatic flip), because that branch rewrites the files this touches and
-lands first. Section 7 lists what I have not verified.
+8 December 2026, revised the same day. Design for issue #119. Code
+references are against `claude/project-thread-nvm4up` at `fee83890` (the #45
+slices that remove the automatic flip and give each setup its own vise),
+because that branch rewrites the files this touches and lands first.
 
-Every setup document carries a stock box. Heights, the table fit and the
-vise read it. For the first setup it is the blank. For a later setup it was
-the part's bounding box; after #45 slice 1 it is the blank again. Neither is
-the stock that setup actually starts from.
+**What the revision changes.** The first version proposed one box per setup,
+written to `setup["stock"]` at the setup boundary, and said the blank was
+always a safe value for it. Checking the readers showed two things that
+break that proposal (section 2). The box has two kinds of reader that need
+opposite things from it, and most readers resolve before any stock is cut.
+The proposal in section 5 is the result of going back to the semantics
+rather than patching the first one.
 
 ## 1. What exists today
 
 | Piece | Where | Notes |
 | --- | --- | --- |
-| The box | `setup["stock"]`, written by `plan::Frame::new` in the geometry stage | Before any toolpath is planned. The blank for every setup after #45 slice 1. |
-| Readers | `HeightFrame::from_setup` (stock top and bottom), `environment::work_envelope` and `machine_fit_blocker` (table fit), `fixtures::resolve` (vise grip, keep-outs), `environment::vise_support`, `fixtures::seat_automatic_vise`, `fixtures::plan_blockers` | All read the JSON key. |
+| The box | `setup["stock"]`, written by `plan::Frame::new` in the geometry stage | Before any toolpath is planned. After #45 slice 1 it is the blank for every setup. Before, a later authored setup had the part's bounding box. |
+| The work origin | `plan::Frame::new`, from the blank or the part | Never from the setup's box. Changing the box does not move the origin. |
 | The real stock | `engine::stock::JobStock`: one part-frame dexel state for the job, advanced in setup order and then operation order | Settled lazily, when an operation is about to plan. |
-| What is recorded | `setup["incoming_stock"]`: the carried extents, captured at the first operation that plans in a later setup (`lib.rs`, `capture_entry_stock`) | Written after that setup's operations are planned. Only workholding assessment reads it. |
+| What is recorded | `setup["incoming_stock"]`: the carried extents, captured at the first operation that plans in a later setup (`lib.rs`, `capture_entry_stock`) | Written after that setup's operations are planned. Only the workholding force assessment reads it. |
 
-So the carried extents are already computed. They arrive too late to be the
-box that heights and fixtures use, and under a different key.
+## 2. Who reads the box, and what each needs
 
-## 2. Semantics
+Every reader takes `setup["stock"]`. They fall into two classes.
+
+**Clearance readers** ask "where could material be?" They need a box that
+*contains* the material. Too large costs air moves. Too small is unsafe.
+
+- Heights: `HeightFrame::from_setup`, `spec/heights.rs`, `job.rs` (stock top
+  and bottom for retract, clearance, top and full depth).
+- Operation targets, resolved in the geometry stage and stored in each
+  target: `operation_targets/roughing.rs` (`top_z`, the roughing boundary),
+  `roughing/bores.rs`, `area_chains.rs`, `guide_chains/slot.rs`,
+  `engine/indexed.rs` (`top_z`, `full_depth_z`), `plan.rs`.
+- Planners that read the top or bottom directly: `facing.rs`, `holes.rs`,
+  `trace.rs`, `next_wall.rs`, `next_slot.rs`.
+- The table fit: `environment::work_envelope`, `machine_fit_blocker`.
+- Indexed operations: `index_frame_templates` turns the box into the index
+  frame, in the geometry stage.
+
+**Contact readers** ask "where are the faces the workholding touches?" They
+need the faces themselves. An error in either direction is wrong, and the
+unsafe direction is the opposite one: a box that is too *large* puts the
+modelled jaws lower and further out than the real ones.
+
+- The vise jaws: `fixtures::resolve` puts each jaw against the box's side
+  faces, with its top at the box bottom plus the grip depth, and derives
+  `vise_lowest_side_z` from that.
+- The vise base: `environment::vise_support`, at the box bottom less the
+  gap.
+- Parallels: `fixtures::seat_automatic_vise`, from the box bottom.
+
+Two findings follow.
+
+**F1. The blank is not safe for contact readers.** After a first side faces
+the stock, the second side rests on the faced surface. With the blank as the
+box, the modelled jaws, base and side limit sit lower than the real ones by
+the facing allowance, and wider by whatever the first side cut from the
+gripped faces. The linker and the side limit then allow cuts where the real
+jaws are. Before #45 the automatic flip avoided this by seating the part on
+part faces (`plan/flip_holding.rs`, removed by #45). With every setup an
+ordinary setup, nothing does. This is read from the code at `fee83890`; I
+have not run a job that shows it (section 8).
+
+**F2. Most clearance readers resolve before any stock is cut.** The geometry
+stage resolves every setup's targets from the box and stores heights in
+them (`top_z`, `full_depth_z`, boundaries). A box written at the setup
+boundary would reach the heights resolved in the loop and miss the targets
+resolved earlier. Two values for one quantity inside one setup breaks the
+order requirement the first version stated.
+
+## 3. Semantics
 
 The **entry stock** of setup `k` is the job stock after every toolpath of
 setups before `k` that planned and committed, in program order. Disabled,
 unavailable and refused toolpaths leave it untouched, as they leave the job
 stock untouched today.
 
-The **entry box** is an axis-aligned box in setup `k`'s frame around the
-entry stock.
+From it come two boxes in the setup's frame:
+
+- The **entry faces**: the extents of the entry stock, as the stock model
+  measures them.
+- The **entry enclosure**: a box that contains the entry stock.
 
 **Failure model.** The entry stock can be unknown: nothing has been planned
 yet (an outline plan), the stock was refused for size, or an earlier
 toolpath's stock commit failed. The job stock then holds the last good
-state, which has had less removed than the truth, or nothing at all. The
-blank is always available.
+state, which has had less removed than the truth, or nothing at all.
+
+**Accuracy.** The built-in stock's extents are exact along a ray for a flat
+face square to an axis, which is what a vise grips and seats on. For any
+other shape they are within the stock's sampling error of the true extent.
 
 **Concurrency.** One plan runs setups in order on one thread. Nothing here
 is shared between plans except through the commit cache, which is keyed by
 content.
 
-## 3. Requirements by class
+## 4. Requirements by class
 
 ### Correctness
 
-- **C1. Enclosure.** The entry box contains every point of material present
-  when the setup starts. Retract and clearance heights are measured from its
-  top, and the table fit from its extent, so a box that is too small is
-  unsafe. The part's bounding box broke this whenever an earlier setup left
-  material outside the part's box, which is the normal case for the stock
-  under the part on the second side.
-- **C2. One source.** The box is derived from the job stock, the same state
-  the linker and the stock commits use. It is not a second estimate.
-- **C3. Order.** A setup's box is fixed before anything in that setup that
-  reads it is resolved: heights, the table fit, the vise, keep-outs. A later
-  read gets the same value.
+- **C1. Enclosure, for clearance readers.** The box they read contains
+  every point of material present when the setup starts.
+- **C2. Contact, for contact readers.** The faces they read are the entry
+  stock's faces to within the stock's sampling error, and the workholding
+  clearances in force are at least that error. Where the faces are not
+  known, the fixture model must not be used to permit a cut (section 5,
+  "When the entry stock is unknown").
+- **C3. One source.** Both boxes come from the job stock, the state the
+  linker and the stock commits use. Neither is a second estimate.
+- **C4. Order.** Each reader of a setup sees one value for the whole plan
+  of that setup. A value is fixed before the first reader that uses it.
 
-C1 is met by the blank, by the carried extents, and by anything between. The
-choice among them is not a correctness question.
+C1 is met by the blank and by the entry enclosure. C2 is met only by the
+entry faces. The first version treated C1 as the only correctness
+requirement; F1 is why C2 is added.
 
 ### Availability
 
-- **A1. Always a box.** When the entry stock is unknown the box is the
-  blank. Planning never waits on it and never fails for lack of it.
+- **A1. Always a clearance box.** The blank is always available, so
+  clearance readers never wait on the stock.
+- **A2. A plan without paths still shows a setup.** An outline plan settles
+  no stock. Its later setups show workholding against the blank and say
+  that it is not yet placed from the carried stock.
 
 ### Operational
 
-- **O1. Tightness.** The carried extents, not the blank: default tops start
-  at the material, the vise grips the width that is there, and the table
-  fit judges what will be mounted. This is what #119 asks for.
-- **O2. No extra sweeps.** The job stock is already settled before the first
-  operation of a later setup plans. Reading the extents at the setup
-  boundary moves that settle earlier in the same iteration; it does not add
-  one.
+- **O1. Tight heights.** Default tops and retracts of a later setup start
+  at the carried material instead of the blank. Planners already read the
+  real stock and skip levels with nothing to cut, so what this saves is
+  retract height and readable defaults, not cutting time.
+- **O2. No extra sweeps.** The job stock is already settled before the
+  first operation of a later setup plans. Reading the extents at the setup
+  boundary moves that settle earlier in the same iteration.
 
 ### Safeguards against misuse
 
-- **S1.** A test that a later setup's box encloses the committed stock, and
-  one that it is tighter than the blank after a first-side facing.
-- **S2.** One typed value and one function that produces it, so a reader
-  cannot take the box from somewhere else.
+- **S1.** One typed value, `EntryStock`, with the two boxes under separate
+  names, so a clearance reader cannot take the faces and a contact reader
+  cannot take the enclosure by accident.
+- **S2.** Tests on a two-setup block: the enclosure contains the committed
+  stock; after a first-side facing the second setup's jaw top is the faced
+  surface plus the grip depth.
 
-## 4. Proposal
+## 5. Proposal
 
-One value per setup, made at the setup boundary:
+**Clearance readers keep the blank.** `setup["stock"]` stays what the
+geometry stage wrote, for every setup: C1 and C4 hold with no change, and
+F2 does not arise. O1 is deferred to #175 (section 7).
+
+**Contact readers move to the entry faces**, fixed at the setup boundary.
 
 ```rust
 /// What a setup starts from, in its own frame.
 pub(crate) struct EntryStock {
-    pub(crate) bounds: Bounds,
+    /// The faces workholding touches: the stock's measured extents.
+    pub(crate) faces: Bounds,
+    /// A box that contains the stock, for clearance.
+    pub(crate) enclosure: Bounds,
     pub(crate) source: EntrySource,
 }
 
@@ -102,80 +171,99 @@ pub(crate) enum EntrySource {
 }
 ```
 
-`JobStock::entry(setup, blank)` produces it:
-
-1. For the first setup, or when no committed stock exists: the blank's box
-   in the setup frame, `Blank`.
-2. Otherwise the committed stock's material extents, grown by the stock's
-   sampling error, clipped to the blank, moved into the setup frame:
-   `Carried`. Material never leaves the blank, so the clip cannot break C1.
-   The growth covers material between rays.
+`JobStock::entry(setup)` produces it. With no committed stock both boxes are
+the blank. Otherwise the faces are the committed stock's material extents
+clipped to the blank, and the enclosure is the same grown by the sampling
+error and clipped to the blank.
 
 The planning loop calls it once at the top of each setup's iteration, after
-settling the job stock, and before the table fit, the stickout pass, the
-vise seating and the operations. It writes the box to `setup["stock"]` and
-to `setup["incoming_stock"]`, with the source beside it, and the existing
-readers keep reading `setup["stock"]`. The lazy capture at the first
-operation goes.
+settling the job stock and before the table fit, the stickout pass, the
+vise seating and the operations. It then:
 
-The one reader that runs before the loop is `fixtures::resolve`, in
-`normalize_geometry`. Its stock-dependent part (vise grip depth, keep-out
-placement) has to run again for a later setup once its box is known. Which
-of us moves it is the open question with the #45 thread (section 6).
+1. writes the faces to `setup["incoming_stock"]` with the source beside it,
+   replacing the lazy capture at the first operation;
+2. for a later setup whose source is `Carried`, resolves the vise again from
+   the faces: jaws, grip, `vise_lowest_side_z`, and the base and parallels
+   that follow from them.
 
-### What a plan without paths shows
+`fixtures::resolve` takes the contact box as a parameter for this, as agreed
+with the #45 thread. Authored clamps and keep-outs keep their present
+anchor; whether they should follow the carried faces is the fixture owner's
+call (section 6).
 
-An outline plan settles no stock, so every later setup has the blank's box
-and says so (`Blank`). Its heights are the blank's until paths are planned.
-That is today's behaviour after #45 slice 1, and it is safe by C1.
+### When the entry stock is unknown
+
+- **Outline plan.** Nothing is cut against the fixture model, so the blank
+  is shown and marked as such (A2).
+- **Stock refused for size, or a failed commit.** The plan already carries a
+  refusal or a failed-sweep blocker, so it is not runnable. To be verified
+  when wiring: that no path exists where a later setup's operations plan
+  against jaws placed from the blank and the plan is still ready.
 
 ### What changes for the operator
 
-On a two-sided job, the second side's default top and retract follow the
-stock the first side left. After facing 2 mm off the first side and cutting
-the outside, the second setup no longer starts 2 mm of air above nothing and
-no longer treats the cut-away margin as stock to clear.
-
-## 5. Alternatives considered
-
-- **Keep the blank for every setup** (the stopgap). Meets C1 and A1. Costs
-  air moves and a wrong grip width on every later setup.
-- **The part's box plus the stock options of later setups.** A second
-  estimate of the carried stock. It breaks C2, and it was the bug.
-- **Resolve everything per setup inside the loop**, with no geometry stage
-  for later setups. The cleanest order, and where a typed resolved setup
-  (frame, entry stock, fixtures, work offset) would live. It is a rewrite of
-  `normalize_geometry` and belongs with the document API (#125). The
-  proposal above is the part of it that #119 needs and does not prevent it.
-- **Carry a tighter shape than a box** (a height field for the top). Heights
-  could then follow a stepped carried top. Nothing reads more than a box
-  today; the entry stock itself is available to any planner through the
-  stock view.
+On a two-sided job the second side's vise is drawn and checked where the
+part actually sits after the first side, and the jaw opening shown is the
+width that is there. Default heights of the second side are unchanged: they
+clear the blank.
 
 ## 6. Order of work and the split with #45
 
 The #45 thread owns which setups exist, their frames and origins, fixtures
 and their panel. This work owns the stock a setup starts from.
 
-1. After #45 slice 1 lands: `EntryStock`, `JobStock::entry`, the call at the
-   setup boundary, `setup["stock"]` written from it, the lazy capture
-   removed. Tests on a two-setup block coupon.
-2. The stock-dependent part of fixture resolution re-run at the boundary,
-   by whichever thread we agree.
-3. Follow-up, not this issue: readers take `&EntryStock` instead of the JSON
-   key, as part of the typed setup in #125.
+1. Done, on main: `EntryStock` and `JobStock::entry` (enclosure only). Now
+   being revised to carry the faces as well.
+2. After #45 slices 1 and 2 land: the call at the setup boundary,
+   `setup["incoming_stock"]` and its source written from it, the lazy
+   capture removed, the vise resolved again from the faces. Coupon tests on
+   a two-setup block.
+3. For the #45 thread to decide: the anchor of authored clamps and
+   keep-outs on a later setup, and what the Fixture panel says while the
+   vise is still placed from the blank.
 
-## 7. Not verified
+## 7. Alternatives considered, and what is deferred
 
-- That nothing between `normalize_geometry` and the loop reads a later
-  setup's box and keeps the answer. `fixtures::plan_blockers` runs after the
-  loop and would see the final box; `machine_fit_blocker` runs in the loop.
-- That `material_extents` grown by the sampling error encloses the model's
-  material for a tilted cut. It is exact along each ray axis; the growth is
-  the bound for what lies between rays.
-- The operation cache keys include what an operation reads from its setup.
-  If a key leaves out the stock box, a changed first side could reuse a
-  second-side plan made for another box. To be checked before step 1 lands.
-- Rotary and indexed setups build their own setup documents
-  (`index_frame_templates`). Whether they should take the entry box is to be
-  checked with the rotary owner.
+- **One box written to `setup["stock"]` at the boundary** (the first
+  version). Fails C4 by F2 and cannot meet C1 and C2 with one value by F1.
+- **The blank for every reader** (the state after #45 slice 1). Meets C1.
+  Fails C2.
+- **The part's box for later setups** (the state before #45). A safe
+  contact model, since material is never inside the part. Fails C1, which
+  was the bug in #119.
+- **Resolve each setup's geometry inside the loop**, after its entry stock
+  is known, so that targets and heights both read the entry enclosure. This
+  is the only way to get O1 without breaking C4. It is a rewrite of
+  `normalize_geometry` and belongs with the typed resolved setup of the
+  document API (#125). Deferred to #175; the `enclosure` field is there
+  for it.
+- **Shrink the faces by the sampling error**, so the modelled jaws are never
+  outside the real ones. Safe without relying on a clearance, but the jaw
+  opening shown for a 50 mm block would be about 49.3 mm at the default
+  spacing. Not proposed; C2 instead requires the clearance to cover the
+  error. This is a judgment, not a deduction.
+
+## 8. Verified and not verified
+
+Verified by reading the code:
+
+- The operation cache keys hash the whole setup document
+  (`operation_cache.rs`, `operation_inputs_key`), so resolved jaws and the
+  side limit are part of every key. A changed first side that moves the
+  jaws cannot reuse a second-side plan made for other jaws.
+  `incoming_stock` would join the key once it is written before planning;
+  no planner reads it, so it is to be left out of the key like
+  `work_offset_source`.
+- The work origin does not depend on the setup's box.
+- Rotary and indexed setups derive their box from `setup["stock"]` in the
+  geometry stage. They are clearance readers and keep the blank.
+
+Not verified:
+
+- F1 on a running job. The claim rests on `fixtures::resolve`,
+  `vise_support` and `Frame::new` at `fee83890`. The coupon test in S2 is
+  the check; it has to fail before step 2 and pass after.
+- That `material_extents` is within the sampling error for a tilted cut.
+  It is exact along each ray axis; the error is the bound for what lies
+  between rays.
+- The unknown-stock paths in section 5.
