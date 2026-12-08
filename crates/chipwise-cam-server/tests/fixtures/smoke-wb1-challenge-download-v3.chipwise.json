@@ -122,7 +122,7 @@
           "xy": "min_min",
           "z": "bottom"
         },
-        "secondary_roughing": false
+        "secondary_roughing": true
       }
     ],
     "fixtures": {

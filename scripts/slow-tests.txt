@@ -65,7 +65,7 @@ chipwise-cam-server keep_outs_add_to_the_automatic_vise_and_parallels # 99
 chipwise-cam-server shaft_flat_finish_after_roughing_on_bar_stock # 86
 chipwise-cam-server bracket_suggested_targets_are_accepted_back # 84
 chipwise-contact sweep_queries_agree_with_the_aabb_reference_and_dense_samples # 83
-chipwise-cam-server bracket_smoke_s1_open_pocket_finish_and_flip_after_reduced_allowance # 83
+chipwise-cam-server bracket_smoke_s1_open_pocket_finish_and_second_side_after_reduced_allowance # 83
 chipwise-cam-server bracket_roughing_picks_can_be_added_and_taken_away # 83
 chipwise-contact long_moves_match_pre_pruning_and_legacy_sweeps # 77
 chipwise-cam-server bracket_picked_20_mm_bore_post_ops # 75
