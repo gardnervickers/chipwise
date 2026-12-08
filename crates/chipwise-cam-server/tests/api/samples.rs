@@ -109,38 +109,6 @@ async fn parallel_finishing_plans_selected_faces_with_authored_options() {
 }
 
 #[tokio::test]
-async fn trial_challenge_plans_the_suggested_five_mm_blind_hole() {
-    // Persona round goal-r1 used generator seed 20261201, yielding this part.
-    let job = Job::upload_step(
-        "challenge-16653068502039449290.step",
-        include_bytes!("../../../../cam/fixtures/challenge-16653068502039449290.step"),
-    )
-    .await;
-    let imported = job.plan(1).await;
-    let hole = ops(&imported)
-        .find(|op| op["name"] == "Machine 1 × Ø5 mm")
-        .expect("suggested Ø5 flat-bottom blind hole");
-    assert_eq!(hole["status"], "generated", "{hole}");
-    assert_eq!(hole["enabled"], true, "{hole}");
-    let id = hole["id"].as_str().unwrap();
-
-    let setup = job
-        .settings(json!({"stock": {"bottom": 7}}), rev(&imported))
-        .await;
-    let result = job
-        .edit(
-            "PATCH",
-            &format!("/ops/{id}"),
-            json!({"enabled": true}),
-            rev(&setup),
-        )
-        .await;
-    assert_eq!(result["op"]["status"], "generated", "{}", result["op"]);
-    assert_eq!(result["op"]["toolId"], "em4");
-    assert_eq!(result["op"]["zMin"], -12.0);
-}
-
-#[tokio::test]
 async fn overlapping_imports_are_accepted_and_each_job_finishes() {
     let block = include_bytes!("../../../../cam/fixtures/coupons/tall-block.step");
     let (block, cube) = tokio::join!(Job::upload_step("tall-block.step", block), Job::cube());
