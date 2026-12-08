@@ -113,10 +113,7 @@ fn production_registry_plans_an_authored_scallop_finish() {
         .plan_preview_with_registry(
             &part,
             Job {
-                stock: Stock::Offsets {
-                    min: [0.0, 0.0, 0.0],
-                    max: [0.0, 0.0, 0.04],
-                },
+                stock: Stock::grown([0.0, 0.0, 0.0], [0.0, 0.0, 0.04]),
                 default_setup_fixture: Some(SetupFixture::None),
                 ..Job::default()
             },

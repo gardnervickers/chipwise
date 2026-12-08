@@ -40,9 +40,8 @@ pub use catalogs::job_library as effective_tool_library;
 pub use chipwise_ops_rotary::indexed::Orientation;
 pub use model::{
     BarAxis, BarBlank, Bounds, Coolant, DEFAULT_FINISH_TOLERANCE_MM, GeometryFrame, Job, Operation,
-    OperationRegion, Origin, OriginAxis, OriginXY, OriginZ, Reference, RotaryLine, Setup, SetupAxes,
-    SetupAxis,
-    SetupFixture, SideOffsets, StepReference, Stock, ToolLibrary, Workholding,
+    OperationRegion, Origin, OriginAxis, OriginXY, OriginZ, Place, Reference, RotaryLine, Setup,
+    SetupAxes, SetupAxis, SetupFixture, Size, StepReference, Stock, ToolLibrary, Workholding,
 };
 pub use settings::{JobPreferences, MachineOverrides, ToolSelection};
 
