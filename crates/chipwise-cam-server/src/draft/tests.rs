@@ -651,6 +651,118 @@ fn conflicting_saved_slope_spellings_survive_projection_and_reset_together() {
     }
 }
 
+/// A saved selection the planner must refuse reaches it from either layer of
+/// the job file. The operation can still be renamed and disabled, cannot be
+/// duplicated, and is clean again once the named settings are reset.
+#[test]
+fn invalid_saved_selections_reach_the_planner_and_reset_from_either_layer() {
+    let part = Part {
+        analysis: json!({"faces":[{"id":0}]}),
+        ..example_part()
+    };
+    const ID: &str = "restricted";
+    let finish = spec::targets::PARALLEL_FINISH;
+    let boundary = json!({"source":{"kind":"silhouette"},"mode":"inside"});
+    let rectangle = json!({"minX":1,"maxX":6,"minY":2,"maxY":8});
+    for (kind, fields, refused) in [
+        (finish, json!({"boundary":[]}), vec!["boundary"]),
+        (
+            spec::targets::FACING,
+            json!({"boundary":boundary}),
+            vec!["boundary"],
+        ),
+        (
+            finish,
+            json!({"boundary":boundary,"containment":rectangle}),
+            vec!["boundary", "containment"],
+        ),
+        (
+            finish,
+            json!({"height":{"bottom":10,"top":1}}),
+            vec!["height"],
+        ),
+        (finish, json!({"avoid":{"name":"Side"}}), vec!["avoid"]),
+        (finish, json!({"slopeMax":"steep"}), vec!["slope_to_deg"]),
+        // These deserialize but cannot resolve against this part.
+        (
+            finish,
+            json!({"avoid":[{"name":"Lost face","faces":["face-9999"]}],"slopeMin":-1}),
+            vec!["avoid", "slope_from_deg"],
+        ),
+    ] {
+        for native_only in [false, true] {
+            let mut saved = Draft::new("part.step", &part.sha256);
+            let mut op = Operation {
+                id: ID.into(),
+                kind: kind.into(),
+                setup: "top".into(),
+                ..Operation::default()
+            };
+            let case = format!("{kind} {fields} native_only={native_only}");
+            let fields = fields.as_object().unwrap().clone();
+            if native_only {
+                op.overrides = fields
+                    .into_iter()
+                    .map(|(key, value)| {
+                        let native = if key == "slopeMax" {
+                            "slope_to_deg".into()
+                        } else {
+                            key
+                        };
+                        (native, value)
+                    })
+                    .collect();
+            } else {
+                saved.ops.entry(op.id.clone()).or_default().params = fields;
+            }
+            saved.engine.operations.push(op);
+            let mut draft = read_draft(serde_json::to_value(&saved).unwrap()).unwrap();
+            let issues = |draft: &Draft| -> Vec<&'static str> {
+                draft
+                    .prepare(&part)
+                    .unwrap()
+                    .operations
+                    .iter()
+                    .flat_map(|op| selection_issues(op, None, Some(&part)))
+                    .map(|(key, _)| key)
+                    .collect()
+            };
+            assert_eq!(issues(&draft), refused, "{case}");
+            assert!(
+                draft
+                    .edit("duplicate", Some(ID), &json!({}), None, &part)
+                    .is_err(),
+                "{case}"
+            );
+            // Unrelated edits stay possible while the selection is refused.
+            for body in [
+                json!({"name":"Renamed"}),
+                json!({"enabled":false}),
+                json!({"enabled":true}),
+            ] {
+                draft
+                    .edit_op(Some(&part), ID, &body)
+                    .unwrap_or_else(|error| panic!("{case} {body}: {error}"));
+            }
+            assert_eq!(issues(&draft), refused, "{case}");
+            let reset: Vec<_> = refused.iter().map(|key| client_param(key)).collect();
+            draft
+                .edit_op(Some(&part), ID, &json!({"reset":reset}))
+                .unwrap();
+            assert!(issues(&draft).is_empty(), "{case}");
+            assert!(draft.ops[ID].params.is_empty(), "{case}");
+            assert!(
+                draft
+                    .engine
+                    .operations
+                    .iter()
+                    .all(|op| op.overrides.is_empty()),
+                "{case}"
+            );
+        }
+    }
+}
+
 #[test]
 fn authored_dwell_maps_to_native_dwell_seconds() {
     let params = Map::new();
