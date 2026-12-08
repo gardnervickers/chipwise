@@ -128,11 +128,14 @@ nix develop -c env CHIPWISE_ENFORCE_PLAN_BUDGET=1 cargo test --locked --profile 
 
 The [accessibility baseline](access/strategy.fast.baseline.json) records
 dense point-query cross-checks on the pocket, blade and pinned mold mesh.
+The fast suite checks the pocket and the blade's root with a 0.02 mm map
+tolerance (`fast`); the ignored release oracle adds the blade's tip and the
+mold at the 0.003 mm default (`differential`).
 Every measured clear direction passes the point query, and every blocked
 cell carries a verified witness. The mold's open tessellation and shifted
 contact mask leave the sampled cones unresolved apart from their exact
 direction certificates and the witnessed collisions at the flank. The
-recessed-floor case compares canonical
+recessed-floor case (a 1 mm pass, mapped at 0.02 mm) compares canonical
 and posted motion on table-table and head-head profiles through ISO TCP and
 LinuxCNC TCP. The paired holder-omission test uses the original assembly in
 posted replay to check that the fixture collision is detected.

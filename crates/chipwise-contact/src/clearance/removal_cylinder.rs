@@ -1,11 +1,13 @@
 //! Cutter clearance against the finished part with operation-local volumes removed.
 
+use std::borrow::Cow;
+
 use chipwise_cutter::{Assembly, Profile, ProfilePoint, ProfileSegment, SegmentRole};
 use chipwise_geom::{Aabb3, Point3, RemovalCylinder, Unit3, Vec3};
 
 use super::{
     narrow::{Distance, Precision, Separation, Witness, query_distance},
-    scene::DistanceSource,
+    scene::{DistanceSource, Obstacle},
     solid::{MAX_COORDINATE, PlacedTool, Solid, radial_scale},
     support::{ContactError, ToolPose, invalid},
 };
@@ -16,9 +18,14 @@ const MAX_CELLS: usize = 40_000;
 // deepest contact instead of spending the rest of the budget (#198).
 const WITNESS_AFTER: usize = 1024;
 
+// Columns for a scene whose removal was never prepared. Any tolerance gives
+// certified air; a fine one leaves a thin unproven slice above each mouth.
+const DEFAULT_HEADROOM_TOLERANCE: f64 = 0.01;
+
 /// A cylindrical approach volume independently checked against a part. The
 /// finite cutting allowances can overlap material, so they supply positions
 /// and reach here, and never certify free space by themselves.
+#[derive(Clone)]
 pub(super) struct ClearColumn {
     bottom: Point3,
     axis: Vec3,
@@ -169,6 +176,44 @@ fn checked_column(
         part_top: high - low,
         clearance: checked.lower,
     })
+}
+
+/// Headroom near the tool: the prepared columns, or else default columns
+/// limited to those the tool can reach, so that poses away from every mouth
+/// keep the plain boundary query.
+pub(super) fn headroom<'a>(
+    obstacle: &'a Obstacle<'_>,
+    removal: &[RemovalCylinder],
+    placed: &PlacedTool,
+    solid: &Solid,
+    simd: bool,
+) -> Cow<'a, [ClearColumn]> {
+    if !obstacle.headroom_columns.is_empty() {
+        return Cow::Borrowed(&obstacle.headroom_columns);
+    }
+    let tool = placed.bounds(solid);
+    let near = |column: &&ClearColumn| {
+        let top = column.bottom + column.axis * column.part_top;
+        let radial = radial_scale(column.axis) * column.radius;
+        Aabb3 {
+            min: column.bottom.min(top) - radial,
+            max: column.bottom.max(top) + radial,
+        }
+        .intersects(&tool)
+    };
+    let columns = obstacle.default_headroom.get_or_init(|| {
+        headroom_columns(
+            obstacle.source.as_ref(),
+            removal,
+            DEFAULT_HEADROOM_TOLERANCE,
+            simd,
+        )
+    });
+    if columns.iter().any(|column| !near(&column)) {
+        Cow::Owned(columns.iter().filter(near).cloned().collect())
+    } else {
+        Cow::Borrowed(columns)
+    }
 }
 
 impl ClearColumn {
