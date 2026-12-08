@@ -270,10 +270,15 @@ impl Frame {
     }
     fn describe(&self, out: &mut Map<String, Value>) {
         out.insert("zero".into(), json!(self.zeroed_on));
-        let rotation: Vec<Vec<i64>> = self
+        // A square frame keeps its whole numbers; a tilted one its cosines.
+        let rotation: Vec<Vec<Value>> = self
             .rows
             .iter()
-            .map(|row| row.iter().map(|v| *v as i64).collect())
+            .map(|row| {
+                row.iter()
+                    .map(|v| if v.fract() == 0. { json!(*v as i64) } else { json!(v) })
+                    .collect()
+            })
             .collect();
         out.insert("rotation".into(), json!(rotation));
         out.insert("origin_model".into(), json!(self.origin_model));
