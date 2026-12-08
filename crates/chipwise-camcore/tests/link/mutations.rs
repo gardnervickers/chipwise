@@ -18,8 +18,8 @@ use crate::{
 };
 
 use super::{
-    EntryStyle, FinishStockLimits, LinkKind, LinkOptions, LinkReport, StandardLinker, StockLinking,
-    TestFault,
+    EntryStyle, FinishStockLimits, LeadSelection, LeadStyle, LinkKind, LinkOptions, LinkReport,
+    StandardLinker, StockLinking, TestFault,
 };
 
 struct Rows(Vec<Pass>);
@@ -409,6 +409,48 @@ fn a_local_transfer_that_may_rapid_is_lifted_to_the_rapid_margin() {
     });
     assert_eq!(rapid, MoveKind::Rapid);
     assert!(high >= low, "lift {low} -> {high} mm");
+}
+
+#[test]
+fn a_lead_starts_in_the_slot_the_pieces_before_it_cut() {
+    // Two rows open a slot through the blank. The third starts beside the
+    // slot and leads in from its middle, which is solid in the stock from
+    // before the operation. The linker replays the rows already linked and
+    // then finds the lead's start in open air.
+    let p = |x, y| Point3::new(x, y, 0.20);
+    let coupon = Coupon::new(
+        Aabb3 {
+            min: Point3::new(-1.2, -0.8, -0.50),
+            max: Point3::new(1.2, 0.8, 0.85),
+        },
+        vec![
+            row(1, p(-0.15, -1.4), p(-0.15, 1.4)),
+            row(2, p(0.15, 1.4), p(0.15, -1.4)),
+            row(3, p(0.5, 0.0), p(1.8, 0.0)),
+        ],
+    );
+    let stock = coupon.stock();
+    let (path, report) = coupon.plan(
+        &stock,
+        LinkOptions {
+            lead_in: vec![LeadStyle::TangentLine { length: 0.5 }, LeadStyle::None],
+            cutting_leads: true,
+            stock_margin: 0.1,
+            ..LinkOptions::default()
+        },
+        None,
+    );
+    assert_eq!(
+        report.pieces[2].lead_in,
+        LeadSelection::Style {
+            index: 0,
+            scale: 1.0
+        }
+    );
+    assert_eq!(report.pieces[2].lead_in_blocked, None);
+    // The rows before it were replayed into the stock first.
+    assert!(report.stock_commits >= 2, "{}", report.stock_commits);
+    audit::audit(&path, &coupon.scene(), &coupon.assembly, &stock).unwrap();
 }
 
 #[test]

@@ -308,11 +308,6 @@ impl NextPlanner for Planner {
             EntryStyle::RampAlongPass { ramp_angle },
             EntryStyle::RampZigzag { ramp_angle },
         ];
-        if pattern.tabs.is_some() {
-            // An entry from outside the stock runs in at full depth along
-            // the end of the loop, straight through the last holding tab.
-            links.entry.remove(0);
-        }
         let clearance = params::CLEARANCE
             .get(&settings)
             .map(|value| number(&params::CLEARANCE, Some(value), "clearance height"))
