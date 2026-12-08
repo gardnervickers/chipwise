@@ -400,11 +400,16 @@ async fn an_acetal_plate_posts_one_full_depth_springless_finish_above_minimum_ch
             line.split_whitespace()
                 .find_map(|word| word.strip_prefix(prefix)?.parse::<f64>().ok())
         };
-        // The links between passes run at the same feed above the stock; the
-        // finishing pass is the moves at that feed that end in it.
-        let in_stock = word('Z').is_some_and(|z| z < 0.0);
-        if let Some(feed) = word('F').filter(|feed| in_stock && (feed - finish_feed).abs() < 1e-5) {
-            assert!((word('Z').unwrap() + depth).abs() < 1e-6, "{line}");
+        // Links and entries run at the same feed above the cut, some of them
+        // below the stock top where earlier passes cleared it. The finishing
+        // pass is the moves at that feed that end at its depth, and nothing
+        // at that feed goes deeper.
+        let Some(z) = word('Z') else { continue };
+        if let Some(feed) = word('F').filter(|feed| (feed - finish_feed).abs() < 1e-5) {
+            assert!(z > -depth - 1e-6, "{line}");
+            if (z + depth).abs() > 1e-6 {
+                continue;
+            }
             let max_chip = feed / (rpm * flutes) * factor;
             // Acetal carbide wall-finishing profile minimum is 0.0044 × diameter.
             assert!(max_chip >= 0.0044 * diameter, "{max_chip:.8} mm");
