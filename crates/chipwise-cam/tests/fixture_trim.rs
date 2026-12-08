@@ -35,10 +35,7 @@ fn bracket_operation(kind: &str) -> (Part, Planner, Job, String) {
     let mut planner = Planner::default();
     let job = Job {
         workholding: Some(Workholding::Plate),
-        stock: Stock::Offsets {
-            min: [22., 22., 0.],
-            max: [22., 22., 1.],
-        },
+        stock: Stock::grown([22., 22., 0.], [22., 22., 1.]),
         ..Job::default()
     };
     let mut job = planner
@@ -216,7 +213,7 @@ fn bracket_facing_and_outside_profile_trim_the_corner_keepout() {
 #[test]
 fn facing_trims_a_clamp_touching_the_part() {
     let (part, mut planner, mut job, id) = bracket_operation("facing");
-    assert_eq!(job.setups[0].side, "top");
+    assert_eq!(job.setups[0].axes.face(), Some("top"));
     let [ox, oy, oz] = chipwise_cam::plan::setup_coordinates(part.bbox, &job.stock, &job.setups[0])
         .unwrap()
         .origin_model;
@@ -430,10 +427,7 @@ fn check_finishing_fixture_trim(kind: &str) {
             &part,
             Job {
                 workholding: Some(Workholding::None),
-                stock: Stock::Offsets {
-                    min: [0.; 3],
-                    max: [0., 0., 0.15],
-                },
+                stock: Stock::grown([0.; 3], [0., 0., 0.15]),
                 ..Job::default()
             },
             &NextRegistry::default(),

@@ -345,9 +345,11 @@ pub(super) fn axial_approach(
     let Some(motion) = Motion::line(from.tip, to.tip, to.axis, MoveKind::Plunge) else {
         return Ok(Some(Vec::new()));
     };
-    // The first posted block can start from the controller's tool-change
-    // position, so only an approach that starts in this linked path rapids.
-    if has_previous_motion && !checks.options.allow_rapids_inside_stock_bound {
+    // The first approach of a path splits like any other. Its rapid part
+    // starts at the top of this same column, where the post has already
+    // positioned the tool, as it does for the hole strategies that have
+    // always rapid-positioned their first approach.
+    if !checks.options.allow_rapids_inside_stock_bound {
         // Check the fed remainder and the scene first; only then prove the
         // rapid part, with the rapid margin.
         let clear = checks.axial_breakpoint(to, from, false)?;

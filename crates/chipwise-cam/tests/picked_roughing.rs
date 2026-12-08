@@ -500,7 +500,7 @@ fn second_bore_cut_is_skipped(adaptive_first: bool, second_side: bool) {
                 setups: ["top", "bottom"]
                     .map(|side| chipwise_cam::Setup {
                         id: side.into(),
-                        side: side.into(),
+                        axes: chipwise_cam::SetupAxes::facing(side).unwrap(),
                         secondary_roughing: side == "bottom",
                         ..chipwise_cam::Setup::default()
                     })

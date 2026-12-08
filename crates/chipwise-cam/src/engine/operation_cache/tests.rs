@@ -584,7 +584,7 @@ fn a_two_setup_preview_does_not_commit_stock_when_the_second_side_cuts_nothing()
         setups: ["top", "bottom"]
             .map(|side| crate::Setup {
                 id: side.into(),
-                side: side.into(),
+                axes: crate::SetupAxes::facing(side).unwrap(),
                 secondary_roughing: side == "bottom",
                 ..crate::Setup::default()
             })

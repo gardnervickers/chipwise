@@ -526,12 +526,15 @@ pub(crate) fn snapshot(
                     view
                 })
                 .collect();
+            let face = setup.axes.face();
+            let label = face.map_or_else(|| setup.id.clone(), title);
             let name = if workholding == "none" {
-                title(&setup.side)
+                label
             } else {
-                format!("{} ({workholding})", title(&setup.side))
+                format!("{label} ({workholding})")
             };
-            let mut view = json!({"id":setup.id, "name":name, "side":setup.side, "wcs":setup.work_offset,
+            let mut view = json!({"id":setup.id, "name":name, "side":face, "axes":setup.axes,
+                "wcs":setup.work_offset,
                 "fixture":fixture, "time":time, "toolChangeTime":tool_change_time, "ops":ops,
                 "playbackTime":motion_summary.setup_times.get(&setup.id).copied().unwrap_or_default(),
                 "workholding":workholding_setting});

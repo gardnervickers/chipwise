@@ -1814,8 +1814,8 @@ fn two_sided_examples_open_with_the_top_and_its_second_side() {
         .engine
         .setups
         .iter()
-        .map(|setup| (setup.side.as_str(), setup.secondary_roughing))
+        .map(|setup| (setup.axes.face(), setup.secondary_roughing))
         .collect();
-    assert_eq!(setups, [("top", false), ("bottom", true)]);
+    assert_eq!(setups, [(Some("top"), false), (Some("bottom"), true)]);
     assert_eq!(TWO_SIDED_SAMPLES, ["bracket", "mold"]);
 }

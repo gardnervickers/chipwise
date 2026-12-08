@@ -24,7 +24,7 @@ fn production_facing_uses_the_bottom_mount() {
     let job = Job {
         setups: vec![JobSetup {
             id: "bottom".into(),
-            side: "bottom".into(),
+            axes: crate::SetupAxes::facing("bottom").unwrap(),
             ..JobSetup::default()
         }],
         ..Job::default()

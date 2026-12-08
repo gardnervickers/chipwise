@@ -754,7 +754,7 @@ pub fn stock_section(
     let window = ctx
         .region
         .map(|extent| extent.bounds().expanded(air_margin + radius + pitch));
-    Ok(stock
+    let planar = stock
         .section(&frame, window, pitch)
         .map_err(|err| match err {
             StockError::LimitExceeded(reason) => {
@@ -770,7 +770,43 @@ pub fn stock_section(
             _ => geometry_error(ctx, depth, format!("Reading the planar stock section: {err}")),
         })?
         .region
-        .clone())
+        .clone();
+    if planar.components().is_empty() {
+        return Ok(planar);
+    }
+    // A cut made at this depth, by this operation or an earlier one, leaves
+    // the stock's surface in the plane itself, where the planar section
+    // still reads it as stock. Only what also stands strictly above the
+    // plane is material for a tip at this depth; that read is exact along
+    // the tool axis.
+    let clip = window.unwrap_or(planar.bounds()).expanded(pitch);
+    let Ok(above) = stock.section_above_in(&frame, clip, pitch) else {
+        return Ok(planar);
+    };
+    let options = OffsetOptions {
+        tolerance_mm: (ctx.tolerance.share(ToleranceStage::Contact) / 8.0).min(0.005),
+    };
+    // Sideways the footprint is sampled, good to a cell. Grown by one it
+    // cannot take real stock off the section; at the edge of a cut it
+    // leaves a rim of air that thin.
+    let Ok(above) = above
+        .region
+        .offset(pitch, options)
+        .map(|grown| grown.region)
+    else {
+        return Ok(planar);
+    };
+    for finer in [1.0, 8.0, 64.0] {
+        let options = OffsetOptions {
+            tolerance_mm: options.tolerance_mm / finer,
+        };
+        if let Ok(result) = planar.boolean(&above, BooleanOp::Intersection, options) {
+            return Ok(result.region);
+        }
+    }
+    // The cut floor then counts as stock: a pass through air, never a
+    // missed one.
+    Ok(planar)
 }
 
 fn reserve_bores(
