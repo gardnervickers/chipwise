@@ -438,8 +438,12 @@ impl<'a> Library<'a> {
             }
         };
         let bore_diameter = crate::operation_targets::roughing::min_bore_diameter(target);
+        // The tool must also have room to helix into the bore.
         let fits_bore = |tool: &Value| {
-            bore_diameter.is_none_or(|bore| diameter(tool) + 2.0 * roughing_allowance < bore)
+            bore_diameter.is_none_or(|bore| {
+                diameter(tool)
+                    <= crate::spec::adaptive::largest_tool_for_bore(bore, roughing_allowance)
+            })
         };
         let selected = if let Some(wanted) = wanted.get("tool") {
             let id = wanted.as_str().ok_or("tool must be a library ID")?;
