@@ -46,6 +46,29 @@ const LEAD_OUT: End = End {
 };
 
 impl Leads {
+    /// Native keys of the block.
+    pub(crate) fn keys() -> [&'static str; 11] {
+        [
+            LEAD_IN_RADIUS.key(),
+            LEAD_IN_SWEEP.key(),
+            LEAD_IN_LINE.key(),
+            LEAD_IN_PERPENDICULAR.key(),
+            LEAD_IN_VERTICAL.key(),
+            LEAD_OUT_DIFFERENT.key(),
+            LEAD_OUT_RADIUS.key(),
+            LEAD_OUT_SWEEP.key(),
+            LEAD_OUT_LINE.key(),
+            LEAD_OUT_PERPENDICULAR.key(),
+            LEAD_OUT_VERTICAL.key(),
+        ]
+    }
+
+    /// Arc radius used when none is set: half the cutter radius, kept
+    /// between 0.25 and 2 mm.
+    pub(crate) fn default_radius(cutter_radius: f64) -> f64 {
+        (cutter_radius * 0.5).clamp(0.25, 2.0)
+    }
+
     /// Read the lead block of an operation. An arc radius that is not set is
     /// `default_radius`; the other sizes default to none and the sweep to a
     /// quarter circle. The lead out copies the lead in unless it is set apart.

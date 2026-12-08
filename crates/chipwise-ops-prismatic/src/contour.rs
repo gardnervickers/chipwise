@@ -13,7 +13,7 @@ mod tests;
 pub use stock::{StockContour, StockCutting, StockReport};
 
 use chipwise_camcore::{
-    link::{LeadSide, LeadStyle, LinkOptions},
+    link::{LeadShape, LeadSide, LeadStyle, LinkOptions},
     pattern::{ContourPath, Pass, Pattern, PatternCtx, Tab},
     pipeline::{PlanError, PlanErrorKind, Projection, Stage},
 };
@@ -143,6 +143,9 @@ pub enum Lead {
     Arc(f64),
     /// A tangent quarter-circle with a straight segment of the same length on its outer end.
     ArcWithLine(f64),
+    /// An arc, a line and a vertical arc, with a perpendicular line as the
+    /// fallback where the shape does not fit.
+    Shape(LeadShape),
 }
 
 impl Lead {
@@ -163,6 +166,19 @@ impl Lead {
                 LeadStyle::TangentArcWithLine {
                     radius: size,
                     length: size,
+                },
+                LeadStyle::None,
+            ],
+            // Wear compensation changes on the straight part of the lead.
+            Self::Shape(shape)
+                if compensation == Compensation::Wear && shape.line_length == 0.0 =>
+            {
+                vec![LeadStyle::None]
+            }
+            Self::Shape(shape) => vec![
+                LeadStyle::Shape(shape),
+                LeadStyle::PerpendicularLine {
+                    length: shape.radius.max(shape.line_length),
                 },
                 LeadStyle::None,
             ],

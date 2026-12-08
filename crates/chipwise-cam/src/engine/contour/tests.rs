@@ -4,7 +4,10 @@ use chipwise_camcheck::{
     Case, Fixture, Operation, ToolDefinition, benchmark::enforce_plan_budget, gate,
     posted::PostedCase,
 };
-use chipwise_camcore::chart::{Chart, ChartGeometry};
+use chipwise_camcore::{
+    chart::{Chart, ChartGeometry},
+    link::LeadShape,
+};
 use chipwise_geom::{Curve3, Point3, Rigid, Unit3, Vec3};
 use chipwise_kinematics::lower::LowerControl;
 use chipwise_post::tcp;
@@ -15,7 +18,7 @@ use chipwise_toolpath::{Feed, MAX_WEAR_RADIUS_MM, MoveKind, Span, ValidateOption
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::{LEAD_IN, Lead, boundaries, lead, profile_start, release_order};
+use super::{Lead, boundaries, leads, profile_start, release_order};
 use crate::{
     Job, OperationPlanningSource, Part, Planned, Planner, Setup, SetupProgram, analyse_step, chain,
     effective_tool_library,
@@ -67,20 +70,36 @@ fn bulges_and_explicit_start_are_in_the_setup_chart() {
 }
 
 #[test]
-fn lead_size_zero_disables_the_legacy_lead() {
-    let settings = json!({"lead_in_mm": 0.});
+fn profile_leads_default_to_a_cutter_sized_arc_and_a_straight_lead_under_wear() {
+    let arc = |radius| {
+        Lead::Shape(LeadShape {
+            radius,
+            sweep: std::f64::consts::FRAC_PI_2,
+            line_length: 0.0,
+            perpendicular: false,
+            vertical_radius: 0.0,
+        })
+    };
+    // A 6 mm cutter leads in on a 1.5 mm arc, a 12 mm cutter on the 2 mm cap.
     assert_eq!(
-        lead(&settings, &Value::Null, LEAD_IN, false).unwrap(),
-        Lead::None
+        leads(&json!({}), Some(6.0), false).unwrap(),
+        (arc(1.5), arc(1.5))
     );
-    for kind in [json!(true), json!("arc"), json!("line")] {
-        let settings = json!({"lead_in_type":kind, "lead_in_mm":0.});
-        assert!(lead(&settings, &Value::Null, LEAD_IN, false).is_err());
-    }
-    let entry = json!({"lead_in":{"kind":"arc", "size_mm":1.5}});
+    assert_eq!(leads(&json!({}), Some(12.0), false).unwrap().0, arc(2.0));
     assert_eq!(
-        lead(&Value::Null, &entry, LEAD_IN, false).unwrap(),
-        Lead::Arc(1.5)
+        leads(&json!({"lead_in_radius_mm": 0.}), Some(6.0), false).unwrap(),
+        (Lead::None, Lead::None)
+    );
+    assert_eq!(
+        leads(&json!({}), None, true).unwrap(),
+        (Lead::Line(2.0), Lead::Line(2.0))
+    );
+    // A lead the user set is kept under wear, where the linker judges it.
+    assert_eq!(
+        leads(&json!({"lead_in_radius_mm": 3.}), Some(6.0), true)
+            .unwrap()
+            .0,
+        arc(3.0)
     );
 }
 
@@ -1095,32 +1114,16 @@ fn contour_parameter_errors() {
                 "test-op (Contour setup): feed_mm_min must be a finite number at [0, 0, 0] mm",
             ),
             (
-                json!({"overrides": {"lead_in_type": "bad"}}),
-                "test-op (Contour setup): Choose line, arc, arc with line, or none for the contour lead at [0, 0, 0] mm",
+                json!({"overrides": {"lead_in_radius_mm": "bad"}}),
+                "test-op (Contour setup): Lead-in radius must be zero or more at [0, 0, 0] mm",
             ),
             (
-                json!({"overrides": {"lead_out_type": false}}),
-                "test-op (Contour setup): Contour lead type must be a string at [0, 0, 0] mm",
+                json!({"overrides": {"lead_in_sweep_deg": 0.}}),
+                "test-op (Contour setup): Lead-in sweep angle must be more than 0° and at most 180° at [0, 0, 0] mm",
             ),
             (
-                json!({"overrides": {"lead_in_mm": "bad"}}),
-                "test-op (Contour setup): lead size must be a finite number at [0, 0, 0] mm",
-            ),
-            (
-                json!({"overrides": {"lead_out_mm": "bad"}}),
-                "test-op (Contour setup): lead size must be a finite number at [0, 0, 0] mm",
-            ),
-            (
-                json!({"overrides": {"lead_out_type": "arc", "lead_out_mm": 0.}}),
-                "test-op (Contour setup): Arc and line leads need a positive size at [0, 0, 0] mm",
-            ),
-            (
-                json!({"overrides": {"profile_entry": {"lead_in": {"size_mm": "bad"}}}}),
-                "test-op (Contour setup): lead size must be a finite number at [0, 0, 0] mm",
-            ),
-            (
-                json!({"overrides": {"profile_entry": {"lead_out": {"kind": "bad"}}}}),
-                "test-op (Contour setup): Choose line, arc, arc with line, or none for the contour lead at [0, 0, 0] mm",
+                json!({"overrides": {"lead_out_different": true, "lead_out_line_mm": -1.}}),
+                "test-op (Contour setup): Lead-out line length must be zero or more at [0, 0, 0] mm",
             ),
             (
                 json!({"overrides": {"clearance_z_mm": "bad"}}),

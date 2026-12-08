@@ -114,11 +114,11 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
             }
             .into();
             if diagnostic["linearLeadProven"] == true {
-                actions.push(json!({"label":"Use line, 2 mm","patch":{"params":{"leadInType":"line","leadInSize":2.0}}}));
+                actions.push(json!({"label":"Use line, 2 mm","patch":{"params":{"leadInRadius":0.0,"leadInLine":2.0,"leadInPerpendicular":true}}}));
             } else if exit {
-                actions.push(field("Change lead-out…", "leadOutType"));
+                actions.push(field("Change lead-out…", "leadOutLine"));
             } else {
-                actions.push(field("Change lead-in…", "leadInType"));
+                actions.push(field("Change lead-in…", "leadInLine"));
             }
             actions.push(field("Change compensation…", "compensation"));
             if exit {
@@ -331,13 +331,13 @@ mod tests {
         assert_eq!(
             proven["actions"],
             json!([
-                {"label":"Use line, 2 mm","patch":{"params":{"leadInType":"line","leadInSize":2.0}}},
+                {"label":"Use line, 2 mm","patch":{"params":{"leadInRadius":0.0,"leadInLine":2.0,"leadInPerpendicular":true}}},
                 {"label":"Change compensation…","field":"compensation"},
             ])
         );
         for (detail, title, field) in [
-            (lead_in, "Wear needs a straight lead-in", "leadInType"),
-            (lead_out, "Wear needs a straight lead-out", "leadOutType"),
+            (lead_in, "Wear needs a straight lead-in", "leadInLine"),
+            (lead_out, "Wear needs a straight lead-out", "leadOutLine"),
         ] {
             let unproven = info(detail, false);
             assert_eq!(unproven["title"], title);

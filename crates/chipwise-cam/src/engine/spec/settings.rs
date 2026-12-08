@@ -57,7 +57,6 @@ pub(super) const FLOOR_PATTERNS: &[SettingChoice] = options!(
     "parallel" => "Parallel", "zigzag" => "Zig-zag",
     "offset" => "Offset, inside out", "offset-outside-in" => "Offset, outside in",
 );
-const PROFILE_LEADS: &[SettingChoice] = options!("line" => "Line", "arc" => "Arc", "arc_with_line" => "Arc with line", "none" => "None");
 // Only implemented processes are offered. Saved floating or manual modes
 // still read, and planning refuses them.
 const TAP_MODES: &[SettingChoice] =
@@ -155,10 +154,6 @@ settings! {
     ROUGHING_FEED = ("roughingFeed", "roughing_feed_mm_min", "Roughing feed", MmPerMin, Positive, None, Standard, family = SettingFamily::Feeds);
     BREAKTHROUGH = ("breakthrough", "breakthrough_mm", "Breakthrough", Mm, NonNegative, None, Standard, family = SettingFamily::Heights);
     COMPENSATION = ("compensation", "compensation", "Compensation", None, Choice(&["computer", "wear"]), Some(Text("computer")), Advanced, choices = options!("computer" => "Computer", "wear" => "Wear"));
-    LEAD_IN_TYPE = ("leadInType", "lead_in_type", "Lead in", None, Choice(&["arc", "arc_with_line", "line", "none"]), Some(Text("line")), Advanced, choices = PROFILE_LEADS, family = SettingFamily::Leads);
-    LEAD_IN_SIZE = ("leadInSize", "lead_in_mm", "Lead-in length or radius", Mm, Positive, None, Advanced, family = SettingFamily::Leads);
-    LEAD_OUT_TYPE = ("leadOutType", "lead_out_type", "Lead out", None, Choice(&["arc", "arc_with_line", "line", "none"]), Some(Text("line")), Advanced, choices = PROFILE_LEADS, family = SettingFamily::Leads);
-    LEAD_OUT_SIZE = ("leadOutSize", "lead_out_mm", "Lead-out length or radius", Mm, Positive, None, Advanced, family = SettingFamily::Leads);
     START_POINT = ("profileStart", "start_point", "Start point (auto or X, Y)", Mm, ValueKind::ProfileStart, None, Advanced, family = SettingFamily::Leads, widget = Some(Widget::ProfileStart));
 
     // Native-only scalar overrides can appear in the workbench's extra fields.
@@ -378,10 +373,6 @@ settings! {
     SLOTTING_FEED = ("slotting_feed_mm_min", "slotting_feed_mm_min", "Slotting feed", MmPerMin, Positive, None, Hidden, family = SettingFamily::Feeds);
     PROFILE_ENTRY = ("profile_entry", "profile_entry", "Profile entry", None, ValueKind::Text, None, Hidden, compound = true, family = SettingFamily::Leads, widget = Some(Widget::ProfileStart));
     PROFILE_ENTRY_START = ("start_xy_mm", "start_xy_mm", "Profile start coordinates", Mm, ValueKind::ProfileStart, None, Hidden, family = SettingFamily::Leads, widget = Some(Widget::Point));
-    PROFILE_ENTRY_LEAD_IN = ("lead_in", "lead_in", "Profile entry lead in", None, ValueKind::Text, None, Hidden, compound = true, family = SettingFamily::Leads, widget = Some(Widget::Geometry));
-    PROFILE_ENTRY_LEAD_OUT = ("lead_out", "lead_out", "Profile entry lead out", None, ValueKind::Text, None, Hidden, compound = true, family = SettingFamily::Leads, widget = Some(Widget::Geometry));
-    PROFILE_ENTRY_LEAD_KIND = ("kind", "kind", "Profile entry lead type", None, ValueKind::Text, None, Hidden, family = SettingFamily::Leads);
-    PROFILE_ENTRY_LEAD_SIZE = ("size_mm", "size_mm", "Profile entry lead size", Mm, Signed, None, Hidden, family = SettingFamily::Leads);
     TAB_SPACING = ("spacing_mm", "spacing_mm", "Tab spacing", Mm, Positive, None, Hidden, family = SettingFamily::Tabs);
     TAB_WIDTH_MM = ("width_mm", "width_mm", "Tab width", Mm, Positive, None, Hidden, family = SettingFamily::Tabs);
     TAB_HEIGHT_MM = ("height_mm", "height_mm", "Tab height", Mm, Positive, None, Hidden, family = SettingFamily::Tabs);

@@ -133,16 +133,8 @@ pub const LEAD_OUT_LINE: Param<f64> = Param::new(&settings::LEAD_OUT_LINE);
 pub const LEAD_OUT_PERPENDICULAR: Param<bool> = Param::new(&settings::LEAD_OUT_PERPENDICULAR);
 pub const LEAD_OUT_VERTICAL: Param<f64> = Param::new(&settings::LEAD_OUT_VERTICAL);
 pub const START_POINT: Param<Value> = Param::new(&settings::START_POINT);
-pub const LEAD_IN_TYPE: Param<str> = Param::new(&settings::LEAD_IN_TYPE);
-pub const LEAD_IN_SIZE: Param<f64> = Param::new(&settings::LEAD_IN_SIZE);
-pub const LEAD_OUT_TYPE: Param<str> = Param::new(&settings::LEAD_OUT_TYPE);
-pub const LEAD_OUT_SIZE: Param<f64> = Param::new(&settings::LEAD_OUT_SIZE);
 pub const PROFILE_ENTRY: Param<Value> = Param::new(&settings::PROFILE_ENTRY);
 pub const PROFILE_ENTRY_START: Param<Value> = Param::new(&settings::PROFILE_ENTRY_START);
-pub const PROFILE_ENTRY_LEAD_IN: Param<Value> = Param::new(&settings::PROFILE_ENTRY_LEAD_IN);
-pub const PROFILE_ENTRY_LEAD_OUT: Param<Value> = Param::new(&settings::PROFILE_ENTRY_LEAD_OUT);
-pub const PROFILE_ENTRY_LEAD_KIND: Param<str> = Param::new(&settings::PROFILE_ENTRY_LEAD_KIND);
-pub const PROFILE_ENTRY_LEAD_SIZE: Param<f64> = Param::new(&settings::PROFILE_ENTRY_LEAD_SIZE);
 
 pub const TABS: Param<bool> = Param::new(&settings::TABS);
 pub const TAB_COUNT: Param<f64> = Param::new(&settings::TAB_COUNT);

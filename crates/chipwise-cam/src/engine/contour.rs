@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 
 use super::ramp_feed::RAMP_FEED_READOUT;
 use super::spec::params::{self, Param};
-use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation};
+use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, leads::Leads};
 
 mod stock_links;
 
@@ -260,12 +260,13 @@ impl NextPlanner for Planner {
             compensation,
         };
         let wear = compensation == Compensation::Wear;
-        let lead_in = lead(&settings, profile_entry, LEAD_IN, wear).map_err(invalid)?;
+        let diameter = input
+            .tool
+            .and_then(|tool| tool["diameter"].as_f64())
+            .filter(|diameter| diameter.is_finite() && *diameter > 0.0);
+        let (lead_in, lead_out) = leads(&settings, diameter, wear).map_err(invalid)?;
         let lateral_leads = !matches!(lead_in, Lead::None);
-        let mut links = pattern.link_options(
-            lead_in,
-            lead(&settings, profile_entry, LEAD_OUT, wear).map_err(invalid)?,
-        );
+        let mut links = pattern.link_options(lead_in, lead_out);
         if input.geometry["regions"]
             .as_array()
             .is_some_and(|r| r.len() > 1 && r.iter().any(|r| r.get("guide_profile").is_some()))
@@ -659,55 +660,20 @@ fn finishing(settings: &Value, calculated: &Value) -> Result<Option<Finishing>, 
     }))
 }
 
-struct LeadParams {
-    entry: &'static Param<Value>,
-    kind: &'static Param<str>,
-    size: &'static Param<f64>,
-}
-
-const LEAD_IN: LeadParams = LeadParams {
-    entry: &params::PROFILE_ENTRY_LEAD_IN,
-    kind: &params::LEAD_IN_TYPE,
-    size: &params::LEAD_IN_SIZE,
-};
-const LEAD_OUT: LeadParams = LeadParams {
-    entry: &params::PROFILE_ENTRY_LEAD_OUT,
-    kind: &params::LEAD_OUT_TYPE,
-    size: &params::LEAD_OUT_SIZE,
-};
-
-fn lead(settings: &Value, entry: &Value, lead: LeadParams, wear: bool) -> Result<Lead, String> {
-    let entry = lead.entry.get(entry).unwrap_or(&Value::Null);
-    let kind = lead
-        .kind
-        .get(settings)
-        .or_else(|| params::PROFILE_ENTRY_LEAD_KIND.get(entry))
-        .map(|value| {
-            lead.kind
-                .decode(Some(value))
-                .ok_or("Contour lead type must be a string")
-        })
-        .transpose()?;
-    let size = lead
-        .size
-        .get(settings)
-        .or_else(|| params::PROFILE_ENTRY_LEAD_SIZE.get(entry))
-        .map(|value| number(lead.size, Some(value), "lead size"))
-        .transpose()?;
-    let default = if (!wear && size.is_none()) || size == Some(0.) {
-        "none"
-    } else {
-        "line"
-    };
-    let size = size.unwrap_or(2.);
-    match kind.unwrap_or(default) {
-        "arc" if size > 0. => Ok(Lead::Arc(size)),
-        "arc_with_line" if size > 0. => Ok(Lead::ArcWithLine(size)),
-        "line" if size > 0. => Ok(Lead::Line(size)),
-        "arc" | "arc_with_line" | "line" => Err("Arc and line leads need a positive size".into()),
-        "none" => Ok(Lead::None),
-        _ => Err("Choose line, arc, arc with line, or none for the contour lead".into()),
+/// The profile's leads from the shared lead block. With nothing set, wear
+/// compensation takes the straight 2 mm lead its control needs and every
+/// other profile a quarter arc sized to the cutter.
+fn leads(settings: &Value, diameter: Option<f64>, wear: bool) -> Result<(Lead, Lead), String> {
+    let get = |key: &'static str| settings.get(key).filter(|value| !value.is_null());
+    if wear && !Leads::keys().into_iter().any(|key| get(key).is_some()) {
+        return Ok((Lead::Line(2.0), Lead::Line(2.0)));
     }
+    // A catalog cutter always has a diameter; 1 mm stands in without one.
+    let radius = diameter.map_or(1.0, |diameter| Leads::default_radius(diameter / 2.0));
+    let leads =
+        Leads::read(get, radius).map_err(|message| message.trim_end_matches('.').to_owned())?;
+    let lead = |shape: Option<_>| shape.map_or(Lead::None, Lead::Shape);
+    Ok((lead(leads.lead_in), lead(leads.lead_out)))
 }
 
 fn profile_start(settings: &Value, entry: &Value) -> Result<Option<Point2>, String> {

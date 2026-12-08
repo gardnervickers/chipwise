@@ -225,7 +225,7 @@ impl NextPlanner for Planner {
                 && input.job.prefs.full_depth_finish(&input.job.material),
             spring_pass,
             direction,
-            lead_radius_mm: (cutter_radius * 0.5).clamp(0.25, 2.0),
+            lead_radius_mm: Leads::default_radius(cutter_radius),
             // Roughing leaves the job's floor allowance, and a floor finish
             // with a larger cutter cannot reach it beside the wall.
             floor_skin_mm: (input.job.prefs.finish_allowance.values().1 - floor_clearance).max(0.0),

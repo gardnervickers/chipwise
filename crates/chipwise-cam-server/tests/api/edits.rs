@@ -615,10 +615,11 @@ async fn rest_kinds_are_editable_and_pencil_reports_an_invalid_face() {
         .unwrap();
     let fields = profile["editableParams"].as_array().unwrap();
     for key in [
-        "leadInType",
-        "leadInSize",
-        "leadOutType",
-        "leadOutSize",
+        "leadInRadius",
+        "leadInSweep",
+        "leadInLine",
+        "leadOutDifferent",
+        "leadOutRadius",
         "profileStart",
         "breakthrough",
         "stickout",
