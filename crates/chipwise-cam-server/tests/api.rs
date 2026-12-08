@@ -17,6 +17,7 @@ mod finish;
 mod libraries;
 #[path = "api/post.rs"]
 mod post;
+#[allow(dead_code)] // tests/sample_parts.rs uses the rest.
 #[path = "support/posted.rs"]
 mod posted;
 #[path = "api/refusals.rs"]

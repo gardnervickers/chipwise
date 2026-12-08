@@ -10,6 +10,15 @@ use crate::Code;
 /// `controller.joint_limit`. Their line is the decoder's own detail.
 pub const CONTROLLER: &str = "controller";
 
+/// Scope of the conditions lowering names, such as `lower.travel_exceeded`:
+/// the motion cannot be turned into machine joint moves. Their line is
+/// lowering's own detail.
+pub const LOWER: &str = "lower";
+
+/// Scope of the conditions the post names, such as `post.unsupported_coolant`.
+/// Their line is the post's own detail.
+pub const POST: &str = "post";
+
 /// The cutter removes material inside the part beyond the tolerance.
 pub const GOUGE: Code = Code::new("replay.gouge");
 /// An apparent gouge no deeper than the part mesh's own deflection.
@@ -25,6 +34,8 @@ pub const EXCESS: Code = Code::new("replay.excess");
 /// The setup was replayed from its blank because the stock the previous
 /// setup left could not be carried over.
 pub const STOCK_FROM_BLANK: Code = Code::new("replay.stock_from_blank");
-/// The setup's program could not be posted, so its planned motion was
-/// replayed instead. `detail` carries the post's reason.
+/// The setup's program could not be prepared for posting, for a reason no
+/// layer located. `detail` carries the reason.
 pub const NOT_POSTED: Code = Code::new("replay.not_posted");
+/// The setup could not be replayed at all. `detail` carries the reason.
+pub const UNAVAILABLE: Code = Code::new("replay.unavailable");

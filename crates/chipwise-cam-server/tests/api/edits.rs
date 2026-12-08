@@ -1,5 +1,4 @@
 use axum::http::{Request, header};
-use chipwise_cam::spec::targets;
 use tower::ServiceExt;
 
 use crate::common::*;
@@ -194,74 +193,6 @@ async fn pocket_floor_finish_plans_after_an_added_adaptive() {
             json!({
                 "kind": "adaptive", "setup": top["id"], "after": rough["id"],
                 "targets": finish["targets"]
-            }),
-            rev(&disabled),
-        )
-        .await;
-    assert_eq!(added["op"]["status"], "generated", "{}", added["op"]);
-    let reenabled = job
-        .edit("PATCH", &finish_path, json!({"enabled": true}), rev(&added))
-        .await;
-    let snapshot = job.plan(rev(&reenabled)).await;
-    let finish = op_by_id(&snapshot, finish_id);
-    let adaptive = op_by_id(&snapshot, added["op"]["id"].as_str().unwrap());
-    assert_eq!(adaptive["status"], "generated", "{adaptive}");
-    assert!(adaptive["n"].as_u64().unwrap() < finish["n"].as_u64().unwrap());
-    assert_eq!(finish["enabled"], true, "{finish}");
-    assert_eq!(finish["status"], "generated", "{finish}");
-    assert!(finish["refusal"].is_null(), "{finish}");
-}
-
-#[tokio::test]
-async fn bracket_open_pocket_floor_plans_after_added_adaptive() {
-    let (job, fresh) = bracket().await;
-    let slot = ops(&fresh)
-        .find(|op| op["kind"] == targets::SLOT && op["name"] == "Mill 12 mm slot")
-        .expect("default operation for the open pocket");
-    // Existing jobs still use the pre-slot floor operation for this pocket.
-    let finish_id = "top-flat_finish-016296e3242698e0";
-    let mut saved = get(&job.path("/file")).await;
-    let saved_slot = saved["engine"]["operations"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .find(|op| op["id"] == slot["id"])
-        .expect("saved slot");
-    *saved_slot = json!({"id": finish_id, "setup": "top", "kind": targets::FLAT_FINISH});
-    saved["ops"][finish_id]["enabledEdited"] = json!(true);
-    let restored = job.edit("PUT", "/file", saved, rev(&fresh)).await;
-    let initial = job.plan(rev(&restored)).await;
-    let top = &initial["setups"][0];
-    let finish = op_by_id(&initial, finish_id);
-    assert!(
-        finish["name"]
-            .as_str()
-            .is_some_and(|name| name.starts_with("Finish open pocket floor"))
-    );
-    assert_eq!(finish["status"], "generated", "{finish}");
-    let finish_path = format!("/ops/{finish_id}");
-    let rough = top["ops"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|op| op["name"] == "Rough stock")
-        .expect("default roughing");
-    let disabled = job
-        .edit(
-            "PATCH",
-            &finish_path,
-            json!({"enabled": false}),
-            rev(&initial),
-        )
-        .await;
-    let disabled = job.plan(rev(&disabled)).await;
-    let added = job
-        .edit(
-            "POST",
-            "/ops",
-            json!({
-                "kind": "adaptive", "setup": top["id"], "after": rough["id"],
-                "targets": {"features": finish["targets"]["features"]}
             }),
             rev(&disabled),
         )

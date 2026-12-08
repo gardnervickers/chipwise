@@ -116,3 +116,22 @@ test('area loops have no direction while followed and open chains do', async () 
   const draft = chainEditor(['closed'],[],{},{mode:'manual',path:chain});
   assert.doesNotMatch(draft,/edge-4/);
 });
+
+test('a saved chain whose edges left the model is marked for repair', () => {
+  const chains = [chainPath(edges,['edge-0']), {edges:['edge-0','edge-404'],closed:false,reversed:false}];
+  const known = new Set(edges.map(e => e.id));
+  const html = chainEditor(['open'],[],{chains},null,null,[],false,'op',known);
+  assert.match(html,/1 edge no longer in the model/);
+  assert.match(html,/Re-pick/);
+  assert.doesNotMatch(html,/edge-404/);
+  // Without the model's edge list nothing is reported missing.
+  assert.doesNotMatch(chainEditor(['open'],[],{chains},null),/no longer in the model/);
+});
+
+test('linking to another toolpath sits below the chains and names no raw ID', () => {
+  const chains = [chainPath(edges,['edge-0'])];
+  const html = chainEditor(['open'],[],{chains, chainSource:'gone'},null,null,[{id:'a',label:'Setup 1 · Trace'}]);
+  assert.ok(html.indexOf('Use chains from') > html.indexOf('Open chain'));
+  assert.match(html,/Missing toolpath/);
+  assert.doesNotMatch(html,/Unresolved source|gone</);
+});

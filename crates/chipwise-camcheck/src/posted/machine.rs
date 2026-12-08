@@ -8,11 +8,9 @@ use chipwise_geom::{Aabb3, Part, Point3, PointIn, Rigid, Unit3};
 use chipwise_kinematics::{
     MachineBodyChecker, MachineGeometry, MachineModel, PoseClearance, Setup,
 };
-use chipwise_sim::{
-    motion::{Interpolation, JointMove, MoveKind},
-    stock::StockShape,
-};
+use chipwise_sim::{motion::JointMove, stock::StockShape};
 use chipwise_stockview::{AnalyticStock, StockBlank, StockView};
+use chipwise_verify::clearance::machine_collision;
 
 use crate::{Case, Error, sweep::MachineBodyCollision};
 
@@ -167,32 +165,29 @@ impl Trace {
                     .map_err(|error| Error::Oracle(error.to_string()))
             })
             .collect::<Result<BTreeMap<_, _>, _>>()?;
+        let to_part = |tip: [f64; 3]| {
+            self.part_from_work
+                .apply_point(PointIn::new(tip.into()))
+                .into_inner()
+                .to_array()
+        };
         for entry in self.moves {
             let actual = entry.motion;
-            let tip_at = |fraction| {
-                self.part_from_work
-                    .apply_point(PointIn::new(
-                        actual.pose(work.as_ref(), fraction).tip.into(),
-                    ))
-                    .into_inner()
-            };
-            let linear_tip = matches!(actual.kind, MoveKind::Rapid | MoveKind::Linear)
-                && (actual.interp == Interpolation::Tcp || !actual.has_rotary_motion());
             let assembly = assemblies.get(&entry.tool).ok_or_else(|| {
                 Error::Oracle(format!(
                     "Line {} uses unknown tool {}",
                     actual.line, entry.tool
                 ))
             })?;
-            if let Some(collision) = checker.check_motion(
-                Some(assembly),
+            // The shared replay check, which the product runs on its own
+            // posted programs.
+            if let Some(collision) = machine_collision(
+                &checker,
                 &obstacles,
-                actual.gauge_length,
-                actual.from,
-                actual.to,
-                tip_at,
-                actual.tip_speed_bound(work.as_ref()),
-                linear_tip,
+                Some(assembly),
+                work.as_ref(),
+                &actual,
+                &to_part,
             ) {
                 return Ok(Some(MachineBodyCollision {
                     line: entry.sweep_line,

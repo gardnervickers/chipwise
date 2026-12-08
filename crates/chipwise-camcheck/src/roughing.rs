@@ -2,8 +2,9 @@
 
 use std::{f64::consts::PI, sync::LazyLock};
 
-use chipwise_geom::{Point3, Vec3};
-use chipwise_toolpath::{MoveKind, SpindleDirection};
+use chipwise_geom::{Point3, Unit3, Vec3};
+use chipwise_kinematics::Lowered;
+use chipwise_toolpath::{Feed, MoveKind, Pose, SpindleDirection};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -388,14 +389,51 @@ impl CycleSplit {
     /// Summarize decoded time by provenance, giving rapid commands priority.
     pub fn measure(replay: &PostedReplay) -> Self {
         let motion = &replay.sweep.motion;
-        let mut split = Self::default();
-        for ((origin, timed), &rapid) in motion
-            .origins
+        let durations: Vec<_> = motion
+            .moves
             .iter()
-            .zip(&motion.moves)
-            .zip(&replay.commanded_rapid)
-        {
-            let duration = timed.t1 - timed.t0;
+            .map(|timed| timed.t1 - timed.t0)
+            .collect();
+        Self::from_moves(
+            &motion.origins,
+            &durations,
+            &replay.commanded_rapid,
+            motion.cycle_time_s,
+        )
+    }
+
+    /// Summarize lowered motion with one duration per flattened move, such
+    /// as exact-stop or controller-blended seconds. Heights are measured
+    /// along `axis`.
+    pub fn from_lowered(lowered: &Lowered, axis: Unit3, seconds: &[f64], total_s: f64) -> Self {
+        let pose = |joints: [f64; 6]| Pose {
+            tip: Point3::new(joints[0], joints[1], joints[2]),
+            axis,
+        };
+        let (origins, rapid): (Vec<_>, Vec<_>) = lowered
+            .moves()
+            .map(|movement| {
+                (
+                    MoveOrigin {
+                        op_id: lowered.ops[movement.op].0.clone(),
+                        span: movement.source.span as usize,
+                        item: movement.source.index as usize,
+                        kind: movement.semantic,
+                        from: pose(movement.from),
+                        to: pose(movement.to),
+                        tag: movement.tag.clone().unwrap_or_default(),
+                        chord_bound_mm: 0.0,
+                    },
+                    movement.feed == Feed::Rapid,
+                )
+            })
+            .unzip();
+        Self::from_moves(&origins, seconds, &rapid, total_s)
+    }
+
+    fn from_moves(origins: &[MoveOrigin], durations: &[f64], rapid: &[bool], total_s: f64) -> Self {
+        let mut split = Self::default();
+        for ((origin, &duration), &rapid) in origins.iter().zip(durations).zip(rapid) {
             let bucket = if rapid {
                 &mut split.rapid_s
             } else {
@@ -407,18 +445,10 @@ impl CycleSplit {
             };
             *bucket += duration;
         }
-        split.other_s = (motion.cycle_time_s
-            - split.cutting_s
-            - split.fed_links_s
-            - split.rapid_s
-            - split.entry_s)
-            .max(0.0);
-        let durations: Vec<_> = motion
-            .moves
-            .iter()
-            .map(|timed| timed.t1 - timed.t0)
-            .collect();
-        split.links = LinkSplit::measure(&motion.origins, &durations, &replay.commanded_rapid);
+        split.other_s =
+            (total_s - split.cutting_s - split.fed_links_s - split.rapid_s - split.entry_s)
+                .max(0.0);
+        split.links = LinkSplit::measure(origins, durations, rapid);
         split
     }
 }

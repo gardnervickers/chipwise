@@ -51,6 +51,7 @@ const MAX_ARCHIVE_BYTES: u64 = 12 * 1024 * 1024 * 1024;
 const MAX_TILE_INTERVALS: usize = 4_000_000;
 const MAX_PART_CROSSINGS: usize = 32_000_000;
 const MAX_SWEEPS: usize = 2_000_000;
+const MAX_AXIS_CELLS: usize = 2048;
 const UNCUT: u32 = u32::MAX;
 const AIR: u8 = 0;
 const LEFTOVER: u8 = 1;
@@ -485,15 +486,19 @@ impl Grid {
         if (0..3).any(|i| !(max[i] - min[i]).is_finite() || max[i] <= min[i]) {
             return Err("Stock bounds need three finite positive dimensions".into());
         }
-        let dims =
-            std::array::from_fn(|i| (((max[i] - min[i]) / pitch - 1e-9).ceil() as usize).max(1));
-        if dims.iter().any(|&n| n > 2048) {
+        let dims = Self::cells(min, max, pitch);
+        if dims.iter().any(|&n| n > MAX_AXIS_CELLS) {
             return Err(format!(
-                "Stock needs a {}×{}×{} grid at {pitch:.6} mm, exceeding the 2048 cells per axis budget",
+                "Stock needs a {}×{}×{} grid at {pitch:.6} mm, exceeding the {MAX_AXIS_CELLS} cells per axis budget",
                 dims[0], dims[1], dims[2]
             ));
         }
         Self::with_dims(min, max, dims)
+    }
+
+    /// Cells along each axis at a requested pitch.
+    fn cells(min: Point, max: Point, pitch: f64) -> [usize; 3] {
+        std::array::from_fn(|i| (((max[i] - min[i]) / pitch - 1e-9).ceil() as usize).max(1))
     }
 
     fn with_dims(min: Point, max: Point, dims: [usize; 3]) -> Result<Self, String> {
@@ -698,6 +703,17 @@ impl Ray {
 
 // Snap tiny end remnants with the same rule in both replay representations.
 const RAY_SNAP_MM: f64 = 1e-9;
+
+/// A non-cutting sweep is contact only if it removes at least this much
+/// stock along some ray.
+///
+/// A rapid back up a hole, or along a wall, sweeps the cylinder the cut
+/// before it swept. Where a ray grazes that cylinder the two sweeps round
+/// differently, and the square root in the chord turns about 1e-13 mm of
+/// rounding into about 1e-6 mm of chord: a sliver owned by the rapid. A
+/// micrometre is a thousand times that, and a real contact shallower than a
+/// micrometre is below what the replay claims to resolve.
+const CONTACT_NOISE_MM: f64 = 1e-3;
 
 fn clipped_removal(live: Range, range: Range) -> Option<Range> {
     let mut removed = live.intersect(range)?;
@@ -1234,6 +1250,8 @@ fn simulate_input(
     let mut rays = std::array::from_fn(|_| Vec::new());
     let mut remaining_mm3 = 0.0;
     let mut collisions = BTreeMap::new();
+    // The longest run of stock each contact removes along one ray.
+    let mut reach = BTreeMap::new();
     let intervals = AtomicUsize::new(0);
     let sweep_started = std::time::Instant::now();
     for axis in 0..3 {
@@ -1255,7 +1273,8 @@ fn simulate_input(
                 check_canceled(canceled)?;
             }
             for interval in ray.intervals.iter() {
-                let volume = (interval.range.high - interval.range.low) * ray_area;
+                let length = interval.range.high - interval.range.low;
+                let volume = length * ray_area;
                 if interval.source == UNCUT {
                     remaining_mm3 += volume;
                     continue;
@@ -1268,18 +1287,19 @@ fn simulate_input(
                 let mut origin = ray_point(grid, axis, index % grid.dims[u], index / grid.dims[u]);
                 origin[axis] = (interval.range.low + interval.range.high) * 0.5;
                 let time = contact_time(record, m, origin);
-                let collision = collisions
-                    .entry((record.motion, record.component))
-                    .or_insert(Collision {
-                        t: time,
-                        line: m.line,
-                        source: m.source,
-                        op: m.op,
-                        rotary: record.rotary,
-                        component: record.component,
-                        location: origin,
-                        volume_mm3: 0.0,
-                    });
+                let key = (record.motion, record.component);
+                let longest: &mut f64 = reach.entry(key).or_default();
+                *longest = longest.max(length);
+                let collision = collisions.entry(key).or_insert(Collision {
+                    t: time,
+                    line: m.line,
+                    source: m.source,
+                    op: m.op,
+                    rotary: record.rotary,
+                    component: record.component,
+                    location: origin,
+                    volume_mm3: 0.0,
+                });
                 collision.volume_mm3 += volume;
                 if time < collision.t {
                     collision.t = time;
@@ -1290,6 +1310,7 @@ fn simulate_input(
         rays[axis] = grid_rays;
     }
     profile_phase("replay sweep grids", sweep_started);
+    collisions.retain(|key, _| reach[key] >= CONTACT_NOISE_MM);
     let collisions: Vec<_> = collisions.into_values().collect();
     let mut result = Simulation {
         summary: Summary {

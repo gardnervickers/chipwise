@@ -372,3 +372,25 @@ their existing semantics.
 | WP-25 adaptive 3D | `heightfield` and `drop_field` along the current tool axis, plus planar or radial level sections. |
 | WP-28 rest finishing | `rest_regions` or `finishing_rest_regions`, using the target mesh's face IDs and thickness values to scope rest passes. |
 | WP-30 indexed orchestration | Chain commits on a shared part-frame `DexelStock`. Change query/cutter frames with the setup. Review `history` and retained removal before publishing an indexed operation. |
+
+## Writing a stock model
+
+`StockView` is what planners hold. `StockModel` is what a model implements;
+every `StockModel` is a `StockView`. A model must supply its bounds, its
+pitch, point membership (`contains`), the farthest material along a line
+(`height`) and a surface mesh. Everything else has a default: certificates
+default to "not proved", which is always sound, and derived views are
+computed from the required methods.
+
+To be cut, a model implements `commit`. `lowered` validates a toolpath and
+turns it into timed straight moves, the same ones `DexelStock` sweeps. A
+model that keeps a `StockCache` per snapshot has its sections, height fields
+and clearance scenes kept between queries; return it from `cache`, and
+return a copy without it from `shared`.
+
+`conformance::check` takes a fresh box blank of any model, cuts a slot in it
+and checks the four properties listed on `StockModel`: certificates sound to
+the sampling error, commits that neither add material nor remove it away
+from the cutter, snapshots that do not change, and repeatable answers. It
+also reports how often the model proved a clear region clear. Run it from
+the model's own tests.

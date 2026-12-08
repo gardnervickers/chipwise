@@ -3,18 +3,56 @@
 //! A logged [StockDistance] records every question its [DistanceSource]
 //! methods are asked and the exact answer. Another snapshot that gives the
 //! same answer to each question is indistinguishable to whatever asked them.
-//! Answers are compared bit for bit; large ones are kept as a SHA-256 of
-//! their bits.
+//! Answers are compared bit for bit; large ones are kept as a 128-bit hash
+//! of their bits.
+//!
+//! The hash only has to tell two answers apart within one process: a log
+//! is never stored or sent. A clearance query can visit a whole stock mesh,
+//! so it is a fast keyed hash, not a cryptographic one.
 
-use std::sync::{Arc, Mutex};
+use std::{
+    hash::{BuildHasher, Hasher},
+    sync::{Arc, Mutex},
+};
 
 use chipwise_contact::{BoundaryTriangle, ContactError, DistanceSource};
 use chipwise_geom::{Aabb3, Point3, Unit3};
-use sha2::{Digest, Sha256};
 
 use super::StockDistance;
 
-type Digest32 = [u8; 32];
+/// Two independent 64-bit hashes of the same bytes.
+type Digest = [u64; 2];
+
+struct Hash128([ahash::AHasher; 2]);
+
+impl Default for Hash128 {
+    fn default() -> Self {
+        // Fixed keys: equal bytes hash equally for the life of the process.
+        let keyed = |key: u64| {
+            ahash::RandomState::with_seeds(key, !key, key.rotate_left(17), key.rotate_left(41))
+                .build_hasher()
+        };
+        Self([keyed(0x9e37_79b9_7f4a_7c15), keyed(0xc2b2_ae3d_27d4_eb4f)])
+    }
+}
+
+impl Hash128 {
+    fn update(&mut self, bytes: &[u8]) {
+        for lane in &mut self.0 {
+            lane.write(bytes);
+        }
+    }
+
+    fn words<const N: usize>(&mut self, words: [u64; N]) {
+        for word in words {
+            self.update(&word.to_le_bytes());
+        }
+    }
+
+    fn finish(self) -> Digest {
+        self.0.map(|lane| lane.finish())
+    }
+}
 
 /// One question asked of remaining stock and its answer, in bits.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,20 +63,20 @@ pub enum SourceRead {
         nearest: Option<[u64; 3]>,
     },
     NearestBoundaryBatch {
-        points: Digest32,
-        nearest: Digest32,
+        points: Digest,
+        nearest: Digest,
     },
     BoundaryCandidates {
         bounds: [u64; 6],
-        triangles: Digest32,
+        triangles: Digest,
     },
     Contains {
         point: [u64; 3],
         inside: bool,
     },
     ContainsBatch {
-        points: Digest32,
-        inside: Digest32,
+        points: Digest,
+        inside: Digest,
     },
     OutsideRadius {
         point: [u64; 3],
@@ -105,38 +143,37 @@ pub(crate) fn box_bits(bounds: Aabb3) -> [u64; 6] {
     [a, b, c, d, e, f]
 }
 
-pub(crate) fn points_digest(points: &[Point3]) -> Digest32 {
-    let mut hash = Sha256::new();
+pub(crate) fn points_digest(points: &[Point3]) -> Digest {
+    let mut hash = Hash128::default();
     for point in points {
-        for bits in point_bits(*point) {
-            hash.update(bits.to_le_bytes());
-        }
+        hash.words(point_bits(*point));
     }
-    hash.finalize().into()
+    hash.finish()
 }
 
 /// Hashes visited triangles in order, then the outcome of the visit.
 #[derive(Default)]
-pub(crate) struct TriangleDigest(Sha256);
+pub(crate) struct TriangleDigest(Hash128);
 
 impl TriangleDigest {
     pub(crate) fn visit(&mut self, triangle: &BoundaryTriangle) {
-        for vertex in triangle.vertices {
-            for bits in point_bits(vertex) {
-                self.0.update(bits.to_le_bytes());
-            }
+        // One write per triangle: nine coordinates, then the face.
+        let mut bytes = [0; 80];
+        let coordinates = triangle.vertices.into_iter().flat_map(point_bits);
+        for (slot, bits) in bytes.chunks_exact_mut(8).zip(coordinates) {
+            slot.copy_from_slice(&bits.to_le_bytes());
         }
-        match triangle.face_id {
-            Some(face) => self.0.update(face.0.to_le_bytes()),
-            None => self.0.update([0xff]),
-        }
+        // No face is told apart from every face a mesh can name.
+        let face = triangle.face_id.map_or(u64::MAX, |face| u64::from(face.0));
+        bytes[72..].copy_from_slice(&face.to_le_bytes());
+        self.0.update(&bytes);
     }
 
-    pub(crate) fn finish(mut self, result: &Result<(), ContactError>) -> Digest32 {
+    pub(crate) fn finish(mut self, result: &Result<(), ContactError>) -> Digest {
         if let Err(error) = result {
             self.0.update(error.to_string().as_bytes());
         }
-        self.0.finalize().into()
+        self.0.finish()
     }
 }
 
@@ -208,28 +245,66 @@ impl StockDistance<'_> {
     }
 }
 
-pub(crate) fn nearest_digest(nearest: &[Option<chipwise_contact::BoundaryPoint>]) -> Digest32 {
-    let mut hash = Sha256::new();
+pub(crate) fn nearest_digest(nearest: &[Option<chipwise_contact::BoundaryPoint>]) -> Digest {
+    let mut hash = Hash128::default();
     for hit in nearest {
         match hit {
             Some(hit) => {
-                hash.update([1]);
-                for bits in point_bits(hit.point) {
-                    hash.update(bits.to_le_bytes());
-                }
+                hash.update(&[1]);
+                hash.words(point_bits(hit.point));
             }
-            None => hash.update([0]),
+            None => hash.update(&[0]),
         }
     }
-    hash.finalize().into()
+    hash.finish()
 }
 
-pub(crate) fn inside_digest(inside: &[bool]) -> Digest32 {
-    Sha256::digest(
-        inside
-            .iter()
-            .map(|&inside| u8::from(inside))
-            .collect::<Vec<_>>(),
-    )
-    .into()
+pub(crate) fn inside_digest(inside: &[bool]) -> Digest {
+    let mut hash = Hash128::default();
+    let flags: Vec<u8> = inside.iter().map(|&inside| u8::from(inside)).collect();
+    hash.update(&flags);
+    hash.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chipwise_geom::FaceId;
+
+    fn triangle(x: f64, face: Option<u32>) -> BoundaryTriangle {
+        BoundaryTriangle {
+            vertices: [
+                Point3::new(x, 0.0, 0.0),
+                Point3::new(1.0, 0.0, 0.0),
+                Point3::new(0.0, 1.0, 0.0),
+            ],
+            face_id: face.map(FaceId),
+        }
+    }
+
+    fn digest(triangles: &[BoundaryTriangle]) -> Digest {
+        let mut digest = TriangleDigest::default();
+        for triangle in triangles {
+            digest.visit(triangle);
+        }
+        digest.finish(&Ok(()))
+    }
+
+    #[test]
+    fn a_triangle_digest_follows_every_bit_and_the_order_of_the_visit() {
+        let [a, b] = [triangle(0.0, None), triangle(0.5, None)];
+        assert_eq!(digest(&[a, b]), digest(&[a, b]));
+        assert_ne!(digest(&[a, b]), digest(&[b, a]));
+        assert_ne!(digest(&[a]), digest(&[a, a]));
+        assert_ne!(digest(&[a]), digest(&[triangle(f64::EPSILON, None)]));
+        assert_ne!(digest(&[a]), digest(&[triangle(-0.0, None)]));
+        assert_ne!(digest(&[a]), digest(&[triangle(0.0, Some(0))]));
+        assert_ne!(
+            digest(&[triangle(0.0, Some(0))]),
+            digest(&[triangle(0.0, Some(1))])
+        );
+        // The two lanes are keyed apart.
+        let [first, second] = digest(&[a]);
+        assert_ne!(first, second);
+    }
 }

@@ -7,6 +7,7 @@ description = "Checked G-code postprocessors for Chipwise CAM"
 publish = false
 
 [dependencies]
+chipwise-finding = { path = "../chipwise-finding" }
 chipwise-gcode = { path = "../chipwise-gcode" }
 chipwise-geom = { path = "../chipwise-geom" }
 chipwise-kinematics = { path = "../chipwise-kinematics" }

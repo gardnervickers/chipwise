@@ -33,6 +33,9 @@ mod bottom_roughing;
 mod collision_preview;
 #[path = "tests/contour_leads.rs"]
 mod contour_leads;
+#[cfg(feature = "prepared-native")]
+#[path = "tests/coupon_jobs.rs"]
+mod coupon_jobs;
 #[path = "tests/default_finishing.rs"]
 mod default_finishing;
 #[path = "tests/flat_finish_limits.rs"]
