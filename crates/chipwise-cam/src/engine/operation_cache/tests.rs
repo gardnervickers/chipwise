@@ -4,14 +4,17 @@ use std::{
 };
 
 use chipwise_geom::{Aabb3, Curve3, Point3, Unit3};
-use chipwise_stockview::{AnalyticStock, StockBlank};
+use chipwise_stockview::{AnalyticStock, Built, StockBlank, StockBuilder};
 use chipwise_toolpath::{Feed, Move, MoveKind, OpId, Span, ToolId, Toolpath};
 use serde_json::json;
 
 use super::*;
 use crate::{
     OperationPlanningSource, Planned, Planner, analyse_step,
-    engine::{NextPlanInput, NextRegistry, PlanChain, stock::dexel},
+    engine::{
+        NextPlanInput, NextRegistry, PlanChain,
+        stock::{Dexels, dexel},
+    },
 };
 
 const SAMPLE: &[u8] = include_bytes!("../../../../../cam/fixtures/step-units/cube-mm.step");
@@ -485,6 +488,42 @@ fn failed_commits_leave_the_last_good_stock_for_the_suffix() {
             [first, third]
         );
     }
+}
+
+/// A planner's caches outlive a job. Nothing planned or committed under one
+/// stock builder is reused under another, and each builder's entries stay
+/// good for it.
+#[test]
+fn a_plan_cached_under_one_stock_builder_is_not_reused_under_another() {
+    struct Renamed;
+    impl StockBuilder for Renamed {
+        fn identity(&self) -> [u8; 32] {
+            [7; 32]
+        }
+        fn build(&self, blank: StockBlank, tolerance: f64) -> Result<Built, String> {
+            Dexels.build(blank, tolerance)
+        }
+    }
+    let test = Coupon::new();
+    let [first, second, third] = test.ids.each_ref().map(String::as_str);
+    let mut cache = Planner::default();
+    let built_in = test.plan_final(&mut cache, &test.job);
+    test.assert_calls(&[first, second, third]);
+    let swept = std::mem::take(&mut cache.operations.commits.misses);
+    assert!(!swept.is_empty());
+
+    cache.stock_builder = Some(Arc::new(Renamed));
+    let renamed = test.plan_final(&mut cache, &test.job);
+    test.assert_calls(&[first, second, third]);
+    assert_eq!(std::mem::take(&mut cache.operations.commits.misses), swept);
+    // It builds the same stock, so it plans the same job.
+    assert_eq!(bytes(&built_in), bytes(&renamed));
+
+    cache.stock_builder = None;
+    let again = test.plan_final(&mut cache, &test.job);
+    test.assert_calls(&[]);
+    assert!(cache.operations.commits.misses.is_empty());
+    assert_eq!(bytes(&built_in), bytes(&again));
 }
 
 #[test]

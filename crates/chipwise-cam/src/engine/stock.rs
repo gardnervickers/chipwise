@@ -17,11 +17,13 @@ use chipwise_cutter::Assembly;
 use chipwise_finding::{Class, Code, Finding, Severity};
 use chipwise_geom::{Aabb3, Point3, tolerance::ToleranceBudget};
 use chipwise_stockview::{
-    CommitOptions, DexelSettings, DexelStock, StockBlank, StockContact, StockSnapshot, ToolTable,
+    AnalyticStock, Built, CommitOptions, DexelSettings, DexelStock, StockBlank, StockBuilder,
+    StockContact, StockModel, StockSnapshot, ToolTable,
 };
 use chipwise_toolpath::{Toolpath, ValidateOptions};
 use serde::Serialize;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use super::{
     operation_cache::{CommitCache, Key, combine, digest},
@@ -29,33 +31,25 @@ use super::{
 };
 use crate::Bounds;
 
-/// The planning stock's ray pitch when it is coarser than the job tolerance
-/// asks for, because the blank does not fit the stock model at that pitch.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct CoarseStock {
-    pub(crate) pitch_mm: f64,
-    pub(crate) requested_mm: f64,
-}
-
-impl CoarseStock {
-    /// A warning for the plan. It does not block posting: the stock is
-    /// sound at its own resolution, which is what this states.
-    pub(crate) fn finding(self) -> Finding {
-        Finding {
-            resolution: Some(self.pitch_mm),
-            limit: Some(self.requested_mm),
-            detail: Some(format!(
-                "Stock is modelled at {:.2} mm, coarser than the {:.2} mm the tolerance asks for. Stock checks resolve {:.2} mm.",
-                self.pitch_mm,
-                self.requested_mm,
-                self.pitch_mm / 2.0_f64.sqrt()
-            )),
-            ..Finding::new(
-                Code::scoped("stock", "coarse_resolution"),
-                Class::Inconclusive,
-                Severity::Warning,
-            )
-        }
+/// The planning stock's ray pitch is coarser than the job tolerance asks
+/// for, because the blank does not fit the stock model at that pitch. A
+/// warning for the plan. It does not block posting: the stock is sound at
+/// its own resolution, which is what this states.
+fn coarse_resolution(pitch_mm: f64, requested_mm: f64) -> Finding {
+    Finding {
+        resolution: Some(pitch_mm),
+        limit: Some(requested_mm),
+        detail: Some(format!(
+            "Stock is modelled at {:.2} mm, coarser than the {:.2} mm the tolerance asks for. Stock checks resolve {:.2} mm.",
+            pitch_mm,
+            requested_mm,
+            pitch_mm / 2.0_f64.sqrt()
+        )),
+        ..Finding::new(
+            Code::scoped("stock", "coarse_resolution"),
+            Class::Inconclusive,
+            Severity::Warning,
+        )
     }
 }
 
@@ -87,12 +81,14 @@ pub(crate) enum EntrySource {
 /// Past this a blank is refused, with the tolerance at which it would fit.
 const MAX_COARSENING: f64 = 2.0;
 
-/// A job's first snapshot, and the report when the model settled on a
-/// coarser resolution than the tolerance asks for.
-type Built = (Arc<dyn StockSnapshot>, Option<CoarseStock>);
+/// A snapshot, and the report its builder made of the blank it was cut
+/// from when the model settled on a coarser resolution than the tolerance
+/// asks for.
+type Reported = (Arc<dyn StockSnapshot>, Option<Arc<Finding>>);
 
 pub(crate) struct JobStock {
-    initial: OnceCell<Result<Built, String>>,
+    builder: Arc<dyn StockBuilder>,
+    initial: OnceCell<Result<Reported, String>>,
     clearance: OnceCell<Arc<dyn StockSnapshot>>,
     bounds: Bounds,
     pending: Option<(Toolpath, Arc<Sweep>)>,
@@ -105,7 +101,7 @@ pub(super) struct Committed {
     pub(super) key: Option<StockKey>,
     pub(super) stock: Arc<dyn StockSnapshot>,
     /// Carried from the blank this stock was cut from.
-    coarse: Option<CoarseStock>,
+    coarse: Option<Arc<Finding>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
@@ -159,22 +155,32 @@ impl Sweep {
 impl JobStock {
     #[cfg(test)]
     pub(crate) fn new(bounds: Bounds, tolerance: f64) -> Self {
-        Self::shaped(bounds, tolerance, ())
+        Self::shaped(bounds, tolerance, (), Arc::new(Dexels))
     }
 
     /// A blank keyed by its shape as well as its bounds: a box and a bar
-    /// with equal bounds must not share committed stock (#121).
-    pub(crate) fn shaped(bounds: Bounds, tolerance: f64, shape: impl serde::Serialize) -> Self {
+    /// with equal bounds must not share committed stock (#121). It is keyed
+    /// by its builder too: the commit cache outlives a job, and stock cut
+    /// from one builder's blank is never another's.
+    pub(crate) fn shaped(
+        bounds: Bounds,
+        tolerance: f64,
+        shape: impl serde::Serialize,
+        builder: Arc<dyn StockBuilder>,
+    ) -> Self {
         Self {
             initial: OnceCell::new(),
             clearance: OnceCell::new(),
             bounds,
             pending: None,
-            blank_key: digest((bounds, tolerance, shape)).map(|paths| StockKey {
-                paths,
-                assemblies: [0; 32],
+            blank_key: digest((bounds, tolerance, shape, builder.identity())).map(|paths| {
+                StockKey {
+                    paths,
+                    assemblies: [0; 32],
+                }
             }),
             committed: None,
+            builder,
         }
     }
 
@@ -189,7 +195,7 @@ impl JobStock {
     /// committed. Replays still use the full path and assembly history key.
     pub(super) fn material_key(&self) -> Option<Key> {
         match &self.committed {
-            // A model without a fingerprint is never reused from a cache.
+            // Nothing planned on a snapshot without a fingerprint is reused.
             Some(stock) => digest((true, stock.stock.material_fingerprint()?)),
             None => digest((false, self.blank_key?.paths)),
         }
@@ -288,9 +294,12 @@ impl JobStock {
             .unwrap_or_else(|| snapshot.clone())
     }
 
-    fn initial_snapshot(&self, blank: StockBlank, tolerance: f64) -> Result<&Built, String> {
+    fn initial_snapshot(&self, blank: StockBlank, tolerance: f64) -> Result<&Reported, String> {
         self.initial
-            .get_or_init(|| discretize(blank, self.bounds, tolerance))
+            .get_or_init(|| {
+                let Built { stock, coarse } = self.builder.build(blank, tolerance)?;
+                Ok((stock, coarse.map(Arc::new)))
+            })
             .as_ref()
             .map_err(Clone::clone)
     }
@@ -365,23 +374,23 @@ impl JobStock {
 
     /// Whether the stock this job planned on is coarser than its tolerance
     /// asks. `None` until an operation has needed the stock.
-    pub(crate) fn coarse(&self) -> Option<CoarseStock> {
+    pub(crate) fn coarse(&self) -> Option<Arc<Finding>> {
         match &self.committed {
-            Some(stock) => stock.coarse,
-            None => self.initial.get()?.as_ref().ok()?.1,
+            Some(stock) => stock.coarse.clone(),
+            None => self.initial.get()?.as_ref().ok()?.1.clone(),
         }
     }
 
-    pub(super) fn commit(&self, path: &Toolpath, sweep: &Sweep) -> Result<Built, SweepFailure> {
+    pub(super) fn commit(&self, path: &Toolpath, sweep: &Sweep) -> Result<Reported, SweepFailure> {
         let label = crate::timing::enabled().then(|| format!("{} stock commit", path.op.0));
         let _timing = label.as_deref().map(crate::timing::stage);
         let (incoming, coarse) = match &self.committed {
-            Some(stock) => (&stock.stock, stock.coarse),
+            Some(stock) => (&stock.stock, stock.coarse.clone()),
             None => {
                 let (stock, coarse) = self
                     .initial_snapshot(sweep.blank, sweep.budget.total())
                     .map_err(SweepFailure::Invalid)?;
-                (stock, *coarse)
+                (stock, coarse.clone())
             }
         };
         let mut tools = ToolTable::new();
@@ -407,20 +416,33 @@ impl JobStock {
 /// onto a native ray is pitch / sqrt(2): keep that sampling distance within
 /// tolerance, and use at least 128 cells along the longest side when the
 /// blank is small relative to tolerance.
-fn requested_pitch(bounds: Bounds, tolerance: f64) -> f64 {
-    let size = (0..3)
-        .map(|axis| bounds.max[axis] - bounds.min[axis])
-        .fold(0.0, f64::max);
+fn requested_pitch(bounds: Aabb3, tolerance: f64) -> f64 {
+    let size = bounds.extent().max_element();
     (tolerance * 2.0_f64.sqrt()).min(size / 128.0)
 }
 
-/// The built-in stock model for a blank: dexels at the pitch the tolerance
-/// asks for, or the finest that fits when the blank is too large for that.
-fn discretize(blank: StockBlank, bounds: Bounds, tolerance: f64) -> Result<Built, String> {
-    let requested = requested_pitch(bounds, tolerance);
+/// The built-in stock model: dexels at the pitch the tolerance asks for, or
+/// the finest that fits when the blank is too large for that. A job plans
+/// on it unless its planner was given another builder.
+pub(crate) struct Dexels;
+
+impl StockBuilder for Dexels {
+    fn identity(&self) -> [u8; 32] {
+        // It has no settings: the blank and the tolerance decide the pitch.
+        Sha256::digest(b"chipwise-cam dexel stock, coarsened at most twofold").into()
+    }
+
+    fn build(&self, blank: StockBlank, tolerance: f64) -> Result<Built, String> {
+        discretize(blank, tolerance)
+    }
+}
+
+fn discretize(blank: StockBlank, tolerance: f64) -> Result<Built, String> {
     let refused = |error: String| {
         format!("Cannot represent in-process stock at the {tolerance} mm job tolerance: {error}")
     };
+    let exact = AnalyticStock::new(blank, tolerance).map_err(|e| refused(e.to_string()))?;
+    let requested = requested_pitch(StockModel::bounds(&exact), tolerance);
     // A blank too large for the stock model at that pitch gets the finest
     // pitch that fits, up to a limit, and the job is told.
     let pitch = DexelStock::fitted_spacing(blank, requested).map_err(|e| refused(e.to_string()))?;
@@ -439,11 +461,11 @@ fn discretize(blank: StockBlank, bounds: Bounds, tolerance: f64) -> Result<Built
     )
     .map_err(|error| refused(error.to_string()))?;
     let pitch = stock.spacing().into_iter().fold(0.0, f64::max);
-    let coarse = (pitch > requested * (1.0 + 1e-9)).then_some(CoarseStock {
-        pitch_mm: pitch,
-        requested_mm: requested,
-    });
-    Ok((Arc::new(stock), coarse))
+    let coarse = (pitch > requested * (1.0 + 1e-9)).then(|| coarse_resolution(pitch, requested));
+    Ok(Built {
+        stock: Arc::new(stock),
+        coarse,
+    })
 }
 
 /// Marks a refusal for size in the reason an operation carries.
@@ -474,16 +496,47 @@ mod blank_key_tests {
             min: [-30.0, -30.0, -1.0],
             max: [30.0, 30.0, 21.0],
         };
-        let boxed = JobStock::shaped(bounds, 0.01, None::<([f64; 3], [f64; 3], f64)>);
+        let boxed = JobStock::shaped(
+            bounds,
+            0.01,
+            None::<([f64; 3], [f64; 3], f64)>,
+            Arc::new(Dexels),
+        );
         let bar = JobStock::shaped(
             bounds,
             0.01,
             Some(([0.0, 0.0, -1.0], [0.0, 0.0, 21.0], 30.0)),
+            Arc::new(Dexels),
         );
         let paths = |stock: &JobStock| stock.key().map(|key| key.paths);
         assert_ne!(paths(&boxed), paths(&bar));
         assert_ne!(boxed.material_key(), bar.material_key());
         assert_eq!(paths(&boxed), paths(&JobStock::new(bounds, 0.01)));
+    }
+
+    /// The commit cache outlives a job, so the same blank under another
+    /// builder must not share its entries.
+    #[test]
+    fn the_same_blank_under_another_builder_keys_differently() {
+        struct Other;
+        impl StockBuilder for Other {
+            fn identity(&self) -> [u8; 32] {
+                [7; 32]
+            }
+            fn build(&self, blank: StockBlank, tolerance: f64) -> Result<Built, String> {
+                Dexels.build(blank, tolerance)
+            }
+        }
+        let bounds = Bounds {
+            min: [0.0; 3],
+            max: [20.0, 20.0, 10.0],
+        };
+        let built_in = JobStock::new(bounds, 0.01);
+        let other = JobStock::shaped(bounds, 0.01, (), Arc::new(Other));
+        let paths = |stock: &JobStock| stock.key().map(|key| key.paths);
+        assert!(paths(&built_in).is_some() && paths(&other).is_some());
+        assert_ne!(paths(&built_in), paths(&other));
+        assert_ne!(built_in.material_key(), other.material_key());
     }
 }
 
@@ -524,17 +577,14 @@ mod size_tests {
         let stock = JobStock::new(bounds, 0.1);
         assert_eq!(stock.coarse(), None, "not known before the stock is built");
         let view = stock.initial_query_view(blank, 0.1).unwrap();
-        let coarse = stock.coarse().expect("a coarser stock is reported");
-        assert_eq!(coarse.pitch_mm, dexel(&view).spacing()[0]);
-        assert!(
-            coarse.pitch_mm > 0.19 && coarse.pitch_mm < 0.2,
-            "{coarse:?}"
-        );
-        assert!((coarse.requested_mm - 0.1 * 2.0_f64.sqrt()).abs() < 1e-12);
-        let finding = coarse.finding();
+        let finding = stock.coarse().expect("a coarser stock is reported");
+        let pitch = dexel(&view).spacing()[0];
+        assert!(pitch > 0.19 && pitch < 0.2, "{pitch}");
+        assert_eq!(finding.resolution, Some(pitch));
+        let requested = finding.limit.expect("the pitch the tolerance asks for");
+        assert!((requested - 0.1 * 2.0_f64.sqrt()).abs() < 1e-12);
         assert_eq!(finding.code.as_str(), "stock.coarse_resolution");
         assert!(!finding.blocks_post());
-        assert_eq!(finding.resolution, Some(coarse.pitch_mm));
         assert_eq!(
             finding.text(),
             "Stock is modelled at 0.20 mm, coarser than the 0.14 mm the tolerance asks for. \
@@ -685,7 +735,7 @@ mod entry_tests {
     #[test]
     fn a_later_setup_starts_from_what_the_first_side_left() {
         let cut = first_side_cut();
-        let error = cut.sampling_error();
+        let error = StockView::sampling_error(&cut);
         let stock = JobStock::with_test_stock(BLANK, 0.01, cut.clone());
         let entry = stock.entry(&top()).unwrap();
         assert_eq!(entry.source, EntrySource::Carried);

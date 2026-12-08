@@ -38,7 +38,7 @@ pub use engagement::{
 pub use probe::{Presence, Region};
 pub use rest::RestRegion;
 pub use section::{CylinderChart, CylinderSection, PeriodicComponent, PeriodicLoop, PlaneSection};
-pub use snapshot::StockSnapshot;
+pub use snapshot::{Built, StockBuilder, StockSnapshot};
 pub use views::{Bitmap, DropField, Grid2, HeightField};
 
 pub use chipwise_cutter::{Assembly, Profile};

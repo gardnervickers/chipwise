@@ -704,6 +704,7 @@ dependencies = [
  "chipwise-contact",
  "chipwise-cutter",
  "chipwise-dexel",
+ "chipwise-finding",
  "chipwise-geom",
  "chipwise-sim",
  "chipwise-toolpath",
