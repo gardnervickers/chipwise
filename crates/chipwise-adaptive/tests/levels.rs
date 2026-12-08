@@ -219,6 +219,7 @@ fn round_bore_is_entered_only_with_helix_room() {
             cell: None,
             min_clearing_width: None,
             link_clearance: Some(clearance),
+            trochoid_width: None,
         })
     };
     let wide = bore(room + 0.05);
