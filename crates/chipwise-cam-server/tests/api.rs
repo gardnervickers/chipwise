@@ -19,6 +19,8 @@ mod heights;
 mod libraries;
 #[path = "api/post.rs"]
 mod post;
+#[path = "support/posted.rs"]
+mod posted;
 #[path = "api/refusals.rs"]
 mod refusals;
 #[path = "api/samples.rs"]
