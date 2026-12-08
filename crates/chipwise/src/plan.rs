@@ -17,6 +17,10 @@ pub struct EngineOptions {
     /// The stock model plans run on: it makes each job's first snapshot
     /// from its blank. The built-in model when `None`.
     pub stock: Option<Arc<dyn StockBuilder>>,
+    /// The most memory, in bytes, the engine's cache of stock snapshots may
+    /// hold. When `None` the engine asks the operating system how much
+    /// memory is free and takes a quarter, between 512 MiB and 4 GiB.
+    pub stock_cache_bytes: Option<u64>,
 }
 
 /// The planners and the caches shared between calls. One engine serves any
@@ -59,7 +63,13 @@ pub struct PlanControl {
 
 impl Engine {
     pub fn new(options: EngineOptions) -> Self {
+        // A host installs its machines before its first engine; from here
+        // on the catalog is fixed, and the environment is never read for it.
+        chipwise_cam::bundled_machines_only();
         let mut planner = Planner::default();
+        if let Some(bytes) = options.stock_cache_bytes {
+            planner = planner.with_stock_cache_bytes(bytes);
+        }
         if let Some(stock) = options.stock {
             planner = planner.with_stock_builder(stock);
         }
