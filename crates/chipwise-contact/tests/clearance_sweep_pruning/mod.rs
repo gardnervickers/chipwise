@@ -243,8 +243,33 @@ fn compare_move(
     [collision_status, gouge_status]
 }
 
+/// A spread of the seeded long moves over each obstacle, for the suite.
 #[test]
+fn seeded_long_moves_match_pre_pruning_and_legacy_sweeps() {
+    let counts = check_long_moves([6, 12, 13]);
+    // Even this spread shows both comparisons every sweep status.
+    assert!(
+        counts.into_iter().flatten().all(|count| count > 0),
+        "{counts:?}"
+    );
+}
+
+#[test]
+#[ignore = "release oracle: 204 seeded long moves, six of them over the whole mold"]
 fn long_moves_match_pre_pruning_and_legacy_sweeps() {
+    let counts = check_long_moves([1, 1, 1]);
+    // Enough moves that both comparisons see every sweep status.
+    assert!(
+        counts.into_iter().flatten().all(|count| count > 0),
+        "{counts:?}"
+    );
+}
+
+/// Sweep seeded 5 to 20 mm moves over the tilted mold, a boss and a peak,
+/// taking every `strides`-th move of each obstacle's sequence, and compare
+/// the pruned sweep with the pre-pruning and legacy ones and with dense
+/// samples. Returns how often each comparison saw each sweep status.
+fn check_long_moves(strides: [usize; 3]) -> [[usize; 3]; 2] {
     let mold = mold();
     let surface = Bvh::new(&mold)
         .ray_cast(Point3::new(38.0, 27.0, 36.0), Unit3::NEG_Z, 36.0)
@@ -267,13 +292,16 @@ fn long_moves_match_pre_pruning_and_legacy_sweeps() {
         .build()
         .unwrap();
     let mut counts = [[0usize; 3]; 2];
-    for (name, mesh, fixture, center, count) in [
+    for ((name, mesh, fixture, center, count), stride) in [
         ("mold", &mold, false, surface, 6),
         ("boss", &boss, false, Point3::Z * 4.0, 24),
         ("peak", &peak, true, Point3::new(0.13, 0.0, 2.0), 174),
-    ] {
+    ]
+    .into_iter()
+    .zip(strides)
+    {
         let scenes = scenes(mesh, fixture, 0.012, 0.008);
-        for i in 0..count {
+        for i in (0..count).step_by(stride) {
             let tool = if name == "mold" || i >= 24 {
                 &flat
             } else {
@@ -318,10 +346,7 @@ fn long_moves_match_pre_pruning_and_legacy_sweeps() {
             }
         }
     }
-    assert!(
-        counts.into_iter().flatten().all(|count| count > 0),
-        "{counts:?}"
-    );
+    counts
 }
 
 #[test]

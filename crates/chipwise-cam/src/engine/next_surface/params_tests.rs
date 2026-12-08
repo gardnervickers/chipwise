@@ -301,3 +301,37 @@ fn surface_entries_ramp_at_the_finishing_angle_unless_the_toolpath_sets_one() {
         )],
     );
 }
+
+#[test]
+fn surface_pieces_go_nearest_first_unless_the_toolpath_keeps_its_pattern_order() {
+    use chipwise_camcore::link::OrderingMode;
+
+    for (overrides, parallel, waterline) in [
+        (
+            json!({}),
+            OrderingMode::ShortestLink,
+            OrderingMode::ShortestLink,
+        ),
+        (
+            json!({"link_order": "pattern"}),
+            OrderingMode::AsGiven,
+            OrderingMode::ByRegion,
+        ),
+    ] {
+        for (library, ordering) in [("Parallel", parallel), ("Waterline", waterline)] {
+            let mut operation = baseline(library);
+            operation["overrides"] = overrides.clone();
+            plan_with_stub(
+                &FinishingPlanner,
+                &json!({"floor_z": -2.}),
+                Some(&json!({"id": "test-tool", "diameter": TOOL_DIAMETER})),
+                &operation,
+                &|_, links| {
+                    assert_eq!(links.ordering, ordering, "{library}");
+                    Ok(Default::default())
+                },
+            )
+            .unwrap();
+        }
+    }
+}

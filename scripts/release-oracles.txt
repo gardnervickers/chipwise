@@ -1,0 +1,16 @@
+# Release oracles: the full-count versions of seeded and dense-query oracle
+# tests whose spread runs in the suite. Each is marked #[ignore = "release oracle: ..."] in its crate, so
+# the gate never runs it; the after-merge slow tier does (scripts/rust_tests.py
+# --tier slow, which the shop Mac runs after each landing).
+#
+# One test per line: <package> <test function name>. A test belongs here only
+# when the suite runs a smaller version of the same body. This is not a place
+# to park a slow test: that still needs a coupon or a lower-level test
+# (AGENTS.md "Tests").
+chipwise-contact sweep_queries_agree_with_the_aabb_reference_and_dense_samples
+chipwise-contact long_moves_match_pre_pruning_and_legacy_sweeps
+chipwise-contact seeded_mold_transverse_fibres_match_locate_and_gouge
+chipwise-contact pose_queries_agree_with_the_aabb_reference
+chipwise-contact random_mold_planes_match_gouge_outside_the_certified_band
+chipwise-contact level_certificate_clears_only_moves_the_swept_reports_clear
+chipwise-gate access_maps_agree_with_dense_queries_on_pocket_blade_and_mold

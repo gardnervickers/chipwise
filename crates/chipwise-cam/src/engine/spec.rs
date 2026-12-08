@@ -704,7 +704,7 @@ static SPECS: &[StrategySpec] = &[
                 &[&STAY_DOWN],
                 COMMON_CUT,
                 TOOL_PLUNGE,
-                &[&STEPOVER, &PASS_ANGLE, &LINKING, &RAMP_ANGLE],
+                &[&STEPOVER, &PASS_ANGLE, &LINKING, &LINK_ORDER, &RAMP_ANGLE],
                 FINISH_SELECTION,
                 CLEARANCE_LAST
             ),
@@ -714,7 +714,7 @@ static SPECS: &[StrategySpec] = &[
     },
     StrategySpec {
         client_kinds: client_aliases!("waterline" => ClientDisplay::WATERLINE),
-        inspector_fields: client::FINISH_3D_FIELDS,
+        inspector_fields: client::WATERLINE_FIELDS,
         overrides: client::FINISH_3D,
         chain: Chain::Finishing,
         targets: targets::SURFACE,
@@ -732,7 +732,7 @@ static SPECS: &[StrategySpec] = &[
                 &[&STAY_DOWN],
                 COMMON_CUT,
                 TOOL_PLUNGE,
-                &[&STEPDOWN, &RAMP_ANGLE],
+                &[&STEPDOWN, &LINK_ORDER, &RAMP_ANGLE],
                 FINISH_SELECTION,
                 CLEARANCE_LAST
             ),
@@ -801,6 +801,7 @@ static SPECS: &[StrategySpec] = &[
                     &STEPOVER,
                     &PASS_ANGLE,
                     &LINKING,
+                    &LINK_ORDER,
                     &RAMP_ANGLE
                 ],
                 FINISH_SELECTION,

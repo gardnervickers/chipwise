@@ -134,8 +134,24 @@ fn sampled_axis(seed: &mut Seed, index: usize) -> Unit3 {
     }
 }
 
+/// A spread of the seeded poses over each obstacle, for the suite: both tools
+/// on the mold and every sampled axis family.
 #[test]
+fn seeded_pose_queries_agree_with_the_aabb_reference() {
+    check_pose_queries(5);
+}
+
+#[test]
+#[ignore = "release oracle: 512 seeded poses, 128 of them on the whole mold"]
 fn pose_queries_agree_with_the_aabb_reference() {
+    check_pose_queries(1);
+}
+
+/// Query seeded poses on the mold, a boss, a peak and a box with a wall and a
+/// jaw, taking every `stride`-th pose of each obstacle's 128, and compare
+/// gouge, clearance, accessibility and the checker with the pre-pruning
+/// reference.
+fn check_pose_queries(stride: usize) {
     let mold = mold::mold();
     let boss = tessellated_boss(96, 8);
     let peak = peak();
@@ -169,7 +185,7 @@ fn pose_queries_agree_with_the_aabb_reference() {
             ]);
         }
         let [current, legacy] = scenes(&obstacles);
-        for i in 0..128 {
+        for i in (0..128).step_by(stride) {
             let tool = if name == "mold" && i % 8 < 2 {
                 &long
             } else {
@@ -310,8 +326,24 @@ fn check_sweep<R: std::fmt::Debug>(
     }
 }
 
+/// A spread of the seeded sweeps over each obstacle, for the suite: both
+/// tools, straight and bent moves, and the single-evaluation limit.
 #[test]
+fn seeded_sweeps_agree_with_the_aabb_reference_and_dense_samples() {
+    check_seeded_sweeps([2, 6, 7, 24]);
+}
+
+#[test]
+#[ignore = "release oracle: 208 seeded sweeps, four of them over the whole mold"]
 fn sweep_queries_agree_with_the_aabb_reference_and_dense_samples() {
+    check_seeded_sweeps([1, 1, 1, 1]);
+}
+
+/// Sweep seeded moves over the mold, a boss, a peak and a box, taking every
+/// `strides`-th move of each obstacle's sequence, and compare every swept
+/// query with the pre-pruning reference and with 2,001 dense samples along
+/// the move.
+fn check_seeded_sweeps(strides: [usize; 4]) {
     let mold = mold::mold();
     let boss = tessellated_boss(64, 4);
     let peak = peak();
@@ -328,17 +360,20 @@ fn sweep_queries_agree_with_the_aabb_reference_and_dense_samples() {
         .num_threads(4)
         .build()
         .unwrap();
-    for (name, mesh, center, count) in [
+    for ((name, mesh, center, count), stride) in [
         ("mold", &mold, mold_surface(&mold), 4),
         ("boss", &boss, Point3::Z * 4.0, 12),
         ("peak", &peak, Point3::new(0.13, 0.0, 2.0), 96),
         ("box", &block, Point3::ZERO, 96),
-    ] {
+    ]
+    .into_iter()
+    .zip(strides)
+    {
         let mut obstacles = vec![(name, ObstacleKind::Part, mesh, 0.037, 0.008)];
         let fixture = if name == "box" { &jaw } else { mesh };
         obstacles.push(("fixture", ObstacleKind::Fixture, fixture, 0.037, 0.0));
         let [current, legacy] = scenes(&obstacles);
-        for i in 0..count {
+        for i in (0..count).step_by(stride) {
             let tool = if i < 16 { &stepped } else { &flat };
             let options = SweepOptions {
                 max_evaluations: if i % 16 == 6 {
