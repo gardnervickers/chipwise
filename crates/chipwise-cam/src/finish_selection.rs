@@ -536,4 +536,118 @@ mod tests {
         );
         assert!(height_range("parallel_finish", &selection["height"]).is_err());
     }
+
+    /// Each saved restriction that cannot be honored is named with its own
+    /// reason, under the native key and under the workbench's slope names.
+    #[test]
+    fn invalid_saved_selections_name_every_offending_setting() {
+        const ONE_BOUNDARY: &str = "An operation can have only one boundary.";
+        const SLOPE: &str = "Finishing slope must be between 0 and 90 degrees.";
+        let part = Part {
+            chamfer_surface: None,
+            sha256: "test-part".into(),
+            bbox: crate::Bounds {
+                min: [0.; 3],
+                max: [10.; 3],
+            },
+            analysis: json!({"faces":[{"id":0},{"id":1}]}),
+            mesh: json!({}),
+        };
+        let silhouette = json!({"source":{"kind":"silhouette"},"mode":"inside"});
+        let rectangle = json!({"minX":1,"maxX":6,"minY":2,"maxY":8});
+        let cases = [
+            (
+                "parallel_finish",
+                json!({"boundary":[]}),
+                vec![("boundary", "Supply one boundary object.")],
+            ),
+            (
+                "facing",
+                json!({"boundary":silhouette}),
+                vec![("boundary", "facing does not support boundary.")],
+            ),
+            (
+                "parallel_finish",
+                json!({"boundary":silhouette,"containment":rectangle}),
+                vec![("boundary", ONE_BOUNDARY), ("containment", ONE_BOUNDARY)],
+            ),
+            (
+                "parallel_finish",
+                json!({"height":{"bottom":10,"top":1}}),
+                vec![("height", "Height bottom must be at or below the top.")],
+            ),
+            (
+                "parallel_finish",
+                json!({"avoid":{"name":"Side"}}),
+                vec![("avoid", "Supply avoid zones as a list of objects.")],
+            ),
+            (
+                "parallel_finish",
+                json!({"slopeMax":"steep"}),
+                vec![("slope_to_deg", SLOPE)],
+            ),
+            (
+                "parallel_finish",
+                json!({"slope_to_deg":"steep"}),
+                vec![("slope_to_deg", SLOPE)],
+            ),
+            (
+                "parallel_finish",
+                json!({"slope_from_deg":60,"slope_to_deg":30}),
+                vec![
+                    (
+                        "slope_from_deg",
+                        "The minimum finishing slope exceeds the maximum.",
+                    ),
+                    (
+                        "slope_to_deg",
+                        "The minimum finishing slope exceeds the maximum.",
+                    ),
+                ],
+            ),
+            (
+                "parallel_finish",
+                json!({"slopeMax":30,"slope_to_deg":40}),
+                vec![("slope_to_deg", "Conflicting saved values for slopeMax.")],
+            ),
+            // These deserialize but cannot resolve against this part.
+            (
+                "parallel_finish",
+                json!({"avoid":[{"name":"Lost face","faces":["face-9999"]}],"slopeMin":-1}),
+                vec![
+                    (
+                        "avoid",
+                        "Select existing part faces for avoid zone \"Lost face\".",
+                    ),
+                    ("slope_from_deg", SLOPE),
+                ],
+            ),
+        ];
+        for (kind, selection, expected) in cases {
+            let expected: Vec<_> = expected
+                .into_iter()
+                .map(|(key, reason)| (key, reason.to_owned()))
+                .collect();
+            assert_eq!(
+                issues(kind, Some(&part), |key| selection.get(key)),
+                expected,
+                "{kind} {selection}"
+            );
+        }
+        // The same restrictions within their limits, on faces the part has.
+        let valid = json!({
+            "boundary": silhouette,
+            "height": {"bottom":1,"top":10},
+            "avoid": [{"name":"Side","faces":["face-1"]}],
+            "slopeMin": 0,
+            "slopeMax": 90,
+        });
+        assert_eq!(
+            issues("parallel_finish", Some(&part), |key| valid.get(key)),
+            []
+        );
+        // Without a part the face pick cannot be checked, so it is not refused.
+        let lost = json!({"avoid":[{"name":"Lost face","faces":["face-9999"]}]});
+        assert_eq!(issues("parallel_finish", None, |key| lost.get(key)), []);
+    }
 }

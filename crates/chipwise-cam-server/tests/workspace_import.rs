@@ -458,6 +458,141 @@ async fn saved_contour_region_refuses_only_that_operation_on_restore_and_reopen(
     }
 }
 
+/// One invalid saved selection through every way a job is opened: the CLI
+/// reader, a file restore, a reopened upload and a restarted server. Which
+/// selections are invalid, in either layer of the file, is tested in
+/// chipwise-cam's finish_selection and in the draft.
+#[tokio::test]
+async fn an_invalid_saved_finish_selection_is_a_local_refusal_on_every_open_path() {
+    let workspace = tempfile::tempdir().unwrap();
+    let open = || router(Some(workspace.path().to_owned())).unwrap();
+    let app = open();
+    let job = route(&upload(&app, CUBE, None, StatusCode::ACCEPTED).await);
+    let file = format!("{job}/file");
+    let baseline = wait_for_plan(&app, &job).await;
+    let ops = baseline["setups"][0]["ops"].as_array().unwrap();
+    let op_id = |kind: &str| {
+        ops.iter().find(|op| op["kind"] == kind).unwrap()["id"]
+            .as_str()
+            .unwrap()
+    };
+    let (id, other_id) = (op_id("flatFinish"), op_id("facing"));
+    // Only the two operations under check are planned from here on.
+    let mut clean = json_request(&app, "GET", &file, Value::Null, StatusCode::OK).await;
+    for op in clean["engine"]["operations"].as_array_mut().unwrap() {
+        if op["id"] != id && op["id"] != other_id {
+            op["enabled"] = false.into();
+        }
+    }
+    let part = chipwise_cam::analyse_step(CUBE).unwrap();
+    let fields = json!({"height":{"bottom":10,"top":1},"slopeMax":"steep"});
+    let fields = fields.as_object().unwrap();
+    let path = format!("{job}/ops/{id}");
+    json_request(
+        &app,
+        "PATCH",
+        &path,
+        json!({"params":fields}),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+
+    let mut saved = clean.clone();
+    saved["ops"][id]["params"] = json!(fields);
+    let check_file = |file: &Value, refused: bool| {
+        let job =
+            chipwise_cam_server::read_job_file(&part, &serde_json::to_vec(file).unwrap()).unwrap();
+        let plan = chipwise_cam_server::plan_for_part(&part, "uploaded.step", job).unwrap();
+        let op = plan
+            .operation_outcomes
+            .iter()
+            .find(|op| op["id"] == id)
+            .unwrap();
+        assert_eq!(
+            op["status"],
+            if refused { "refused" } else { "planned" },
+            "{op:?}"
+        );
+        if refused {
+            assert_eq!(op["diagnostic"]["code"], "invalid_selection");
+        }
+        let has_path = |id: &str| {
+            plan.programs
+                .iter()
+                .flat_map(|program| &program.toolpaths)
+                .any(|path| path.op.0 == id)
+        };
+        assert_eq!(has_path(id), !refused);
+        assert!(has_path(other_id));
+    };
+    check_file(&saved, true);
+
+    let restored = json_request(&app, "PUT", &file, saved.clone(), StatusCode::OK).await;
+    let reopened = route(
+        &json_request(
+            &app,
+            "POST",
+            "/api/jobs",
+            json!({"saved":saved}),
+            StatusCode::ACCEPTED,
+        )
+        .await,
+    );
+    let published = wait_for_plan(&app, &reopened).await;
+    let check_view = |job: &Value| {
+        let ops = job["setups"][0]["ops"].as_array().unwrap();
+        let op = ops.iter().find(|op| op["id"] == id).unwrap();
+        assert_eq!(op["status"], "refused", "{op}");
+        assert_eq!(op["refusal"]["code"], "invalid_selection");
+        let patch = &op["refusal"]["actions"][0]["patch"];
+        for (key, value) in fields {
+            assert_eq!(op["params"][key]["value"], *value);
+            assert_eq!(op["params"][key]["valid"], false);
+            assert!(patch["reset"].as_array().unwrap().contains(&json!(key)));
+        }
+        assert!(
+            ops.iter()
+                .any(|op| op["id"] == other_id && op["status"] == "generated")
+        );
+        patch.clone()
+    };
+    check_view(&published);
+    // Load the already-persisted session by its original ID in a new server.
+    let restarted = open();
+    let loaded = wait_for_plan(&restarted, &reopened).await;
+    for (server, path, snapshot) in [
+        (&app, job.as_str(), &restored["job"]),
+        (&restarted, reopened.as_str(), &loaded),
+    ] {
+        let patch = check_view(snapshot);
+        let edit = format!("{path}/ops/{id}");
+        json_request(
+            server,
+            "POST",
+            &format!("{edit}/duplicate"),
+            json!({}),
+            StatusCode::UNPROCESSABLE_ENTITY,
+        )
+        .await;
+        // Unrelated edits stay possible while the selection is refused.
+        for (body, status) in [
+            (json!({"name":"Renamed"}), "refused"),
+            (json!({"enabled":false}), "disabled"),
+            (json!({"enabled":true}), "refused"),
+        ] {
+            let edited = json_request(server, "PATCH", &edit, body, StatusCode::OK).await;
+            assert_eq!(edited["op"]["status"], status, "{}", edited["op"]);
+        }
+        let cleared = json_request(server, "PATCH", &edit, patch, StatusCode::OK).await;
+        assert_eq!(cleared["op"]["status"], "generated", "{}", cleared["op"]);
+        for key in fields.keys() {
+            assert_ne!(cleared["op"]["params"][key]["source"], "override");
+        }
+    }
+    let repaired = json_request(&app, "GET", &file, Value::Null, StatusCode::OK).await;
+    check_file(&repaired, false);
+}
+
 #[tokio::test]
 async fn invalid_saved_finish_selections_are_local_refusals_on_every_open_path() {
     let workspace = tempfile::tempdir().unwrap();

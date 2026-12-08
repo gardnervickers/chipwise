@@ -114,14 +114,14 @@ mod tests {
         }
     }
 
-    #[test]
-    fn manifold_paths_survive_restart_and_corruption_is_a_miss() {
-        // Both setups include the floor and wall finishes and their stock
-        // preparation, in addition to the facing, roughing and hole paths.
-        // The top setup has a floor rest for its narrow pocket at Z-7.
-        const EXPECTED_PATHS: usize = 29;
+    /// Plan `part`'s default job three times against one workspace: cold,
+    /// after a restart, and after one stored path is truncated. `check` sees
+    /// every plan.
+    fn paths_survive_restart_and_corruption_is_a_miss(
+        part: &chipwise_cam::Part,
+        check: impl Fn(&chipwise_cam::Planned),
+    ) {
         let workspace = tempfile::tempdir().unwrap();
-        let part = analyse_step(include_bytes!("../../../../cam/samples/manifold.step")).unwrap();
         let saved_inputs = serde_json::to_vec(&Job::default()).unwrap();
         let store = || {
             Arc::new(CountWrites {
@@ -132,11 +132,67 @@ mod tests {
         let run = |store: Arc<CountWrites>| {
             let plan = Planner::with_operation_paths(store)
                 .plan_preview_with_registry(
-                    &part,
+                    part,
                     serde_json::from_slice(&saved_inputs).unwrap(),
                     crate::sessions::application_registry(),
                 )
                 .unwrap();
+            check(&plan);
+            let paths: usize = plan
+                .programs
+                .iter()
+                .map(|setup| setup.toolpaths.len())
+                .sum();
+            let misses = plan
+                .operation_outcomes
+                .iter()
+                .filter(|outcome| {
+                    outcome
+                        .planning
+                        .is_some_and(|planning| planning.source == OperationPlanningSource::Planned)
+                })
+                .count();
+            ((paths, serde_json::to_vec(&plan).unwrap()), misses)
+        };
+        let cold = store();
+        let (expected, cold_misses) = run(cold.clone());
+        // One miss would not tell a truncated file from an empty store.
+        assert!(expected.0 > 1, "{} paths", expected.0);
+        assert_eq!(cold_misses, expected.0);
+        assert_eq!(cold.writes.load(Ordering::Relaxed), expected.0);
+
+        let restart = store();
+        let (restored, misses) = run(restart.clone());
+        assert_eq!(misses, 0);
+        assert!(restored == expected, "restored plan bytes changed");
+        assert_eq!(restart.writes.load(Ordering::Relaxed), 0);
+
+        let file = restart.files.0.entries().unwrap().next().unwrap().path();
+        fs::write(file, b"truncated").unwrap();
+        let repaired = store();
+        let (restored, misses) = run(repaired.clone());
+        assert_eq!(misses, 1);
+        assert!(restored == expected, "repaired plan bytes changed");
+        assert_eq!(repaired.writes.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn cube_paths_survive_restart_and_corruption_is_a_miss() {
+        let part = analyse_step(include_bytes!(
+            "../../../../cam/fixtures/step-units/cube-mm.step"
+        ))
+        .unwrap();
+        paths_survive_restart_and_corruption_is_a_miss(&part, |_| {});
+    }
+
+    #[test]
+    fn manifold_paths_survive_restart_and_corruption_is_a_miss() {
+        // Both setups include the floor and wall finishes and their stock
+        // preparation, in addition to the facing, roughing and hole paths.
+        // The top setup has a floor rest for its narrow pocket at Z-7.
+        const EXPECTED_PATHS: usize = 29;
+        let part = analyse_step(include_bytes!("../../../../cam/samples/manifold.step")).unwrap();
+        paths_survive_restart_and_corruption_is_a_miss(&part, |plan| {
             let paths: usize = plan
                 .programs
                 .iter()
@@ -206,34 +262,6 @@ mod tests {
                 .collect();
             assert_eq!(threaded.len(), 1);
             assert_eq!(threaded[0].1.cylinders().count(), 4);
-            let misses = plan
-                .operation_outcomes
-                .iter()
-                .filter(|outcome| {
-                    outcome
-                        .planning
-                        .is_some_and(|planning| planning.source == OperationPlanningSource::Planned)
-                })
-                .count();
-            ((paths, serde_json::to_vec(&plan).unwrap()), misses)
-        };
-        let cold = store();
-        let (expected, cold_misses) = run(cold.clone());
-        assert_eq!(cold_misses, expected.0);
-        assert_eq!(cold.writes.load(Ordering::Relaxed), expected.0);
-
-        let restart = store();
-        let (restored, misses) = run(restart.clone());
-        assert_eq!(misses, 0);
-        assert!(restored == expected, "restored plan bytes changed");
-        assert_eq!(restart.writes.load(Ordering::Relaxed), 0);
-
-        let file = restart.files.0.entries().unwrap().next().unwrap().path();
-        fs::write(file, b"truncated").unwrap();
-        let repaired = store();
-        let (restored, misses) = run(repaired.clone());
-        assert_eq!(misses, 1);
-        assert!(restored == expected, "repaired plan bytes changed");
-        assert_eq!(repaired.writes.load(Ordering::Relaxed), 1);
+        });
     }
 }
