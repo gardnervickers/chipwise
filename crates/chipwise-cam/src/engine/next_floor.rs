@@ -106,7 +106,9 @@ impl NextPlanner for Planner {
                     _ => return Err(error("Floor linking must be one-way or zigzag.".into())),
                 };
                 FloorPattern::Parallel {
-                    angle_rad: number(&PASS_ANGLE, 0.0)?.to_radians(),
+                    angle_rad: parameter(op, &PASS_ANGLE)
+                        .map(|_| number(&PASS_ANGLE, 0.0).map(f64::to_radians))
+                        .transpose()?,
                     zigzag,
                 }
             }

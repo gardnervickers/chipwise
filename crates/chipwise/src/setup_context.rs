@@ -4,7 +4,7 @@ use chipwise_cam::{Bounds, Origin, OriginAxis, OriginXY, OriginZ, Planned, Refer
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-pub(crate) struct SetupContext {
+pub struct SetupContext {
     origin: Origin,
     origin_model: [f64; 3],
     rotation: [[f64; 3]; 3],
@@ -23,7 +23,7 @@ pub(crate) struct SetupContext {
 }
 
 impl SetupContext {
-    pub(crate) fn find(planned: &Planned, id: &str) -> Option<Self> {
+    pub fn find(planned: &Planned, id: &str) -> Option<Self> {
         let (index, setup) = planned
             .job
             .setups
@@ -97,12 +97,12 @@ impl SetupContext {
         })
     }
 
-    pub(crate) fn stock_size(&self) -> Option<[f64; 3]> {
+    pub fn stock_size(&self) -> Option<[f64; 3]> {
         self.stock
             .map(|stock| std::array::from_fn(|axis| stock.max[axis] - stock.min[axis]))
     }
 
-    pub(crate) fn entry_jaw_top(&self) -> Option<f64> {
+    pub fn entry_jaw_top(&self) -> Option<f64> {
         if self.index == 0 {
             return None;
         }
@@ -113,7 +113,7 @@ impl SetupContext {
         (grip > 0.0 && grip <= stock.max[2] - stock.min[2]).then_some(stock.min[2] + grip)
     }
 
-    pub(crate) fn operator_note(&self, wcs: &str) -> Option<String> {
+    pub fn operator_note(&self, wcs: &str) -> Option<String> {
         if let Some(note) = &self.flip_note {
             let touch_off = self.flip_touch_off.as_deref()?;
             return Some(format!("Before loading, set {wcs}. {touch_off}. {note}"));
@@ -136,11 +136,11 @@ impl SetupContext {
         ))
     }
 
-    pub(crate) fn index(&self) -> usize {
+    pub fn index(&self) -> usize {
         self.index
     }
 
-    pub(crate) fn stock(&self) -> Option<Bounds> {
+    pub fn stock(&self) -> Option<Bounds> {
         self.stock
     }
 
@@ -175,7 +175,7 @@ impl SetupContext {
         (axis(self.origin.x, x), axis(self.origin.y, y), z)
     }
 
-    pub(crate) fn touch_off(&self) -> String {
+    pub fn touch_off(&self) -> String {
         if let Some(touch_off) = &self.flip_touch_off {
             return touch_off.clone();
         }
@@ -247,7 +247,7 @@ impl SetupContext {
         format!("{z}, X0 Y0 = {xy} of {reference}")
     }
 
-    pub(crate) fn add_snapshot_fields(&self, setup: &mut Value) {
+    pub fn add_snapshot_fields(&self, setup: &mut Value) {
         let (x, y, z) = self.selectors();
         setup["origin"] = json!({"reference":self.reference(), "x":x, "y":y, "z":z});
         if let Some(custom) = self.origin.custom {

@@ -18,23 +18,32 @@ use crate::{
     simulation::{SimulationError, Simulations},
 };
 
+use chipwise::release;
+
 const ADAPTIVE_STOCK_LEFT: &str = "adaptiveStockLeft";
 
+/// A problem row as the library's release rule reads it.
+pub(crate) fn release_problem(problem: &Value) -> release::Problem<'_> {
+    let mut read = release::Problem::default();
+    read.severity = serde_json::from_value(problem["severity"].clone()).ok();
+    read.kind = problem["kind"].as_str();
+    read.code = problem["code"].as_str();
+    read.accepted = problem["accepted"] == true;
+    read.review_blocks = problem["blocksPost"] == true;
+    read.region_fingerprint = problem["regionFingerprint"].as_str();
+    read
+}
+
 pub(crate) fn blocks_post(problem: &Value) -> bool {
-    problem["accepted"] != true && (problem["severity"] == "error" || problem["blocksPost"] == true)
+    release::blocks_post(&release_problem(problem))
 }
 
 pub(crate) fn can_accept(problem: &Value) -> bool {
-    problem["severity"] == "note"
-        || (problem["kind"] == "left"
-            && problem["severity"] == "warning"
-            && problem["regionFingerprint"].is_string())
+    release::can_accept(&release_problem(problem))
 }
 
 pub(crate) fn region_review_key(problem: &Value) -> Option<String> {
-    problem["regionFingerprint"]
-        .as_str()
-        .map(|fingerprint| format!("region:{fingerprint}"))
+    release::region_review_key(&release_problem(problem))
 }
 
 pub(crate) fn simulation_evidence(
@@ -275,17 +284,30 @@ fn shallow_mold_parallel_has_clear_withdrawals() {
         .plan_preview_with_registry(&part, job, &NextRegistry::default())
         .unwrap()
         .job;
-    let finish = draft
-        .engine
-        .operations
-        .iter_mut()
-        .find(|op| op.kind == "parallel_finish")
-        .unwrap();
-    finish.overrides.insert("floor_z_mm".into(), json!(-1.25));
-    let id = finish.id.clone();
+    // An authored Parallel finish over every face of the Mold with T10, the
+    // corner-radius cutter, limited to the shallow band below the part top.
     for operation in &mut draft.engine.operations {
-        operation.enabled = operation.id == id;
+        operation.enabled = false;
     }
+    let faces = part.analysis["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|face| face["id"].as_u64())
+        .collect();
+    let id = draft
+        .engine
+        .add_operation(
+            chipwise_cam::spec::targets::PARALLEL_FINISH,
+            "top",
+            chipwise_cam::OperationTargets {
+                faces,
+                ..Default::default()
+            },
+            None,
+            serde_json::from_value(json!({"floor_z_mm": -1.25, "tool": "bull6r1"})).unwrap(),
+        )
+        .unwrap();
     let job = draft.prepare(&part).unwrap();
     let started = Instant::now();
     let planned = planner.plan_preview(&part, job).unwrap();
@@ -301,7 +323,6 @@ fn shallow_mold_parallel_has_clear_withdrawals() {
         .find(|op| op.id == id)
         .unwrap();
     let calculated = finish.calculated.as_ref().unwrap();
-    assert_eq!(calculated["tool"], "bull6r1"); // T10 in the default library
     // The radial chip-thinning solve returns the stepover to floating precision.
     assert!((calculated["stepover_mm"].as_f64().unwrap() - 0.72).abs() < 1e-5);
     assert_eq!(calculated["params"]["floor_z_mm"]["value"], -1.25);

@@ -1329,7 +1329,11 @@ impl CutContext<'_> {
                 "parallel"
             };
             settings.resolve("pattern", wanted, &Value::Null, json!(pattern));
-            settings.resolve("pass_angle_deg", wanted, &Value::Null, json!(0.));
+            // Floors without a requested angle run along their length; the
+            // floor engine picks the direction per floor.
+            if kind == Facing || !wanted["pass_angle_deg"].is_null() {
+                settings.resolve("pass_angle_deg", wanted, &Value::Null, json!(0.));
+            }
             let link = if settings.values["pattern"] == "zigzag" {
                 "zigzag"
             } else {

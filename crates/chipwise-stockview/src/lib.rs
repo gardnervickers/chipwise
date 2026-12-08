@@ -129,8 +129,14 @@ pub trait StockView: Send + Sync {
         clip: Option<Aabb2>,
         pitch: f64,
     ) -> Result<Arc<PlaneSection>>;
-    /// Project all material above the chart plane onto it. This includes
-    /// overhangs that a cutter at the plane would pass through on approach.
+    /// Project all material standing above the chart plane onto it. This
+    /// includes overhangs that a cutter at the plane would pass through on
+    /// approach. Stock that only touches the plane does not count.
+    ///
+    /// When the plane's normal is one of the dexel stock's ray directions
+    /// the read is exact along that direction and needs no lift: a plane the
+    /// stock was cut to has nothing above it, and a skim thinner than the
+    /// sampling error still does.
     fn section_above(&self, frame: &PlaneFrame, pitch: f64) -> Result<Arc<PlaneSection>>;
     /// [Self::section_above] inside a chart rectangle. Only the rectangle is
     /// sampled, and material is cut off at its edges as in [Self::section].
@@ -145,10 +151,11 @@ pub trait StockView: Send + Sync {
     /// model.
     ///
     /// A sampled model cannot tell a plane it was cut to from a skin thinner
-    /// than this. Read at such a plane, [Self::section] and
-    /// [Self::section_above] may report the whole cut floor as standing or
-    /// as gone, depending on where the plane falls on the model's grid. To
-    /// ask what a cut at a depth left, read this far above the depth.
+    /// than this. Read at such a plane, [Self::section] may report the whole
+    /// cut floor as standing or as gone, depending on where the plane falls
+    /// on the model's grid; so may [Self::section_above] on a plane tilted
+    /// off the model's ray directions. There, to ask what a cut at a depth
+    /// left, read this far above the depth.
     fn sampling_error(&self) -> f64;
     fn section_raster(&self, frame: &PlaneFrame, domain: Aabb2, pitch: f64) -> Result<Arc<Bitmap>>;
     fn cylinder_section(
