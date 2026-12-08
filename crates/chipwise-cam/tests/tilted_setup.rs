@@ -564,40 +564,55 @@ fn explore(step: &[u8]) {
                 "path {}: cut {cut:.1} mm, {empty:.1} mm clear of the stock before it ({in_blank:.1} mm clear of the blank), tip from {lowest:.3} to {highest:.3}",
                 path.op.0
             );
-            // Cutting length by tip height, in 1 mm bands, with its air.
-            let mut bands = std::collections::BTreeMap::<i64, (f64, f64)>::new();
+            // Fed length by pass and kind of move, with how much of it is
+            // clear of the stock, and the tip heights it runs between.
+            let mut passes = std::collections::BTreeMap::<
+                (Option<u32>, String),
+                (f64, f64, f64, f64, f64),
+            >::new();
             for span in &path.spans {
                 let Span::ConstantAxis { axis, moves } = span else {
                     continue;
                 };
+                let side = axis.get().any_orthonormal_vector();
+                let other = axis.get().cross(side);
                 for motion in moves.iter().filter(|motion| motion.kind.is_cutting()) {
                     let length = motion.curve.length();
                     let steps = (length / 0.5).ceil().max(1.0) as usize;
+                    let feed = match motion.feed {
+                        chipwise_toolpath::Feed::PerMinute(rate) => rate,
+                        _ => 0.0,
+                    };
+                    let entry = passes
+                        .entry((motion.tag.pass, format!("{:?}", motion.kind)))
+                        .or_insert((0.0, 0.0, f64::INFINITY, f64::NEG_INFINITY, feed));
                     for i in 0..steps {
                         let tip = motion
                             .curve
                             .point_at((i as f64 + 0.5) * length / steps as f64);
-                        let band = bands.entry(tip.dot(up).floor() as i64).or_default();
-                        band.0 += length / steps as f64;
+                        entry.0 += length / steps as f64;
+                        entry.2 = entry.2.min(tip.dot(up));
+                        entry.3 = entry.3.max(tip.dot(up));
                         let touches = (0..5).any(|level| {
                             let centre = tip + axis.get() * (0.02 + 3.0 * level as f64);
-                            (0..12).any(|spoke| {
-                                let (sin, cos) =
-                                    chipwise_trig::sin_cos(spoke as f64 * 30f64.to_radians());
-                                let side = axis.get().any_orthonormal_vector();
-                                let offset = (side * cos + axis.get().cross(side) * sin) * 5.6;
-                                before.occupied(centre + offset).unwrap().inside
-                                    || before.occupied(centre).unwrap().inside
-                            })
+                            before.occupied(centre).unwrap().inside
+                                || (0..12).any(|spoke| {
+                                    let (sin, cos) =
+                                        chipwise_trig::sin_cos(spoke as f64 * 30f64.to_radians());
+                                    let offset = (side * cos + other * sin) * 5.6;
+                                    before.occupied(centre + offset).unwrap().inside
+                                })
                         });
                         if !touches {
-                            band.1 += length / steps as f64;
+                            entry.1 += length / steps as f64;
                         }
                     }
                 }
             }
-            for (band, (cut, empty)) in bands {
-                eprintln!("  tip {band:>3} mm: cut {cut:.1} mm, {empty:.1} mm clear");
+            for ((pass, kind), (fed, clear, low, high, feed)) in passes {
+                eprintln!(
+                    "  pass {pass:?} {kind}: {fed:.1} mm, {clear:.1} mm clear, tip {low:.2} to {high:.2}, feed {feed:.0}"
+                );
             }
         }
     }

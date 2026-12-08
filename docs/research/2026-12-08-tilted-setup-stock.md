@@ -141,12 +141,32 @@ Fixed on this branch for the stock-aware profile
 (`chipwise-ops-prismatic/src/contour/stock.rs`, `from_stock_top`): it
 starts at the highest stock standing above its floor, read from the stock
 view's height field. On this coupon: 1765 mm of cutting, 548 mm (31%)
-clear; the loop and the ramp in air are gone. What is still clear of stock
-is at the plate's own two levels, 218 of 754 mm and 272 of 841 mm. The
-roughing rings there are already clipped to the stock's section above
-each level, and each clipped piece starts and ends a cutter radius out in
-air so that it can be entered; I have not separated that from real waste,
-so it is not counted as a finding.
+clear; the loop and the ramp in air are gone.
+
+What is still clear of stock, by pass (the exploration test prints it):
+
+- The two finishing loops and the innermost roughing ring at each level
+  are in stock all the way round.
+- The outer roughing rings are where the air is: at each of the two
+  levels one ring piece is clear of stock for its whole length (54 mm and
+  160 mm) and two more for a third to two thirds of theirs. Two causes,
+  both by design in `contour/stock.rs`. A ring is kept at a level if its
+  centre comes within the entry clearance of the stock there (the cutter's
+  radius plus 0.3 mm), so a ring that misses the stock by less than that
+  is still cut. And `clip_ring` opens a ring at its one longest stretch of
+  air, so that each ring is one piece with one entry; any other stretch of
+  air on it is fed through.
+- One plunge to the last finishing pass is fed at 208 mm/min from the top
+  of the box round the blank, 24 mm, of which 15 mm is above the stock.
+  That is the linker's choice of where a fed entry starts, not the
+  contour's.
+
+Worked out from the path's own lengths and feeds, not timed: about ten
+seconds of feed through air and four of slow plunge, on a profile of
+roughly forty seconds. Splitting rings into several
+pieces would trade fed air for retracts and entries, which cost about as
+much. Dropping the rings that never touch stock is the one clear saving,
+about four seconds here. Not built; noted on #203.
 
 An earlier figure of 1090 mm (55%) used a 10 mm envelope, which misses a
 10 mm cutter standing against a wall. It overstated the air.

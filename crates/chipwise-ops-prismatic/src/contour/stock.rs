@@ -14,7 +14,7 @@ use chipwise_geom::{
     },
     tolerance::ToleranceStage,
 };
-use chipwise_stockview::{Grid2, PlaneFrame, PlaneSection, StockView};
+use chipwise_stockview::{Grid2, PlaneFrame, PlaneSection};
 use chipwise_toolpath::{Feed, MoveKind};
 
 use super::{
