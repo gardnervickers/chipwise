@@ -1,0 +1,164 @@
+# Stock in a tilted setup (#199)
+
+Status: findings and a proposed order of work. Written 2026-12-08 by the M2
+stock-layer thread. The measurement in section 1 changed what this issue
+should do first, so read that before the proposal.
+
+Issue #199 says: since #195 a setup may be tilted to the model; the planner
+holds the blank as the box round it in the setup's frame; that is correct
+but cuts air and lifts higher than needed; carry oriented boxes so stock
+reads are exact.
+
+## 1. What a tilted setup does today
+
+Measured on `cam/fixtures/coupons/blind-hole.step` (a 40 x 30 x 12 plate)
+with the blank grown 1 mm on every side, one setup tilted 30 degrees about
+X, no workholding, the production registry. The harness is the ignored test
+`explore_a_tilted_setup` in `crates/chipwise-cam/tests/tilted_setup.rs`;
+"in air" is cutting length with no blank within 3 mm of the tool axis over
+the lowest 6 mm of the tool, a rough measure.
+
+| Operation | Result at main `2bba422c` |
+| --- | --- |
+| Suggested facing, default face mill `fm25` | Refused: "Could not commit stock ... A tool shoulder may touch stock" |
+| The same facing with endmill `em8` | Planned: 154 mm of cutting, 22 mm (14%) in air; highest tip 7.0 mm above the blank's top along the setup's Z |
+| Suggested roughing (Adaptive Wavefront) | Refused: "roughs along the part's X, Y or Z only for now" |
+| `setup["part_bounds"]` Z range | -16.4 to -11.8 mm; the part really spans -26.8 to -1.4 |
+
+Four findings.
+
+**F1. The part's box is wrong in a tilted setup. This is a correctness
+bug, not a loose bound.** `fixtures::transform_bounds` transforms two
+opposite corners of the model box, with the comment "STEP setup frames only
+permute and reverse axes". That stopped being true with #195. On this
+coupon the setup's part top is reported 10.4 mm below the real one. Heights,
+the facing level and hole depths read `part_bounds`. The same function
+places authored fixture boxes. Fixed on this branch by transforming all
+eight corners (bit-identical for a frame that permutes axes).
+
+**F2. The default face mill cannot commit in a tilted setup.** The stock
+commit must show that a tool shoulder never touches stock
+(`chipwise-stockview/src/commit.rs`, `shoulder_bounds`). It asks the stock
+about a model-aligned box round the swept shoulder disc. Round a disc
+tilted 30 degrees that box reaches 6 mm below the disc for a 25 mm cutter,
+into stock the disc never meets, so the commit is refused. The stock kernel
+answers "is this region empty" only for model-aligned boxes and cylinders
+and for flat cutters along X, Y or Z (`cutter_contact.rs` returns
+unresolved for any other axis).
+
+**F3. Roughing does not plan in a tilted setup at all.** Adaptive
+Wavefront refuses any tool axis other than the part's X, Y or Z. That is
+the adaptive owner's.
+
+**F4. Where a tilted operation does plan, the box round the blank costs
+little.** Facing already reads the real stock's section above its level
+(#139), so it cut 14% air by the rough measure and did not sweep the whole of
+the box's rectangle. Lift heights follow the box's top, and the
+top of the box round a box is the blank's true highest point along the
+setup's Z (section 2).
+
+So the issue's premise does not hold as written. A tilted setup is not
+"correct but wasteful": of its two suggested operations one is refused, the
+other is refused with the default tool, and its part box was wrong. Making
+tilted setups plan comes before making them tight.
+
+## 2. What the box round the blank is, and who reads what
+
+`setup["stock"]` is the smallest box square to the setup that contains the
+blank. For a box blank its six faces touch the blank, so its top and bottom
+are the blank's exact extremes along the setup's Z. What is loose is the
+outline: the rectangle is larger than the blank's silhouette, and the top
+over one spot can be far below the top overall. The same is true of round
+stock in a square setup, so this is not only about tilt.
+
+Readers of `setup["stock"]` in `chipwise-cam/src` at `2bba422c`, by what
+they take from it (product code only):
+
+| Takes | Readers | Loose in a tilted setup? |
+| --- | --- | --- |
+| Top Z only | heights (`spec/heights.rs`, `job.rs`), roughing `top_z` (`operation_targets/roughing.rs`, `engine/indexed.rs`), slot top, holes clearance, trace, wall safe distance, slot planner | Exact overall. Loose over a spot: a level started at the overall top where only an edge stands that high. |
+| Bottom Z only | through depths (`holes.rs`, `job.rs`, `roughing/bores.rs`), `full_depth_z` | Exact overall. Loose over a spot: a through hole runs to the lowest corner, not to where its own axis leaves the blank. |
+| Outline (X and Y) | facing entry distance and keep-outs (`facing.rs`), open sides of a roughing region (`roughing.rs`), picked area clip (`area_chains.rs`), `engine/heights.rs` | Loose: the rectangle, not the silhouette. |
+| The whole box | table fit (`environment.rs`), fixture resolution (`fixtures.rs`), index frames (`engine/indexed.rs`) | A container; loose. |
+| The faces, for contact | vise jaws, base and parallels, through `incoming_stock` and `gripped_stock` (#119, #179) | Not a matter of loose or tight. See C3. |
+
+## 3. Requirements by class
+
+Semantics and assumptions: one job stock in the model frame, advanced in
+setup order then operation order (#119). A setup frame is any right-handed
+frame (#195). "Container" means no material lies outside it.
+
+### Correctness
+
+- **C1. A box said to contain the part or a fixture contains it, in any
+  setup frame.** Broken at `2bba422c` (F1). Fixed here.
+- **C2. A clearance reader gets a container.** The box round the blank is
+  one. Holds today. Any tighter answer must still be a container: a stock
+  top read by sampling heights is not one, because a tilted face can stand
+  higher between samples.
+- **C3. A contact reader gets the faces the workholding really touches.**
+  In a tilted setup the box's sides are not faces of the stock. A vise
+  placed against them is modelled further out and lower than any real jaw
+  on that stock could be, which is the unsafe direction (#119, F1 there).
+  Not verified by a test here; read from `fixtures::resolve`. The minimal
+  correct behaviour is to refuse or warn for automatic vise jaws on a
+  setup whose stock faces are not square to it. Modelling a tilting
+  fixture is a stronger guarantee with its own cost and is not proposed.
+
+### Availability
+
+- **A1. A tool with a shoulder commits in a tilted setup** (F2).
+- **A2. Roughing plans in a tilted setup** (F3). Adaptive owner.
+
+### Operational
+
+- **O1. Less air and lower lifts.** Measured at 14% for facing. Not
+  measurable for roughing or holes until A1 and A2 hold.
+
+### Safeguards against misuse
+
+- **S1. A tilted coupon in the suite**, so a frame assumption like F1's
+  fails a test. There was none that planned a toolpath in a tilted setup.
+
+## 4. Proposed order
+
+1. **The part box (C1).** Done on this branch, with a test of the box
+   against its closed form.
+2. **An oriented empty-region test in the stock kernel, and the shoulder
+   test on it (A1).** `chipwise-dexel` gains "this oriented box holds no
+   material", decided on the native rays clipped to the box, with the box
+   grown by a cell so that a ray beside the box still votes. The shoulder
+   test uses a thin oriented box round the swept disc in place of the
+   model-aligned one. Requires nothing of other models: the default for a
+   model that cannot answer stays "not proved empty". Cost: kernel code and
+   its tests; no change for square setups, where the oriented box is the
+   same box.
+3. **An issue for Wavefront in a tilted setup (A2)**, for the adaptive
+   owner. Not mine to build.
+4. **C3**: decide refuse or warn, with the setup-foundations thread, which
+   owns `fixtures.rs` and the workholding model.
+5. **Measure again, then decide about tight reads (O1).** Only when tilted
+   operations plan can the loose readers of section 2 be measured. If
+   through depths or start levels then cost real time, the stock answer
+   that replaces them is "the extremes of the material along a direction
+   inside a prism over a region", which is exact for a box blank in closed
+   form and a container for cut stock from its rays. It is deliberately not
+   designed further here: there is no measurement yet that says which
+   reader needs it.
+
+The issue's own proposal, carrying the blank as an oriented box in the
+plan, is not in this order. The planners that matter already read the real
+stock through the stock view (facing does; roughing will when it plans), so
+a second, oriented copy of the blank in the plan would be one more private
+description of stock, which #75 and #142 removed. This is a judgment, and
+step 5 is where it gets tested.
+
+## 5. Not verified
+
+- C3 is read from code, not shown by a test.
+- That facing's 14% is typical. One coupon, one angle, one rough measure
+  (the test radius is 3 mm, the tool's is 4).
+- Whether any reader of `part_bounds` gouged because of F1 before this fix.
+  On this coupon the facing was refused by the shoulder rule first.
+- Hole, slot, trace and contour operations in a tilted setup: none is
+  suggested there, and none was added by hand for this note.
