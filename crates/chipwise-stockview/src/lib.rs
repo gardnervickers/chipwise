@@ -185,26 +185,13 @@ pub trait StockView: Send + Sync {
         bounds: Aabb3,
     ) -> Result<Vec<RestRegion>>;
 
-    fn engagement(
-        &self,
-        cutter: &Profile,
-        pose: Pose,
-        heading: Unit3,
-        density: EngagementDensity,
-    ) -> Result<Engagement>;
-
     /// Evaluates independent poses and headings for the same cutter and density.
     fn engagement_batch(
         &self,
         cutter: &Profile,
         queries: &[(Pose, Unit3)],
         density: EngagementDensity,
-    ) -> Vec<Result<Engagement>> {
-        queries
-            .iter()
-            .map(|&(pose, heading)| self.engagement(cutter, pose, heading, density))
-            .collect()
-    }
+    ) -> Vec<Result<Engagement>>;
 
     /// Return engaged flank bands above `height` for lateral tool travel.
     /// Results retain the sample order and errors of [`Self::engagement_batch`].
@@ -239,23 +226,6 @@ pub trait StockView: Send + Sync {
     fn conservative_bounds(&self) -> Result<Option<Aabb3>> {
         use chipwise_contact::DistanceSource;
         self.distance_source().map(|source| source.bounds())
-    }
-
-    /// Sample leading-surface engagement independently at each pose on this
-    /// snapshot. Headings are part-frame tip travel directions. Results use
-    /// the order, density and per-pose errors of [`Self::engagement_batch`].
-    /// The optional path step is validated here and only used for path queries.
-    /// An empty query returns an empty result without validating the density.
-    fn engagement_summary_batch(
-        &self,
-        cutter: &Profile,
-        queries: &[(Pose, Unit3)],
-        density: EngagementDensity,
-    ) -> Vec<Result<EngagementSummary>> {
-        self.engagement_batch(cutter, queries, density)
-            .into_iter()
-            .map(|result| result.map(|engagement| EngagementSummary::from(&engagement)))
-            .collect()
     }
 
     fn distance_source(&self) -> Result<StockDistance<'_>>;
@@ -780,16 +750,6 @@ impl<M: StockModel> StockView for M {
         rest::regions_in(self, part, tolerance, bounds)
     }
 
-    fn engagement(
-        &self,
-        cutter: &Profile,
-        pose: Pose,
-        heading: Unit3,
-        density: EngagementDensity,
-    ) -> Result<Engagement> {
-        engagement::Prepared::cached(self, cutter, density)?.at(self, pose, heading)
-    }
-
     fn engagement_batch(
         &self,
         cutter: &Profile,
@@ -810,17 +770,6 @@ impl<M: StockModel> StockView for M {
     ) -> Vec<Result<Vec<EngagementBand>>> {
         engagement::Prepared::batch(self, cutter, queries, density, |prepared, pose, heading| {
             prepared.engaged_flanks_above(self, pose, heading, height)
-        })
-    }
-
-    fn engagement_summary_batch(
-        &self,
-        cutter: &Profile,
-        queries: &[(Pose, Unit3)],
-        density: EngagementDensity,
-    ) -> Vec<Result<EngagementSummary>> {
-        engagement::Prepared::batch(self, cutter, queries, density, |prepared, pose, heading| {
-            prepared.summary_at(self, pose, heading)
         })
     }
 

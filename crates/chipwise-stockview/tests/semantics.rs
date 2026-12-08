@@ -9,7 +9,7 @@ use chipwise_geom::{Curve3, Point3, Unit3, tolerance::ToleranceBudget};
 use chipwise_sim::verdict::simulate_poses;
 use chipwise_stockview::{
     AnalyticStock, CommitOptions, CylinderChart, DexelStock, EngagementDensity, EngagementHeading,
-    Grid2, Pose, StockBlank, StockError, StockView, measure,
+    Grid2, Pose, StockBlank, StockError, StockView, measure, measure::Engage,
 };
 use chipwise_toolpath::{
     Clearance, CycleKind, Feed, HoleCycle, HoleTarget, InterpRule, MachineEvent, MoveKind,
