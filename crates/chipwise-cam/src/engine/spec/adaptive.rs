@@ -39,6 +39,18 @@ pub fn min_clearing_width(radius: f64) -> f64 {
     (0.5 * radius).max(3.0)
 }
 
+/// Free width for the tool centre below which a straight strip is cut with
+/// trochoidal loops instead of the ordinary passes. Above the minimum
+/// clearing width the ordinary passes still fit, but in a strip barely
+/// wider than that they shrink to short orbits joined by links.
+pub fn trochoid_width(radius: f64) -> f64 {
+    (1.25 * radius).max(min_clearing_width(radius))
+}
+
+/// Operation setting: cut narrow slots with trochoidal loops. On unless set
+/// to `false`; off, narrow strips are left and reported.
+pub const TROCHOIDAL_SLOTS: &str = "trochoidal_slots";
+
 /// The largest tool diameter Adaptive Wavefront clears a pocket `span`
 /// wide with, leaving `allowance` on each wall: the tool, the allowances
 /// and [`min_clearing_width`] must fit across it.

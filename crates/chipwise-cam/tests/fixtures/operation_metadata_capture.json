@@ -1,5 +1,5 @@
 {
-  "caseCount": 351,
+  "caseCount": 347,
   "cases": [
     {"case":"name//missing-geometry","input":{"kind":"","geometry":null},"result":"Machining operation"},
     {"case":"name/adaptive/missing-geometry","input":{"kind":"adaptive","geometry":null},"result":"Adaptive"},
@@ -309,8 +309,6 @@
     {"case":"default/bracket/top-slot-78f234ceb06d9593","input":{"setup":"top","kind":"slot"},"result":"Mill 6 mm slot"},
     {"case":"default/bracket/top-outside_profile-a4505e7fe97c2e80","input":{"setup":"top","kind":"outside_profile"},"result":"Mill outside profile"},
     {"case":"default/bracket/top-edge_chamfer-64fab203ea8e4572","input":{"setup":"top","kind":"edge_chamfer"},"result":"Mill modeled chamfers Z-1"},
-    {"case":"default/bracket/bottom-facing-94b94e787248beee","input":{"setup":"bottom","kind":"facing"},"result":"Face stock"},
-    {"case":"default/bracket/bottom-outside_profile-56cabc99dddb2139","input":{"setup":"bottom","kind":"outside_profile"},"result":"Mill outside profile"},
     {"case":"default/manifold/top-facing-94b94e787248beee","input":{"setup":"top","kind":"facing"},"result":"Face stock"},
     {"case":"default/manifold/top-roughing-94b94e787248beee","input":{"setup":"top","kind":"roughing"},"result":"Rough stock"},
     {"case":"default/manifold/top-flat_finish-1c463b762cb9d40d","input":{"setup":"top","kind":"flat_finish"},"result":"Finish top face Z-1"},
@@ -349,8 +347,6 @@
     {"case":"default/mold/top-roughing-rest-3232f58e64ff9385","input":{"setup":"top","kind":"roughing"},"result":"Rough floor rest Z-13"},
     {"case":"default/mold/top-flat_finish-b526a64d38cd0353","input":{"setup":"top","kind":"flat_finish"},"result":"Finish floor Z-13"},
     {"case":"default/mold/top-steep_shallow_finish-94b94e787248beee","input":{"setup":"top","kind":"steep_shallow_finish"},"result":"Steep and shallow finish"},
-    {"case":"default/mold/top-outside_profile-3d44badbb7e2c4ec","input":{"setup":"top","kind":"outside_profile"},"result":"Mill outside profile"},
-    {"case":"default/mold/bottom-facing-94b94e787248beee","input":{"setup":"bottom","kind":"facing"},"result":"Face stock"},
-    {"case":"default/mold/bottom-outside_profile-56cabc99dddb2139","input":{"setup":"bottom","kind":"outside_profile"},"result":"Mill outside profile"}
+    {"case":"default/mold/top-outside_profile-3d44badbb7e2c4ec","input":{"setup":"top","kind":"outside_profile"},"result":"Mill outside profile"}
   ]
 }
