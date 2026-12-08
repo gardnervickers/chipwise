@@ -2195,6 +2195,15 @@
     },
     {
       "section": "More parameters / Strategy",
+      "key": "leadOverlap",
+      "label": "Finishing overlap",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "0"
+    },
+    {
+      "section": "More parameters / Strategy",
       "key": "profileStart",
       "label": "Start point (auto or X, Y)",
       "unit": "",
@@ -4461,6 +4470,15 @@
       "section": "More parameters / Strategy",
       "key": "leadOutVertical",
       "label": "Vertical lead-out radius",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "0"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "leadOverlap",
+      "label": "Finishing overlap",
       "unit": "mm",
       "type": "number",
       "value": "",
@@ -6786,6 +6804,15 @@
     },
     {
       "section": "More parameters / Strategy",
+      "key": "leadOverlap",
+      "label": "Finishing overlap",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "0"
+    },
+    {
+      "section": "More parameters / Strategy",
       "key": "profileStart",
       "label": "Start point (auto or X, Y)",
       "unit": "",
@@ -8264,6 +8291,15 @@
     },
     {
       "section": "More parameters / Strategy",
+      "key": "leadOverlap",
+      "label": "Finishing overlap",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "0"
+    },
+    {
+      "section": "More parameters / Strategy",
       "key": "profileStart",
       "label": "Start point (auto or X, Y)",
       "unit": "",
@@ -8632,6 +8668,15 @@
       "unit": "",
       "type": "checkbox",
       "value": false
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "leadOverlap",
+      "label": "Finishing overlap",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "0"
     },
     {
       "section": "More parameters / Strategy",

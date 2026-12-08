@@ -655,6 +655,12 @@
       "finish": false,
       "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
     },
+    "leadOverlap": {
+      "client": "leadOverlap",
+      "unit": "mm",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
     "lead_in_line_mm": {
       "client": "leadInLine",
       "unit": "",
@@ -717,6 +723,12 @@
     },
     "lead_out_vertical_radius_mm": {
       "client": "leadOutVertical",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
+    "lead_overlap_mm": {
+      "client": "leadOverlap",
       "unit": "",
       "finish": false,
       "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
@@ -2052,6 +2064,10 @@
           null,
           "TTTTTT"
         ],
+        "leadOverlap": [
+          null,
+          "TTTTTT"
+        ],
         "lead_in_line_mm": [
           null,
           "TTTTTT"
@@ -2093,6 +2109,10 @@
           "TTTTTT"
         ],
         "lead_out_vertical_radius_mm": [
+          null,
+          "TTTTTT"
+        ],
+        "lead_overlap_mm": [
           null,
           "TTTTTT"
         ],
@@ -3523,6 +3543,10 @@
           "lead_out_vertical_radius_mm",
           "FFFFFF"
         ],
+        "leadOverlap": [
+          "lead_overlap_mm",
+          "FFFFFF"
+        ],
         "lead_in_line_mm": [
           "lead_in_line_mm",
           "FFFFFF"
@@ -3565,6 +3589,10 @@
         ],
         "lead_out_vertical_radius_mm": [
           "lead_out_vertical_radius_mm",
+          "FFFFFF"
+        ],
+        "lead_overlap_mm": [
+          "lead_overlap_mm",
           "FFFFFF"
         ],
         "leaveFloors": [
@@ -5688,6 +5716,10 @@
           "lead_out_vertical_radius_mm",
           "FFFFFF"
         ],
+        "leadOverlap": [
+          "lead_overlap_mm",
+          "FFFFFF"
+        ],
         "lead_in_line_mm": [
           "lead_in_line_mm",
           "FFFFFF"
@@ -5730,6 +5762,10 @@
         ],
         "lead_out_vertical_radius_mm": [
           "lead_out_vertical_radius_mm",
+          "FFFFFF"
+        ],
+        "lead_overlap_mm": [
+          "lead_overlap_mm",
           "FFFFFF"
         ],
         "leaveFloors": [

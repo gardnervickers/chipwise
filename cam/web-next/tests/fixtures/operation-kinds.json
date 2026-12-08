@@ -5684,6 +5684,7 @@
       "leadOutLine",
       "leadOutPerpendicular",
       "leadOutVertical",
+      "leadOverlap",
       "clearance",
       "heights"
     ],
@@ -6246,6 +6247,19 @@
             "key": "leadOutDifferent",
             "truthy": true
           }
+        },
+        {
+          "key": "leadOverlap",
+          "native": "lead_overlap_mm",
+          "label": "Finishing overlap",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": 0.0,
+          "tier": "advanced",
+          "editable": true,
+          "family": "leads"
         },
         {
           "key": "profileStart",
@@ -13776,6 +13790,7 @@
       "leadOutLine",
       "leadOutPerpendicular",
       "leadOutVertical",
+      "leadOverlap",
       "clearance",
       "heights"
     ],
@@ -14199,6 +14214,19 @@
             "key": "leadOutDifferent",
             "truthy": true
           }
+        },
+        {
+          "key": "leadOverlap",
+          "native": "lead_overlap_mm",
+          "label": "Finishing overlap",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": 0.0,
+          "tier": "advanced",
+          "editable": true,
+          "family": "leads"
         },
         {
           "key": "toolId",

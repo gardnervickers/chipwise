@@ -244,6 +244,7 @@
       "lead_out_line_mm",
       "lead_out_perpendicular",
       "lead_out_vertical_radius_mm",
+      "lead_overlap_mm",
       "clearance_z_mm",
       "heights"
     ]
@@ -434,6 +435,7 @@
       "lead_out_line_mm",
       "lead_out_perpendicular",
       "lead_out_vertical_radius_mm",
+      "lead_overlap_mm",
       "clearance_z_mm",
       "heights"
     ]
