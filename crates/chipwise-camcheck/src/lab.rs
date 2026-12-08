@@ -636,19 +636,6 @@ mod tests {
         check_export(&cases, &a, &b, &baselines);
     }
 
-    #[test]
-    fn lab_export_is_deterministic_and_keeps_canonical_sources() {
-        let scratch = Scratch::new();
-        let a = scratch.0.join("first");
-        let b = scratch.0.join("second");
-        let baselines = scratch.0.join("metrics");
-        let registry = crate::cases();
-        for out in [&a, &b] {
-            export(out, &registry, Tier::Fast, &baselines).unwrap();
-        }
-        check_export(&registry, &a, &b, &baselines);
-    }
-
     /// Check two exports of `registry` (or one, given twice): they agree byte
     /// for byte, each case's bundle, report and volume are well formed, and
     /// its timeline names the canonical sources. Returns each case's machine
