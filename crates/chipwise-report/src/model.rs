@@ -8,15 +8,15 @@ use serde_json::Value;
 
 use crate::diagram::{self, Bounds, DiagramInput, FeatureGeometry};
 use crate::format::{
-    compact, dimensions, integer, length, opt, posted_length, sentence, shown, signed, time,
-    MISSING,
+    MISSING, compact, dimensions, integer, length, opt, posted_length, sentence, shown, signed,
+    time,
 };
 use crate::input::ProgramParam as P;
 use crate::input::{
     self, Job, Note, Op, OperationHeights, Origin, Param, PostResult, Problem, ReportInput, Setup,
     Stock, Tool, WorkholdingAdequacy,
 };
-use crate::program_facts::{extract_program_facts, ProgramFacts};
+use crate::program_facts::{ProgramFacts, extract_program_facts};
 
 mod readiness;
 
@@ -1766,11 +1766,8 @@ fn setup_page(
     let finished = setup
         .finished_faces
         .unwrap_or(index > 0 && change.is_some());
-    let generated_vise = setup.flip_vise_jaws.is_some();
-    let soft_jaws = finished && !generated_vise;
-    let entry_jaw_top = setup
-        .entry_jaw_top
-        .or_else(|| setup.flip_vise_jaws.map(|jaws| jaws[0].max[2]));
+    let soft_jaws = finished;
+    let entry_jaw_top = setup.entry_jaw_top;
     let parallels = setup.parallels.unwrap_or(vise.is_some());
     let grip = vise.and_then(|v| v.grip_depth);
     let jaw_width = vise.and_then(|v| v.jaw_width);
@@ -1794,21 +1791,13 @@ fn setup_page(
         .zip(piece.stock)
         .map(|(jaw_top, stock)| stock.max[2] - jaw_top)
         .or_else(|| stock_size.zip(grip).map(|(size, grip)| size[2] - grip));
-    let mut origin = origin_words(
+    let origin = origin_words(
         setup.origin.as_ref().unwrap_or(&job.settings.origin),
         piece,
         finished,
         index > 0,
         native_frame,
     );
-    if let Some([_, _, z]) = &setup.touch_off_labels {
-        origin.z.clone_from(z);
-    }
-    if let Some(summary) = &setup.touch_off_summary {
-        origin.short.clone_from(summary);
-    } else if generated_vise && !setup.touch_off.is_empty() {
-        origin.short = setup.touch_off.replace(", ", "\n");
-    }
     let stock_bottom = piece
         .stock
         .zip(origin.zero[2])
@@ -2105,15 +2094,7 @@ fn setup_page(
             "",
         ),
         Fact::new("Vise", vise_detail, ""),
-        Fact::new(
-            if generated_vise {
-                "Supports and stop"
-            } else {
-                "Clamps"
-            },
-            fixture_list(&fixtures.items, false),
-            "",
-        ),
+        Fact::new("Clamps", fixture_list(&fixtures.items, false), ""),
         Fact::new("Keep-outs", fixture_list(&fixtures.items, true), ""),
         Fact::new("Deepest cut", deepest, ""),
     ];
@@ -2185,7 +2166,7 @@ fn setup_page(
     } else {
         if let Some((_, toward, turn)) = &change {
             steps_title = format!("Flip from setup {index}");
-            if let Some(previous) = previous.filter(|_| !generated_vise) {
+            if let Some(previous) = previous {
                 steps.push(format!(
                     "Remove the part and deburr. The finished {} face goes {toward}.",
                     previous.name()
@@ -2202,7 +2183,7 @@ fn setup_page(
                 "Remove the part and deburr. Confirm which side is up before re-fixturing.".into()
             });
         }
-        if let Some(grip) = grip.filter(|_| !generated_vise) {
+        if let Some(grip) = grip {
             steps.push(format!(
                 "Use {}{parallels_words}. Grip the bottom {} mm{}.",
                 if soft_jaws { "soft jaws" } else { "the vise" },
@@ -2219,13 +2200,12 @@ fn setup_page(
             ));
         }
     }
-    if !generated_vise && !setup.touch_off.is_empty() && wcs != MISSING {
+    if !setup.touch_off.is_empty() && wcs != MISSING {
         steps.push(format!("Set {wcs}. {}.", setup.touch_off));
         if !origin.stock_top.is_empty() {
             steps.push(origin.stock_top.clone());
         }
-    } else if !generated_vise
-        && wcs != MISSING
+    } else if wcs != MISSING
         && (!origin.custom.is_empty()
             || [&origin.x, &origin.y, &origin.z]
                 .into_iter()
@@ -2287,11 +2267,6 @@ fn setup_page(
                 size: item.size?,
                 height: fixture_height(item),
                 keep_out: item.kind == "keepout",
-                mounted_z: item
-                    .z_min
-                    .zip(item.z_max)
-                    .filter(|_| generated_vise)
-                    .map(|(low, high)| [low, high]),
             })
         })
         .collect();
@@ -2313,7 +2288,6 @@ fn setup_page(
                 jaw_width: vise?.jaw_width?,
                 grip,
                 soft_jaws,
-                flip_jaws: setup.flip_vise_jaws.map(|jaws| jaws.map(to_wcs)),
             })
         }),
         parallels,
@@ -2325,8 +2299,6 @@ fn setup_page(
         } else {
             &origin.custom
         },
-        flip_touch_off: (generated_vise && !setup.touch_off.is_empty())
-            .then_some(setup.touch_off.as_str()),
         fixtures: geom_fixtures,
         features: geom_features,
         lowest_side_cut: grip_limit,
