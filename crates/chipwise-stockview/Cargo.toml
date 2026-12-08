@@ -16,5 +16,7 @@ serde.workspace = true
 ahash.workspace = true
 
 [dev-dependencies]
+# The posted-program replay, as the reference a planning commit is compared with.
+chipwise-sim = { path = "../chipwise-sim" }
 flate2 = "1"
 serde_json.workspace = true

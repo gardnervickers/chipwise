@@ -16,13 +16,13 @@ use chipwise_contact::{
     },
 };
 use chipwise_cutter::{Assembly, SegmentRole};
+use chipwise_dexel::stock::StockShape;
 use chipwise_gate::{GateRun, Slice};
 use chipwise_geom::{
     FaceId, FaceInfo, MeshBuildOptions, Point2, Point3, Polyline2, Rigid, SurfaceHint, TriMesh,
     Unit3, Vec3, glam::DQuat,
 };
 use chipwise_kinematics::{Admissible, Setup, profiles};
-use chipwise_sim::stock::StockShape;
 use chipwise_toolpath::{Clearance, Span};
 use chipwise_tools::{Holder, HolderSegment, ToolKind};
 use serde_json::{Value, json};

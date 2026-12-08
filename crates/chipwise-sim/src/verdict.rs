@@ -18,7 +18,7 @@ use chipwise_geom::array::Point;
 use rayon::prelude::*;
 use serde::Serialize;
 
-use crate::{
+use chipwise_dexel::{
     part::{PartMesh, SurfaceHit},
     stock::{
         AIR, COLLISION, COLLISION_GOUGE, Collision, DENSE_CLASS_LIMIT, GOUGE, Grid, LEFTOVER,
@@ -36,6 +36,10 @@ mod classes;
 mod metrics;
 mod surface_gouge;
 
+pub use crate::joint::{
+    simulate, simulate_from, simulate_from_until, simulate_from_with_removal_until,
+    simulate_with_transfer, simulate_with_transfer_and_removal_until, simulate_with_transfer_until,
+};
 pub use metrics::{DeviationMeasurement, DeviationMetrics, DeviationQuery, DeviationScope};
 
 const MAX_PART_CROSSINGS: usize = 32_000_000;

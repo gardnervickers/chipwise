@@ -16,6 +16,7 @@ use chipwise_camcore::{
     pipeline::{CollisionResponse, MoveFeeds, OpInput, Projection},
 };
 use chipwise_contact::DistanceSource as _;
+use chipwise_dexel::stock::StockShape;
 use chipwise_gate::chain::{
     self, FixtureMesh, LowerInput, LowerTool, PlanInput, PostInput, PostOutput,
 };
@@ -38,7 +39,6 @@ use chipwise_ops_surface::{
     waterline::Waterline,
 };
 use chipwise_post::{WorkOffset, tcp::ToolAssignment};
-use chipwise_sim::stock::StockShape;
 use chipwise_stockview::{
     AnalyticStock, CommitOptions, DexelSettings, DexelStock, StockBlank, StockView, ToolTable,
 };

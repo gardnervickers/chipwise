@@ -4,13 +4,13 @@
 
 use std::collections::BTreeMap;
 
+use chipwise_dexel::stock::PoseMove;
 use chipwise_gcode::contract::Severity;
 use chipwise_geom::{Point3, PointIn, Unit3, VecIn};
 use chipwise_kinematics::{IDENTITY, Joint, LoweredItem, Pose, Setup, cross, dot, norm, sub};
 use chipwise_sim::{
     lowered::joint_moves,
     motion::{JointMove, MoveKind as SimMove, OperationLines, decode_with_tools},
-    stock::PoseMove,
 };
 use chipwise_toolpath::{MoveKind, RepositionReason};
 

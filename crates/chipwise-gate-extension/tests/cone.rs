@@ -16,12 +16,12 @@ use chipwise_cutter::{
     Assembly, AssemblyGeometry, Cutter, CutterShape, Profile, ProfilePoint, ProfileSegment,
     SegmentRole,
 };
+use chipwise_dexel::stock::StockShape;
 use chipwise_gate::{GateRun, Slice};
 use chipwise_geom::{
     Aabb3, Bvh, FaceId, GeomError, Point2, Point3, Polyline2, Unit3, Vec2, Vec3,
     tolerance::ToleranceBudget,
 };
-use chipwise_sim::stock::StockShape;
 use chipwise_stockview::{AnalyticStock, StockBlank, StockView};
 use chipwise_toolpath::{MoveKind, OpId, Span, ToolId};
 use chipwise_tools::{Geometry, Tool, ToolKind};

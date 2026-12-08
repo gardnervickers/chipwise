@@ -61,13 +61,13 @@ pub fn simulation_mesh(
     part: &Part,
     planned: &Planned,
     setup: &str,
-) -> Result<chipwise_sim::part::PartMesh, String> {
+) -> Result<chipwise_dexel::part::PartMesh, String> {
     let WorkFrameMesh {
         vertices,
         triangles,
     } = work_frame_mesh(part, planned, setup)?;
     let face_ids = simulation_face_ids(part, triangles.len())?;
-    chipwise_sim::part::PartMesh::with_face_ids(vertices, triangles, face_ids)
+    chipwise_dexel::part::PartMesh::with_face_ids(vertices, triangles, face_ids)
 }
 
 pub fn simulation_face_ids(part: &Part, triangle_count: usize) -> Result<Vec<usize>, String> {

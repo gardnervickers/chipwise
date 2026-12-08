@@ -25,9 +25,12 @@ use std::{
 const TILE: usize = 16;
 /// Sparse continuations with at least this many active tiles sweep them in parallel.
 const SPARSE_PARALLEL_TILES: usize = 4;
-pub(crate) static NEVER_CANCELED: AtomicBool = AtomicBool::new(false);
+/// A cancellation flag that is never set.
+pub static NEVER_CANCELED: AtomicBool = AtomicBool::new(false);
 
-pub(crate) fn profile_phase(label: &str, started: std::time::Instant) {
+/// Print how long a phase took when `CHIPWISE_PREVIEW_PROFILE=1`.
+#[doc(hidden)]
+pub fn profile_phase(label: &str, started: std::time::Instant) {
     if std::env::var_os("CHIPWISE_PREVIEW_PROFILE").is_some_and(|value| value == "1") {
         eprintln!(
             "preview {label}: {:.3} ms",
@@ -36,7 +39,9 @@ pub(crate) fn profile_phase(label: &str, started: std::time::Instant) {
     }
 }
 
-pub(crate) fn check_canceled(canceled: &AtomicBool) -> Result<(), String> {
+/// The error every stock computation returns once `canceled` is set.
+#[inline]
+pub fn check_canceled(canceled: &AtomicBool) -> Result<(), String> {
     if canceled.load(Ordering::Relaxed) {
         Err("Stock simulation canceled".into())
     } else {
@@ -44,20 +49,24 @@ pub(crate) fn check_canceled(canceled: &AtomicBool) -> Result<(), String> {
     }
 }
 const MAX_VOXELS: usize = 64_000_000;
-pub(crate) const DENSE_CLASS_LIMIT: usize = 8_000_000;
+/// Grids with more cells than this keep compact interval archives, and
+/// their classes are stored as runs.
+pub const DENSE_CLASS_LIMIT: usize = 8_000_000;
 const MAX_ARCHIVE_BYTES: u64 = 12 * 1024 * 1024 * 1024;
 const MAX_TILE_INTERVALS: usize = 4_000_000;
 const MAX_SWEEPS: usize = 2_000_000;
 const MAX_AXIS_CELLS: usize = 2048;
-pub(crate) const UNCUT: u32 = u32::MAX;
-pub(crate) const AIR: u8 = 0;
-pub(crate) const LEFTOVER: u8 = 1;
-pub(crate) const STOCK: u8 = 2;
-pub(crate) const GOUGE: u8 = 3;
-pub(crate) const COLLISION: u8 = 4;
-pub(crate) const COLLISION_GOUGE: u8 = 5;
+/// The source of a run that no sweep has removed.
+pub const UNCUT: u32 = u32::MAX;
+/// Class bytes of a [StockMesh] and of a playback volume.
+pub const AIR: u8 = 0;
+pub const LEFTOVER: u8 = 1;
+pub const STOCK: u8 = 2;
+pub const GOUGE: u8 = 3;
+pub const COLLISION: u8 = 4;
+pub const COLLISION_GOUGE: u8 = 5;
 /// Playback volumes only: a voxel whose centre misses stock it holds.
-pub(crate) const THIN: u8 = 6;
+pub const THIN: u8 = 6;
 
 fn charge_archive(budget: Option<&AtomicUsize>, bytes: usize) -> Result<(), String> {
     if let Some(budget) = budget {
@@ -177,7 +186,7 @@ pub struct Collision {
 
 /// A blank and the sweeps that cut it: three Cartesian ray grids in which
 /// every removed run names the sweep that first removed it. It knows no
-/// part. [Simulation] judges one against a part; the planning stock holds
+/// part. `chipwise-sim`'s `Simulation` judges one against a part; the planning stock holds
 /// one and nothing else of a replay.
 pub struct SweptStock {
     grid: Grid,
@@ -224,7 +233,8 @@ impl RecordedMove {
     }
 }
 
-pub(crate) enum ReplayInput<'a> {
+/// The moves a blank is swept with, and their tools.
+pub enum ReplayInput<'a> {
     Machine(&'a dyn MachineMoves, &'a [Tool]),
     Poses(&'a [PoseMove], &'a BTreeMap<u32, Tool>),
 }
@@ -371,15 +381,16 @@ enum InitialStock<'a> {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Grid {
-    pub(crate) min: Point,
-    pub(crate) max: Point,
-    pub(crate) dims: [usize; 3],
-    pub(crate) pitch: Point,
+pub struct Grid {
+    pub min: Point,
+    pub max: Point,
+    pub dims: [usize; 3],
+    pub pitch: Point,
 }
 
 impl Grid {
-    pub(crate) fn new(min: Point, max: Point, pitch: f64) -> Result<Self, String> {
+    /// A grid over a box at about `pitch`, within the cell budget.
+    pub fn new(min: Point, max: Point, pitch: f64) -> Result<Self, String> {
         let grid = Self::with_pitch(min, max, pitch)?;
         if grid
             .dims
@@ -427,29 +438,39 @@ impl Grid {
         })
     }
 
-    pub(crate) fn count(&self) -> usize {
+    #[inline]
+    pub fn count(&self) -> usize {
         self.dims.iter().product()
     }
 
-    pub(crate) fn point(&self, index: [usize; 3]) -> Point {
+    /// The centre of a cell.
+    #[inline]
+    pub fn point(&self, index: [usize; 3]) -> Point {
         std::array::from_fn(|i| self.coordinate(i, index[i]))
     }
 
-    pub(crate) fn coordinate(&self, axis: usize, index: usize) -> f64 {
+    /// The centre of cell `index` along one axis.
+    #[inline]
+    pub fn coordinate(&self, axis: usize, index: usize) -> f64 {
         self.min[axis] + (index as f64 + 0.5) * self.pitch[axis]
     }
 
-    pub(crate) fn coord_index(&self, point: Point) -> [usize; 3] {
+    /// The cell that holds a point, clamped to the grid.
+    #[inline]
+    pub fn coord_index(&self, point: Point) -> [usize; 3] {
         std::array::from_fn(|i| {
             (((point[i] - self.min[i]) / self.pitch[i]) as usize).min(self.dims[i] - 1)
         })
     }
 
-    pub(crate) fn index(&self, [x, y, z]: [usize; 3]) -> usize {
+    /// A cell's position in X-fast order.
+    #[inline]
+    pub fn index(&self, [x, y, z]: [usize; 3]) -> usize {
         x + self.dims[0] * (y + self.dims[1] * z)
     }
 
-    pub(crate) fn xyz(&self, index: usize) -> [usize; 3] {
+    #[inline]
+    pub fn xyz(&self, index: usize) -> [usize; 3] {
         let [nx, ny, _] = self.dims;
         [index % nx, (index / nx) % ny, index / (nx * ny)]
     }
@@ -458,9 +479,9 @@ impl Grid {
 /// One run along a ray: its extent, and the sweep that removed it or
 /// [UNCUT].
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct Interval {
-    pub(crate) range: Range,
-    pub(crate) source: u32,
+pub struct Interval {
+    pub range: Range,
+    pub source: u32,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -969,11 +990,17 @@ enum TileRays {
     Changed(Vec<(usize, Ray)>),
 }
 
-pub(crate) fn axes(axis: usize) -> (usize, usize) {
+/// The two axes across a ray along `axis`, in the order rays are stored:
+/// ray `(a, b)` is slot `a + dims[u] * b`.
+#[inline]
+pub fn axes(axis: usize) -> (usize, usize) {
     ((axis + 1) % 3, (axis + 2) % 3)
 }
 
-pub(crate) fn ray_point(grid: Grid, axis: usize, a: usize, b: usize) -> Point {
+/// Where ray `(a, b)` along `axis` crosses the other two axes. Its own
+/// coordinate is zero.
+#[inline]
+pub fn ray_point(grid: Grid, axis: usize, a: usize, b: usize) -> Point {
     let (u, v) = axes(axis);
     let mut point = [0.0; 3];
     point[u] = grid.coordinate(u, a);
@@ -983,7 +1010,7 @@ pub(crate) fn ray_point(grid: Grid, axis: usize, a: usize, b: usize) -> Point {
 
 /// Cut a blank with the sweeps of a program: the swept stock, and every
 /// contact between the stock and a part of the tool that may not cut.
-pub(crate) fn sweep_input(
+pub fn sweep_input(
     input: ReplayInput<'_>,
     stock: StockSource<'_>,
     settings: Settings,
@@ -1717,14 +1744,15 @@ fn contact_time(sweep: &RecordedSweep, movement: &RecordedMove, point: Point) ->
 
 /// What a cell holds, by the vote of the three rays through it.
 #[derive(Clone, Copy)]
-pub(crate) enum Material {
+pub enum Material {
     Air,
     Stock,
     Removed { source: u32, point: Point },
 }
 
 impl SweptStock {
-    pub(crate) fn material(&self, point: Point, indices: [usize; 3]) -> Material {
+    /// What the cell `indices` holds at `point`.
+    pub fn material(&self, point: Point, indices: [usize; 3]) -> Material {
         let mut removed = [(0u32, 0usize); 3];
         let mut cut_count = 0;
         let mut stock_count = 0;
@@ -1841,13 +1869,13 @@ impl SweptStock {
 impl SweptStock {
     /// The cell grid the rays are laid on.
     #[inline]
-    pub(crate) fn grid(&self) -> Grid {
+    pub fn grid(&self) -> Grid {
         self.grid
     }
 
     /// What removed the run whose source this is.
     #[inline]
-    pub(crate) fn removal(&self, source: u32) -> Removal<'_> {
+    pub fn removal(&self, source: u32) -> Removal<'_> {
         let sweep = &self.sweeps[source as usize];
         Removal {
             sweep,
@@ -1856,12 +1884,13 @@ impl SweptStock {
     }
 
     /// The runs along one ray, in order.
-    pub(crate) fn runs(&self, axis: usize, slot: usize) -> impl Iterator<Item = Interval> + '_ {
+    #[inline]
+    pub fn runs(&self, axis: usize, slot: usize) -> impl Iterator<Item = Interval> + '_ {
         self.rays[axis][slot].intervals.iter()
     }
 
     /// The runs along one ray that end above `low`, in order.
-    pub(crate) fn runs_above(
+    pub fn runs_above(
         &self,
         axis: usize,
         slot: usize,
@@ -1873,28 +1902,31 @@ impl SweptStock {
 
     /// The run that holds `coordinate` on one ray.
     #[inline]
-    pub(crate) fn run_at(&self, axis: usize, slot: usize, coordinate: f64) -> Option<Interval> {
+    pub fn run_at(&self, axis: usize, slot: usize, coordinate: f64) -> Option<Interval> {
         self.rays[axis][slot].interval_at(coordinate)
     }
 
-    pub(crate) fn move_count(&self) -> usize {
+    #[inline]
+    pub fn move_count(&self) -> usize {
         self.moves.len()
     }
 
     /// The operation of move `index`.
-    pub(crate) fn move_op(&self, index: usize) -> Option<usize> {
+    #[inline]
+    pub fn move_op(&self, index: usize) -> Option<usize> {
         self.moves[index].op
     }
 
     /// When the last move ends. Zero without moves.
-    pub(crate) fn end_time(&self) -> f64 {
+    #[inline]
+    pub fn end_time(&self) -> f64 {
         self.moves.last().map_or(0.0, RecordedMove::end_time)
     }
 }
 
 /// The sweep that removed a run, and the move it belongs to.
 #[derive(Clone, Copy)]
-pub(crate) struct Removal<'a> {
+pub struct Removal<'a> {
     sweep: &'a RecordedSweep,
     motion: &'a RecordedMove,
 }
@@ -1903,39 +1935,40 @@ impl Removal<'_> {
     /// Whether this was a contact: stock met by a part of the tool that may
     /// not cut, or on a rapid.
     #[inline]
-    pub(crate) fn is_contact(self) -> bool {
+    pub fn is_contact(self) -> bool {
         self.sweep.collision
     }
 
     /// Whether the tool axis turned during the move.
     #[inline]
-    pub(crate) fn is_rotary(self) -> bool {
+    pub fn is_rotary(self) -> bool {
         self.sweep.rotary
     }
 
     /// Index of the move among the stock's moves.
     #[inline]
-    pub(crate) fn move_index(self) -> usize {
+    pub fn move_index(self) -> usize {
         self.sweep.motion
     }
 
     #[inline]
-    pub(crate) fn op(self) -> Option<usize> {
+    pub fn op(self) -> Option<usize> {
         self.motion.op
     }
 
     #[inline]
-    pub(crate) fn line(self) -> usize {
+    pub fn line(self) -> usize {
         self.motion.line
     }
 
     #[inline]
-    pub(crate) fn source(self) -> Option<MoveSource> {
+    pub fn source(self) -> Option<MoveSource> {
         self.motion.source
     }
 
     /// When this sweep first reached `point`.
-    pub(crate) fn time_at(self, point: Point) -> f64 {
+    #[inline]
+    pub fn time_at(self, point: Point) -> f64 {
         contact_time(self.sweep, self.motion, point)
     }
 }
@@ -1944,17 +1977,11 @@ pub type StockMesh = (Vec<[f32; 3]>, Vec<[u32; 3]>, Vec<u8>);
 
 mod archive;
 mod machine;
-pub(crate) mod mesh;
+pub mod mesh;
 pub mod planning;
 mod pose;
 mod query;
 mod replay_vec;
-pub use crate::verdict::{
-    DeviationMeasurement, DeviationMetrics, DeviationQuery, DeviationScope, LeftoverReview, Region,
-    RegionKind, RemovalAuthorization, Simulation, Summary, Volume, VolumeSpec, simulate_machine,
-    simulate_poses, simulate_poses_from, simulate_poses_from_with_removal,
-    simulate_poses_with_transfer, simulate_poses_with_transfer_and_removal,
-};
 pub use machine::{MachineMoves, MoveClock, MoveRecord, MoveSource, SweepCompiler, SweepSpan};
 pub use query::{CylinderGrid, PlaneGrid, SamplingGrid};
 

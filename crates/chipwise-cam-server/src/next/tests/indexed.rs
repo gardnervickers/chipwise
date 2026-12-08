@@ -9,8 +9,9 @@ use chipwise_camcheck::{
     Case, Operation as OracleOperation, ToolDefinition, benchmark::enforce_plan_budget,
     gate::standard_gates, posted::PostedCase,
 };
+use chipwise_dexel::stock::StockShape;
 use chipwise_geom::{TriMesh, Vec3};
-use chipwise_sim::{motion::interpret_with_kinematics, stock::StockShape};
+use chipwise_sim::motion::interpret_with_kinematics;
 use chipwise_toolpath::{MoveKind, Span};
 
 use super::*;

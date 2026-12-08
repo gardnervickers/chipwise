@@ -2,11 +2,11 @@
 
 use std::f64::consts::{FRAC_PI_4, PI, TAU};
 
+use chipwise_dexel::stock::StockShape;
 use chipwise_geom::{
     Curve3, FaceId, FaceInfo, MeshBuildOptions, Point3, PointIn, SurfaceHint, TriMesh, Unit3,
     UnitIn, Vec3, glam::DQuat,
 };
-use chipwise_sim::stock::StockShape;
 use chipwise_toolpath::{Feed, MoveKind, OpId, Span, ToolId, Toolpath};
 use chipwise_tools::ToolKind;
 

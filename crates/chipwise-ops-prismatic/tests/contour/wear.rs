@@ -5,13 +5,13 @@ use chipwise_camcore::{
     axis::Fixed,
     pipeline::{PlanErrorKind, Stage},
 };
+use chipwise_dexel::stock::StockShape;
 use chipwise_gcode::{
     contract::{CutterCompensation, InterpretedProgram, Segment, SegmentKind},
     linuxcnc::interpret,
 };
 use chipwise_geom::{Point2, Unit3, plane2d::Seg2};
 use chipwise_ops_prismatic::contour::{Compensation, Direction, Lead, Side};
-use chipwise_sim::stock::StockShape;
 use chipwise_toolpath::MoveKind;
 
 use crate::{coupons::boss, oracle};

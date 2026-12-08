@@ -10,10 +10,10 @@ use chipwise_camcheck::{
     posted::PostedCase,
 };
 use chipwise_camcore::chart::PlaneChart;
+use chipwise_dexel::stock::StockShape;
 use chipwise_kinematics::lower::LowerControl;
 use chipwise_post::tcp;
 use chipwise_report::{ReportInput, build_model};
-use chipwise_sim::stock::StockShape;
 use chipwise_toolpath::{CycleKind, Span, ValidateOptions};
 use serde_json::{Value, json};
 
@@ -583,7 +583,7 @@ fn bracket_posted_bores_match_the_part_and_clear_the_drilling_rapids() {
             .or_else(|| target["floor_z"].as_f64())
             .unwrap();
         let errors = stock
-            .deviation_metrics(chipwise_sim::stock::DeviationScope {
+            .deviation_metrics(chipwise_sim::verdict::DeviationScope {
                 operation: Some(index),
                 faces: None,
             })

@@ -1,9 +1,9 @@
 use std::f64::consts::FRAC_PI_2;
 
+use chipwise_dexel::stock::StockShape;
 use chipwise_geom::{
     Curve3, FaceId, Part, Point2, Point3, PointIn, Rigid, TriMesh, Unit3, UnitIn, glam::DQuat,
 };
-use chipwise_sim::stock::StockShape;
 use chipwise_toolpath::{Feed, Move, MoveKind, OpId, Span, ToolId, Toolpath};
 use chipwise_tools::ToolKind;
 

@@ -152,7 +152,7 @@ impl SweptStock {
         self.collect_ray_intervals::<false>(origin, direction)
     }
 
-    pub(crate) fn ray_top(&self, origin: Point, direction: Point) -> Result<Option<f64>, String> {
+    pub fn ray_top(&self, origin: Point, direction: Point) -> Result<Option<f64>, String> {
         self.collect_ray_intervals::<true>(origin, direction)
             .map(|ranges| ranges.last().map(|range| range[1]))
     }
@@ -239,7 +239,7 @@ impl SweptStock {
                         });
                     }
                     // Parallel lines on a shared interval boundary must use
-                    // the same boundary owner as Simulation::contains.
+                    // the same boundary owner as SweptStock::contains.
                     if direction[axis] == 0.0 {
                         break;
                     }

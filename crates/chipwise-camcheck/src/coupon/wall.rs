@@ -2,11 +2,11 @@
 
 use std::f64::consts::FRAC_1_SQRT_2;
 
+use chipwise_dexel::stock::StockShape;
 use chipwise_geom::{
     Curve3, FaceId, Point2, Point3, TriMesh, Unit3,
     plane2d::{Contour2, Seg2},
 };
-use chipwise_sim::stock::StockShape;
 use chipwise_toolpath::{
     Clearance, Feed, MachineEvent, Move, MoveKind, OpId, Pose, RepositionReason, Span,
     SpindleDirection, ToolId, Toolpath,

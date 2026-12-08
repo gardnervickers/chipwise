@@ -1,8 +1,8 @@
 use chipwise_camcheck::{Case, Tier};
 use chipwise_camcore::{axis::Fixed, link::EntryStyle};
+use chipwise_dexel::stock::StockShape;
 use chipwise_geom::{Curve3, Point3, Unit3};
 use chipwise_ops_prismatic::contour::{StockCutting, TabPlacement, TabShape, Tabs};
-use chipwise_sim::stock::StockShape;
 use chipwise_stockview::{
     CommitOptions, DexelSettings, DexelStock, EngagementDensity, StockBlank, ToolTable,
 };

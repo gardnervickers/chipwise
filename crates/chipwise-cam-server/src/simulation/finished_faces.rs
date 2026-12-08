@@ -11,7 +11,7 @@ use chipwise_cam::{
         settings::{LEAVE_FLOORS, LEAVE_WALLS, SLOPE_MAX, SLOPE_MIN, STOCK_TO_LEAVE},
     },
 };
-use chipwise_sim::stock::{Region, Simulation};
+use chipwise_sim::verdict::{Region, Simulation};
 use serde_json::{Value, json};
 
 /// The face a finishing toolpath owns at the end of the setup, with the

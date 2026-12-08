@@ -1,6 +1,6 @@
 use chipwise_camcheck::{Case, Fixture, ToolDefinition};
+use chipwise_dexel::stock::StockShape;
 use chipwise_geom::{Aabb3, FaceId, Point3};
-use chipwise_sim::stock::StockShape;
 use chipwise_stockview::StockBlank;
 use chipwise_tools::{Geometry, Tool, ToolKind};
 

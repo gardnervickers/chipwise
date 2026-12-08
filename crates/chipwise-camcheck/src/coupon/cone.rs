@@ -2,8 +2,8 @@
 
 use std::f64::consts::TAU;
 
+use chipwise_dexel::stock::StockShape;
 use chipwise_geom::{FaceId, Point3, Unit3, tolerance::ToleranceUse};
-use chipwise_sim::stock::StockShape;
 use chipwise_toolpath::{Feed, MoveKind, OpId, Span, ToolId, Toolpath};
 use chipwise_tools::ToolKind;
 

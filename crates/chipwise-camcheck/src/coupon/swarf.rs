@@ -2,8 +2,8 @@
 
 use std::{collections::BTreeMap, f64::consts::TAU};
 
+use chipwise_dexel::stock::StockShape;
 use chipwise_geom::{Curve3, FaceId, Point3, SurfaceHint, Unit3, Vec3};
-use chipwise_sim::stock::StockShape;
 use chipwise_toolpath::{
     Contact, Feed, InterpRule, MoveKind, MoveTag, OpId, PoseSample, Span, ToolId, Toolpath,
 };

@@ -8,6 +8,7 @@ description = "The posted-program replay as the one validator: typed findings fr
 [dependencies]
 chipwise-contact = { path = "../chipwise-contact" }
 chipwise-cutter = { path = "../chipwise-cutter" }
+chipwise-dexel = { path = "../chipwise-dexel" }
 chipwise-finding = { path = "../chipwise-finding" }
 chipwise-gcode = { path = "../chipwise-gcode" }
 chipwise-geom = { path = "../chipwise-geom" }

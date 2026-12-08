@@ -7,12 +7,12 @@ use chipwise_camcore::{
     pattern::{Pass, PassInfo, Pattern, PatternCtx},
     pipeline::PlanError,
 };
+use chipwise_dexel::stock::StockShape;
 use chipwise_gate::{GateRun, Slice};
 use chipwise_geom::{
     FaceId, FaceInfo, MeshBuildOptions, Point2, Point3, Polyline2, SurfaceHint, TriMesh, Unit3,
     Vec3,
 };
-use chipwise_sim::stock::StockShape;
 use chipwise_toolpath::Span;
 use chipwise_tools::ToolKind;
 

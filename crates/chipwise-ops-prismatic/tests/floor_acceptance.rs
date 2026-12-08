@@ -10,14 +10,12 @@ use chipwise_camcore::{
     select::{Selection, Target},
 };
 use chipwise_contact::ClearanceScene;
+use chipwise_dexel::stock::{Settings, StockShape};
 use chipwise_gcode::contract::SegmentKind;
 use chipwise_geom::{Rigid, Unit3, Vec3, glam::DQuat, tolerance::ToleranceBudget};
 use chipwise_kinematics::{Setup, profiles};
 use chipwise_ops_prismatic::floor::{FloorDirection, FloorFinish, FloorOptions, FloorPattern};
-use chipwise_sim::{
-    motion::interpret_with_kinematics,
-    stock::{Settings, StockShape},
-};
+use chipwise_sim::motion::interpret_with_kinematics;
 use chipwise_stockview::{CommitOptions, DexelStock, StockBlank, ToolTable};
 use chipwise_toolpath::{Feed, MoveKind, Span};
 

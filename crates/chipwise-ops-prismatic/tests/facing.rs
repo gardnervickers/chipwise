@@ -420,7 +420,7 @@ fn facing_uses_the_same_rows_after_compound_tilt() {
         PlaneChart::new(Rigid::from_rotation_translation(rotation, Vec3::ZERO).unwrap());
     let rotate = Rigid::from_rotation_translation(rotation, Vec3::ZERO).unwrap();
     let mut upright = fixture::plate();
-    upright.stock = chipwise_sim::stock::StockShape::Cylinder {
+    upright.stock = chipwise_dexel::stock::StockShape::Cylinder {
         start: [0.0, 0.0, fixture::MIN.z],
         end: [0.0, 0.0, fixture::TOP],
         radius: 2.2,

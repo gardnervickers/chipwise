@@ -27,7 +27,9 @@ pub(super) fn contour_bounded(
     contour_with(grid, |index| classes[index], canceled, max_triangles)
 }
 
-pub(crate) fn contour_with(
+/// Contour the cells whose class is not air into a mesh, with the class of
+/// each triangle. `None` when cancelled or past `max_triangles`.
+pub fn contour_with(
     grid: Grid,
     class_at: impl Fn(usize) -> u8,
     canceled: &AtomicBool,

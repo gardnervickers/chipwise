@@ -2,10 +2,10 @@ use std::f64::consts::TAU;
 
 use chipwise_camcheck::Case;
 use chipwise_camcore::{axis::ChartNormal, chart::CylinderChart, pattern::LineDirection};
+use chipwise_dexel::stock::StockShape;
 use chipwise_gate::{GateRun, Slice, Stage};
 use chipwise_geom::{Point3, Unit3};
 use chipwise_ops_rotary::finish::{self, FinishStyle, RotaryFinish, RotaryRough, Stepover};
-use chipwise_sim::stock::StockShape;
 use chipwise_toolpath::{MoveKind, PoseSample, Span, Toolpath};
 use chipwise_tools::ToolKind;
 
