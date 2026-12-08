@@ -118,7 +118,6 @@ pub(crate) fn present(job: &Job, raw: Vec<Value>) -> Vec<Value> {
     // A summary that only repeats another row goes when that row is there.
     let has_switched_off = out.iter().any(|issue| issue["kind"] == "switchedOff");
     out.retain(|issue| !(issue["duplicate"] == true && has_switched_off));
-    link_causes(job, &mut out);
     for issue in &mut out {
         issue["text"] = json!(match issue["detail"].as_str() {
             Some(detail) if !detail.is_empty() => format!(
@@ -140,24 +139,13 @@ pub(crate) fn present(job: &Job, raw: Vec<Value>) -> Vec<Value> {
             rank(issue["severity"].as_str().unwrap_or_default()),
             issue["accepted"] == true,
             setup,
-            // A consequence follows what causes it within its setup.
-            !issue["causedBy"].is_null(),
             op,
         )
     };
     out.sort_by_key(order);
     for issue in &mut out {
         if let Some(fields) = issue.as_object_mut() {
-            for key in [
-                "mergeOp",
-                "generic",
-                "duplicate",
-                "gripFace",
-                "gripDepth",
-                "deletedOp",
-                "cleanupDeleted",
-                "flipLeftover",
-            ] {
+            for key in ["mergeOp", "generic", "duplicate"] {
                 fields.remove(key);
             }
         }
@@ -228,63 +216,6 @@ fn absorb(existing: &mut Value, issue: Value) {
     );
 }
 
-/// A blocker that only exists because another toolpath failed says so, and
-/// points at it, so the list reads "fix this first".
-fn link_causes(job: &Job, issues: &mut [Value]) {
-    let cleanups: Vec<(String, String)> = issues
-        .iter()
-        .filter(|issue| issue["cleanupDeleted"] == true)
-        .filter_map(|issue| {
-            Some((
-                issue["setup"]["id"].as_str()?.to_owned(),
-                issue["id"].as_str()?.to_owned(),
-            ))
-        })
-        .collect();
-    for issue in issues
-        .iter_mut()
-        .filter(|issue| issue["flipLeftover"] == true)
-    {
-        if let Some((_, cause)) = cleanups
-            .iter()
-            .find(|(setup, _)| issue["setup"]["id"] == setup.as_str())
-        {
-            issue["causedBy"] = json!(cause);
-        }
-    }
-    let failed: BTreeMap<String, String> = issues
-        .iter()
-        .filter(|issue| issue["mergeOp"] == true)
-        .filter_map(|issue| {
-            Some((
-                issue["op"]["id"].as_str()?.to_owned(),
-                issue["id"].as_str()?.to_owned(),
-            ))
-        })
-        .collect();
-    for issue in issues.iter_mut() {
-        let Some(face) = issue["gripFace"].as_u64() else {
-            continue;
-        };
-        let cause = job.ops.values().find(|op| {
-            failed.contains_key(op.id())
-                && op.setup != issue["setup"]["id"].as_str().unwrap_or_default()
-                && rows(&op.view["targets"]["faces"]).any(|f| {
-                    f.as_u64() == Some(face) || f.as_str() == Some(&format!("face-{face}"))
-                })
-        });
-        if let Some(op) = cause {
-            issue["causedBy"] = json!(failed[op.id()]);
-            issue["detail"] = json!(format!(
-                "After the flip the vise grips face {face}, but \u{201c}{}\u{201d} failed, so that wall isn't cut to the grip depth{}. \
-                 Fix that toolpath and this clears, or hold the part in soft jaws or on a screwed plate.",
-                op.name(),
-                issue["gripDepth"].as_str().unwrap_or_default(),
-            ));
-        }
-    }
-}
-
 /// One raw row as a machinist reads it.
 fn rewrite(job: &Job, row: Value) -> Value {
     let target = &row["target"];
@@ -325,7 +256,6 @@ fn rewrite(job: &Job, row: Value) -> Value {
         |id| json!({"id":id, "name":job.setup_name(id).unwrap_or(id)}),
     );
     issue["op"] = op.map_or(Value::Null, |op| json!({"id":op.id(), "name":op.name()}));
-    issue["deletedOp"] = json!(target["op"].is_string() && op.is_none());
     issue["at"] = round_at(&row["at"]);
     issue["count"] = json!(row["count"].as_u64().unwrap_or(1));
     issue["items"] = json!(items(&row));
@@ -463,33 +393,6 @@ fn explain(
             ),
         );
     }
-    if text.contains("needs a locating wall cut reaching the required grip depth")
-        || text.contains("needs a seating cut at the modeled plane")
-    {
-        let face = number_after(text, "Face ").and_then(|n| n.parse::<u64>().ok());
-        if let Some(face) = face {
-            issue["gripFace"] = json!(face);
-        }
-        let depth = number_after(text, " Z").map(|z| format!(" (Z{})", trim_number(z)));
-        if let Some(depth) = &depth {
-            issue["gripDepth"] = json!(depth);
-        }
-        let face = face.map_or_else(|| "a face".to_owned(), |f| format!("face {f}"));
-        let seating = text.contains("seating cut");
-        return (
-            "The flip has nothing to clamp on".into(),
-            if seating {
-                format!(
-                    "After the flip the part sits on {face}, but no toolpath in the first setup cuts that face flat."
-                )
-            } else {
-                format!(
-                    "After the flip the vise grips {face}, but no toolpath in the first setup cuts that wall down to the grip depth{}.",
-                    depth.unwrap_or_default()
-                )
-            },
-        );
-    }
     // Findings name their condition by code; the wording is free to change.
     if row["code"] == "lower.machine_collision" || row["code"] == "replay.machine_collision" {
         let body = row["machinePart"].as_str().unwrap_or("machine");
@@ -540,46 +443,6 @@ fn explain(
             })
             .unwrap_or_else(|| text.to_owned());
         return ("The part doesn't fit on this machine".into(), detail);
-    }
-    if text.starts_with("A required cleanup cut has no toolpath") && issue["deletedOp"] == true {
-        issue["cleanupDeleted"] = json!(true);
-        return (
-            "The flip's cleanup toolpath was deleted".into(),
-            "After the flip, the automatic setup needs a toolpath here to cut away what the first setup left."
-                .into(),
-        );
-    }
-    // The cleanup cut is there but switched off (by hand, or deferred from
-    // a verification fix): say so, and switch it back on in one click.
-    if text.starts_with("A required cleanup cut has no toolpath")
-        && let Some(op) = op.filter(|op| op.view["enabled"] == false)
-    {
-        issue["fixes"] = json!([{"label":"Switch on",
-            "commands":[{"action":"edit","target":op.id(),"body":{"enabled":true}}]}]);
-        return (
-            format!("“{}” is switched off, but the flip needs it", op.name()),
-            "After the flip, this setup needs it to cut away what the first setup left.".into(),
-        );
-    }
-    if text.contains("in the automatic flip cleanup")
-        || text.contains("outside the automatic flip cleanup")
-    {
-        issue["flipLeftover"] = json!(true);
-        let title = if text.contains("outside the automatic flip cleanup") {
-            "Stock from the first setup isn't cleaned up after the flip"
-        } else {
-            "The flip cleanup leaves too much stock"
-        };
-        let near = text
-            .split_once("Near ")
-            .and_then(|(_, rest)| rest.split_once(", centred"))
-            .map(|(near, _)| near.to_lowercase());
-        let amount = number_after(text, "up to ").map(trim_number);
-        let detail = match (amount, near) {
-            (Some(amount), Some(near)) => format!("Up to {amount} mm is left near the {near}."),
-            _ => sentence(text.split_once(". ").map_or("", |(_, d)| d)),
-        };
-        return (title.into(), detail);
     }
     if text.starts_with("workholding") || text.contains("Holding factor") {
         let support = number_after(text, "Support ");
@@ -662,7 +525,7 @@ fn explain(
             return (
                 text.to_owned(),
                 "The vise jaws are in the way, so these toolpaths stop short of full depth. \
-                 Raise the part on parallels, or let the flip cut the rest from the other side."
+                 Raise the part on parallels, or cut the rest from a second setup on the other side."
                     .into(),
             );
         }
@@ -1065,7 +928,6 @@ mod tests {
         let link = "Mill outside profile (Link): Mill outside profile (Linking) at [33.10793869029726, -46.3, 16] mm \u{2014} No admissible entry, lead-in or link reaches this piece. Check the stock opening, change the entry styles or increase clearance.";
         vec![
             json!({"id":"blocker:0","severity":"blocks-post","source":"readiness","text":link,"target":{"op":"op3"}}),
-            json!({"id":"blocker:1","severity":"blocks-post","source":"readiness","text":"Setup bottom: Face 10 needs a locating wall cut reaching the required grip depth at setup top Z-20.00 mm within 0.10 mm. Restore the primary locating cuts or use a soft-jaw nest or a screwed plate.","target":{"setup":"bottom"}}),
             json!({"id":"blocker:2","severity":"blocks-post","source":"readiness","code":"lower.machine_collision","machinePart":"Right bearing stand","text":"Right bearing stand would hit target","target":{"op":"op1","problem":7}}),
             json!({"id":"blocker:3","severity":"blocks-post","source":"readiness","text":link,"target":{"op":"op3"}}),
             json!({"id":"refusal:op3","severity":"warn","source":"planner","text":"Mill outside profile: No clear approach to the cut","target":{"op":"op3","setup":"top"}}),
@@ -1092,7 +954,6 @@ mod tests {
             [
                 "The part doesn't fit on this machine",
                 "No safe way into the cut",
-                "The flip has nothing to clamp on",
                 "The feed is too light: the cutter will rub",
                 "2 suggested toolpaths were switched off",
                 "No flood coolant on this machine",
@@ -1107,16 +968,6 @@ mod tests {
         assert_eq!(link["at"]["xyz"], json!([95.12, -4.3, -10.0]));
         assert_eq!(link["fixes"][0]["field"], "toolId");
         assert!(!link["text"].as_str().unwrap().contains("3310793869029726"));
-        // The flip blocker points at the failed profile.
-        assert_eq!(issues[2]["causedBy"], link["id"]);
-        assert!(issues[2]["detail"].as_str().unwrap().contains("face 10"));
-        assert!(
-            issues[2]["detail"]
-                .as_str()
-                .unwrap()
-                .contains("Mill outside profile")
-        );
-        assert!(issues[2]["detail"].as_str().unwrap().contains("(Z-20)"));
         // Collision names the toolpath and offers the 3-axis mill.
         assert_eq!(issues[0]["op"]["id"], "op1");
         assert_eq!(
@@ -1124,7 +975,7 @@ mod tests {
             DEFAULT_MACHINE
         );
         // Switched off: both listed with reasons and a switch-on each.
-        let off = &issues[4];
+        let off = &issues[3];
         assert_eq!(off["items"].as_array().unwrap().len(), 2);
         assert_eq!(
             off["items"][1]["text"],
@@ -1132,9 +983,9 @@ mod tests {
         );
         assert_eq!(off["fixes"][0]["commands"].as_array().unwrap().len(), 2);
         // Light feed: the user's feed override has a one-click undo.
-        let rub = &issues[3];
+        let rub = &issues[2];
         assert!(
-            issues[5]["detail"]
+            issues[4]["detail"]
                 .as_str()
                 .unwrap()
                 .contains("uses no coolant")
@@ -1153,7 +1004,7 @@ mod tests {
     }
 
     #[test]
-    fn deleted_cleanup_fit_corners_and_grip_read_plainly() {
+    fn fit_corners_and_grip_read_plainly() {
         let snapshot = json!({
             "settings":{"machine":{"profileId":"xyzac-table-table"},"material":"aluminum"},
             "setups":[
@@ -1183,14 +1034,8 @@ mod tests {
         let raw = vec![
             a,
             b,
-            json!({"id":"blocker:2","severity":"blocks-post","source":"readiness",
-                "text":"Setup bottom: A required cleanup cut has no toolpath. Review the tool reach and jaw clearance, or use soft jaws or a plate.",
-                "target":{"setup":"bottom","op":"gone"}}),
-            json!({"id":"blocker:3","severity":"blocks-post","source":"readiness",
-                "text":"Excess stock remains in the automatic flip cleanup. Near fillet, centred at X 0.242, Y 83.76, Z -20.01 mm. Footprint spans 124 \u{d7} 84 mm, with up to 5.8 mm of excess stock.",
-                "target":{"problem":5,"setup":"bottom"},"at":{"setup":"bottom","xyz":[0.242,83.76,-20.01]}}),
             json!({"id":"note:7","severity":"warn","source":"plan","kind":"workholding_adequacy_warning",
-                "text":"Setup bottom workholding. Support 1.86% (178.7/9600 mm^2, flip supports). Cut overhang 50.16 mm. Heaviest op Face stock at 127 N tangential. Holding factor 1.98.",
+                "text":"Setup bottom workholding. Support 1.86% (178.7/9600 mm^2, seating supports). Cut overhang 50.16 mm. Heaviest op Face stock at 127 N tangential. Holding factor 1.98.",
                 "target":{"setup":"bottom","op":"bf"}}),
             corner(1, 36.0),
             corner(2, 48.0),
@@ -1205,8 +1050,6 @@ mod tests {
             titles,
             [
                 "The part doesn't fit on this machine",
-                "The flip's cleanup toolpath was deleted",
-                "The flip cleanup leaves too much stock",
                 "The part is lightly held",
                 "Inside corners stay round (5 mm radius)",
             ],
@@ -1229,68 +1072,31 @@ mod tests {
             fit["fixes"][0]["commands"][0]["body"],
             json!({"machine":{"profileId":DEFAULT_MACHINE}})
         );
-        assert_eq!(issues[2]["causedBy"], issues[1]["id"]);
         assert!(
-            issues[2]["detail"]
-                .as_str()
-                .unwrap()
-                .starts_with("Up to 5.8 mm is left near the fillet.")
-        );
-        assert!(
-            issues[3]["detail"]
+            issues[1]["detail"]
                 .as_str()
                 .unwrap()
                 .contains("only 1.86% of the part rests on supports")
         );
         assert!(
-            issues[3]["detail"]
+            issues[1]["detail"]
                 .as_str()
                 .unwrap()
                 .contains("50.16 mm beyond the jaws")
         );
-        let corners = &issues[4];
+        let corners = &issues[2];
         assert_eq!(corners["items"].as_array().unwrap().len(), 2);
         assert_eq!(corners["items"][1]["accept"], 2);
         assert_eq!(corners["acceptable"], false);
         assert_eq!(corners["items"][0]["text"], "Slot corner 1");
         for issue in &issues {
-            for key in ["deletedOp", "cleanupDeleted", "flipLeftover", "mergeOp"] {
+            for key in ["mergeOp"] {
                 assert!(issue.get(key).is_none(), "{issue}");
             }
         }
         assert_eq!(
             round_numbers("X33.000, Y36.000, Z-10.95"),
             "X33, Y36, Z-10.95"
-        );
-    }
-
-    #[test]
-    fn a_switched_off_cleanup_cut_says_so_and_switches_back_on() {
-        let snapshot = json!({"setups":[
-            {"id":"top","name":"Top","ops":[]},
-            {"id":"bottom","name":"Bottom (vise)","ops":[
-                {"id":"bf","n":1,"name":"Face stock","enabled":false},
-            ]},
-        ]});
-        let raw = vec![
-            json!({"id":"blocker:0","severity":"blocks-post","source":"readiness",
-            "kind":"flip_workholding_refused",
-            "text":"Setup bottom: A required cleanup cut has no toolpath. Review the tool reach and jaw clearance, or use soft jaws or a plate.",
-            "target":{"setup":"bottom","op":"bf","faces":[3]}}),
-        ];
-        let job = Job::new(&snapshot);
-        let issues = present(&job, raw);
-        assert_eq!(issues.len(), 1, "{issues:#?}");
-        let issue = &issues[0];
-        assert_eq!(
-            issue["title"],
-            "“Face stock” is switched off, but the flip needs it"
-        );
-        assert!(!issue["detail"].as_str().unwrap().contains("jaw clearance"));
-        assert_eq!(
-            issue["fixes"],
-            json!([{"label":"Switch on",
-                "commands":[{"action":"edit","target":"bf","body":{"enabled":true}}]}])
         );
     }
 
