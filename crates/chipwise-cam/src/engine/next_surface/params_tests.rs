@@ -308,19 +308,19 @@ fn surface_entries_ramp_at_the_finishing_angle_unless_the_toolpath_sets_one() {
 }
 
 #[test]
-fn surface_pieces_go_nearest_first_unless_the_toolpath_keeps_its_pattern_order() {
+fn surface_pieces_stay_on_their_feature_unless_the_toolpath_keeps_its_pattern_order() {
     use chipwise_camcore::link::OrderingMode;
 
     for (overrides, parallel, waterline) in [
         (
             json!({}),
             OrderingMode::ShortestLink,
-            OrderingMode::ShortestLink,
+            OrderingMode::ByRegion,
         ),
         (
             json!({"link_order": "pattern"}),
             OrderingMode::AsGiven,
-            OrderingMode::ByRegion,
+            OrderingMode::ByDepth,
         ),
     ] {
         for (library, ordering) in [("Parallel", parallel), ("Waterline", waterline)] {

@@ -59,13 +59,17 @@ fn set_entry_ramp_angle(entry: &mut [EntryStyle], angle: f64) {
     }
 }
 
-/// The piece order the operation asks for. Nearest first stays on the
-/// feature it is cutting while uncut pieces remain close by, rather than
-/// crossing the part for the next row or level in turn.
-fn link_order(operation: &crate::Operation, pattern: OrderingMode) -> OrderingMode {
+/// The piece order the operation asks for: `nearest`, which stays on the
+/// feature it is cutting, or `pattern`, the rows or levels in turn across
+/// the part.
+fn link_order(
+    operation: &crate::Operation,
+    nearest: OrderingMode,
+    pattern: OrderingMode,
+) -> OrderingMode {
     match LINK_ORDER.decode(operation.overrides.get(LINK_ORDER.key())) {
         Some("pattern") => pattern,
-        _ => OrderingMode::ShortestLink,
+        _ => nearest,
     }
 }
 
@@ -305,7 +309,7 @@ impl NextPlanner for FinishingPlanner {
                 });
             let stepover = positive(&STEPOVER)?;
             let mut options = LinkOptions {
-                ordering: link_order(operation, OrderingMode::AsGiven),
+                ordering: link_order(operation, OrderingMode::ShortestLink, OrderingMode::AsGiven),
                 stock_linking: StockLinking::Incoming,
                 local_stock_clearance: true,
                 full_retract_between_pieces: direction != CuttingDirection::Zigzag,
@@ -355,9 +359,11 @@ impl NextPlanner for FinishingPlanner {
                 max_scallop: None,
             };
             let mut options = LinkOptions {
-                ordering: link_order(operation, OrderingMode::ByRegion),
+                // Levels finish area by area, each through all its levels,
+                // as Fusion orders contours by area (#183).
+                ordering: link_order(operation, OrderingMode::ByRegion, OrderingMode::ByDepth),
                 stock_linking: StockLinking::Incoming,
-                        local_stock_clearance: true,
+                local_stock_clearance: true,
                 // A level steps down the wall to the next one, and
                 // a flat's row steps across to the next, where the
                 // two are within twice their spacing.

@@ -254,6 +254,55 @@ fn depth_order_and_region_order_keep_separate_level_policies() {
     }
 }
 
+/// A closed square loop at `depth`, `half` wide each side of the origin.
+fn square(id: u32, half: f64, depth: f64) -> ResolvedPass {
+    let mut pass = row(id, 0.0, 0.0, depth);
+    pass.samples = [
+        (1.0, 1.0),
+        (-1.0, 1.0),
+        (-1.0, -1.0),
+        (1.0, -1.0),
+        (1.0, 1.0),
+    ]
+    .map(|(x, y)| PoseSample {
+        tip: Point3::new(half * x, half * y, depth),
+        ..pass.samples[0].clone()
+    })
+    .into();
+    pass.guide_parameters = None;
+    pass
+}
+
+#[test]
+fn region_order_finishes_an_island_inside_an_outer_contour_as_its_own_area() {
+    // Waterline levels of an outer wall and of an island well inside it,
+    // given level by level. The outer loop's box covers the island, yet the
+    // cutters never meet: each area runs through its levels on its own.
+    let passes: Vec<_> = (0..3)
+        .flat_map(|level| {
+            let depth = -f64::from(level);
+            [
+                square(2 * level, 10.0, depth),
+                square(2 * level + 1, 1.0, depth),
+            ]
+        })
+        .collect();
+    assert_eq!(
+        pass_ids(
+            &passes,
+            &run_order(&passes, &plane(), OrderingMode::AsGiven, false)
+        ),
+        vec![0, 1, 2, 3, 4, 5]
+    );
+    assert_eq!(
+        pass_ids(
+            &passes,
+            &run_order(&passes, &plane(), OrderingMode::ByRegion, false)
+        ),
+        vec![0, 2, 4, 1, 3, 5]
+    );
+}
+
 #[test]
 fn depth_precedence_includes_the_interior_of_a_curved_cut() {
     let start = -Point3::X * 4.0;
