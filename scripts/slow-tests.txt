@@ -20,7 +20,6 @@ chipwise-cam-server mold_wavefront_graze_job_plans_and_replays_without_dangers  
 chipwise-cam-server default_sample_jobs_generate_every_enabled_operation  # 227
 chipwise-cam manifold_bottom_facing_plans_after_the_top_contour  # 196
 chipwise-camcheck fast_reports_prove_every_reference_and_mutation  # 183
-chipwise-cam-server mold_default_holding_tabs_post_and_retain_four_bridges  # 180
 chipwise-cam-server multipart_jobs_generate_holes_and_report_authored_breakthrough_obstructions  # 174
 chipwise-cam-server default_bracket_and_manifold_setup_sheet_heights_match_posted_moves  # 164
 chipwise-cam-server mold_default_job_posts_flats_without_cross_finishing_the_top_land  # 151
