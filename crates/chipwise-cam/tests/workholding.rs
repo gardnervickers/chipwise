@@ -1,6 +1,8 @@
 use chipwise_cam::{Job, Part, Planned, Planner, Stock, Workholding, analyse_step};
 use serde_json::json;
 
+#[path = "support/coupon.rs"]
+mod coupon;
 #[path = "support/wavefront.rs"]
 mod wavefront;
 
@@ -243,4 +245,89 @@ fn each_setup_is_held_in_its_own_vise() {
     let checked = plan(&part, clamped).unwrap();
     let holding = |index: usize| checked.plan["setups"][index]["workholding"]["value"].clone();
     assert_eq!((holding(0), holding(1)), (json!("clamps"), json!("vise")));
+}
+
+/// A second side is held on what the first side left. Once the top is
+/// faced, the bottom setup rests on the faced surface, and its jaws and side
+/// limit stand on that surface, not on the far face of the blank (#119).
+#[test]
+fn a_second_side_is_held_on_the_stock_the_first_side_left() {
+    const FLIP: &[u8] = include_bytes!("../../../cam/fixtures/coupons/flip.step");
+    let coupon = coupon::Coupon::open(FLIP);
+    let facing = coupon.suggestion("top", "facing");
+    // The underside pocket, so that the bottom setup plans a path.
+    let pocket = "3c1275d1-1008-407e-ba03-abb216640731";
+    let sequence = || {
+        let mut rough = chipwise_cam::Operation {
+            id: pocket.into(),
+            setup: "bottom".into(),
+            kind: "roughing".into(),
+            targets: Some(serde_json::from_value(json!({"faces":[23]})).unwrap()),
+            ..chipwise_cam::Operation::default()
+        };
+        rough.overrides.insert("tool".into(), json!("em4"));
+        vec![coupon::suggested(&facing), rough]
+    };
+    let z = |value: &serde_json::Value| value.as_f64().unwrap_or_else(|| panic!("{value}"));
+    let jaws = |setup: &serde_json::Value| -> Vec<[f64; 2]> {
+        setup["fixtures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["kind"] == "vise")
+            .map(|jaw| [z(&jaw["min"][2]), z(&jaw["max"][2])])
+            .collect()
+    };
+
+    // Before paths are planned nothing is known to be cut: both setups are
+    // shown held on the blank.
+    let outline = coupon.outline(sequence());
+    let [top, bottom] = outline.plan["setups"].as_array().unwrap().as_slice() else {
+        panic!("two setups: {}", outline.plan["setups"]);
+    };
+    for setup in [top, bottom] {
+        assert_eq!(setup["incoming_stock_source"], "blank");
+        assert_eq!(setup["incoming_stock"], setup["stock"]);
+    }
+    let blank = bottom["stock"].clone();
+    let blank_floor = z(&blank["min"][2]);
+    assert_eq!(jaws(bottom).len(), 2);
+    assert!(jaws(bottom).iter().all(|jaw| jaw[0] == blank_floor));
+
+    let planned = coupon.plan(sequence());
+    for id in [facing.as_str(), pocket] {
+        let result = coupon::outcome(&planned, id);
+        assert_eq!(result["status"], "planned", "{result}");
+    }
+    let [top, bottom] = planned.plan["setups"].as_array().unwrap().as_slice() else {
+        panic!("two setups: {}", planned.plan["setups"]);
+    };
+    assert_eq!(top["incoming_stock_source"], "blank");
+    assert_eq!(top["incoming_stock"], top["stock"]);
+    assert_eq!(bottom["incoming_stock_source"], "carried");
+    // Heights and clearance still read the blank.
+    assert_eq!(bottom["stock"], blank);
+
+    // Turned over, the faced top is the surface the part rests on. It is
+    // the part's own face, above the blank's by the stock that was faced off.
+    let seat = z(&bottom["incoming_stock"]["min"][2]);
+    let part_floor = z(&bottom["part_bounds"]["min"][2]);
+    assert!(part_floor - blank_floor > 0.5, "{part_floor} {blank_floor}");
+    assert!((seat - part_floor).abs() < 0.05, "{seat} {part_floor}");
+    let grip = z(&bottom["vise"]["gripDepth"]);
+    assert_eq!(jaws(bottom).len(), 2);
+    for [low, high] in jaws(bottom) {
+        assert_eq!(low, seat);
+        assert!((high - seat - grip).abs() < 1e-9, "{high} {seat} {grip}");
+    }
+    assert!(z(&bottom["vise_lowest_side_z"]["value"]) > seat + grip);
+    // Facing leaves the sides alone, so the jaws meet the full width.
+    assert_eq!(bottom["gripped_stock"], bottom["incoming_stock"]);
+
+    // A setup that plans no paths has nothing cut against its vise. It
+    // stays shown on the blank.
+    let top_only = coupon.plan(vec![coupon::suggested(&facing)]);
+    let bottom = &top_only.plan["setups"][1];
+    assert_eq!(bottom["incoming_stock_source"], "blank");
+    assert_eq!(bottom["incoming_stock"], blank);
 }

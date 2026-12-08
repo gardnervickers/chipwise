@@ -13,6 +13,8 @@ pub struct SetupContext {
     side: String,
     wcs: String,
     stock: Option<Bounds>,
+    /// `blank`, or `carried` once the earlier setups' paths are planned.
+    stock_source: Option<String>,
     part: Bounds,
     grip_depth: Option<f64>,
     flip_note: Option<String>,
@@ -87,6 +89,9 @@ impl SetupContext {
             side: setup.side.clone(),
             wcs: geometry["work_offset"].as_str()?.into(),
             stock,
+            stock_source: geometry["incoming_stock_source"]
+                .as_str()
+                .map(str::to_owned),
             part,
             grip_depth: geometry["vise"]["gripDepth"].as_f64(),
             flip_note: flip["operator_note"].as_str().map(str::to_owned),
@@ -258,6 +263,7 @@ impl SetupContext {
         }
         setup["stockSize"] = json!(self.stock_size());
         setup["stockBounds"] = json!(self.stock);
+        setup["stockSource"] = json!(self.stock_source);
         setup["partBounds"] = json!(self.part);
         if let Some(z) = self.entry_jaw_top() {
             setup["entryJawTop"] = json!(z);
