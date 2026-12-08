@@ -66,6 +66,17 @@ pub(super) const TRACE_FIELDS: &[&Setting] = &[
     &TRACE_DEPTH,
     &STEPDOWN,
     &RAMP_ANGLE,
+    &LEAD_IN_RADIUS,
+    &LEAD_IN_SWEEP,
+    &LEAD_IN_LINE,
+    &LEAD_IN_PERPENDICULAR,
+    &LEAD_IN_VERTICAL,
+    &LEAD_OUT_DIFFERENT,
+    &LEAD_OUT_RADIUS,
+    &LEAD_OUT_SWEEP,
+    &LEAD_OUT_LINE,
+    &LEAD_OUT_PERPENDICULAR,
+    &LEAD_OUT_VERTICAL,
     &TOOL,
 ];
 // The rotary methods: radial steps, the picked band and its offsets.

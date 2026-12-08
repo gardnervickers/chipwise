@@ -1276,7 +1276,8 @@ static SPECS: &[StrategySpec] = &[
                     &TRACE_DEPTH_FROM,
                     &TRACE_DEPTH,
                     &RAMP_ANGLE
-                ]
+                ],
+                LEADS,
             ),
             capabilities::TRACE,
             || Box::new(trace::Planner),
