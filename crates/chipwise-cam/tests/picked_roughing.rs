@@ -18,6 +18,7 @@ const POCKET: &[u8] = include_bytes!("../../../cam/fixtures/coupons/pocket.step"
 const FLIP: &[u8] = include_bytes!("../../../cam/fixtures/coupons/flip.step");
 const PROFILE: &[u8] = include_bytes!("../../../cam/fixtures/coupons/profile.step");
 const BORES: &[u8] = include_bytes!("../../../cam/fixtures/coupons/bores.step");
+const UNDERSIDE: &[u8] = include_bytes!("../../../cam/fixtures/coupons/underside-pocket.step");
 
 const PICKED: &str = "3c1275d1-1008-407e-ba03-abb216640731";
 const WHOLE: &str = "8f0e0f6f-5f0b-4c3a-9a43-0f6f3e1f7a10";
@@ -124,6 +125,10 @@ const POCKET_Y: [f64; 2] = [-7., 7.];
 const POCKET_FLOOR: f64 = 6.;
 const POCKET_FEATURE: &str = "pockets:7.9.11.13";
 const POCKET_FLOOR_FACE: u64 = 14;
+// The underside-pocket coupon is the pocket coupon upside down: its pocket
+// opens downward, with its floor at part Z4.
+const UNDERSIDE_FEATURE: &str = "pockets:7.9.11.13";
+const UNDERSIDE_FLOOR_FACE: u64 = 14;
 
 // The bores coupon: a 16 x 6 flat-bottomed bore at (-11, 0) and a 14 x 4
 // counterbore over a 6 mm through hole at (11, 0), in a 12 mm plate.
@@ -139,8 +144,8 @@ const THROUGH_WALL: u64 = 8;
 #[test]
 fn feature_floor_and_wall_picks_aim_the_same_roughing() {
     let pocket = Coupon::open(POCKET);
-    let aimed = |coupon: &Coupon, targets: Value| {
-        let outline = coupon.outline(vec![picked("top", targets.clone(), Some("em8"))]);
+    let aimed_in = |coupon: &Coupon, setup: &str, targets: Value| {
+        let outline = coupon.outline(vec![picked(setup, targets.clone(), Some("em8"))]);
         let target = geometry(&outline, PICKED).clone();
         assert!(
             target["refusal"].is_null(),
@@ -149,6 +154,7 @@ fn feature_floor_and_wall_picks_aim_the_same_roughing() {
         );
         target
     };
+    let aimed = |coupon: &Coupon, targets: Value| aimed_in(coupon, "top", targets);
     let by_feature = aimed(&pocket, json!({"features":[POCKET_FEATURE]}));
     let by_floor = aimed(&pocket, json!({"faces":[POCKET_FLOOR_FACE]}));
     // Stock stands 1 mm over the 10 mm part, so the floor is 5 mm down.
@@ -156,6 +162,23 @@ fn feature_floor_and_wall_picks_aim_the_same_roughing() {
     assert_eq!(by_feature["selected_floor_z"], by_floor["selected_floor_z"]);
     assert_eq!(by_feature["roughing_region"], by_floor["roughing_region"]);
     assert!(by_floor["roughing_bores"].is_null(), "{by_floor}");
+
+    // Turned over, the same pocket picked in the bottom setup is one target
+    // too, with the same depth below the stock.
+    let underside = Coupon::open(UNDERSIDE);
+    let by_feature = aimed_in(
+        &underside,
+        "bottom",
+        json!({"features":[UNDERSIDE_FEATURE]}),
+    );
+    let by_floor = aimed_in(
+        &underside,
+        "bottom",
+        json!({"faces":[UNDERSIDE_FLOOR_FACE]}),
+    );
+    assert_eq!(by_floor["selected_floor_z"], POCKET_FLOOR - 11.);
+    assert_eq!(by_feature["selected_floor_z"], by_floor["selected_floor_z"]);
+    assert_eq!(by_feature["roughing_region"], by_floor["roughing_region"]);
 
     let bores = Coupon::open(BORES);
     for (picks, centre, radius, floor) in [
@@ -297,6 +320,30 @@ fn underside_pocket_is_roughed_in_the_flipped_setup() {
     let leave = allowance(&planned, PICKED, "bottom_allowance_mm");
     assert!(
         (3. - highest - leave).abs() < 0.01,
+        "highest cut at Z{highest}, floor allowance {leave}"
+    );
+}
+
+// Picked by its pocket feature in the bottom setup, the underside pocket is
+// roughed from below: inside its 20 x 14 outline and up to its floor at
+// part Z4.
+#[test]
+fn underside_pocket_feature_is_roughed_in_the_bottom_setup() {
+    let coupon = Coupon::open(UNDERSIDE);
+    let planned = coupon.plan(vec![picked(
+        "bottom",
+        json!({"features":[UNDERSIDE_FEATURE]}),
+        Some("em8"),
+    )]);
+    let result = outcome(&planned, PICKED);
+    assert_eq!(result["status"], "planned", "{result}");
+    assert_eq!(program(&planned, "bottom"), [PICKED]);
+    let ends = cut_ends(&planned, PICKED);
+    assert_centres_inside(&ends, POCKET_X, POCKET_Y, 4., "underside pocket");
+    let (_, highest) = extent(&ends, |point| point.z);
+    let leave = allowance(&planned, PICKED, "bottom_allowance_mm");
+    assert!(
+        (4. - highest - leave).abs() < 0.01,
         "highest cut at Z{highest}, floor allowance {leave}"
     );
 }

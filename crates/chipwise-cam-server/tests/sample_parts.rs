@@ -16,8 +16,8 @@ mod proof;
 use chipwise_gcode::{contract::MachineConfig, linuxcnc::interpret};
 use common::{
     Job, StatusCode, Value, assert_no_rubbing, assert_program_never_dwells_or_feeds_nowhere,
-    assert_simulation_available, assert_verification_passed, ops, request, response_bytes, rev,
-    test_wait,
+    assert_simulation_available, assert_spindle_on_for_every_cut, assert_verification_passed, ops,
+    request, response_bytes, rev, test_wait,
 };
 use posted::{
     PostedSetup, assert_posted_flat_rows, check_playback_times, check_sheet_heights,
@@ -55,6 +55,7 @@ async fn check_sample(name: &'static str) -> Sample {
         let bytes = response_bytes(request("GET", url, "", "", None).await, StatusCode::OK).await;
         let program = String::from_utf8(bytes).unwrap();
         assert_program_never_dwells_or_feeds_nowhere(file["name"].as_str().unwrap(), &program);
+        assert_spindle_on_for_every_cut(file["name"].as_str().unwrap(), &program);
         programs.push(program);
     }
     assert_default_job_is_complete(name, &proof.snapshot);

@@ -22,7 +22,7 @@ mod views;
 pub use analytic::{AnalyticStock, StockBlank};
 pub use clearance::{
     LocalClearanceStats, LocalStockClearance, SharedStock, SourceLog, SourceRead, StockAbove,
-    StockDistance, StockScenes, swept_stock_above, swept_stock_clear,
+    StockDistance, StockScenes, swept_stock_above, swept_stock_clear, swept_stock_probe,
 };
 pub use commit::{
     CommitOptions, CommitRecord, DexelStock, Lowered, LoweredMove, StockContact,

@@ -1,10 +1,12 @@
 //! Stock adapter for part-frame clearance scenes.
+mod probe_sweep;
 mod reads;
 mod sweep;
 
 use std::sync::Arc;
 
 use reads::{Question, TriangleDigest, inside_digest, nearest_digest, point_bits, points_digest};
+pub use probe_sweep::swept_stock_probe;
 pub use reads::{SourceLog, SourceRead};
 pub use sweep::{
     LocalClearanceStats, LocalStockClearance, StockAbove, swept_stock_above, swept_stock_clear,

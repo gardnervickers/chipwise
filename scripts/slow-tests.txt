@@ -43,7 +43,6 @@ chipwise-contact seeded_mold_transverse_fibres_match_locate_and_gouge # 73
 chipwise-gate sphere_contours_on_all_three_five_axis_profiles # 65
 chipwise-cam-server setup_rotary_axis_is_suggested_set_and_seats_the_zero # 65
 chipwise-cam-server automatic_indexing_splits_an_operation_into_visits # 83
-chipwise-cam faced_mold_generates_cross_finish_and_explains_entry_refusals # 81
 chipwise-cam-server samples_finish_their_faces_without_skipped_notes  # 480 in gate, NixOS under slow-tier load
 chipwise-cam a_pinned_tip_offset_is_never_replaced  # 164 in gate, NixOS under slow-tier load
 chipwise-cam-server keep_out_over_a_datum_pad_stops_roughing_with_a_reason  # 105 in gate, NixOS under slow-tier load

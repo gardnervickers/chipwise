@@ -168,12 +168,23 @@ fn skipped(verification: &Value) -> Vec<&Value> {
 
 #[tokio::test]
 async fn samples_finish_their_faces_without_skipped_notes() {
-    for sample in ["bracket", "manifold", "mold"] {
+    for sample in ["bracket", "manifold"] {
         let job = Job::sample(sample).await;
         job.plan(1).await;
         let verification = job.verify(1).await;
         assert_eq!(skipped(&verification), Vec::<&Value>::new(), "{sample}");
     }
+    // The Mold's surface finish keeps to its faces, and the floor finish's
+    // 8 mm cutter cannot reach one pocket corner of the Z-13 floor: the one
+    // note, located there (#157).
+    let job = Job::sample("mold").await;
+    let snapshot = job.plan(1).await;
+    let verification = job.verify(1).await;
+    let notes = skipped(&verification);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!(op_by_id(&snapshot, notes[0]["op"].as_str().unwrap())["name"], "Finish floor Z-13");
+    let [x, y, z]: [f64; 3] = serde_json::from_value(notes[0]["xyz"].clone()).unwrap();
+    assert!((x - 75.9).abs() < 2.0 && (y - 15.8).abs() < 2.0 && (z + 11.7).abs() < 1.0, "{}", notes[0]);
 }
 
 #[tokio::test]

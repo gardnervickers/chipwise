@@ -139,3 +139,17 @@ pub struct LevelPlan {
     pub(crate) proposed: Vec<Option<Vec<Point>>>,
     pub(crate) gaps: Vec<LevelGap>,
 }
+
+/// Area enclosed by nonzero-filled rings, holes wound opposite, in mm².
+pub(crate) fn area(rings: &[Vec<Point>]) -> f64 {
+    rings
+        .iter()
+        .map(|ring| {
+            let n = ring.len();
+            0.5 * (0..n)
+                .map(|i| ring[i][0] * ring[(i + 1) % n][1] - ring[(i + 1) % n][0] * ring[i][1])
+                .sum::<f64>()
+        })
+        .sum::<f64>()
+        .abs()
+}
