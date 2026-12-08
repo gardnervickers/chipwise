@@ -660,34 +660,32 @@ fn invalid_saved_selections_reach_the_planner_and_reset_from_either_layer() {
         analysis: json!({"faces":[{"id":0}]}),
         ..example_part()
     };
+    const ID: &str = "restricted";
+    let finish = spec::targets::PARALLEL_FINISH;
     let boundary = json!({"source":{"kind":"silhouette"},"mode":"inside"});
     let rectangle = json!({"minX":1,"maxX":6,"minY":2,"maxY":8});
     for (kind, fields, refused) in [
-        ("parallel_finish", json!({"boundary":[]}), vec!["boundary"]),
-        ("facing", json!({"boundary":boundary}), vec!["boundary"]),
+        (finish, json!({"boundary":[]}), vec!["boundary"]),
         (
-            "parallel_finish",
+            spec::targets::FACING,
+            json!({"boundary":boundary}),
+            vec!["boundary"],
+        ),
+        (
+            finish,
             json!({"boundary":boundary,"containment":rectangle}),
             vec!["boundary", "containment"],
         ),
         (
-            "parallel_finish",
+            finish,
             json!({"height":{"bottom":10,"top":1}}),
             vec!["height"],
         ),
-        (
-            "parallel_finish",
-            json!({"avoid":{"name":"Side"}}),
-            vec!["avoid"],
-        ),
-        (
-            "parallel_finish",
-            json!({"slopeMax":"steep"}),
-            vec!["slope_to_deg"],
-        ),
+        (finish, json!({"avoid":{"name":"Side"}}), vec!["avoid"]),
+        (finish, json!({"slopeMax":"steep"}), vec!["slope_to_deg"]),
         // These deserialize but cannot resolve against this part.
         (
-            "parallel_finish",
+            finish,
             json!({"avoid":[{"name":"Lost face","faces":["face-9999"]}],"slopeMin":-1}),
             vec!["avoid", "slope_from_deg"],
         ),
@@ -695,7 +693,7 @@ fn invalid_saved_selections_reach_the_planner_and_reset_from_either_layer() {
         for native_only in [false, true] {
             let mut saved = Draft::new("part.step", &part.sha256);
             let mut op = Operation {
-                id: "finish".into(),
+                id: ID.into(),
                 kind: kind.into(),
                 setup: "top".into(),
                 ..Operation::default()
@@ -732,7 +730,7 @@ fn invalid_saved_selections_reach_the_planner_and_reset_from_either_layer() {
             assert_eq!(issues(&draft), refused, "{case}");
             assert!(
                 draft
-                    .edit("duplicate", Some("finish"), &json!({}), None, &part)
+                    .edit("duplicate", Some(ID), &json!({}), None, &part)
                     .is_err(),
                 "{case}"
             );
@@ -743,16 +741,16 @@ fn invalid_saved_selections_reach_the_planner_and_reset_from_either_layer() {
                 json!({"enabled":true}),
             ] {
                 draft
-                    .edit_op(Some(&part), "finish", &body)
+                    .edit_op(Some(&part), ID, &body)
                     .unwrap_or_else(|error| panic!("{case} {body}: {error}"));
             }
             assert_eq!(issues(&draft), refused, "{case}");
             let reset: Vec<_> = refused.iter().map(|key| client_param(key)).collect();
             draft
-                .edit_op(Some(&part), "finish", &json!({"reset":reset}))
+                .edit_op(Some(&part), ID, &json!({"reset":reset}))
                 .unwrap();
             assert!(issues(&draft).is_empty(), "{case}");
-            assert!(draft.ops["finish"].params.is_empty(), "{case}");
+            assert!(draft.ops[ID].params.is_empty(), "{case}");
             assert!(
                 draft
                     .engine

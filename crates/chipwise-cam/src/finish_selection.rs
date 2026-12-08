@@ -541,6 +541,7 @@ mod tests {
     /// reason, under the native key and under the workbench's slope names.
     #[test]
     fn invalid_saved_selections_name_every_offending_setting() {
+        const FINISH: &str = spec::targets::PARALLEL_FINISH;
         const ONE_BOUNDARY: &str = "An operation can have only one boundary.";
         const SLOPE: &str = "Finishing slope must be between 0 and 90 degrees.";
         let part = Part {
@@ -557,42 +558,42 @@ mod tests {
         let rectangle = json!({"minX":1,"maxX":6,"minY":2,"maxY":8});
         let cases = [
             (
-                "parallel_finish",
+                FINISH,
                 json!({"boundary":[]}),
                 vec![("boundary", "Supply one boundary object.")],
             ),
             (
-                "facing",
+                spec::targets::FACING,
                 json!({"boundary":silhouette}),
                 vec![("boundary", "facing does not support boundary.")],
             ),
             (
-                "parallel_finish",
+                FINISH,
                 json!({"boundary":silhouette,"containment":rectangle}),
                 vec![("boundary", ONE_BOUNDARY), ("containment", ONE_BOUNDARY)],
             ),
             (
-                "parallel_finish",
+                FINISH,
                 json!({"height":{"bottom":10,"top":1}}),
                 vec![("height", "Height bottom must be at or below the top.")],
             ),
             (
-                "parallel_finish",
+                FINISH,
                 json!({"avoid":{"name":"Side"}}),
                 vec![("avoid", "Supply avoid zones as a list of objects.")],
             ),
             (
-                "parallel_finish",
+                FINISH,
                 json!({"slopeMax":"steep"}),
                 vec![("slope_to_deg", SLOPE)],
             ),
             (
-                "parallel_finish",
+                FINISH,
                 json!({"slope_to_deg":"steep"}),
                 vec![("slope_to_deg", SLOPE)],
             ),
             (
-                "parallel_finish",
+                FINISH,
                 json!({"slope_from_deg":60,"slope_to_deg":30}),
                 vec![
                     (
@@ -606,13 +607,13 @@ mod tests {
                 ],
             ),
             (
-                "parallel_finish",
+                FINISH,
                 json!({"slopeMax":30,"slope_to_deg":40}),
                 vec![("slope_to_deg", "Conflicting saved values for slopeMax.")],
             ),
             // These deserialize but cannot resolve against this part.
             (
-                "parallel_finish",
+                FINISH,
                 json!({"avoid":[{"name":"Lost face","faces":["face-9999"]}],"slopeMin":-1}),
                 vec![
                     (
@@ -642,12 +643,9 @@ mod tests {
             "slopeMin": 0,
             "slopeMax": 90,
         });
-        assert_eq!(
-            issues("parallel_finish", Some(&part), |key| valid.get(key)),
-            []
-        );
+        assert_eq!(issues(FINISH, Some(&part), |key| valid.get(key)), []);
         // Without a part the face pick cannot be checked, so it is not refused.
         let lost = json!({"avoid":[{"name":"Lost face","faces":["face-9999"]}]});
-        assert_eq!(issues("parallel_finish", None, |key| lost.get(key)), []);
+        assert_eq!(issues(FINISH, None, |key| lost.get(key)), []);
     }
 }
