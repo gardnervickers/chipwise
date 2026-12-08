@@ -192,7 +192,7 @@
         {
           "name": "gouge/scallop",
           "metric": "absolute_error",
-          "value": 0.21,
+          "value": 0.239987,
           "limit": 0.125,
           "pass": false,
           "location": {
