@@ -2,8 +2,11 @@
 # instead of in the gate (Gardner, 2026-12-03). See docs/integration.md.
 #
 # One test per line: <package> <test function name>. Seconds are from a
-# nextest run on a 14-core Mac with RAYON_NUM_THREADS=2. Move a test back to
-# the gate (delete its line) once it takes under about 30 s.
+# nextest run on a 14-core Mac with RAYON_NUM_THREADS=2.
+#
+# This list only shrinks (AGENTS.md "Tests", scripts/suite_rules.py): preflight
+# refuses a change that adds a line. Delete a line when its test is converted
+# to coupons, joins its sample's integration test or takes a few seconds.
 chipwise-cam-server switching_a_spot_drill_off_replans_only_what_reads_its_holes  # 92 on NixOS under load
 chipwise-cam bracket_spot_drill_edits_replan_only_what_cuts_its_holes  # 140 on NixOS at load 50-78
 chipwise-cam edited_chamfer_edges_and_cutting_parameters_survive_replanning  # 218 uncapped, >600 capped

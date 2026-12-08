@@ -16,6 +16,8 @@ from typing import Callable
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import suite_rules  # noqa: E402
 FEEDS = "chipwise-feeds"
 CAMCHECK = "chipwise-camcheck"
 CAM_SERVER = "chipwise-cam-server"
@@ -372,12 +374,24 @@ def execute_plan(plan):
         print("\nCheck timings (seconds)")
         for name, seconds in timings:
             print(f"  {name:<40} {seconds:9.2f}")
+        wall = time.monotonic() - started
         print(f"  {'Step total':<40} {sum(seconds for _, seconds in timings):9.2f}")
-        print(f"  {'Wall clock':<40} {time.monotonic() - started:9.2f}", flush=True)
+        print(f"  {'Wall clock':<40} {wall:9.2f}", flush=True)
     if failures:
         for name, error in failures:
             print(f"Failed: {name}: {error}", file=sys.stderr)
         raise subprocess.CalledProcessError(1, [name for name, _ in failures])
+    return wall
+
+
+def check_suite_time(seconds):
+    """Report a full check's wall time against the suite cap. Raises when the cap is enforced and broken."""
+    slow = len(suite_rules.parse_slow_list(suite_rules.SLOW_LIST.read_text()))
+    line, passed = suite_rules.suite_time_verdict(seconds, slow, *suite_rules.host_load(),
+                                                 suite_rules.suite_cap_enforced())
+    print("\n" + line, flush=True)
+    if not passed:
+        raise subprocess.CalledProcessError(1, ["suite time"])
 
 
 def main():
@@ -429,7 +443,9 @@ def main():
             if not callable(step.action):
                 print(f"    {shlex.join(step.action)}")
         if not args.dry_run:
-            execute_plan(plan)
+            wall = execute_plan(plan)
+            if not args.fast and not args.slow:
+                check_suite_time(wall)
     except (OSError, subprocess.CalledProcessError) as error:
         print(f"Check failed: {error}", file=sys.stderr)
         return 1
