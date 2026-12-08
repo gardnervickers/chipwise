@@ -5,6 +5,7 @@
 #[allow(dead_code)] // This binary uses a subset of the helpers shared by tests/api.rs.
 #[path = "api/common.rs"]
 mod common;
+#[allow(dead_code)] // tests/sample_parts.rs reads the post response.
 #[path = "support/proof.rs"]
 mod proof;
 
@@ -35,7 +36,7 @@ async fn listed(job: &Job) -> common::Value {
 async fn default_cube() {
     let job = Job::cube().await;
     let initial = job.plan(1).await;
-    let snapshot = check_proof("cube", &job, rev(&initial)).await;
+    let snapshot = check_proof("cube", &job, rev(&initial)).await.snapshot;
     assert_eq!(unaccepted_blockers(&snapshot), 0);
 }
 
@@ -50,7 +51,7 @@ async fn cube_air() {
     assert!(
         rows(&plan["readiness"]["blockers"]).any(|issue| issue["kind"] == "unsupported_coolant")
     );
-    let snapshot = check_proof("cube-air", &job, rev(&plan)).await;
+    let snapshot = check_proof("cube-air", &job, rev(&plan)).await.snapshot;
     assert_eq!(snapshot["readiness"]["state"], "blocked");
 }
 
@@ -99,7 +100,9 @@ async fn cube_user_disabled_finish() {
     let disabled = op_by_id(&updated, id);
     assert_eq!(disabled["enabled"], false);
     assert!(disabled["switchedOff"].is_null());
-    let snapshot = check_proof("cube-user-disabled-finish", &job, rev(&edit)).await;
+    let snapshot = check_proof("cube-user-disabled-finish", &job, rev(&edit))
+        .await
+        .snapshot;
     // The operator's own choice is not reported as an operation switched off.
     assert_eq!(snapshot["readiness"]["coverage"]["switchedOff"], 0);
 }
@@ -123,7 +126,7 @@ async fn cube_blocker() {
         "{}",
         edit["op"]
     );
-    let snapshot = check_proof("cube-blocker", &job, rev(&edit)).await;
+    let snapshot = check_proof("cube-blocker", &job, rev(&edit)).await.snapshot;
     assert!(unaccepted_blockers(&snapshot) > 0);
     assert_eq!(snapshot["readiness"]["state"], "blocked");
 }

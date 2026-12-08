@@ -68,13 +68,7 @@ fn gouge_operations(report: &Value) -> impl Iterator<Item = &str> {
 /// Post a two-setup part from the CLI, write its aligned parts and replay
 /// each program alone, against a shifted part, and as a chain.
 /// `top_layer_mm3` is the stock above the part's top face, within its outline.
-fn aligned_and_shifted_replay(
-    step: &str,
-    name: &str,
-    job: &Job,
-    threads: bool,
-    top_layer_mm3: f64,
-) {
+fn aligned_and_shifted_replay(step: &str, name: &str, job: &Job, top_layer_mm3: f64) {
     let remaining = |report: &Value| report["summary"]["remainingMm3"].as_f64().unwrap();
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
@@ -121,7 +115,6 @@ fn aligned_and_shifted_replay(
     let machine = Path::new("generic-mill");
     let shifted = root.join("shifted.stl");
     let mut chain_programs = Vec::new();
-    let mut standalone_leftover = 0.0;
     let mut standalone_remaining = 0.0;
     for setup in manifest.setups {
         let program = programs.join(format!("{name}-setup{}.ngc", setup.index + 1));
@@ -137,21 +130,11 @@ fn aligned_and_shifted_replay(
         };
         let aligned_report = simulate(None);
         let aligned_gouge = aligned_report["summary"]["gougeMaxMm"].as_f64().unwrap();
-        let authorized = aligned_report["summary"]["authorizedGougeMaxMm"]
-            .as_f64()
-            .unwrap();
         assert_eq!(aligned_gouge, 0.0, "aligned setup {}", setup.id);
-        if threads && setup.work_offset == "G54" {
-            assert!(
-                authorized > 0.0,
-                "expected positive authorized thread removal"
-            );
-        }
-        standalone_leftover = aligned_report["summary"]["leftoverMaxMm"].as_f64().unwrap();
         standalone_remaining = remaining(&aligned_report);
 
         // The cut that follows the part's outline is the one a shift moves into it.
-        let profile = if threads || setup.index == 0 {
+        let profile = if setup.index == 0 {
             "Mill outside profile"
         } else {
             "Rough outside wall stock"
@@ -175,20 +158,7 @@ fn aligned_and_shifted_replay(
     let (chain, errors) = simulate_chain(&manifest_path, machine, &chain_programs, None).unwrap();
     assert!(!errors, "{name} should pass the posted replay");
     assert_eq!(chain["summary"]["gougeMaxMm"], 0.0);
-    if threads {
-        assert_eq!(chain["summary"]["finalLeftoverInScopeMaxMm"], 0.0);
-    }
     assert_eq!(chain["perSetup"][1]["stockFit"]["status"], "fits");
-    if threads {
-        let final_leftover = chain["summary"]["finalLeftoverMaxMm"].as_f64().unwrap();
-        eprintln!(
-            "{name}: final leftover {final_leftover:.3} mm, standalone bottom {standalone_leftover:.3} mm"
-        );
-        // The bottom program cannot remove the blank above the part's upper
-        // features by itself. The two-sided replay should remove most of it.
-        assert!(final_leftover < standalone_leftover / 2.0);
-        return;
-    }
     // The second setup starts from the stock the first one left, so it can
     // only end with less, and with less than it leaves of a fresh blank by at
     // least the layer that only the first setup faces off the part's top.
@@ -196,17 +166,6 @@ fn aligned_and_shifted_replay(
     eprintln!("{name}: remaining {first:.0} then {second:.0}, alone {standalone_remaining:.0} mm3");
     assert!(second < first);
     assert!(second < standalone_remaining - top_layer_mm3);
-}
-
-#[test]
-fn default_bracket_aligned_and_shifted_replay() {
-    aligned_and_shifted_replay(
-        "../../cam/samples/bracket.step",
-        "bracket",
-        &Job::default(),
-        true,
-        0.0,
-    );
 }
 
 /// The flip coupon is a 40 x 30 x 12 plate with a pocket on each side, so its
@@ -224,7 +183,7 @@ fn flip_coupon_aligned_and_shifted_replay() {
             || operation.kind == "facing" && operation.setup == "top";
     }
     // The default stock stands 1 mm above the 40 x 30 mm top face.
-    aligned_and_shifted_replay(FLIP, "flip", &job, false, 40.0 * 30.0 * 1.0);
+    aligned_and_shifted_replay(FLIP, "flip", &job, 40.0 * 30.0 * 1.0);
 }
 
 #[test]

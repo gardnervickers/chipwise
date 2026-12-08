@@ -123,9 +123,15 @@ fn assert_known_gaps(case: Case, observed: &[Disagreement<'_>]) {
     );
 }
 
+/// The settled snapshot and the post response that agreed with each other.
+pub(crate) struct Proof {
+    pub(crate) snapshot: Value,
+    pub(crate) post: Value,
+}
+
 /// Verify and post the job's settled plan at `current`, then compare the
-/// snapshot, the setup sheet and the posted programs. Returns the snapshot.
-pub(crate) async fn check_proof(case: Case, job: &Job, current: u64) -> Value {
+/// snapshot, the setup sheet and the posted programs.
+pub(crate) async fn check_proof(case: Case, job: &Job, current: u64) -> Proof {
     let started = Instant::now();
     let verification = job.verify(current).await;
     assert_eq!(rev(&verification), current);
@@ -167,7 +173,7 @@ pub(crate) async fn check_proof(case: Case, job: &Job, current: u64) -> Value {
         label,
         unfinished,
     );
-    snapshot
+    Proof { snapshot, post }
 }
 
 pub(crate) fn rows(value: &Value) -> impl Iterator<Item = &Value> {

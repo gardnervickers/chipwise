@@ -114,13 +114,14 @@ mod tests {
         }
     }
 
-    /// Plan `part`'s default job three times against one workspace: cold,
-    /// after a restart, and after one stored path is truncated. `check` sees
-    /// every plan.
-    fn paths_survive_restart_and_corruption_is_a_miss(
-        part: &chipwise_cam::Part,
-        check: impl Fn(&chipwise_cam::Planned),
-    ) {
+    /// The cube's default job planned three times against one workspace:
+    /// cold, after a restart, and after one stored path is truncated.
+    #[test]
+    fn cube_paths_survive_restart_and_corruption_is_a_miss() {
+        let part = analyse_step(include_bytes!(
+            "../../../../cam/fixtures/step-units/cube-mm.step"
+        ))
+        .unwrap();
         let workspace = tempfile::tempdir().unwrap();
         let saved_inputs = serde_json::to_vec(&Job::default()).unwrap();
         let store = || {
@@ -132,12 +133,11 @@ mod tests {
         let run = |store: Arc<CountWrites>| {
             let plan = Planner::with_operation_paths(store)
                 .plan_preview_with_registry(
-                    part,
+                    &part,
                     serde_json::from_slice(&saved_inputs).unwrap(),
                     crate::sessions::application_registry(),
                 )
                 .unwrap();
-            check(&plan);
             let paths: usize = plan
                 .programs
                 .iter()
@@ -174,94 +174,5 @@ mod tests {
         assert_eq!(misses, 1);
         assert!(restored == expected, "repaired plan bytes changed");
         assert_eq!(repaired.writes.load(Ordering::Relaxed), 1);
-    }
-
-    #[test]
-    fn cube_paths_survive_restart_and_corruption_is_a_miss() {
-        let part = analyse_step(include_bytes!(
-            "../../../../cam/fixtures/step-units/cube-mm.step"
-        ))
-        .unwrap();
-        paths_survive_restart_and_corruption_is_a_miss(&part, |_| {});
-    }
-
-    #[test]
-    fn manifold_paths_survive_restart_and_corruption_is_a_miss() {
-        // Both setups include the floor and wall finishes and their stock
-        // preparation, in addition to the facing, roughing and hole paths.
-        // The top setup has a floor rest for its narrow pocket at Z-7.
-        const EXPECTED_PATHS: usize = 29;
-        let part = analyse_step(include_bytes!("../../../../cam/samples/manifold.step")).unwrap();
-        paths_survive_restart_and_corruption_is_a_miss(&part, |plan| {
-            let paths: usize = plan
-                .programs
-                .iter()
-                .map(|setup| setup.toolpaths.len())
-                .sum();
-            assert_eq!(paths, EXPECTED_PATHS, "{:?}", plan.operation_outcomes);
-            let floor = plan
-                .operation_outcomes
-                .iter()
-                .find(|outcome| {
-                    outcome["setup"] == "bottom" && outcome["name"] == "Finish floor Z-9"
-                })
-                .expect("bottom floor finish");
-            assert_eq!(floor["status"], "planned", "{floor:?}");
-            assert!(floor["diagnostic"].is_null(), "{floor:?}");
-            assert!(plan.job.operations.iter().any(|operation| {
-                operation.setup == "top"
-                    && operation.kind == "flat_finish"
-                    && operation.name.starts_with("Finish top face")
-                    && operation.status.as_deref() == Some("planned")
-            }));
-            // Expected (setup, native kind) pairs of the manifold default job.
-            for (setup, kind) in [
-                ("top", "roughing"),
-                ("top", "outside_profile"),
-                ("bottom", "facing"),
-                ("bottom", "roughing"),
-                ("bottom", "flat_finish"),
-            ] {
-                assert!(plan.job.operations.iter().any(|operation| {
-                    operation.setup == setup
-                        && operation.kind == kind
-                        && operation.status.as_deref() == Some("planned")
-                }));
-            }
-            let bottom_roughing = plan
-                .programs
-                .iter()
-                .find(|program| program.setup == "bottom")
-                .unwrap()
-                .toolpaths
-                .iter()
-                .find(|path| path.op.0.starts_with("bottom-roughing-"))
-                .unwrap();
-            assert!(bottom_roughing.spans.iter().any(|span| {
-                let Span::ConstantAxis { axis, moves } = span else {
-                    return false;
-                };
-                *axis == -Unit3::Z
-                    && moves.iter().any(|movement| {
-                        let point = movement.curve.end();
-                        movement.kind == MoveKind::Cut
-                            && point.x.abs() < 25.0
-                            && point.y.abs() < 15.0
-                            && (7.5..=8.0).contains(&(point.z - part.bbox.min[2]))
-                    })
-            }));
-            let threaded: Vec<_> = plan
-                .programs
-                .iter()
-                .flat_map(|setup| &setup.authorized_removal)
-                .filter(|(id, _)| {
-                    plan.job.operations.iter().any(|op| {
-                        op.id == id.as_str() && chipwise_cam::spec::targets::is_thread(&op.kind)
-                    })
-                })
-                .collect();
-            assert_eq!(threaded.len(), 1);
-            assert_eq!(threaded[0].1.cylinders().count(), 4);
-        });
     }
 }

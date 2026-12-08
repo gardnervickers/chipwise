@@ -1,5 +1,5 @@
-//! Saved default sample jobs reopen with the plan the workbench showed and
-//! post from the CLI as the workbench would (#99), in the same order (#104).
+//! A saved default job reopens with the plan the workbench showed and posts
+//! from the CLI as the workbench would (#99), in the same order (#104).
 
 use super::*;
 
@@ -19,8 +19,12 @@ fn plan_statuses(snapshot: &Value) -> Vec<(String, String, String)> {
         .collect()
 }
 
-/// Save the default job, reopen the saved file and post it from the CLI reader.
-async fn reopen_and_post(filename: &str, step: &[u8], deadline: Duration) {
+/// Save the default job, reopen the saved file and post it from the CLI
+/// reader. What a switched-off finish and a floor rest need from the round
+/// trip is tested in the draft and in chipwise-cam's saved_job tests.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_saved_default_cube_reopens_and_posts_unchanged() {
+    let (filename, step, deadline) = ("cube.step", CUBE, Duration::from_secs(60));
     let app = crate::api::router(None).unwrap();
     let job = submit_step(&app, filename, step, None).await;
     let opened = wait_for_plan_with_deadline(&app, &job, deadline).await;
@@ -46,27 +50,4 @@ async fn reopen_and_post(filename: &str, step: &[u8], deadline: Duration) {
     let posted = crate::post_job_file_for_part(&part, filename, &bytes, None)
         .unwrap_or_else(|error| panic!("{filename}: {error}"));
     assert!(!posted.files.is_empty(), "{filename}");
-}
-
-/// The round trip itself. What a switched-off finish and a floor rest need
-/// from it is tested in the draft and in chipwise-cam's saved_job tests.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_saved_default_cube_reopens_and_posts_unchanged() {
-    reopen_and_post("cube.step", CUBE, Duration::from_secs(60)).await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn saved_default_samples_reopen_and_post_unchanged() {
-    for (filename, step) in [
-        (
-            "mold.step",
-            include_bytes!("../../../../../cam/samples/mold.step").as_slice(),
-        ),
-        (
-            "manifold.step",
-            include_bytes!("../../../../../cam/samples/manifold.step").as_slice(),
-        ),
-    ] {
-        reopen_and_post(filename, step, Duration::from_secs(1800)).await;
-    }
 }
