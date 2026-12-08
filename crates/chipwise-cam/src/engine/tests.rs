@@ -58,6 +58,33 @@ fn mold_chart_containment_outside_stock_is_refused() {
 }
 
 #[test]
+fn planning_fixtures_carry_the_setups_fixture_clearance() {
+    // The posted-program replay holds every tool to this margin from the
+    // setup's fixtures, so planning must keep it too (#154).
+    let part = analyse_step(SAMPLE).unwrap();
+    let mut job = Planner::default()
+        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+        .unwrap()
+        .job;
+    let margins = |job: Job| -> Vec<f64> {
+        let planned = Planner::default().plan_preview(&part, job).unwrap();
+        let setup = &planned.plan["setups"][0];
+        environment::collect_fixture_meshes(setup, |_| true)
+            .unwrap()
+            .iter()
+            .map(|fixture| fixture.as_mesh().clearance_mm)
+            .collect()
+    };
+    let touching = margins(job.clone());
+    assert!(!touching.is_empty(), "the default cube sits in a vise");
+    assert!(touching.iter().all(|&margin| margin == 0.0), "{touching:?}");
+    job.setups[0].fixture_clearance = Some(1.5);
+    let held_off = margins(job);
+    assert_eq!(held_off.len(), touching.len());
+    assert!(held_off.iter().all(|&margin| margin == 1.5), "{held_off:?}");
+}
+
+#[test]
 fn mold_partial_chart_containment_cuts_only_where_the_cutter_finds_surface() {
     use chipwise_toolpath::{MoveKind, Span};
 
