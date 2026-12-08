@@ -301,6 +301,61 @@ mod tests {
         );
     }
 
+    /// A blocked entry and a wear lead are told apart by what the linker
+    /// reported, and both keep where it happened in setup coordinates.
+    #[test]
+    fn entry_and_wear_lead_refusals_are_classified_with_their_setup_location() {
+        use chipwise_camcore::pipeline::{PlanError, Stage};
+        use chipwise_geom::Point3;
+        use chipwise_toolpath::OpId;
+
+        // The setup origin is at model [10, 20, 30], turned a quarter about X.
+        let setup = json!({"origin_model":[10.,20.,30.],"rotation":[[1,0,0],[0,0,1],[0,-1,0]]});
+        let failure = |kind, message: &str, proven| NextPlanError::Pipeline {
+            linear_lead_proven: proven,
+            source: Box::new(PlanError::new(
+                &OpId("op".into()),
+                Stage::Linking,
+                Some(Point3::new(11., 24., 32.)),
+                kind,
+                message,
+            )),
+            stage: "Plan".into(),
+            message: String::new(),
+        };
+        let at = json!({"frame":"setup","xyz":[1.,2.,-4.]});
+        let entry = failure(
+            PlanErrorKind::NoAdmissibleEntry,
+            "No entry clears the stock. Incoming stock stands 4.00 mm above the entry.",
+            false,
+        )
+        .diagnostic(&setup);
+        assert_eq!(entry["code"], "entry_blocked");
+        assert_eq!(entry["stage"], "Linking");
+        assert_eq!(
+            entry["detail"],
+            "Incoming stock stands 4.00 mm above the entry."
+        );
+        assert_eq!(entry["at"], at);
+        let bare = failure(PlanErrorKind::NoAdmissibleEntry, "No entry.", false).diagnostic(&setup);
+        assert_eq!(bare["code"], "entry_blocked");
+        assert_eq!(bare["detail"], "");
+
+        let lead = "Wear compensation needs a checked linear lead-in, at least as long as the maximum wear radius. Choose a line or an arc with a line.";
+        for kind in [
+            PlanErrorKind::NoAdmissibleEntry,
+            PlanErrorKind::CollisionUnresolved,
+        ] {
+            let wear = failure(kind, lead, false).diagnostic(&setup);
+            assert_eq!(wear["code"], "wear_lead");
+            assert_eq!(wear["detail"], lead);
+            assert_eq!(wear["at"], at);
+            assert!(wear.get("linearLeadProven").is_none());
+        }
+        let proven = failure(PlanErrorKind::NoAdmissibleEntry, lead, true).diagnostic(&setup);
+        assert_eq!(proven["linearLeadProven"], true);
+    }
+
     #[test]
     fn location_uses_the_physical_setup_origin_and_rotation() {
         let setup = json!({"origin_model":[10.,20.,30.],"rotation":[[1,0,0],[0,0,1],[0,-1,0]]});

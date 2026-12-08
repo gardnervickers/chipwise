@@ -699,6 +699,14 @@ fn plan_with_assemblies(
     for op in &mut job.operations {
         finish_selection::normalize_slopes(&mut op.overrides);
     }
+    // Overrides are the operator's pins. Planning writes resolved heights
+    // into them for the planners to read; the returned job carries only the
+    // pins it was given, so a host that saves it never pins a computed value.
+    let pins: HashMap<String, serde_json::Map<String, Value>> = job
+        .operations
+        .iter()
+        .map(|op| (op.id.clone(), op.overrides.clone()))
+        .collect();
     tool_axis::relink(part, &mut job);
     job.validate(&part.sha256)?;
     // A saved automatic flip keeps its origin and work offset when replanned.
@@ -2209,6 +2217,10 @@ fn plan_with_assemblies(
     let leftovers = verification::leftover_count(&notes);
     if leftovers > 0 {
         readiness["leftoverCount"] = json!(leftovers);
+    }
+    for op in &mut job.operations {
+        // A suggested operation has no pins yet (#118).
+        op.overrides = pins.get(&op.id).cloned().unwrap_or_default();
     }
     Ok(Planned {
         job,

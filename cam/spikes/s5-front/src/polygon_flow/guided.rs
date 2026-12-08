@@ -5,15 +5,6 @@ use super::*;
 /// Held stock thinner than twice this (mm) is boundary noise.
 const HELD_SKIN: f64 = 0.05;
 
-pub(super) struct GuidedPlanner;
-
-impl LevelPlanner for GuidedPlanner {
-    fn plan(&self, level: &Level, incoming: &ClearedColumns) -> Result<Planned, String> {
-        let (plan, links) = plan(level, incoming)?;
-        Ok(submit(plan, level, incoming, true)?.with_proposed_links(links))
-    }
-}
-
 fn polylines(paths: &Paths64) -> Vec<Vec<Point>> {
     paths
         .iter()
@@ -21,11 +12,9 @@ fn polylines(paths: &Paths64) -> Vec<Vec<Point>> {
         .collect()
 }
 
-fn plan(
-    level: &Level,
-    // The level's section already holds only the stock that still stands.
-    _incoming: &ClearedColumns,
-) -> Result<(Plan, Vec<Option<Vec<Point>>>), String> {
+/// Plans one level. Its section already holds only the stock that still
+/// stands.
+pub(super) fn plan(level: &Level) -> Result<LevelPlan, String> {
     let started = std::time::Instant::now();
     let radius = level.tool_radius;
     let step = level
@@ -67,9 +56,7 @@ fn plan(
         material: polylines(&union_subjects_64(&live, FillRule::NonZero)),
         cell: None,
         min_clearing_width: Some(min_clearing_width(radius)),
-        // The certificate tests links on a grid of pitch radius / 24 with
-        // the tool grown by a margin and half a cell diagonal, against stock
-        // it stamped with the tool shrunk likewise.
+        // Room the kernel keeps between a proposed link and the stock.
         link_clearance: Some(LINK_MARGIN + 2.5 * radius / 24.0),
     };
     let out = planned(input);
@@ -84,14 +71,7 @@ fn plan(
                 let path: Path64 = motion.points.iter().copied().map(scaled).collect();
                 cleared.extend(sweep(&path, radius));
                 links.push(pending.take());
-                passes.push(Pass {
-                    points: motion.points.clone(),
-                    wall: false,
-                    cleanup: false,
-                    approach_chords: 0,
-                    departure_chords: 0,
-                    pocket_shortcut: false,
-                });
+                passes.push(motion.points.clone());
             }
             chipwise_adaptive::Kind::Helix => {
                 let orbit: Path64 = motion.points.iter().copied().map(scaled).collect();
@@ -103,8 +83,8 @@ fn plan(
                     orbit: motion.points.clone(),
                 });
             }
-            // Offered to the certificate, which checks it and falls back to
-            // its own travel.
+            // Offered to the judge, which checks it; the driver falls back
+            // to its own travel.
             chipwise_adaptive::Kind::Link => pending = Some(motion.points[1..].to_vec()),
             chipwise_adaptive::Kind::Lift => pending = None,
         }
@@ -166,14 +146,21 @@ fn plan(
             started.elapsed().as_secs_f64() * 1_000.0,
         );
     }
-    Ok((
-        Plan {
-            passes,
-            entries,
-            gaps,
-        },
-        links,
-    ))
+    let gaps = gaps
+        .into_iter()
+        .map(|gap| LevelGap {
+            reason: gap.reason,
+            area_mm2: gap.area_mm2,
+            rings: gap.polylines,
+            depth: level.depth,
+        })
+        .collect();
+    Ok(LevelPlan {
+        passes,
+        entries,
+        proposed: links,
+        gaps,
+    })
 }
 
 /// Free width of the centre domain below which the kernel does not enter,

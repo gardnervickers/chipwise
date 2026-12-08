@@ -262,14 +262,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "chipwise-adaptive-classic"
-version = "0.1.0"
-dependencies = [
- "chipwise-trig",
- "clipper2-rust",
-]
-
-[[package]]
 name = "chipwise-cam"
 version = "0.1.0"
 dependencies = [
@@ -313,6 +305,8 @@ dependencies = [
  "chipwise-cam",
  "chipwise-camcheck",
  "chipwise-camcore",
+ "chipwise-contact",
+ "chipwise-cutter",
  "chipwise-finding",
  "chipwise-gcode",
  "chipwise-gcode-cli",
@@ -353,6 +347,7 @@ dependencies = [
  "chipwise-stockview",
  "chipwise-toolpath",
  "chipwise-tools",
+ "chipwise-verify",
  "rayon",
  "serde",
  "serde_json",
@@ -521,6 +516,7 @@ dependencies = [
  "chipwise-contact",
  "chipwise-cutter",
  "chipwise-feeds",
+ "chipwise-finding",
  "chipwise-geom",
  "chipwise-toolpath",
  "chipwise-tools",
@@ -611,6 +607,7 @@ dependencies = [
 name = "chipwise-post"
 version = "0.1.0"
 dependencies = [
+ "chipwise-finding",
  "chipwise-gcode",
  "chipwise-geom",
  "chipwise-kinematics",
@@ -639,7 +636,6 @@ name = "chipwise-s5-adapter"
 version = "0.1.0"
 dependencies = [
  "chipwise-adaptive",
- "chipwise-adaptive-classic",
  "chipwise-cam",
  "chipwise-camcore",
  "chipwise-cutter",
@@ -711,10 +707,14 @@ dependencies = [
 name = "chipwise-verify"
 version = "0.1.0"
 dependencies = [
+ "chipwise-contact",
+ "chipwise-cutter",
  "chipwise-finding",
  "chipwise-gcode",
+ "chipwise-geom",
  "chipwise-kinematics",
  "chipwise-sim",
+ "chipwise-trig",
  "serde_json",
 ]
 

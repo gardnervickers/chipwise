@@ -83,6 +83,9 @@ fn gather(snapshot: &Value, verification: Option<&Value>) -> Vec<Value> {
             "target": blocker["target"],
             "fix": blocker["fix"],
             "at": problem.map_or(Value::Null, |p| at(p)),
+            "code": problem.map(|p| &p["code"]),
+            "machinePart": problem.map(|p| &p["machinePart"]),
+            "reason": problem.map(|p| &p["reason"]),
             "acceptable": false,
         }));
     }
@@ -157,6 +160,9 @@ fn gather(snapshot: &Value, verification: Option<&Value>) -> Vec<Value> {
             "severity": severity(problem),
             "source": "verification",
             "kind": problem["kind"],
+            "code": problem["code"],
+            "machinePart": problem["machinePart"],
+            "reason": problem["reason"],
             "text": problem["text"],
             "target": {"problem": pid, "op": problem["op"], "setup": problem["setup"]},
             "at": at(problem),

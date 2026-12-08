@@ -189,6 +189,7 @@ fn pose_queries_agree_with_the_aabb_reference() {
             for stop_at_first_violation in [false, true] {
                 let opts = ClearanceOptions {
                     stop_at_first_violation,
+                    ..ClearanceOptions::default()
                 };
                 compare_clearance(
                     &clearance_with_options(&current, tool, pose, TOLERANCE, opts).unwrap(),

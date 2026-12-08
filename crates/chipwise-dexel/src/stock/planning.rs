@@ -400,6 +400,7 @@ fn sweep_continuation(
         classes: Classes::Unclassified,
         part_columns: Vec::new(),
         final_deviation: Samples::default(),
+        surface_gouges: Vec::new(),
         part: None,
         finish_tolerance: settings.finish_tolerance,
         removal: None,

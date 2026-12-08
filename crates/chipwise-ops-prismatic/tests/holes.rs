@@ -11,11 +11,13 @@ use chipwise_camcheck::{
 };
 use chipwise_camcore::pipeline::PlanErrorKind;
 use chipwise_geom::{Curve3, Point3, Rigid, Unit3, Vec3, glam::DQuat};
-use chipwise_ops_prismatic::holes::{HoleKind, HoleNote};
+use chipwise_ops_prismatic::holes::{HoleKind, HoleNote, RPlane};
 use chipwise_stockview::{CommitOptions, DexelSettings, DexelStock, StockView, ToolTable};
 use chipwise_toolpath::{CycleKind, Feed, HoleTarget, Span, Toolpath};
 
-use coupon::{BOTTOM, Cut, PITCH, POCKET, TOL, analytic, build, map_axis, map_point, plan};
+use coupon::{
+    BOTTOM, Cut, INITIAL, PITCH, POCKET, TOL, analytic, build, map_axis, map_point, plan,
+};
 
 const LINUXCNC: L4Options<'_> = L4Options {
     machine: "xyz-rigid-tap",
@@ -349,6 +351,63 @@ fn obstructed_r_plane_uses_initial_clearance() {
                 .pass
         );
     }
+}
+
+/// A chosen R plane is where each cycle starts feeding: one level for every
+/// hole, or a distance above each hole's own mouth. It is refused at the
+/// stock surface and above the initial plane.
+#[test]
+fn a_chosen_r_plane_is_each_cycles_r_level() {
+    let (case, specs) = build();
+    let blank = analytic(&case);
+    let pocket = specs.iter().find(|spec| spec.id == POCKET).unwrap();
+    let recessed = pocket.holes.holes[0].mouth.z;
+    assert_eq!(recessed, -0.5);
+    let r_levels = |r_plane, initial| {
+        let mut spec = Cut {
+            holes: pocket.holes.clone(),
+            ..*pocket
+        };
+        spec.holes.r_plane = Some(r_plane);
+        spec.holes.initial_clearance_mm = Some(initial);
+        plan(&case, &spec, &blank, Rigid::identity(), true).map(|(planned, _)| {
+            planned
+                .path
+                .unwrap()
+                .spans
+                .iter()
+                .flat_map(|span| match span {
+                    Span::Cycle { holes, .. } => holes.clone(),
+                    _ => Vec::new(),
+                })
+                .map(|hole| hole.top.z)
+                .collect::<Vec<_>>()
+        })
+    };
+    // The blank's surface over the recessed mouth is still at Z0.
+    for (r_plane, level) in [
+        (RPlane::Level(0.6), 0.6),
+        (RPlane::AboveMouth(0.9), recessed + 0.9),
+    ] {
+        let cycles = r_levels(r_plane, INITIAL).unwrap();
+        assert_eq!(cycles.len(), 1, "{r_plane:?}");
+        assert!(
+            (cycles[0] - level).abs() <= 1e-12,
+            "{r_plane:?}: {cycles:?}"
+        );
+    }
+    for at_stock in [RPlane::Level(0.0), RPlane::AboveMouth(0.5)] {
+        let refused = r_levels(at_stock, INITIAL).unwrap_err();
+        assert_eq!(
+            refused.message,
+            "The retract height is at or below the stock at this hole."
+        );
+    }
+    let low_initial = r_levels(RPlane::Level(0.6), 0.5).unwrap_err();
+    assert_eq!(
+        low_initial.message,
+        "The initial plane is below a hole R plane."
+    );
 }
 
 #[test]

@@ -72,7 +72,10 @@ fn tool() -> BTreeMap<u32, Tool> {
 
 fn pass(from: [f64; 3], to: [f64; 3], op: usize, rapid: bool) -> PoseMove {
     PoseMove {
-        from: Pose { axis: UP, tip: from },
+        from: Pose {
+            axis: UP,
+            tip: from,
+        },
         to: Pose { axis: UP, tip: to },
         rapid,
         tool: Some(1),
@@ -117,7 +120,10 @@ fn a_cut_into_the_part_is_a_located_gouge_error() {
     assert_eq!(findings.len(), 1, "{findings:#?}");
     let gouge = &findings[0];
     assert_eq!(gouge.code, code::GOUGE);
-    assert_eq!((gouge.class, gouge.severity), (Class::Gouge, Severity::Error));
+    assert_eq!(
+        (gouge.class, gouge.severity),
+        (Class::Gouge, Severity::Error)
+    );
     assert!(gouge.blocks_post() && gouge.dangerous());
     assert_eq!(gouge.setup.as_deref(), Some("top"));
     assert_eq!(gouge.op.as_deref(), Some("slot"));
@@ -288,4 +294,59 @@ fn an_operation_index_outside_the_table_leaves_the_operation_unnamed() {
     let findings = stock_findings(&stock, &context(&ops));
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].op, None);
+}
+
+/// From #146. A drill plunges and then rapids back up the hole it made, on
+/// a grid where rays run along the hole's wall. The two sweeps cover the
+/// same cylinder, so the retract meets no stock.
+#[test]
+fn a_rapid_back_up_a_drilled_hole_is_not_contact() {
+    use chipwise_kinematics::{IDENTITY, Xyz};
+    use chipwise_sim::{
+        motion::{JointMove, MoveKind},
+        stock::simulate,
+    };
+
+    let machine = Xyz::new(IDENTITY).unwrap();
+    let plate = StockShape::Box {
+        min: [0.0, 0.0, -10.0],
+        max: [40.0, 30.0, 0.0],
+    };
+    let drill = Tool {
+        kind: ToolKind::Drill,
+        diameter: 5.0,
+        flute_length: 32.0,
+        stickout: 32.0,
+        shank_diameter: 5.0,
+        ..tool().remove(&1).unwrap()
+    };
+    let mut moves = Vec::new();
+    let mut clock = 0.0;
+    for [x, y] in [[35.0, 17.0], [9.0, 9.0], [9.0, 25.0]] {
+        let at = |z: f64| [x, y, z, 0.0, 0.0, 0.0];
+        for (kind, from, to) in [
+            (MoveKind::Rapid, 2.0, 0.5),
+            (MoveKind::Linear, 0.5, -13.5022),
+            (MoveKind::Rapid, -13.5022, 2.0),
+        ] {
+            let mut movement = JointMove::new(kind, at(from), at(to), clock, clock + 1.0);
+            movement.tool = Some(0);
+            movement.op = Some(0);
+            movement.line = moves.len() + 1;
+            moves.push(movement);
+            clock += 1.0;
+        }
+    }
+    let settings = Settings {
+        spacing: Some(0.2),
+        finish_tolerance: TOLERANCE,
+    };
+    let stock = simulate(&machine, &moves, plate, &[drill], None, settings).unwrap();
+    assert!(
+        stock.collisions.is_empty(),
+        "{}",
+        serde_json::to_string_pretty(&stock.collisions).unwrap()
+    );
+    let ops = ops();
+    assert!(stock_findings(&stock, &context(&ops)).is_empty());
 }
