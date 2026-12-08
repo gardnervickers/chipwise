@@ -12,9 +12,13 @@ these paths. Camcheck separately replays the preparation and transfers its
 final stock into the posted finish replay. The cycle time and stock-removal
 gate measure the finish from that point.
 
-`GateRun::run` reports completed stages, the first failure, available path
-artifacts, arc counts, and gate verdicts, and repeats passing runs to compare
-posted bytes. `GateRun::verify` returns an error if the report has a failure.
+`GateRun::run` runs the chain once and reports completed stages, the first
+failure, available path artifacts, arc counts, and gate verdicts.
+`GateRun::run_twice` also repeats a passing run and requires the same posted
+bytes; one test for each strategy runs its slice that way. `GateRun::verify`
+and `GateRun::verify_twice` return an error if the report has a failure.
+`GateRun::run_dialects` plans and links once and posts and replays that path
+with each named dialect, because the plan does not depend on the dialect.
 The gates require a valid path, stock removal, no gouge deeper than the case
 tolerance, zero collisions or rapids through stock, and leftover on the named
 target faces within tolerance plus two stock grid spacings. Rotary fixtures may specify

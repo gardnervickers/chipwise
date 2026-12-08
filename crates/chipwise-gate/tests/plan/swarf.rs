@@ -120,18 +120,48 @@ fn replay(
     spacing_mm: f64,
     link_options: LinkOptions,
 ) -> GateRun {
-    GateRun::run(&Slice {
+    replay_dialects(
+        case,
+        op,
+        face,
+        machine,
+        &[dialect],
+        spacing_mm,
+        link_options,
+    )
+    .pop()
+    .unwrap()
+}
+
+/// One plan on a machine, posted and replayed for each dialect. The first
+/// dialect's run is repeated when it passes and must post the same bytes.
+fn replay_dialects(
+    case: &Case,
+    op: &OpInput<'_>,
+    face: &str,
+    machine: &str,
+    dialects: &[&str],
+    spacing_mm: f64,
+    link_options: LinkOptions,
+) -> Vec<GateRun> {
+    let slice = Slice {
         preparation: &[],
         case,
         operation: op,
         machine,
-        dialect,
+        dialect: dialects[0],
         setup: Setup::default(),
         assembly: None,
         target_faces: &[face.into()],
         spacing_mm,
         link_options,
-    })
+    };
+    let mut runs = GateRun::run_dialects(&slice, dialects);
+    if runs.len() > 1 {
+        let first = runs.remove(0).repeat(&slice);
+        runs.insert(0, first);
+    }
+    runs
 }
 
 fn deviation(report: &SwarfReport, refined: bool) -> [f64; 2] {
@@ -262,7 +292,7 @@ fn assert_full_replay(run: &GateRun, case: &Case, machine: &str, dialect: &str) 
         case.id,
         run.failure
     );
-    assert_eq!(run.stages.last(), Some(&Stage::Determinism));
+    assert!(run.stages.contains(&Stage::Verify));
     for name in ["validation", "l5/tip", "l5/axis", "stock_removed"] {
         assert!(
             run.gates.iter().any(|gate| gate.name == name && gate.pass),
@@ -290,16 +320,18 @@ fn check_developable(case: Case, link_options: LinkOptions) {
         case.id
     );
     for machine in MACHINES {
-        for dialect in DIALECTS {
-            let run = replay(
-                &case,
-                &job,
-                WALL_FACE,
-                machine,
-                dialect,
-                COUPON_PITCH_MM,
-                link_options.clone(),
-            );
+        let runs = replay_dialects(
+            &case,
+            &job,
+            WALL_FACE,
+            machine,
+            &DIALECTS,
+            COUPON_PITCH_MM,
+            link_options.clone(),
+        );
+        assert_eq!(runs.len(), DIALECTS.len());
+        assert_eq!(runs[0].stages.last(), Some(&Stage::Determinism));
+        for (dialect, run) in DIALECTS.into_iter().zip(runs) {
             assert_full_replay(&run, &case, machine, dialect);
             let metrics = run.metrics.as_ref().unwrap();
             let wall = &metrics.faces[WALL_FACE];

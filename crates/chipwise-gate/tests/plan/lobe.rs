@@ -117,7 +117,7 @@ fn lobe_rings_follow_projected_normals() {
     let case = part();
     let chart = CylinderChart::with_seam(Point3::ZERO, Unit3::X, RADIUS, Unit3::Y).unwrap();
     let op = operation(&case, "lobe-rings", &chart, &Rings, &ProjectedNormal);
-    let report = GateRun::verify(&Slice {
+    let report = GateRun::verify_twice(&Slice {
         preparation: &[],
         case: &case,
         operation: &op,

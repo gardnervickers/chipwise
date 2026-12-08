@@ -296,7 +296,7 @@ fn pocket_on(machine_name: &str) {
     );
     op.allowance = 0.0;
     op.depth = FLOOR - RADIUS;
-    let report = GateRun::verify(&slice(&case, &op, machine_name)).unwrap();
+    let report = GateRun::verify_twice(&slice(&case, &op, machine_name)).unwrap();
     let path = report.canonical.unwrap();
     let cuts: Vec<_> = cut_spans(&path)
         .filter_map(|span| match span {
@@ -346,7 +346,8 @@ fn wrapped_pocket_posts_for_a_controller_without_tcp() {
     );
     op.allowance = 0.0;
     op.depth = FLOOR - RADIUS;
-    let report = GateRun::verify(&slice_for(&case, &op, "xyza-table", "linuxcnc-pivot")).unwrap();
+    let report =
+        GateRun::verify_twice(&slice_for(&case, &op, "xyza-table", "linuxcnc-pivot")).unwrap();
     let text = report.posted_text.unwrap();
     // No TCP switching, inverse-time feed on turning blocks, unwrapped A words.
     assert!(!text.contains("G43.4") && !text.contains("M428"));
