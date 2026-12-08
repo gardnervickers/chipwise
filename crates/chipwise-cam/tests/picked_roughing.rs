@@ -276,6 +276,48 @@ fn closed_pocket_roughing_chooses_a_tool_that_fits() {
     assert_centres_inside(&ends, POCKET_X, POCKET_Y, diameter / 2., "chosen tool");
 }
 
+// Left to choose, the planner takes a tool that can helix into the 16 mm
+// bore, and clears it from inside.
+#[test]
+fn bore_roughing_chooses_a_tool_with_room_to_enter() {
+    let coupon = Coupon::open(BORES);
+    let planned = coupon.plan(vec![
+        suggested(&coupon.suggestion("top", "facing")),
+        picked("top", json!({"features":[BORE_FEATURE]}), None),
+    ]);
+    let result = outcome(&planned, PICKED);
+    assert_eq!(result["status"], "planned", "{result}");
+    let diameter = tool_diameter(&planned, PICKED);
+    let wall = allowance(&planned, PICKED, "radial_allowance_mm");
+    let largest = chipwise_cam::spec::adaptive::largest_tool_for_bore(16., wall);
+    assert!(diameter <= largest, "Ø{diameter} tool, largest Ø{largest}");
+    let reach = 8. - wall - diameter / 2. + 0.05;
+    for end in cut_ends(&planned, PICKED) {
+        let off = (end.x + 11.).hypot(end.y);
+        assert!(off <= reach, "cut {off:.3} from the bore axis");
+    }
+}
+
+// A named tool with no room to helix into the bore is refused up front,
+// with the largest tool that fits.
+#[test]
+fn bore_roughing_refuses_a_tool_with_no_room_to_enter() {
+    let coupon = Coupon::open(BORES);
+    let planned = coupon.plan(vec![picked(
+        "top",
+        json!({"features":[BORE_FEATURE]}),
+        Some("em12"),
+    )]);
+    let result = outcome(&planned, PICKED);
+    assert_eq!(result["status"], "refused", "{result}");
+    let reason = result["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("no room for a helix entry into the picked Ø16 mm bore")
+            && reason.contains("Select a tool of Ø"),
+        "{reason}"
+    );
+}
+
 // The flip coupon's 12 x 10 x 3 pocket opens downward at (8, 0): in the
 // bottom setup the tool comes up to its floor at part Z3.
 #[test]

@@ -265,6 +265,7 @@ dependencies = [
 name = "chipwise-cam"
 version = "0.1.0"
 dependencies = [
+ "chipwise-adaptive",
  "chipwise-camcheck",
  "chipwise-camcore",
  "chipwise-contact",
