@@ -267,14 +267,26 @@ where
     }
 }
 
-pub struct Simulation {
-    pub summary: Summary,
-    pub collisions: Vec<Collision>,
-    pub regions: Vec<Region>,
+/// A blank and the sweeps that cut it: three Cartesian ray grids in which
+/// every removed run names the sweep that first removed it. It knows no
+/// part. [Simulation] judges one against a part; the planning stock holds
+/// one and nothing else of a replay.
+pub struct SweptStock {
     grid: Grid,
     rays: [ReplayVec<Ray>; 3],
     sweeps: ReplayVec<RecordedSweep>,
     moves: ReplayVec<RecordedMove>,
+    remaining_mm3: f64,
+}
+
+/// A swept stock judged against a part: cells classed as stock, leftover or
+/// gouge, grouped into regions, with deviation samples. The stock's own
+/// queries are reached through [Deref].
+pub struct Simulation {
+    pub summary: Summary,
+    pub collisions: Vec<Collision>,
+    pub regions: Vec<Region>,
+    stock: SweptStock,
     classes: Classes,
     part_columns: Vec<Vec<f64>>,
     final_deviation: Samples,
@@ -283,6 +295,26 @@ pub struct Simulation {
     part: Option<PartMesh>,
     finish_tolerance: f64,
     removal: Option<RemovalAuthorization>,
+}
+
+impl Deref for Simulation {
+    type Target = SweptStock;
+
+    fn deref(&self) -> &SweptStock {
+        &self.stock
+    }
+}
+
+impl AsRef<SweptStock> for Simulation {
+    fn as_ref(&self) -> &SweptStock {
+        &self.stock
+    }
+}
+
+impl AsRef<SweptStock> for SweptStock {
+    fn as_ref(&self) -> &SweptStock {
+        self
+    }
 }
 
 #[derive(Clone)]
@@ -339,14 +371,19 @@ pub struct PoseMove {
 
 /// Final stock from a previous setup, remounted by a rigid axis permutation.
 pub struct StockTransfer<'a> {
-    previous: &'a Simulation,
+    previous: &'a SweptStock,
     /// For each new axis, the corresponding previous axis and its sign.
     axes: [(usize, f64); 3],
     shift: Point,
 }
 
 impl<'a> StockTransfer<'a> {
-    pub fn new(previous: &'a Simulation, new_to_previous: Transform) -> Option<Self> {
+    /// `previous` is a swept stock, or a simulation of one.
+    pub fn new(
+        previous: &'a (impl AsRef<SweptStock> + ?Sized),
+        new_to_previous: Transform,
+    ) -> Option<Self> {
+        let previous = previous.as_ref();
         if new_to_previous.iter().any(|value| !value.is_finite())
             || new_to_previous[12..] != [0.0, 0.0, 0.0, 1.0]
         {
@@ -1320,10 +1357,13 @@ fn simulate_input(
         },
         collisions,
         regions: Vec::new(),
-        grid,
-        rays: rays.map(ReplayVec::from),
-        sweeps: sweeps.into(),
-        moves: moves.into(),
+        stock: SweptStock {
+            grid,
+            rays: rays.map(ReplayVec::from),
+            sweeps: sweeps.into(),
+            moves: moves.into(),
+            remaining_mm3,
+        },
         classes: Classes::Unclassified,
         part_columns: Vec::new(),
         final_deviation: Samples::default(),
@@ -1919,19 +1959,7 @@ enum Material {
     Removed { source: u32, point: Point },
 }
 
-impl Simulation {
-    fn authorized_distance(&self, sweep: &RecordedSweep, point: Point) -> f64 {
-        if sweep.collision {
-            return f64::INFINITY;
-        }
-        self.removal
-            .as_ref()
-            .zip(self.moves[sweep.motion].op)
-            .map_or(f64::INFINITY, |(authorization, op)| {
-                authorization.at(op, point)
-            })
-    }
-
+impl SweptStock {
     fn material(&self, point: Point, indices: [usize; 3]) -> Material {
         let mut removed = [(0u32, 0usize); 3];
         let mut cut_count = 0;
@@ -1992,6 +2020,71 @@ impl Simulation {
         }
     }
 
+    /// Whether the two horizontal dexel slices through a native voxel
+    /// centre support its full X and Y widths. An occupied point without
+    /// this support is insufficient evidence for a full-width voxel.
+    pub fn supports_axial_voxel_footprint(&self, point: Point) -> bool {
+        let grid = self.grid;
+        if (0..3).any(|axis| {
+            !point[axis].is_finite()
+                || point[axis] < grid.min[axis]
+                || point[axis] >= grid.max[axis]
+        }) {
+            return false;
+        }
+        let indices = grid.coord_index(point);
+        (0..2).all(|axis| {
+            let (u, v) = axes(axis);
+            let ray = &self.rays[axis][indices[u] + grid.dims[u] * indices[v]];
+            let half_pitch = grid.pitch[axis] * 0.5;
+            ray.interval_at(point[axis]).is_some_and(|interval| {
+                interval.source == UNCUT
+                    && interval.range.low <= point[axis] - half_pitch + 1e-9
+                    && interval.range.high >= point[axis] + half_pitch - 1e-9
+            })
+        })
+    }
+
+    /// The coarsest cell pitch of the stock grid: material thinner than
+    /// this is below what the replay resolves.
+    pub fn resolution_mm(&self) -> f64 {
+        self.grid.pitch.into_iter().fold(0.0, f64::max)
+    }
+
+    /// Topmost remaining material on the nearest vertical dexel.
+    pub fn top_z(&self, [x, y]: [f64; 2]) -> Option<f64> {
+        if x < self.grid.min[0]
+            || x >= self.grid.max[0]
+            || y < self.grid.min[1]
+            || y >= self.grid.max[1]
+        {
+            return None;
+        }
+        let [a, b, _] = self.grid.coord_index([x, y, 0.0]);
+        self.rays[2][a + b * self.grid.dims[0]]
+            .material
+            .map(|range| range.high)
+    }
+
+    /// Stock volume left, from the surviving runs of all three ray grids.
+    pub fn remaining_mm3(&self) -> f64 {
+        self.remaining_mm3
+    }
+}
+
+impl Simulation {
+    fn authorized_distance(&self, sweep: &RecordedSweep, point: Point) -> f64 {
+        if sweep.collision {
+            return f64::INFINITY;
+        }
+        self.removal
+            .as_ref()
+            .zip(self.moves[sweep.motion].op)
+            .map_or(f64::INFINITY, |(authorization, op)| {
+                authorization.at(op, point)
+            })
+    }
+
     /// Test whether any excess-stock voxel overlaps a setup-frame region.
     pub fn has_leftover(&self, min: Point, max: Point) -> bool {
         if self.part.is_none() {
@@ -2036,41 +2129,10 @@ impl Simulation {
         part.vertical_exposure(point)
     }
 
-    /// Whether the two horizontal dexel slices through a native voxel
-    /// centre support its full X and Y widths. An occupied point without
-    /// this support is insufficient evidence for a full-width voxel.
-    pub fn supports_axial_voxel_footprint(&self, point: Point) -> bool {
-        let grid = self.grid;
-        if (0..3).any(|axis| {
-            !point[axis].is_finite()
-                || point[axis] < grid.min[axis]
-                || point[axis] >= grid.max[axis]
-        }) {
-            return false;
-        }
-        let indices = grid.coord_index(point);
-        (0..2).all(|axis| {
-            let (u, v) = axes(axis);
-            let ray = &self.rays[axis][indices[u] + grid.dims[u] * indices[v]];
-            let half_pitch = grid.pitch[axis] * 0.5;
-            ray.interval_at(point[axis]).is_some_and(|interval| {
-                interval.source == UNCUT
-                    && interval.range.low <= point[axis] - half_pitch + 1e-9
-                    && interval.range.high >= point[axis] + half_pitch - 1e-9
-            })
-        })
-    }
-
     /// Regroup final excess voxels selected by their part-frame positions and
     /// nearest part faces. Excluded cells cannot connect separate regions.
     /// For a predicate that may exceed the fine-grid run budget, use
     /// [`Self::leftover_review_where`] and handle its error.
-    /// The coarsest cell pitch of the stock grid: material thinner than
-    /// this is below what the replay resolves.
-    pub fn resolution_mm(&self) -> f64 {
-        self.grid.pitch.into_iter().fold(0.0, f64::max)
-    }
-
     pub fn leftover_where(&self, keep: impl Fn(Point, &SurfaceHit) -> bool + Sync) -> Vec<Region> {
         self.leftover_review_where(keep, |_, _| false, &NEVER_CANCELED)
             .expect("uncancelled leftover review")
@@ -2179,21 +2241,6 @@ impl Simulation {
         })?;
         profile_phase("leftover review grouping", started);
         Ok(witness.map(|(_, index)| self.grid.point(self.grid.xyz(index))))
-    }
-
-    /// Topmost remaining material on the nearest vertical dexel.
-    pub fn top_z(&self, [x, y]: [f64; 2]) -> Option<f64> {
-        if x < self.grid.min[0]
-            || x >= self.grid.max[0]
-            || y < self.grid.min[1]
-            || y >= self.grid.max[1]
-        {
-            return None;
-        }
-        let [a, b, _] = self.grid.coord_index([x, y, 0.0]);
-        self.rays[2][a + b * self.grid.dims[0]]
-            .material
-            .map(|range| range.high)
     }
 
     pub fn volume_spec(&self, resolution: usize, total: f64) -> VolumeSpec {

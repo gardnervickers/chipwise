@@ -6,7 +6,9 @@ use chipwise_geom::array::Point;
 use rayon::prelude::*;
 use serde::Serialize;
 
-use super::{LEFTOVER, Material, NEVER_CANCELED, RecordedSweep, Simulation, profile_phase};
+use super::{
+    LEFTOVER, Material, NEVER_CANCELED, RecordedSweep, Simulation, SweptStock, profile_phase,
+};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DeviationScope<'a> {
@@ -133,7 +135,7 @@ struct Query<'a> {
     witness: bool,
 }
 
-impl Simulation {
+impl SweptStock {
     /// First-removal volume attributed to each replay line. Multiple sweep
     /// subdivisions of a move share its line. Integrate the archived cutting
     /// interval lengths across each dexel grid and average the three volume
@@ -162,7 +164,9 @@ impl Simulation {
         }
         by_line
     }
+}
 
+impl Simulation {
     /// Compare the stock with the target mesh on the native voxel-centre
     /// grid. With an operation, leftover uses the state immediately after its
     /// last move; supply the operation's target faces for a local comparison.

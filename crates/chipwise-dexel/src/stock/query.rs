@@ -5,7 +5,7 @@ use std::{collections::VecDeque, sync::atomic::AtomicBool};
 use chipwise_geom::array::{Point, add, cross, dot, norm, normalize, rotate, scale, sub};
 use rayon::prelude::*;
 
-use super::{LEFTOVER, MAX_VOXELS, Simulation, UNCUT, axes, check_canceled};
+use super::{LEFTOVER, MAX_VOXELS, Simulation, SweptStock, UNCUT, axes, check_canceled};
 use crate::{part::SurfaceHit, sweep::Range};
 
 /// Coordinates of the three native dexel grids. Transverse coordinates are
@@ -123,7 +123,9 @@ impl Simulation {
         }
         Ok(false)
     }
+}
 
+impl SweptStock {
     pub fn sampling_grid(&self) -> SamplingGrid {
         let grid = self.grid;
         SamplingGrid {
