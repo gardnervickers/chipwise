@@ -227,9 +227,10 @@ mod tests {
     /// so a change to the first setup invalidates the second's findings.
     #[test]
     fn a_changed_first_setup_invalidates_the_second_setup_evidence() {
-        let bracket = include_bytes!("../../../cam/samples/bracket.step");
-        let part = analyse_step(bracket).unwrap();
-        let mut draft = Draft::new("bracket.step", "");
+        // A pocket on each side: two setups that plan in seconds.
+        let flip = include_bytes!("../../../cam/fixtures/coupons/flip.step");
+        let part = analyse_step(flip).unwrap();
+        let mut draft = Draft::new("flip.step", "");
         draft.add_setup("top", None).unwrap();
         draft.add_setup("bottom", None).unwrap();
         let mut planner = Planner::default();

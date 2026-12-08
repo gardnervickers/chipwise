@@ -2,13 +2,13 @@ use crate::common::*;
 
 const FLIP: &[u8] = include_bytes!("../../../../cam/fixtures/coupons/flip.step");
 
-/// The Bracket and Mold examples open with their second side set up (both
-/// through the same sample setup). Each side posts in its own work offset,
-/// and the second side's replay starts from the stock the first left (#45).
-/// Bracket stands for both: Mold takes minutes to plan.
+/// Two sides the operator sets up each post in their own work offset, and
+/// the second side's replay starts from the stock the first left (#45). The
+/// flip coupon, a pocket on each side, plans in seconds; the Bracket and
+/// Mold examples open with the same two setups (api::both_sides).
 #[tokio::test]
-async fn bracket_example_posts_and_replays_both_sides() {
-    assert_two_sides(&Job::sample("bracket").await, "Bracket").await;
+async fn two_sides_post_and_replay_in_their_own_offsets() {
+    assert_two_sides(&Job::upload_step("flip.step", FLIP).await, "Flip coupon").await;
 }
 
 async fn assert_two_sides(job: &Job, name: &str) {
