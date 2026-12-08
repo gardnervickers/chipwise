@@ -204,9 +204,11 @@ fn workholding_picker_projects_native_modes_and_preserves_setup_overrides() {
 fn legacy_workholding_stays_migrated_after_planning() {
     use chipwise_cam::Workholding;
 
-    let part =
-        chipwise_cam::analyse_step(include_bytes!("../../../../cam/samples/bracket.step")).unwrap();
-    let mut draft = Draft::new("bracket.step", &part.sha256);
+    let part = chipwise_cam::analyse_step(include_bytes!(
+        "../../../../cam/fixtures/step-units/cube-mm.step"
+    ))
+    .unwrap();
+    let mut draft = Draft::new("cube.step", &part.sha256);
     draft.settings["workholding"] = json!("plate");
     draft.engine.setups.push(Setup {
         fixture: Some(SetupFixture::Vise),
@@ -215,7 +217,7 @@ fn legacy_workholding_stays_migrated_after_planning() {
     draft.setup_fixtures.insert("top".into(), "vise".into());
 
     let prepared = draft.prepare(&part).unwrap();
-    let planned = crate::plan_for_part(&part, "bracket.step", prepared).unwrap();
+    let planned = crate::plan_for_part(&part, "cube.step", prepared).unwrap();
     draft.reconcile(&planned);
     let restored = read_draft(serde_json::to_value(draft).unwrap()).unwrap();
     let prepared = restored.prepare(&part).unwrap();
