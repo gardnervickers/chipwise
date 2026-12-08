@@ -2199,6 +2199,14 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
                 Some("auto") => None,
                 Some(point) if profile_start_xy(point).is_some() => None,
                 _ if array_numbers::<2>(value, "profile start").is_ok() => None,
+                // A point picked on a part edge: the edge and how far along it.
+                _ if (value["edge"].is_string() || value["edge"].is_u64())
+                    && value["at"]
+                        .as_f64()
+                        .is_some_and(|at| (0.0..=1.0).contains(&at)) =>
+                {
+                    None
+                }
                 _ => Some("Enter auto or an X,Y start point in setup coordinates.".into()),
             };
         }

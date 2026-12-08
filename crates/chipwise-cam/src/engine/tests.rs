@@ -103,6 +103,10 @@ fn mold_partial_chart_containment_cuts_only_where_the_cutter_finds_surface() {
     // The 6 mm cutter can touch the part edge even with its center just
     // outside the stock. Its edge cannot reach from the rest of the sweep.
     let min_supported_y = part.bbox.min[1] - origin.y - 3.0 - planned.job.finish_tolerance_mm;
+    let crate::Stock::Offsets { min: margin, .. } = &planned.job.stock else {
+        panic!("the default Mold blank is the part plus offsets");
+    };
+    let blank_front = part.bbox.min[1] - margin[1];
     let mut cuts = 0;
     for span in &path.spans {
         if let Span::ConstantAxis { moves, .. } = span {
@@ -113,7 +117,13 @@ fn mold_partial_chart_containment_cuts_only_where_the_cutter_finds_surface() {
                     cuts += 1;
                 }
                 if motion.kind == MoveKind::Plunge {
-                    assert!(motion.curve.end().y - origin.y >= min_supported_y);
+                    // A row is entered where it starts, or from the air in
+                    // front of the blank with the whole cutter clear of it.
+                    let y = motion.curve.end().y;
+                    assert!(
+                        y - origin.y >= min_supported_y || y + 3.0 < blank_front,
+                        "{motion:?}"
+                    );
                 }
             }
         }
