@@ -674,6 +674,24 @@
     },
     {
       "section": "More parameters / Strategy",
+      "key": "linkOrder",
+      "label": "Order",
+      "unit": "",
+      "type": "select",
+      "choices": [
+        {
+          "value": "nearest",
+          "label": "Nearest first"
+        },
+        {
+          "value": "pattern",
+          "label": "Pattern order"
+        }
+      ],
+      "value": "nearest"
+    },
+    {
+      "section": "More parameters / Strategy",
       "key": "ra",
       "label": "Surface finish Ra",
       "unit": "µm",
@@ -865,12 +883,21 @@
     },
     {
       "section": "Cutting parameters",
-      "key": "ra",
-      "label": "Surface finish Ra",
-      "unit": "µm",
-      "type": "number",
-      "value": "",
-      "placeholder": "Unset"
+      "key": "linkOrder",
+      "label": "Order",
+      "unit": "",
+      "type": "select",
+      "choices": [
+        {
+          "value": "nearest",
+          "label": "Nearest first"
+        },
+        {
+          "value": "pattern",
+          "label": "Pattern order"
+        }
+      ],
+      "value": "nearest"
     },
     {
       "section": "Feeds & speeds",
@@ -897,6 +924,15 @@
       "unit": "",
       "type": "text",
       "value": "waterline"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "ra",
+      "label": "Surface finish Ra",
+      "unit": "µm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
     },
     {
       "section": "More parameters / Strategy",
@@ -1303,6 +1339,24 @@
         }
       ],
       "value": "oneWay"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "linkOrder",
+      "label": "Order",
+      "unit": "",
+      "type": "select",
+      "choices": [
+        {
+          "value": "nearest",
+          "label": "Nearest first"
+        },
+        {
+          "value": "pattern",
+          "label": "Pattern order"
+        }
+      ],
+      "value": "nearest"
     },
     {
       "section": "More parameters / Strategy",
@@ -9009,6 +9063,24 @@
         }
       ],
       "value": "oneWay"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "linkOrder",
+      "label": "Order",
+      "unit": "",
+      "type": "select",
+      "choices": [
+        {
+          "value": "nearest",
+          "label": "Nearest first"
+        },
+        {
+          "value": "pattern",
+          "label": "Pattern order"
+        }
+      ],
+      "value": "nearest"
     },
     {
       "section": "More parameters / Strategy",

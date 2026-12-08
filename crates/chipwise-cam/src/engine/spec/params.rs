@@ -96,6 +96,7 @@ pub const STEPDOWN: Param<f64> = Param::new(&settings::STEPDOWN);
 pub const STEPOVER: Param<f64> = Param::new(&settings::STEPOVER);
 pub const PATTERN: Param<str> = Param::new(&settings::PATTERN);
 pub const LINKING: Param<str> = Param::new(&settings::LINKING);
+pub const LINK_ORDER: Param<str> = Param::new(&settings::LINK_ORDER);
 pub const CUT_DIRECTION: Param<str> = Param::new(&settings::CUT_DIRECTION);
 pub const PASS_ANGLE: Param<f64> = Param::new(&settings::PASS_ANGLE);
 pub const CROSSOVER_SLOPE: Param<f64> = Param::new(&settings::CROSSOVER_SLOPE);

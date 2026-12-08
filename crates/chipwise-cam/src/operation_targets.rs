@@ -904,7 +904,9 @@ fn selected_surface(template: &Value, faces: &[u64]) -> Result<Value, String> {
             (low.min(z), high.max(z))
         });
     if low > high {
-        return Err("selected faces face only downward in this setup, out of reach from above".into());
+        return Err(
+            "selected faces face only downward in this setup, out of reach from above".into(),
+        );
     }
     let error = template["surface_error_mm"].as_f64().unwrap_or(0.);
     let mut geometry = template.clone();

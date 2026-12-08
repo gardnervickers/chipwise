@@ -455,18 +455,16 @@ impl State {
         if cutting_lead || (lead.motion.is_none() && !pass.info.prepared_entry) {
             for (index, style) in checks.options.entry.iter().enumerate() {
                 // Orientation splits change the pose, so validate a fresh
-                // approach at the new axis. Keep outside extrapolation
-                // disabled at geometric splits such as a containment edge.
-                if matches!(style, EntryStyle::FromOutsideStock { .. })
+                // approach at the new axis. At geometric splits such as a
+                // containment edge, outside extrapolation must not cut: it
+                // may only cross air up to the cutter's reach of the cut.
+                let air_only = matches!(style, EntryStyle::FromOutsideStock { .. })
                     && pass.split_before.is_some_and(|reason| {
                         !matches!(
                             reason,
                             SplitReason::AxisCorner | SplitReason::PolicyDiscontinuity
                         )
-                    })
-                {
-                    continue;
-                }
+                    });
                 let margin = if checks.finish_stock.is_some()
                     && matches!(
                         style,
@@ -484,6 +482,9 @@ impl State {
                 for access in entry::candidates(checks, pass, index, cutting_lead.then_some(lead))?
                 {
                     stats::link_candidate();
+                    if air_only && !extension_in_air(checks, &access.moves)? {
+                        continue;
+                    }
                     if checks.station_air(access.start, margin)?
                         && checks.path(&access.moves, true, 0.0)?
                         && let Some(connection) =
@@ -1079,4 +1080,28 @@ fn lead_block(
         }
     }
     Ok(None)
+}
+
+/// Whether an outside extension, a single line ending at the cut, sweeps no
+/// stock until the cutter comes within its own radius and the stock margin
+/// of the cut's start.
+fn extension_in_air(checks: &Checks<'_, '_, '_>, moves: &[Motion]) -> Result<bool, PlanError> {
+    let [motion] = moves else {
+        return Ok(false);
+    };
+    let (from, to) = (motion.curve.start(), motion.curve.end());
+    let length = from.distance(to);
+    let reach = checks.env.assembly.cutter().profile().max_radius() + checks.options.stock_margin;
+    if length <= reach {
+        return Ok(false);
+    }
+    let Some(approach) = Motion::line(
+        from,
+        from + (to - from) * ((length - reach) / length),
+        motion.axis,
+        motion.kind,
+    ) else {
+        return Ok(false);
+    };
+    checks.stock_clear(approach, false, 0.0)
 }
