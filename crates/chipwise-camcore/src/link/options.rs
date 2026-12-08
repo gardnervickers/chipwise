@@ -334,6 +334,13 @@ pub struct LinkOptions {
     pub lift_profile: LiftProfile,
     /// Maximum direct fed link length in mm. Default is 2.
     pub direct_link_max_length: f64,
+    /// Widest band of stock in mm, measured in from the cutter's rim, that
+    /// a straight fed drop onto the start of a pass may shave on its way
+    /// down, as beside a wall that still carries its finishing allowance.
+    /// The cutter inside that band must be proved clear of stock down to
+    /// the skin over the start. Default is 0, which never drops this way.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub drop_beside_stock_rim: f64,
     /// Longest step in mm that may be cut straight from the end of one
     /// piece to the start of the next, as between rows that cut both ways.
     /// Its flutes may meet stock; a longer or blocked step is linked
@@ -439,6 +446,7 @@ impl Default for LinkOptions {
             spline_stay_down: false,
             lift_profile: LiftProfile::LiftLineDrop,
             direct_link_max_length: 2.0,
+            drop_beside_stock_rim: 0.0,
             cutting_step_max_length: 0.0,
             full_retract_between_pieces: false,
             disable_fixture_ramps: false,
@@ -468,6 +476,7 @@ impl LinkOptions {
             self.max_stay_down_distance,
             self.direct_link_max_length,
             self.cutting_step_max_length,
+            self.drop_beside_stock_rim,
             self.safe_distance,
             self.retract_distance,
             self.stock_margin,

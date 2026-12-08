@@ -461,6 +461,19 @@ impl State {
             }
         }
         if cutting_lead || (lead.motion.is_none() && !pass.info.prepared_entry) {
+            if !cutting_lead
+                && let Some(access) = entry::drop_beside_stock(checks, target)?
+            {
+                stats::link_candidate();
+                if checks.station_air(access.start, checks.options.stock_margin)?
+                    && checks.entering(at(&pass.samples[0]), || {
+                        checks.path(&access.moves, true, 0.0)
+                    })?
+                    && let Some(connection) = self.access(checks, surface, &access, tag, None)?
+                {
+                    return Ok(Some(connection));
+                }
+            }
             for (index, style) in checks.options.entry.iter().enumerate() {
                 // Orientation splits change the pose, so validate a fresh
                 // approach at the new axis. At geometric splits such as a
