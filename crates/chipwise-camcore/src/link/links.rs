@@ -427,7 +427,9 @@ impl State {
     ) -> Result<Option<Connection>, PlanError> {
         if !checks.options.full_retract_between_pieces
             && let Some(previous) = self.end
-            && let Some(link) = self.local(checks, previous, pass, lead, tag)?
+            && let Some(link) = checks.joining(&[previous.pose(), at(&pass.samples[0])], || {
+                self.local(checks, previous, pass, lead, tag)
+            })?
         {
             return Ok(Some(link));
         }
@@ -1131,7 +1133,26 @@ fn valid_lead(
 }
 
 /// The first check a lead candidate fails, or `None` for a lead that passes.
+/// A lead is held out of the part as an entry is: it may sit as deep as
+/// the cut pose it joins.
 fn lead_block(
+    checks: &Checks<'_, '_, '_>,
+    lead: Lead,
+    incoming: bool,
+    cutting: bool,
+) -> Result<Option<LeadBlock>, PlanError> {
+    let joined = if incoming {
+        lead.motions(true).last().map(Motion::end)
+    } else {
+        lead.motions(false).next().map(Motion::start)
+    };
+    match joined {
+        Some(cut) => checks.joining(&[cut], || lead_block_checked(checks, lead, incoming, cutting)),
+        None => lead_block_checked(checks, lead, incoming, cutting),
+    }
+}
+
+fn lead_block_checked(
     checks: &Checks<'_, '_, '_>,
     lead: Lead,
     incoming: bool,
