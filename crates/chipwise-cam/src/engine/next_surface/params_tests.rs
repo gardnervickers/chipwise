@@ -357,10 +357,18 @@ fn surface_waterline_offers_a_set_lead_before_its_own_entry() {
             &|_, links| {
                 for styles in [&links.lead_in, &links.lead_out] {
                     if leads {
-                        let [LeadStyle::Shape(lead), LeadStyle::None] = styles.as_slice() else {
+                        let [
+                            LeadStyle::Shape(lead),
+                            LeadStyle::Shape(raised),
+                            LeadStyle::None,
+                        ] = styles.as_slice()
+                        else {
                             panic!("{styles:?}");
                         };
-                        assert_eq!(lead.radius, 1.5);
+                        assert_eq!((lead.radius, lead.vertical_radius), (1.5, 0.0));
+                        // The same lead again, starting above the roughing steps.
+                        assert_eq!(raised.radius, 1.5);
+                        assert!(raised.vertical_radius >= 1.5);
                     } else {
                         assert_eq!(styles.as_slice(), [LeadStyle::None]);
                     }

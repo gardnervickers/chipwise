@@ -224,7 +224,7 @@ pub(crate) fn outcome_notes(outcomes: &[LeadOutcome]) -> Vec<String> {
             .map(|(count, what)| format!("{count} with {what}"))
             .collect();
             let why = match first.blocked {
-                LeadBlock::Start => "The start of the lead is not in clear air.",
+                LeadBlock::Start => "The outer end of the lead is not in clear air.",
                 LeadBlock::Path => "Stock, the part or the workholding is in the way of the lead.",
                 LeadBlock::Approach => "The tool has no clear way to or from the lead.",
             };
