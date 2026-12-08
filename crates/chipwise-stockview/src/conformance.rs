@@ -7,6 +7,12 @@
 //! snapshots and determinism. It also measures how often the model proves a
 //! region clear that is clear by construction. A model that proves nothing
 //! is sound and plans nothing, so the rate is reported, not judged.
+//!
+//! [check_snapshot] goes on to what an application relies on when it keeps
+//! the stock for a job, through [StockSnapshot]: a commit that reports its
+//! contacts, fingerprints that tell different material apart, measurements
+//! that enclose the material, and stable accounting. What a model leaves
+//! out (a fingerprint, extents) is not checked and not counted against it.
 
 use std::sync::Arc;
 
@@ -14,7 +20,7 @@ use chipwise_cutter::{Assembly, AssemblyGeometry, Cutter, CutterShape};
 use chipwise_geom::{Aabb3, Curve3, Point3, Unit3, Vec3};
 use chipwise_toolpath::{Feed, Move, MoveKind, OpId, Span, ToolId, Toolpath};
 
-use crate::{CommitOptions, Occupancy, Presence, Region, StockView, ToolTable};
+use crate::{CommitOptions, Occupancy, Presence, Region, StockSnapshot, StockView, ToolTable};
 
 const POINTS: usize = 6_000;
 const REGIONS: usize = 400;
@@ -226,6 +232,243 @@ pub fn check(stock: Arc<dyn StockView>, bounds: Aabb3) -> Report {
     }
     determinism(&cut, &points, &regions, "cut", &mut report);
     report
+}
+
+/// Run [check], then every check of an application's use of `stock`: a
+/// fresh snapshot of a box blank with these `bounds`, as for [check].
+pub fn check_snapshot(stock: Arc<dyn StockSnapshot>, bounds: Aabb3) -> Report {
+    let mut report = check(stock.clone(), bounds);
+    let error = stock.sampling_error();
+    if report.commit_error.is_some() || !error.is_finite() || error < 0.0 {
+        return report;
+    }
+    let mut random = Random(0x2545_f491_4f6c_dd1d);
+    let reach = bounds.expanded(2.0);
+    let points: Vec<Point3> = (0..POINTS).map(|_| random.point(reach)).collect();
+    let before = occupancy(stock.as_ref(), &points, &mut report);
+    measurements(
+        stock.as_ref(),
+        bounds,
+        &points,
+        &before,
+        "blank",
+        &mut report,
+    );
+    if let Some(centre) = stock.center_of_volume()
+        && (centre - bounds.center()).length() > error + 1e-6
+    {
+        report.fail(|| format!("blank: the centre of volume of a box is given as {centre:?}"));
+    }
+
+    let slot = Slot::new(bounds);
+    let tool = ToolId("conformance flat".into());
+    let mut tools = ToolTable::new();
+    tools.insert(tool.clone(), slot.tool(bounds));
+    let options = CommitOptions::default();
+    let path = slot.path(&tool);
+    let (cut, contacts) = match stock.commit_with_contacts(&path, &tools, options) {
+        Ok(cut) => cut,
+        Err(error) => {
+            report.fail(|| format!("commit_with_contacts failed where commit did not: {error}"));
+            return report;
+        }
+    };
+    if !contacts.is_empty() {
+        report.fail(|| format!("a cutter-only cut reported {contacts:?}"));
+    }
+    if !same(&occupancy(stock.as_ref(), &points, &mut report), &before) {
+        report.fail(|| "commit_with_contacts changed the occupancy of its predecessor".into());
+    }
+
+    // One cut, however it is asked for, is one stock.
+    let after = occupancy(cut.as_ref(), &points, &mut report);
+    if let Ok(plain) = stock.commit(&path, &tools, options)
+        && !same(&occupancy(plain.as_ref(), &points, &mut report), &after)
+    {
+        report.fail(|| "commit_with_contacts and commit left different stock".into());
+    }
+    match stock.commit_with_contacts(&path, &tools, options) {
+        Ok((again, _)) => {
+            if !same(&occupancy(again.as_ref(), &points, &mut report), &after) {
+                report.fail(|| "the same cut twice left different stock".into());
+            }
+            identity(
+                cut.as_ref(),
+                again.as_ref(),
+                "the same cut again",
+                &mut report,
+            );
+        }
+        Err(error) => report.fail(|| format!("the same cut failed the second time: {error}")),
+    }
+
+    // Different material never shares a fingerprint: plans are cached on it.
+    let changed = before
+        .iter()
+        .zip(&after)
+        .any(|(was, now)| was.inside != now.inside);
+    let kept = |a: Option<[u8; 32]>, b: Option<[u8; 32]>| a.is_some() && a == b;
+    if changed && kept(stock.material_fingerprint(), cut.material_fingerprint()) {
+        report.fail(|| "a cut that removed stock kept the material fingerprint".into());
+    }
+    if kept(stock.cutting_fingerprint(), cut.cutting_fingerprint()) {
+        report.fail(|| "a cut kept the cutting fingerprint".into());
+    }
+
+    // Views of one snapshot are the same stock.
+    let view = cut.fresh_view();
+    if !same(&occupancy(view.as_ref(), &points, &mut report), &after) {
+        report.fail(|| "a fresh view holds different stock".into());
+    }
+    identity(cut.as_ref(), view.as_ref(), "a fresh view", &mut report);
+    if let Some(shared) = view.with_caches_from(cut.as_ref()) {
+        if !same(&occupancy(shared.as_ref(), &points, &mut report), &after) {
+            report.fail(|| "a view with carried caches holds different stock".into());
+        }
+        identity(
+            cut.as_ref(),
+            shared.as_ref(),
+            "a view with carried caches",
+            &mut report,
+        );
+    }
+
+    measurements(cut.as_ref(), bounds, &points, &after, "cut", &mut report);
+    accounting(cut.as_ref(), &mut report);
+    crash(stock.as_ref(), bounds, &slot, &tool, &tools, &mut report);
+    report
+}
+
+/// Two handles on the same stock carry the same fingerprints.
+fn identity(a: &dyn StockSnapshot, b: &dyn StockSnapshot, what: &str, report: &mut Report) {
+    if a.material_fingerprint() != b.material_fingerprint() {
+        report.fail(|| format!("{what} has another material fingerprint"));
+    }
+    if a.cutting_fingerprint() != b.cutting_fingerprint() {
+        report.fail(|| format!("{what} has another cutting fingerprint"));
+    }
+}
+
+/// Extents enclose the stock within the sampling error and stay within the
+/// blank; the centre of volume is inside the blank.
+fn measurements(
+    stock: &dyn StockSnapshot,
+    blank: Aabb3,
+    points: &[Point3],
+    samples: &[Occupancy],
+    stage: &str,
+    report: &mut Report,
+) {
+    let slack = stock.sampling_error() + 1e-9;
+    let held = || {
+        points
+            .iter()
+            .zip(samples)
+            .filter(|(_, sample)| sample.inside)
+            .map(|(&point, _)| point)
+    };
+    if let Some(extents) = stock.extents(None) {
+        let grown = extents.expanded(slack);
+        if let Some(point) = held().find(|&point| !grown.contains_point(point)) {
+            report.fail(|| format!("{stage}: extents {extents:?} leave out stock at {point:?}"));
+        }
+        let limit = blank.expanded(slack);
+        if !(limit.contains_point(extents.min) && limit.contains_point(extents.max)) {
+            report.fail(|| format!("{stage}: extents {extents:?} reach outside the blank"));
+        }
+    }
+    // The upper half of the blank.
+    let clip = Aabb3 {
+        min: Point3::new(blank.min.x, blank.min.y, blank.center().z),
+        max: blank.max,
+    };
+    if let Some(extents) = stock.extents(Some(clip)) {
+        let grown = extents.expanded(slack);
+        let missed = held()
+            .filter(|&point| -box_distance(clip, point) > slack)
+            .find(|&point| !grown.contains_point(point));
+        if let Some(point) = missed {
+            report.fail(|| {
+                format!("{stage}: extents {extents:?} in {clip:?} leave out stock at {point:?}")
+            });
+        }
+    }
+    if let Some(centre) = stock.center_of_volume()
+        && !blank.expanded(1e-9).contains_point(centre)
+    {
+        report.fail(|| format!("{stage}: the centre of volume {centre:?} is outside the blank"));
+    }
+}
+
+/// A cache retains and releases a snapshot by visiting its allocations, so
+/// two visits must name the same ones.
+fn accounting(stock: &dyn StockSnapshot, report: &mut Report) {
+    if stock.estimated_bytes() == 0 {
+        report.fail(|| "estimated_bytes is 0".into());
+    }
+    let visit = || {
+        let mut seen = Vec::new();
+        stock.visit_allocations(&mut |address, bytes| {
+            seen.push((address, bytes));
+            true
+        });
+        seen.sort_unstable();
+        seen
+    };
+    let first = visit();
+    if first != visit() {
+        report.fail(|| "visit_allocations named other allocations when asked again".into());
+    }
+    if first.iter().any(|&(_, bytes)| bytes == 0) {
+        report.fail(|| "visit_allocations named an allocation of no bytes".into());
+    }
+}
+
+/// A rapid straight through the uncut blank. Refusing the toolpath outright
+/// is a safe answer. Accepting it without a contact is not.
+fn crash(
+    stock: &dyn StockSnapshot,
+    blank: Aabb3,
+    slot: &Slot,
+    tool: &ToolId,
+    tools: &ToolTable,
+    report: &mut Report,
+) {
+    let centre = blank.center();
+    let beyond = slot.radius + 2.0;
+    let from = Point3::new(blank.min.x - beyond, centre.y, centre.z);
+    let to = Point3::new(blank.max.x + beyond, centre.y, centre.z);
+    let path = Toolpath {
+        op: OpId("conformance crash".into()),
+        tool: tool.clone(),
+        spans: vec![Span::ConstantAxis {
+            axis: Unit3::Z,
+            moves: vec![Move {
+                curve: Curve3::line(from, to).expect("distinct crash points"),
+                kind: MoveKind::Rapid,
+                feed: Feed::Rapid,
+                tag: Default::default(),
+            }],
+        }],
+        tolerance: Default::default(),
+    };
+    let Ok((_, contacts)) = stock.commit_with_contacts(&path, tools, CommitOptions::default())
+    else {
+        return;
+    };
+    if contacts.is_empty() {
+        report.fail(|| "a rapid through the uncut blank reported no contact".into());
+    }
+    let travel = Aabb3::from_points([from, to]).expanded(1e-6);
+    for contact in &contacts {
+        let placed = (contact.span, contact.item) == (0, 0)
+            && contact.kind == MoveKind::Rapid
+            && (0.0..=1.0).contains(&contact.fraction)
+            && travel.contains_point(contact.tip);
+        if !placed {
+            report.fail(|| format!("a contact is not on the move that made it: {contact:?}"));
+        }
+    }
 }
 
 struct Candidate {
