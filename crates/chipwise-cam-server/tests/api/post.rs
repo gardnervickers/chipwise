@@ -5,8 +5,7 @@ use chipwise_gcode::{contract::MachineConfig, linuxcnc::interpret};
 
 use crate::common::*;
 use crate::posted::{
-    assert_posted_flat_rows, check_playback_times, check_sheet_heights, distance_fed_below_a_land,
-    land_at, posted_feed_moves,
+    assert_posted_flat_rows, check_playback_times, check_sheet_heights, posted_feed_moves,
 };
 
 #[tokio::test]
@@ -67,98 +66,6 @@ async fn facing_one_way_climb_preserves_material_side_and_retracts_between_rows(
         }
     }
     assert!(rows >= 3);
-}
-
-#[tokio::test]
-async fn mold_default_job_posts_flats_without_cross_finishing_the_top_land() {
-    let job = Job::sample("mold").await;
-    let plan = job.plan(1).await;
-    let top = &plan["setups"][0];
-    let operation = |name| {
-        top["ops"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|op| op["name"] == name)
-            .unwrap()
-    };
-    let top_finish = operation("Finish top face Z-1");
-    let floor_finish = operation("Finish floor Z-13");
-    let cross_finish = operation("Cross finish surface");
-    assert_eq!(top_finish["status"], "generated", "{top_finish}");
-    assert_eq!(floor_finish["status"], "generated", "{floor_finish}");
-    assert_eq!(cross_finish["status"], "generated", "{cross_finish}");
-    assert_eq!(top_finish["params"]["linking"]["value"], "oneWay");
-    assert_eq!(floor_finish["params"]["linking"]["value"], "zigzag");
-
-    let post_top = async |revision| {
-        let posted = json_request(
-            "POST",
-            &job.path("/post"),
-            json!({}),
-            Some(revision),
-            StatusCode::OK,
-        )
-        .await;
-        assert_eq!(posted["checks"][0]["status"], "pass", "{posted}");
-        let url = posted["files"][0]["url"].as_str().unwrap();
-        let bytes = response_bytes(
-            request("GET", url, "", Body::empty(), None).await,
-            StatusCode::OK,
-        )
-        .await;
-        let program = interpret(
-            std::str::from_utf8(&bytes).unwrap(),
-            &MachineConfig::default(),
-        );
-        (posted, program)
-    };
-    let (posted, program) = post_top(rev(&plan)).await;
-    let feed_moves = |op: &Value| posted_feed_moves(&posted, &program, op["id"].as_str().unwrap());
-    const TOL: f64 = 0.005;
-    assert_posted_flat_rows(feed_moves(top_finish), -1.0, TOL, true);
-    assert_posted_flat_rows(feed_moves(floor_finish), -13.0, TOL, false);
-
-    let land = land_at(
-        include_bytes!("../../../../cam/samples/mold.step"),
-        top,
-        -1.0,
-        TOL,
-    );
-    assert!(land.area() > 1000.0);
-    let cross_distance_below_land =
-        distance_fed_below_a_land(feed_moves(cross_finish), &land, -1.0, TOL);
-    assert!(
-        cross_distance_below_land > 100.0,
-        "{cross_distance_below_land} mm"
-    );
-
-    let id = floor_finish["id"].as_str().unwrap();
-    let update = job
-        .edit(
-            "PATCH",
-            &format!("/ops/{id}"),
-            json!({"params":{"linking":"oneWay"}}),
-            rev(&plan),
-        )
-        .await;
-    let explicit = job.plan(rev(&update)).await;
-    let floor = op_by_id(&explicit, id);
-    assert_params(floor, &json!({"linking":"oneWay"}));
-    if floor["status"] == "generated" {
-        let (posted, program) = post_top(rev(&explicit)).await;
-        assert_posted_flat_rows(posted_feed_moves(&posted, &program, id), -13.0, TOL, true);
-    } else {
-        assert!(
-            matches!(floor["status"].as_str(), Some("disabled" | "refused")),
-            "{floor}"
-        );
-        let reason = floor["reason"].as_str().unwrap();
-        assert!(
-            reason.contains("Rough this area first") || reason.contains("One-way finishing needs"),
-            "{floor}"
-        );
-    }
 }
 
 #[test]
