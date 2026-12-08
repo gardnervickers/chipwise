@@ -15,7 +15,7 @@ drilled-plate.step - 40 x 30 x 10 plate with one 5 mm through hole in the middle
 bores.step      - 44 x 30 x 12 plate: a 16 x 6 flat-bottomed bore and a 6 mm
                   through hole with a 14 x 4 counterbore.
 blind-hole.step - 40 x 30 x 12 plate with one 5 x 8 flat-bottomed blind hole,
-                  which the default library's 4 mm end mill can bore.
+                  which the default job bores with the 3 mm end mill.
 
 Add a coupon at the end of COUPONS when a test needs a feature these and the
 cube in ../step-units lack, and commit the STEP file it writes. The STEP
