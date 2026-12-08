@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use chipwise_cam::{Planned, Planner, engine::NextRegistry};
-use chipwise_stockview::StockView;
+use chipwise_stockview::{StockBuilder, StockView};
 use chipwise_toolpath::Toolpath;
 
 pub use chipwise_cam::CancellationToken;
@@ -11,9 +11,13 @@ pub use chipwise_cam::CancellationToken;
 use crate::{Document, Error, Rev};
 
 /// What an [Engine] is built with.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Default)]
 #[non_exhaustive]
-pub struct EngineOptions {}
+pub struct EngineOptions {
+    /// The stock model plans run on: it makes each job's first snapshot
+    /// from its blank. The built-in model when `None`.
+    pub stock: Option<Arc<dyn StockBuilder>>,
+}
 
 /// The planners and the caches shared between calls. One engine serves any
 /// number of documents, from any thread.
@@ -46,12 +50,21 @@ pub struct PlanControl {
     /// Keep the stock the last toolpath leaves, for [Plan::final_stock].
     /// It is one more stock snapshot held for as long as the plan is.
     pub keep_final_stock: bool,
+    /// Keep the stock each operation is planned on, for
+    /// [Plan::stock_before]. It changes no toolpath. The built-in stock
+    /// shares what a cut left unchanged, so this costs about what each
+    /// operation removed; heavy roughing approaches one stock per operation.
+    pub record_stock: bool,
 }
 
 impl Engine {
-    pub fn new(_options: EngineOptions) -> Self {
+    pub fn new(options: EngineOptions) -> Self {
+        let mut planner = Planner::default();
+        if let Some(stock) = options.stock {
+            planner = planner.with_stock_builder(stock);
+        }
         Self {
-            planner: Mutex::new(Planner::default()),
+            planner: Mutex::new(planner),
         }
     }
 
@@ -70,6 +83,7 @@ impl Engine {
                 })
             }) as Box<dyn Fn(chipwise_cam::PlanProgress<'_>) + Send>
         }));
+        planner.set_stock_record(control.record_stock);
         let (part, job) = (document.part().inner(), document.job().clone());
         let planned = if control.keep_final_stock {
             planner.plan_with_final_stock_with_registry(part, job, registry())
@@ -77,6 +91,7 @@ impl Engine {
             planner.plan_with_stock_checks(part, job, registry())
         };
         planner.set_progress(None);
+        planner.set_stock_record(false);
         planned
             .map(|planned| Plan {
                 rev: document.rev(),
@@ -124,13 +139,20 @@ impl Plan {
         Some(program.entry_stock.clone()?)
     }
 
-    /// The stock as an operation meets it, in the part frame. The plan
-    /// records it for operations cut at a rotary index; `None` for others.
+    /// The stock an operation was planned on, in the part frame. Every
+    /// planned operation has one when the plan was asked to record them
+    /// with [PlanControl::record_stock]; the blank until something is cut.
+    /// Without that, only operations cut at a rotary index have one.
     pub fn stock_before(&self, operation: &str) -> Option<Arc<dyn StockView>> {
-        self.planned
-            .programs
+        let programs = &self.planned.programs;
+        programs
             .iter()
-            .find_map(|program| program.incoming_stock.get(operation))
+            .find_map(|program| program.stock_before.get(operation))
+            .or_else(|| {
+                programs
+                    .iter()
+                    .find_map(|program| program.incoming_stock.get(operation))
+            })
             .map(|snapshot| snapshot.clone() as Arc<dyn StockView>)
     }
 
