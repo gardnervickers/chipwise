@@ -2,7 +2,7 @@ use std::sync::{Arc, OnceLock};
 
 use chipwise_contact::ContactBackend;
 use chipwise_geom::{Aabb2, Aabb3, Point2, Point3, Rigid, Unit3};
-use chipwise_stockview::{Grid2, LocalStockClearance, StockScenes, StockView};
+use chipwise_stockview::{Grid2, LocalStockClearance, Region, StockScenes, StockView};
 
 /// Measure the stock column through a reported location along the tool axis.
 pub(super) fn stock_height(stock: &dyn StockView, point: Point3, axis: Unit3) -> Option<f64> {
@@ -52,11 +52,12 @@ impl<'a> LocalStock<'a> {
     }
 
     pub(super) fn excludes(&self, bounds: Aabb3) -> bool {
-        self.view.excludes_box(bounds)
+        self.view.probe(&Region::Box(bounds), 0.0).is_clear()
     }
 
     pub(super) fn excludes_axial_cylinder(&self, start: Point3, end: Point3, radius: f64) -> bool {
-        self.view.excludes_axial_cylinder(start, end, radius)
+        let cylinder = Region::Cylinder { start, end, radius };
+        self.view.probe(&cylinder, 0.0).is_clear()
     }
 
     pub(super) fn fallback(&self) -> Result<Option<&StockScenes<'a>>, &str> {
