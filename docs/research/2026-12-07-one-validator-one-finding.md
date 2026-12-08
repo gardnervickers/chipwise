@@ -42,7 +42,7 @@ release a program the claim does not cover.
 | --- | --- | --- | --- |
 | C1 | **Identity.** Release only the bytes that were replayed, in the environment they were replayed in. | Program identity is compared at export. The evidence key is computed but not compared; revision and plan identity stand in for it, which is sound while one process owns the job. | #66 |
 | C2 | **Honest absence.** "Clean" may only be reported where the sampling could have seen a violation of the tolerance. Otherwise the verdict is inconclusive, and inconclusive does not release. | Depth along a ray is exact after the #66 gouge fix. Lateral resolution is the ray spacing, about 1.2 mm on a 300 mm part, and nothing reports a gouge narrower than that as unresolved. | #138 |
-| C3 | **Complete environment.** Every declared body the motion could touch is in the replay. | The product replay checks stock and part only. Fixtures and machine bodies are checked by the planner and by lowering, which are the pipeline under test. | #116 |
+| C3 | **Complete environment.** Every declared body the motion could touch is in the replay. | At the audit the product replay checked stock and part only; fixtures and machine bodies were checked by the planner and by lowering, which are the pipeline under test. Closed by step 3 below. | #116 |
 | C4 | **True incoming stock.** A setup is replayed against the stock that actually arrives. | Stock is carried only across axis-permutation remounts. Otherwise the setup is replayed from the full blank and a note is listed. | #124 |
 | C5 | **Independence.** Apart from the program text, V's inputs do not come from the pipeline being validated. | Work offsets, the tool table and tool-change positions come from the post. Planner-supplied removal volumes suppress gouges silently. Move meaning is read from NC comments. | #124 |
 | C6 | **Typed decision.** The release decision is a function of typed fields of the findings. | The server classifies by `kind` strings and, for planner and lowering errors, by matching English sentences. Two different "may be accepted" predicates exist. | #126, #134 |
@@ -126,13 +126,36 @@ and so the sim kernel can be split by M2 without moving the validator.
 
 Each step lands on its own.
 
-1. **Typed replay findings** (this change). `chipwise-finding`,
+1. **Typed replay findings** (done first). `chipwise-finding`,
    `chipwise-verify`, and the server and CLI both building their problem
    lists from the same findings. Removes the duplicated mapping; the two
    hosts now agree on code, class, severity and wording.
 2. **Inconclusive verdict** (#138, C2), on top of the reworked gouge fix.
-3. **Fixtures and machine bodies in the product replay** (#116, C3).
-4. **Typed lowering and post failures, per operation** (#133, A1).
+3. **Fixtures and machine bodies in the product replay** (#116, C3). Done
+   after step 4: `chipwise_verify::clearance` sweeps every tool assembly
+   along the decoded program against the setup's fixtures and checks the
+   machine's bodies against the part, the fixtures and the original blank.
+   The server runs it on every posted setup, and the gate's harness
+   (`chipwise-camcheck`) now calls the same functions for its fixture sweep
+   and machine trace. Choices made here, none forced: fixtures are checked
+   at zero required clearance plus the controller's blend bound, because
+   the claim is "does not collide", not "keeps the planner's margin"; the
+   blank stands in for in-process stock as a machine obstacle, which is
+   conservative for a box and slightly inside a round bar's facets; one
+   machine finding is reported per operation. An uncertified sweep is an
+   inconclusive error, so it blocks posting (C2). The check is skipped for a
+   setup that could not be posted, since its nominal motion is not what
+   would run.
+4. **Typed lowering and post failures, per operation** (#133, A1). Done
+   after step 1: `LoweringError` and the post's `Error` convert to findings
+   in their own crates, `chipwise_cam::chain` returns a typed `ChainError`,
+   and the server lowers a refused setup for viewing: a machine-body
+   collision keeps its nominal motion, and a toolpath that cannot be lowered
+   at all is left out so the rest still simulates. Known limit: toolpaths
+   after a left-out one are replayed against stock it would have removed, so
+   they can show contact that the complete program would not have. Those
+   rows are true of the motion shown and sit beside the error that explains
+   them; posting is blocked either way.
 5. **One release policy function** (#134, C6), once the policy is chosen.
 6. **Independent controller state; stock through any remount** (#124, C4,
    C5). The remount part waits for M2's kernel split.

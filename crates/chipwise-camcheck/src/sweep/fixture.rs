@@ -2,15 +2,12 @@
 
 use chipwise_contact::{
     ContactError, ToolPose,
-    clearance::{
-        ClearanceScene, LinearMove, ObstacleKind, PoseCurve, SweepOptions, SweepStatus,
-        swept_clearance_batch,
-    },
+    clearance::{ClearanceScene, ObstacleKind, SweepOptions},
 };
 use chipwise_cutter::{Assembly, BoundingCylinder, ComponentKind, SegmentRole};
-use chipwise_geom::{Aabb3, Point3, Vec3};
-use chipwise_sim::stock::PoseMove;
+use chipwise_geom::{Aabb3, Point3};
 use chipwise_toolpath::Pose;
+use chipwise_verify::clearance::{Chord, sweep_scene};
 use serde::{Deserialize, Serialize};
 
 use super::{CHORD_FRACTION, Motion};
@@ -132,13 +129,9 @@ fn scene_collisions(
     Ok(found)
 }
 
-#[derive(Default)]
-struct ClearanceBatch<'a> {
-    moves: Vec<&'a PoseMove>,
-    curves: Vec<LinearMove>,
-    chord_bound_mm: f64,
-}
-
+/// Sweep one tool's moves through the shared replay check
+/// ([chipwise_verify::clearance::sweep_scene]), which the product runs on its
+/// own posted programs, and record each contact against its move.
 pub(super) fn collect_collisions(
     scene: &ClearanceScene<'_>,
     assembly: &Assembly,
@@ -148,110 +141,43 @@ pub(super) fn collect_collisions(
     separation: Option<(&[Aabb3], &[BoundingCylinder])>,
     found: &mut Vec<FixtureCollision>,
 ) -> Result<(), Error> {
-    let mut batches = [ClearanceBatch::default(), ClearanceBatch::default()];
-    for (movement, source) in motion.moves.iter().zip(&motion.origins) {
-        if movement.tool != Some(tool) {
-            continue;
-        }
-        let tool_pose = |p: Pose| ToolPose {
-            tip: p.tip,
-            axis: p.axis,
+    let tool_pose = |p: Pose| ToolPose {
+        tip: p.tip,
+        axis: p.axis,
+    };
+    let chords: Vec<_> = motion
+        .moves
+        .iter()
+        .zip(&motion.origins)
+        .filter(|(movement, _)| movement.tool == Some(tool))
+        .map(|(movement, source)| Chord {
+            from: tool_pose(source.from),
+            to: tool_pose(source.to),
+            bound_mm: source.chord_bound_mm,
+            t0: movement.t0,
+            t1: movement.t1,
+            line: movement.line,
+            op: movement.op,
+            source: None,
+        })
+        .collect();
+    let contacts =
+        sweep_scene(scene, assembly, &chords, options, separation).map_err(oracle_error)?;
+    found.extend(contacts.into_iter().map(|contact| {
+        let chord = &chords[contact.chord];
+        let (fixture, component) = match &contact.witness {
+            Some((obstacle, component)) => (obstacle.clone(), component_name(*component).into()),
+            None => ("fixture scene".into(), "unresolved".into()),
         };
-        let curve = LinearMove::new(tool_pose(source.from), tool_pose(source.to), assembly)
-            .map_err(oracle_error)?;
-        if separation.is_some_and(|(bounds, bands)| {
-            swept_bounds_clear(
-                &curve,
-                bounds,
-                bands,
-                options.tolerance + options.required_margin + source.chord_bound_mm,
-            )
-        }) {
-            continue;
+        FixtureCollision {
+            line: chord.line,
+            time_s: contact.time(chord),
+            point_mm: contact.point,
+            fixture,
+            component,
         }
-        let batch = &mut batches[usize::from(source.chord_bound_mm > 0.0)];
-        batch.chord_bound_mm = batch.chord_bound_mm.max(source.chord_bound_mm);
-        batch.curves.push(curve);
-        batch.moves.push(movement);
-    }
-    for batch in batches.into_iter().filter(|batch| !batch.moves.is_empty()) {
-        // A fixed tool axis makes the chord error a translation bound for
-        // every point on the assembly. Reserve it in the clearance margin.
-        let options = SweepOptions {
-            required_margin: options.required_margin + batch.chord_bound_mm,
-            ..options
-        };
-        let results = swept_clearance_batch(scene, assembly, &batch.curves, options);
-        for ((movement, curve), report) in batch.moves.into_iter().zip(batch.curves).zip(results) {
-            let unresolved = |s| {
-                (
-                    s,
-                    curve.pose(s).tip,
-                    "fixture scene".into(),
-                    "unresolved".into(),
-                )
-            };
-            let (s, point_mm, fixture, component) = match report.map_err(oracle_error)?.status {
-                SweepStatus::Clear => continue,
-                SweepStatus::Violation { s, report } => match report.worst {
-                    Some(witness) => (
-                        s,
-                        witness.witness_part_point,
-                        witness.obstacle_name,
-                        component_name(witness.tool_component).into(),
-                    ),
-                    None => unresolved(s),
-                },
-                SweepStatus::Unknown { s_range: [a, b] } => unresolved(a.midpoint(b)),
-            };
-            found.push(FixtureCollision {
-                line: movement.line,
-                time_s: movement.t0 + s * (movement.t1 - movement.t0),
-                point_mm,
-                fixture,
-                component,
-            });
-        }
-    }
+    }));
     Ok(())
-}
-
-fn swept_bounds_clear(
-    curve: &LinearMove,
-    obstacles: &[Aabb3],
-    bands: &[BoundingCylinder],
-    margin: f64,
-) -> bool {
-    let start = curve.pose(0.0);
-    let end = curve.pose(1.0);
-    let tips = Aabb3::from_points([start.tip, end.tip]);
-    let axis = curve.pose(0.5).axis.get().normalize();
-    let half_angle = start.axis.angle_to(&end.axis) * 0.5;
-    let radial = Vec3::new(
-        axis.y.hypot(axis.z),
-        axis.x.hypot(axis.z),
-        axis.x.hypot(axis.y),
-    );
-    bands.iter().all(|band| {
-        let low = axis * band.z_low;
-        let high = axis * band.z_high;
-        let radial = radial * band.r_max;
-        let radius = band.z_low.abs().max(band.z_high.abs()).hypot(band.r_max);
-        // Tip translation is enclosed componentwise. From the midpoint,
-        // angular travel displaces every band point by at most radius * angle.
-        let roundoff = 128.0
-            * f64::EPSILON
-            * (tips.min.abs().max(tips.max.abs()).max_element() + radius + 1.0);
-        let bounds = Aabb3 {
-            min: tips.min + low.min(high) - radial,
-            max: tips.max + low.max(high) + radial,
-        }
-        .expanded(margin + radius * half_angle + roundoff);
-        !bounds.is_empty()
-            && obstacles
-                .iter()
-                .all(|obstacle| !bounds.intersects(obstacle))
-    })
 }
 
 fn oracle_error(error: ContactError) -> Error {

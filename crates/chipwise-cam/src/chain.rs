@@ -17,14 +17,15 @@ use chipwise_contact::{
     clearance::{LinearMove, SweepOptions, SweepStatus, swept_clearance_batch, swept_gouge_batch},
 };
 use chipwise_cutter::Assembly;
+use chipwise_finding::{Class, Finding, Severity, code};
 use chipwise_geom::{
     Aabb3, Point2, Point3, TriMesh, Unit3, Vec3,
     glam::DMat4,
     tolerance::{ToleranceBudget, ToleranceStage},
 };
 use chipwise_kinematics::{
-    Joints, LowerOptions, Lowered, LoweredItem, MachineGeometry, MachineModel, PoseClearance,
-    Setup,
+    Joints, LowerOptions, Lowered, LoweredItem, LoweringError, MachineGeometry, MachineModel,
+    PoseClearance, Setup,
     lower::{LowerControl, lower_with_control},
 };
 use chipwise_post::{WorkOffset, tcp};
@@ -59,6 +60,21 @@ pub(crate) fn clearance_scene_with_backend<'scene>(
             fixture.clearance_mm,
         )?;
     }
+    Ok(scene)
+}
+
+/// What the machine's own bodies must stay clear of in a setup: the part,
+/// the fixtures and the original blank, all at zero clearance.
+pub fn machine_scene<'scene>(
+    part: &'scene TriMesh,
+    fixtures: &[FixtureMesh<'scene>],
+    stock: &'scene dyn StockView,
+) -> Result<ClearanceScene<'scene>, String> {
+    let mut scene = clearance_scene(part, fixtures, 0.0).map_err(|error| error.to_string())?;
+    let blank = stock.distance_source().map_err(|error| error.to_string())?;
+    scene
+        .add_source("original blank", ObstacleKind::Stock, blank, 0.0, 0.0)
+        .map_err(|error| error.to_string())?;
     Ok(scene)
 }
 
@@ -285,6 +301,84 @@ fn plan_error(operation: &OpInput<'_>, failure: chipwise_gate::Failure) -> NextP
     }
 }
 
+/// Why a setup's toolpaths could not be lowered or posted.
+#[derive(Debug)]
+pub enum ChainError {
+    /// Lowering refused the motion.
+    Lowering(LoweringError),
+    /// The post refused the motion, or its readback differed.
+    Post(tcp::Error),
+    /// The inputs to lowering or posting could not be prepared.
+    Input(String),
+}
+
+impl ChainError {
+    /// This failure as an error finding, located when the layer that failed
+    /// knows the operation and the place. The setup is the caller's to fill in.
+    pub fn finding(&self) -> Finding {
+        match self {
+            Self::Lowering(error) => error.finding(),
+            Self::Post(error) => error.finding(),
+            Self::Input(reason) => Finding {
+                detail: Some(reason.clone()),
+                ..Finding::new(code::NOT_POSTED, Class::Unsupported, Severity::Error)
+            },
+        }
+    }
+}
+
+impl ChainError {
+    /// One plain line that says why, without the layer's provenance dump.
+    pub fn line(&self) -> String {
+        match self {
+            Self::Input(reason) => reason.clone(),
+            located => located.finding().text(),
+        }
+    }
+}
+
+impl std::fmt::Display for ChainError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Lowering(error) => error.fmt(formatter),
+            Self::Post(error) => error.fmt(formatter),
+            Self::Input(reason) => formatter.write_str(reason),
+        }
+    }
+}
+
+impl std::error::Error for ChainError {}
+
+impl From<LoweringError> for ChainError {
+    fn from(error: LoweringError) -> Self {
+        Self::Lowering(error)
+    }
+}
+
+impl From<tcp::Error> for ChainError {
+    fn from(error: tcp::Error) -> Self {
+        Self::Post(error)
+    }
+}
+
+impl From<String> for ChainError {
+    fn from(reason: String) -> Self {
+        Self::Input(reason)
+    }
+}
+
+impl From<&str> for ChainError {
+    fn from(reason: &str) -> Self {
+        Self::Input(reason.into())
+    }
+}
+
+impl From<ChainError> for String {
+    fn from(error: ChainError) -> Self {
+        error.to_string()
+    }
+}
+
 pub struct LowerTool<'a> {
     pub assembly: &'a Assembly,
     pub axis_lever_mm: Option<f64>,
@@ -309,6 +403,12 @@ pub struct LowerOutput {
 }
 
 impl LowerOutput {
+    /// The mounting the motion was lowered for, seated on the machine's
+    /// table when the setup fits it.
+    pub fn setup(&self) -> &Setup {
+        &self.setup
+    }
+
     /// Request the XYZ readback gate for a stock-aware operation.
     pub fn require_xyz_rapid_clearance(&mut self, operation: &str, requested: Option<f64>) {
         if let Some(setup_clearance) = self.options.xyz_entry_clearance_z {
@@ -321,7 +421,7 @@ impl LowerOutput {
 }
 
 /// Carry state across operations. Each reposition must clear all used tools.
-pub fn lower(input: LowerInput<'_>, control: &LowerControl<'_>) -> Result<LowerOutput, String> {
+pub fn lower(input: LowerInput<'_>, control: &LowerControl<'_>) -> Result<LowerOutput, ChainError> {
     lower_program(input, control, None, false)
 }
 
@@ -332,7 +432,7 @@ pub fn lower_indexed(
     control: &LowerControl<'_>,
     indexes: &BTreeMap<String, Joints>,
     stock: &BTreeMap<String, DexelStock>,
-) -> Result<LowerOutput, String> {
+) -> Result<LowerOutput, ChainError> {
     lower_program(input, control, Some((indexes, stock)), false)
 }
 
@@ -342,7 +442,7 @@ pub fn lower_collision_preview(
     control: &LowerControl<'_>,
     indexes: &BTreeMap<String, Joints>,
     stock: &BTreeMap<String, DexelStock>,
-) -> Result<LowerOutput, String> {
+) -> Result<LowerOutput, ChainError> {
     let indexed = (!indexes.is_empty()).then_some((indexes, stock));
     lower_program(input, control, indexed, true)
 }
@@ -352,7 +452,7 @@ fn lower_program(
     control: &LowerControl<'_>,
     indexed: Option<(&BTreeMap<String, Joints>, &BTreeMap<String, DexelStock>)>,
     collision_preview: bool,
-) -> Result<LowerOutput, String> {
+) -> Result<LowerOutput, ChainError> {
     let mut clearances = Vec::new();
     let mut by_op = BTreeMap::new();
     let mut levers = BTreeMap::new();
@@ -429,10 +529,9 @@ fn lower_program(
     // A retained path can also hit a machine body or block a transfer during
     // lowering. In that case replay its nominal motion with physical kinematics.
     let lowered = match lowered {
-        Err(
-            chipwise_kinematics::lower::LoweringError::MachineCollision { .. }
-            | chipwise_kinematics::lower::LoweringError::RepositionBlocked { .. },
-        ) if collision_preview => {
+        Err(LoweringError::MachineCollision { .. } | LoweringError::RepositionBlocked { .. })
+            if collision_preview =>
+        {
             options.xyz_entry_clearance_z = None;
             lower_with_control(
                 input.paths,
@@ -444,8 +543,7 @@ fn lower_program(
             )
         }
         result => result,
-    }
-    .map_err(|e| e.to_string())?;
+    }?;
     Ok(LowerOutput {
         lowered,
         machine: input.machine.clone(),
@@ -487,7 +585,7 @@ pub struct PostInput<'a> {
 }
 
 /// Emit and independently read back TCP G-code using the lowering configuration.
-pub fn post(lowering: &LowerOutput, input: PostInput<'_>) -> Result<tcp::Posted, String> {
+pub fn post(lowering: &LowerOutput, input: PostInput<'_>) -> Result<tcp::Posted, ChainError> {
     if lowering.collision_preview {
         return Err("Resolve the toolpath collision before posting.".into());
     }
@@ -505,7 +603,7 @@ pub fn post(lowering: &LowerOutput, input: PostInput<'_>) -> Result<tcp::Posted,
     // program. Post the same motion with that controller's pivot post.
     let pivot = tcp::pivot_for(input.dialect, &lowering.machine);
     let dialect = pivot.as_deref().unwrap_or(input.dialect);
-    tcp::post(&request, dialect, input.options).map_err(|e| e.to_string())
+    Ok(tcp::post(&request, dialect, input.options)?)
 }
 
 /// Bound per-operation blending against the setup's clearance scene.
