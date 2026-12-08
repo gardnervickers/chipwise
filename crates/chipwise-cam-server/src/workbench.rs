@@ -717,18 +717,20 @@ fn automatic_rows(fields: &mut Vec<Value>) {
     });
 }
 
-/// Linking has three controls: stay down within, entry and ramp angle, each
-/// shown only where the toolpath has it. The rest of its leads and links
-/// are automatic, so they are left out rather than tucked away.
+/// Linking has four controls: stay down within, entry, ramp angle and
+/// order, each shown only where the toolpath has it. The rest of its leads
+/// and links are automatic, so they are left out rather than tucked away.
 fn linking_rows(fields: &mut Vec<Value>) {
-    use chipwise_cam::spec::settings::{ENTRY, LINKING, PATTERN, RAMP_ANGLE, STAY_DOWN};
+    use chipwise_cam::spec::settings::{
+        ENTRY, LINK_ORDER, LINKING, PATTERN, RAMP_ANGLE, STAY_DOWN,
+    };
     let linking = [SettingFamily::Leads.as_str(), SettingFamily::Links.as_str()];
     // Rows run one way or zig-zag; where a pattern holds zig-zag, that is
     // the one control for it.
     let rows = !fields.iter().any(|field| field["key"] == PATTERN.client);
     fields.retain(|field| {
         !linking.contains(&field["family"].as_str().unwrap_or_default())
-            || [&STAY_DOWN, &ENTRY, &RAMP_ANGLE]
+            || [&STAY_DOWN, &ENTRY, &RAMP_ANGLE, &LINK_ORDER]
                 .iter()
                 .any(|setting| field["key"] == setting.client)
             || rows && field["key"] == LINKING.client
@@ -1065,8 +1067,8 @@ mod tests {
     /// shown; the other
     /// leads and links are automatic.
     #[test]
-    fn linking_shows_only_stay_down_entry_and_ramp_angle() {
-        use chipwise_cam::spec::settings::{ENTRY, RAMP_ANGLE, STAY_DOWN};
+    fn linking_shows_only_stay_down_entry_ramp_angle_and_order() {
+        use chipwise_cam::spec::settings::{ENTRY, LINK_ORDER, RAMP_ANGLE, STAY_DOWN};
         let manifest = manifest();
         let mut seen = 0;
         for kind in manifest["toolpathKinds"].as_array().unwrap() {
@@ -1075,8 +1077,13 @@ mod tests {
                     continue;
                 }
                 assert!(
-                    [STAY_DOWN.client, ENTRY.client, RAMP_ANGLE.client]
-                        .contains(&field["key"].as_str().unwrap()),
+                    [
+                        STAY_DOWN.client,
+                        ENTRY.client,
+                        RAMP_ANGLE.client,
+                        LINK_ORDER.client
+                    ]
+                    .contains(&field["key"].as_str().unwrap()),
                     "{} {}",
                     kind["id"],
                     field["key"]

@@ -206,8 +206,13 @@ pub(crate) fn derive_region(
             .materialize(env.part)
             .map_err(|detail| geometry("the target faces", detail.into()))?;
         // A cutter beside an upright face reaches it from a radius away.
-        let reach = within_reach(chart, mesh_triangles(&mesh), radius + env.tolerance.total(), depth)
-            .map_err(|detail| geometry("the target face silhouette", detail))?;
+        let reach = within_reach(
+            chart,
+            mesh_triangles(&mesh),
+            radius + env.tolerance.total(),
+            depth,
+        )
+        .map_err(|detail| geometry("the target face silhouette", detail))?;
         let shadow = construction
             .shadow(reach, 0.0)
             .map_err(|detail| geometry("the target face silhouette", detail))?;

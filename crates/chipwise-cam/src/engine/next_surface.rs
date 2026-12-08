@@ -27,10 +27,10 @@ use serde_json::{Value, json};
 use crate::finish_selection::{AvoidSpec, BoundarySource, BoundarySpec, height_range};
 
 use super::spec::params::{
-    AVOID, BOUNDARY, CONTAINMENT, CUT_DIRECTION, FEED, FINISH_OPERATION_KIND, FLOOR_Z, HEIGHT,
-    CROSSOVER_SLOPE, LINKING, MAX_CUSP_HEIGHT, PASS_ANGLE, SLOPE_OVERLAP, PATTERN, PLUNGE, Param, RAMP, RAMP_ANGLE, SCALLOP_SEEDS,
-    SCALLOP_SPIRAL, SLOPE_MAX, SLOPE_MIN, SPINDLE_RPM, SPLINE_STAY_DOWN, STEPDOWN, STEPOVER,
-    STOCK_TO_LEAVE, ramp_angle_deg,
+    AVOID, BOUNDARY, CONTAINMENT, CROSSOVER_SLOPE, CUT_DIRECTION, FEED, FINISH_OPERATION_KIND,
+    FLOOR_Z, HEIGHT, LINK_ORDER, LINKING, MAX_CUSP_HEIGHT, PASS_ANGLE, PATTERN, PLUNGE, Param,
+    RAMP, RAMP_ANGLE, SCALLOP_SEEDS, SCALLOP_SPIRAL, SLOPE_MAX, SLOPE_MIN, SLOPE_OVERLAP,
+    SPINDLE_RPM, SPLINE_STAY_DOWN, STEPDOWN, STEPOVER, STOCK_TO_LEAVE, ramp_angle_deg,
 };
 use super::{
     NextPlanError, NextPlanInput, NextPlanner, OperationExecution, PlanChain, PlannedOperation,
@@ -54,6 +54,16 @@ fn set_entry_ramp_angle(entry: &mut [EntryStyle], angle: f64) {
             | EntryStyle::RampFollowingPass { ramp_angle } => *ramp_angle = angle,
             _ => {}
         }
+    }
+}
+
+/// The piece order the operation asks for. Nearest first stays on the
+/// feature it is cutting while uncut pieces remain close by, rather than
+/// crossing the part for the next row or level in turn.
+fn link_order(operation: &crate::Operation, pattern: OrderingMode) -> OrderingMode {
+    match LINK_ORDER.decode(operation.overrides.get(LINK_ORDER.key())) {
+        Some("pattern") => pattern,
+        _ => OrderingMode::ShortestLink,
     }
 }
 
@@ -290,6 +300,7 @@ impl NextPlanner for FinishingPlanner {
                     0.0
                 });
             let mut options = LinkOptions {
+                ordering: link_order(operation, OrderingMode::AsGiven),
                 stock_linking: StockLinking::Incoming,
                 full_retract_between_pieces: direction != CuttingDirection::Zigzag,
                 ..LinkOptions::default()
@@ -313,36 +324,35 @@ impl NextPlanner for FinishingPlanner {
                 selection,
             )
         };
-        let waterline = |selection: &Selection,
-                         stepdown: f64|
-         -> Result<PlannedOperation, NextPlanError> {
-            let mesh = input.part_mesh().map_err(error)?;
-            let part = Bvh::new(mesh).with_simd_candidates(
-                input.contact_backend == chipwise_contact::ContactBackend::Simd,
-            );
-            let pattern = Waterline {
-                part: &part,
-                allowance,
-                stepdown,
-                detect_flats: true,
-                flat_angle_tolerance: 0.1_f64.to_radians(),
-                stepover: positive(&STEPOVER)?,
-                max_scallop: None,
+        let waterline =
+            |selection: &Selection, stepdown: f64| -> Result<PlannedOperation, NextPlanError> {
+                let mesh = input.part_mesh().map_err(error)?;
+                let part = Bvh::new(mesh).with_simd_candidates(
+                    input.contact_backend == chipwise_contact::ContactBackend::Simd,
+                );
+                let pattern = Waterline {
+                    part: &part,
+                    allowance,
+                    stepdown,
+                    detect_flats: true,
+                    flat_angle_tolerance: 0.1_f64.to_radians(),
+                    stepover: positive(&STEPOVER)?,
+                    max_scallop: None,
+                };
+                submit(
+                    &pattern.fixed(axis.0, feed),
+                    &pattern
+                        .fixed(axis.0, feed)
+                        .prefix(WATERLINE_ENTRY_PROBE_PASSES),
+                    WATERLINE_ENTRY_PROBE_PASSES,
+                    LinkOptions {
+                        ordering: link_order(operation, OrderingMode::ByRegion),
+                        stock_linking: StockLinking::Incoming,
+                        ..LinkOptions::default()
+                    },
+                    selection,
+                )
             };
-            submit(
-                &pattern.fixed(axis.0, feed),
-                &pattern
-                    .fixed(axis.0, feed)
-                    .prefix(WATERLINE_ENTRY_PROBE_PASSES),
-                WATERLINE_ENTRY_PROBE_PASSES,
-                LinkOptions {
-                    ordering: OrderingMode::ByRegion,
-                    stock_linking: StockLinking::Incoming,
-                    ..LinkOptions::default()
-                },
-                selection,
-            )
-        };
 
         let mut planned = if kind == FinishKind::Scallop {
             let mesh = input.part_mesh().map_err(error)?;

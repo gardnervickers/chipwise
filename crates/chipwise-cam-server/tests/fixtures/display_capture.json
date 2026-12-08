@@ -1,5 +1,5 @@
 {
-  "caseCount": 464,
+  "caseCount": 466,
   "cases": [
     {"case":"sample/bracket/top-facing-94b94e787248beee","displayKindId":"facing","displayKind":"facing","operationName":"Face stock","resolvedKindName":"Face stock","operationDisplayName":"Face stock","calculatedParams":{"summary":{"structureSha256":"9974dff8c17a04f33a3d70ff87af5a7542fabe0c761620f85f0565cdf6e86ef8","floats":10,"sum":6913.993541569879,"absSum":6915.59354156988,"min":-0.8,"max":5092.958178940651,"first":[5092.958178940651,1527.8874536821957,254.64790894703256,12.5]}},"clientParams":{"summary":{"structureSha256":"9974dff8c17a04f33a3d70ff87af5a7542fabe0c761620f85f0565cdf6e86ef8","floats":10,"sum":6913.993541569879,"absSum":6915.59354156988,"min":-0.8,"max":5092.958178940651,"first":[5092.958178940651,1527.8874536821957,254.64790894703256,0.8]}},"viewKind":"facing","viewParams":{"summary":{"structureSha256":"7965f21069d86739467f3be6c6fa3ed6cdc0973b0ad0d0e8d9ce21d577ab3a06","floats":7,"sum":38.5,"absSum":40.099999999999994,"min":-0.8,"max":25.0,"first":[12.5,0.8,25.0,0.8]}},"readouts":{"value":{"chipLoad":0.1,"surfaceSpeed":400.0,"powerPct":12.3,"chipLoadUnit":"mm/tooth"}},"planFaces":null},
     {"case":"sample/bracket/top-roughing-94b94e787248beee","displayKindId":"adaptive","displayKind":"adaptive","operationName":"Roughing","resolvedKindName":"Adaptive Wavefront","operationDisplayName":"Rough stock","calculatedParams":{"summary":{"structureSha256":"0b5ac2e28cf811ad47ee2abbbb729ca16eb26201ae64a88c838009d7a91a88e2","floats":11,"sum":17198.89390250859,"absSum":17238.89390250859,"min":-20.0,"max":10722.115578608778,"first":[10722.115578608778,4999.995202677086,714.1415624331206,1.799996356485262]}},"clientParams":{"summary":{"structureSha256":"720d7d84fd9266603148c3a98fdc3b7a3e44a95cfb516500aab0b352a873be6e","floats":10,"sum":16484.75234007547,"absSum":16524.75234007547,"min":-20.0,"max":10722.115578608778,"first":[10722.115578608778,4999.995202677086,714.1415624331206,4.199999999999999]}},"viewKind":"adaptive","viewParams":{"summary":{"structureSha256":"ca96747f8bf09f7b9cef8adcdb44e0cc086913b5e5b2ff6591a516330050735b","floats":7,"sum":48.5,"absSum":88.5,"min":-20.0,"max":47.0,"first":[1.8,4.2,47.0,-20.0]}},"readouts":{"value":{"chipLoad":0.111,"surfaceSpeed":404.21,"fixtureNote":"depth limited by vise, finish in setup 2","powerPct":31.0,"chipLoadUnit":"mm/tooth"}},"planFaces":null},
@@ -287,6 +287,8 @@
     {"case":"unit/leave","unit":"mm"},
     {"case":"unit/leaveFloors","unit":"mm"},
     {"case":"unit/leaveWalls","unit":"mm"},
+    {"case":"unit/linkOrder","unit":""},
+    {"case":"unit/link_order","unit":""},
     {"case":"unit/linking","unit":""},
     {"case":"unit/maxFanning","unit":"°/mm"},
     {"case":"unit/maxSegment","unit":"mm"},

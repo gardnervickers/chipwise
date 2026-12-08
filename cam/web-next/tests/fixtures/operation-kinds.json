@@ -1363,6 +1363,7 @@
       "stepover",
       "passAngle",
       "linking",
+      "linkOrder",
       "rampAngle",
       "ra",
       "floorZ",
@@ -1578,6 +1579,28 @@
             }
           ],
           "default": "oneWay",
+          "tier": "standard",
+          "editable": true,
+          "family": "links"
+        },
+        {
+          "key": "linkOrder",
+          "native": "link_order",
+          "label": "Order",
+          "unit": "",
+          "type": "choice",
+          "valueKind": "Choice",
+          "choices": [
+            {
+              "value": "nearest",
+              "label": "Nearest first"
+            },
+            {
+              "value": "pattern",
+              "label": "Pattern order"
+            }
+          ],
+          "default": "nearest",
           "tier": "standard",
           "editable": true,
           "family": "links"
@@ -2135,6 +2158,7 @@
       "toolId",
       "plunge",
       "stepdown",
+      "linkOrder",
       "rampAngle",
       "ra",
       "floorZ",
@@ -2331,6 +2355,28 @@
           "tier": "standard",
           "editable": true,
           "family": "cut"
+        },
+        {
+          "key": "linkOrder",
+          "native": "link_order",
+          "label": "Order",
+          "unit": "",
+          "type": "choice",
+          "valueKind": "Choice",
+          "choices": [
+            {
+              "value": "nearest",
+              "label": "Nearest first"
+            },
+            {
+              "value": "pattern",
+              "label": "Pattern order"
+            }
+          ],
+          "default": "nearest",
+          "tier": "standard",
+          "editable": true,
+          "family": "links"
         },
         {
           "key": "floorZ",
@@ -3494,6 +3540,7 @@
       "stepover",
       "passAngle",
       "linking",
+      "linkOrder",
       "rampAngle",
       "ra",
       "floorZ",
@@ -3748,6 +3795,28 @@
             }
           ],
           "default": "oneWay",
+          "tier": "standard",
+          "editable": true,
+          "family": "links"
+        },
+        {
+          "key": "linkOrder",
+          "native": "link_order",
+          "label": "Order",
+          "unit": "",
+          "type": "choice",
+          "valueKind": "Choice",
+          "choices": [
+            {
+              "value": "nearest",
+              "label": "Nearest first"
+            },
+            {
+              "value": "pattern",
+              "label": "Pattern order"
+            }
+          ],
+          "default": "nearest",
           "tier": "standard",
           "editable": true,
           "family": "links"
