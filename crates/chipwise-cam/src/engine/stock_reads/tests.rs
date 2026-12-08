@@ -97,10 +97,11 @@ fn local_reads_hold_until_a_cut_reaches_them() {
         stock
             .heightfield(&level(0.0), Grid2::from_pitch(near(), 0.5).unwrap())
             .unwrap();
-        stock.excludes_box(Aabb3 {
+        let corner = Aabb3 {
             min: Point3::new(6.0, 9.0, 7.0),
             max: Point3::new(8.0, 11.0, 9.0),
-        });
+        };
+        stock.probe(&Region::Box(corner), 0.0);
         stock.sampling_error();
     })
     .expect("every question can be asked again");

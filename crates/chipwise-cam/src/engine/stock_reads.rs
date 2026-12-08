@@ -18,8 +18,8 @@ use chipwise_geom::{Aabb2, Aabb3, ChartGeometry, Point3, TriMesh, Unit3};
 use chipwise_stockview::{
     Bitmap, CommitOptions, CommitRecord, CutterColumnAudit, Engagement, EngagementBand,
     EngagementDensity, FlatCutterSweep, Grid2, HeightField, Occupancy, PlaneFrame, PlaneSection,
-    Pose, Profile, RestRegion, SourceLog, StockDistance, StockError, StockScenes, StockView,
-    ToolTable, Toolpath,
+    Pose, Presence, Profile, Region, RestRegion, SourceLog, StockDistance, StockError, StockScenes,
+    StockView, ToolTable, Toolpath,
 };
 
 type Answer<T> = Result<T, StockError>;
@@ -302,12 +302,9 @@ impl StockView for Recorder<'_> {
         self.ask(|stock| stock.clearance_bounds())
     }
 
-    fn excludes_box(&self, bounds: Aabb3) -> bool {
-        self.ask(move |stock| stock.excludes_box(bounds))
-    }
-
-    fn excludes_axial_cylinder(&self, start: Point3, end: Point3, radius: f64) -> bool {
-        self.ask(move |stock| stock.excludes_axial_cylinder(start, end, radius))
+    fn probe(&self, region: &Region, tolerance: f64) -> Presence {
+        let region = *region;
+        self.ask(move |stock| stock.probe(&region, tolerance))
     }
 
     fn local_clearance_bounds(&self) -> Option<Aabb3> {

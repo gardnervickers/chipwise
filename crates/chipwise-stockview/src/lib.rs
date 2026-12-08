@@ -259,18 +259,6 @@ pub trait StockView: Send + Sync {
         Ok(self.distance_source()?.bounds())
     }
 
-    /// True when the closed box is certified free of stock. A false result
-    /// is inconclusive and also covers snapshots without a local certificate.
-    fn excludes_box(&self, _bounds: Aabb3) -> bool {
-        false
-    }
-
-    /// True when the closed cylinder between two distinct Cartesian-aligned
-    /// endpoints is certified free of stock. False leaves clearance unresolved.
-    fn excludes_axial_cylinder(&self, _start: Point3, _end: Point3, _radius: f64) -> bool {
-        false
-    }
-
     /// An enclosing box available without constructing the sampled boundary.
     /// When unavailable, callers can use the bounds of the distance source.
     fn local_clearance_bounds(&self) -> Option<Aabb3> {
@@ -333,55 +321,15 @@ pub trait StockView: Send + Sync {
         CutterColumnAudit::unresolved()
     }
 
-    /// Whether a region is free of stock, as one three-valued answer. This
-    /// asks [Self::excludes_box], [Self::excludes_axial_cylinder] or
-    /// [Self::audit_flat_cutter] by the region's shape.
+    /// Whether a region is free of stock, as one three-valued answer.
+    /// Anything but [Presence::Clear] leaves clearance unresolved, and a
+    /// model without a certificate for a shape answers [Presence::Unknown].
     ///
     /// `tolerance` is how far stock may reach into the region and still be
-    /// ignored. Boxes and cylinders are tested without it, which is
-    /// stricter. A cutter sweep needs a positive tolerance and an axis along
-    /// a part axis; otherwise the answer is [Presence::Unknown].
-    fn probe(&self, region: &Region, tolerance: f64) -> Presence {
-        let proved = |clear| {
-            if clear {
-                Presence::Clear
-            } else {
-                Presence::Unknown
-            }
-        };
-        match *region {
-            Region::Box(bounds) => proved(self.excludes_box(bounds)),
-            Region::Cylinder { start, end, radius } => {
-                proved(self.excludes_axial_cylinder(start, end, radius))
-            }
-            Region::FlatCutterSweep {
-                from,
-                to,
-                axis,
-                radius,
-                flute,
-            } => {
-                let audit = self.audit_flat_cutter(FlatCutterSweep {
-                    from: from.to_array(),
-                    to: to.to_array(),
-                    axis: axis.get().to_array(),
-                    radius_mm: radius,
-                    flute_mm: flute,
-                    tolerance_mm: tolerance,
-                });
-                match audit.verdict {
-                    CutterColumnVerdict::Clear => Presence::Clear,
-                    CutterColumnVerdict::Unresolved => Presence::Unknown,
-                    CutterColumnVerdict::Contact {
-                        point, depth_mm, ..
-                    } => Presence::Material {
-                        witness: Point3::from_array(point),
-                        depth_mm,
-                    },
-                }
-            }
-        }
-    }
+    /// ignored. Boxes and cylinders are closed and are tested without it,
+    /// which is stricter. A cutter sweep needs a positive tolerance and an
+    /// axis along a part axis; otherwise the answer is [Presence::Unknown].
+    fn probe(&self, region: &Region, tolerance: f64) -> Presence;
 }
 
 const MAX_CELLS: usize = 64_000_000;
@@ -806,24 +754,63 @@ impl<M: StockModel> StockView for M {
         Ok((!self.is_empty()).then(|| self.bounds()))
     }
 
-    fn excludes_box(&self, bounds: Aabb3) -> bool {
-        if bounds.is_empty() {
-            return false;
+    fn probe(&self, region: &Region, tolerance: f64) -> Presence {
+        let proved = |clear| {
+            if clear {
+                Presence::Clear
+            } else {
+                Presence::Unknown
+            }
+        };
+        match *region {
+            Region::Box(bounds) => {
+                if bounds.is_empty() {
+                    return Presence::Unknown;
+                }
+                // The native ray predicate certifies open intervals. Expand
+                // the query so faces and degenerate boxes are covered too.
+                let pad = bounds
+                    .min
+                    .abs()
+                    .max(bounds.max.abs())
+                    .max_element()
+                    .max(1.0)
+                    * (16.0 * f64::EPSILON);
+                proved(self.excludes_clearance_box(bounds.expanded(pad)))
+            }
+            Region::Cylinder { start, end, radius } => proved(StockModel::excludes_axial_cylinder(
+                self, start, end, radius,
+            )),
+            Region::FlatCutterSweep {
+                from,
+                to,
+                axis,
+                radius,
+                flute,
+            } => {
+                let audit = StockView::audit_flat_cutter(
+                    self,
+                    FlatCutterSweep {
+                        from: from.to_array(),
+                        to: to.to_array(),
+                        axis: axis.get().to_array(),
+                        radius_mm: radius,
+                        flute_mm: flute,
+                        tolerance_mm: tolerance,
+                    },
+                );
+                match audit.verdict {
+                    CutterColumnVerdict::Clear => Presence::Clear,
+                    CutterColumnVerdict::Unresolved => Presence::Unknown,
+                    CutterColumnVerdict::Contact {
+                        point, depth_mm, ..
+                    } => Presence::Material {
+                        witness: Point3::from_array(point),
+                        depth_mm,
+                    },
+                }
+            }
         }
-        // The native ray predicate certifies open intervals. Expand the
-        // query so faces and degenerate boxes are covered too.
-        let pad = bounds
-            .min
-            .abs()
-            .max(bounds.max.abs())
-            .max_element()
-            .max(1.0)
-            * (16.0 * f64::EPSILON);
-        self.excludes_clearance_box(bounds.expanded(pad))
-    }
-
-    fn excludes_axial_cylinder(&self, start: Point3, end: Point3, radius: f64) -> bool {
-        StockModel::excludes_axial_cylinder(self, start, end, radius)
     }
 
     fn local_clearance_bounds(&self) -> Option<Aabb3> {
