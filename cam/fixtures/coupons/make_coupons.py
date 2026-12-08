@@ -16,6 +16,9 @@ bores.step      - 44 x 30 x 12 plate: a 16 x 6 flat-bottomed bore and a 6 mm
                   through hole with a 14 x 4 counterbore.
 blind-hole.step - 40 x 30 x 12 plate with one 5 x 8 flat-bottomed blind hole,
                   which the default job bores with the 3 mm end mill.
+slots.step      - 40 x 40 x 16 plate with two slots: one 12 mm wide and 11 mm deep,
+                  open at one edge and ending square 28 mm in; one closed,
+                  6 mm wide, 24 mm long and 4 mm deep with round ends.
 
 Add a coupon at the end of COUPONS when a test needs a feature these and the
 cube in ../step-units lack, and commit the STEP file it writes. The STEP
@@ -120,9 +123,16 @@ def blind_hole():
     return cut(box(0, 0, 0, 40, 30, 12), cylinder(0, 0, 4, 2.5, 9))
 
 
+def slots():
+    part = box(0, 0, 0, 40, 40, 16)
+    part = cut(part, box(-6.5, -8, 5, 29, 12, 12))
+    obround = unified(fuse(box(0, 10, 12, 18, 6, 5), cylinder(-9, 10, 12, 3, 5), cylinder(9, 10, 12, 3, 5)))
+    return cut(part, obround)
+
+
 COUPONS = {"pocket": pocket, "holes": holes, "dome": dome, "flip": flip, "profile": profile,
            "tall-block": tall_block, "drilled-plate": drilled_plate, "bores": bores,
-           "blind-hole": blind_hole}
+           "blind-hole": blind_hole, "slots": slots}
 
 
 def write(shape, path, name):
