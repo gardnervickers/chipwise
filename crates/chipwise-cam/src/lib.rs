@@ -1618,6 +1618,9 @@ fn plan_with_assemblies(
             }
             if let Some(planned) = planned {
                 adaptive_gaps = planned.adaptive_gaps;
+                if !planned.record.is_empty() {
+                    operation.readouts[engine::PlanningRecord::READOUT] = json!(planned.record);
+                }
                 if let Some(execution) = planned.execution {
                     if let Value::Object(readouts) = execution.readouts {
                         if let Some(leftovers) = readouts
@@ -2177,16 +2180,22 @@ fn plan_with_assemblies(
             .iter()
             .filter(|op| op.enabled)
             .flat_map(|op| {
+                let record: engine::PlanningRecord =
+                    serde_json::from_value(op.readouts[engine::PlanningRecord::READOUT].clone())
+                        .unwrap_or_default();
                 op.readouts[engine::next_wall::LIMIT_NOTES]
                     .as_array()
                     .into_iter()
                     .flatten()
+                    .cloned()
+                    .chain(record.notes().into_iter().map(Value::from))
                     .map(move |text| {
                         json!({
                             "kind":"limit", "severity":"warning", "text":text,
                             "target":{"op":op.id, "setup":op.setup},
                         })
                     })
+                    .collect::<Vec<_>>()
             }),
     );
     notes.extend(operation_outcomes.iter().flat_map(|outcome| {

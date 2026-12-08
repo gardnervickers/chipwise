@@ -3,6 +3,7 @@
 //! arc, for the lead in and for the lead out.
 
 use chipwise_camcore::link::{LeadBlock, LeadSelection, LeadShape, PieceLinkReport};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::spec::params::{
@@ -155,70 +156,87 @@ impl Leads {
     }
 }
 
+/// The end of a cut a lead belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LeadEnd {
+    In,
+    Out,
+}
+
+/// A lead that did not go in as set: what the pass used instead and what was
+/// in the way of the lead it was offered first.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+pub struct LeadOutcome {
+    /// Operation-local pass ID.
+    pub pass: u32,
+    pub end: LeadEnd,
+    /// The lead the pass took: a later or shorter candidate, or none.
+    pub used: LeadSelection,
+    pub blocked: LeadBlock,
+}
+
+/// The leads that did not go in as set, from the linker's record of the plan.
+/// A pass that brings its own entry, or took its first lead whole, has none.
+pub(crate) fn outcomes(pieces: &[PieceLinkReport]) -> Vec<LeadOutcome> {
+    pieces
+        .iter()
+        .flat_map(|piece| {
+            [
+                (LeadEnd::In, piece.lead_in, piece.lead_in_blocked),
+                (LeadEnd::Out, piece.lead_out, piece.lead_out_blocked),
+            ]
+            .map(|(end, used, blocked)| {
+                Some(LeadOutcome {
+                    pass: piece.pass_id,
+                    end,
+                    used,
+                    blocked: blocked?,
+                })
+            })
+        })
+        .flatten()
+        .collect()
+}
+
 /// One plain line for each end of the cut whose lead did not go in as set:
 /// how many passes took a shorter lead, a different one or none, and what
-/// was in the way of the first. `pieces` is the linker's record of the plan.
-pub(crate) fn fallback_notes(pieces: &[PieceLinkReport]) -> Vec<String> {
-    let end = |name: &str,
-               used: fn(&PieceLinkReport) -> LeadSelection,
-               blocked: fn(&PieceLinkReport) -> Option<LeadBlock>| {
-        // A pass takes part when it was offered a lead: it has one, or one
-        // was passed over. Passes that bring their own entry are left out.
-        let offered = pieces
-            .iter()
-            .filter(|piece| {
-                blocked(piece).is_some() || matches!(used(piece), LeadSelection::Style { .. })
-            })
-            .count();
-        let changed: Vec<_> = pieces
-            .iter()
-            .filter(|piece| blocked(piece).is_some())
-            .collect();
-        let first = changed.first()?;
-        let count = |want: fn(LeadSelection) -> bool| {
-            changed.iter().filter(|piece| want(used(piece))).count()
-        };
-        let shorter = count(|used| matches!(used, LeadSelection::Style { index: 0, .. }));
-        let different =
-            count(|used| matches!(used, LeadSelection::Style { index, .. } if index > 0));
-        let none = changed.len() - shorter - different;
-        let parts: Vec<_> = [
-            (shorter, "a shorter lead"),
-            (different, "a different lead"),
-            (none, "no lead"),
-        ]
+/// was in the way of the first.
+pub(crate) fn outcome_notes(outcomes: &[LeadOutcome]) -> Vec<String> {
+    [(LeadEnd::In, "Lead-in"), (LeadEnd::Out, "Lead-out")]
         .into_iter()
-        .filter(|(count, _)| *count > 0)
-        .map(|(count, what)| format!("{count} with {what}"))
-        .collect();
-        let why = match blocked(first)? {
-            LeadBlock::Shape => "The lead cannot be drawn at that size there.",
-            LeadBlock::Stock => "Stock stands in the way of the lead.",
-            LeadBlock::Scene => "The part or the workholding is in the way of the lead.",
-            LeadBlock::Approach => "The tool has no clear way to or from the lead.",
-        };
-        Some(format!(
-            "{name} did not fit as set on {} of {offered} {}: {}. {why}",
-            changed.len(),
-            if offered == 1 { "pass" } else { "passes" },
-            parts.join(", "),
-        ))
-    };
-    [
-        end(
-            "Lead-in",
-            |piece| piece.lead_in,
-            |piece| piece.lead_in_blocked,
-        ),
-        end(
-            "Lead-out",
-            |piece| piece.lead_out,
-            |piece| piece.lead_out_blocked,
-        ),
-    ]
-    .into_iter()
-    .flatten()
-    .collect()
+        .filter_map(|(end, name)| {
+            let changed: Vec<_> = outcomes.iter().filter(|lead| lead.end == end).collect();
+            let first = changed.first()?;
+            let count =
+                |want: fn(LeadSelection) -> bool| changed.iter().filter(|l| want(l.used)).count();
+            let shorter = count(|used| matches!(used, LeadSelection::Style { index: 0, .. }));
+            let different =
+                count(|used| matches!(used, LeadSelection::Style { index, .. } if index > 0));
+            let none = changed.len() - shorter - different;
+            let parts: Vec<_> = [
+                (shorter, "a shorter lead"),
+                (different, "a different lead"),
+                (none, "no lead"),
+            ]
+            .into_iter()
+            .filter(|(count, _)| *count > 0)
+            .map(|(count, what)| format!("{count} with {what}"))
+            .collect();
+            let why = match first.blocked {
+                LeadBlock::Shape => "The lead cannot be drawn at that size there.",
+                LeadBlock::Stock => "Stock stands in the way of the lead.",
+                LeadBlock::Scene => "The part or the workholding is in the way of the lead.",
+                LeadBlock::Approach => "The tool has no clear way to or from the lead.",
+            };
+            Some(format!(
+                "{name} did not fit as set on {} {}: {}. {why}",
+                changed.len(),
+                if changed.len() == 1 { "pass" } else { "passes" },
+                parts.join(", "),
+            ))
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -332,15 +350,15 @@ mod tests {
         };
         let style = |index, scale| LeadSelection::Style { index, scale };
         let full = style(0, 1.0);
-        // Every lead as set, and a pass that brings its own entry: no note.
+        // Every lead as set, and a pass that brings its own entry: nothing to say.
         assert!(
-            fallback_notes(&[
+            outcomes(&[
                 piece(full, None, full, None),
                 piece(LeadSelection::None, None, LeadSelection::None, None),
             ])
             .is_empty()
         );
-        let notes = fallback_notes(&[
+        let changed = outcomes(&[
             piece(full, None, full, None),
             piece(style(0, 0.5), Some(LeadBlock::Scene), full, None),
             piece(style(1, 1.0), Some(LeadBlock::Stock), full, None),
@@ -350,13 +368,22 @@ mod tests {
                 LeadSelection::Axial,
                 Some(LeadBlock::Approach),
             ),
-            piece(LeadSelection::None, None, LeadSelection::None, None),
         ]);
+        assert_eq!(changed.len(), 4);
         assert_eq!(
-            notes,
+            changed[0],
+            LeadOutcome {
+                pass: 0,
+                end: LeadEnd::In,
+                used: style(0, 0.5),
+                blocked: LeadBlock::Scene,
+            }
+        );
+        assert_eq!(
+            outcome_notes(&changed),
             [
-                "Lead-in did not fit as set on 3 of 4 passes: 1 with a shorter lead, 1 with a different lead, 1 with no lead. The part or the workholding is in the way of the lead.",
-                "Lead-out did not fit as set on 1 of 4 passes: 1 with no lead. The tool has no clear way to or from the lead.",
+                "Lead-in did not fit as set on 3 passes: 1 with a shorter lead, 1 with a different lead, 1 with no lead. The part or the workholding is in the way of the lead.",
+                "Lead-out did not fit as set on 1 pass: 1 with no lead. The tool has no clear way to or from the lead.",
             ]
         );
     }

@@ -27,8 +27,7 @@ use super::ramp_feed::RAMP_FEED_READOUT;
 use super::spec::params::{self, Param};
 use super::{
     NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation,
-    leads::{Leads, fallback_notes},
-    next_wall::LIMIT_NOTES,
+    leads::{Leads, outcomes},
 };
 
 mod stock_links;
@@ -466,12 +465,8 @@ impl NextPlanner for Planner {
                 notes: Vec::new(),
             });
         execution.readouts[RAMP_FEED_READOUT] = json!(ramp_used);
-        // A lead that was shortened or replaced is said on the toolpath.
-        let lead_notes = fallback_notes(&lead_log.pieces());
-        if !lead_notes.is_empty() {
-            execution.readouts[LIMIT_NOTES] = json!(lead_notes);
-            execution.notes.extend(lead_notes);
-        }
+        // Leads that were shortened or replaced go on the planning record.
+        planned.record.leads = outcomes(&lead_log.pieces());
         planned.spindle_rpm = Some(spindle);
         Ok(planned)
     }
