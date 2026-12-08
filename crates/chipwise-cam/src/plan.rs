@@ -42,6 +42,8 @@ pub struct Options {
     /// Depth of the primary gripping band, for an opposite-side profile.
     pub second_side_grip: Option<f64>,
     pub setups: Vec<Setup>,
+    /// With no setups, plan from every part face rather than plan nothing.
+    pub every_face: bool,
     /// Use rigid taps for the generated thread operations.
     pub tap_threads: bool,
 }
@@ -59,6 +61,7 @@ impl Default for Options {
             finish_outer: false,
             second_side_grip: None,
             setups: Vec::new(),
+            every_face: true,
             tap_threads: false,
         }
     }
@@ -1026,7 +1029,9 @@ fn hole_geometry<'a>(
         }
         let axis = v3(&record["axis"])?;
         if axis0.iter().any(|v| v.abs() > 1. - AXIS_TOLERANCE) {
-            return Ok(Err("no setup's tool comes down its axis: add a setup facing it".into()));
+            return Ok(Err(
+                "no setup's tool comes down its axis: add a setup facing it".into(),
+            ));
         }
         return Ok(Err(format!(
             "oblique axis [{}, {}, {}]: needs a setup this bridge does not make",
@@ -1991,9 +1996,22 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
         }
     }
     let (part_lo, part_hi) = part_box.ok_or("the analysis has no part bounds")?;
-    // A job with no setups of its own tries every part face, roughing from
-    // the top.
+    // A job with no setups of its own plans nothing, or tries every part
+    // face, roughing from the top.
     let faces_tried: Vec<Setup>;
+    if options.setups.is_empty() && !options.every_face {
+        return Ok(plan_document(
+            analysis,
+            Bounds {
+                min: part_lo,
+                max: part_hi,
+            },
+            vec![],
+            vec![],
+            vec![],
+            vec![],
+        ));
+    }
     let setups: &[Setup] = if options.setups.is_empty() {
         faces_tried = FACES
             .iter()
@@ -2449,10 +2467,7 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
                 }
             }
         }
-        if ops.is_empty()
-            && holes.is_empty()
-            && setup_slots.is_empty()
-            && options.setups.is_empty()
+        if ops.is_empty() && holes.is_empty() && setup_slots.is_empty() && options.setups.is_empty()
         {
             continue;
         }

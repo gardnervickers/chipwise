@@ -326,6 +326,7 @@ async fn create(
             .map_err(|error| ApiError::new(error.status(), error.body_text()))?;
         let mut step = None;
         let mut saved = None;
+        let mut every_face = false;
         while let Some(field) = multipart
             .next_field()
             .await
@@ -346,6 +347,16 @@ async fn create(
                     ));
                 }
                 saved = Some(crate::read_saved_draft(&bytes)?);
+                continue;
+            }
+            if field.name() == Some("autoToolpaths") {
+                // Open with setups and suggested toolpaths for every face
+                // the part is cut from, instead of an empty job.
+                every_face = field
+                    .text()
+                    .await
+                    .map_err(|error| ApiError::new(error.status(), error.body_text()))?
+                    == "true";
                 continue;
             }
             if field.name() != Some("file") {
@@ -373,7 +384,13 @@ async fn create(
         if let Some(draft) = saved {
             (app.reopen(draft, Some(bytes))?, false)
         } else {
-            (app.create(&filename, bytes)?, true)
+            (
+                app.create_with(&filename, bytes, |draft| {
+                    draft.every_face = every_face;
+                    Ok(())
+                })?,
+                true,
+            )
         }
     } else {
         let body = to_bytes(request.into_body(), MAX_JSON_BYTES)
