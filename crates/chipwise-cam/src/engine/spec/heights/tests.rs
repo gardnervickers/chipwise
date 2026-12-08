@@ -248,6 +248,12 @@ fn holes_take_hole_relative_and_drill_heights() {
             offset: -0.5
         })
     );
+    // The readout names what each hole measures from, not one level.
+    assert_eq!(
+        resolved.readout(),
+        json!({"retract": {"hole": "top", "offset": 2.0},
+            "bottom": {"hole": "bottom", "offset": -0.5}})
+    );
     let mut map = overrides(json!({"drillTipThroughBottom": true, "breakThroughDepth": 1.5}));
     apply(HOLES, &mut map, &upright()).unwrap();
     assert_eq!(map[settings::BREAKTHROUGH.native], json!(1.5));

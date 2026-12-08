@@ -651,6 +651,118 @@ fn conflicting_saved_slope_spellings_survive_projection_and_reset_together() {
     }
 }
 
+/// A saved selection the planner must refuse reaches it from either layer of
+/// the job file. The operation can still be renamed and disabled, cannot be
+/// duplicated, and is clean again once the named settings are reset.
+#[test]
+fn invalid_saved_selections_reach_the_planner_and_reset_from_either_layer() {
+    let part = Part {
+        analysis: json!({"faces":[{"id":0}]}),
+        ..example_part()
+    };
+    const ID: &str = "restricted";
+    let finish = spec::targets::PARALLEL_FINISH;
+    let boundary = json!({"source":{"kind":"silhouette"},"mode":"inside"});
+    let rectangle = json!({"minX":1,"maxX":6,"minY":2,"maxY":8});
+    for (kind, fields, refused) in [
+        (finish, json!({"boundary":[]}), vec!["boundary"]),
+        (
+            spec::targets::FACING,
+            json!({"boundary":boundary}),
+            vec!["boundary"],
+        ),
+        (
+            finish,
+            json!({"boundary":boundary,"containment":rectangle}),
+            vec!["boundary", "containment"],
+        ),
+        (
+            finish,
+            json!({"height":{"bottom":10,"top":1}}),
+            vec!["height"],
+        ),
+        (finish, json!({"avoid":{"name":"Side"}}), vec!["avoid"]),
+        (finish, json!({"slopeMax":"steep"}), vec!["slope_to_deg"]),
+        // These deserialize but cannot resolve against this part.
+        (
+            finish,
+            json!({"avoid":[{"name":"Lost face","faces":["face-9999"]}],"slopeMin":-1}),
+            vec!["avoid", "slope_from_deg"],
+        ),
+    ] {
+        for native_only in [false, true] {
+            let mut saved = Draft::new("part.step", &part.sha256);
+            let mut op = Operation {
+                id: ID.into(),
+                kind: kind.into(),
+                setup: "top".into(),
+                ..Operation::default()
+            };
+            let case = format!("{kind} {fields} native_only={native_only}");
+            let fields = fields.as_object().unwrap().clone();
+            if native_only {
+                op.overrides = fields
+                    .into_iter()
+                    .map(|(key, value)| {
+                        let native = if key == "slopeMax" {
+                            "slope_to_deg".into()
+                        } else {
+                            key
+                        };
+                        (native, value)
+                    })
+                    .collect();
+            } else {
+                saved.ops.entry(op.id.clone()).or_default().params = fields;
+            }
+            saved.engine.operations.push(op);
+            let mut draft = read_draft(serde_json::to_value(&saved).unwrap()).unwrap();
+            let issues = |draft: &Draft| -> Vec<&'static str> {
+                draft
+                    .prepare(&part)
+                    .unwrap()
+                    .operations
+                    .iter()
+                    .flat_map(|op| selection_issues(op, None, Some(&part)))
+                    .map(|(key, _)| key)
+                    .collect()
+            };
+            assert_eq!(issues(&draft), refused, "{case}");
+            assert!(
+                draft
+                    .edit("duplicate", Some(ID), &json!({}), None, &part)
+                    .is_err(),
+                "{case}"
+            );
+            // Unrelated edits stay possible while the selection is refused.
+            for body in [
+                json!({"name":"Renamed"}),
+                json!({"enabled":false}),
+                json!({"enabled":true}),
+            ] {
+                draft
+                    .edit_op(Some(&part), ID, &body)
+                    .unwrap_or_else(|error| panic!("{case} {body}: {error}"));
+            }
+            assert_eq!(issues(&draft), refused, "{case}");
+            let reset: Vec<_> = refused.iter().map(|key| client_param(key)).collect();
+            draft
+                .edit_op(Some(&part), ID, &json!({"reset":reset}))
+                .unwrap();
+            assert!(issues(&draft).is_empty(), "{case}");
+            assert!(draft.ops[ID].params.is_empty(), "{case}");
+            assert!(
+                draft
+                    .engine
+                    .operations
+                    .iter()
+                    .all(|op| op.overrides.is_empty()),
+                "{case}"
+            );
+        }
+    }
+}
+
 #[test]
 fn authored_dwell_maps_to_native_dwell_seconds() {
     let params = Map::new();
@@ -813,6 +925,129 @@ fn unordered_suggestions_take_their_recognition_order_again() {
             ("authored".into(), Some(9)),
         ]
     );
+}
+
+/// One bulk cutting edit applies to every operation in its scope that has
+/// the value, names the ones it skipped, and changes nothing when any value
+/// it would write is invalid.
+#[test]
+fn bulk_cutting_edits_apply_by_tool_selection_and_material_or_not_at_all() {
+    let part = example_part();
+    let mut draft = Draft::new("plate.step", &part.sha256);
+    let milled = |id: &str, kind: &str, tool: &str| Operation {
+        id: id.into(),
+        name: id.into(),
+        kind: kind.into(),
+        calculated: Some(json!({"tool": tool})),
+        params: json!({
+            "rpm": {"value": 6000.0}, "feed": {"value": 1200.0}, "plunge": {"value": 300.0},
+        }),
+        readouts: json!({"surfaceSpeed": 240.0, "chipLoad": 0.05}),
+        ..Operation::default()
+    };
+    let hole = |id: &str, tool: &str, cycle: &str| {
+        let mut op = milled(id, "holes", tool);
+        op.calculated = Some(json!({"tool": tool, "operation_kind": cycle}));
+        op
+    };
+    draft.engine.operations = vec![
+        milled("face-1", chipwise_cam::spec::targets::FACING, "em12"),
+        hole("bore-1", "em6", "bore"),
+        milled(
+            "profile-1",
+            chipwise_cam::spec::targets::OUTSIDE_PROFILE,
+            "em6",
+        ),
+        hole("drill-1", "dr6", "drill"),
+    ];
+    let material = draft.settings["material"].clone();
+    assert!(material.is_string());
+    let edited = |draft: &Draft, id: &str, key: &str| {
+        draft
+            .ops
+            .get(id)
+            .and_then(|edit| edit.params.get(key))
+            .and_then(Value::as_f64)
+    };
+    let bulk = |draft: &mut Draft, scope: Value, field: &str, value: f64| {
+        draft.edit(
+            "bulk_feeds",
+            None,
+            &json!({"scope": scope, "field": field, "value": value}),
+            None,
+            &part,
+        )
+    };
+
+    // By tool: both operations that cut with it, and no other.
+    let by_tool = bulk(&mut draft, json!({"tool": "em6"}), "feed", 600.).unwrap();
+    assert_eq!(
+        by_tool["bulkEdit"]["applied"],
+        json!(["bore-1", "profile-1"])
+    );
+    assert_eq!(by_tool["bulkEdit"]["skipped"], json!([]));
+    assert_eq!(edited(&draft, "bore-1", "feed"), Some(600.));
+    assert_eq!(edited(&draft, "profile-1", "feed"), Some(600.));
+    assert_eq!(edited(&draft, "face-1", "feed"), None);
+    assert_eq!(edited(&draft, "drill-1", "feed"), None);
+
+    // By selection.
+    let selected = json!({"ops": ["face-1", "drill-1"]});
+    bulk(&mut draft, selected.clone(), "rpm", 4500.).unwrap();
+    assert_eq!(edited(&draft, "face-1", "rpm"), Some(4500.));
+    assert_eq!(edited(&draft, "drill-1", "rpm"), Some(4500.));
+    assert_eq!(edited(&draft, "bore-1", "rpm"), None);
+
+    // Surface speed scales the planned 6000 rpm at 240 m/min to 320 m/min.
+    bulk(&mut draft, json!({"ops": ["face-1"]}), "surfaceSpeed", 320.).unwrap();
+    assert_eq!(edited(&draft, "face-1", "rpm"), Some(8000.));
+
+    // Chip load scales the planned 1200 mm/min at 0.05 mm to 0.06 mm. A
+    // drill feeds per revolution, so it is skipped and named.
+    let chip = bulk(&mut draft, selected.clone(), "chipLoad", 0.06).unwrap();
+    assert_eq!(chip["bulkEdit"]["applied"], json!(["face-1"]));
+    assert_eq!(chip["bulkEdit"]["skipped"][0]["id"], "drill-1");
+    assert_eq!(edited(&draft, "face-1", "feed"), Some(1440.));
+    assert_eq!(edited(&draft, "drill-1", "feed"), None);
+
+    // By material: every operation's speeds and feeds to 90%.
+    let scaled = bulk(
+        &mut draft,
+        json!({"material": material}),
+        "scaleSpeeds",
+        90.,
+    )
+    .unwrap();
+    assert_eq!(
+        scaled["bulkEdit"]["applied"],
+        json!(["face-1", "bore-1", "profile-1", "drill-1"])
+    );
+    for id in ["face-1", "bore-1", "profile-1", "drill-1"] {
+        assert_eq!(edited(&draft, id, "rpm"), Some(5400.), "{id}");
+        assert_eq!(edited(&draft, id, "feed"), Some(1080.), "{id}");
+        assert_eq!(edited(&draft, id, "plunge"), Some(270.), "{id}");
+    }
+    let other = bulk(
+        &mut draft,
+        json!({"material": "unobtainium"}),
+        "scaleSpeeds",
+        90.,
+    );
+    assert_eq!(other.unwrap_err(), "Choose the job's current material.");
+
+    // One invalid value stops the whole edit.
+    let before = serde_json::to_value(&draft).unwrap();
+    let invalid = bulk(&mut draft, selected, "feed", 1_000_000.).unwrap_err();
+    assert!(invalid.contains("No operations were edited."), "{invalid}");
+    assert_eq!(serde_json::to_value(&draft).unwrap(), before);
+    let unknown = bulk(
+        &mut draft,
+        json!({"ops": ["face-1", "missing"]}),
+        "rpm",
+        5000.,
+    );
+    assert!(unknown.is_err());
+    assert_eq!(serde_json::to_value(&draft).unwrap(), before);
 }
 
 /// Switching one Bracket spot drill off replans only the operations whose

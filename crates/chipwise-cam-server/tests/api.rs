@@ -13,8 +13,6 @@ mod coolant;
 mod edits;
 #[path = "api/finish.rs"]
 mod finish;
-#[path = "api/heights.rs"]
-mod heights;
 #[path = "api/libraries.rs"]
 mod libraries;
 #[path = "api/post.rs"]

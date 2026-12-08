@@ -9,8 +9,8 @@ use chipwise_ops_prismatic::adaptive::DEFAULT_RAMP_ANGLE;
 
 use crate::{
     clearance::ClearedColumns,
-    plan::{HelixEntry, LINK_MARGIN, LevelGap},
-    polygon_flow::{missed_arrival_gaps, takes_skipped_load},
+    plan::{HelixEntry, LINK_MARGIN},
+    polygon_flow::takes_skipped_load,
     section::{Level, MoveKind, PathPoint, Point},
 };
 
@@ -118,7 +118,8 @@ impl Heights {
 
 pub(super) struct Driven {
     pub(super) passes: usize,
-    pub(super) gaps: Vec<LevelGap>,
+    /// Passes, and pieces of passes, that no arrival reached.
+    pub(super) missed: Vec<Vec<Point>>,
 }
 
 /// Offers `path`, which starts where the tool is, and reports the index of
@@ -518,7 +519,7 @@ pub(super) fn level(
     missed.extend(lost);
     Ok(Driven {
         passes: accepted,
-        gaps: missed_arrival_gaps(level, stock, &missed),
+        missed,
     })
 }
 

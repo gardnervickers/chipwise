@@ -6,6 +6,7 @@ mod curve;
 mod dialect;
 mod emit;
 mod feed_limit;
+mod finding;
 mod pivot;
 mod readback;
 
@@ -19,12 +20,14 @@ use std::{collections::BTreeMap, fmt};
 
 use chipwise_gcode::contract::MachineConfig;
 use chipwise_gcode::linuxcnc::TracedProgram;
-use chipwise_geom::Point3;
+use chipwise_geom::{Point3, tolerance::ToleranceBudget};
 use chipwise_kinematics::{
-    Joints, LowerOptions, Lowered, MachineModel, Point, Setup, Source, TcpMotion, TcpMove,
-    Transform,
+    Joints, LowerOptions, Lowered, LoweredItem, MachineModel, Point, Setup, Source, TcpMotion,
+    TcpMove, Transform,
 };
 use serde::Serialize;
+
+use crate::PathMode;
 
 use crate::WorkOffset;
 
@@ -315,21 +318,109 @@ pub fn post(
     plan.posted.spindle_speeds_rpm = readback.spindle_speeds_rpm;
     plan.posted.operation_heights = readback.operation_heights;
     plan.posted.readback = readback.decoded;
-    let mut timing = vec![(0.0_f64, false); plan.moves.len()];
+    let mut spline = vec![false; plan.moves.len()];
     for motion in &plan.posted.decoded_moves {
-        let entry = &mut timing[motion.move_index];
-        entry.0 = entry.0.max(motion.blend_mm);
-        entry.1 |= motion.spline;
+        spline[motion.move_index] |= motion.spline;
     }
+    let blends = controller_blend_mm(request, dialect, options);
     plan.posted.cycle_time_jerk_s = chipwise_kinematics::jerk_time::estimate_with_blending(
         request.lowered,
         request.machine,
-        |i| timing[i].0,
-        |i| timing[i].1,
+        |i| blends[i],
+        |i| spline[i],
     )
     .ok()
     .flatten();
     Ok(plan.posted)
+}
+
+/// The G64 P, in mm, in force where each flattened move ends; zero for G61.
+///
+/// Follows the emitter without emitting: a run blends only XYZ cut lines of
+/// one operation and tool that continue into another such line, within the
+/// operation's certified cap. Links, retracts and each run's last cut end
+/// in exact path, as do native splines and wear-compensated moves.
+pub fn controller_blend_mm(
+    request: &Request<'_>,
+    dialect: &dyn Dialect,
+    options: &Options,
+) -> Vec<f64> {
+    let budget = request
+        .lowering_options
+        .map_or_else(ToleranceBudget::finishing, |o| o.tolerance);
+    let blend_mm = if options.path_mode == Some(PathMode::Blend)
+        && dialect.id() == "linuxcnc-tcp"
+        && request.machine.rotaries().is_empty()
+    {
+        blend_tolerance_mm(budget, options.blend_tolerance_mm.unwrap_or(0.01))
+    } else {
+        0.0
+    };
+    let native: std::collections::BTreeSet<_> =
+        if options.native_splines && dialect.supports_xy_cubic_splines() {
+            request
+                .lowered
+                .splines
+                .iter()
+                .map(|s| (s.op, s.source.span, s.source.index))
+                .collect()
+        } else {
+            Default::default()
+        };
+    let line = |motion: &TcpMove| {
+        blend_candidate(motion)
+            && !native.contains(&(motion.op, motion.source.span, motion.source.index))
+            && motion.from != motion.to
+    };
+    let mut blends = Vec::new();
+    let mut tool = None;
+    let items = &request.lowered.items;
+    for (i, item) in items.iter().enumerate() {
+        match item {
+            LoweredItem::Move(motion) => {
+                // The first move after a tool change runs in exact path.
+                let changed = tool.replace(motion.tool) != Some(motion.tool);
+                let op = &request.lowered.ops[motion.op].0;
+                let allowance = options
+                    .operation_blend_caps_mm
+                    .get(op)
+                    .copied()
+                    .unwrap_or(blend_mm)
+                    .min(blend_mm);
+                let continues = matches!(items.get(i + 1), Some(LoweredItem::Move(next))
+                    if next.op == motion.op
+                        && next.tool == motion.tool
+                        && next.from == motion.to
+                        && line(next));
+                blends.push(
+                    if allowance > 0.0
+                        && !changed
+                        && !options.exact_operations.contains(op)
+                        && line(motion)
+                        && continues
+                    {
+                        allowance
+                    } else {
+                        0.0
+                    },
+                );
+            }
+            LoweredItem::Cycle(cycle) => {
+                tool = cycle.expanded.last().map(|motion| motion.tool).or(tool);
+                blends.extend(cycle.expanded.iter().map(|_| 0.0));
+            }
+            LoweredItem::Reposition(reposition) => {
+                tool = reposition
+                    .expanded
+                    .last()
+                    .map(|motion| motion.tool)
+                    .or(tool);
+                blends.extend(reposition.expanded.iter().map(|_| 0.0));
+            }
+            LoweredItem::Event(_) => {}
+        }
+    }
+    blends
 }
 
 /// Check an edited program against the original lowered intent and line layout.

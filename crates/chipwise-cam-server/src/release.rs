@@ -266,6 +266,88 @@ mod tests {
         assert_eq!(report(&before)["evidence"], original["evidence"]);
     }
 
+    /// From #133: a toolpath that cannot be lowered is an error on that
+    /// toolpath alone. The rest of the setup still simulates, the setup has
+    /// no "simulation unavailable" row, and nothing is released.
+    #[test]
+    fn a_toolpath_that_cannot_be_lowered_fails_alone_and_blocks_release() {
+        let cube = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
+        let part = analyse_step(cube).unwrap();
+        let draft = Draft::new("cube.step", "");
+        let mut planned = Planner::default()
+            .plan_preview(&part, draft.prepare(&part).unwrap())
+            .unwrap();
+        let program = &mut planned.programs[0];
+        let setup = program.setup.clone();
+        assert!(
+            program.toolpaths.len() > 1,
+            "the cube has several toolpaths"
+        );
+        // Lowering refuses a toolpath with no motion.
+        let broken = program.toolpaths.last_mut().unwrap();
+        broken.spans.clear();
+        let broken = broken.op.0.clone();
+
+        let simulations = Simulations::default();
+        let report = verify(
+            &part,
+            &planned,
+            &draft,
+            &simulations,
+            ONE_SHOT_REV,
+            "",
+            |_| {},
+        )
+        .unwrap();
+        let problems = report["problems"].as_array().unwrap();
+        let failure = problems
+            .iter()
+            .find(|problem| problem["op"] == broken.as_str() && problem["severity"] == "error")
+            .unwrap_or_else(|| panic!("the broken toolpath has an error: {report:#}"));
+        assert_eq!(failure["code"], "lower.invalid_toolpath", "{failure}");
+        assert_eq!(failure["setup"], setup.as_str());
+        assert!(output::blocks_post(failure));
+        assert!(
+            problems
+                .iter()
+                .all(|problem| problem["code"] != "replay.unavailable"),
+            "{report:#}"
+        );
+        // Only the broken toolpath carries an error from lowering.
+        assert_eq!(
+            problems
+                .iter()
+                .filter(|problem| {
+                    problem["code"]
+                        .as_str()
+                        .is_some_and(|code| code.starts_with("lower."))
+                })
+                .count(),
+            1,
+            "{report:#}"
+        );
+
+        let simulation = simulations
+            .completed(&setup)
+            .expect("the setup still simulates");
+        let labels = presentation::DiagnosticLabels::new(Some(&draft), Some(&planned));
+        let manifest = simulation.manifest(
+            ONE_SHOT_REV,
+            &setup,
+            String::new(),
+            crate::simulation::DEFAULT_RESOLUTION,
+            &[],
+            &labels,
+        );
+        assert_eq!(manifest["source"], "lowered");
+        for op in manifest["ops"].as_array().unwrap() {
+            let spans_time = op["t1"].as_f64().unwrap() > op["t0"].as_f64().unwrap();
+            assert_eq!(spans_time, op["id"] != broken.as_str(), "{op}");
+        }
+
+        assert!(release(&part, &planned, &draft).is_err());
+    }
+
     /// Move the finish's motion at the face height to `z` in the planned
     /// program, as a planner or post defect would.
     fn move_face_cuts(mut planned: Planned, op: &str, face: f64, z: f64) -> Planned {

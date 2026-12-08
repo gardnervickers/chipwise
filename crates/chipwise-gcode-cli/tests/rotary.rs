@@ -268,7 +268,7 @@ fn g95_times_known_spindle_and_marks_semantic_stock_contact() {
     assert!(
         problems
             .iter()
-            .any(|p| p["line"] == 8 && p["code"] == "feed_per_rev_missing_spindle")
+            .any(|p| p["line"] == 8 && p["code"] == "controller.feed_per_rev_missing_spindle")
     );
     assert!(problems.iter().all(|p| p.get("source").is_none()));
 }
@@ -296,7 +296,10 @@ fn tcp_head_and_table_preserve_programmed_side_cuts() {
             // C and the spindle coincide in the parked A0 pose. Moving out of
             // that singularity in clearance should report a single warning.
             assert_eq!(problems.len(), 1, "{report}");
-            assert_eq!(problems[0]["code"], "tcp_singularity", "{report}");
+            assert_eq!(
+                problems[0]["code"], "controller.tcp_singularity",
+                "{report}"
+            );
             assert_eq!(problems[0]["severity"], "warning", "{report}");
             assert_eq!(problems[0]["line"], marker(&program, "Z19 A0 C0"));
         } else {

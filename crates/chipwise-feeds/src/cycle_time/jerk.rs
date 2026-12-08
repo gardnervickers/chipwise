@@ -139,6 +139,21 @@ fn search_max(mut low: f64, mut high: f64, distance: f64, needed: impl Fn(f64) -
 /// Supply each geometric block once, with continuous endpoints. The caller
 /// splits runs at dwells, discontinuities or machine events that stop motion.
 pub fn estimate(segments: &[Segment], limits: Limits) -> Result<f64, FeedsError> {
+    Ok(durations(segments, limits, |_| limits.deviation_mm)?
+        .into_iter()
+        .sum())
+}
+
+/// Seconds spent on each block of one run, with zero speed at both ends.
+///
+/// `deviation_after(i)` is the corner rounding allowed where block `i` ends,
+/// like a controller's path mode in force when that block is queued.
+/// [Limits::deviation_mm] is not used.
+pub fn durations(
+    segments: &[Segment],
+    limits: Limits,
+    deviation_after: impl Fn(usize) -> f64,
+) -> Result<Vec<f64>, FeedsError> {
     if !limits.acceleration_mm_s2.is_finite()
         || limits.acceleration_mm_s2 <= 0.0
         || !limits.jerk_mm_s3.is_finite()
@@ -164,10 +179,17 @@ pub fn estimate(segments: &[Segment], limits: Limits) -> Result<f64, FeedsError>
         .collect();
     let mut speeds = vec![0.0; segments.len() + 1];
     for (i, pair) in segments.windows(2).enumerate() {
-        speeds[i + 1] = limits
-            .junction_speed(pair[0], pair[1])
-            .min(caps[i])
-            .min(caps[i + 1]);
+        let deviation_mm = deviation_after(i);
+        if !deviation_mm.is_finite() || deviation_mm < 0.0 {
+            return Err(FeedsError::new("Expected nonnegative deviation"));
+        }
+        speeds[i + 1] = Limits {
+            deviation_mm,
+            ..limits
+        }
+        .junction_speed(pair[0], pair[1])
+        .min(caps[i])
+        .min(caps[i + 1]);
     }
     for (i, segment) in segments.iter().enumerate().rev() {
         speeds[i] = limits.reachable(speeds[i + 1], speeds[i], segment.length_mm);
@@ -175,12 +197,12 @@ pub fn estimate(segments: &[Segment], limits: Limits) -> Result<f64, FeedsError>
     for (i, segment) in segments.iter().enumerate() {
         speeds[i + 1] = limits.reachable(speeds[i], speeds[i + 1], segment.length_mm);
     }
-    let seconds = segments
+    let seconds: Vec<_> = segments
         .iter()
         .enumerate()
         .map(|(i, segment)| limits.duration(segment.length_mm, caps[i], speeds[i], speeds[i + 1]))
-        .sum::<f64>();
-    if !seconds.is_finite() {
+        .collect();
+    if !seconds.iter().sum::<f64>().is_finite() {
         return Err(FeedsError::new(
             "Cartesian cycle time exceeds the supported range",
         ));
@@ -248,6 +270,36 @@ mod tests {
         near(estimate(&edges, limits).unwrap(), expected);
         limits.deviation_mm = 0.0;
         near(estimate(&edges, limits).unwrap(), 4.44);
+    }
+
+    #[test]
+    fn each_corner_takes_the_deviation_of_the_block_it_ends() {
+        let limits = Limits {
+            acceleration_mm_s2: 100.0,
+            jerk_mm_s3: 10_000.0,
+            deviation_mm: 0.0,
+        };
+        let edges = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [-1.0, 0.0, 0.0]]
+            .map(|direction| line(10.0, 10.0, direction));
+        let blended = durations(&edges, limits, |_| 0.1).unwrap();
+        let exact = durations(&edges, limits, |_| 0.0).unwrap();
+        // Blend only the first corner: the first block matches the blended
+        // run and the last matches the exact one.
+        let mixed = durations(&edges, limits, |i| if i == 0 { 0.1 } else { 0.0 }).unwrap();
+        near(mixed[0], blended[0]);
+        near(mixed[2], exact[2]);
+        near(
+            blended.iter().sum(),
+            estimate(
+                &edges,
+                Limits {
+                    deviation_mm: 0.1,
+                    ..limits
+                },
+            )
+            .unwrap(),
+        );
+        assert!(mixed.iter().sum::<f64>() < exact.iter().sum::<f64>());
     }
 
     #[test]

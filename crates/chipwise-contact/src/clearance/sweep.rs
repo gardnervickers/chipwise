@@ -370,6 +370,30 @@ pub fn swept_clearance_batch<C: PoseCurve>(
         .collect()
 }
 
+/// [swept_clearance] for callers that use only [SweptReport::status]. A pose
+/// stops scanning an obstacle once a witness violates the required margin.
+/// The status matches [swept_clearance]; reported margins, witnesses and
+/// lower bounds of a violation can be less refined.
+pub fn swept_clearance_status(
+    scene: &ClearanceScene<'_>,
+    assembly: &Assembly,
+    curve: &dyn PoseCurve,
+    options: SweepOptions,
+) -> Result<SweptClearance, ContactError> {
+    let solids = prepare_assembly(assembly)?;
+    sweep_collision_with(
+        scene,
+        &solids,
+        radius(assembly.profile()),
+        curve,
+        options,
+        ClearanceOptions {
+            stop_at_margin_witness: true,
+            ..ClearanceOptions::default()
+        },
+    )
+}
+
 pub(super) fn sweep_collision(
     scene: &ClearanceScene<'_>,
     solids: &Prepared,
@@ -377,13 +401,31 @@ pub(super) fn sweep_collision(
     curve: &dyn PoseCurve,
     options: SweepOptions,
 ) -> Result<SweptClearance, ContactError> {
+    sweep_collision_with(
+        scene,
+        solids,
+        radius,
+        curve,
+        options,
+        ClearanceOptions::default(),
+    )
+}
+
+fn sweep_collision_with(
+    scene: &ClearanceScene<'_>,
+    solids: &Prepared,
+    radius: f64,
+    curve: &dyn PoseCurve,
+    options: SweepOptions,
+    query: ClearanceOptions,
+) -> Result<SweptClearance, ContactError> {
     sweep(curve, options, radius, |pose, cartesian| {
         let evaluated = evaluate(
             scene,
             solids,
             pose,
             options.tolerance,
-            Query::Collision(ClearanceOptions::default()),
+            Query::Collision(query),
             Some(options.required_margin),
             cartesian,
         )?;

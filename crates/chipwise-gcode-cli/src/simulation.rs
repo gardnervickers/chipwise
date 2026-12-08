@@ -5,7 +5,8 @@ use std::{
     sync::atomic::AtomicBool,
 };
 
-use chipwise_gcode::contract::{MachineConfig, Severity};
+use chipwise_finding::Finding;
+use chipwise_gcode::contract::MachineConfig;
 use chipwise_kinematics::{IDENTITY, for_machine};
 use chipwise_tools::Machine;
 
@@ -15,11 +16,12 @@ use chipwise_sim::{
     part::PartMesh,
     playback,
     stock::{
-        RegionKind, RemovalAuthorization, Settings, Simulation, StockShape, StockTransfer,
+        RemovalAuthorization, Settings, Simulation, StockShape, StockTransfer,
         simulate_with_transfer_and_removal_until,
     },
-    tool::{Component, Tool},
+    tool::Tool,
 };
+use chipwise_verify::{Context, motion_findings, stock_findings};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -250,63 +252,24 @@ pub(crate) fn replay(
         removal,
         &AtomicBool::new(false),
     )?;
-    let operation_label = |op: Option<usize>| {
-        op.and_then(|op| op_comments.get(op))
-            .map(|(_, name, _)| name)
+    let op_names: Vec<String> = op_comments
+        .iter()
+        .map(|(_, name, _)| (*name).to_owned())
+        .collect();
+    let context = Context {
+        setup: None,
+        ops: &op_names,
+        tolerance: settings.finish_tolerance,
+        mesh_deflection: options.mesh_deflection,
+        excess: true,
     };
-    let mut errors = false;
-    let mut problems = Vec::new();
-    for finding in &motion.findings {
-        errors |= finding.severity == Severity::Error;
-        let mut problem = json!({
-            "kind":"limit","severity":finding.severity,"text":finding.message,
-            "code":finding.code,"line":finding.line,"t":finding.t,"xyz":finding.location,
-            "op":operation_label(finding.op),
-        });
-        if let Some(source) = finding.source {
-            problem["source"] = json!(source);
-        }
-        problems.push(problem);
-    }
-    for collision in &stock.collisions {
-        errors = true;
-        let kind = if collision.component == Component::Cutter {
-            "rapid_into_stock"
-        } else {
-            "collision"
-        };
-        let mut problem = json!({
-            "kind":kind,"severity":"error","text":if collision.rotary { "Tool assembly contacts stock during rotary motion" } else { "Tool assembly contacts stock" },
-            "line":collision.line,"t":collision.t,"op":operation_label(collision.op),
-            "xyz":collision.location,"volumeMm3":collision.volume_mm3,
-            "component":collision.component,
-        });
-        if let Some(source) = collision.source {
-            problem["source"] = json!(source);
-        }
-        problems.push(problem);
-    }
-    for region in &stock.regions {
-        let leftover = region.kind == RegionKind::Leftover;
-        let unresolved =
-            !leftover && region.max_mm - settings.finish_tolerance <= options.mesh_deflection;
-        errors |= !leftover && !unresolved;
-        let mut problem = json!({
-            "kind":if leftover { "left" } else { "gouge" },
-            "severity":if leftover || unresolved { "warning" } else { "error" },
-            "text":if leftover { "Excess stock remains" }
-                else if unresolved { "Apparent gouge is within the STEP mesh deflection" }
-                else { "Cutter removes material inside the part" },
-            "line":(region.line != 0).then_some(region.line),
-            "t":if leftover { motion.total } else { region.t },
-            "op":operation_label(region.op),"xyz":region.location,"bounds":{"min":region.min,"max":region.max},
-            "volumeMm3":region.volume_mm3,"depth":region.max_mm,"regionFingerprint":region.fingerprint,
-        });
-        if let Some(source) = region.source {
-            problem["source"] = json!(source);
-        }
-        problems.push(problem);
-    }
+    let mut findings = motion_findings(&motion, &context);
+    findings.extend(stock_findings(&stock, &context));
+    let errors = findings.iter().any(Finding::blocks_post);
+    let problems: Vec<_> = findings
+        .iter()
+        .map(|finding| problem(finding, motion.total))
+        .collect();
     let summary = stock.summary;
     let mut report = json!({
         "source":"posted","total":motion.total,"timing":motion.timing,
@@ -349,6 +312,32 @@ pub(crate) fn replay(
     report["tools"] = json!(tools);
     report["ops"] = json!(ops);
     Ok((report, errors, stock))
+}
+
+/// A replay finding as a row of the report's problem list. Stock left is a
+/// fact about the end of the program, so it sits at the program's end.
+fn problem(finding: &Finding, total: f64) -> Value {
+    let mut problem = json!({
+        "kind":chipwise_verify::kind(finding), "severity":finding.severity,
+        "code":finding.code, "class":finding.class, "text":finding.text(),
+        "line":finding.line, "t":finding.t.unwrap_or(total), "op":finding.op,
+        "xyz":finding.at.map(|at| at.xyz),
+    });
+    for (key, value) in [
+        ("source", json!(finding.source)),
+        ("component", json!(finding.tool_part)),
+        ("volumeMm3", json!(finding.volume_mm3)),
+        ("bounds", json!(finding.bounds)),
+        ("depth", json!(finding.observed)),
+        ("limit", json!(finding.limit)),
+        ("resolution", json!(finding.resolution)),
+        ("regionFingerprint", json!(finding.fingerprint)),
+    ] {
+        if !value.is_null() {
+            problem[key] = value;
+        }
+    }
+    problem
 }
 
 pub(crate) fn read_program(program: &Path) -> Result<String, String> {

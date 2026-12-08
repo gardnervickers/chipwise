@@ -280,6 +280,7 @@ fn fixture_machine_stock_and_early_exit() {
         TOL,
         ClearanceOptions {
             stop_at_first_violation: true,
+            ..ClearanceOptions::default()
         },
     )
     .unwrap();

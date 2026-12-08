@@ -42,6 +42,11 @@ impl Frame {
         self.direction(std::array::from_fn(|i| point[i] - self.origin[i]))
     }
 
+    /// A direction in this setup's work frame, in the model frame.
+    pub(crate) fn model_direction(self, direction: Vec3) -> Vec3 {
+        std::array::from_fn(|i| (0..3).map(|j| self.rows[j][i] * direction[j]).sum())
+    }
+
     pub(crate) fn model(self, point: Vec3) -> Vec3 {
         std::array::from_fn(|i| {
             self.origin[i] + (0..3).map(|j| self.rows[j][i] * point[j]).sum::<f64>()

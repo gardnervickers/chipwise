@@ -147,6 +147,7 @@ fn checked_column(
         },
         Separation {
             threshold_only: false,
+            stop_below_cutoff: false,
             simd,
             cartesian: true,
             axial: None,

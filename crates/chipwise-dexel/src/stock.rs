@@ -277,6 +277,8 @@ pub struct Simulation {
     classes: Classes,
     part_columns: Vec<Vec<f64>>,
     final_deviation: Samples,
+    /// Gouges measured along the dexel rays, independently of cell centres.
+    surface_gouges: Vec<surface_gouge::SurfaceGouge>,
     part: Option<PartMesh>,
     finish_tolerance: f64,
     removal: Option<RemovalAuthorization>,
@@ -696,6 +698,17 @@ impl Ray {
 
 // Snap tiny end remnants with the same rule in both replay representations.
 const RAY_SNAP_MM: f64 = 1e-9;
+
+/// A non-cutting sweep is contact only if it removes at least this much
+/// stock along some ray.
+///
+/// A rapid back up a hole, or along a wall, sweeps the cylinder the cut
+/// before it swept. Where a ray grazes that cylinder the two sweeps round
+/// differently, and the square root in the chord turns about 1e-13 mm of
+/// rounding into about 1e-6 mm of chord: a sliver owned by the rapid. A
+/// micrometre is a thousand times that, and a real contact shallower than a
+/// micrometre is below what the replay claims to resolve.
+const CONTACT_NOISE_MM: f64 = 1e-3;
 
 fn clipped_removal(live: Range, range: Range) -> Option<Range> {
     let mut removed = live.intersect(range)?;
@@ -1232,6 +1245,8 @@ fn simulate_input(
     let mut rays = std::array::from_fn(|_| Vec::new());
     let mut remaining_mm3 = 0.0;
     let mut collisions = BTreeMap::new();
+    // The longest run of stock each contact removes along one ray.
+    let mut reach = BTreeMap::new();
     let intervals = AtomicUsize::new(0);
     let sweep_started = std::time::Instant::now();
     for axis in 0..3 {
@@ -1253,7 +1268,8 @@ fn simulate_input(
                 check_canceled(canceled)?;
             }
             for interval in ray.intervals.iter() {
-                let volume = (interval.range.high - interval.range.low) * ray_area;
+                let length = interval.range.high - interval.range.low;
+                let volume = length * ray_area;
                 if interval.source == UNCUT {
                     remaining_mm3 += volume;
                     continue;
@@ -1266,18 +1282,19 @@ fn simulate_input(
                 let mut origin = ray_point(grid, axis, index % grid.dims[u], index / grid.dims[u]);
                 origin[axis] = (interval.range.low + interval.range.high) * 0.5;
                 let time = contact_time(record, m, origin);
-                let collision = collisions
-                    .entry((record.motion, record.component))
-                    .or_insert(Collision {
-                        t: time,
-                        line: m.line,
-                        source: m.source,
-                        op: m.op,
-                        rotary: record.rotary,
-                        component: record.component,
-                        location: origin,
-                        volume_mm3: 0.0,
-                    });
+                let key = (record.motion, record.component);
+                let longest: &mut f64 = reach.entry(key).or_default();
+                *longest = longest.max(length);
+                let collision = collisions.entry(key).or_insert(Collision {
+                    t: time,
+                    line: m.line,
+                    source: m.source,
+                    op: m.op,
+                    rotary: record.rotary,
+                    component: record.component,
+                    location: origin,
+                    volume_mm3: 0.0,
+                });
                 collision.volume_mm3 += volume;
                 if time < collision.t {
                     collision.t = time;
@@ -1288,6 +1305,7 @@ fn simulate_input(
         rays[axis] = grid_rays;
     }
     profile_phase("replay sweep grids", sweep_started);
+    collisions.retain(|key, _| reach[key] >= CONTACT_NOISE_MM);
     let collisions: Vec<_> = collisions.into_values().collect();
     let mut result = Simulation {
         summary: Summary {
@@ -1304,11 +1322,15 @@ fn simulate_input(
         classes: Classes::Unclassified,
         part_columns: Vec::new(),
         final_deviation: Samples::default(),
+        surface_gouges: Vec::new(),
         part: part.cloned(),
         finish_tolerance: settings.finish_tolerance,
         removal,
     };
     result.classify(part, settings.finish_tolerance, canceled)?;
+    if let Some(part) = part {
+        result.find_surface_gouges(part, settings.finish_tolerance, canceled)?;
+    }
     Ok(result)
 }
 
@@ -2878,6 +2900,7 @@ pub mod planning;
 mod pose;
 mod query;
 mod replay_vec;
+mod surface_gouge;
 pub use machine::{MachineMoves, MoveClock, MoveRecord, MoveSource, SweepCompiler, SweepSpan};
 pub use metrics::{
     DeviationMeasurement, DeviationMetrics, DeviationQuery, DeviationScope, FlipCleanupScope,
