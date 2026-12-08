@@ -1,0 +1,318 @@
+{
+  "engine": {
+    "schema_version": 2,
+    "step": {
+      "filename": "profile.step",
+      "sha256": "ab45faf08d73d26a403a9b1fa1d8e21a6e6073d1cf206464b239e89178bb28b7"
+    },
+    "units": "mm",
+    "material": "aluminum",
+    "machine": "generic-mill",
+    "machine_overrides": {
+      "powerKw": null,
+      "rpmMin": null,
+      "rpmMax": null,
+      "maxFeed": null,
+      "rigidTap": null
+    },
+    "tools": {
+      "restrict": false,
+      "allowed": [
+        "em2",
+        "em3",
+        "em4",
+        "em6",
+        "em8",
+        "em10",
+        "em12",
+        "bm3",
+        "bm6",
+        "bull6r1",
+        "cm6",
+        "cm10",
+        "cm4-long",
+        "spot1",
+        "spot-long",
+        "drill2.5",
+        "drill3.3",
+        "drill4.2",
+        "drill5",
+        "drill5.5",
+        "drill6",
+        "drill6.8",
+        "drill8.5",
+        "drill9",
+        "drill10",
+        "tap-m4",
+        "tap-m5",
+        "tap-m5-long",
+        "tap-m6",
+        "tap-m7",
+        "tap-m8",
+        "tap-m9",
+        "tap-m10",
+        "fm25",
+        "tm3",
+        "tm3-long",
+        "tm6",
+        "em6-2fl",
+        "drill2.8",
+        "drill3.8",
+        "drill4.8",
+        "drill5.8",
+        "drill7.8",
+        "drill9.8",
+        "reamer3",
+        "reamer4",
+        "reamer5",
+        "reamer6",
+        "reamer8",
+        "reamer10"
+      ],
+      "shortestStickout": true,
+      "maxStickout": null
+    },
+    "prefs": {
+      "pocketRoughing": null,
+      "maxEngagementPct": null,
+      "finishAllowance": {
+        "walls": 0.3,
+        "floors": 0.2
+      },
+      "cutDirection": "climb",
+      "autoChamfer": false,
+      "autoFlip": true,
+      "plasticFinish": false,
+      "keepOperationOrder": false,
+      "feedsFeel": null
+    },
+    "finish_tolerance_mm": 0.1,
+    "wcs": "G54",
+    "postprocessor": "linuxcnc",
+    "post_options": {
+      "air_via_m7": false,
+      "tool_change_policy": "machine",
+      "g28": true,
+      "units": "mm",
+      "pathMode": "blend",
+      "blendTolerance": 0.01,
+      "naiveCamTolerance": 0.01,
+      "line_numbers": false,
+      "comments": true
+    },
+    "stock": {
+      "kind": "offsets",
+      "min": [
+        2.0,
+        2.0,
+        1.0
+      ],
+      "max": [
+        2.0,
+        2.0,
+        1.0
+      ]
+    },
+    "setups": [
+      {
+        "id": "top",
+        "side": "top",
+        "work_offset": "G54",
+        "origin": {
+          "reference": "stock",
+          "xy": "min_min",
+          "z": "top"
+        },
+        "secondary_roughing": false,
+        "generated": "flip_primary"
+      }
+    ],
+    "fixtures": {
+      "vise": null,
+      "items": []
+    },
+    "tool_library": {
+      "tools": [],
+      "only_use_these": false
+    },
+    "operations": [
+      {
+        "id": "1cd7892e-25f1-473d-8e4c-2484a9b6cc2e",
+        "setup": "top",
+        "kind": "facing",
+        "command": "face_stock",
+        "method": "face",
+        "enabled": true,
+        "order": 0,
+        "overrides": {},
+        "geometry": {
+          "template": "top-facing-94b94e787248beee"
+        }
+      },
+      {
+        "id": "bda136d5-447b-4358-9fe0-cc817d12d199",
+        "setup": "top",
+        "kind": "roughing",
+        "command": "clear_material",
+        "method": "adaptive",
+        "enabled": true,
+        "order": 1,
+        "overrides": {},
+        "geometry": {
+          "template": "top-roughing-94b94e787248beee"
+        }
+      },
+      {
+        "id": "e0407011-a62b-4d1a-bc72-cea3bc4c141e",
+        "setup": "top",
+        "kind": "flat_finish",
+        "command": "finish_faces",
+        "method": "flat",
+        "enabled": true,
+        "order": 2,
+        "overrides": {},
+        "geometry": {
+          "template": "top-flat_finish-deb4b252416d3c44"
+        }
+      },
+      {
+        "id": "7a88c311-04bd-47ba-b49b-b16f8c5835ec",
+        "setup": "top",
+        "kind": "flat_finish",
+        "command": "finish_faces",
+        "method": "flat",
+        "enabled": true,
+        "order": 4,
+        "overrides": {},
+        "geometry": {
+          "template": "top-flat_finish-d66e49bb11d36682"
+        }
+      },
+      {
+        "id": "9067a460-b78d-45b4-b091-470a55249125",
+        "setup": "top",
+        "kind": "wall_finish",
+        "command": "finish_faces",
+        "method": "wall",
+        "enabled": true,
+        "order": 5,
+        "overrides": {},
+        "geometry": {
+          "template": "top-wall_finish-6b8adb5babf33e92"
+        }
+      },
+      {
+        "id": "7419c788-5152-40cc-892d-748cb3b1a51d",
+        "setup": "top",
+        "kind": "outside_profile",
+        "command": "profile",
+        "method": "contour",
+        "enabled": true,
+        "order": 6,
+        "overrides": {},
+        "geometry": {
+          "template": "top-outside_profile-b132e2f711dfe89b"
+        }
+      }
+    ],
+    "coolant": "auto"
+  },
+  "settings": {
+    "material": "aluminum",
+    "machine": {
+      "profileId": "generic-mill"
+    },
+    "post": "linuxcnc",
+    "coolant": "auto",
+    "wcs": "G54",
+    "origin": {
+      "x": "min",
+      "y": "min",
+      "z": "stockTop"
+    },
+    "stock": {
+      "mode": "offset",
+      "sides": 2.0,
+      "top": 1.0,
+      "bottom": 1.0
+    },
+    "prefs": {
+      "cutDirection": "climb",
+      "autoChamfer": false,
+      "autoFlip": true,
+      "plasticFinish": false,
+      "keepOperationOrder": false,
+      "finishAllowance": {
+        "walls": 0.3,
+        "floors": 0.2
+      }
+    },
+    "tools": {
+      "restrict": false,
+      "shortestStickout": true,
+      "allowed": [
+        "em2",
+        "em3",
+        "em4",
+        "em6",
+        "em8",
+        "em10",
+        "em12",
+        "bm3",
+        "bm6",
+        "bull6r1",
+        "cm6",
+        "cm10",
+        "cm4-long",
+        "spot1",
+        "spot-long",
+        "drill2.5",
+        "drill3.3",
+        "drill4.2",
+        "drill5",
+        "drill5.5",
+        "drill6",
+        "drill6.8",
+        "drill8.5",
+        "drill9",
+        "drill10",
+        "tap-m4",
+        "tap-m5",
+        "tap-m5-long",
+        "tap-m6",
+        "tap-m7",
+        "tap-m8",
+        "tap-m9",
+        "tap-m10",
+        "fm25",
+        "tm3",
+        "tm3-long",
+        "tm6",
+        "em6-2fl",
+        "drill2.8",
+        "drill3.8",
+        "drill4.8",
+        "drill5.8",
+        "drill7.8",
+        "drill9.8",
+        "reamer3",
+        "reamer4",
+        "reamer5",
+        "reamer6",
+        "reamer8",
+        "reamer10"
+      ]
+    },
+    "simulation": {
+      "tolerance": 0.1
+    }
+  },
+  "fixtures": {
+    "items": []
+  },
+  "ops": {},
+  "setup_fixtures": {},
+  "deleted": [],
+  "accepted": [],
+  "plastic_finish_edited": false
+}

@@ -1,14 +1,15 @@
-//! Export each sample's default job as an authored job file, before the
-//! suggested default job is removed (#173). Each planned suggestion becomes
-//! an authored toolpath bound to the recognized target it was made from. A
-//! generated floor rest is left out. The file is reopened and planned, and
-//! every other toolpath must plan as the default job did, with the same
-//! name and tool.
+//! Export the default job of each part the tests open as an authored job
+//! file, before the suggested default job is removed (#173). Each planned
+//! suggestion becomes an authored toolpath bound to the recognized target it
+//! was made from. A generated floor rest is left out. The file is reopened
+//! and planned, and every other toolpath must plan as the default job did,
+//! with the same name and tool.
 //!
-//! Run by hand, once, and again only while the suggester still exists:
+//! Run by hand, only while the suggester still exists:
 //! `cargo nextest run --cargo-profile ci -p chipwise-cam-server --lib
-//! --run-ignored only -E 'test(export_sample_jobs)'`. Writes
-//! `cam/samples/jobs/<sample>.chipwise.json`.
+//! --run-ignored only -E 'test(export_sample_jobs)'`, with `CHIPWISE_PARTS`
+//! naming a comma-separated subset. Writes `<dir>/jobs/<part>.chipwise.json`
+//! beside each STEP file.
 
 use std::path::Path;
 
@@ -16,24 +17,22 @@ use sha2::{Digest, Sha256};
 
 use super::*;
 
-const SAMPLES: [(&str, &[u8]); 5] = [
-    ("bracket", BRACKET),
-    (
-        "manifold",
-        include_bytes!("../../../../../cam/samples/manifold.step"),
-    ),
-    (
-        "mold",
-        include_bytes!("../../../../../cam/samples/mold.step"),
-    ),
-    (
-        "shaft",
-        include_bytes!("../../../../../cam/samples/shaft.step"),
-    ),
-    (
-        "bearing-block",
-        include_bytes!("../../../../../cam/samples/bearing-block.step"),
-    ),
+/// The API samples, opened by name with their sample settings.
+const SAMPLES: [&str; 5] = ["bracket", "manifold", "mold", "shaft", "bearing-block"];
+
+/// Other parts, by path from the repository root.
+const PARTS: [&str; 11] = [
+    "cam/fixtures/step-units/cube-mm.step",
+    "cam/fixtures/challenge-16653068502039449290.step",
+    "cam/fixtures/coupons/pocket.step",
+    "cam/fixtures/coupons/holes.step",
+    "cam/fixtures/coupons/bores.step",
+    "cam/fixtures/coupons/tall-block.step",
+    "cam/fixtures/coupons/flip.step",
+    "cam/fixtures/coupons/underside-pocket.step",
+    "cam/fixtures/coupons/profile.step",
+    "cam/fixtures/coupons/drilled-plate.step",
+    "cam/fixtures/coupons/blind-hole.step",
 ];
 
 /// A stable UUID for an operation of a sample, so a re-export diffs cleanly.
@@ -112,28 +111,42 @@ fn authored(sample: &str, saved: &Value) -> Value {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "writes cam/samples/jobs; run by hand before the suggester goes (#173)"]
 async fn export_sample_jobs() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../cam/samples/jobs");
-    std::fs::create_dir_all(&root).unwrap();
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let deadline = Duration::from_secs(900);
     let app = crate::api::router(None).unwrap();
-    let mut differences = Vec::new();
-    let only = std::env::var("CHIPWISE_SAMPLES").ok();
-    for (sample, step) in SAMPLES {
+    let mut differences: Vec<String> = Vec::new();
+    let only = std::env::var("CHIPWISE_PARTS").ok();
+    let parts = SAMPLES
+        .iter()
+        .map(|sample| (true, format!("cam/samples/{sample}.step")))
+        .chain(PARTS.iter().map(|path| (false, (*path).to_owned())));
+    for (is_sample, path) in parts {
+        let path = repo.join(path);
+        let sample = path.file_stem().unwrap().to_str().unwrap().to_owned();
+        let sample = sample.as_str();
         if only
             .as_deref()
             .is_some_and(|only| !only.split(',').any(|name| name == sample))
         {
             continue;
         }
-        let created = call(
-            &app,
-            "POST",
-            "/api/jobs",
-            json!({"sample":sample}),
-            StatusCode::ACCEPTED,
-        )
-        .await;
-        let job = format!("/api/jobs/{}", created["jobId"].as_str().unwrap());
+        let step = std::fs::read(&path).unwrap();
+        let step = step.as_slice();
+        let root = path.parent().unwrap().join("jobs");
+        std::fs::create_dir_all(&root).unwrap();
+        let job = if is_sample {
+            let created = call(
+                &app,
+                "POST",
+                "/api/jobs",
+                json!({"sample":sample}),
+                StatusCode::ACCEPTED,
+            )
+            .await;
+            format!("/api/jobs/{}", created["jobId"].as_str().unwrap())
+        } else {
+            submit_step(&app, &format!("{sample}.step"), step, None).await
+        };
         let default = wait_for_plan_with_deadline(&app, &job, deadline).await;
         let saved = call(
             &app,
@@ -193,7 +206,7 @@ async fn export_sample_jobs() {
                     );
                 }
             }
-            differences.push(sample);
+            differences.push(sample.to_owned());
         }
         let mut text = serde_json::to_string_pretty(&file).unwrap();
         text.push('\n');
