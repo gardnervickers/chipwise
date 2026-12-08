@@ -970,7 +970,7 @@ fn save_workbench_job(directory: &Path, name: &str, part: &Part, plan: &Planned)
                 "material":job.material,"machine":{"profileId":job.machine},
                 "post":job.postprocessor,"coolant":job.coolant,"wcs":setup["work_offset"],
                 "origin":{"custom":setup["origin_model"]},
-                "stock":{"mode":"explicit","min":stock.min,"max":stock.max},
+                "stock":{"kind":"bounds","min":stock.min,"max":stock.max},
                 "workholding":job.effective_workholding(job.setups.first()),
                 "prefs":job.prefs,"tools":job.tools,
                 "simulation":{"tolerance":job.finish_tolerance_mm},

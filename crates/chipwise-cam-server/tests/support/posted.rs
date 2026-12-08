@@ -305,7 +305,8 @@ pub(crate) fn posted_feed_moves<'a>(
 }
 
 /// Flat finishing rows as posted: some row lies at `depth`, and when
-/// `one_way` every lateral move near it is a straight stroke towards -X.
+/// `one_way` every lateral move near it is a straight stroke in one common
+/// direction, the row angle the finish chose.
 pub(crate) fn assert_posted_flat_rows<'a>(
     feeds: impl Iterator<Item = &'a Segment>,
     depth: f64,
@@ -313,15 +314,18 @@ pub(crate) fn assert_posted_flat_rows<'a>(
     one_way: bool,
 ) {
     let mut rows_at_depth = 0;
+    let mut direction: Option<[f64; 2]> = None;
     for segment in feeds {
         let [x0, y0, z0] = segment.start_work;
         let [x1, y1, z1] = segment.end_work;
         let lateral = (x1 - x0).abs() > tolerance || (y1 - y0).abs() > tolerance;
         if z0.min(z1) <= depth + 1.0 && (lateral || segment.arc.is_some()) {
             if one_way {
+                let length = (x1 - x0).hypot(y1 - y0);
+                let stroke = [(x1 - x0) / length, (y1 - y0) / length];
+                let row = *direction.get_or_insert(stroke);
                 assert!(
-                    x1 < x0
-                        && (y1 - y0).abs() < tolerance
+                    row[0] * stroke[0] + row[1] * stroke[1] > 1.0 - 1e-6
                         && segment.arc.is_none()
                         && segment.spline.is_none(),
                     "{segment:?}"

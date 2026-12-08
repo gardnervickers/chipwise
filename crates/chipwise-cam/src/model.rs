@@ -37,51 +37,60 @@ impl Bounds {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
-pub struct SideOffsets {
-    pub min_x: Option<f64>,
-    pub max_x: Option<f64>,
-    pub min_y: Option<f64>,
-    pub max_y: Option<f64>,
-}
-
-#[derive(Clone, Debug, Serialize)]
-#[serde(into = "StockShape")]
+/// The job's blank, in model coordinates.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Stock {
-    Offsets {
-        min: [f64; 3],
-        max: [f64; 3],
+    /// The part's box grown by an amount on each of its six sides, in mm.
+    #[serde(rename_all = "camelCase")]
+    Relative {
+        x_min: f64,
+        x_max: f64,
+        y_min: f64,
+        y_max: f64,
+        z_min: f64,
+        z_max: f64,
     },
-    Size {
+    /// A box of a given size, placed on the part along each axis.
+    Fixed {
         size: [f64; 3],
+        #[serde(default)]
+        place: [Place; 3],
     },
-    Explicit {
-        min: [f64; 3],
-        max: [f64; 3],
-    },
-    Offset {
-        sides: f64,
-        top: f64,
-        bottom: f64,
-        per_side: SideOffsets,
-    },
-    Box {
-        size: [f64; 3],
-    },
-    /// Round bar stock coaxial with a part-frame axis through the centre of
-    /// the part's bounds.
-    Bar {
+    /// A box at these model coordinates, such as another body's bounds.
+    Bounds { min: [f64; 3], max: [f64; 3] },
+    /// Round bar stock coaxial with a model axis through the centre of the
+    /// part's bounds.
+    Round {
         axis: BarAxis,
-        /// Bar diameter in millimetres. It must enclose the part, which the
-        /// part's bounds alone cannot prove, so it is never inferred.
-        diameter: f64,
-        /// Extra length beyond the part at each end, in millimetres.
-        ends: f64,
+        diameter: Size,
+        /// The bar's length, or what it adds past each end of the part.
+        length: Size,
     },
 }
 
-/// The part-frame axis a bar runs along.
+/// Where a fixed box sits on the part along one axis.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Place {
+    /// Centred on the part.
+    #[default]
+    Center,
+    /// Its low face this far below the part's.
+    FromMin(f64),
+    /// Its high face this far above the part's.
+    FromMax(f64),
+}
+
+/// A size given outright, or as what is added to the part's.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Size {
+    Fixed(f64),
+    Grow(f64),
+}
+
+/// The model axis a bar runs along.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BarAxis {
@@ -109,152 +118,66 @@ pub struct BarBlank {
     pub radius: f64,
 }
 
-#[derive(Deserialize, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-enum StockShape {
-    Offsets {
-        min: [f64; 3],
-        max: [f64; 3],
-    },
-    Size {
-        size: [f64; 3],
-    },
-    Explicit {
-        min: [f64; 3],
-        max: [f64; 3],
-    },
-    Offset {
-        sides: f64,
-        top: f64,
-        #[serde(default)]
-        bottom: f64,
-        #[serde(default, rename = "perSide")]
-        per_side: SideOffsets,
-    },
-    Box {
-        size: [f64; 3],
-    },
-    Bar {
-        axis: BarAxis,
-        diameter: f64,
-        #[serde(default)]
-        ends: f64,
-    },
-}
-
-impl From<Stock> for StockShape {
-    fn from(stock: Stock) -> Self {
-        match stock {
-            Stock::Offsets { min, max } => Self::Offsets { min, max },
-            Stock::Size { size } => Self::Size { size },
-            Stock::Explicit { min, max } => Self::Explicit { min, max },
-            Stock::Offset {
-                sides,
-                top,
-                bottom,
-                per_side,
-            } => Self::Offset {
-                sides,
-                top,
-                bottom,
-                per_side,
-            },
-            Stock::Box { size } => Self::Box { size },
-            Stock::Bar {
-                axis,
-                diameter,
-                ends,
-            } => Self::Bar {
-                axis,
-                diameter,
-                ends,
-            },
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for Stock {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let mut value = Map::<String, Value>::deserialize(deserializer)?;
-        if let Some(mode) = value.remove("mode") {
-            if value.insert("kind".into(), mode).is_some() {
-                return Err(serde::de::Error::custom(
-                    "stock accepts one of mode or kind",
-                ));
-            }
-        }
-        let shape: StockShape =
-            serde_json::from_value(Value::Object(value)).map_err(serde::de::Error::custom)?;
-        Ok(match shape {
-            StockShape::Offsets { min, max } => Self::Offsets { min, max },
-            StockShape::Size { size } => Self::Size { size },
-            StockShape::Explicit { min, max } => Self::Explicit { min, max },
-            StockShape::Offset {
-                sides,
-                top,
-                bottom,
-                per_side,
-            } => Self::Offset {
-                sides,
-                top,
-                bottom,
-                per_side,
-            },
-            StockShape::Box { size } => Self::Box { size },
-            StockShape::Bar {
-                axis,
-                diameter,
-                ends,
-            } => Self::Bar {
-                axis,
-                diameter,
-                ends,
-            },
-        })
+fn millimetres(value: f64, what: &str) -> Result<f64, String> {
+    if value.is_finite() && (0.0..=1e6).contains(&value) {
+        Ok(value)
+    } else {
+        Err(format!("{what} must be nonnegative millimetres"))
     }
 }
 
 impl Stock {
+    /// The part's box grown by `low` below and `high` above it on each axis.
+    pub fn grown(low: [f64; 3], high: [f64; 3]) -> Self {
+        Self::Relative {
+            x_min: low[0],
+            x_max: high[0],
+            y_min: low[1],
+            y_max: high[1],
+            z_min: low[2],
+            z_max: high[2],
+        }
+    }
+
     /// Resolve the job's stock blank in part coordinates.
     pub fn bounds(&self, part: Bounds) -> Result<Bounds, String> {
-        let bounds = match self {
-            Self::Offsets { min, max } => Bounds {
-                min: std::array::from_fn(|i| part.min[i] - min[i]),
-                max: std::array::from_fn(|i| part.max[i] + max[i]),
-            },
-            Self::Offset {
-                sides,
-                top,
-                bottom,
-                per_side,
+        let bounds = match *self {
+            Self::Relative {
+                x_min,
+                x_max,
+                y_min,
+                y_max,
+                z_min,
+                z_max,
             } => {
-                return Self::Offsets {
-                    min: [
-                        per_side.min_x.unwrap_or(*sides),
-                        per_side.min_y.unwrap_or(*sides),
-                        *bottom,
-                    ],
-                    max: [
-                        per_side.max_x.unwrap_or(*sides),
-                        per_side.max_y.unwrap_or(*sides),
-                        *top,
-                    ],
+                let (low, high) = ([x_min, y_min, z_min], [x_max, y_max, z_max]);
+                let (mut min, mut max) = (part.min, part.max);
+                for i in 0..3 {
+                    min[i] -= millimetres(low[i], "stock offsets")?;
+                    max[i] += millimetres(high[i], "stock offsets")?;
                 }
-                .bounds(part);
+                Bounds { min, max }
             }
-            Self::Size { size } | Self::Box { size } => {
-                let center = std::array::from_fn::<_, 3, _>(|i| (part.min[i] + part.max[i]) / 2.);
+            Self::Fixed { size, place } => {
+                let mut min = [0.; 3];
+                for i in 0..3 {
+                    millimetres(size[i], "stock size")?;
+                    min[i] = match place[i] {
+                        Place::Center => (part.min[i] + part.max[i] - size[i]) / 2.,
+                        Place::FromMin(d) => part.min[i] - millimetres(d, "stock placement")?,
+                        Place::FromMax(d) => {
+                            part.max[i] + millimetres(d, "stock placement")? - size[i]
+                        }
+                    };
+                }
                 Bounds {
-                    min: std::array::from_fn(|i| center[i] - size[i] / 2.),
-                    max: std::array::from_fn(|i| center[i] + size[i] / 2.),
+                    min,
+                    max: std::array::from_fn(|i| min[i] + size[i]),
                 }
             }
-            Self::Explicit { min, max } => Bounds {
-                min: *min,
-                max: *max,
-            },
-            Self::Bar { .. } => {
-                let bar = self.bar(part)?.expect("a bar stock has a bar blank");
+            Self::Bounds { min, max } => Bounds { min, max },
+            Self::Round { .. } => {
+                let bar = self.bar(part)?.expect("a round stock has a bar blank");
                 let along = (0..3)
                     .find(|&i| bar.start[i] != bar.end[i])
                     .unwrap_or_default();
@@ -283,40 +206,58 @@ impl Stock {
         }
         Ok(bounds)
     }
-}
 
-impl Stock {
-    /// The bar blank in part coordinates, for bar stock.
+    /// The bar blank in part coordinates, for round stock.
     ///
-    /// The bar is centred on the part's bounds across its axis. Its diameter
-    /// must at least span the part across that axis; a part with corners
-    /// outside the circle is reported by the planner and the verifier.
+    /// The bar is centred on the part's bounds across its axis. A grown
+    /// diameter is the circle round the part's bounds across the axis plus
+    /// twice the growth. A fixed one must at least span the part across that
+    /// axis; a part with corners outside the circle is reported by the
+    /// planner and the verifier. A fixed length is centred on the part.
     pub fn bar(&self, part: Bounds) -> Result<Option<BarBlank>, String> {
-        let &Self::Bar {
+        let &Self::Round {
             axis,
             diameter,
-            ends,
+            length,
         } = self
         else {
             return Ok(None);
         };
-        if !(diameter.is_finite() && diameter > 0.0 && diameter <= 1e6) {
-            return Err("bar stock needs a positive diameter in millimetres".into());
-        }
-        if !(ends.is_finite() && (0.0..=1e6).contains(&ends)) {
-            return Err("bar stock end allowance must be nonnegative millimetres".into());
-        }
         let along = axis.index();
         let center: [f64; 3] = std::array::from_fn(|i| (part.min[i] + part.max[i]) / 2.);
-        let span = (0..3)
+        let across = (0..3)
             .filter(|&i| i != along)
-            .map(|i| part.max[i] - part.min[i])
-            .fold(0.0, f64::max);
-        if diameter + 1e-7 < span {
-            return Err(format!(
-                "a {diameter} mm bar is narrower than the part's {span:.3} mm across its axis"
-            ));
-        }
+            .map(|i| part.max[i] - part.min[i]);
+        let diameter = match diameter {
+            Size::Fixed(diameter) => {
+                if !(diameter.is_finite() && diameter > 0.0 && diameter <= 1e6) {
+                    return Err("bar stock needs a positive diameter in millimetres".into());
+                }
+                let span = across.fold(0.0, f64::max);
+                if diameter + 1e-7 < span {
+                    return Err(format!(
+                        "a {diameter} mm bar is narrower than the part's {span:.3} mm across its axis"
+                    ));
+                }
+                diameter
+            }
+            Size::Grow(grow) => {
+                across.map(|v| v * v).sum::<f64>().sqrt()
+                    + 2. * millimetres(grow, "bar stock growth")?
+            }
+        };
+        let extent = part.max[along] - part.min[along];
+        let ends = match length {
+            Size::Fixed(length) => {
+                if !(length.is_finite() && length + 1e-7 >= extent && length <= 1e6) {
+                    return Err(format!(
+                        "a {length} mm bar is shorter than the part's {extent:.3} mm along its axis"
+                    ));
+                }
+                (length - extent) / 2.
+            }
+            Size::Grow(ends) => millimetres(ends, "bar stock end allowance")?,
+        };
         let mut start = center;
         let mut end = center;
         start[along] = part.min[along] - ends;
@@ -331,9 +272,13 @@ impl Stock {
 
 impl Default for Stock {
     fn default() -> Self {
-        Self::Offsets {
-            min: [2., 2., 1.],
-            max: [2., 2., 1.],
+        Self::Relative {
+            x_min: 2.,
+            x_max: 2.,
+            y_min: 2.,
+            y_max: 2.,
+            z_min: 1.,
+            z_max: 1.,
         }
     }
 }

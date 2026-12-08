@@ -5,7 +5,8 @@ use std::sync::Arc;
 pub use chipwise_cam::{
     BarAxis, BarBlank, Bounds, Coolant, Fixture, FixtureKind, Fixtures, Job, JobPreferences,
     MachineOverrides, Operation, OperationTargets, Origin, OriginAxis, OriginXY, OriginZ,
-    Reference, Setup, SetupFixture, SideOffsets, Stock, ToolSelection, Workholding,
+    Place, Reference, Setup, SetupAxes, SetupAxis, SetupFixture, Size, Stock, ToolSelection,
+    Workholding,
 };
 
 use crate::Error;

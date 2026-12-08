@@ -150,10 +150,7 @@ fn default_cube_workholding_across_material_catalog() {
 fn tiny_vise_workholding_refuses_facing() {
     let part = analyse_step(BRACKET).unwrap();
     let job = Job {
-        stock: Stock::Offsets {
-            min: [2., 2., 1.],
-            max: [2., 2., 3.],
-        },
+        stock: Stock::grown([2., 2., 1.], [2., 2., 3.]),
         setups: vec![chipwise_cam::Setup {
             vise: Some(serde_json::from_value(json!({"gripDepth":0.05})).unwrap()),
             ..Default::default()

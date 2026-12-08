@@ -7,13 +7,14 @@ use std::{
 
 mod bulk_feeds;
 mod compat;
+mod setups;
 #[cfg(test)]
 mod tests;
 mod tool_library;
 
 use chipwise_cam::{
     BarAxis, Bounds, Coolant, Fixtures, Job, Operation, OperationTargets, Origin, OriginXY,
-    OriginZ, Part, Planned, Reference, Setup, SetupFixture, Stock, TargetFilter, authoring,
+    OriginZ, Part, Planned, Reference, Setup, SetupFixture, Size, Stock, TargetFilter, authoring,
     cutting,
     spec::{self, Unit, ValueKind, settings as fields},
 };
@@ -857,11 +858,13 @@ impl Draft {
                 json!({})
             }
             "suggest" => self.suggest(body)?,
-            "setup" => {
-                let side = string(&body["side"], "side")?;
-                let fixture = optional_text(body, "fixture")?;
-                let setup_id = self.add_setup(side, fixture)?;
-                json!({"setupId":setup_id})
+            "setup" => self.create_setup(body, part)?,
+            "setupEdit" => self.edit_setup(op_id.ok_or("missing setup ID")?, body, part)?,
+            "setupDelete" => self.delete_setup(op_id.ok_or("missing setup ID")?, body)?,
+            "autoToolpaths" => {
+                let mut request = body.clone();
+                request["setup"] = json!(op_id.ok_or("missing setup ID")?);
+                self.suggest(&request)?
             }
             "setupSettings" => {
                 let id = op_id.ok_or("missing setup ID")?;
@@ -894,7 +897,13 @@ impl Draft {
         let axes = chipwise_cam::SetupAxes::facing(face).ok_or("unknown setup side")?;
         let fixture = fixture.map(setup_fixture).transpose()?;
         let id = (1..)
-            .map(|n| if n == 1 { face.to_owned() } else { format!("{face}-{n}") })
+            .map(|n| {
+                if n == 1 {
+                    face.to_owned()
+                } else {
+                    format!("{face}-{n}")
+                }
+            })
             .find(|id| !self.engine.setups.iter().any(|setup| setup.id == *id))
             .expect("an unused setup ID");
         self.engine.setups.push(Setup {
@@ -1684,6 +1693,7 @@ fn native_origin(origin: &Value) -> Result<Origin, String> {
     })
 }
 
+/// The engine stock for the workbench's stock setting.
 fn native_stock(value: &Value, part: Bounds) -> Result<Stock, String> {
     Ok(match optional_text(value, "mode")?.unwrap_or("offset") {
         "offset" => {
@@ -1692,52 +1702,55 @@ fn native_stock(value: &Value, part: Bounds) -> Result<Stock, String> {
             if !per.is_null() {
                 object(per, "stock.perSide")?;
             }
-            let min = [
+            let low = [
                 optional_number(per, "minX")?.unwrap_or(side),
                 optional_number(per, "minY")?.unwrap_or(side),
                 optional_number(value, "bottom")?.unwrap_or(0.),
             ];
-            let max = [
+            let high = [
                 optional_number(per, "maxX")?.unwrap_or(side),
                 optional_number(per, "maxY")?.unwrap_or(side),
                 optional_number(value, "top")?.unwrap_or(0.),
             ];
-            if min.iter().chain(&max).any(|amount| *amount < 0.) {
+            if low.iter().chain(&high).any(|amount| *amount < 0.) {
                 return Err("stock offsets must be nonnegative".into());
             }
-            Stock::Offsets { min, max }
+            Stock::grown(low, high)
         }
-        "box" => Stock::Size {
+        "box" => Stock::Fixed {
             size: array_numbers(&value["size"], "stock.size")?,
+            place: Default::default(),
         },
-        "explicit" => Stock::Explicit {
+        "explicit" => Stock::Bounds {
             min: array_numbers(&value["min"], "stock.min")?,
             max: array_numbers(&value["max"], "stock.max")?,
         },
         "cylinder" => {
             // Round bar along a part axis. The length is the part's extent
             // along that axis plus an equal allowance at each end.
-            let diameter = number(&value["diameter"], "stock.diameter")?;
             let axis = match optional_text(value, "axis")?.unwrap_or("z") {
                 "x" => BarAxis::X,
                 "y" => BarAxis::Y,
                 "z" => BarAxis::Z,
                 _ => return Err("stock.axis must be x, y or z".into()),
             };
-            let along = axis.index();
-            let extent = part.max[along] - part.min[along];
-            let ends = match optional_number(value, "ends")? {
-                Some(ends) => ends,
-                None => optional_number(value, "height")?
-                    .map_or(0., |length| ((length - extent) / 2.).max(0.)),
+            let length = match (
+                optional_number(value, "ends")?,
+                optional_number(value, "height")?,
+            ) {
+                (Some(ends), _) => Size::Grow(ends),
+                (None, Some(length)) => {
+                    Size::Fixed(length.max(part.max[axis.index()] - part.min[axis.index()]))
+                }
+                (None, None) => Size::Grow(0.),
             };
-            Stock::Bar {
+            Stock::Round {
                 axis,
-                diameter,
-                ends,
+                diameter: Size::Fixed(number(&value["diameter"], "stock.diameter")?),
+                length,
             }
         }
-        "body" => Stock::Explicit {
+        "body" => Stock::Bounds {
             min: part.min,
             max: part.max,
         },

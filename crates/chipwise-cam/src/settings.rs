@@ -524,32 +524,76 @@ mod tests {
     }
 
     #[test]
-    fn stock_modes_produce_checked_physical_bounds() {
+    fn stock_kinds_produce_checked_physical_bounds() {
         let part = Bounds {
             min: [-5., -6., 0.],
             max: [5., 6., 8.],
         };
-        let offset: Stock = serde_json::from_value(json!({"mode":"offset","sides":5.,"top":3.,
-            "perSide":{"minX":2.,"maxY":0.}}))
+        let relative: Stock = serde_json::from_value(json!({"kind":"relative",
+            "xMin":2.,"xMax":5.,"yMin":5.,"yMax":0.,"zMin":0.,"zMax":3.}))
         .unwrap();
         assert_eq!(
-            offset.bounds(part).unwrap(),
+            relative.bounds(part).unwrap(),
             Bounds {
                 min: [-7., -11., 0.],
                 max: [10., 6., 11.]
             }
         );
         let centered: Stock =
-            serde_json::from_value(json!({"mode":"box","size":[12.,14.,10.]})).unwrap();
-        let explicit: Stock = serde_json::from_value(json!({"mode":"explicit",
+            serde_json::from_value(json!({"kind":"fixed","size":[12.,14.,10.]})).unwrap();
+        let at: Stock = serde_json::from_value(json!({"kind":"bounds",
             "min":[-6.,-7.,-1.],"max":[6.,7.,9.]}))
         .unwrap();
+        assert_eq!(centered.bounds(part).unwrap(), at.bounds(part).unwrap());
+        // A fixed box placed 1 mm above the part's top and flush with its
+        // left side.
+        let placed: Stock = serde_json::from_value(json!({"kind":"fixed","size":[12.,14.,10.],
+            "place":[{"fromMin":0.},"center",{"fromMax":1.}]}))
+        .unwrap();
         assert_eq!(
-            centered.bounds(part).unwrap(),
-            explicit.bounds(part).unwrap()
+            placed.bounds(part).unwrap(),
+            Bounds {
+                min: [-5., -7., -1.],
+                max: [7., 7., 9.]
+            }
         );
-        let saved: Stock = serde_json::from_value(serde_json::to_value(offset).unwrap()).unwrap();
-        assert_eq!(saved.bounds(part).unwrap().max, [10., 6., 11.]);
+        let saved: Stock =
+            serde_json::from_value(serde_json::to_value(&relative).unwrap()).unwrap();
+        assert_eq!(saved, relative);
+        // Too small, or a negative offset, is refused.
+        let small: Stock = serde_json::from_value(json!({"kind":"fixed","size":[8.,14.,10.]})).unwrap();
+        assert!(small.bounds(part).is_err());
+        assert!(Stock::grown([-1., 0., 0.], [0.; 3]).bounds(part).is_err());
+        assert!(serde_json::from_value::<Stock>(json!({"mode":"offset","sides":2.})).is_err());
+    }
+
+    #[test]
+    fn round_stock_is_fixed_or_grown_around_the_part() {
+        let part = Bounds {
+            min: [0., -3., -4.],
+            max: [20., 3., 4.],
+        };
+        let grown: Stock = serde_json::from_value(json!({"kind":"round","axis":"x",
+            "diameter":{"grow":1.},"length":{"grow":2.}}))
+        .unwrap();
+        let bar = grown.bar(part).unwrap().unwrap();
+        assert_eq!(bar.start, [-2., 0., 0.]);
+        assert_eq!(bar.end, [22., 0., 0.]);
+        // The circle round the 6 x 8 section, plus 1 mm all round.
+        assert!((bar.radius - 6.).abs() < 1e-12);
+        let fixed: Stock = serde_json::from_value(json!({"kind":"round","axis":"x",
+            "diameter":{"fixed":10.},"length":{"fixed":30.}}))
+        .unwrap();
+        let bar = fixed.bar(part).unwrap().unwrap();
+        assert_eq!((bar.start[0], bar.end[0], bar.radius), (-5., 25., 5.));
+        let thin: Stock = serde_json::from_value(json!({"kind":"round","axis":"x",
+            "diameter":{"fixed":7.},"length":{"grow":0.}}))
+        .unwrap();
+        assert!(thin.bar(part).unwrap_err().contains("narrower"));
+        let short: Stock = serde_json::from_value(json!({"kind":"round","axis":"x",
+            "diameter":{"fixed":10.},"length":{"fixed":19.}}))
+        .unwrap();
+        assert!(short.bar(part).unwrap_err().contains("shorter"));
     }
 
     #[test]
