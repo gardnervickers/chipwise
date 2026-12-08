@@ -2,6 +2,7 @@
 
 pub mod authoring;
 pub mod auto_index;
+pub mod bodies;
 mod catalogs;
 pub mod chain;
 mod chamfer_surface;
@@ -125,13 +126,21 @@ pub fn analyse_step(bytes: &[u8]) -> Result<Part, String> {
     let [min, max] = serde_json::from_value(mesh["bbox"].clone())
         .map_err(|error| format!("part bounds: {error}"))?;
     let bbox = Bounds { min, max }.validate("part")?;
-    Ok(Part {
+    let solids: Vec<Vec<usize>> = loaded
+        .part
+        .solids
+        .iter()
+        .map(|solid| solid.faces.clone())
+        .collect();
+    let mut part = Part {
         chamfer_surface: Some(ChamferSurface::new(loaded.bytes)),
         sha256,
         bbox,
         analysis,
         mesh,
-    })
+    };
+    bodies::record(&mut part, &solids);
+    Ok(part)
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -721,6 +730,9 @@ fn plan_with_assemblies(
         .iter()
         .map(|op| (op.id.clone(), op.overrides.clone()))
         .collect();
+    // The stock and fixture bodies become the job's; the rest is machined.
+    let machined = bodies::apply(part, &mut job)?;
+    let part = machined.as_ref().unwrap_or(part);
     tool_axis::relink(part, &mut job);
     job.validate(&part.sha256)?;
     let implicit_primary = job.setups.is_empty();

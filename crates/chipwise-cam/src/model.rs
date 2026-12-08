@@ -895,6 +895,10 @@ pub struct Job {
     pub fixtures: Fixtures,
     pub tool_library: ToolLibrary,
     pub operations: Vec<Operation>,
+    /// Which of the part's solids is machined, held as stock or used as
+    /// workholding; unpicked slots are generated.
+    #[serde(skip_serializing_if = "crate::bodies::BodySelection::is_empty")]
+    pub bodies: crate::bodies::BodySelection,
     /// Plan a job with no setups of its own from every part face it cuts,
     /// with suggested operations, rather than plan nothing. The workbench
     /// opens a part with no setups and this off (#190 retires it).
@@ -942,6 +946,7 @@ impl Default for Job {
             fixtures: Fixtures::default(),
             tool_library: ToolLibrary::default(),
             operations: Vec::new(),
+            bodies: Default::default(),
             plan_every_face: true,
             legacy_engine: (),
             accepted_problems: Vec::new(),

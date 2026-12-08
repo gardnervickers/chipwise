@@ -865,6 +865,19 @@ impl Draft {
                 json!({})
             }
             "suggest" => self.suggest(body)?,
+            "bodies" => {
+                // Each slot sent is replaced; null leaves it to be generated.
+                let mut selection = serde_json::to_value(self.engine.bodies)
+                    .map_err(|error| error.to_string())?;
+                for (key, value) in object(body, "bodies")? {
+                    selection[key.as_str()] = value.clone();
+                }
+                let selection: chipwise_cam::bodies::BodySelection =
+                    serde_json::from_value(selection).map_err(|error| format!("bodies: {error}"))?;
+                chipwise_cam::bodies::machined(part, selection)?;
+                self.engine.bodies = selection;
+                json!({"bodies": selection})
+            }
             "setup" => self.create_setup(body, part)?,
             "setupEdit" => self.edit_setup(op_id.ok_or("missing setup ID")?, body, part)?,
             "setupDelete" => self.delete_setup(op_id.ok_or("missing setup ID")?, body)?,

@@ -687,12 +687,16 @@ impl App {
         job.record(rev, "plan_started", || json!({}));
         let draft = state.draft.clone();
         let analyzed = state.analyzed.clone().ok_or("STEP import did not finish")?;
+        // The bodies the job machines; the stock and fixture bodies are not
+        // part of what it cuts or checks.
+        let machined = chipwise_cam::bodies::machined(&analyzed.part, draft.engine.bodies)?
+            .map(Arc::new);
         let prior = state.plan.clone();
         let prior_input = state.input.clone();
         let cancellation = state.cancellation.clone();
         job.phase(&mut state, "planning", 0);
         drop(state);
-        let part = &analyzed.part;
+        let part = machined.as_ref().unwrap_or(&analyzed.part);
 
         let started = Instant::now();
         let input = draft.prepare(part)?;
@@ -797,6 +801,7 @@ impl App {
         if state.rev != rev {
             return Ok(None);
         }
+        state.part = Some(part.clone());
         state.draft.reconcile(&plan);
         if let Some(summary) = motion_summary {
             state.motion_summary = summary;

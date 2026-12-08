@@ -935,3 +935,56 @@ async fn setup_heights_are_set_and_cleared() {
     .await;
     assert!(refused.to_string().contains("retract height"), "{refused}");
 }
+
+/// A STEP with a plate, a stock block and a fixture plate lists its three
+/// bodies. Picking the block as stock and the lower plate as fixture leaves
+/// the plate as the part; a body cannot fill two slots.
+#[tokio::test]
+async fn bodies_are_picked_as_stock_and_fixture() {
+    const BODIES: &[u8] = include_bytes!("../../../../cam/fixtures/coupons/bodies.step");
+    let job = Job::upload_empty("bodies.step", BODIES).await;
+    let opened = job.plan(1).await;
+    let listed = get(&job.path("/bodies")).await;
+    let bodies = listed["bodies"].as_array().unwrap();
+    assert_eq!(bodies.len(), 3, "{listed}");
+    let find = |z_min: f64, x: f64| {
+        bodies
+            .iter()
+            .find(|body| {
+                let b = &body["bounds"];
+                (b["min"][2].as_f64().unwrap() - z_min).abs() < 1e-3
+                    && (b["max"][0].as_f64().unwrap() - b["min"][0].as_f64().unwrap() - x).abs()
+                        < 1e-3
+            })
+            .unwrap()["id"]
+            .clone()
+    };
+    let (stock, fixture) = (find(-1., 44.), find(-6., 60.));
+    let picked = job
+        .edit(
+            "PUT",
+            "/bodies",
+            json!({"stock":stock,"fixture":fixture}),
+            rev(&opened),
+        )
+        .await;
+    let planned = job.plan(rev(&picked)).await;
+    assert_eq!(
+        planned["file"]["modelBounds"]["max"],
+        json!([20.0, 15.0, 10.0])
+    );
+    let listed = get(&job.path("/bodies")).await;
+    assert_eq!(
+        listed["selection"],
+        json!({"stock":stock,"fixture":fixture})
+    );
+    let twice = json_request(
+        "PUT",
+        &job.path("/bodies"),
+        json!({"part":stock}),
+        Some(rev(&planned)),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    assert!(twice.to_string().contains("not two of them"), "{twice}");
+}
