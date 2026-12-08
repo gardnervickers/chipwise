@@ -226,7 +226,7 @@ fn floor(probe: &Probe<'_>) -> Observation {
         wall_allowance_mm: 0.0,
         floor_allowance_mm: 0.02,
         pattern: FloorPattern::Parallel {
-            angle_rad: 0.0,
+            angle_rad: Some(0.0),
             zigzag: false,
         },
         boundary_cleanup: false,
