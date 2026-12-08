@@ -1154,7 +1154,8 @@ static SPECS: &[StrategySpec] = &[
                     &LEAVE_FLOORS,
                     &CUT_DIRECTION,
                     &SPRING_PASSES,
-                    &RA
+                    &RA,
+                    &START_POINT
                 ],
                 LEADS,
                 CLEARANCE_LAST,

@@ -645,10 +645,13 @@ fn with_operation_steps(mut kinds: Value) -> Value {
             // slope read off a picked face.
             {
                 use chipwise_cam::spec::settings::{
-                    CROSSOVER_SLOPE, PASS_ANGLE, REST_SLOPE, SLOPE_MAX, SLOPE_MIN,
+                    CROSSOVER_SLOPE, PASS_ANGLE, REST_SLOPE, SLOPE_MAX, SLOPE_MIN, START_POINT,
                 };
                 if key == PASS_ANGLE.client {
                     field["pick"] = json!("edgeAngle");
+                } else if key == START_POINT.client {
+                    // A closed pass can start at a point picked on an edge.
+                    field["pick"] = json!("startPoint");
                 } else if [&SLOPE_MIN, &SLOPE_MAX, &REST_SLOPE, &CROSSOVER_SLOPE]
                     .iter()
                     .any(|s| key == s.client)

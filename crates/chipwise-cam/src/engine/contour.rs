@@ -698,7 +698,7 @@ fn leads(settings: &Value, diameter: Option<f64>, wear: bool) -> Result<(Lead, L
     Ok((lead(leads.lead_in), lead(leads.lead_out), leads.overlap))
 }
 
-fn profile_start(settings: &Value, entry: &Value) -> Result<Option<Point2>, String> {
+pub(super) fn profile_start(settings: &Value, entry: &Value) -> Result<Option<Point2>, String> {
     let value = params::START_POINT
         .get(settings)
         .or_else(|| params::PROFILE_ENTRY_START.get(entry))

@@ -11,7 +11,7 @@ import { collisions, pill, rechecking, stopBetween, subscribe } from './contract
 import { jobControlsHtml, jobSummary, summaryHtml } from './ui/jobsum.js';
 import { accepts, aimAt, changeKind, kindChoice, withoutCarriedTargets, cutsFeature, featurePlans, machineFeature, machinedBy, withTarget, withoutTarget } from './contracts/proposals.js';
 import { chainPath, chainPreview, chainsFor, overrideChains, rimAt, rimRanges } from './contracts/chains.js';
-import { Ladder, RUNG_WORDS, edgeAngle, faceSlope } from './contracts/ladder.js';
+import { Ladder, RUNG_WORDS, edgeAngle, faceSlope, nearestOnEdge } from './contracts/ladder.js';
 import { Viewport } from './view/viewport.js';
 import { Tree } from './ui/tree.js';
 import { Inspector, featureLabel } from './ui/inspector.js';
@@ -1156,8 +1156,14 @@ function edgeAtCursor(detail) {
   return ladder.nearestEdge((p) => viewport.project(p), detail.x - r.left, detail.y - r.top, null, 12);
 }
 
+// The point of an edge nearest the cursor, in the setup frame.
+function pointOnEdge(points, detail) {
+  const r = viewport.canvas.getBoundingClientRect();
+  return nearestOnEdge(points, viewport.projectAll(points), detail.x - r.left, detail.y - r.top);
+}
+
 // A value read off the part: an angle from a picked edge (an upright edge
-// gives none), or a slope from a picked face.
+// gives none), a start point on a picked edge, or a slope from a picked face.
 function pickValue({op:opId, key, pick}, detail) {
   let value;
   if (pick === 'edgeAngle') {
@@ -1165,6 +1171,11 @@ function pickValue({op:opId, key, pick}, detail) {
     if (!edge) return;
     value = edgeAngle(edge.points);
     if (value == null) { toast('That edge runs straight up the part. Pick one that runs across it.', true); return; }
+  } else if (pick === 'startPoint') {
+    const edge = edgeAtCursor(detail);
+    const at = edge && pointOnEdge(edge.points, detail);
+    if (!at) return;
+    value = `${at[0].toFixed(3)}, ${at[1].toFixed(3)}`;
   } else {
     const hit = viewport.pick(detail.x, detail.y);
     if (!hit) return;
@@ -2180,7 +2191,7 @@ function hover(detail) {
   if (S.valuePick && S.valuePick.op === openOp()?.id && S.stage !== 'setup') {
     $('#lens').hidden = true;
     S.hover = null;
-    if (S.valuePick.pick === 'edgeAngle') {
+    if (S.valuePick.pick === 'edgeAngle' || S.valuePick.pick === 'startPoint') {
       const edge = edgeAtCursor(detail);
       viewport.setLines(edge ? [edge.points] : []);
     } else {

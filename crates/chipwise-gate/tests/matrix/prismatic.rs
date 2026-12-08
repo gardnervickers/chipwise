@@ -265,6 +265,7 @@ fn wall(probe: &Probe<'_>) -> Observation {
             lead_radius_mm: 0.35,
             floor_skin_mm: 0.0,
             overlap_mm: 0.0,
+            start: None,
         },
     );
     probe.plan(&pattern, FLAT, pattern.link_options(), |op| {
