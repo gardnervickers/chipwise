@@ -476,15 +476,7 @@ impl Contour {
                     } = pass
                     {
                         *projection = Some(Projection::CheckOnlyAnalytic);
-                        // A pass that rides over holding tabs still starts and
-                        // ends at full depth, clear of the tabs.
-                        let ends_at_depth = path.depths.as_ref().is_none_or(|depths| {
-                            [depths.first(), depths.last()]
-                                .into_iter()
-                                .flatten()
-                                .all(|depth| (depth - info.depth).abs() <= tol)
-                        });
-                        if lateral_leads && info.wear.is_none() && ends_at_depth {
+                        if lateral_leads && info.wear.is_none() && path.depths.is_none() {
                             // The roughing rings have cleared the band outside
                             // the finishing skin, so the linker can place the
                             // requested leads and enter beyond the wall.
