@@ -180,6 +180,68 @@ pub fn bore() -> TriMesh {
     mesh.build()
 }
 
+/// A plate with a 5 mm through hole under a 9 mm counterbore, as in
+/// the holes coupon: the hole's wall runs from z = 0 to the counterbore
+/// floor at z = 7, and the counterbore opens at the top face, z = 10.
+pub fn counterbored_hole() -> TriMesh {
+    let mut mesh = Mesh::default();
+    let n = 64;
+    let outer_bottom = mesh.ring(8.0, 0.0, n);
+    let outer_top = mesh.ring(8.0, 10.0, n);
+    let counterbore_top = mesh.ring(4.5, 10.0, n);
+    let counterbore_floor = mesh.ring(4.5, 7.0, n);
+    let hole_top = mesh.ring(2.5, 7.0, n);
+    let hole_bottom = mesh.ring(2.5, 0.0, n);
+    for i in 0..n {
+        let j = (i + 1) % n;
+        mesh.quad(
+            [
+                outer_top[i],
+                outer_top[j],
+                counterbore_top[j],
+                counterbore_top[i],
+            ],
+            TOP,
+        );
+        mesh.quad(
+            [
+                counterbore_floor[j],
+                counterbore_floor[i],
+                counterbore_top[i],
+                counterbore_top[j],
+            ],
+            FaceId(22),
+        );
+        mesh.quad(
+            [
+                counterbore_floor[i],
+                counterbore_floor[j],
+                hole_top[j],
+                hole_top[i],
+            ],
+            FaceId(23),
+        );
+        mesh.quad(
+            [hole_bottom[j], hole_bottom[i], hole_top[i], hole_top[j]],
+            FaceId(21),
+        );
+        mesh.quad(
+            [
+                outer_bottom[j],
+                outer_bottom[i],
+                hole_bottom[i],
+                hole_bottom[j],
+            ],
+            FaceId(10),
+        );
+        mesh.quad(
+            [outer_bottom[i], outer_bottom[j], outer_top[j], outer_top[i]],
+            FaceId(20),
+        );
+    }
+    mesh.build()
+}
+
 pub fn boss() -> TriMesh {
     tessellated_boss(48, 1)
 }

@@ -11,6 +11,10 @@ use super::{
 };
 
 const MAX_CELLS: usize = 40_000;
+// A cell centre rarely lands inside a thin cut through the part's own
+// boundary. After this many cells, look for a witness at the original part's
+// deepest contact instead of spending the rest of the budget (#198).
+const WITNESS_AFTER: usize = 1024;
 
 /// A cylindrical approach volume independently checked against a part. The
 /// finite cutting allowances can overlap material, so they supply positions
@@ -319,6 +323,16 @@ pub(super) fn distance(
                     return Ok(result);
                 }
                 Bound::Refine(margin) => {
+                    if cells == MAX_CELLS - WITNESS_AFTER
+                        && let Some((witness, local_point)) = part_witness(
+                            source, placed, solid, precision, separation, removal, pad,
+                        )?
+                    {
+                        result.witness = Some((witness, solid.feature_at(local_point)));
+                        result.lower = f64::NEG_INFINITY;
+                        result.continuous_lower = f64::NEG_INFINITY;
+                        return Ok(result);
+                    }
                     let delta = cell.max - cell.min;
                     let dim = delta.max_position();
                     if cells == 0 || delta[dim] <= precision.tolerance / 64.0 {
@@ -336,8 +350,62 @@ pub(super) fn distance(
             }
         }
     }
+    if result.lower < precision.cutoff
+        && cells > MAX_CELLS - WITNESS_AFTER
+        && let Some((witness, local_point)) =
+            part_witness(source, placed, solid, precision, separation, removal, pad)?
+    {
+        result.witness = Some((witness, solid.feature_at(local_point)));
+        result.lower = f64::NEG_INFINITY;
+    }
     result.continuous_lower = result.lower;
     Ok(result)
+}
+
+/// A witness of contact with the original part, kept only at a point of the
+/// tool that lies deeper than the cutoff inside the part less its removal.
+fn part_witness(
+    source: &dyn DistanceSource,
+    placed: &PlacedTool,
+    solid: &Solid,
+    precision: Precision,
+    separation: Separation<'_>,
+    removal: &[RemovalCylinder],
+    pad: f64,
+) -> Result<Option<(Witness, Point3)>, ContactError> {
+    if !source.signed_distance_is_lipschitz() {
+        return Ok(None);
+    }
+    let original = query_distance(source, placed, solid, None, precision, separation)?;
+    let Some((witness, _)) = original
+        .witness
+        .filter(|(witness, _)| witness.distance < 0.0)
+    else {
+        return Ok(None);
+    };
+    Ok([witness.tool, witness.tool.midpoint(witness.obstacle)]
+        .into_iter()
+        .find_map(|point| {
+            let local = placed.local(point);
+            if solid.distance(local, true).0 > 0.0 || !source.contains(point) {
+                return None;
+            }
+            let nearest = source.nearest_boundary(point)?;
+            let depth = removal
+                .iter()
+                .map(|cylinder| cylinder.signed_distance(point))
+                .fold(nearest.point.distance(point), f64::min);
+            (-depth + pad < precision.cutoff).then_some((
+                Witness {
+                    obstacle: nearest.point,
+                    tool: point,
+                    face_id: nearest.face_id,
+                    distance: -depth,
+                    buried: true,
+                },
+                local,
+            ))
+        }))
 }
 
 #[derive(Clone, Copy)]
