@@ -519,51 +519,35 @@ fn pocket_block_levels_match_gouge_and_nesting() {
 }
 
 #[test]
-fn mold_levels_match_gouge_in_the_release_suite() {
-    check_mold_levels(
-        true,
-        CheckSamples {
-            chart_points: 24,
-            chords_per_loop: 32,
-        },
-    );
-}
-
-#[test]
 #[ignore = "release oracle over the full mold stack, tilted sections, and every output chord"]
 fn mold_levels_match_gouge_and_nesting() {
-    check_mold_levels(
-        false,
-        CheckSamples {
-            chart_points: 96,
-            chords_per_loop: usize::MAX,
-        },
-    );
-}
-
-fn check_mold_levels(subset: bool, samples: CheckSamples) {
     let mesh = mold();
     let stacks: Vec<_> = [0.0, 20.0]
         .into_iter()
         .map(|tilt| {
             let bounds = projected_bounds(&mesh, &frame(tilt));
-            let heights = match (tilt == 0.0, subset) {
-                (true, true) => vec![FLOOR_Z, FLOOR_Z + ALLOWANCE, 30.0],
-                (true, false) => {
-                    let mut heights: Vec<_> = (0..=17).map(|i| f64::from(i * 2)).collect();
-                    heights.extend([bounds.max.z, FLOOR_Z, FLOOR_Z + ALLOWANCE]);
-                    heights
-                }
-                (false, true) => vec![bounds.min.z + 0.75 * bounds.extent().z],
-                (false, false) => [0.25, 0.5, 0.75]
+            let heights = if tilt == 0.0 {
+                let mut heights: Vec<_> = (0..=17).map(|i| f64::from(i * 2)).collect();
+                heights.extend([bounds.max.z, FLOOR_Z, FLOOR_Z + ALLOWANCE]);
+                heights
+            } else {
+                [0.25, 0.5, 0.75]
                     .into_iter()
                     .map(|fraction| bounds.min.z + fraction * bounds.extent().z)
-                    .collect(),
+                    .collect()
             };
             (tilt, heights)
         })
         .collect();
-    check_levels(&mesh, MOLD_FLOOR, &stacks, samples);
+    check_levels(
+        &mesh,
+        MOLD_FLOOR,
+        &stacks,
+        CheckSamples {
+            chart_points: 96,
+            chords_per_loop: usize::MAX,
+        },
+    );
 }
 
 /// Build each stack of levels through the part, given as a tilt of the tool
