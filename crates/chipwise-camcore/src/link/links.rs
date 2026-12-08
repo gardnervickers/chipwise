@@ -116,6 +116,7 @@ impl State {
         surface: Clearance,
         pass: &ResolvedPass,
         item: PieceOrder,
+        replay_may_open_lead: bool,
     ) -> Result<bool, PlanError> {
         checks
             .env
@@ -180,6 +181,13 @@ impl State {
                     lead_in_blocked.get_or_insert(LeadBlock::Approach);
                 }
             }
+        }
+        // The first lead had no open air to start in, judged against stock
+        // that does not yet show what this batch has cut. Those cuts may be
+        // what opens the space, as an earlier level of a profile does, so
+        // ask for them to be replayed and this piece tried again.
+        if replay_may_open_lead && lead_in_blocked == Some(LeadBlock::Start) {
+            return Err(checks.no_entry(at(&pass.samples[0])));
         }
         let Some((lead, connection)) = selected else {
             if checks.options.allow_partial_coverage && wear.is_none() {
