@@ -1694,10 +1694,28 @@ fn calculated_params(
         params.extend(client_params(engine_params));
     }
     if chipwise_cam::finish_selection::supports_kind(&op.kind) && geometry.is_object() {
+        use chipwise_cam::spec::settings::{CROSSOVER_SLOPE, SLOPE_OVERLAP};
+        // Steep and shallow also splits its bands at a slope it chooses.
+        let bands = if op.kind == chipwise_cam::spec::targets::STEEP_SHALLOW_FINISH {
+            [&CROSSOVER_SLOPE, &SLOPE_OVERLAP]
+                .map(|setting| {
+                    let fallback = match setting.default {
+                        Some(chipwise_cam::spec::DefaultValue::Number(value)) => value,
+                        _ => 0.,
+                    };
+                    (setting.client, setting.native, fallback)
+                })
+                .to_vec()
+        } else {
+            Vec::new()
+        };
         for (key, native, fallback) in [
             ("slopeMin", "slope_from_deg", 0.),
             ("slopeMax", "slope_to_deg", 90.),
-        ] {
+        ]
+        .into_iter()
+        .chain(bands)
+        {
             let limit = json!(geometry[native].as_f64().unwrap_or(fallback));
             let param = params
                 .entry(key.to_owned())
