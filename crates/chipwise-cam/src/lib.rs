@@ -1028,7 +1028,7 @@ fn plan_with_assemblies(
                     .and_then(|depth| job_stock.gripped(setup, entry.faces, depth))
                     .unwrap_or(entry.faces);
                 setup["gripped_stock"] = json!(gripped);
-                fixtures::resolve(setup, &held, fixture, part.bbox)?;
+                fixtures::resolve(setup, &held, fixture, part)?;
                 clear_from_entry(setup, entry.enclosure);
             }
         }
@@ -2311,7 +2311,7 @@ fn normalize_geometry(
             document,
             &job.fixtures.for_setup(setup.vise.as_ref()),
             Some(workholding.into()),
-            part.bbox,
+            part,
         )?;
         let frame = GeometryFrame {
             rotation: setup.axes.rows()?,

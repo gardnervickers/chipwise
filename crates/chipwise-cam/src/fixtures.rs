@@ -189,7 +189,9 @@ impl Fixtures {
             "incoming_stock":frame.stock,
             "gripped_stock":frame.stock,
         });
-        resolve(&mut setup, self, fixture, part)
+        // The edit is checked against the part's box; its vertices are not
+        // at hand here, and the box contains them.
+        resolve_in(&mut setup, self, fixture, part, &Value::Null)
     }
 }
 
@@ -518,6 +520,20 @@ fn transform_bounds(bounds: Bounds, transform: impl Fn([f64; 3]) -> [f64; 3]) ->
     }
 }
 
+/// [plan::part_extent] for a setup document.
+fn part_in_setup(
+    part: Bounds,
+    vertices: &Value,
+    setup: &Value,
+    transform: impl Fn([f64; 3]) -> [f64; 3],
+) -> Bounds {
+    let Ok(rows) = serde_json::from_value::<[[f64; 3]; 3]>(setup["rotation"].clone()) else {
+        return transform_bounds(part, &transform);
+    };
+    let (min, max) = plan::part_extent(&rows, transform, (part.min, part.max), vertices);
+    Bounds { min, max }
+}
+
 fn resolved_box(
     id: &str,
     label: &str,
@@ -600,7 +616,17 @@ pub(crate) fn resolve(
     setup: &mut Value,
     fixtures: &Fixtures,
     fixture: Option<SetupFixture>,
+    part: &crate::Part,
+) -> Result<(), String> {
+    resolve_in(setup, fixtures, fixture, part.bbox, &part.mesh["positions"])
+}
+
+fn resolve_in(
+    setup: &mut Value,
+    fixtures: &Fixtures,
+    fixture: Option<SetupFixture>,
     part: Bounds,
+    vertices: &Value,
 ) -> Result<(), String> {
     let (legacy, vise, items) = fixtures.parts();
     let has_authored_vise = vise.is_some();
@@ -630,7 +656,7 @@ pub(crate) fn resolve(
         );
     }
     let transform = plan::setup_transform(setup)?;
-    let part = transform_bounds(part, &transform);
+    let part = part_in_setup(part, vertices, setup, &transform);
     setup["part_bounds"] = json!(part);
     if legacy.is_empty() && vise.is_none() && items.is_empty() {
         setup["fixtures"] = json!([]);
@@ -890,7 +916,14 @@ mod tests {
             let mut setup = json!({"id":"bottom","origin_model":[0.0,0.0,0.0],
                 "rotation":[[1.0,0.0,0.0],[0.0,1.0,0.0],[0.0,0.0,1.0]],
                 "stock":blank, "incoming_stock":incoming, "gripped_stock":incoming});
-            resolve(&mut setup, &fixtures, Some(SetupFixture::Clamp), part).unwrap();
+            resolve_in(
+                &mut setup,
+                &fixtures,
+                Some(SetupFixture::Clamp),
+                part,
+                &Value::Null,
+            )
+            .unwrap();
             let z = |id: &str| {
                 let item = setup["fixtures"]
                     .as_array()

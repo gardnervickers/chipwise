@@ -166,6 +166,45 @@ pub(crate) fn stock_bounds(stock: Bounds, setup: &Value, to_model: bool) -> Opti
     Some(Bounds { min, max })
 }
 
+/// The box round the part in a setup's frame; `point` takes a model point
+/// into the frame. For a frame square to the model that is the model's box
+/// turned. In a tilted frame the box round the turned model box reaches
+/// past the part wherever the part does not fill the corners of its box, by
+/// millimetres, and a facing to its top stops that far above the part.
+/// There the part's own vertices give its extent, as an indexed operation
+/// takes the part's top and bottom (`engine/indexed.rs`). The vertices lie
+/// on the part's surface, so this is the part as every check knows it, to
+/// the mesh's deflection. `vertices` is the mesh's flat position list;
+/// without one the turned box stands.
+pub(crate) fn part_extent(
+    rows: &Rows,
+    point: impl Fn(V3) -> V3,
+    (lo, hi): (V3, V3),
+    vertices: &Value,
+) -> (V3, V3) {
+    let boxed = bounds(&box_corners(lo, hi).map(&point));
+    let square = rows.iter().flatten().all(|v| *v == 0.0 || v.abs() == 1.0);
+    let positions: Vec<f64> = vertices
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_f64)
+        .collect();
+    if square || positions.len() < 9 || positions.len() % 3 != 0 {
+        return boxed;
+    }
+    let turned: Vec<V3> = positions
+        .chunks_exact(3)
+        .map(|p| point([p[0], p[1], p[2]]))
+        .collect();
+    let tight = bounds(&turned);
+    // The part is never outside the box round its model box.
+    (
+        std::array::from_fn(|axis| tight.0[axis].max(boxed.0[axis])),
+        std::array::from_fn(|axis| tight.1[axis].min(boxed.1[axis])),
+    )
+}
+
 fn bounds(points: &[V3]) -> (V3, V3) {
     let mut lo = points[0];
     let mut hi = points[0];
@@ -2006,6 +2045,15 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
         }
     }
     let (part_lo, part_hi) = part_box.ok_or("the analysis has no part bounds")?;
+    let vertices = mesh.map_or(&Value::Null, |m| &m["positions"]);
+    let part_in = |frame: &Frame| {
+        part_extent(
+            &frame.rows,
+            |p| frame.point(p),
+            (part_lo, part_hi),
+            vertices,
+        )
+    };
     // A job with no setups of its own plans nothing, or tries every part
     // face, roughing from the top.
     let faces_tried: Vec<Setup>;
@@ -2081,12 +2129,7 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
         .map(|setup| setup.id.as_str());
     let part_faces: HashMap<&str, f64> = frames
         .iter()
-        .map(|(n, fr)| {
-            (
-                *n,
-                bounds(&box_corners(part_lo, part_hi).map(|p| fr.point(p))).0[2],
-            )
-        })
+        .map(|(n, fr)| (*n, part_in(fr).0[2]))
         .collect();
     let missing = mesh.is_some_and(|m| truthy(m.get("missing")));
     let triangles = match mesh {
@@ -2120,7 +2163,7 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
             .iter()
             .filter_map(|hole| flat_hole_bottom(&hole["record"], frame))
             .collect();
-        let face_top = bounds(&box_corners(part_lo, part_hi).map(|p| frame.point(p))).1[2];
+        let face_top = part_in(frame).1[2];
         let mut lowest: Option<f64> = None;
         for (fi, range) in m["faces"].as_array().into_iter().flatten().enumerate() {
             if hole_faces.contains(&(fi as u64)) {
@@ -2293,7 +2336,7 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
         let second = (Some(*name) == opposite).then_some(second_floor).flatten();
         let mut opposite_profile = false;
         if *name == rough_from || second.is_some() {
-            let part = bounds(&box_corners(part_lo, part_hi).map(|p| frame.point(p)));
+            let part = part_in(frame);
             let (part_top, part_bottom) = (part.1[2], part.0[2]);
             if frame.stock.1[2] - part_top > 1e-6 {
                 let mut targets: Vec<_> = faces
