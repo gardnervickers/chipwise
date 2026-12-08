@@ -635,17 +635,21 @@ impl Boundary {
         Ok(self)
     }
 
-    /// Start a closed boundary half-way along its longest straight edge,
-    /// where a lead has the most room. A boundary with no straight edge, or
-    /// an open one, keeps its start.
-    pub fn with_start_on_longest_edge(self, tolerance: f64) -> Result<Self, Plane2dError> {
+    /// Start a closed boundary on its longest straight edge, where a lead has
+    /// the most room, `fraction` of the way along it: 0.5 is the middle. A
+    /// boundary with no straight edge, or an open one, keeps its start.
+    pub fn with_start_on_longest_edge(
+        self,
+        fraction: f64,
+        tolerance: f64,
+    ) -> Result<Self, Plane2dError> {
         let seam = self
             .contour
             .segments()
             .iter()
             .filter(|segment| matches!(segment, Seg2::Line { .. }))
             .max_by(|a, b| a.length().total_cmp(&b.length()))
-            .map(|segment| segment.point_at(0.5));
+            .map(|segment| segment.point_at(fraction));
         match seam {
             Some(seam) if self.contour.is_closed() => self.with_start_near(seam, tolerance),
             _ => Ok(self),

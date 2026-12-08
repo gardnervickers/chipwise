@@ -203,19 +203,19 @@ impl NextPlanner for Planner {
                 .clone()
                 .with_start_near(start, tolerance)
                 .map_err(|error| invalid(error.to_string()))?;
-        } else if !params::TABS
-            .get(&settings)
-            .is_some_and(|tabs| !tabs.is_null() && tabs != &Value::Bool(false))
-        {
-            // With no authored start, a closed loop starts half-way along
-            // its longest straight edge, where the leads have the most room.
-            // Holding tabs are spaced from the start, and a start in the
-            // middle of a side would push them into the corners, so a
-            // profile with tabs keeps the start its outline gives it.
+        } else {
+            // With no authored start, a closed loop starts on its longest
+            // straight edge, where the leads have the most room: half-way
+            // along it, or a quarter of the way where holding tabs are on,
+            // because a tab sits in the middle of that edge.
+            let tabbed = params::TABS
+                .get(&settings)
+                .is_some_and(|tabs| !tabs.is_null() && tabs != &Value::Bool(false));
+            let fraction = if tabbed { 0.25 } else { 0.5 };
             for boundary in &mut boundaries {
                 *boundary = boundary
                     .clone()
-                    .with_start_on_longest_edge(tolerance)
+                    .with_start_on_longest_edge(fraction, tolerance)
                     .map_err(|error| invalid(error.to_string()))?;
             }
         }

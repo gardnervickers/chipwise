@@ -249,11 +249,20 @@ pub fn plan_tabs(contour: &Contour2, options: &TabOptions, tol: f64) -> Result<T
             seam_reserve,
             &corners,
             corner_reserve,
+            anchor(contour, &joints, tol),
         )?,
         TabPlacement::Spacing(spacing) => {
             positive("tab spacing", *spacing)?;
             let count = (length / spacing).round().max(1.0) as usize;
-            automatic_centers(contour, count, step, seam_reserve, &corners, corner_reserve)?
+            automatic_centers(
+                contour,
+                count,
+                step,
+                seam_reserve,
+                &corners,
+                corner_reserve,
+                anchor(contour, &joints, tol),
+            )?
         }
         placement => {
             let mut centers =
@@ -440,6 +449,65 @@ fn corner_positions(contour: &Contour2, joints: &[f64], tol: f64) -> Result<Vec<
     Ok(corners)
 }
 
+/// Where automatic tabs are counted from: the middle of the contour's
+/// longest straight side, as arc length from its start. The side is found
+/// by its geometry, with a side the start splits in two counted as one and
+/// equal sides told apart by where they lie, so the tabs fall at the same
+/// places wherever the contour starts and on every offset of it. A contour
+/// with no straight side has no anchor.
+fn anchor(contour: &Contour2, joints: &[f64], tol: f64) -> Option<f64> {
+    let segments = contour.segments();
+    let length = contour.length();
+    let line = |segment: &Seg2| matches!(segment, Seg2::Line { .. });
+    let (first, last) = (segments.first()?, segments.last()?);
+    // The start may sit part-way along a straight side.
+    let wraps = segments.len() > 1
+        && line(first)
+        && line(last)
+        && first
+            .tangent_at(0.0)
+            .ok()
+            .zip(last.tangent_at(1.0).ok())
+            .is_some_and(|(a, b)| {
+                norm(a.get() - b.get()) * first.length().min(last.length()) <= tol
+            });
+    let mut best: Option<(f64, Point2, f64)> = None;
+    for (index, segment) in segments.iter().enumerate() {
+        if !line(segment) || (wraps && index == 0) {
+            continue;
+        }
+        let (side, from) = if wraps && index == segments.len() - 1 {
+            (segment.length() + first.length(), segment.from())
+        } else {
+            (segment.length(), segment.from())
+        };
+        let to = if wraps && index == segments.len() - 1 {
+            first.to()
+        } else {
+            segment.to()
+        };
+        let middle = from.midpoint(to);
+        let along = (joints[index] + side / 2.0) % length;
+        // Longest first; equal sides by the lower, then the leftmost, middle.
+        let better = match best {
+            None => true,
+            Some((longest, at, _)) => {
+                if (side - longest).abs() > tol {
+                    side > longest
+                } else if (middle.y - at.y).abs() > tol {
+                    middle.y < at.y
+                } else {
+                    middle.x < at.x - tol
+                }
+            }
+        };
+        if better {
+            best = Some((side, middle, along));
+        }
+    }
+    best.map(|(_, _, along)| along)
+}
+
 fn automatic_centers(
     contour: &Contour2,
     count: usize,
@@ -447,9 +515,17 @@ fn automatic_centers(
     seam: f64,
     corners: &[f64],
     corner: f64,
+    anchor: Option<f64>,
 ) -> Result<Vec<f64>> {
     check_count(count)?;
     let length = contour.length();
+    // Evenly spaced targets, one on the anchor, in order along the contour.
+    // Without an anchor they sit half a spacing from the start.
+    let spacing = length / count as f64;
+    let mut ideals: Vec<f64> = (0..count)
+        .map(|index| (anchor.unwrap_or(spacing / 2.0) + index as f64 * spacing) % length)
+        .collect();
+    ideals.sort_by(f64::total_cmp);
     let mut limit = length - seam;
     let mut ranges = Vec::new();
     let mut lo = seam;
@@ -478,7 +554,7 @@ fn automatic_centers(
     for (placed, site) in latest.iter_mut().rev().enumerate() {
         let index = ranges.partition_point(|&(start, _)| start <= bound);
         if index == 0 {
-            let ideal = (placed as f64 + 0.5) * (length / count as f64);
+            let ideal = ideals[count - 1 - placed];
             return Err(tab_site(
                 placed + 1,
                 Some(contour.point_at(ideal)),
@@ -493,7 +569,7 @@ fn automatic_centers(
     let mut centers = Vec::with_capacity(count);
     let mut earliest = seam;
     for (index, last) in latest.into_iter().enumerate() {
-        let ideal = (index as f64 + 0.5) * (length / count as f64);
+        let ideal = ideals[index];
         let desired = ideal.clamp(earliest.min(last), last);
         let split = ranges.partition_point(|&(_, end)| end < desired);
         let site = [split.checked_sub(1), Some(split)]
