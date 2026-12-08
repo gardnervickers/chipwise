@@ -347,10 +347,7 @@ pub(super) fn axial_approach(
     };
     // The first posted block can start from the controller's tool-change
     // position, so only an approach that starts in this linked path rapids.
-    if has_previous_motion
-        && checks.options.two_stage_axial_moves
-        && !checks.options.allow_rapids_inside_stock_bound
-    {
+    if has_previous_motion && !checks.options.allow_rapids_inside_stock_bound {
         // Check the fed remainder and the scene first; only then prove the
         // rapid part, with the rapid margin.
         let clear = checks.axial_breakpoint(to, from, false)?;
@@ -397,14 +394,18 @@ pub(super) fn candidates(
     let target = lead.map_or_else(|| at(&samples[0]), |lead| lead.outer);
     let stock_top = checks.entry_stock_top(target) + 4.0 * CURVE_EPS;
     let rise = (stock_top + checks.options.stock_margin).max(4.0 * CURVE_EPS);
-    let ramp_rises = || {
+    let cutter_radius = checks.env.assembly.cutter().profile().max_radius();
+    let slope = |angle: f64| angle.tan();
+    let ramp_rises = |footprint: &dyn Fn(f64) -> Option<f64>| {
         // Candidate descent heights above the entry, lowest first; the global
         // rise from the stock enclosure is always last. Finishing tries a fed
-        // descent in local air before committing to a long ramp. With rapids
-        // allowed inside the stock bound, the axial sweep suggests a local
-        // height. Each height only proposes an entry: the caller still sweeps
-        // the descent and its access against stock and scene.
-        let mut heights = Vec::with_capacity(5);
+        // descent in local air before committing to a long ramp. The live
+        // stock under the entry's own footprint proposes the height just
+        // above it: `footprint` gives the stock top above the target under
+        // an entry that descends the given rise. Each height only proposes
+        // an entry: the caller still sweeps the descent and its access
+        // against stock and scene.
+        let mut heights = Vec::with_capacity(6);
         if let Some(limits) = checks.options.finish_stock {
             let top = stock_top.max(4.0 * CURVE_EPS);
             let tolerance = checks.env.tolerance;
@@ -414,7 +415,20 @@ pub(super) fn candidates(
                 top,
             ]);
         }
-        if checks.options.rapid_axial_breakpoints() {
+        let reserve = checks.live_reserve();
+        let mut live = footprint(0.0).map(|top| top.max(0.0) + reserve);
+        // A longer descent covers more ground, which can stand higher.
+        for _ in 0..4 {
+            let Some(height) = live else { break };
+            match footprint(height).map(|top| top.max(0.0) + reserve) {
+                Some(next) if next > height + CURVE_EPS => live = Some(next),
+                _ => break,
+            }
+        }
+        if let Some(height) = live {
+            heights.push(height.max(4.0 * CURVE_EPS));
+        } else {
+            // Without a height field, probe the column over the target.
             let upper = raised(target, rise);
             let near = checks.axial_breakpoint(target, upper, false)?;
             if near.tip != upper.tip {
@@ -469,13 +483,20 @@ pub(super) fn candidates(
             if let Some(frame) = frame {
                 let radius = diameter * radius_fraction;
                 let sides = frame.sides(&samples[0], checks.options.lead_side);
-                for rise in ramp_rises()? {
-                    let turns = (rise / (TAU * radius * ramp_angle.tan())).ceil().max(1.0);
-                    if turns > f64::from(MAX_ENTRY_TURNS) {
-                        continue;
-                    }
-                    let from = raised(target, rise).tip;
-                    for side in sides.into_iter().flatten() {
+                let mut helices = Vec::new();
+                for side in sides.into_iter().flatten() {
+                    // The cutter stays over a disc around the helix axis.
+                    let center = ToolPose {
+                        tip: target.tip + side * radius,
+                        ..target
+                    };
+                    let disc = |_| checks.live_top(center, radius + cutter_radius);
+                    for rise in ramp_rises(&disc)? {
+                        let turns = (rise / (TAU * radius * slope(*ramp_angle))).ceil().max(1.0);
+                        if turns > f64::from(MAX_ENTRY_TURNS) {
+                            continue;
+                        }
+                        let from = raised(target, rise).tip;
                         if let Some(curve) = exact_helix(
                             from,
                             target.tip,
@@ -483,13 +504,21 @@ pub(super) fn candidates(
                             Unit3::new(frame.tangent.get().cross(side)).unwrap_or(target.axis),
                             turns as u32,
                         ) {
-                            add(vec![Motion {
-                                axis: target.axis,
-                                curve,
-                                kind: MoveKind::Ramp,
-                            }]);
+                            helices.push((
+                                rise,
+                                Motion {
+                                    axis: target.axis,
+                                    curve,
+                                    kind: MoveKind::Ramp,
+                                },
+                            ));
                         }
                     }
+                }
+                // The lowest start on either side first.
+                helices.sort_by(|a, b| a.0.total_cmp(&b.0));
+                for (_, helix) in helices {
+                    add(vec![helix]);
                 }
             }
         }
@@ -505,8 +534,18 @@ pub(super) fn candidates(
                     },
                     |motion| motion.curve.length(),
                 );
-                for rise in ramp_rises()? {
-                    let length = rise / ramp_angle.tan();
+                let zigzag = matches!(style, EntryStyle::RampZigzag { .. });
+                let run = |rise: f64| {
+                    let length = rise / slope(*ramp_angle);
+                    let reach = if length <= travel || !zigzag {
+                        length
+                    } else {
+                        travel
+                    };
+                    checks.live_run(target, frame.tangent.get() * reach, cutter_radius)
+                };
+                for rise in ramp_rises(&run)? {
+                    let length = rise / slope(*ramp_angle);
                     if length <= travel {
                         if let Some(motion) = Motion::line(
                             raised(target, rise).tip + frame.tangent.get() * length,
@@ -516,7 +555,7 @@ pub(super) fn candidates(
                         ) {
                             add(vec![motion]);
                         }
-                    } else if matches!(style, EntryStyle::RampZigzag { .. }) && travel > CURVE_EPS {
+                    } else if zigzag && travel > CURVE_EPS {
                         let legs = (length / travel / 2.0).ceil().max(1.0) * 2.0;
                         if legs <= f64::from(MAX_ENTRY_TURNS) * 2.0 {
                             let run = length / legs;
@@ -535,8 +574,12 @@ pub(super) fn candidates(
         }
         EntryStyle::RampBeforePass { ramp_angle } => {
             if let Some(frame) = frame {
-                for rise in ramp_rises()? {
-                    let length = rise / ramp_angle.tan();
+                let run = |rise: f64| {
+                    let length = rise / slope(*ramp_angle);
+                    checks.live_run(target, frame.tangent.get() * -length, cutter_radius)
+                };
+                for rise in ramp_rises(&run)? {
+                    let length = rise / slope(*ramp_angle);
                     if let Some(motion) = Motion::line(
                         raised(target, rise).tip - frame.tangent.get() * length,
                         target.tip,
@@ -549,7 +592,30 @@ pub(super) fn candidates(
             }
         }
         EntryStyle::RampFollowingPass { ramp_angle } => {
-            for rise in ramp_rises()? {
+            let runway = |rise: f64| {
+                let mut remaining = rise / slope(*ramp_angle);
+                let mut top = f64::NEG_INFINITY;
+                for (index, pair) in pass.samples.windows(2).take(MAX_RAMP_MOVES).enumerate() {
+                    let curve = resolved_curve(pass, index, pair);
+                    top = top.max(match curve {
+                        Curve3::Line { from, to } => {
+                            checks.live_run(ToolPose { tip: from, ..target }, to - from, cutter_radius)?
+                        }
+                        Curve3::Arc { from, center, .. } | Curve3::Helix { from, center, .. } => {
+                            checks.live_top(
+                                ToolPose { tip: center, ..target },
+                                center.distance(from) + cutter_radius,
+                            )?
+                        }
+                    } + (curve.start() - target.tip).dot(target.axis.get()));
+                    remaining -= curve.length();
+                    if remaining <= 0.0 {
+                        break;
+                    }
+                }
+                Some(top)
+            };
+            for rise in ramp_rises(&runway)? {
                 if let Some(moves) = ramp_following_pass(pass, target, rise, *ramp_angle) {
                     add(moves);
                 }

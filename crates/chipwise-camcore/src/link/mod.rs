@@ -8,6 +8,7 @@ mod entry;
 mod finish_stock;
 mod in_piece;
 mod lead;
+mod live;
 mod links;
 mod options;
 mod order;
@@ -55,6 +56,7 @@ use self::{
         Checks, EntryScreen, LineCertificates, LinkAvoids, Motion, StockCertificates, SupportCache,
     },
     clearance::{assembly_radius, clearance_surface},
+    live::LiveStock,
     order::{order, reverse_piece},
     stock::{LocalStock, corners},
 };
@@ -576,6 +578,18 @@ impl<'a> StandardLinker<'a> {
                 } else {
                     None
                 };
+                // Entries and axial moves read their heights from the stock
+                // this batch is checked against.
+                let live = successor
+                    .or(self.stock)
+                    .zip(stock_bounds)
+                    .map(|(stock, bounds)| {
+                        LiveStock::new(
+                            stock,
+                            bounds,
+                            env.assembly.cutter().profile().max_radius(),
+                        )
+                    });
                 let probe_scenes;
                 let local = local_view.map(|stock| {
                     LocalStock::new(stock, self.local_stock, env.scene.backend()).with_scope(scoped)
@@ -601,6 +615,7 @@ impl<'a> StandardLinker<'a> {
                     local_stock: local,
                     entry_screen: None,
                     incoming_stock: self.stock.filter(|_| !rolling),
+                    live: live.as_ref(),
                     finish_stock,
                     count: &count,
                     radius,
