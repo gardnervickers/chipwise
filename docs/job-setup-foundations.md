@@ -280,7 +280,13 @@ Resolved setup (what the viewport draws):
   Suggested toolpaths whose geometry changed are recognized afresh, so
   edits made to them do not carry over.
 
-Not yet: an unset machine, re-import; the client
+- Machine first (#196): an empty job opens with `settings.machine.profileId`
+  null. It plans nothing until it has setups, and creating or planning a
+  setup without a machine is refused ("Pick a machine for this job before
+  planning its setups"). `PATCH /settings {"machine":{"profileId":...}}`
+  picks one.
+
+Not yet: re-import; the client
 stock/origin settings still use the workbench's existing keys.
 
 ## 4. Slices (side branches, in order)

@@ -159,9 +159,12 @@ impl Draft {
             .filter(|(key, _)| !matches!(key.as_str(), "side" | "faceUp" | "fixture"))
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
-        if !rest.is_empty()
-            && let Err(reason) = self.edit_setup(&id, &Value::Object(rest), part)
-        {
+        let applied = if rest.is_empty() {
+            self.prepare(part).map(drop)
+        } else {
+            self.edit_setup(&id, &Value::Object(rest), part).map(drop)
+        };
+        if let Err(reason) = applied {
             self.engine.setups.retain(|setup| setup.id != id);
             return Err(reason);
         }
