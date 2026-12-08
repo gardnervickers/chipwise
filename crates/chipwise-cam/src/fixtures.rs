@@ -496,13 +496,25 @@ impl FixtureItem {
     }
 }
 
+/// The box round a model-frame box in a setup's frame. A setup may be
+/// tilted to the model (#195), so every corner counts: the two opposite
+/// ones are the extremes only when the frame permutes and reverses axes.
 fn transform_bounds(bounds: Bounds, transform: impl Fn([f64; 3]) -> [f64; 3]) -> Bounds {
-    // STEP setup frames only permute and reverse axes.
-    let a = transform(bounds.min);
-    let b = transform(bounds.max);
+    let corners: [[f64; 3]; 8] = std::array::from_fn(|corner| {
+        transform(std::array::from_fn(|axis| {
+            if corner >> axis & 1 == 0 {
+                bounds.min[axis]
+            } else {
+                bounds.max[axis]
+            }
+        }))
+    });
+    let extreme = |axis: usize, pick: fn(f64, f64) -> f64, start: f64| {
+        corners.iter().map(|corner| corner[axis]).fold(start, pick)
+    };
     Bounds {
-        min: std::array::from_fn(|i| a[i].min(b[i])),
-        max: std::array::from_fn(|i| a[i].max(b[i])),
+        min: std::array::from_fn(|axis| extreme(axis, f64::min, f64::INFINITY)),
+        max: std::array::from_fn(|axis| extreme(axis, f64::max, f64::NEG_INFINITY)),
     }
 }
 
