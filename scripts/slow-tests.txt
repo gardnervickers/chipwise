@@ -28,7 +28,6 @@ chipwise-cam a_canceled_plan_stops_without_changing_the_next_one  # 135
 chipwise-cam-server mold_flip_contour_picker_resolves_outer_edges_and_walls  # 131
 chipwise-gate barrel_stepovers_match_stock_on_planar_cylindrical_and_spherical_coupons  # 131, budget also enforced by timing.sh
 chipwise-cam-server default_mold_flip_finishes_the_outside_band  # 108
-chipwise-cam-server bracket_open_pocket_floor_plans_after_added_adaptive  # 93
 chipwise-cam-server playback_and_cycle_times_reconcile_for_each_operation_and_setup  # 84
 chipwise-cam bracket_flip_accepts_the_final_cut_after_rough_facing  # 83
 chipwise-cam-server manual_setup_replaces_generated_flip_across_history_and_file_restore  # 72
