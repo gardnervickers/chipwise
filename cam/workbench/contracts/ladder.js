@@ -267,20 +267,29 @@ function sub(a, b) { return a.map((v, i) => v - b[i]); }
 function unit(v) { const n = Math.hypot(...v) || 1; return v.map((x) => x / n); }
 function angle(a, b) { return Math.acos(Math.max(-1, Math.min(1, a.reduce((s, v, i) => s + v*b[i], 0)))) * 180 / Math.PI; }
 
-// The point of an edge nearest a screen position: `points` are the edge's
+// The point of an edge nearest a screen position, and how far along the
+// edge it is (0 at its first end, 1 at its last). `points` are the edge's
 // points and `seen` their screen positions, as {x, y, behind}.
 export function nearestOnEdge(points, seen, x, y) {
+  const lengths = points.slice(1).map((p, i) => Math.hypot(...p.map((v, k) => v - points[i][k])));
+  const total = lengths.reduce((sum, length) => sum + length, 0);
   let best = null;
+  let before = 0;
   for (let i = 1; i < points.length; i++) {
     const [a, b] = [seen[i-1], seen[i]];
-    if (a.behind || b.behind) continue;
-    const [dx, dy] = [b.x - a.x, b.y - a.y];
-    const along = dx * dx + dy * dy;
-    const t = along ? Math.min(1, Math.max(0, ((x - a.x) * dx + (y - a.y) * dy) / along)) : 0;
-    const d = Math.hypot(a.x + t * dx - x, a.y + t * dy - y);
-    if (!best || d < best.d) best = {d, at:points[i-1].map((v, k) => v + t * (points[i][k] - v))};
+    const length = lengths[i-1];
+    if (!a.behind && !b.behind) {
+      const [dx, dy] = [b.x - a.x, b.y - a.y];
+      const along = dx * dx + dy * dy;
+      const t = along ? Math.min(1, Math.max(0, ((x - a.x) * dx + (y - a.y) * dy) / along)) : 0;
+      const d = Math.hypot(a.x + t * dx - x, a.y + t * dy - y);
+      if (!best || d < best.d) {
+        best = {d, point:points[i-1].map((v, k) => v + t * (points[i][k] - v)), at:total ? (before + t * length) / total : 0};
+      }
+    }
+    before += length;
   }
-  return best?.at ?? null;
+  return best && {point:best.point, at:best.at};
 }
 
 function segmentDistance(x, y, a, b) {

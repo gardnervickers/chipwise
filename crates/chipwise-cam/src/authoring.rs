@@ -437,6 +437,18 @@ fn value_error(setting: &Setting, key: &str, value: &Value) -> Option<String> {
             match value {
                 Value::String(_) => None,
                 Value::Array(items) if point(items) => None,
+                // A point picked on a part edge: the edge and how far along it.
+                Value::Object(pick)
+                    if pick
+                        .get("edge")
+                        .is_some_and(|e| e.is_string() || e.is_u64())
+                        && pick
+                            .get("at")
+                            .and_then(Value::as_f64)
+                            .is_some_and(|at| (0.0..=1.0).contains(&at)) =>
+                {
+                    None
+                }
                 _ => Some("Enter auto or an X,Y start point in setup coordinates.".into()),
             }
         }
