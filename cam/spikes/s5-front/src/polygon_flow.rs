@@ -11,7 +11,7 @@ use chipwise_cam::engine::AdaptiveGapReason;
 
 use crate::{
     Level, LevelPlan, LevelPlanner, Point, Section,
-    section::{HelixEntry, LINK_MARGIN, LevelGap},
+    section::{HelixEntry, LevelGap},
 };
 
 mod arrival_gap;

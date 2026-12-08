@@ -138,11 +138,19 @@ impl<'a> Recipe<'a> {
         };
         if let Some(bore) = min_bore_diameter(input.geometry)
             && let Some(diameter) = input.tool.and_then(|tool| tool["diameter"].as_f64())
-            && diameter + 2.0 * params.radial_allowance >= bore
         {
-            return Err(format!(
-                "The selected tool cannot fit the picked Ø{bore} mm bore with the programmed radial allowance. Select a smaller tool or reduce the allowance."
-            ));
+            let largest =
+                chipwise_cam::spec::adaptive::largest_tool_for_bore(bore, params.radial_allowance);
+            if diameter + 2.0 * params.radial_allowance >= bore {
+                return Err(format!(
+                    "The selected tool cannot fit the picked Ø{bore} mm bore with the programmed radial allowance. Select a smaller tool or reduce the allowance."
+                ));
+            }
+            if diameter > largest + 1e-9 {
+                return Err(format!(
+                    "The selected Ø{diameter} mm tool has no room for a helix entry into the picked Ø{bore} mm bore with the programmed radial allowance. Select a tool of Ø{largest:.1} mm or smaller."
+                ));
+            }
         }
         let cut_feed = number("feed_mm_min")?;
         let entry_feed = number("plunge_mm_min")?;
