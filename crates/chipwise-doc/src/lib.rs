@@ -23,9 +23,15 @@ pub mod plan;
 // Program assembly and posting as the server calls them today. The typed
 // surface over them comes with the replay.
 #[doc(hidden)]
+pub mod frame;
+#[doc(hidden)]
+pub mod mesh;
+#[doc(hidden)]
 pub mod post;
 #[doc(hidden)]
 pub mod program;
+#[doc(hidden)]
+pub mod replay;
 #[doc(hidden)]
 pub mod setup_context;
 

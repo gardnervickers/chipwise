@@ -18,70 +18,14 @@ use std::{
 
 use crate::presentation::rounded;
 
-pub(crate) type Vec3 = [f64; 3];
-
-#[derive(Clone, Copy)]
-pub(crate) struct Frame {
-    origin: Vec3,
-    rows: [Vec3; 3],
-}
-
-impl Frame {
-    pub(crate) fn from_setup(setup: &Value) -> Result<Self, String> {
-        Ok(Self {
-            origin: read(&setup["origin_model"], "setup origin")?,
-            rows: read(&setup["rotation"], "setup rotation")?,
-        })
-    }
-
-    pub(crate) fn direction(self, direction: Vec3) -> Vec3 {
-        self.rows.map(|row| dot(row, direction))
-    }
-
-    pub(crate) fn work(self, point: Vec3) -> Vec3 {
-        self.direction(std::array::from_fn(|i| point[i] - self.origin[i]))
-    }
-
-    /// A direction in this setup's work frame, in the model frame.
-    pub(crate) fn model_direction(self, direction: Vec3) -> Vec3 {
-        std::array::from_fn(|i| (0..3).map(|j| self.rows[j][i] * direction[j]).sum())
-    }
-
-    pub(crate) fn model(self, point: Vec3) -> Vec3 {
-        std::array::from_fn(|i| {
-            self.origin[i] + (0..3).map(|j| self.rows[j][i] * point[j]).sum::<f64>()
-        })
-    }
-
-    pub(crate) fn model_to_work(
-        self,
-    ) -> Result<chipwise_geom::Rigid<chipwise_geom::Part, chipwise_geom::Work>, String> {
-        use chipwise_geom::glam::{DMat3, DQuat, DVec3};
-
-        let [x, y, z] = self.rows.map(DVec3::from_array);
-        let rotation = DQuat::from_mat3(&DMat3::from_cols(x, y, z).transpose());
-        chipwise_geom::Rigid::from_rotation_translation(rotation, self.work([0.0; 3]).into())
-            .map_err(|error| error.to_string())
-    }
-
-    /// Map a point in this setup's stock frame to another setup's stock frame.
-    pub(crate) fn transform_into(self, other: Self) -> chipwise_kinematics::Transform {
-        let shift = other.work(self.origin);
-        std::array::from_fn(|i| match (i / 4, i % 4) {
-            (3, 3) => 1.,
-            (3, _) => 0.,
-            (row, 3) => shift[row],
-            (row, col) => dot(other.rows[row], self.rows[col]),
-        })
-    }
-}
+use chipwise_doc::frame::dot;
+pub(crate) use chipwise_doc::frame::{Frame, Vec3, setup_frame as display_frame};
+pub(crate) use chipwise_doc::mesh::simulation_face_ids;
+pub use chipwise_doc::mesh::{WorkFrameMesh, work_frame_mesh};
+use chipwise_doc::mesh::{face_triangles, part_indices, part_positions, position};
 
 fn read<T: DeserializeOwned>(value: &Value, label: &str) -> Result<T, String> {
     T::deserialize(value).map_err(|error| format!("{label}: {error}"))
-}
-
-fn dot(a: Vec3, b: Vec3) -> f64 {
-    (0..3).map(|i| a[i] * b[i]).sum()
 }
 
 fn values(value: &Value) -> &[Value] {
@@ -119,10 +63,6 @@ pub(crate) fn feature_count(part: &Part) -> usize {
 
 pub(crate) use chipwise_doc::program::plan_setup as display_setup;
 
-pub(crate) fn display_frame(planned: &Planned, setup: Option<&str>) -> Result<Frame, String> {
-    Frame::from_setup(display_setup(planned, setup)?)
-}
-
 pub(crate) fn display_bounds(part: &Part, planned: &Planned) -> Result<Bounds, String> {
     let frame = display_frame(planned, None)?;
     // Supported setup rotations are signed axis permutations, so opposite
@@ -133,23 +73,6 @@ pub(crate) fn display_bounds(part: &Part, planned: &Planned) -> Result<Bounds, S
         min: std::array::from_fn(|i| a[i].min(b[i])),
         max: std::array::from_fn(|i| a[i].max(b[i])),
     })
-}
-
-fn part_positions(part: &Part) -> Result<Vec<Vec3>, String> {
-    let flat = values(&part.mesh["positions"]);
-    if !flat.len().is_multiple_of(3) {
-        return Err("invalid STEP mesh positions".into());
-    }
-    flat.chunks_exact(3).map(position).collect()
-}
-
-fn position(coordinates: &[Value]) -> Result<Vec3, String> {
-    let number = |i: usize| coordinates[i].as_f64().ok_or("invalid mesh position");
-    Ok([number(0)?, number(1)?, number(2)?])
-}
-
-fn part_indices(part: &Part) -> Result<Vec<u32>, String> {
-    read(&part.mesh["indices"], "STEP mesh indices")
 }
 
 pub(crate) fn face_id(index: usize) -> String {
@@ -170,10 +93,6 @@ pub(crate) fn face_name(face: &Value) -> &str {
 
 fn edge_id(index: usize) -> String {
     format!("edge-{index}")
-}
-
-fn face_triangles(part: &Part) -> Result<Vec<[usize; 2]>, String> {
-    read(&part.mesh["faces"], "STEP mesh face ranges")
 }
 
 fn edge_polylines(part: &Part) -> impl Iterator<Item = Result<Vec<Vec3>, String>> + '_ {
@@ -941,61 +860,6 @@ pub(crate) fn reframe_problems(
         }
     }
     Ok(())
-}
-
-pub struct WorkFrameMesh {
-    pub vertices: Vec<[f64; 3]>,
-    pub triangles: Vec<[u32; 3]>,
-}
-
-/// Return the STEP mesh in the same setup coordinates as /mesh and simulation.
-pub fn work_frame_mesh(
-    part: &Part,
-    planned: &Planned,
-    setup: &str,
-) -> Result<WorkFrameMesh, String> {
-    let frame = display_frame(planned, Some(setup))?;
-    let vertices = part_positions(part)?
-        .into_iter()
-        .map(|point| frame.work(point))
-        .collect();
-    let indices = part_indices(part)?;
-    let (triangles, remainder) = indices.as_chunks::<3>();
-    if !remainder.is_empty() {
-        return Err("invalid STEP mesh indices".into());
-    }
-    Ok(WorkFrameMesh {
-        vertices,
-        triangles: triangles.to_vec(),
-    })
-}
-
-/// Build the signed-distance mesh in the same setup coordinates as /mesh.
-pub(crate) fn simulation_mesh(
-    part: &Part,
-    planned: &Planned,
-    setup: &str,
-) -> Result<chipwise_sim::part::PartMesh, String> {
-    let WorkFrameMesh {
-        vertices,
-        triangles,
-    } = work_frame_mesh(part, planned, setup)?;
-    let face_ids = simulation_face_ids(part, triangles.len())?;
-    chipwise_sim::part::PartMesh::with_face_ids(vertices, triangles, face_ids)
-}
-
-pub(crate) fn simulation_face_ids(
-    part: &Part,
-    triangle_count: usize,
-) -> Result<Vec<usize>, String> {
-    let mut face_ids = vec![usize::MAX; triangle_count];
-    for (id, [start, count]) in face_triangles(part)?.into_iter().enumerate() {
-        face_ids
-            .get_mut(start..start + count)
-            .ok_or("face range outside STEP mesh")?
-            .fill(id);
-    }
-    Ok(face_ids)
 }
 
 pub(crate) fn deviation(

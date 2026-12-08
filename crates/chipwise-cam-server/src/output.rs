@@ -4,7 +4,7 @@
 //! Multi-setup single-file output and mapping display chords to physical NC
 //! lines are deferred until production strategies can exercise them.
 
-use chipwise_cam::{NO_TOOLPATHS, Part, Planned, SetupProgram, chain::ChainError};
+use chipwise_cam::{NO_TOOLPATHS, Part, Planned, SetupProgram};
 use chipwise_post::tcp;
 use chipwise_report::program_facts::{ProgramFacts, extract_program_facts};
 use chipwise_toolpath::MAX_WEAR_RADIUS_MM;
@@ -46,24 +46,6 @@ pub(crate) fn operation_names(
         .iter()
         .filter_map(|path| Some((path.op.0.clone(), labels.operation(&path.op.0)?.to_owned())))
         .collect()
-}
-
-/// Post a setup program for replay with the default export options. Preview
-/// strategies post here too: replay shows them, only their export is blocked.
-pub(crate) fn post_setup_for_replay(
-    part: &Part,
-    planned: &Planned,
-    program: &SetupProgram,
-    canceled: &std::sync::atomic::AtomicBool,
-) -> Result<(tcp::Posted, Lowering), ChainError> {
-    let labels = DiagnosticLabels::new(None, Some(planned));
-    chipwise_doc::post::post_setup_for_replay(
-        part,
-        planned,
-        program,
-        &operation_names(&labels, program),
-        canceled,
-    )
 }
 
 #[path = "output/verification.rs"]

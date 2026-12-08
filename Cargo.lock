@@ -418,12 +418,17 @@ name = "chipwise-doc"
 version = "0.1.0"
 dependencies = [
  "chipwise-cam",
+ "chipwise-contact",
  "chipwise-cutter",
+ "chipwise-finding",
+ "chipwise-geom",
  "chipwise-kinematics",
  "chipwise-post",
  "chipwise-s5-adapter",
+ "chipwise-sim",
  "chipwise-toolpath",
  "chipwise-tools",
+ "chipwise-verify",
  "serde",
  "serde_json",
  "sha2 0.10.9",
