@@ -258,7 +258,16 @@ Resolved setup (what the viewport draws):
   comes from `z`. The pick is re-derived every plan, so the zero follows the
   hole when the part changes.
 
-Not yet: an unset machine, body roles, re-import; the client
+- Bodies (#191): `GET /api/jobs/{id}/bodies` lists the part's solids
+  (`id`, `faces`, `bounds`) and the job's `selection`; `PUT .../bodies`
+  `{"part":i,"stock":j,"fixture":k}` picks them (null = generated). A stock
+  body becomes the job's stock (its bounds, `Stock::Bounds`); a fixture body
+  becomes a model-frame fixture box, which replaces the automatic vise; the
+  part is the picked body, or every body not picked as stock or fixture.
+  Faces keep their numbers, so picks stay valid. Solids of one STEP product
+  only: a STEP assembly (one product per body) is still refused on upload.
+
+Not yet: an unset machine, re-import; the client
 stock/origin settings still use the workbench's existing keys.
 
 ## 4. Slices (side branches, in order)

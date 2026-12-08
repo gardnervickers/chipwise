@@ -99,6 +99,7 @@ pub(super) fn router_for(app: Arc<App>) -> Router {
             post(auto_index::suggest),
         )
         .route("/api/jobs/{id}/setups", post(setup))
+        .route("/api/jobs/{id}/bodies", get(bodies).put(pick_bodies))
         .route(
             "/api/jobs/{id}/setups/{setup}",
             patch(edit_setup).delete(delete_setup),
@@ -1134,6 +1135,26 @@ targeted_edit!(delete_op, "delete", "Delete operation");
 targeted_edit!(change_method, "method", "Change operation method");
 targeted_edit!(accept, "accept", "Accept verification note");
 targeted_edit!(edit_setup, "setupEdit", "Edit setup");
+job_edit!(pick_bodies, "bodies", "Pick bodies");
+
+/// The part's solids, and which the job machines, holds as stock or uses
+/// as its fixture. An unpicked slot is generated.
+async fn bodies(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let job = app.find(&id)?;
+    let state = job.lock()?;
+    let part = state
+        .part
+        .clone()
+        .ok_or_else(|| ApiError::invalid("No analyzed STEP"))?;
+    Ok(Json(json!({
+        "rev": state.rev,
+        "bodies": chipwise_cam::bodies::summary(&part),
+        "selection": state.draft.engine.bodies,
+    })))
+}
 targeted_edit!(delete_setup, "setupDelete", "Delete setup");
 targeted_edit!(auto_toolpaths, "autoToolpaths", "Add suggested toolpaths");
 
