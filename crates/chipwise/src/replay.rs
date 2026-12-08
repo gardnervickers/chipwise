@@ -566,9 +566,8 @@ pub fn fixture_findings(
 
 /// Check every tool's motion against the finished part with the exact
 /// contact sweep, which does not depend on the stock's ray spacing (#138).
-/// Each operation may still cut where the planner authorized removal, such
-/// as a thread mill into its bore, as the stock replay allows. A move the
-/// sweep cannot certify is an inconclusive finding.
+/// Operations the planner authorized to cut into the part stay with the
+/// stock replay. A move the sweep cannot certify is an inconclusive finding.
 #[allow(clippy::too_many_arguments)]
 fn part_findings(
     part: &chipwise_geom::TriMesh,
@@ -598,19 +597,24 @@ fn part_findings(
             return Err(superseded());
         }
         let chords = clearance::chords(machine, &motion.moves, tool, CLEARANCE_CHORD_MM, &to_part)?;
-        // Each operation is swept with its own authorized removal.
         let mut by_op: BTreeMap<Option<usize>, Vec<clearance::Chord>> = BTreeMap::new();
         for chord in chords {
             by_op.entry(chord.op).or_default().push(chord);
         }
         for (op, chords) in by_op {
-            let removal = op
+            // An operation the planner authorized to cut into the part (a
+            // drill, a thread mill, an engraving) is left to the stock
+            // replay, which exempts its authorized removal. Swept against
+            // those volumes the exact check is slow and not yet certain
+            // (#138); everything else is checked here.
+            let authorized = op
                 .and_then(|index| context.ops.get(index))
                 .zip(program)
                 .and_then(|(id, program)| program.authorized_removal.get(id))
-                .cloned()
-                .unwrap_or_default();
-            scene.set_authorized_removal(removal);
+                .is_some_and(|volumes| *volumes != Default::default());
+            if authorized {
+                continue;
+            }
             let gouges = clearance::sweep_part(&scene, assembly, &chords, context.tolerance)
                 .map_err(|error| error.to_string())?;
             findings.extend(clearance::gouge_findings(&chords, &gouges, context));

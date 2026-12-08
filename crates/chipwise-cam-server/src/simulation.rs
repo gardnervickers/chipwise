@@ -402,11 +402,13 @@ pub(crate) fn issue(finding: &Finding) -> Value {
     if let Some(source) = finding.source {
         issue["source"] = json!(source);
     }
+    if let Some(depth) = finding.observed {
+        issue["depth"] = json!(depth);
+    }
     if let Some(bounds) = finding.bounds {
         let size: [f64; 3] = std::array::from_fn(|i| bounds.max[i] - bounds.min[i]);
         issue["bounds"] = json!(bounds);
         issue["regionSize"] = json!(size);
-        issue["depth"] = json!(finding.observed);
         issue["regionFingerprint"] = json!(finding.fingerprint);
     }
     if finding.class == Class::Inconclusive && finding.code == code::GOUGE_WITHIN_MESH {
