@@ -18,8 +18,8 @@ use crate::{
 };
 
 use super::{
-    EntryStyle, FinishStockLimits, LinkKind, LinkOptions, LinkReport, StandardLinker, StockLinking,
-    TestFault,
+    EntryStyle, FinishStockLimits, LeadSelection, LeadStyle, LinkKind, LinkOptions, LinkReport,
+    StandardLinker, StockLinking, TestFault,
 };
 
 struct Rows(Vec<Pass>);
@@ -372,6 +372,84 @@ fn a_piece_that_starts_where_the_last_one_ended_needs_no_link() {
     let stock = coupon.stock();
     let (path, report) = coupon.plan(&stock, web_options(), None);
     assert_eq!(report.pieces[1].incoming, LinkKind::Direct);
+    audit::audit(&path, &coupon.scene(), &coupon.assembly, &stock).unwrap();
+}
+
+#[test]
+fn a_local_transfer_that_may_rapid_is_lifted_to_the_rapid_margin() {
+    // The lift over the web clears the stock by the link margin alone. A
+    // strategy that lets proved transfers rapid gets the lift raised to the
+    // rapid margin, so the transfer is a rapid and not a fed move.
+    let coupon = web(0.85, 0.20);
+    let stock = coupon.stock();
+    let scene = coupon.scene();
+    let transfer = |options: LinkOptions| {
+        let (path, report) = coupon.plan(&stock, options, None);
+        assert_eq!(report.pieces[1].incoming, LinkKind::MinimumLift);
+        audit::audit(&path, &scene, &coupon.assembly, &stock).unwrap();
+        path.spans
+            .iter()
+            .filter_map(|span| match span {
+                chipwise_toolpath::Span::ConstantAxis { moves, .. } => Some(moves),
+                _ => None,
+            })
+            .flatten()
+            .find(|motion| {
+                let d = motion.curve.end() - motion.curve.start();
+                d.z.abs() < 1e-9 && (d.x.abs() - 2.0).abs() < 1e-9
+            })
+            .map(|motion| (motion.kind, motion.curve.start().z))
+            .expect("a transfer across the web")
+    };
+    let (fed, low) = transfer(web_options());
+    assert_eq!(fed, MoveKind::Link);
+    let (rapid, high) = transfer(LinkOptions {
+        rapid_air_links: true,
+        ..web_options()
+    });
+    assert_eq!(rapid, MoveKind::Rapid);
+    assert!(high >= low, "lift {low} -> {high} mm");
+}
+
+#[test]
+fn a_lead_starts_in_the_slot_the_pieces_before_it_cut() {
+    // Two rows open a slot through the blank. The third starts beside the
+    // slot and leads in from its middle, which is solid in the stock from
+    // before the operation. The linker replays the rows already linked and
+    // then finds the lead's start in open air.
+    let p = |x, y| Point3::new(x, y, 0.20);
+    let coupon = Coupon::new(
+        Aabb3 {
+            min: Point3::new(-1.2, -0.8, -0.50),
+            max: Point3::new(1.2, 0.8, 0.85),
+        },
+        vec![
+            row(1, p(-0.15, -1.4), p(-0.15, 1.4)),
+            row(2, p(0.15, 1.4), p(0.15, -1.4)),
+            row(3, p(0.5, 0.0), p(1.8, 0.0)),
+        ],
+    );
+    let stock = coupon.stock();
+    let (path, report) = coupon.plan(
+        &stock,
+        LinkOptions {
+            lead_in: vec![LeadStyle::TangentLine { length: 0.5 }, LeadStyle::None],
+            cutting_leads: true,
+            stock_margin: 0.1,
+            ..LinkOptions::default()
+        },
+        None,
+    );
+    assert_eq!(
+        report.pieces[2].lead_in,
+        LeadSelection::Style {
+            index: 0,
+            scale: 1.0
+        }
+    );
+    assert_eq!(report.pieces[2].lead_in_blocked, None);
+    // The rows before it were replayed into the stock first.
+    assert!(report.stock_commits >= 2, "{}", report.stock_commits);
     audit::audit(&path, &coupon.scene(), &coupon.assembly, &stock).unwrap();
 }
 

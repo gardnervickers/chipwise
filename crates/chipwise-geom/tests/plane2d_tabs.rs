@@ -82,6 +82,97 @@ fn close(actual: f64, expected: f64) {
     assert!((actual - expected).abs() <= TOL, "{actual} != {expected}");
 }
 
+/// Where a count of automatic tabs lands, as the middle of each plateau.
+fn tab_places(path: &Contour2, count: usize) -> Vec<Point2> {
+    let plan = plan_tabs(
+        path,
+        &options(TabPlacement::Count(count), TabShape::Rectangle),
+        TOL,
+    )
+    .unwrap();
+    let mut places: Vec<Point2> = plan
+        .intervals()
+        .iter()
+        .map(|tab| plan.contour().point_at((tab.start_mm + tab.end_mm) / 2.0))
+        .collect();
+    places.sort_by(|a, b| (a.x, a.y).partial_cmp(&(b.x, b.y)).unwrap());
+    places
+}
+
+// Automatic tabs are counted from the middle of the longest straight side,
+// so they land at the same places wherever the loop starts, and on an offset
+// of the loop: four tabs on a rectangle sit in the middle of its sides.
+#[test]
+fn automatic_tabs_do_not_depend_on_where_the_loop_starts() {
+    let loop_from = |vertices: &[[f64; 3]]| Contour2::from_bulges(vertices, true, TOL).unwrap();
+    let sides = [
+        Point2::new(0.0, 10.0),
+        Point2::new(20.0, 0.0),
+        Point2::new(20.0, 20.0),
+        Point2::new(40.0, 10.0),
+    ];
+    for vertices in [
+        // From a corner.
+        vec![
+            [0.0, 0.0, 0.0],
+            [40.0, 0.0, 0.0],
+            [40.0, 20.0, 0.0],
+            [0.0, 20.0, 0.0],
+        ],
+        // From part-way along a long side, which the start splits in two.
+        vec![
+            [8.0, 0.0, 0.0],
+            [40.0, 0.0, 0.0],
+            [40.0, 20.0, 0.0],
+            [0.0, 20.0, 0.0],
+            [0.0, 0.0, 0.0],
+        ],
+        // From part-way up a short side.
+        vec![
+            [40.0, 4.0, 0.0],
+            [40.0, 20.0, 0.0],
+            [0.0, 20.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [40.0, 0.0, 0.0],
+        ],
+    ] {
+        let places = tab_places(&loop_from(&vertices), 4);
+        assert_eq!(places.len(), 4);
+        for (place, side) in places.iter().zip(sides) {
+            assert!(place.distance(side) < 1e-6, "{vertices:?}: {places:?}");
+        }
+    }
+    // A ring 3 mm outside the same rectangle keeps its tabs beside them.
+    let ring = loop_from(&[
+        [-3.0, -3.0, 0.0],
+        [43.0, -3.0, 0.0],
+        [43.0, 23.0, 0.0],
+        [-3.0, 23.0, 0.0],
+    ]);
+    for (place, side) in tab_places(&ring, 4).iter().zip(sides) {
+        assert!(
+            (place.distance(side) - 3.0).abs() < 1e-6,
+            "{place:?} {side:?}"
+        );
+    }
+    // Three tabs are still counted from the lower long side.
+    let three = tab_places(
+        &loop_from(&[
+            [0.0, 0.0, 0.0],
+            [40.0, 0.0, 0.0],
+            [40.0, 20.0, 0.0],
+            [0.0, 20.0, 0.0],
+        ]),
+        3,
+    );
+    assert!(
+        three
+            .iter()
+            .any(|place| place.distance(Point2::new(20.0, 0.0)) < 1e-6),
+        "{three:?}"
+    );
+}
+
 #[test]
 fn holding_tabs_are_inactive_at_top_and_preserve_arc_plateaus() {
     let path = circle(10.0, true);

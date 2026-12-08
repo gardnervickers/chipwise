@@ -8,15 +8,15 @@ use serde_json::Value;
 
 use crate::diagram::{self, Bounds, DiagramInput, FeatureGeometry};
 use crate::format::{
-    MISSING, compact, dimensions, integer, length, opt, posted_length, sentence, shown, signed,
-    time,
+    compact, dimensions, integer, length, opt, posted_length, sentence, shown, signed, time,
+    MISSING,
 };
 use crate::input::ProgramParam as P;
 use crate::input::{
     self, Job, Note, Op, OperationHeights, Origin, Param, PostResult, Problem, ReportInput, Setup,
     Stock, Tool, WorkholdingAdequacy,
 };
-use crate::program_facts::{ProgramFacts, extract_program_facts};
+use crate::program_facts::{extract_program_facts, ProgramFacts};
 
 mod readiness;
 
@@ -199,6 +199,14 @@ fn value_text(value: &Value, format: fn(f64) -> String) -> String {
         shown(text).into()
     } else if value.is_null() {
         MISSING.into()
+    } else if let (Some(edge), Some(at)) =
+        (value.get("edge"), value.get("at").and_then(Value::as_f64))
+    {
+        // A place picked along a part edge.
+        let edge = edge
+            .as_str()
+            .map_or_else(|| edge.to_string(), |id| id.replace("edge-", ""));
+        format!("edge {edge}, {:.0}% along", at * 100.0)
     } else {
         value.to_string()
     }
@@ -829,6 +837,21 @@ fn strategy(op: &Op, include_tabs: bool) -> String {
     }
     if let Some(plunge) = p.number(P::Plunge) {
         items.push(format!("plunge {} mm/min", integer(plunge)));
+    }
+    // The lead a toolpath enters on, set or left at its default.
+    let line = p.number(P::LeadInLine).filter(|line| *line > 0.0);
+    match (
+        p.number(P::LeadInRadius).filter(|radius| *radius > 0.0),
+        line,
+    ) {
+        (Some(radius), Some(line)) => items.push(format!(
+            "lead-in arc {} mm with a {} mm line",
+            length(radius),
+            length(line)
+        )),
+        (Some(radius), None) => items.push(format!("lead-in arc {} mm", length(radius))),
+        (None, Some(line)) => items.push(format!("lead-in line {} mm", length(line))),
+        (None, None) => {}
     }
     if let Some(value) = p.number(P::Engagement) {
         items.push(format!("{} % engagement", compact(value)));

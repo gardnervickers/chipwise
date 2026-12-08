@@ -157,6 +157,7 @@ fn rectangular_tabs_raise_only_levels_below_the_tab_top_and_skip_the_spring_pass
         width: 0.8,
         height: 0.3,
         corner_clearance: 0.1,
+        seam_clearance: 0.0,
         on_finishing: false,
     });
     profile.spring_pass = true;
@@ -252,7 +253,10 @@ fn closed_boundary_starts_half_way_along_its_longest_straight_edge() {
         contour: Contour2::from_bulges(&corners, true, 0.0).unwrap(),
         side: Side::Outside,
     };
-    let moved = closed.clone().with_start_on_longest_edge(1e-6).unwrap();
+    let moved = closed
+        .clone()
+        .with_start_on_longest_edge(0.5, 1e-6)
+        .unwrap();
     let start = moved.contour.segments()[0].from();
     // Of the two 8 mm edges the later one is taken, so the choice is stable.
     assert_eq!(start, Point2::new(4.0, 3.0));
@@ -263,7 +267,10 @@ fn closed_boundary_starts_half_way_along_its_longest_straight_edge() {
         contour: Contour2::from_bulges(&corners, false, 0.0).unwrap(),
         side: Side::Outside,
     };
-    assert_eq!(open.clone().with_start_on_longest_edge(1e-6).unwrap(), open);
+    assert_eq!(
+        open.clone().with_start_on_longest_edge(0.5, 1e-6).unwrap(),
+        open
+    );
 }
 
 #[test]

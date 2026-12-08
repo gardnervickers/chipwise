@@ -5196,6 +5196,7 @@
       "linking",
       "boundaryCleanup",
       "cutOverHoles",
+      "floorEntry",
       "cutDirection",
       "containment",
       "clearance",
@@ -5582,6 +5583,19 @@
           "tier": "standard",
           "editable": true,
           "family": "links"
+        },
+        {
+          "key": "floorEntry",
+          "native": "floor_entry",
+          "label": "Entry",
+          "unit": "",
+          "type": "choice",
+          "valueKind": "Choice",
+          "choices": [],
+          "default": "auto",
+          "tier": "hidden",
+          "editable": true,
+          "family": "leads"
         }
       ],
       "capabilities": {

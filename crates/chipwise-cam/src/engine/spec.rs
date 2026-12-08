@@ -865,6 +865,7 @@ static SPECS: &[StrategySpec] = &[
                     &LINKING,
                     &BOUNDARY_CLEANUP,
                     &CUT_OVER_HOLES,
+                    &FLOOR_ENTRY,
                     &CUT_DIRECTION,
                     &CONTAINMENT,
                 ],

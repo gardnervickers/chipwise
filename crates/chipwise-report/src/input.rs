@@ -581,6 +581,8 @@ pub(crate) enum ProgramParam {
     TabPlacement,
     Through,
     ParallelsClearX,
+    LeadInRadius,
+    LeadInLine,
 }
 
 impl ProgramParam {
@@ -615,6 +617,8 @@ impl ProgramParam {
             Self::TabPlacement => &["tabPlacement"],
             Self::Through => &["through"],
             Self::ParallelsClearX => &["parallelsClearX"],
+            Self::LeadInRadius => &["leadInRadius"],
+            Self::LeadInLine => &["leadInLine"],
         }
     }
 }
@@ -640,6 +644,19 @@ pub(crate) fn parameter_display(key: &str) -> (&str, NumberStyle) {
         "stickout" => ("stickout", Length),
         "clearance" | "clearanceHeight" => ("planned clearance", Length),
         "retract" | "retractHeight" => ("planned retract", Length),
+        "leadInRadius" => ("lead-in radius", Length),
+        "leadInSweep" => ("lead-in sweep angle", Compact),
+        "leadInLine" => ("lead-in line length", Length),
+        "leadInPerpendicular" => ("perpendicular lead-in line", Compact),
+        "leadInVertical" => ("vertical lead-in radius", Length),
+        "leadOutDifferent" => ("different lead out", Compact),
+        "leadOutRadius" => ("lead-out radius", Length),
+        "leadOutSweep" => ("lead-out sweep angle", Compact),
+        "leadOutLine" => ("lead-out line length", Length),
+        "leadOutPerpendicular" => ("perpendicular lead-out line", Compact),
+        "leadOutVertical" => ("vertical lead-out radius", Length),
+        "leadOverlap" => ("finishing overlap", Length),
+        "profileStart" => ("start point", Compact),
         _ => (key, Compact),
     }
 }

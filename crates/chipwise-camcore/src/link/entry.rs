@@ -524,29 +524,56 @@ pub(super) fn candidates(
         }
         EntryStyle::RampAlongPass { ramp_angle } | EntryStyle::RampZigzag { ramp_angle } => {
             if let Some(frame) = frame {
+                let tolerance = checks.env.tolerance.share(ToleranceStage::Contact);
+                // Where the pass climbs along its first straight run, as
+                // over a holding tab, a ramp must not dip under it: what
+                // the pass leaves standing there is stock, not the part,
+                // so no gouge check would catch the cut.
+                let profile = if first_lead.is_none() {
+                    straight_profile(pass, frame, tolerance)
+                } else {
+                    Vec::new()
+                };
                 let travel = first_lead.map_or_else(
-                    || {
-                        straight_run(
-                            pass,
-                            frame,
-                            checks.env.tolerance.share(ToleranceStage::Contact),
-                        )
-                    },
+                    || profile.last().map_or(0.0, |&(run, _)| run),
                     |motion| motion.curve.length(),
                 );
+                // The run before the pass first rises above its start.
+                let level = profile
+                    .iter()
+                    .position(|&(_, climb)| climb > tolerance)
+                    .map_or(travel, |index| {
+                        index.checked_sub(1).map_or(0.0, |before| profile[before].0)
+                    });
+                let clears_pass = |length: f64, rise: f64| {
+                    let ramp = |run: f64| rise * run / length;
+                    let mut last = (0.0, 0.0);
+                    for &(run, climb) in &profile {
+                        if run >= length {
+                            // The pass's height where the ramp ends.
+                            let at = last.1 + (climb - last.1) * (length - last.0) / (run - last.0);
+                            return at <= rise + tolerance;
+                        }
+                        if climb > ramp(run) + tolerance {
+                            return false;
+                        }
+                        last = (run, climb);
+                    }
+                    true
+                };
                 let zigzag = matches!(style, EntryStyle::RampZigzag { .. });
                 let run = |rise: f64| {
                     let length = rise / slope(*ramp_angle);
                     let reach = if length <= travel || !zigzag {
                         length
                     } else {
-                        travel
+                        level
                     };
                     checks.live_run(target, frame.tangent.get() * reach, cutter_radius)
                 };
                 for rise in ramp_rises(&run)? {
                     let length = rise / slope(*ramp_angle);
-                    if length <= travel {
+                    if length <= travel && clears_pass(length, rise) {
                         if let Some(motion) = Motion::line(
                             raised(target, rise).tip + frame.tangent.get() * length,
                             target.tip,
@@ -555,8 +582,23 @@ pub(super) fn candidates(
                         ) {
                             add(vec![motion]);
                         }
-                    } else if zigzag && travel > CURVE_EPS {
-                        let legs = (length / travel / 2.0).ceil().max(1.0) * 2.0;
+                    } else if zigzag {
+                        // The last leg is the lowest. Use the whole run
+                        // where that leg clears the pass, else only the
+                        // level part of it.
+                        let legs_over = |reach: f64| (length / reach / 2.0).ceil().max(1.0) * 2.0;
+                        let whole = legs_over(travel);
+                        let reach = if travel > CURVE_EPS
+                            && clears_pass(length / whole, rise / whole)
+                        {
+                            travel
+                        } else {
+                            level
+                        };
+                        if reach <= CURVE_EPS {
+                            continue;
+                        }
+                        let legs = legs_over(reach);
                         if legs <= f64::from(MAX_ENTRY_TURNS) * 2.0 {
                             let run = length / legs;
                             let points = (0..=legs as u32)
@@ -625,8 +667,16 @@ pub(super) fn candidates(
             if let Some(frame) = frame {
                 // A section can contain multiple air/stock intervals. Test
                 // actual swept access at each deterministic extension.
+                let tolerance = checks.env.tolerance.share(ToleranceStage::Contact);
                 for fraction in [0.125, 0.25, 0.5, 1.0] {
                     let outer = target.tip - frame.tangent.get() * (fraction * max_distance);
+                    // A closed pass comes back to its start along this
+                    // line. Where it rides up there, as over a holding tab,
+                    // a run-in at the start's depth would cut what the pass
+                    // leaves standing.
+                    if pass_rides_over(pass, target, outer, cutter_radius, tolerance) {
+                        continue;
+                    }
                     if let Some(motion) =
                         Motion::line(outer, target.tip, target.axis, MoveKind::Ramp)
                     {
@@ -779,10 +829,61 @@ fn fixture_ramp(route: &[Curve3], run: f64, rise: f64, legs: u32, axis: Unit3) -
     })
 }
 
-fn straight_run(pass: &ResolvedPass, frame: EndFrame, tolerance: f64) -> f64 {
+/// Whether a fixed-axis pass rides higher than its start anywhere a cutter
+/// of `radius` reaches on a level move from `outer` to the start. Where the
+/// start pose itself reaches is the pass's own cut and does not count.
+fn pass_rides_over(
+    pass: &ResolvedPass,
+    target: ToolPose,
+    outer: Point3,
+    radius: f64,
+    tolerance: f64,
+) -> bool {
+    if pass
+        .samples
+        .iter()
+        .any(|sample| target.axis.angle_to(&sample.axis) > ANGULAR_EPS)
+    {
+        return false;
+    }
+    let u = target.axis.get();
+    let climb = |point: Point3| (point - target.tip).dot(u);
+    let level = |point: Point3| point - u * climb(point);
+    let (from, to) = (level(outer), target.tip);
+    let run = to - from;
+    let length_squared = run.length_squared();
+    if length_squared <= CURVE_EPS * CURVE_EPS {
+        return false;
+    }
+    let off_run = |point: Point3| {
+        let along = ((point - from).dot(run) / length_squared).clamp(0.0, 1.0);
+        (from + run * along).distance(point)
+    };
+    pass.samples.windows(2).any(|pair| {
+        let (a, b) = (pair[0].tip, pair[1].tip);
+        if climb(a) <= tolerance && climb(b) <= tolerance {
+            return false;
+        }
+        // Sampled an eighth of the cutter radius apart, so a climb is seen
+        // within that distance of where it starts.
+        let steps = (level(a).distance(level(b)) / (radius / 8.0)).ceil().clamp(1.0, 256.0);
+        (0..=steps as u32).any(|step| {
+            let point = a.lerp(b, f64::from(step) / steps);
+            let flat = level(point);
+            climb(point) > tolerance
+                && flat.distance(target.tip) >= radius
+                && off_run(flat) < radius
+        })
+    })
+}
+
+/// The pass's first straight run as (distance along the tangent, height
+/// above the start along the tool axis) at each of its samples.
+fn straight_profile(pass: &ResolvedPass, frame: EndFrame, tolerance: f64) -> Vec<(f64, f64)> {
     let t = frame.tangent.get();
     let u = frame.pose.axis.get();
     let mut length = 0.0;
+    let mut profile = Vec::new();
     for (index, sample) in pass.samples[1..].iter().enumerate() {
         if !matches!(pass.curves.get(index), None | Some(Curve3::Line { .. })) {
             break;
@@ -798,8 +899,9 @@ fn straight_run(pass: &ResolvedPass, frame: EndFrame, tolerance: f64) -> f64 {
             break;
         }
         length = run;
+        profile.push((run, d.dot(u)));
     }
-    length
+    profile
 }
 
 fn ramp_following_pass(
@@ -923,6 +1025,56 @@ mod tests {
     use crate::pattern::PassInfo;
 
     use super::*;
+
+    #[test]
+    fn a_run_in_under_a_tab_at_the_end_of_a_loop_is_seen() {
+        // A loop that leaves along +X and comes back to its start along
+        // the same line, over a tab between 0.8 and 2 mm before the start.
+        let axis = Unit3::Z;
+        let at = |x: f64, y: f64, z: f64| PoseSample {
+            tip: Point3::new(x, y, z),
+            axis,
+            kind: MoveKind::Cut,
+            feed: Feed::PerMinute(100.0),
+            tag: Default::default(),
+            contact: None,
+        };
+        let loop_of = |tab: f64| ResolvedPass {
+            info: PassInfo::cut(0, 0.0),
+            samples: vec![
+                at(0.0, 0.0, 0.0),
+                at(3.0, 0.0, 0.0),
+                at(3.0, 3.0, 0.0),
+                at(-3.0, 3.0, 0.0),
+                at(-3.0, 0.0, 0.0),
+                at(-2.0, 0.0, tab),
+                at(-1.2, 0.0, tab),
+                at(-0.8, 0.0, 0.0),
+                at(0.0, 0.0, 0.0),
+            ],
+            curves: Vec::new(),
+            guide_parameters: None,
+            axis_decisions: Vec::new(),
+            off_contact: Vec::new(),
+            split_before: None,
+            split_after: None,
+        };
+        let target = ToolPose {
+            tip: Point3::ZERO,
+            axis,
+        };
+        let rides_over = |pass: &ResolvedPass, back: f64| {
+            pass_rides_over(pass, target, Point3::new(-back, 0.0, 0.0), 0.4, 1e-6)
+        };
+        let tabbed = loop_of(0.4);
+        // The cutter on a 0.5 mm run-in reaches back to 0.9 mm, onto the tab.
+        assert!(rides_over(&tabbed, 0.5));
+        assert!(rides_over(&tabbed, 4.0));
+        // A 0.2 mm run-in stops short of it.
+        assert!(!rides_over(&tabbed, 0.2));
+        // Without the tab nothing stands in the way.
+        assert!(!rides_over(&loop_of(0.0), 4.0));
+    }
 
     #[test]
     fn floor_ramp_follows_a_checked_circle_at_bounded_descent() {

@@ -203,19 +203,19 @@ impl NextPlanner for Planner {
                 .clone()
                 .with_start_near(start, tolerance)
                 .map_err(|error| invalid(error.to_string()))?;
-        } else if !params::TABS
-            .get(&settings)
-            .is_some_and(|tabs| !tabs.is_null() && tabs != &Value::Bool(false))
-        {
-            // With no authored start, a closed loop starts half-way along
-            // its longest straight edge, where the leads have the most room.
-            // Holding tabs are spaced from the start, and a start in the
-            // middle of a side would push them into the corners, so a
-            // profile with tabs keeps the start its outline gives it.
+        } else {
+            // With no authored start, a closed loop starts on its longest
+            // straight edge, where the leads have the most room: half-way
+            // along it, or a quarter of the way where holding tabs are on,
+            // because a tab sits in the middle of that edge.
+            let tabbed = params::TABS
+                .get(&settings)
+                .is_some_and(|tabs| !tabs.is_null() && tabs != &Value::Bool(false));
+            let fraction = if tabbed { 0.25 } else { 0.5 };
             for boundary in &mut boundaries {
                 *boundary = boundary
                     .clone()
-                    .with_start_on_longest_edge(tolerance)
+                    .with_start_on_longest_edge(fraction, tolerance)
                     .map_err(|error| invalid(error.to_string()))?;
             }
         }
@@ -254,6 +254,17 @@ impl NextPlanner for Planner {
             .and_then(|tool| tool["diameter"].as_f64())
             .filter(|diameter| diameter.is_finite() && *diameter > 0.0);
         let (lead_in, lead_out, overlap) = leads(&settings, diameter, wear).map_err(invalid)?;
+        // The leads enter and leave at the start of the loop at full depth,
+        // so the tabs keep the leads' reach away from it.
+        if let Some(tabs) = &mut tabs {
+            let reach = |lead: Lead| match lead {
+                Lead::Shape(shape) => shape.radius + shape.line_length,
+                Lead::Line(size) | Lead::Arc(size) => size,
+                Lead::ArcWithLine(size) => 2.0 * size,
+                Lead::None => 0.0,
+            };
+            tabs.seam_clearance = reach(lead_in).max(reach(lead_out));
+        }
         let pattern = Contour {
             boundaries,
             top,
@@ -784,6 +795,7 @@ fn tabs(value: &Value) -> Result<Option<Tabs>, String> {
             "tab corner clearance",
             0.,
         )?,
+        seam_clearance: 0.,
         on_finishing: params::TAB_ON_FINISHING
             .decode(params::TAB_ON_FINISHING.get(value))
             .unwrap_or(true),

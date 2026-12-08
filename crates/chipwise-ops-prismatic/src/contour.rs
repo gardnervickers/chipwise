@@ -127,6 +127,10 @@ pub struct Tabs {
     pub height: f64,
     /// Minimum distance from a tab to a non-tangent joint.
     pub corner_clearance: f64,
+    /// Extra distance from a tab to the start of the loop, beyond the cutter
+    /// radius the tab already keeps: the reach of a lead that enters or
+    /// leaves there at full depth.
+    pub seam_clearance: f64,
     /// Also carry tabs on finishing and spring passes.
     pub on_finishing: bool,
 }
@@ -521,6 +525,7 @@ impl Contour {
             if !positive(tabs.width)
                 || !(self.floor < tab_top && tab_top <= self.top)
                 || !nonnegative(tabs.corner_clearance)
+                || !nonnegative(tabs.seam_clearance)
                 || matches!(&tabs.placement, TabPlacement::Count(0))
                 || matches!(&tabs.placement, TabPlacement::Spacing(value) if !positive(*value))
                 || matches!(&tabs.shape, TabShape::Trapezoid { rise_per_mm } if !positive(*rise_per_mm))
@@ -635,17 +640,21 @@ impl Boundary {
         Ok(self)
     }
 
-    /// Start a closed boundary half-way along its longest straight edge,
-    /// where a lead has the most room. A boundary with no straight edge, or
-    /// an open one, keeps its start.
-    pub fn with_start_on_longest_edge(self, tolerance: f64) -> Result<Self, Plane2dError> {
+    /// Start a closed boundary on its longest straight edge, where a lead has
+    /// the most room, `fraction` of the way along it: 0.5 is the middle. A
+    /// boundary with no straight edge, or an open one, keeps its start.
+    pub fn with_start_on_longest_edge(
+        self,
+        fraction: f64,
+        tolerance: f64,
+    ) -> Result<Self, Plane2dError> {
         let seam = self
             .contour
             .segments()
             .iter()
             .filter(|segment| matches!(segment, Seg2::Line { .. }))
             .max_by(|a, b| a.length().total_cmp(&b.length()))
-            .map(|segment| segment.point_at(0.5));
+            .map(|segment| segment.point_at(fraction));
         match seam {
             Some(seam) if self.contour.is_closed() => self.with_start_near(seam, tolerance),
             _ => Ok(self),
@@ -797,7 +806,7 @@ impl Tabs {
                 height_mm: self.height,
                 tool_radius_mm: radius,
                 corner_clearance_mm: self.corner_clearance,
-                seam_clearance_mm: tolerance,
+                seam_clearance_mm: tolerance + self.seam_clearance,
                 placement,
                 shape: self.effective_shape(tolerance),
             },

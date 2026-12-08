@@ -201,6 +201,7 @@ pub const FACE_RUN_PAST: Param<f64> = Param::new(&settings::FACE_RUN_PAST);
 pub const FACE_OVERLAP: Param<f64> = Param::new(&settings::FACE_OVERLAP);
 pub const BOUNDARY_CLEANUP: Param<bool> = Param::new(&settings::BOUNDARY_CLEANUP);
 pub const CUT_OVER_HOLES: Param<f64> = Param::new(&settings::CUT_OVER_HOLES);
+pub const FLOOR_ENTRY: Param<str> = Param::new(&settings::FLOOR_ENTRY);
 pub const FLOOR_SKIN: Param<f64> = Param::new(&settings::FLOOR_SKIN);
 
 pub const FINISH_OPERATION_KIND: Param<str> = Param::new(&settings::FINISH_OPERATION_KIND);
