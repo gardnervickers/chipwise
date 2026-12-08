@@ -713,11 +713,8 @@ pub(super) fn mold_rest_prefix(part: &crate::Part) -> (Job, String) {
     for setup in &mut job.setups {
         setup.fixture = Some(crate::SetupFixture::None);
     }
-    let first = job
-        .operations
-        .iter_mut()
-        .find(|op| op.kind == crate::spec::targets::STEEP_SHALLOW_FINISH)
-        .unwrap();
+    let first = super::add_mold_finish(&mut job, part, crate::spec::targets::STEEP_SHALLOW_FINISH);
+    let first = job.operations.iter_mut().find(|op| op.id == first).unwrap();
     first.overrides.extend([
         ("tool".into(), json!("bm6")),
         ("floor_z_mm".into(), json!(-1.25)),

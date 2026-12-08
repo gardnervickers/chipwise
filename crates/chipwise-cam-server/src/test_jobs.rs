@@ -17,8 +17,3 @@ pub(crate) fn job_file(name: &str) -> Option<Value> {
         .find_map(|dir| std::fs::read(cam.join(format!("{dir}/jobs/{part}.chipwise.json"))).ok())
         .map(|bytes| serde_json::from_slice(&bytes).unwrap())
 }
-
-/// A sample's job file.
-pub(crate) fn sample_job(name: &str) -> Value {
-    job_file(name).unwrap_or_else(|| panic!("{name} has no job file"))
-}
