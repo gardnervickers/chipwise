@@ -5884,6 +5884,10 @@
           "plunge_mm_min",
           "FFFFFF"
         ],
+        "profileStart": [
+          "start_point",
+          "FFFFFF"
+        ],
         "ra": [
           "surface_finish_ra",
           "FFFFFF"
@@ -5906,6 +5910,10 @@
         ],
         "spring_passes": [
           "spring_passes",
+          "FFFFFF"
+        ],
+        "start_point": [
+          "start_point",
           "FFFFFF"
         ],
         "stepdown": [
