@@ -401,6 +401,7 @@ pub fn profile(contour: Contour2, side: Side, top: f64, floor: f64, stepdown: f6
         tabs: None,
         ordering: Ordering::ByLoop,
         compensation: Compensation::Computer,
+        overlap: 0.0,
     }
 }
 

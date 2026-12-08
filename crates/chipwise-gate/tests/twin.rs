@@ -259,6 +259,7 @@ fn path(strategy: Strategy, rotation: DQuat) -> TwinPath {
         tabs: None,
         ordering: Default::default(),
         compensation: Default::default(),
+        overlap: 0.0,
     };
     let standard_links = || LinkOptions {
         entry: vec![EntryStyle::FromOutsideStock { max_distance: 5.0 }],

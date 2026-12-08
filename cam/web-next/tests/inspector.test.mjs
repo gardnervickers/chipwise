@@ -65,7 +65,7 @@ test('refusals show the supplied cause with the original planner message folded'
     ['entry_blocked','Stock in the way at entry','floorZ'],
     ['stock_too_large','Stock too large','stock'],
     ['empty_region','No cutting area','targets'],
-    ['wear_lead','Wear needs a straight lead-in','leadInType'],
+    ['wear_lead','Wear needs a straight lead-in','leadInLine'],
     ['unreachable','Tool axis out of reach','orientation'],
     ['unspecified','No toolpath generated','targets'],
     ['no_strategy','No roughing strategy yet',null],
@@ -84,16 +84,16 @@ test('refusals show the supplied cause with the original planner message folded'
 });
 
 test('a refusal offers a location or one-click edit only when supplied', () => {
-  const op = makeOp(1,'contour',{}, {leadInType:'arc'});
+  const op = makeOp(1,'contour',{}, {leadInRadius:2});
   op.status = 'refused';
   op.refusal = {code:'wear_lead',title:'Wear needs a straight lead-in',actions:[
-    {label:'Use line, 2 mm',patch:{params:{leadInType:'line',leadInSize:2}}},
+    {label:'Use line, 2 mm',patch:{params:{leadInRadius:0,leadInLine:2,leadInPerpendicular:true}}},
     {label:'Change compensation…',field:'compensation'},
   ]};
   const panel = opPanel(jobState(op));
   assert.match(panel,/class="btn primary" data-action="refusal-patch"\s+data-value="0"[^>]*>Use line, 2 mm/);
   assert.match(panel,/data-action="refusal-field"\s+data-value="compensation"[^>]*>Change compensation…/);
-  assert.match(panel,/Lead in Arc → Line 2.00 mm/);
+  assert.match(panel,/Lead in → Line 2.00 mm/);
   op.refusal = {code:'entry_blocked',title:'Stock in the way at entry',at:{frame:'setup',xyz:[2,3,-4]}};
   assert.match(opPanel(jobState(op)),/data-action="refusal-location"[^>]*>Show entry/);
   assert.match(opPanel(jobState(op)),/Setup X2.00 Y3.00 Z-4.00/);
