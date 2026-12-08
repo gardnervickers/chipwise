@@ -17,7 +17,7 @@ slow test".
 
 | Part | Plan and verify, quieter box | Before |
 |---|---|---|
-| 10 mm cube fixture | 1.2 s | 4.4 s |
+| 25.4 mm cube fixture | 1.2 s | 4.4 s |
 | 40 x 30 x 10 plate with one drilled hole | 1.0 s | 2.8 s (load about 330) |
 | 36 x 26 plate with a step and rounded corners | 1.7 s | 8.5 s |
 | 40 x 30 x 30 block | 1.7 s | 8.4 s |
@@ -60,7 +60,7 @@ I generated five coupons with pythonocc and ran the default job on each through 
 
 | Coupon | Plan and verify | Planning | Largest operation |
 |---|---|---|---|
-| the existing 10 mm cube fixture (separate run, same settings) | 4.4 s | 2.9 s | 4 operations |
+| the existing 25.4 mm cube fixture (separate run, same settings) | 4.4 s | 2.9 s | 4 operations |
 | 40 x 30 plate with a closed pocket | 8.0 s | 5.6 s | rest roughing 3.6 s |
 | 36 x 26 plate with a step and rounded corners | 8.5 s | 4.8 s | roughing 2.6 s |
 | two-sided plate, a pocket on each side | 22.4 s | 15.7 s | 15 operations, none over 3.6 s |
@@ -83,7 +83,7 @@ owners, none investigated):
   at that full 25 mm.
 - Readiness is "incomplete" on every coupon and on the cube.
 
-The tests that already use the 10 mm cube say the same: of 61 in the gate, 5 run in under 3 s, 33 in
+The tests that already use the 25.4 mm cube say the same: of 61 in the gate, 5 run in under 3 s, 33 in
 3 to 10 s, 16 in 10 to 30 s and 7 in over 30 s. The three that add a parallel finish to the cube take
 24 to 49 s.
 
