@@ -84,11 +84,17 @@ across CPU architectures is #120 and is not claimed here.
 
 ### Correctness
 
-- **C1. Sound certificates.** `probe(R, t) = Clear` implies no point of `R`
-  shrunk by `t` satisfies `contains`. `Unknown` is never treated as `Clear` by
-  a consumer. This is today's rule ("could not prove clear is not clear"),
-  stated against the model's own membership test so it can be checked on any
-  model.
+- **C1. Sound certificates.** `probe(R, t) = Clear` implies no point
+  deeper inside `R` than `t` plus the model's sampling error satisfies
+  `contains`. `Unknown` is never treated as `Clear` by a consumer. This is
+  today's rule ("could not prove clear is not clear"), stated against the
+  model's own membership test so it can be checked on any model.
+
+  The sampling error is part of the statement because the dexel cutter audit
+  decides on ray centre lines, and material can sit between them. The
+  conformance suite found the limiting case: a cutter thinner than the
+  sampling error can be proved clear inside solid stock, because no centre
+  line crosses it (#141).
 - **C2. Conservative commit.** The successor never contains a point the
   predecessor did not (cutting never adds material). The successor still
   contains every point of the predecessor farther than `h` plus the commit
@@ -313,48 +319,63 @@ move, so the replay's memory per move drops.
 
 ## 7. Size limit (#131)
 
-Today the planning pitch is `min(tolerance * sqrt 2, longest / 128)`
-(`chipwise-cam/src/engine/stock.rs:258`) under two hard caps: 2,048 cells
-per axis and 2,000,000 rays. At the default 0.1 mm tolerance a blank longer
-than about 290 mm is refused.
+The planning pitch the tolerance asks for is
+`min(tolerance * sqrt 2, longest / 128)`. The kernel has two hard caps:
+2,048 cells per axis and 2,000,000 rays. At the default 0.1 mm tolerance a
+blank longer than about 290 mm did not fit and was refused.
 
-Proposal, in two steps.
+What is built:
 
-1. **Degrade and say so.** Choose the finest pitch that fits both caps.
-   When that is coarser than the tolerance asks for, plan with it and report
-   the pitch used and the tolerance it corresponds to. The model's
-   `resolution()` returns the real value, so any consumer that sizes a margin
-   from it stays correct. Refuse only when the fitted pitch is too coarse to
-   be useful, and say what blank size or tolerance would fit.
-2. **Lift the cap** by storing rays in tiles so the limit is on occupied
-   material. That is a kernel change with plan-time consequences and belongs
-   with M4; I will file it rather than do it here.
+1. **Fit, and say so.** `planning::fitted_spacing` returns the finest pitch,
+   no finer than asked, that fits both caps. The job stock uses it when it is
+   at most twice the pitch asked for, and the plan carries a warning finding
+   (`stock.coarse_resolution`, class inconclusive) with the pitch used, the
+   pitch asked for and what stock checks resolve. The model's
+   `sampling_error()` returns the real value, so a consumer that sizes a
+   margin from it stays correct.
+2. **Past twice, refuse with the number.** The refusal names the tolerance at
+   which the stock would fit ("It fits at a tolerance of 0.18 mm or
+   coarser").
 
-Correctness under step 1: C1 to C4 hold at any pitch. What changes is `h`. A
-finish check that needs to see an allowance thinner than `h` can no longer
-see it. Step 1 therefore has to find every consumer that compares stock
-against a tolerance and make it use `resolution()`; a consumer that cannot
-work at the coarser value must report that, not pass silently. I have not
-yet listed those consumers (section 9).
+At 0.1 mm this moves the length limit from about 290 mm to about 580 mm.
 
-## 8. Order of work
+**Why a factor of two.** C1 to C4 hold at any pitch; what changes is the
+sampling error. No planner reads the pitch today: they sample sections at a
+pitch taken from the tolerance and rely on the stock being at least that
+fine. Twice the pitch keeps the sampling error at 0.2 mm for the default
+tolerance, the size of the default floor and wall allowances, so a skin left
+for finishing is still on the edge of what the stock can see. Beyond that,
+decisions made from thin stock would be made blind. The factor is a design
+choice, not a correctness bound; the warning is what makes it honest.
+
+**Lifting the cap** by storing rays in tiles, so the limit is on occupied
+material, is a kernel change with plan-time consequences. The M4 thread owns
+it.
+
+## 8. Order of work and state
 
 Each piece is one or two small commits through the integration lane. The
-crate split goes first because the M1 and M4 threads are holding their edits
-to the kernel files until it lands.
+crate split went first because the M1 and M4 threads were holding their
+edits to the kernel files until it landed.
 
-| Piece | What | Files | Collides with |
-| --- | --- | --- | --- |
-| P1 | `chipwise-dexel` split; plain math types to `chipwise-geom`, re-exported from kinematics; `chipwise-stockview` drops the simulator and kinematics dependencies | `chipwise-dexel` (new), `chipwise-sim`, `chipwise-geom`, `chipwise-kinematics`, `chipwise-stockview` imports, `layers.toml` | M1 and M4, who are holding; the gouge fix lands first and this rebases over it |
-| P2 | Publish `StockModel` (today's `Model` without private types), a public way to build `StockDistance`, `probe` with the old methods kept as wrappers, the conformance suite | `chipwise-stockview` | nobody |
-| P3 | Out-of-tree model and gate run | `chipwise-gate-extension` | nobody |
-| P4 | #131 step 1 | `chipwise-cam/src/engine/stock.rs`, kernel grid caps, consumers found | M4 (planning stock); agreed |
-| P5 | Callers move to `probe` and the merged bounds; old methods deleted; recorder shrinks | `chipwise-camcore` pipeline and `link/*`, ops crates, `stock_reads.rs` | adaptive owner (`link/*`, adapter); after #136, or as a patch they apply |
-| P6 | App holds `Arc<dyn StockView>` instead of `DexelStock` | `chipwise-cam` | M3 (#125); filed as its own issue |
-| Later | Split `Simulation` into kernel stock and verdict layer; retarget `chipwise_sim::stock` imports to `chipwise_dexel` | kernel and simulator | M1 |
+| Piece | What | State on 7 December 2026 |
+| --- | --- | --- |
+| P1 | `chipwise-dexel` split; plain math types to `chipwise-geom`; `chipwise-stockview` off the simulator and kinematics | On main |
+| Fix | `sampling_error()` and `section_above_in` for reads at a cut plane (#135) | On main |
+| P2 | `StockModel` public, `probe`, `lowered()`, the conformance suite | With the lane |
+| Fix | Cutters thinner than the ray spacing are unresolved in the travel audit (#141) | With the lane |
+| P3 | `VoxelStock` in `chipwise-gate-extension` through the suite and the gate (`GateRun::verify_with_stock`) | With the lane |
+| P4 | Large blanks: fitted pitch with a warning (#131) | With the lane |
+| Speed | Read-log digests without SHA-256 (#145) | With the lane |
+| P5 | Callers move to `probe` and the merged bounds; old methods deleted; recorder shrinks (#142) | After #136, with the adaptive owner |
+| P6 | App holds `Arc<dyn StockView>` instead of `DexelStock` (#144) | With M3 (#125) |
+| Later | Split `Simulation` into kernel stock and verdict layer; drop the `chipwise_sim` re-exports (#143) | With M1 |
+| Later | Planners that read sections at a cut plane (#139) | One planner at a time, with pictures |
 
-P2 keeps every existing method, so nothing the adaptive work calls changes
-under it.
+**What M2 set out to show** is met by P3: a stock model written outside the
+core crates, against public API only, passes the conformance suite and plans
+an operation through the gate to the same posted program as the built-in
+stock.
 
 **What the adaptive work can rely on.** `section`, `section_above`,
 `heightfield`, `occupied_batch`, `rest_regions_in`, `commit_prepared` and

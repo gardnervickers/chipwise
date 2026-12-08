@@ -1017,3 +1017,40 @@ fn not_ready_banner_lists_six_issues_and_preserves_overflow_in_checks() {
     assert!(crate::render_html(&model).contains("<span>+2 more: see Checks and notes</span>"));
     assert!(crate::render_text(&model).contains("\n  +2 more: see Checks and notes\n"));
 }
+
+#[test]
+fn operation_status_becomes_a_note_or_a_failure_with_its_reason() {
+    for (status, reason, tag, text) in [
+        (
+            "skipped",
+            "No material remaining.",
+            "Note",
+            "Skipped: No material remaining.",
+        ),
+        ("skipped", "", "Note", "Skipped."),
+        (
+            "refused",
+            "The tool cannot fit the bore.",
+            "Fail",
+            "Operation refused: The tool cannot fit the bore.",
+        ),
+        ("blocked", "", "Fail", "Operation blocked."),
+        (
+            "generated",
+            "Check the stickout.",
+            "Note",
+            "Check the stickout.",
+        ),
+    ] {
+        let sheet = build(json!({"job":{"setups":[{"ops":[{"status":status,"reason":reason}]}]}}));
+        let notes = &sheet.setups[0].ops[0].notes;
+        assert_eq!(notes.len(), 1, "{status}: {} notes", notes.len());
+        assert_eq!(
+            (notes[0].tag, notes[0].text.as_str()),
+            (tag, text),
+            "{status}"
+        );
+    }
+    let sheet = build(json!({"job":{"setups":[{"ops":[{"status":"generated"}]}]}}));
+    assert!(sheet.setups[0].ops[0].notes.is_empty());
+}

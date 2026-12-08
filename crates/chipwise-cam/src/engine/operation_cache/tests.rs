@@ -412,7 +412,9 @@ fn oversize_stock_is_refused_at_the_authored_tolerance() {
         .as_str()
         .unwrap();
     assert!(
-        reason.contains("0.001 mm job tolerance") && reason.contains("budget"),
+        reason.contains("0.001 mm job tolerance")
+            && reason.contains("too large to model at this tolerance")
+            && reason.contains("It fits at a tolerance of 0.02 mm or coarser"),
         "{reason}"
     );
 }
