@@ -472,16 +472,24 @@ async function loadGeometry(job) {
 // the first setup are picked looking at it.
 const MODEL_VIEW = '';
 async function loadModel(job) {
-  const bounds = job.file?.modelBounds;
-  if (!bounds) return;
-  viewport.placeSetup(MODEL_VIEW, {partBounds:bounds, frame:{originModel:[0, 0, 0], rotation:[[1, 0, 0], [0, 1, 0], [0, 0, 1]]}});
-  try {
-    const part = await api.mesh(job.jobId, 'part');
+  // The part is analysed after the job opens; until then the server says
+  // it has no part yet, so ask again for a while.
+  for (let wait = 400; wait < 8000; wait *= 1.5) {
     if (S.job?.jobId !== job.jobId || S.job.setups.length) return;
-    await viewport.setPart(MODEL_VIEW, part);
-    viewport.activate(MODEL_VIEW, false);
-    viewport.home(false);
-  } catch { /* a server that draws the part only in a setup */ }
+    try {
+      const bounds = S.job.file?.modelBounds ?? (await api.job(job.jobId)).file?.modelBounds;
+      const part = await api.mesh(job.jobId, 'part');
+      if (S.job?.jobId !== job.jobId || S.job.setups.length) return;
+      if (bounds) viewport.placeSetup(MODEL_VIEW, {partBounds:bounds, frame:{originModel:[0, 0, 0], rotation:[[1, 0, 0], [0, 1, 0], [0, 0, 1]]}});
+      // No setup, so no zero to show yet.
+      const shown = viewport.setup(MODEL_VIEW);
+      if (shown.origin) shown.origin.visible = false;
+      await viewport.setPart(MODEL_VIEW, part);
+      viewport.activate(MODEL_VIEW, false);
+      viewport.home(false);
+      return;
+    } catch { await new Promise((resolve) => setTimeout(resolve, wait)); }
+  }
 }
 
 async function loadPlan(job) {
@@ -1380,13 +1388,20 @@ $('#jobhead').addEventListener('click', (e) => {
 
 async function loadBodies() {
   const id = S.jobId;
-  try {
-    const bodies = await api.bodies(id);
-    if (S.jobId !== id) return;
-    S.bodies = bodies;
-    renderTree();
-    if (S.panel) renderInspector();
-  } catch { /* a server without bodies */ }
+  for (let wait = 400; wait < 8000; wait *= 1.5) {
+    try {
+      const bodies = await api.bodies(id);
+      if (S.jobId !== id) return;
+      S.bodies = bodies;
+      renderTree();
+      if (S.panel) renderInspector();
+      return;
+    } catch (error) {
+      // Not analysed yet; a server without bodies says 404.
+      if (error.status === 404 || S.jobId !== id) return;
+      await new Promise((resolve) => setTimeout(resolve, wait));
+    }
+  }
 }
 
 function openPanel(panel) {
