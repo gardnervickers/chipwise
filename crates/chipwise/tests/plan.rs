@@ -85,3 +85,82 @@ fn a_plan_hands_out_the_stock_its_last_toolpath_leaves_when_asked_to_keep_it() {
     assert!(!inside(bounds.max[2] - 2.));
     assert!(inside(bounds.min[2] + 2.));
 }
+
+#[test]
+fn a_plan_asked_to_record_stock_has_it_before_every_planned_operation() {
+    let engine = Engine::new(EngineOptions::default());
+    let document = Document::new(Part::from_step(POCKET).unwrap(), Job::default());
+    let operations = |plan: &chipwise::Plan| -> Vec<String> {
+        plan.setups()
+            .flat_map(|setup| plan.toolpaths(setup))
+            .map(|path| path.op.0.clone())
+            .collect()
+    };
+
+    let plain = engine.plan(&document, &PlanControl::default()).unwrap();
+    assert!(!operations(&plain).is_empty());
+    for operation in operations(&plain) {
+        assert!(plain.stock_before(&operation).is_none(), "{operation}");
+    }
+
+    let mut record = PlanControl::default();
+    record.record_stock = true;
+    let recorded = engine.plan(&document, &record).unwrap();
+    assert_eq!(operations(&recorded), operations(&plain));
+    for operation in operations(&recorded) {
+        assert!(recorded.stock_before(&operation).is_some(), "{operation}");
+    }
+    // Asking once does not leave the engine recording.
+    let after = engine.plan(&document, &PlanControl::default()).unwrap();
+    assert!(
+        operations(&after)
+            .iter()
+            .all(|op| after.stock_before(op).is_none())
+    );
+}
+
+#[test]
+fn the_engine_plans_on_the_stock_model_the_host_gives_it() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    use chipwise::stock::{Built, StockBlank, StockBuilder};
+
+    /// A host model that cannot hold any blank.
+    struct Refusing(AtomicUsize);
+    impl StockBuilder for Refusing {
+        fn identity(&self) -> [u8; 32] {
+            [7; 32]
+        }
+        fn build(&self, _: StockBlank, _: f64) -> Result<Built, String> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Err("this host has no stock".into())
+        }
+    }
+
+    let builder = Arc::new(Refusing(AtomicUsize::new(0)));
+    let mut options = EngineOptions::default();
+    options.stock = Some(builder.clone());
+    let engine = Engine::new(options);
+    let document = Document::new(Part::from_step(POCKET).unwrap(), Job::default());
+    let toolpaths = match engine.plan(&document, &PlanControl::default()) {
+        Ok(plan) => plan
+            .setups()
+            .map(|setup| plan.toolpaths(setup).len())
+            .sum::<usize>(),
+        Err(error) => {
+            assert!(
+                error.to_string().contains("this host has no stock"),
+                "{error}"
+            );
+            0
+        }
+    };
+    assert!(
+        builder.0.load(Ordering::Relaxed) > 0,
+        "the builder was asked"
+    );
+    assert_eq!(toolpaths, 0, "nothing is planned without stock");
+}
