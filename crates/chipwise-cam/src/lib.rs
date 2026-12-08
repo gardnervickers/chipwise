@@ -159,6 +159,10 @@ pub struct SetupProgram {
     /// Incoming material for checked boundaries, shared with the stock cache.
     #[serde(skip)]
     pub incoming_stock: BTreeMap<String, Arc<dyn chipwise_stockview::StockSnapshot>>,
+    /// The stock each operation was planned on, by operation. Empty unless
+    /// the planner was asked to record it ([Planner::set_stock_record]).
+    #[serde(skip)]
+    pub stock_before: BTreeMap<String, Arc<dyn chipwise_stockview::StockSnapshot>>,
     /// The stock this setup starts from, in the part frame, once earlier
     /// setups have cut it. The machine's own bodies clear it (#186).
     #[serde(skip)]
@@ -313,6 +317,7 @@ impl Planned {
                     authorized_removal: program.authorized_removal.clone(),
                     rotary_indexes: program.rotary_indexes.clone(),
                     incoming_stock: BTreeMap::new(),
+                    stock_before: BTreeMap::new(),
                     entry_stock: program.entry_stock.clone(),
                 })
                 .collect(),
@@ -457,6 +462,7 @@ pub struct Planner {
     geometry: Option<(String, Value, Arc<Value>)>,
     operations: engine::operation_cache::OperationCache,
     stock_builder: Option<Arc<dyn chipwise_stockview::StockBuilder>>,
+    record_stock: bool,
 }
 
 impl Planner {
@@ -482,6 +488,18 @@ impl Planner {
         let mut planner = Self::default();
         planner.operations.set_path_store(store);
         planner
+    }
+
+    /// Keeps the stock each operation is planned on, in
+    /// [SetupProgram::stock_before]: the blank until something is cut.
+    ///
+    /// It changes no toolpath, report or cache hit, only what a plan holds
+    /// on to. Each snapshot lives as long as the plan, outside the planner's
+    /// cache budget. The built-in stock shares what a cut left unchanged, so
+    /// a record costs about what each operation removed; on a job of heavy
+    /// roughing that approaches one whole stock per operation.
+    pub fn set_stock_record(&mut self, record: bool) {
+        self.record_stock = record;
     }
 
     /// Reports each operation before it is planned. `None` stops the reports.
@@ -1027,6 +1045,7 @@ fn plan_with_assemblies(
         let mut authorized_removal = BTreeMap::new();
         let mut rotary_indexes = BTreeMap::new();
         let mut incoming_stock = BTreeMap::new();
+        let mut stock_before = BTreeMap::new();
         let mut measure_carried_center = predecessor_setup.is_some();
         let mut near = [0.0; 6];
         let mount = rotary
@@ -1358,6 +1377,11 @@ fn plan_with_assemblies(
                         contact_backend: cache.contact_backend,
                         cancellation: &cache.cancellation,
                     };
+                    if cache.record_stock
+                        && let Some(snapshot) = engine::stock_record(&job_inputs(), &job_stock)
+                    {
+                        stock_before.insert(id.clone(), snapshot);
+                    }
                     let (mut result, mut activity) = cache.operations.plan(
                         planner,
                         operation,
@@ -1692,6 +1716,7 @@ fn plan_with_assemblies(
             authorized_removal,
             rotary_indexes,
             incoming_stock,
+            stock_before,
             entry_stock,
         });
     }

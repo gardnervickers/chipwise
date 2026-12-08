@@ -413,6 +413,13 @@ it would have been reused from a cache, and a later
 setup is held on the blank. `DexelStock` supplies all of them. An
 `Arc<dyn StockSnapshot>` is an `Arc<dyn StockView>` for whoever plans on it.
 
+`conformance::check_snapshot` runs `conformance::check` and then what an
+application relies on: `commit_with_contacts` leaves the stock `commit`
+does and the same stock each time, a rapid through the blank comes back as a
+contact on its own move, different material never shares a fingerprint,
+extents enclose the material, and the allocations a snapshot names are the
+same when asked again. An answer a model leaves out is not checked.
+
 A `StockBuilder` makes a job's first snapshot from its blank, and is where
 an application's model is chosen. The application caches plans on what the
 builder returns, so the builder must build the same snapshot for the same

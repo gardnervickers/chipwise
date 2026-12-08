@@ -286,7 +286,17 @@ Pieces 1 to 4 are in. What differs from the proposal above:
 - The gate keeps building its own `DexelStock` for its cases, and takes an
   outside model through `GateRun::verify_with_stock` as before. It does not
   use the builder.
-- S2 (conformance checks for `StockSnapshot`) is not done.
+- S2 is `conformance::check_snapshot`. The built-in model, the exact blank
+  and the voxel model pass it; two faults given to the voxel model (a
+  commit that hides its contacts, one fingerprint for all material) are
+  each reported.
+- A plan can keep the stock each operation was planned on:
+  `Planner::set_stock_record` fills `SetupProgram::stock_before`, with the
+  blank for operations before the first cut. It is off by default because
+  each snapshot then lives as long as the plan, outside the cache budget.
+  It is a separate map from `incoming_stock`, which lowering reads. Asking
+  for it changes no toolpath, report or cache hit: the blank built only
+  for a record is kept apart from the one the plan reports on.
 
 ## 9. Not verified
 

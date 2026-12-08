@@ -28,6 +28,10 @@ pub enum Fault {
     ForgetsCuts,
     /// Commits also remove cells a millimetre beyond the cutter.
     CutsTooWide,
+    /// A commit for an application returns no contacts.
+    HidesContacts,
+    /// Every snapshot has the same fingerprint, whatever was cut.
+    OneFingerprint,
 }
 
 #[derive(Clone)]
@@ -346,6 +350,10 @@ impl StockModel for VoxelStock {
 }
 
 impl StockSnapshot for VoxelStock {
+    fn material_fingerprint(&self) -> Option<[u8; 32]> {
+        (self.fault == Fault::OneFingerprint).then_some([1; 32])
+    }
+
     fn estimated_bytes(&self) -> usize {
         size_of::<Self>() + self.cells.len()
     }
@@ -358,7 +366,11 @@ impl StockSnapshot for VoxelStock {
     ) -> Result<(Arc<dyn StockSnapshot>, Vec<StockContact>), StockError> {
         let (next, lowered) = self.cut(path, tools, options)?;
         let record = next.record.as_deref().expect("a commit has a record");
-        let contacts = lowered.contacts(&record.collisions);
+        let contacts = if self.fault == Fault::HidesContacts {
+            Vec::new()
+        } else {
+            lowered.contacts(&record.collisions)
+        };
         Ok((Arc::new(next), contacts))
     }
 
