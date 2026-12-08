@@ -435,7 +435,8 @@ impl Origin {
 #[serde(default, deny_unknown_fields)]
 pub struct Setup {
     pub id: String,
-    pub side: String,
+    /// How the part is held: the setup's X and Z axes in the model.
+    pub axes: SetupAxes,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fixture: Option<SetupFixture>,
     /// Empty until the planner assigns this setup an available work offset.
@@ -456,6 +457,139 @@ pub struct Setup {
     /// zero is placed on it; only its position along the line is chosen.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rotary_axis: Option<RotaryLine>,
+}
+
+/// How a setup holds the part: the machine's X and Z axes as directions in
+/// the model. Y is Z × X, so the frame is right-handed; the tool comes down
+/// along -Z. Each axis keeps the pick it came from, so it can be derived
+/// again when the part changes.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetupAxes {
+    pub z: SetupAxis,
+    pub x: SetupAxis,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetupAxis {
+    pub direction: [f64; 3],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<chipwise_ops_rotary::indexed::AxisPick>,
+}
+
+impl SetupAxis {
+    pub const fn along(direction: [f64; 3]) -> Self {
+        Self {
+            direction,
+            from: None,
+        }
+    }
+}
+
+/// Which way up the part's faces point, by the model axis a setup's Z runs
+/// along: the part's top faces the tool when Z is the model's +Z.
+const FACES: [(&str, [f64; 3]); 6] = [
+    ("top", [0., 0., 1.]),
+    ("bottom", [0., 0., -1.]),
+    ("front", [0., -1., 0.]),
+    ("back", [0., 1., 0.]),
+    ("left", [-1., 0., 0.]),
+    ("right", [1., 0., 0.]),
+];
+
+impl Default for SetupAxes {
+    fn default() -> Self {
+        Self::facing("top").expect("top is a face")
+    }
+}
+
+impl SetupAxes {
+    /// The axes with the named part face toward the tool. X runs along the
+    /// model's +X, or for the left and right faces along its +Z and -Z.
+    pub fn facing(face: &str) -> Option<Self> {
+        let &(_, z) = FACES.iter().find(|(name, _)| *name == face)?;
+        let x = if z[0] == 0. { [1., 0., 0.] } else { [0., 0., -z[0]] };
+        Some(Self {
+            z: SetupAxis::along(z),
+            x: SetupAxis::along(x),
+        })
+    }
+
+    /// The part face toward the tool, when Z runs along a model axis.
+    pub fn face(&self) -> Option<&'static str> {
+        let z = self.rows().ok()?[2];
+        FACES
+            .iter()
+            .find(|(_, direction)| (0..3).all(|i| (direction[i] - z[i]).abs() < 1e-9))
+            .map(|(name, _)| *name)
+    }
+
+    /// The setup's X, Y and Z in model coordinates, as rotation rows that
+    /// take a model direction into the setup.
+    ///
+    /// X is made square to Z. Only frames whose axes run along the model's
+    /// axes are supported: the planner's stock and part boxes are boxes in
+    /// both frames.
+    pub fn rows(&self) -> Result<[[f64; 3]; 3], String> {
+        let unit = |v: [f64; 3], name: &str| {
+            let n = v.iter().map(|c| c * c).sum::<f64>().sqrt();
+            if !(n.is_finite() && n > 1e-9) {
+                return Err(format!("The setup's {name} axis has no direction"));
+            }
+            Ok(v.map(|c| c / n))
+        };
+        let z = unit(self.z.direction, "Z")?;
+        let along = (0..3).map(|i| self.x.direction[i] * z[i]).sum::<f64>();
+        let x = unit(
+            std::array::from_fn(|i| self.x.direction[i] - along * z[i]),
+            "X",
+        )
+        .map_err(|_| "The setup's X axis cannot run along its Z axis".to_string())?;
+        let y = [
+            z[1] * x[2] - z[2] * x[1],
+            z[2] * x[0] - z[0] * x[2],
+            z[0] * x[1] - z[1] * x[0],
+        ];
+        let mut rows = [x, y, z];
+        for row in &mut rows {
+            let Some(axis) = (0..3).find(|&i| row[i].abs() > 1. - 1e-6) else {
+                return Err("Tilted setups are not supported yet: pick a face or edge that \
+                    runs along the model's X, Y or Z, or tilt the operation instead"
+                    .into());
+            };
+            *row = std::array::from_fn(|i| if i == axis { row[i].signum() } else { 0. });
+        }
+        Ok(rows)
+    }
+
+    /// The axes with one axis reversed. Reversing X or Y turns the frame
+    /// about Z; reversing Z turns it about X, so the frame stays right-handed.
+    pub fn flipped(self, axis: usize) -> Self {
+        let negate = |a: SetupAxis| SetupAxis {
+            direction: a.direction.map(|v| -v),
+            from: a.from,
+        };
+        match axis {
+            2 => Self {
+                z: negate(self.z),
+                x: self.x,
+            },
+            _ => Self {
+                z: self.z,
+                x: negate(self.x),
+            },
+        }
+    }
+
+    /// The axes turned a quarter turn about Z, X going to where Y was.
+    pub fn turned(self) -> Result<Self, String> {
+        let [_, y, _] = self.rows()?;
+        Ok(Self {
+            z: self.z,
+            x: SetupAxis::along(y),
+        })
+    }
 }
 
 /// A line in STEP model coordinates. A saved line is read through
@@ -509,7 +643,7 @@ impl Default for Setup {
     fn default() -> Self {
         Self {
             id: "top".into(),
-            side: "top".into(),
+            axes: SetupAxes::default(),
             fixture: None,
             work_offset: String::new(),
             origin: Origin::default(),
@@ -585,7 +719,8 @@ pub struct ToolLibrary {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct GeometryFrame {
-    pub side: String,
+    /// The setup's rotation rows ([`SetupAxes::rows`]).
+    pub rotation: [[f64; 3]; 3],
     pub origin_model: [f64; 3],
 }
 
@@ -852,7 +987,6 @@ impl Job {
         if let Some(origin) = self.origin {
             origin.validate()?;
         }
-        let mut sides = BTreeSet::new();
         let mut ids = BTreeSet::new();
         for setup in &self.setups {
             if setup.id.is_empty()
@@ -868,14 +1002,10 @@ impl Job {
                         .into(),
                 );
             }
-            if !["top", "bottom", "front", "back", "left", "right"].contains(&setup.side.as_str())
-                || !sides.insert(&setup.side)
-            {
-                return Err(format!(
-                    "setup {}: use each supported side at most once",
-                    setup.id
-                ));
-            }
+            setup
+                .axes
+                .rows()
+                .map_err(|error| format!("setup {}: {error}", setup.id))?;
             if !setup.work_offset.is_empty() {
                 setup.offset_number()?;
             }
@@ -902,5 +1032,94 @@ mod rotary_line_tests {
         ] {
             assert!(serde_json::from_str::<RotaryLine>(bad).is_err(), "{bad}");
         }
+    }
+}
+
+#[cfg(test)]
+mod setup_axes_tests {
+    use super::*;
+
+    fn rows(axes: SetupAxes) -> [[f64; 3]; 3] {
+        axes.rows().unwrap()
+    }
+
+    /// Each part face gives the rotation the six fixed setups used.
+    #[test]
+    fn each_face_turns_the_part_as_the_six_standard_setups() {
+        let expected = [
+            ("top", [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]),
+            ("bottom", [[1., 0., 0.], [0., -1., 0.], [0., 0., -1.]]),
+            ("front", [[1., 0., 0.], [0., 0., 1.], [0., -1., 0.]]),
+            ("back", [[1., 0., 0.], [0., 0., -1.], [0., 1., 0.]]),
+            ("left", [[0., 0., 1.], [0., 1., 0.], [-1., 0., 0.]]),
+            ("right", [[0., 0., -1.], [0., 1., 0.], [1., 0., 0.]]),
+        ];
+        for (face, want) in expected {
+            let axes = SetupAxes::facing(face).unwrap();
+            assert_eq!(rows(axes), want, "{face}");
+            assert_eq!(axes.face(), Some(face));
+        }
+        assert!(SetupAxes::facing("upside").is_none());
+    }
+
+    /// Flipping keeps the frame right-handed; four quarter turns come back.
+    #[test]
+    fn flips_and_turns_keep_a_right_handed_frame() {
+        let top = SetupAxes::default();
+        assert_eq!(
+            rows(top.flipped(0)),
+            [[-1., 0., 0.], [0., -1., 0.], [0., 0., 1.]]
+        );
+        assert_eq!(rows(top.flipped(1)), rows(top.flipped(0)));
+        assert_eq!(rows(top.flipped(2)), rows(SetupAxes::facing("bottom").unwrap()));
+        let quarter = top.turned().unwrap();
+        assert_eq!(rows(quarter), [[0., 1., 0.], [-1., 0., 0.], [0., 0., 1.]]);
+        let mut turned = top;
+        for _ in 0..4 {
+            turned = turned.turned().unwrap();
+        }
+        assert_eq!(rows(turned), rows(top));
+    }
+
+    /// A picked X that leans toward Z is squared to it; a tilted or
+    /// degenerate pick is refused.
+    #[test]
+    fn picked_axes_are_squared_and_tilted_frames_refused() {
+        let leaning = SetupAxes {
+            z: SetupAxis::along([0., 0., 2.]),
+            x: SetupAxis::along([0., 3., 1.]),
+        };
+        assert_eq!(rows(leaning), [[0., 1., 0.], [-1., 0., 0.], [0., 0., 1.]]);
+        let tilted = SetupAxes {
+            z: SetupAxis::along([0., 1., 1.]),
+            x: SetupAxis::along([1., 0., 0.]),
+        };
+        assert!(tilted.rows().unwrap_err().contains("Tilted setups"));
+        let parallel = SetupAxes {
+            z: SetupAxis::along([0., 0., 1.]),
+            x: SetupAxis::along([0., 0., -4.]),
+        };
+        assert!(parallel.rows().unwrap_err().contains("cannot run along"));
+        let empty = SetupAxes {
+            z: SetupAxis::along([0., 0., 0.]),
+            x: SetupAxis::along([1., 0., 0.]),
+        };
+        assert!(empty.rows().is_err());
+    }
+
+    /// Two setups may hold the part the same way up; their IDs must differ.
+    #[test]
+    fn two_setups_may_face_the_same_way() {
+        let mut job = Job::default();
+        let top = Setup::default();
+        let turned = Setup {
+            id: "top-2".into(),
+            axes: top.axes.turned().unwrap(),
+            ..Setup::default()
+        };
+        job.setups = vec![top.clone(), turned];
+        job.validate("").unwrap();
+        job.setups.push(top);
+        assert!(job.validate("").is_err());
     }
 }

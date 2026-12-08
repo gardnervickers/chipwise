@@ -216,7 +216,7 @@ fn bracket_facing_and_outside_profile_trim_the_corner_keepout() {
 #[test]
 fn facing_trims_a_clamp_touching_the_part() {
     let (part, mut planner, mut job, id) = bracket_operation("facing");
-    assert_eq!(job.setups[0].side, "top");
+    assert_eq!(job.setups[0].axes.face(), Some("top"));
     let [ox, oy, oz] = chipwise_cam::plan::setup_coordinates(part.bbox, &job.stock, &job.setups[0])
         .unwrap()
         .origin_model;

@@ -71,7 +71,7 @@ fn chamfer_workbench_samples() {
             setups: vec![if bottom {
                 Setup {
                     id: "bottom".into(),
-                    side: "bottom".into(),
+                    axes: crate::SetupAxes::facing("bottom").unwrap(),
                     ..Setup::default()
                 }
             } else {

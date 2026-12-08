@@ -205,7 +205,7 @@ async fn wear_contour_reports_posted_lines_and_spindle_speed() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|setup| setup["side"] == "top")
+        .find(|setup| setup["id"] == "top")
         .unwrap()["id"]
         .clone();
     let mut contour = None;

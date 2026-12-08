@@ -303,26 +303,24 @@ pub(crate) fn matches_tool(tool: &Value, allowed: &[String]) -> bool {
 
 /// The standard 2 mm job uses the legacy recognition policy. Wider margins
 /// also suggest an outside finish where the mesh qualifies.
-pub(crate) fn has_side_stock(part: Bounds, stock: Bounds, side: &str) -> bool {
-    let normal = match side {
-        "left" | "right" => 0,
-        "front" | "back" => 1,
-        _ => 2,
-    };
+pub(crate) fn has_side_stock(part: Bounds, stock: Bounds, up: [f64; 3]) -> bool {
+    let (normal, _) = model_axis(up);
     (0..3).filter(|axis| *axis != normal).any(|axis| {
         part.min[axis] - stock.min[axis] > 2.0001 || stock.max[axis] - part.max[axis] > 2.0001
     })
 }
 
-pub(crate) fn stock_result(part: Bounds, stock: Bounds, side: &str) -> String {
-    let (normal, negative) = match side {
-        "bottom" => (2, true),
-        "front" => (1, true),
-        "back" => (1, false),
-        "left" => (0, true),
-        "right" => (0, false),
-        _ => (2, false),
-    };
+/// The model axis an axis-aligned setup direction runs along, and whether
+/// it points down that axis.
+fn model_axis(up: [f64; 3]) -> (usize, bool) {
+    let axis = (0..3)
+        .max_by(|&a, &b| up[a].abs().total_cmp(&up[b].abs()))
+        .unwrap_or(2);
+    (axis, up[axis] < 0.)
+}
+
+pub(crate) fn stock_result(part: Bounds, stock: Bounds, up: [f64; 3]) -> String {
+    let (normal, negative) = model_axis(up);
     let lo: [f64; 3] = std::array::from_fn(|i| (part.min[i] - stock.min[i]).max(0.));
     let hi: [f64; 3] = std::array::from_fn(|i| (stock.max[i] - part.max[i]).max(0.));
     let top = if negative { lo[normal] } else { hi[normal] };
@@ -428,9 +426,9 @@ pub(crate) fn reframe_geometry(
     let Some(previous) = &operation.geometry_frame else {
         return Ok(geometry);
     };
-    if previous.side != current.side {
+    if previous.rotation != current.rotation {
         return Err(
-            "the authored target uses another setup side; author it again in the current setup"
+            "the authored target was made with the setup turned another way; author it again in the current setup"
                 .into(),
         );
     }
@@ -559,13 +557,13 @@ mod tests {
         let operation = Operation {
             geometry: Some(json!({"centers":[[1.,2.]],"top_z":0.,"bottom_z":-8.,"diameter":4.})),
             geometry_frame: Some(GeometryFrame {
-                side: "top".into(),
+                rotation: crate::SetupAxes::default().rows().unwrap(),
                 origin_model: [4., 5., 6.],
             }),
             ..Default::default()
         };
         let current = GeometryFrame {
-            side: "top".into(),
+            rotation: crate::SetupAxes::default().rows().unwrap(),
             origin_model: [1., 2., 3.],
         };
         let transform =
