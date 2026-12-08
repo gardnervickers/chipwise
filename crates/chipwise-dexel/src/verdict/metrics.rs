@@ -1,14 +1,12 @@
 //! Spatial and operation scopes for volumetric machining error.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use chipwise_geom::array::Point;
 use rayon::prelude::*;
 use serde::Serialize;
 
-use super::{
-    LEFTOVER, Material, NEVER_CANCELED, RecordedSweep, Simulation, SweptStock, profile_phase,
-};
+use super::{LEFTOVER, Material, NEVER_CANCELED, Removal, Simulation, profile_phase};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct DeviationScope<'a> {
@@ -135,37 +133,6 @@ struct Query<'a> {
     witness: bool,
 }
 
-impl SweptStock {
-    /// First-removal volume attributed to each replay line. Multiple sweep
-    /// subdivisions of a move share its line. Integrate the archived cutting
-    /// interval lengths across each dexel grid and average the three volume
-    /// estimates. Stock intersections from collisions are excluded.
-    pub fn removed_volume_by_line(&self) -> BTreeMap<usize, f64> {
-        let mut by_move = vec![0.0; self.moves.len()];
-        for (axis, rays) in self.rays.iter().enumerate() {
-            let (u, v) = super::axes(axis);
-            let area = self.grid.pitch[u] * self.grid.pitch[v] / 3.0;
-            for ray in rays.iter() {
-                for interval in ray
-                    .intervals
-                    .iter()
-                    .filter(|entry| entry.source != super::UNCUT)
-                {
-                    let sweep = &self.sweeps[interval.source as usize];
-                    if !sweep.collision {
-                        by_move[sweep.motion] += (interval.range.high - interval.range.low) * area;
-                    }
-                }
-            }
-        }
-        let mut by_line = BTreeMap::new();
-        for (movement, volume) in self.moves.iter().zip(by_move) {
-            *by_line.entry(movement.line).or_insert(0.0) += volume;
-        }
-        by_line
-    }
-}
-
 impl Simulation {
     /// Compare the stock with the target mesh on the native voxel-centre
     /// grid. With an operation, leftover uses the state immediately after its
@@ -200,7 +167,7 @@ impl Simulation {
                 && filter.allowance_mm == 0.0
                 && !filter.witness
         };
-        let grid = self.grid;
+        let grid = self.grid();
         let volume = grid.pitch.into_iter().product::<f64>();
         let whole = self.final_deviation.metrics(volume);
         let queries = filters
@@ -211,13 +178,13 @@ impl Simulation {
                     .scope
                     .operation
                     .map(|op| {
-                        (0..self.moves.len())
+                        (0..self.move_count())
                             .rev()
-                            .find(|&index| self.moves[index].op == Some(op))
+                            .find(|&index| self.move_op(index) == Some(op))
                             .ok_or_else(|| format!("No stock moves for operation {op}"))
                     })
                     .transpose()?;
-                let final_stock = last_move.is_none_or(|last| last + 1 == self.moves.len());
+                let final_stock = last_move.is_none_or(|last| last + 1 == self.move_count());
                 Ok(Query {
                     filter,
                     last_move,
@@ -247,10 +214,7 @@ impl Simulation {
         let scan = |mut samples: Vec<Samples>, row, mut cache: Option<&mut Vec<ScopedSample>>| {
             let y = row % ny;
             let z = row / ny;
-            let mut visit = |x: usize,
-                             point: Point,
-                             inside: bool,
-                             sweep: Option<&RecordedSweep>| {
+            let mut visit = |x: usize, point: Point, inside: bool, sweep: Option<Removal<'_>>| {
                 let permitted_distance = if inside {
                     sweep.map_or(f64::INFINITY, |sweep| {
                         self.authorized_distance(sweep, point)
@@ -263,7 +227,7 @@ impl Simulation {
                 }
                 let (distance, face) = part.distance_and_face(point);
                 let distance = distance.min(permitted_distance);
-                let motion = sweep.map(|sweep| sweep.motion);
+                let motion = sweep.map(Removal::move_index);
                 if distance <= self.finish_tolerance {
                     return;
                 }
@@ -284,7 +248,7 @@ impl Simulation {
                     }
                     if inside {
                         if query.filter.scope.operation.is_none_or(|op| {
-                            motion.is_some_and(|m: usize| self.moves[m].op == Some(op))
+                            motion.is_some_and(|m: usize| self.move_op(m) == Some(op))
                         }) {
                             sample.observe(true, distance);
                         }
@@ -311,7 +275,7 @@ impl Simulation {
                     let sweep = match material {
                         Material::Air => continue,
                         Material::Stock => None,
-                        Material::Removed { source, .. } => Some(&self.sweeps[source as usize]),
+                        Material::Removed { source, .. } => Some(self.removal(source)),
                     };
                     let Some(inside) =
                         part.contains_with_vertical(point, &self.part_columns[x + nx * y])
@@ -326,7 +290,7 @@ impl Simulation {
                             continue;
                         }
                     } else if sweep
-                        .is_some_and(|sweep| earliest.is_none_or(|last| sweep.motion <= last))
+                        .is_some_and(|sweep| earliest.is_none_or(|last| sweep.move_index() <= last))
                     {
                         continue;
                     }
@@ -341,7 +305,7 @@ impl Simulation {
                         let Material::Removed { source, .. } = self.material(point, indices) else {
                             return;
                         };
-                        Some(&self.sweeps[source as usize])
+                        Some(self.removal(source))
                     } else {
                         None
                     };
@@ -374,7 +338,7 @@ impl Simulation {
         let mut samples = samples;
         for (sample, query) in samples.iter_mut().zip(&queries) {
             for gouge in &self.surface_gouges {
-                let op = self.moves[self.sweeps[gouge.sweep as usize].motion].op;
+                let op = self.removal(gouge.sweep).op();
                 if query
                     .filter
                     .scope

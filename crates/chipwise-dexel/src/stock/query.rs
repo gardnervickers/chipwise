@@ -1,12 +1,12 @@
 //! Native dexel and resampled section queries for stock consumers.
 
-use std::{collections::VecDeque, sync::atomic::AtomicBool};
+use std::collections::BTreeMap;
 
 use chipwise_geom::array::{Point, add, cross, dot, norm, normalize, rotate, scale, sub};
 use rayon::prelude::*;
 
-use super::{LEFTOVER, MAX_VOXELS, Simulation, SweptStock, UNCUT, axes, check_canceled};
-use crate::{part::SurfaceHit, sweep::Range};
+use super::{MAX_VOXELS, SweptStock, UNCUT, axes};
+use crate::sweep::Range;
 
 /// Coordinates of the three native dexel grids. Transverse coordinates are
 /// `min + (i + 0.5) * pitch` on the corresponding axes.
@@ -49,80 +49,6 @@ struct Event {
     s: f64,
     stock: i32,
     removed: i32,
-}
-
-impl Simulation {
-    /// Closest point on the target mesh and its caller-supplied face ID.
-    pub fn nearest_part_surface(&self, point: Point) -> Option<SurfaceHit> {
-        self.part.as_ref()?.nearest_surface(point)
-    }
-
-    /// Test for a face-connected path of actual excess voxels within one
-    /// native Z slice. Every sample must face +Z and share the caller's target
-    /// face ID. The callback returns None outside the review scope, or Some
-    /// with whether the point reaches existing evidence.
-    pub fn leftover_slice_reaches(
-        &self,
-        start: Point,
-        face: usize,
-        radius: f64,
-        evidence: impl Fn(Point, &SurfaceHit) -> Option<bool>,
-        canceled: &AtomicBool,
-    ) -> Result<bool, String> {
-        if !radius.is_finite()
-            || radius <= 0.0
-            || (0..3).any(|axis| {
-                !start[axis].is_finite()
-                    || start[axis] < self.grid.min[axis]
-                    || start[axis] >= self.grid.max[axis]
-            })
-        {
-            return Ok(false);
-        }
-        let grid = self.grid;
-        let [nx, ny, _] = grid.dims;
-        let [x, y, z] = grid.coord_index(start);
-        let mut seen = vec![false; nx * ny];
-        let mut queue = VecDeque::from([[x, y]]);
-        seen[x + nx * y] = true;
-        while let Some([x, y]) = queue.pop_front() {
-            check_canceled(canceled)?;
-            let indices = [x, y, z];
-            let point = grid.point(indices);
-            if self.classes.at(grid.index(indices)) != LEFTOVER
-                || (point[0] - start[0]).hypot(point[1] - start[1]) > radius
-                || !self
-                    .vertical_exposure(point)
-                    .is_some_and(|[above, _]| above)
-            {
-                continue;
-            }
-            let Some(hit) = self
-                .nearest_part_surface(point)
-                .filter(|hit| hit.face == face)
-            else {
-                continue;
-            };
-            let Some(reaches) = evidence(point, &hit) else {
-                continue;
-            };
-            if reaches {
-                return Ok(true);
-            }
-            let neighbors = [
-                x.checked_sub(1).map(|x| [x, y]),
-                (x + 1 < nx).then_some([x + 1, y]),
-                y.checked_sub(1).map(|y| [x, y]),
-                (y + 1 < ny).then_some([x, y + 1]),
-            ];
-            for [x, y] in neighbors.into_iter().flatten() {
-                if !std::mem::replace(&mut seen[x + nx * y], true) {
-                    queue.push_back([x, y]);
-                }
-            }
-        }
-        Ok(false)
-    }
 }
 
 impl SweptStock {
@@ -226,7 +152,7 @@ impl SweptStock {
         self.collect_ray_intervals::<false>(origin, direction)
     }
 
-    pub(super) fn ray_top(&self, origin: Point, direction: Point) -> Result<Option<f64>, String> {
+    pub(crate) fn ray_top(&self, origin: Point, direction: Point) -> Result<Option<f64>, String> {
         self.collect_ray_intervals::<true>(origin, direction)
             .map(|ranges| ranges.last().map(|range| range[1]))
     }
@@ -402,5 +328,32 @@ fn validate_time(time: f64) -> Result<(), String> {
         Err("Invalid stock section time".into())
     } else {
         Ok(())
+    }
+}
+
+impl SweptStock {
+    /// First-removal volume attributed to each replay line. Multiple sweep
+    /// subdivisions of a move share its line. Integrate the archived cutting
+    /// interval lengths across each dexel grid and average the three volume
+    /// estimates. Stock intersections from collisions are excluded.
+    pub fn removed_volume_by_line(&self) -> BTreeMap<usize, f64> {
+        let mut by_move = vec![0.0; self.moves.len()];
+        for (axis, rays) in self.rays.iter().enumerate() {
+            let (u, v) = axes(axis);
+            let area = self.grid.pitch[u] * self.grid.pitch[v] / 3.0;
+            for ray in rays.iter() {
+                for interval in ray.intervals.iter().filter(|entry| entry.source != UNCUT) {
+                    let sweep = &self.sweeps[interval.source as usize];
+                    if !sweep.collision {
+                        by_move[sweep.motion] += (interval.range.high - interval.range.low) * area;
+                    }
+                }
+            }
+        }
+        let mut by_line = BTreeMap::new();
+        for (movement, volume) in self.moves.iter().zip(by_move) {
+            *by_line.entry(movement.line).or_insert(0.0) += volume;
+        }
+        by_line
     }
 }

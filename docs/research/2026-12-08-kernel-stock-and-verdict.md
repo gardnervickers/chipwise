@@ -168,6 +168,28 @@ design twice. The interface functions are `#[inline]` and return the
 kernel's own small `Copy` values, so the classifier's inner loop is the
 code it is today (O1).
 
+**As built.** `crate::verdict` holds `Simulation`, its summary, regions,
+volumes and removal authorization, the `simulate*` entry points, and the
+classifier, metrics and ray-gouge files. `stock` re-exports the public
+names, so no outside path changes. What the verdict imports from the
+kernel is the whole interface:
+
+| Kind | Items |
+| --- | --- |
+| The stock | `SweptStock` with `grid()`, `material(point, cell)`, `runs(axis, ray)`, `runs_above(axis, ray, low)`, `run_at(axis, ray, coordinate)`, `removal(source)`, `move_count()`, `move_op(index)`, `end_time()`, `remaining_mm3()` |
+| Values | `Grid` (bounds, dimensions, pitch, index arithmetic), `Interval` (a run: range and source), `Material`, `Removal` (`is_contact`, `is_rotary`, `move_index`, `op`, `line`, `source`, `time_at(point)`) |
+| Building one | `sweep_input` and `ReplayInput`, which return the swept stock and its contacts |
+| Shared vocabulary | the class bytes of a stock mesh (`AIR`, `STOCK`, `LEFTOVER`, `GOUGE`, `COLLISION`, `COLLISION_GOUGE`, `THIN`), `UNCUT`, `DENSE_CLASS_LIMIT`, `mesh::contour_with`, `axes`, `ray_point`, cancellation and profiling helpers |
+
+The rays, the interval archive, the recorded sweeps and the recorded moves
+are no longer reachable from the verdict. `SweptStock`'s fields are private
+to `stock`.
+
+One test read ray internals to hash a replay's dexels; it now reads the
+same runs through `runs`. `stock/mesh.rs` (marching tetrahedra over class
+bytes) stays in the kernel because the planning stock's boundary mesh uses
+it too.
+
 ### Stage 3. The verdict leaves the kernel crate
 
 - The interface of stage 2 becomes `pub`.
@@ -232,16 +254,15 @@ goes last and in one quiet window.
 
 ## 8. Verified and not verified
 
-Verified: `Simulation` is constructed in two places, both in the kernel
-(`stock.rs:1315` and `stock/planning.rs:382`). No other crate builds one by
-its fields.
+Verified: before stage 1, `Simulation` was constructed in two places, both
+in the kernel. No other crate builds one by its fields. After stage 2 the
+verdict compiles against the interface in section 4 alone; the run-length
+classifier needed nothing beyond `material` and `removal`.
 
 Not verified:
 
-- That classification through `#[inline]` interface functions costs
-  nothing. To be measured in piece 2, before stage 3 makes the interface
-  public.
-- That every field read in `classes.rs` fits the four-part interface of
-  stage 2. The run-compressed classifier (`classify_runs`) reads ray
-  internals closely; it may need a fifth, narrower accessor.
+- That classification through the interface costs nothing on a real job.
+  The kernel's own tests take the same time before and after stage 2
+  (0.97 s and 0.98 s for 46 tests, one run each), but they are small. The
+  integration lane's replay of the samples is the measurement that counts.
 - Sizes in section 6 are estimates from line counts, not from a trial.
