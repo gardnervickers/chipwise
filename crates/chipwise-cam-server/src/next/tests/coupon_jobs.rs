@@ -16,6 +16,7 @@ use axum::{Router, http::StatusCode};
 
 const HOLES: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/holes.step");
 const POCKET: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/pocket.step");
+const BLIND_HOLE: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/blind-hole.step");
 const BORES: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/bores.step");
 
 /// The coupon's suggested job as a saved draft that runs only the
@@ -327,4 +328,53 @@ async fn coupon_pocket_wall_finish_enters_over_the_floor_skin_a_larger_cutter_le
         .expect("the pocket's wall toolpath");
     assert_eq!(wall["status"], "generated", "{wall}");
     assert_eq!(wall["enabled"], true, "{wall}");
+
+// The blind-hole coupon's 5 mm hole is flat-bottomed, 8 mm deep in the
+// 12 mm plate: it is suggested as a bore, milled to its floor, and stays so
+// when the stock gains material underneath.
+#[tokio::test]
+async fn coupon_flat_bottomed_blind_hole_is_milled_to_its_floor() {
+    let draft = draft_running("blind-hole.step", BLIND_HOLE, |op| {
+        // Without facing, the stock over the part keeps the short 3 mm
+        // cutter's shank from reaching the floor.
+        let id = op["id"].as_str().unwrap();
+        ["top-facing-", "top-spot-", "top-holes-"]
+            .iter()
+            .any(|prefix| id.starts_with(prefix))
+    })
+    .await;
+    let app = router_for(App::open_with_registry(None, None).unwrap());
+    let (job, snapshot) = upload(&app, "blind-hole.step", BLIND_HOLE, Some(&draft)).await;
+    let blind = |snapshot: &Value| {
+        let hole = ops(snapshot)
+            .find(|op| op["name"] == "Machine 1 × Ø5 mm")
+            .expect("suggested Ø5 flat-bottomed blind hole")
+            .clone();
+        assert_eq!(hole["status"], "generated", "{hole}");
+        assert_eq!(hole["enabled"], true, "{hole}");
+        // The stock top is 1 mm over the part: the floor at part Z4 is 9 mm down.
+        assert_eq!(hole["zMin"], -9.0, "{hole}");
+        // A flat floor needs an end mill, and one that fits the hole.
+        let tool = snapshot["toolLibrary"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["id"] == hole["toolId"])
+            .unwrap_or_else(|| panic!("{hole}"));
+        assert_eq!(tool["kind"], "flat", "{tool}");
+        assert!(tool["diameter"].as_f64().unwrap() < 5.0, "{tool}");
+        hole
+    };
+    let before = blind(&snapshot);
+    let edit = call(
+        &app,
+        "PATCH",
+        &format!("{job}/settings"),
+        json!({"rev":snapshot["rev"], "stock":{"bottom":7}}),
+        StatusCode::OK,
+    )
+    .await;
+    let thicker = settled(&app, &job, edit["rev"].as_u64().unwrap()).await;
+    let after = blind(&thicker);
+    assert_eq!(after["toolId"], before["toolId"]);
 }

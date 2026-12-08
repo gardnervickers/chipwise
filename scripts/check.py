@@ -99,8 +99,22 @@ FEEDS_FIXTURES = ("python", "scripts/generate-rust-feeds-fixtures.py", "--check"
 BUILD_DISTRIBUTIONS = ("python", "-m", "build", "--no-isolation")
 
 
-CHECK_CAM_FAST = ("sh", "-c", "python scripts/acceptance.py run --tier fast"
-                  " && python scripts/acceptance.py diff --tier fast")
+def acceptance_command(environ=os.environ):
+    """The fast acceptance run and its baseline diff, with a thread count of its own.
+
+    The run is one process that should plan on every core. RAYON_NUM_THREADS in
+    the caller's environment is the pool each Rust test gets (2 under
+    chipwise-build). With it this lane took 317 s where it takes about 100 s,
+    so the step drops it. CHIPWISE_ACCEPTANCE_THREADS sets a limit when one is
+    wanted.
+    """
+    threads = environ.get("CHIPWISE_ACCEPTANCE_THREADS")
+    pool = ("env", f"RAYON_NUM_THREADS={threads}") if threads else ("env", "-u", "RAYON_NUM_THREADS")
+    return (*pool, "sh", "-c", "python scripts/acceptance.py run --tier fast"
+                               " && python scripts/acceptance.py diff --tier fast")
+
+
+CHECK_CAM_FAST = acceptance_command()
 
 
 CAM_FAST_STEP = "CAM acceptance fast run and baseline diff"

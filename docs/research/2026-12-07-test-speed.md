@@ -6,40 +6,52 @@ Informs [#140](https://github.com/gardnervickers/chipwise/issues/140) (tests on 
 25b19597 through 7d5468c7. Every number says how it was obtained: **measured** (I ran it or read it from
 a lane log), **derived** (arithmetic on measured numbers) or **guess**.
 
-## Third addendum, same night: the first full check after the conversions
+## Third addendum, same night: two full checks after the conversions
 
-One full `scripts/check.sh` on main 841851ab plus the test rules change, through the shared build
-tree at 22:15 EST (measured; one run; box load 15 to 25 on 32 threads, two other build slots in
-use; 16 test slots with 2 planner threads each; test binaries built beforehand, so no compile time
-is counted). The full gate had been on hold since 18:24, so this is the first one since.
+Corrected. The first version of this section said the CAM acceptance fast tier had slowed to 317 s
+and now set the suite's time. That was my own setup: in run 1 I exported `RAYON_NUM_THREADS=2` for
+the whole of `check.sh`, which throttled the acceptance run to 2 threads. The gate never does that.
+Run alone at each product landing of the evening, the slowest acceptance case
+(`coupon/turbine-blade/ball4`) took 31 to 57 s, 31 s on main 841851ab. `scripts/check.py` now gives
+the acceptance step a thread count of its own, so a caller's setting cannot do this again.
 
-| Step | This run | Lane's gate at 12:20 |
-|---|---|---|
-| check.sh wall clock | 318 s | 254 s |
-| Rust tests (2,053 tests; nextest itself 215 s) | 250 s | 252 s |
-| Python lane (Python tests 145 s) | 203 s | 174 s for the Python tests |
-| CAM acceptance fast tier | 317 s, and it failed | 99 s |
-| Slow tier, outside the suite | 45 tests on the list | 92 tests |
+Two full `scripts/check.sh` runs through the shared build tree (measured; one run each; 16 test
+slots with 2 planner threads; test binaries built beforehand, so no compile time is counted). The
+full gate had been on hold since 18:24, so these are the first since.
 
-What it shows:
+| | Run 1, 22:15 | Run 2, 23:12 | Lane's gate at 12:20 |
+|---|---|---|---|
+| Main | 841851ab | ac83ccec | 25b19597 |
+| Box load (32 threads) | 15 to 25 | 33 at the start, 55 to 62 at the end | not recorded |
+| check.sh wall clock | 318 s, invalid: set by the throttled acceptance lane | 447 s | 254 s |
+| Rust tests | 250 s | 443 s | 252 s |
+| Rust tests, summed per-test time | 3,180 s over 2,053 tests | 6,466 s over 2,054 tests | |
+| Python tests | 145 s | 314 s | 174 s |
+| CAM acceptance fast tier | 317 s (throttled to 2 threads) | 141 s | 99 s |
+| Slow tier, outside the suite | 45 tests | 45 tests | 92 tests |
 
-- The suite is 18 s over the 300 s cap, and what sets its time is no longer the Rust tests. The CAM
-  acceptance fast tier is the longest lane at 317 s. One case, `coupon/turbine-blade/ball4`, took
-  140 s; in the lane's gates earlier in the day it took 40 to 64 s, at higher load. The cause is
-  not investigated.
-- Main is red on the full check. The CAM acceptance diff fails on one exact metric:
-  `coupon/helical-groove/ball4`, mutation `reverse-radial-tool-axis`, collisions 966 before and 965
-  now. It landed while landings ran on targeted tests only.
-- The Rust lane takes the same 250 s as at midday with 47 fewer tests on the slow list. Its tests
-  add up to 3,180 s: 142 of them are over the 5 s budget and hold 2,680 s of that, 83 are over
+What they show:
+
+- There is no valid whole-suite time under the cap yet, and none over it that can be trusted.
+  The same tests took twice as long in run 2 as in run 1 because the box was twice as busy.
+  If run 1's acceptance lane had taken the 141 s it took in run 2, its wall time would have
+  been the Rust lane's 250 s (derived, not measured). A quiet-host run is still owed.
+- The Rust lane sets the suite's time. At a load of 15 to 25 it takes the same 250 s as at midday,
+  with 47 fewer tests on the slow list.
+- Main is red on the full check, in both runs. The CAM acceptance diff fails on one exact
+  metric: `coupon/helical-groove/ball4`, mutation `reverse-radial-tool-axis`, collisions 966
+  before and 965 now. Running that case at each landing since the last full gate (494fb2c8)
+  puts the change in a781a412, the one-validator landing; its owner is checking it.
+- In run 1, 142 gate tests were over the 5 s budget and held 2,680 s of the 3,180 s: 83 over
   10 s (2,287 s), 22 over 30 s (1,175 s) and 5 over 60 s. chipwise-cam-server has 78 of the 142
   (1,685 s) and chipwise-cam 36 (561 s). The list is in
-  [2026-12-07-gate-tests-over-budget.tsv](2026-12-07-gate-tests-over-budget.tsv).
-- Neither timed check in `scripts/suite_rules.py` can be switched on yet: the suite is over the
-  cap and five gate tests are over the 60 s limit.
+  [2026-12-07-gate-tests-over-budget.tsv](2026-12-07-gate-tests-over-budget.tsv). In run 2 the
+  same suite showed 214 over 5 s and 29 over 60 s, which is the load again.
+- Neither timed check in `scripts/suite_rules.py` can be switched on yet. Both are written not
+  to fail above a load of 32, which is what run 2 was.
 
 Not measured: preflight and the plan budgets (`scripts/timing.sh`), which the lane runs around
-`check.sh`; the slow tier; a second run; a quiet box.
+`check.sh`; the slow tier; a quiet box.
 
 ## Second addendum, same evening: the same jobs on a quieter box
 

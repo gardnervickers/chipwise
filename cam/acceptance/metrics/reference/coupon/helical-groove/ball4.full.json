@@ -399,7 +399,7 @@
         {
           "name": "collisions",
           "metric": "collision_count",
-          "value": 966.0,
+          "value": 965.0,
           "limit": 0.0,
           "pass": false,
           "location": {
