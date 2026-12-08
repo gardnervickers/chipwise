@@ -89,12 +89,11 @@ impl Fixtures {
     }
 
     /// The job's fixtures as one setup sees them: that setup's own vise,
-    /// never another setup's. Until the job-level vise is removed (#45), a
-    /// setup without its own keeps using it.
+    /// never another setup's.
     pub(crate) fn for_setup(&self, vise: Option<&Vise>) -> Self {
-        let (boxes, job_vise, items) = self.parts();
+        let (boxes, _, items) = self.parts();
         Self::Config(FixtureConfig {
-            vise: vise.or(job_vise).cloned(),
+            vise: vise.cloned(),
             items: items.to_vec(),
             model_boxes: boxes.to_vec(),
         })
@@ -192,6 +191,9 @@ impl Fixtures {
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct FixtureConfig {
+    /// The vise of the one setup a [`Fixtures::for_setup`] view is for.
+    /// A job has no vise of its own: each setup sets its own (#45).
+    #[serde(skip)]
     pub vise: Option<Vise>,
     pub items: Vec<FixtureItem>,
     #[serde(skip_serializing_if = "Vec::is_empty")]

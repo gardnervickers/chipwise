@@ -142,11 +142,13 @@ async fn coupon_through_drills_need_the_gap_under_the_stock() {
     // The 4.2 mm hole is blind; the other two operations drill through.
     assert_eq!(through.len(), 2, "{summary:?}");
 
+    let setup = snapshot["setups"][0]["id"].clone();
     let edit = call(
         &app,
-        "PUT",
-        &format!("{job}/fixtures"),
-        json!({"rev":snapshot["rev"], "vise":{"underStockClearance":0.0}, "items":[]}),
+        "POST",
+        &format!("{job}/commands"),
+        json!({"rev":snapshot["rev"], "commands":[{"action":"setupSettings","target":setup,
+            "body":{"vise":{"underStockClearance":0.0}}}]}),
         StatusCode::OK,
     )
     .await;

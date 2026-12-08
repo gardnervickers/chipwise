@@ -305,7 +305,7 @@ fn bracket_peck_drill_checks_the_vise_base_and_parallels() {
     let part = analyse_step(BRACKET).unwrap();
     let mut job = sample_job("bracket");
     job.workholding = Some(Workholding::Vise);
-    job.fixtures = serde_json::from_value(json!({"vise":{"underStockClearance":0.0}})).unwrap();
+    job.setups[0].vise = Some(serde_json::from_value(json!({"underStockClearance":0.0})).unwrap());
     job.stock = Stock::Offsets {
         min: [2., 2., 1.],
         max: [2., 2., 1.],
@@ -350,9 +350,9 @@ fn bracket_peck_drill_checks_the_vise_base_and_parallels() {
     assert!((-27.0..-26.0).contains(&limit), "{result:?}");
 
     let [x, y, _]: [f64; 3] = serde_json::from_value(location["xyz"].clone()).unwrap();
+    job.setups[0].vise = Some(serde_json::from_value(json!({"underStockClearance":6.0})).unwrap());
     let with_parallels = |y: f64| {
         serde_json::from_value(json!({
-            "vise":{"underStockClearance":6.0},
             "items":[{"id":"parallel","kind":"box","min":[x-8.,y-2.,-33.],
                       "max":[x+8.,y+2.,-27.]}],
         }))
@@ -504,8 +504,7 @@ fn production_thread_mill_samples() {
 fn bracket_posted_bores_match_the_part_and_clear_the_drilling_rapids() {
     let part = analyse_step(BRACKET).unwrap();
     let job: Job = serde_json::from_value(json!({
-        "setups":[{"id":"top","side":"top","fixture":"vise"}],
-        "fixtures":{"vise":{"underStockClearance":6.0},"items":[]},
+        "setups":[{"id":"top","side":"top","fixture":"vise","vise":{"underStockClearance":6.0}}],
     }))
     .unwrap();
     let plan = JobPlanner::default().plan_preview(&part, job).unwrap();
