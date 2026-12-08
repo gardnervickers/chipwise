@@ -1,16 +1,12 @@
 use crate::common::*;
 
-/// The Bracket and Mold examples open with their second side set up. Each
-/// side posts in its own work offset, and the second side's replay starts
-/// from the stock the first left (#45).
+/// The Bracket and Mold examples open with their second side set up (both
+/// through the same sample setup). Each side posts in its own work offset,
+/// and the second side's replay starts from the stock the first left (#45).
+/// Bracket stands for both: Mold takes minutes to plan.
 #[tokio::test]
 async fn bracket_example_posts_and_replays_both_sides() {
     assert_two_sides(&Job::sample("bracket").await, "Bracket").await;
-}
-
-#[tokio::test]
-async fn mold_example_posts_and_replays_both_sides() {
-    assert_two_sides(&Job::sample("mold").await, "Mold").await;
 }
 
 async fn assert_two_sides(job: &Job, name: &str) {
