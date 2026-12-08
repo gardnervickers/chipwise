@@ -81,7 +81,6 @@
       },
       "cutDirection": "climb",
       "autoChamfer": false,
-      "autoFlip": true,
       "plasticFinish": false,
       "keepOperationOrder": false,
       "feedsFeel": null
@@ -121,27 +120,25 @@
         "origin": {
           "reference": "stock",
           "xy": "min_min",
-          "z": "top"
+          "z": "top",
+          "x": "min",
+          "y": "min"
         },
-        "secondary_roughing": false,
-        "generated": "flip_primary"
+        "secondary_roughing": false
       },
       {
         "id": "bottom",
         "side": "bottom",
-        "fixture": "vise",
         "work_offset": "G55",
         "origin": {
-          "reference": "part",
+          "reference": "stock",
           "xy": "min_min",
-          "z": "bottom"
+          "z": "top"
         },
-        "secondary_roughing": false,
-        "generated": "flip"
+        "secondary_roughing": true
       }
     ],
     "fixtures": {
-      "vise": null,
       "items": []
     },
     "tool_library": {
@@ -436,16 +433,55 @@
         }
       },
       {
-        "id": "2e07b818-84f8-483f-a863-57d3e22a40fa",
+        "id": "964ff58e-9176-42e6-afe8-6d26fb8a3d94",
+        "setup": "bottom",
+        "kind": "roughing",
+        "command": "clear_material",
+        "method": "adaptive",
+        "enabled": true,
+        "order": 1,
+        "overrides": {},
+        "geometry": {
+          "template": "bottom-roughing-94b94e787248beee"
+        }
+      },
+      {
+        "id": "f658ff61-f559-45af-92fb-e4f0ce7fad9d",
+        "setup": "bottom",
+        "kind": "flat_finish",
+        "command": "finish_faces",
+        "method": "flat",
+        "enabled": true,
+        "order": 2,
+        "overrides": {},
+        "geometry": {
+          "template": "bottom-flat_finish-b4aaaf31ed0983b2"
+        }
+      },
+      {
+        "id": "489edb55-ca4f-4c10-958c-78e443ba6fdb",
         "setup": "bottom",
         "kind": "outside_profile",
         "command": "profile",
         "method": "contour",
         "enabled": true,
-        "order": 1,
+        "order": 3,
         "overrides": {},
         "geometry": {
-          "template": "bottom-outside_profile-56cabc99dddb2139"
+          "template": "bottom-outside_profile-4c07f128618fb415"
+        }
+      },
+      {
+        "id": "3216884c-8b98-4905-b548-bfb9b2ca0009",
+        "setup": "bottom",
+        "kind": "wall_finish",
+        "command": "finish_faces",
+        "method": "wall",
+        "enabled": true,
+        "order": 4,
+        "overrides": {},
+        "geometry": {
+          "template": "bottom-wall_finish-94b94e787248beee"
         }
       }
     ],
@@ -473,7 +509,6 @@
     "prefs": {
       "cutDirection": "climb",
       "autoChamfer": false,
-      "autoFlip": true,
       "plasticFinish": false,
       "keepOperationOrder": false,
       "finishAllowance": {

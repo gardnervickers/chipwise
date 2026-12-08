@@ -81,7 +81,6 @@
       },
       "cutDirection": "climb",
       "autoChamfer": false,
-      "autoFlip": true,
       "plasticFinish": false,
       "keepOperationOrder": false,
       "feedsFeel": null
@@ -123,25 +122,10 @@
           "xy": "min_min",
           "z": "top"
         },
-        "secondary_roughing": false,
-        "generated": "flip_primary"
-      },
-      {
-        "id": "bottom",
-        "side": "bottom",
-        "fixture": "vise",
-        "work_offset": "G55",
-        "origin": {
-          "reference": "part",
-          "xy": "min_min",
-          "z": "bottom"
-        },
-        "secondary_roughing": false,
-        "generated": "flip"
+        "secondary_roughing": false
       }
     ],
     "fixtures": {
-      "vise": null,
       "items": []
     },
     "tool_library": {
@@ -226,32 +210,6 @@
         "geometry": {
           "template": "top-outside_profile-633f373ff560ec4b"
         }
-      },
-      {
-        "id": "17535f7e-4fe8-4061-be0e-9fd15726676a",
-        "setup": "bottom",
-        "kind": "facing",
-        "command": "face_stock",
-        "method": "face",
-        "enabled": true,
-        "order": 0,
-        "overrides": {},
-        "geometry": {
-          "template": "bottom-facing-94b94e787248beee"
-        }
-      },
-      {
-        "id": "99da5f73-f9ae-45b1-b7dc-659a87127938",
-        "setup": "bottom",
-        "kind": "outside_profile",
-        "command": "profile",
-        "method": "contour",
-        "enabled": true,
-        "order": 1,
-        "overrides": {},
-        "geometry": {
-          "template": "bottom-outside_profile-56cabc99dddb2139"
-        }
       }
     ],
     "coolant": "auto"
@@ -278,7 +236,6 @@
     "prefs": {
       "cutDirection": "climb",
       "autoChamfer": false,
-      "autoFlip": true,
       "plasticFinish": false,
       "keepOperationOrder": false,
       "finishAllowance": {

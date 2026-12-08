@@ -81,7 +81,6 @@
       },
       "cutDirection": "climb",
       "autoChamfer": false,
-      "autoFlip": true,
       "plasticFinish": false,
       "keepOperationOrder": false,
       "feedsFeel": null
@@ -123,12 +122,10 @@
           "xy": "min_min",
           "z": "top"
         },
-        "secondary_roughing": false,
-        "generated": "flip_primary"
+        "secondary_roughing": false
       }
     ],
     "fixtures": {
-      "vise": null,
       "items": []
     },
     "tool_library": {
@@ -239,7 +236,6 @@
     "prefs": {
       "cutDirection": "climb",
       "autoChamfer": false,
-      "autoFlip": true,
       "plasticFinish": false,
       "keepOperationOrder": false,
       "finishAllowance": {

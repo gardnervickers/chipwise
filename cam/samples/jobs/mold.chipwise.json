@@ -81,7 +81,6 @@
       },
       "cutDirection": "climb",
       "autoChamfer": false,
-      "autoFlip": true,
       "plasticFinish": false,
       "keepOperationOrder": false,
       "feedsFeel": null
@@ -121,27 +120,25 @@
         "origin": {
           "reference": "stock",
           "xy": "min_min",
-          "z": "top"
+          "z": "top",
+          "x": "min",
+          "y": "min"
         },
-        "secondary_roughing": false,
-        "generated": "flip_primary"
+        "secondary_roughing": false
       },
       {
         "id": "bottom",
         "side": "bottom",
-        "fixture": "vise",
         "work_offset": "G55",
         "origin": {
-          "reference": "part",
+          "reference": "stock",
           "xy": "min_min",
-          "z": "bottom"
+          "z": "top"
         },
-        "secondary_roughing": false,
-        "generated": "flip"
+        "secondary_roughing": true
       }
     ],
     "fixtures": {
-      "vise": null,
       "items": []
     },
     "tool_library": {
@@ -228,29 +225,16 @@
         }
       },
       {
-        "id": "cd9e689c-b38a-47da-ad11-3f9b1c351967",
+        "id": "1a4b7794-9c12-40dd-8a06-d1a235633f3f",
         "setup": "top",
-        "kind": "parallel_finish",
+        "kind": "steep_shallow_finish",
         "command": "finish_faces",
-        "method": "parallel",
+        "method": "steep_shallow",
         "enabled": true,
         "order": 8,
         "overrides": {},
         "geometry": {
-          "template": "top-parallel_finish-94b94e787248beee"
-        }
-      },
-      {
-        "id": "cc2d72b8-04ef-47e1-b4e1-491d36f1d688",
-        "setup": "top",
-        "kind": "parallel_finish",
-        "command": "finish_faces",
-        "method": "parallel",
-        "enabled": true,
-        "order": 10,
-        "overrides": {},
-        "geometry": {
-          "template": "top-parallel_finish-acce26915cf2086f"
+          "template": "top-steep_shallow_finish-94b94e787248beee"
         }
       },
       {
@@ -260,7 +244,7 @@
         "command": "profile",
         "method": "contour",
         "enabled": true,
-        "order": 12,
+        "order": 9,
         "overrides": {},
         "geometry": {
           "template": "top-outside_profile-3d44badbb7e2c4ec"
@@ -280,16 +264,55 @@
         }
       },
       {
-        "id": "eb6966b6-8028-4747-b5e4-a914ca16e23b",
+        "id": "06d074e4-784d-4606-9035-ef13f5d50532",
+        "setup": "bottom",
+        "kind": "roughing",
+        "command": "clear_material",
+        "method": "adaptive",
+        "enabled": true,
+        "order": 1,
+        "overrides": {},
+        "geometry": {
+          "template": "bottom-roughing-94b94e787248beee"
+        }
+      },
+      {
+        "id": "7782aa9f-60f5-49fc-81ce-7bd7843688a8",
+        "setup": "bottom",
+        "kind": "flat_finish",
+        "command": "finish_faces",
+        "method": "flat",
+        "enabled": true,
+        "order": 2,
+        "overrides": {},
+        "geometry": {
+          "template": "bottom-flat_finish-5160fe8a85ecdc71"
+        }
+      },
+      {
+        "id": "a661a1c4-4b59-4a4a-bcdf-11b4be327e7b",
         "setup": "bottom",
         "kind": "outside_profile",
         "command": "profile",
         "method": "contour",
         "enabled": true,
-        "order": 1,
+        "order": 3,
         "overrides": {},
         "geometry": {
-          "template": "bottom-outside_profile-56cabc99dddb2139"
+          "template": "bottom-outside_profile-4c07f128618fb415"
+        }
+      },
+      {
+        "id": "16ace196-51b2-43e8-85d9-ba2ea105751d",
+        "setup": "bottom",
+        "kind": "wall_finish",
+        "command": "finish_faces",
+        "method": "wall",
+        "enabled": true,
+        "order": 4,
+        "overrides": {},
+        "geometry": {
+          "template": "bottom-wall_finish-94b94e787248beee"
         }
       }
     ],
@@ -317,7 +340,6 @@
     "prefs": {
       "cutDirection": "climb",
       "autoChamfer": false,
-      "autoFlip": true,
       "plasticFinish": false,
       "keepOperationOrder": false,
       "finishAllowance": {

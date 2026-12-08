@@ -81,7 +81,6 @@
       },
       "cutDirection": "climb",
       "autoChamfer": false,
-      "autoFlip": true,
       "plasticFinish": false,
       "keepOperationOrder": false,
       "feedsFeel": null
@@ -138,7 +137,6 @@
       }
     ],
     "fixtures": {
-      "vise": null,
       "items": []
     },
     "tool_library": {
@@ -238,19 +236,6 @@
         }
       },
       {
-        "id": "00854ca7-7fbd-4092-9f08-47837ed3b40a",
-        "setup": "bottom",
-        "kind": "flat_finish",
-        "command": "finish_faces",
-        "method": "flat",
-        "enabled": true,
-        "order": 4,
-        "overrides": {},
-        "geometry": {
-          "template": "bottom-flat_finish-0d7061c160b4b32e"
-        }
-      },
-      {
         "id": "34d3ae9c-9582-4f8b-aced-7c9be896820f",
         "setup": "bottom",
         "kind": "outside_profile",
@@ -288,7 +273,6 @@
     "prefs": {
       "cutDirection": "climb",
       "autoChamfer": false,
-      "autoFlip": true,
       "plasticFinish": false,
       "keepOperationOrder": false,
       "finishAllowance": {
