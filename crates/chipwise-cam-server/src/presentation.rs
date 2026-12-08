@@ -446,6 +446,7 @@ pub(crate) fn snapshot(
             let workholding = workholding_setting["value"].as_str().expect("workholding mode");
             let fixture = if workholding == "clamps" { "clamp" } else { workholding };
             let mut time = 0.;
+            let mut machine_time = Some(0.);
             let mut tool_change_time = 0.;
             let ops: Vec<Value> = draft
                 .ordered_operations(&setup.id)
@@ -455,6 +456,9 @@ pub(crate) fn snapshot(
                     let motion = motion_summary.operations.get(op.id.as_str());
                     let seconds = motion.map_or(0., OperationMotionSummary::seconds);
                     time += seconds;
+                    if let Some(motion) = motion {
+                        machine_time = machine_time.zip(motion.machine_seconds()).map(|(a, b)| a + b);
+                    }
                     tool_change_time += motion.map_or(0., |motion| motion.tool_change);
                     let outcome = planned.and_then(|plan| {
                         plan.operation_outcomes
@@ -499,6 +503,7 @@ pub(crate) fn snapshot(
                     if let Some(motion) = motion {
                         let share = if job_seconds > 0. { rounded(100. * seconds / job_seconds, 10.) } else { 0. };
                         view["timeBreakdown"] = motion.time_breakdown(profile["toolChangeSeconds"].as_f64());
+                        view["machineTime"] = json!(motion.machine_seconds().map(|seconds| rounded(seconds, 100.)));
                         let playback = motion.last_move_end - motion.first_move_start.unwrap_or_default();
                         view["playbackTime"] = json!(playback);
                         // Each collision's seconds from the toolpath's start on its clock.
@@ -533,6 +538,7 @@ pub(crate) fn snapshot(
             };
             let mut view = json!({"id":setup.id, "name":name, "side":setup.side, "wcs":setup.work_offset,
                 "fixture":fixture, "time":time, "toolChangeTime":tool_change_time, "ops":ops,
+                "machineTime":machine_time.filter(|_| time > 0.).map(|seconds| rounded(seconds, 100.)),
                 "playbackTime":motion_summary.setup_times.get(&setup.id).copied().unwrap_or_default(),
                 "workholding":workholding_setting});
             if !stale && let Some(assessment) = native.get("workholding_adequacy") {
@@ -1920,6 +1926,8 @@ struct OperationMotionSummary {
     tool_change: f64,
     tool_changes: u64,
     dwell: f64,
+    /// Jerk-limited motion seconds as the post's controller blends them.
+    controller: Option<f64>,
     z_min: Option<f64>,
     rapid_z: Option<f64>,
 }
@@ -1927,6 +1935,11 @@ struct OperationMotionSummary {
 impl OperationMotionSummary {
     fn seconds(&self) -> f64 {
         self.cutting + self.rapids + self.ramps + self.linking + self.tool_change + self.dwell
+    }
+
+    /// [Self::seconds] with motion timed as the controller blends it.
+    fn machine_seconds(&self) -> Option<f64> {
+        Some(self.controller? + self.tool_change + self.dwell)
     }
 
     fn time_breakdown(&self, tool_change_seconds: Option<f64>) -> Value {
@@ -1953,8 +1966,8 @@ pub(crate) fn operation_motion_summary(
         if setup.toolpaths.is_empty() {
             continue;
         }
-        let (Ok(lowered), Ok(frame)) = (
-            LoweredSetup::build(part, planned, setup, None),
+        let (Ok((lowered, controller)), Ok(frame)) = (
+            LoweredSetup::build_with_controller_times(part, planned, setup),
             geometry::display_frame(planned, Some(&setup.setup)),
         ) else {
             continue;
@@ -1983,9 +1996,12 @@ pub(crate) fn operation_motion_summary(
             collision_clock::record(&mut summaries, &motion, &setup.toolpaths, frame);
         }
         let mut active = None;
-        for movement in motion.moves() {
+        for (index, movement) in motion.moves().enumerate() {
             let id = &motion.ops[movement.op].0;
             let summary = summaries.operations.entry(id.clone()).or_default();
+            summary.controller = controller
+                .as_ref()
+                .map(|times| summary.controller.unwrap_or_default() + times.moves[index]);
             summary.first_move_start.get_or_insert(movement.start_s);
             summary.last_move_end = movement.start_s + movement.achievable_duration_s();
             if active != Some(movement.tool) {

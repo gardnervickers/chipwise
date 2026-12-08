@@ -219,6 +219,9 @@ pub(crate) struct SetupSimulation {
     /// options reuses.
     pub(crate) lowering: Option<output::Lowering>,
     pub(crate) transferred: bool,
+    /// Jerk-limited seconds as the post's controller blends the program,
+    /// beside the playback clock's exact-stop timing.
+    machine_total: Option<f64>,
     motion: MotionProgram,
     machine: Box<dyn Kinematics>,
     tools: Vec<Tool>,
@@ -423,13 +426,20 @@ impl SetupSimulation {
             issues.push(issue(&Finding {
                 setup: Some(setup_id.to_owned()),
                 t: Some(0.),
-                ..Finding::new(
-                    code::STOCK_FROM_BLANK,
-                    Class::Inconclusive,
-                    Severity::Note,
-                )
+                ..Finding::new(code::STOCK_FROM_BLANK, Class::Inconclusive, Severity::Note)
             }));
         }
+        let machine_total = lowering.as_ref().and_then(|lowering| {
+            let dialect = lowering.dialect().ok()?;
+            chipwise_cam::chain::controller_times(
+                &lowering.setup.lowering,
+                dialect.as_ref(),
+                lowering.certified(),
+            )
+            .ok()
+            .flatten()
+            .map(|times| times.total_s)
+        });
         Ok(Self {
             stock,
             tolerance,
@@ -437,6 +447,7 @@ impl SetupSimulation {
             flip_stock,
             program: program_identity,
             lowering,
+            machine_total,
             transferred,
             motion,
             machine,
@@ -472,7 +483,7 @@ impl SetupSimulation {
             "rev":rev,"setup":setup,"source":if self.program.is_some() { "posted" } else { "lowered" },"joints":joints.iter().map(|joint| joint.as_str()).collect::<Vec<_>>(),
             "kinematics":playback::kinematics(self.machine.as_ref()),
             "tools":self.tools, "ops":ops,
-            "segments":playback::segments(&self.motion.moves, &joints), "total":self.motion.total, "timing":self.motion.timing,
+            "segments":playback::segments(&self.motion.moves, &joints), "total":self.motion.total, "machineTotal":self.machine_total, "timing":self.motion.timing,
             "volume":{"url":url,"dims":volume.dims,"min":volume.min,"max":volume.max,"timeScale":volume.time_scale},
             "summary":{
                 "remainingMm3":spec.remaining_mm3, "leftoverMaxMm":spec.leftover_max_mm,

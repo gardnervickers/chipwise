@@ -12,7 +12,7 @@ use chipwise_cam::{
         spec::{settings::CLEARANCE, targets::ROUGHING},
     },
 };
-use chipwise_kinematics::lower::LowerControl;
+use chipwise_kinematics::{jerk_time::MoveTimes, lower::LowerControl};
 use chipwise_post::{
     PathMode,
     tcp::{self, ToolAssignment},
@@ -64,6 +64,32 @@ impl LoweredSetup {
         canceled: &AtomicBool,
     ) -> Result<Self, String> {
         Self::build_inner(part, planned, program, Some(canceled), Some(post))
+    }
+
+    /// [Self::build] certified for the job's post, with jerk-limited seconds
+    /// per lowered move as its controller would run them. A setup that cannot
+    /// be posted, or a profile without jerk, has no controller times.
+    pub(crate) fn build_with_controller_times(
+        part: &Part,
+        planned: &Planned,
+        program: &SetupProgram,
+    ) -> Result<(Self, Option<MoveTimes>), String> {
+        let certified = (!has_collision(planned, &program.setup))
+            .then(|| {
+                let dialect = crate::output::lookup(&planned.job.postprocessor)?;
+                let mut options = crate::output::for_dialect(
+                    dialect.as_ref(),
+                    &crate::output::tcp_options(planned, None)?,
+                );
+                let setup = Self::build_for_post(part, planned, program, &mut options)?;
+                let times = chain::controller_times(&setup.lowering, dialect.as_ref(), &options)?;
+                Ok::<_, String>((setup, times))
+            })
+            .and_then(Result::ok);
+        match certified {
+            Some(certified) => Ok(certified),
+            None => Ok((Self::build(part, planned, program, None)?, None)),
+        }
     }
 
     fn build_inner(
