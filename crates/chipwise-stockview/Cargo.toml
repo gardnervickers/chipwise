@@ -13,7 +13,7 @@ chipwise-dexel = { path = "../chipwise-dexel" }
 chipwise-contact = { path = "../chipwise-contact" }
 rayon.workspace = true
 serde.workspace = true
-sha2.workspace = true
+ahash.workspace = true
 
 [dev-dependencies]
 flate2 = "1"

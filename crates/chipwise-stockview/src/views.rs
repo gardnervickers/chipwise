@@ -1,6 +1,7 @@
 //! Height and radial dilation fields on rectangular, cell-centred grids.
 use crate::{
-    Key, MAX_CELLS, Model, PlaneFrame, Profile, Result, StockError, bits, nonnegative, positive,
+    Key, MAX_CELLS, PlaneFrame, Profile, Result, StockError, StockModel, bits, nonnegative,
+    positive,
 };
 use chipwise_cutter::ProfileSegment;
 use chipwise_geom::{Aabb2, Point2, Point3, PointIn, Unit3, UnitIn, Vec2};
@@ -141,13 +142,13 @@ pub struct DropField {
 }
 
 pub(crate) fn heightfield(
-    model: &impl Model,
+    model: &impl StockModel,
     frame: &PlaneFrame,
     grid: Grid2,
 ) -> Result<Arc<HeightField>> {
     let mut key = frame_key(frame);
     key.extend(grid.key());
-    model.cache().heights.get(key, || {
+    crate::cached(model.cache().map(|cache| &cache.heights), key, || {
         let up = frame.apply_unit(UnitIn::new(Unit3::Z)).into_inner();
         if [
             grid.domain.min,
@@ -171,7 +172,7 @@ pub(crate) fn heightfield(
 }
 
 pub(crate) fn drop_field(
-    model: &impl Model,
+    model: &impl StockModel,
     frame: &PlaneFrame,
     grid: Grid2,
     cutter: &Profile,
@@ -182,7 +183,7 @@ pub(crate) fn drop_field(
     key.extend(grid.key());
     key.push(allowance.to_bits());
     key.extend(profile_key(cutter));
-    model.cache().drops.get(key, || {
+    crate::cached(model.cache().map(|cache| &cache.drops), key, || {
         let inverted = cutter.inverted().offset(allowance).map_err(geometry)?;
         let top = inverted.z_range().1;
         let kernel = inverted.translated(-top).map_err(geometry)?;

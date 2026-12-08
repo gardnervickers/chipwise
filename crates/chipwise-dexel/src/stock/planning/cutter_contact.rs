@@ -72,6 +72,13 @@ impl PlanningStock {
             return CutterColumnAudit::unresolved();
         }
         let grid = self.stock.grid;
+        // Contact is decided on ray centre lines. A cutter no wider than a
+        // transverse cell diagonal can stand between them, inside stock that
+        // no centre line reports.
+        let (u, v) = axes(spindle);
+        if radius_mm - tolerance_mm <= hypot(grid.pitch[u], grid.pitch[v]) / 2.0 {
+            return CutterColumnAudit::unresolved();
+        }
         let cap = flute_mm * axis[spindle];
         let axial = Range::new(cap.min(0.0), cap.max(0.0));
         let pad = super::clearance::cylinder_roundoff(grid, from, to, radius_mm + flute_mm);
@@ -270,4 +277,54 @@ fn cylinder_section(
         }
     }
     (low <= high).then_some(Range::new(low, high))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stock::{Settings, StockShape, planning::sweep};
+    use std::collections::BTreeMap;
+
+    fn solid() -> PlanningStock {
+        let shape = StockShape::Box {
+            min: [0.0; 3],
+            max: [10.0, 10.0, 10.0],
+        };
+        let settings = Settings {
+            spacing: Some(0.25),
+            ..Settings::default()
+        };
+        sweep(&[], shape, &BTreeMap::new(), settings, None)
+            .unwrap()
+            .stock
+    }
+
+    fn standing_at(radius_mm: f64) -> FlatCutterSweep {
+        // A cell corner, as far from every centre line as a point can be.
+        let tip = [5.0, 5.0, 5.0];
+        FlatCutterSweep {
+            from: tip,
+            to: tip,
+            axis: [0.0, 0.0, 1.0],
+            radius_mm,
+            flute_mm: 2.0,
+            tolerance_mm: 0.02,
+        }
+    }
+
+    #[test]
+    fn a_cutter_thinner_than_the_ray_spacing_is_never_proved_clear() {
+        let stock = solid();
+        assert!(stock.contains([5.0, 5.0, 5.5], f64::INFINITY));
+        for radius in [0.05, 0.115, 0.19] {
+            let audit = stock.audit_flat_cutter(standing_at(radius));
+            assert!(
+                matches!(audit.verdict, CutterColumnVerdict::Unresolved),
+                "radius {radius}: {:?}",
+                audit.verdict
+            );
+        }
+        let audit = stock.audit_flat_cutter(standing_at(0.5));
+        assert!(matches!(audit.verdict, CutterColumnVerdict::Contact { .. }));
+    }
 }
