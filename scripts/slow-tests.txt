@@ -14,27 +14,20 @@ chipwise-cam default_sample_facing_leaves_a_cutting_skin_for_the_flat_finish  # 
 chipwise-cam-server mold_wavefront_graze_job_plans_and_replays_without_dangers  # 230 (NixOS box, release, 4 jobs)
 chipwise-cam manifold_bottom_facing_plans_after_the_top_contour  # 196
 chipwise-cam a_canceled_plan_stops_without_changing_the_next_one  # 135
-chipwise-cam-server default_mold_flip_finishes_the_outside_band  # 108
-chipwise-cam bracket_flip_accepts_the_final_cut_after_rough_facing  # 83
-chipwise-cam-server manual_setup_replaces_generated_flip_across_history_and_file_restore  # 72
 chipwise-cam job_workholding_defaults_to_visible_vise_and_explicit_modes_remove_its_limit  # 71
 # Added after timing the gate on the NixOS box (8 slots, RAYON_NUM_THREADS=2):
 chipwise-cam-server smoke_wb1_bracket_restores_enabled_floors_and_walls
 chipwise-cam-server smoke_wb1_manifold_restores_enabled_floors_and_walls
 chipwise-cam default_bracket_job_chamfers_after_the_outside_profile  # 113
-chipwise-cam-server bracket_flip_preference_can_be_disabled_and_reenabled  # 105
 chipwise-cam slot_strategy_plans_default_step_slots_on_default_stock  # 82
-chipwise-cam flip_contour_tabs_bridge_the_carried_web # 327
 chipwise-cam-server default_mold # 318
 chipwise-cam unchanged_manifold_reuses_every_operation # 258
 chipwise-cam-server default_manifold # 167
 chipwise-cam-server bracket_in_a_vise_reports_that_it_does_not_fit_the_trunnion # 119
-chipwise-cam-server centered_origin_keeps_the_flip_and_names_an_overlapping_fixture # 115
 chipwise-cam-server model_frame_fixtures_round_trip_and_stay_with_the_part # 109
 chipwise-cam-server keep_outs_add_to_the_automatic_vise_and_parallels # 99
 chipwise-cam-server shaft_flat_finish_after_roughing_on_bar_stock # 86
 chipwise-contact sweep_queries_agree_with_the_aabb_reference_and_dense_samples # 83
-chipwise-cam-server bracket_smoke_s1_open_pocket_finish_and_flip_after_reduced_allowance # 83
 chipwise-contact long_moves_match_pre_pruning_and_legacy_sweeps # 77
 chipwise-contact seeded_mold_transverse_fibres_match_locate_and_gouge # 73
 chipwise-gate sphere_contours_on_all_three_five_axis_profiles # 65
@@ -42,6 +35,5 @@ chipwise-cam-server setup_rotary_axis_is_suggested_set_and_seats_the_zero # 65
 chipwise-cam-server automatic_indexing_splits_an_operation_into_visits # 83
 chipwise-cam-server samples_finish_their_faces_without_skipped_notes  # 480 in gate, NixOS under slow-tier load
 chipwise-cam a_pinned_tip_offset_is_never_replaced  # 164 in gate, NixOS under slow-tier load
-chipwise-cam-server automatic_flip_takes_its_own_origin_and_offset  # 103 in gate, NixOS under slow-tier load
 chipwise-cam-server setup_settings_round_trip_the_snapshot_origin  # 102 in gate, NixOS under slow-tier load
 chipwise-cam-server flat_finish_fresh_samples_require_roughing  # 101 in gate, NixOS under slow-tier load

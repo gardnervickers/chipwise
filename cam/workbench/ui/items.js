@@ -4,6 +4,12 @@
 import { h, num } from '../format.js';
 
 const PARTS = [['x','Centre X'],['y','Centre Y'],['w','Width X'],['d','Depth Y'],['z0','Z from'],['z1','Z to']];
+// What the operator can add to a setup, each placed where it usually goes
+// and then adjusted.
+export const PRESETS = [['toe-clamps','Add toe clamps'],['fixture-plate','Add a fixture plate'],['keep-out','Add a keep-out block']];
+// Where a block can be put: beside a side of the stock, or on its middle.
+export const PLACES = [['left','Left of the stock'],['right','Right of the stock'],['front','In front of the stock'],
+  ['back','Behind the stock'],['centre','On the stock']];
 
 // Items that apply to this setup: no `setup` means every setup.
 export function forSetup(item, setupId) {
@@ -47,8 +53,9 @@ export function inWork(item, setup) {
 
 const parts = (item) => ({x:item.center?.[0], y:item.center?.[1], w:item.size?.[0], d:item.size?.[1], z0:item.zMin, z1:item.zMax});
 
-// Whether two work-frame boxes share any volume.
-const overlaps = (a, b) => [0, 1, 2].every((i) => a.min[i] < b.max[i] && b.min[i] < a.max[i]);
+// Whether two work-frame boxes share any volume or touch, as a clamp
+// resting on the stock top does.
+const overlaps = (a, b) => [0, 1, 2].every((i) => a.min[i] <= b.max[i] && b.min[i] <= a.max[i]);
 
 // A block that touches neither the stock nor the workholding: right for a
 // clamp beside the part, but a block meant to sit on the part has likely been
@@ -74,7 +81,9 @@ export function itemsHtml(setup, jobItems, editable) {
       ? `<p class="note warn">Touches neither the stock nor the workholding.</p>` : '';
     return `<div class="item" data-item="${h(item.id)}">
       <div class="itemhead"><input type="text" data-item-part="name" value="${h(item.name ?? '')}" aria-label="Name" ${editable ? '' : 'disabled'}>
-        ${editable ? `<button class="x" data-item-op="remove" aria-label="Remove ${h(item.name)}" title="Remove">×</button>` : ''}</div>
+        ${editable ? `<select data-item-place aria-label="Place ${h(item.name)}"><option value="">Place…</option>${PLACES.map(([at, label]) =>
+          `<option value="${at}">${h(label)}</option>`).join('')}</select>
+        <button class="x" data-item-op="remove" aria-label="Remove ${h(item.name)}" title="Remove">×</button>` : ''}</div>
       <div class="fields three">${PARTS.map(([k, l]) => `<div class="fld"><label>${h(l)}</label><div class="box unit"><input type="text" inputmode="decimal"
         data-item-part="${k}" value="${h(p[k] == null ? '' : num(p[k], 3))}" ${editable ? '' : 'disabled'}><span class="u">mm</span></div></div>`).join('')}</div>
       ${clear}${Array.isArray(item.setup) || item.setup ? '' : '<p class="note">Applies to every setup.</p>'}</div>`;
@@ -82,29 +91,55 @@ export function itemsHtml(setup, jobItems, editable) {
   const fixed = auto.map((item) => `<div class="item fixed"><b>${h(item.name ?? 'Workholding')}</b>
     <span class="note">${h(num(item.size?.[0] ?? 0, 1))} × ${h(num(item.size?.[1] ?? 0, 1))} mm · from the workholding</span></div>`).join('');
   return `<div class="items">${rows ? frame : ''}${fixed}${rows}${!fixed && !rows ? '<p class="note">Nothing besides the part and the workholding.</p>' : ''}
-    ${editable ? '<button class="btn" data-item-op="add">Add a clamp or keep-out block</button>' : ''}</div>`;
+    ${editable ? `<div class="presets">${PRESETS.map(([preset, label]) =>
+      `<button class="btn" data-item-op="add" data-item-preset="${preset}">${h(label)}</button>`).join('')}</div>` : ''}</div>`;
 }
 
 // The job's item list after one change in this setup's control, or an error.
 export function itemsAfter(jobItems, setup, change) {
   const items = structuredClone(jobItems ?? []);
+  const b = setup.stockBounds ?? {min:[0, 0, -20], max:[100, 100, 0]};
+  // Placed on the part, so it stays beside the part when the origin moves,
+  // unless the setup is tilted: a box square to it is not square to the part.
+  const onPart = squareTurn(setup.frame);
+  const stored = (work) => ({...placed(onPart ? carry(toModel, setup.frame, work) : work), ...(onPart ? {frame:'model'} : {})});
   if (change.op === 'add') {
-    const b = setup.stockBounds ?? {min:[0, 0, -20], max:[100, 100, 0]};
-    const n = items.filter((item) => forSetup(item, setup.id)).length + 1;
-    // Placed on the part, so it stays beside the part when the origin moves,
-    // unless the setup is tilted: a box square to it is not square to the part.
-    // A new block starts clear of the cut: 30 mm off the stock's left side
-    // (wider than a face mill's overhang) and below its top. Then size it.
-    const work = {min:[b.min[0] - 50, (b.min[1] + b.max[1])/2 - 15, b.min[2]], max:[b.min[0] - 30, (b.min[1] + b.max[1])/2 + 15, b.max[2] - 3]};
-    const onPart = squareTurn(setup.frame);
-    items.push({id:`keepout-${setup.id}-${Date.now().toString(36)}`, name:`Clamp ${n}`, kind:'box',
-      ...placed(onPart ? carry(toModel, setup.frame, work) : work), ...(onPart ? {frame:'model'} : {}), appliesTo:'all', setup:setup.id});
+    const n = items.filter((item) => forSetup(item, setup.id)).length;
+    const stamp = Date.now().toString(36);
+    const midY = (b.min[1] + b.max[1])/2;
+    const add = (key, name, kind, work) => items.push({id:`${key}-${setup.id}-${stamp}`, name, kind, ...stored(work), appliesTo:'all', setup:setup.id});
+    if (change.preset === 'toe-clamps') {
+      // A toe clamp bears down on each end of the stock: 20 mm on it, 20 mm
+      // beyond it, 15 mm tall above its top.
+      const clamp = (x0, x1) => ({min:[x0, midY - 10, b.max[2]], max:[x1, midY + 10, b.max[2] + 15]});
+      add('clamp-a', `Toe clamp ${n + 1}`, 'clamp', clamp(b.min[0] - 20, b.min[0] + 20));
+      add('clamp-b', `Toe clamp ${n + 2}`, 'clamp', clamp(b.max[0] - 20, b.max[0] + 20));
+    } else if (change.preset === 'fixture-plate') {
+      // A plate under the stock, 20 mm wider on every side.
+      add('fixture-plate', 'Fixture plate', 'box', {min:[b.min[0] - 20, b.min[1] - 20, b.min[2] - 15], max:[b.max[0] + 20, b.max[1] + 20, b.min[2]]});
+    } else {
+      // A new block starts clear of the cut: 30 mm off the stock's left side
+      // (wider than a face mill's overhang) and below its top. Then size it.
+      add('keepout', `Block ${n + 1}`, 'box', {min:[b.min[0] - 50, midY - 15, b.min[2]], max:[b.min[0] - 30, midY + 15, b.max[2] - 3]});
+    }
     return {items};
   }
   const index = items.findIndex((item) => item.id === change.id);
   if (index < 0) return {items};
   if (change.op === 'remove') { items.splice(index, 1); return {items}; }
   const item = items[index];
+  if (change.op === 'place') {
+    const p = parts(inWork(item, setup));
+    const [w, d] = [p.w ?? 20, p.d ?? 20];
+    const mid = [(b.min[0] + b.max[0])/2, (b.min[1] + b.max[1])/2];
+    const gap = 10;
+    const centre = {left:[b.min[0] - gap - w/2, mid[1]], right:[b.max[0] + gap + w/2, mid[1]],
+      front:[mid[0], b.min[1] - gap - d/2], back:[mid[0], b.max[1] + gap + d/2], centre:mid}[change.at];
+    if (!centre) return {error:'Pick where to place it.'};
+    const work = {center:centre, size:[w, d], zMin:p.z0, zMax:p.z1};
+    Object.assign(item, item.frame === 'model' ? placed(carry(toModel, setup.frame, boxOf(work))) : work);
+    return {items};
+  }
   if (change.part === 'name') { item.name = change.value.trim() || item.name; return {items}; }
   const n = Number(String(change.value).replace(',', '.'));
   if (!Number.isFinite(n)) return {error:'Enter a number in mm.'};
