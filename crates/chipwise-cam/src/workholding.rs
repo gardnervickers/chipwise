@@ -3,7 +3,7 @@
 
 use crate::{Bounds, Operation, SetupProgram, fixtures, plan};
 use chipwise_geom::{Aabb2, Aabb3, Point2, Point3, Unit3, Vec2};
-use chipwise_stockview::DexelStock;
+use chipwise_stockview::StockSnapshot;
 use chipwise_toolpath::{MoveKind, Span, Toolpath};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -18,10 +18,9 @@ const MIN_NOMINAL_GRIP_MM: f64 = 3.;
 const PLATE_CLAMP_N: f64 = 1500.;
 const CONTACT_TOLERANCE_MM: f64 = 0.05;
 
-pub(crate) fn carried_center(setup: &Value, stock: &DexelStock) -> Option<[f64; 3]> {
-    stock
-        .center_of_volume()
-        .map(plan::setup_transform(setup).ok()?)
+pub(crate) fn carried_center(setup: &Value, stock: &dyn StockSnapshot) -> Option<[f64; 3]> {
+    let center = stock.center_of_volume()?.to_array();
+    Some(plan::setup_transform(setup).ok()?(center))
 }
 
 #[derive(Clone, Copy)]

@@ -1,5 +1,6 @@
 use chipwise_cam::{Job, OperationTargets, Planner, analyse_step, engine::NextRegistry};
 use chipwise_geom::Vec3;
+use chipwise_stockview::DexelStock;
 use chipwise_toolpath::{MoveKind, Span};
 use serde_json::json;
 
@@ -34,7 +35,7 @@ fn default_sample_facing_leaves_a_cutting_skin_for_the_flat_finish() {
             .iter()
             .find(|path| path.op.0 == id)
             .unwrap();
-        let stock = planned.committed_stock().unwrap();
+        let stock = DexelStock::behind(planned.committed_stock().unwrap().as_ref()).unwrap();
         let history = stock.history();
         let removal = history.iter().find(|record| record.op.0 == id).unwrap();
         assert!(removal.removed_mm3 > 0.0, "{sample}: {removal:?}");

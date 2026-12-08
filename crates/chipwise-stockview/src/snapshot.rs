@@ -16,7 +16,7 @@ use chipwise_toolpath::Toolpath;
 use crate::{CommitOptions, DexelStock, Result, StockContact, StockView, ToolTable};
 
 /// One immutable snapshot of a job's stock, as the application keeps it.
-pub trait JobStock: StockView {
+pub trait StockSnapshot: StockView {
     /// Identity of the material, for cache keys. Two snapshots of one model
     /// with equal fingerprints answer every planner question the same.
     /// `None` when the model cannot promise that; such a snapshot is never
@@ -62,16 +62,16 @@ pub trait JobStock: StockView {
         path: &Toolpath,
         tools: &ToolTable,
         options: CommitOptions,
-    ) -> Result<(Arc<dyn JobStock>, Vec<StockContact>)>;
+    ) -> Result<(Arc<dyn StockSnapshot>, Vec<StockContact>)>;
 
     /// The same material with empty query caches, for a reader that should
     /// not keep another reader's caches alive. An accelerator; a model
     /// without caches returns itself.
-    fn fresh_view(&self) -> Arc<dyn JobStock>;
+    fn fresh_view(&self) -> Arc<dyn StockSnapshot>;
 
     /// This material with the clearance caches of `previous`, when both are
     /// views of one snapshot. An accelerator; `None` means start cold.
-    fn with_caches_from(&self, _previous: &dyn JobStock) -> Option<Arc<dyn JobStock>> {
+    fn with_caches_from(&self, _previous: &dyn StockSnapshot) -> Option<Arc<dyn StockSnapshot>> {
         None
     }
 
@@ -80,7 +80,7 @@ pub trait JobStock: StockView {
     fn as_any(&self) -> &dyn Any;
 }
 
-impl JobStock for DexelStock {
+impl StockSnapshot for DexelStock {
     fn material_fingerprint(&self) -> Option<[u8; 32]> {
         Some(DexelStock::material_fingerprint(self))
     }
@@ -117,16 +117,16 @@ impl JobStock for DexelStock {
         path: &Toolpath,
         tools: &ToolTable,
         options: CommitOptions,
-    ) -> Result<(Arc<dyn JobStock>, Vec<StockContact>)> {
+    ) -> Result<(Arc<dyn StockSnapshot>, Vec<StockContact>)> {
         let (next, contacts) = DexelStock::commit_with_contacts(self, path, tools, options)?;
         Ok((Arc::new(next), contacts))
     }
 
-    fn fresh_view(&self) -> Arc<dyn JobStock> {
+    fn fresh_view(&self) -> Arc<dyn StockSnapshot> {
         Arc::new(self.fresh_query_view())
     }
 
-    fn with_caches_from(&self, previous: &dyn JobStock) -> Option<Arc<dyn JobStock>> {
+    fn with_caches_from(&self, previous: &dyn StockSnapshot) -> Option<Arc<dyn StockSnapshot>> {
         let previous = previous.as_any().downcast_ref::<DexelStock>()?;
         let view = self.with_clearance_cache_from(previous)?;
         Some(Arc::new(view))
@@ -134,5 +134,14 @@ impl JobStock for DexelStock {
 
     fn as_any(&self) -> &dyn Any {
         self
+    }
+}
+
+impl DexelStock {
+    /// The built-in model behind a snapshot, when that is what it is. For
+    /// the few callers that need what only this model keeps, such as its
+    /// cutting history.
+    pub fn behind(snapshot: &dyn StockSnapshot) -> Option<&DexelStock> {
+        snapshot.as_any().downcast_ref()
     }
 }
