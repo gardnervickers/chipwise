@@ -572,8 +572,23 @@ fn swarf_draft_mutations_detect_vertical_axis_and_inward_offset() {
     }
 }
 
+/// Both flanks planned and their predicted deviation checked, with the
+/// pressure side posted and replayed, for the suite.
 #[test]
+fn swarf_blade_flanks_predict_both_sides_and_replay_the_pressure_side() {
+    check_blade_flanks(1);
+}
+
+#[test]
+#[ignore = "release oracle: both blade flanks posted and replayed"]
 fn swarf_blade_flanks_report_predicted_and_posted_deviation() {
+    check_blade_flanks(2);
+}
+
+/// Plan a swarf cut on the pressure and the suction flank of the blade and
+/// compare each predicted deviation with its pinned value. Post and replay
+/// the first `replayed` of them and compare the simulated deviation.
+fn check_blade_flanks(replayed: usize) {
     let mut case = coupon::cases()
         .into_iter()
         .find(|case| case.id == BLADE_CASE_ID)
@@ -581,7 +596,7 @@ fn swarf_blade_flanks_report_predicted_and_posted_deviation() {
     // Existing ball-finishing reference checks are scoped to that operation.
     case.cusp.clear();
     let chart = chart();
-    for face in &AIRFOIL_FACES[..2] {
+    for (index, face) in AIRFOIL_FACES[..2].iter().enumerate() {
         let pressure = *face == AIRFOIL_FACES[0];
         let strategy = face_strategy(SwarfOptions {
             near_ruled_tolerance_mm: 1.0,
@@ -617,6 +632,10 @@ fn swarf_blade_flanks_report_predicted_and_posted_deviation() {
         let plan =
             with_plan_stats(&case, &job, &strategy, Some(link_options.clone()), 5.0).unwrap();
         let prediction = deviation(&plan, true);
+        compare_deviation(&case, face, "predicted", prediction, 0.001);
+        if index >= replayed {
+            continue;
+        }
         let run = replay(&case, &job, face, MACHINE, POST, 0.22, link_options);
         assert!(
             run.stages.contains(&Stage::Simulate),
@@ -643,7 +662,6 @@ fn swarf_blade_flanks_report_predicted_and_posted_deviation() {
         let maximum = format!("leftover/{}/{face}", job.op.0);
         let mean = format!("leftover-mean/{}/{face}", job.op.0);
         assert_eq!(failed, [maximum.as_str(), mean.as_str()]);
-        compare_deviation(&case, face, "predicted", prediction, 0.001);
         compare_deviation(&case, face, "posted", simulated, 0.001);
         for name in [
             "validation",
