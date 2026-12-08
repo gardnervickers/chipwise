@@ -597,23 +597,23 @@ fn part_findings(
             return Err(superseded());
         }
         let chords = clearance::chords(machine, &motion.moves, tool, CLEARANCE_CHORD_MM, &to_part)?;
-        // An operation the planner authorized to cut into the part (a
-        // drill, a thread mill, an engraving) is left to the stock replay,
-        // which exempts its authorized removal. Swept against those volumes
-        // the exact check is slow and not yet certain (#198); every other
-        // chord of the tool is swept in one batch.
-        let authorized = |op: Option<usize>| {
+        // An operation the planner authorized to cut into the part (a drill,
+        // a thread mill, an engraving) is swept like any other; a gouge
+        // whose deepest point lies inside its authorized removal is that
+        // cut, not a gouge. The stock replay checks those cuts voxel by
+        // voxel as well. (Sweeping against the removal volumes in the scene
+        // takes minutes, #198.)
+        let removal = |op: Option<usize>| {
             op.and_then(|index| context.ops.get(index))
                 .zip(program)
                 .and_then(|(id, program)| program.authorized_removal.get(id))
-                .is_some_and(|volumes| *volumes != Default::default())
         };
-        let chords: Vec<_> = chords
-            .into_iter()
-            .filter(|chord| !authorized(chord.op))
-            .collect();
-        let gouges = clearance::sweep_part(&scene, assembly, &chords, context.tolerance)
+        let mut gouges = clearance::sweep_part(&scene, assembly, &chords, context.tolerance)
             .map_err(|error| error.to_string())?;
+        gouges.retain(|gouge| {
+            removal(chords[gouge.chord].op)
+                .is_none_or(|volumes| volumes.deviation_distance(gouge.point) > context.tolerance)
+        });
         findings.extend(clearance::gouge_findings(&chords, &gouges, context));
     }
     Ok(findings)
