@@ -34,12 +34,12 @@ test('two quick edits both stick when the second builds on the first', () => {
 
 test('toe clamps go on both ends of this setup\'s stock, a plate under it', () => {
   const square = {...setup, frame:{rotation:[[1,0,0],[0,1,0],[0,0,1]], originModel:[0,0,0]}};
-  const clamps = itemsAfter([], square, {op:'add', preset:'clamps'}).items;
+  const clamps = itemsAfter([], square, {op:'add', preset:'toe-clamps'}).items;
   assert.equal(clamps.length, 2);
   assert.deepEqual(clamps.map((item) => [item.kind, item.setup]), [['clamp','top'], ['clamp','top']]);
   assert.deepEqual(clamps.map((item) => item.center[0]), [0, 100]);
   assert.deepEqual(clamps.map((item) => [item.zMin, item.zMax]), [[0, 15], [0, 15]]);
-  const [plate] = itemsAfter([], square, {op:'add', preset:'plate'}).items;
+  const [plate] = itemsAfter([], square, {op:'add', preset:'fixture-plate'}).items;
   assert.deepEqual([plate.center, plate.size, plate.zMin, plate.zMax], [[50, 30], [140, 100], -35, -20]);
   assert.match(itemsHtml(square, clamps, true), /Add toe clamps[\s\S]*Add a fixture plate[\s\S]*Add a keep-out block/);
 });
@@ -55,7 +55,7 @@ test('placing a block puts it beside the chosen side of the stock and keeps its 
 
 test('an item added in one setup leaves the other setup\'s items alone', () => {
   const bottom = {...setup, id:'bottom'};
-  const mine = itemsAfter([block([50, 30])], bottom, {op:'add', preset:'clamps'}).items;
+  const mine = itemsAfter([block([50, 30])], bottom, {op:'add', preset:'toe-clamps'}).items;
   assert.deepEqual(mine.map((item) => item.setup), ['top', 'bottom', 'bottom']);
   const removed = itemsAfter(mine, bottom, {op:'remove', id:mine[1].id}).items;
   assert.deepEqual(removed.map((item) => item.setup), ['top', 'bottom']);

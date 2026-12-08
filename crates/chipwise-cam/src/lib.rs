@@ -39,9 +39,9 @@ mod workholding;
 pub use catalogs::job_library as effective_tool_library;
 pub use chipwise_ops_rotary::indexed::Orientation;
 pub use model::{
-    BarAxis, BarBlank, Bounds, Coolant, DEFAULT_FINISH_TOLERANCE_MM, GeometryFrame,
-    Job, Operation, OperationRegion, Origin, OriginAxis, OriginXY, OriginZ, Reference, RotaryLine,
-    Setup, SetupFixture, SideOffsets, StepReference, Stock, ToolLibrary, Workholding,
+    BarAxis, BarBlank, Bounds, Coolant, DEFAULT_FINISH_TOLERANCE_MM, GeometryFrame, Job, Operation,
+    OperationRegion, Origin, OriginAxis, OriginXY, OriginZ, Reference, RotaryLine, Setup,
+    SetupFixture, SideOffsets, StepReference, Stock, ToolLibrary, Workholding,
 };
 pub use settings::{JobPreferences, MachineOverrides, ToolSelection};
 
@@ -751,6 +751,7 @@ fn plan_with_assemblies(
     let primary_fixture = job.effective_workholding(job.setups.first());
     let flip_grip = job
         .fixtures
+        .for_setup(job.setups.first().and_then(|setup| setup.vise.as_ref()))
         .effective_grip(
             Some(primary_fixture.into()),
             primary_frame.stock.max[2] - primary_frame.stock.min[2],
@@ -1016,7 +1017,12 @@ fn plan_with_assemblies(
         if let Some(reconciled) = assemblies.stickouts_for(&setup_id) {
             setup_stickouts.extend(reconciled.iter().map(|(id, &length)| (id.clone(), length)));
         }
-        if job.fixtures.automatic_vise(setup) {
+        let own_vise = job
+            .setups
+            .iter()
+            .find(|own| own.id == setup_id)
+            .and_then(|own| own.vise.as_ref());
+        if job.fixtures.for_setup(own_vise).automatic_vise(setup) {
             let mut drills = Vec::new();
             let inputs = job::CutContext {
                 setup_stickouts: Some(&setup_stickouts),
@@ -2151,7 +2157,12 @@ fn normalize_geometry(
         if let Some(line) = rotary_plan::height_line(job, part, &setup)? {
             document["rotary_line"] = line;
         }
-        fixtures::resolve(document, &job.fixtures, Some(workholding.into()), part.bbox)?;
+        fixtures::resolve(
+            document,
+            &job.fixtures.for_setup(setup.vise.as_ref()),
+            Some(workholding.into()),
+            part.bbox,
+        )?;
         let frame = GeometryFrame {
             side: setup.side.clone(),
             origin_model: serde_json::from_value(document["origin_model"].clone())

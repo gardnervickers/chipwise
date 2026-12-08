@@ -83,6 +83,18 @@ impl Fixtures {
             .max(0.03)
     }
 
+    /// The job's fixtures as one setup sees them: that setup's own vise,
+    /// never another setup's. Until the job-level vise is removed (#45), a
+    /// setup without its own keeps using it.
+    pub(crate) fn for_setup(&self, vise: Option<&Vise>) -> Self {
+        let (boxes, job_vise, items) = self.parts();
+        Self::Config(FixtureConfig {
+            vise: vise.or(job_vise).cloned(),
+            items: items.to_vec(),
+            model_boxes: boxes.to_vec(),
+        })
+    }
+
     pub fn push(&mut self, fixture: Fixture) {
         match self {
             Self::Legacy(boxes) => boxes.push(fixture),

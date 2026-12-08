@@ -443,6 +443,10 @@ pub struct Setup {
     pub work_offset: String,
     pub origin: Origin,
     pub secondary_roughing: bool,
+    /// This setup's own vise, when it is held in one. Absent means the
+    /// default jaws sized to the setup's stock.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vise: Option<crate::fixtures::Vise>,
     /// The part's line that turns on the machine's table rotary. The work
     /// zero is placed on it; only its position along the line is chosen.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -505,6 +509,7 @@ impl Default for Setup {
             work_offset: String::new(),
             origin: Origin::default(),
             secondary_roughing: false,
+            vise: None,
             rotary_axis: None,
         }
     }

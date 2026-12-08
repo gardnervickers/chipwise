@@ -192,3 +192,45 @@ fn tiny_vise_workholding_refuses_facing() {
             })
     );
 }
+
+/// Each setup sizes its jaws from its own vise; one setup's vise never
+/// reaches another (#45).
+#[test]
+fn each_setup_is_held_in_its_own_vise() {
+    const FLIP: &[u8] = include_bytes!("../../../cam/fixtures/coupons/flip.step");
+    let part = analyse_step(FLIP).unwrap();
+    let vise =
+        |width: f64| serde_json::from_value(json!({"jawWidth":width,"gripDepth":3.0})).unwrap();
+    let job = Job {
+        setups: ["top", "bottom"]
+            .map(|side| chipwise_cam::Setup {
+                id: side.into(),
+                side: side.into(),
+                vise: (side == "bottom").then(|| vise(20.0)),
+                ..chipwise_cam::Setup::default()
+            })
+            .into(),
+        ..Job::default()
+    };
+    let checked = plan(&part, job).unwrap();
+    let setups = checked.plan["setups"].as_array().unwrap();
+    let jaw_width = |setup: &serde_json::Value| {
+        let jaw = setup["fixtures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["kind"] == "vise")
+            .expect("vise jaw");
+        let along = if setup["vise"]["axis"] == "Y" { 1 } else { 0 };
+        jaw["max"][along].as_f64().unwrap() - jaw["min"][along].as_f64().unwrap()
+    };
+    let [top, bottom] = setups.as_slice() else {
+        panic!("two setups: {}", checked.plan["setups"]);
+    };
+    assert_eq!(top["vise"]["jawWidth"], 150.0);
+    assert_eq!(top["vise"]["gripDepthSource"], "auto");
+    assert_eq!(bottom["vise"]["jawWidth"], 20.0);
+    assert_eq!(bottom["vise"]["gripDepth"], 3.0);
+    assert!((jaw_width(top) - 150.0).abs() < 1e-9);
+    assert!((jaw_width(bottom) - 20.0).abs() < 1e-9);
+}

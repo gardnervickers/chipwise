@@ -6,7 +6,7 @@ import { h, num } from '../format.js';
 const PARTS = [['x','Centre X'],['y','Centre Y'],['w','Width X'],['d','Depth Y'],['z0','Z from'],['z1','Z to']];
 // What the operator can add to a setup, each placed where it usually goes
 // and then adjusted.
-export const PRESETS = [['clamps','Add toe clamps'],['plate','Add a fixture plate'],['keepout','Add a keep-out block']];
+export const PRESETS = [['toe-clamps','Add toe clamps'],['fixture-plate','Add a fixture plate'],['keep-out','Add a keep-out block']];
 // Where a block can be put: beside a side of the stock, or on its middle.
 export const PLACES = [['left','Left of the stock'],['right','Right of the stock'],['front','In front of the stock'],
   ['back','Behind the stock'],['centre','On the stock']];
@@ -107,15 +107,15 @@ export function itemsAfter(jobItems, setup, change) {
     const stamp = Date.now().toString(36);
     const midY = (b.min[1] + b.max[1])/2;
     const add = (key, name, kind, work) => items.push({id:`${key}-${setup.id}-${stamp}`, name, kind, ...stored(work), appliesTo:'all', setup:setup.id});
-    if (change.preset === 'clamps') {
+    if (change.preset === 'toe-clamps') {
       // A toe clamp bears down on each end of the stock: 20 mm on it, 20 mm
       // beyond it, 15 mm tall above its top.
       const clamp = (x0, x1) => ({min:[x0, midY - 10, b.max[2]], max:[x1, midY + 10, b.max[2] + 15]});
       add('clamp-a', `Toe clamp ${n + 1}`, 'clamp', clamp(b.min[0] - 20, b.min[0] + 20));
       add('clamp-b', `Toe clamp ${n + 2}`, 'clamp', clamp(b.max[0] - 20, b.max[0] + 20));
-    } else if (change.preset === 'plate') {
+    } else if (change.preset === 'fixture-plate') {
       // A plate under the stock, 20 mm wider on every side.
-      add('plate', 'Fixture plate', 'box', {min:[b.min[0] - 20, b.min[1] - 20, b.min[2] - 15], max:[b.max[0] + 20, b.max[1] + 20, b.min[2]]});
+      add('fixture-plate', 'Fixture plate', 'box', {min:[b.min[0] - 20, b.min[1] - 20, b.min[2] - 15], max:[b.max[0] + 20, b.max[1] + 20, b.min[2]]});
     } else {
       // A new block starts clear of the cut: 30 mm off the stock's left side
       // (wider than a face mill's overhang) and below its top. Then size it.
