@@ -183,6 +183,9 @@ impl SetupContext {
         } else {
             format!("Z0 = {z}")
         };
+        if self.origin.picked.is_some() {
+            return format!("{z}, X0 Y0 = centre of the picked feature");
+        }
         let xy = match (x, y) {
             ("center", "center") => "center",
             ("min", "min") => "front-left corner",
@@ -202,6 +205,10 @@ impl SetupContext {
         }
         if let Some(offset) = self.origin.offset {
             setup["origin"]["offset"] = json!(offset);
+        }
+        if let Some(pick) = self.origin.pick {
+            setup["origin"]["pick"] = json!(pick);
+            setup["origin"]["picked"] = json!(self.origin.picked);
         }
         setup["stockSize"] = json!(self.stock_size());
         setup["stockBounds"] = json!(self.stock);

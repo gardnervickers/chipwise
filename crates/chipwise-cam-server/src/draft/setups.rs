@@ -259,6 +259,9 @@ impl Draft {
         if let Some(value) = origin {
             setup.origin = compat::configure_origin(native_origin(value)?, value)?;
         }
+        if let Some(pick) = setup.origin.pick {
+            setup.origin.picked = Some(tool_axis::pick_point(part, pick)?);
+        }
         let stock = native_stock(&self.settings["stock"], part.bbox)?;
         let frame = chipwise_cam::plan::setup_coordinates(part.bbox, &stock, &setup)?;
         let rows = frame.rotation;
@@ -366,5 +369,37 @@ mod tests {
         let rows = edit(json!({"x":{"direction":[0, 1, 0]},"y":{"direction":[0, 0, 1]}})).unwrap();
         assert_eq!(rows, [[0., 1., 0.], [0., 0., 1.], [1., 0., 0.]]);
         assert!(edit(json!({"z":{"pick":"vertex-1"}})).is_err());
+    }
+
+    /// A zero picked on a hole's wall sits on the hole's centre line in X
+    /// and Y, with Z0 still on the stock top.
+    #[test]
+    fn a_zero_picked_on_a_hole_sits_on_its_centre() {
+        let part = chipwise_cam::analyse_step(BLIND_HOLE).unwrap();
+        let hole = part.analysis["faces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|face| face["kind"] == "cylinder")
+            .and_then(|face| face["id"].as_u64())
+            .unwrap();
+        let mut draft = Draft::new("blind-hole.step", "");
+        draft.add_setup("top", None).unwrap();
+        let preview = draft
+            .setup_preview(
+                "top",
+                &json!({"origin":{"pick":format!("face-{hole}"),"z":"stockTop"}}),
+                &part,
+            )
+            .unwrap();
+        let origin: [f64; 3] = serde_json::from_value(preview["frame"]["origin"].clone()).unwrap();
+        let centre = tool_axis::pick_point(
+            &part,
+            tool_axis::parse_pick(&format!("face-{hole}")).unwrap(),
+        )
+        .unwrap();
+        assert!((origin[0] - centre[0]).abs() < 1e-9 && (origin[1] - centre[1]).abs() < 1e-9);
+        let stock_top = part.bbox.max[2] + 1.;
+        assert!((origin[2] - stock_top).abs() < 1e-9, "{origin:?}");
     }
 }

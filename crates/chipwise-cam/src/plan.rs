@@ -215,6 +215,11 @@ impl Frame {
                 xy[i] = axis.pick(lo[i], hi[i]);
             }
         }
+        // A picked feature's centre, such as a hole's, sets X0 and Y0.
+        if let Some(point) = origin.picked {
+            let at = rotate(rows, point);
+            xy = [at[0], at[1]];
+        }
         let (zeroed_on, zero) = if let Some(custom) = origin.custom {
             ("custom", rotate(rows, custom))
         } else {
