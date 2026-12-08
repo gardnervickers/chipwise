@@ -20,6 +20,30 @@ const CUBE_FACES = {
   back:[[0,1,0],[-1,0,0],[0,0,1]], left:[[-1,0,0],[0,-1,0],[0,0,1]], bottom:[[0,0,-1],[1,0,0],[0,-1,0]],
 };
 
+// The twelve edges of a box, as line-segment pairs.
+function boxEdges(a, b) {
+  const c = [[a[0],a[1]],[b[0],a[1]],[b[0],b[1]],[a[0],b[1]]];
+  const pts = [];
+  for (let i = 0; i < 4; i++) {
+    const [p, q] = [c[i], c[(i+1)%4]];
+    for (const z of [a[2], b[2]]) pts.push(new V3(p[0],p[1],z), new V3(q[0],q[1],z));
+    pts.push(new V3(p[0],p[1],a[2]), new V3(p[0],p[1],b[2]));
+  }
+  return pts;
+}
+
+// A round bar filling a box along one axis (0, 1 or 2): its two end circles
+// and four lines along its side, as line-segment pairs.
+function barEdges(a, b, axis) {
+  const [i, j] = [0, 1, 2].filter((k) => k !== axis);
+  const r = Math.min(b[i]-a[i], b[j]-a[j])/2, ci = (a[i]+b[i])/2, cj = (a[j]+b[j])/2;
+  const at = (t, end) => { const p = [0, 0, 0]; p[axis] = end; p[i] = ci + r*Math.cos(t); p[j] = cj + r*Math.sin(t); return new V3(...p); };
+  const pts = [];
+  for (const end of [a[axis], b[axis]]) for (let k = 0; k < 48; k++) pts.push(at(k/48*Math.PI*2, end), at((k+1)/48*Math.PI*2, end));
+  for (let k = 0; k < 4; k++) pts.push(at(k*Math.PI/2, a[axis]), at(k*Math.PI/2, b[axis]));
+  return pts;
+}
+
 function dispose(object) {
   object.traverse((child) => {
     child.geometry?.dispose();
@@ -345,7 +369,10 @@ export class Viewport extends EventTarget {
     const s = this.setup(id);
     const scene = await this.loadMesh(bytes);
     if (s.part) { s.group.remove(s.part); dispose(s.part); }
-    for (const face of s.faces?.values() ?? []) if (face.outline) { s.group.remove(face.outline); face.outline.geometry.dispose(); }
+    for (const face of s.faces?.values() ?? []) {
+      if (face.outline) { s.group.remove(face.outline); face.outline.geometry.dispose(); }
+      if (face.mesh) { s.group.remove(face.mesh); face.mesh.geometry.dispose(); }
+    }
     const part = new THREE.Group();
     s.faces = new Map();
     scene.updateMatrixWorld(true);
@@ -1009,16 +1036,10 @@ export class Viewport extends EventTarget {
   // keep one size on screen and draw over the part.
   setSnaps(snaps = [], hot = null, boxes = []) {
     for (const child of [...this.snaps.children]) { this.snaps.remove(child); child.geometry?.dispose(); child.material?.dispose(); }
-    for (const {box, ref} of boxes) {
+    for (const {box, ref, axis} of boxes) {
       if (!box?.min || !box?.max) continue;
       const [a, b] = [box.min, box.max];
-      const c = [[a[0],a[1]],[b[0],a[1]],[b[0],b[1]],[a[0],b[1]]];
-      const pts = [];
-      for (let i = 0; i < 4; i++) {
-        const [p, q] = [c[i], c[(i+1)%4]];
-        for (const z of [a[2], b[2]]) pts.push(new V3(p[0],p[1],z), new V3(q[0],q[1],z));
-        pts.push(new V3(p[0],p[1],a[2]), new V3(p[0],p[1],b[2]));
-      }
+      const pts = axis == null ? boxEdges(a, b) : barEdges(a, b, axis);
       const lines = new THREE.LineSegments(new THREE.BufferGeometry().setFromPoints(pts),
         new THREE.LineDashedMaterial({color:SNAP_COLORS[ref],dashSize:2.5,gapSize:2,transparent:true,opacity:.85,depthTest:false}));
       lines.computeLineDistances();
@@ -1073,10 +1094,13 @@ export class Viewport extends EventTarget {
     };
     this.orbit = orbit;
     c.addEventListener('contextmenu',(e) => e.preventDefault());
+    // `grab(x, y)` (set by the app) claims a press for a handle under it;
+    // that drag then moves the handle instead of the camera.
     c.addEventListener('pointerdown',(e) => {
       c.setPointerCapture(e.pointerId);
       pointers.set(e.pointerId,[e.clientX,e.clientY]);
-      drag = {moved:0,pan:e.button === 2 || e.button === 1 || e.shiftKey,d0:0};
+      const grab = e.button === 0 && pointers.size === 1 ? this.grab?.(e.clientX,e.clientY) : null;
+      drag = {moved:0,pan:e.button === 2 || e.button === 1 || e.shiftKey,d0:0,grab};
     });
     c.addEventListener('pointermove',(e) => {
       if (!pointers.has(e.pointerId)) {
@@ -1086,6 +1110,7 @@ export class Viewport extends EventTarget {
       const old = pointers.get(e.pointerId), dx = e.clientX-old[0], dy = e.clientY-old[1];
       pointers.set(e.pointerId,[e.clientX,e.clientY]);
       drag.moved += Math.abs(dx)+Math.abs(dy);
+      if (drag.grab) { this.dispatchEvent(new CustomEvent('grab',{detail:{grab:drag.grab,x:e.clientX,y:e.clientY}})); return; }
       if (drag.moved > 4) this.dispatchEvent(new CustomEvent('hover',{detail:null}));
       if (pointers.size === 2) {
         const a = [...pointers.values()], d = Math.hypot(a[0][0]-a[1][0],a[0][1]-a[1][1]);
@@ -1096,6 +1121,7 @@ export class Viewport extends EventTarget {
     const up = (e) => {
       if (!pointers.has(e.pointerId)) return;
       pointers.delete(e.pointerId);
+      if (drag?.grab) { this.dispatchEvent(new CustomEvent('grab',{detail:{grab:drag.grab,x:e.clientX,y:e.clientY,done:true}})); drag = null; return; }
       if (drag && drag.moved <= 4 && e.type === 'pointerup' && e.button === 0) {
         this.dispatchEvent(new CustomEvent('click',{detail:{x:e.clientX,y:e.clientY,shift:e.shiftKey,alt:e.altKey}}));
       }

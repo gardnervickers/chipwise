@@ -29,7 +29,7 @@ import { Shop } from './ui/shop.js';
 import { ToolDrawer } from './ui/drawer.js';
 import { stateOf, widgetOf } from './ui/fields.js';
 import { compound } from './ui/compound.js';
-import { bodiesHtml, machineHtml, modelAxisOf, panelHtml, relativeRows, relativeStock, roundStock, stockKind, toModel as setupToModel, toSetup } from './ui/setuppanel.js';
+import { axisMap, bodiesHtml, machineHtml, modelAxisOf, panelHtml, relativeRows, relativeStock, roundStock, stockKind, toModel as setupToModel, toSetup } from './ui/setuppanel.js';
 
 const SAMPLES = [['bracket','Bracket'],['manifold','Manifold'],['mold','Mold'],['shaft','Shaft (4th axis)'],['bearing-block','Bearing block (4th axis)']];
 const STORE = 'chipwise.workbench.job';
@@ -446,6 +446,7 @@ async function loadGeometry(job) {
   if (key === S.sceneKey) return;
   S.sceneKey = key;
   viewport.clearSetups(job.setups.map((s) => s.id));
+  if (!job.setups.length) { loadModel(job); return; }
   for (const setup of job.setups) viewport.placeSetup(setup.id, setup);
   const rev = job.rev;
   await Promise.all(job.setups.map(async (setup) => {
@@ -465,6 +466,22 @@ async function loadGeometry(job) {
   if (S.firstView !== job.jobId && job.setups.length) { S.firstView = job.jobId; viewport.home(false); }
   viewport.layoutMachine();
   if (S.job?.rev === rev) renderInspector();
+}
+
+// A job with no setups yet shows the part as modelled, so the machine and
+// the first setup are picked looking at it.
+const MODEL_VIEW = '';
+async function loadModel(job) {
+  const bounds = job.file?.modelBounds;
+  if (!bounds) return;
+  viewport.placeSetup(MODEL_VIEW, {partBounds:bounds, frame:{originModel:[0, 0, 0], rotation:[[1, 0, 0], [0, 1, 0], [0, 0, 1]]}});
+  try {
+    const part = await api.mesh(job.jobId, 'part');
+    if (S.job?.jobId !== job.jobId || S.job.setups.length) return;
+    await viewport.setPart(MODEL_VIEW, part);
+    viewport.activate(MODEL_VIEW, false);
+    viewport.home(false);
+  } catch { /* a server that draws the part only in a setup */ }
 }
 
 async function loadPlan(job) {
@@ -1238,7 +1255,7 @@ function nearPart(setupId, hit) {
 function syncSnaps() {
   const op = heightPicking();
   if (op) { viewport.setSnaps(heightSnaps(op), S.snapHot); return; }
-  if (!zeroPicking()) { viewport.setSnaps([], null, stockBox()); return; }
+  if (!zeroPicking()) { viewport.setSnaps(stockHandles(), S.stockHot ?? null, stockBox()); return; }
   const setup = S.job.setups.find((x) => x.id === S.zeroPick);
   const box = S.snapBox ?? 'stock';
   viewport.setSnaps(zeroSnaps(), S.snapHot, box === 'point' ? [] : [{box:box === 'stock' ? setup.stockBounds : setup.partBounds, ref:box}]);
@@ -1430,11 +1447,79 @@ function renderPanel() {
   inspector.showPanel(`Setup ${index + 1}`, html, fields);
 }
 
-// While the Stock tab is open, the stock's box is drawn round the part.
+// While the Stock tab is open, the stock is drawn round the part, as it
+// will be after a handle drag still under way.
 function stockBox() {
   const setup = S.panel?.kind === 'setup' && S.panel.tab === 'stock' && setupOf();
-  return setup?.stockBounds ? [{box:setup.stockBounds, ref:'stock'}] : [];
+  if (!setup?.stockBounds) return [];
+  const stock = S.job.settings.stock ?? {};
+  const axis = stock.mode === 'cylinder' ? axisMap(setup.frame?.rotation).findIndex(({k}) => k === 'xyz'.indexOf(stock.axis ?? 'z')) : null;
+  return [{box:S.stockDrag?.box ?? setup.stockBounds, ref:'stock', axis}];
 }
+
+// The handles that size relative stock by dragging, in the setup frame: one
+// on each side that has an allowance, or on a round bar its side and ends.
+function stockHandles() {
+  const setup = S.panel?.kind === 'setup' && S.panel.tab === 'stock' && S.job.setups.indexOf(setupOf()) === 0 && setupOf();
+  if (!setup?.stockBounds || zeroPicking()) return [];
+  const stock = S.job.settings.stock ?? {};
+  const {kind, mode} = stockKind(stock, S.bodies);
+  if (mode !== 'rel') return [];
+  const box = S.stockDrag?.box ?? setup.stockBounds, rot = setup.frame?.rotation;
+  const mid = [0, 1, 2].map((i) => (box.min[i] + box.max[i])/2);
+  const at = (i, end) => { const p = [...mid]; p[i] = end; return p; };
+  const out = [];
+  if (kind === 'round') {
+    const axis = axisMap(rot).findIndex(({k}) => k === 'xyz'.indexOf(stock.axis ?? 'z'));
+    const side = [0, 1, 2].find((i) => i !== axis);
+    out.push({key:'radial', i:side, sign:1, axis, point:at(side, box.max[side]), value:stock.radial ?? 2});
+    for (const sign of [-1, 1]) out.push({key:'ends', i:axis, sign, point:at(axis, sign > 0 ? box.max[axis] : box.min[axis]), value:stock.ends ?? 1});
+  } else {
+    relativeRows(stock, rot).forEach((row, i) => {
+      for (const sign of [-1, 1]) {
+        if (row.side === (sign > 0 ? 'n' : 'p')) continue;
+        out.push({key:`rel.${i}`, i, sign, side:row.side, point:at(i, sign > 0 ? box.max[i] : box.min[i]), value:row.amt});
+      }
+    });
+  }
+  return out.map((hnd) => ({...hnd, kind:'corner', ref:'stock', label:'Drag to size the stock'}));
+}
+
+// A press on a stock handle starts sizing the stock with it.
+viewport.grab = (x, y) => {
+  const handles = stockHandles();
+  if (!handles.length) return null;
+  const r = viewport.canvas.getBoundingClientRect();
+  const at = nearestSnap(handles, viewport.projectAll(handles.map((hnd) => hnd.point)), {x:x - r.left, y:y - r.top});
+  if (at == null) return null;
+  const hnd = handles[at];
+  const dir = [0, 0, 0];
+  dir[hnd.i] = hnd.sign;
+  const [p0, p1] = viewport.projectAll([hnd.point, hnd.point.map((v, k) => v + dir[k]*10)]);
+  return {...hnd, x, y, px:[(p1.x - p0.x)/10, (p1.y - p0.y)/10], base:setupOf().stockBounds};
+};
+
+viewport.addEventListener('grab', ({detail:{grab, x, y, done}}) => {
+  const [px, py] = grab.px, len = px*px + py*py;
+  if (len < 1e-6) return;
+  const value = Math.max(0, Math.round((grab.value + ((x - grab.x)*px + (y - grab.y)*py)/len)*2)/2);
+  const grow = value - grab.value;
+  const box = {min:[...grab.base.min], max:[...grab.base.max]};
+  if (grab.key === 'radial') {
+    // The bar's section grows all round its axis.
+    for (const k of [0, 1, 2].filter((k) => k !== grab.axis)) { box.min[k] -= grow; box.max[k] += grow; }
+  } else {
+    // A centred allowance moves both sides; the ends move together.
+    const both = grab.key === 'ends' || grab.side === 'c';
+    if (grab.sign > 0 || both) box.max[grab.i] += grow;
+    if (grab.sign < 0 || both) box.min[grab.i] -= grow;
+  }
+  S.stockDrag = done ? null : {box};
+  if (done && grow) panelNumber(grab.key, value);
+  const input = $(`[data-sp-num="${CSS.escape(grab.key)}"]`, $('#rbody'));
+  if (input) input.value = String(value);
+  syncSnaps();
+});
 
 // A new setup: the first looks down on the part as modelled, the next ones
 // from underneath. It opens on its WCS tab.
@@ -1450,10 +1535,13 @@ function addSetup() {
   });
 }
 
+// An edit to the open setup. One that turns the part frames it again.
+const TURNS = ['faceUp', 'axes', 'x', 'y', 'z', 'flip', 'turn'];
 function editSetup(label, body) {
   const id = S.panel?.id;
   if (!id) return;
-  return enqueue(label, (job) => api.editSetup(job, id, body));
+  const turns = TURNS.some((k) => k in body);
+  return enqueue(label, (job) => api.editSetup(job, id, body)).then(() => { if (turns && viewport.active === id) viewport.home(); });
 }
 
 // The job's stock: every key written, so one kind's values never linger
@@ -1594,6 +1682,19 @@ $('#right').addEventListener('change', (e) => {
 $('#right').addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && e.target.dataset?.spNum) e.target.blur();
 });
+
+// Over a stock handle the cursor says it drags, and the handle lights.
+function stockHover(detail) {
+  const handles = stockHandles();
+  if (!handles.length) return false;
+  const r = viewport.canvas.getBoundingClientRect();
+  const hot = nearestSnap(handles, viewport.projectAll(handles.map((hnd) => hnd.point)), {x:detail.x - r.left, y:detail.y - r.top}) ?? null;
+  if (hot !== S.stockHot) { S.stockHot = hot; syncSnaps(); }
+  if (hot == null) return false;
+  $('#lens').hidden = true;
+  viewport.canvas.style.cursor = 'grab';
+  return true;
+}
 
 // A face or edge clicked while an axis is armed sets that axis. In X + Y
 // the X waits for the Y, since together they make Z.
@@ -2494,6 +2595,7 @@ function hover(detail) {
   // Picking a rotary axis: any face or edge will do, so no feature tags.
   if (S.axisPick && S.stage === 'setup' || S.orientPick && S.stage !== 'setup') { $('#lens').hidden = true; S.hover = null; viewport.canvas.style.cursor = 'crosshair'; return; }
   if (S.armed && S.panel?.kind === 'setup') { axisHover(detail); return; }
+  if (stockHover(detail)) return;
   if (zeroPicking()) { zeroHover(detail); return; }
   const open = S.live?.slot && openOp();
   if (open && S.live.op === open.id) {

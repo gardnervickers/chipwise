@@ -174,6 +174,7 @@ workbench_assets!(
     "ui/opsteps.js",
     "ui/drawer.js",
     "ui/snaps.js",
+    "ui/setuppanel.js",
     "view/viewport.js",
     "view/volume.js",
     "view/moves.js",
