@@ -90,8 +90,23 @@ fn slot_head_penetrates_when_both_extrema_are_on_the_upper_shoulder() {
     );
 }
 
+/// The four cases that resolve quickest, one or two on each tool axis, for
+/// the suite.
 #[test]
+fn a_spread_of_tilted_mold_slot_and_tapered_ball_weaves_resolves_locally() {
+    check_mold_weaves(&[0, 1, 2, 6]);
+}
+
+#[test]
+#[ignore = "release oracle: all seven tilted T-slot and tapered ball weaves on the mold"]
 fn tilted_mold_slot_and_tapered_ball_weaves_resolve_locally() {
+    check_mold_weaves(&[0, 1, 2, 3, 4, 5, 6]);
+}
+
+/// Build the named levels through the mold, each at a tilt and height where
+/// the level's boundary once wove through itself, and require every one to
+/// resolve to closed loops with a bounded number of fibres.
+fn check_mold_weaves(only: &[usize]) {
     let compressed = include_bytes!("../../chipwise-geom/tests/fixtures/mesh/mold.json.gz");
     let mesh: TriMesh = serde_json::from_reader(GzDecoder::new(compressed.as_slice())).unwrap();
     let bvh = Bvh::new(&mesh);
@@ -180,7 +195,11 @@ fn tilted_mold_slot_and_tapered_ball_weaves_resolve_locally() {
         ),
     ];
     let mut failed = 0;
-    for (case, (cutter, axis, height, roll, options)) in cases.into_iter().enumerate() {
+    for (case, (cutter, axis, height, roll, options)) in cases
+        .into_iter()
+        .enumerate()
+        .filter(|(case, _)| only.contains(case))
+    {
         let rotation =
             DQuat::from_rotation_arc(Vec3::Z, axis.normalize()) * DQuat::from_rotation_z(roll);
         let frame =

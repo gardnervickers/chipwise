@@ -295,6 +295,7 @@ impl Checks {
         oracle: &MoldOracle<'_>,
         budget: &ToleranceBudget,
         samples: CheckSamples,
+        floor: Point2,
     ) {
         let tol = budget.share(ToleranceStage::Contact);
         let mesh_points = |points: &[Point2]| -> Vec<_> {
@@ -305,9 +306,10 @@ impl Checks {
         };
         let blocked = level.blocked.as_ref().unwrap();
         let mut points = independent_points(domain, &mut self.seed, samples.chart_points);
-        // Face 8 is a horizontal mold cavity bottom. The center probe
-        // sees physical penetration at 23 mm and grazing at 23.3 mm.
-        points.push(Point2::new(30.0, -22.0));
+        // A probe over the middle of a horizontal cavity bottom (face 8 of
+        // the mold). It sees physical penetration at the floor's height and
+        // grazing an allowance above it.
+        points.push(floor);
         let oracle_tol = tol * 0.125;
         for (point, report) in points.iter().zip(gouge_batch(
             &oracle.scene,
@@ -438,6 +440,84 @@ fn pocket_floor_height_and_allowance() {
     }
 }
 
+/// A 36 x 28 x 14 mm block with a 20 x 16 mm pocket 6 mm deep, open at the
+/// top: a flat floor, upright walls, sharp inside corners and a top face.
+fn pocket_block() -> TriMesh {
+    let ring = |min: Point2, max: Point2, z: f64| {
+        [
+            Point3::new(min.x, min.y, z),
+            Point3::new(max.x, min.y, z),
+            Point3::new(max.x, max.y, z),
+            Point3::new(min.x, max.y, z),
+        ]
+    };
+    let outer = [Point2::new(0.0, -28.0), Point2::new(36.0, 0.0)];
+    let inner = [Point2::new(8.0, -22.0), Point2::new(28.0, -6.0)];
+    // Bottom, top, pocket lip and pocket floor, four corners each.
+    let vertices = [
+        ring(outer[0], outer[1], 0.0),
+        ring(outer[0], outer[1], 14.0),
+        ring(inner[0], inner[1], 14.0),
+        ring(inner[0], inner[1], POCKET_FLOOR.z),
+    ]
+    .concat();
+    let [low, top, lip, floor] = [0_u32, 4, 8, 12];
+    let mut triangles = Vec::new();
+    let mut quad = |[a, b, c, d]: [u32; 4]| triangles.extend([[a, b, c], [a, c, d]]);
+    quad([low + 3, low + 2, low + 1, low]);
+    quad([floor, floor + 1, floor + 2, floor + 3]);
+    for i in 0..4 {
+        let j = (i + 1) % 4;
+        quad([top + i, top + j, lip + j, lip + i]);
+        quad([low + i, low + j, top + j, top + i]);
+        quad([floor + j, floor + i, lip + i, lip + j]);
+    }
+    let face = FaceInfo {
+        id: FaceId(0),
+        hint: SurfaceHint::Freeform,
+    };
+    let mesh = TriMesh::new(
+        vertices,
+        triangles.clone(),
+        vec![face.id; triangles.len()],
+        vec![face],
+        MeshBuildOptions::default(),
+    )
+    .unwrap();
+    assert!(mesh.is_closed());
+    mesh
+}
+
+/// The middle of the pocket block's floor.
+const POCKET_FLOOR: Point3 = Point3::new(18.0, -14.0, 8.0);
+/// The middle of the mold's flat cavity bottom.
+const MOLD_FLOOR: Point3 = Point3::new(30.0, -22.0, FLOOR_Z);
+
+/// Levels through the pocket block, for the suite: every millimetre from the
+/// bottom to above the top with the tool axis upright, the floor and an
+/// allowance above it, and three tilted sections, with every output chord
+/// checked. The whole mold is the release oracle below.
+#[test]
+fn pocket_block_levels_match_gouge_and_nesting() {
+    let mesh = pocket_block();
+    let mut upright: Vec<_> = (0..=17).map(f64::from).collect();
+    upright.extend([POCKET_FLOOR.z, POCKET_FLOOR.z + ALLOWANCE]);
+    let tilted = projected_bounds(&mesh, &frame(20.0));
+    let sections = [0.25, 0.5, 0.75]
+        .into_iter()
+        .map(|fraction| tilted.min.z + fraction * tilted.extent().z)
+        .collect();
+    check_levels(
+        &mesh,
+        POCKET_FLOOR,
+        &[(0.0, upright), (20.0, sections)],
+        CheckSamples {
+            chart_points: 96,
+            chords_per_loop: usize::MAX,
+        },
+    );
+}
+
 #[test]
 fn mold_levels_match_gouge_in_the_release_suite() {
     check_mold_levels(
@@ -463,13 +543,41 @@ fn mold_levels_match_gouge_and_nesting() {
 
 fn check_mold_levels(subset: bool, samples: CheckSamples) {
     let mesh = mold();
-    let bvh = Bvh::new(&mesh);
+    let stacks: Vec<_> = [0.0, 20.0]
+        .into_iter()
+        .map(|tilt| {
+            let bounds = projected_bounds(&mesh, &frame(tilt));
+            let heights = match (tilt == 0.0, subset) {
+                (true, true) => vec![FLOOR_Z, FLOOR_Z + ALLOWANCE, 30.0],
+                (true, false) => {
+                    let mut heights: Vec<_> = (0..=17).map(|i| f64::from(i * 2)).collect();
+                    heights.extend([bounds.max.z, FLOOR_Z, FLOOR_Z + ALLOWANCE]);
+                    heights
+                }
+                (false, true) => vec![bounds.min.z + 0.75 * bounds.extent().z],
+                (false, false) => [0.25, 0.5, 0.75]
+                    .into_iter()
+                    .map(|fraction| bounds.min.z + fraction * bounds.extent().z)
+                    .collect(),
+            };
+            (tilt, heights)
+        })
+        .collect();
+    check_levels(&mesh, MOLD_FLOOR, &stacks, samples);
+}
+
+/// Build each stack of levels through the part, given as a tilt of the tool
+/// axis in degrees and the tip heights along it, and check every level's
+/// topology and its agreement with independent gouge queries. `floor` is the
+/// middle of a flat cavity bottom of the part.
+fn check_levels(mesh: &TriMesh, floor: Point3, stacks: &[(f64, Vec<f64>)], samples: CheckSamples) {
+    let bvh = Bvh::new(mesh);
     let cutter = ball();
     let budget = ToleranceBudget::finishing();
     let tol = budget.share(ToleranceStage::Contact);
     let contact = LevelContact::new(&bvh, &cutter, ALLOWANCE, &budget).unwrap();
     let mut scene = ClearanceScene::new();
-    scene.add_part("mold", &mesh, 0.0, ALLOWANCE).unwrap();
+    scene.add_part("mold", mesh, 0.0, ALLOWANCE).unwrap();
     let oracle = MoldOracle {
         scene,
         bvh: &bvh,
@@ -494,30 +602,18 @@ fn check_mold_levels(subset: bool, samples: CheckSamples) {
     let mut levels = 0;
     let mut failures = 0;
     let mut max_certified = 0.0_f64;
-    for tilt in [0.0, 20.0] {
+    for (tilt, heights) in stacks {
+        let tilt = *tilt;
         let frame = frame(tilt);
-        let bounds = projected_bounds(&mesh, &frame);
+        let bounds = projected_bounds(mesh, &frame);
         let domain = rectangle(bounds);
-        let heights = match (tilt == 0.0, subset) {
-            (true, true) => vec![FLOOR_Z, FLOOR_Z + ALLOWANCE, 30.0],
-            (true, false) => {
-                let mut heights: Vec<_> = (0..=17).map(|i| f64::from(i * 2)).collect();
-                heights.extend([bounds.max.z, FLOOR_Z, FLOOR_Z + ALLOWANCE]);
-                heights
-            }
-            (false, true) => vec![bounds.min.z + 0.75 * bounds.extent().z],
-            (false, false) => [0.25, 0.5, 0.75]
-                .into_iter()
-                .map(|fraction| bounds.min.z + fraction * bounds.extent().z)
-                .collect(),
-        };
         let charts: Vec<_> = heights
             .iter()
             .map(|&height| PlanarLevel::new(&contact, frame, height).unwrap())
             .collect();
         let outcomes = build_level_stack(&charts, domain, &options, &budget);
         assert_eq!(charts.len(), outcomes.len());
-        for ((chart, &height), outcome) in charts.iter().zip(&heights).zip(outcomes) {
+        for ((chart, &height), outcome) in charts.iter().zip(heights).zip(outcomes) {
             let result = match outcome {
                 Ok(result) => result,
                 Err(error) => {
@@ -538,11 +634,19 @@ fn check_mold_levels(subset: bool, samples: CheckSamples) {
                 continue;
             }
             check_topology(&result, domain, tol);
-            checks.verify(chart, &result, domain, &oracle, &budget, samples);
-            if tilt == 0.0 && (height == FLOOR_Z || height == FLOOR_Z + ALLOWANCE) {
+            checks.verify(
+                chart,
+                &result,
+                domain,
+                &oracle,
+                &budget,
+                samples,
+                floor.truncate(),
+            );
+            if tilt == 0.0 && (height == floor.z || height == floor.z + ALLOWANCE) {
                 assert_eq!(
-                    chart.blocked(Point2::new(30.0, -22.0)).unwrap(),
-                    height == FLOOR_Z,
+                    chart.blocked(floor.truncate()).unwrap(),
+                    height == floor.z,
                     "center of the flat pocket floor, tip height {height} mm",
                 );
             }
