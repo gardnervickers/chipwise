@@ -36,6 +36,10 @@ tilted-plate.step - drilled-plate.step's plate with a second 5 mm through hole
                   axes, whose box and blank are tilted to it.
 deep-pocket.step - 50 x 40 x 12 plate with a closed 34 x 24 x 10 pocket, 4 mm
                   corners: its floor lies below the top of the vise jaws.
+boss-pocket.step - 50 x 40 x 12 plate with a closed 34 x 24 x 4 pocket, 4 mm
+                  corners, and a 6 mm round boss standing to the top of the
+                  plate in it, 5 mm and 2 mm off the middle: an island that
+                  breaks a floor finish's rows and takes a loop of its own.
 
 Add a coupon at the end of COUPONS when a test needs a feature these and the
 cube in ../step-units lack, and commit the STEP file it writes. The STEP
@@ -196,12 +200,17 @@ def bodies():
     return compound
 
 
+def boss_pocket():
+    plate = cut(box(0, 0, 0, 50, 40, 12), rounded(0, 0, 8, 34, 24, 4, 5))
+    return unified(fuse(plate, cylinder(5, 2, 0, 3, 12)))
+
+
 COUPONS = {"pocket": pocket, "holes": holes, "dome": dome, "flip": flip, "profile": profile,
            "tall-block": tall_block, "drilled-plate": drilled_plate, "bores": bores,
            "blind-hole": blind_hole, "underside-pocket": underside_pocket,
            "slots": slots, "bodies": bodies, "blind-hole-moved": blind_hole_moved,
            "angled-hole": angled_hole, "tilted-plate": tilted_plate,
-           "deep-pocket": deep_pocket}
+           "deep-pocket": deep_pocket, "boss-pocket": boss_pocket}
 
 
 def write(shape, path, name):

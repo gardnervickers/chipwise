@@ -199,6 +199,16 @@ export function rotaryWords(axis) {
   return `${from} · ${along}`;
 }
 
+// Which way A+ turns, seen from the tailstock: a setting of the machine,
+// said plainly while nobody has checked it on the machine.
+export function signHtml(sign) {
+  if (!sign) return '';
+  return `<div class="sp-sec"><span class="label">A+ turns</span>
+    ${seg([['1', 'Counter-clockwise'], ['-1', 'Clockwise']], String(sign.value ?? 1), 'asign', ' style="width:100%"')}
+    <p class="sp-hint${sign.verified ? '' : ' warn'}">${sign.verified ? `Seen from the tailstock. ${sign.source === 'job' ? 'Set for this job.' : 'Checked on this machine.'}`
+      : `Seen from the tailstock. ${sign.source === 'job' ? 'Set for this job' : 'From the machine profile'}, not yet checked: jog A+ to confirm.`}</p></div>`;
+}
+
 // The 3-axis / 4th-axis switch and, on the A axis, where the axis and the
 // zero along it come from. Y0 and Z0 sit on the axis.
 function rotaryHtml(ctx) {
@@ -213,8 +223,10 @@ function rotaryHtml(ctx) {
   <div class="sp-sec"><div class="sp-head"><span class="label">A axis</span>
       <span class="sp-tools"><button class="btn quiet small" data-sp="areset">Reset</button></span></div>
     <div class="sp-axis"><span class="an a-a">A</span>
-      <button class="sp-src${picking ? ' on' : ''}" data-sp="arm" data-v="a" aria-pressed="${picking}">${h(picking ? 'Pick a round face or an edge…' : rotaryWords(rotary.axis))}</button></div>
+      <button class="sp-src${picking ? ' on' : ''}" data-sp="arm" data-v="a" aria-pressed="${picking}">${h(picking ? 'Pick a round face or an edge…' : rotaryWords(rotary.axis))}</button>
+      <button class="ico${setup.rotaryReversed ? ' on' : ''}" data-sp="arev" title="Turn the part end for end" aria-label="Turn the part end for end" aria-pressed="${Boolean(setup.rotaryReversed)}">⇄</button></div>
     <p class="sp-hint">Y0 and Z0 sit on the A axis.</p></div>
+  ${signHtml(rotary.sign)}
   <div class="sp-sec"><span class="label">X0 at</span>
     ${seg([['min', 'Left end'], ['center', 'Middle'], ['max', 'Right end']], x0, 'ax0')}</div>`;
 }

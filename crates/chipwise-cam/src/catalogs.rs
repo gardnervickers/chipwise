@@ -70,18 +70,48 @@ pub(crate) fn machine_model(id: &str) -> Result<MachineModel, String> {
 /// machine plan and post exactly as before. Once an operation asks for an
 /// orientation the job uses the full kinematic model, and the post does the
 /// pivot arithmetic the controller does not.
+/// The job's machine profile with its overrides of the profile's
+/// kinematics: the rotary's sign of rotation.
+fn job_profile(job: &crate::Job) -> Result<Option<Machine>, String> {
+    let Some(sign) = job.machine_overrides.rotary_sign else {
+        return Ok(None);
+    };
+    if sign != 1. && sign != -1. {
+        return Err("The rotary's sign must be 1 or -1".into());
+    }
+    let mut record = machine_profile(&job.machine)?.clone();
+    for rotary in record.rotary.iter_mut().chain(record.rotaries.iter_mut()) {
+        rotary.sign = sign;
+    }
+    Ok(Some(record))
+}
+
+/// The job's machine with the rotary's full kinematics, as
+/// [`rotary_machine_model`] gives them, and the job's overrides.
+pub(crate) fn job_rotary_model(job: &crate::Job) -> Result<MachineModel, String> {
+    match job_profile(job)? {
+        Some(record) => rotary_model_of(&record),
+        None => rotary_machine_model(&job.machine),
+    }
+}
+
 pub(crate) fn job_machine_model(job: &crate::Job) -> Result<MachineModel, String> {
-    let definition = machine_profile(&job.machine)?;
+    let overridden = job_profile(job)?;
+    let definition = match &overridden {
+        Some(record) => record,
+        None => machine_profile(&job.machine)?,
+    };
     // Bar stock on a rotary is planned by turning the bar.
     let turns = matches!(job.stock, crate::Stock::Round { .. })
         || job.operations.iter().any(|operation| {
             operation.orientation.is_some()
                 || crate::engine::spec::turns_during_cut(&operation.kind)
         });
-    if definition.tcp.is_none() && !definition.rotary_axes().is_empty() && turns {
-        rotary_machine_model(&job.machine)
-    } else {
-        machine_model(&job.machine)
+    match (&overridden, definition.tcp.is_none() && !definition.rotary_axes().is_empty() && turns) {
+        (None, true) => rotary_machine_model(&job.machine),
+        (None, false) => machine_model(&job.machine),
+        (Some(record), true) => rotary_model_of(record),
+        (Some(record), false) => crate::engine::environment::machine_model(record),
     }
 }
 
@@ -92,6 +122,13 @@ pub(crate) fn rotary_machine_model(id: &str) -> Result<MachineModel, String> {
     let definition = machine_profile(id)?;
     if definition.tcp.is_some() || definition.rotary_axes().is_empty() {
         return machine_model(id);
+    }
+    rotary_model_of(definition)
+}
+
+fn rotary_model_of(definition: &Machine) -> Result<MachineModel, String> {
+    if definition.tcp.is_some() || definition.rotary_axes().is_empty() {
+        return crate::engine::environment::machine_model(definition);
     }
     let mut record = definition.clone();
     // Timing needs a rate for every moving joint. A feeds profile states

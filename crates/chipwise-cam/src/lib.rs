@@ -527,6 +527,23 @@ impl Planner {
     }
 
     /// Setups, operations and tools of the plan for this job, without its toolpaths.
+    /// The setups a part calls for: the top, and each other face whose
+    /// features only that face's tool reaches, named by the face, with the
+    /// job's origin. A job given these setups and asked for its suggestions
+    /// plans what the part's features call for.
+    pub fn suggest_setups(
+        &mut self,
+        part: &Part,
+        job: &Job,
+        registry: &engine::NextRegistry,
+    ) -> Result<Vec<Setup>, String> {
+        let mut every_face = job.clone();
+        every_face.setups.clear();
+        every_face.operations.clear();
+        every_face.plan_every_face = true;
+        Ok(self.outline(part, every_face, registry)?.job.setups)
+    }
+
     pub fn outline(
         &mut self,
         part: &Part,
@@ -909,7 +926,18 @@ fn plan_with_assemblies(
         .shortest_stickout
         .unwrap_or(job.material == "titanium");
     let (workholding, workholding_source) = job.workholding_setting(None);
+    // Which way the rotary turns for a positive angle. A profile's sign is
+    // not measured on the machine, so it stays unverified until the job
+    // states it.
+    let rotary_sign = catalogs::machine_profile(&job.machine)?
+        .rotary_axes()
+        .first()
+        .map(|rotary| match job.machine_overrides.rotary_sign {
+            Some(sign) => json!({"value":sign,"source":"job","verified":true}),
+            None => json!({"value":rotary.sign,"source":"machine","verified":false}),
+        });
     geometry["job_settings"] = json!({
+        "rotarySign":rotary_sign,
         "material":{"value":job.material,"source":"job"},
         "coolant":coolant,
         "machine":{"value":{
@@ -2237,7 +2265,7 @@ fn normalize_geometry(
             .iter()
             .chain(authored.values())
             .any(|operation| operation.orientation.is_some()))
-    .then(|| catalogs::rotary_machine_model(&job.machine))
+    .then(|| catalogs::job_rotary_model(job))
     .and_then(Result::ok)
     .filter(|model| !model.rotaries().is_empty());
     let mut normalized_setups = Vec::new();
@@ -3620,5 +3648,54 @@ mod avoidance_tests {
         );
         assert!((errors[2]["fraction"].as_f64().unwrap() - 1.0).abs() < 1e-9);
         assert_eq!(outcome.collision_errors().count(), 3);
+    }
+}
+
+#[cfg(test)]
+mod suggest_setups_tests {
+    use super::*;
+
+    /// The flip coupon has a pocket on each side, so it calls for a top
+    /// and a bottom setup; a job given them suggests the same operations as
+    /// planning every face did (#190).
+    #[test]
+    fn a_part_calls_for_the_setups_its_features_need() {
+        let flip = analyse_step(include_bytes!("../../../cam/fixtures/coupons/flip.step")).unwrap();
+        let registry = engine::NextRegistry::default();
+        let mut planner = Planner::default();
+        let setups = planner
+            .suggest_setups(&flip, &Job::default(), &registry)
+            .unwrap();
+        let ids: Vec<_> = setups.iter().map(|setup| setup.id.as_str()).collect();
+        assert_eq!(ids, ["top", "bottom"]);
+        assert_eq!(setups[1].axes.face(), Some("bottom"));
+        let every_face = planner.outline(&flip, Job::default(), &registry).unwrap();
+        let given = planner
+            .outline(
+                &flip,
+                Job {
+                    setups,
+                    ..Job::default()
+                },
+                &registry,
+            )
+            .unwrap();
+        let ops = |planned: &Planned| {
+            planned
+                .job
+                .operations
+                .iter()
+                .map(|op| op.id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ops(&given), ops(&every_face));
+        let hole = analyse_step(include_bytes!(
+            "../../../cam/fixtures/coupons/blind-hole.step"
+        ))
+        .unwrap();
+        let setups = planner
+            .suggest_setups(&hole, &Job::default(), &registry)
+            .unwrap();
+        assert_eq!(setups.len(), 1);
     }
 }

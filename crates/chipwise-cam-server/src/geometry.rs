@@ -158,16 +158,24 @@ pub(crate) fn mesh(
         }
         "fixtures" => {
             for fixture in values(&setup["fixtures"]) {
-                let bounds = read(fixture, "resolved fixture bounds")?;
-                glb.box_mesh(
-                    bounds,
-                    json!({
-                        "fixtureId": fixture["id"],
-                        "name": fixture["label"],
-                        "kind": fixture["kind"],
-                        "appliesTo": fixture["appliesTo"],
-                    }),
-                )?;
+                let extras = json!({
+                    "fixtureId": fixture["id"],
+                    "name": fixture["label"],
+                    "kind": fixture["kind"],
+                    "appliesTo": fixture["appliesTo"],
+                });
+                // A chuck or tailstock is drawn round; its box is for checks.
+                let cylinder = &fixture["cylinder"];
+                if cylinder.is_object() {
+                    glb.cylinder_mesh(
+                        read(&cylinder["start"], "fixture cylinder start")?,
+                        read(&cylinder["end"], "fixture cylinder end")?,
+                        read(&cylinder["radius"], "fixture cylinder radius")?,
+                        extras,
+                    )?;
+                } else {
+                    glb.box_mesh(read(fixture, "resolved fixture bounds")?, extras)?;
+                }
             }
         }
         _ => return Err("mesh what must be part, stock or fixtures".into()),
@@ -414,6 +422,39 @@ pub(crate) fn chamfer_edge_notes(geometry: &Value, op: &Operation, outcome: &Val
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A chuck is drawn as a closed round cylinder keyed by its fixture ID.
+    #[test]
+    fn a_fixture_cylinder_is_drawn_round() {
+        let mut glb = Glb::default();
+        glb.cylinder_mesh(
+            [0.0, 0.0, 0.0],
+            [50.0, 0.0, 0.0],
+            10.0,
+            json!({"fixtureId":"chuck"}),
+        )
+        .unwrap();
+        let bytes = glb.finish().unwrap();
+        let length = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+        let document: Value = serde_json::from_slice(&bytes[20..20 + length]).unwrap();
+        assert!(
+            document.to_string().contains("\"fixtureId\":\"chuck\""),
+            "{document}"
+        );
+        let positions = &document["accessors"][0];
+        let close = |value: &Value, want: [f64; 3]| {
+            (0..3).all(|i| (value[i].as_f64().unwrap() - want[i]).abs() < 1e-4)
+        };
+        assert!(close(&positions["min"], [0.0, -10.0, -10.0]), "{positions}");
+        assert!(close(&positions["max"], [50.0, 10.0, 10.0]), "{positions}");
+        assert!(glb_cylinder_refuses_zero_length());
+    }
+
+    fn glb_cylinder_refuses_zero_length() -> bool {
+        Glb::default()
+            .cylinder_mesh([1.0; 3], [1.0; 3], 5.0, Value::Null)
+            .is_err()
+    }
 
     #[test]
     fn spline_preview_displays_the_curve_with_feed_and_kind() {
@@ -1028,6 +1069,73 @@ impl Glb {
             }),
             extras,
         );
+    }
+
+    /// A closed cylinder from `start` to `end`, its side in 48 facets.
+    fn cylinder_mesh(
+        &mut self,
+        start: Vec3,
+        end: Vec3,
+        radius: f64,
+        extras: Value,
+    ) -> Result<(), String> {
+        const SIDES: usize = 48;
+        let axis: Vec3 = std::array::from_fn(|i| end[i] - start[i]);
+        let length = axis.iter().map(|v| v * v).sum::<f64>().sqrt();
+        if !(length > 0. && radius > 0.) {
+            return Err("fixture cylinder needs a length and a radius".into());
+        }
+        let w: Vec3 = axis.map(|v| v / length);
+        let helper = if w[0].abs() < 0.9 {
+            [1., 0., 0.]
+        } else {
+            [0., 1., 0.]
+        };
+        let cross = |a: Vec3, b: Vec3| -> Vec3 {
+            [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ]
+        };
+        let u = {
+            let c = cross(w, helper);
+            let n = c.iter().map(|v| v * v).sum::<f64>().sqrt();
+            c.map(|v| v / n)
+        };
+        let v = cross(w, u);
+        let rim = |centre: Vec3, k: usize| -> Vec3 {
+            let (s, c) = chipwise_trig::sin_cos(std::f64::consts::TAU * k as f64 / SIDES as f64);
+            std::array::from_fn(|i| centre[i] + radius * (c * u[i] + s * v[i]))
+        };
+        let mut points = Vec::with_capacity(4 * SIDES + 2);
+        let mut indices = Vec::with_capacity(12 * SIDES);
+        // The side, its rims shared so its normals turn smoothly.
+        for k in 0..SIDES {
+            points.push(rim(start, k));
+            points.push(rim(end, k));
+        }
+        for k in 0..SIDES {
+            let (a, b) = (2 * k as u32, 2 * ((k + 1) % SIDES) as u32);
+            indices.extend([a, b, a + 1, b, b + 1, a + 1]);
+        }
+        // The two flat ends, each a fan about its centre.
+        for (centre, outward) in [(start, false), (end, true)] {
+            let first = points.len() as u32;
+            points.push(centre);
+            for k in 0..SIDES {
+                points.push(rim(centre, k));
+            }
+            for k in 0..SIDES as u32 {
+                let (a, b) = (first + 1 + k, first + 1 + (k + 1) % SIDES as u32);
+                indices.extend(if outward {
+                    [first, a, b]
+                } else {
+                    [first, b, a]
+                });
+            }
+        }
+        self.triangles(&points, &indices, None, extras)
     }
 
     fn box_mesh(&mut self, bounds: Bounds, extras: Value) -> Result<(), String> {
