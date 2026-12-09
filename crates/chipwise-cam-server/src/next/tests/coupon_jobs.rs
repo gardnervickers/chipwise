@@ -515,7 +515,7 @@ async fn coupon_rotary_finish_band_ends_follow_the_stock_and_the_part() {
         "POST",
         &format!("{job}/ops"),
         json!({"kind":targets::ROTARY_FINISH,"setup":setup,"targets":{"faces":[bar]},
-            "toolId":"em2","rev":snapshot["rev"],
+            "toolId":"bm3","rev":snapshot["rev"],
             "params":{"bandStartFrom":"stock","bandEndFrom":"model","bandEnd":-20.0,
                 "feed":600.0,"plunge":200.0,"rpm":3000.0,"stepover":1.5}}),
         StatusCode::OK,
