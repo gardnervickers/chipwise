@@ -695,6 +695,11 @@ function seek(t, keep = false, follow = true) {
     viewport.setPlayhead(at.setup, at.local, at.span.op);
     if (!keep) S.anchor = {op:at.span.op, t:S.t, f:Math.max(0, Math.min(1, (S.t-at.span.t0)/Math.max(1e-9, at.span.t1-at.span.t0)))};
   }
+  // The open toolpath stays in sight while it is made again, though the
+  // playhead waits before it: its last path until the new one is made.
+  const open = S.doc?.ops.has(S.selected) ? tl.span(S.selected) : null;
+  if (open?.pending && open.setup === viewport.active) viewport.showPath(open.setup, S.selected);
+  syncBusy();
   const op = S.doc?.ops.get(S.current);
   const waiting = at?.span.pending ? at.span : tl.fence != null && S.t >= tl.limit - 1e-3 ? tl.spans.find((s) => s.pending) : null;
   const next = waiting && S.doc?.ops.get(waiting.op);
@@ -1206,6 +1211,21 @@ function syncPickChip() {
   chip.innerHTML = `<b>${h(what)}</b><small>${count ? `${count} picked` : 'Nothing picked'}</small><button type="button">Done</button>`;
 }
 
+// Whether the open toolpath shows an earlier plan's result: it is being made
+// again, or is made and waits for its simulation.
+function updating(id) {
+  if (!S.doc?.ops.has(id)) return false;
+  return Boolean(S.gen && !S.gen.paths.has(id)) || Boolean(S.timeline.span(id)?.pending);
+}
+
+// A thin bar under the open toolpath's name while its result is updating;
+// its last path and time stay until the new ones arrive.
+function syncBusy() {
+  const busy = !S.panel && !S.adding && updating(S.selected);
+  const bar = $('#rbusy');
+  if (bar.hidden === busy) bar.hidden = !busy;
+}
+
 function renderInspector() {
   // Choosing or editing a toolpath works on the bare part.
   viewport.setEditing(Boolean(S.doc?.ops.get(S.selected) || S.adding));
@@ -1215,6 +1235,7 @@ function renderInspector() {
   $('#right').classList.toggle('panel', !!S.panel);
   if (!S.adding) hideKindCard();
   renderPane();
+  syncBusy();
   syncPlanes();
   syncSnaps();
   syncPickChip();
