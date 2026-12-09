@@ -86,6 +86,8 @@ const BOUNDARY_CLEANUP_VISIBLE: VisibleWhen = VisibleWhen::All(&[
         values: &["oneWay", "one-way"],
     },
 ]);
+// Centerline slot settings apply only to an open centerline pick.
+const OPEN_CHAIN_VISIBLE: VisibleWhen = VisibleWhen::Truthy { key: "openChain" };
 // Tabs spaced by distance show their spacing; counted ones their count.
 const TAB_SPACING_VISIBLE: VisibleWhen = VisibleWhen::Equals {
     key: TAB_PLACEMENT.client,
@@ -130,9 +132,9 @@ settings! {
     CHIP_CLEARANCE = ("chipClearance", "chip_clearance", "Clear chips in deep closed cavities", None, ValueKind::Bool("Choose whether to retract for chip clearance."), Some(Bool(true)), Hidden, family = SettingFamily::Links, visible_when = Some(CHIP_CLEARANCE_VISIBLE));
     CUT_OVER_HOLES = ("cutOverHoles", "cut_over_holes_mm", "Cut over holes up to", Mm, NonNegative, Some(Number(50.0)), Hidden, family = SettingFamily::Links);
     FLOOR_ENTRY = ("floorEntry", "floor_entry", "Entry", None, Choice(&["auto", "ramp", "helix", "vertical_arc"]), Some(Text("auto")), Hidden, choices = FLOOR_ENTRIES, family = SettingFamily::Leads);
-    SLOT_WIDTH = ("slotWidth", "slot_width_mm", "Centerline slot width", Mm, Positive, None, Standard, family = SettingFamily::Geometry);
-    SLOT_START_END = ("slotStartEnd", "slot_start_end", "Centerline start end shape", None, Choice(&["round", "square", "open"]), None, Standard, choices = options!("round" => "Round (cap center)", "square" => "Square wall", "open" => "Open to stock"), family = SettingFamily::Geometry);
-    SLOT_FINISH_END = ("slotFinishEnd", "slot_finish_end", "Centerline finish end shape", None, Choice(&["round", "square", "open"]), None, Standard, choices = options!("round" => "Round (cap center)", "square" => "Square wall", "open" => "Open to stock"), family = SettingFamily::Geometry);
+    SLOT_WIDTH = ("slotWidth", "slot_width_mm", "Centerline slot width", Mm, Positive, None, Standard, family = SettingFamily::Geometry, visible_when = Some(OPEN_CHAIN_VISIBLE));
+    SLOT_START_END = ("slotStartEnd", "slot_start_end", "Centerline start end shape", None, Choice(&["round", "square", "open"]), None, Standard, choices = options!("round" => "Round (cap center)", "square" => "Square wall", "open" => "Open to stock"), family = SettingFamily::Geometry, visible_when = Some(OPEN_CHAIN_VISIBLE));
+    SLOT_FINISH_END = ("slotFinishEnd", "slot_finish_end", "Centerline finish end shape", None, Choice(&["round", "square", "open"]), None, Standard, choices = options!("round" => "Round (cap center)", "square" => "Square wall", "open" => "Open to stock"), family = SettingFamily::Geometry, visible_when = Some(OPEN_CHAIN_VISIBLE));
     SIDE = ("side", "side", "Cutter side", None, Choice(&["outside", "inside", "on"]), None, Essential, choices = options!("outside" => "Outside / right of open guide", "inside" => "Inside / left of open guide", "on" => "On the guide"), family = SettingFamily::Geometry);
     TRACE_DEPTH_FROM = ("depthFrom", "depth_from", "Depth from", None, Choice(&["edge", "stock_top"]), Some(Text("edge")), Essential, choices = options!("edge" => "Picked edge", "stock_top" => "Stock top"), family = SettingFamily::Heights);
     TRACE_DEPTH = ("traceDepth", "trace_depth_mm", "Depth", Mm, NonNegative, None, Essential, family = SettingFamily::Heights);

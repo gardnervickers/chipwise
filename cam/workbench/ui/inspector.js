@@ -246,7 +246,7 @@ export class Inspector {
         return control.render(f, s, {...o, draft:d?.parts, error:d?.error, ctx:{bounds, live:ctx.live, liveSlot:ctx.liveSlot, readouts:op.readouts, kind}});
       };
     }
-    const fctx = {scope:op.id, manifest, widgets, context:{kind:op.kind}, valuePick:ctx.valuePick?.op === op.id ? ctx.valuePick.key : null};
+    const fctx = {scope:op.id, manifest, widgets, context:{kind:op.kind, openChain:chainsFor(op).some((c) => !c.closed)}, valuePick:ctx.valuePick?.op === op.id ? ctx.valuePick.key : null};
     let out = '';
     // What went wrong sits under the settings, where it can grow without
     // moving the tabs and fields under the cursor.
@@ -368,7 +368,11 @@ export class Inspector {
         <div class="acts"><button class="btn quiet" data-action="shop-tool" title="Change its size, stickout and holder">Edit this tool in the Shop</button></div></div>`;
       if (lead.length && tilts) body += directionRow(op, job.rotaryAxes, ctx.orientPick === op.id, ctx.axisAngles);
       const feeds = [...core, ...more].filter(inFeedTable);
-      if (feeds.length) body += `<div class="sec">${feedTable(feeds, values, {scope:op.id})}</div>`;
+      // The chip it actually cuts, after chip thinning: the feed per tooth it
+      // programs reads heavier than it is on a light radial pass.
+      const chip = op.readouts?.chipLoad;
+      const chipLine = Number.isFinite(chip) ? `<p class="ro chipline">Chip ${h(num(chip, 3))} ${h(op.readouts.chipLoadUnit ?? 'mm/tooth')}</p>` : '';
+      if (feeds.length) body += `<div class="sec">${feedTable(feeds, values, {scope:op.id})}${chipLine}</div>`;
       const rest = [...core.filter((f) => !lead.includes(f)), ...more].filter((f) => !feeds.includes(f));
       if (shownFields(rest, values, fctx).length) body += `<div class="sec"><div class="fields">${renderFields(rest, values, fctx)}</div></div>`;
       panel = `<section class="ostep open" data-ostep="${h(step.id)}"><div class="obody">${body}</div></section>`;
