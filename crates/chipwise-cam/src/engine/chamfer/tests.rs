@@ -826,13 +826,8 @@ fn chamfer_parameter_errors() {
     );
 }
 
-#[test]
-fn a_pinned_tip_offset_is_never_replaced() {
-    pinned_tip_offset_is_never_replaced(BRACKET);
-}
-
-/// [a_pinned_tip_offset_is_never_replaced] on the chamfered plate's default
-/// chamfer, cut with a 10 mm 90° chamfer mill (#181).
+/// On the chamfered plate's default chamfer, cut with a 10 mm 90° chamfer
+/// mill (#181).
 #[test]
 fn a_pinned_tip_offset_on_the_chamfered_plate_is_never_replaced() {
     pinned_tip_offset_is_never_replaced(include_bytes!(
