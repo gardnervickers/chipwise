@@ -81,7 +81,8 @@ pub(crate) fn simulation_evidence(
                     })
                 }).chain(outcome.wall_leftovers().map(|leftover| {
                     json!({
-                        "kind":"left", "severity":"note", "source":"wallFinish",
+                        "kind":"left", "severity":leftover["severity"].as_str().unwrap_or("note"),
+                        "source":"wallFinish",
                         "message":leftover["text"], "wallLeftover":leftover["name"],
                         "xyz":leftover["xyz"], "depth":leftover["remainingMm"], "radiusMm":leftover["radiusMm"],
                         "op":outcome["id"], "contact_body":"stock", "what":"",

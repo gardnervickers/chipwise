@@ -131,10 +131,17 @@ pub(crate) fn present(job: &Job, raw: Vec<Value>) -> Vec<Value> {
         }
     }
     // A summary that only repeats other rows goes when those rows are there.
-    let kinds: BTreeSet<String> = out
+    let mut kinds: BTreeSet<String> = out
         .iter()
         .filter_map(|issue| issue["kind"].as_str().map(str::to_owned))
         .collect();
+    // Stock left that is a warning of its own needs no count beside it.
+    if out
+        .iter()
+        .any(|issue| issue["kind"] == "left" && issue["severity"] == "warn")
+    {
+        kinds.insert("left:warn".into());
+    }
     out.retain(|issue| {
         !issue["duplicate"]
             .as_str()
@@ -731,9 +738,10 @@ fn explain(
     {
         return (capitalise(title), sentence(detail));
     }
-    if let Some(count) = text.strip_suffix(" places with material left") {
+    if text.ends_with(" places with material left") || text == "1 place with material left" {
+        issue["duplicate"] = json!("left:warn");
         return (
-            format!("{count} places with material left"),
+            text.to_owned(),
             "The simulation shows them on the part.".into(),
         );
     }
@@ -1448,6 +1456,27 @@ mod tests {
         );
         assert_eq!(coolant["items"][1]["text"], "Rough stock");
         assert_eq!(coolant["items"][1]["target"]["op"], "op-2");
+    }
+
+    /// A through hole a limited drill leaves short is its own warning; the
+    /// count of places with material left does not stand beside it.
+    #[test]
+    fn a_stock_left_warning_needs_no_count_beside_it() {
+        let snapshot = json!({"setups":[{"id":"top","name":"Top","ops":[{"id":"op-2","n":2,"name":"Drill"}]}]});
+        let raw = vec![
+            json!({"id":"unfinished:0","severity":"warn","source":"coverage","text":"1 place with material left"}),
+            json!({"id":"problem:3","severity":"warn","source":"verification","kind":"left",
+                "text":"Drilled hole 1 (Ø5 mm) is not drilled through; it stops 0.6 mm above the exit. Raise the part on parallels or relieve the fixture under it to drill through.",
+                "target":{"problem":3,"op":"op-2","setup":"top"},"at":{"setup":"top","xyz":[0.0,0.0,-11.4]}}),
+        ];
+        let issues = present(&Job::new(&snapshot), raw);
+        assert_eq!(issues.len(), 1, "{issues:#?}");
+        assert_eq!(issues[0]["severity"], "warn");
+        assert_eq!(
+            issues[0]["title"],
+            "Drilled hole 1 (Ø5 mm) is not drilled through; it stops 0.6 mm above the exit"
+        );
+        assert_eq!(issues[0]["at"]["xyz"], json!([0.0, 0.0, -11.4]));
     }
 
     /// The spindle's top speed is one cause for every tool it slows.

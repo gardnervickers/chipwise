@@ -264,9 +264,24 @@ async fn coupon_through_drills_need_the_gap_under_the_stock() {
         .as_array()
         .unwrap()
         .iter()
-        .filter(|issue| issue["text"].as_str().unwrap().contains("is not through"))
+        .filter(|issue| {
+            issue["text"]
+                .as_str()
+                .unwrap()
+                .contains("is not drilled through")
+        })
         .collect();
     assert_eq!(listed.len(), 1, "{issues}");
+    // One clear warning, not a note under a count of places (ux40 r2 S10).
+    assert_eq!(listed[0]["severity"], "warn", "{issues}");
+    assert!(
+        !issues["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|issue| issue["title"].as_str().unwrap().contains("material left")),
+        "{issues}"
+    );
     assert_eq!(listed[0]["target"]["op"], through[0], "{issues}");
     assert_eq!(listed[0]["accepted"], false, "{issues}");
 }
