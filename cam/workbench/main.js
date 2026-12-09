@@ -16,7 +16,7 @@ import { Viewport } from './view/viewport.js';
 import { Tree } from './ui/tree.js';
 import { Inspector, featureLabel } from './ui/inspector.js';
 import { adderHtml, adderModel, fitSentence, kindCardHtml, suggestionSkipped, openWork, opIsExperimental, pickerName } from './ui/adder.js';
-import { itemsAfter, itemsHtml, toModel, toWork } from './ui/items.js';
+import { forSetup, itemsAfter, itemsHtml, toModel, toWork } from './ui/items.js';
 import { heightLevels, heightSurface, indexTurn, levelAt, levelText, radial } from './ui/planes.js';
 import { setupSettingsBody } from './contracts/setup.js';
 import { elapsed, planText, publishedPlan, rowText } from './contracts/progress.js';
@@ -1046,10 +1046,14 @@ function addToSetup(setup, kind, features = []) {
   });
 }
 
+// The workholding type field the manifest describes.
+const fixtureKindField = () => S.manifest.entity('fixture').fields.find((f) => f.write?.path === 'fixture');
+
 // A setup's keep-out items: each change rewrites the job's fixture items.
 function changeItems(el, change) {
   const target = inspector.target;
-  const setup = target?.type === 'setup' ? target.entity.record : target?.type === 'step' ? S.job.setups.find((x) => x.id === target.setup) : null;
+  const setup = target?.type === 'setup' ? target.entity.record : target?.type === 'step' ? S.job.setups.find((x) => x.id === target.setup)
+    : target?.type === 'panel' && S.panel?.kind === 'setup' ? setupOf() : null;
   if (!setup) return;
   // Quick edits build on the ones still on their way, not on the last
   // snapshot, so a second edit never puts the first one back (#50).
@@ -1065,12 +1069,12 @@ function changeItems(el, change) {
 $('#rbody').addEventListener('change', (e) => {
   const part = e.target.dataset.itemPart;
   if (part) changeItems(e.target, {id:e.target.closest('[data-item]').dataset.item, part, value:e.target.value});
-  if ('itemPlace' in e.target.dataset && e.target.value)
-    changeItems(e.target, {op:'place', id:e.target.closest('[data-item]').dataset.item, at:e.target.value});
 });
 $('#rbody').addEventListener('click', (e) => {
   const b = e.target.closest('[data-item-op]');
   if (b) changeItems(null, {op:b.dataset.itemOp, preset:b.dataset.itemPreset, id:b.closest('[data-item]')?.dataset.item});
+  const at = e.target.closest('[data-item-at]');
+  if (at) changeItems(at, {op:'place', id:at.closest('[data-item]').dataset.item, at:at.dataset.itemAt});
 });
 
 // The pencil by a toolpath's name reopens the picker to change its kind.
@@ -1738,11 +1742,12 @@ function renderPanel() {
   const index = S.job.setups.indexOf(setup);
   let fields = [], extra = '';
   if (panel.tab === 'hold' && !rotaryOf(setup).on) {
-    const card = stepCard({manifest:S.manifest, doc:S.doc, job:S.job, setupId:setup.id, step:'fixture', items:S.items, nav:false, pending:S.typed});
+    const card = stepCard({manifest:S.manifest, doc:S.doc, job:S.job, setupId:setup.id, step:'fixture', items:S.items, nav:false, pending:S.typed, omit:['fixture']});
     fields = card.fields;
     extra = card.html;
   }
-  const html = panelHtml({tab:panel.tab, job:{...S.job, settings:{...S.job.settings, stock:stockNow()}}, setup:setupNow(setup), index, bodies:S.bodies, fixtureBody:S.bodies?.selection?.fixture ?? null, fields:extra,
+  const holdKinds = fixtureKindField()?.choices ?? [];
+  const html = panelHtml({holdKinds, tab:panel.tab, job:{...S.job, settings:{...S.job.settings, stock:stockNow()}}, setup:setupNow(setup), index, bodies:S.bodies, fixtureBody:S.bodies?.selection?.fixture ?? null, fields:extra,
     orient:S.orient.get(setup.id) ?? 'zx', armed:S.armed, pendingX:S.pendingX, zeroPick:zeroPicking(), snapBox:S.snapBox ?? 'stock', rotary:rotaryOf(setup)});
   syncAxis();
   inspector.showPanel(`Setup ${index + 1}`, html, fields);
@@ -2056,7 +2061,7 @@ function panelAction(act, v, b) {
     // Back in the first workholding the manifest offers, zeroed on the
     // stock's top front-left corner.
     if (v === '3') {
-      const fixture = S.manifest.entity('fixture').fields.find((f) => f.write?.path === 'fixture')?.choices?.[0]?.value ?? null;
+      const fixture = fixtureKindField()?.choices?.[0]?.value ?? null;
       editSetup('3-axis setup', {threeAxis:true, chuck:null, fixture, origin:{x:'min', y:'min', z:'stockTop', ref:'stock'}});
       return;
     }
@@ -2067,6 +2072,16 @@ function panelAction(act, v, b) {
   if (act === 'arev') { editSetup('Turn the part end for end', {rotaryReversed:!setup.rotaryReversed}); return; }
   if (act === 'asign') {
     enqueue(`A+ turns ${v === '1' ? 'counter-clockwise' : 'clockwise'}`, (id) => api.settings(id, {machine:{...S.job.settings.machine, rotarySign:+v}}));
+    return;
+  }
+  if (act === 'hkind') {
+    // Clamps or a plate come with blocks to size and place, unless the
+    // setup has some already.
+    const label = fixtureKindField()?.choices?.find((c) => c.value === v)?.label ?? v;
+    editSetup(`Workholding: ${label}`, {fixture:v});
+    const preset = {clamps:'toe-clamps', plate:'fixture-plate'}[v];
+    const own = (S.items ?? S.job.fixtures?.items ?? []).filter((item) => forSetup(item, setup.id));
+    if (preset && !own.length) changeItems(null, {op:'add', preset});
     return;
   }
   if (act === 'hold') { editSetup(v === 'tail' ? 'Chuck and tailstock' : 'Chuck only', {chuck:{...setup.chuck, tailstock:v === 'tail'}}); return; }

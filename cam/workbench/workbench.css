@@ -774,3 +774,18 @@ summary i.dot{display:inline-block;width:6px;height:6px;border-radius:50%;backgr
 .picktype label{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--ink-2)}
 .picktype select{width:auto;min-width:150px;padding:5px 8px}
 .samestart{font-size:12.5px;color:var(--ink-2);display:flex;gap:8px;align-items:center}
+
+/* keep-out blocks: clamps, plates and blocks a setup's toolpaths keep clear of */
+.items{display:flex;flex-direction:column;gap:8px}
+.items .item{display:flex;flex-direction:column;gap:8px;padding:9px 10px;border:1px solid var(--hair);border-radius:10px}
+.items .item.fixed{flex-direction:row;align-items:baseline;justify-content:space-between;gap:8px}
+.itemhead{display:flex;align-items:center;gap:6px}
+.itemhead input{flex:1;min-width:0;background:none;border:0;border-bottom:1px solid transparent;color:var(--ink);font:600 13.5px var(--f-body);padding:2px 0}
+.itemhead input:hover,.itemhead input:focus{border-bottom-color:var(--hair);outline:none}
+.itemhead .x{width:26px;height:26px;border-radius:7px;color:var(--ink-2);font-size:16px}
+.itemhead .x:hover{background:var(--glass-2);color:var(--ink)}
+.itemplace{margin:0;align-items:center}
+.itemplace span{font-size:12px;color:var(--ink-2);padding:0 6px 0 4px}
+.itemplace button{flex:1;padding:3px 4px}
+.items .presets{display:flex;flex-wrap:wrap;gap:6px;margin-top:2px}
+.items .presets .btn{flex:1 1 auto;justify-content:center}

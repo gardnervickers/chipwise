@@ -343,13 +343,15 @@ export function chuckHtml(chuck) {
 }
 
 export function holdHtml(ctx) {
-  const {fixtureBody, fields, setup, rotary} = ctx;
+  const {fixtureBody, fields, setup, rotary, holdKinds = []} = ctx;
   if (rotary?.on) return chuckHtml(setup.chuck);
   if (fixtureBody != null) {
     return `<div class="sp-sec"><p class="sp-note">Body ${fixtureBody + 1} from the file holds the part.</p>
       <button class="btn" data-sp="unbody" data-v="fixture">Stop using the body</button></div>`;
   }
-  return fields;
+  // What holds the part, as buttons: the choices the manifest offers.
+  const kinds = holdKinds.length ? `<div class="sp-sec">${seg(holdKinds.map((c) => [c.value, c.label]), setup.workholding?.value ?? setup.fixture, 'hkind', ' style="width:100%"')}</div>` : '';
+  return `${kinds}${fields}`;
 }
 
 export function panelHtml(ctx) {
