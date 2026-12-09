@@ -252,7 +252,7 @@ fn timed_option(
         .flatten()
         .find(|machine| machine["id"] == planned.job.machine)
         .unwrap_or(&Value::Null);
-    let summary = crate::presentation::operation_motion_summary(part, &planned, profile);
+    let summary = crate::presentation::operation_motion_summary(part, &planned, profile, None);
     let seconds: Option<f64> = added.iter().map(|id| summary.seconds(id)).sum();
     Ok(seconds.map(|seconds| (seconds * 10.0).round() / 10.0))
 }

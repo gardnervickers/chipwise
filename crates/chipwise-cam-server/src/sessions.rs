@@ -951,7 +951,7 @@ impl App {
                 .flatten()
                 .find(|item| item["id"] == plan.job.machine)
                 .unwrap_or(&Value::Null);
-            presentation::operation_motion_summary(part, &plan, profile)
+            presentation::operation_motion_summary(part, &plan, profile, Some(&self.replay_memo))
         });
         log_timing(rev, "motion summary", started);
 
