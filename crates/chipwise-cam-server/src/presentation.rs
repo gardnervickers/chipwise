@@ -534,6 +534,7 @@ pub(crate) fn snapshot(
                 format!("{label} ({workholding})")
             };
             let mut view = json!({"id":setup.id, "name":name, "side":face, "axes":setup.axes, "threeAxis":setup.three_axis, "chuck":setup.chuck,
+                "rotaryReversed":setup.rotary_reversed,
                 "wcs":setup.work_offset,
                 "fixture":fixture, "time":time, "toolChangeTime":tool_change_time, "ops":ops,
                 "playbackTime":motion_summary.setup_times.get(&setup.id).copied().unwrap_or_default(),
@@ -914,6 +915,13 @@ pub(crate) fn snapshot(
         });
     if let Some(coolant) = coolant {
         settings["coolantStatus"] = coolant;
+    }
+    // The rotary's sign of rotation, and whether anyone has stated it.
+    if let Some(sign) = planned
+        .and_then(|plan| plan.plan["job_settings"].get("rotarySign"))
+        .filter(|sign| !sign.is_null())
+    {
+        settings["rotarySignStatus"] = sign.clone();
     }
     if !working && let Some(plan) = planned {
         settings["stockResult"] = plan.plan["stock_result"].clone();

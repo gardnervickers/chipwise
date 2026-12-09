@@ -15,6 +15,10 @@ pub struct MachineOverrides {
     pub rpm_max: Option<f64>,
     pub max_feed: Option<f64>,
     pub rigid_tap: Option<bool>,
+    /// Which way the machine's rotary turns for a positive angle: 1 by the
+    /// right hand about its axis, -1 the other way. Replaces the profile's
+    /// sign, which is not measured on the machine.
+    pub rotary_sign: Option<f64>,
 }
 
 impl MachineOverrides {
