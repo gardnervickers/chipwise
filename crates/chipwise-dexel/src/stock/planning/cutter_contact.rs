@@ -509,7 +509,7 @@ mod tests {
 
     #[test]
     fn a_tilted_cutter_is_proved_clear_where_it_cut_and_meets_the_stock_beside_it() {
-        let (sin, cos) = (30f64.to_radians().sin(), 30f64.to_radians().cos());
+        let (sin, cos) = chipwise_trig::sin_cos(30f64.to_radians());
         let axis = [0.0, -sin, cos];
         let bottom = [8.0, 10.0, 14.0];
         let stock = tilted_cut(axis, bottom);
