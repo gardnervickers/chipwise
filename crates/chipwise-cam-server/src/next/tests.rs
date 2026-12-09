@@ -441,35 +441,30 @@ async fn wall_finish_refuses_buried_wall_with_setup_location() {
 }
 
 #[tokio::test]
-async fn flat_finish_fresh_samples_require_roughing() {
+async fn flat_finish_fresh_coupons_require_roughing() {
     let server = App::open(None, None, None).unwrap();
     let app = super::super::router_for(server.clone());
     let recognized = App::open_with_registry(None, Some(NextRegistry::default())).unwrap();
     let recognized = super::super::router_for(recognized);
     for (sample, step, expected_floors) in [
-        // Bracket and Mold open with their second side set up, which finishes
-        // its own top face.
-        ("bracket", BRACKET, 4),
+        // The flip coupon's second side finishes its own top face.
         (
-            "manifold",
-            include_bytes!("../../../../cam/samples/manifold.step").as_slice(),
-            6,
+            "pocket",
+            include_bytes!("../../../../cam/fixtures/coupons/pocket.step").as_slice(),
+            2,
         ),
         (
-            "mold",
-            include_bytes!("../../../../cam/samples/mold.step").as_slice(),
-            5,
+            "profile",
+            include_bytes!("../../../../cam/fixtures/coupons/profile.step").as_slice(),
+            2,
+        ),
+        (
+            "flip",
+            include_bytes!("../../../../cam/fixtures/coupons/flip.step").as_slice(),
+            4,
         ),
     ] {
-        let result = call(
-            &recognized,
-            "POST",
-            "/api/jobs",
-            json!({"sample":sample}),
-            StatusCode::ACCEPTED,
-        )
-        .await;
-        let recognized_job = format!("/api/jobs/{}", result["jobId"].as_str().unwrap());
+        let recognized_job = submit_step(&recognized, &format!("{sample}.step"), step, None).await;
         wait_for_plan(&recognized, &recognized_job).await;
         let mut draft = call(
             &recognized,
