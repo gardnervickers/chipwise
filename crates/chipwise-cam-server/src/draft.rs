@@ -1972,8 +1972,13 @@ fn reset_op_param(op: &mut Operation, edit: &mut OpEdit, key: &str) {
 }
 
 fn apply_op_edit(op: &mut Operation, edit: &OpEdit, settings: &Value) -> Result<(), String> {
-    if edit.kind.as_deref() == Some("bore") {
-        op.overrides.insert("hole_method".into(), json!("bore"));
+    // The hole method a person chose holds the planner to that cycle.
+    if let Some(method) = edit
+        .kind
+        .as_deref()
+        .and_then(chipwise_cam::spec::targets::hole_method)
+    {
+        op.overrides.insert("hole_method".into(), json!(method));
     }
     op.overrides.retain(|key, _| {
         let native = chipwise_cam::finish_selection::native_key(key);

@@ -690,7 +690,11 @@ impl<'a> Library<'a> {
                     } else {
                         bore_mill(&bore)
                     };
-                    if thread_pilot && wanted["hole_method"] != "bore" {
+                    // A chosen drill cycle takes a drill or nothing: a mill
+                    // would make it a bore.
+                    if wanted["hole_method"] == crate::spec::targets::DRILL_METHOD
+                        || thread_pilot && wanted["hole_method"] != "bore"
+                    {
                         preferred_drill()
                     } else if flat_floor || wanted["hole_method"] == "bore" {
                         mill.or_else(|| {

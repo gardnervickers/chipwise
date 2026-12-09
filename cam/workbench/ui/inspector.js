@@ -31,7 +31,6 @@ export class Inspector {
       if (e.target.dataset.chainExtension) return this.onAction(this.target, 'chain-extension', {key:e.target.dataset.chainExtension,value:e.target.value});
       if (e.target.hasAttribute('data-chain-source') && e.target.value) return this.onAction(this.target, 'chain-link', {value:e.target.value});
       if (e.target.hasAttribute('data-chain-closure')) return this.onAction(this.target, 'chain-closure', {value:e.target.value});
-      if (e.target.hasAttribute('data-pick-type')) return this.onAction(this.target, 'pick-type', {value:e.target.value});
       if (e.target.hasAttribute('data-same-plane')) return this.onAction(this.target, 'same-plane', {value:e.target.checked});
       if (e.target.hasAttribute('data-same-start')) return this.onAction(this.target, 'same-start', {value:e.target.checked});
       if (e.target.dataset.part != null) return this.compound(e.target.closest('[data-compound]'));
@@ -62,7 +61,7 @@ export class Inspector {
       const b = e.target.closest('button');
       // A pick list takes the next clicks on the part.
       const list = e.target.closest('[data-picklist]');
-      if (list && this.target && !e.target.closest('input,select,summary,details') && (!b || !Object.keys(b.dataset).length)) {
+      if (list && this.target && !e.target.closest('input,select,label,summary,details') && (!b || !Object.keys(b.dataset).length)) {
         this.onAction(this.target, 'live-field', {key:list.dataset.picklist});
         return;
       }
@@ -208,8 +207,16 @@ export class Inspector {
     this.onPickStep?.(toolpath && picks && this.ostep.open.has(picks.step.id) ? this.target.op : null);
   }
 
-  title(text, time, kind = false) {
-    $('#rkind').hidden = !kind;
+  title(text, time, op = null) {
+    $('#rkind').hidden = !op;
+    $('#roff').hidden = !op;
+    $('#rdel').hidden = !op;
+    if (op) {
+      const label = op.enabled === false ? 'Switch on' : 'Switch off';
+      $('#roff').setAttribute('aria-label', label);
+      $('#roff').title = label;
+      $('#roff').setAttribute('aria-pressed', String(op.enabled === false));
+    }
     $('#rtitle').textContent = text;
     $('#rside').textContent = text;
     $('#rtime').textContent = time ? clock(time) : '';
@@ -232,7 +239,7 @@ export class Inspector {
     this.ctx = ctx;
     this.target = {type:'toolpath', id:op.id, op};
     this.routes = null;
-    this.title(op.name, op.playbackTime ?? op.time, true);
+    this.title(op.name, op.playbackTime ?? op.time, op);
     const kind = manifest.kind(op.kind);
     const fields = manifest.fields(op.kind);
     this.fields = new Map(fields.map((f) => [f.key, f]));
@@ -243,10 +250,10 @@ export class Inspector {
     for (const [name, control] of Object.entries(compound)) {
       widgets[name] = (f, s, o) => {
         const d = this.drafts.get(`${op.id}:${f.key}`);
-        return control.render(f, s, {...o, draft:d?.parts, error:d?.error, ctx:{bounds, live:ctx.live, liveSlot:ctx.liveSlot, readouts:op.readouts, kind}});
+        return control.render(f, s, {...o, draft:d?.parts, error:d?.error, ctx:{bounds, live:ctx.live, liveSlot:ctx.liveSlot, readouts:op.readouts, kind, pointName:(slot, point) => ctx.pointName?.(op.id, slot, point)}});
       };
     }
-    const fctx = {scope:op.id, manifest, widgets, context:{kind:op.kind, openChain:chainsFor(op).some((c) => !c.closed)}, valuePick:ctx.valuePick?.op === op.id ? ctx.valuePick.key : null};
+    const fctx = {scope:op.id, manifest, widgets, context:{kind:op.kind, openChain:chainsFor(op).some((c) => !c.closed), closedChain:chainsFor(op).some((c) => c.closed)}, valuePick:ctx.valuePick?.op === op.id ? ctx.valuePick.key : null};
     let out = '';
     // What went wrong sits under the settings, where it can grow without
     // moving the tabs and fields under the cursor.
@@ -306,15 +313,23 @@ export class Inspector {
     // What a click on the part takes, named as Fusion names its selection types.
     const closedOk = t?.chainKinds?.includes('closed');
     const holeOnly = t?.featureKinds?.length && t.featureKinds.every((k) => manifest.feature(k).dimensions?.includes('{dia}'));
+    // A chamfer follows edges first, as Fusion's 2D chamfer takes a contour.
+    const edgeFirst = t?.edges?.length && t.featureKinds?.some((k) => /chamfer/.test(k));
+    // A surface finish takes faces first: any feature is only a set of them.
+    const facesFirst = t?.faces?.length && t.featureKinds?.includes('any');
     const modes = [
+      ...(edgeFirst ? [['edges', 'Edges']] : []),
+      ...(facesFirst ? [['faces', 'Faces']] : []),
       ...(t?.featureKinds?.length ? [['pockets', holeOnly ? 'Holes' : 'Pockets']] : []),
-      ...(t?.faces?.length ? [['faces', 'Faces']] : []),
+      ...(t?.faces?.length && !facesFirst ? [['faces', 'Faces']] : []),
       ...(closedOk ? [['loop', 'Chain · closed']] : []),
       ...(t?.chainKinds?.includes('open') ? [['manual', 'Chain · open']] : []),
     ];
-    const current = drafting ?? ctx.pickType ?? modes[0]?.[0];
-    const modeSwitch = modes.length > 1 ? `<div class="picktype"><label>Select<select data-pick-type>${modes.map(([key, label]) =>
-      `<option value="${key}"${key === current ? ' selected' : ''}>${label}</option>`).join('')}</select></label>${current === 'pockets' && !holeOnly
+    const current = drafting ?? (modes.some(([key]) => key === ctx.pickType) ? ctx.pickType : modes[0]?.[0]);
+    // Buttons, not a native list: a list's options fight the clicks that
+    // the box around them takes.
+    const modeSwitch = modes.length > 1 ? `<div class="picktype"><span>Select</span><div class="seg" role="group" aria-label="Select">${modes.map(([key, label]) =>
+      `<button type="button" data-action="pick-type" data-value="${key}" aria-pressed="${key === current}">${label}</button>`).join('')}</div>${current === 'pockets' && !holeOnly
       ? `<label class="check"><input type="checkbox" data-same-plane${ctx.samePlane ? ' checked' : ''}> Same plane faces</label>` : ''}</div>` : '';
     // Stock contours: loops that stand in for the stock outline, as Fusion's.
     const stockChains = op.targets?.stockChains ?? [];
@@ -388,12 +403,6 @@ export class Inspector {
         ${readouts.map(([label, value]) => `<div class="kv"><span>${h(label)}</span><span class="num">${h(value)}</span></div>`).join('')}
         ${notes.map((n) => `<p class="note">${h(n)}</p>`).join('')}</div></details></div>`;
     }
-    // Switching off, duplicating and deleting sit behind one fold, away from
-    // the settings a click meant for them could land on.
-    out += `<div class="sec"><details class="opmore" data-id="opmore"><summary>Toolpath</summary><div class="acts">
-      <button class="btn" data-action="toggle">${op.enabled === false ? 'Switch on' : 'Switch off'}</button>
-      <button class="btn" data-action="duplicate">Duplicate</button>
-      <button class="btn danger" data-action="delete">Delete</button></div></details></div>`;
     this.render(out);
     this.open();
     this.syncToolStep();

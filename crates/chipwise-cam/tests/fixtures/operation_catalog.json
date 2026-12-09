@@ -46,6 +46,8 @@
       "cut_direction",
       "ramp_angle_deg",
       "containment",
+      "boundary_containment",
+      "boundary_offset_mm",
       "clearance_z_mm",
       "heights"
     ]

@@ -21,8 +21,11 @@ export function fitting(records, fits, current) {
   return mine ? [...out, mine] : out;
 }
 
-export function rankTools(records, used) {
-  return records.map((r, i) => [r, i]).sort(([a, i], [b, j]) => rank(a, used) - rank(b, used) || i - j).map(([r]) => r);
+// The toolpath's own tool types come first, in its order (a drill before an
+// end mill for holes), then by where each sits.
+export function rankTools(records, used, types = []) {
+  const kind = (r) => types.includes(r.type) ? types.indexOf(r.type) : types.length;
+  return records.map((r, i) => [r, i]).sort(([a, i], [b, j]) => kind(a) - kind(b) || rank(a, used) - rank(b, used) || i - j).map(([r]) => r);
 }
 
 // The fields a drawer offers as filter chips: the section's choice fields,
@@ -110,6 +113,7 @@ export class ToolDrawer {
     // Each toolpath opens on its own tools: without a fitting list, on the
     // tool types its kind takes; filters never carry over from another.
     this.filters = !this.fitOnly && types.length ? {type:new Set(types)} : {};
+    this.types = types;
     this.query = '';
     this.current = current;
     this.chosen = current;
@@ -134,7 +138,7 @@ export class ToolDrawer {
     const found = records.filter((r) => matches(section, r, this.query, this.filters, used));
     // A search looks through the whole library: the short list is where it
     // opens, not a wall round what can be found.
-    if (!this.fitOnly || !fits?.length || this.query.trim()) return rankTools(found, used);
+    if (!this.fitOnly || !fits?.length || this.query.trim()) return rankTools(found, used, this.types);
     return fitting(found, fits, this.chosen);
   }
 
@@ -160,9 +164,11 @@ export class ToolDrawer {
     const cur = list.find((r) => r.id === this.current);
     const chip = (key, value, label, on) => `<button class="chip${on ? ' lit' : ''}" data-dchip="${h(key)}" data-value="${h(value)}" aria-pressed="${on}">${h(label)}</button>`;
     const {fits} = this.source();
-    const fitChip = fits?.length ? `<button class="chip${this.fitOnly ? ' lit' : ''}" data-dfit aria-pressed="${Boolean(this.fitOnly)}">Fits this toolpath · ${fits.length}</button>` : '';
+    // The chip keeps its place while the plan works out what fits, so the
+    // chips after it never move under a click.
+    const fitChip = `<button class="chip${this.fitOnly ? ' lit' : ''}" data-dfit aria-pressed="${Boolean(this.fitOnly)}"${fits?.length ? '' : ' disabled'}>Fits this toolpath${fits?.length ? ` · ${fits.length}` : ''}</button>`;
     // On the short list the type chips have nothing to narrow.
-    const chips = this.fitOnly && fitChip ? fitChip : [fitChip, ...chipFields(section, records).flatMap((f) => f.choices.map((c) => chip(f.key, c.value, c.label, this.filters[f.key]?.has(c.value)))),
+    const chips = this.fitOnly && fits?.length ? fitChip : [fitChip, ...chipFields(section, records).flatMap((f) => f.choices.map((c) => chip(f.key, c.value, c.label, this.filters[f.key]?.has(c.value)))),
       used.size ? chip('', '', 'In this job', this.filters['']?.size > 0) : ''].join('');
     const row = (r) => {
       const {stick} = dims(r);

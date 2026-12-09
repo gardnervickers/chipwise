@@ -88,6 +88,8 @@ const BOUNDARY_CLEANUP_VISIBLE: VisibleWhen = VisibleWhen::All(&[
 ]);
 // Centerline slot settings apply only to an open centerline pick.
 const OPEN_CHAIN_VISIBLE: VisibleWhen = VisibleWhen::Truthy { key: "openChain" };
+// A machining boundary's containment applies once a closed loop is picked.
+const CLOSED_CHAIN_VISIBLE: VisibleWhen = VisibleWhen::Truthy { key: "closedChain" };
 // Tabs spaced by distance show their spacing; counted ones their count.
 const TAB_SPACING_VISIBLE: VisibleWhen = VisibleWhen::Equals {
     key: TAB_PLACEMENT.client,
@@ -135,6 +137,10 @@ settings! {
     SLOT_WIDTH = ("slotWidth", "slot_width_mm", "Centerline slot width", Mm, Positive, None, Standard, family = SettingFamily::Geometry, visible_when = Some(OPEN_CHAIN_VISIBLE));
     SLOT_START_END = ("slotStartEnd", "slot_start_end", "Centerline start end shape", None, Choice(&["round", "square", "open"]), None, Standard, choices = options!("round" => "Round (cap center)", "square" => "Square wall", "open" => "Open to stock"), family = SettingFamily::Geometry, visible_when = Some(OPEN_CHAIN_VISIBLE));
     SLOT_FINISH_END = ("slotFinishEnd", "slot_finish_end", "Centerline finish end shape", None, Choice(&["round", "square", "open"]), None, Standard, choices = options!("round" => "Round (cap center)", "square" => "Square wall", "open" => "Open to stock"), family = SettingFamily::Geometry, visible_when = Some(OPEN_CHAIN_VISIBLE));
+    // Fusion's Tool containment and Additional offset for a machining
+    // boundary; the spellings are spec::adaptive's BOUNDARY_* keys.
+    BOUNDARY_CONTAINMENT = ("boundaryContainment", "boundary_containment", "Tool containment", None, Choice(&["inside", "center", "outside"]), Some(Text("inside")), Standard, choices = options!("inside" => "Tool inside boundary", "center" => "Tool center on boundary", "outside" => "Tool outside boundary"), family = SettingFamily::Geometry, visible_when = Some(CLOSED_CHAIN_VISIBLE));
+    BOUNDARY_OFFSET = ("boundaryOffset", "boundary_offset_mm", "Additional offset", Mm, Signed, Some(Number(0.0)), Standard, family = SettingFamily::Geometry, visible_when = Some(CLOSED_CHAIN_VISIBLE));
     SIDE = ("side", "side", "Cutter side", None, Choice(&["outside", "inside", "on"]), None, Essential, choices = options!("outside" => "Outside / right of open guide", "inside" => "Inside / left of open guide", "on" => "On the guide"), family = SettingFamily::Geometry);
     TRACE_DEPTH_FROM = ("depthFrom", "depth_from", "Depth from", None, Choice(&["edge", "stock_top"]), Some(Text("edge")), Essential, choices = options!("edge" => "Picked edge", "stock_top" => "Stock top"), family = SettingFamily::Heights);
     TRACE_DEPTH = ("traceDepth", "trace_depth_mm", "Depth", Mm, NonNegative, None, Essential, family = SettingFamily::Heights);

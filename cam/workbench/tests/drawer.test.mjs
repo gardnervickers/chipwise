@@ -16,6 +16,11 @@ test('tools the job uses come first, the shop last, otherwise in library order',
   assert.deepEqual(rankTools([tools[3], ...tools.slice(0, 3)], new Set()).map((t) => t.id), ['a', 'b', 'c', 'my-1']);
 });
 
+test("the toolpath's own tool types lead, ahead of tools the job already uses", () => {
+  // Bull noses, then flat ends, then the rest; the in-job chamfer comes last.
+  assert.deepEqual(rankTools(tools, new Set(['c', 'a']), ['bull_nose', 'flat_end']).map((t) => t.id), ['b', 'my-1', 'a', 'c']);
+});
+
 test('a number finds that size, not a longer one or a slot or flute count', () => {
   const found = tools.filter((t) => matches(section, t, '6'));
   assert.deepEqual(found.map((t) => t.id), ['b', 'my-1']);
