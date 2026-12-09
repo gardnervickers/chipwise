@@ -1054,9 +1054,9 @@ mod three_axis_tests {
         assert!(still.job.setups[0].origin.custom.is_none());
     }
 
-    /// A chuck and tailstock hold a setup turning on the rotary: they are
-    /// boxes round their cylinders, the chuck behind the stock's chuck end
-    /// and over its grip, the tailstock beyond the other end. A setup held
+    /// A chuck and tailstock hold a setup turning on the rotary: the chuck's
+    /// body behind the stock's chuck end, its jaws beside the bar over its
+    /// grip, the tailstock beyond the other end, none overlapping the stock. A setup held
     /// still has no rotary line for them (#205).
     #[test]
     fn a_chuck_and_tailstock_hold_a_turning_setup() {
@@ -1091,12 +1091,34 @@ mod three_axis_tests {
                 item["max"][i].as_f64().unwrap() - item["min"][i].as_f64().unwrap()
             })
         };
-        // The bar runs along the setup's X: 60 behind the stock and 10 of grip.
+        // The bar runs along the setup's X: the body 60 behind the stock, and
+        // four jaws beside the bar over its 10 of grip; the drawn cylinder
+        // spans both.
         let chuck_size = size("chuck");
-        assert!((chuck_size[0] - 70.).abs() < 1e-9, "{chuck_size:?}");
+        assert!((chuck_size[0] - 60.).abs() < 1e-9, "{chuck_size:?}");
         assert!((chuck_size[1] - 125.).abs() < 1e-9 && (chuck_size[2] - 125.).abs() < 1e-9);
         let chuck_item = fixtures.iter().find(|item| item["id"] == "chuck").unwrap();
         assert_eq!(chuck_item["cylinder"]["radius"], 62.5);
+        let drawn = &chuck_item["cylinder"];
+        let span = (drawn["end"][0].as_f64().unwrap() - drawn["start"][0].as_f64().unwrap()).abs();
+        assert!((span - 70.).abs() < 1e-9, "{span}");
+        let jaws: Vec<_> = fixtures.iter().filter(|item| item["partOf"] == "chuck").collect();
+        assert_eq!(jaws.len(), 4);
+        // Nothing that holds the bar overlaps it (the plan rounds the stock
+        // to 0.1 µm).
+        let stock = &planned.plan["setups"][0]["stock"];
+        let at = |value: &serde_json::Value, i: usize| value[i].as_f64().unwrap();
+        for item in fixtures {
+            let id = &item["id"];
+            if *id != "tailstock" && *id != "chuck" {
+                assert!((size(id.as_str().unwrap())[0] - 10.).abs() < 1e-9, "{item}");
+            }
+            let overlaps = (0..3).all(|i| {
+                at(&item["min"], i) < at(&stock["max"], i) - 1e-3
+                    && at(&item["max"], i) > at(&stock["min"], i) + 1e-3
+            });
+            assert!(!overlaps, "{item} overlaps the stock {stock}");
+        }
         let tail = size("tailstock");
         assert!(
             (tail[0] - 80.).abs() < 1e-9 && (tail[1] - 40.).abs() < 1e-9,
