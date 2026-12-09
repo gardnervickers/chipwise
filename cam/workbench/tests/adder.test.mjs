@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { Manifest } from '../contracts/manifest.js';
-import { adderHtml, adderModel, fitWords, kindCardHtml, opIsExperimental } from '../ui/adder.js';
+import { adderHtml, adderModel, fitWords, kindCardHtml, opIsExperimental, suggestionHtml } from '../ui/adder.js';
 
 const targets = (featureKinds) => ({featureKinds, faces:[], edges:[]});
 const manifest = new Manifest({
@@ -136,4 +136,14 @@ test('axis tags come from the cells the app plans, and the machine gates them', 
 test('adding offers the setup a suggested set, switching a kind does not', () => {
   assert.match(adderHtml({manifest, job, setup, features, suggest:true}), /data-add-suggest/);
   assert.doesNotMatch(adderHtml({manifest, job, setup, features, current:'k2'}), /data-add-suggest/);
+});
+
+test('the suggested set lists each toolpath ticked and adds the ticked ones', () => {
+  const rows = [{id: 'a', label: 'Face stock', why: '1 face'}, {id: 'b', label: 'Rough stock', why: ''}];
+  const html = suggestionHtml({rows, off: new Set(['b'])});
+  assert.match(html, /data-sug-id="a" checked/);
+  assert.doesNotMatch(html, /data-sug-id="b" checked/);
+  assert.match(html, /Add 1 toolpath</);
+  assert.match(suggestionHtml({rows, off: new Set(['a', 'b'])}), /data-sug-add disabled/);
+  assert.match(suggestionHtml({rows: null}), /Finding/);
 });
