@@ -208,6 +208,11 @@ impl StockView for Recorder<'_> {
         self.ask(move |stock| stock.heightfield(&frame, grid))
     }
 
+    fn top_height(&self, frame: &PlaneFrame, grid: Grid2) -> Answer<Option<f64>> {
+        let frame = *frame;
+        self.ask(move |stock| stock.top_height(&frame, grid))
+    }
+
     fn section(
         &self,
         frame: &PlaneFrame,

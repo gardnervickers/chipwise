@@ -355,10 +355,13 @@ impl OperationCache {
         if let Some(local) = local
             && let Some(((log, result), bytes)) = self.reads.take(local)
         {
+            let label = crate::timing::enabled().then(|| format!("{} reuse check", operation.id));
+            let timing = label.as_deref().map(crate::timing::stage);
             let holds = result.as_ref().map_or(true, |cached| cached.valid())
                 && stock
                     .query_view()
                     .is_some_and(|view| log.holds(view.as_ref()));
+            drop(timing);
             if holds {
                 verify_reuse(planner, operation, target, inputs, &setup, stock, &result);
                 self.reads.insert(local, (log, result.clone()), bytes);

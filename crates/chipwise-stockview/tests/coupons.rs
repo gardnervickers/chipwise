@@ -534,3 +534,70 @@ fn analytic_cylinder_chart_finds_thin_seam_patch_and_oblique_intersection() {
         }
     }
 }
+
+/// A window of a grid is sampled at the whole grid's own points, so a field
+/// read in pieces holds the heights of the field read at once, bit for bit.
+#[test]
+fn a_window_of_a_grid_holds_the_whole_fields_heights() {
+    let stock = prism(0.2);
+    let (normal, y) = tilted();
+    let frames = [xy(0.0), plane(p(3.1, -0.7, 1.9), Unit3::X, axis(y))];
+    assert!(normal.get().z < 1.0);
+    for frame in frames {
+        let grid = Grid2::from_pitch(rect(q(-1.37, -2.11), q(27.83, 17.29)), 0.173).unwrap();
+        let whole = stock.heightfield(&frame, grid).unwrap();
+        let [nx, ny] = grid.dimensions();
+        let mut solid = 0;
+        for (columns, rows) in [
+            (0..nx, 0..ny),
+            (5..23, 7..8),
+            (nx - 9..nx, 0..ny),
+            (17..18, 31..40),
+            (64..96, 32..64),
+        ] {
+            let window = grid.window(columns.clone(), rows.clone()).unwrap();
+            assert_eq!(window.dimensions(), [columns.len(), rows.len()]);
+            let part = stock.heightfield(&frame, window).unwrap();
+            for (r, row) in rows.clone().enumerate() {
+                for (c, column) in columns.clone().enumerate() {
+                    let bits = |at: Point2| [at.x.to_bits(), at.y.to_bits()];
+                    assert_eq!(
+                        bits(window.center(c, r).unwrap()),
+                        bits(grid.center(column, row).unwrap())
+                    );
+                    let (here, there) = (
+                        part.heights_mm[c + columns.len() * r],
+                        whole.heights_mm[column + nx * row],
+                    );
+                    assert_eq!(here.map(f64::to_bits), there.map(f64::to_bits));
+                    solid += usize::from(here.is_some());
+                }
+            }
+            // A window of a window is a window of the grid.
+            if columns.len() > 2 && rows.len() > 2 {
+                let inner = window
+                    .window(1..columns.len() - 1, 1..rows.len() - 1)
+                    .unwrap();
+                assert_eq!(
+                    inner,
+                    grid.window(
+                        columns.start + 1..columns.end - 1,
+                        rows.start + 1..rows.end - 1
+                    )
+                    .unwrap()
+                );
+            }
+        }
+        assert!(solid > 1000, "{solid} samples in stock");
+        assert!(grid.window(0..nx + 1, 0..1).is_err());
+        assert!(grid.window(3..3, 0..1).is_err());
+
+        // The top is the greatest height of the field, and nothing else.
+        let top = stock.top_height(&frame, grid).unwrap();
+        let greatest = whole.heights_mm.iter().flatten().copied().reduce(f64::max);
+        assert_eq!(top.map(f64::to_bits), greatest.map(f64::to_bits));
+        assert!(top.is_some());
+    }
+    let off = Grid2::new(rect(q(100.0, 100.0), q(101.0, 101.0)), [4, 4]).unwrap();
+    assert_eq!(stock.top_height(&xy(0.0), off).unwrap(), None);
+}
