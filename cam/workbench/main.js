@@ -475,6 +475,7 @@ function apply(job) {
     if (S.typedStock?.done) S.typedStock = null;
   }
   syncIssues();
+  if (S.manifest) syncSnaps();
   void syncChecks();
   if (job.planRevision === job.rev && !job.planning && !(S.progress?.rev > job.rev)) S.progress = null;
   api.setRevision(job.jobId, job.rev);
@@ -732,6 +733,7 @@ function seek(t, keep = false, follow = true) {
     // toolpaths yet has no time of its own for the playhead to go to.
     const pinned = S.panel?.kind === 'setup' && S.panel.id !== at.setup && S.job?.setups.some((x) => x.id === S.panel.id);
     if (!pinned) viewport.setPlayhead(at.setup, at.local, at.span.op);
+    if (viewport.active !== S.outlined) { S.outlined = viewport.active; syncSnaps(); }
     if (!keep) S.anchor = {op:at.span.op, t:S.t, f:Math.max(0, Math.min(1, (S.t-at.span.t0)/Math.max(1e-9, at.span.t1-at.span.t0)))};
   }
   // The open toolpath stays in sight while it is made again, though the
@@ -1747,8 +1749,11 @@ function renderPanel() {
 
 // While the Stock tab is open, the stock is drawn round the part, as it
 // will be after a handle drag still under way.
+// Otherwise the stock of the setup in view stays outlined while
+// toolpaths are made, unless the stock layer is off.
 function stockBox() {
-  const setup = S.panel?.kind === 'setup' && S.panel.tab === 'stock' && setupOf();
+  const panel = S.panel?.kind === 'setup' && S.panel.tab === 'stock' && setupOf();
+  const setup = panel || viewport.layers.stock && S.job?.setups.find((x) => x.id === viewport.active);
   if (!setup?.stockBounds) return [];
   const stock = stockNow();
   const axis = stock.mode === 'cylinder' ? axisMap(setup.frame?.rotation).findIndex(({k}) => k === 'xyz'.indexOf(stock.axis ?? 'z')) : null;
@@ -1828,9 +1833,34 @@ function addSetup() {
     const result = await api.addSetup(id, n ? {faceUp:'bottom'} : {});
     const added = result?.setup?.id ?? result?.setupId;
     if (result?.job) apply(result.job);
-    if (added) openPanel({kind:'setup', id:added, tab:'wcs'});
+    if (added) {
+      openPanel({kind:'setup', id:added, tab:'wcs'});
+      // A turned part on a machine with a rotary starts on the 4th axis: its
+      // own round faces (not its bores) give the axis, and its section
+      // across that axis is about as wide as it is deep.
+      const setup = S.job.setups.find((x) => x.id === added);
+      const line = setup?.rotaryAxis, axis = lineAxis(line?.direction);
+      if (axis && rotaryOf(setup).machine && ['cylinder', 'bar'].includes(line.suggestedFrom) && roundSection(modelBounds(), axis)) {
+        turnOnBar(setup, axis, '4th-axis setup');
+      }
+    }
     return result;
   });
+}
+
+// A round bar's diameter as the server sizes it (the box that holds the
+// bar in the setup's axes), else as the panel works it out.
+function barDiameterNow(setup, stock, bounds) {
+  const along = axisMap(setup.frame?.rotation).findIndex(({k}) => k === 'xyz'.indexOf(stock.axis ?? 'z'));
+  return setup.stockSize?.[(along + 1) % 3] ?? roundDiameter(stock, bounds);
+}
+
+// Whether a part's section across a model axis is near square, as a part
+// turned from bar is.
+function roundSection(bounds, axis) {
+  if (!bounds) return false;
+  const [a, b] = [0, 1, 2].filter((i) => i !== 'xyz'.indexOf(axis)).map((i) => bounds.max[i] - bounds.min[i]);
+  return Math.min(a, b) > 0 && Math.max(a, b) / Math.min(a, b) < 1.25;
 }
 
 // An edit to the open setup. One that turns the part frames it again.
@@ -2061,7 +2091,7 @@ function panelAction(act, v, b) {
       const k = 'xyz'.indexOf(axis), extent = b.max[k] - b.min[k];
       const grip = on ? (setup.chuck?.grip ?? CHUCK_GRIP) + CHUCK_CLEAR : 1;
       const round = stock.mode !== 'cylinder' ? {axis, mode, ends:grip, length:extent + 2 * grip}
-        : mode === 'fixed' ? {axis, mode, diameter:Math.ceil(roundDiameter(stock, b) * 10) / 10, length:Math.max(stock.height ?? 0, extent + 2 * (stock.ends ?? 1))}
+        : mode === 'fixed' ? {axis, mode, diameter:Math.ceil(barDiameterNow(setup, stock, b) * 10) / 10, length:Math.max(stock.height ?? 0, extent + 2 * (stock.ends ?? 1))}
         : {axis, mode, ends:Math.max(grip, ((stock.height ?? extent) - extent) / 2), radial:Math.max(0, ((stock.diameter ?? 0) - (roundDiameter({axis, grow:0}, b) ?? 0)) / 2) || 2};
       setStock('Round stock', roundStock(round, b));
       // A 3-axis setup stays 3-axis: the bar is held still, not turned.
@@ -3508,6 +3538,7 @@ $('#layers').addEventListener('click', (e) => {
   b.setAttribute('aria-pressed', String(on));
   viewport.setLayer(b.dataset.layer, on);
   if (!on && b.dataset.layer === 'lens') $('#lens').hidden = true;
+  if (b.dataset.layer === 'stock') syncSnaps();
 });
 
 $('#viewsw').addEventListener('click', (e) => {
