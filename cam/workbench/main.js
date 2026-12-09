@@ -1647,7 +1647,7 @@ function rotaryOf(setup) {
   const id = S.job?.settings?.machine?.profileId;
   const machine = !!S.manifest.library('machines').find((m) => m.id === id)?.rotaryAxes?.length;
   const axis = setup?.rotaryAxis ?? null;
-  return {machine:machine && !!axis, on:!!axis?.zeroOnAxis, bar:axis?.suggestedFrom === 'bar' && axis.source !== 'set', axis};
+  return {machine:machine && !!axis, on:!setup.threeAxis && !!axis?.zeroOnAxis, bar:axis?.suggestedFrom === 'bar' && axis.source !== 'set', axis};
 }
 
 function setupOf(panel = S.panel) { return S.job?.setups.find((s) => s.id === panel?.id); }
@@ -1747,12 +1747,19 @@ function panelAction(act, v, b) {
     // stock's top front-left corner.
     if (v === '3') {
       const fixture = S.manifest.entity('fixture').fields.find((f) => f.write?.path === 'fixture')?.choices?.[0]?.value ?? null;
-      editSetup('3-axis setup', {rotaryAxis:null, fixture, origin:{x:'min', y:'min', z:'stockTop', ref:'stock'}});
+      editSetup('3-axis setup', {threeAxis:true, fixture, origin:{x:'min', y:'min', z:'stockTop', ref:'stock'}});
       return;
     }
     // The suggested line, laid along the setup's X, which runs along the
     // rotary. The part is held on the rotary, not in a vise.
-    if (axis) editSetup('4th-axis setup', {x:{direction:axis.direction}, rotaryAxis:axisSetting(axis), fixture:'none'});
+    // A line along the setup's Z, such as a bar standing up, lays the part
+    // down first: the old Y becomes Z.
+    if (axis) {
+      const rows = setup.frame?.rotation ?? [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+      const upright = Math.abs(axis.direction.reduce((sum, v, i) => sum + v * rows[2][i], 0)) > 0.999;
+      editSetup('4th-axis setup', {threeAxis:false, ...(upright ? {z:{direction:rows[1]}} : {}), x:{direction:axis.direction},
+        rotaryAxis:axisSetting(axis), fixture:'none'});
+    }
     return;
   }
   if (act === 'areset') {
@@ -1771,7 +1778,16 @@ function panelAction(act, v, b) {
     const now = stockKind(stock, S.bodies);
     const kind = act === 'skind' ? v : now.kind, mode = act === 'smode' ? v : now.mode || 'rel';
     if (kind === now.kind && mode === now.mode) return;
-    if (kind === 'round') setStock('Round stock', roundStock({axis:modelAxisOf('z', rot), mode}, modelBounds()));
+    // A bar on the rotary runs along the setup's X, as the A axis does;
+    // otherwise along the part's longest side.
+    if (kind === 'round') {
+      const b = modelBounds();
+      const longest = 'xyz'[[0, 1, 2].reduce((k, i) => b.max[i] - b.min[i] > b.max[k] - b.min[k] ? i : k, 2)];
+      const {machine, on} = rotaryOf(setup);
+      setStock('Round stock', roundStock({axis:on ? modelAxisOf('x', rot) : longest, mode}, b));
+      // A 3-axis setup stays 3-axis: the bar is held still, not turned.
+      if (machine && !on && !setup.threeAxis) editSetup('Hold the bar still', {threeAxis:true});
+    }
     else if (mode === 'fixed') setStock('Fixed stock size', {mode:'box', size:(setup.stockSize ?? [0, 0, 0]).map((x) => Math.ceil(x))});
     else setStock('Stock relative to the part', {mode:'offset', sides:2, top:1, bottom:1});
     return;
