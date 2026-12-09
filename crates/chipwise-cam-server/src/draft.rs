@@ -374,6 +374,13 @@ impl Draft {
                     edit.ordered || edit.enabled_edited || edit.targets.is_some()
                 })
         });
+        // A stock that cannot hold the part, such as a bar too short for it
+        // and its stick-out from the chuck, is refused here rather than
+        // left for every operation's plan to fail on. A picked stock body
+        // replaces it when the job is planned.
+        if job.bodies.stock.is_none() {
+            chipwise_cam::rotary_plan::held_stock(&job, part)?.bounds(part.bbox)?;
+        }
         Ok(job)
     }
 

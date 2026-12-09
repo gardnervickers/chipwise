@@ -1158,3 +1158,25 @@ fn cylinder_stock_is_a_diameter_or_a_radial_grow() {
         assert!(super::native_stock(&refused, part).is_err(), "{refused}");
     }
 }
+
+/// A fixed bar too short for the part and its stick-out from the chuck is
+/// refused when the job is prepared, not left for every plan to fail on.
+#[test]
+fn a_bar_too_short_for_its_chuck_is_refused() {
+    let part = chipwise_cam::analyse_step(include_bytes!(
+        "../../../../cam/fixtures/step-units/cube-mm.step"
+    ))
+    .unwrap();
+    let mut draft = Draft::new("cube.step", &part.sha256);
+    draft.engine.setups.push(Setup {
+        chuck: Some(serde_json::from_value(json!({})).unwrap()),
+        ..Setup::default()
+    });
+    // The 25.4 mm cube and the chuck's 10 mm grip and 10 mm stick-out.
+    let bar = |length: f64| json!({"mode":"cylinder","axis":"x","diameter":40.,"height":length});
+    draft.settings["stock"] = bar(40.);
+    let error = draft.prepare(&part).unwrap_err();
+    assert!(error.contains("stick-out"), "{error}");
+    draft.settings["stock"] = bar(50.);
+    draft.prepare(&part).unwrap();
+}
