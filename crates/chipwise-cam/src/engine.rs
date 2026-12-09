@@ -30,6 +30,7 @@ pub(crate) mod chamfer;
 mod contour;
 pub mod environment;
 mod facing;
+mod finish_excess;
 mod frame;
 pub(crate) mod heights;
 pub(crate) mod stock_reads;

@@ -323,31 +323,45 @@ impl NextPlanner for Planner {
             clearance_margin,
             parameters: Default::default(),
         };
-        let retry_pattern;
+        let retry_pattern = WallFinish::new(bands, options)
+            .with_mesh_reserve(reserve)
+            .with_radial_step_limit(max_radial * 0.5);
+        let safe = super::finish_excess::safe_limits(
+            links.finish_stock.expect("wall finishing checks its stock"),
+            2.0 * cutter_radius,
+            super::finish_excess::Engagement::Side,
+        );
         let mut used_pattern = &pattern;
-        let plan = match chain(&job, links.clone()) {
-            Err(NextPlanError::Pipeline { source, .. })
-                if source.kind == PlanErrorKind::ExcessFinishStock =>
-            {
-                // An inside turn can move the cutter centre in two directions
-                // at once. Retry with smaller radial increments and certify
-                // each against the accepted cutting prefix.
-                retry_pattern = WallFinish::new(bands, options)
-                    .with_mesh_reserve(reserve)
-                    .with_radial_step_limit(max_radial * 0.5);
-                used_pattern = &retry_pattern;
-                links.stock_linking = StockLinking::Rolling;
-                chain(
-                    &OpInput {
-                        pattern: used_pattern,
-                        ..job
-                    },
-                    links,
-                )
-            }
-            result => result,
-        };
-        let mut planned = plan.map_err(|failure| link_error(failure, input.resolved_setup))?;
+        let plan = super::finish_excess::plan(
+            links,
+            safe,
+            |links| match chain(&job, links.clone()) {
+                Err(NextPlanError::Pipeline { source, .. })
+                    if source.kind == PlanErrorKind::ExcessFinishStock =>
+                {
+                    // An inside turn can move the cutter centre in two
+                    // directions at once. Retry with smaller radial
+                    // increments and certify each against the accepted
+                    // cutting prefix.
+                    let mut links = links;
+                    links.stock_linking = StockLinking::Rolling;
+                    chain(
+                        &OpInput {
+                            pattern: &retry_pattern,
+                            ..job.clone()
+                        },
+                        links,
+                    )
+                    .map(|planned| (planned, true))
+                }
+                result => result.map(|planned| (planned, false)),
+            },
+            |failure| link_error(failure, input.resolved_setup),
+        );
+        let ((mut planned, retried), warning) = plan?;
+        if retried {
+            used_pattern = &retry_pattern;
+        }
         planned.spindle_rpm = Some(rpm);
         if planned.path.is_some() {
             let report = used_pattern.report().expect("planned wall pattern");
@@ -407,6 +421,7 @@ impl NextPlanner for Planner {
             }
             planned.execution = Some(OperationExecution { readouts, notes });
         }
+        super::finish_excess::warn(&mut planned, warning);
         Ok(planned)
     }
 }

@@ -116,6 +116,17 @@ async fn empty_program_is_explicit_in_every_workbench_view() {
         .as_str()
         .unwrap()
         .to_owned();
+    // 10 mm of stock over the top is more than the floor finish can take
+    // once nothing else cuts it.
+    let stocked = job
+        .edit(
+            "PATCH",
+            "/settings",
+            json!({"stock":{"mode":"offset","sides":2.0,"top":10.0,"bottom":1.0}}),
+            rev(&snapshot),
+        )
+        .await;
+    snapshot = job.plan(rev(&stocked)).await;
     // Keep the floor enabled as an authored choice when its facing pass is removed.
     let enabled = job
         .edit(
