@@ -3,7 +3,8 @@
 
 use super::{AIR, COLLISION, GOUGE, Grid, LEFTOVER, STOCK, StockMesh, check_canceled};
 use chipwise_geom::array::{Point, add, cross, dot, scale, sub};
-use std::{collections::HashMap, sync::atomic::AtomicBool};
+use rayon::prelude::*;
+use std::{collections::HashMap, ops::Range, sync::atomic::AtomicBool};
 
 const CUBES: [[usize; 4]; 6] = [
     [0, 5, 1, 7],
@@ -29,18 +30,56 @@ pub(super) fn contour_bounded(
 
 /// Contour the cells whose class is not air into a mesh, with the class of
 /// each triangle. `None` when cancelled or past `max_triangles`.
+///
+/// Slabs of cell layers are contoured in parallel and joined in order, so
+/// the mesh is the one a single pass through every cell would give: the
+/// same vertices, numbered in the order the pass first meets them, and the
+/// same triangles in the same order.
 pub fn contour_with(
     grid: Grid,
-    class_at: impl Fn(usize) -> u8,
+    class_at: impl Fn(usize) -> u8 + Sync,
     canceled: &AtomicBool,
     max_triangles: usize,
 ) -> Option<StockMesh> {
+    let slabs = 4 * rayon::current_num_threads();
+    contour_in_slabs(grid, &class_at, canceled, max_triangles, slabs)
+}
+
+fn contour_in_slabs(
+    grid: Grid,
+    class_at: &(impl Fn(usize) -> u8 + Sync),
+    canceled: &AtomicBool,
+    max_triangles: usize,
+    slabs: usize,
+) -> Option<StockMesh> {
+    let layers = grid.dims[2] + 1;
+    let slabs = slabs.clamp(1, layers);
+    let bounds: Vec<_> = (0..slabs)
+        .map(|slab| slab * layers / slabs..(slab + 1) * layers / slabs)
+        .collect();
+    let parts = bounds
+        .into_par_iter()
+        .map(|layers| contour_layers(grid, class_at, canceled, max_triangles, layers))
+        .collect::<Option<Vec<_>>>()?;
+    join(grid, parts, max_triangles)
+}
+
+/// One slab of the single pass: the cells whose lowest corner is in
+/// `layers`. Vertices are numbered in the order the slab first meets them.
+fn contour_layers(
+    grid: Grid,
+    class_at: &impl Fn(usize) -> u8,
+    canceled: &AtomicBool,
+    max_triangles: usize,
+    layers: Range<usize>,
+) -> Option<Slab> {
     // Vertices are emitted by cell and tetrahedron traversal. The table is
     // only queried on edge insertion and never contributes iteration order.
     let mut mesh = Mesh::default();
     let dims = grid.dims.map(|dimension| dimension + 2);
     let id = |[x, y, z]: [usize; 3]| x + dims[0] * (y + dims[1] * z);
-    for z in 0..=grid.dims[2] {
+    let top = layers.end;
+    for z in layers {
         check_canceled(canceled).ok()?;
         for y in 0..=grid.dims[1] {
             for x in 0..=grid.dims[0] {
@@ -121,11 +160,75 @@ pub fn contour_with(
             }
         }
     }
-    Some((mesh.positions, mesh.triangles, mesh.colors))
+    Some(Slab {
+        top,
+        edges: mesh.order,
+        positions: mesh.positions,
+        triangles: mesh.triangles,
+        colors: mesh.colors,
+    })
+}
+
+/// A slab's mesh, with the lattice edge each of its vertices lies on.
+struct Slab {
+    /// The layer of lattice points the slab shares with the next one.
+    top: usize,
+    edges: Vec<(usize, usize)>,
+    positions: Vec<[f32; 3]>,
+    triangles: Vec<[u32; 3]>,
+    colors: Vec<u8>,
+}
+
+/// Join slabs in layer order. A vertex on an edge that lies in the layer
+/// two slabs share was met first by the lower slab and keeps its number;
+/// every other vertex is new where its slab meets it.
+fn join(grid: Grid, slabs: Vec<Slab>, max_triangles: usize) -> Option<StockMesh> {
+    let plane = (grid.dims[0] + 2) * (grid.dims[1] + 2);
+    let total: usize = slabs.iter().map(|slab| slab.triangles.len()).sum();
+    if total > max_triangles {
+        return None;
+    }
+    let mut positions = Vec::with_capacity(slabs.iter().map(|slab| slab.positions.len()).sum());
+    let mut colors = Vec::with_capacity(positions.capacity());
+    let mut triangles = Vec::with_capacity(total);
+    // Vertices of the previous slab on edges in its top layer.
+    let mut shared: HashMap<(usize, usize), u32, ahash::RandomState> =
+        HashMap::with_hasher(ahash::RandomState::with_seeds(0, 1, 2, 3));
+    for slab in slabs {
+        let numbers: Vec<u32> = slab
+            .edges
+            .iter()
+            .enumerate()
+            .map(|(local, edge)| {
+                shared.get(edge).copied().unwrap_or_else(|| {
+                    let number = positions.len() as u32;
+                    positions.push(slab.positions[local]);
+                    colors.push(slab.colors[local]);
+                    number
+                })
+            })
+            .collect();
+        triangles.extend(
+            slab.triangles
+                .iter()
+                .map(|triangle| triangle.map(|local| numbers[local as usize])),
+        );
+        // The next slab meets again only edges with both ends in this
+        // slab's top layer. Keep those, and forget the layer below.
+        shared.clear();
+        for (edge, &number) in slab.edges.iter().zip(&numbers) {
+            if edge.0 / plane == slab.top && edge.1 / plane == slab.top {
+                shared.insert(*edge, number);
+            }
+        }
+    }
+    Some((positions, triangles, colors))
 }
 
 struct Mesh {
     vertices: HashMap<(usize, usize), u32, ahash::RandomState>,
+    /// The lattice edge of each vertex, in vertex order.
+    order: Vec<(usize, usize)>,
     positions: Vec<[f32; 3]>,
     triangles: Vec<[u32; 3]>,
     colors: Vec<u8>,
@@ -135,6 +238,7 @@ impl Default for Mesh {
     fn default() -> Self {
         Self {
             vertices: HashMap::with_hasher(ahash::RandomState::with_seeds(0, 1, 2, 3)),
+            order: Vec::new(),
             positions: Vec::new(),
             triangles: Vec::new(),
             colors: Vec::new(),
@@ -149,6 +253,7 @@ impl Mesh {
             .entry((a.min(b), a.max(b)))
             .or_insert_with(|| {
                 let index = self.positions.len() as u32;
+                self.order.push((a.min(b), a.max(b)));
                 self.positions
                     .push(scale(add(p, q), 0.5).map(|value| value as f32));
                 self.colors.push(class);
@@ -187,5 +292,71 @@ mod tests {
             }
         }
         assert!(uses.values().all(|&value| value == (1, 1)));
+    }
+
+    /// Lattices of every class, contoured in one pass and in slabs of every
+    /// thickness, give the same mesh to the bit.
+    #[test]
+    fn slabs_give_the_mesh_of_one_pass() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        let classes = [AIR, STOCK, LEFTOVER, GOUGE, COLLISION];
+        let mut meshed = 0;
+        for dims in [[1, 1, 1], [5, 4, 3], [9, 2, 17], [6, 7, 8]] {
+            let grid = Grid::new(
+                [-1.25, 0.5, 2.0],
+                [
+                    dims[0] as f64 * 0.75 - 1.25,
+                    dims[1] as f64 * 0.75 + 0.5,
+                    dims[2] as f64 * 0.75 + 2.0,
+                ],
+                0.75,
+            )
+            .unwrap();
+            assert_eq!(grid.dims, dims);
+            for _ in 0..4 {
+                // Clustered stock, so most cells are wholly in or out.
+                let cells: Vec<u8> = (0..grid.count())
+                    .map(|index| {
+                        let [x, y, z] = grid.xyz(index);
+                        let r = next();
+                        if (x + y + z) % 3 == 0 || r % 5 == 0 {
+                            classes[(r >> 8) as usize % classes.len()]
+                        } else {
+                            STOCK
+                        }
+                    })
+                    .collect();
+                let class_at = |index: usize| cells[index];
+                let canceled = AtomicBool::new(false);
+                let whole = contour_in_slabs(grid, &class_at, &canceled, usize::MAX, 1).unwrap();
+                for slabs in [2, 3, 5, dims[2] + 1, 64] {
+                    let sliced =
+                        contour_in_slabs(grid, &class_at, &canceled, usize::MAX, slabs).unwrap();
+                    let bits = |mesh: &StockMesh| {
+                        (
+                            mesh.0
+                                .iter()
+                                .map(|p| p.map(f32::to_bits))
+                                .collect::<Vec<_>>(),
+                            mesh.1.clone(),
+                            mesh.2.clone(),
+                        )
+                    };
+                    assert_eq!(bits(&sliced), bits(&whole), "{dims:?} in {slabs} slabs");
+                }
+                if let Some(limit) = whole.1.len().checked_sub(1) {
+                    meshed += 1;
+                    assert!(contour_in_slabs(grid, &class_at, &canceled, limit, 3).is_none());
+                    assert!(contour_in_slabs(grid, &class_at, &canceled, limit + 1, 3).is_some());
+                }
+            }
+        }
+        assert!(meshed >= 12, "{meshed} lattices held stock");
     }
 }
