@@ -631,7 +631,11 @@ summary i.dot{display:inline-block;width:6px;height:6px;border-radius:50%;backgr
 .cmdrow .expand:hover{background:rgba(143,214,255,.16);color:var(--ink)}
 .addgroup.cmd .methods{margin:0 0 4px 22px;border-left:1px solid var(--hair);padding-left:6px}
 .kindrow.method .kindpick b{font-weight:500;font-size:13px}
-.chain-editor .chain-saved{display:grid;gap:4px;padding-bottom:6px;border-bottom:1px solid var(--hair)}
+.chain-editor .chain-saved{display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px}
+.chain-editor .chain-saved .chip{max-width:100%}
+.chain-editor .chain-saved .chip>button:first-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chain-editor .chain-saved .acts{margin-left:auto}
+.chain-editor .chain-saved .warn{font-size:12px}
 .chain-editor .chain-draft{font:12px var(--f-num);color:var(--cyan);overflow-wrap:anywhere}
 .chain-editor .chain-modes button[aria-pressed=true]{background:var(--scribe);color:var(--dye-1)}
 

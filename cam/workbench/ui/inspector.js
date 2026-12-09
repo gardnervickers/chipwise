@@ -17,9 +17,10 @@ const isTool = (f) => widgetOf(f) === 'tool';
 const isHeights = (f) => compound[widgetOf(f)] === compound.heights;
 
 export class Inspector {
-  constructor(pane, {onEdit, onAction, onFeature, onToolStep}) {
+  constructor(pane, {onEdit, onAction, onFeature, onToolStep, onPickStep}) {
     this.pane = pane;
     this.onToolStep = onToolStep;
+    this.onPickStep = onPickStep;
     this.body = $('#rbody', pane);
     this.onEdit = onEdit;
     this.onAction = onAction;
@@ -194,11 +195,15 @@ export class Inspector {
 
   close() { this.pane.classList.add('shut'); this.target = null; this.syncToolStep(); }
 
-  // Tells the viewport which toolpath has its Tool step open, if any.
+  // Tells the viewport which toolpath has its Tool step open, and which
+  // has the step that takes picks on the part open, if any.
   syncToolStep() {
+    const toolpath = this.target?.type === 'toolpath';
     const group = this.ostep?.groups?.find(({core}) => core.some(isTool));
-    const open = this.target?.type === 'toolpath' && group && this.ostep.open.has(group.step.id);
+    const open = toolpath && group && this.ostep.open.has(group.step.id);
     this.onToolStep?.(open ? this.target.op : null);
+    const picks = this.ostep?.groups?.find(({step}) => step.targets);
+    this.onPickStep?.(toolpath && picks && this.ostep.open.has(picks.step.id) ? this.target.op : null);
   }
 
   title(text, time, kind = false) {
@@ -275,14 +280,15 @@ export class Inspector {
     const grow = !ctx.live && ctx.grow?.length ? `<div class="acts">${ctx.grow.map((g, i) => `<button class="btn quiet" data-action="grow" data-index="${i}">${h(g.text)}</button>`).join('')}</div>` : '';
     // The pick lists: what it cuts, and where it stays off or inside. The
     // active one takes clicks on the part; a click on a list makes it active.
-    const hasBoundary = fields.some((f) => widgetOf(f) === 'boundary' && f.editable);
+    const hasBoundary = fields.some((f) => widgetOf(f) === 'boundary' && f.editable) || Boolean(t?.chainKinds?.includes('closed'));
     // A rectangle to stay inside gives way to a boundary where the kind has one.
     const yields = (f) => widgetOf(f) === 'containment' && hasBoundary;
     const lists = fields.filter((f) => f.editable && compound[widgetOf(f)]?.chips && !yields(f));
-    const empty = needs ? `<span class="empty warn">No ${what} picked</span>` : `<span class="empty">${cuts || chains.length ? '' : 'Auto'}</span>`;
-    let targets = `<div class="sec cuts pick${ctx.live ? '' : ' live'}" data-picklist=""><span class="label">Cuts</span><div class="chips">${cuts || empty}</div>${grow}</div>`;
+    const inside = chains.some((c) => c.closed) ? `Auto, inside the ${chains.length === 1 ? 'loop' : 'loops'}` : '';
+    const empty = needs ? `<span class="empty warn">No ${what} picked</span>` : `<span class="empty">${cuts ? '' : chains.length ? inside : 'Auto'}</span>`;
+    let targets = `<div class="sec cuts pick${ctx.live || ctx.chainDraft && !ctx.chainDraft.paused ? '' : ' live'}" data-picklist=""><span class="label">Cuts</span><div class="chips">${cuts || empty}</div>${grow}</div>`;
     const edgeIds = features?.length ? new Set(features.filter((f) => f.id?.startsWith('edge-')).map((f) => f.id)) : null;
-    targets += chainEditor(t?.chainKinds, t?.chainClosures, op.targets, ctx.chainDraft, op.resolvedTargets, t?.chainKinds?.length ? chainSources(job, op, t.chainKinds) : [], t?.chainExtensions, op.id, edgeIds);
+    targets += chainEditor(t?.chainKinds, t?.chainClosures, op.targets, ctx.chainDraft, op.resolvedTargets, t?.chainKinds?.length ? chainSources(job, op, t.chainKinds) : [], t?.chainExtensions, op.id, edgeIds, ctx.geo?.chainName);
     for (const f of lists) {
       const control = compound[widgetOf(f)];
       const chips = control.chips(f, stateOf(op.params?.[f.key]), {editable:true, geo:ctx.geo});
@@ -529,11 +535,15 @@ function cutChips(manifest, features, op, geo) {
 }
 
 // The server advertises exactly the chain forms an operation consumes.
-export function chainEditor(kinds, closures, targets, draft, resolvedTargets, sources = [], extensions = false, opId = '', known = null) {
+export function chainEditor(kinds, closures, targets, draft, resolvedTargets, sources = [], extensions = false, opId = '', known = null, name = null) {
   const saved = chainsFor({targets, resolvedTargets});
   if (!kinds?.length && !saved.length) return '';
   const action = (cmd, label, extra = '') => '<button type="button" class="btn quiet" data-action="chain-' + cmd + '" ' + extra + '>' + h(label) + '</button>';
-  const describe = chain => (chain.closed ? 'Closed loop' : 'Open chain') + ' · ' + chain.edges.length + (chain.edges.length === 1 ? ' edge' : ' edges');
+  const count = chain => chain.edges.length + (chain.edges.length === 1 ? ' edge' : ' edges');
+  const describe = chain => {
+    const named = name?.(chain);
+    return named ? named + ' · ' + count(chain) : (chain.closed ? 'Closed loop' : 'Open chain') + ' · ' + count(chain);
+  };
   // An area loop bounds material; only a followed or open chain has a direction.
   const directed = chain => !chain.closed || !closures?.length;
   const rows = saved.map((chain, i) => {
@@ -541,9 +551,12 @@ export function chainEditor(kinds, closures, targets, draft, resolvedTargets, so
     // A saved chain whose edges the model no longer has needs a repair.
     const lost = missingEdges(chain, known);
     const state = lost ? ' · <span class="warn">' + (lost === 1 ? '1 edge' : lost + ' edges') + ' no longer in the model</span>' : '';
-    return '<div class="chain-saved' + (lost ? ' broken' : '') + '"><span>' + h(describe(chain)) + (chain.reversed && directed(chain) ? ' · reversed' : '') + state + '</span><div class="acts">' +
-      (lost ? '' : action('show','Focus',index)) + action('edit', lost ? 'Re-pick' : 'Edit',index) + (directed(chain) && !lost ? action('reverse','Reverse',index) : '') +
-      (saved.length > 1 ? action('remove','Remove',index) : '') + '</div></div>';
+    // The chip shows the chain on the part; its × takes it away, and the
+    // last one away means automatic again.
+    const label = describe(chain) + (chain.reversed && directed(chain) ? ' · reversed' : '');
+    const x = '<button class="x" data-action="chain-' + (saved.length > 1 ? 'remove' : 'clear') + '" ' + index + ' aria-label="Remove ' + h(label) + '" title="Remove ' + h(label) + '">×</button>';
+    return '<div class="chain-saved' + (lost ? ' broken' : '') + '"><span class="chip"><button data-action="chain-show" ' + index + '>' + h(label) + '</button>' + x + '</span>' + state +
+      '<div class="acts">' + action('edit', lost ? 'Re-pick' : 'Edit',index) + (directed(chain) && !lost ? action('reverse','Reverse',index) : '') + '</div></div>';
   });
   const link = targets?.chainSource;
   if (sources.length || link) {
@@ -554,23 +567,24 @@ export function chainEditor(kinds, closures, targets, draft, resolvedTargets, so
     if (link && saved.length) rows.push(action('detach','Make local copy'));
   }
   if (!link && saved.length && hasChainSource(targets) && targets.chains?.length) rows.push(action('feature','Use feature geometry'));
-  if (link || saved.length) rows.push(action('clear','Reset to automatic'));
+  if (link || saved.length > 1) rows.push('<div class="acts">'+action('clear','Reset to automatic')+'</div>');
   if (saved.some(c => !c.closed) && closures?.length) {
     const labels = {tangent:'Extend tangent', closest:'Closest stock edge', parallel:'Parallel extension'};
     rows.push('<label>Open chain closure <select data-chain-closure>' + closures.map(key =>
       '<option value="'+ h(key) +'"' + ((targets.openClosure ?? closures[0]) === key ? ' selected' : '') + '>' + h(labels[key] ?? key) + '</option>').join('')+'</select></label>');
   }
   if (!draft) {
-    if (kinds?.length) rows.push('<div class="acts">'+action('start','Pick a chain')+'</div>');
+    if (kinds?.length) rows.push('<div class="acts"><button type="button" class="btn" data-action="chain-start">'+(kinds.includes('closed') ? 'Pick a loop' : 'Pick a chain')+'</button></div>');
   } else if (draft.paused) {
     rows.push('<div class="acts">'+action('resume','Resume chain edit')+action('cancel','Discard draft')+'</div>');
   } else {
-    const modes = [['manual','Edges'],['loop','Face loop'],['range','Edge range']].filter(([mode]) => mode !== 'loop' || kinds?.includes('closed'));
+    const modes = [['loop','Loop'],['manual','Edges'],['range','Edge range']].filter(([mode]) => mode !== 'loop' || kinds?.includes('closed'));
     const modesHtml = modes.map(([key,label]) => action('pick-style',label,'data-value="'+key+'" aria-pressed="'+(draft.mode === key)+'"')).join('');
     const path = draft.path;
     const valid = path && !draft.saving && !draft.invalid && kinds?.includes(path.closed ? 'closed' : 'open');
     rows.push('<div class="acts chain-modes">'+modesHtml+'</div>');
     if (draft.message) rows.push('<p class="note'+(draft.invalid ? ' warn' : '')+'" role="status">'+h(draft.message)+'</p>');
+    else if (draft.mode === 'loop' && !path) rows.push('<p class="note" role="status">'+(draft.saving ? 'Saving loop…' : 'Click a floor or a rim edge.')+'</p>');
     if (path) rows.push('<div class="chain-draft">'+h(describe(path))+'</div>');
     if (extensions && path && !path.closed) {
       rows.push('<div class="fields">' + [['startExtension','Start extension'],['endExtension','End extension']].map(([key,label]) =>
@@ -578,7 +592,8 @@ export function chainEditor(kinds, closures, targets, draft, resolvedTargets, so
     }
     if (draft.ranges?.length > 1) rows.push(action('arc','Use other arc'));
     if (path && !kinds?.includes(path.closed ? 'closed' : 'open')) rows.push('<p class="note warn">'+h(path.closed ? 'Needs an open chain' : 'Needs a closed loop')+'</p>');
-    rows.push('<div class="acts">'+action('apply', draft.index == null ? 'Add chain' : 'Save chain',valid ? '' : 'disabled')+action('cancel','Cancel')+'</div>');
+    const add = draft.mode === 'loop' && draft.index == null ? '' : action('apply', draft.index == null ? 'Add chain' : 'Save chain',valid ? '' : 'disabled');
+    if (add) rows.push('<div class="acts">'+add+action('cancel','Cancel')+'</div>');
   }
   const controls = '<fieldset class="chain-controls"'+(draft?.saving ? ' disabled' : '')+'>'+rows.join('')+'</fieldset>';
   const fromFeature = saved.length && !link && !targets?.chains?.length && !targets?.edges?.length && hasChainSource(targets);

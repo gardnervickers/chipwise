@@ -72,9 +72,17 @@ export class PathLayer {
     bold.geometry.setDrawRange(0,0);
     this.group.add(base,bold);
     this.ops.set(id,{base,bold,cumulative,n});
+    if (this.quieted) { this.quieted = false; this.quiet(true); }
   }
 
   setTimes(times) { this.times = times; }
+
+  // Faint, so the part's edges read through while picks are made.
+  quiet(on) {
+    if (this.quieted === on || this.ghost) return;
+    this.quieted = on;
+    for (const op of this.ops.values()) { op.base.material.opacity = on ? .12 : .28; op.bold.material.opacity = on ? .3 : .95; }
+  }
 
   // Machine time of one op's path, in seconds, from its lengths and feeds.
   seconds(id) {

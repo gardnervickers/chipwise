@@ -143,21 +143,34 @@ export class Ladder {
     return chain;
   }
 
-  // The edge nearest a screen point, within `radius` pixels. Only edges of
-  // the face under the cursor count, which keeps hidden edges out; with no
-  // face under the cursor any edge can be the silhouette.
-  nearestEdge(project, x, y, face, radius) {
-    let best = null;
+  // The edge nearest a screen point, within `radius` pixels. With `seen`
+  // (whether a setup-frame point is in sight), the nearest edge in sight
+  // wins, whatever face the cursor is over: a rim seen edge-on belongs to
+  // the face beside it as much as the one under the cursor. Without it,
+  // only edges of the face under the cursor count, which keeps hidden edges
+  // out; with no face under the cursor any edge can be the silhouette.
+  nearestEdge(project, x, y, face, radius, seen = null) {
+    const near = [];
     for (const e of this.edges) {
-      if (face && !e.faces?.includes(face)) continue;
+      if (!seen && face && !e.faces?.includes(face)) continue;
       const pts = e.points.map(project);
+      let best = null;
       for (let i = 1; i < pts.length; i++) {
         if (pts[i].behind || pts[i-1].behind) continue;
         const d = segmentDistance(x, y, pts[i-1], pts[i]);
-        if (d <= radius && (!best || d < best.d)) best = {edge:e, d};
+        if (d <= radius && (!best || d < best.d)) best = {edge:e, d, i};
       }
+      if (best) near.push(best);
     }
-    return best?.edge ?? null;
+    near.sort((a, b) => a.d - b.d);
+    if (!seen) return near[0]?.edge ?? null;
+    for (const {edge, i} of near) {
+      const a = edge.points[i-1], b = edge.points[i];
+      const pa = project(a), pb = project(b);
+      const t = segmentParam(x, y, pa, pb);
+      if (seen(a.map((v, k) => v + (b[k] - v)*t))) return edge;
+    }
+    return null;
   }
 
   // The edges round a pick's outside: for a closed edge chain, its own
@@ -191,6 +204,12 @@ export class Ladder {
   // A name for a picked loop: the feature or tangent faces it runs round.
   loopName(ids) {
     const key = [...ids].sort().join();
+    this.names ??= new Map();
+    if (!this.names.has(key)) this.names.set(key, this.findLoop(key));
+    return this.names.get(key);
+  }
+
+  findLoop(key) {
     for (const f of this.features) {
       const kind = this.manifest.feature(f.kind);
       if (kind.address === 'edges') continue;
@@ -292,11 +311,15 @@ export function nearestOnEdge(points, seen, x, y) {
   return best && {point:best.point, at:best.at};
 }
 
-function segmentDistance(x, y, a, b) {
+function segmentParam(x, y, a, b) {
   const dx = b.x - a.x, dy = b.y - a.y;
   const len = dx*dx + dy*dy;
-  const t = len ? Math.max(0, Math.min(1, ((x - a.x)*dx + (y - a.y)*dy) / len)) : 0;
-  return Math.hypot(x - (a.x + t*dx), y - (a.y + t*dy));
+  return len ? Math.max(0, Math.min(1, ((x - a.x)*dx + (y - a.y)*dy) / len)) : 0;
+}
+
+function segmentDistance(x, y, a, b) {
+  const t = segmentParam(x, y, a, b);
+  return Math.hypot(x - (a.x + t*(b.x - a.x)), y - (a.y + t*(b.y - a.y)));
 }
 
 // An edge's direction across the setup's XY plane, in degrees between -90
