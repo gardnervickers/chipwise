@@ -5,7 +5,8 @@ use chipwise_gcode::{contract::MachineConfig, linuxcnc::interpret};
 
 use crate::common::*;
 use crate::posted::{
-    assert_posted_flat_rows, check_playback_times, check_sheet_heights, posted_feed_moves,
+    assert_posted_flat_rows, check_playback_times, check_sheet_heights, distance_fed_below_a_land,
+    land_at, posted_feed_moves,
 };
 
 #[tokio::test]
@@ -333,6 +334,7 @@ async fn a_posted_cube_reports_each_sections_spindle_speed_and_path_control() {
 
 const POCKET_PLATE: &[u8] = include_bytes!("../../../../cam/fixtures/coupons/pocket.step");
 const DRILLED_PLATE: &[u8] = include_bytes!("../../../../cam/fixtures/coupons/drilled-plate.step");
+const DISH: &[u8] = include_bytes!("../../../../cam/fixtures/coupons/dish.step");
 
 /// The plastic finishing rule and a pause-free program, on a plate with one
 /// drilled hole: what the server shows of them.
@@ -837,4 +839,72 @@ async fn a_pocket_plates_flats_post_one_way_on_top_and_zigzag_on_the_floor() {
     assert_eq!(floor["status"], "generated", "{floor}");
     let (posted, program) = post(rev(&explicit)).await;
     assert_posted_flat_rows(posted_feed_moves(&posted, &program, id), -5.0, TOL, true);
+}
+
+/// The dish coupon's default job roughs its cavity with Wavefront Adaptive
+/// and finishes the cavity with one steep-and-shallow pass, split at the
+/// automatic 45°, that works below the top land and never runs along it.
+/// The posted program replays with no gouge, collision or rapid into stock.
+#[tokio::test]
+async fn a_dishs_surface_finish_splits_at_45_degrees_and_stays_off_the_top_land() {
+    let job = Job::upload_step("dish.step", DISH).await;
+    let plan = job.plan(1).await;
+    let top = &plan["setups"][0];
+    let kind = |kind| {
+        let mut found = top["ops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|op| op["kind"] == kind);
+        let op = found
+            .next()
+            .unwrap_or_else(|| panic!("no {kind}: {}", top["ops"]));
+        assert!(found.next().is_none(), "{kind}: {}", top["ops"]);
+        assert_eq!(op["status"], "generated", "{op}");
+        op
+    };
+    kind("adaptive");
+    let surface = kind("steepShallow");
+    let split = &surface["params"]["crossoverSlope"];
+    assert_eq!(split["value"], 45.0, "{split}");
+    assert_eq!(split["source"], "auto", "{split}");
+
+    let report = job.verify(rev(&plan)).await;
+    let dangers: Vec<_> = report["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|problem| {
+            matches!(
+                problem["kind"].as_str(),
+                Some("gouge" | "collision" | "rapid_into_stock")
+            )
+        })
+        .collect();
+    assert!(dangers.is_empty(), "{dangers:?}");
+
+    let posted = json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
+    assert_eq!(posted["checks"][0]["status"], "pass", "{posted}");
+    let url = posted["files"][0]["url"].as_str().unwrap();
+    let bytes = response_bytes(
+        request("GET", url, "", Body::empty(), None).await,
+        StatusCode::OK,
+    )
+    .await;
+    let program = interpret(
+        std::str::from_utf8(&bytes).unwrap(),
+        &MachineConfig::default(),
+    );
+    // The blank stands 1 mm over the plate, so the land is at Z-1: the
+    // 40 mm square less the dish's rim, of radius² 16² - 10² = 156. The
+    // shallow band alone, the dish within 16 sin 45° = 11.3 mm of its middle,
+    // is about 400 mm², which rows at any stepover under 4 mm cover with
+    // more than 100 mm of feed.
+    const TOL: f64 = 0.005;
+    let land = land_at(DISH, top, -1.0, TOL);
+    let area = 40.0 * 40.0 - std::f64::consts::PI * 156.0;
+    assert!((land.area() - area).abs() < 0.01 * area, "{}", land.area());
+    let feeds = posted_feed_moves(&posted, &program, surface["id"].as_str().unwrap());
+    let below = distance_fed_below_a_land(feeds, &land, -1.0, TOL);
+    assert!(below > 100.0, "{below} mm");
 }
