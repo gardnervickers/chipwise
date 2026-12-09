@@ -244,7 +244,8 @@ pub(super) fn vise_support(setup: &Value) -> Result<Option<ResolvedFixture>, Str
             .into_inner()
     };
     let a = to_part(xmin, ymin, floor - (top - stock.min[2]).max(1.0));
-    let b = to_part(xmax, ymax, floor);
+    // A cut may come down to the top of this support, as to any other.
+    let b = to_part(xmax, ymax, floor - SUPPORT_CONTACT_MM);
     Ok(Some(ResolvedFixture {
         name: "Vise base below stock".into(),
         mesh: box_mesh(a.min(b), a.max(b))?,
@@ -282,6 +283,10 @@ pub(crate) fn is_keep_out(item: &Value, operation: &str) -> bool {
         && crate::fixtures::applies_to(item, operation)
 }
 
+/// How far below its real top a support under the stock is modelled, in mm,
+/// so a tool that comes down to that top is clear of it.
+const SUPPORT_CONTACT_MM: f64 = 0.05;
+
 pub(crate) fn collect_fixture_meshes(
     setup: &Value,
     include: impl Fn(&Value) -> bool,
@@ -301,6 +306,12 @@ pub(crate) fn collect_fixture_meshes(
         .as_f64()
         .filter(|clearance| clearance.is_finite())
         .map_or(0.0, |clearance| clearance.max(0.0));
+    // The underside of the stock the setup starts from, which a support
+    // such as a fixture plate carries.
+    let seat = crate::fixtures::held_stock(setup)
+        .ok()
+        .or_else(|| serde_json::from_value::<Bounds>(setup["stock"].clone()).ok())
+        .map(|stock| stock.min[2]);
     setup["fixtures"]
         .as_array()
         .into_iter()
@@ -308,8 +319,17 @@ pub(crate) fn collect_fixture_meshes(
         .filter(|item| !crate::fixtures::drawn_only(item) && include(item))
         .map(|item| {
             let name = read(&item["id"], "fixture ID")?;
-            let Bounds { min, max } =
+            let Bounds { min, mut max } =
                 read::<Bounds>(item, "fixture bounds")?.validate("fixture")?;
+            // A cut through the stock ends on the top of what the stock
+            // rests on. That touch is contact with a support, not a
+            // collision, so the support's top stands just below the seat.
+            // A cut that goes deeper still runs into it.
+            if seat.is_some_and(|seat| max[2] <= seat + 1e-9)
+                && max[2] - min[2] > 2.0 * SUPPORT_CONTACT_MM
+            {
+                max[2] -= SUPPORT_CONTACT_MM;
+            }
             let a = to_part(min);
             let b = to_part(max);
             Ok(ResolvedFixture {
