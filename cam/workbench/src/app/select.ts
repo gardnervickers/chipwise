@@ -7,7 +7,7 @@ import { indexes } from './inspect.ts';
 import { fitSentence, pickerName } from '../../ui/adder.js';
 import { suggestedOption } from '../../ui/options.js';
 import { S, redraw, startSig, toast, viewport } from './state.ts';
-import { enqueue, refreshSoon } from './session.ts';
+import { enqueue, loadRecent, refreshSoon } from './session.ts';
 import { rebuildTimeline, seek } from './plan.ts';
 import { featureById, selectionFaces, setupOfFeature, syncSnaps } from './picking.ts';
 import { pauseChain } from './chains.ts';
@@ -440,6 +440,8 @@ export function showIssue(issue: any, item: any = null) {
 export function openMenu(name: 'post' | 'issues' | 'file') {
   S.menu = name;
   if (name === 'issues' && S.issues?.rev !== S.job?.rev && !S.issues?.loading) void loadIssues();
+  if (name === 'file') void loadRecent();
+  if (name === 'post') S.programError = '';
   redraw();
 }
 export function closeMenu() { if (S.menu) { S.menu = null; redraw(); } }

@@ -37,14 +37,14 @@ export async function boot() {
 
 export function showStart(note = '') {
   startSig.value = {...startSig.value, open:true, note, progress:false};
-  void showRecent();
+  void loadRecent();
 }
 
 export function hideStart() { startSig.value = {...startSig.value, open:false}; }
 
 // The jobs to go back to, the open one marked. Opening another part leaves
 // each of them saved as it was.
-async function showRecent() {
+export async function loadRecent() {
   let jobs: any[] = [];
   try { jobs = await api.recent(); } catch { /* no workspace list */ }
   startSig.value = {...startSig.value, recent:jobs};
