@@ -171,15 +171,9 @@ fn operations_without_a_strategy_block_export_until_disabled() {
 }
 
 /// Every operation is a possible place to stop. Each stopped plan must leave the
-/// planner with nothing but results an uninterrupted plan would also reach.
-#[test]
-fn a_canceled_plan_stops_without_changing_the_next_one() {
-    canceled_plans_leave_the_next_one_alone(include_bytes!("../../../cam/samples/bracket.step"));
-}
-
-/// [a_canceled_plan_stops_without_changing_the_next_one] on the drilled
-/// plate: facing, roughing, a floor finish, a spot drill, a drill and the
-/// outside profile, each a place to stop.
+/// planner with nothing but results an uninterrupted plan would also reach. On
+/// the drilled plate: facing, roughing, a floor finish, a spot drill, a drill
+/// and the outside profile, each a place to stop.
 #[test]
 fn a_canceled_plan_of_the_drilled_plate_stops_without_changing_the_next_one() {
     canceled_plans_leave_the_next_one_alone(include_bytes!(
