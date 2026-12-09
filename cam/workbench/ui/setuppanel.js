@@ -296,8 +296,20 @@ export function stockHtml(ctx) {
 
 // Workholding: the setup's fixture fields as the manifest describes them,
 // or the body from the file that holds the part.
+// A turning setup's chuck, and the tailstock when there is one.
+export function chuckHtml(chuck) {
+  const tail = Boolean(chuck?.tailstock);
+  const row = (label, key, value) => `<div class="sp-row"><span class="sp-lab">${label}</span>${stepper(label, `chuck.${key}`, value ?? 0, {step: key === 'grip' ? 1 : 5, min: 0})}</div>`;
+  return `<div class="sp-sec">${seg([['tail', 'Chuck + tailstock'], ['chuck', 'Chuck only']], tail ? 'tail' : 'chuck', 'hold', ' style="width:100%"')}</div>
+  <div class="sp-sec"><span class="label">Chuck</span>
+    ${row('Diameter', 'diameter', chuck?.diameter)}${row('Length', 'length', chuck?.length)}${row('Grip', 'grip', chuck?.grip)}</div>
+  ${tail ? `<div class="sp-sec"><span class="label">Tailstock</span>
+    ${row('Diameter', 'tailstockDiameter', chuck?.tailstockDiameter)}${row('Length', 'tailstockLength', chuck?.tailstockLength)}</div>` : ''}`;
+}
+
 export function holdHtml(ctx) {
-  const {fixtureBody, fields} = ctx;
+  const {fixtureBody, fields, setup, rotary} = ctx;
+  if (rotary?.on) return chuckHtml(setup.chuck);
   if (fixtureBody != null) {
     return `<div class="sp-sec"><p class="sp-note">Body ${fixtureBody + 1} from the file holds the part.</p>
       <button class="btn" data-sp="unbody" data-v="fixture">Stop using the body</button></div>`;
