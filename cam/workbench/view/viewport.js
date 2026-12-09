@@ -857,11 +857,12 @@ export class Viewport extends EventTarget {
   }
 
   // While a toolpath is open for editing, the stock left stays out of the
-  // way of its part and path until the playhead is moved or played.
+  // way of its part and path until the playhead is moved or played. Once the
+  // sim has been played, opening a toolpath keeps its stock in view: the
+  // part with its holes drawn open would say they are cut.
   setEditing(on) {
     if (this.editing === Boolean(on)) return;
     this.editing = Boolean(on);
-    this.revealed = false;
     this.syncVisibility();
   }
 
