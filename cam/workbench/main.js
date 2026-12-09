@@ -92,6 +92,7 @@ const inspector = new Inspector($('#right'), {onEdit:edit, onAction:action, onFe
 // list (S.live). Then the view shows the bare part and the chip.
 function pickBox(op) {
   if (!op || S.geometryTab !== op.id) return null;
+  if (activeChain(op)?.into === 'stock') return 'stock';
   if (S.cutLive === op.id || activeChain(op)) return 'cut';
   return S.live?.op === op.id && !S.live.slot ? S.live.key : null;
 }
@@ -972,7 +973,15 @@ function renderAdder() {
   const switching = S.switching && S.doc.ops.get(S.switching);
   inspector.title(switching ? `Change ${switching.name}` : `Add a toolpath · Setup ${index + 1}`);
   hideKindCard();
-  inspector.render(adderHtml(adderArgs(setup)));
+  // Planning progress re-renders the pane often: an unchanged list is left
+  // alone, so a click or a search being typed is not lost under it.
+  const html = adderHtml(adderArgs(setup));
+  if (html !== S.adderHtml || !$('#kindfilter')) {
+    const typing = document.activeElement?.id === 'kindfilter' ? document.activeElement.selectionStart : null;
+    S.adderHtml = html;
+    inspector.render(html);
+    if (typing != null) { const input = $('#kindfilter'); input?.focus({preventScroll:true}); input?.setSelectionRange(typing, typing); }
+  }
   inspector.open();
 }
 
@@ -1021,6 +1030,11 @@ function freshName(label) {
 }
 
 function addToSetup(setup, kind, features = []) {
+  // One click is one toolpath, however long the queue ahead of it.
+  const key = `${setup}|${kind}`;
+  S.pendingAdds ??= new Set();
+  if (S.pendingAdds.has(key)) return;
+  S.pendingAdds.add(key);
   S.adding = null;
   // A preset adds its kind with its settings already chosen.
   const preset = S.manifest.kind(kind)?.create;
@@ -1038,12 +1052,13 @@ function addToSetup(setup, kind, features = []) {
   }
   // Features it was added for: it starts out cutting them.
   if (features.length) body.targets = features.reduce((t, f) => withTarget(S.manifest, t, f), {});
+  toast(`Adding ${S.manifest.kindLabel(kind)}…`);
   enqueue(`Add ${S.manifest.kindLabel(kind)}`, async (id) => {
     const result = await api.commands(id, [{action:'add', body}]);
     const added = result?.op?.id;
     if (added) { S.selected = added; S.fresh = added; }
     return result;
-  });
+  }).finally(() => S.pendingAdds.delete(key));
 }
 
 // The workholding type field the manifest describes.
@@ -1263,9 +1278,9 @@ function syncPickChip() {
   const mode = activeChain(op)?.mode;
   const box = pickBox(op);
   const t = targetsOf(op);
-  const field = box !== 'cut' && S.manifest.fields(op.kind).find((f) => f.key === box);
+  const field = box !== 'cut' && box !== 'stock' && S.manifest.fields(op.kind).find((f) => f.key === box);
   const count = field ? 0 : (t.features?.length ?? 0) + (t.faces?.length ?? 0) + (t.edges?.length ?? 0) + chainsFor(withPending(op)).filter(() => t.chains?.length).length;
-  const what = field ? `Picking for ${compound[widgetOf(field)]?.title ?? field.label}` : mode === 'loop' ? 'Picking loops' : mode ? 'Picking a chain' : 'Picking features';
+  const what = box === 'stock' ? 'Picking stock contours' : field ? `Picking for ${compound[widgetOf(field)]?.title ?? field.label}` : mode === 'loop' ? 'Picking loops' : mode ? 'Picking a chain' : 'Picking features';
   chip.hidden = false;
   chip.innerHTML = `<b>${h(what)}</b><small>${count ? `${count} picked` : 'Nothing picked'}</small><button type="button">Done</button>`;
 }
@@ -2689,6 +2704,21 @@ function chainAction(op, name, data) {
     S.chain.invalid = false;
     S.chain.arc = 1 - S.chain.arc;
     setRange(op);
+  } else if (name === 'chain-apply' && S.chain?.op === op.id && S.chain.path && S.chain.into === 'stock') {
+    // A stock contour: the loop stands in for the stock outline.
+    const draft = S.chain;
+    if (!draft.path.closed) return;
+    const stockChains = [...(targets.stockChains ?? []), draft.path];
+    draft.saving = true;
+    renderInspector();
+    enqueue('Add stock contour', (id) => api.commands(id, [{action:'edit', target:op.id, body:{targets:{...targets, stockChains}}}])).then((result) => {
+      if (S.chain !== draft) return;
+      S.chain = result ? {op:op.id, mode:'loop', into:'stock', path:null, message:''} : draft;
+      draft.saving = false;
+      showChain(null);
+      renderInspector();
+    });
+    return;
   } else if (name === 'chain-apply' && S.chain?.op === op.id && S.chain.path) {
     const path = S.chain.path;
     if (S.chain.invalid) return;
@@ -2854,6 +2884,24 @@ function action(target, name, data) {
     renderInspector();
     return;
   }
+  if (name === 'live-field' && data.key === '__stock') {
+    // The Stock contours box picks closed loops.
+    const was = S.chain?.op === op.id && S.chain.into === 'stock';
+    S.valuePick = S.orientPick = S.live = null;
+    S.cutLive = null;
+    S.chain = was ? null : {op:op.id, mode:'loop', into:'stock', path:null, message:''};
+    viewport.setLines();
+    renderInspector();
+    return;
+  }
+  if (name === 'stock-remove') {
+    const stockChains = [...(targetsOf(op).stockChains ?? [])];
+    stockChains.splice(Number(data.index), 1);
+    const next = {...targetsOf(op), stockChains};
+    if (!stockChains.length) delete next.stockChains;
+    setTargets(op, next);
+    return;
+  }
   if (name === 'live-field') {
     // A click on a selection box switches its picking on, or off again.
     const was = data.key ? S.live?.op === op.id && S.live.key === data.key && (S.live.slot ?? '') === (data.slot ?? '') : S.cutLive === op.id;
@@ -2911,6 +2959,9 @@ function action(target, name, data) {
   } else if (name === 'auto-index') {
     const setup = S.doc.opSetup.get(op.id);
     const faces = facesOf(setup, targetsOf(op)).map((f) => Number(String(f).replace(/^face-/, '')));
+    if (!faces.length) { toast('Pick what it cuts first: rotary positions are chosen for those faces.', true); return; }
+    // It waits behind any planning under way: say so at once.
+    toast('Finding rotary positions…', false, 30000);
     enqueue('Choose rotary positions', async (id) => {
       const plan = await api.suggestIndexes(id, {tool:op.toolId, setup, faces, visits:true, tangentContact:true});
       if (!plan.visits?.length) { toast('No rotary position reaches what it cuts with this tool.', true); return plan; }
@@ -3261,7 +3312,7 @@ function pickedLines(op) {
   if (!op || !viewport.picking) return [];
   const edges = ladderOf(viewport.active)?.edges ?? [];
   const joined = targetsOf(op).openClosure === 'join';
-  return chainsFor(withPending(op)).flatMap((chain) => {
+  return [...chainsFor(withPending(op)), ...(targetsOf(op).stockChains ?? [])].flatMap((chain) => {
     const ends = joined && !chain.closed ? chainEnds(edges, chain) : null;
     return [...chainPreview(edges, chain, false, false).lines, ...(ends ? [ends] : [])];
   });
@@ -3752,7 +3803,7 @@ function openDrawer(op) {
   $('#left').classList.add('under');
   const fits = () => S.doc?.ops.get(op.id)?.readouts?.toolFits ?? [];
   drawer.show(() => ({section, records:shop.records(section), used:new Set(shop.inJob(section)), fits:fits()}),
-    {current:op.toolId, label:`${op.n ?? ''} ${op.name}`.trim()});
+    {current:op.toolId, label:`${op.n ?? ''} ${op.name}`.trim(), types:S.manifest.kind(op.kind)?.schema?.toolTypes ?? []});
   loadShop();
 }
 

@@ -103,9 +103,13 @@ export class ToolDrawer {
 
   // Opens for one toolpath: `source` gives the section, its records and the
   // tools the job uses, read again on every render so news shows at once.
-  show(source, {current, label}) {
+  show(source, {current, label, types = []}) {
     this.source = source;
     this.fitOnly = Boolean(source().fits?.length);
+    // Each toolpath opens on its own tools: without a fitting list, on the
+    // tool types its kind takes; filters never carry over from another.
+    this.filters = !this.fitOnly && types.length ? {type:new Set(types)} : {};
+    this.query = '';
     this.current = current;
     this.chosen = current;
     this.label = label;
