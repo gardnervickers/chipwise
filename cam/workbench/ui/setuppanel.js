@@ -91,6 +91,20 @@ export function roundDiameter(stock, modelBounds) {
   return 2 * (sectionRadius(modelBounds, 'xyz'.indexOf(stock.axis ?? 'z')) + stock.grow);
 }
 
+// What is wrong with a value for a setup's workholding, with one that
+// would do; null when it is fine. A vise grips no deeper than the stock.
+export function setupValueProblem(setup, path, value) {
+  if (!/^(vise\.|fixtureClearance$)/.test(path)) return null;
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0) return {invalid:'Enter a size in mm, 0 or more.', suggested:null};
+  if (path === 'vise.gripDepth') {
+    const tall = setup?.stockSize?.[2];
+    if (n <= 0) return {invalid:'Grip depth must be more than 0 mm.', suggested:Math.min(6, tall ?? 6)};
+    if (tall != null && n > tall + 1e-9) return {invalid:`At most ${mm(tall)} mm: the stock is ${mm(tall)} mm tall.`, suggested:Math.floor(tall)};
+  }
+  return null;
+}
+
 // ---------- HTML ----------
 
 const seg = (items, value, act, extra = '') => `<div class="seg sp-seg" role="group"${extra}>${items.map(([v, label, off, tip]) =>
@@ -352,8 +366,10 @@ export function stockHtml(ctx) {
       body += ['Width X', 'Depth Y', 'Height Z'].map((label, i) =>
         `<div class="sp-row"><span class="sp-lab">${label}</span>${stepper(label, `size.${i}`, size[i], {step: 1, min: 1})}</div>`).join('');
     } else {
-      body += `<div class="sp-rel">${relativeRows(stock, rot).map((row, i) => `<div class="sp-row"><span class="an a-${row.axis.toLowerCase()}">${row.axis}</span>
-        ${seg([['n', '−'], ['c', 'Centre'], ['p', '+']], row.side, `side.${i}`, ` aria-label="${row.axis} allowance side"`)}
+      // Which side of the part gets the allowance, and how much on each.
+      body += `<div class="sp-rel"><div class="sp-row sp-relhead"><span class="an"></span><span class="label">Sides</span><span class="label">Allowance</span></div>
+        ${relativeRows(stock, rot).map((row, i) => `<div class="sp-row"><span class="an a-${row.axis.toLowerCase()}">${row.axis}</span>
+        ${seg([['n', '−', false, `${row.axis}− side only`], ['c', 'Both', false, `Both ${row.axis} sides`], ['p', '+', false, `${row.axis}+ side only`]], row.side, `side.${i}`, ` aria-label="${row.axis} allowance side"`)}
         ${stepper(`${row.axis} allowance`, `rel.${i}`, row.amt, {min: 0})}</div>`).join('')}</div>`;
     }
   }

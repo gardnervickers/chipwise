@@ -22,6 +22,12 @@ impl NextPlanError {
         }
     }
 
+    /// Whether linking left out every piece of a pencil or rest finish,
+    /// which cuts nothing rather than making the job wrong.
+    pub(crate) fn left_out_every_piece(&self) -> bool {
+        matches!(self, Self::Pipeline { source, .. } if !source.left_out.is_empty())
+    }
+
     pub(crate) fn diagnostic(&self, setup: &Value) -> Value {
         let (code, stage, detail, point) = match self {
             Self::Pipeline {

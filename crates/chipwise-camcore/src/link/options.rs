@@ -362,7 +362,8 @@ pub struct LinkOptions {
     /// any retry against the stock its accepted predecessors leave, and
     /// record where it starts with a [`LEFT_OUT_NOTE`](super::LEFT_OUT_NOTE)
     /// comment. Later pieces are still checked against the material the
-    /// omission leaves. Default is false.
+    /// omission leaves. When every piece is left out, linking refuses with
+    /// the first, whose `left_out` lists them all. Default is false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub skip_unlinkable: bool,
     /// Clearance surface selection. Default is automatic.

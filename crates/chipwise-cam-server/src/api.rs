@@ -1803,24 +1803,13 @@ async fn post_program(
     JsonInput(mut body): JsonInput<Value>,
 ) -> Result<Json<Value>, ApiError> {
     let requested_rev = expected(&headers, &mut body)?;
-    let confirmation = body
-        .as_object_mut()
-        .and_then(|options| options.remove("confirmPost"));
-    if confirmation.as_ref().is_some_and(|value| {
-        value["text"].as_str() != Some(output::POST_CONFIRMATION) || !value["key"].is_string()
-    }) {
-        return Err(ApiError::invalid(format!(
-            "Type {} to confirm this program override",
-            output::POST_CONFIRMATION
-        )));
-    }
     let job = app.find(&id)?;
     let (rev, part, planned, verification, verification_error, snapshot, key) = {
         let mut state = job.lock()?;
         job.record(
             state.rev,
             "post_requested",
-            || json!({"confirmed":confirmation.is_some(), "requested_revision":requested_rev}),
+            || json!({"requested_revision":requested_rev}),
         );
         check_rev(&state, requested_rev)?;
         let planned = state.require_plan()?;
@@ -1838,20 +1827,9 @@ async fn post_program(
                 json!([&id, rev, &body, &verification, &verification_error]).to_string()
             )
         );
-        let key = if let Some(token) = &confirmation {
-            if token["key"].as_str() != Some(&key) {
-                return Err(ApiError::new(
-                    StatusCode::CONFLICT,
-                    "The reviewed output changed. Review the current program before posting.",
-                ));
-            }
-            format!("{key}-confirmed")
-        } else {
-            key
-        };
         if let Some(response) = state.saved_post(&key).map(|post| post.response.clone()) {
             state.latest_post = Some(key);
-            record_post(&job, rev, &response, true, confirmation.is_some());
+            record_post(&job, rev, &response, true);
             return Ok(Json(response));
         }
         let snapshot = state.snapshot(&id);
@@ -1869,10 +1847,6 @@ async fn post_program(
     };
     let base = format!("/api/jobs/{id}/posted/{key}");
     let post_verification = verification.clone();
-    let confirmed_key = confirmation
-        .as_ref()
-        .and_then(|value| value["key"].as_str())
-        .map(str::to_owned);
     let replayed = app.replayed(&id, rev);
     let mut posted = tokio::task::spawn_blocking(move || {
         output::post(
@@ -1883,7 +1857,6 @@ async fn post_program(
             rev,
             &base,
             post_verification.as_ref(),
-            confirmed_key.as_deref(),
             &|setup| replayed.as_ref()?.completed(setup)?.lowering.clone(),
         )
     })
@@ -1898,22 +1871,6 @@ async fn post_program(
             "Verification changed during posting. Retry with the current report.",
         ));
     }
-    let export = &mut posted.response["export"];
-    if confirmation.is_some() {
-        if export["canPostAnyway"] != true {
-            return Err(ApiError::new(
-                StatusCode::CONFLICT,
-                "This program has no reviewable post override.",
-            ));
-        }
-        export["reviewedReasons"] = export["blockedReasons"].take();
-        export["blockedReasons"] = json!([]);
-        export["eligible"] = json!(true);
-        export["canPostAnyway"] = json!(false);
-    } else if export["canPostAnyway"] == true {
-        export["confirmationKey"] = json!(key);
-        export["confirmationText"] = json!(output::POST_CONFIRMATION);
-    }
     posted.response["changed"] = json!({"opsRecalculated":0, "opsNoTool":[]});
     posted.response["postKey"] = json!(key);
     let response = posted.response.clone();
@@ -1923,14 +1880,14 @@ async fn post_program(
         state.latest_post = Some(key);
     }
     job.phase(&mut state, "posting", 100);
-    record_post(&job, rev, &response, false, confirmation.is_some());
+    record_post(&job, rev, &response, false);
     Ok(Json(response))
 }
 
-fn record_post(job: &Session, rev: u64, response: &Value, cached: bool, confirmed: bool) {
+fn record_post(job: &Session, rev: u64, response: &Value, cached: bool) {
     job.record(rev, "post_completed", || json!({
         "eligible":response["export"]["eligible"], "file_count":response["files"].as_array().map_or(0, Vec::len),
-        "cached":cached, "confirmed":confirmed,
+        "cached":cached,
     }));
 }
 

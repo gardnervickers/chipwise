@@ -132,6 +132,19 @@ pub fn motion_findings(motion: &MotionProgram, context: &Context<'_>) -> Vec<Fin
         .collect()
 }
 
+/// Decoder conditions the replay stops at: what the controller does from
+/// there on is not bounded, so the rest of the setup's program is neither
+/// timed nor swept. They are doubts, not faults, so they do not block
+/// (Gardner, 2026-12-09); a host must not carry the stock such a replay
+/// leaves into the next setup.
+pub const STOPS_DECODING: [&str; 2] = ["controller.unbounded_blend", "controller.tcp_ik_budget"];
+
+/// Whether the replay stopped at this finding, so the stock it leaves is not
+/// the program's ([STOPS_DECODING]).
+pub fn stops_decoding(finding: &Finding) -> bool {
+    STOPS_DECODING.contains(&finding.code.as_str())
+}
+
 fn controller_finding(finding: &MotionFinding, context: &Context<'_>) -> Finding {
     let class = match finding.code.as_str() {
         "joint_limit" | "tcp_axis_unreachable" | "tcp_singularity" => Class::Unreachable,
@@ -139,22 +152,27 @@ fn controller_finding(finding: &MotionFinding, context: &Context<'_>) -> Finding
         "unbounded_blend" | "tcp_ik_budget" => Class::Inconclusive,
         _ => Class::Unsupported,
     };
+    // Something the replay could not settle is a doubt, not a fault: it is
+    // listed and does not block. Anything the decoder found wrong keeps its
+    // weight.
     let severity = match finding.severity {
+        _ if class == Class::Inconclusive => Severity::Warning,
         DecoderSeverity::Error => Severity::Error,
         DecoderSeverity::Warning => Severity::Warning,
     };
+    let code = Code::scoped(code::CONTROLLER, &finding.code);
+    let mut detail = finding.message.clone();
+    if STOPS_DECODING.contains(&code.as_str()) {
+        detail.push_str(" The rest of this setup's program was not checked.");
+    }
     Finding {
         op: context.op(finding.op),
         at: finding.location.and_then(at),
         line: finding.line,
         source: span(finding.source),
         t: Some(finding.t),
-        detail: Some(finding.message.clone()),
-        ..context.finding(
-            Code::scoped(code::CONTROLLER, &finding.code),
-            class,
-            severity,
-        )
+        detail: Some(detail),
+        ..context.finding(code, class, severity)
     }
 }
 

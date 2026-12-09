@@ -130,9 +130,16 @@ pub(crate) fn present(job: &Job, raw: Vec<Value>) -> Vec<Value> {
             out.push(issue);
         }
     }
-    // A summary that only repeats another row goes when that row is there.
-    let has_switched_off = out.iter().any(|issue| issue["kind"] == "switchedOff");
-    out.retain(|issue| !(issue["duplicate"] == true && has_switched_off));
+    // A summary that only repeats other rows goes when those rows are there.
+    let kinds: BTreeSet<String> = out
+        .iter()
+        .filter_map(|issue| issue["kind"].as_str().map(str::to_owned))
+        .collect();
+    out.retain(|issue| {
+        !issue["duplicate"]
+            .as_str()
+            .is_some_and(|kind| kinds.contains(kind))
+    });
     // A finding that follows from another names the row that one ended up in.
     let causes: Vec<_> = out
         .iter()
@@ -425,6 +432,34 @@ fn explain(
         }
         return (text.to_owned(), String::new());
     }
+    // A switched-on toolpath the program is posted without (Gardner,
+    // 2026-12-09): one warning with the planner's refusal, whose title says
+    // why and that it is not in the program.
+    if row["kind"] == "leftOut" {
+        issue["mergeOp"] = json!(op.is_some());
+        let reason = plain(row["reason"].as_str().unwrap_or(text), op_name, None);
+        let refusal = op
+            .map(|op| &op.view["refusal"])
+            .filter(|refusal| refusal["title"].is_string());
+        let (why, detail) = match refusal {
+            Some(refusal) => (
+                refusal["title"].as_str().unwrap_or_default().to_owned(),
+                explain_detail(&plain(
+                    refusal["detail"].as_str().unwrap_or_default(),
+                    op_name,
+                    None,
+                )),
+            ),
+            None => match reason.split_once(". ") {
+                Some((why, rest)) if why.len() < 90 => (why.to_owned(), explain_detail(rest)),
+                _ => (reason.clone(), String::new()),
+            },
+        };
+        return (
+            format!("{}, so it is not in the program", why.trim_end_matches('.')),
+            detail,
+        );
+    }
     if text.contains("No admissible entry, lead-in or link reaches this piece") {
         issue["mergeOp"] = json!(op.is_some());
         let stock = text
@@ -494,11 +529,16 @@ fn explain(
         let support = number_after(text, "Support ");
         let overhang = number_after(text, "Cut overhang ");
         let mut why = Vec::new();
+        // What would hold it better: each reason has its own remedy.
+        let mut remedies = Vec::new();
         // Only what is short of full support says why the grip is weak.
         if let Some(support) =
             support.filter(|support| support.parse::<f64>().is_ok_and(|v| v < 99.95))
         {
             why.push(format!("only {support}% of the part rests on supports"));
+            remedies.push(
+                "put parallels or supports under more of the part (a deeper vise grip does not change this)",
+            );
         }
         if let Some(overhang) =
             overhang.filter(|overhang| overhang.parse::<f64>().is_ok_and(|v| v > 0.005))
@@ -507,7 +547,9 @@ fn explain(
                 "cuts reach {} mm past the supports",
                 trim_number(overhang)
             ));
+            remedies.push("support it nearer the cuts");
         }
+        remedies.push("take a lighter cut");
         let heaviest = text
             .split_once("Heaviest op ")
             .and_then(|(_, rest)| rest.split_once(" at "))
@@ -515,7 +557,7 @@ fn explain(
         return (
             "The part is lightly held".into(),
             format!(
-                "In this setup {}, so it could shift{}.",
+                "In this setup {}, so it could shift{}. To hold it better, {}.",
                 if why.is_empty() {
                     "the grip is weak".to_owned()
                 } else {
@@ -524,6 +566,11 @@ fn explain(
                 heaviest
                     .map(|n| format!(" during \u{201c}{n}\u{201d}"))
                     .unwrap_or_default(),
+                match remedies.as_slice() {
+                    [only] => (*only).to_owned(),
+                    [rest @ .., last] => format!("{}, or {last}", rest.join(", ")),
+                    [] => unreachable!("a lighter cut always helps"),
+                },
             ),
         );
     }
@@ -552,7 +599,17 @@ fn explain(
         if many(" operation switched off", " operations switched off").is_some() {
             // The switched-off row lists each one with its reason and a
             // switch-on button; this summary only repeats it.
-            issue["duplicate"] = json!(true);
+            issue["duplicate"] = json!("switchedOff");
+            return (text.to_owned(), String::new());
+        }
+        if many(
+            " toolpath not in the program",
+            " toolpaths not in the program",
+        )
+        .is_some()
+        {
+            // Each toolpath left out has its own row saying why.
+            issue["duplicate"] = json!("leftOut");
             return (text.to_owned(), String::new());
         }
         if many(
@@ -1140,6 +1197,14 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains("50.16 mm past the supports")
+        );
+        // It names what would hold it better; more grip is not one of them.
+        assert!(
+            issues[1]["detail"].as_str().unwrap().ends_with(
+                "To hold it better, put parallels or supports under more of the part (a deeper vise grip does not change this), support it nearer the cuts, or take a lighter cut."
+            ),
+            "{}",
+            issues[1]["detail"]
         );
         let corners = &issues[2];
         assert_eq!(corners["items"].as_array().unwrap().len(), 2);

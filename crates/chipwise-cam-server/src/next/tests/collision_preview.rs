@@ -209,7 +209,6 @@ async fn two_contacts_on_a_prepared_path_keep_all_motion_for_playback_and_block_
     )
     .await;
     assert_eq!(posted["export"]["eligible"], false);
-    assert_eq!(posted["export"]["canPostAnyway"], false);
     assert!(posted["files"].as_array().unwrap().is_empty(), "{posted}");
 }
 
@@ -326,6 +325,5 @@ async fn final_operation_stock_replay_blocks_posting_its_colliding_rapid() {
     )
     .await;
     assert_eq!(post["export"]["eligible"], false);
-    assert_eq!(post["export"]["canPostAnyway"], false);
     assert!(post["files"].as_array().unwrap().is_empty(), "{post}");
 }

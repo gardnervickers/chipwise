@@ -482,7 +482,6 @@ fn verify_posted(part: &chipwise_cam::Part, planned: &Planned, text: &[u8]) -> V
         &Default::default(),
         3030,
         &DiagnosticLabels::new(None, Some(planned)),
-        &[],
     )
     .unwrap();
     assert_eq!(checked.text.as_bytes(), text);

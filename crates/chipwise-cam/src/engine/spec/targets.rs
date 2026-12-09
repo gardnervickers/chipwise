@@ -309,6 +309,19 @@ pub(crate) fn is_holes(kind: &str) -> bool {
     kind == HOLES
 }
 
+/// The cycle a chosen hole method holds the shared hole planner to: a
+/// helical bore, or a drill (never a mill) for Drill and Peck drill.
+pub const DRILL_METHOD: &str = "drill";
+
+/// The `hole_method` setting a created or switched-to kind sets, if any.
+pub fn hole_method(kind: &str) -> Option<&'static str> {
+    match kind {
+        "bore" => Some("bore"),
+        "drill" | "peck" => Some(DRILL_METHOD),
+        _ => None,
+    }
+}
+
 pub fn is_thread(kind: &str) -> bool {
     kind == THREAD
 }

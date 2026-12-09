@@ -19,6 +19,10 @@ export function postMenu({manifest, job, result, busy, error}) {
     // What holds the post, in one line that goes to it; the rest are in Issues.
     const more = status.more ? ` <button class="link" data-menu="to-issues">and ${status.more} more</button>` : '';
     out += `<p class="note ${status.tone}" data-post-status>Posted, but held by <button class="link" data-menu="held" title="Show it">${h(status.held.text)}</button>${more}</p>`;
+  } else if (status?.warned) {
+    // The warnings are one click away in Issues, under "Worth a look".
+    const [lead, count, rest] = status.text.match(/^(.*?)(\d+ warnings?)(.*)$/).slice(1);
+    out += `<p class="note ${status.tone}" data-post-status>${h(lead)}<button class="link" data-menu="to-issues">${h(count)}</button>${h(rest)}</p>`;
   } else if (status) out += `<p class="note ${status.tone}" data-post-status>${h(status.text)}</p>`;
   if (error) out += `<p class="note bad">${h(error)}</p>`;
   if (posted) {
@@ -43,14 +47,20 @@ export function postStatus(job, posted) {
       return {tone:'warn', text:`Posted, but held. ${posted.export.blockedReasons?.[0] ?? 'Verification has open findings. Review them before downloading.'}`};
     }
     if (r.state === 'incomplete' && lacks) return {tone:'warn', text:`Posted. The part is not finished: ${lacks}.`};
+    // The warnings it was posted past are in Issues under "Worth a look".
+    const warned = posted.export?.warnings?.length ?? 0;
+    if (warned) return {tone:'warn', text:`Posted with ${plural(warned, 'warning')}.`, warned};
     return {tone:'', text:'Posted.'};
   }
   if (job.planning) return {tone:'warn', text:'Still planning.'};
   if (r.state === 'blocked') return {tone:'bad', text:`Fix before posting: ${r.blockers?.[0]?.text ?? 'see the findings.'}`};
   if (r.state === 'checking') return {tone:'', text:'Still checking the toolpaths. You can post now; the setup sheet says what was checked.'};
   if (r.state === 'incomplete') return {tone:'warn', text:`Ready to post, but the part won't be finished${lacks ? `: ${lacks}` : ''}.`};
+  if (r.warnings > 0) return {tone:'warn', text:`Can post with ${plural(r.warnings, 'warning')}.`, warned:r.warnings};
   return null;
 }
+
+const plural = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
 let sheet = () => '#';
 export function setSheetUrl(fn) { sheet = fn; }

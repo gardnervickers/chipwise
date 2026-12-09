@@ -321,7 +321,6 @@ pub(super) fn posted_evidence(
         &options,
         number,
         &DiagnosticLabels::new(None, Some(planned)),
-        &[],
     )
     .unwrap();
     let evidence = PostedCase::from_program(

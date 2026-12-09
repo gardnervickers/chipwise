@@ -97,9 +97,11 @@ pub(super) fn geometry(
                                 .as_array()
                                 .is_some_and(|a| a.iter().any(|v| v == &id))
                     });
-                    let template = matching.into_iter().next().ok_or_else(|| {
-                        format!("Edge {id} has no qualified chamfer geometry in this setup.")
-                    })?;
+                    // Chamfers follow top outside edges, hole rims and
+                    // modelled chamfers; an edge number means nothing here.
+                    let template = matching.into_iter().next().ok_or(
+                        "Not a chamfer edge in this setup: only top outside edges, hole rims and modelled chamfers.",
+                    )?;
                     let mut region = select_chamfer(
                         template,
                         &OperationTargets {

@@ -844,7 +844,12 @@ impl<'a> StandardLinker<'a> {
 
         if !state.left_out.is_empty() {
             if state.reports.is_empty() {
-                return Err(state.left_out.swap_remove(0));
+                // Refuse with the first, carrying every piece left out so
+                // the caller can name each one.
+                let left_out = std::mem::take(&mut state.left_out);
+                let mut first = left_out[0].clone();
+                first.left_out = left_out.into_boxed_slice();
+                return Err(first);
             }
             let notes: Vec<_> = state
                 .left_out

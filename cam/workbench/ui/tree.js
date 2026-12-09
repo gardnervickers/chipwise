@@ -68,7 +68,7 @@ export class Tree {
   }
 
   render(doc, opts) {
-    const {selected, current, done, total, planning = null, focus = null, open = null, sub = () => '', canAdd = true, experimental = () => false} = opts;
+    const {selected, current, done, total, planning = null, focus = null, open = null, sub = () => '', canAdd = true, experimental = () => false, shown = null} = opts;
     let out = '';
     this.orders = new Map(doc.setups.map((s) => [s.id, s.ops.map((op) => op.id)]));
     for (const setup of doc.setups) {
@@ -80,7 +80,7 @@ export class Tree {
         <span class="num fade">${setup.time ? clock(setup.time) : ''}</span>
         <span class="lock fade" role="button" data-focus="${h(setup.id)}" title="${lock}" aria-label="${lock}" aria-pressed="${focus === setup.id}">${LOCK}</span>
         <span class="chev fade" title="Fold"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5 8 6l-3.5 3.5"/></svg></span></button>
-        <div class="kids${shut ? ' shut' : ''}"><div>${setup.ops.map((op) => opRow(op, {selected, current, done, plan:planning?.state.get(op.id), took:elapsed(planning), lab:experimental(op)})).join('')}${addRow(setup, selected === `add:${setup.id}`)}</div></div>`;
+        <div class="kids${shut ? ' shut' : ''}"><div>${setup.ops.map((op) => opRow(shown ? shown(op) : op, {selected, current, done, plan:planning?.state.get(op.id), took:elapsed(planning), lab:experimental(op)})).join('')}${addRow(setup, selected === `add:${setup.id}`)}</div></div>`;
     }
     if (canAdd) out += `<button class="addsetup fade" data-addsetup><span class="plus"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M6 2v8M2 6h8"/></svg></span>Setup</button>`;
     this.list.innerHTML = out;
