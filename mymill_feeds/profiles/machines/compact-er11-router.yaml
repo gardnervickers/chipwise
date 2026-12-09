@@ -14,6 +14,8 @@ tool_changer:
 spindle_taper: ER11
 max_tool_length: 65
 max_tool_diameter: 25
+# An ER11 collet closes on shanks up to 7 mm.
+max_shank_diameter: 7
 coolant: [air]
 controller: grbl
 default_post: grbl
