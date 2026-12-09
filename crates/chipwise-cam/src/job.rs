@@ -646,8 +646,11 @@ impl<'a> Library<'a> {
                     .flatten()
                     .or_else(|| self.preferred(shapes, |_| true)),
                 CutModel::Holes => {
-                    let preferred_drill =
-                        || self.preferred(shapes, |tool| tool["type"] == "drill" && drill(tool));
+                    // Asked first so a matching drill is always on the list
+                    // of tools that fit, even where a mill is chosen.
+                    let drill_pick =
+                        self.preferred(shapes, |tool| tool["type"] == "drill" && drill(tool));
+                    let preferred_drill = || drill_pick;
                     let mill = if flat_floor {
                         bore_mill(&flat_bore)
                     } else {
