@@ -1182,8 +1182,15 @@ $('#rbody').addEventListener('keydown', (e) => {
 
 // The op as the pane shows it: with clicks on the part that are not planned yet.
 function withPending(op) {
-  // Made in the plan still being made: its new time and notes, ahead of the plan.
-  let out = S.gen?.paths.has(op.id) ? {...op, ...S.gen.paths.get(op.id).result} : op;
+  // Made in the plan still being made: its new notes, or why it was refused,
+  // ahead of the plan. A made path without notes has none.
+  let out = op;
+  const made = S.gen?.paths.get(op.id)?.result;
+  if (made) {
+    const refused = Boolean(made.refused);
+    out = {...op, errors:[], refusal:null, ...made,
+      status:refused ? 'refused' : op.status === 'refused' ? 'generated' : op.status};
+  }
   if (S.pending.has(op.id)) out = {...out, targets:targetsOf(op), resolvedTargets:null};
   for (const [key, entry] of S.pending) {
     const [id, field] = key.split(':');
