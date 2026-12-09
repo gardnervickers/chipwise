@@ -24,7 +24,7 @@ const STOCK_CUTTING: StockCutting = StockCutting {
 
 #[test]
 fn stock_roughing_caps_engagement_and_preserves_the_wall_and_floor() {
-    let (mut case, contour) = coupons::roughing_boss(10.0);
+    let (mut case, contour) = coupons::roughing_boss(7.5);
     let mut run = Run::xyz();
     run.entry[0] = EntryStyle::FromOutsideStock { max_distance: 30.0 };
     let (path, elapsed) = oracle::plan_stock(&case, &contour, STOCK_CUTTING, &run).unwrap();
@@ -60,6 +60,51 @@ fn stock_entry_ramp_preserves_short_tab_transitions() {
     };
     assert!(has_cut_at(contour.floor));
     assert!(has_cut_at(contour.floor + tab_height));
+}
+
+/// A blank that runs well past the part is a plate the part is cut out of,
+/// and holding tabs need stock left standing to hold on to. Either way the
+/// profile cuts one slot round the part, a cutter wide, and leaves the rest
+/// of the blank: nothing cuts farther from the wall than the slot.
+#[test]
+fn a_plate_or_a_tabbed_profile_is_cut_out_with_one_slot() {
+    let tool_radius = 2.0;
+    let slot = 5.0 + 2.0 * tool_radius + STOCK_CUTTING.finish_stepover;
+    let farthest = |path: &Toolpath| {
+        cuts(path)
+            .flat_map(|cut| [cut.curve.start(), cut.curve.end()])
+            .map(|point| point.truncate().length() + tool_radius)
+            .fold(0.0, f64::max)
+    };
+
+    // 12 mm of stock all round a 4 mm cutter.
+    let (case, contour) = coupons::roughing_boss(12.0);
+    let (path, _) = oracle::plan_stock(&case, &contour, STOCK_CUTTING, &Run::xyz()).unwrap();
+    let reach = farthest(&path);
+    assert!(
+        (slot - 0.05..=slot + 0.05).contains(&reach),
+        "the plate is cut out to {reach} mm from the centre, not a {slot} mm slot"
+    );
+
+    // 5 mm of stock is cleared to its edge, unless tabs have to hold the part.
+    let (case, mut contour) = coupons::roughing_boss(5.0);
+    let (path, _) = oracle::plan_stock(&case, &contour, STOCK_CUTTING, &Run::xyz()).unwrap();
+    assert!(farthest(&path) > slot + 1.0, "{}", farthest(&path));
+    contour.tabs = Some(Tabs {
+        placement: TabPlacement::Count(4),
+        shape: TabShape::Rectangle,
+        width: 2.0,
+        height: 1.0,
+        corner_clearance: 0.0,
+        seam_clearance: 0.0,
+        on_finishing: true,
+    });
+    let (path, _) = oracle::plan_stock(&case, &contour, STOCK_CUTTING, &Run::xyz()).unwrap();
+    let reach = farthest(&path);
+    assert!(
+        (slot - 0.05..=slot + 0.05).contains(&reach),
+        "the tabbed profile cuts to {reach} mm from the centre, not a {slot} mm slot"
+    );
 }
 
 #[test]

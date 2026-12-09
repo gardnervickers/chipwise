@@ -343,6 +343,32 @@ impl Holes {
         Some((tip, (tip - point).max(0.0)))
     }
 
+    /// Through holes a drilling cycle leaves short: each hole whose drill
+    /// stops with its full diameter more than `tolerance_mm` above the exit,
+    /// with the depth below the mouth that full diameter reaches. A depth
+    /// limited to keep the tip off a fixture leaves this ring of stock.
+    pub fn short_through_holes(&self, job: &OpInput<'_>, tolerance_mm: f64) -> Vec<(Hole, f64)> {
+        if self.kind != HoleKind::Drilling {
+            return Vec::new();
+        }
+        let point = self.point_angle_rad.map_or(0.0, |angle| {
+            if angle >= std::f64::consts::PI {
+                0.0
+            } else {
+                self.tool_diameter_mm / (2.0 * chipwise_trig::tan(angle / 2.0))
+            }
+        });
+        self.holes
+            .iter()
+            .filter(|hole| hole.through)
+            .filter_map(|hole| {
+                let tip = self.tip_depth(job, hole, self.point_angle_rad).ok()?;
+                let full = (tip - point).max(0.0);
+                (full < hole.depth_mm - tolerance_mm).then_some((*hole, full))
+            })
+            .collect()
+    }
+
     /// Plan hole cycles and helical cuts using the caller's shared scene.
     ///
     /// The caller supplies an axis-aligned plane chart. It resolves selection

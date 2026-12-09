@@ -203,6 +203,9 @@ export class Viewport extends EventTarget {
     this.partMaterial = new THREE.MeshStandardMaterial({color:PART,metalness:.25,roughness:.42,
       polygonOffset:true,polygonOffsetFactor:1,polygonOffsetUnits:1});
     this.fixtureMaterial = new THREE.MeshStandardMaterial({color:0x223c69,metalness:.2,roughness:.7,transparent:true});
+    // A stock body from the file, seen through to the part inside it.
+    this.stockBodyMaterial = new THREE.MeshStandardMaterial({color:0xf5a524,metalness:.1,roughness:.6,transparent:true,opacity:.16,depthWrite:false});
+    this.bodyRoles = {};
     this.highlight = new THREE.MeshBasicMaterial({color:0x8fd6ff,transparent:true,opacity:.55,depthWrite:false,
       side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-2});
     this.hoverMaterial = this.highlight.clone();
@@ -353,7 +356,9 @@ export class Viewport extends EventTarget {
     s.frame = frame;
     this.placeOrigin(s, wcs);
     // The setup in view sits again on its new stock (a new size moves its centre).
-    if (!this.active || this.active === id && !this.transition) this.activate(id,false);
+    // A pinned setup (an open setup panel) stays in view.
+    if (this.pinned ? this.pinned === id && this.active !== id : !this.active || this.active === id && !this.transition) this.activate(id,false);
+    else if (this.active === id && !this.transition) this.activate(id,false);
     this.layoutMachine();
   }
 
@@ -449,6 +454,8 @@ export class Viewport extends EventTarget {
       const faceIds = geometry.userData?.faceIds;
       const mesh = new THREE.Mesh(geometry,this.partMaterial);
       mesh.userData.faceIds = faceIds;
+      mesh.userData.bodyIds = geometry.userData?.bodyIds;
+      this.styleBodies(mesh);
       part.add(mesh);
       if (faceIds) this.indexFaces(s,geometry,faceIds);
     });
@@ -456,6 +463,32 @@ export class Viewport extends EventTarget {
     s.part = part;
     s.group.add(part);
     this.applyOpen(s);
+  }
+
+  // Which bodies of the file are the stock and the fixture; their
+  // triangles draw see-through and as workholding.
+  setBodyRoles(roles = {}) {
+    if (roles.stock === this.bodyRoles.stock && roles.fixture === this.bodyRoles.fixture) return;
+    this.bodyRoles = {...roles};
+    for (const s of this.setups.values()) s.part?.children.forEach((mesh) => this.styleBodies(mesh));
+    this.dirty();
+  }
+
+  styleBodies(mesh) {
+    const bodies = mesh.userData?.bodyIds;
+    const geometry = mesh.geometry;
+    geometry.clearGroups();
+    const {stock, fixture} = this.bodyRoles;
+    if (!bodies || stock == null && fixture == null) { mesh.material = this.partMaterial; return; }
+    // Runs of triangles drawn with the material of their body's role.
+    const role = (t) => bodies[t] === stock ? 1 : bodies[t] === fixture ? 2 : 0;
+    let start = 0;
+    for (let t = 1; t <= bodies.length; t++) {
+      if (t < bodies.length && role(t) === role(start)) continue;
+      geometry.addGroup(start * 3, (t - start) * 3, role(start));
+      start = t;
+    }
+    mesh.material = [this.partMaterial, this.stockBodyMaterial, this.fixtureMaterial];
   }
 
   // One highlight mesh per STEP face, built lazily from the triangle face ids.
@@ -779,6 +812,9 @@ export class Viewport extends EventTarget {
     this.motion = null;
     const s = this.setups.get(id);
     if (!s) return;
+    // The playhead turns the view to its setup, unless another is pinned:
+    // then its tool is not shown over the pinned setup's part.
+    if (this.pinned && this.pinned !== id) { this.showTool(null); return; }
     if (id !== this.active) this.activate(id,true);
     s.volume?.setTime(t);
     s.paths.focus(op,t);

@@ -3,7 +3,8 @@ use chipwise_cam::{
     engine::{
         NextPlanInput, OperationFrame,
         roughing_picks::{
-            extend_open_mouth, keep_out_triangles, min_bore_diameter, picked_levels, picked_scope,
+            contained_geometry, extend_open_mouth, keep_out_triangles, min_bore_diameter,
+            picked_levels, picked_scope,
         },
     },
     fixtures::lowest_side_depth,
@@ -47,7 +48,7 @@ pub(super) struct Recipe<'a> {
     part: &'a chipwise_geom::TriMesh,
     floors: Vec<PlanarFloor>,
     bores: Vec<PlanarBore>,
-    geometry: &'a Value,
+    geometry: std::borrow::Cow<'a, Value>,
     side_floor: Option<f64>,
     /// Picked floor footprint, in chart coordinates.
     region: Option<Region2>,
@@ -56,6 +57,9 @@ pub(super) struct Recipe<'a> {
     centre_limit: Option<Region2>,
     /// Cut narrow straight strips with trochoidal loops.
     trochoid: bool,
+    /// The part's outline along the tool axis, holes filled, where a vise
+    /// limits the depth beside it.
+    silhouette: Option<Region2>,
     /// Setup keep-outs in the chart: where tool centres may not go, and the
     /// stock the operation leaves standing under them.
     keep_outs: Option<(Region2, Region2)>,
@@ -69,8 +73,20 @@ pub(super) struct Scheduled {
 
 impl<'a> Recipe<'a> {
     pub(super) fn resolve(input: &'a NextPlanInput<'a>) -> Result<Self, String> {
-        let region: Option<Region2> = input
-            .geometry
+        // A picked machining boundary is moved for the tool before anything
+        // reads the footprint it limits.
+        let diameter = input
+            .tool
+            .and_then(|tool| tool["diameter"].as_f64())
+            .unwrap_or(0.0);
+        let wall_allowance = super::resolved(input.operation, "radial_allowance_mm")
+            .as_f64()
+            .unwrap_or(0.0);
+        let geometry = match contained_geometry(input, diameter, wall_allowance)? {
+            Some(moved) => std::borrow::Cow::Owned(moved),
+            None => std::borrow::Cow::Borrowed(input.geometry),
+        };
+        let region: Option<Region2> = geometry
             .get("roughing_region")
             .filter(|region| !region.is_null())
             .map(|region| serde_json::from_value(region.clone()))
@@ -198,6 +214,10 @@ impl<'a> Recipe<'a> {
                 .fold(limit, f64::min);
             params.floor = params.floor.max(lowest);
         }
+        let silhouette = side_floor
+            .map(|_| silhouette(&part, frame))
+            .transpose()
+            .map_err(|error| format!("Outlining the part below the vise jaws: {error}"))?;
         // The tool, shank and holder stay off every setup keep-out, at every
         // level: its footprint grown by the widest of them and a clearance
         // is closed to tool centres. The judge still checks every move
@@ -265,8 +285,9 @@ impl<'a> Recipe<'a> {
             part,
             floors,
             bores,
-            geometry: input.geometry,
+            geometry,
             side_floor,
+            silhouette,
             trochoid: input
                 .operation
                 .overrides
@@ -293,17 +314,21 @@ impl<'a> Recipe<'a> {
             return Err("Native adapter requires a planar chart and a flat end mill".into());
         }
         let planar = PlanarLevels { part: self.part };
-        let picked = picked_levels(&planar, self.geometry, &self.params)?;
+        let picked = picked_levels(&planar, &self.geometry, &self.params)?;
         let picked_floor = self.approach.as_ref().and(self.region.as_ref());
         let reserved = planar.with_features(&self.bores, &self.floors, picked_floor);
         let unbounded: &dyn LevelFamily = match &picked {
             Some(picked) => picked,
             None => &reserved,
         };
-        let below_jaws = self.side_floor.map(|limit| BelowJaws {
-            inner: unbounded,
-            limit,
-        });
+        let below_jaws =
+            self.side_floor
+                .zip(self.silhouette.as_ref())
+                .map(|(limit, silhouette)| BelowJaws {
+                    inner: unbounded,
+                    limit,
+                    silhouette,
+                });
         let unbounded: &dyn LevelFamily = match &below_jaws {
             Some(below_jaws) => below_jaws,
             None => unbounded,
@@ -523,7 +548,7 @@ impl<'a> Recipe<'a> {
                 [high[0].max(p[0]), high[1].max(p[1])],
             )
         });
-        let pitch = ctx.tolerance.total().min(0.1);
+        let pitch = standing_pitch(ctx, stock.sampling_error());
         let clip = chipwise_geom::Aabb2 {
             min: Point2::new(low[0], low[1]),
             max: Point2::new(high[0], high[1]),
@@ -556,7 +581,11 @@ impl<'a> Recipe<'a> {
         let section = &mut level.section;
         section.stock_polylines = standing(&section.stock_polylines, &now);
         // The stock is sampled at this pitch; see `stock_section`.
-        let pitch = ctx.tolerance.total().min(0.1);
+        let pitch = if cut_here {
+            standing_pitch(ctx, judge.stock().sampling_error())
+        } else {
+            ctx.tolerance.total().min(0.1)
+        };
         section.removable_polylines =
             standing_removable(&section.removable_polylines, &now, 1.5 * pitch);
         Ok(())
@@ -594,6 +623,50 @@ impl<'a> Recipe<'a> {
         level.validate(&[]).map_err(str::to_owned)?;
         Ok(level)
     }
+}
+
+/// The part's outline seen along `frame`'s tool axis, in its chart, with
+/// every hole filled in.
+fn silhouette(
+    part: &chipwise_geom::TriMesh,
+    frame: OperationFrame,
+) -> Result<Region2, chipwise_geom::Plane2dError> {
+    let options = chipwise_geom::OffsetOptions {
+        tolerance_mm: 0.005,
+    };
+    let inverse = frame.frame.inverse();
+    let projected: Vec<[Point2; 3]> = (0..part.triangles().len() as u32)
+        .filter_map(|index| part.triangle(index))
+        .map(|triangle| {
+            triangle.map(|point| {
+                inverse
+                    .apply_point(PointIn::new(point))
+                    .into_inner()
+                    .truncate()
+            })
+        })
+        .collect();
+    let shadow = Region2::union_triangles(&projected, options)?;
+    let mut filled = Region2::default();
+    for component in shadow.components() {
+        let outer = Region2::from_contours(vec![component.outer.clone()], options.tolerance_mm)?;
+        filled = filled
+            .boolean(&outer, chipwise_geom::BooleanOp::Union, options)?
+            .region;
+    }
+    Ok(filled)
+}
+
+/// The pitch the footprint of stock standing above a level is read at,
+/// for a stock model with this sampling error (half the diagonal of its
+/// cell). Sideways the model resolves nothing finer than its pitch, so
+/// a finer read samples the same cells over and over: at a finishing
+/// tolerance that is millions of reads a level for no added detail.
+fn standing_pitch(ctx: &PatternCtx<'_>, sampling_error: f64) -> f64 {
+    ctx.tolerance
+        .total()
+        .min(0.1)
+        .max(sampling_error * std::f64::consts::SQRT_2)
 }
 
 fn polylines(region: &Region2) -> Result<Polylines, String> {

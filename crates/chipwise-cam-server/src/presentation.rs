@@ -708,6 +708,29 @@ pub(crate) fn snapshot(
                 note["severity"] = json!("warning");
                 notes.push(note);
             }
+            // One note per tool the spindle holds below the material's speed.
+            let mut limited = HashSet::new();
+            for view in setups.iter().flat_map(|setup| rows(&setup["ops"])) {
+                let Some(limit) = view["speedLimit"].as_str() else {
+                    continue;
+                };
+                if view["enabled"] == false || !limited.insert(view["toolId"].to_string()) {
+                    continue;
+                }
+                let tool = match (
+                    view["toolNumber"].as_u64(),
+                    view["toolDescription"].as_str(),
+                ) {
+                    (Some(n), Some(description)) => format!("T{n} {description}"),
+                    (None, Some(description)) => description.to_owned(),
+                    _ => "This tool".to_owned(),
+                };
+                notes.push(issue(
+                    "speed_limit",
+                    &format!("{tool}: {limit}"),
+                    json!({"op":view["id"]}),
+                ));
+            }
             let mut skipped_warnings = HashSet::new();
             for skipped in rows(&plan.plan["skipped"]) {
                 let (Some(feature), Some(reason)) =
@@ -1390,8 +1413,12 @@ fn operation_view(
     };
     let reason = reason
         .or_else(|| (status == "blocked").then_some("This operation has no current toolpath"));
+    // A skip names the edges it could not cut when it found some to cut:
+    // no toolpath was made and they stay sharp. Only a skip with nothing
+    // left to cut is done.
+    let left_uncut = status == "skipped" && rows(&outcome["chamfer_notes"]).next().is_some();
     if op.enabled
-        && matches!(status, "noTool" | "refused" | "uncertain" | "blocked")
+        && (matches!(status, "noTool" | "refused" | "uncertain" | "blocked") || left_uncut)
         && (!invalid || !selection_issues.is_empty())
     {
         let mut blocker = issue(
@@ -1519,6 +1546,9 @@ fn operation_view(
         }
         notes
     });
+    // A spindle too slow for the material is the machine's, not this
+    // toolpath's: the job notes say it once per tool.
+    let (speed_limit, calculation_notes) = split_speed_limit(calculation_notes);
     let skipped_features = rows(&outcome["skippedFeatures"])
         .map(|skipped| {
             let mut feature = skipped.clone();
@@ -1542,7 +1572,8 @@ fn operation_view(
             "toolNumber":tool.and_then(|tool| tool["number"].as_u64()),
             "rpm":region.spindle_rpm,"feed":region.feed_mm_min,"plunge":region.plunge_mm_min,
             "params":client_params(&region.params),
-            "calculationNotes":region.calculation_notes.iter().map(|note| labels.text(note)).collect::<Vec<_>>()})
+            "calculationNotes":region.calculation_notes.iter().map(|note| labels.text(note))
+                .filter(|note| !is_speed_limit(note)).collect::<Vec<_>>()})
         })
         .collect::<Vec<_>>();
     let operation_tools = op
@@ -1559,6 +1590,7 @@ fn operation_view(
         "status":status, "reason":reason.map(|reason| labels.text(reason)), "toolId":tool_id,
         "toolDescription":description, "toolNumber":tool["number"], "toolSource":tool_source, "time":time,
         "targets":targets, "targetsAuthored":targets_authored, "resolvedTargets":resolved_targets, "params":params, "readouts":readouts, "calculationNotes":calculation_notes,
+        "speedLimit":speed_limit,
         "tools":operation_tools, "regions":regions, "skippedFeatures":skipped_features,
         "edgeNotes":geometry::chamfer_edge_notes(geometry, op, outcome),
         "holeCycle":report.hole_cycle, "depthIsLength":report.depth_is_length,
@@ -2185,6 +2217,23 @@ pub(crate) fn display_kind_id(kind: &str) -> &str {
         .map_or(kind, |client| client.id)
 }
 
+fn is_speed_limit(note: &str) -> bool {
+    note.starts_with("Spindle maximum ") && note.contains(" rpm limits cutting speed to ")
+        || note.starts_with("No cut fits in the spindle-limited speed range")
+}
+
+/// The spindle-speed limit out of a toolpath's calculation notes, and the rest.
+fn split_speed_limit(notes: Option<Vec<String>>) -> (Option<String>, Option<Vec<String>>) {
+    let Some(notes) = notes else {
+        return (None, None);
+    };
+    let (limits, rest): (Vec<_>, Vec<_>) = notes.into_iter().partition(|note| is_speed_limit(note));
+    (
+        limits.into_iter().next(),
+        (!rest.is_empty()).then_some(rest),
+    )
+}
+
 pub(crate) fn operation_display_name(
     draft: Option<&Draft>,
     op: &Operation,
@@ -2428,6 +2477,21 @@ mod tests {
             assert!(seen.insert(kind["id"].as_str().unwrap()), "{}", kind["id"]);
             assert_ne!(kind["name"], kind["id"], "{}", kind["id"]);
         }
+    }
+
+    #[test]
+    fn a_spindle_speed_limit_leaves_the_toolpath_notes() {
+        let limit = "Spindle maximum 10350 rpm limits cutting speed to 81.3 m/min, below the profile minimum of 400.1 m/min.";
+        let reach = "Stickout 12 mm cannot reach the floor.";
+        assert_eq!(
+            split_speed_limit(Some(vec![limit.into(), reach.into()])),
+            (Some(limit.into()), Some(vec![reach.into()]))
+        );
+        assert_eq!(
+            split_speed_limit(Some(vec![limit.into()])),
+            (Some(limit.into()), None)
+        );
+        assert_eq!(split_speed_limit(None), (None, None));
     }
 
     #[test]
@@ -2713,6 +2777,56 @@ mod tests {
         assert_eq!(blockers.len(), 2, "{blockers:?}");
         assert_eq!(blockers[0]["text"], format!("{said} Rough an entry first."));
         assert_eq!(blockers[1]["target"], json!({"op":"other"}));
+    }
+
+    /// A chamfer that found edges but could cut none of them made no
+    /// toolpath, so it blocks posting. A skip with nothing left to cut does
+    /// not.
+    #[test]
+    fn a_chamfer_that_cut_none_of_its_edges_blocks() {
+        let draft = Draft::new("part.step", "");
+        let op = Operation {
+            id: "op-4".into(),
+            kind: spec::targets::EDGE_CHAMFER.into(),
+            enabled: true,
+            ..Default::default()
+        };
+        let reason = "Cut clearance: Cutter could not be certified clear of Part on pass 1 (21 affected samples).";
+        let uncut = json!({"status":"skipped", "reason":reason, "chamfer_notes":[
+            {"edge":"edge-7", "location":[0.0, 0.0, 0.0], "reason":"clearance", "message":reason}]});
+        let nothing = json!({"status":"skipped", "reason":"No eligible chamfer edges"});
+        let cleared = json!({"status":"skipped", "reason":"No material remaining.",
+            "diagnostic":{"code":"no_material_remaining"}});
+        for (outcome, blocks) in [(uncut, true), (nothing, false), (cleared, false)] {
+            let mut blockers = Vec::new();
+            let view = operation_view(
+                &draft,
+                &Value::Null,
+                &op,
+                &Value::Null,
+                &Value::Null,
+                &outcome,
+                1,
+                0.,
+                false,
+                &DiagnosticLabels::new(Some(&draft), None),
+                &mut blockers,
+            );
+            assert_eq!(view["status"], "skipped", "{view}");
+            if blocks {
+                assert_eq!(blockers.len(), 1, "{blockers:?}");
+                assert_eq!(blockers[0]["kind"], "operation");
+                assert_eq!(blockers[0]["target"], json!({"op":"op-4"}));
+                assert!(
+                    blockers[0]["text"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Cut clearance")
+                );
+            } else {
+                assert_eq!(blockers, Vec::<Value>::new(), "{outcome}");
+            }
+        }
     }
 
     /// Parallel finishing owns its pass angle: an edited angle on a picked

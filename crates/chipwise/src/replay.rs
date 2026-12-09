@@ -129,13 +129,24 @@ pub struct ReplayInput<'a> {
     pub operation_names: &'a BTreeMap<String, String>,
     /// The stock the setup before this one left, in this setup's frame.
     pub transfer: Option<StockTransfer<'a>>,
-    /// Answers of the part sweep that the host keeps between replays. A
-    /// chord it holds an answer for is not swept again; the result is the
-    /// same with or without it.
-    pub gouge_memo: Option<&'a GougeMemo>,
+    /// What earlier replays worked out, which the host keeps between them.
+    /// The result is the same with or without it.
+    pub memo: Option<&'a ReplayMemo>,
     pub canceled: &'a AtomicBool,
     /// Called as each stage finishes, with its name and when it started.
     pub timing: &'a dyn Fn(&str, Instant),
+}
+
+/// Answers a replay can take from earlier replays in place of working them
+/// out again. Each is kept under a hash of everything it depends on, so a
+/// replay with the memo finds what a replay without it finds. It holds no
+/// reference to a job or a plan: one can serve every replay in a process.
+#[derive(Default)]
+pub struct ReplayMemo {
+    /// Whether an operation's moves were swept clear for blending.
+    pub blends: chipwise_cam::chain::BlendMemo,
+    /// What the part sweep found along each chord.
+    pub gouges: GougeMemo,
 }
 
 impl Replay {
@@ -146,7 +157,7 @@ impl Replay {
             planned,
             operation_names,
             transfer,
-            gouge_memo,
+            memo,
             canceled,
             timing,
         } = input;
@@ -170,14 +181,20 @@ impl Replay {
         // reads it. A setup that cannot be lowered or posted still replays
         // what planned motion can be lowered, so it stays viewable; each
         // failure is an error on its own toolpath and blocks export.
-        let replay =
-            match post::post_setup_for_replay(part, planned, program, operation_names, canceled) {
-                Ok((posted, lowered)) => Ok((posted, lowered)),
-                Err(_) if canceled.load(Ordering::Relaxed) => {
-                    return Err(SUPERSEDED.into());
-                }
-                Err(failure) => Err(failure),
-            };
+        let replay = match post::post_setup_for_replay(
+            part,
+            planned,
+            program,
+            operation_names,
+            canceled,
+            memo.map(|memo| &memo.blends),
+        ) {
+            Ok((posted, lowered)) => Ok((posted, lowered)),
+            Err(_) if canceled.load(Ordering::Relaxed) => {
+                return Err(SUPERSEDED.into());
+            }
+            Err(failure) => Err(failure),
+        };
         timing("simulation posting", started);
         let simulation_mesh = simulation_mesh(part, planned, setup_id)?;
         // Lowered moves carry part-frame tips, while setup meshes and stock
@@ -278,7 +295,7 @@ impl Replay {
                 &motion,
                 &frame,
                 &context,
-                gouge_memo,
+                memo.map(|memo| &memo.gouges),
                 canceled,
             )?);
             timing("simulation fixture and machine clearance", started);
@@ -877,6 +894,35 @@ fn part_findings(
             removal(chords[gouge.chord].op)
                 .is_none_or(|volumes| volumes.deviation_distance(gouge.point) > context.tolerance)
         });
+        // An uncertified chord has no deepest point to test, only the tip.
+        // Where its operation may cut into the part, sweep it again with
+        // that removal in the scene, one operation at a time; elsewhere it
+        // stays as it is.
+        let mut doubtful = BTreeMap::<usize, Vec<usize>>::new();
+        for gouge in gouges.iter().filter(|gouge| gouge.depth.is_none()) {
+            if let Some(op) = chords[gouge.chord]
+                .op
+                .filter(|op| removal(Some(*op)).is_some())
+            {
+                doubtful.entry(op).or_default().push(gouge.chord);
+            }
+        }
+        for (op, doubtful) in doubtful {
+            let volumes = removal(Some(op)).expect("authorized removal");
+            gouges.retain(|gouge| gouge.depth.is_some() || !doubtful.contains(&gouge.chord));
+            gouges.extend(
+                clearance::sweep_with_removal(
+                    part,
+                    volumes,
+                    assembly,
+                    &chords,
+                    &doubtful,
+                    context.tolerance,
+                )
+                .map_err(|error| error.to_string())?,
+            );
+        }
+        gouges.sort_by_key(|gouge| gouge.chord);
         findings.extend(clearance::gouge_findings(&chords, &gouges, context));
     }
     Ok(findings)

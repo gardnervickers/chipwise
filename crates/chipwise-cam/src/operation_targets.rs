@@ -440,6 +440,15 @@ fn geometry_without_chains(
     if rules.resolution == Resolution::Rest {
         let faces = surface.faces(targets, rules)?;
         let mut geometry = json!({});
+        // Rest cuts reach as deep as the lowest face they may touch; the
+        // automatic stickout is sized from the stock top down to it.
+        if let Some(z) = templates
+            .iter()
+            .find(|template| template["face_ranges"].is_array())
+            .and_then(|template| deepest_upward_z(template, &faces))
+        {
+            geometry["reach_floor_z"] = json!(z);
+        }
         if !faces.is_empty() {
             geometry["target_faces"] = json!(faces);
             geometry["faces"] = json!(faces);
@@ -941,6 +950,37 @@ fn selected_surface(template: &Value, faces: &[u64]) -> Result<Value, String> {
     geometry["selected_floor_z"] = json!(low - error);
     geometry["selected_finish_flat"] = json!(high - low <= 1e-6);
     Ok(geometry)
+}
+
+/// Lowest point of the faces' upward-facing triangles, or of the whole
+/// template mesh when no faces are given.
+fn deepest_upward_z(template: &Value, faces: &[u64]) -> Option<f64> {
+    let all: Vec<u64>;
+    let faces = if faces.is_empty() {
+        let ranges = template["face_ranges"].as_array()?;
+        all = (0..ranges.len() as u64)
+            .filter(|&face| ranges[face as usize][1].as_u64().unwrap_or(0) > 0)
+            .collect();
+        &all
+    } else {
+        faces
+    };
+    let triangles = selected_triangles(
+        &template["positions"],
+        &template["indices"],
+        &template["face_ranges"],
+        faces,
+    )
+    .ok()?;
+    triangles
+        .iter()
+        .filter(|[a, b, c]| {
+            let (u, v) = ([b[0] - a[0], b[1] - a[1]], [c[0] - a[0], c[1] - a[1]]);
+            u[0] * v[1] - u[1] * v[0] >= 0.0
+        })
+        .flatten()
+        .map(|point| point[2])
+        .reduce(f64::min)
 }
 
 fn selected_triangles(

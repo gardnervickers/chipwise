@@ -159,6 +159,15 @@ impl Pattern for Pencil<'_> {
                 });
                 traces.extend(projected);
             }
+            // A crease shorter than the ball's radius is a sampling fragment,
+            // not a corner worth its own entry and retract.
+            traces.retain(|trace| {
+                trace
+                    .windows(2)
+                    .map(|pair| pair[0].tip.distance(pair[1].tip))
+                    .sum::<f64>()
+                    >= radius
+            });
             for trace in traces {
                 let depth = trace
                     .iter()

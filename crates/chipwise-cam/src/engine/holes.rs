@@ -76,7 +76,7 @@ impl NextPlanner for Planner {
         };
         if matches!(kind, HoleKind::Tapping) && !input.job.rigid_tapping() {
             return Err(invalid(
-                "Rigid tapping requires a machine with spindle synchronization enabled.".into(),
+                "This machine has no rigid tapping, so a tap can't run on it.".into(),
             ));
         }
         let selection = selection(operation).map_err(invalid)?;
@@ -503,11 +503,18 @@ impl NextPlanner for Planner {
                 scene_error(failure)
             })
         })?;
-        // A drill's tip travels past the depth its full diameter reaches.
+        // A drill's tip travels past the depth its full diameter reaches. A
+        // through hole that full diameter does not reach the exit of is left
+        // short, as a depth limited above a fixture leaves it, and says so.
+        let leftovers = short_through_hole_readouts(
+            &strategy.short_through_holes(&op, input.job.finish_tolerance_mm),
+            input.resolved_setup,
+        );
         let execution = strategy
             .drill_depths(&op)
             .map(|(tip, full)| super::OperationExecution {
-                readouts: json!({"drillDepths": {"tipTravelMm": tip, "fullDiameterMm": full}}),
+                readouts: json!({"drillDepths": {"tipTravelMm": tip, "fullDiameterMm": full,
+                    "leftovers": leftovers}}),
                 notes: Vec::new(),
             });
         Ok(PlannedOperation {
@@ -625,6 +632,30 @@ fn breakthrough_refusal(
     })
 }
 
+/// One stock-left readout per through hole a drill leaves short, at the
+/// depth its full diameter stops, in setup coordinates.
+fn short_through_hole_readouts(short: &[(Hole, f64)], setup: &Value) -> Vec<Value> {
+    let Ok(to_setup) = crate::plan::setup_transform(setup) else {
+        return Vec::new();
+    };
+    short
+        .iter()
+        .enumerate()
+        .map(|(index, (hole, full))| {
+            let name = format!("Drilled hole {}", index + 1);
+            let stop = hole.mouth - hole.axis.get() * *full;
+            let xyz = to_setup(stop.to_array());
+            let [x, y, z] = xyz;
+            let remaining = hole.depth_mm - full;
+            let diameter = hole.diameter_mm;
+            json!({
+                "name": name, "xyz": xyz, "radiusMm": diameter / 2.0, "remainingMm": remaining,
+                "text": format!("{name} (Ø{diameter:.3} mm) is not through: the drill's full diameter stops at setup X{x:.3}, Y{y:.3}, Z{z:.3} mm, {remaining:.3} mm above the exit."),
+            })
+        })
+        .collect()
+}
+
 pub(crate) fn hole_notes(notes: &[HoleNote]) -> Value {
     Value::Array(notes.iter().map(|note| match note {
         HoleNote::AxisMismatch { mouth } => json!({"kind":"axis_mismatch", "location":mouth.to_array(), "message":"Hole axis requires a different setup."}),
@@ -713,8 +744,9 @@ fn kind(operation: &Operation, tool: &Value, rigid_tap: bool) -> Result<HoleKind
                     }
                 ));
             }
-            // Unset on a machine that can't tap rigidly: planning chose a thread mill.
-            None if !rigid_tap => HoleKind::ThreadMill,
+            // Unset on a machine that can't tap rigidly: planning chose a
+            // thread mill, unless a tap was picked (a thread mill has teeth).
+            None if !rigid_tap && tool.get("tooth_height").is_some() => HoleKind::ThreadMill,
             _ => HoleKind::Tapping,
         },
         "counterbore" => HoleKind::Counterbore,

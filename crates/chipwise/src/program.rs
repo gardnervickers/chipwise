@@ -69,7 +69,7 @@ impl LoweredSetup {
         canceled: Option<&AtomicBool>,
     ) -> Result<Self, ChainError> {
         let preview = has_collision(planned, &program.setup);
-        Self::build_inner(part, planned, program, canceled, None, preview)
+        Self::build_inner(part, planned, program, canceled, None, None, preview)
     }
 
     /// Lower for viewing only: a move that hits a machine body or cannot
@@ -80,7 +80,7 @@ impl LoweredSetup {
         program: &SetupProgram,
         canceled: Option<&AtomicBool>,
     ) -> Result<Self, ChainError> {
-        Self::build_inner(part, planned, program, canceled, None, true)
+        Self::build_inner(part, planned, program, canceled, None, None, true)
     }
 
     pub fn build_for_post(
@@ -89,18 +89,29 @@ impl LoweredSetup {
         program: &SetupProgram,
         post: &mut tcp::Options,
     ) -> Result<Self, ChainError> {
-        Self::build_inner(part, planned, program, None, Some(post), false)
+        Self::build_inner(part, planned, program, None, Some(post), None, false)
     }
 
-    /// [Self::build_for_post] that stops once `canceled` is set.
+    /// [Self::build_for_post] that stops once `canceled` is set. With
+    /// `blends`, an operation whose blending was certified before, for the
+    /// same moves, tool and scene, is not certified again.
     pub fn build_for_post_until(
         part: &Part,
         planned: &Planned,
         program: &SetupProgram,
         post: &mut tcp::Options,
         canceled: &AtomicBool,
+        blends: Option<&chain::BlendMemo>,
     ) -> Result<Self, ChainError> {
-        Self::build_inner(part, planned, program, Some(canceled), Some(post), false)
+        Self::build_inner(
+            part,
+            planned,
+            program,
+            Some(canceled),
+            Some(post),
+            blends,
+            false,
+        )
     }
 
     fn build_inner(
@@ -109,6 +120,7 @@ impl LoweredSetup {
         program: &SetupProgram,
         canceled: Option<&AtomicBool>,
         mut post: Option<&mut tcp::Options>,
+        blends: Option<&chain::BlendMemo>,
         preview: bool,
     ) -> Result<Self, ChainError> {
         if program.toolpaths.is_empty() {
@@ -279,13 +291,21 @@ impl LoweredSetup {
                 && post.path_mode == Some(PathMode::Blend)
                 && env.machine.rotaries().is_empty()
             {
-                chain::certify_blending(
+                // Certified against what was lowered against: the same
+                // part, fixtures and allowance, and the authored blank.
+                chain::certify_blending_in(
                     &lowering,
                     &program.toolpaths,
-                    scene,
-                    &env.stock,
+                    &chain::BlendScene {
+                        part: &env.part,
+                        fixtures: &meshes,
+                        allowance,
+                        blank: env.blank,
+                        blank_tolerance: env.tolerance.total(),
+                    },
                     &tools,
                     post,
+                    blends,
                 );
             }
             lowering
