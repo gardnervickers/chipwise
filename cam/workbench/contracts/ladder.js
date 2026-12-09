@@ -358,6 +358,16 @@ export function edgeAngle(points = []) {
 
 // A face's slope from a normal in the setup frame: 0° lies flat, 90° stands
 // upright.
+// A chamfer's width across its edge, as Fusion's chamfer width: how far
+// the sloped face reaches sideways, along the level part of its normal.
+// A face that is level or upright is no chamfer.
+export function chamferWidth([x, y, z], vertices) {
+  const level = Math.hypot(x, y);
+  if (level < 1e-3 || Math.abs(z) < 1e-3 || !vertices.length) return null;
+  const along = vertices.map(([px, py]) => (px * x + py * y) / level);
+  return Math.round((Math.max(...along) - Math.min(...along)) * 1000) / 1000;
+}
+
 export function faceSlope([x, y, z]) {
   const length = Math.hypot(x, y, z);
   if (!length) return null;

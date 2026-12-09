@@ -129,6 +129,26 @@ fn gather(snapshot: &Value, verification: Option<&Value>) -> Vec<Value> {
             "acceptable": false,
         }));
     }
+    // Coverage worth knowing that leaves nothing undone (toolpaths the vise
+    // holds above the part's bottom, features no finishing toolpath names):
+    // notes, not warnings.
+    for (index, text) in snapshot["readiness"]["coverageNotes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .enumerate()
+    {
+        out.push(json!({
+            "id": format!("coverageNote:{index}"),
+            "severity": "info",
+            "source": "coverage",
+            "text": text,
+            "target": Value::Null,
+            "at": Value::Null,
+            "acceptable": false,
+        }));
+    }
     for note in snapshot["readiness"]["notes"]
         .as_array()
         .into_iter()
@@ -280,5 +300,43 @@ mod tests {
         let ids: Vec<_> = issues.iter().map(|i| i["id"].as_str().unwrap()).collect();
         assert_eq!(ids, ["unfinished:0", "problem:4", "note:1"]);
         assert_eq!(issues[0]["severity"], "warn");
+    }
+
+    /// A job whose only rows are a toolpath the vise holds above the part's
+    /// bottom and features without their own cut has notes, no warnings.
+    #[test]
+    fn vise_hold_up_and_features_without_a_cut_are_notes() {
+        let snapshot = json!({
+            "readiness": {"state":"ready","blockers":[],"unfinished":[],
+                "coverageNotes":["1 operation stopped above the vise","3 features without their own cut"],
+                "notes":[{"kind":"vise","count":1,
+                    "text":"Mill outside profile: stops at Z-7.0, above the vise jaws. The lowest 6.0 mm of the part is left for another setup.",
+                    "target":{"op":"op-4","name":"Mill outside profile"},
+                    "targets":[{"op":"op-4","name":"Mill outside profile"}]}]},
+            "setups": [{"id":"top","name":"Top","ops":[{"id":"op-4","n":4,"name":"Mill outside profile"}]}],
+        });
+        let issues = collect(&snapshot, Some(&json!({"problems":[]})));
+        let titles: Vec<_> = issues
+            .iter()
+            .map(|i| i["title"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            titles,
+            [
+                "3 features without their own cut",
+                "Stops at Z-7, above the vise jaws"
+            ],
+            "{issues:#?}"
+        );
+        assert!(
+            issues.iter().all(|issue| issue["severity"] == "info"),
+            "{issues:#?}"
+        );
+        assert_eq!(issues[1]["op"]["id"], "op-4");
+        let warnings = issues
+            .iter()
+            .filter(|issue| issue["severity"] == "warn")
+            .count();
+        assert_eq!(warnings, 0);
     }
 }

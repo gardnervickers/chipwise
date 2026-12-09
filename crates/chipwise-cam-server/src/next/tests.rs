@@ -43,6 +43,8 @@ mod default_finishing;
 mod edit_history;
 #[path = "tests/flat_finish_limits.rs"]
 mod flat_finish_limits;
+#[path = "tests/floor_entry.rs"]
+mod floor_entry;
 #[path = "tests/heights.rs"]
 mod heights;
 #[path = "tests/indexed.rs"]

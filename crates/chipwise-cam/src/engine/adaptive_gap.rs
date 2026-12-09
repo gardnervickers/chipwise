@@ -58,6 +58,27 @@ impl AdaptiveGap {
         (!bounds.is_empty()).then(|| bounds.center().to_array())
     }
 
+    /// Length of the region's outline, holes included.
+    fn perimeter_mm(&self) -> f64 {
+        self.rings
+            .iter()
+            .map(|ring| {
+                ring.iter()
+                    .zip(ring.iter().cycle().skip(1))
+                    .map(|(a, b)| chipwise_trig::hypot(b[0] - a[0], b[1] - a[1]))
+                    .sum::<f64>()
+            })
+            .sum()
+    }
+
+    /// The short side of the rectangle with the region's area and outline
+    /// length: the width of a slot, exactly when the region is a rectangle.
+    pub fn width_mm(&self) -> Option<f64> {
+        let half = 0.5 * self.perimeter_mm();
+        let spread = half * half - 4.0 * self.area_mm2;
+        (half > 0.0 && spread >= 0.0).then(|| 0.5 * (half - spread.sqrt()))
+    }
+
     pub fn note(&self) -> String {
         let mut note = format!(
             "stock left: {} ({:.2} mm²)",
@@ -69,6 +90,13 @@ impl AdaptiveGap {
         }
         note
     }
+}
+
+/// The largest region of a refusal's stock, which says more about why the
+/// tool cut nothing than whichever sliver the kernel happened to list first.
+pub(crate) fn largest(gaps: &[AdaptiveGap]) -> Option<&AdaptiveGap> {
+    gaps.iter()
+        .max_by(|a, b| a.area_mm2.total_cmp(&b.area_mm2))
 }
 
 /// One plain line about the stock an adaptive leaves, with where, for the
@@ -87,16 +115,7 @@ pub(crate) fn stock_left_warning(
         .filter(|gap| gap.area_mm2 >= least)
         .max_by(|a, b| a.area_mm2.total_cmp(&b.area_mm2))?;
     // A strip's width is close to twice its area over its outline length.
-    let perimeter: f64 = gap
-        .rings
-        .iter()
-        .map(|ring| {
-            ring.iter()
-                .zip(ring.iter().cycle().skip(1))
-                .map(|(a, b)| chipwise_trig::hypot(b[0] - a[0], b[1] - a[1]))
-                .sum::<f64>()
-        })
-        .sum();
+    let perimeter = gap.perimeter_mm();
     let width = (perimeter > 0.0).then(|| 2.0 * gap.area_mm2 / perimeter);
     let fit = matches!(
         gap.reason,
@@ -210,6 +229,18 @@ mod place_tests {
             ]],
             level_depth_mm: z,
         }
+    }
+
+    /// A refusal names its largest region and how wide it is, so a slot
+    /// too narrow for the tool reads as one; a slot's width is exact.
+    #[test]
+    fn the_largest_region_is_named_with_its_width() {
+        let mut slot = square(0., 0., 5., 36.);
+        slot.rings = vec![vec![[0., 0., 5.], [12., 0., 5.], [12., 3., 5.], [0., 3., 5.]]];
+        let gaps = [square(14., 0., 5., 0.2), slot.clone()];
+        assert_eq!(largest(&gaps), Some(&slot));
+        let width = slot.width_mm().expect("a strip has a width");
+        assert!((width - 3.0).abs() < 1e-9, "{width}");
     }
 
     /// Stock left in one corner at three levels is one place; stock left

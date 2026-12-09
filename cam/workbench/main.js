@@ -1,7 +1,7 @@
 // The viewport workbench. Wires the six contracts (manifest, document,
 // proposals, scene, timeline, status) to the panes around one 3D viewport.
 import { api, ApiError } from './api.js';
-import { $, $$, get, h, num, set, template } from './format.js';
+import { $, $$, get, h, num, set, swap, template } from './format.js';
 import { Manifest } from './contracts/manifest.js';
 import { buildDocument, findEntity, valueOf } from './contracts/document.js';
 import { STOCK_SCALE, scalePosition } from './view/volume.js';
@@ -13,7 +13,7 @@ import { jobControlsHtml, jobSummary, summaryHtml } from './ui/jobsum.js';
 import { alongAxis, entriesOf, pickAt, picksOf, withoutEntries } from './contracts/picks.js';
 import { accepts, aimAt, changeKind, kindChoice, withoutCarriedTargets, cutsFeature, featurePlans, machineFeature, machinedBy, withTarget, withoutTarget } from './contracts/proposals.js';
 import { chainEnds, chainPath, chainPreview, chainsFor, overrideChains, rimAt, rimRanges } from './contracts/chains.js';
-import { Ladder, RUNG_WORDS, edgeAngle, faceSlope, nearestOnEdge } from './contracts/ladder.js';
+import { Ladder, RUNG_WORDS, chamferWidth, edgeAngle, faceSlope, nearestOnEdge } from './contracts/ladder.js';
 import { Viewport } from './view/viewport.js';
 import { Tree } from './ui/tree.js';
 import { Inspector, featureLabel, indexes } from './ui/inspector.js';
@@ -978,8 +978,8 @@ function renderTree() {
   const features = [...S.features.values()];
   if (S.jobLine?.job !== S.job || S.jobLine.features.some((f, i) => f !== features[i]) || S.jobLine.features.length !== features.length) {
     S.jobLine = {job:S.job, features};
-    $('#jobsum').innerHTML = summaryHtml(jobSummary({manifest:S.manifest, job:S.job, features:S.features}), h,
-      S.job ? jobControlsHtml(S.manifest, S.job.settings, h) : '');
+    swap($('#jobsum'), summaryHtml(jobSummary({manifest:S.manifest, job:S.job, features:S.features}), h,
+      S.job ? jobControlsHtml(S.manifest, S.job.settings, h) : ''));
     for (const {id} of S.job?.setups ?? []) viewport.setOpen(id, openWork(S.manifest, S.job, S.features.get(id), id).flatMap(({feature}) => feature.faces ?? []));
     renderErrors();
   }
@@ -1572,31 +1572,76 @@ function pointOnEdge(points, detail) {
 
 // A value read off the part: an angle from a picked edge (an upright edge
 // gives none), a place along a picked edge, or a slope from a picked face.
-function pickValue({op:opId, key, pick}, detail) {
-  let value;
-  if (pick === 'edgeAngle') {
+// The face feature a pick on the part landed on.
+function faceAt(hit) {
+  if (hit?.face == null) return null;
+  const id = String(hit.face);
+  return featureById(id.startsWith('face-') ? id : `face-${id}`);
+}
+
+// What a click would set a field to, read off the part under the cursor as
+// Fusion's selections do: the value, the words the lens shows, and what to
+// light. A pick that can't give one says why.
+function valueAt(pick, detail) {
+  if (pick === 'edgeAngle' || pick === 'startPoint') {
     const edge = edgeAtCursor(detail);
-    if (!edge) return;
-    value = edgeAngle(edge.points);
-    if (value == null) { toast('That edge runs straight up the part. Pick one that runs across it.', true); return; }
-  } else if (pick === 'startPoint') {
+    if (!edge) return null;
+    if (pick === 'edgeAngle') {
+      const angle = edgeAngle(edge.points);
+      return angle == null ? {edge, why:'That edge runs straight up the part. Pick one that runs across it.'}
+        : {edge, value:angle, text:`${num(angle, 1)}°`};
+    }
     // The start is kept as a place along the picked edge, so it follows the
     // part when the model or the setup changes.
+    const place = pointOnEdge(edge.points, detail);
+    return place && {edge, value:{edge:edge.id, at:Math.round(place.at * 1e4) / 1e4}, text:`${Math.round(place.at * 100)}% along`};
+  }
+  // Depth below a traced edge: an edge (a place along it) or a face, kept
+  // linked so the planner reads its height on every plan.
+  if (pick === 'depthBelow') {
     const edge = edgeAtCursor(detail);
     const place = edge && pointOnEdge(edge.points, detail);
-    if (!place) return;
-    value = {edge:edge.id, at:Math.round(place.at * 1e4) / 1e4};
-  } else {
-    const hit = viewport.pick(detail.x, detail.y);
-    if (!hit) return;
-    value = faceSlope(hit.normal.toArray());
+    if (place) return {edge, value:{edge:edge.id, at:Math.round(place.at * 1e4) / 1e4}, text:pickName(edge)};
   }
+  const hit = viewport.pick(detail.x, detail.y);
+  const face = faceAt(hit);
+  if (!hit || !face) return null;
+  const name = pickName(face);
+  if (pick === 'depthBelow') return {face, value:{face:face.id}, text:name};
+  // The deepest place the tool reaches: a face (its lowest point), or with
+  // Alt the point clicked. Kept linked, so the stickout follows the stock.
+  if (pick === 'reachPoint') {
+    if (detail.alt) {
+      const setup = S.job.setups.find((x) => x.id === S.doc.opSetup.get(openOp()?.id));
+      const point = toModel(setup?.frame, hit.point.toArray()).map((v) => Math.round(v * 1e4) / 1e4);
+      return {face, value:{point}, text:`Point on ${name}`};
+    }
+    return {face, value:{face:face.id}, text:name};
+  }
+  if (pick === 'faceRadius' || pick === 'faceDiameter') {
+    if (!(face.radius > 0)) return {face, why:'Not a round face.'};
+    const value = pick === 'faceRadius' ? face.radius : 2 * face.radius;
+    return {face, value, text:pick === 'faceRadius' ? `R ${num(value, 3)} mm` : `Ø ${num(value, 3)} mm`};
+  }
+  if (pick === 'chamferFace') {
+    const width = chamferWidth(hit.normal.toArray(), viewport.faceVertices(hit.face));
+    return width ? {face, value:width, text:`Width ${num(width, 3)} mm`} : {face, why:'Not a chamfer face.'};
+  }
+  const slope = faceSlope(hit.normal.toArray());
+  return {face, value:slope, text:`${num(slope, 1)}°`};
+}
+
+function pickValue({op:opId, key, pick}, detail) {
+  const at = valueAt(pick, detail);
+  if (!at) return;
+  if (at.why) { toast(at.why, true); return; }
   S.valuePick = null;
   viewport.setLines();
   viewport.setHighlight(selectionFaces());
+  $('#lens').hidden = true;
   const op = S.doc.ops.get(opId);
   const field = op && S.manifest.fields(op.kind).find((f) => f.key === key);
-  enqueue(`Change ${field?.label ?? key}`, (id) => api.editOp(id, opId, {params:{[key]:value}}));
+  enqueue(`Change ${field?.label ?? key}`, (id) => api.editOp(id, opId, {params:{[key]:at.value}}));
   renderInspector();
 }
 
@@ -2609,7 +2654,7 @@ function heightHover(op, hit, detail) {
     syncPlanes();
     // Before the plan gives levels, the face under the cursor still lights.
     viewport.setHighlight(selectionFaces(), hit?.face != null ? [hit.face] : []);
-    const face = hit?.face != null ? featureById(`face-${hit.face}`) : null;
+    const face = faceAt(hit);
     return face ? pickName(face) : null;
   }
   const key = S.live.slot;
@@ -3568,14 +3613,20 @@ function hover(detail) {
   // Picking a value off the part: the edge or face it would come from
   // lights up.
   if (S.valuePick && S.valuePick.op === openOp()?.id && S.stage !== 'setup') {
-    $('#lens').hidden = true;
     S.hover = null;
-    if (S.valuePick.pick === 'edgeAngle' || S.valuePick.pick === 'startPoint') {
-      const edge = edgeAtCursor(detail);
-      viewport.setLines(edge ? [edge.points] : []);
-    } else {
-      const face = viewport.pick(detail.x, detail.y)?.face;
-      viewport.setHighlight(selectionFaces(), face != null ? [face] : []);
+    // What a click takes lights, and the lens reads the value it gives.
+    const at = valueAt(S.valuePick.pick, detail);
+    viewport.setLines(at?.edge ? [at.edge.points] : []);
+    viewport.setHighlight(selectionFaces(), !at?.edge && at?.face ? at.face.faces : []);
+    const lens = $('#lens');
+    const text = at?.why ?? at?.text;
+    lens.hidden = !text;
+    if (text) {
+      const r = viewport.canvas.getBoundingClientRect();
+      lens.className = '';
+      lens.innerHTML = at.why ? `<span class="no">${h(text)}</span>` : `<div class="what">${h(text)}</div>`;
+      lens.style.left = `${detail.x - r.left + 16}px`;
+      lens.style.top = `${detail.y - r.top + 14}px`;
     }
     viewport.canvas.style.cursor = 'crosshair';
     return;
@@ -3714,7 +3765,7 @@ function click(detail) {
   }
   if (live?.control.pick && hit) {
     const snap = info?.readout?.chart ? snapHeight(info, hit) : null;
-    const face = hit.face != null ? featureById(`face-${hit.face}`) : null;
+    const face = faceAt(hit);
     const name = [face ? pickName(face) : null, snap && snap.what !== 'Point' ? snap.what : null].filter(Boolean).join(' · ') || null;
     pickPoint(op, live, snap ? snap.point : hit.point.toArray(), name);
     return;

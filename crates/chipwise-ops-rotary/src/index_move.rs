@@ -17,7 +17,8 @@
 use std::fmt;
 
 use chipwise_camcore::pipeline::{PlanError, PlanErrorKind, PoseHit, PoseHitKind, Stage};
-use chipwise_geom::Point3;
+use chipwise_contact::Contact;
+use chipwise_geom::{Point3, Unit3, glam::DQuat};
 use chipwise_kinematics::{
     Joints, LowerOptions, LoweredItem, LoweringError, MachineModel, PoseClearance, Setup, TcpMove,
     lower,
@@ -43,6 +44,10 @@ pub struct IndexMoveContext<'a> {
     pub via: Clearance,
     /// Lowering options of the program the move will be posted in.
     pub options: &'a LowerOptions,
+    /// What the tool assembly touches at a pose, if anything: the part, the
+    /// stock or a fixture. When given, a refusal for contact names what
+    /// was touched. A clearance checker's report at the pose is one.
+    pub witness: Option<&'a dyn Fn(Pose) -> Option<Contact>>,
     /// The operation the move belongs to and its tool.
     pub op: &'a OpId,
     /// The tool the move is made with.
@@ -73,6 +78,9 @@ pub struct IndexMove {
     pub seconds: f64,
     /// The joints at the end of the approach.
     pub joints: Joints,
+    /// The rotary went the long way round because the nearest winding of
+    /// the next orientation was blocked.
+    pub long_way: bool,
 }
 
 /// Why an index move cannot be made.
@@ -83,6 +91,12 @@ pub enum IndexMoveError {
     Contact {
         /// Programmed tip where the move is blocked, in the part frame.
         at: Point3,
+        /// What the assembly touches on the way and where, when the
+        /// context can say. It is found by walking the move as asked for:
+        /// out along the first axis, round at the safe surface, in along
+        /// the next axis. A move blocked only between those poses, or
+        /// after the surface was raised, has none.
+        contact: Option<Box<Contact>>,
     },
     /// A body of the machine meets another body, the part, the stock or a
     /// fixture, or could not be certified clear of it.
@@ -151,7 +165,7 @@ impl IndexMoveError {
     /// Where the move is blocked, in the part frame.
     pub fn location(&self) -> Option<Point3> {
         match self {
-            Self::Contact { at }
+            Self::Contact { at, .. }
             | Self::Machine { at, .. }
             | Self::Travel { at, .. }
             | Self::Unreachable { at } => Some(*at),
@@ -189,6 +203,9 @@ impl IndexMoveError {
             })),
             _ => None,
         };
+        if let Self::Contact { contact, .. } = self {
+            error.assembly_contact = contact.clone();
+        }
         error
     }
 }
@@ -196,7 +213,10 @@ impl IndexMoveError {
 impl From<LoweringError> for IndexMoveError {
     fn from(error: LoweringError) -> Self {
         match error {
-            LoweringError::RepositionBlocked { at } => Self::Contact { at: at.tip },
+            LoweringError::RepositionBlocked { at } => Self::Contact {
+                at: at.tip,
+                contact: None,
+            },
             LoweringError::MachineCollision { at, collision, .. } => Self::Machine {
                 at: at.tip,
                 first: collision.first,
@@ -221,8 +241,13 @@ impl From<LoweringError> for IndexMoveError {
 
 /// Plan and certify the move from the end of one orientation's cutting to
 /// the start of the next: retract along the current axis to the safe
-/// surface, turn there by the nearest winding, cross over, and approach
-/// along the new axis to `to`.
+/// surface, turn there, cross over, and approach along the new axis to
+/// `to`.
+///
+/// The rotaries take the nearest winding of the next orientation. When that
+/// move is blocked, the rotary that turns the most is sent the other way
+/// round, if its travel allows, before the move is refused; the refusal is
+/// then the nearest winding's.
 ///
 /// With no `from` the move is the approach alone, from the safe surface
 /// above `to` along its axis, as at the start of an operation.
@@ -230,6 +255,124 @@ pub fn index_move(
     context: &IndexMoveContext<'_>,
     from: Option<IndexEnd>,
     to: Pose,
+) -> Result<IndexMove, IndexMoveError> {
+    let nearest = attempt(context, from, to, None);
+    let (Err(refusal), Some(end)) = (&nearest, from) else {
+        return nearest;
+    };
+    if matches!(refusal, IndexMoveError::Invalid(_)) {
+        return nearest;
+    }
+    if let Some(joints) = other_winding(context, end, to)
+        && let Ok(planned) = attempt(context, from, to, Some(joints))
+    {
+        return Ok(IndexMove {
+            long_way: true,
+            ..planned
+        });
+    }
+    nearest.map_err(|refusal| match refusal {
+        IndexMoveError::Contact { at, .. } => match touched(context, end.pose, to) {
+            Some((contact, at)) => IndexMoveError::Contact {
+                at,
+                contact: Some(Box::new(contact)),
+            },
+            None => IndexMoveError::Contact { at, contact: None },
+        },
+        other => other,
+    })
+}
+
+/// The joints of the next orientation with the rotary that turns the most
+/// sent the other way round.
+fn other_winding(context: &IndexMoveContext<'_>, from: IndexEnd, to: Pose) -> Option<Joints> {
+    let nearest = crate::indexed::resolve(
+        context.machine,
+        context.setup,
+        Some(crate::indexed::Orientation::ToolAxis {
+            axis: to.axis.get().to_array(),
+            from: None,
+        }),
+        from.joints,
+    )
+    .ok()?
+    .joints;
+    let (slot, turn) = (3..6)
+        .map(|slot| (slot, nearest[slot] - from.joints[slot]))
+        .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))?;
+    if turn.abs() < 1e-9 {
+        return None;
+    }
+    let mut joints = nearest;
+    joints[..3].copy_from_slice(&to.tip.to_array());
+    joints[slot] -= 360.0 * turn.signum();
+    Some(joints)
+}
+
+/// What the assembly first touches on the move as asked for, and the tip
+/// there: out along the first axis to the safe surface, round the shorter
+/// way about a cylinder's axis, and in along the next axis.
+fn touched(context: &IndexMoveContext<'_>, from: Pose, to: Pose) -> Option<(Contact, Point3)> {
+    const STEP_MM: f64 = 1.0;
+    const STEP_RAD: f64 = 0.04;
+    const FARTHEST_MM: f64 = 2_000.0;
+    let witness = context.witness?;
+    let beyond = |point: Point3| match context.via {
+        Clearance::Cylinder {
+            point: on,
+            axis,
+            radius,
+        } => (point - on).cross(axis.get()).length() - radius,
+        Clearance::Sphere { center, radius } => point.distance(center) - radius,
+        Clearance::Plane { point: on, normal } => (point - on).dot(normal.get()),
+    };
+    // Along a tool axis from a tip out to the safe surface.
+    let leg = |pose: Pose| {
+        let mut poses = Vec::new();
+        let mut out = 0.0;
+        while out < FARTHEST_MM {
+            let tip = pose.tip + pose.axis.get() * out;
+            poses.push(Pose {
+                tip,
+                axis: pose.axis,
+            });
+            if beyond(tip) >= 0.0 {
+                break;
+            }
+            out += STEP_MM;
+        }
+        poses
+    };
+    let retract = leg(from);
+    let mut approach = leg(to);
+    approach.reverse();
+    let mut turn = Vec::new();
+    if let (Clearance::Cylinder { point, axis, .. }, Some(parked)) = (context.via, retract.last()) {
+        let (a, b) = (from.axis.get(), to.axis.get());
+        let angle = chipwise_trig::atan2(a.cross(b).dot(axis.get()), a.dot(b));
+        let steps = (angle.abs() / STEP_RAD).ceil().max(1.0) as usize;
+        for step in 1..steps {
+            let turned = DQuat::from_axis_angle(axis.get(), angle * step as f64 / steps as f64);
+            if let Some(axis) = Unit3::new(turned * a) {
+                turn.push(Pose {
+                    tip: point + turned * (parked.tip - point),
+                    axis,
+                });
+            }
+        }
+    }
+    retract
+        .into_iter()
+        .chain(turn)
+        .chain(approach)
+        .find_map(|pose| witness(pose).map(|contact| (contact, pose.tip)))
+}
+
+fn attempt(
+    context: &IndexMoveContext<'_>,
+    from: Option<IndexEnd>,
+    to: Pose,
+    pinned: Option<Joints>,
 ) -> Result<IndexMove, IndexMoveError> {
     let (start, reason) = match from {
         Some(end) => (end.pose, RepositionReason::OrientationChange),
@@ -250,11 +393,25 @@ pub fn index_move(
         start_joints: from.map(|end| end.joints),
         ..context.setup.clone()
     };
+    // A pinned index sends the rotaries to those joints, whatever winding
+    // is nearest.
+    let pinned_options;
+    let options = match pinned {
+        Some(joints) => {
+            let mut options = context.options.clone();
+            options
+                .indexed_rotaries
+                .insert(context.op.0.clone(), joints);
+            pinned_options = options;
+            &pinned_options
+        }
+        None => context.options,
+    };
     let lowered = lower(
         std::slice::from_ref(&path),
         context.machine,
         &setup,
-        context.options,
+        options,
         Some(context.clearance),
     )?;
     let reposition = lowered
@@ -285,6 +442,7 @@ pub fn index_move(
             .sum(),
         moves: reposition.expanded,
         joints,
+        long_way: false,
     })
 }
 
@@ -460,6 +618,7 @@ mod tests {
             // Outside the clamp's far corner.
             via: safe_cylinder(&machine, &setup, None),
             options: &options,
+            witness: None,
             op: &op,
             tool: &tool_id,
         };
@@ -495,6 +654,7 @@ mod tests {
             panic!("an index move is a reposition");
         };
         assert_eq!(*reason, RepositionReason::OrientationChange);
+        assert!(!planned.long_way);
         let (Clearance::Cylinder { radius, .. }, Clearance::Cylinder { radius: least, .. }) =
             (via, &asked)
         else {
@@ -532,6 +692,7 @@ mod tests {
             // Just beyond where the cut ended, well inside the clamp.
             via: safe_cylinder(&machine, &setup, Some(14.0)),
             options: &options,
+            witness: None,
             op: &op,
             tool: &tool_id,
         };
@@ -550,6 +711,25 @@ mod tests {
             plan_error.pose_hit.is_some(),
             matches!(error, IndexMoveError::Machine { .. })
         );
+        // Told how to look, the refusal names what the tool meets.
+        let checker =
+            chipwise_contact::ClearanceChecker::new(&scene, &assembly, SweepOptions::default())
+                .unwrap();
+        let witness = |pose: Pose| {
+            let report = checker.pose_report(pose.tip, pose.axis).ok()?.clearance;
+            report.worst.filter(|_| !report.ok)
+        };
+        let context = IndexMoveContext {
+            witness: Some(&witness),
+            ..context
+        };
+        let error = index_move(&context, Some(from), to).unwrap_err();
+        if let IndexMoveError::Contact { contact, .. } = &error {
+            let contact = contact.as_ref().expect("a witness of the contact");
+            assert_eq!(contact.obstacle_name, "clamp");
+            assert_eq!(contact.obstacle_kind, ObstacleKind::Fixture);
+            assert!(error.plan_error(&op).assembly_contact.is_some());
+        }
     }
 
     /// With nothing before it, the move is the approach alone, from the
@@ -575,6 +755,7 @@ mod tests {
             clearance: &clearance,
             via: safe_cylinder(&machine, &setup, None),
             options: &options,
+            witness: None,
             op: &op,
             tool: &tool_id,
         };
@@ -592,6 +773,49 @@ mod tests {
             Point3::new(last.to[0], last.to[1], last.to[2]).distance(from.pose.tip) < 1e-9,
             "{:?}",
             last.to
+        );
+    }
+
+    /// A post stands out past the safe cylinder in the quarter turn the
+    /// nearest winding goes through, and the cylinder may not be raised.
+    /// The table goes the other way round, three quarters of a turn, and
+    /// the move says so.
+    #[test]
+    fn the_table_goes_the_long_way_round_a_post_in_the_short_way() {
+        let machine = profiles::named("xyza-table").unwrap();
+        let setup = Setup::default();
+        let (part, _) = meshes();
+        // The table's axis runs 20 mm above the bar's. Seen from it the
+        // post stands between +Z and +Y, from 42 mm out to beyond the
+        // tool's reach, at the station where the cut ended.
+        let post = box_mesh(Point3::new(20.0, 30.0, 50.0), Point3::new(30.0, 70.0, 90.0));
+        let scene = scene(&part, &post);
+        let assembly = tool();
+        let clearance =
+            ContactPoseClearance::new(&scene, &assembly, None, SweepOptions::default()).unwrap();
+        let (from, to) = ends(&machine, &setup);
+        let options = LowerOptions {
+            clearance_radius_mm: clearance.clearance_radius_mm(),
+            rewind_distance_mm: 0.001,
+            ..LowerOptions::default()
+        };
+        let (op, tool_id) = (OpId("rough".into()), ToolId("em6".into()));
+        let context = IndexMoveContext {
+            machine: &machine,
+            setup: &setup,
+            clearance: &clearance,
+            via: safe_cylinder(&machine, &setup, None),
+            options: &options,
+            witness: None,
+            op: &op,
+            tool: &tool_id,
+        };
+        let planned = index_move(&context, Some(from), to).unwrap();
+        assert!(planned.long_way);
+        assert!(
+            ((planned.joints[3] - from.joints[3]).abs() - 270.0).abs() < 1e-9,
+            "{:?}",
+            planned.joints
         );
     }
 }

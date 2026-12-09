@@ -102,7 +102,8 @@ pub(super) fn op<'a>(snapshot: &'a Value, id: &str) -> &'a Value {
 }
 
 // In a vise the outside profile stops above the jaws, well short of the
-// bottom of the part. The job says so in one line, with how much is left.
+// bottom of the part. The job says so in one line, with how much is left:
+// a note, as in Fusion, since a one-setup vise job always leaves the bottom.
 #[tokio::test]
 async fn coupon_outside_profile_held_up_by_the_vise_says_what_is_left() {
     let draft = draft_running("blind-hole.step", BLIND_HOLE, |op| {
@@ -110,7 +111,7 @@ async fn coupon_outside_profile_held_up_by_the_vise_says_what_is_left() {
     })
     .await;
     let app = router_for(App::open_with_registry(None, None).unwrap());
-    let (_, snapshot) = upload(&app, "blind-hole.step", BLIND_HOLE, Some(&draft)).await;
+    let (job, snapshot) = upload(&app, "blind-hole.step", BLIND_HOLE, Some(&draft)).await;
     let setup = &snapshot["setups"][0];
     let bottom = setup["partBounds"]["min"][2].as_f64().unwrap();
     let limit = setup["viseLowestSideZ"]["value"].as_f64().unwrap();
@@ -130,7 +131,7 @@ async fn coupon_outside_profile_held_up_by_the_vise_says_what_is_left() {
         panic!("{}", snapshot["readiness"]);
     };
     assert_eq!(note["target"]["op"], profile["id"], "{note}");
-    assert_eq!(note["severity"], "warning", "{note}");
+    assert_ne!(note["severity"], "warning", "{note}");
     assert_eq!(
         note["text"],
         format!(
@@ -138,6 +139,54 @@ async fn coupon_outside_profile_held_up_by_the_vise_says_what_is_left() {
             limit - bottom
         )
     );
+    let revision = snapshot["rev"].as_u64().unwrap();
+    verified(&app, &job, revision).await;
+    let snapshot = call(&app, "GET", &job, Value::Null, StatusCode::OK).await;
+    let readiness = &snapshot["readiness"];
+    // The vise hold-up and the hole without its own cut are notes: only the
+    // switched-off suggestions leave the job unfinished and count as a
+    // warning.
+    assert_eq!(readiness["state"], "incomplete", "{readiness}");
+    assert_eq!(
+        readiness["unfinished"],
+        json!(["5 operations switched off"]),
+        "{readiness}"
+    );
+    assert_eq!(
+        readiness["coverageNotes"],
+        json!([
+            "1 operation stopped above the vise",
+            "1 feature without its own cut"
+        ]),
+        "{readiness}"
+    );
+    let issues = call(
+        &app,
+        "GET",
+        &format!("{job}/issues"),
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    let warnings: Vec<_> = issues["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|issue| issue["severity"] == "warn")
+        .collect();
+    let [switched_off] = warnings.as_slice() else {
+        panic!("{issues:#}");
+    };
+    assert_eq!(switched_off["kind"], "switchedOff", "{switched_off}");
+    assert_eq!(readiness["warnings"], 1, "{readiness}");
+    let vise = issues["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|issue| issue["kind"] == "vise")
+        .expect("the vise row");
+    assert_eq!(vise["severity"], "info", "{vise}");
+    assert_eq!(vise["op"]["id"], profile["id"], "{vise}");
 }
 
 // A through drill breaks out under the stock, into the gap the parallels
@@ -489,3 +538,75 @@ async fn engrave_on_the_bar(pick: impl Fn(&[f64]) -> bool) -> f64 {
     }
     deepest
 }
+
+/// Rotary finish band ends taken from the stock and the part, as Fusion's
+/// Front and Back modes: the start runs out to the bar stock's end, the end
+/// stops an offset short of the part's end.
+#[tokio::test]
+async fn coupon_rotary_finish_band_ends_follow_the_stock_and_the_part() {
+    let (server, app, job, snapshot, part) = bar_on_the_rotary().await;
+    let setup = snapshot["setups"][0]["id"].clone();
+    let bar = part.analysis["faces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|face| {
+            face["kind"] == "cylinder"
+                && face["radius"]
+                    .as_f64()
+                    .is_some_and(|r| (r - 6.).abs() < 1e-6)
+        })
+        .and_then(|face| face["id"].as_u64())
+        .map(|id| format!("face-{id}"))
+        .expect("the bar's round face");
+    let added = call(
+        &app,
+        "POST",
+        &format!("{job}/ops"),
+        json!({"kind":targets::ROTARY_FINISH,"setup":setup,"targets":{"faces":[bar]},
+            "toolId":"bm3","rev":snapshot["rev"],
+            "params":{"bandStartFrom":"stock","bandEndFrom":"model","bandEnd":-20.0,
+                "feed":600.0,"plunge":200.0,"rpm":3000.0,"stepover":1.5}}),
+        StatusCode::OK,
+    )
+    .await;
+    let id = added["op"]["id"].as_str().unwrap().to_owned();
+    let planned = settled(&app, &job, added["rev"].as_u64().unwrap()).await;
+    assert_eq!(
+        op(&planned, &id)["status"],
+        "generated",
+        "{}",
+        op(&planned, &id)
+    );
+    let session = server.find(job.rsplit('/').next().unwrap()).unwrap();
+    let plan = session.lock().unwrap().require_plan().unwrap();
+    let path = plan.programs[0]
+        .toolpaths
+        .iter()
+        .find(|path| path.op.0 == id)
+        .unwrap();
+    let mut along = [f64::INFINITY, f64::NEG_INFINITY];
+    for span in &path.spans {
+        let tips: Vec<chipwise_geom::Point3> = match span {
+            chipwise_toolpath::Span::Simultaneous { samples, .. } => samples
+                .iter()
+                .filter(|sample| sample.kind == chipwise_toolpath::MoveKind::Cut)
+                .map(|sample| sample.tip)
+                .collect(),
+            chipwise_toolpath::Span::ConstantAxis { moves, .. } => moves
+                .iter()
+                .filter(|motion| motion.kind == chipwise_toolpath::MoveKind::Cut)
+                .flat_map(|motion| [motion.curve.start(), motion.curve.end()])
+                .collect(),
+            _ => Vec::new(),
+        };
+        for tip in tips {
+            along = [along[0].min(tip.x), along[1].max(tip.x)];
+        }
+    }
+    // The bar stock's left end is 0.5 mm past the part's.
+    assert!((along[0] + 0.5).abs() < 0.3, "cuts start at x={}", along[0]);
+    // 20 mm short of the part's right end at x=24.
+    assert!((along[1] - 4.0).abs() < 0.3, "cuts end at x={}", along[1]);
+}
+

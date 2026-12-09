@@ -84,12 +84,26 @@ pub(super) const TRACE_FIELDS: &[&Setting] = &[
 // The rotary methods: radial steps, the picked band and its offsets.
 pub(super) const WRAPPED_POCKET_FIELDS: &[&Setting] = &[&STEPDOWN, &STEPOVER, &TOOL];
 pub(super) const WRAPPED_TRACE_FIELDS: &[&Setting] = &[&TRACE_DEPTH, &STEPDOWN, &TOOL];
-pub(super) const ROTARY_ROUGH_FIELDS: &[&Setting] =
-    &[&STEPDOWN, &STEPOVER, &LEAVE, &BAND_START, &BAND_END, &TOOL];
+pub(super) const ROTARY_ROUGH_FIELDS: &[&Setting] = &[
+    &STEPDOWN,
+    &STEPOVER,
+    &LEAVE,
+    &BAND_START_FROM,
+    &BAND_START,
+    &BAND_END_FROM,
+    &BAND_END,
+    &TOOL,
+];
 // Extent stays out of the pane until a full turn plans in seconds: it still
 // runs the slow ring path.
-pub(super) const ROTARY_FINISH_FIELDS: &[&Setting] =
-    &[&STEPOVER, &BAND_START, &BAND_END, &TOOL];
+pub(super) const ROTARY_FINISH_FIELDS: &[&Setting] = &[
+    &STEPOVER,
+    &BAND_START_FROM,
+    &BAND_START,
+    &BAND_END_FROM,
+    &BAND_END,
+    &TOOL,
+];
 // Adaptive Wavefront's settings. Its strategy is fixed, and it reads no ramp
 // angle, entry or rest source, so those are not offered.
 pub(super) const ROUGHING_FIELDS: &[&Setting] = &[
@@ -202,6 +216,7 @@ pub(super) const STEEP_SHALLOW_FIELDS: &[&Setting] = &[
 ];
 pub(super) const FLAT_FINISH_FIELDS: &[&Setting] = &[
     &STAY_DOWN,
+    &FLOOR_ENTRY,
     &RA,
     &STEPOVER,
     &STEPDOWN,
