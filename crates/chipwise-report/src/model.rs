@@ -46,7 +46,7 @@ pub struct SheetModel {
 #[derive(Debug, Serialize)]
 pub struct Status {
     pub class: &'static str,
-    pub label: &'static str,
+    pub label: String,
     pub sentences: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub more: Option<usize>,
@@ -56,7 +56,7 @@ impl Status {
     fn draft(reason: &str) -> Self {
         Self {
             class: "draft",
-            label: "DRAFT — NOT POSTED",
+            label: "DRAFT — NOT POSTED".into(),
             sentences: vec![reason.into()],
             more: None,
         }
@@ -448,7 +448,7 @@ fn status(input: &ReportInput, checks: &mut Vec<Tagged>) -> Status {
         blockers.extend_from_slice(&job.readiness.blocked_coverage);
         return Status {
             class: "bad",
-            label: "NOT READY — DO NOT RUN",
+            label: "NOT READY — DO NOT RUN".into(),
             sentences: blockers,
             more,
         };
@@ -483,12 +483,24 @@ fn status(input: &ReportInput, checks: &mut Vec<Tagged>) -> Status {
     } else {
         summary
     };
+    // Warnings never hold the program, but a sheet with warnings standing
+    // never reads a plain ready.
+    let warnings = job.readiness.warnings;
     Status {
-        class: if incomplete { "partial" } else { "ok" },
-        label: if incomplete {
-            "POSTED — PART INCOMPLETE"
+        class: if incomplete || warnings > 0 {
+            "partial"
         } else {
-            "READY TO RUN"
+            "ok"
+        },
+        label: if incomplete {
+            "POSTED — PART INCOMPLETE".into()
+        } else if warnings > 0 {
+            format!(
+                "READY WITH {warnings} {}",
+                if warnings == 1 { "WARNING" } else { "WARNINGS" }
+            )
+        } else {
+            "READY TO RUN".into()
         },
         more: None,
         sentences: vec![
