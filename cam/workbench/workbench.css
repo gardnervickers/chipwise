@@ -368,6 +368,9 @@ details>.fields,details>.stack{margin-top:10px}
 #layers button i{width:10px;height:10px;border-radius:3px;border:1.5px solid currentColor}
 #layers button[aria-pressed=true] i{background:currentColor}
 #layers button:hover{background:var(--glass-2)}
+#layers button.sub{padding:3px 9px 3px 27px;font-size:12px}
+#layers button.sub i{width:8px;height:8px}
+#layers button.sub[hidden]{display:none}
 #scale{width:172px;box-sizing:border-box;padding:2px 9px 6px 27px;font-size:11px;color:var(--ink-2)}
 #scale[hidden]{display:none}
 #scale .ramp{height:6px;border-radius:3px}

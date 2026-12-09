@@ -266,6 +266,7 @@ export class Viewport extends EventTarget {
     this.setups = new Map();     // id → {group, part, fixtures, paths, volume, frame, center, ...}
     this.active = null;
     this.layers = {stock:true, paths:true, fixtures:true, lens:true};
+    this.heat = false;
     this.view = 'part';
     this.lock = 'work';
     this.cam = {th:HOME[0], ph:HOME[1], r:600, t:new V3()};
@@ -748,6 +749,7 @@ export class Viewport extends EventTarget {
   async setVolume(id, metadata, decoded, signal) {
     const s = this.setup(id);
     const volume = new StockVolume(this.renderer);
+    volume.setHeat(this.heat);
     await volume.upload(metadata,decoded,signal);
     s.volume?.dispose();
     s.volume = volume;
@@ -756,6 +758,13 @@ export class Viewport extends EventTarget {
   }
 
   hasVolume(id) { return Boolean(this.setups.get(id)?.volume); }
+
+  // Stock coloured by its thickness over the part, in every setup.
+  setHeat(on) {
+    this.heat = Boolean(on);
+    for (const s of this.setups.values()) s.volume?.setHeat(this.heat);
+    this.dirty();
+  }
 
   // ---------- playhead ----------
 
