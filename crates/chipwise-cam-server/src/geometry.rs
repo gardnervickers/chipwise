@@ -522,7 +522,7 @@ mod tests {
         use chipwise_toolpath::{Move, OpId, ToolId};
 
         let path = Toolpath {
-            op: OpId("cut".into()),
+            op: OpId("made".into()),
             tool: ToolId("T1".into()),
             spans: vec![Span::ConstantAxis {
                 axis: Unit3::Z,
@@ -545,22 +545,22 @@ mod tests {
         write_built_toolpaths(
             &mut encoded,
             [
-                ("cut", frame, Some(&path), &errors),
-                ("slot", frame, None, &refused),
+                ("made", frame, Some(&path), &errors),
+                ("refused", frame, None, &refused),
             ],
         )
         .unwrap();
         let built: Value = serde_json::from_slice(&encoded).unwrap();
-        let [made, slot] = built["ops"].as_array().unwrap().as_slice() else {
+        let [made, refused_op] = built["ops"].as_array().unwrap().as_slice() else {
             panic!("{built}");
         };
-        assert_eq!(made["id"], "cut");
+        assert_eq!(made["id"], "made");
         assert!(made["segments"].as_str().is_some_and(|s| !s.is_empty()));
         assert_eq!(made["errors"], errors["errors"]);
         assert!(made.get("refused").is_none());
         assert_eq!(
-            *slot,
-            json!({"id":"slot", "refused":true, "errors":[{"text":"No pass reaches material"}]})
+            *refused_op,
+            json!({"id":"refused", "refused":true, "errors":[{"text":"No pass reaches material"}]})
         );
     }
 

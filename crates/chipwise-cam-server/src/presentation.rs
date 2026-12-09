@@ -2494,7 +2494,7 @@ mod tests {
         let draft = Draft::new("part.step", "");
         let refused = built_result(
             &draft,
-            "adaptive",
+            spec::targets::FLAT_FINISH,
             &json!({"status":"refused","reason":"Rough: No pass reaches material.",
                 "diagnostic":{"code":"no_material_remaining","stage":"Stock"}}),
         );
@@ -2503,7 +2503,7 @@ mod tests {
         assert_eq!(refused["errors"][0]["text"], refused["refusal"]["title"]);
         let made = built_result(
             &draft,
-            "adaptive",
+            spec::targets::FLAT_FINISH,
             &json!({"status":"planned","errors":[{"text":"Holder hits stock at 1.23456 mm"}]}),
         );
         assert!(made.get("refused").is_none());
@@ -2512,7 +2512,11 @@ mod tests {
         assert!(text.starts_with("Holder hits stock at 1.2"), "{text}");
         assert!(!text.contains("1.23456"), "{text}");
         assert_eq!(
-            built_result(&draft, "adaptive", &json!({"status":"planned"})),
+            built_result(
+                &draft,
+                spec::targets::FLAT_FINISH,
+                &json!({"status":"planned"})
+            ),
             json!({})
         );
     }
