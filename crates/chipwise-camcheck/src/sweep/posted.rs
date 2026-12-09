@@ -84,10 +84,17 @@ pub(crate) fn decode(posted: &PostedCase, spacing: f64) -> Result<DecodedProgram
             finding.line, finding.message
         )));
     }
-    if decoded.moves.len() != post.decoded_moves.len() {
+    // The turn to a tool's first index at its tool change is not planned
+    // motion: the post's readback steps over it, and so does this pairing.
+    let decoded_moves: Vec<_> = decoded
+        .moves
+        .iter()
+        .filter(|motion| !post.rotary_position_lines.contains(&motion.line))
+        .collect();
+    if decoded_moves.len() != post.decoded_moves.len() {
         return Err(Error::Oracle(format!(
             "Simulator decoded {} moves; post readback decoded {}",
-            decoded.moves.len(),
+            decoded_moves.len(),
             post.decoded_moves.len()
         )));
     }
@@ -129,7 +136,7 @@ pub(crate) fn decode(posted: &PostedCase, spacing: f64) -> Result<DecodedProgram
     let mut tip_max: (f64, Option<Location>) = (0.0, None);
     let mut axis_max: (f64, Option<Location>) = (0.0, None);
     let mut axis_rad_max: (f64, Option<Location>) = (0.0, None);
-    for (actual, map) in decoded.moves.iter().zip(&post.decoded_moves) {
+    for (actual, map) in decoded_moves.into_iter().zip(&post.decoded_moves) {
         let canonical = inputs[map.move_index];
         let reference = planned[map.move_index];
         let operation = &posted.lowered.ops[canonical.op].0;
