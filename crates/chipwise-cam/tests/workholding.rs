@@ -20,7 +20,24 @@ const BRACKET: &[u8] = include_bytes!("../../../cam/samples/bracket.step");
 
 #[test]
 fn job_workholding_defaults_to_visible_vise_and_explicit_modes_remove_its_limit() {
-    let part = analyse_step(BRACKET).unwrap();
+    vise_by_default_and_explicit_modes_remove_it(BRACKET);
+}
+
+/// [job_workholding_defaults_to_visible_vise_and_explicit_modes_remove_its_limit]
+/// on the drilled plate, whose through hole seats the stock on parallels.
+#[test]
+fn the_drilled_plate_defaults_to_a_vise_on_parallels_and_explicit_modes_remove_it() {
+    vise_by_default_and_explicit_modes_remove_it(include_bytes!(
+        "../../../cam/fixtures/coupons/drilled-plate.step"
+    ));
+}
+
+/// With no workholding chosen the setup is held in the automatic vise, its
+/// jaws gripping 6 mm and the stock seated on two parallels, and its side
+/// limit 1 mm above the grip. Choosing no workholding, clamps or a plate
+/// removes the vise, the limit and the parallels.
+fn vise_by_default_and_explicit_modes_remove_it(step: &[u8]) {
+    let part = analyse_step(step).unwrap();
     let job = Job {
         setups: vec![Default::default()],
         ..Job::default()
