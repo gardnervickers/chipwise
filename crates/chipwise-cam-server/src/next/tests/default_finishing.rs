@@ -192,27 +192,55 @@ async fn flip_coupon_finishes_after_reduced_allowance_and_posts_both_sides() {
     }
 }
 
+// Each coupon has one kind of default finish (make_coupons.py). The flip
+// coupon's two setups have their own test below.
 #[test]
-fn default_finishing_after_roughing() {
+fn default_finishing_after_roughing_on_the_pocket() {
+    finishes_after_roughing("pocket.step", POCKET, 2, 1, 0, None);
+}
+
+#[test]
+fn default_finishing_after_roughing_on_the_slots() {
+    finishes_after_roughing("slots.step", SLOTS, 1, 1, 2, None);
+}
+
+#[test]
+fn default_finishing_after_roughing_on_the_dome() {
+    finishes_after_roughing("dome.step", DOME, 1, 0, 0, None);
+}
+
+#[test]
+fn default_finishing_after_roughing_on_the_profile() {
+    finishes_after_roughing("profile.step", PROFILE, 2, 1, 0, None);
+}
+
+/// A saved job that switched the pocket floor finish on again.
+#[test]
+fn default_finishing_after_roughing_on_a_saved_pocket_floor() {
+    finishes_after_roughing(
+        "pocket.step",
+        POCKET,
+        2,
+        1,
+        0,
+        Some("top-flat_finish-0d7061c160b4b32e"),
+    );
+}
+
+/// The default job's finishes plan after bulk roughing, with at least the
+/// given numbers of floor, wall and slot finishes, and post a replay that
+/// hits nothing and gouges nothing.
+fn finishes_after_roughing(
+    filename: &str,
+    step: &[u8],
+    min_floors: usize,
+    min_walls: usize,
+    min_slots: usize,
+    saved_floor: Option<&str>,
+) {
     const SPACING_MM: f64 = 0.25;
     let mut failures = Vec::new();
-    for (filename, step, min_floors, min_walls, min_slots, saved_floor) in [
-        // Coupons, one kind of default finish each (make_coupons.py). The
-        // flip coupon's two setups have their own test below.
-        ("pocket.step", POCKET, 2, 1, 0, None::<&str>),
-        ("slots.step", SLOTS, 1, 1, 2, None),
-        ("dome.step", DOME, 1, 0, 0, None),
-        ("profile.step", PROFILE, 2, 1, 0, None),
-        // A saved job that switched the pocket floor finish on again.
-        (
-            "pocket.step",
-            POCKET,
-            2,
-            1,
-            0,
-            Some("top-flat_finish-0d7061c160b4b32e"),
-        ),
-    ] {
+    {
         let part = analyse_step(step).unwrap();
         let mut draft = Draft::new(filename, &part.sha256);
         let sample = if let Some(id) = saved_floor {
@@ -311,12 +339,7 @@ fn default_finishing_after_roughing() {
                 ));
             }
         }
-        if failures.len() != failure_count {
-            for failure in &failures[failure_count..] {
-                eprintln!("{failure}");
-            }
-            continue;
-        }
+        assert!(failures.len() == failure_count, "{}", failures.join("\n"));
         assert!(
             planned.export.eligible,
             "{sample}: {:?}",
