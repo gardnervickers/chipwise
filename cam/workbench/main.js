@@ -46,6 +46,7 @@ const S = {
   prints:new Map(), // op → print of its path in that plan, to see what the next plan changed
   cut:null,     // that plan's {order, prints}: what each simulation of it shows
   anchor:null,  // where the playhead should be: {op, f}, kept across new timelines
+  mark:null,    // the issue or refusal marked on the part: {kind, op, title, item}, kept across plans
   focus:null,   // the one setup being worked in, or null for the whole job
   sel:null,     // features picked on the part with nothing open: {setup, ids, options}
   pending:new Map(), // op (or op:field) → value clicked on the part, not yet planned
@@ -92,6 +93,7 @@ const inspector = new Inspector($('#right'), {onEdit:edit, onAction:action, onFe
 // list (S.live). Then the view shows the bare part and the chip.
 function pickBox(op) {
   if (!op || S.geometryTab !== op.id) return null;
+  if (activeChain(op)?.into === 'stock') return 'stock';
   if (S.cutLive === op.id || activeChain(op)) return 'cut';
   return S.live?.op === op.id && !S.live.slot ? S.live.key : null;
 }
@@ -166,7 +168,7 @@ async function attach(id) {
   const job = await api.job(id);
   S.unsubscribe?.();
   Object.assign(S, {jobId:id, job:null, sceneKey:null, planKey:null, firstPlan:true, selected:null, current:null, t:0, post:{},
-    gen:null, published:null, anchor:null, focus:null, progress:null, phase:null, ready:0, sel:null, items:null, stage:null, step:null, routeSetup:null,
+    gen:null, published:null, anchor:null, mark:null, focus:null, progress:null, phase:null, ready:0, sel:null, items:null, stage:null, step:null, routeSetup:null,
     panel:null, armed:null, pendingX:null, bodies:null, reimport:null});
   S.orient.clear();
   S.prints.clear();
@@ -181,6 +183,7 @@ async function attach(id) {
   S.valuePick = S.live = S.orientPick = null;
   S.features.clear(); S.sims.clear(); S.volumes.clear();
   viewport.clearSetups();
+  viewport.setMarker(null);
   try { sessionStorage.setItem(STORE, id); } catch { /* storage unavailable */ }
   history.replaceState(null, '', `#job=${encodeURIComponent(id)}`);
   $('#start').hidden = true;
@@ -494,9 +497,10 @@ function apply(job) {
   if (S.gen && placeBuilt()) rebuildTimeline();
   $('#file').textContent = job.file?.name ?? 'Chipwise';
   document.title = `${job.file?.name ?? 'Chipwise'} · Chipwise`;
-  $('#undo').disabled = !job.history?.undo;
+  const back = !job.history?.undo && S.swapBack?.from === job.jobId ? S.swapBack : null;
+  $('#undo').disabled = !job.history?.undo && !back;
   $('#redo').disabled = !job.history?.redo;
-  $('#undo').title = job.history?.undo ? `Undo ${job.history.undo}` : 'Undo';
+  $('#undo').title = job.history?.undo ? `Undo ${job.history.undo}` : back ? `Undo: back to the job on ${back.name}` : 'Undo';
   $('#redo').title = job.history?.redo ? `Redo ${job.history.redo}` : 'Redo';
   if (!S.sims.size) rebuildTimeline();
   renderTree();
@@ -509,6 +513,7 @@ function apply(job) {
   const planned = job.planRevision === job.rev && !job.planning;
   if (planned) loadPlan(job);
   else if (job.planning) beginGen(job.rev);
+  syncMark();
   showWorking();
 }
 
@@ -972,7 +977,15 @@ function renderAdder() {
   const switching = S.switching && S.doc.ops.get(S.switching);
   inspector.title(switching ? `Change ${switching.name}` : `Add a toolpath · Setup ${index + 1}`);
   hideKindCard();
-  inspector.render(adderHtml(adderArgs(setup)));
+  // Planning progress re-renders the pane often: an unchanged list is left
+  // alone, so a click or a search being typed is not lost under it.
+  const html = adderHtml(adderArgs(setup));
+  if (html !== S.adderHtml || !$('#kindfilter')) {
+    const typing = document.activeElement?.id === 'kindfilter' ? document.activeElement.selectionStart : null;
+    S.adderHtml = html;
+    inspector.render(html);
+    if (typing != null) { const input = $('#kindfilter'); input?.focus({preventScroll:true}); input?.setSelectionRange(typing, typing); }
+  }
   inspector.open();
 }
 
@@ -1021,6 +1034,11 @@ function freshName(label) {
 }
 
 function addToSetup(setup, kind, features = []) {
+  // One click is one toolpath, however long the queue ahead of it.
+  const key = `${setup}|${kind}`;
+  S.pendingAdds ??= new Set();
+  if (S.pendingAdds.has(key)) return;
+  S.pendingAdds.add(key);
   S.adding = null;
   // A preset adds its kind with its settings already chosen.
   const preset = S.manifest.kind(kind)?.create;
@@ -1038,12 +1056,13 @@ function addToSetup(setup, kind, features = []) {
   }
   // Features it was added for: it starts out cutting them.
   if (features.length) body.targets = features.reduce((t, f) => withTarget(S.manifest, t, f), {});
+  toast(`Adding ${S.manifest.kindLabel(kind)}…`);
   enqueue(`Add ${S.manifest.kindLabel(kind)}`, async (id) => {
     const result = await api.commands(id, [{action:'add', body}]);
     const added = result?.op?.id;
     if (added) { S.selected = added; S.fresh = added; }
     return result;
-  });
+  }).finally(() => S.pendingAdds.delete(key));
 }
 
 // The workholding type field the manifest describes.
@@ -1263,9 +1282,9 @@ function syncPickChip() {
   const mode = activeChain(op)?.mode;
   const box = pickBox(op);
   const t = targetsOf(op);
-  const field = box !== 'cut' && S.manifest.fields(op.kind).find((f) => f.key === box);
+  const field = box !== 'cut' && box !== 'stock' && S.manifest.fields(op.kind).find((f) => f.key === box);
   const count = field ? 0 : (t.features?.length ?? 0) + (t.faces?.length ?? 0) + (t.edges?.length ?? 0) + chainsFor(withPending(op)).filter(() => t.chains?.length).length;
-  const what = field ? `Picking for ${compound[widgetOf(field)]?.title ?? field.label}` : mode === 'loop' ? 'Picking loops' : mode ? 'Picking a chain' : 'Picking features';
+  const what = box === 'stock' ? 'Picking stock contours' : field ? `Picking for ${compound[widgetOf(field)]?.title ?? field.label}` : mode === 'loop' ? 'Picking loops' : mode ? 'Picking a chain' : 'Picking features';
   chip.hidden = false;
   chip.innerHTML = `<b>${h(what)}</b><small>${count ? `${count} picked` : 'Nothing picked'}</small><button type="button">Done</button>`;
 }
@@ -1651,13 +1670,30 @@ async function useModel() {
   S.reimport = {...r, applying:true};
   renderInspector();
   try {
+    const before = {id:S.jobId, name:S.job?.file?.name ?? 'the previous version'};
     const {jobId} = await api.reimport(S.jobId, r.file, true);
+    // The toolpaths keep their ids on the new model, so a marked issue is
+    // looked for again in its plan.
+    const mark = S.mark;
+    // The new version is a new job; undo in it goes back to the old one
+    // until it has edits of its own.
+    S.swapBack = {from:jobId, to:before.id, name:before.name};
     await attach(jobId);
+    S.mark = mark;
+    syncMark();
     toast(`The job is on ${r.name} now`);
   } catch (error) {
     S.reimport = {error:error.message};
     renderInspector();
   }
+}
+
+// The features a re-import can name: not edges, and not a bare face,
+// which a count of faces says as well; each with its hover name.
+function movedFeatures() {
+  return [...S.features.values()].flat()
+    .filter((f) => S.manifest.feature(f.kind)?.address !== 'edges' && !/ face$/i.test(f.name ?? ''))
+    .map((f) => ({...f, name:pickName(f)}));
 }
 
 // What a detached setup or toolpath is called in the job list.
@@ -1729,7 +1765,7 @@ function renderPanel() {
     return;
   }
   if (panel.kind === 'model') {
-    inspector.showPanel(S.job?.file?.name ?? 'Model', modelHtml({file:S.job?.file?.name ?? 'the model', reimport:S.reimport,
+    inspector.showPanel(S.job?.file?.name ?? 'Model', modelHtml({features:movedFeatures(), file:S.job?.file?.name ?? 'the model', reimport:S.reimport,
       setups:S.job?.setups.length ?? 0, ops:S.doc?.ops.size ?? 0, names:entityName}));
     return;
   }
@@ -1916,24 +1952,23 @@ function alongX(setup, direction) {
 
 // The part held on the rotary as a bar along one of its own axes: the A
 // axis through the middle of the part, the setup's X along it, a chuck and
-// tailstock instead of the vise, and stock a round bar along it that
-// sticks out of the chuck by the grip and a little more.
+// tailstock instead of the vise, and stock a round bar along it (the
+// server sticks its chuck end out past the jaws).
 function turnOnBar(setup, axis, label) {
   const candidate = setup.rotaryAxis?.candidates?.find((c) => c.axis === axis);
   if (!candidate) return;
   const {point, direction} = candidate;
   const chuck = {...setup.chuck, tailstock:setup.chuck?.tailstock ?? true};
   editSetup(label, {threeAxis:false, ...alongX(setup, direction), rotaryAxis:{point, direction}, fixture:'none', chuck});
-  barStock(axis, chuck);
+  barStock(axis);
 }
 
-// Round stock along the bar's axis, long enough to clear the chuck jaws.
-const CHUCK_GRIP = 10, CHUCK_CLEAR = 3;
-function barStock(axis, chuck) {
+// Round stock along the bar's axis.
+function barStock(axis) {
   const stock = stockNow();
   if (stockKind(stock, S.bodies).kind === 'body') return;
-  const ends = Math.max(stock.ends ?? 1, (chuck?.grip ?? CHUCK_GRIP) + CHUCK_CLEAR);
-  if (stock.mode === 'cylinder' && stock.axis === axis && (stock.ends ?? 0) >= ends) return;
+  const ends = stock.ends ?? 1;
+  if (stock.mode === 'cylinder' && stock.axis === axis) return;
   const fixed = stock.mode === 'cylinder' && stock.grow == null;
   setStock('Round bar along the A axis', fixed ? roundStock({axis, mode:'fixed', diameter:stock.diameter}, modelBounds())
     : {mode:'cylinder', axis, grow:stock.mode === 'cylinder' ? stock.grow ?? 2 : 2, ends});
@@ -1947,7 +1982,7 @@ async function aFromPick(setup, pick) {
   await editSetup('A axis from the part', {threeAxis:false, x:{pick}, rotaryAxis, fixture:'none', chuck});
   // A bar follows its axis when that runs along one of the part's.
   const axis = lineAxis(setupOf()?.rotaryAxis?.direction);
-  if (axis) barStock(axis, chuck);
+  if (axis) barStock(axis);
 }
 
 // The setting for a rotary line as the server shows it: its pick, or the
@@ -2102,13 +2137,11 @@ function panelAction(act, v, b) {
       const longest = 'xyz'[[0, 1, 2].reduce((k, i) => b.max[i] - b.min[i] > b.max[k] - b.min[k] ? i : k, 2)];
       const {machine, on} = rotaryOf(setup);
       const axis = stock.mode === 'cylinder' ? stock.axis ?? 'z' : on ? modelAxisOf('x', rot) : longest;
-      // Between relative and fixed the bar keeps its size; on the rotary it
-      // sticks out of the chuck by the grip and a little more.
+      // Between relative and fixed the bar keeps its size.
       const k = 'xyz'.indexOf(axis), extent = b.max[k] - b.min[k];
-      const grip = on ? (setup.chuck?.grip ?? CHUCK_GRIP) + CHUCK_CLEAR : 1;
-      const round = stock.mode !== 'cylinder' ? {axis, mode, ends:grip, length:extent + 2 * grip}
+      const round = stock.mode !== 'cylinder' ? {axis, mode}
         : mode === 'fixed' ? {axis, mode, diameter:Math.ceil(barDiameterNow(setup, stock, b) * 10) / 10, length:Math.max(stock.height ?? 0, extent + 2 * (stock.ends ?? 1))}
-        : {axis, mode, ends:Math.max(grip, ((stock.height ?? extent) - extent) / 2), radial:Math.max(0, ((stock.diameter ?? 0) - (roundDiameter({axis, grow:0}, b) ?? 0)) / 2) || 2};
+        : {axis, mode, ends:Math.max(1, ((stock.height ?? extent) - extent) / 2), radial:Math.max(0, ((stock.diameter ?? 0) - (roundDiameter({axis, grow:0}, b) ?? 0)) / 2) || 2};
       setStock('Round stock', roundStock(round, b));
       // A 3-axis setup stays 3-axis: the bar is held still, not turned.
       if (machine && !on && !setup.threeAxis) editSetup('Hold the bar still', {threeAxis:true});
@@ -2408,6 +2441,29 @@ async function loadIssues() {
   }
   if (S.menu === 'issues') renderMenu();
   syncIssues();
+  syncMark();
+}
+
+// The marked place follows the plan on screen: it moves where the new plan
+// puts the same issue, hides while that plan's issues are on their way and
+// while its toolpath is switched off, and goes once the issue is gone.
+function syncMark() {
+  const m = S.mark;
+  if (!m || !S.doc) return;
+  const op = m.op ? S.doc.ops.get(m.op) : null;
+  if (m.op && !op) { S.mark = null; viewport.setMarker(null); return; }
+  if (op?.enabled === false) { viewport.setMarker(null); return; }
+  if (m.kind === 'refusal') {
+    const xyz = op.refusal?.at?.xyz;
+    if (!xyz) S.mark = null;
+    viewport.setMarker(xyz ?? null);
+    return;
+  }
+  if (S.issues?.asked !== S.job.rev || S.issues.loading) { viewport.setMarker(null); return; }
+  const issue = S.issues.issues?.find((i) => (i.target?.op ?? i.op?.id ?? null) === m.op && i.title === m.title);
+  const at = m.item == null ? issue?.at : issue?.items?.find((x) => x.text === m.item)?.at;
+  if (!at?.xyz) S.mark = null;
+  viewport.setMarker(at?.xyz ?? null);
 }
 
 // ---------- issues ----------
@@ -2428,13 +2484,15 @@ function showSetup(setupId) {
 }
 
 // Selects what an issue is about and marks where it is on the part.
-function showIssue(issue) {
+// `item` names the one place of the issue that was picked.
+function showIssue(issue, item = null) {
   closeMenu();
+  S.mark = {kind:'issue', op:issue.target?.op ?? issue.op?.id ?? null, title:issue.title, item:item?.text ?? null};
   const t = {...(issue.target ?? {})};
   if (!t.op && issue.op?.id) t.op = issue.op.id;
   if (!t.setup && issue.setup?.id) t.setup = issue.setup.id;
   // An issue a setup step fixes opens that step.
-  if (t.setup && t.step && S.manifest.setupRoute.some((s) => s.id === t.step)) { viewport.setMarker(null); setStage('setup', {setup:t.setup, step:t.step}); return; }
+  if (t.setup && t.step && S.manifest.setupRoute.some((s) => s.id === t.step)) { S.mark = null; viewport.setMarker(null); setStage('setup', {setup:t.setup, step:t.step}); return; }
   if (t.op && S.doc.ops.has(t.op)) select(t.op);
   else if (t.entity) select(t.entity);
   else if (t.setup) select(`setup:${t.setup}`);
@@ -2689,6 +2747,21 @@ function chainAction(op, name, data) {
     S.chain.invalid = false;
     S.chain.arc = 1 - S.chain.arc;
     setRange(op);
+  } else if (name === 'chain-apply' && S.chain?.op === op.id && S.chain.path && S.chain.into === 'stock') {
+    // A stock contour: the loop stands in for the stock outline.
+    const draft = S.chain;
+    if (!draft.path.closed) return;
+    const stockChains = [...(targets.stockChains ?? []), draft.path];
+    draft.saving = true;
+    renderInspector();
+    enqueue('Add stock contour', (id) => api.commands(id, [{action:'edit', target:op.id, body:{targets:{...targets, stockChains}}}])).then((result) => {
+      if (S.chain !== draft) return;
+      S.chain = result ? {op:op.id, mode:'loop', into:'stock', path:null, message:''} : draft;
+      draft.saving = false;
+      showChain(null);
+      renderInspector();
+    });
+    return;
   } else if (name === 'chain-apply' && S.chain?.op === op.id && S.chain.path) {
     const path = S.chain.path;
     if (S.chain.invalid) return;
@@ -2854,6 +2927,24 @@ function action(target, name, data) {
     renderInspector();
     return;
   }
+  if (name === 'live-field' && data.key === '__stock') {
+    // The Stock contours box picks closed loops.
+    const was = S.chain?.op === op.id && S.chain.into === 'stock';
+    S.valuePick = S.orientPick = S.live = null;
+    S.cutLive = null;
+    S.chain = was ? null : {op:op.id, mode:'loop', into:'stock', path:null, message:''};
+    viewport.setLines();
+    renderInspector();
+    return;
+  }
+  if (name === 'stock-remove') {
+    const stockChains = [...(targetsOf(op).stockChains ?? [])];
+    stockChains.splice(Number(data.index), 1);
+    const next = {...targetsOf(op), stockChains};
+    if (!stockChains.length) delete next.stockChains;
+    setTargets(op, next);
+    return;
+  }
   if (name === 'live-field') {
     // A click on a selection box switches its picking on, or off again.
     const was = data.key ? S.live?.op === op.id && S.live.key === data.key && (S.live.slot ?? '') === (data.slot ?? '') : S.cutLive === op.id;
@@ -2911,6 +3002,9 @@ function action(target, name, data) {
   } else if (name === 'auto-index') {
     const setup = S.doc.opSetup.get(op.id);
     const faces = facesOf(setup, targetsOf(op)).map((f) => Number(String(f).replace(/^face-/, '')));
+    if (!faces.length) { toast('Pick what it cuts first: rotary positions are chosen for those faces.', true); return; }
+    // It waits behind any planning under way: say so at once.
+    toast('Finding rotary positions…', false, 30000);
     enqueue('Choose rotary positions', async (id) => {
       const plan = await api.suggestIndexes(id, {tool:op.toolId, setup, faces, visits:true, tangentContact:true});
       if (!plan.visits?.length) { toast('No rotary position reaches what it cuts with this tool.', true); return plan; }
@@ -2946,6 +3040,7 @@ function action(target, name, data) {
     const at = op.refusal?.at;
     const setup = at?.setup ?? S.doc.opSetup.get(op.id);
     if (setup && setup !== viewport.active) viewport.activate(setup, true);
+    S.mark = {kind:'refusal', op:op.id};
     if (at?.xyz) viewport.setMarker(at.xyz);
   }
 }
@@ -2974,7 +3069,16 @@ function setupAction(setup, name, data) {
   }
 }
 
-$('#undo').addEventListener('click', () => enqueue('Undo', (id) => api.history(id, 'undo')));
+$('#undo').addEventListener('click', async () => {
+  // Undoing a new version of the model opens the job as it was.
+  const back = S.swapBack;
+  if (!S.job?.history?.undo && back?.from === S.jobId) {
+    S.swapBack = null;
+    try { await attach(back.to); toast(`Back on ${back.name}`); } catch (error) { toast(error.message, true); }
+    return;
+  }
+  enqueue('Undo', (id) => api.history(id, 'undo'));
+});
 $('#redo').addEventListener('click', () => enqueue('Redo', (id) => api.history(id, 'redo')));
 $('#rfold').addEventListener('click', () => {
   const folded = $('#right').classList.toggle('fold');
@@ -3261,7 +3365,7 @@ function pickedLines(op) {
   if (!op || !viewport.picking) return [];
   const edges = ladderOf(viewport.active)?.edges ?? [];
   const joined = targetsOf(op).openClosure === 'join';
-  return chainsFor(withPending(op)).flatMap((chain) => {
+  return [...chainsFor(withPending(op)), ...(targetsOf(op).stockChains ?? [])].flatMap((chain) => {
     const ends = joined && !chain.closed ? chainEnds(edges, chain) : null;
     return [...chainPreview(edges, chain, false, false).lines, ...(ends ? [ends] : [])];
   });
@@ -3752,7 +3856,7 @@ function openDrawer(op) {
   $('#left').classList.add('under');
   const fits = () => S.doc?.ops.get(op.id)?.readouts?.toolFits ?? [];
   drawer.show(() => ({section, records:shop.records(section), used:new Set(shop.inJob(section)), fits:fits()}),
-    {current:op.toolId, label:`${op.n ?? ''} ${op.name}`.trim()});
+    {current:op.toolId, label:`${op.n ?? ''} ${op.name}`.trim(), types:S.manifest.kind(op.kind)?.schema?.toolTypes ?? []});
   loadShop();
 }
 
@@ -3809,7 +3913,7 @@ $('#menu').addEventListener('click', async (e) => {
   if (b.dataset.menu === 'issue-item') {
     const issue = S.issues.issues[Number(b.dataset.index)];
     const item = issue.items[Number(b.dataset.item)];
-    showIssue({...issue, target:{...issue.target, ...item.target}, at:item.at ?? null});
+    showIssue({...issue, target:{...issue.target, ...item.target}, at:item.at ?? null}, item);
     return;
   }
   if (b.dataset.menu === 'fix' || b.dataset.menu === 'item-fix') {

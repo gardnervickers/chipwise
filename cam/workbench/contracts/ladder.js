@@ -72,10 +72,12 @@ export class Ladder {
     const bends = !spec || (spec.faces ?? []).some((f) => /surface/i.test(f));
     const taken = kind ? rungs.filter((r) => accepts(this.manifest, kind, r.feature) && (r.rung !== 'group' || bends)) : rungs;
     if (!taken.length) return {rungs:taken, start:-1};
+    // Surface toolpaths take the face clicked, as Fusion does; Tab reaches
+    // the tangent faces round it.
     const surfaces = spec && !(spec.featureKinds ?? []).some((k) => k !== 'any') && spec.faces?.length;
     const singles = targets?.faces?.length && !targets.features?.length &&
       targets.faces.every((id) => !this.group(id) || !this.group(id).faces.every((f) => targets.faces.includes(f)));
-    const prefer = singles ? 'oneFace' : surfaces ? 'group' : null;
+    const prefer = singles || surfaces ? 'oneFace' : null;
     const at = prefer ? taken.findIndex((r) => r.rung === prefer) : -1;
     return {rungs:taken, start:at >= 0 ? at : 0};
   }

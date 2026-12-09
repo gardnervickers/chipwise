@@ -332,6 +332,12 @@ pub fn chain_extensions(kind: &str) -> bool {
     matches!(kind, TRACE | OUTSIDE_PROFILE)
 }
 
+/// Tool types the automatic choice looks among, best first, in the flat
+/// catalog's spelling: what the tool library offers for this kind.
+pub fn tool_types(kind: &str) -> &'static [&'static str] {
+    super::CuttingSpec::for_operation(kind).tool_preferences
+}
+
 /// Ways the area resolver can close an open wall selection against stock.
 pub fn chain_closures(kind: &str) -> &'static [&'static str] {
     match kind {

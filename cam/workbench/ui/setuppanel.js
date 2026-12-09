@@ -134,24 +134,44 @@ const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 // What a newer version of the model changes, from the server's report:
 // lines for what changed, and what loses a pick it was attached to.
-export function reimportLines(report, names) {
+export function reimportLines(report, names, features = []) {
   const changed = [];
   const {faces = {}, edges = {}, size} = report ?? {};
   if (size?.before && size?.after && size.before.some((v, i) => Math.abs(v - size.after[i]) > 0.005)) {
     changed.push(`Size ${size.before.map(mm).join(' × ')} → ${size.after.map(mm).join(' × ')} mm`);
   }
-  if (faces.moved) changed.push(plural(faces.moved, 'face moved', 'faces moved'));
+  // Moved faces said by the feature they make, and how far when the
+  // server says: "Hole Ø5 · 8 deep moved +6 mm X".
+  const moved = new Set(faces.movedIds ?? []);
+  const named = new Set();
+  // The feature with the most faces first: a hole before its top edge.
+  for (const f of [...features].sort((a, b) => (b.faces?.length ?? 0) - (a.faces?.length ?? 0))) {
+    const ids = (f.faces ?? []).map((x) => Number(String(x).replace(/^\D+/, '')));
+    if (!ids.length || !ids.every((id) => moved.has(id))) continue;
+    if (ids.some((id) => named.has(id))) continue;
+    ids.forEach((id) => named.add(id));
+    const by = faces.movedBy?.[ids[0]];
+    const shift = by ? AX.map((a, i) => Math.abs(by[i]) > 0.005 ? `${by[i] > 0 ? '+' : '−'}${mm(Math.abs(by[i]))} mm ${a}` : '').filter(Boolean).join(', ') : '';
+    changed.push(`${f.name} moved${shift ? ` ${shift}` : ''}`);
+  }
+  const loose = (faces.movedIds ? [...moved].filter((id) => !named.has(id)).length : faces.moved) ?? 0;
+  if (loose) changed.push(plural(loose, 'face moved', 'faces moved'));
   if (faces.lost) changed.push(plural(faces.lost, 'face changed shape or gone', 'faces changed shape or gone'));
   // Edges follow their faces; they only say something when no face did.
   if (!faces.moved && !faces.lost && (edges.moved || edges.lost)) changed.push(plural(edges.moved + edges.lost, 'edge changed', 'edges changed'));
-  const detached = (report?.detached ?? []).map(({kind, id, picks}) =>
-    `${names(kind, id)}: ${plural(picks.length, 'pick')} to make again`);
+  // One line per setup or toolpath, however many of its picks were lost.
+  const lost = new Map();
+  for (const {kind, id, picks} of report?.detached ?? []) {
+    const key = `${kind}:${id}`;
+    lost.set(key, {kind, id, picks:new Set([...(lost.get(key)?.picks ?? []), ...picks])});
+  }
+  const detached = [...lost.values()].map(({kind, id, picks}) => `${names(kind, id)}: ${plural(picks.size, 'pick')} to make again`);
   return {changed, detached};
 }
 
 // The model panel: the file the job is on, and a newer version of it
 // compared before the job moves onto it.
-export function modelHtml({file, reimport, setups, ops, names}) {
+export function modelHtml({file, reimport, setups, ops, names, features = []}) {
   const keep = `${plural(setups, 'setup')} and ${plural(ops, 'toolpath')}`;
   const drop = `<label class="sp-drop" data-sp-drop>Drop the new version here, or <button class="link" type="button" data-sp="pickmodel">choose a file</button>
     <input type="file" accept=".step,.stp" hidden data-sp-file></label>`;
@@ -164,7 +184,7 @@ export function modelHtml({file, reimport, setups, ops, names}) {
   if (!reimport.report) {
     return `<div class="sp-sec"><p class="sp-note">Comparing <b>${h(reimport.name)}</b> with the model…</p><div class="sp-busy"><i></i></div></div>`;
   }
-  const {changed, detached} = reimportLines(reimport.report, names);
+  const {changed, detached} = reimportLines(reimport.report, names, features);
   const list = (items) => `<ul class="sp-lines">${items.map((t) => `<li>${h(t)}</li>`).join('')}</ul>`;
   return `<div class="sp-sec"><span class="label">What changed</span>
       ${changed.length ? list(changed) : '<p class="sp-note">Every face and edge is where it was.</p>'}</div>
@@ -307,10 +327,10 @@ export function stockHtml(ctx) {
     body += seg([['rel', 'Relative to the part'], ['fixed', 'Fixed size']], mode, 'smode', ' style="width:100%"');
     if (kind === 'round') {
       // On the 4th axis the bar runs along A; otherwise it lies along a setup axis.
-      body += ctx.rotary?.on ? `<p class="sp-hint">The bar runs along the A axis.</p>`
+      body += ctx.rotary?.on ? ''
         : `<div class="sp-row"><span class="sp-lab">Along setup</span>${seg(AX.map((a) => [a.toLowerCase(), a]), setupAxisOf(stock.axis ?? 'z', rot), 'raxis')}</div>`;
       if (mode === 'rel') body += `<div class="sp-row"><span class="sp-lab">Radial</span>${stepper('Radial', 'radial', stock.grow ?? 2, {min: 0})}</div>
-        <div class="sp-row"><span class="sp-lab">${ctx.rotary?.on ? 'Each end' : 'Ends'}</span>${stepper('Ends', 'ends', stock.ends ?? 1, {min: 0})}</div>`;
+        <div class="sp-row"><span class="sp-lab">Ends</span>${stepper('Ends', 'ends', stock.ends ?? 1, {min: 0})}</div>`;
       else body += `<div class="sp-row"><span class="sp-lab">Diameter</span>${stepper('Diameter', 'diameter', stock.diameter ?? 0, {step: 1, min: 1})}</div>
         <div class="sp-row"><span class="sp-lab">Length</span>${stepper('Length', 'length', stock.height ?? 0, {step: 1, min: 1})}</div>`;
     } else if (mode === 'fixed') {
@@ -334,10 +354,11 @@ export function stockHtml(ctx) {
 // A turning setup's chuck, and the tailstock when there is one.
 export function chuckHtml(chuck) {
   const tail = Boolean(chuck?.tailstock);
-  const row = (label, key, value) => `<div class="sp-row"><span class="sp-lab">${label}</span>${stepper(label, `chuck.${key}`, value ?? 0, {step: key === 'grip' ? 1 : 5, min: 0})}</div>`;
+  const row = (label, key, value) => `<div class="sp-row"><span class="sp-lab">${label}</span>${stepper(label, `chuck.${key}`, value ?? 0, {step: key === 'grip' || key === 'stickOut' ? 1 : 5, min: 0})}</div>`;
   return `<div class="sp-sec">${seg([['tail', 'Chuck + tailstock'], ['chuck', 'Chuck only']], tail ? 'tail' : 'chuck', 'hold', ' style="width:100%"')}</div>
   <div class="sp-sec"><span class="label">Chuck</span>
-    ${row('Diameter', 'diameter', chuck?.diameter)}${row('Length', 'length', chuck?.length)}${row('Grip', 'grip', chuck?.grip)}</div>
+    ${row('Diameter', 'diameter', chuck?.diameter)}${row('Length', 'length', chuck?.length)}${row('Grip', 'grip', chuck?.grip)}
+    ${row('Stick-out', 'stickOut', chuck?.stickOut)}</div>
   ${tail ? `<div class="sp-sec"><span class="label">Tailstock</span>
     ${row('Diameter', 'tailstockDiameter', chuck?.tailstockDiameter)}${row('Length', 'tailstockLength', chuck?.tailstockLength)}</div>` : ''}`;
 }

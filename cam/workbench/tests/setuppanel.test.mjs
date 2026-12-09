@@ -88,3 +88,12 @@ test('a part goes on the 4th axis as a bar along the axis that reaches most hole
   assert.equal(lineAxis([0, -1, 0]), 'y');
   assert.equal(lineAxis([0.6, 0.8, 0]), null);
 });
+
+test('a moved hole reads as the hole and how far it moved, and a toolpath is listed once', () => {
+  const names = (kind, id) => `Op ${id}`;
+  const features = [{id: 'h1', kind: 'f1', name: 'Hole Ø5 · 8 deep', faces: ['face-4', 'face-5']}];
+  const report = {faces: {kept: 9, moved: 3, lost: 0, movedIds: [4, 5, 6], movedBy: {4: [6, 0, 0]}}, edges: {},
+    detached: [{kind: 'operation', id: 'c', picks: ['edge-3']}, {kind: 'operation', id: 'c', picks: ['edge-3']}]};
+  assert.deepEqual(reimportLines(report, names, features), {
+    changed: ['Hole Ø5 · 8 deep moved +6 mm X', '1 face moved'], detached: ['Op c: 1 pick to make again']});
+});

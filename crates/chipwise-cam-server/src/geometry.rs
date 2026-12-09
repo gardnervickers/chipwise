@@ -158,6 +158,10 @@ pub(crate) fn mesh(
         }
         "fixtures" => {
             for fixture in values(&setup["fixtures"]) {
+                // A chuck's jaws are drawn with its cylinder.
+                if !fixture["partOf"].is_null() {
+                    continue;
+                }
                 let extras = json!({
                     "fixtureId": fixture["id"],
                     "name": fixture["label"],

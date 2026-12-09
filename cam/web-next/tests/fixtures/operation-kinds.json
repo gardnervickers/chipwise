@@ -27,6 +27,10 @@
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "face_mill",
+        "end_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -751,6 +755,9 @@
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "end_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -1380,6 +1387,10 @@
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "ball_mill",
+        "bull_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -2188,6 +2199,10 @@
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "ball_mill",
+        "bull_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -3127,6 +3142,11 @@
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "end_mill",
+        "bull_mill",
+        "ball_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -3747,6 +3767,10 @@
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "ball_mill",
+        "bull_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -4478,6 +4502,10 @@
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "ball_mill",
+        "bull_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -5210,6 +5238,10 @@
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "end_mill",
+        "bull_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -5984,6 +6016,10 @@
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "end_mill",
+        "bull_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -7158,6 +7194,9 @@
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "spot_drill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -7896,6 +7935,10 @@
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "tap",
+        "thread_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -8614,6 +8657,9 @@
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "drill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -9239,6 +9285,9 @@
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "reamer"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -9825,6 +9874,10 @@
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "drill",
+        "end_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -10659,6 +10712,10 @@
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "drill",
+        "end_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -11493,6 +11550,10 @@
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "drill",
+        "end_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -12190,6 +12251,10 @@
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "counterbore",
+        "end_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -12834,6 +12899,9 @@
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "end_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -13476,6 +13544,9 @@
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "thread_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -14134,6 +14205,9 @@
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "end_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -14916,6 +14990,11 @@
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "chamfer_mill",
+        "spot_drill",
+        "drill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -15479,6 +15558,11 @@
       "stepdown"
     ],
     "schema": {
+      "toolTypes": [
+        "ball_mill",
+        "bull_mill",
+        "end_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -16291,6 +16375,11 @@
       "stepdown"
     ],
     "schema": {
+      "toolTypes": [
+        "end_mill",
+        "bull_mill",
+        "ball_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -17026,6 +17115,9 @@
       "offsetPasses"
     ],
     "schema": {
+      "toolTypes": [
+        "ball_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -17754,6 +17846,11 @@
       "leadOverlap"
     ],
     "schema": {
+      "toolTypes": [
+        "end_mill",
+        "bull_mill",
+        "ball_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -18482,6 +18579,10 @@
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "end_mill",
+        "bull_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -18943,6 +19044,11 @@
       "traceDepth"
     ],
     "schema": {
+      "toolTypes": [
+        "end_mill",
+        "bull_mill",
+        "ball_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -19409,6 +19515,10 @@
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "end_mill",
+        "bull_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -19911,6 +20021,10 @@
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "ball_mill",
+        "bull_mill"
+      ],
       "fields": [
         {
           "key": "rpm",

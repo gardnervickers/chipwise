@@ -320,6 +320,7 @@ fn operation_schema(choice: &Value) -> Value {
     targets["chainExtensions"] = json!(spec::targets::chain_extensions(strategy.native_kind));
     targets["chainClosures"] = json!(spec::targets::chain_closures(strategy.native_kind));
     json!({
+        "toolTypes":spec::targets::tool_types(strategy.native_kind),
         "fields":fields,
         "capabilities":schema_capabilities(&strategy.capabilities),
         "app_supported":schema_cells(strategy.app_supported),
