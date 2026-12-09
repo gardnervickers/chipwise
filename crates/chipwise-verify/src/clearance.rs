@@ -15,6 +15,8 @@
 //!   part and returns each gouge deeper than the tolerance. Its answer does
 //!   not depend on the stock grid's ray spacing, so it finds a gouge too
 //!   narrow for the rays to cross.
+//! - [PartScene] does the same and, with a [GougeMemo], does not sweep
+//!   again a chord it has already answered for that part and that tool.
 //! - [fixture_findings], [machine_finding] and [gouge_findings] turn those
 //!   into [Finding]s.
 
@@ -27,10 +29,18 @@ use chipwise_contact::{
 };
 use chipwise_cutter::{Assembly, BoundingCylinder, ComponentKind};
 use chipwise_finding::{At, Body, Class, Code, Finding, Frame, Severity, Span, ToolPart};
-use chipwise_geom::{Aabb3, Point3, Unit3, Vec3};
+use chipwise_geom::{Aabb3, Point3, TriMesh, Unit3, Vec3};
 use chipwise_kinematics::{Kinematics, MachineBodyChecker, MachineCollision, Pose};
 use chipwise_sim::motion::{Interpolation, JointMove, MoveKind, MoveSource};
 use chipwise_trig::hypot;
+use sha2::{Digest as _, Sha256};
+use std::{
+    collections::HashMap,
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
+};
 
 use crate::Context;
 
@@ -260,14 +270,107 @@ impl Gouge {
 /// chord's own bound: a path known only to within its bound cannot show a
 /// gouge smaller than that. Returns each gouging or uncertified chord, in
 /// chord order.
-///
-/// Unlike the stock sweep, this does not sample on a grid, so its answer
-/// does not depend on how far apart the stock's rays are.
 pub fn sweep_part(
     scene: &ClearanceScene<'_>,
     assembly: &Assembly,
     chords: &[Chord],
     tolerance_mm: f64,
+) -> Result<Vec<Gouge>, ContactError> {
+    sweep_gouges(scene, assembly, chords, tolerance_mm, None)
+}
+
+/// The finished part as the gouge sweep sees it, and nothing else: no
+/// clearance, no allowance, no authorized removal. Because it is made from
+/// the mesh alone, it can say which part it is, and a [GougeMemo] can
+/// remember what the sweep answered for it.
+pub struct PartScene<'a> {
+    scene: ClearanceScene<'a>,
+    identity: Digest,
+}
+
+impl<'a> PartScene<'a> {
+    /// `part` in the frame the chords are given in.
+    pub fn new(part: &'a TriMesh) -> Result<Self, ContactError> {
+        let mut scene = ClearanceScene::new();
+        scene.add_part("finished part", part, 0.0, 0.0)?;
+        let mut hash = Sha256::new();
+        hash.update((part.vertices().len() as u64).to_le_bytes());
+        for vertex in part.vertices() {
+            for value in [vertex.x, vertex.y, vertex.z] {
+                hash.update(value.to_bits().to_le_bytes());
+            }
+        }
+        for triangle in part.triangles() {
+            for index in triangle {
+                hash.update(index.to_le_bytes());
+            }
+        }
+        Ok(Self {
+            scene,
+            identity: digest(hash),
+        })
+    }
+
+    /// As [sweep_part]. A chord `memo` already holds the answer for, with
+    /// this part, this assembly and the allowance the chord is swept at, is
+    /// not swept again.
+    pub fn sweep(
+        &self,
+        assembly: &Assembly,
+        chords: &[Chord],
+        tolerance_mm: f64,
+        memo: Option<&GougeMemo>,
+    ) -> Result<Vec<Gouge>, ContactError> {
+        let memo = memo.map(|memo| (memo, self.identity));
+        sweep_gouges(&self.scene, assembly, chords, tolerance_mm, memo)
+    }
+}
+
+type Digest = [u8; 16];
+
+fn digest(hash: Sha256) -> Digest {
+    let mut out = Digest::default();
+    out.copy_from_slice(&hash.finalize()[..16]);
+    out
+}
+
+/// What the sweep found on one chord: nothing, or a witness with its
+/// parameter, point and depth as in [Gouge].
+type Answer = Option<(f64, [f64; 3], Option<f64>)>;
+
+/// Answers of the gouge sweep, kept by what was asked.
+///
+/// The sweep of one chord depends only on the part, the tool assembly, the
+/// chord's two poses and the allowance it is swept at. The memo's key is a
+/// hash of exactly those, so an answer taken from it is the answer the
+/// sweep would give. It holds no reference to a job or a plan and can be
+/// shared by every replay in a process. A sweep that fails is not kept.
+#[derive(Default)]
+pub struct GougeMemo {
+    answers: Mutex<HashMap<Digest, Answer>>,
+    reused: AtomicUsize,
+    swept: AtomicUsize,
+}
+
+impl GougeMemo {
+    /// Past this many answers the memo starts again from empty.
+    const LIMIT: usize = 1 << 20;
+
+    /// Chords answered from the memo, and chords swept, since it was made.
+    pub fn counts(&self) -> (usize, usize) {
+        (
+            self.reused.load(Ordering::Relaxed),
+            self.swept.load(Ordering::Relaxed),
+        )
+    }
+}
+
+fn sweep_gouges(
+    scene: &ClearanceScene<'_>,
+    assembly: &Assembly,
+    chords: &[Chord],
+    tolerance_mm: f64,
+    memo: Option<(&GougeMemo, Digest)>,
 ) -> Result<Vec<Gouge>, ContactError> {
     // The sweep allows a penetration of its tolerance, so chords are grouped
     // by the allowance each needs: the tolerance alone for a straight
@@ -277,42 +380,101 @@ pub fn sweep_part(
     for (index, chord) in chords.iter().enumerate() {
         let batch = &mut batches[usize::from(chord.bound_mm > 0.0)];
         batch.bound_mm = batch.bound_mm.max(chord.bound_mm);
-        batch
-            .curves
-            .push(LinearMove::for_gouge(chord.from, chord.to, assembly)?);
         batch.chords.push(index);
     }
+    // Everything but the chord that an answer depends on. An assembly that
+    // cannot be written down has no identity, and is swept without the memo.
+    let asked = memo.and_then(|(memo, part)| {
+        let assembly = serde_json::to_vec(assembly).ok()?;
+        let mut hash = Sha256::new();
+        hash.update(part);
+        hash.update((assembly.len() as u64).to_le_bytes());
+        hash.update(&assembly);
+        Some((memo, hash))
+    });
     let mut found = Vec::new();
-    for batch in batches
-        .into_iter()
-        .filter(|batch| !batch.chords.is_empty())
-    {
+    let mut gouge = |chord: usize, answer: Answer| {
+        if let Some((s, [x, y, z], depth)) = answer {
+            found.push(Gouge {
+                chord,
+                s,
+                point: Point3::new(x, y, z),
+                depth,
+            });
+        }
+    };
+    for batch in batches.into_iter().filter(|batch| !batch.chords.is_empty()) {
         let options = SweepOptions {
             tolerance: tolerance_mm + batch.bound_mm,
             ..SweepOptions::default()
         };
-        let results = swept_gouge_batch(scene, assembly, &batch.curves, options);
-        for ((chord, curve), report) in batch.chords.into_iter().zip(batch.curves).zip(results) {
-            let (s, point, depth) = match report?.status {
-                SweepStatus::Clear => continue,
-                SweepStatus::Violation { s, report } => (
-                    s,
-                    report
+        let keys: Option<Vec<Digest>> = asked.as_ref().map(|(_, asked)| {
+            batch
+                .chords
+                .iter()
+                .map(|&index| {
+                    let chord = &chords[index];
+                    let mut hash = asked.clone();
+                    hash.update(options.tolerance.to_bits().to_le_bytes());
+                    for pose in [chord.from, chord.to] {
+                        let axis = pose.axis.get();
+                        for value in [pose.tip.x, pose.tip.y, pose.tip.z, axis.x, axis.y, axis.z] {
+                            hash.update(value.to_bits().to_le_bytes());
+                        }
+                    }
+                    digest(hash)
+                })
+                .collect()
+        });
+        // Take what is already known, and sweep the rest.
+        let mut pending = Vec::new();
+        match asked.as_ref().zip(keys.as_ref()) {
+            Some(((memo, _), keys)) => {
+                let answers = memo.answers.lock().expect("gouge memo");
+                for (&chord, key) in batch.chords.iter().zip(keys) {
+                    match answers.get(key) {
+                        Some(answer) => gouge(chord, *answer),
+                        None => pending.push((chord, Some(*key))),
+                    }
+                }
+                memo.reused
+                    .fetch_add(batch.chords.len() - pending.len(), Ordering::Relaxed);
+                memo.swept.fetch_add(pending.len(), Ordering::Relaxed);
+            }
+            None => pending.extend(batch.chords.iter().map(|&chord| (chord, None))),
+        }
+        let curves = pending
+            .iter()
+            .map(|&(chord, _)| {
+                LinearMove::for_gouge(chords[chord].from, chords[chord].to, assembly)
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let results = swept_gouge_batch(scene, assembly, &curves, options);
+        let mut learned = Vec::new();
+        for (((chord, key), curve), report) in pending.into_iter().zip(curves).zip(results) {
+            let answer = match report?.status {
+                SweepStatus::Clear => None,
+                SweepStatus::Violation { s, report } => {
+                    let point = report
                         .witness_part_point
-                        .unwrap_or_else(|| curve.pose(s).tip),
-                    Some(report.depth),
-                ),
+                        .unwrap_or_else(|| curve.pose(s).tip);
+                    Some((s, [point.x, point.y, point.z], Some(report.depth)))
+                }
                 SweepStatus::Unknown { s_range: [a, b] } => {
                     let s = a.midpoint(b);
-                    (s, curve.pose(s).tip, None)
+                    let point = curve.pose(s).tip;
+                    Some((s, [point.x, point.y, point.z], None))
                 }
             };
-            found.push(Gouge {
-                chord,
-                s,
-                point,
-                depth,
-            });
+            gouge(chord, answer);
+            learned.extend(key.map(|key| (key, answer)));
+        }
+        if let Some((memo, _)) = asked.as_ref() {
+            let mut answers = memo.answers.lock().expect("gouge memo");
+            if answers.len() + learned.len() > GougeMemo::LIMIT {
+                answers.clear();
+            }
+            answers.extend(learned);
         }
     }
     found.sort_by_key(|gouge| gouge.chord);
