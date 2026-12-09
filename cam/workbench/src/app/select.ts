@@ -150,6 +150,43 @@ export function setAddView(view: string | null, lab: boolean | null = null) {
   redraw();
 }
 
+// The search typed in the add pane.
+export function setAddFilter(text: string) {
+  S.addFilter = text;
+  redraw();
+}
+
+// A command opens to its methods, or closes again.
+export function toggleCommand(id: string, open: boolean | null = null) {
+  const now = new Set<string>(S.addOpen ?? []);
+  if (open ?? !now.has(id)) now.add(id); else now.delete(id);
+  S.addOpen = now;
+  redraw();
+}
+
+// The toolpaths the part's features call for on this setup: listed and
+// ticked first, then the ticked ones added at once.
+export function toggleSuggestion(setup: string) {
+  if (S.suggestion?.setup === setup) { S.suggestion = null; redraw(); }
+  else void loadSuggestion(setup);
+}
+export function tickSuggestion(id: string, on: boolean) {
+  if (!S.suggestion) return;
+  S.suggestion.off = new Set(S.suggestion.off);
+  if (on) S.suggestion.off.delete(id); else S.suggestion.off.add(id);
+  redraw();
+}
+
+// The card beside the add pane for the row under the pointer or focus:
+// which kind, and where the pane measured the row to be.
+export interface KindCardAt {kind: string, top: number, right: number, floor: number}
+export function setKindCard(card: KindCardAt | null) {
+  const now = S.kindCard as KindCardAt | null;
+  if (now === card || (now && card && now.kind === card.kind && now.top === card.top && now.right === card.right && now.floor === card.floor)) return;
+  S.kindCard = card;
+  redraw();
+}
+
 export function adderArgs(setup: any) {
   const switching = S.switching && S.doc.ops.get(S.switching);
   return {manifest:S.manifest, job:S.job, setup, features:S.features.get(setup.id), filter:S.addFilter ?? '', view:S.addView, lab:S.addLab,

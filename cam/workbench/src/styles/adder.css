@@ -1,0 +1,90 @@
+/* The add pane, its kind card, and the selection pane. */
+
+/* ---------- add a toolpath ---------- */
+.pbody.adder { display: flex; flex-direction: column; }
+.addhead { position: sticky; top: 0; z-index: 2; display: grid; gap: 8px; padding: 10px 12px; background: var(--bg-1); border-bottom: 1px solid var(--line);
+  box-shadow: 0 8px 14px -12px rgba(2, 8, 20, .9); }
+.box.search > svg { position: absolute; left: 8px; width: 14px; height: 14px; fill: none; stroke: var(--text-3); stroke-width: 1.6; stroke-linecap: round; pointer-events: none; }
+.box.search .input { padding-left: 28px; }
+.box.search .input::-webkit-search-cancel-button { filter: invert(.7); cursor: pointer; }
+.addfilters { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.addfilters .seg { flex: 1; }
+.btn.labtoggle { gap: 5px; color: var(--text-3); }
+.btn.labtoggle[aria-pressed="true"] { color: var(--lab); background: rgba(201, 166, 255, .12); border-color: rgba(201, 166, 255, .4); }
+.labtoggle .flask { width: 10px; height: 10px; }
+.btn.sugbtn { justify-content: space-between; color: var(--text-2); }
+.sugbtn svg { width: 14px !important; height: 14px !important; transition: transform .15s; }
+.btn.sugbtn[aria-expanded="true"] { color: var(--text); border-color: var(--line-2); background: var(--bg-3); }
+.sugbtn[aria-expanded="true"] svg { transform: rotate(180deg); }
+
+.sugset { display: grid; gap: 2px; padding: 8px 12px 12px; border-bottom: 1px solid var(--line); background: var(--bg-0); }
+.sugrow > .check { display: flex; align-items: flex-start; gap: 10px; padding: 5px 6px; border-radius: var(--r); color: var(--text); }
+.sugrow > .check:hover { background: var(--hover); }
+.sugrow > .check input { margin-top: 2px; flex: none; }
+.sugrow b { display: block; font-weight: 500; }
+.sugrow small { display: block; color: var(--text-3); font-size: 12px; }
+.sugset > .btn { margin-top: 6px; position: sticky; bottom: 8px; }
+.sugset > .note { padding: 4px 6px; }
+
+.cmds { padding: 6px; display: grid; gap: 1px; }
+.cmd { border-radius: var(--r); }
+.cmd.open { background: rgba(160, 200, 255, .03); box-shadow: inset 0 0 0 1px var(--line); padding-bottom: 4px; }
+.kindrow { display: flex; align-items: center; gap: 4px; border-radius: var(--r); min-width: 0; padding-right: 4px; }
+.kindrow:hover, .kindrow:focus-within { background: var(--hover); }
+.kindpick { flex: 1; min-width: 0; display: grid; grid-template-columns: 40px minmax(0, 1fr); align-items: center; gap: 10px; padding: 5px 4px 5px 6px; border-radius: var(--r); }
+.kindpick:focus-visible { outline-offset: -2px; }
+.kindpick .glyph { width: 40px; height: 30px; fill: none; stroke: var(--text-2); stroke-width: 1.4; stroke-linecap: round; stroke-linejoin: round;
+  background: var(--bg-0); border: 1px solid var(--line); border-radius: 5px; padding: 2px; }
+.kindrow:hover .glyph, .kindpick:focus-visible .glyph { stroke: var(--accent); border-color: rgba(116, 198, 255, .35); }
+.kt { min-width: 0; display: grid; }
+.kn { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.kn b { font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.kt small { color: var(--text-3); font-size: 12px; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kindpick:disabled small { color: var(--amber-ink); opacity: .9; }
+.kindrow .tag { flex: none; }
+.kindrow .expand { flex: none; width: 24px; height: 24px; border-radius: 5px; display: grid; place-items: center; color: var(--text-3); }
+.kindrow .expand:hover { background: var(--press); color: var(--text); }
+.kindrow .expand svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; transition: transform .15s; }
+.kindrow .expand[aria-expanded="true"] svg { transform: rotate(180deg); }
+.fitchip { flex: none; height: 20px; padding: 0 8px; border-radius: 10px; border: 1px solid rgba(116, 198, 255, .4); color: var(--accent); font-size: 11.5px; white-space: nowrap; }
+.fitchip:hover, .fitchip:focus-visible { background: var(--accent-bg); border-color: var(--accent); }
+
+.methods { margin: 0 0 0 26px; padding-left: 6px; border-left: 1px solid var(--line); display: grid; gap: 1px; }
+.kindrow.method { padding-right: 32px; }
+.kindrow.method .kindpick { grid-template-columns: 32px minmax(0, 1fr); gap: 9px; padding-block: 4px; }
+.kindrow.method .glyph { width: 32px; height: 24px; }
+.kindrow.method .kn b { font-weight: 500; }
+.kindrow.exp { box-shadow: inset 2px 0 0 var(--lab); }
+.kindrow.current { background: var(--accent-bg); box-shadow: inset 2px 0 0 var(--accent); }
+.axes { display: inline-flex; flex: none; border: 1px solid var(--line-2); border-radius: 4px; overflow: hidden; }
+.axes i { font: 500 10px/14px var(--f-num); font-style: normal; color: var(--text-2); padding: 0 4px; }
+.axes i + i { border-left: 1px solid var(--line-2); }
+.cmds > .note.empty { padding: 10px 8px; }
+.note.hidden-lab { display: flex; align-items: center; gap: 6px; padding: 4px 14px 14px; color: var(--text-3); font-size: 12px; }
+.note.hidden-lab .flask { color: var(--lab); }
+
+/* The card beside the pane: Fusion's tooltip with a picture. */
+.kindcard { position: absolute; z-index: 20; width: 288px; padding: 14px; pointer-events: none; border-radius: 8px; background: var(--bg-2);
+  border: 1px solid var(--line-2); box-shadow: 0 18px 40px -12px rgba(0, 0, 0, .7), 0 0 0 1px rgba(0, 0, 0, .25); animation: rise .14s var(--ease); }
+.kindcard h3 { margin: 0; display: flex; align-items: center; gap: 8px; font: 600 15px/1.25 var(--f-body); }
+.kindcard .big { height: 104px; margin: 10px 0; border-radius: 6px; border: 1px solid var(--line); background: var(--bg-0); display: grid; place-items: center; }
+.kindcard .big .glyph { width: 168px; height: 92px; fill: none; stroke: var(--accent); stroke-width: 1; stroke-linecap: round; stroke-linejoin: round; }
+.kindcard p { margin: 0 0 10px; color: var(--text-2); font-size: 13px; }
+.kindcard dl { margin: 0; display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 5px 10px; font-size: 12.5px; }
+.kindcard dt { font: 600 11px/1.5 var(--f-label); letter-spacing: .08em; text-transform: uppercase; color: var(--text-3); }
+.kindcard dd { margin: 0; }
+.kindcard .labnote { margin-top: 10px; padding: 7px 9px; border-radius: var(--r); background: rgba(201, 166, 255, .1); border: 1px dashed rgba(201, 166, 255, .45); color: var(--lab); font-size: 12px; }
+@media (max-width: 900px) { .kindcard { display: none; } }
+
+/* ---------- the selection ---------- */
+.selpane .opt b .tag { margin-left: 2px; }
+.selpane .opt.plan svg { stroke: var(--accent); }
+.selpane .opt .t { min-width: 36px; text-align: right; }
+.selpane details.more > summary { padding: 4px 0; font-size: 12.5px; }
+.selpane details.more > .stack { margin-top: 4px; }
+.selpane summary .count { margin-left: auto; font: 500 11px var(--f-num); color: var(--text-3); }
+.selpane .note.checking { font-size: 12px; color: var(--text-3); }
+.selpane .stack { gap: 1px; }
+.selpane .opt { grid-template-columns: 26px minmax(0, 1fr) auto; gap: 9px; padding: 5px 8px; }
+.selpane .opt > svg { width: 26px; height: 26px; }
+.selpane .opt small:empty { display: none; }
