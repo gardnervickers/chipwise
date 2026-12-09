@@ -112,6 +112,19 @@ export function machineHtml(machines, current) {
     <b>${h(m.name)}</b><small>${h(machineSub(m))}</small></button>`).join('')}</div>`;
 }
 
+// Materials by group, saved ones under their own group.
+export function materialHtml(materials, current) {
+  const groups = new Map();
+  for (const m of materials) {
+    const g = m.mine ? 'Saved' : m.group ?? 'Other';
+    if (!groups.has(g)) groups.set(g, []);
+    groups.get(g).push(m);
+  }
+  return [...groups].map(([g, list]) => `<div class="sp-sub label">${h(g)}</div><div class="sp-list">${list.map((m) =>
+    `<button class="sp-card sm${m.id === current ? ' on' : ''}" data-sp="material" data-v="${h(m.id)}"><b>${h(m.name ?? m.id)}</b>${
+      m.recommendedCoolant ? `<small>Coolant ${h(m.recommendedCoolant)}</small>` : ''}</button>`).join('')}</div>`).join('');
+}
+
 const ROLES = [['part', 'Part'], ['stock', 'Stock'], ['fixture', 'Fixture']];
 export function bodiesHtml(bodies, role) {
   const sel = bodies?.selection ?? {};

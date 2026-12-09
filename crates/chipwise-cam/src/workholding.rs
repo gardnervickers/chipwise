@@ -796,6 +796,44 @@ impl Paths<'_> {
     }
 }
 
+/// Longest bar, as a multiple of its diameter, a chuck holds without a
+/// tailstock before it is reported as lightly held.
+const MAX_CHUCK_STICK_OUT_DIAMETERS: f64 = 4.;
+
+/// How a setup turning on the rotary is held, when a chuck holds it: held
+/// between the chuck and tailstock, held by the chuck alone, or sticking
+/// too far out of the chuck without a tailstock.
+fn chuck_held(setup: &Value) -> Option<(Classification, String)> {
+    let fixtures: Vec<&str> = rows(&setup["fixtures"])
+        .filter_map(|item| item["id"].as_str())
+        .collect();
+    if !fixtures.contains(&"chuck") {
+        return None;
+    }
+    let line = &setup["rotary_line"];
+    let along: [f64; 2] = serde_json::from_value(line["along"].clone()).ok()?;
+    let diameter = 2. * line["stock_radius"].as_f64()?;
+    let length = along[1] - along[0];
+    Some(if fixtures.contains(&"tailstock") {
+        (
+            Classification::Ok,
+            format!("Held in the chuck and supported by the tailstock ({length:.1} mm of bar)."),
+        )
+    } else if length > MAX_CHUCK_STICK_OUT_DIAMETERS * diameter {
+        (
+            Classification::Warn,
+            format!(
+                "The bar sticks out {length:.1} mm from the chuck, more than {MAX_CHUCK_STICK_OUT_DIAMETERS:.0} times its {diameter:.1} mm diameter. Support its end with the tailstock."
+            ),
+        )
+    } else {
+        (
+            Classification::Ok,
+            format!("Held in the chuck ({length:.1} mm of Ø{diameter:.1} mm bar)."),
+        )
+    })
+}
+
 pub(crate) fn assess(
     setup: &Value,
     program: &SetupProgram,
@@ -989,6 +1027,9 @@ pub(crate) fn assess(
     if tabs {
         summary.push_str(" Tab strength is outside this check.");
     }
+    // Turned work held in a chuck does not rest on a seat: what holds it is
+    // the chuck and, between centres, the tailstock.
+    let (classification, summary) = chuck_held(setup).unwrap_or((classification, summary));
     Some(Assessment {
         classification,
         summary,
@@ -1023,6 +1064,26 @@ mod tests {
         };
         let setup = json!({"workholding":{"value":"plate"}});
         (Seat::resolve(&setup, bounds), bounds)
+    }
+
+    /// A bar between the chuck and tailstock is held; a long bar in the
+    /// chuck alone asks for the tailstock; a setup without a chuck is
+    /// assessed on its seat.
+    #[test]
+    fn a_chuck_and_tailstock_hold_turned_work() {
+        let setup = |ids: &[&str], length: f64| {
+            json!({
+                "fixtures": ids.iter().map(|id| json!({"id": id})).collect::<Vec<_>>(),
+                "rotary_line": {"along": [0., length], "stock_radius": 12.},
+            })
+        };
+        let held = |value: &Value| chuck_held(value).map(|(class, _)| class);
+        assert_eq!(held(&setup(&["chuck", "tailstock"], 150.)), Some(Classification::Ok));
+        assert_eq!(held(&setup(&["chuck"], 90.)), Some(Classification::Ok));
+        let (class, text) = chuck_held(&setup(&["chuck"], 150.)).unwrap();
+        assert_eq!(class, Classification::Warn);
+        assert!(text.contains("tailstock"), "{text}");
+        assert_eq!(held(&setup(&["vise"], 150.)), None);
     }
 
     #[test]

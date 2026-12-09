@@ -40,8 +40,6 @@ HOLDING AND ORIGIN
   Touch off    X+2.0 Y+4.0 Z0.0 from stock
   Stock        56 x 40 x 11 mm
   Vise         Jaws along Y, 80 mm wide. Grip bottom 4.0 mm. Stock stands 7.0 mm proud.
-  Clamps       None
-  Keep-outs    None
   Deepest cut  Z -6.0 mm (op 2, pocket)
   Program      Not posted: No current post is available.
 

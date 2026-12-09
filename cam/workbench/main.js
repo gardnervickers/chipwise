@@ -29,7 +29,7 @@ import { Shop } from './ui/shop.js';
 import { ToolDrawer } from './ui/drawer.js';
 import { stateOf, widgetOf } from './ui/fields.js';
 import { compound } from './ui/compound.js';
-import { axisMap, bodiesHtml, defaultBarAxis, lineAxis, machineHtml, modelAxisOf, modelHtml, panelHtml, relativeRows, relativeStock, roundDiameter, roundStock, stockKind, toModel as setupToModel, toSetup } from './ui/setuppanel.js';
+import { axisMap, bodiesHtml, defaultBarAxis, lineAxis, machineHtml, materialHtml, modelAxisOf, modelHtml, panelHtml, relativeRows, relativeStock, roundDiameter, roundStock, stockKind, toModel as setupToModel, toSetup } from './ui/setuppanel.js';
 
 const SAMPLES = [['bracket','Bracket'],['manifold','Manifold'],['mold','Mold'],['shaft','Shaft (4th axis)'],['bearing-block','Bearing block (4th axis)']];
 const STORE = 'chipwise.workbench.job';
@@ -150,6 +150,28 @@ function showStart(note = '') {
   $('#start').hidden = false;
   $('#start-note').textContent = note;
   $('#progress').hidden = true;
+  showRecent();
+}
+
+// The jobs to go back to, the open one marked. Opening another part leaves
+// each of them saved as it was.
+async function showRecent() {
+  let jobs = [];
+  try { jobs = await api.recent(); } catch { /* no workspace list */ }
+  const list = $('#recent');
+  list.hidden = !jobs.length;
+  list.innerHTML = jobs.length ? `<div class="label">Recent</div>${jobs.map((j) =>
+    `<button class="row${j.jobId === S.jobId ? ' on' : ''}" data-recent="${h(j.jobId)}"><b>${h(j.file ?? 'Job')}</b>
+      <small>${j.jobId === S.jobId ? 'Open · ' : ''}${j.toolpaths} toolpath${j.toolpaths === 1 ? '' : 's'} · ${h(ago(j.edited))}</small></button>`).join('')}` : '';
+}
+
+function ago(ms) {
+  const min = Math.round((Date.now() - ms) / 60000);
+  if (min < 1) return 'just now';
+  if (min < 60) return `${min} min ago`;
+  const hr = Math.round(min / 60);
+  if (hr < 24) return `${hr} h ago`;
+  return new Date(ms).toLocaleDateString();
 }
 
 async function create(input) {
@@ -183,6 +205,9 @@ async function attach(id) {
   S.valuePick = S.live = S.orientPick = null;
   S.features.clear(); S.sims.clear(); S.volumes.clear();
   viewport.clearSetups();
+  // Nothing of the last job stays in the view: its tool and its marker.
+  viewport.showTool(null);
+  viewport.tool.visible = false;
   viewport.setMarker(null);
   try { sessionStorage.setItem(STORE, id); } catch { /* storage unavailable */ }
   history.replaceState(null, '', `#job=${encodeURIComponent(id)}`);
@@ -1646,8 +1671,23 @@ function renderJobHead() {
   const machine = S.manifest.library('machines').find((m) => m.id === id);
   const many = (S.bodies?.bodies?.length ?? 0) > 1;
   const on = (kind) => S.panel?.kind === kind ? ' on' : '';
+  const material = materialRecords().find((r) => r.id === materialChosen());
   $('#jobhead').innerHTML = `<button class="jh${on('machine')}${machine ? '' : ' need'}" data-jp="machine"><small>Machine</small><b>${h(machine?.name ?? 'Pick a machine')}</b></button>
+    ${machine ? `<button class="jh${on('material')}" data-jp="material"><small>Material</small><b>${h(material?.name ?? job?.settings?.material ?? '')}</b></button>` : ''}
     ${many ? `<button class="jh${on('bodies')}" data-jp="bodies"><small>Bodies</small><b>${S.bodies.bodies.length}</b></button>` : ''}`;
+}
+
+// The job's material, as the Shop's Materials section has it: saved
+// materials first, then the library's.
+const materialSection = () => S.manifest.data.shop?.find((s) => s.id === 'materials');
+function materialRecords() {
+  const section = materialSection();
+  return section && shop ? shop.records(section) : S.manifest.library('materials');
+}
+function materialChosen() {
+  const section = materialSection();
+  if (section && shop && S.job) { shop.job = S.job; return shop.chosen(section)[0]; }
+  return S.job?.settings?.material;
 }
 
 // A setup row's second line: its work offset and which way is up.
@@ -1683,11 +1723,19 @@ async function compareModel(file) {
   S.reimport = {file, name:file.name};
   renderInspector();
   try {
-    const {report} = await api.reimport(id, file, false);
+    const result = await api.reimport(id, file, false);
+    const {report} = result;
     if (S.jobId !== id || S.reimport?.file !== file) return;
+    const {preview} = result;
     S.reimport = {file, name:file.name, report};
-    // The faces the new version changes, lit on the part as it is now.
+    // The faces the new version changes, lit on the part as it is now, and
+    // the new version drawn see-through over it.
     viewport.setHighlight(selectionFaces(), [...(report?.faces?.movedIds ?? []), ...(report?.faces?.lostIds ?? [])]);
+    if (preview?.model) {
+      const setup = viewport.active || undefined;
+      api.mesh(id, 'part', setup, undefined, undefined, preview.model)
+        .then((bytes) => { if (S.reimport?.file === file) viewport.setModelGhost(viewport.active, bytes); }).catch(() => {});
+    }
   } catch (error) {
     if (S.jobId !== id) return;
     S.reimport = {error:error.message};
@@ -1772,6 +1820,7 @@ function openPanel(panel) {
 
 function closePanel() {
   S.panel = null;
+  if (S.reimport) viewport.setModelGhost(null, null);
   S.reimport = null;
   disarm();
   S.zeroPick = null;
@@ -1793,6 +1842,10 @@ function renderPanel() {
   const panel = S.panel;
   if (panel.kind === 'machine') {
     inspector.showPanel('Machine', `<p class="sp-hint">One machine for the whole job.</p>${machineHtml(S.manifest.library('machines'), S.job?.settings?.machine?.profileId)}`);
+    return;
+  }
+  if (panel.kind === 'material') {
+    inspector.showPanel('Material', materialHtml(materialRecords(), materialChosen()));
     return;
   }
   if (panel.kind === 'model') {
@@ -2080,8 +2133,13 @@ function panelAction(act, v, b) {
     });
     return;
   }
+  if (act === 'material') {
+    const record = materialRecords().find((r) => r.id === v);
+    if (record && materialSection()) useRecord(materialSection(), record);
+    return;
+  }
   if (act === 'pickmodel') { $('[data-sp-file]', $('#rbody'))?.click(); return; }
-  if (act === 'notnow') { S.reimport = null; viewport.setHighlight(selectionFaces()); renderInspector(); return; }
+  if (act === 'notnow') { S.reimport = null; viewport.setHighlight(selectionFaces()); viewport.setModelGhost(null, null); renderInspector(); return; }
   if (act === 'usemodel') { useModel(); return; }
   if (act === 'role') { S.panel = {...panel, role:v}; renderInspector(); return; }
   if (act === 'body' || act === 'unbody') {
@@ -2455,7 +2513,11 @@ function snapHeight(info, hit) {
 // ---------- status ----------
 
 function renderStatus() {
-  const p = pill(S.job, {offline:S.offline, planning:Boolean(planning())});
+  // The issues list, once loaded for this revision, counts what to fix the
+  // way its menu heads it.
+  const listed = S.issues?.asked === S.job?.rev && !S.issues?.loading && !S.issues?.error
+    ? (S.issues.issues ?? []).filter((i) => !i.accepted && i.severity === 'blocks-post') : null;
+  const p = pill(S.job, {offline:S.offline, planning:Boolean(planning()), blocking:listed});
   const el = $('#status');
   el.className = p.tone;
   let text = p.text;
@@ -2486,6 +2548,7 @@ async function loadIssues() {
     S.issues = {issues:[], error:error.message, asked:rev};
   }
   if (S.menu === 'issues') renderMenu();
+  renderStatus();
   syncIssues();
   syncMark();
 }
@@ -3951,6 +4014,22 @@ function renderMenu() {
 }
 
 $('#postbtn').addEventListener('click', () => S.menu === 'post' ? closeMenu() : openMenu('post'));
+// A press on another control while a menu is open only closes the menu, so
+// a menu that shrank never hands its click to what lay under it. The view
+// stays live under the menu.
+document.addEventListener('pointerdown', (e) => {
+  if ($('#menu').hidden || e.button !== 0) return;
+  const t = e.target;
+  if (t.closest('#menu, #postbtn, #status, #gl, #toast')) return;
+  // The top strip's own buttons still act; the menu only covers the panes.
+  if (t.closest('#top') || !t.closest('button, input, select, label, a, [data-select], [data-jp], [role="button"]')) { closeMenu(); return; }
+  e.preventDefault();
+  e.stopPropagation();
+  closeMenu();
+  const swallow = (c) => { c.preventDefault(); c.stopPropagation(); };
+  addEventListener('click', swallow, {capture:true, once:true});
+  setTimeout(() => removeEventListener('click', swallow, {capture:true}), 600);
+}, true);
 $('#openbtn').addEventListener('click', () => { closeMenu(); showStart(); });
 $('#menu').addEventListener('change', (e) => {
   if (e.target.dataset.menu === 'post') enqueue('Change post', (id) => api.settings(id, {post:e.target.value}));
@@ -4014,6 +4093,12 @@ $('#menu').addEventListener('click', async (e) => {
 $('#samples').addEventListener('click', (e) => {
   const b = e.target.closest('[data-sample]');
   if (b) create(b.dataset.sample);
+});
+$('#recent').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-recent]');
+  if (!b) return;
+  if (b.dataset.recent === S.jobId) $('#start').hidden = true;
+  else attach(b.dataset.recent).catch((error) => showStart(error.message));
 });
 $('#pick').addEventListener('click', () => $('#file-input').click());
 $('#file-input').addEventListener('change', (e) => { const f = e.target.files?.[0]; if (f) create(f); });

@@ -512,6 +512,14 @@ pub fn change_method(op: &mut Operation, command: CommandId, new_method: &str) -
     if let Some(kind) = kind_for(command, new_method) {
         op.kind = kind.into();
     }
+    // A name that only said the old method follows the new one.
+    let named_for_method = op
+        .command
+        .zip(op.method.as_deref())
+        .and_then(|(old, id)| find_method(old, id));
+    if named_for_method.is_some_and(|old| op.name == old.label) {
+        op.name = method.label.into();
+    }
     op.command = Some(command);
     op.method = Some(method.id.into());
     let accepts = method
