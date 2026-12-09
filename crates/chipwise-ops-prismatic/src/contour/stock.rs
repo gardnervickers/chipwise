@@ -1,6 +1,9 @@
 //! Stock-aware exterior contours on planar charts.
 
-use std::sync::OnceLock;
+use std::sync::{
+    Arc, OnceLock,
+    atomic::{AtomicBool, Ordering},
+};
 
 use chipwise_camcore::{
     pattern::{ChartPath, ContourPath, Pass, PassInfo, Pattern, PatternCtx, SegmentIntent},
@@ -14,7 +17,7 @@ use chipwise_geom::{
     },
     tolerance::ToleranceStage,
 };
-use chipwise_stockview::{Grid2, PlaneFrame, PlaneSection};
+use chipwise_stockview::{Grid2, PlaneFrame, PlaneSection, Region};
 use chipwise_toolpath::{Feed, MoveKind};
 
 use super::{
@@ -59,10 +62,40 @@ pub struct StockContour<'a> {
     feeds: Option<(f64, f64)>,
     ramped_entries: bool,
     lateral_leads: bool,
+    /// Start every ramp above the top the profile was given, and none just
+    /// above the stock.
+    open_entries: bool,
+    /// Whether a generation started a ramp just above the stock. Shared
+    /// with the ramped form of this pattern.
+    low_entry: Arc<AtomicBool>,
     report: OnceLock<StockReport>,
 }
 
 impl StockContour<'_> {
+    /// Whether a generation of this pattern, or of its ramped form, started
+    /// a ramp just above the stock, below the top the profile was given. If
+    /// such a plan then finds no way in, [Self::with_open_entries] plans it
+    /// the other way.
+    pub fn started_low(&self) -> bool {
+        self.low_entry.load(Ordering::Relaxed)
+    }
+
+    /// Start every ramp above the top the profile was given, in the open
+    /// air over the whole blank, where an entry needs no proof against the
+    /// stock.
+    pub fn with_open_entries(&self) -> Self {
+        Self {
+            profile: self.profile,
+            cutting: self.cutting,
+            feeds: self.feeds,
+            ramped_entries: self.ramped_entries,
+            lateral_leads: self.lateral_leads,
+            open_entries: true,
+            low_entry: Arc::default(),
+            report: OnceLock::new(),
+        }
+    }
+
     /// Read the settings used by the first generation of this pattern.
     pub fn report(&self) -> StockReport {
         self.report.get().copied().unwrap_or_default()
@@ -82,6 +115,8 @@ impl StockContour<'_> {
             feeds: self.feeds,
             ramped_entries: true,
             lateral_leads: self.lateral_leads,
+            open_entries: self.open_entries,
+            low_entry: Arc::clone(&self.low_entry),
             report: OnceLock::new(),
         }
     }
@@ -102,6 +137,7 @@ impl Pattern for StockContour<'_> {
             self.cutting,
             self.ramped_entries,
             self.lateral_leads && !self.ramped_entries,
+            (!self.open_entries).then_some(&*self.low_entry),
         )?;
         if let Some((finish, ramp)) = self.feeds.filter(|_| report.rough_rings > 0) {
             for pass in &mut prepared.passes {
@@ -154,6 +190,8 @@ impl Contour {
             feeds: None,
             ramped_entries: false,
             lateral_leads: false,
+            open_entries: false,
+            low_entry: Arc::default(),
             report: OnceLock::new(),
         }
     }
@@ -164,6 +202,7 @@ impl Contour {
         cutting: StockCutting,
         ramped_entries: bool,
         lateral_leads: bool,
+        low_entry: Option<&AtomicBool>,
     ) -> Result<(PreparedContour, StockReport), PlanError> {
         // Wear compensation changes on a lead the linker places from the
         // pass's own top, so those profiles keep the top they were given.
@@ -172,7 +211,19 @@ impl Contour {
         } else {
             self.stock_top(ctx)?.unwrap_or(self.top)
         };
-        self.prepare_from_top(ctx, cutting, ramped_entries, lateral_leads, levels_top)
+        let starts = RampStarts {
+            open: self.top + ctx.tolerance.total().max(0.5),
+            stock_top: (levels_top < self.top).then_some(levels_top),
+            low_entry,
+        };
+        self.prepare_from_top(
+            ctx,
+            cutting,
+            ramped_entries,
+            lateral_leads,
+            levels_top,
+            starts,
+        )
     }
 
     /// The top of the stock that is there, when it is below the top this
@@ -181,11 +232,9 @@ impl Contour {
     /// chart never reaches over most of its plan. Levels above the stock
     /// would be cut in air.
     ///
-    /// Only the cutting levels start there. Entries still start above the
-    /// top the profile was given, which is open air above the whole blank:
-    /// a start half a millimetre above the stock itself is inside the
-    /// blank's box, where the linker has to prove its way in and may not be
-    /// able to.
+    /// The cutting levels start there. Where a ramp starts is a separate
+    /// choice ([RampStarts]): a start just above the stock is inside the
+    /// blank's box, where the linker has to prove its way in.
     ///
     /// The stock's top is the highest of its heights over a grid on the
     /// plan of everything standing above the floor. A grid can miss a peak
@@ -230,6 +279,7 @@ impl Contour {
         ramped_entries: bool,
         lateral_leads: bool,
         levels_top: f64,
+        starts: RampStarts<'_>,
     ) -> Result<(PreparedContour, StockReport), PlanError> {
         let finishing_only = || {
             self.prepare(ctx).map(|prepared| {
@@ -505,6 +555,7 @@ impl Contour {
                                     tol,
                                     radius,
                                     tabs.as_ref(),
+                                    starts,
                                 )?;
                                 if planned.len() == MAX_PASSES {
                                     return Err(self.error(
@@ -574,16 +625,16 @@ impl Contour {
                         let ring = Contour2::new(path.segments.clone(), true, tol)
                             .map_err(geometry_error)?;
                         if (ramped_entries || path.depths.is_some()) && info.wear.is_none() {
-                            add_ramp(path, info.depth, self.top + air_margin.max(0.5), tol)
-                                .map_err(geometry_error)?;
+                            let top = starts.height(ctx, path, info.depth, tol);
+                            add_ramp(path, info.depth, top, tol).map_err(geometry_error)?;
                         } else if path.depths.is_none()
                             && let Some(access) =
                                 clip_ring(&ring, &incoming.region, entry_clearance, tol)
                                     .map_err(geometry_error)?
                         {
                             if access.is_closed() && info.wear.is_none() {
-                                add_ramp(path, info.depth, self.top + air_margin.max(0.5), tol)
-                                    .map_err(geometry_error)?;
+                                let top = starts.height(ctx, path, info.depth, tol);
+                                add_ramp(path, info.depth, top, tol).map_err(geometry_error)?;
                             } else {
                                 path.segments = access.segments().to_vec();
                             }
@@ -829,6 +880,7 @@ fn rough_pass(
     tol: f64,
     radius: f64,
     tabs: Option<&Tabs>,
+    starts: RampStarts<'_>,
 ) -> Result<Pass, PlanError> {
     let error =
         |message: String| profile.error(ctx, PlanErrorKind::ToleranceNotAchievable, &message);
@@ -875,13 +927,8 @@ fn rough_pass(
         }
     }
     if closed {
-        add_ramp(
-            &mut path,
-            depth,
-            profile.top + ctx.tolerance.total().max(0.5),
-            tol,
-        )
-        .map_err(|e| error(e.to_string()))?;
+        let top = starts.height(ctx, &path, depth, tol);
+        add_ramp(&mut path, depth, top, tol).map_err(|e| error(e.to_string()))?;
     }
     Ok(Pass::Chart {
         info: PassInfo {
@@ -936,13 +983,96 @@ fn window_ranges(
     Ok(result)
 }
 
+/// How far the cutter cylinder asked about at a ramp's start is grown
+/// beyond the cutter, sideways and downward: the room the linker wants
+/// round an entry before it calls it proved.
+const RAMP_START_ROOM_MM: f64 = 0.5;
+/// The lowest a ramp starts above the stock's top, and the step by which a
+/// start that is not proved clear is raised.
+const RAMP_START_LIFT_MM: f64 = 0.5;
+const RAMP_START_STEP_MM: f64 = 0.25;
+
+/// Where a ramp onto a pass starts.
+///
+/// Above the top the profile was given is open air over the whole blank,
+/// and an entry there needs no proof against the stock. When the stock
+/// stands lower than that, a ramp from up there comes down through air at
+/// ramp feed. So a ramp starts just above the stock when the stock itself
+/// says the cutter is clear where the ramp would start: the lowest height,
+/// from half a millimetre above the stock's top in quarter-millimetre
+/// steps, at which the stock proves the cutter's cylinder empty from there
+/// up to the open air. The linker still judges the entry; when it finds
+/// none, the profile is planned again with open starts.
+#[derive(Clone, Copy)]
+struct RampStarts<'a> {
+    /// Above the top the profile was given.
+    open: f64,
+    /// The stock's own top, when it stands below the given top.
+    stock_top: Option<f64>,
+    /// Set when a ramp is started low. `None` keeps every start open.
+    low_entry: Option<&'a AtomicBool>,
+}
+
+impl RampStarts<'_> {
+    fn height(&self, ctx: &PatternCtx<'_>, path: &ChartPath, depth: f64, tol: f64) -> f64 {
+        let (Some(stock_top), Some(low_entry), Some(stock)) =
+            (self.stock_top, self.low_entry, ctx.stock)
+        else {
+            return self.open;
+        };
+        let radius = ctx.cutter.profile().max_radius() + RAMP_START_ROOM_MM;
+        let mut height = stock_top + RAMP_START_LIFT_MM;
+        // A start within a step of the open one gains nothing.
+        while height < self.open - RAMP_START_STEP_MM {
+            let clear = ramp_start(path, depth, height, tol).is_some_and(|at| {
+                let (Ok(low), Ok(high)) = (
+                    ctx.chart.lift(at, height - RAMP_START_ROOM_MM),
+                    ctx.chart.lift(at, self.open),
+                ) else {
+                    return false;
+                };
+                let column = Region::Cylinder {
+                    start: low.point,
+                    end: high.point,
+                    radius,
+                };
+                stock.probe(&column, 0.0).is_clear()
+            });
+            if clear {
+                low_entry.store(true, Ordering::Relaxed);
+                return height;
+            }
+            height += RAMP_START_STEP_MM;
+        }
+        self.open
+    }
+}
+
+/// How far along its ring a ramp travels to come down `rise`, at 8 degrees.
+fn ramp_travel(rise: f64) -> f64 {
+    rise / 8_f64.to_radians().tan()
+}
+
+/// The chart point at which [add_ramp] starts a ramp from `top`.
+fn ramp_start(path: &ChartPath, depth: f64, top: f64, tol: f64) -> Option<Point2> {
+    let start_depth = path.depths.as_ref().map_or(depth, |depths| depths[0]);
+    let length = path.segments.iter().map(|seg| seg.length()).sum::<f64>();
+    let travel = ramp_travel(top - start_depth);
+    let ramp = window_ranges(&path.segments, length - travel % length, length, tol).ok()?;
+    // A ramp of whole turns starts where the ring does.
+    Some(match ramp.first() {
+        Some((_, _, first)) => first.from(),
+        None => path.segments.first()?.from(),
+    })
+}
+
 /// Lower the tool along the same ring before the level cut. On roughing
 /// levels all earlier axial layers of this exact cutter track have been swept.
 fn add_ramp(path: &mut ChartPath, depth: f64, top: f64, tol: f64) -> Result<(), Plane2dError> {
     let start_depth = path.depths.as_ref().map_or(depth, |depths| depths[0]);
     let rise = top - start_depth;
     let length = path.segments.iter().map(|seg| seg.length()).sum::<f64>();
-    let travel = rise / 8_f64.to_radians().tan();
+    let travel = ramp_travel(rise);
     let turns = (travel / length).floor() as usize;
     if turns > 256 {
         return Err(Plane2dError::Resolution("Contour ramp exceeds 256 turns"));
