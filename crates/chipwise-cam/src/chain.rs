@@ -34,6 +34,7 @@ use chipwise_kinematics::{
 use chipwise_post::{WorkOffset, tcp};
 use chipwise_stockview::{AnalyticStock, StockBlank, StockSnapshot, StockView};
 use chipwise_toolpath::{MoveKind, Span, Toolpath};
+use sha2::{Digest as _, Sha256};
 
 use crate::engine::{NextPlanError, OperationExecution, PlannedOperation};
 
@@ -662,15 +663,154 @@ pub fn controller_times(
     .map_err(|error| error.to_string())
 }
 
+/// What a setup's blending is certified against, as the values it is made
+/// from: the part with the setup's allowance, the fixtures, and the authored
+/// blank. [certify_blending_in] builds its scene from these and from nothing
+/// else, so a hash of them names the scene.
+pub struct BlendScene<'a> {
+    pub part: &'a TriMesh,
+    pub fixtures: &'a [FixtureMesh<'a>],
+    /// Largest allowance left on the part by the setup's operations.
+    pub allowance: f64,
+    pub blank: StockBlank,
+    /// Tolerance the blank's boundary is built to.
+    pub blank_tolerance: f64,
+}
+
+type Digest = [u8; 16];
+
+fn digest(hash: Sha256) -> Digest {
+    let mut out = Digest::default();
+    out.copy_from_slice(&hash.finalize()[..16]);
+    out
+}
+
+fn hash_mesh(hash: &mut Sha256, mesh: &TriMesh) {
+    hash.update((mesh.vertices().len() as u64).to_le_bytes());
+    for vertex in mesh.vertices() {
+        for value in [vertex.x, vertex.y, vertex.z] {
+            hash.update(value.to_bits().to_le_bytes());
+        }
+    }
+    hash.update((mesh.triangles().len() as u64).to_le_bytes());
+    for triangle in mesh.triangles() {
+        for index in triangle {
+            hash.update(index.to_le_bytes());
+        }
+    }
+}
+
+impl BlendScene<'_> {
+    /// Names everything [certify_blending_in] builds its scene from. `None`
+    /// when the blank cannot be written down, and then nothing is
+    /// remembered.
+    fn identity(&self) -> Option<Digest> {
+        let mut hash = Sha256::new();
+        hash_mesh(&mut hash, self.part);
+        hash.update(self.allowance.to_bits().to_le_bytes());
+        hash.update((self.fixtures.len() as u64).to_le_bytes());
+        for fixture in self.fixtures {
+            hash.update((fixture.name.len() as u64).to_le_bytes());
+            hash.update(fixture.name.as_bytes());
+            hash_mesh(&mut hash, fixture.mesh);
+            hash.update(fixture.clearance_mm.to_bits().to_le_bytes());
+        }
+        hash.update(serde_json::to_vec(&self.blank).ok()?);
+        hash.update(self.blank_tolerance.to_bits().to_le_bytes());
+        Some(digest(hash))
+    }
+}
+
+/// Whether an operation's moves were swept clear for blending, kept by what
+/// was asked.
+///
+/// That answer depends only on the scene, the tool assembly, the tool axis,
+/// the operation's blend-candidate moves and the three numbers the sweeps
+/// are run with. The key is a hash of exactly those, so an answer taken
+/// from the memo is the answer certifying again would give. It holds no
+/// reference to a job or a plan and can be shared by every setup posted in
+/// a process.
+#[derive(Default)]
+pub struct BlendMemo {
+    answers: std::sync::Mutex<std::collections::HashMap<Digest, bool>>,
+    reused: std::sync::atomic::AtomicUsize,
+    certified: std::sync::atomic::AtomicUsize,
+}
+
+impl BlendMemo {
+    /// Past this many answers the memo starts again from empty.
+    const LIMIT: usize = 1 << 16;
+
+    /// Operations answered from the memo, and operations swept, since it
+    /// was made.
+    pub fn counts(&self) -> (usize, usize) {
+        use std::sync::atomic::Ordering;
+        (
+            self.reused.load(Ordering::Relaxed),
+            self.certified.load(Ordering::Relaxed),
+        )
+    }
+
+    fn answer(&self, key: Digest, sweep: impl FnOnce() -> bool) -> bool {
+        use std::sync::atomic::Ordering;
+        if let Some(&known) = self.answers.lock().expect("blend memo").get(&key) {
+            self.reused.fetch_add(1, Ordering::Relaxed);
+            return known;
+        }
+        let clear = sweep();
+        self.certified.fetch_add(1, Ordering::Relaxed);
+        let mut answers = self.answers.lock().expect("blend memo");
+        if answers.len() >= Self::LIMIT {
+            answers.clear();
+        }
+        answers.insert(key, clear);
+        clear
+    }
+}
+
+/// [certify_blending] against a scene built here from `scene`'s values.
+/// With a `memo`, an operation whose moves, tool and scene it has already
+/// answered for is not swept again; the caps come out the same either way.
+pub fn certify_blending_in(
+    lowering: &LowerOutput,
+    paths: &[Toolpath],
+    scene: &BlendScene<'_>,
+    tools: &BTreeMap<String, LowerTool<'_>>,
+    options: &mut tcp::Options,
+    memo: Option<&BlendMemo>,
+) {
+    // The blank outlives the scene that borrows it.
+    let blank = AnalyticStock::new(scene.blank, scene.blank_tolerance);
+    let clearance = clearance_scene(scene.part, scene.fixtures, scene.allowance);
+    let (Ok(blank), Ok(clearance)) = (&blank, clearance) else {
+        options.path_mode = Some(chipwise_post::PathMode::Exact);
+        return;
+    };
+    let memo = memo.and_then(|memo| Some((memo, scene.identity()?)));
+    certify(lowering, paths, clearance, blank, tools, options, memo);
+}
+
 /// Bound per-operation blending against the setup's clearance scene.
 /// The caller includes the original stock as a non-cutting assembly obstacle.
 pub fn certify_blending<'scene>(
+    lowering: &LowerOutput,
+    paths: &[Toolpath],
+    scene: ClearanceScene<'scene>,
+    stock: &'scene dyn StockView,
+    tools: &BTreeMap<String, LowerTool<'_>>,
+    options: &mut tcp::Options,
+) {
+    certify(lowering, paths, scene, stock, tools, options, None);
+}
+
+fn certify<'scene>(
     lowering: &LowerOutput,
     paths: &[Toolpath],
     mut scene: ClearanceScene<'scene>,
     stock: &'scene dyn StockView,
     tools: &BTreeMap<String, LowerTool<'_>>,
     options: &mut tcp::Options,
+    memo: Option<(&BlendMemo, Digest)>,
 ) {
     let stock = stock.distance_source();
     if !lowering.machine.bodies().is_empty()
@@ -729,9 +869,31 @@ pub fn certify_blending<'scene>(
             ))
             .expect("validated rigid setup"),
         };
-        let clear = blend_mm > 0.0
-            && mesh_tolerance > margin
-            && moves.chunks(256).all(|chunk| {
+        let contact_tolerance = budget.share(ToleranceStage::Contact).min(0.003);
+        let axis = [8, 9, 10].map(|index| lowering.setup.work_from_part[index]);
+        // Everything the sweeps below read, and nothing else.
+        let key = memo.and_then(|(_, scene)| {
+            let assembly = serde_json::to_vec(assembly).ok()?;
+            let mut hash = Sha256::new();
+            hash.update(scene);
+            hash.update((assembly.len() as u64).to_le_bytes());
+            hash.update(&assembly);
+            for value in axis
+                .into_iter()
+                .chain([contact_tolerance, margin, mesh_tolerance])
+            {
+                hash.update(value.to_bits().to_le_bytes());
+            }
+            hash.update((moves.len() as u64).to_le_bytes());
+            for motion in &moves {
+                for value in motion.from[..3].iter().chain(&motion.to[..3]) {
+                    hash.update(value.to_bits().to_le_bytes());
+                }
+            }
+            Some(digest(hash))
+        });
+        let swept_clear = || {
+            moves.chunks(256).all(|chunk| {
                 let curves = chunk
                     .iter()
                     .map(|motion| LinearMove::new(pose(motion.from), pose(motion.to), assembly))
@@ -742,7 +904,7 @@ pub fn certify_blending<'scene>(
                         assembly,
                         &curves,
                         SweepOptions {
-                            tolerance: budget.share(ToleranceStage::Contact).min(0.003),
+                            tolerance: contact_tolerance,
                             required_margin: margin,
                             ..SweepOptions::default()
                         },
@@ -765,7 +927,14 @@ pub fn certify_blending<'scene>(
                         result.is_ok_and(|report| matches!(report.status, SweepStatus::Clear))
                     })
                 })
-            });
+            })
+        };
+        let clear = blend_mm > 0.0
+            && mesh_tolerance > margin
+            && match memo.zip(key) {
+                Some(((memo, _), key)) => memo.answer(key, swept_clear),
+                None => swept_clear(),
+            };
         options
             .operation_blend_caps_mm
             .insert(path.op.0.clone(), if clear { blend_mm } else { 0.0 });

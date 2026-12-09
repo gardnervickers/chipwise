@@ -64,9 +64,9 @@ pub(crate) struct App {
     analyzers: Arc<Semaphore>,
     planners: Arc<PlanQueue>,
     verifiers: Arc<Semaphore>,
-    /// Answers of the replay's part sweep, kept for the life of the process
-    /// and shared by every job: they are keyed by what was asked.
-    gouge_memo: Arc<chipwise_verify::clearance::GougeMemo>,
+    /// What replays have worked out, kept for the life of the process and
+    /// shared by every job: each answer is keyed by what was asked.
+    replay_memo: Arc<chipwise::replay::ReplayMemo>,
     /// Playback work has its own lane, so the view never queues behind a
     /// verification that holds the verifier.
     players: Arc<Semaphore>,
@@ -217,7 +217,7 @@ impl App {
             .and_then(Weak::upgrade)
             .unwrap_or_else(|| {
                 let mut simulations =
-                    Simulations::new(run.canceled.clone(), self.gouge_memo.clone());
+                    Simulations::new(run.canceled.clone(), self.replay_memo.clone());
                 if let Some((_, _, previous)) = cache
                     .retained
                     .iter()
@@ -291,7 +291,7 @@ impl App {
             analyzers: Arc::new(Semaphore::new(1)),
             planners: Arc::default(),
             verifiers: Arc::new(Semaphore::new(1)),
-            gouge_memo: Arc::default(),
+            replay_memo: Arc::default(),
             players: Arc::new(Semaphore::new(1)),
             simulations: Mutex::default(),
             event_log,
@@ -2584,9 +2584,22 @@ mod tests {
                 .collect()
         };
         let (rev, first) = verified().await;
-        let (reused, swept) = app.gouge_memo.counts();
+        let (reused, swept) = app.replay_memo.gouges.counts();
         assert_eq!(reused, 0, "nothing to reuse the first time");
         assert!(swept > 0, "every cutting chord was swept");
+        let (reused, certified) = app.replay_memo.blends.counts();
+        assert_eq!(reused, 0);
+        assert!(certified > 0, "blending was certified for some operation");
+        // The post options with the blend cap certified for each operation.
+        let caps = |job: &Session| -> String {
+            let state = job.lock().unwrap();
+            let replays = app.replayed(&job.id, state.rev).expect("replays");
+            let setup = state.require_plan().unwrap().programs[0].setup.clone();
+            let replay = replays.completed(&setup).expect("the setup was replayed");
+            let lowering = replay.lowering.as_ref().expect("it was posted");
+            serde_json::to_string(lowering.certified()).unwrap()
+        };
+        let first_caps = caps(&job);
 
         let snapshot = job.lock().unwrap().snapshot(&job.id);
         let facing = snapshot["setups"][0]["ops"]
@@ -2620,12 +2633,16 @@ mod tests {
 
         let (edited, second) = verified().await;
         assert_eq!(edited, rev + 1);
-        let (now_reused, now_swept) = app.gouge_memo.counts();
+        let (now_reused, now_swept) = app.replay_memo.gouges.counts();
         assert_eq!(
             (now_reused, now_swept),
             (swept, swept),
             "every chord was answered from the first verification"
         );
+        // The same for blending: no operation was certified again, and the
+        // post got the same caps.
+        assert_eq!(app.replay_memo.blends.counts(), (certified, certified));
+        assert_eq!(caps(&job), first_caps);
         assert_eq!(part_rows(&second), part_rows(&first));
     }
 

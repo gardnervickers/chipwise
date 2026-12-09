@@ -19,6 +19,8 @@ pub struct ProgramGeometry {
     /// Authored blank for independent lowering and replay. The planner
     /// supplies its per-operation stock separately.
     pub stock: AnalyticStock,
+    /// The shape `stock` was made from, with `tolerance.total()`.
+    pub blank: StockBlank,
     pub machine: MachineModel,
     pub tolerance: ToleranceBudget,
 }
@@ -59,6 +61,7 @@ impl ProgramGeometry {
         Ok(Self {
             part: mesh()?,
             stock,
+            blank,
             machine,
             tolerance,
         })
