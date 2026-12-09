@@ -669,12 +669,14 @@ fn short_through_hole_readouts(short: &[(Hole, f64)], setup: &Value) -> Vec<Valu
             let name = format!("Drilled hole {}", index + 1);
             let stop = hole.mouth - hole.axis.get() * *full;
             let xyz = to_setup(stop.to_array());
-            let [x, y, z] = xyz;
             let remaining = hole.depth_mm - full;
             let diameter = hole.diameter_mm;
+            // A hole left short is a part not finished: a warning, located
+            // where the full diameter stops (ux40 r2 S10).
             json!({
-                "name": name, "xyz": xyz, "radiusMm": diameter / 2.0, "remainingMm": remaining,
-                "text": format!("{name} (Ø{diameter:.3} mm) is not through: the drill's full diameter stops at setup X{x:.3}, Y{y:.3}, Z{z:.3} mm, {remaining:.3} mm above the exit."),
+                "name": name, "xyz": xyz, "diameterMm": diameter, "remainingMm": remaining,
+                "severity": "warning",
+                "text": format!("{name} (Ø{diameter:.2} mm) is not drilled through; it stops {remaining:.2} mm above the exit. Raise the part on parallels or relieve the fixture under it to drill through."),
             })
         })
         .collect()

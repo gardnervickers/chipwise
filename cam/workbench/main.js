@@ -4339,14 +4339,14 @@ $('#menu').addEventListener('click', async (e) => {
   if (b.dataset.menu === 'run-post') {
     if (S.programError) { $('#post-program')?.focus(); return; }
     const job = S.job;
-    const entry = S.manifest.library('posts').find((p) => p.id === job.settings.post);
-    const defaults = Object.fromEntries(Object.entries(entry?.optionsSchema?.properties ?? {})
-      .filter(([, p]) => p.default !== undefined).map(([k, p]) => [k, p.default]));
     S.post = {busy:true};
     renderMenu();
     try {
+      // No post options: the server posts with the job's own, the ones the
+      // replay checked, so the post never refuses or holds what the job's
+      // readiness called postable.
       const result = await api.post(job.jobId, {programNumber:programNumber(), comment:programComment() || null, fileName:job.file.name.replace(/\.(step|stp)$/i, ''),
-        split:'perSetup', post:job.settings.post, options:defaults});
+        split:'perSetup', post:job.settings.post});
       S.post = {result};
       if (result?.export?.eligible !== false) { download(downloads(job, result)); result.downloaded = true; }
     } catch (error) {

@@ -34,8 +34,16 @@ test('grouped findings accept one at a time', () => {
   assert.match(html, /data-menu="item-accept" data-index="0" data-item="1"/);
 });
 
-test('nothing blocking offers posting', () => {
+test('nothing blocking offers posting and says what it goes past', () => {
   const html = issuesMenu({issues:list.slice(2), state:'incomplete'});
-  assert.match(html, /<h3>Nothing blocks posting<\/h3>/);
+  assert.match(html, /<h3>Can post with 1 warning<\/h3>/);
   assert.match(html, /Post G-code/);
+  assert.match(issuesMenu({issues:list.slice(3), state:'ready'}), /<h3>Nothing blocks posting<\/h3>/);
+});
+
+// ux40 r2 S10: a toolpath left out of the program heads the list.
+test('a toolpath left out of the program is the head, not "nothing blocks"', () => {
+  const left = {id:'l', severity:'warn', kind:'leftOut', title:'Cut clearance, so it is not in the program', op:{id:'c', name:'Chamfer'}};
+  const html = issuesMenu({issues:[left, ...list.slice(2)], state:'incomplete'});
+  assert.match(html, /<h3>Can post, but 1 toolpath is not in the program<\/h3>/);
 });
