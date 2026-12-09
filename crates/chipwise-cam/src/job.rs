@@ -450,6 +450,12 @@ impl<'a> Library<'a> {
                     Some(CutKind::BoringCycle)
                 }
                 CutModel::Chamfer if cutting::chamfer_slope(tool).is_ok() => Some(CutKind::Chamfer),
+                CutModel::Trace
+                    if shape == "chamfer_mill" && cutting::chamfer_slope(tool).is_ok() =>
+                {
+                    Some(CutKind::Chamfer)
+                }
+                CutModel::Trace if preferred_shape => Some(CutKind::Contour),
                 CutModel::Tapping
                     if shape == "tap"
                         && tap_diameter(tool)
@@ -566,7 +572,7 @@ impl<'a> Library<'a> {
                                 .then(a["number"].as_u64().cmp(&b["number"].as_u64()))
                         })
                 }
-                CutModel::Fixed(_) => {
+                CutModel::Fixed(_) | CutModel::Trace => {
                     let limit = target["max_tool_diameter"].as_f64();
                     self.preferred(shapes, |tool| {
                         limit.is_none_or(|limit| diameter(tool) <= limit + 1e-8)
