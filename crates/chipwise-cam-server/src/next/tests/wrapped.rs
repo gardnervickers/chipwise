@@ -578,6 +578,12 @@ fn bar_coupon_job() -> (axum::Router, String) {
 
 /// [bar_coupon_job] on another bar's STEP.
 fn bar_job(name: &str, step: &[u8]) -> (axum::Router, String) {
+    let (_, app, job) = bar_server(name, step);
+    (app, job)
+}
+
+/// [bar_job] with its server, to read the plan.
+fn bar_server(name: &str, step: &[u8]) -> (std::sync::Arc<App>, axum::Router, String) {
     let server = App::open_with_registry(None, None).unwrap();
     let app = super::super::super::router_for(server.clone());
     let session = server
@@ -594,7 +600,7 @@ fn bar_job(name: &str, step: &[u8]) -> (axum::Router, String) {
             Ok(())
         })
         .unwrap();
-    (app, format!("/api/jobs/{}", session.id))
+    (server, app, format!("/api/jobs/{}", session.id))
 }
 
 /// A floor finish after roughing on round bar stock resolves the finishing
@@ -1160,4 +1166,97 @@ async fn bearing_blocks_are_cut_from_round_bar() {
     )
     .await;
     assert_eq!(posted["checks"][0]["status"], "pass", "{posted}");
+}
+
+/// A rotary finish over the bar's flat, a sector whose edges run out onto
+/// the round: the tool stays down from the first arc to the last, stepping
+/// along the axis at the edges, rather than lifting clear wherever its
+/// contact moves round the ball.
+#[tokio::test]
+async fn coupon_rotary_finish_on_a_flat_stays_down_between_its_arcs() {
+    use chipwise_cam::spec::targets::{ROTARY_FINISH, ROUGHING};
+    use chipwise_toolpath::{MoveKind, Span};
+    let part = chipwise_cam::analyse_step(BAR_FLAT).unwrap();
+    let down = |face: &&Value| {
+        face["kind"] == "plane" && face["direction"].as_array().unwrap()[2].as_f64() == Some(-1.0)
+    };
+    let faces = part.analysis["faces"].as_array().unwrap();
+    let [flat] = faces.iter().filter(down).collect::<Vec<_>>()[..] else {
+        panic!("one downward flat: {faces:?}");
+    };
+    let flat = format!("face-{}", flat["id"]);
+    let (server, app, job) = bar_server("bar-flat.step", BAR_FLAT);
+    let snapshot = wait_for_plan(&app, &job).await;
+    let setup = snapshot["setups"][0]["id"].clone();
+    // The flat roughed to size from below first.
+    let rough = call(
+        &app,
+        "POST",
+        &format!("{job}/ops"),
+        json!({"kind":ROUGHING,"setup":setup}),
+        StatusCode::OK,
+    )
+    .await;
+    let rough = rough["op"]["id"].as_str().unwrap().to_owned();
+    call(
+        &app,
+        "PATCH",
+        &format!("{job}/ops/{rough}"),
+        json!({"orientation":{"kind":"tool_axis","axis":[0.,0.,-1.]},
+            "targets":{"faces":[flat.clone()]},
+            "params":{"leaveWalls":0.0,"leaveFloors":0.0}}),
+        StatusCode::OK,
+    )
+    .await;
+    // A short band clear of the stock past the bar's ends.
+    let finish = call(
+        &app,
+        "POST",
+        &format!("{job}/ops"),
+        json!({"kind":ROTARY_FINISH,"setup":setup,"targets":{"faces":[flat]},"toolId":"bm3",
+            "params":{"feed":600.0,"plunge":200.0,"rpm":3000.0,"stepover":1.0,
+                "bandStart":2.0,"bandEnd":-18.0}}),
+        StatusCode::OK,
+    )
+    .await;
+    let finish = finish["op"]["id"].as_str().unwrap().to_owned();
+    let planned = wait_for_plan(&app, &job).await;
+    let op = planned["setups"][0]["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["id"] == finish.as_str())
+        .unwrap();
+    assert_eq!(op["status"], "generated", "{op}");
+    let session = server.find(job.rsplit('/').next().unwrap()).unwrap();
+    let plan = session.lock().unwrap().require_plan().unwrap();
+    let path = plan.programs[0]
+        .toolpaths
+        .iter()
+        .find(|path| path.op.0 == finish)
+        .unwrap();
+    let moves: Vec<(MoveKind, chipwise_geom::Point3)> = path
+        .spans
+        .iter()
+        .flat_map(|span| match span {
+            Span::ConstantAxis { moves, .. } => moves
+                .iter()
+                .map(|motion| (motion.kind, motion.curve.start()))
+                .collect(),
+            Span::Simultaneous { samples, .. } => samples
+                .iter()
+                .map(|sample| (sample.kind, sample.tip))
+                .collect(),
+            _ => Vec::new(),
+        })
+        .collect();
+    // Rapids only in and out: the flat's arcs never lift between them.
+    let first_cut = moves.iter().position(|(kind, _)| *kind == MoveKind::Cut).unwrap();
+    let last_cut = moves.iter().rposition(|(kind, _)| *kind == MoveKind::Cut).unwrap();
+    assert!(
+        moves[first_cut..last_cut]
+            .iter()
+            .all(|(kind, _)| *kind != MoveKind::Rapid),
+        "the finish lifts between its arcs"
+    );
 }
