@@ -1252,6 +1252,7 @@ function renderPane() {
   const op = S.doc.ops.get(S.selected);
   const ctx = {manifest:S.manifest, job:S.job, items:S.items, features:S.features.get(S.doc.opSetup.get(S.selected) ?? viewport.active),
     focus:S.focus, live:S.live?.op === S.selected ? S.live.key : null, liveSlot:S.live?.op === S.selected ? S.live.slot : null, cutLive:S.cutLive === S.selected,
+    pickType:S.pickType, samePlane:S.samePlane,
     chainDraft:op && S.chain?.op === op.id ? S.chain : null, grow:op && growOffer(op), orientPick:S.orientPick, valuePick:S.valuePick, geo:geoOf(S.doc.opSetup.get(S.selected) ?? viewport.active)};
   if (op) return inspector.showOp(ctx, withPending(op));
   const entity = findEntity(S.doc, S.selected);
@@ -2708,15 +2709,18 @@ function action(target, name, data) {
     renderInspector();
     return;
   }
-  if (name === 'pick-features') {
-    // The Cut box's Feature mode: clicks pick features, not edges.
-    S.chain = null;
+  if (name === 'pick-type') {
+    // The Cut box's selection type; choosing one switches the box on.
     S.valuePick = S.orientPick = S.live = null;
     S.cutLive = op.id;
+    S.pickType = data.value;
+    if (data.value === 'loop' || data.value === 'manual') { chainAction(op, 'chain-start', {value:data.value}); return; }
+    S.chain = null;
     viewport.setLines();
     renderInspector();
     return;
   }
+  if (name === 'same-plane') { S.samePlane = Boolean(data.value); renderInspector(); return; }
   if (name === 'section') { syncPlanes(); return; }
   if (name === 'height-hover') { S.heightHover = data.key || null; syncPlanes(); return; }
   if (name === 'grow') { grow(op, Number(data.index ?? 0)); return; }
@@ -2871,7 +2875,9 @@ function aimAtCursor(detail) {
   }
   const all = ladder.rungs(hit?.face, edge);
   if (!all.length) return {hit};
-  const {rungs, start} = op && !S.live ? ladder.options(all, op.kind, targetsOf(op)) : {rungs:all, start:0};
+  let {rungs, start} = op && !S.live ? ladder.options(all, op.kind, targetsOf(op)) : {rungs:all, start:0};
+  // Faces takes single faces, Pockets the whole feature.
+  if (op && !S.live && S.pickType === 'faces') { const faces = rungs.filter((r) => r.rung === 'oneFace' || r.rung === 'group'); if (faces.length) { rungs = faces; start = 0; } }
   const spot = `${hit?.face}|${edge?.id}|${op?.id}`;
   if (S.rung?.spot !== spot) S.rung = {spot, index:start};
   if (detail.alt) S.rung.index = rungs.length - 1;
@@ -3154,8 +3160,27 @@ function togglePick(op, feature) {
   const before = targetsOf(op);
   const removing = cutsFeature(before, feature);
   S.grown = removing ? null : {op:op.id, feature};
-  setTargets(op, (removing ? withoutTarget : withTarget)(S.manifest, before, feature));
+  let next = (removing ? withoutTarget : withTarget)(S.manifest, before, feature);
+  // Same plane faces: the pockets whose floors share this one's height come too.
+  if (!removing && S.samePlane && S.pickType !== 'faces') {
+    for (const other of samePlane(op, feature)) if (!cutsFeature(next, other)) next = withTarget(S.manifest, next, other);
+  }
+  setTargets(op, next);
 }
+
+// The lowest height a feature reaches: a pocket's floor.
+function floorZ(feature) {
+  const zs = (feature.faces ?? []).flatMap((f) => viewport.faceVertices(f).map((v) => v[2]));
+  return zs.length ? Math.min(...zs) : null;
+}
+
+function samePlane(op, feature) {
+  const z = floorZ(feature);
+  if (z == null) return [];
+  const list = S.features.get(S.doc.opSetup.get(op.id)) ?? [];
+  return list.filter((f) => f !== feature && f.kind === feature.kind && accepts(S.manifest, op.kind, f) && Math.abs((floorZ(f) ?? Infinity) - z) < 1e-2);
+}
+
 
 // Accept a grow offer: everything it offers joins what the toolpath cuts.
 function grow(op, index = 0) {
