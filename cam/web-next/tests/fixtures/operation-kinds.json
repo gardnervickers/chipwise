@@ -375,7 +375,7 @@
           "valueKind": "NonNegative",
           "choices": null,
           "default": null,
-          "tier": "advanced",
+          "tier": "standard",
           "editable": true,
           "family": "links"
         },
@@ -388,7 +388,7 @@
           "valueKind": "NonNegative",
           "choices": null,
           "default": null,
-          "tier": "advanced",
+          "tier": "standard",
           "editable": true,
           "family": "links"
         },

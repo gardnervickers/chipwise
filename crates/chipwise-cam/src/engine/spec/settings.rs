@@ -149,8 +149,8 @@ settings! {
     BAND_END = ("bandEnd", "band_end_mm", "Band end offset", Mm, Signed, None, Essential);
     FACE_SKIM = ("finishSkim", "finish_skim_mm", "Final skim", Mm, NonNegative, None, Advanced);
     FACE_SKIM_FEED = ("finishSkimFeed", "finish_skim_feed_mm_min", "Final skim feed", MmPerMin, Positive, None, Advanced, family = SettingFamily::Feeds, visible_when = Some(VisibleWhen::Truthy { key: "finishSkim" }));
-    FACE_RUN_PAST = ("runPast", "run_past_mm", "Pass extension", Mm, NonNegative, None, Advanced, family = SettingFamily::Links);
-    FACE_OVERLAP = ("edgeOverlap", "edge_overlap_mm", "Stock offset", Mm, NonNegative, None, Advanced, family = SettingFamily::Links);
+    FACE_RUN_PAST = ("runPast", "run_past_mm", "Pass extension", Mm, NonNegative, None, Standard, family = SettingFamily::Links);
+    FACE_OVERLAP = ("edgeOverlap", "edge_overlap_mm", "Stock offset", Mm, NonNegative, None, Standard, family = SettingFamily::Links);
     BOUNDARY_CLEANUP = ("boundaryCleanup", "boundary_cleanup", "Boundary cleanup pass", None, ValueKind::Bool("Choose whether to include a boundary cleanup pass."), Some(Bool(false)), Hidden, visible_when = Some(BOUNDARY_CLEANUP_VISIBLE));
 
     // Compound panel values are opaque in this scalar metadata.
