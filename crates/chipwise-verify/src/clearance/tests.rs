@@ -690,6 +690,10 @@ fn a_run_of_gouging_chords_is_one_finding_at_its_deepest_point() {
         ]
     );
     assert_eq!(findings[0].at.unwrap().xyz[0], 1.0);
+    // A doubt with no gouge found is a warning: it does not hold the
+    // program. The gouges beside it do.
     assert_eq!(findings[1].class, Class::Inconclusive);
-    assert!(findings[1].blocks_post() && !findings[1].dangerous());
+    assert_eq!(findings[1].severity, Severity::Warning);
+    assert!(!findings[1].blocks_post() && !findings[1].dangerous());
+    assert!(findings[0].blocks_post() && findings[2].blocks_post());
 }

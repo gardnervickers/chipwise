@@ -644,7 +644,8 @@ pub fn fixture_findings(
 /// One tool's gouges as findings, located on the part in the part frame.
 ///
 /// A run of consecutive gouging chords in one operation is one finding, at
-/// its deepest witness. An uncertified chord is an inconclusive error.
+/// its deepest witness. An uncertified chord is an inconclusive warning: no gouge was found, so
+/// it is listed and does not block.
 pub fn gouge_findings(chords: &[Chord], gouges: &[Gouge], context: &Context<'_>) -> Vec<Finding> {
     let mut findings: Vec<Finding> = Vec::new();
     let mut last: Option<(usize, Option<usize>, bool)> = None;
@@ -668,11 +669,14 @@ pub fn gouge_findings(chords: &[Chord], gouges: &[Gouge], context: &Context<'_>)
             }
             continue;
         }
-        let (code, class, detail) = match gouge.depth {
-            Some(_) => (crate::code::GOUGE, Class::Gouge, None),
+        // A doubt with no gouge found is worth a look and does not hold the
+        // program (Gardner, 2026-12-09). A gouge that was found does.
+        let (code, class, severity, detail) = match gouge.depth {
+            Some(_) => (crate::code::GOUGE, Class::Gouge, Severity::Error, None),
             None => (
                 GOUGE_UNRESOLVED,
                 Class::Inconclusive,
+                Severity::Warning,
                 // What is in doubt, and that it is a doubt: the place is the
                 // finding's `at`, the tip on the move.
                 Some(
@@ -699,7 +703,7 @@ pub fn gouge_findings(chords: &[Chord], gouges: &[Gouge], context: &Context<'_>)
             tool_part: Some(ToolPart::Cutter),
             body: Some(Body::Part),
             detail,
-            ..Finding::new(code, class, Severity::Error)
+            ..Finding::new(code, class, severity)
         });
     }
     findings
