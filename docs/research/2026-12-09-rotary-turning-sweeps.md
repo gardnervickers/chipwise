@@ -1,7 +1,8 @@
 # Stock sweeps for a tool that turns: what exists, what "follow the part" needs
 
-Date: 2026-12-09. Status: proposal for review by the stock-layer owner (M2)
-before any code. Scope: `chipwise-dexel` pose-move lowering only. The
+Date: 2026-12-09. Status: reviewed by the stock-layer owner (M2), option C
+accepted with the conditions below, then PAUSED the same day: Gardner chose
+3+2 Roughing on Adaptive as the main path for roughing on the rotary. Scope: `chipwise-dexel` pose-move lowering only. The
 verification replay (`stock/machine.rs`, `chipwise-sim`) is M1's.
 
 ## Why this matters
@@ -126,3 +127,42 @@ Build C, behind the same slack rule as the plain turn. Open questions for M2:
 Uncertain: how many riding moves a ring needs once profiles come from
 fixed-axis lines at 0.5 mm of arc; estimated 100 to 150 per turn, to be
 measured before C is started in earnest.
+
+## M2's review (2026-12-09) and where the work stopped
+
+Option C is sound, with these conditions.
+
+- Bound: the move and the rotation about its pole differ by a pure
+  translation, so the bound is rho (1 - cos(delta/2)) with rho the tip's
+  distance from the pole, not a tool point's distance from the tip.
+- Preconditions, else pieces: both tool axes square to the line (the cross
+  product of the two axes is along it), and no travel along the line.
+- Never over-remove: erode the cutter by the bound in every direction
+  (radius, and both caps), dilate non-cutting layers the same way, and check
+  subset and superset on random points over the whole move.
+- Slack: the commit budget's tessellation share (what stockview computes as
+  `replay_share(.., ToleranceStage::Tessellation)`), plumbed into
+  `pose::compile`; `min(share, quarter pitch)` is fine, a quarter pitch
+  alone is not. The plain turn landed with a quarter pitch and should take
+  the same slack when this is picked up.
+- First contact: the plain-turn rule, kept in [0, 1] and monotone along the
+  move; earlier contact on grown layers is fine.
+- Sparse path: each sweep's box encloses its whole sector, one run per ray
+  per sweep, and the dense-against-sparse test has rays on all three axes
+  through the ring's hole.
+
+Stopped at: `crates/chipwise-dexel/src/sweep/pole.rs`, a first draft of the
+sweep (`PoleTurn`, `Beyond`, `pole()`) with its own tests. It is not a
+module of the crate, so it has never been compiled. Not started: the
+`Sweep` variant in `sweep.rs`, classification and erosion in
+`stock/pose.rs`, the slack plumbing (`Settings` in `stock.rs`,
+`planning.rs`, stockview `commit.rs`), and rings that follow the part in
+`chipwise-ops-rotary/src/rough.rs` (profiles by linear interpolation
+between the fixed-axis lines; rings currently stay at their level).
+
+Known gaps in the draft: its hole test does not yet produce a ray with a
+run on each side; the subset test should shrink by the bound plus about
+0.01 mm so a 400-step sampling of the true move cannot miss a covered
+point; a cutter the pole can lie under stops at its far face
+(`Beyond::Stop`) and needs the same covered-or-within-slack rule as the
+plain turn's sliver.
