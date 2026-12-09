@@ -40,9 +40,6 @@ pub struct Library<'a> {
     /// Whether `preferred` is running for a toolpath's own choice; other
     /// questions about the library (the bulk rougher's size) list nothing.
     choosing: std::cell::Cell<bool>,
-    /// Tools earlier toolpaths of this plan already use. An automatic choice
-    /// takes one of these when it fits, so a job changes tools less.
-    in_job: std::cell::RefCell<Vec<String>>,
     /// The widest shank the machine's spindle holds, in mm. An automatic
     /// choice never takes a wider one, and a picked one is refused.
     max_shank: Option<f64>,
@@ -141,7 +138,6 @@ impl<'a> Library<'a> {
             breakthrough: data["breakthrough_mm"].as_f64().unwrap_or(1.),
             fits: Default::default(),
             choosing: Default::default(),
-            in_job: Default::default(),
             max_shank: None,
         })
     }
@@ -161,7 +157,9 @@ impl<'a> Library<'a> {
 
 /// A tool's shank diameter: its cutting diameter when none is given.
 fn shank(tool: &Value) -> f64 {
-    tool["shank_diameter"].as_f64().unwrap_or_else(|| diameter(tool))
+    tool["shank_diameter"]
+        .as_f64()
+        .unwrap_or_else(|| diameter(tool))
 }
 
 use crate::{
@@ -236,20 +234,15 @@ impl<'a> Library<'a> {
                 .total_cmp(&diameter(b))
                 .then_with(|| b["number"].as_u64().cmp(&a["number"].as_u64()))
         };
-        let in_job = self.in_job.borrow();
+        // A toolpath's automatic tool depends only on its own cut, never on
+        // the tools of other toolpaths: changing one never swaps another's.
         let chosen = kinds.iter().find_map(|kind| {
-            let fitting = || {
-                self.tools
-                    .iter()
-                    .copied()
-                    .filter(|tool| tool["type"] == *kind && self.holdable(tool) && fits(tool))
-            };
-            fitting()
-                .filter(|tool| self.choosing.get() && in_job.iter().any(|used| used == id(tool)))
+            self.tools
+                .iter()
+                .copied()
+                .filter(|tool| tool["type"] == *kind && self.holdable(tool) && fits(tool))
                 .max_by(order)
-                .or_else(|| fitting().max_by(order))
         });
-        drop(in_job);
         // The rule that chose also names the others it would take: the
         // short list a person picks a different tool from.
         if chosen.is_some() && self.choosing.get() {
@@ -1185,12 +1178,6 @@ impl CutContext<'_> {
         }
         operation.readouts = values["readouts"].clone();
         let fits = self.tools.take_fits();
-        if let Some(tool) = values["tool"].as_str() {
-            let mut in_job = self.tools.in_job.borrow_mut();
-            if !in_job.iter().any(|used| used == tool) {
-                in_job.push(tool.to_string());
-            }
-        }
         if !fits.is_empty() && operation.readouts.is_object() {
             operation.readouts["toolFits"] = json!(fits);
         }
@@ -1200,20 +1187,16 @@ impl CutContext<'_> {
         operation.calculated = (!values.is_null()).then_some(values);
     }
 
-    /// A tap with no mode thread-mills on a machine that cannot tap rigidly,
-    /// unless a tap was chosen: then it stays a tap and says why it can't run.
-    fn default_tap_mode(&self, operation: &Operation, wanted: &Value) -> Option<Value> {
-        let chose_tap = wanted["tool"].as_str().is_some_and(|id| {
-            self.tools
-                .tools
-                .iter()
-                .any(|tool| tool["id"] == id && is_tap(tool))
-        });
-        (!self.rigid_tap
-            && !chose_tap
-            && wanted.get("tap_mode").is_none()
-            && CuttingSpec::for_operation(&operation.kind).model == CutModel::Tapping)
-            .then(|| json!(TAP_THREAD_MILL))
+    /// A Tap always taps rigidly: on a machine that can't, it is refused,
+    /// never turned into a thread mill, which is its own toolpath.
+    fn tap_mode(&self, operation: &Operation) -> Result<Option<Value>, String> {
+        if CuttingSpec::for_operation(&operation.kind).model != CutModel::Tapping {
+            return Ok(None);
+        }
+        if !self.rigid_tap {
+            return Err("This machine doesn't tap rigidly.".into());
+        }
+        Ok(Some(json!("rigid")))
     }
 
     fn calculate(
@@ -1233,8 +1216,7 @@ impl CutContext<'_> {
         let stock_top = self.setup["stock"]["max"][2]
             .as_f64()
             .ok_or("missing setup stock top")?;
-        // A tap on a machine that can't tap rigidly thread-mills unless told otherwise.
-        let machine_tap_mode = self.default_tap_mode(operation, wanted);
+        let machine_tap_mode = self.tap_mode(operation)?;
         let tap_wanted = machine_tap_mode.as_ref().map(|mode| {
             let mut wanted = wanted.clone();
             wanted["tap_mode"] = mode.clone();
@@ -1561,28 +1543,7 @@ impl CutContext<'_> {
             );
         }
         if model == CutModel::Tapping {
-            let job = machine_tap_mode.clone().unwrap_or(Value::Null);
-            settings.resolve("tap_mode", wanted, &job, json!("rigid"));
-            let mut alternative = wanted.as_object().cloned().unwrap_or_default();
-            alternative.remove("tool");
-            alternative.insert("tap_mode".into(), json!(TAP_THREAD_MILL));
-            if self
-                .tools
-                .select(
-                    operation,
-                    target,
-                    &Value::Object(alternative),
-                    stock_top,
-                    self.job_material,
-                    self.machine,
-                    coolant,
-                    0.0,
-                    0.0,
-                )
-                .is_ok()
-            {
-                settings.set("thread_mill_alternative", json!(true), "auto");
-            }
+            settings.set("tap_mode", json!("rigid"), "auto");
         }
         if kind == ThreadMill {
             let hand = if target["left_hand"] == true {
@@ -1695,9 +1656,14 @@ impl CutContext<'_> {
         cut["kind"] = json!(calculated_kind.as_str());
         let requested = job_policy::stickout_override(wanted, tool, self.stickout_cap)?;
         let reach = job_policy::required_reach(&cut, tool, stock_top).max(
-            target["reach_floor_z"]
-                .as_f64()
-                .map_or(0.0, |floor| stock_top - floor),
+            target["reach_floor_z"].as_f64().map_or(0.0, |floor| {
+                // A trace cuts its depth below the edge it follows.
+                let below = match model {
+                    CutModel::Trace => wanted["trace_depth_mm"].as_f64().unwrap_or(0.0),
+                    _ => 0.0,
+                };
+                stock_top - floor + below
+            }),
         );
         let resolve_stickout = |requested| {
             let mut selection = job_policy::ReachSelection::default();
@@ -2077,5 +2043,38 @@ mod shank_tests {
             .map(|calculated| calculated["notes"].to_string())
             .unwrap_or_default();
         assert!(reason.contains("holds up to 7 mm"), "{reason}");
+        // The toolpath is refused with that reason, not with the first
+        // value its planner would find missing (#231).
+        let outcome = picked
+            .operation_outcomes
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap();
+        let said = format!("{} {}", outcome["status"], outcome["reason"]);
+        assert_eq!(outcome["status"], "refused", "{said}");
+        assert!(said.contains("holds up to 7 mm"), "{said}");
+        assert_eq!(outcome["diagnostic"]["code"], "cutting_data", "{said}");
+
+        // So is any other declined calculation, such as a stickout the tool
+        // does not have. A Trace used to answer this one with "Trace
+        // requires a finite feed_mm_min".
+        let mut job = outline.job.clone();
+        job.operations[0]
+            .overrides
+            .insert("stickout_mm".into(), serde_json::json!(500.0));
+        let long = Planner::default()
+            .outline(&part, job, NextRegistry::production())
+            .unwrap();
+        let outcome = long
+            .operation_outcomes
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap();
+        let said = format!("{} {}", outcome["status"], outcome["reason"]);
+        assert_eq!(outcome["status"], "refused", "{said}");
+        assert!(
+            said.contains("stickout must be positive and at most"),
+            "{said}"
+        );
     }
 }

@@ -2483,12 +2483,12 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
         } else if triangles.is_none() {
             skipped.push(skip(
                 id,
-                format!("{family}: no operation of its own; give the mesh to rough it"),
+                "no toolpath of its own; give the part mesh to rough it".into(),
             ));
         } else if reachable(feature, &faces, &frames[rough_from].rows)? {
             covered.push(json!(id));
         } else {
-            skipped.push(skip(id, format!("{family}: faces away from the {rough_from} setup, where roughing runs; not planned")));
+            skipped.push(skip(id, format!("roughing in setup {rough_from} can't reach it, so no toolpath is planned for it")));
         }
     }
 

@@ -671,3 +671,39 @@ async fn a_slot_ramps_at_its_own_ramp_feed() {
         "ramp time {before:.2} s -> {after:.2} s at half the feed"
     );
 }
+
+/// A toolpath's tool changes only when the person changes it: picking a
+/// tool on the facing leaves every other toolpath's automatic tool alone.
+#[tokio::test]
+async fn changing_one_tool_leaves_the_other_toolpaths_tools() {
+    let job = Job::cube().await;
+    let initial = job.plan(1).await;
+    let before: Vec<(Value, Value)> = ops(&initial)
+        .map(|op| (op["id"].clone(), op["toolId"].clone()))
+        .collect();
+    let face = facing(&initial);
+    let other = initial["toolLibrary"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["type"] == "end_mill" && tool["id"] != face["toolId"])
+        .unwrap()["id"]
+        .clone();
+    let edited = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{}", face["id"].as_str().unwrap()),
+            json!({"toolId":other}),
+            rev(&initial),
+        )
+        .await;
+    let after = job.plan(rev(&edited)).await;
+    for (id, tool) in before {
+        let now = ops(&after).find(|op| op["id"] == id).unwrap();
+        if id == face["id"] {
+            assert_eq!(now["toolId"], other);
+        } else {
+            assert_eq!(now["toolId"], tool, "{}", now["name"]);
+        }
+    }
+}

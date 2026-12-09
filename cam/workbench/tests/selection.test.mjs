@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { Manifest } from '../contracts/manifest.js';
-import { Ladder, edgeAngle, faceSlope, nearestOnEdge } from '../contracts/ladder.js';
+import { Ladder, chamferWidth, edgeAngle, faceSlope, nearestOnEdge } from '../contracts/ladder.js';
 import { cutsFeature, featureTargets, withTarget, withoutTarget } from '../contracts/proposals.js';
 
 const manifest = new Manifest({
@@ -185,4 +185,12 @@ test('a start point is the point of the picked edge nearest the cursor, kept as 
   assert.deepEqual(nearestOnEdge(points, seen, -20, 0), {point:[0, 0, -2], at:0});
   // A segment behind the camera is not picked.
   assert.equal(nearestOnEdge(points, seen.map((p) => ({...p, behind:true})), 30, 4), null);
+});
+
+test('a 45° chamfer 0.5 mm wide reads 0.5 across its edge; level and upright faces are none', () => {
+  const n = [Math.SQRT1_2, 0, Math.SQRT1_2];
+  const face = [[10, 0, 0], [10.5, 0, -0.5], [10.5, 8, -0.5], [10, 8, 0]];
+  assert.equal(chamferWidth(n, face), 0.5);
+  assert.equal(chamferWidth([0, 0, 1], face), null);
+  assert.equal(chamferWidth([1, 0, 0], face), null);
 });

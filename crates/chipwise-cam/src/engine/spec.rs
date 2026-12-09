@@ -920,6 +920,9 @@ static SPECS: &[StrategySpec] = &[
                     &COMPENSATION,
                     &START_POINT,
                     &RAMP_ANGLE,
+                    &TANGENT_EXTENSION,
+                    &TANGENT_END_DIFFERENT,
+                    &TANGENT_END_EXTENSION,
                 ],
                 LEADS,
                 CLEARANCE_LAST,
@@ -969,12 +972,11 @@ static SPECS: &[StrategySpec] = &[
                     &SPINDLE_RPM,
                     &STICKOUT,
                     &TOOL,
-                    &TAP_MODE,
                     &TAP_DRILL,
                     &PITCH,
-                    &TAP_LEAD
+                    &TAP_LEAD,
+                    &THREAD_HAND
                 ],
-                THREAD_PASSES,
                 CLEARANCE_LAST,
             ),
         )
@@ -1108,6 +1110,7 @@ static SPECS: &[StrategySpec] = &[
                     &SLOT_WIDTH,
                     &SLOT_START_END,
                     &SLOT_FINISH_END,
+                    &TANGENTIAL_EXTENSION,
                     &STEPDOWN,
                     &STEPOVER,
                     &LEAVE_WALLS,
@@ -1210,7 +1213,7 @@ static SPECS: &[StrategySpec] = &[
                 COMMON_CUT,
                 REST_COMMON,
                 REST_FIELDS,
-                &[&FINISH_STRATEGY, &REST_SLOPE, &PASS_ANGLE, &STEPDOWN]
+                &[&REST_SLOPE, &PASS_ANGLE, &STEPDOWN]
             ),
             capabilities::REST,
             || Box::new(rest::RestPlanner),
@@ -1282,7 +1285,8 @@ static SPECS: &[StrategySpec] = &[
                     &STEPDOWN,
                     &TRACE_DEPTH_FROM,
                     &TRACE_DEPTH,
-                    &RAMP_ANGLE
+                    &RAMP_ANGLE,
+                    &TANGENTIAL_EXTENSION
                 ],
                 LEADS,
             ),
@@ -1362,7 +1366,9 @@ static SPECS: &[StrategySpec] = &[
                     &STEPDOWN,
                     &STEPOVER,
                     &LEAVE,
+                    &BAND_START_FROM,
                     &BAND_START,
+                    &BAND_END_FROM,
                     &BAND_END,
                     &HEIGHTS
                 ]
@@ -1385,7 +1391,15 @@ static SPECS: &[StrategySpec] = &[
             fields!(
                 COMMON_CUT,
                 TOOL_PLUNGE,
-                &[&ROTARY_EXTENT, &STEPOVER, &BAND_START, &BAND_END, &HEIGHTS]
+                &[
+                    &ROTARY_EXTENT,
+                    &STEPOVER,
+                    &BAND_START_FROM,
+                    &BAND_START,
+                    &BAND_END_FROM,
+                    &BAND_END,
+                    &HEIGHTS
+                ]
             ),
             capabilities::UNMAPPED,
             || Box::new(rotary_finish::Planner),

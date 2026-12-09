@@ -135,6 +135,9 @@ pub const LEAD_OUT_PERPENDICULAR: Param<bool> = Param::new(&settings::LEAD_OUT_P
 pub const LEAD_OUT_VERTICAL: Param<f64> = Param::new(&settings::LEAD_OUT_VERTICAL);
 pub const LEAD_OVERLAP: Param<f64> = Param::new(&settings::LEAD_OVERLAP);
 pub const START_POINT: Param<Value> = Param::new(&settings::START_POINT);
+pub const TANGENT_EXTENSION: Param<f64> = Param::new(&settings::TANGENT_EXTENSION);
+pub const TANGENT_END_DIFFERENT: Param<bool> = Param::new(&settings::TANGENT_END_DIFFERENT);
+pub const TANGENT_END_EXTENSION: Param<f64> = Param::new(&settings::TANGENT_END_EXTENSION);
 pub const PROFILE_ENTRY: Param<Value> = Param::new(&settings::PROFILE_ENTRY);
 pub const PROFILE_ENTRY_START: Param<Value> = Param::new(&settings::PROFILE_ENTRY_START);
 
@@ -170,6 +173,7 @@ impl Param<usize> {
 pub const SLOT_WIDTH: Param<f64> = Param::new(&settings::SLOT_WIDTH);
 pub const SLOT_START_END: Param<str> = Param::new(&settings::SLOT_START_END);
 pub const SLOT_FINISH_END: Param<str> = Param::new(&settings::SLOT_FINISH_END);
+pub const TANGENTIAL_EXTENSION: Param<f64> = Param::new(&settings::TANGENTIAL_EXTENSION);
 pub const CHIP_CLEARANCE: Param<bool> = Param::new(&settings::CHIP_CLEARANCE);
 pub const DWELL: Param<f64> = Param::new(&settings::DWELL);
 pub const LEGACY_DWELL: Param<f64> = Param::new(&settings::LEGACY_DWELL);
@@ -193,6 +197,8 @@ pub const PILOT_DIAMETER: Param<f64> = Param::new(&settings::PILOT_DIAMETER);
 pub const TRACE_DEPTH_FROM: Param<str> = Param::new(&settings::TRACE_DEPTH_FROM);
 pub const TRACE_DEPTH: Param<f64> = Param::new(&settings::TRACE_DEPTH);
 pub const ROTARY_EXTENT: Param<str> = Param::new(&settings::ROTARY_EXTENT);
+pub const BAND_START_FROM: Param<str> = Param::new(&settings::BAND_START_FROM);
+pub const BAND_END_FROM: Param<str> = Param::new(&settings::BAND_END_FROM);
 pub const BAND_START: Param<f64> = Param::new(&settings::BAND_START);
 pub const BAND_END: Param<f64> = Param::new(&settings::BAND_END);
 pub const FACE_SKIM: Param<f64> = Param::new(&settings::FACE_SKIM);

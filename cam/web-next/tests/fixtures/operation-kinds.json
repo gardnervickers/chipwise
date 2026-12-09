@@ -31,6 +31,7 @@
         "face_mill",
         "end_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -375,7 +376,7 @@
           "valueKind": "NonNegative",
           "choices": null,
           "default": null,
-          "tier": "advanced",
+          "tier": "standard",
           "editable": true,
           "family": "links"
         },
@@ -388,7 +389,7 @@
           "valueKind": "NonNegative",
           "choices": null,
           "default": null,
-          "tier": "advanced",
+          "tier": "standard",
           "editable": true,
           "family": "links"
         },
@@ -760,6 +761,7 @@
       "toolTypes": [
         "end_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -1427,6 +1429,7 @@
         "ball_mill",
         "bull_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -2239,6 +2242,7 @@
         "ball_mill",
         "bull_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -3183,6 +3187,7 @@
         "bull_mill",
         "ball_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -3807,6 +3812,7 @@
         "ball_mill",
         "bull_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -4542,6 +4548,7 @@
         "ball_mill",
         "bull_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -5278,6 +5285,7 @@
         "end_mill",
         "bull_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -5434,6 +5442,28 @@
           "tier": "standard",
           "editable": true,
           "family": "links"
+        },
+        {
+          "key": "floorEntry",
+          "native": "floor_entry",
+          "label": "Entry",
+          "unit": "",
+          "type": "choice",
+          "valueKind": "Choice",
+          "choices": [
+            {
+              "value": "auto",
+              "label": "Automatic"
+            },
+            {
+              "value": "ramp",
+              "label": "Ramp"
+            }
+          ],
+          "default": "auto",
+          "tier": "standard",
+          "editable": true,
+          "family": "leads"
         },
         {
           "key": "ra",
@@ -5658,19 +5688,6 @@
           "tier": "standard",
           "editable": true,
           "family": "links"
-        },
-        {
-          "key": "floorEntry",
-          "native": "floor_entry",
-          "label": "Entry",
-          "unit": "",
-          "type": "choice",
-          "valueKind": "Choice",
-          "choices": [],
-          "default": "auto",
-          "tier": "hidden",
-          "editable": true,
-          "family": "leads"
         },
         {
           "key": "height",
@@ -6036,6 +6053,9 @@
       "compensation",
       "profileStart",
       "rampAngle",
+      "tangentialExtension",
+      "tangentialEndDifferent",
+      "tangentialEndExtension",
       "leadInRadius",
       "leadInSweep",
       "leadInLine",
@@ -6056,6 +6076,7 @@
         "end_mill",
         "bull_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -6238,6 +6259,65 @@
           "tier": "essential",
           "editable": true,
           "family": "geometry"
+        },
+        {
+          "key": "tangentialExtension",
+          "native": "tangential_extension_mm",
+          "label": "Tangential extension",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": 0.0,
+          "tier": "standard",
+          "editable": true,
+          "family": "geometry",
+          "visibleWhen": {
+            "key": "openChain",
+            "truthy": true
+          }
+        },
+        {
+          "key": "tangentialEndDifferent",
+          "native": "tangential_end_different",
+          "label": "Separate end extension",
+          "unit": "",
+          "type": "bool",
+          "valueKind": "Bool",
+          "choices": null,
+          "default": false,
+          "tier": "standard",
+          "editable": true,
+          "family": "geometry",
+          "visibleWhen": {
+            "key": "openChain",
+            "truthy": true
+          }
+        },
+        {
+          "key": "tangentialEndExtension",
+          "native": "tangential_end_extension_mm",
+          "label": "End extension",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": 0.0,
+          "tier": "standard",
+          "editable": true,
+          "family": "geometry",
+          "visibleWhen": {
+            "all": [
+              {
+                "key": "openChain",
+                "truthy": true
+              },
+              {
+                "key": "tangentialEndDifferent",
+                "truthy": true
+              }
+            ]
+          }
         },
         {
           "key": "cutDirection",
@@ -7233,6 +7313,7 @@
       "toolTypes": [
         "spot_drill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -7959,22 +8040,18 @@
       "rpm",
       "stickout",
       "toolId",
-      "tapMode",
       "tap_drill_mm",
       "pitch",
       "tap_lead_mm",
-      "radialPasses",
-      "springPasses",
-      "threadDirection",
       "threadHand",
       "clearance",
       "heights"
     ],
     "schema": {
       "toolTypes": [
-        "tap",
-        "thread_mill"
+        "tap"
       ],
+      "taps": true,
       "fields": [
         {
           "key": "rpm",
@@ -8133,28 +8210,6 @@
           "family": "threads"
         },
         {
-          "key": "tapMode",
-          "native": "tap_mode",
-          "label": "Mode",
-          "unit": "",
-          "type": "choice",
-          "valueKind": "Choice",
-          "choices": [
-            {
-              "value": "rigid",
-              "label": "Rigid tapping (G33.1)"
-            },
-            {
-              "value": "threadMill",
-              "label": "Thread mill"
-            }
-          ],
-          "default": "rigid",
-          "tier": "essential",
-          "editable": true,
-          "family": "threads"
-        },
-        {
           "key": "depth",
           "native": null,
           "label": "Depth",
@@ -8166,88 +8221,6 @@
           "tier": "essential",
           "editable": false,
           "family": "heights"
-        },
-        {
-          "key": "threadDirection",
-          "native": "thread_direction",
-          "label": "Milling direction",
-          "unit": "",
-          "type": "choice",
-          "valueKind": "Choice",
-          "choices": [
-            {
-              "value": "bottom_up",
-              "label": "Bottom-up"
-            },
-            {
-              "value": "top_down",
-              "label": "Top-down"
-            }
-          ],
-          "default": "bottom_up",
-          "tier": "standard",
-          "editable": true,
-          "family": "threads",
-          "visibleWhen": {
-            "key": "tapMode",
-            "equals": "threadMill"
-          }
-        },
-        {
-          "key": "radialPasses",
-          "native": "radial_passes",
-          "label": "Radial passes",
-          "unit": "passes",
-          "type": "number",
-          "valueKind": "Whole",
-          "choices": null,
-          "default": 1.0,
-          "tier": "standard",
-          "editable": true,
-          "family": "threads",
-          "visibleWhen": {
-            "key": "tapMode",
-            "equals": "threadMill"
-          }
-        },
-        {
-          "key": "springPasses",
-          "native": "spring_passes",
-          "label": "Spring passes",
-          "unit": "passes",
-          "type": "number",
-          "valueKind": "Whole",
-          "choices": null,
-          "default": 0.0,
-          "tier": "standard",
-          "editable": true,
-          "family": "threads",
-          "visibleWhen": {
-            "key": "tapMode",
-            "equals": "threadMill"
-          }
-        },
-        {
-          "key": "mode",
-          "native": null,
-          "label": "Mode",
-          "unit": "",
-          "type": "choice",
-          "valueKind": "Text",
-          "choices": [
-            {
-              "value": "rigid",
-              "label": "Rigid tapping (G33.1)"
-            },
-            {
-              "value": "threadMill",
-              "label": "Thread mill"
-            }
-          ],
-          "default": "rigid",
-          "tier": "essential",
-          "editable": false,
-          "family": "threads"
         },
         {
           "key": "toolId",
@@ -8696,6 +8669,7 @@
       "toolTypes": [
         "drill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -9324,6 +9298,7 @@
       "toolTypes": [
         "reamer"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -9914,6 +9889,7 @@
         "drill",
         "end_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -10752,6 +10728,7 @@
         "drill",
         "end_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -11590,6 +11567,7 @@
         "drill",
         "end_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -12291,6 +12269,7 @@
         "counterbore",
         "end_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -12924,6 +12903,7 @@
       "slotWidth",
       "slotStartEnd",
       "slotFinishEnd",
+      "tangentialExtension",
       "stepdown",
       "stepover",
       "leaveWalls",
@@ -12938,6 +12918,7 @@
       "toolTypes": [
         "end_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -13158,6 +13139,19 @@
             "key": "openChain",
             "truthy": true
           }
+        },
+        {
+          "key": "tangentialExtension",
+          "native": "tangential_extension_mm",
+          "label": "Tangential extension",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": 0.0,
+          "tier": "standard",
+          "editable": true,
+          "family": "links"
         },
         {
           "key": "ramp",
@@ -13595,6 +13589,7 @@
       "toolTypes": [
         "thread_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -13749,28 +13744,6 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": false,
-          "family": "threads"
-        },
-        {
-          "key": "tapMode",
-          "native": "tap_mode",
-          "label": "Mode",
-          "unit": "",
-          "type": "choice",
-          "valueKind": "Choice",
-          "choices": [
-            {
-              "value": "rigid",
-              "label": "Rigid tapping (G33.1)"
-            },
-            {
-              "value": "threadMill",
-              "label": "Thread mill"
-            }
-          ],
-          "default": "rigid",
-          "tier": "standard",
           "editable": false,
           "family": "threads"
         },
@@ -14256,6 +14229,7 @@
       "toolTypes": [
         "end_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -15043,6 +15017,7 @@
         "spot_drill",
         "drill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -15610,7 +15585,6 @@
       "containment",
       "avoid",
       "height",
-      "finishStrategy",
       "restSlope",
       "passAngle",
       "stepdown"
@@ -15621,6 +15595,7 @@
         "bull_mill",
         "end_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -15803,32 +15778,6 @@
           "tier": "standard",
           "editable": true,
           "family": "orientation"
-        },
-        {
-          "key": "finishStrategy",
-          "native": "finish_strategy",
-          "label": "Finishing pattern",
-          "unit": "",
-          "type": "choice",
-          "valueKind": "Choice",
-          "choices": [
-            {
-              "value": "automatic",
-              "label": "Automatic"
-            },
-            {
-              "value": "parallel",
-              "label": "Parallel"
-            },
-            {
-              "value": "waterline",
-              "label": "Waterline"
-            }
-          ],
-          "default": "automatic",
-          "tier": "standard",
-          "editable": true,
-          "family": "rest"
         },
         {
           "key": "restSlope",
@@ -16438,6 +16387,7 @@
         "bull_mill",
         "ball_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -17176,6 +17126,7 @@
       "toolTypes": [
         "ball_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -17890,6 +17841,7 @@
       "depthFrom",
       "traceDepth",
       "rampAngle",
+      "tangentialExtension",
       "leadInRadius",
       "leadInSweep",
       "leadInLine",
@@ -17910,6 +17862,7 @@
         "ball_mill",
         "chamfer_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -18279,6 +18232,19 @@
           }
         },
         {
+          "key": "tangentialExtension",
+          "native": "tangential_extension_mm",
+          "label": "Tangential extension",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": 0.0,
+          "tier": "standard",
+          "editable": true,
+          "family": "links"
+        },
+        {
           "key": "toolId",
           "native": "tool",
           "label": "Tool",
@@ -18642,6 +18608,7 @@
         "end_mill",
         "bull_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -19109,6 +19076,7 @@
         "ball_mill",
         "chamfer_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -19570,7 +19538,9 @@
       "stepdown",
       "stepover",
       "leave",
+      "bandStartFrom",
       "bandStart",
+      "bandEndFrom",
       "bandEnd",
       "heights"
     ],
@@ -19579,6 +19549,7 @@
         "end_mill",
         "bull_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -19763,6 +19734,32 @@
           "family": "allowances"
         },
         {
+          "key": "bandStartFrom",
+          "native": "band_start_from",
+          "label": "Band start",
+          "unit": "",
+          "type": "choice",
+          "valueKind": "Choice",
+          "choices": [
+            {
+              "value": "picked",
+              "label": "Picked faces"
+            },
+            {
+              "value": "model",
+              "label": "Part end"
+            },
+            {
+              "value": "stock",
+              "label": "Stock end"
+            }
+          ],
+          "default": "picked",
+          "tier": "essential",
+          "editable": true,
+          "family": "cut"
+        },
+        {
           "key": "bandStart",
           "native": "band_start_mm",
           "label": "Band start offset",
@@ -19771,6 +19768,32 @@
           "valueKind": "Signed",
           "choices": null,
           "default": null,
+          "tier": "essential",
+          "editable": true,
+          "family": "cut"
+        },
+        {
+          "key": "bandEndFrom",
+          "native": "band_end_from",
+          "label": "Band end",
+          "unit": "",
+          "type": "choice",
+          "valueKind": "Choice",
+          "choices": [
+            {
+              "value": "picked",
+              "label": "Picked faces"
+            },
+            {
+              "value": "model",
+              "label": "Part end"
+            },
+            {
+              "value": "stock",
+              "label": "Stock end"
+            }
+          ],
+          "default": "picked",
           "tier": "essential",
           "editable": true,
           "family": "cut"
@@ -20076,7 +20099,9 @@
       "plunge",
       "rotaryExtent",
       "stepover",
+      "bandStartFrom",
       "bandStart",
+      "bandEndFrom",
       "bandEnd",
       "heights"
     ],
@@ -20085,6 +20110,7 @@
         "ball_mill",
         "bull_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -20243,6 +20269,32 @@
           "family": "cut"
         },
         {
+          "key": "bandStartFrom",
+          "native": "band_start_from",
+          "label": "Band start",
+          "unit": "",
+          "type": "choice",
+          "valueKind": "Choice",
+          "choices": [
+            {
+              "value": "picked",
+              "label": "Picked faces"
+            },
+            {
+              "value": "model",
+              "label": "Part end"
+            },
+            {
+              "value": "stock",
+              "label": "Stock end"
+            }
+          ],
+          "default": "picked",
+          "tier": "essential",
+          "editable": true,
+          "family": "cut"
+        },
+        {
           "key": "bandStart",
           "native": "band_start_mm",
           "label": "Band start offset",
@@ -20251,6 +20303,32 @@
           "valueKind": "Signed",
           "choices": null,
           "default": null,
+          "tier": "essential",
+          "editable": true,
+          "family": "cut"
+        },
+        {
+          "key": "bandEndFrom",
+          "native": "band_end_from",
+          "label": "Band end",
+          "unit": "",
+          "type": "choice",
+          "valueKind": "Choice",
+          "choices": [
+            {
+              "value": "picked",
+              "label": "Picked faces"
+            },
+            {
+              "value": "model",
+              "label": "Part end"
+            },
+            {
+              "value": "stock",
+              "label": "Stock end"
+            }
+          ],
+          "default": "picked",
           "tier": "essential",
           "editable": true,
           "family": "cut"

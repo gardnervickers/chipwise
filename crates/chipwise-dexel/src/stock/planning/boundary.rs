@@ -1,6 +1,9 @@
 //! Contour the final stock without exceeding the planning memory budget.
 
-use std::ops::{Range, RangeInclusive};
+use std::{
+    ops::{Range, RangeInclusive},
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use rayon::prelude::*;
 
@@ -11,21 +14,40 @@ use super::{
 
 const MAX_TRIANGLES: usize = 2_000_000;
 
-pub(super) fn mesh(sim: &SweptStock, box_blank: bool) -> Result<StockMesh, String> {
+/// `uncompressible` is set once this stock, or a snapshot it was cut from,
+/// had too many changed slices to compress within the lattice budget.
+/// Removed stock never becomes uncut again, so a later snapshot's changed
+/// slices include an earlier one's, and it has too many as well.
+pub(super) fn mesh(
+    sim: &SweptStock,
+    box_blank: bool,
+    uncompressible: &AtomicBool,
+) -> Result<StockMesh, String> {
+    mesh_within(sim, box_blank, uncompressible, MAX_VOXELS)
+}
+
+fn mesh_within(
+    sim: &SweptStock,
+    box_blank: bool,
+    uncompressible: &AtomicBool,
+    budget: usize,
+) -> Result<StockMesh, String> {
     if let Some(rectangle) = retained_box(sim) {
         return Ok(contour_box(sim.grid, rectangle));
     }
 
-    sampled_contour(sim, sim.grid, None)
+    sampled_contour(sim, sim.grid, None, budget)
         .or_else(|error| {
-            if !box_blank {
+            if !box_blank || uncompressible.load(Ordering::Relaxed) {
                 return Err(error);
             }
             let retained = retained_samples(sim);
-            if (0..3).all(|axis| retained[axis].len() == sim.grid.dims[axis]) {
+            let dims = retained.each_ref().map(Vec::len);
+            if dims == sim.grid.dims || !fits_lattice_budget(dims, budget) {
+                uncompressible.store(true, Ordering::Relaxed);
                 return Err(error);
             }
-            compressed_contour(sim, &retained)
+            compressed_contour(sim, &retained, budget)
         })
         // A lattice that fits in memory can still generate too many triangles.
         // Retry either budget failure with the same conservative boundary. The
@@ -33,10 +55,10 @@ pub(super) fn mesh(sim: &SweptStock, box_blank: bool) -> Result<StockMesh, Strin
         .or_else(|_| coarse_bound(sim))
 }
 
-fn fits_lattice_budget(dims: [usize; 3]) -> bool {
+fn fits_lattice_budget(dims: [usize; 3], budget: usize) -> bool {
     dims.into_iter()
         .try_fold(1usize, usize::checked_mul)
-        .is_some_and(|count| count <= MAX_VOXELS)
+        .is_some_and(|count| count <= budget)
 }
 
 // Match the outer midpoint arithmetic used by marching tetrahedra. The
@@ -68,7 +90,7 @@ pub(super) fn boundary_within_grid(sim: &SweptStock, box_blank: bool) -> bool {
             )
         })
     };
-    let fits = fits_lattice_budget(grid.dims);
+    let fits = fits_lattice_budget(grid.dims, MAX_VOXELS);
     if fits && !direct(grid) {
         return false;
     }
@@ -93,12 +115,13 @@ fn sampled_contour(
     sim: &SweptStock,
     grid: Grid,
     retained: Option<&[Vec<usize>; 3]>,
+    budget: usize,
 ) -> Result<StockMesh, String> {
     // The general contour needs one dense byte per retained lattice point.
     // Cutting sweeps themselves only use the three ray grids.
-    if !fits_lattice_budget(grid.dims) {
+    if !fits_lattice_budget(grid.dims, budget) {
         return Err(format!(
-            "Incoming stock at the job tolerance exceeds the planning boundary budget of {MAX_VOXELS} lattice points"
+            "Incoming stock at the job tolerance exceeds the planning boundary budget of {budget} lattice points"
         ));
     }
     let classes = sampled_classes(sim, grid.dims, retained);
@@ -261,7 +284,11 @@ fn retained_samples(sim: &SweptStock) -> [Vec<usize>; 3] {
     })
 }
 
-fn compressed_contour(sim: &SweptStock, retained: &[Vec<usize>; 3]) -> Result<StockMesh, String> {
+fn compressed_contour(
+    sim: &SweptStock,
+    retained: &[Vec<usize>; 3],
+    budget: usize,
+) -> Result<StockMesh, String> {
     let dims = std::array::from_fn(|axis| retained[axis].len());
     let compact = Grid {
         min: [0.0; 3],
@@ -269,7 +296,7 @@ fn compressed_contour(sim: &SweptStock, retained: &[Vec<usize>; 3]) -> Result<St
         dims,
         pitch: [1.0; 3],
     };
-    let (mut vertices, triangles, colors) = sampled_contour(sim, compact, Some(retained))?;
+    let (mut vertices, triangles, colors) = sampled_contour(sim, compact, Some(retained), budget)?;
 
     // A stretched cell spans identical stock slices along its changed axis.
     // Projecting its tetrahedra onto either end gives the same triangulation
@@ -321,7 +348,7 @@ fn coarse_bound(sim: &SweptStock) -> Result<StockMesh, String> {
 fn coarse_grids(native: Grid) -> impl Iterator<Item = Grid> {
     let coarse_dims = move |factor: usize| native.dims.map(|n| n.div_ceil(factor));
     let mut factor = 2;
-    while !fits_lattice_budget(coarse_dims(factor)) {
+    while !fits_lattice_budget(coarse_dims(factor), MAX_VOXELS) {
         factor += 1;
     }
     (factor..factor + 8).map(move |factor| {
@@ -734,6 +761,90 @@ mod tests {
         })
     }
 
+    /// [sparse_box] with a slot cut along X at a third of its height.
+    fn slotted(stock: &PlanningStock, size: f64) -> PlanningStock {
+        let pose = |x: f64| Pose {
+            tip: [x, size / 2.0, size / 3.0],
+            axis: [0.0, 0.0, 1.0],
+        };
+        let moves = [PoseMove {
+            from: pose(-1.0),
+            to: pose(size + 1.0),
+            rapid: false,
+            tool: Some(1),
+            op: Some(1),
+            line: 3,
+            t0: 2.0,
+            t1: 3.0,
+        }];
+        sweep(
+            &moves,
+            StockShape::Box {
+                min: [0.; 3],
+                max: [size; 3],
+            },
+            &BTreeMap::from([(
+                1,
+                vec![ProfileSlab {
+                    z: [0.0, 2.0],
+                    radius: SlabRadius::Linear {
+                        low: 0.5,
+                        high: 1.25,
+                    },
+                    component: Component::Cutter,
+                }],
+            )]),
+            Settings {
+                spacing: Some(1.0),
+                ..Settings::default()
+            },
+            Some(stock),
+        )
+        .unwrap()
+        .stock
+    }
+
+    #[test]
+    fn a_stock_cut_from_one_too_changed_to_compress_is_meshed_without_trying() {
+        let size = 16.0;
+        let first = sparse_box(size);
+        let second = slotted(&first, size);
+        let count =
+            |sim: &SweptStock| -> usize { retained_samples(sim).iter().map(Vec::len).product() };
+        // Later cuts only add changed slices.
+        let (before, after) = (count(&first.stock), count(&second.stock));
+        assert!(before > 0 && after >= before, "{before} then {after}");
+        let mut previous = retained_samples(&first.stock).into_iter();
+        for (axis, later) in retained_samples(&second.stock).into_iter().enumerate() {
+            let earlier = previous.next().unwrap();
+            assert!(
+                earlier.iter().all(|slice| later.contains(slice)),
+                "axis {axis}: {earlier:?} then {later:?}"
+            );
+        }
+
+        // A budget below the native lattice and the first stock's slices.
+        let budget = before - 1;
+        let fresh = || AtomicBool::new(false);
+        let flag = fresh();
+        let first_mesh = mesh_within(&first.stock, true, &flag, budget).unwrap();
+        assert!(flag.load(Ordering::Relaxed), "too many slices to compress");
+        assert_eq!(first_mesh, coarse_bound(&first.stock).unwrap());
+        // The flag skips the attempt and gives the mesh trying would give.
+        let tried = mesh_within(&second.stock, true, &fresh(), budget).unwrap();
+        let skipped = mesh_within(&second.stock, true, &flag, budget).unwrap();
+        assert_eq!(skipped, tried);
+        // A snapshot cut from a flagged one starts flagged.
+        assert!(!first.uncompressible.load(Ordering::Relaxed));
+        first.uncompressible.store(true, Ordering::Relaxed);
+        assert!(slotted(&first, size).uncompressible.load(Ordering::Relaxed));
+        // Within budget the compressed mesh is still made.
+        let roomy = fresh();
+        let compressed = mesh_within(&second.stock, true, &roomy, after).unwrap();
+        assert!(!roomy.load(Ordering::Relaxed));
+        assert_ne!(compressed, tried);
+    }
+
     #[test]
     fn retained_slices_do_not_depend_on_the_order_rays_are_scanned() {
         for size in [9.0, 16.0, 23.0] {
@@ -767,7 +878,7 @@ mod tests {
         assert_eq!(sampled_classes(sim, sim.grid.dims, None), reference);
         let full = contour::contour(sim.grid, &reference, &NEVER_CANCELED).unwrap();
         assert_eq!(stock.mesh().unwrap(), full);
-        let compact = compressed_contour(sim, &retained).unwrap();
+        let compact = compressed_contour(sim, &retained, MAX_VOXELS).unwrap();
         assert!(compact.1.len() < full.1.len() / 2);
         let full = part(full);
         let compact = part(compact);

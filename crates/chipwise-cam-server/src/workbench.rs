@@ -168,6 +168,7 @@ workbench_assets!(
     "contracts/proposals.js",
     "contracts/ladder.js",
     "contracts/chains.js",
+    "contracts/picks.js",
     "contracts/progress.js",
     "contracts/replan.js",
     "ui/route.js",
@@ -733,7 +734,8 @@ fn automatic_rows(fields: &mut Vec<Value>) {
 /// its links are automatic, so they are left out rather than tucked away.
 fn linking_rows(fields: &mut Vec<Value>) {
     use chipwise_cam::spec::settings::{
-        ENTRY, LEADS, LINK_ORDER, LINKING, PATTERN, RAMP_ANGLE, START_POINT, STAY_DOWN,
+        ENTRY, FLOOR_ENTRY, LEADS, LINK_ORDER, LINKING, PATTERN, RAMP_ANGLE, START_POINT,
+        STAY_DOWN,
     };
     let linking = [SettingFamily::Leads.as_str(), SettingFamily::Links.as_str()];
     // Rows run one way or zig-zag; where a pattern holds zig-zag, that is
@@ -741,7 +743,14 @@ fn linking_rows(fields: &mut Vec<Value>) {
     let rows = !fields.iter().any(|field| field["key"] == PATTERN.client);
     fields.retain(|field| {
         !linking.contains(&field["family"].as_str().unwrap_or_default())
-            || [&STAY_DOWN, &ENTRY, &RAMP_ANGLE, &LINK_ORDER, &START_POINT]
+            || [
+                &STAY_DOWN,
+                &ENTRY,
+                &FLOOR_ENTRY,
+                &RAMP_ANGLE,
+                &LINK_ORDER,
+                &START_POINT,
+            ]
                 .iter()
                 .chain(LEADS)
                 .any(|setting| field["key"] == setting.client)
@@ -1103,7 +1112,7 @@ mod tests {
     #[test]
     fn linking_shows_stay_down_entry_ramp_angle_order_and_the_lead_block() {
         use chipwise_cam::spec::settings::{
-            ENTRY, LEADS, LINK_ORDER, RAMP_ANGLE, START_POINT, STAY_DOWN,
+            ENTRY, FLOOR_ENTRY, LEADS, LINK_ORDER, RAMP_ANGLE, START_POINT, STAY_DOWN,
         };
         let manifest = manifest();
         let mut seen = 0;
@@ -1119,6 +1128,7 @@ mod tests {
                     lead || [
                         STAY_DOWN.client,
                         ENTRY.client,
+                        FLOOR_ENTRY.client,
                         RAMP_ANGLE.client,
                         LINK_ORDER.client,
                         START_POINT.client

@@ -319,7 +319,7 @@ impl<'a> Judge<'a> {
         };
         let before = (walk.successor.clone(), walk.index);
         let report = (mode == AuditMode::Offer).then(|| self.run.report.clone());
-        let result = walk.audit(scope, axis, legs, &mut self.run, mode == AuditMode::Preview);
+        let result = walk.audit(scope, axis, legs, &mut self.run, mode);
         self.elapsed_ms += start.elapsed().as_secs_f64() * 1_000.0;
         match result {
             Ok(()) => {
@@ -493,8 +493,13 @@ impl Walk<'_> {
         axis: Unit3,
         legs: &[PreparedLeg],
         run: &mut AuditRun,
-        keep_collisions: bool,
+        mode: AuditMode,
     ) -> Result<(), PlanError> {
+        let keep_collisions = mode == AuditMode::Preview;
+        // The planner reads only which leg of a refused offer failed, never
+        // its witness. A collision sweep there needs only its status, which
+        // stops resolving a buried holder's depth at the first witness.
+        let status_only = mode == AuditMode::Offer;
         let curve = |leg: &PreparedLeg| FixedAxisCurve::new(leg.curve(), axis);
         // Moves at one height share a certificate against the fixed scene.
         let level_of = |leg: &PreparedLeg| {
@@ -537,6 +542,7 @@ impl Walk<'_> {
                             checker,
                             sweep,
                             "fixed scene assembly contact",
+                            status_only,
                         )
                         .and_then(|()| {
                             certify_gouge(leg, &curve, checker, sweep, "part gouge")
@@ -730,6 +736,7 @@ impl Walk<'_> {
                     &checker,
                     self.sweep,
                     "stock assembly contact",
+                    false,
                 ))?;
             }
             let travel = leg.intent == PreparedIntent::Travel;
@@ -957,10 +964,14 @@ fn certify_clearance(
     checker: &ClearanceChecker<'_>,
     sweep: SweepOptions,
     label: &str,
+    status_only: bool,
 ) -> Result<(), Witness> {
-    let result = checker
-        .swept_clearance(curve, sweep)
-        .map_err(|e| Witness::unknown(leg.from, e))?;
+    let result = if status_only {
+        checker.swept_clearance_status(curve, sweep)
+    } else {
+        checker.swept_clearance(curve, sweep)
+    }
+    .map_err(|e| Witness::unknown(leg.from, e))?;
     Witness::report(curve, label, result.status, |report| {
         (-report.min_margin, report.worst)
     })

@@ -8,7 +8,7 @@
 //! shared Selection API.
 
 use chipwise_camcore::{
-    link::{EntryStyle, LeadLog},
+    link::{EntryStyle, LeadLog, LeadSelection, LeadShape, LeadStyle},
     pattern::Pattern,
     pipeline::{CollisionResponse, MoveFeeds, OpInput, Projection},
 };
@@ -26,7 +26,7 @@ use super::ramp_feed::RAMP_FEED_READOUT;
 use super::spec::params::{self, Param};
 use super::{
     NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation,
-    leads::{Leads, outcomes},
+    leads::{LeadEnd, Leads, outcomes},
 };
 
 mod stock_links;
@@ -193,6 +193,17 @@ impl NextPlanner for Planner {
             tolerance,
         )
         .map_err(invalid)?;
+        // An open chain's passes run on past its ends by the tangential
+        // extension, and past its end by a distance of its own when asked.
+        let (extension, end_extension) = tangential_extensions(&settings).map_err(invalid)?;
+        if extension > 0. || end_extension > 0. {
+            for boundary in &mut boundaries {
+                *boundary = boundary
+                    .clone()
+                    .extended(extension, end_extension, tolerance / 100.)
+                    .map_err(|error| invalid(format!("Tangential extension: {error}")))?;
+            }
+        }
         if let Some(start) = profile_start {
             let [boundary] = boundaries.as_mut_slice() else {
                 return Err(invalid(
@@ -287,6 +298,14 @@ impl NextPlanner for Planner {
         };
         let lateral_leads = !matches!(lead_in, Lead::None);
         let mut links = pattern.link_options(lead_in, lead_out);
+        // A profile that stops short of the stock's underside, as in a vise,
+        // leaves a ledge at its last level, and a lead whose outer end is
+        // over that ledge would rest on it. The same lead with a vertical
+        // arc starts above the ledge and comes down to depth off the wall.
+        // Wear compensation changes on the lead's straight part and keeps
+        // the lead it was given.
+        let lifted = [&mut links.lead_in, &mut links.lead_out]
+            .map(|styles| compensation != Compensation::Wear && with_vertical_arc(styles));
         if input.geometry["regions"]
             .as_array()
             .is_some_and(|r| r.len() > 1 && r.iter().any(|r| r.get("guide_profile").is_some()))
@@ -473,7 +492,18 @@ impl NextPlanner for Planner {
             });
         execution.readouts[RAMP_FEED_READOUT] = json!(ramp_used);
         // Leads that were shortened or replaced go on the planning record.
-        planned.record.leads = outcomes(&lead_log.pieces());
+        // The lead with its vertical arc is the lead that was asked for.
+        planned.record.leads = outcomes(&lead_log.pieces())
+            .into_iter()
+            .filter(|lead| {
+                let end = match lead.end {
+                    LeadEnd::In => 0,
+                    LeadEnd::Out => 1,
+                };
+                !(lifted[end]
+                    && matches!(lead.used, LeadSelection::Style { index: 1, scale } if scale == 1.0))
+            })
+            .collect();
         planned.spindle_rpm = Some(spindle);
         Ok(planned)
     }
@@ -496,6 +526,52 @@ fn number(param: &Param<f64>, value: Option<&Value>, label: &str) -> Result<f64,
     param
         .decode(value)
         .ok_or_else(|| format!("{label} must be a finite number"))
+}
+
+/// After a composed lead with no vertical arc, offer the same lead with one
+/// as high as the lead is long. Returns whether it was added.
+fn with_vertical_arc(styles: &mut Vec<LeadStyle>) -> bool {
+    let Some(&LeadStyle::Shape(shape)) = styles.first() else {
+        return false;
+    };
+    if shape.vertical_radius > 0.0 {
+        return false;
+    }
+    styles.insert(
+        1,
+        LeadStyle::Shape(LeadShape {
+            vertical_radius: shape.radius.max(shape.line_length),
+            ..shape
+        }),
+    );
+    true
+}
+
+/// How far an open chain is extended before its start and past its end.
+fn tangential_extensions(settings: &Value) -> Result<(f64, f64), String> {
+    let start = optional_number(
+        &params::TANGENT_EXTENSION,
+        params::TANGENT_EXTENSION.get(settings),
+        "tangential extension",
+        0.,
+    )?;
+    let end_differs = match params::TANGENT_END_DIFFERENT.get(settings) {
+        None => false,
+        Some(value) => params::TANGENT_END_DIFFERENT
+            .decode(Some(value))
+            .ok_or("separate end extension must be on or off")?,
+    };
+    let end = if end_differs {
+        optional_number(
+            &params::TANGENT_END_EXTENSION,
+            params::TANGENT_END_EXTENSION.get(settings),
+            "end extension",
+            0.,
+        )?
+    } else {
+        start
+    };
+    Ok((start, end))
 }
 
 fn optional_number(
