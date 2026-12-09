@@ -169,7 +169,7 @@ fn steep_and_shallow_moves_cutting_to_levels_as_the_crossover_drops() {
 
 #[test]
 fn a_waterline_finishes_a_selected_upright_wall_on_its_own() {
-    let part = analyse_step(include_bytes!("../../../cam/samples/mold.step")).unwrap();
+    let part = analyse_step(include_bytes!("../../../cam/fixtures/coupons/profile.step")).unwrap();
     let mut job = Planner::default()
         .plan_preview_with_registry(
             &part,
@@ -183,13 +183,14 @@ fn a_waterline_finishes_a_selected_upright_wall_on_its_own() {
     for operation in &mut job.operations {
         operation.enabled = false;
     }
-    // Face 10 is the Mold's 10 mm upright step wall.
+    // Face 7 is the profile coupon's 2 mm step wall, facing +Y at Y10 from
+    // Z6 to the top at Z8.
     let id = job
         .add_operation(
             "waterline",
             "top",
             OperationTargets {
-                faces: vec![10],
+                faces: vec![7],
                 ..Default::default()
             },
             None,
@@ -206,22 +207,21 @@ fn a_waterline_finishes_a_selected_upright_wall_on_its_own() {
         .unwrap();
     assert_eq!(outcome["status"], "planned", "{outcome}");
     assert!(level_share(&planned, &id) > 0.5);
-    // The wall stands at X0, Y-40 to Y40, Z25 to Z35, facing -X. The cutter
-    // works its whole height from beside it, rounding its end edges, and
-    // never crosses over the step or below its foot.
+    // The cutter works the wall's whole height from beside it, on the
+    // shoulder, and never crosses over the step or below its foot.
     let cuts = cut_points(&planned, &id);
     let (low, high) = cuts
         .iter()
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), p| {
             (low.min(p.z), high.max(p.z))
         });
-    assert!(low < 25.5 && high > 34.5, "cut from Z{low} to Z{high}");
+    assert!(low < 6.5 && high > 7.5, "cut from Z{low} to Z{high}");
     for point in &cuts {
         assert!(
-            point.x < 0.05
-                && point.x > -3.5
-                && point.y.abs() < 43.5
-                && (24.95..35.05).contains(&point.z),
+            point.y > 9.95
+                && point.y < 13.5
+                && point.x.abs() < 21.5
+                && (5.95..8.05).contains(&point.z),
             "{point:?} is not beside the wall"
         );
     }
