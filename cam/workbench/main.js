@@ -522,9 +522,10 @@ function apply(job) {
   if (S.gen && placeBuilt()) rebuildTimeline();
   $('#file').textContent = job.file?.name ?? 'Chipwise';
   document.title = `${job.file?.name ?? 'Chipwise'} · Chipwise`;
-  $('#undo').disabled = !job.history?.undo;
+  const back = !job.history?.undo && S.swapBack?.from === job.jobId ? S.swapBack : null;
+  $('#undo').disabled = !job.history?.undo && !back;
   $('#redo').disabled = !job.history?.redo;
-  $('#undo').title = job.history?.undo ? `Undo ${job.history.undo}` : 'Undo';
+  $('#undo').title = job.history?.undo ? `Undo ${job.history.undo}` : back ? `Undo: back to the job on ${back.name}` : 'Undo';
   $('#redo').title = job.history?.redo ? `Redo ${job.history.redo}` : 'Redo';
   if (!S.sims.size) rebuildTimeline();
   renderTree();
@@ -1532,7 +1533,28 @@ function nearPart(setupId, hit) {
   return S.partNear;
 }
 
+// While the Bodies panel is open, the body under the pointer or just
+// picked is outlined, and so are the stock and fixture bodies in their
+// colours, in the frame of what is in view.
+function bodyBoxes() {
+  if (S.panel?.kind !== 'bodies' || !S.bodies?.bodies) return [];
+  const setup = S.job?.setups.find((x) => x.id === viewport.active);
+  const inView = (b) => {
+    if (!setup) return b;
+    const [p, q] = [toWork(setup.frame, b.min), toWork(setup.frame, b.max)];
+    return {min:p.map((v, i) => Math.min(v, q[i])), max:p.map((v, i) => Math.max(v, q[i]))};
+  };
+  const sel = S.bodies.selection ?? {};
+  const of = (id) => S.bodies.bodies.find((b) => b.id === id)?.bounds;
+  const out = [];
+  for (const [role, ref] of [['stock', 'stock'], ['fixture', 'fixture']]) if (sel[role] != null && of(sel[role])) out.push({box:inView(of(sel[role])), ref});
+  if (S.bodyHot != null && of(S.bodyHot)) out.push({box:inView(of(S.bodyHot)), ref:'body'});
+  return out;
+}
+
 function syncSnaps() {
+  const boxes = bodyBoxes();
+  if (boxes.length || S.panel?.kind === 'bodies') { viewport.setSnaps([], null, boxes); return; }
   const op = heightPicking();
   if (op) { viewport.setSnaps(heightSnaps(op), S.snapHot); return; }
   if (!zeroPicking()) { viewport.setSnaps(stockHandles(), S.stockHot ?? null, stockBox()); return; }
@@ -1709,10 +1731,14 @@ async function useModel() {
   S.reimport = {...r, applying:true};
   renderInspector();
   try {
+    const before = {id:S.jobId, name:S.job?.file?.name ?? 'the previous version'};
     const {jobId} = await api.reimport(S.jobId, r.file, true);
     // The toolpaths keep their ids on the new model, so a marked issue is
     // looked for again in its plan.
     const mark = S.mark;
+    // The new version is a new job; undo in it goes back to the old one
+    // until it has edits of its own.
+    S.swapBack = {from:jobId, to:before.id, name:before.name};
     await attach(jobId);
     S.mark = mark;
     syncMark();
@@ -1721,6 +1747,14 @@ async function useModel() {
     S.reimport = {error:error.message};
     renderInspector();
   }
+}
+
+// The features a re-import can name: not edges, and not a bare face,
+// which a count of faces says as well; each with its hover name.
+function movedFeatures() {
+  return [...S.features.values()].flat()
+    .filter((f) => S.manifest.feature(f.kind)?.address !== 'edges' && !/ face$/i.test(f.name ?? ''))
+    .map((f) => ({...f, name:pickName(f)}));
 }
 
 // What a detached setup or toolpath is called in the job list.
@@ -1796,12 +1830,13 @@ function renderPanel() {
     return;
   }
   if (panel.kind === 'model') {
-    inspector.showPanel(S.job?.file?.name ?? 'Model', modelHtml({file:S.job?.file?.name ?? 'the model', reimport:S.reimport,
+    inspector.showPanel(S.job?.file?.name ?? 'Model', modelHtml({features:movedFeatures(), file:S.job?.file?.name ?? 'the model', reimport:S.reimport,
       setups:S.job?.setups.length ?? 0, ops:S.doc?.ops.size ?? 0, names:entityName}));
     return;
   }
   if (panel.kind === 'bodies') {
-    inspector.showPanel('Bodies', `<p class="sp-hint">Pick a slot, then the body that fills it.</p>${bodiesHtml(S.bodies, panel.role)}`);
+    inspector.showPanel('Bodies', bodiesHtml(S.bodies, panel.role));
+    syncSnaps();
     return;
   }
   const setup = S.job.setups.find((s) => s.id === panel.id);
@@ -1908,6 +1943,7 @@ function addSetup() {
     if (result?.job) apply(result.job);
     if (added) {
       openPanel({kind:'setup', id:added, tab:'wcs'});
+      if (S.bodies?.selection?.fixture != null) enqueue('Workholding from the file', (id) => api.editSetup(id, added, {fixture:'none'}));
       // A turned part on a machine with a rotary starts on the 4th axis: its
       // own round faces (not its bores) give the axis, and its section
       // across that axis is about as wide as it is deep.
@@ -2092,7 +2128,14 @@ function panelAction(act, v, b) {
     const selection = {...(S.bodies?.selection ?? {})};
     for (const r of ['part', 'stock', 'fixture']) if (act === 'body' && selection[r] === +v) selection[r] = null;
     selection[role] = act === 'body' ? +v : null;
+    S.bodyHot = act === 'body' ? +v : null;
     enqueue(act === 'body' ? `Body ${+v + 1} is the ${role}` : `No ${role} body`, (id) => api.pickBodies(id, selection)).then(loadBodies);
+    // A fixture body holds the part instead of the vise.
+    if (role === 'fixture') {
+      const fixture = selection.fixture != null ? 'none' : null;
+      for (const x of S.job?.setups ?? []) enqueue('Workholding from the file', (id) => api.editSetup(id, x.id, {fixture}));
+    }
+    syncSnaps();
     return;
   }
   const setup = setupNow(setupOf());
@@ -2207,6 +2250,12 @@ $('#right').addEventListener('click', (e) => {
   const b = e.target.closest('[data-sp]');
   if (!b || !S.panel || b.disabled) return;
   panelAction(b.dataset.sp, b.dataset.v, b);
+});
+$('#right').addEventListener('pointerover', (e) => {
+  if (S.panel?.kind !== 'bodies') return;
+  const row = e.target.closest('[data-sp="body"]');
+  const hot = row ? +row.dataset.v : null;
+  if (hot !== S.bodyHot && (row || !e.target.closest('[data-sp]'))) { S.bodyHot = hot; syncSnaps(); }
 });
 $('#right').addEventListener('change', (e) => {
   if (e.target.matches?.('[data-sp-file]')) { compareModel(e.target.files?.[0]); return; }
@@ -3110,7 +3159,16 @@ function setupAction(setup, name, data) {
   }
 }
 
-$('#undo').addEventListener('click', () => enqueue('Undo', (id) => api.history(id, 'undo')));
+$('#undo').addEventListener('click', async () => {
+  // Undoing a new version of the model opens the job as it was.
+  const back = S.swapBack;
+  if (!S.job?.history?.undo && back?.from === S.jobId) {
+    S.swapBack = null;
+    try { await attach(back.to); toast(`Back on ${back.name}`); } catch (error) { toast(error.message, true); }
+    return;
+  }
+  enqueue('Undo', (id) => api.history(id, 'undo'));
+});
 $('#redo').addEventListener('click', () => enqueue('Redo', (id) => api.history(id, 'redo')));
 $('#rfold').addEventListener('click', () => {
   const folded = $('#right').classList.toggle('fold');
