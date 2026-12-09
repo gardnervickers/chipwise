@@ -85,7 +85,6 @@ pub fn picked_levels<'a>(
     planar: &'a PlanarLevels<'a>,
     geometry: &Value,
     params: &RoughingParams,
-    side_floor: Option<f64>,
 ) -> Result<Option<PickedLevels<'a>>, String> {
     let Some(bores) = geometry.get("roughing_bores") else {
         return Ok(None);
@@ -108,9 +107,7 @@ pub fn picked_levels<'a>(
         .map(|pocket| {
             let mut pocket: PickedRegion = serde_json::from_value(pocket.clone())
                 .map_err(|error| format!("Invalid picked pocket: {error}"))?;
-            let floor = pocket.floor.max(params.floor);
-            pocket.floor =
-                side_floor.map_or(floor, |limit| floor.max(limit)) + params.bottom_allowance;
+            pocket.floor = pocket.floor.max(params.floor) + params.bottom_allowance;
             Ok::<_, String>(pocket)
         })
         .transpose()?;

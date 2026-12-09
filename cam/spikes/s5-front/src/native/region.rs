@@ -35,6 +35,142 @@ pub(super) struct KeepOuts<'a> {
     pub material: &'a Region2,
 }
 
+/// Below the top of the vise jaws the tool keeps to what the part itself
+/// encloses: pockets and bores, where the jaws cannot be. Stock beside the
+/// part there is left standing, and tool centres stay a radius off it.
+pub(super) struct BelowJaws<'a> {
+    pub inner: &'a dyn LevelFamily,
+    /// Lowest tip depth beside the part, in the chart.
+    pub limit: f64,
+}
+
+/// How far the part's outline is moved off the section boundaries it
+/// shares before a Boolean against it.
+const OUTLINE_HAIR_MM: f64 = 0.01;
+
+impl BelowJaws<'_> {
+    fn enclosed(
+        &self,
+        ctx: &PatternCtx<'_>,
+        level: RoughingLevel,
+        section: AdaptiveSection,
+    ) -> Result<AdaptiveSection, PlanError> {
+        if level.depth >= self.limit - 1e-9 {
+            return Ok(section);
+        }
+        let options = OffsetOptions {
+            tolerance_mm: (ctx.tolerance.total() / 20.0).min(0.005),
+        };
+        let geometry = |err: Plane2dError| {
+            PlanError::new(
+                ctx.op,
+                Stage::Pattern,
+                None,
+                PlanErrorKind::InvalidInput,
+                format!("Keeping the roughing section inside the part below the vise jaws: {err}"),
+            )
+        };
+        let combine = |left: &Region2, right: &Region2, op| {
+            left.boolean(right, op, options)
+                .map(|result| result.region)
+                .map_err(geometry)
+        };
+        // The part's outline at this level, with its pockets filled in.
+        let mut outline = Region2::default();
+        for component in section.protected.components() {
+            let filled =
+                Region2::from_contours(vec![component.outer.clone()], options.tolerance_mm)
+                    .map_err(geometry)?;
+            outline = combine(&outline, &filled, BooleanOp::Union)?;
+        }
+        // The outline runs along the section's own boundaries. Booleans
+        // against it use a copy a hair inside or outside them.
+        let hair = |by: f64| {
+            outline
+                .offset(by, options)
+                .map(|moved| moved.region)
+                .map_err(geometry)
+        };
+        let outside = combine(
+            &section.stock,
+            &hair(OUTLINE_HAIR_MM)?,
+            BooleanOp::Difference,
+        )?;
+        let keep_out = outside
+            .offset(
+                ctx.cutter.profile().max_radius() + options.tolerance_mm,
+                options,
+            )
+            .map_err(geometry)?
+            .region;
+        Ok(AdaptiveSection {
+            removable: combine(
+                &section.removable,
+                &hair(-OUTLINE_HAIR_MM)?,
+                BooleanOp::Intersection,
+            )?,
+            centre_domain: combine(&section.centre_domain, &keep_out, BooleanOp::Difference)?,
+            protected: combine(&section.protected, &outside, BooleanOp::Union)?,
+            wall_offset: combine(&section.wall_offset, &keep_out, BooleanOp::Union)?,
+            ..section
+        })
+    }
+}
+
+impl LevelFamily for BelowJaws<'_> {
+    fn levels(
+        &self,
+        ctx: &PatternCtx<'_>,
+        params: &RoughingParams,
+    ) -> Result<Vec<RoughingLevel>, PlanError> {
+        self.inner.levels(ctx, params)
+    }
+
+    fn section(
+        &self,
+        ctx: &PatternCtx<'_>,
+        level: RoughingLevel,
+        params: &RoughingParams,
+    ) -> Result<AdaptiveSection, PlanError> {
+        let section = self.inner.section(ctx, level, params)?;
+        self.enclosed(ctx, level, section)
+    }
+
+    fn floor_sections(
+        &self,
+        ctx: &PatternCtx<'_>,
+        params: &RoughingParams,
+        schedule: &[RoughingLevel],
+    ) -> Result<Vec<(RoughingLevel, AdaptiveSection)>, PlanError> {
+        self.inner
+            .floor_sections(ctx, params, schedule)?
+            .into_iter()
+            .map(|(level, section)| Ok((level, self.enclosed(ctx, level, section)?)))
+            .collect()
+    }
+
+    fn refines_sloping_pockets(&self) -> bool {
+        self.inner.refines_sloping_pockets()
+    }
+
+    fn uses_chart_lift(&self) -> bool {
+        self.inner.uses_chart_lift()
+    }
+
+    fn deep_cavity_depth(
+        &self,
+        ctx: &PatternCtx<'_>,
+        at: Point2,
+        depth: f64,
+    ) -> Result<Option<f64>, PlanError> {
+        self.inner.deep_cavity_depth(ctx, at, depth)
+    }
+
+    fn lift(&self, ctx: &PatternCtx<'_>, at: Point2, depth: f64) -> Result<ChartPoint, PlanError> {
+        self.inner.lift(ctx, at, depth)
+    }
+}
+
 impl LevelFamily for KeepOuts<'_> {
     fn levels(
         &self,

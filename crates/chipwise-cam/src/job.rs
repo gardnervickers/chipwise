@@ -1638,7 +1638,13 @@ impl CutContext<'_> {
             values["readouts"]["calculationNote"] =
                 json!("The selected engagement or feed exceeds the modeled cutting limits.");
         }
-        if vise_limited {
+        // Roughing goes on below the jaws only inside the part.
+        let sides_limited = kind == Roughing
+            && target.get("roughing_bores").is_none()
+            && fixtures::lowest_side_depth(self.setup)
+                .zip(cut["floor_z_mm"].as_f64())
+                .is_some_and(|(limit, floor)| floor < limit);
+        if vise_limited || sides_limited {
             values["readouts"]["fixtureNote"] =
                 json!("depth limited by vise; finish the rest from a second setup");
         }

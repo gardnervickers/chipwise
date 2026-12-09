@@ -34,6 +34,8 @@ tilted-plate.step - drilled-plate.step's plate with a second 5 mm through hole
                   9 mm along its width, turned 30 degrees about X through
                   the middle of its underside: a part modelled off the model
                   axes, whose box and blank are tilted to it.
+deep-pocket.step - 50 x 40 x 12 plate with a closed 34 x 24 x 10 pocket, 4 mm
+                  corners: its floor lies below the top of the vise jaws.
 
 Add a coupon at the end of COUPONS when a test needs a feature these and the
 cube in ../step-units lack, and commit the STEP file it writes. The STEP
@@ -181,6 +183,10 @@ def tilted_plate():
     return BRepBuilderAPI_Transform(plate, turn, True).Shape()
 
 
+def deep_pocket():
+    return cut(box(0, 0, 0, 50, 40, 12), rounded(0, 0, 2, 34, 24, 4, 11))
+
+
 def bodies():
     compound = TopoDS_Compound()
     builder = BRep_Builder()
@@ -194,7 +200,8 @@ COUPONS = {"pocket": pocket, "holes": holes, "dome": dome, "flip": flip, "profil
            "tall-block": tall_block, "drilled-plate": drilled_plate, "bores": bores,
            "blind-hole": blind_hole, "underside-pocket": underside_pocket,
            "slots": slots, "bodies": bodies, "blind-hole-moved": blind_hole_moved,
-           "angled-hole": angled_hole, "tilted-plate": tilted_plate}
+           "angled-hole": angled_hole, "tilted-plate": tilted_plate,
+           "deep-pocket": deep_pocket}
 
 
 def write(shape, path, name):
