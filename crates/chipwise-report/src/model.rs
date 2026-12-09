@@ -2116,11 +2116,25 @@ fn setup_page(
             opt(stock_size, |v| format!("{} mm", dimensions(v, compact))),
             "",
         ),
-        Fact::new("Vise", vise_detail, ""),
-        Fact::new("Clamps", fixture_list(&fixtures.items, false), ""),
-        Fact::new("Keep-outs", fixture_list(&fixtures.items, true), ""),
-        Fact::new("Deepest cut", deepest, ""),
     ];
+    // Only the holding this setup uses: a vise, clamps, keep-outs.
+    if has_vise {
+        hold.push(Fact::new("Vise", vise_detail, ""));
+    }
+    for (label, keepouts) in [("Clamps", false), ("Keep-outs", true)] {
+        if fixtures
+            .items
+            .iter()
+            .any(|item| (item.kind == "keepout") == keepouts)
+        {
+            hold.push(Fact::new(
+                label,
+                fixture_list(&fixtures.items, keepouts),
+                "",
+            ));
+        }
+    }
+    hold.push(Fact::new("Deepest cut", deepest, ""));
     let approach_z_mm = posted_file
         .and_then(|file| file.approach_z_mm)
         .or_else(|| setup_nc.and_then(|program| program.approach_z_mm));

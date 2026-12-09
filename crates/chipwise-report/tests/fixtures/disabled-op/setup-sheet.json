@@ -107,16 +107,6 @@
           "detail": ""
         },
         {
-          "label": "Clamps",
-          "value": "None",
-          "detail": ""
-        },
-        {
-          "label": "Keep-outs",
-          "value": "None",
-          "detail": ""
-        },
-        {
           "label": "Deepest cut",
           "value": "Z 1.0 mm (op 6, drill)",
           "detail": ""

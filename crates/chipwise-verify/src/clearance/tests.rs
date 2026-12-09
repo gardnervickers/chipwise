@@ -411,6 +411,118 @@ fn a_cut_deeper_than_tolerance_is_a_gouge_with_its_depth_and_a_shallower_one_is_
     }
 }
 
+/// A chord already answered is not swept again, and what the memo gives
+/// back is what the sweep gives. A different part, tool, tolerance or
+/// blend bound is a different question.
+#[test]
+fn the_memo_answers_only_what_was_asked_before_and_as_the_sweep_would() {
+    let machine = Xyz::new(IDENTITY).unwrap();
+    let block = block();
+    let ball = ball();
+    let tolerance = 0.05;
+    // Clear, inside the tolerance and gouging, each on its own line.
+    let moves = [dip(0.0, 21, 0), dip(0.03, 22, 0), dip(0.08, 23, 1)];
+    let chords = chords(&machine, &moves, 0, 1.0, &same).unwrap();
+    let fresh = sweep_part(&part_scene(&block), &ball, &chords, tolerance).unwrap();
+    assert_eq!(fresh.len(), 1, "{fresh:#?}");
+
+    let memo = GougeMemo::default();
+    let scene = PartScene::new(&block).unwrap();
+    let asked = chords.len();
+    assert_eq!(
+        scene.sweep(&ball, &chords, tolerance, Some(&memo)).unwrap(),
+        fresh
+    );
+    assert_eq!(memo.counts(), (0, asked));
+    assert_eq!(
+        scene.sweep(&ball, &chords, tolerance, Some(&memo)).unwrap(),
+        fresh
+    );
+    assert_eq!(memo.counts(), (asked, asked), "nothing was swept twice");
+    // The same part made again is the same part.
+    let again = block.clone();
+    let same_part = PartScene::new(&again).unwrap();
+    assert_eq!(
+        same_part
+            .sweep(&ball, &chords, tolerance, Some(&memo))
+            .unwrap(),
+        fresh
+    );
+    assert_eq!(memo.counts(), (2 * asked, asked));
+
+    // One move changed: only its chords are swept, and the answer is the
+    // fresh one for the new moves.
+    let edited = [moves[0], dip(0.2, 22, 0), moves[2]];
+    let edited_chords = super::chords(&machine, &edited, 0, 1.0, &same).unwrap();
+    let before = memo.counts();
+    let found = scene
+        .sweep(&ball, &edited_chords, tolerance, Some(&memo))
+        .unwrap();
+    assert_eq!(
+        found,
+        sweep_part(&part_scene(&block), &ball, &edited_chords, tolerance).unwrap()
+    );
+    assert_eq!(found.len(), 2);
+    let after = memo.counts();
+    assert!(
+        after.1 > before.1 && after.1 - before.1 < asked,
+        "{before:?} {after:?}"
+    );
+
+    // Each of these is another question: all of it is swept.
+    let swept = |sweep: &dyn Fn() -> Vec<Gouge>| {
+        let before = memo.counts();
+        let found = sweep();
+        let after = memo.counts();
+        assert_eq!(after.0, before.0, "nothing was taken from the memo");
+        (found, after.1 - before.1)
+    };
+    // A looser tolerance, under which the 0.08 mm cut is no gouge.
+    let (found, count) = swept(&|| scene.sweep(&ball, &chords, 0.12, Some(&memo)).unwrap());
+    assert_eq!((found.len(), count), (0, asked));
+    // A taller part, which every pass cuts into.
+    let taller = box_mesh(Point3::ZERO, Point3::new(10.0, 10.0, 5.5));
+    let (found, count) = swept(&|| {
+        PartScene::new(&taller)
+            .unwrap()
+            .sweep(&ball, &chords, tolerance, Some(&memo))
+            .unwrap()
+    });
+    assert_eq!((found.len(), count), (asked, asked));
+    // A flat end mill of the same diameter.
+    let flat: Assembly = serde_json::from_value(serde_json::json!({
+        "cutter": Cutter::new(CutterShape::Flat { diameter: 2.0 }, 10.0).unwrap(),
+        "geometry": {
+            "stickout": 20.0, "shank_diameter": 2.0, "neck": null,
+            "gauge_length": null, "spindle_nose": null
+        },
+        "holder": null
+    }))
+    .unwrap();
+    let (found, count) = swept(&|| scene.sweep(&flat, &chords, tolerance, Some(&memo)).unwrap());
+    assert_eq!(
+        found,
+        sweep_part(&part_scene(&block), &flat, &chords, tolerance).unwrap()
+    );
+    assert_eq!(count, asked);
+    // The same moves blended by the controller, which allows them more.
+    let blended: Vec<_> = moves
+        .iter()
+        .map(|movement| {
+            let mut movement = *movement;
+            movement.blend_mm = 0.05;
+            movement
+        })
+        .collect();
+    let blended_chords = super::chords(&machine, &blended, 0, 1.0, &same).unwrap();
+    let (found, count) = swept(&|| {
+        scene
+            .sweep(&ball, &blended_chords, tolerance, Some(&memo))
+            .unwrap()
+    });
+    assert_eq!((found.len(), count), (0, blended_chords.len()));
+}
+
 #[test]
 fn a_blended_chord_is_allowed_its_bound_before_it_gouges() {
     let machine = Xyz::new(IDENTITY).unwrap();

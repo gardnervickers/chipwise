@@ -1,19 +1,20 @@
 //! Explicit cutting policy. Operation context suggests a profile; it never
 //! reconstructs stock or changes a user's selected profile.
 use crate::calculator::{
+    CalculationOptions, CalculationOutcome, DefaultOptions, RangeAdjustment,
     machine_limited_surface_speed, resolve_adjusted_surface_speed, resolve_defaults,
-    resolve_surface_speed, CalculationOptions, CalculationOutcome, DefaultOptions, RangeAdjustment,
+    resolve_surface_speed,
 };
-use crate::coolant::{coolant_for_cut, is_plastics, CoolantMode};
-use crate::cutting_speed::{resolve_adjusted_automatic_surface_speed, AutomaticSpeedOptions};
+use crate::coolant::{CoolantMode, coolant_for_cut, is_plastics};
+use crate::cutting_speed::{AutomaticSpeedOptions, resolve_adjusted_automatic_surface_speed};
 use crate::engine::{engaged_geometry, recommend_profile_cut, stress_limit};
 use crate::explain::explain_outcome;
-use crate::facing_limits::{resolve_facing_limits, FacingLimitInput};
+use crate::facing_limits::{FacingLimitInput, resolve_facing_limits};
 use crate::holemaking::deep_hole_derating;
 use crate::intent::{CutIntent, IntentOutcome};
 use crate::models::*;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::sync::OnceLock;
 
 pub const PROFILE_POLICY_VERSION: &str = "cut-profile-policy-v1";
@@ -647,6 +648,23 @@ fn solve_profiled(
         }
         if derating.surface_speed_scale < 1.0 || derating.feed_scale < 1.0 {
             warnings.push(format!("Hole depth {:.1}xD: process defaults use speed x{:.2}, feed x{:.2}; the load slider does not lower these resolved floors.", derating.depth_to_diameter,derating.surface_speed_scale,derating.feed_scale));
+        }
+        // As in the calculator: derates stop at the drill table's low bound.
+        if let Some(floor) = crate::cutting_speed::drill_table_minimum(&profiles).filter(|&floor| {
+            options.surface_speed.is_none()
+                && tool.family == "drill"
+                && surface.minimum < floor
+                && automatic_speed
+                    .as_ref()
+                    .is_none_or(|speed| !speed.machine_limited)
+        }) {
+            surface = Range {
+                minimum: floor,
+                maximum: surface.maximum.max(floor),
+            };
+            warnings.push(format!(
+                "Drilling speed is held at the table's low bound of {floor:.2} m/min: slower, the drill rubs and work-hardens stainless steel."
+            ));
         }
     }
     let profile_deflection_policy = strategy.resolved_deflection_policy().to_string();

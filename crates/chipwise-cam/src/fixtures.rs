@@ -242,12 +242,18 @@ pub struct Chuck {
     /// Outside diameter of the chuck body and its jaws, in mm.
     #[serde(default = "chuck_diameter")]
     pub diameter: f64,
-    /// Length of the chuck behind the stock's end, in mm.
+    /// Length of the chuck body behind the stock's end, in mm.
     #[serde(default = "chuck_length")]
     pub length: f64,
-    /// How much of the stock's end the jaws hold, in mm.
+    /// How much of the stock's end the jaws hold, in mm. The jaws close
+    /// round the bar over this length and keep the tool off it.
     #[serde(default = "chuck_grip")]
     pub grip: f64,
+    /// Bar between the jaws and the part, in mm, so a tool can reach the
+    /// part's end beside them. The stock's held end sticks out at least the
+    /// grip and this past the part.
+    #[serde(default = "chuck_stick_out")]
+    pub stick_out: f64,
     /// A tailstock supports the other end.
     #[serde(default)]
     pub tailstock: bool,
@@ -267,6 +273,10 @@ fn chuck_length() -> f64 {
 }
 
 fn chuck_grip() -> f64 {
+    10.
+}
+
+fn chuck_stick_out() -> f64 {
     10.
 }
 
@@ -293,14 +303,17 @@ impl Chuck {
         if !(self.grip.is_finite() && (0. ..=1e4).contains(&self.grip)) {
             return Err("The chuck grip must be nonnegative millimetres".into());
         }
+        if !(self.stick_out.is_finite() && (0. ..=1e4).contains(&self.stick_out)) {
+            return Err("The chuck stick-out must be nonnegative millimetres".into());
+        }
         Ok(())
     }
 }
 
-/// The chuck and tailstock as boxes in the setup's work frame: cylinders
-/// coaxial with the setup's rotary line, the chuck from `length` behind the
-/// stock's chuck end to `grip` into the stock, the tailstock beyond its
-/// other end.
+/// The chuck and tailstock as boxes in the setup's work frame, coaxial
+/// with the setup's rotary line: the chuck's body behind the stock's chuck
+/// end, its jaws beside the bar over the grip, and the tailstock beyond the
+/// other end. None of them overlaps the stock.
 fn chuck_boxes(
     setup: &Value,
     chuck: &Chuck,
@@ -358,35 +371,96 @@ fn chuck_boxes(
         }
     };
     let all = AppliesTo::default();
-    // Each box keeps its cylinder, in the work frame, so a view can draw it
-    // round; the collision checks use the box.
-    let item = |id: &str, label: &str, from: f64, to: f64, radius: f64| {
-        let mut item = resolved_box(
-            id,
-            label,
-            FixtureKind::Box,
-            cylinder(from, to, radius),
-            &all,
-        );
-        let end = |t: f64| transform(std::array::from_fn(|i| point[i] + t * direction[i]));
-        item["cylinder"] = json!({"start": end(from), "end": end(to), "radius": radius});
-        item
+    // A slab across the line from `from` to `to`, `a` and `b` its ranges
+    // along u and v.
+    let slab = |from: f64, to: f64, a: [f64; 2], b: [f64; 2]| {
+        let corners: Vec<[f64; 3]> = (0..8)
+            .map(|c| {
+                let t = if c & 1 == 0 { from } else { to };
+                let x = a[c >> 1 & 1];
+                let y = b[c >> 2 & 1];
+                transform(std::array::from_fn(|i| {
+                    point[i] + t * direction[i] + x * u[i] + y * v[i]
+                }))
+            })
+            .collect();
+        Bounds {
+            min: std::array::from_fn(|i| {
+                corners.iter().map(|p| p[i]).fold(f64::INFINITY, f64::min)
+            }),
+            max: std::array::from_fn(|i| {
+                corners
+                    .iter()
+                    .map(|p| p[i])
+                    .fold(f64::NEG_INFINITY, f64::max)
+            }),
+        }
     };
-    let mut boxes = vec![item(
+    // A view draws the chuck and tailstock round, from these cylinders;
+    // the collision checks use the boxes.
+    let end = |t: f64| transform(std::array::from_fn(|i| point[i] + t * direction[i]));
+    let round = |from: f64, to: f64, radius: f64| {
+        json!({"start": end(from), "end": end(to), "radius": radius})
+    };
+    let outer = chuck.diameter / 2.;
+    let mut chuck_body = resolved_box(
         "chuck",
         "Chuck",
-        along[0] - chuck.length,
-        along[0] + chuck.grip,
-        chuck.diameter / 2.,
-    )];
+        FixtureKind::Box,
+        cylinder(along[0] - chuck.length, along[0], outer),
+        &all,
+    );
+    chuck_body["cylinder"] = round(along[0] - chuck.length, along[0] + chuck.grip, outer);
+    let mut boxes = vec![chuck_body];
+    // The jaws close on the bar over the grip: four boxes beside the bar's
+    // square, so they never overlap the stock they hold.
+    let bar = setup["rotary_line"]["stock_radius"].as_f64().unwrap_or(0.);
+    if chuck.grip > 0. && bar > 0. && bar < outer {
+        for (index, (a, b)) in [
+            ([bar, outer], [-outer, outer]),
+            ([-outer, -bar], [-outer, outer]),
+            ([-bar, bar], [bar, outer]),
+            ([-bar, bar], [-outer, -bar]),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut jaw = resolved_box(
+                &format!("chuck-jaw-{index}"),
+                "Chuck jaw",
+                FixtureKind::Box,
+                slab(along[0], along[0] + chuck.grip, a, b),
+                &all,
+            );
+            // Drawn as part of the chuck's cylinder.
+            jaw["partOf"] = json!("chuck");
+            boxes.push(jaw);
+        }
+    }
     if chuck.tailstock {
-        boxes.push(item(
+        let mut tail = resolved_box(
             "tailstock",
             "Tailstock",
+            FixtureKind::Box,
+            cylinder(
+                along[1],
+                along[1] + chuck.tailstock_length,
+                chuck.tailstock_diameter / 2.,
+            ),
+            &all,
+        );
+        tail["cylinder"] = round(
             along[1],
             along[1] + chuck.tailstock_length,
             chuck.tailstock_diameter / 2.,
-        ));
+        );
+        boxes.push(tail);
+    }
+    // Workholding, not an authored keep-out: transfers clear it through the
+    // collision checks rather than by rising over it (a wrapped cut's
+    // clearance is a cylinder round the axis, not a plane above the chuck).
+    for item in &mut boxes {
+        item["source"] = json!("chuck");
     }
     Ok(boxes)
 }

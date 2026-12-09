@@ -25,6 +25,10 @@ use super::{
     Tabs, positive,
 };
 
+/// Stock beyond the wall, in cutter diameters, past which an outside profile
+/// cuts one slot round the part instead of clearing the blank to its edge.
+const CUT_OUT_WIDTHS: f64 = 2.0;
+
 /// Cutting limits and feeds for an exterior profile that may encounter uncut stock.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StockCutting {
@@ -257,14 +261,14 @@ impl Contour {
         let pitch = (radius / 2.0).clamp(0.2, 1.0);
         let grid = Grid2::from_pitch(incoming.region.bounds(), pitch)
             .map_err(|error| failed(error.to_string()))?;
-        let heights = stock
-            .heightfield(&plane, grid)
-            .map_err(|error| failed(error.to_string()))?;
-        let highest = heights
-            .heights_mm
-            .iter()
-            .flatten()
-            .fold(f64::NEG_INFINITY, |highest, &height| highest.max(height));
+        // Only the top is asked for. A cut that leaves the top where it was
+        // leaves this answer, and a plan made from it, as they were.
+        let Some(highest) = stock
+            .top_height(&plane, grid)
+            .map_err(|error| failed(error.to_string()))?
+        else {
+            return Ok(None);
+        };
         let top = self.floor + highest;
         // A top within a micron of the given one is the given one.
         Ok((top > self.floor + 1e-6 && top < self.top - 1e-3).then_some(top))
@@ -375,6 +379,7 @@ impl Contour {
             let width =
                 stock_width(&incoming, &wall, air_margin / 4.0, options).map_err(geometry_error)?;
             let mut rings = Vec::new();
+            let mut slotted = false;
             let finish_reaches_stock = || {
                 let offset = boundary.offset(
                     MetricFrame::IDENTITY,
@@ -399,7 +404,14 @@ impl Contour {
                 // Reserve stock for the finish passes. If the authored reserve
                 // exceeds the incoming band, the original finishing paths suffice.
                 let excess = (width - finishing_allowance).max(0.0);
-                let outer_span = if convex_enclosure.is_some() {
+                // Holding tabs need stock to hold on to, and a blank that
+                // runs well past the part is a plate the part is cut out
+                // of: one slot round the part, with the rest left standing.
+                let cut_out = self.tabs.is_some() || excess > CUT_OUT_WIDTHS * 2.0 * radius;
+                slotted = cut_out && excess > spacing;
+                let outer_span = if cut_out {
+                    0.0
+                } else if convex_enclosure.is_some() {
                     (excess - cap * 0.75).max(0.0)
                 } else {
                     (excess - spacing).max(0.0)
@@ -448,9 +460,9 @@ impl Contour {
                     }
                 }
             }
-            layouts.push(rings);
+            layouts.push((rings, slotted));
         }
-        if layouts.iter().all(Vec::is_empty) {
+        if layouts.iter().all(|(rings, _)| rings.is_empty()) {
             return finishing_only();
         }
         let height = levels_top - self.floor;
@@ -466,7 +478,7 @@ impl Contour {
 
         let mut report = StockReport::default();
         let mut planned = Vec::new();
-        for (boundary, rings) in self.boundaries.iter().zip(layouts) {
+        for (boundary, (rings, slotted)) in self.boundaries.iter().zip(layouts) {
             let geometry_error = |error| boundary.geometry_error(ctx, self.floor, error);
             let tabs = if rings.is_empty() {
                 self.tabs.clone()
@@ -499,6 +511,12 @@ impl Contour {
             }
             report.rough_rings = report.rough_rings.max(rings.len());
             if !rings.is_empty() {
+                // The depth each ring was last cut to all the way round.
+                let mut cut_round: Vec<Option<f64>> = vec![None; rings.len()];
+                // The depth above which each ring had no stock within its
+                // reach: a level it was left out of, since a level's
+                // section is all the stock standing above it.
+                let mut clear_above: Vec<Option<f64>> = vec![None; rings.len()];
                 for level in 1..=depth_count {
                     ctx.cancellation.check(ctx.op, Stage::Pattern)?;
                     let depth = if level == depth_count {
@@ -538,12 +556,23 @@ impl Contour {
                                 clip_ring(&ring.path, &layer.region, entry_clearance, tol)
                                     .map_err(geometry_error)?
                             };
+                            if access.is_none() {
+                                clear_above[index] = Some(tip);
+                            }
                             if let Some(access) = access {
                                 let access = if ramped_entries {
                                     ring.path.clone()
                                 } else {
                                     access
                                 };
+                                // A pass that rides over tabs leaves no
+                                // level floor to start the next one from.
+                                let level_round = access.is_closed()
+                                    && !tabs
+                                        .as_ref()
+                                        .is_some_and(|tabs| tip < self.floor + tabs.height);
+                                let above = cut_round[index];
+                                cut_round[index] = level_round.then_some(tip);
                                 let pass = rough_pass(
                                     self,
                                     boundary,
@@ -556,6 +585,8 @@ impl Contour {
                                     radius,
                                     tabs.as_ref(),
                                     starts,
+                                    above,
+                                    clear_above[index],
                                 )?;
                                 if planned.len() == MAX_PASSES {
                                     return Err(self.error(
@@ -615,17 +646,19 @@ impl Contour {
                                 .flatten()
                                 .all(|depth| (depth - info.depth).abs() <= tol)
                         });
-                        if lateral_leads && info.wear.is_none() && ends_at_depth {
+                        if lateral_leads && info.wear.is_none() && ends_at_depth && !slotted {
                             // The roughing rings have cleared the band outside
                             // the finishing skin, so the linker can place the
-                            // requested leads and enter beyond the wall.
+                            // requested leads and enter beyond the wall. A
+                            // slot a cutter wide has no room for them, and
+                            // the pass ramps down inside it instead.
                             continue;
                         }
                         info.prepared_entry = true;
                         let ring = Contour2::new(path.segments.clone(), true, tol)
                             .map_err(geometry_error)?;
                         if (ramped_entries || path.depths.is_some()) && info.wear.is_none() {
-                            let top = starts.height(ctx, path, info.depth, tol);
+                            let top = starts.height(ctx, path, info.depth, tol, None, None);
                             add_ramp(path, info.depth, top, tol).map_err(geometry_error)?;
                         } else if path.depths.is_none()
                             && let Some(access) =
@@ -633,7 +666,7 @@ impl Contour {
                                     .map_err(geometry_error)?
                         {
                             if access.is_closed() && info.wear.is_none() {
-                                let top = starts.height(ctx, path, info.depth, tol);
+                                let top = starts.height(ctx, path, info.depth, tol, None, None);
                                 add_ramp(path, info.depth, top, tol).map_err(geometry_error)?;
                             } else {
                                 path.segments = access.segments().to_vec();
@@ -881,6 +914,8 @@ fn rough_pass(
     radius: f64,
     tabs: Option<&Tabs>,
     starts: RampStarts<'_>,
+    above: Option<f64>,
+    clear_above: Option<f64>,
 ) -> Result<Pass, PlanError> {
     let error =
         |message: String| profile.error(ctx, PlanErrorKind::ToleranceNotAchievable, &message);
@@ -927,7 +962,7 @@ fn rough_pass(
         }
     }
     if closed {
-        let top = starts.height(ctx, &path, depth, tol);
+        let top = starts.height(ctx, &path, depth, tol, above, clear_above);
         add_ramp(&mut path, depth, top, tol).map_err(|e| error(e.to_string()))?;
     }
     Ok(Pass::Chart {
@@ -1014,14 +1049,39 @@ struct RampStarts<'a> {
 }
 
 impl RampStarts<'_> {
-    fn height(&self, ctx: &PatternCtx<'_>, path: &ChartPath, depth: f64, tol: f64) -> f64 {
-        let (Some(stock_top), Some(low_entry), Some(stock)) =
-            (self.stock_top, self.low_entry, ctx.stock)
+    /// `above` is the depth this same ring was last cut to all the way
+    /// round, if it was. The ramp then starts just above that floor, in
+    /// the slot the cutter left: the tool has been everywhere along the
+    /// ring at that depth, which is all the proof the linker asks for.
+    fn height(
+        &self,
+        ctx: &PatternCtx<'_>,
+        path: &ChartPath,
+        depth: f64,
+        tol: f64,
+        above: Option<f64>,
+        clear_above: Option<f64>,
+    ) -> f64 {
+        if let (Some(above), Some(low_entry)) = (above, self.low_entry) {
+            let height = above + RAMP_START_LIFT_MM;
+            if height < self.open - RAMP_START_STEP_MM {
+                low_entry.store(true, Ordering::Relaxed);
+                return height;
+            }
+        }
+        // `clear_above` is a depth above which this ring had no stock
+        // within its reach, which can be well below the stock's top
+        // elsewhere. The stock is still asked about the start itself.
+        let lowest = match (self.stock_top, clear_above) {
+            (Some(top), Some(clear)) => Some(top.min(clear)),
+            (top, clear) => top.or(clear),
+        };
+        let (Some(lowest), Some(low_entry), Some(stock)) = (lowest, self.low_entry, ctx.stock)
         else {
             return self.open;
         };
         let radius = ctx.cutter.profile().max_radius() + RAMP_START_ROOM_MM;
-        let mut height = stock_top + RAMP_START_LIFT_MM;
+        let mut height = lowest + RAMP_START_LIFT_MM;
         // A start within a step of the open one gains nothing.
         while height < self.open - RAMP_START_STEP_MM {
             let clear = ramp_start(path, depth, height, tol).is_some_and(|at| {

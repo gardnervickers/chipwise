@@ -237,6 +237,11 @@ enum CutArcAudit {
 }
 
 impl<'a> StandardLinker<'a> {
+    /// The policy this linker certifies moves against.
+    pub fn options(&self) -> &LinkOptions {
+        &self.options
+    }
+
     /// Select the linking policy and the initial fixed stock snapshot.
     pub fn new(options: LinkOptions, stock: Option<&'a dyn StockView>) -> Self {
         Self {
@@ -418,7 +423,11 @@ impl<'a> StandardLinker<'a> {
                     .flat_map(|pass| &pass.samples)
                     .all(|s| s.axis == chipwise_geom::Unit3::Z)
         });
-        let probe_bounds = probe_stock.and_then(StockView::entry_probe_bounds);
+        // The probe stands in for the distance source only where the two
+        // have the same box.
+        let probe_bounds = probe_stock
+            .filter(|stock| stock.boundary_within_bounds())
+            .and_then(StockView::material_bounds);
         let probe_stock = probe_stock.filter(|_| probe_bounds.is_some());
         let backend = env.scene.backend();
         let initial = self
@@ -436,15 +445,12 @@ impl<'a> StandardLinker<'a> {
                 .flat_map(corners)
                 .collect(),
             (None, None) if let Some(stock) = self.stock.filter(|_| self.local_stock) => stock
-                .clearance_bounds()
-                .map_err(error)?
+                .material_bounds()
                 .into_iter()
                 .flat_map(corners)
                 .collect(),
             (None, None) if let Some(bounds) = probe_bounds => corners(bounds).into(),
-            (None, None) => env
-                .bound_vertices(env.stock_bounds(&job.op, Stage::Linking)?)
-                .collect(),
+            (None, None) => env.bound_vertices(env.stock_bounds()).collect(),
         };
         let stock_bounds = (!stock_support.is_empty()).then(|| Aabb3::from_points(&stock_support));
         // In the absence of an occupancy source, use a solid enclosing box
@@ -908,10 +914,6 @@ impl<'a> StandardLinker<'a> {
 }
 
 impl Linker for StandardLinker<'_> {
-    fn uses_local_stock(&self) -> bool {
-        self.local_stock || self.options.local_stock_clearance
-    }
-
     fn fingerprint(
         &self,
         h: &mut crate::pipeline::FingerprintHasher,

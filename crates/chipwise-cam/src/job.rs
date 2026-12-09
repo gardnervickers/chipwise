@@ -18,11 +18,19 @@ pub(crate) fn num(v: &Value, key: &str) -> Result<f64, String> {
         .and_then(Value::as_f64)
         .ok_or_else(|| format!("missing number {key}"))
 }
+
+/// Largest cutter an automatic trace takes when its target gives no groove
+/// width: an engraving-size end mill.
+const TRACE_DEFAULT_MAX_DIAMETER_MM: f64 = 3.0;
+
 fn id(t: &Value) -> &str {
     t["id"].as_str().unwrap_or("")
 }
 
 /// The tool library: which tool cuts what.
+/// The tap mode that thread-mills instead of tapping.
+const TAP_THREAD_MILL: &str = "threadMill";
+
 pub struct Library<'a> {
     tools: Vec<&'a Value>,
     drill_tolerance: f64,
@@ -32,6 +40,9 @@ pub struct Library<'a> {
     /// Whether `preferred` is running for a toolpath's own choice; other
     /// questions about the library (the bulk rougher's size) list nothing.
     choosing: std::cell::Cell<bool>,
+    /// Tools earlier toolpaths of this plan already use. An automatic choice
+    /// takes one of these when it fits, so a job changes tools less.
+    in_job: std::cell::RefCell<Vec<String>>,
 }
 
 impl<'a> Library<'a> {
@@ -127,6 +138,7 @@ impl<'a> Library<'a> {
             breakthrough: data["breakthrough_mm"].as_f64().unwrap_or(1.),
             fits: Default::default(),
             choosing: Default::default(),
+            in_job: Default::default(),
         })
     }
 }
@@ -203,13 +215,20 @@ impl<'a> Library<'a> {
                 .total_cmp(&diameter(b))
                 .then_with(|| b["number"].as_u64().cmp(&a["number"].as_u64()))
         };
+        let in_job = self.in_job.borrow();
         let chosen = kinds.iter().find_map(|kind| {
-            self.tools
-                .iter()
-                .copied()
-                .filter(|tool| tool["type"] == *kind && fits(tool))
+            let fitting = || {
+                self.tools
+                    .iter()
+                    .copied()
+                    .filter(|tool| tool["type"] == *kind && fits(tool))
+            };
+            fitting()
+                .filter(|tool| self.choosing.get() && in_job.iter().any(|used| used == id(tool)))
                 .max_by(order)
+                .or_else(|| fitting().max_by(order))
         });
+        drop(in_job);
         // The rule that chose also names the others it would take: the
         // short list a person picks a different tool from.
         if chosen.is_some() && self.choosing.get() {
@@ -230,6 +249,16 @@ impl<'a> Library<'a> {
             }
         }
         chosen
+    }
+
+    /// The widest chamfer any conical cutter in the library spans: half its
+    /// diameter less its tip.
+    fn chamfer_reach(&self) -> f64 {
+        self.tools
+            .iter()
+            .filter(|tool| cutting::chamfer_slope(tool).is_ok())
+            .map(|tool| (diameter(tool) - tool["tip_diameter"].as_f64().unwrap_or(0.)) / 2.)
+            .fold(0., f64::max)
     }
 
     /// The tools the automatic choices since the last call found fitting.
@@ -450,16 +479,22 @@ impl<'a> Library<'a> {
                     Some(CutKind::BoringCycle)
                 }
                 CutModel::Chamfer if cutting::chamfer_slope(tool).is_ok() => Some(CutKind::Chamfer),
+                CutModel::Trace
+                    if shape == "chamfer_mill" && cutting::chamfer_slope(tool).is_ok() =>
+                {
+                    Some(CutKind::Chamfer)
+                }
+                CutModel::Trace if preferred_shape => Some(CutKind::Contour),
                 CutModel::Tapping
                     if shape == "tap"
                         && tap_diameter(tool)
-                        && wanted["tap_mode"] != "threadMill" =>
+                        && wanted["tap_mode"] != TAP_THREAD_MILL =>
                 {
                     Some(CutKind::Tapping)
                 }
                 CutModel::Tapping
                     if shape == "thread_mill"
-                        && wanted["tap_mode"] == "threadMill"
+                        && wanted["tap_mode"] == TAP_THREAD_MILL
                         && thread_diameter(tool) =>
                 {
                     Some(CutKind::ThreadMill)
@@ -566,6 +601,16 @@ impl<'a> Library<'a> {
                                 .then(a["number"].as_u64().cmp(&b["number"].as_u64()))
                         })
                 }
+                CutModel::Trace => {
+                    // A trace engraves or follows an edge; with no groove
+                    // width on its target it takes an engraving-size cutter,
+                    // not the largest mill.
+                    let limit = target["max_tool_diameter"]
+                        .as_f64()
+                        .unwrap_or(TRACE_DEFAULT_MAX_DIAMETER_MM);
+                    self.preferred(shapes, |tool| diameter(tool) <= limit + 1e-8)
+                        .or_else(|| self.preferred(shapes, |_| true))
+                }
                 CutModel::Fixed(_) => {
                     let limit = target["max_tool_diameter"].as_f64();
                     self.preferred(shapes, |tool| {
@@ -635,8 +680,11 @@ impl<'a> Library<'a> {
                     .flatten()
                     .or_else(|| self.preferred(shapes, |_| true)),
                 CutModel::Holes => {
-                    let preferred_drill =
-                        || self.preferred(shapes, |tool| tool["type"] == "drill" && drill(tool));
+                    // Asked first so a matching drill is always on the list
+                    // of tools that fit, even where a mill is chosen.
+                    let drill_pick =
+                        self.preferred(shapes, |tool| tool["type"] == "drill" && drill(tool));
+                    let preferred_drill = || drill_pick;
                     let mill = if flat_floor {
                         bore_mill(&flat_bore)
                     } else {
@@ -668,7 +716,7 @@ impl<'a> Library<'a> {
                 CutModel::Chamfer => {
                     self.preferred(shapes, |tool| cutting::chamfer_slope(tool).is_ok())
                 }
-                CutModel::Tapping if wanted["tap_mode"] != "threadMill" => {
+                CutModel::Tapping if wanted["tap_mode"] != TAP_THREAD_MILL => {
                     let tap = |tool: &Value| tool["type"] == "tap" && tap(tool);
                     self.preferred(shapes, |tool| {
                         let floor = target["bottom_z"].as_f64().unwrap_or(stock_top);
@@ -946,11 +994,21 @@ fn finish_faces(target: &Value, face_z: f64) -> BTreeSet<u64> {
         .collect()
 }
 
-fn chamfer_calculation_target(regions: &[Value], wanted: &Value) -> Option<Value> {
+/// The widest chamfer some cone in the library spans, or the widest of all
+/// when none does: one chamfer too wide for every cutter leaves the others
+/// their tool and cutting data.
+fn chamfer_calculation_target(regions: &[Value], wanted: &Value, reach: f64) -> Option<Value> {
     let eligible = regions
         .iter()
         .filter(|region| !region["refusal"].is_string());
-    let widest = crate::ties::last_max(eligible.clone(), |region| chamfer_width(region, wanted))?;
+    let width = |region: &&Value| chamfer_width(region, wanted);
+    let widest = crate::ties::last_max(
+        eligible
+            .clone()
+            .filter(|region| width(region) <= reach + 1e-9),
+        width,
+    )
+    .or_else(|| crate::ties::last_max(eligible.clone(), width))?;
     let mut combined = widest.clone();
     if let Some(lowest) = eligible
         .filter_map(|region| region["top_z"].as_f64())
@@ -966,6 +1024,8 @@ pub(crate) struct CutContext<'a> {
     pub tools: &'a Library<'a>,
     pub job_material: &'a str,
     pub machine: &'a MachineProfile,
+    /// The machine taps rigidly. Without it a tap thread-mills by default.
+    pub rigid_tap: bool,
     pub coolant: PostCoolant,
     pub coolant_details: &'a Value,
     pub setup: &'a Value,
@@ -1015,7 +1075,9 @@ impl CutContext<'_> {
         let values = if let Some(regions) = target["regions"].as_array() {
             // These strategies post one tool and feed set across every target.
             let combined = match CuttingSpec::for_operation(&operation.kind).model {
-                CutModel::Chamfer => chamfer_calculation_target(regions, &wanted),
+                CutModel::Chamfer => {
+                    chamfer_calculation_target(regions, &wanted, self.tools.chamfer_reach())
+                }
                 CutModel::FlatFinish => floor_calculation_target(regions),
                 CutModel::WallFinish => wall_calculation_target(regions),
                 _ => None,
@@ -1078,6 +1140,12 @@ impl CutContext<'_> {
         }
         operation.readouts = values["readouts"].clone();
         let fits = self.tools.take_fits();
+        if let Some(tool) = values["tool"].as_str() {
+            let mut in_job = self.tools.in_job.borrow_mut();
+            if !in_job.iter().any(|used| used == tool) {
+                in_job.push(tool.to_string());
+            }
+        }
         if !fits.is_empty() && operation.readouts.is_object() {
             operation.readouts["toolFits"] = json!(fits);
         }
@@ -1085,6 +1153,13 @@ impl CutContext<'_> {
             operation.readouts["calculationNote"] = json!(notes.join(". "));
         }
         operation.calculated = (!values.is_null()).then_some(values);
+    }
+
+    fn default_tap_mode(&self, operation: &Operation, wanted: &Value) -> Option<Value> {
+        (!self.rigid_tap
+            && wanted.get("tap_mode").is_none()
+            && CuttingSpec::for_operation(&operation.kind).model == CutModel::Tapping)
+            .then(|| json!(TAP_THREAD_MILL))
     }
 
     fn calculate(
@@ -1104,10 +1179,17 @@ impl CutContext<'_> {
         let stock_top = self.setup["stock"]["max"][2]
             .as_f64()
             .ok_or("missing setup stock top")?;
+        // A tap on a machine that can't tap rigidly thread-mills unless told otherwise.
+        let machine_tap_mode = self.default_tap_mode(operation, wanted);
+        let tap_wanted = machine_tap_mode.as_ref().map(|mode| {
+            let mut wanted = wanted.clone();
+            wanted["tap_mode"] = mode.clone();
+            wanted
+        });
         let (tool, kind, model) = self.tools.select(
             operation,
             target,
-            wanted,
+            tap_wanted.as_ref().unwrap_or(wanted),
             stock_top,
             self.job_material,
             self.machine,
@@ -1425,10 +1507,11 @@ impl CutContext<'_> {
             );
         }
         if model == CutModel::Tapping {
-            settings.resolve("tap_mode", wanted, &Value::Null, json!("rigid"));
+            let job = machine_tap_mode.clone().unwrap_or(Value::Null);
+            settings.resolve("tap_mode", wanted, &job, json!("rigid"));
             let mut alternative = wanted.as_object().cloned().unwrap_or_default();
             alternative.remove("tool");
-            alternative.insert("tap_mode".into(), json!("threadMill"));
+            alternative.insert("tap_mode".into(), json!(TAP_THREAD_MILL));
             if self
                 .tools
                 .select(
@@ -1732,8 +1815,27 @@ mod calculation_target_ties {
             json!({"id":"c","modeled":true,"width":0.2}),
         ];
         assert_eq!(
-            chamfer_calculation_target(&chamfers, &json!({})).unwrap()["id"],
+            chamfer_calculation_target(&chamfers, &json!({}), 5.0).unwrap()["id"],
             "b"
+        );
+    }
+
+    /// An 8 mm modeled chamfer wider than every cone leaves the 0.5 mm
+    /// deburr its tool; with nothing in reach the widest still sizes it.
+    #[test]
+    fn a_chamfer_wider_than_every_cone_does_not_size_the_tool() {
+        let chamfers = [
+            json!({"id":"wide","modeled":true,"width":8.0}),
+            json!({"id":"narrow","modeled":false}),
+        ];
+        let wanted = json!({"width_mm":0.5});
+        assert_eq!(
+            chamfer_calculation_target(&chamfers, &wanted, 5.0).unwrap()["id"],
+            "narrow"
+        );
+        assert_eq!(
+            chamfer_calculation_target(&chamfers, &wanted, 0.1).unwrap()["id"],
+            "wide"
         );
     }
 }
@@ -1782,6 +1884,57 @@ mod bore_tools {
             tool("counterbore", 15.0, 8.0, json!({"tool":"em12"})),
             "em12"
         );
+    }
+}
+
+#[cfg(test)]
+mod trace_tools {
+    use super::*;
+
+    fn trace_tool(geometry: Value) -> String {
+        let library = cutting::default_library();
+        let library = Library::new(&library).unwrap();
+        let machine = cutting::machine_profile(cutting::DEFAULT_MACHINE).unwrap();
+        let operation = Operation {
+            kind: crate::engine::spec::targets::TRACE.into(),
+            ..Default::default()
+        };
+        let (selected, _, _) = library
+            .select(
+                &operation,
+                &geometry,
+                &json!({}),
+                0.0,
+                cutting::DEFAULT_MATERIAL,
+                &machine,
+                CoolantMode::Flood,
+                0.0,
+                0.0,
+            )
+            .unwrap();
+        id(selected).to_string()
+    }
+
+    #[test]
+    fn an_automatic_trace_takes_an_engraving_size_cutter() {
+        let library = cutting::default_library();
+        let width = |tool_id: &str| {
+            library["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|tool| tool["id"] == tool_id)
+                .map(diameter)
+                .unwrap()
+        };
+        let default = trace_tool(json!({}));
+        assert!(
+            width(&default) <= TRACE_DEFAULT_MAX_DIAMETER_MM,
+            "{default}"
+        );
+        let groove = trace_tool(json!({"max_tool_diameter": 6.0}));
+        assert!(width(&groove) <= 6.0, "{groove}");
+        assert!(width(&groove) >= width(&default), "{groove} {default}");
     }
 }
 

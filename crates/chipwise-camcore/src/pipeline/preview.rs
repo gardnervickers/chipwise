@@ -10,8 +10,7 @@ use chipwise_toolpath::{Span, Toolpath};
 use crate::link::StandardLinker;
 
 use super::{
-    FixedAxisCurve, Linker, OpInput, PathCollision, PlanEnv, PlanError, PlanErrorKind, PlanOptions,
-    Stage,
+    FixedAxisCurve, OpInput, PathCollision, PlanEnv, PlanError, PlanErrorKind, PlanOptions, Stage,
     resolve::{confirmed_body_collision, linear_move, pose, resolve_passes, sweep_options},
     validation_options,
 };
@@ -25,7 +24,7 @@ pub fn preview_linked_cuts(
     linker: &StandardLinker<'_>,
     options: &PlanOptions,
 ) -> Result<(Toolpath, Vec<PathCollision>), PlanError> {
-    let resolved = resolve_passes(job, env, options, linker.uses_local_stock(), true, None)?;
+    let resolved = resolve_passes(job, env, options, true, None)?;
     let (spans, report) = linker.link_for_preview(&resolved.passes, job, env)?;
     let error = |message| {
         PlanError::new(

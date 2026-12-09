@@ -68,7 +68,7 @@ impl NextPlanner for Planner {
             .as_f64()
             .filter(|v| v.is_finite() && *v > 0.0)
             .ok_or_else(|| invalid("The hole tool needs a positive diameter.".into()))?;
-        let kind = kind(operation, tool).map_err(invalid)?;
+        let kind = kind(operation, tool, input.job.rigid_tapping()).map_err(invalid)?;
         let mut thread_mill = if kind == HoleKind::ThreadMill {
             Some(thread_mill_parameters(operation, tool).map_err(invalid)?)
         } else {
@@ -503,11 +503,18 @@ impl NextPlanner for Planner {
                 scene_error(failure)
             })
         })?;
-        // A drill's tip travels past the depth its full diameter reaches.
+        // A drill's tip travels past the depth its full diameter reaches. A
+        // through hole that full diameter does not reach the exit of is left
+        // short, as a depth limited above a fixture leaves it, and says so.
+        let leftovers = short_through_hole_readouts(
+            &strategy.short_through_holes(&op, input.job.finish_tolerance_mm),
+            input.resolved_setup,
+        );
         let execution = strategy
             .drill_depths(&op)
             .map(|(tip, full)| super::OperationExecution {
-                readouts: json!({"drillDepths": {"tipTravelMm": tip, "fullDiameterMm": full}}),
+                readouts: json!({"drillDepths": {"tipTravelMm": tip, "fullDiameterMm": full,
+                    "leftovers": leftovers}}),
                 notes: Vec::new(),
             });
         Ok(PlannedOperation {
@@ -586,11 +593,11 @@ fn breakthrough_refusal(
     let stock_bottom = crate::fixtures::held_stock(input.resolved_setup).ok()?.min[2];
     if to_setup(contact_at.to_array())[2] > stock_bottom + 1e-6
         || to_setup(tip.to_array())[2] >= stock_bottom
+        // A tip below the surface the part rests on breaks through, whether
+        // or not the model names the hole as through.
         || !strategy.holes.iter().any(|hole| {
             let travel = hole.mouth - tip;
-            hole.through
-                && travel.cross(axis).length() <= 1e-6
-                && travel.dot(axis) >= hole.depth_mm - 1e-6
+            travel.cross(axis).length() <= 1e-6 && travel.dot(axis) >= hole.depth_mm - 1e-6
         })
     {
         return None;
@@ -623,6 +630,30 @@ fn breakthrough_refusal(
         raise_mm,
         depth_limit_z_mm,
     })
+}
+
+/// One stock-left readout per through hole a drill leaves short, at the
+/// depth its full diameter stops, in setup coordinates.
+fn short_through_hole_readouts(short: &[(Hole, f64)], setup: &Value) -> Vec<Value> {
+    let Ok(to_setup) = crate::plan::setup_transform(setup) else {
+        return Vec::new();
+    };
+    short
+        .iter()
+        .enumerate()
+        .map(|(index, (hole, full))| {
+            let name = format!("Drilled hole {}", index + 1);
+            let stop = hole.mouth - hole.axis.get() * *full;
+            let xyz = to_setup(stop.to_array());
+            let [x, y, z] = xyz;
+            let remaining = hole.depth_mm - full;
+            let diameter = hole.diameter_mm;
+            json!({
+                "name": name, "xyz": xyz, "radiusMm": diameter / 2.0, "remainingMm": remaining,
+                "text": format!("{name} (Ø{diameter:.3} mm) is not through: the drill's full diameter stops at setup X{x:.3}, Y{y:.3}, Z{z:.3} mm, {remaining:.3} mm above the exit."),
+            })
+        })
+        .collect()
 }
 
 pub(crate) fn hole_notes(notes: &[HoleNote]) -> Value {
@@ -695,7 +726,7 @@ pub(crate) fn breakthroughs(
     Some(drills)
 }
 
-fn kind(operation: &Operation, tool: &Value) -> Result<HoleKind, String> {
+fn kind(operation: &Operation, tool: &Value, rigid_tap: bool) -> Result<HoleKind, String> {
     let tap_mode = || params::TAP_MODE.decode(operation.overrides.get(params::TAP_MODE.key()));
     Ok(match operation.kind.as_str() {
         "spot" | "spot_drill" => HoleKind::SpotDrill,
@@ -713,6 +744,8 @@ fn kind(operation: &Operation, tool: &Value) -> Result<HoleKind, String> {
                     }
                 ));
             }
+            // Unset on a machine that can't tap rigidly: planning chose a thread mill.
+            None if !rigid_tap => HoleKind::ThreadMill,
             _ => HoleKind::Tapping,
         },
         "counterbore" => HoleKind::Counterbore,

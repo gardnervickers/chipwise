@@ -47,6 +47,7 @@ impl Operation {
         } else if targets.faces.is_empty()
             && targets.edges.is_empty()
             && targets.chains.is_empty()
+            && targets.stock_chains.is_empty()
             && targets.chain_source.is_none()
             && targets.features.is_empty()
             && targets.filter.is_none()
@@ -285,6 +286,15 @@ fn resolve_geometry(
         expanded.targets.as_mut().expect("selected chamfer").chains = chains;
         return geometry(&expanded, templates, surface);
     }
+    if !targets.stock_chains.is_empty() {
+        if targets.stock_chains.iter().any(|chain| !chain.closed) {
+            return Err("A stock contour must be a closed loop.".into());
+        }
+        if !matches!(rules.resolution, Resolution::Roughing | Resolution::Flat | Resolution::Facing) {
+            return Err(format!("{kind} does not take stock contours."));
+        }
+        return area_chains::geometry(operation, templates, surface, rules.resolution);
+    }
     if !targets.chains.is_empty() {
         use spec::targets::{EDGE_CHAMFER, OUTSIDE_PROFILE, SLOT, TRACE, WALL_FINISH};
         if matches!(
@@ -464,13 +474,30 @@ fn geometry_without_chains(
                 return Err(format!("Face {id} has no machinable STEP surface"));
             }
         }
-        if faces.len() < rules.min_count {
+        // What is missing, said as state: the Geometry tab shows how to pick it.
+        if rules.faces.is_empty() {
+            // A trace follows picked edges, or the edges of picked faces.
+            if faces.is_empty() && targets.edges.is_empty() && targets.chains.is_empty() {
+                return Err("No edges picked.".into());
+            }
+        } else if faces.is_empty()
+            && matches!(
+                kind,
+                spec::targets::ROTARY_ROUGH | spec::targets::ROTARY_FINISH
+            )
+            && let Some(template) = templates
+                .iter()
+                .find(|candidate| candidate["kind"] == kind && candidate["target_key"] == "rotary-surface")
+        {
+            // With nothing picked, a turned cut takes the faces the bar's
+            // own suggestion turns: those wrapping the rotary off its axis.
+            return Ok(template.clone());
+        } else if faces.len() < rules.min_count {
             return Err(match kind {
-                spec::targets::WRAPPED_POCKET => {
-                    "Click the pocket's floor: the curved face at the bottom of the pocket or groove"
-                }
-                spec::targets::ROTARY_FINISH => "Click the faces around the rotary axis to finish",
-                _ => "Select one or more swarf wall faces",
+                spec::targets::WRAPPED_POCKET => "No pocket floor picked.",
+                spec::targets::ROTARY_FINISH => "No faces around the rotary axis picked.",
+                spec::targets::ROTARY_ROUGH => "No turned faces picked.",
+                _ => "No wall faces picked.",
             }
             .into());
         }
@@ -1121,6 +1148,34 @@ fn select_chamfer(candidate: &Value, targets: &OperationTargets) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A rotary rough with nothing picked takes the bar's own turned
+    /// surfaces; with none to take it asks for the faces in its own words.
+    #[test]
+    fn an_unpicked_rotary_rough_takes_the_turned_surfaces() {
+        let part = crate::analyse_step(include_bytes!(
+            "../../../cam/fixtures/step-units/cube-mm.step"
+        ))
+        .unwrap();
+        let setup = json!({});
+        let surface = SurfaceTargets::new(&part, &setup);
+        let operation = Operation {
+            kind: spec::targets::ROTARY_ROUGH.into(),
+            targets: Some(OperationTargets::default()),
+            ..Default::default()
+        };
+        let template = json!({
+            "kind": spec::targets::ROTARY_ROUGH,
+            "faces": [3],
+            "target_faces": [3],
+            "target_key": "rotary-surface",
+            "rotary_extent": "full_turn",
+        });
+        let taken = geometry(&operation, std::slice::from_ref(&template), &surface).unwrap();
+        assert_eq!(taken, template);
+        let asked = geometry(&operation, &[], &surface).unwrap_err();
+        assert_eq!(asked, "No turned faces picked.");
+    }
 
     #[test]
     fn trace_retains_face_reference_when_trimming_wire_is_unavailable() {

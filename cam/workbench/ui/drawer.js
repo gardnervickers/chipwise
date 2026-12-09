@@ -5,7 +5,7 @@
 // Choosing one is a finishing act: the drawer closes and the Tool step folds.
 // When the plan says which tools fit the toolpath, the drawer opens on just
 // those, best first; one chip shows the whole library.
-import { h, num, template } from '../format.js';
+import { h, num, scrollStrips, template } from '../format.js';
 import { choicesOf, cutterPath, dims, holderPath } from './shop.js';
 
 // Where a record sits in the drawer: used by a toolpath, in the job, or only
@@ -70,6 +70,7 @@ export function rackHtml(records, current) {
 export class ToolDrawer {
   constructor(el, {onUse, onNew, onShop, onClose}) {
     this.el = el;
+    scrollStrips(el, '.drack');
     this.query = '';
     this.filters = {};
     this.on = {onUse, onNew, onShop, onClose};
@@ -103,9 +104,13 @@ export class ToolDrawer {
 
   // Opens for one toolpath: `source` gives the section, its records and the
   // tools the job uses, read again on every render so news shows at once.
-  show(source, {current, label}) {
+  show(source, {current, label, types = []}) {
     this.source = source;
     this.fitOnly = Boolean(source().fits?.length);
+    // Each toolpath opens on its own tools: without a fitting list, on the
+    // tool types its kind takes; filters never carry over from another.
+    this.filters = !this.fitOnly && types.length ? {type:new Set(types)} : {};
+    this.query = '';
     this.current = current;
     this.chosen = current;
     this.label = label;
@@ -127,7 +132,9 @@ export class ToolDrawer {
   shown() {
     const {section, records, used, fits} = this.source();
     const found = records.filter((r) => matches(section, r, this.query, this.filters, used));
-    if (!this.fitOnly || !fits?.length) return rankTools(found, used);
+    // A search looks through the whole library: the short list is where it
+    // opens, not a wall round what can be found.
+    if (!this.fitOnly || !fits?.length || this.query.trim()) return rankTools(found, used);
     return fitting(found, fits, this.chosen);
   }
 

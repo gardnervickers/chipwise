@@ -198,4 +198,34 @@ async fn coupon_through_drills_need_the_gap_under_the_stock() {
     assert_eq!(drill["status"], "generated", "{drill}");
     assert!(drill["zMin"].as_f64().unwrap() > stock_bottom, "{drill}");
     assert_eq!(op(&limited, through[1])["status"], "refused");
+
+    // The limited drill's full diameter stops above the exit of its 10 mm
+    // deep hole, and that stays listed once verification has run.
+    let depths = &drill["readouts"]["drillDepths"];
+    let full = depths["fullDiameterMm"].as_f64().unwrap();
+    let short = depths["leftovers"].as_array().unwrap();
+    assert_eq!(short.len(), 1, "{depths}");
+    let remaining = short[0]["remainingMm"].as_f64().unwrap();
+    assert!(
+        remaining > 0.0 && (remaining + full - 10.0).abs() < 1e-6,
+        "{depths}"
+    );
+    verified(&app, &job, limited["rev"].as_u64().unwrap()).await;
+    let issues = call(
+        &app,
+        "GET",
+        &format!("{job}/issues"),
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    let listed: Vec<_> = issues["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|issue| issue["text"].as_str().unwrap().contains("is not through"))
+        .collect();
+    assert_eq!(listed.len(), 1, "{issues}");
+    assert_eq!(listed[0]["target"]["op"], through[0], "{issues}");
+    assert_eq!(listed[0]["accepted"], false, "{issues}");
 }

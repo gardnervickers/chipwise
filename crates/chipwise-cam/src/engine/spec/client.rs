@@ -247,6 +247,8 @@ pub(super) const PROFILE_FIELDS: &[&Setting] = &[
     &TAB_WIDTH,
     &TAB_HEIGHT,
     &TAB_PLACEMENT,
+    &TAB_SPACING,
+    &TAB_SHAPE,
     &TAB_POSITIONS,
 ];
 pub(super) const WALL_FINISH_FIELDS: &[&Setting] = &[

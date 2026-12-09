@@ -173,6 +173,7 @@ fn replay(
         planned,
         operation_names: &operation_names,
         transfer,
+        memo: None,
         canceled: control.cancel.flag(),
         timing: &|_, _| {},
     })

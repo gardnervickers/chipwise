@@ -441,35 +441,30 @@ async fn wall_finish_refuses_buried_wall_with_setup_location() {
 }
 
 #[tokio::test]
-async fn flat_finish_fresh_samples_require_roughing() {
+async fn flat_finish_fresh_coupons_require_roughing() {
     let server = App::open(None, None, None).unwrap();
     let app = super::super::router_for(server.clone());
     let recognized = App::open_with_registry(None, Some(NextRegistry::default())).unwrap();
     let recognized = super::super::router_for(recognized);
     for (sample, step, expected_floors) in [
-        // Bracket and Mold open with their second side set up, which finishes
-        // its own top face.
-        ("bracket", BRACKET, 4),
+        // The flip coupon's second side finishes its own top face.
         (
-            "manifold",
-            include_bytes!("../../../../cam/samples/manifold.step").as_slice(),
-            6,
+            "pocket.step",
+            include_bytes!("../../../../cam/fixtures/coupons/pocket.step").as_slice(),
+            2,
         ),
         (
-            "mold",
-            include_bytes!("../../../../cam/samples/mold.step").as_slice(),
-            5,
+            "profile.step",
+            include_bytes!("../../../../cam/fixtures/coupons/profile.step").as_slice(),
+            2,
+        ),
+        (
+            "flip.step",
+            include_bytes!("../../../../cam/fixtures/coupons/flip.step").as_slice(),
+            4,
         ),
     ] {
-        let result = call(
-            &recognized,
-            "POST",
-            "/api/jobs",
-            json!({"sample":sample}),
-            StatusCode::ACCEPTED,
-        )
-        .await;
-        let recognized_job = format!("/api/jobs/{}", result["jobId"].as_str().unwrap());
+        let recognized_job = submit_step(&recognized, sample, step, None).await;
         wait_for_plan(&recognized, &recognized_job).await;
         let mut draft = call(
             &recognized,
@@ -493,7 +488,7 @@ async fn flat_finish_fresh_samples_require_roughing() {
             draft["ops"][id]["enabledEdited"] = json!(true);
         }
         let start = Instant::now();
-        let job = submit_step(&app, &format!("{sample}.step"), step, Some(&draft)).await;
+        let job = submit_step(&app, sample, step, Some(&draft)).await;
         let snapshot = wait_for_plan_with_deadline(&app, &job, Duration::from_secs(150)).await;
         let plan_ms = start.elapsed().as_secs_f64() * 1000.0;
         let session = server.find(job.rsplit('/').next().unwrap()).unwrap();

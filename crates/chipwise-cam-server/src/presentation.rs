@@ -320,6 +320,7 @@ fn operation_schema(choice: &Value) -> Value {
     targets["chainExtensions"] = json!(spec::targets::chain_extensions(strategy.native_kind));
     targets["chainClosures"] = json!(spec::targets::chain_closures(strategy.native_kind));
     json!({
+        "toolTypes":spec::targets::tool_types(strategy.native_kind),
         "fields":fields,
         "capabilities":schema_capabilities(&strategy.capabilities),
         "app_supported":schema_cells(strategy.app_supported),
@@ -1097,6 +1098,37 @@ fn group_notes(notes: Vec<Value>) -> Vec<Value> {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// A tool that would hit the chuck's jaws is moved clear by sticking the
+/// bar further out of them: a setup edit that adds the overlap, the setup's
+/// fixture clearance and a millimetre to the chuck's stick-out, at least
+/// 5 mm. A later plan asks again if that is not enough.
+fn chuck_clear(draft: &Draft, op: &Operation, setup: &Value, diagnostic: &Value) -> Option<Value> {
+    if diagnostic["code"] != "fixture_clearance"
+        || !diagnostic["fixture"]
+            .as_str()
+            .is_some_and(|id| id == "chuck" || id.starts_with("chuck-jaw-"))
+    {
+        return None;
+    }
+    let chuck = draft
+        .engine
+        .setups
+        .iter()
+        .find(|candidate| candidate.id == op.setup)?
+        .chuck
+        .clone()?;
+    let needed = diagnostic["penetrationMm"].as_f64().unwrap_or(0.)
+        + setup["fixture_clearance_mm"].as_f64().unwrap_or(0.)
+        + 1.;
+    let more = needed.ceil().max(5.);
+    let mut chuck = serde_json::to_value(&chuck).ok()?;
+    chuck["stickOut"] = json!(chuck["stickOut"].as_f64()? + more);
+    Some(json!({
+        "label": format!("Stick the bar out {more:.0} mm more"),
+        "setup": {"id": op.setup, "patch": {"chuck": chuck}},
+    }))
+}
+
 fn operation_view(
     draft: &Draft,
     profile: &Value,
@@ -1358,8 +1390,12 @@ fn operation_view(
     };
     let reason = reason
         .or_else(|| (status == "blocked").then_some("This operation has no current toolpath"));
+    // A skip names the edges it could not cut when it found some to cut:
+    // no toolpath was made and they stay sharp. Only a skip with nothing
+    // left to cut is done.
+    let left_uncut = status == "skipped" && rows(&outcome["chamfer_notes"]).next().is_some();
     if op.enabled
-        && matches!(status, "noTool" | "refused" | "uncertain" | "blocked")
+        && (matches!(status, "noTool" | "refused" | "uncertain" | "blocked") || left_uncut)
         && (!invalid || !selection_issues.is_empty())
     {
         let mut blocker = issue(
@@ -1550,6 +1586,11 @@ fn operation_view(
         && matches!(outcome["status"].as_str(), Some("refused" | "unavailable"))
     {
         view["refusal"] = refusal::refusal(outcome, kind, labels);
+        if let Some(action) = chuck_clear(draft, op, setup, &outcome["diagnostic"]) {
+            if let Some(actions) = view["refusal"]["actions"].as_array_mut() {
+                actions.insert(0, action);
+            }
+        }
     }
     // Collisions on a path the planner still made: the path stays, each
     // collision is one plain line with where and when it happens.
@@ -1931,6 +1972,30 @@ impl OperationMotionSummary {
     }
 }
 
+/// `time` (machine seconds with its tool change) and `playbackTime` of one
+/// toolpath made while its plan is still being made, lowered alone in its
+/// setup on `base`. Links to its neighbours come with the published plan.
+pub(crate) fn built_times(
+    part: &Part,
+    base: &Planned,
+    setup: &str,
+    path: &chipwise_toolpath::Toolpath,
+) -> Option<Value> {
+    let planned = base.with_toolpaths(BTreeMap::from([(setup.to_owned(), vec![path.clone()])]));
+    let profile = libraries()["machines"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|item| item["id"] == planned.job.machine)
+        .unwrap_or(&Value::Null);
+    let summary = operation_motion_summary(part, &planned, profile);
+    let motion = summary.operations.get(&path.op.0)?;
+    Some(json!({
+        "time": motion.seconds(),
+        "playbackTime": motion.last_move_end - motion.first_move_start.unwrap_or_default(),
+    }))
+}
+
 pub(crate) fn operation_motion_summary(
     part: &Part,
     planned: &Planned,
@@ -2219,6 +2284,35 @@ pub(crate) fn unit(key: &str) -> &'static str {
     fields::display_unit(key).as_str()
 }
 
+/// What the published operation will say of a toolpath made, or refused,
+/// while the plan is still being made: `refused` and its `refusal`, and the
+/// `errors` on a path the planner still made (for a refusal, its title).
+pub(crate) fn built_result(draft: &Draft, kind: &str, outcome: &Value) -> Value {
+    let labels = DiagnosticLabels::new(Some(draft), None);
+    if outcome["status"] == "refused" {
+        let refusal = refusal::refusal(outcome, kind, &labels);
+        let text = refusal["title"]
+            .as_str()
+            .or(outcome["reason"].as_str())
+            .map(|text| labels.text(text));
+        return json!({"refused":true, "refusal":refusal, "errors":[{"text":text}]});
+    }
+    let errors: Vec<Value> = rows(&outcome["errors"])
+        .map(|error| {
+            let mut error = error.clone();
+            if let Some(text) = error["text"].as_str() {
+                error["text"] = json!(crate::api::round_numbers(&labels.text(text)));
+            }
+            error
+        })
+        .collect();
+    if errors.is_empty() {
+        json!({})
+    } else {
+        json!({"errors":errors})
+    }
+}
+
 fn rows(value: &Value) -> impl Iterator<Item = &Value> {
     value.as_array().into_iter().flatten()
 }
@@ -2388,6 +2482,113 @@ mod tests {
         assert!(view.get("planFaces").is_none());
     }
 
+    /// The cube's first toolpath of a setup, timed alone on the outline,
+    /// takes as long as it does in the published plan.
+    #[test]
+    fn a_built_toolpath_is_timed_as_in_the_published_plan() {
+        let part = chipwise_cam::analyse_step(include_bytes!(
+            "../../../cam/fixtures/step-units/cube-mm.step"
+        ))
+        .unwrap();
+        let planned = chipwise_cam::Planner::default()
+            .plan_preview_with_registry(
+                &part,
+                chipwise_cam::Planner::default()
+                    .with_suggested_setups(&part, chipwise_cam::Job::default())
+                    .unwrap(),
+                crate::sessions::application_registry(),
+            )
+            .unwrap();
+        let program = planned
+            .programs
+            .iter()
+            .find(|program| !program.toolpaths.is_empty())
+            .unwrap();
+        let first = &program.toolpaths[0];
+        let profile = libraries()["machines"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|item| item["id"] == planned.job.machine)
+            .unwrap_or(&Value::Null);
+        let whole = operation_motion_summary(&part, &planned, profile);
+        let expected = whole.operations.get(&first.op.0).unwrap();
+        let built = built_times(&part, &planned, &program.setup, first).unwrap();
+        assert!(
+            (built["time"].as_f64().unwrap() - expected.seconds()).abs() < 1e-6,
+            "{built}"
+        );
+        let playback = expected.last_move_end - expected.first_move_start.unwrap_or_default();
+        assert!(
+            (built["playbackTime"].as_f64().unwrap() - playback).abs() < 1e-6,
+            "{built}"
+        );
+    }
+
+    #[test]
+    fn a_built_result_names_a_refusal_and_the_errors_on_a_made_path() {
+        let draft = Draft::new("part.step", "");
+        let refused = built_result(
+            &draft,
+            spec::targets::FLAT_FINISH,
+            &json!({"status":"refused","reason":"Rough: No pass reaches material.",
+                "diagnostic":{"code":"no_material_remaining","stage":"Stock"}}),
+        );
+        assert_eq!(refused["refused"], true);
+        assert!(refused["refusal"]["title"].is_string(), "{refused}");
+        assert_eq!(refused["errors"][0]["text"], refused["refusal"]["title"]);
+        let made = built_result(
+            &draft,
+            spec::targets::FLAT_FINISH,
+            &json!({"status":"planned","errors":[{"text":"Holder hits stock at 1.23456 mm"}]}),
+        );
+        assert!(made.get("refused").is_none());
+        // Numbers are rounded as on the published operation.
+        let text = made["errors"][0]["text"].as_str().unwrap();
+        assert!(text.starts_with("Holder hits stock at 1.2"), "{text}");
+        assert!(!text.contains("1.23456"), "{text}");
+        assert_eq!(
+            built_result(
+                &draft,
+                spec::targets::FLAT_FINISH,
+                &json!({"status":"planned"})
+            ),
+            json!({})
+        );
+    }
+
+    /// A tool that would hit the chuck's jaws is offered a setup edit that
+    /// sticks the bar further out; another fixture's hit is not.
+    #[test]
+    fn a_chuck_hit_offers_to_stick_the_bar_out() {
+        let mut draft = Draft::new("part.step", "");
+        draft.engine.setups.push(chipwise_cam::Setup {
+            id: "a".into(),
+            chuck: Some(serde_json::from_value(json!({})).unwrap()),
+            ..Default::default()
+        });
+        let op = Operation {
+            id: "cut-1".into(),
+            setup: "a".into(),
+            ..Default::default()
+        };
+        let diagnostic = |fixture: &str| {
+            json!({"code":"fixture_clearance","fixture":fixture,"penetrationMm":2.4})
+        };
+        let setup = json!({"fixture_clearance_mm": 1.0});
+        let action = chuck_clear(&draft, &op, &setup, &diagnostic("chuck-jaw-2")).unwrap();
+        // 2.4 overlap + 1 clearance + 1, rounded up, and at least 5.
+        assert_eq!(action["label"], "Stick the bar out 5 mm more");
+        assert_eq!(action["setup"]["id"], "a");
+        assert_eq!(action["setup"]["patch"]["chuck"]["stickOut"], 15.0);
+        let deep = json!({"code":"fixture_clearance","fixture":"chuck","penetrationMm":7.2});
+        let action = chuck_clear(&draft, &op, &setup, &deep).unwrap();
+        assert_eq!(action["setup"]["patch"]["chuck"]["stickOut"], 20.0);
+        assert!(chuck_clear(&draft, &op, &setup, &diagnostic("vise")).is_none());
+        draft.engine.setups[0].chuck = None;
+        assert!(chuck_clear(&draft, &op, &setup, &diagnostic("chuck")).is_none());
+    }
+
     /// A suggestion the plan could not make is reported as switched off
     /// until the user disables it themselves.
     #[test]
@@ -2516,6 +2717,56 @@ mod tests {
         assert_eq!(blockers.len(), 2, "{blockers:?}");
         assert_eq!(blockers[0]["text"], format!("{said} Rough an entry first."));
         assert_eq!(blockers[1]["target"], json!({"op":"other"}));
+    }
+
+    /// A chamfer that found edges but could cut none of them made no
+    /// toolpath, so it blocks posting. A skip with nothing left to cut does
+    /// not.
+    #[test]
+    fn a_chamfer_that_cut_none_of_its_edges_blocks() {
+        let draft = Draft::new("part.step", "");
+        let op = Operation {
+            id: "op-4".into(),
+            kind: spec::targets::EDGE_CHAMFER.into(),
+            enabled: true,
+            ..Default::default()
+        };
+        let reason = "Cut clearance: Cutter could not be certified clear of Part on pass 1 (21 affected samples).";
+        let uncut = json!({"status":"skipped", "reason":reason, "chamfer_notes":[
+            {"edge":"edge-7", "location":[0.0, 0.0, 0.0], "reason":"clearance", "message":reason}]});
+        let nothing = json!({"status":"skipped", "reason":"No eligible chamfer edges"});
+        let cleared = json!({"status":"skipped", "reason":"No material remaining.",
+            "diagnostic":{"code":"no_material_remaining"}});
+        for (outcome, blocks) in [(uncut, true), (nothing, false), (cleared, false)] {
+            let mut blockers = Vec::new();
+            let view = operation_view(
+                &draft,
+                &Value::Null,
+                &op,
+                &Value::Null,
+                &Value::Null,
+                &outcome,
+                1,
+                0.,
+                false,
+                &DiagnosticLabels::new(Some(&draft), None),
+                &mut blockers,
+            );
+            assert_eq!(view["status"], "skipped", "{view}");
+            if blocks {
+                assert_eq!(blockers.len(), 1, "{blockers:?}");
+                assert_eq!(blockers[0]["kind"], "operation");
+                assert_eq!(blockers[0]["target"], json!({"op":"op-4"}));
+                assert!(
+                    blockers[0]["text"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Cut clearance")
+                );
+            } else {
+                assert_eq!(blockers, Vec::<Value>::new(), "{outcome}");
+            }
+        }
     }
 
     /// Parallel finishing owns its pass angle: an edited angle on a picked

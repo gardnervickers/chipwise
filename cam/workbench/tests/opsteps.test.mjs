@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { firstOpen, groupSteps, nextNeeding, problemStep, stepLine } from '../ui/opsteps.js';
+import { groupSteps, nextNeeding, problemStep, stepLine } from '../ui/opsteps.js';
 
 const route = [
   {id:'tool', label:'Tool'}, {id:'geometry', label:'Geometry', targets:true},
@@ -37,16 +37,13 @@ test('a folded step reads as one line, changed values included', () => {
   assert.equal(stepLine(groups[1], {}), 'As planned');
 });
 
-test('a problem opens its step; otherwise the remembered step, else the first', () => {
+test('a problem belongs to the step that can fix it', () => {
   const groups = groupSteps(route, fields);
   const refused = {refusal:{actions:[{label:'Use 1 mm', patch:{params:{stepdown:1}}}]}};
   assert.equal(problemStep(groups, refused), 'passes');
   assert.equal(problemStep(groups, {}, {needsTargets:true}), 'geometry');
   assert.equal(problemStep(groups, {refusal:{actions:[{patch:{toolId:'t3'}}]}}), 'tool');
   assert.equal(problemStep(groups, {}), null);
-  assert.equal(firstOpen(groups, 'passes', 'tool'), 'passes');
-  assert.equal(firstOpen(groups, null, 'linking'), 'linking');
-  assert.equal(firstOpen(groups, null, 'gone'), 'tool');
 });
 
 test('a finishing act advances to the next step that still needs something', () => {

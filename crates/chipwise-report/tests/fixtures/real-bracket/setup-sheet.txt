@@ -50,8 +50,6 @@ HOLDING AND ORIGIN
   Touch off    X0 left face of stock, Y0 front face of stock, Z0 top of stock
   Stock        124 x 84 x 27 mm
   Vise         Vise (grip depth and jaw width not set in the job)
-  Clamps       None
-  Keep-outs    None
   Deepest cut  Z -29.7039 mm (op 5, drill)
   Approach Z   10 mm
                First positioning traverse after the tool change.

@@ -436,8 +436,7 @@ impl LevelFamily for PlanarLevels<'_> {
             // Local sections determine material at each cut. A conservative
             // depth interval covers them without meshing the entire blank.
             let bounds = stock
-                .clearance_bounds()
-                .map_err(stock_error)?
+                .material_bounds()
                 .ok_or_else(|| empty_stock(ctx, floor))?;
             for x in [bounds.min.x, bounds.max.x] {
                 for y in [bounds.min.y, bounds.max.y] {
@@ -659,9 +658,7 @@ impl PlanarLevels<'_> {
             ));
         }
         let approach_stock = if ctx.region.is_some()
-            && let Some(bounds) = incoming
-                .clearance_bounds()
-                .map_err(|err| geometry(err.to_string()))?
+            && let Some(bounds) = incoming.material_bounds()
         {
             let inverse = frame.inverse().to_matrix();
             let half = bounds.extent() * 0.5;

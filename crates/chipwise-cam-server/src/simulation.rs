@@ -22,7 +22,7 @@ use std::{
 
 use axum::body::Bytes;
 pub(crate) use chipwise::replay::simulation_tools;
-use chipwise::replay::{Playback, PlaybackInput, Replay, ReplayError, ReplayInput};
+use chipwise::replay::{Playback, PlaybackInput, Replay, ReplayError, ReplayInput, ReplayMemo};
 use chipwise_cam::{NO_TOOLPATHS, Part, Planned, SetupProgram};
 use chipwise_dexel::{stock::StockTransfer, tool::Tool};
 use chipwise_finding::{Body, Class, Finding, Frame, code};
@@ -94,14 +94,17 @@ pub(crate) struct Simulations {
     setups: Mutex<HashMap<String, SetupCell>>,
     playbacks: Mutex<HashMap<String, PlaybackCell>>,
     canceled: Arc<AtomicBool>,
+    /// What replays have worked out before, in any job or revision.
+    memo: Arc<ReplayMemo>,
 }
 
 impl Simulations {
-    pub(crate) fn new(canceled: Arc<AtomicBool>) -> Self {
+    pub(crate) fn new(canceled: Arc<AtomicBool>, memo: Arc<ReplayMemo>) -> Self {
         Self {
             setups: Mutex::default(),
             playbacks: Mutex::default(),
             canceled,
+            memo,
         }
     }
 
@@ -268,8 +271,28 @@ impl Simulations {
                         "Simulation revision was superseded".into(),
                     ));
                 }
-                let result =
-                    SetupSimulation::build(setup_id, part, planned, transfer, rev, self.canceled());
+                let before = (self.memo.blends.counts(), self.memo.gouges.counts());
+                let result = SetupSimulation::build(
+                    setup_id,
+                    part,
+                    planned,
+                    transfer,
+                    rev,
+                    &self.memo,
+                    self.canceled(),
+                );
+                if std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some() {
+                    let (blends, gouges) = (self.memo.blends.counts(), self.memo.gouges.counts());
+                    let taken = |now: (usize, usize), then: (usize, usize)| {
+                        let reused = now.0 - then.0;
+                        (reused, reused + now.1 - then.1)
+                    };
+                    let (blends, operations) = taken(blends, before.0);
+                    let (gouges, chords) = taken(gouges, before.1);
+                    eprintln!(
+                        "chipwise-cam server timing: revision {rev} {setup_id} took from earlier replays the blending of {blends} of {operations} operations and the part sweep of {gouges} of {chords} chords"
+                    );
+                }
                 log_timing(rev, &format!("{setup_id} canonical simulation"), started);
                 Ok(Arc::new(result?))
             })
@@ -334,6 +357,7 @@ impl SetupSimulation {
         planned: &Planned,
         transfer: Option<StockTransfer<'_>>,
         rev: u64,
+        memo: &ReplayMemo,
         canceled: &AtomicBool,
     ) -> Result<Self, SimulationError> {
         let program = planned
@@ -364,6 +388,7 @@ impl SetupSimulation {
             planned,
             operation_names: &output::operation_names(&labels, program),
             transfer,
+            memo: Some(memo),
             canceled,
             timing: &|stage, started| log_timing(rev, stage, started),
         })?;
@@ -792,6 +817,7 @@ mod tests {
             &motion,
             &frame,
             &context,
+            None,
             &AtomicBool::new(false),
         )
         .unwrap();
@@ -874,6 +900,7 @@ mod tests {
                 &motion,
                 &frame,
                 &context,
+                None,
                 &AtomicBool::new(false),
             )
             .unwrap()
@@ -982,6 +1009,7 @@ mod tests {
             &motion,
             &frame,
             &context,
+            None,
             &AtomicBool::new(false),
         )
         .unwrap();

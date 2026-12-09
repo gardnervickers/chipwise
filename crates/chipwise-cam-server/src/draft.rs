@@ -374,6 +374,13 @@ impl Draft {
                     edit.ordered || edit.enabled_edited || edit.targets.is_some()
                 })
         });
+        // A stock that cannot hold the part, such as a bar too short for it
+        // and its stick-out from the chuck, is refused here rather than
+        // left for every operation's plan to fail on. A picked stock body
+        // replaces it when the job is planned.
+        if job.bodies.stock.is_none() {
+            chipwise_cam::rotary_plan::held_stock(&job, part)?.bounds(part.bbox)?;
+        }
         Ok(job)
     }
 
@@ -1747,10 +1754,12 @@ fn native_stock(value: &Value, part: Bounds) -> Result<Stock, String> {
                 (None, Some(grow)) => Size::Grow(grow),
                 (None, None) => return Err("stock needs a diameter or a radial grow".into()),
             };
+            // The chuck's setting makes the held end stick out.
             Stock::Round {
                 axis,
                 diameter,
                 length,
+                stick_out: [0.; 2],
             }
         }
         "body" => Stock::Bounds {
@@ -2010,12 +2019,23 @@ fn apply_op_edit(op: &mut Operation, edit: &OpEdit, settings: &Value) -> Result<
                     (fields::TAB_HEIGHT.native):edit.params.get(fields::TAB_HEIGHT.client).cloned().unwrap_or(json!(1)),
                     (fields::TAB_PLACEMENT.native):placement,
                 });
-                if let Some(count) = edit.params.get(fields::TAB_COUNT.client) {
+                tabs[fields::TAB_SHAPE.native] = edit
+                    .params
+                    .get(fields::TAB_SHAPE.client)
+                    .cloned()
+                    .unwrap_or(json!("rectangle"));
+                if placement == "spacing" {
+                    tabs[fields::TAB_SPACING.native] = edit
+                        .params
+                        .get(fields::TAB_SPACING.client)
+                        .cloned()
+                        .unwrap_or(json!(50));
+                } else if let Some(count) = edit.params.get(fields::TAB_COUNT.client) {
                     tabs[fields::TAB_COUNT.native] = count.clone();
                 } else if placement == "auto" {
                     tabs[fields::TAB_COUNT.native] = json!(4);
                 }
-                if placement != "auto" {
+                if !matches!(placement, "auto" | "spacing") {
                     tabs[fields::TAB_POSITIONS.native] = edit
                         .params
                         .get(fields::TAB_POSITIONS.client)

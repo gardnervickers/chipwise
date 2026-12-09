@@ -15,6 +15,14 @@ pub struct Grid2 {
     domain: Aabb2,
     dimensions: [usize; 2],
     pitch: Vec2,
+    /// The corner the cell centres are measured from, and the cell of that
+    /// grid this one starts at. A grid made by [Self::window] keeps both
+    /// from the grid it was cut from; any other grid starts at its own
+    /// corner.
+    #[serde(skip)]
+    origin: Point2,
+    #[serde(skip)]
+    first: [usize; 2],
 }
 
 impl Grid2 {
@@ -52,6 +60,42 @@ impl Grid2 {
             domain,
             dimensions,
             pitch,
+            origin: domain.min,
+            first: [0, 0],
+        })
+    }
+
+    /// The cells of this grid in a range of columns and rows, as a grid of
+    /// their own. Its cells are this grid's cells: [Self::center] gives the
+    /// same centres, bit for bit, so a field sampled on a window holds the
+    /// values the whole field holds there. Its domain is the rectangle those
+    /// cells cover, to rounding.
+    pub fn window(
+        self,
+        columns: std::ops::Range<usize>,
+        rows: std::ops::Range<usize>,
+    ) -> Result<Self> {
+        if columns.is_empty()
+            || rows.is_empty()
+            || columns.end > self.dimensions[0]
+            || rows.end > self.dimensions[1]
+        {
+            return Err(StockError::InvalidInput("Grid window is outside its grid"));
+        }
+        let first = [self.first[0] + columns.start, self.first[1] + rows.start];
+        let dimensions = [columns.len(), rows.len()];
+        let corner = |cells: [usize; 2]| {
+            self.origin + self.pitch * Vec2::new(cells[0] as f64, cells[1] as f64)
+        };
+        Ok(Self {
+            domain: Aabb2 {
+                min: corner(first),
+                max: corner([first[0] + dimensions[0], first[1] + dimensions[1]]),
+            },
+            dimensions,
+            pitch: self.pitch,
+            origin: self.origin,
+            first,
         })
     }
 
@@ -82,19 +126,29 @@ impl Grid2 {
     }
 
     pub fn center(self, col: usize, row: usize) -> Option<Point2> {
-        (col < self.dimensions[0] && row < self.dimensions[1])
-            .then(|| self.domain.min + self.pitch * Vec2::new(col as f64 + 0.5, row as f64 + 0.5))
+        (col < self.dimensions[0] && row < self.dimensions[1]).then(|| self.cell(col, row))
     }
 
     pub(crate) fn at(self, i: usize) -> Point2 {
         let width = self.dimensions[0];
-        self.domain.min + self.pitch * Vec2::new((i % width) as f64 + 0.5, (i / width) as f64 + 0.5)
+        self.cell(i % width, i / width)
+    }
+
+    fn cell(self, col: usize, row: usize) -> Point2 {
+        let [col, row] = [self.first[0] + col, self.first[1] + row];
+        self.origin + self.pitch * Vec2::new(col as f64 + 0.5, row as f64 + 0.5)
     }
 
     pub(crate) fn key(self) -> impl Iterator<Item = u64> {
-        [self.dimensions[0] as u64, self.dimensions[1] as u64]
-            .into_iter()
-            .chain(rect_key(self.domain))
+        [
+            self.dimensions[0] as u64,
+            self.dimensions[1] as u64,
+            self.first[0] as u64,
+            self.first[1] as u64,
+        ]
+        .into_iter()
+        .chain(rect_key(self.domain))
+        .chain(bits([self.origin.x, self.origin.y]))
     }
 }
 

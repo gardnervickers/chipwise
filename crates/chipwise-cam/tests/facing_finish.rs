@@ -8,20 +8,30 @@ use serde_json::json;
 mod wavefront;
 
 const BRACKET: &[u8] = include_bytes!("../../../cam/samples/bracket.step");
-const MANIFOLD: &[u8] = include_bytes!("../../../cam/samples/manifold.step");
+const POCKET: &[u8] = include_bytes!("../../../cam/fixtures/coupons/pocket.step");
+const PROFILE: &[u8] = include_bytes!("../../../cam/fixtures/coupons/profile.step");
 
 #[test]
-fn default_sample_facing_leaves_a_cutting_skin_for_the_flat_finish() {
-    for (sample, step) in [("Bracket", BRACKET), ("Manifold", MANIFOLD)] {
+fn default_coupon_facing_leaves_a_cutting_skin_for_the_flat_finish() {
+    for (sample, step) in [("pocket", POCKET), ("profile", PROFILE)] {
         let part = analyse_step(step).unwrap();
-        let planned = Planner::default()
-            .plan_with_final_stock_with_registry(
+        // Only the facing and the top face's finish run.
+        let mut job = Planner::default()
+            .plan_preview_with_registry(
                 &part,
                 chipwise_cam::Planner::default()
                     .with_suggested_setups(&part, Job::default())
                     .unwrap(),
-                wavefront::registry(),
+                &NextRegistry::default(),
             )
+            .unwrap()
+            .job;
+        for operation in &mut job.operations {
+            operation.enabled = operation.kind == "facing"
+                || operation.kind == "flat_finish" && operation.name.starts_with("Finish top face");
+        }
+        let planned = Planner::default()
+            .plan_with_final_stock_with_registry(&part, job, wavefront::registry())
             .unwrap();
         let setup = &planned.plan["setups"][0];
         let targets = setup["operations"].as_array().unwrap();

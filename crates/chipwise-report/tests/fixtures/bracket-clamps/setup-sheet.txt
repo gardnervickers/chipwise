@@ -47,7 +47,6 @@ HOLDING AND ORIGIN
   Touch off    X0 centre of part, Y0 centre of part, Z0 top of part
                Stock top is Z +2.0 mm.
   Stock        124 x 84 x 27 mm
-  Vise         -
   Clamps       C1 ctr(0,-42) 25x15 h20 mm | C2 ctr(0,42) 25x15 h20 mm
   Keep-outs    K1 datum pad X -60 to -40 Y 20-40 mm
   Deepest cut  Z -25.3 mm (op 3, bore)

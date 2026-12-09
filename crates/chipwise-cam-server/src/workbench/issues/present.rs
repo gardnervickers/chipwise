@@ -19,7 +19,18 @@ pub(crate) struct Job<'a> {
     setups: Vec<(&'a str, &'a str)>,
     ops: BTreeMap<&'a str, Op<'a>>,
     machine: Option<&'a str>,
-    material: Option<&'a str>,
+    /// The machine and material as the libraries name them.
+    machine_name: Option<String>,
+    material_name: Option<String>,
+}
+
+fn library_name(library: &str, id: Option<&str>) -> Option<String> {
+    let id = id?;
+    let name = rows(&crate::presentation::libraries()[library])
+        .find(|row| row["id"] == id)
+        .and_then(|row| row["name"].as_str())
+        .unwrap_or(id);
+    Some(name.to_owned())
 }
 
 #[derive(Clone, Copy)]
@@ -62,7 +73,11 @@ impl<'a> Job<'a> {
             setups,
             ops,
             machine: snapshot["settings"]["machine"]["profileId"].as_str(),
-            material: snapshot["settings"]["material"].as_str(),
+            machine_name: library_name(
+                "machines",
+                snapshot["settings"]["machine"]["profileId"].as_str(),
+            ),
+            material_name: library_name("materials", snapshot["settings"]["material"].as_str()),
         }
     }
 
@@ -420,14 +435,14 @@ fn explain(
             "No safe way into the cut".into(),
             format!(
                 "Every ramp, lead-in and link the tool tried hits the stock, the vise or the machine.{stock} \
-                 Give it more room: raise the clearance height, try another entry style, or rough an opening first."
+                 Rough this area first, use a smaller tool, or select fewer faces."
             ),
         );
     }
     // Findings name their condition by code; the wording is free to change.
     if row["code"] == "lower.machine_collision" || row["code"] == "replay.machine_collision" {
         let body = row["machinePart"].as_str().unwrap_or("machine");
-        let machine = job.machine.unwrap_or("selected");
+        let machine = job.machine_name.as_deref().unwrap_or("selected");
         if let Some(fix) = job.other_machine_fix() {
             add_fix(issue, fix);
         }
@@ -468,7 +483,7 @@ fn explain(
                 let held = held.split_once(" don't fit").map_or(held, |(held, _)| held);
                 format!(
                     "{held} need more room: the {} leaves {}",
-                    job.machine.unwrap_or("selected"),
+                    job.machine_name.as_deref().unwrap_or("selected"),
                     room.replace(" at the ", " at its ")
                 )
             })
@@ -479,12 +494,17 @@ fn explain(
         let support = number_after(text, "Support ");
         let overhang = number_after(text, "Cut overhang ");
         let mut why = Vec::new();
-        if let Some(support) = support {
+        // Only what is short of full support says why the grip is weak.
+        if let Some(support) =
+            support.filter(|support| support.parse::<f64>().is_ok_and(|v| v < 99.95))
+        {
             why.push(format!("only {support}% of the part rests on supports"));
         }
-        if let Some(overhang) = overhang {
+        if let Some(overhang) =
+            overhang.filter(|overhang| overhang.parse::<f64>().is_ok_and(|v| v > 0.005))
+        {
             why.push(format!(
-                "cuts reach {} mm beyond the jaws",
+                "cuts reach {} mm past the supports",
                 trim_number(overhang)
             ));
         }
@@ -572,8 +592,8 @@ fn explain(
             .split_once("recommends ")
             .and_then(|(_, rest)| rest.split_once('.'))
             .map_or("coolant", |(name, _)| name);
-        let machine = job.machine.unwrap_or("selected");
-        let material = job.material.unwrap_or("This material");
+        let machine = job.machine_name.as_deref().unwrap_or("selected");
+        let material = job.material_name.as_deref().unwrap_or("This material");
         let fallback = text
             .split_once("Automatic coolant uses ")
             .map(|(_, rest)| rest.trim_end_matches('.'))
@@ -734,7 +754,7 @@ fn explain_detail(detail: &str) -> String {
             .unwrap_or_default();
         return format!(
             "Every ramp, lead-in and link the tool tried hits the stock, the vise or the machine.{stock} \
-             Give it more room: raise the clearance height, try another entry style, or rough an opening first."
+             Rough this area first, use a smaller tool, or select fewer faces."
         );
     }
     if detail.is_empty() {
@@ -799,7 +819,8 @@ pub(crate) fn plain(text: &str, op: Option<&str>, setup: Option<&str>) -> String
 }
 
 /// Drops one "Name (Stage): ", "Name (Stage) — " or
-/// "Name (Stage) at [x, y, z] mm — " prefix.
+/// "Name (Stage) at [x, y, z] mm — " or
+/// "Name (Stage) near setup Xx, Yy, Zz mm — " prefix.
 fn strip_stage(text: &str) -> &str {
     let Some(open) = text.find(" (") else {
         return text;
@@ -824,8 +845,13 @@ fn strip_stage(text: &str) -> &str {
     {
         return rest;
     }
-    if let Some(rest) = rest.strip_prefix(" at [")
-        && let Some((_, rest)) = rest.split_once(']')
+    if let Some((_, rest)) = rest
+        .strip_prefix(" at [")
+        .and_then(|rest| rest.split_once(']'))
+        .or_else(|| {
+            rest.strip_prefix(" near setup X")
+                .and_then(|rest| rest.split_once(" mm"))
+        })
     {
         let rest = rest.trim_start_matches(" mm");
         if let Some(rest) = rest
@@ -922,10 +948,10 @@ mod tests {
 
     #[test]
     fn drops_stacked_toolpath_and_stage_prefixes() {
-        let raw = "Mill outside profile (Link): Mill outside profile (Linking) at [33.10793869029726, -46.3, 16] mm \u{2014} No admissible entry, lead-in or link reaches this piece. Check the stock opening.";
+        let raw = "Mill outside profile (Link): Mill outside profile (Linking) near setup X9.00, Y9.00, Z-1.60 mm \u{2014} No admissible entry, lead-in or link reaches this piece. Rough this area first.";
         assert_eq!(
             plain(raw, Some("Mill outside profile"), None),
-            "No admissible entry, lead-in or link reaches this piece. Check the stock opening."
+            "No admissible entry, lead-in or link reaches this piece. Rough this area first."
         );
         assert_eq!(
             plain("Setup bottom: Face 10 needs a wall.", None, Some("bottom")),
@@ -956,7 +982,7 @@ mod tests {
     }
 
     fn raw() -> Vec<Value> {
-        let link = "Mill outside profile (Link): Mill outside profile (Linking) at [33.10793869029726, -46.3, 16] mm \u{2014} No admissible entry, lead-in or link reaches this piece. Check the stock opening, change the entry styles or increase clearance.";
+        let link = "Mill outside profile (Link): Mill outside profile (Linking) at [33.10793869029726, -46.3, 16] mm \u{2014} No admissible entry, lead-in or link reaches this piece. The cutter cannot come down to where the piece starts clear of the stock and the part, as where a piece starts in a corner or beside a wall that still carries stock. Rough this area first, use a smaller tool, or select fewer faces.";
         vec![
             json!({"id":"blocker:0","severity":"blocks-post","source":"readiness","text":link,"target":{"op":"op3"}}),
             json!({"id":"blocker:2","severity":"blocks-post","source":"readiness","code":"lower.machine_collision","machinePart":"Right bearing stand","text":"Right bearing stand would hit target","target":{"op":"op1","problem":7}}),
@@ -1096,7 +1122,7 @@ mod tests {
         );
         assert_eq!(
             fit["detail"],
-            "The stock and vise (124 \u{d7} 84 mm, 150 mm vise) need more room: the xyzac-table-table leaves 92 mm clear across X at its Left cradle cheek. Choose a larger machine or a smaller fixture."
+            "The stock and vise (124 \u{d7} 84 mm, 150 mm vise) need more room: the Generic 5-axis mill, AC table-table leaves 92 mm clear across X at its Left cradle cheek. Choose a larger machine or a smaller fixture."
         );
         assert_eq!(fit["fixes"][0]["label"], "Use the 3-axis mill");
         assert_eq!(
@@ -1113,7 +1139,7 @@ mod tests {
             issues[1]["detail"]
                 .as_str()
                 .unwrap()
-                .contains("50.16 mm beyond the jaws")
+                .contains("50.16 mm past the supports")
         );
         let corners = &issues[2];
         assert_eq!(corners["items"].as_array().unwrap().len(), 2);
