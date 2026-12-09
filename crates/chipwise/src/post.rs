@@ -98,6 +98,8 @@ impl Lowering {
 
 pub struct PostHeader<'a> {
     pub number: u32,
+    /// A line for the program's header, such as a part number or a note.
+    pub comment: Option<&'a str>,
     /// The host's name for an operation, by id. An operation without one
     /// is named by its id.
     pub operation_names: &'a BTreeMap<String, String>,
@@ -143,6 +145,7 @@ pub fn post_setup_for_replay(
         &options,
         PostHeader {
             number,
+            comment: None,
             operation_names,
         },
         Some(canceled),
@@ -177,6 +180,15 @@ pub fn program_identity(text: &str) -> String {
     format!("{:x}", hash.finalize())
 }
 
+/// A comment for the program header as one line: no parentheses to close
+/// the header's comment early, at most 80 characters, none when blank.
+fn header_comment(text: &str) -> Option<String> {
+    let line = text.replace(['(', ')', '\n', '\r'], " ");
+    let line: String = line.split_whitespace().collect::<Vec<_>>().join(" ");
+    let line: String = line.chars().take(80).collect();
+    (!line.is_empty()).then_some(line)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn post_lowered_setup(
     part: &Part,
@@ -186,6 +198,7 @@ fn post_lowered_setup(
     options: &tcp::Options,
     PostHeader {
         number,
+        comment,
         operation_names,
     }: PostHeader<'_>,
     canceled: Option<&std::sync::atomic::AtomicBool>,
@@ -240,10 +253,9 @@ fn post_lowered_setup(
             (id.clone(), operation_names.get(id).unwrap_or(id).clone())
         })
         .collect();
-    let mut comments = vec![
-        format!("Program O{number}"),
-        format!("Work offset = {}", work_offset.code()),
-    ];
+    let mut comments = vec![format!("Program O{number}")];
+    comments.extend(comment.and_then(header_comment));
+    comments.push(format!("Work offset = {}", work_offset.code()));
     if let Some(context) = SetupContext::find(planned, &program.setup) {
         comments.extend(context.operator_note(work_offset.code()));
         comments.push(context.touch_off());
@@ -304,4 +316,20 @@ pub fn clean_stem(name: &str) -> String {
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::header_comment;
+
+    /// A header comment is one line that cannot end the header's comment.
+    #[test]
+    fn a_header_comment_is_one_safe_line() {
+        assert_eq!(
+            header_comment("Bracket (rev B)\nqty 4").as_deref(),
+            Some("Bracket rev B qty 4")
+        );
+        assert_eq!(header_comment("   "), None);
+        assert_eq!(header_comment(&"x".repeat(100)).map(|line| line.len()), Some(80));
+    }
 }
