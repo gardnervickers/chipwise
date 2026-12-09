@@ -99,6 +99,26 @@ impl Part {
     }
 }
 
+/// The widest leg of a modeled chamfer, in millimetres. A bevel wider than
+/// this is a face of the part, such as the 30° face of `angled-hole.step`
+/// with a hole in it, and is machined as one, not chamfered.
+const MAX_CHAMFER_LEG_MM: f64 = 5.0;
+
+/// Leave the recognized chamfers wider than [MAX_CHAMFER_LEG_MM] as plain
+/// faces.
+fn drop_wide_bevels(analysis: &mut Value) {
+    if let Some(features) = analysis["features"].as_array_mut() {
+        features.retain(|feature| {
+            let record = &feature["record"];
+            !matches!(feature["family"].as_str(), Some("chamfers" | "oriented_chamfers"))
+                || ["leg1", "leg2"]
+                    .iter()
+                    .filter_map(|leg| record[leg].as_f64())
+                    .all(|leg| leg <= MAX_CHAMFER_LEG_MM)
+        });
+    }
+}
+
 pub fn analyse_step(bytes: &[u8]) -> Result<Part, String> {
     let sha256 = format!("{:x}", Sha256::digest(bytes));
     let loaded = {
@@ -111,6 +131,7 @@ pub fn analyse_step(bytes: &[u8]) -> Result<Part, String> {
         analysis["recognized_threads"] = json!(chipwise_part_insight::recognized_threads(
             &loaded, &analysis
         ));
+        drop_wide_bevels(&mut analysis);
         analysis
     };
     let _timing = timing::stage("STEP mesh");
