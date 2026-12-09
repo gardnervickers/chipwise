@@ -723,3 +723,32 @@ summary i.dot{display:inline-block;width:6px;height:6px;border-radius:50%;backgr
 #jobname{font:inherit;color:inherit;border-radius:7px;padding:2px 6px;margin-left:-6px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}
 #jobname:hover{background:var(--glass-2)}
 #jobname.on{background:rgba(143,214,255,.12);color:var(--cyan)}
+
+/* toolpath steps as tabs */
+.otabs{display:flex;gap:2px;border-bottom:1px solid var(--hair);margin:4px -14px 0;padding:0 8px;position:sticky;top:0;z-index:2;background:inherit}
+.otab{flex:1;padding:10px 4px 9px;font-weight:550;font-size:13px;color:var(--ink-2);border-bottom:2px solid transparent;white-space:nowrap;position:relative}
+.otab:hover{color:var(--ink)}
+.otab.on{color:var(--ink);border-bottom-color:var(--cyan)}
+.otab.dot::after,.otab.warn::after{content:'';position:absolute;top:8px;right:6px;width:5px;height:5px;border-radius:50%;background:var(--cyan)}
+.otab.warn::after{background:var(--amber)}
+.otabs+.ostep.open{background:none;border-top:0}
+
+/* what a click on the part takes, inside the Cut list */
+.seg.pickmode{display:flex;gap:2px;padding:3px;border-radius:9px;background:var(--glass-2)}
+.seg.pickmode button{flex:1;padding:6px 0;border-radius:7px;color:var(--ink-2);font-size:12.5px}
+.seg.pickmode button[aria-pressed=true]{background:var(--cyan);color:var(--dye-1);font-weight:650}
+.chain-editor.inline .chain-controls{gap:6px}
+.cuts.drafting .chips .empty{display:none}
+/* the picking chip over the view */
+#pickchip{position:fixed;left:50%;bottom:132px;transform:translateX(-50%);z-index:40;display:flex;align-items:center;gap:10px;padding:7px 8px 7px 14px;border-radius:99px;
+  background:var(--glass, rgba(12,24,44,.94));border:1px solid rgba(143,214,255,.4);backdrop-filter:blur(10px);font-size:13.5px}
+#pickchip small{color:var(--ink-2)}
+#pickchip button{padding:5px 14px;border-radius:99px;background:var(--cyan);color:var(--dye-1);font-weight:650}
+
+/* a value you set hands back to the plan from inside its box */
+.fld{position:relative}
+.fld .ureset{position:absolute;right:0;top:-2px;width:18px;height:18px;border-radius:50%;color:var(--cyan);font-size:13px;line-height:1}
+.fld .ureset:hover{background:var(--glass-2)}
+.fchip{text-transform:none}
+.stops summary.warn{color:var(--amber);font-size:12.5px;cursor:pointer}
+.stops .note{margin:6px 0 0}

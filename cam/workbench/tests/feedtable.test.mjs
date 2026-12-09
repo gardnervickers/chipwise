@@ -17,7 +17,7 @@ test('only the fields the server puts in the table are rows, in its order', () =
   assert.equal(feedTable([], {}), '');
 });
 
-test('a row is label, right-aligned number, unit outside the box, then Auto or Set', () => {
+test('a row is label, right-aligned number, unit outside the box, then auto or a reset', () => {
   const values = {
     rpm:{value:12000, source:'calc', unit:'rpm'},
     feed:{value:900, source:'override', calc:1450.25},
@@ -25,7 +25,7 @@ test('a row is label, right-aligned number, unit outside the box, then Auto or S
   const html = feedTable(fields.filter(inFeedTable), values, {scope:'op1'});
   const rpm = html.split('<div class="frow')[1];
   assert.match(rpm, /<label[^>]*>Spindle<\/label>\s*<input[^>]*value="12000"/);
-  assert.match(rpm, /<\/span><span class="fchip">Auto<\/span>/);
+  assert.match(rpm, /<\/span><span class="fchip">auto<\/span>/);
   assert.match(rpm, /<span class="u">rpm<\/span>/);
   const feed = html.split('<div class="frow')[2];
   assert.match(feed, /^ set/);

@@ -1,6 +1,6 @@
 // A toolpath's feeds as one aligned table under its cutter: the label, the
 // number in a right-aligned box, the unit outside the box, and whether the
-// plan chose it (Auto) or you did (Set, with ✕ to hand it back). The server
+// plan chose it (a quiet "auto") or you did (↺ hands it back). The server
 // says which fields belong here and in what order; a toolpath that has no
 // ramp or plunge simply sends no such row.
 import { h, num } from '../format.js';
@@ -18,8 +18,8 @@ export function feedTable(fields, values, {scope = '', readOnly = false} = {}) {
     const id = `f-${scope}-${field.key}`;
     const unit = field.unit || state.unit || '';
     const chip = set && editable
-      ? `<button class="fchip set" data-reset="${h(field.key)}" title="Hand back to the plan">Set <span aria-hidden="true">✕</span></button>`
-      : `<span class="fchip">${set ? 'Set' : 'Auto'}</span>`;
+      ? `<button class="fchip set" data-reset="${h(field.key)}" title="Back to ${h(num(state.calc, 1))}${unit ? ` ${h(unit)}` : ''}" aria-label="Hand back to the plan">↺</button>`
+      : `<span class="fchip">${set ? '' : 'auto'}</span>`;
     const message = invalid ? `<div class="msg">${h(state.message || 'This value is not valid.')}</div>` : '';
     return `<div class="frow${set ? ' set' : ''}${invalid ? ' invalid' : ''}">
       <label for="${h(id)}" title="${h(field.hint ?? field.label)}">${h(field.label)}</label>
