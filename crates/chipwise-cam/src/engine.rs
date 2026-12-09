@@ -158,8 +158,7 @@ impl NextPlanInput<'_> {
                 .environment(self.part, self.job, self.chain.inputs.library)?;
         let stock = env
             .stock
-            .clearance_bounds()
-            .map_err(|error| error.to_string())?
+            .material_bounds()
             .ok_or("Missing stock clearance bounds")?;
         let setup = setup_mount(self.resolved_setup)?;
         let fixtures = environment::collect_fixture_meshes(self.resolved_setup, |_| true)?;

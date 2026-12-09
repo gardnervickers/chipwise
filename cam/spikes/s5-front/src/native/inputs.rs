@@ -459,8 +459,7 @@ impl<'a> Recipe<'a> {
             .stock
             .ok_or("Native roughing requires incoming StockView")?;
         let bounds = stock
-            .clearance_bounds()
-            .map_err(|error| error.to_string())?
+            .material_bounds()
             .ok_or("Incoming StockView has no conservative enclosure")?;
         let inverse = self.frame.frame.inverse();
         let mut blank_min = [f64::INFINITY; 3];

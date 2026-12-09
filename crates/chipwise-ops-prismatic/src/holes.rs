@@ -697,20 +697,10 @@ impl Holes {
             );
             (point - origin).dot(axis)
         };
-        let stock = env
+        let stock_height = env
             .stock
-            .map(|stock| stock.clearance_bounds())
-            .transpose()
-            .map_err(|error| {
-                PlanError::new(
-                    &job.op,
-                    Stage::Linking,
-                    Some(cuts[0].mouth),
-                    PlanErrorKind::CollisionUnresolved,
-                    format!("Could not bound the stock for initial clearance. {error}"),
-                )
-            })?;
-        let stock_height = stock.flatten().map(upper);
+            .and_then(|stock| stock.material_bounds())
+            .map(upper);
         let part_height = env.part.vertices().iter().map(|p| (*p - origin).dot(axis));
         let obstacle_heights = env.scene.obstacles().filter_map(|obstacle| {
             obstacle

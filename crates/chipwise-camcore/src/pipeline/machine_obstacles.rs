@@ -106,9 +106,9 @@ pub struct LazyStockDistance<'a> {
 }
 
 impl<'a> LazyStockDistance<'a> {
-    /// Borrow a stock snapshot. `None` when it is empty or cannot be bounded.
+    /// Borrow a stock snapshot. `None` when it is empty.
     pub fn new(view: &'a dyn StockView) -> Option<Self> {
-        let bounds = view.clearance_bounds().ok()??;
+        let bounds = view.material_bounds()?;
         Some(Self {
             view,
             bounds: Some(bounds),

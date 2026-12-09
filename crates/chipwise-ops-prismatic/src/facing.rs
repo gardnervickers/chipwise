@@ -184,10 +184,7 @@ impl Pattern for Facing<'_> {
                     })
                     .map_err(|e| geometry_error(e.to_string()))?;
             }
-        } else if let Some(bounds) = stock
-            .conservative_bounds()
-            .map_err(|e| geometry_error(e.to_string()))?
-        {
+        } else if let Some(bounds) = stock.material_bounds() {
             // The enclosure can extend the rows or introduce empty levels.
             // Actual sections and swept clearance still use the carried stock.
             for x in [bounds.min.x, bounds.max.x] {

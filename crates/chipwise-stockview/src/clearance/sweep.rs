@@ -54,11 +54,12 @@ pub struct LocalClearanceStats {
 }
 
 impl<'a> LocalStockClearance<'a> {
-    /// Prepare local queries when the stock supplies a mesh-free enclosure.
+    /// Prepare local queries on a stock that has material. `None` for a
+    /// stock with none left.
     pub fn new(stock: &'a dyn StockView, scope: Aabb3) -> Option<Self> {
         Some(Self {
             stock,
-            bounds: stock.local_clearance_bounds()?,
+            bounds: stock.material_bounds()?,
             scope,
             boxes: Mutex::default(),
             outside_scope: AtomicUsize::new(0),
@@ -160,8 +161,9 @@ pub fn swept_stock_clear(
     cutting: bool,
     margin: f64,
 ) -> bool {
-    let Some(bounds) = stock.local_clearance_bounds() else {
-        return false;
+    // A stock with no material left has nothing to meet.
+    let Some(bounds) = stock.material_bounds() else {
+        return true;
     };
     swept_clear(stock, bounds, path, assembly, cutting, margin, |bounds| {
         box_is_clear(stock, bounds)
@@ -284,7 +286,8 @@ pub fn swept_stock_above(
     height: f64,
     radius: f64,
 ) -> StockAbove {
-    let Some(bounds) = stock.local_clearance_bounds() else {
+    // With no material left there is no enclosure to measure a top from.
+    let Some(bounds) = stock.material_bounds() else {
         return StockAbove::Unresolved;
     };
     swept_above(stock, bounds, path, height, radius, |bounds| {
