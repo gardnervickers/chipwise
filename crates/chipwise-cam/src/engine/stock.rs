@@ -734,13 +734,8 @@ mod entry_tests {
         .unwrap()
     }
 
-    /// The block with 2 mm faced off its top, and its +X side milled back
-    /// 4 mm over the top half.
-    fn first_side_cut() -> DexelStock {
-        first_side_cut_to(18.0, 36.0)
-    }
-
-    /// The block faced to `top` and its +X side milled back to `side`.
+    /// The block faced to `top` and its +X side milled back to `side` over
+    /// the top half. The usual cut faces 2 mm off and mills 4 mm back (18, 36).
     fn first_side_cut_to(top: f64, side: f64) -> DexelStock {
         let tool = ToolId("flat".into());
         let mut tools = ToolTable::new();
@@ -822,7 +817,7 @@ mod entry_tests {
 
     #[test]
     fn a_later_setup_starts_from_what_the_first_side_left() {
-        let cut = first_side_cut();
+        let cut = first_side_cut_to(18.0, 36.0);
         let error = StockView::sampling_error(&cut);
         let stock = JobStock::with_test_stock(BLANK, 0.01, cut.clone());
         let entry = stock.entry(&top()).unwrap();
@@ -858,7 +853,7 @@ mod entry_tests {
     fn the_jaws_meet_the_stock_that_stands_in_their_grip() {
         // The first side milled +X back to 36 over its top half. Held the
         // same way up, the jaws close on the full-width bottom half.
-        let stock = JobStock::with_test_stock(BLANK, 0.01, first_side_cut());
+        let stock = JobStock::with_test_stock(BLANK, 0.01, first_side_cut_to(18.0, 36.0));
         let faces = stock.entry(&top()).unwrap().faces;
         assert_eq!(stock.gripped(&top(), faces, 6.0), Some(faces));
 
@@ -885,7 +880,7 @@ mod entry_tests {
 
     #[test]
     fn a_micrometre_on_the_first_side_leaves_the_next_setup_as_it_was() {
-        let exact = JobStock::with_test_stock(BLANK, 0.01, first_side_cut());
+        let exact = JobStock::with_test_stock(BLANK, 0.01, first_side_cut_to(18.0, 36.0));
         let near = JobStock::with_test_stock(BLANK, 0.01, first_side_cut_to(18.002, 36.0015));
         let setup = turned_over();
         let entry = exact.entry(&setup).unwrap();
@@ -901,7 +896,7 @@ mod entry_tests {
 
     #[test]
     fn the_entry_enclosure_holds_every_point_of_the_carried_stock() {
-        let cut = first_side_cut();
+        let cut = first_side_cut_to(18.0, 36.0);
         let stock = JobStock::with_test_stock(BLANK, 0.01, cut.clone());
         let entry = stock.entry(&top()).unwrap().enclosure;
         let mut inside = 0;
