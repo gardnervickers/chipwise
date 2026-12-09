@@ -86,13 +86,15 @@ fn floor_fixtures_plan_deterministically_with_budget() {
             "{} cycle at programmed feeds: {ramp_seconds:.2} s ramps in {total_seconds:.2} s total, {cut_seconds:.2} s cutting",
             case.id
         );
-        if matches!(kind, Coupon::TwoLevels) {
-            assert!(
-                ramp_seconds < cut_seconds,
-                "{} repeats too many entries",
-                case.id
-            );
-        }
+        // The island breaks the rows into short pieces beside its fillet
+        // and the wall, each entered on its own. They are entered by a
+        // straight drop to the skin; a ramp from the top of the blank for
+        // each took 80 s of this coupon's 118 s (#208).
+        assert!(
+            ramp_seconds < 0.5 * cut_seconds,
+            "{} spends {ramp_seconds:.1} s in entry ramps against {cut_seconds:.1} s cutting",
+            case.id
+        );
         depths.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
         let expected = match kind {
             Coupon::FilletedIsland => &[-1.5][..],
@@ -152,9 +154,21 @@ fn parallel_one_way_posts_only_straight_strokes_before_optional_boundary_cleanup
             boundary_cleanup,
             cut_over_holes_mm: 0.0,
         };
-        let error = replan_with_options(&case, options, false)
-            .expect_err("the enclosed coupon has no forward entry below the stock skin");
-        assert!(error.to_string().contains("No admissible entry"), "{error}");
+        // The enclosed coupon has no forward entry below the stock skin, so
+        // each stroke is entered by a straight drop beside the wall. The
+        // rows were refused before a cutter this small could drop (#208).
+        let (entered, _) = replan_with_options(&case, options, false).unwrap();
+        let mut drops = 0;
+        for span in &entered.path.spans {
+            if let Span::ConstantAxis { moves, .. } = span {
+                for ramp in moves.iter().filter(|m| m.kind == MoveKind::Ramp) {
+                    let (from, to) = (ramp.curve.start(), ramp.curve.end());
+                    assert_eq!((from.x, from.y), (to.x, to.y), "a ramp that is not a drop");
+                    drops += 1;
+                }
+            }
+        }
+        assert!(drops > 1);
         // Use a stock slab below the cut to exercise the posted strokes
         // and the optional cleanup with ideal cleared entry openings.
         case.operations[1] = replan_with_options(&case, options, true).unwrap().0;
