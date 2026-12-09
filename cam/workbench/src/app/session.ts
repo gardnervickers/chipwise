@@ -5,6 +5,7 @@ import { Manifest } from '../../contracts/manifest.js';
 import { buildDocument } from '../../contracts/document.js';
 import { subscribe } from '../../contracts/status.js';
 import { firstUnzeroed, gateStep } from '../../ui/route.js';
+import { openWork } from '../../ui/adder.js';
 import { S, STORE, redraw, startSig, toast, viewport } from './state.ts';
 import { beginGen, built, finished, loadPlan, placeBuilt, rebuildTimeline, showWorking, syncChecks, track } from './plan.ts';
 import { checkChainReview } from './chains.ts';
@@ -176,8 +177,14 @@ export function apply(job: Job) {
   else if (job.planning) beginGen(job.rev);
   syncMark();
   showWorking();
+  syncOpenWork();
   syncView();
   redraw();
+}
+
+// Faces of a setup that no toolpath cuts yet are outlined in the view.
+export function syncOpenWork() {
+  for (const {id} of S.job?.setups ?? []) viewport.setOpen(id, openWork(S.manifest, S.job, S.features.get(id), id).flatMap(({feature}: any) => feature.faces ?? []));
 }
 
 // Part, fixtures and features only change when setups do.
@@ -205,6 +212,7 @@ async function loadGeometry(job: Job) {
   // An empty job has nothing to frame yet; its first setup does.
   if (S.firstView !== job.jobId && job.setups.length) { S.firstView = job.jobId; viewport.home(false); }
   viewport.layoutMachine();
+  syncOpenWork();
   if (S.job?.rev === rev) { syncView(); redraw(); }
 }
 

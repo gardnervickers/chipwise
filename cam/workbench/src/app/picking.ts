@@ -80,7 +80,7 @@ export function onPickStep(op: any) {
 // click takes and how many picks it has, with the one way out.
 export interface PickChip {what: string, state: string, chain: null | {canJoin: boolean, joined: boolean, valid: boolean, saving: boolean, label: string}}
 export function pickChip(): PickChip | null {
-  const op = viewport.picking && openOp();
+  const op = viewport?.picking && openOp();
   if (!op) return null;
   const draft = activeChain(op);
   const mode = draft?.mode;

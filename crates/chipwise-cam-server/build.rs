@@ -62,6 +62,7 @@ fn bundle_workbench(root: &std::path::Path) -> io::Result<()> {
             "--target=es2022",
             "--tsconfig=tsconfig.json",
             "--external:three",
+            "--external:./vendor/three.module.min.js",
             "--entry-names=app",
             "--legal-comments=none",
             "--log-level=warning",

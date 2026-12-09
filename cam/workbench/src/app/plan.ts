@@ -508,6 +508,7 @@ export function onTick(dt: number) {
 // toolpaths' own collisions, then the gouges, holder hits and rapids into
 // stock the posted-program replay found.
 export function collisionStops(): any[] {
+  if (!S.doc) return [];
   if (S.stops?.timeline !== S.timeline || S.stops.doc !== S.doc) {
     const own = collisions(S.doc, S.timeline).map((c: any) => ({...c, key:`${c.op}:${c.index}`}));
     const list = [...own, ...S.timeline.dangers()].sort((a, b) => (a.t ?? Infinity) - (b.t ?? Infinity));
