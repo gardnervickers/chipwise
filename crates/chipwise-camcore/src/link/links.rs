@@ -475,23 +475,28 @@ impl State {
         // The first entry that is clear only with the cut's tolerance in the
         // part. It is used when no entry stays out of the part.
         let mut within_tolerance = None;
-        if cutting_lead || (lead.motion.is_none() && !pass.info.prepared_entry) {
-            if !cutting_lead
-                && let Some(access) = entry::drop_beside_stock(checks, target)?
+        // A start that stands beside stock, with the cutter's rim on it, has
+        // no column a plunge is proved down. That holds as much for a pass
+        // that brings its own ramp as for one the linker enters.
+        if !cutting_lead
+            && lead.motion.is_none()
+            && let Some(access) = entry::drop_beside_stock(checks, target)?
+        {
+            stats::link_candidate();
+            if checks.station_air(access.start, checks.options.stock_margin)?
+                && let Some(out_of_part) =
+                    checks.entry_fit(at(&pass.samples[0]), &access.moves)?
             {
-                stats::link_candidate();
-                if checks.station_air(access.start, checks.options.stock_margin)?
-                    && let Some(out_of_part) = checks.entry_fit(at(&pass.samples[0]), &access.moves)?
+                if !out_of_part {
+                    within_tolerance.get_or_insert(access);
+                } else if let Some(connection) =
+                    self.access(checks, surface, &access, tag, None)?
                 {
-                    if !out_of_part {
-                        within_tolerance.get_or_insert(access);
-                    } else if let Some(connection) =
-                        self.access(checks, surface, &access, tag, None)?
-                    {
-                        return Ok(Some(connection));
-                    }
+                    return Ok(Some(connection));
                 }
             }
+        }
+        if cutting_lead || (lead.motion.is_none() && !pass.info.prepared_entry) {
             for (index, style) in checks.options.entry.iter().enumerate() {
                 // Orientation splits change the pose, so validate a fresh
                 // approach at the new axis. At geometric splits such as a

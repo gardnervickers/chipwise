@@ -1220,6 +1220,47 @@ fn a_start_beside_a_wall_is_entered_by_a_fed_drop() {
     replay(&path, &tool, &stock);
 }
 
+#[test]
+fn a_pass_with_its_own_way_down_is_reached_by_the_drop_too() {
+    // The same start as above, on a pass that brings its own entry, as a
+    // profile ring along the side of the stock does. The linker offers
+    // such a pass no entry of its own and only has to reach its start,
+    // which has no column a plunge is proved down.
+    let stock = blank(0.9);
+    let tool = tool(CutterShape::Flat { diameter: 2.0 });
+    let plan = |drop_beside_stock_rim: f64| {
+        linked_pattern(
+            &tool,
+            Some(&stock),
+            &[],
+            DQuat::IDENTITY,
+            LinkOptions {
+                drop_beside_stock_rim,
+                ..entry_options(Vec::new())
+            },
+            None,
+            &Levels(vec![Row::new([START, END], Unit3::Z)]),
+        )
+    };
+    assert_entry_failure(&plan(0.0).unwrap_err());
+
+    let (path, report) = plan(0.2).unwrap();
+    assert_eq!(
+        report.pieces[0].entry,
+        Some(EntrySelection::DropBesideStock)
+    );
+    let entry: Vec<_> = fixed_moves(&path)
+        .take_while(|m| m.kind != MoveKind::Cut)
+        .collect();
+    let [.., fast, slow] = entry.as_slice() else {
+        panic!("expected a fast drop and a plunge through the skin: {entry:?}");
+    };
+    assert_eq!((fast.kind, slow.kind), (MoveKind::Ramp, MoveKind::Plunge));
+    assert_eq!(fast.curve.start().truncate(), START.truncate());
+    assert_eq!(slow.curve.end(), START);
+    replay(&path, &tool, &stock);
+}
+
 fn shaped(shape: LeadShape) -> LinkOptions {
     LinkOptions {
         lead_in: vec![LeadStyle::Shape(shape)],
