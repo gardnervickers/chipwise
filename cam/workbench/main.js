@@ -1916,24 +1916,23 @@ function alongX(setup, direction) {
 
 // The part held on the rotary as a bar along one of its own axes: the A
 // axis through the middle of the part, the setup's X along it, a chuck and
-// tailstock instead of the vise, and stock a round bar along it that
-// sticks out of the chuck by the grip and a little more.
+// tailstock instead of the vise, and stock a round bar along it (the
+// server sticks its chuck end out past the jaws).
 function turnOnBar(setup, axis, label) {
   const candidate = setup.rotaryAxis?.candidates?.find((c) => c.axis === axis);
   if (!candidate) return;
   const {point, direction} = candidate;
   const chuck = {...setup.chuck, tailstock:setup.chuck?.tailstock ?? true};
   editSetup(label, {threeAxis:false, ...alongX(setup, direction), rotaryAxis:{point, direction}, fixture:'none', chuck});
-  barStock(axis, chuck);
+  barStock(axis);
 }
 
-// Round stock along the bar's axis, long enough to clear the chuck jaws.
-const CHUCK_GRIP = 10, CHUCK_CLEAR = 3;
-function barStock(axis, chuck) {
+// Round stock along the bar's axis.
+function barStock(axis) {
   const stock = stockNow();
   if (stockKind(stock, S.bodies).kind === 'body') return;
-  const ends = Math.max(stock.ends ?? 1, (chuck?.grip ?? CHUCK_GRIP) + CHUCK_CLEAR);
-  if (stock.mode === 'cylinder' && stock.axis === axis && (stock.ends ?? 0) >= ends) return;
+  const ends = stock.ends ?? 1;
+  if (stock.mode === 'cylinder' && stock.axis === axis) return;
   const fixed = stock.mode === 'cylinder' && stock.grow == null;
   setStock('Round bar along the A axis', fixed ? roundStock({axis, mode:'fixed', diameter:stock.diameter}, modelBounds())
     : {mode:'cylinder', axis, grow:stock.mode === 'cylinder' ? stock.grow ?? 2 : 2, ends});
@@ -1947,7 +1946,7 @@ async function aFromPick(setup, pick) {
   await editSetup('A axis from the part', {threeAxis:false, x:{pick}, rotaryAxis, fixture:'none', chuck});
   // A bar follows its axis when that runs along one of the part's.
   const axis = lineAxis(setupOf()?.rotaryAxis?.direction);
-  if (axis) barStock(axis, chuck);
+  if (axis) barStock(axis);
 }
 
 // The setting for a rotary line as the server shows it: its pick, or the
@@ -2102,13 +2101,11 @@ function panelAction(act, v, b) {
       const longest = 'xyz'[[0, 1, 2].reduce((k, i) => b.max[i] - b.min[i] > b.max[k] - b.min[k] ? i : k, 2)];
       const {machine, on} = rotaryOf(setup);
       const axis = stock.mode === 'cylinder' ? stock.axis ?? 'z' : on ? modelAxisOf('x', rot) : longest;
-      // Between relative and fixed the bar keeps its size; on the rotary it
-      // sticks out of the chuck by the grip and a little more.
+      // Between relative and fixed the bar keeps its size.
       const k = 'xyz'.indexOf(axis), extent = b.max[k] - b.min[k];
-      const grip = on ? (setup.chuck?.grip ?? CHUCK_GRIP) + CHUCK_CLEAR : 1;
-      const round = stock.mode !== 'cylinder' ? {axis, mode, ends:grip, length:extent + 2 * grip}
+      const round = stock.mode !== 'cylinder' ? {axis, mode}
         : mode === 'fixed' ? {axis, mode, diameter:Math.ceil(barDiameterNow(setup, stock, b) * 10) / 10, length:Math.max(stock.height ?? 0, extent + 2 * (stock.ends ?? 1))}
-        : {axis, mode, ends:Math.max(grip, ((stock.height ?? extent) - extent) / 2), radial:Math.max(0, ((stock.diameter ?? 0) - (roundDiameter({axis, grow:0}, b) ?? 0)) / 2) || 2};
+        : {axis, mode, ends:Math.max(1, ((stock.height ?? extent) - extent) / 2), radial:Math.max(0, ((stock.diameter ?? 0) - (roundDiameter({axis, grow:0}, b) ?? 0)) / 2) || 2};
       setStock('Round stock', roundStock(round, b));
       // A 3-axis setup stays 3-axis: the bar is held still, not turned.
       if (machine && !on && !setup.threeAxis) editSetup('Hold the bar still', {threeAxis:true});
