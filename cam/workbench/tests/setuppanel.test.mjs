@@ -2,7 +2,7 @@
 // on the model's sides.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { barSize, chuckHtml, reimportLines, relativeRows, rotaryWords, relativeStock, roundDiameter, roundStock, stockKind, toModel, toSetup } from '../ui/setuppanel.js';
+import { barSize, chuckHtml, signHtml, reimportLines, relativeRows, rotaryWords, relativeStock, roundDiameter, roundStock, stockKind, toModel, toSetup } from '../ui/setuppanel.js';
 
 const I = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
 // Flipped over X: setup Y is model -Y, setup Z is model -Z.
@@ -71,4 +71,10 @@ test('a turning setup is held in a chuck, with or without the tailstock', () => 
   assert.match(html, /data-v="tail" aria-pressed="true"/);
   assert.match(html, /data-sp-num="chuck.tailstockLength" value="80"/);
   assert.doesNotMatch(chuckHtml({...chuck, tailstock: false}), /tailstockLength/);
+});
+
+test('which way A+ turns says when nobody has checked it', () => {
+  assert.match(signHtml({value: 1, source: 'machine', verified: false}), /sp-hint warn">Seen from the tailstock. From the machine profile, not yet checked/);
+  assert.match(signHtml({value: -1, source: 'job', verified: true}), /data-v="-1" aria-pressed="true"[\s\S]*Set for this job\./);
+  assert.equal(signHtml(null), '');
 });
