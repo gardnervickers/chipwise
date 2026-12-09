@@ -36,6 +36,7 @@ mod ties;
 pub mod timing;
 pub mod tool_axis;
 pub mod verification;
+mod visits;
 mod workholding;
 
 pub use catalogs::job_library as effective_tool_library;
@@ -317,6 +318,10 @@ pub struct Planned {
     pub export: ExportEligibility,
     pub readiness: Value,
     pub effective_post_options: PostOptions,
+    /// For each visit of a multi-orientation operation, the operation it
+    /// is a visit of. Programs keep visits' toolpaths under their own ids.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub visit_of: BTreeMap<String, String>,
     #[serde(skip)]
     committed_stock: Option<Arc<dyn chipwise_stockview::StockSnapshot>>,
 }
@@ -353,8 +358,17 @@ impl Planned {
             export: self.export.clone(),
             readiness: Value::Null,
             effective_post_options: self.effective_post_options.clone(),
+            visit_of: self.visit_of.clone(),
             committed_stock: None,
         }
+    }
+
+    /// The job's operation a toolpath in this plan's programs belongs to:
+    /// the operation a visit is a visit of, or the toolpath's own.
+    pub fn operation_of<'a>(&'a self, toolpath_op: &'a str) -> &'a str {
+        self.visit_of
+            .get(toolpath_op)
+            .map_or(toolpath_op, String::as_str)
     }
 
     /// In-memory stock after the last accepted canonical toolpath, when
@@ -819,6 +833,26 @@ fn cutting_setup(setup: &Value) -> Value {
 }
 
 fn plan_with_assemblies(
+    part: &Part,
+    job: Job,
+    cache: &mut Planner,
+    registry: &engine::NextRegistry,
+    scope: PlanScope,
+    assemblies: &job_policy::SetupAssemblies,
+) -> Result<Planned, String> {
+    // An operation that cuts from several orientations plans as one visit
+    // per orientation, and is folded back into one afterwards.
+    let mut expanded = job.clone();
+    let visits = visits::expand(&mut expanded);
+    let mut planned = plan_job(part, expanded, cache, registry, scope, assemblies)?;
+    if !visits.is_empty() {
+        visits::fold(&mut planned, &job, &visits);
+        planned.visit_of = visits.parents();
+    }
+    Ok(planned)
+}
+
+fn plan_job(
     part: &Part,
     mut job: Job,
     cache: &mut Planner,
@@ -2328,6 +2362,7 @@ fn plan_with_assemblies(
         warnings,
         export,
         effective_post_options,
+        visit_of: BTreeMap::new(),
         committed_stock: if final_stock {
             job_stock.finish()
         } else {
