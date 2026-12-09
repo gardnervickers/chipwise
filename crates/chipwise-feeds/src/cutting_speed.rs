@@ -34,6 +34,22 @@ fn data() -> &'static Value {
             .expect("bundled drill speed table")
     })
 }
+/// The drill table's lowest surface speed, in m/min before any process or
+/// coolant derate, for a material that work-hardens when a drill rubs:
+/// austenitic stainless steel.
+pub(crate) fn drill_table_minimum(profiles: &ProfileSnapshot) -> Option<f64> {
+    let material = profiles.material.name.to_lowercase();
+    if !material.starts_with("stainless") {
+        return None;
+    }
+    let pair = &data()["materials"][material][profiles.tool.tool_material.to_lowercase()];
+    let scale = profiles
+        .strategy
+        .as_ref()
+        .map_or(1.0, |strategy| strategy.surface_speed_scale);
+    pair[0].as_f64().map(|minimum| minimum * scale)
+}
+
 pub fn resolve_automatic_surface_speed(
     profiles: &ProfileSnapshot,
     options: &AutomaticSpeedOptions,
