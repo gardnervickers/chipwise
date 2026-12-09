@@ -2,7 +2,7 @@ mod support;
 
 use std::sync::Mutex;
 
-use chipwise_camcheck::coupon::rest::{channel, drafted_channel};
+use chipwise_camcheck::coupon::rest::{channel, channel_of_length, drafted_channel};
 use chipwise_camcore::{
     pattern::{Pass, Pattern, PatternCtx},
     select::{Selection, Target},
@@ -193,6 +193,37 @@ fn small_ball_cuts_the_drafted_fillet_after_an_oversized_ball() {
                     && (sample.tip.z - expected_z).abs() < 0.015
             }),
             "{source:?} {samples:?}"
+        );
+    }
+}
+
+#[test]
+fn a_crease_shorter_than_the_ball_radius_is_not_a_pencil_pass() {
+    let stock = support::prior_ball();
+    let chart = support::chart();
+    let cutter = Cutter::new(CutterShape::Ball { diameter: 1.4 }, 3.0).unwrap();
+    let ctx = PatternCtx {
+        stock: Some(&stock),
+        ..support::context(&chart, &cutter)
+    };
+    for (length, traced) in [(0.4, false), (2.0, true)] {
+        let part = channel_of_length(0.0, length).unwrap();
+        let bvh = Bvh::new(&part);
+        let notes = Mutex::new(Vec::new());
+        let pattern = Pencil {
+            part: &bvh,
+            settings: support::reference(),
+            offset_passes: 0,
+            stepover_mm: 0.2,
+            cut_feed: 100.0,
+            notes: &notes,
+        };
+        let passes = pattern.generate(&ctx).unwrap();
+        assert_eq!(
+            !passes.is_empty(),
+            traced,
+            "{length}: {} passes",
+            passes.len()
         );
     }
 }

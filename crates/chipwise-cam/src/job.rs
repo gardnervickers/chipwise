@@ -1640,7 +1640,11 @@ impl CutContext<'_> {
         };
         cut["kind"] = json!(calculated_kind.as_str());
         let requested = job_policy::stickout_override(wanted, tool, self.stickout_cap)?;
-        let reach = job_policy::required_reach(&cut, tool, stock_top);
+        let reach = job_policy::required_reach(&cut, tool, stock_top).max(
+            target["reach_floor_z"]
+                .as_f64()
+                .map_or(0.0, |floor| stock_top - floor),
+        );
         let resolve_stickout = |requested| {
             let mut selection = job_policy::ReachSelection::default();
             selection.record(tool, reach, requested);
