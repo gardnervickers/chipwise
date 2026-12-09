@@ -2558,8 +2558,8 @@ function chainAction(op, name, data) {
       if (S.chain !== draft) return;
       draft.saving = false;
       if (result) {
-        // In loop mode the next click takes another loop.
-        S.chain = draft.mode === 'loop' && draft.index == null ? {op:op.id, mode:'loop', path:null, message:''} : null;
+        // The next click starts another loop or chain of the same kind.
+        S.chain = draft.mode !== 'range' && draft.index == null ? {op:op.id, mode:draft.mode, path:null, message:''} : null;
         showChain(null);
         S.chainReview = {rev:result.rev, index:draft.index ?? chains.length-1, draft};
         checkChainReview(S.job);
@@ -3084,6 +3084,22 @@ function showChain(path, hoverLines = [], focus = false) {
 }
 
 // While its picks are being made, a toolpath's saved chains stay drawn.
+// The picked open chain whose direction arrow is under the cursor, by index.
+function arrowAt(op, detail) {
+  const edges = ladderOf(viewport.active)?.edges ?? [];
+  if (targetsOf(op).openClosure === 'join') return null;
+  const r = viewport.canvas.getBoundingClientRect();
+  const chains = chainsFor(withPending(op));
+  for (let i = 0; i < chains.length; i++) {
+    if (chains[i].closed) continue;
+    const arrow = chainPreview(edges, chains[i], false, false).lines.slice(chains[i].edges.length).find((l) => l.length === 3);
+    if (!arrow) continue;
+    const tip = viewport.project(arrow[1]);
+    if (Math.hypot(tip.x - (detail.x - r.left), tip.y - (detail.y - r.top)) < 14) return i;
+  }
+  return null;
+}
+
 function pickedLines(op) {
   if (!op || !viewport.picking) return [];
   const edges = ladderOf(viewport.active)?.edges ?? [];
@@ -3120,6 +3136,9 @@ function click(detail) {
   const at = aimAtCursor(detail);
   const {hit, feature} = at;
   const op = openOp();
+  // The arrow on a picked open chain flips the side it cuts, as Fusion's red arrow does.
+  const flip = op && pickBox(op) === 'cut' ? arrowAt(op, detail) : null;
+  if (flip != null) { chainAction(op, 'chain-reverse', {index:flip}); return; }
   if (activeChain(op)) { chainPick(op, feature, hit?.face, at.loop); return; }
   const live = op && liveField(op);
   const info = live?.control.pick && S.live?.slot && heightsOf(op);
@@ -3723,5 +3742,5 @@ app.addEventListener('drop', (e) => {
 $('#start').addEventListener('click', (e) => { if (e.target.id === 'start' && S.job) $('#start').hidden = true; });
 
 if (innerWidth < 760) { $('#left').classList.add('fold'); $('#lfold').setAttribute('aria-expanded','false'); }
-window.__workbench = {S, viewport, select, seek, pickFree, featureById, onEvent, apply};
+window.__workbench = {S, viewport, select, seek, pickFree, featureById, onEvent, apply, arrowAt};
 boot();
