@@ -438,6 +438,8 @@ impl App {
     ) -> Result<Arc<Session>, ApiError> {
         let id = Uuid::new_v4().to_string();
         let sha = draft.engine.step.sha256.clone();
+        let mut draft = draft;
+        draft.shop_tools = crate::api::workbench::shop::tools(self);
         self.persist(&id, 1, &draft)?;
         let job = Arc::new(Session::new(id.clone(), 1, draft, self.event_log.clone()));
         self.jobs
@@ -510,10 +512,12 @@ impl App {
         }
         let sha = step.sha256.clone();
         let bytes = self.workspace_step(&step.filename, &sha)?;
+        let mut draft = persisted.draft;
+        draft.shop_tools = crate::api::workbench::shop::tools(self);
         let job = Arc::new(Session::new(
             id.into(),
             persisted.rev,
-            persisted.draft,
+            draft,
             self.event_log.clone(),
         ));
         jobs.insert(id.into(), job.clone());
@@ -951,7 +955,7 @@ impl App {
                 .flatten()
                 .find(|item| item["id"] == plan.job.machine)
                 .unwrap_or(&Value::Null);
-            presentation::operation_motion_summary(part, &plan, profile)
+            presentation::operation_motion_summary(part, &plan, profile, Some(&self.replay_memo))
         });
         log_timing(rev, "motion summary", started);
 

@@ -43,6 +43,9 @@ pub struct Library<'a> {
     /// Tools earlier toolpaths of this plan already use. An automatic choice
     /// takes one of these when it fits, so a job changes tools less.
     in_job: std::cell::RefCell<Vec<String>>,
+    /// The widest shank the machine's spindle holds, in mm. An automatic
+    /// choice never takes a wider one, and a picked one is refused.
+    max_shank: Option<f64>,
 }
 
 impl<'a> Library<'a> {
@@ -139,8 +142,26 @@ impl<'a> Library<'a> {
             fits: Default::default(),
             choosing: Default::default(),
             in_job: Default::default(),
+            max_shank: None,
         })
     }
+
+    /// The library on a machine whose spindle holds shanks up to `limit` mm.
+    pub(crate) fn with_max_shank(mut self, limit: Option<f64>) -> Self {
+        self.max_shank = limit;
+        self
+    }
+
+    /// Whether the machine's spindle can hold the tool's shank.
+    fn holdable(&self, tool: &Value) -> bool {
+        self.max_shank
+            .is_none_or(|limit| shank(tool) <= limit + 1e-9)
+    }
+}
+
+/// A tool's shank diameter: its cutting diameter when none is given.
+fn shank(tool: &Value) -> f64 {
+    tool["shank_diameter"].as_f64().unwrap_or_else(|| diameter(tool))
 }
 
 use crate::{
@@ -221,7 +242,7 @@ impl<'a> Library<'a> {
                 self.tools
                     .iter()
                     .copied()
-                    .filter(|tool| tool["type"] == *kind && fits(tool))
+                    .filter(|tool| tool["type"] == *kind && self.holdable(tool) && fits(tool))
             };
             fitting()
                 .filter(|tool| self.choosing.get() && in_job.iter().any(|used| used == id(tool)))
@@ -238,7 +259,7 @@ impl<'a> Library<'a> {
                     .tools
                     .iter()
                     .copied()
-                    .filter(|tool| tool["type"] == *kind && fits(tool))
+                    .filter(|tool| tool["type"] == *kind && self.holdable(tool) && fits(tool))
                     .collect();
                 same.sort_by(|a, b| order(b, a));
                 for tool in same {
@@ -289,7 +310,11 @@ impl<'a> Library<'a> {
                 self.tools
                     .iter()
                     .copied()
-                    .filter(|tool| shapes.iter().any(|shape| tool["type"] == *shape) && fits(tool))
+                    .filter(|tool| {
+                        shapes.iter().any(|shape| tool["type"] == *shape)
+                            && self.holdable(tool)
+                            && fits(tool)
+                    })
                     .min_by(|a, b| diameter(a).total_cmp(&diameter(b)))
             })
     }
@@ -593,6 +618,7 @@ impl<'a> Library<'a> {
                         .copied()
                         .filter(|tool| {
                             shapes.iter().any(|shape| tool["type"] == *shape)
+                                && self.holdable(tool)
                                 && reference.is_none_or(|d| diameter(tool) < d)
                         })
                         .min_by(|a, b| {
@@ -751,7 +777,18 @@ impl<'a> Library<'a> {
                     .iter()
                     .copied()
                     .find(|tool| tool["id"] == id)
-                    .ok_or_else(|| format!("Tool {id} is outside the effective catalog"))?,
+                    .ok_or_else(|| format!("Tool {id} is outside the effective catalog"))
+                    .and_then(|tool| {
+                        if self.holdable(tool) {
+                            Ok(tool)
+                        } else {
+                            Err(format!(
+                                "Tool {id} has a {} mm shank and this machine's spindle holds up to {} mm: pick a tool with a narrower shank",
+                                crate::plan::r(shank(tool)),
+                                crate::plan::r(self.max_shank.unwrap_or_default())
+                            ))
+                        }
+                    })?,
             )
         } else {
             auto
@@ -1970,3 +2007,75 @@ mod plastic_finish;
 #[cfg(test)]
 #[path = "../tests/support/slow_spindle.rs"]
 mod slow_spindle;
+
+#[cfg(test)]
+mod shank_tests {
+    use crate::{Job, Planner, analyse_step, engine::NextRegistry};
+
+    /// On the ER11 router, whose collet holds shanks up to 7 mm, the cube's
+    /// automatic tools all have shanks it holds, and a picked 12 mm end mill
+    /// is refused with the limit (#216).
+    #[test]
+    fn tools_are_chosen_and_refused_by_the_spindle_shank_limit() {
+        let part = analyse_step(include_bytes!(
+            "../../../cam/fixtures/step-units/cube-mm.step"
+        ))
+        .unwrap();
+        let job = Job {
+            machine: "compact-er11-router".into(),
+            setups: vec![crate::Setup::default()],
+            plan_every_face: true,
+            ..Job::default()
+        };
+        let library = crate::effective_tool_library(&job).unwrap();
+        let shank = |id: &str| {
+            let tool = library["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|tool| tool["id"] == id)
+                .unwrap();
+            tool["shank_diameter"]
+                .as_f64()
+                .unwrap_or_else(|| tool["diameter"].as_f64().unwrap())
+        };
+        let outline = Planner::default()
+            .outline(&part, job, &NextRegistry::default())
+            .unwrap();
+        let tools: Vec<String> = outline
+            .job
+            .operations
+            .iter()
+            .filter_map(|op| op.calculated.as_ref()?["tool"].as_str().map(str::to_owned))
+            .collect();
+        assert!(!tools.is_empty());
+        assert!(tools.iter().all(|id| shank(id) <= 7.), "{tools:?}");
+        // A wide shank picked on purpose is refused, naming the limit.
+        let wide = library["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["type"] == "end_mill" && tool["diameter"].as_f64() == Some(12.))
+            .unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let mut job = outline.job.clone();
+        let op = &mut job.operations[0];
+        op.overrides.insert("tool".into(), serde_json::json!(wide));
+        let id = op.id.clone();
+        let picked = Planner::default()
+            .outline(&part, job, NextRegistry::production())
+            .unwrap();
+        // Its cutting data says why, for the toolpath's refusal.
+        let reason = picked
+            .job
+            .operations
+            .iter()
+            .find(|op| op.id == id)
+            .and_then(|op| op.calculated.as_ref())
+            .map(|calculated| calculated["notes"].to_string())
+            .unwrap_or_default();
+        assert!(reason.contains("holds up to 7 mm"), "{reason}");
+    }
+}

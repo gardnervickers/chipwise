@@ -324,6 +324,7 @@ fn replay(part: &Part, planned: &Planned, name: &str, chamfer_id: &str) -> Value
             tolerance: env.tolerance,
             scene: &scene,
             stock: &env.stock,
+            remember: None,
             tools: &lower_tools,
         },
         &Default::default(),

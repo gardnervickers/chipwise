@@ -30,7 +30,7 @@ pub(crate) use issues::{collect as collect_issues, round_numbers};
 #[path = "workbench/proposals.rs"]
 mod proposals;
 #[path = "workbench/shop.rs"]
-mod shop;
+pub(crate) mod shop;
 
 pub(super) fn router() -> Router<Arc<App>> {
     Router::new()
@@ -956,26 +956,24 @@ mod tests {
         }
     }
 
-    /// Rotary rough planned for minutes on the bearing block, so the picker
-    /// does not offer it until it plans in seconds; its kind still plans.
+    /// A full-turn rotary finish still plans on the slow ring path, so the
+    /// pane does not offer the choice.
     #[test]
-    fn the_picker_does_not_offer_rotary_rough() {
+    fn rotary_finish_does_not_offer_a_full_turn() {
         let manifest = manifest();
-        let rough = manifest["commands"]
+        let finish = manifest["toolpathKinds"]
             .as_array()
             .unwrap()
             .iter()
-            .flat_map(|command| command["methods"].as_array().unwrap())
-            .find(|method| method["kind"] == chipwise_cam::spec::targets::ROTARY_ROUGH)
+            .find(|kind| kind["id"] == chipwise_cam::spec::targets::ROTARY_FINISH)
             .unwrap();
-        assert_eq!(rough["available"], false, "{rough}");
-        assert!(
-            manifest["toolpathKinds"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|kind| kind["id"] == rough["kind"])
-        );
+        let extent = finish["schema"]["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|field| field["key"] == "rotaryExtent")
+            .unwrap();
+        assert_eq!(extent["tier"], "hidden", "{extent}");
     }
 
     /// Every listed kind names the command and method it carries out, and
