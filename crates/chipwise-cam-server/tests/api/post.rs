@@ -412,11 +412,22 @@ async fn an_acetal_plate_posts_one_full_depth_springless_finish_above_minimum_ch
     let end = section["endLine"].as_u64().unwrap() as usize;
     let mut finish_moves = 0;
     let factor = (1.0 - (1.0 - 2.0 * radial_stock / diameter).powi(2)).sqrt();
+    // Where each move of the section ends, and where the finishing pass runs.
+    let mut ends = Vec::new();
+    let mut finished = Vec::new();
     for line in program.lines().skip(start - 1).take(end - start + 1) {
         let word = |prefix| {
             line.split_whitespace()
                 .find_map(|word| word.strip_prefix(prefix)?.parse::<f64>().ok())
         };
+        if let (Some(x), Some(y), Some(z)) = (word('X'), word('Y'), word('Z')) {
+            ends.push([x, y, z]);
+            if word('F').is_some_and(|feed| (feed - finish_feed).abs() < 1e-5)
+                && (z + depth).abs() <= 1e-6
+            {
+                finished.push([x, y]);
+            }
+        }
         // Links and entries run at the same feed above the cut, some of them
         // below the stock top where earlier passes cleared it. The finishing
         // pass is the moves at that feed that end at its depth, and nothing
@@ -434,8 +445,28 @@ async fn an_acetal_plate_posts_one_full_depth_springless_finish_above_minimum_ch
         }
     }
     // The plate has four straight sides and four corner arcs, and the loop
-    // starts and ends half-way along one side, which makes that side two moves.
-    assert_eq!(finish_moves, 9, "expected one finish loop");
+    // starts and ends half-way along one side, which makes that side two
+    // moves. Three lead moves end at its depth too: the vertical arc and the
+    // arc it leads in on, and the arc it leads out on.
+    assert_eq!(
+        finish_moves,
+        9 + 3,
+        "expected one finish loop and its leads"
+    );
+    // The loop is entered and left on its leads, off the wall (#46, #162):
+    // nothing comes straight down onto a point of the finishing pass or
+    // lifts straight up from one.
+    for pair in ends.windows(2) {
+        let [[x0, y0, z0], [x1, y1, z1]] = [pair[0], pair[1]];
+        let vertical = (x1 - x0).abs() < 1e-6 && (y1 - y0).abs() < 1e-6 && (z1 - z0).abs() > 1e-6;
+        let on_the_pass = finished
+            .iter()
+            .any(|[x, y]| (x - x1).abs() < 1e-6 && (y - y1).abs() < 1e-6);
+        assert!(
+            !(vertical && on_the_pass && z0.min(z1) < -depth + 1e-6),
+            "a vertical move at X{x1} Y{y1} from Z{z0} to Z{z1} is on the finishing pass"
+        );
+    }
 
     let id = profile["id"].as_str().unwrap();
     let edited = job
