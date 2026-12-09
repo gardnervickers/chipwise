@@ -30,7 +30,7 @@ import { Shop } from './ui/shop.js';
 import { ToolDrawer } from './ui/drawer.js';
 import { stateOf, widgetOf } from './ui/fields.js';
 import { compound } from './ui/compound.js';
-import { axisMap, bodiesHtml, defaultBarAxis, lineAxis, machineHtml, materialHtml, modelAxisOf, modelHtml, panelHtml, relativeRows, relativeStock, roundDiameter, roundStock, stockKind, toModel as setupToModel, toSetup } from './ui/setuppanel.js';
+import { axisMap, setupValueProblem, bodiesHtml, defaultBarAxis, lineAxis, machineHtml, materialHtml, modelAxisOf, modelHtml, panelHtml, relativeRows, relativeStock, roundDiameter, roundStock, stockKind, toModel as setupToModel, toSetup } from './ui/setuppanel.js';
 
 const SAMPLES = [['bracket','Bracket'],['manifold','Manifold'],['mold','Mold'],['shaft','Shaft (4th axis)'],['bearing-block','Bearing block (4th axis)']];
 const STORE = 'chipwise.workbench.job';
@@ -2731,6 +2731,9 @@ function edit(target, field, value, reset) {
     // A setup's workholding writes that setup's own settings.
     const id = target.type === 'fixture' ? target.entity.id.split(':')[1] : target.entity.record.id;
     const setup = S.job.setups.find((x) => x.id === id) ?? target.entity.record;
+    // A workholding size out of range stays in its box, marked, and is not sent.
+    const bad = !clear && setupValueProblem(setup, write.path, value);
+    if (bad) { S.typed.set(field.key, {value, ...bad, done:false}); renderInspector(); return; }
     typed(field, clear, value, enqueue(`Change ${field.label}`, (id) => api.commands(id, [{action:write.action, target:setup.id,
       body:setupSettingsBody(setup, write.path, clear ? null : value)}])));
     return;
