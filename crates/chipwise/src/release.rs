@@ -1,9 +1,26 @@
-//! The release rule: which findings block posting, which the operator can
-//! accept, and which a host may let the operator confirm past.
+//! The release rule: what holds posting and what the operator can accept.
+//!
+//! Gardner, 2026-12-09: "We generally should just surface warnings rather
+//! than block." Posting is held only by
+//!
+//! 1. a gouge that was found;
+//! 2. a collision that was found: the tool or holder in stock on a rapid,
+//!    in a fixture, a machine body in the work, or a collision the planner
+//!    kept on a toolpath;
+//! 3. motion that cannot be turned into a program at all (lowering or the
+//!    post refuses it, or the setup cannot be replayed), or no program.
+//!
+//! Everything else is a warning: listed with its line and its place, never
+//! holding the post. That covers every doubt where nothing was found, a
+//! switched-on toolpath the planner left out of the program, and stock left.
+//! The checks give their findings that weight where they make them (only
+//! the three above are errors), so [blocks_post] reads the severity, and
+//! [plan_holds] reads the planner's own blockers by kind.
 //!
 //! Every host decides with these functions, so the same finding gets the
 //! same answer whichever way the program leaves Chipwise.
 
+use chipwise_cam::{NO_TOOLPATHS, Planned};
 use chipwise_finding::{Finding, Severity};
 
 /// A finding as the release rule reads it, with the operator's review.
@@ -13,11 +30,8 @@ pub struct Problem<'a> {
     pub severity: Option<Severity>,
     /// The finding's kind, as [chipwise_verify::kind] names it.
     pub kind: Option<&'a str>,
-    pub code: Option<&'a str>,
     /// The operator accepted it.
     pub accepted: bool,
-    /// A stock review marks it as blocking whatever its severity.
-    pub review_blocks: bool,
     /// Identity of the stock region it is about.
     pub region_fingerprint: Option<&'a str>,
 }
@@ -28,9 +42,7 @@ impl<'a> Problem<'a> {
         Self {
             severity: Some(finding.severity),
             kind: Some(chipwise_verify::kind(finding)),
-            code: Some(finding.code.as_str()),
             accepted: false,
-            review_blocks: false,
             region_fingerprint: finding.fingerprint.as_deref(),
         }
     }
@@ -41,9 +53,9 @@ impl<'a> Problem<'a> {
     }
 }
 
-/// Posting is blocked while this problem stands unaccepted.
+/// Posting is held while this problem stands unaccepted: it is an error.
 pub fn blocks_post(problem: &Problem<'_>) -> bool {
-    !problem.accepted && (problem.severity == Some(Severity::Error) || problem.review_blocks)
+    !problem.accepted && problem.severity == Some(Severity::Error)
 }
 
 /// The operator may accept it: a note, or a located region of stock left.
@@ -61,48 +73,34 @@ pub fn region_review_key(problem: &Problem<'_>) -> Option<String> {
         .map(|fingerprint| format!("region:{fingerprint}"))
 }
 
-/// A host with an explicit confirmation step may let the operator post
-/// past this blocking problem.
-pub fn post_override_allowed(problem: &Problem<'_>) -> bool {
-    // A toolpath that could not be lowered or posted has no program to
-    // release, whatever the operator confirms.
-    let no_program = problem
-        .code
-        .is_some_and(|code| code.starts_with("lower.") || code.starts_with("post."));
-    !no_program
-        && matches!(
-            problem.kind,
-            Some("left" | "gouge" | "collision" | "rapid_into_stock")
-        )
+/// Whether a blocker the planner reports, by its `kind`, holds the program:
+/// the stock or a fixture meets the machine (`machine_fit`), a fixture
+/// overlaps the stock (`fixture`), a toolpath keeps a collision
+/// (`collision`), or the post cannot express a toolpath's coolant
+/// (`unsupported_coolant`). A toolpath the planner refused or has no
+/// strategy for (`refused`, `unavailable`) is left out of the program, and
+/// a workholding estimate (`workholding_adequacy_refused`) found nothing:
+/// those, and any other kind, are warnings.
+pub fn plan_blocker_holds(kind: &str) -> bool {
+    matches!(
+        kind,
+        "machine_fit" | "fixture" | "collision" | "unsupported_coolant"
+    )
 }
 
-/// What the operator can do about a blocker.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Disposition {
-    /// Confirm past it, where the host offers that.
-    Confirm,
-    /// Resolve it; nothing else releases the program.
-    Resolve,
-}
-
-impl Disposition {
-    /// `overridable` is [post_override_allowed] of the replay problem behind
-    /// the blocker, when it has one. A blocker on an operation that did not
-    /// plan is never confirmed past.
-    pub fn of(operation_refused: bool, overridable: Option<bool>) -> Self {
-        if !operation_refused && overridable == Some(true) {
-            Self::Confirm
-        } else {
-            Self::Resolve
-        }
+/// What in the plan holds posting, in the planner's words: an empty
+/// program, and each of the planner's blockers that [plan_blocker_holds].
+pub fn plan_holds(planned: &Planned) -> Vec<String> {
+    if !planned.has_toolpaths() {
+        return vec![NO_TOOLPATHS.to_owned()];
     }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Confirm => "confirm",
-            Self::Resolve => "resolve",
-        }
-    }
+    planned.readiness["blockers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|blocker| blocker["kind"].as_str().is_some_and(plan_blocker_holds))
+        .map(|blocker| blocker["text"].as_str().unwrap_or_default().to_owned())
+        .collect()
 }
 
 #[cfg(test)]
@@ -120,14 +118,13 @@ mod tests {
     }
 
     #[test]
-    fn an_error_blocks_until_it_is_accepted_and_a_review_can_block_a_warning() {
+    fn an_error_blocks_until_it_is_accepted_and_a_warning_never_does() {
         let gouge = problem("gouge", Severity::Error);
         assert!(blocks_post(&gouge));
         assert!(!blocks_post(&gouge.accepted(true)));
-        let mut left = problem("left", Severity::Warning);
-        assert!(!blocks_post(&left));
-        left.review_blocks = true;
-        assert!(blocks_post(&left));
+        for kind in ["left", "limit", "gouge"] {
+            assert!(!blocks_post(&problem(kind, Severity::Warning)), "{kind}");
+        }
     }
 
     #[test]
@@ -141,18 +138,16 @@ mod tests {
         assert!(!can_accept(&problem("gouge", Severity::Error)));
     }
 
+    /// Only what was found in the way holds the program. A toolpath left out
+    /// of it, or an estimate, is a warning.
     #[test]
-    fn a_failure_to_lower_or_post_is_never_confirmed_past() {
-        let mut collision = problem("collision", Severity::Error);
-        assert!(post_override_allowed(&collision));
-        assert_eq!(Disposition::of(false, Some(true)), Disposition::Confirm);
-        assert_eq!(Disposition::of(true, Some(true)), Disposition::Resolve);
-        assert_eq!(Disposition::of(false, None), Disposition::Resolve);
-        for code in ["lower.machine_collision", "post.refused"] {
-            collision.code = Some(code);
-            assert!(!post_override_allowed(&collision), "{code}");
+    fn a_planner_blocker_holds_only_for_something_found_in_the_way() {
+        for kind in ["machine_fit", "fixture", "collision", "unsupported_coolant"] {
+            assert!(plan_blocker_holds(kind), "{kind}");
         }
-        assert!(!post_override_allowed(&problem("limit", Severity::Error)));
+        for kind in ["refused", "unavailable", "workholding_adequacy_refused"] {
+            assert!(!plan_blocker_holds(kind), "{kind}");
+        }
     }
 
     #[test]
@@ -163,7 +158,7 @@ mod tests {
             Severity::Error,
         );
         let problem = Problem::of(&finding);
-        assert_eq!(problem.code, Some("replay.gouge"));
+        assert_eq!(problem.kind, Some("gouge"));
         assert!(blocks_post(&problem));
     }
 }

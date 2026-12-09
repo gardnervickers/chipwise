@@ -2,7 +2,7 @@
 // on the model's sides.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { barSize, chuckHtml, defaultBarAxis, lineAxis, signHtml, reimportLines, relativeRows, rotaryWords, relativeStock, roundDiameter, roundStock, stockKind, toModel, toSetup } from '../ui/setuppanel.js';
+import { barSize, setupValueProblem, chuckHtml, defaultBarAxis, lineAxis, signHtml, reimportLines, relativeRows, rotaryWords, relativeStock, roundDiameter, roundStock, stockKind, toModel, toSetup } from '../ui/setuppanel.js';
 
 const I = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
 // Flipped over X: setup Y is model -Y, setup Z is model -Z.
@@ -96,4 +96,13 @@ test('a moved hole reads as the hole and how far it moved, and a toolpath is lis
     detached: [{kind: 'operation', id: 'c', picks: ['edge-3']}, {kind: 'operation', id: 'c', picks: ['edge-3']}]};
   assert.deepEqual(reimportLines(report, names, features), {
     changed: ['Hole Ø5 · 8 deep moved +6 mm X', '1 face moved'], detached: ['Op c: 1 pick to make again']});
+});
+
+test('a vise grip deeper than the stock is refused with one that fits', () => {
+  const setup = {stockSize: [124, 84, 27]};
+  assert.deepEqual(setupValueProblem(setup, 'vise.gripDepth', 612), {invalid: 'At most 27 mm: the stock is 27 mm tall.', suggested: 27});
+  assert.equal(setupValueProblem(setup, 'vise.gripDepth', 12), null);
+  assert.equal(setupValueProblem(setup, 'vise.gripDepth', 0).suggested, 6);
+  assert.match(setupValueProblem(setup, 'vise.jawWidth', -3).invalid, /0 or more/);
+  assert.equal(setupValueProblem(setup, 'wcs', 'G55'), null);
 });

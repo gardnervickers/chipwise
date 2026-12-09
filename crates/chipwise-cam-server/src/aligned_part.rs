@@ -84,7 +84,6 @@ fn write_alignment(
             output::PostHeader {
                 number,
                 operation_names: &output::operation_names(labels, program),
-                override_comments: &[],
             },
         )?;
         let mut operations = Vec::new();

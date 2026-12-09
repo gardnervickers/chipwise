@@ -751,6 +751,8 @@
       "cutDirection",
       "rampAngle",
       "containment",
+      "boundaryContainment",
+      "boundaryOffset",
       "clearance",
       "heights"
     ],
@@ -1068,6 +1070,40 @@
           "tier": "hidden",
           "editable": true,
           "family": "leads"
+        },
+        {
+          "key": "boundaryContainment",
+          "native": "boundary_containment",
+          "label": "Tool containment",
+          "unit": "",
+          "type": "choice",
+          "valueKind": "Choice",
+          "choices": [],
+          "default": "inside",
+          "tier": "hidden",
+          "editable": true,
+          "family": "geometry",
+          "visibleWhen": {
+            "key": "closedChain",
+            "truthy": true
+          }
+        },
+        {
+          "key": "boundaryOffset",
+          "native": "boundary_offset_mm",
+          "label": "Additional offset",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "Signed",
+          "choices": null,
+          "default": 0.0,
+          "tier": "hidden",
+          "editable": true,
+          "family": "geometry",
+          "visibleWhen": {
+            "key": "closedChain",
+            "truthy": true
+          }
         }
       ],
       "capabilities": {

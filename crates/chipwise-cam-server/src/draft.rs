@@ -379,7 +379,16 @@ impl Draft {
         // left for every operation's plan to fail on. A picked stock body
         // replaces it when the job is planned.
         if job.bodies.stock.is_none() {
-            chipwise_cam::rotary_plan::held_stock(&job, part)?.bounds(part.bbox)?;
+            let stock = chipwise_cam::rotary_plan::held_stock(&job, part)?;
+            stock.bounds(part.bbox)?;
+            // A vise grip the setup's stock cannot take is refused with the
+            // range it can, rather than left for planning to fail on.
+            for setup in &job.setups {
+                if let Some(vise) = &setup.vise {
+                    let frame = chipwise_cam::plan::setup_coordinates(part.bbox, &stock, setup)?;
+                    vise.check_grip(frame.stock.max[2] - frame.stock.min[2])?;
+                }
+            }
         }
         Ok(job)
     }
@@ -1972,8 +1981,13 @@ fn reset_op_param(op: &mut Operation, edit: &mut OpEdit, key: &str) {
 }
 
 fn apply_op_edit(op: &mut Operation, edit: &OpEdit, settings: &Value) -> Result<(), String> {
-    if edit.kind.as_deref() == Some("bore") {
-        op.overrides.insert("hole_method".into(), json!("bore"));
+    // The hole method a person chose holds the planner to that cycle.
+    if let Some(method) = edit
+        .kind
+        .as_deref()
+        .and_then(chipwise_cam::spec::targets::hole_method)
+    {
+        op.overrides.insert("hole_method".into(), json!(method));
     }
     op.overrides.retain(|key, _| {
         let native = chipwise_cam::finish_selection::native_key(key);

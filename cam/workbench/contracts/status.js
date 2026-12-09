@@ -52,6 +52,10 @@ function stated(job, state, planning, blocking) {
   if (job.programEmpty) return {tone:'warn', text:job.programMessage || 'No toolpaths yet'};
   if (job.verification?.error) return {tone:'warn', text:'Check failed. Click to retry', retry:true};
   if (state === 'checking' || state === 'working') return {tone:'busy', text:planning || job.planning ? 'Planning toolpaths' : 'Checking toolpaths'};
+  // Warnings never hold the post, but the job never reads plainly ready
+  // while one stands: it says how many there are to look at.
+  const warned = r.warnings ?? 0;
+  if (warned > 0) return {tone:'warn', text:`Can post with ${warned} ${warned === 1 ? 'warning' : 'warnings'}`, post:true};
   if (state === 'incomplete') {
     const first = r.unfinished?.[0];
     return {tone:'warn', text:typeof first === 'string' ? first : first?.text ?? 'Some of the part is not cut yet'};

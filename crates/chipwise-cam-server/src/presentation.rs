@@ -482,7 +482,7 @@ pub(crate) fn snapshot(
                         seconds,
                         working,
                         &labels,
-                        &mut blockers,
+                        &mut notes,
                     );
                     let planning = outcome.and_then(|outcome| {
                         if reused_plan {
@@ -628,6 +628,8 @@ pub(crate) fn snapshot(
         blockers.push(issue(kind, &labels.text(error), json!({})));
     }
 
+    // A setting the planner does not apply yet is worth a look; the program
+    // is posted without it.
     for limitation in draft.limitations_details() {
         let mut target = json!({"field":limitation.field});
         let text = if let Some(op) = limitation.op {
@@ -636,64 +638,52 @@ pub(crate) fn snapshot(
         } else {
             labels.text(&limitation.text)
         };
-        blockers.push(issue("limitation", &text, target));
+        let mut note = issue("limitation", &text, target);
+        note["severity"] = json!("warning");
+        notes.push(note);
     }
 
     if !working {
         if let Some(plan) = planned {
-            blockers.extend(
-                rows(&plan.readiness["blockers"])
-                    .filter(|blocker| {
-                        matches!(
-                            blocker["kind"].as_str(),
-                            Some("workholding_adequacy_refused" | "machine_fit" | "collision")
-                        )
-                    })
-                    .cloned(),
-            );
-            for outcome in plan
-                .operation_outcomes
-                .iter()
-                .filter(|outcome| outcome["status"] == "refused")
-            {
-                one_blocker_for(&mut blockers, &outcome["id"]);
-            }
-            for reason in plan
-                .export
-                .blocking_reasons
-                .iter()
-                .filter(|reason| reason.as_str() != NO_TOOLPATHS)
-            {
-                let scoped = reason.split_once(": ").and_then(|(id, message)| {
-                    plan.job
-                        .operations
-                        .iter()
-                        .find(|op| op.id == id)
-                        .map(|op| (op, message))
-                });
-                // Operations without a strategy block export but have no
-                // operation-view blocker, so name them here.
-                if let Some((op, message)) = scoped
-                    && op.enabled
-                    && op.status.as_deref() == Some("unavailable")
-                    && !draft.is_deleted(&op.id)
-                    && !blockers.iter().any(|issue| issue["target"]["op"] == op.id)
-                {
-                    blockers.push(issue(
-                        "unavailable",
-                        &labels.text(message),
-                        json!({"op":op.id}),
-                    ));
-                }
-                let op = scoped.map(|(op, _)| &op.id);
-                if op.is_none()
-                    && !blockers
-                        .iter()
-                        .any(|blocker| blocker["text"] == reason.as_str())
-                {
-                    blockers.push(issue("plan", &labels.text(reason), json!({})));
+            // The planner's blockers, weighed by the release rule: what it
+            // found in the way holds the program, the rest is a warning.
+            for blocker in rows(&plan.readiness["blockers"]) {
+                match blocker["kind"].as_str().unwrap_or_default() {
+                    // The toolpath's own view lists a refusal.
+                    "refused" => {}
+                    // The verification report lists it, with its toolpath.
+                    "unsupported_coolant" => {}
+                    // A toolpath without a strategy has no view of its own.
+                    "unavailable" => {
+                        let Some(id) = blocker["target"]["op"].as_str() else {
+                            continue;
+                        };
+                        if plan
+                            .job
+                            .operations
+                            .iter()
+                            .any(|op| op.id == id && op.enabled)
+                            && !draft.is_deleted(id)
+                        {
+                            let reason = blocker["text"].as_str().unwrap_or_default();
+                            notes.push(left_out(&labels, id, reason, json!({"op":id})));
+                        }
+                    }
+                    kind if chipwise::release::plan_blocker_holds(kind) => {
+                        let mut held = blocker.clone();
+                        if let Some(text) = blocker["text"].as_str() {
+                            held["text"] = json!(labels.text(text));
+                        }
+                        blockers.push(held);
+                    }
+                    _ => {
+                        let mut note = blocker.clone();
+                        note["severity"] = json!("warning");
+                        notes.push(note);
+                    }
                 }
             }
+            merge_left_out(&labels, &mut notes);
             for view in setups.iter().flat_map(|setup| rows(&setup["ops"])) {
                 let (Some(name), Some(reason)) =
                     (view["name"].as_str(), view["switchedOff"].as_str())
@@ -707,6 +697,29 @@ pub(crate) fn snapshot(
                 );
                 note["severity"] = json!("warning");
                 notes.push(note);
+            }
+            // One note per tool the spindle holds below the material's speed.
+            let mut limited = HashSet::new();
+            for view in setups.iter().flat_map(|setup| rows(&setup["ops"])) {
+                let Some(limit) = view["speedLimit"].as_str() else {
+                    continue;
+                };
+                if view["enabled"] == false || !limited.insert(view["toolId"].to_string()) {
+                    continue;
+                }
+                let tool = match (
+                    view["toolNumber"].as_u64(),
+                    view["toolDescription"].as_str(),
+                ) {
+                    (Some(n), Some(description)) => format!("T{n} {description}"),
+                    (None, Some(description)) => description.to_owned(),
+                    _ => "This tool".to_owned(),
+                };
+                notes.push(issue(
+                    "speed_limit",
+                    &format!("{tool}: {limit}"),
+                    json!({"op":view["id"]}),
+                ));
             }
             let mut skipped_warnings = HashSet::new();
             for skipped in rows(&plan.plan["skipped"]) {
@@ -739,9 +752,14 @@ pub(crate) fn snapshot(
                 if let Some((id, message)) = warning.split_once(": ")
                     && let Some(op) = plan.job.operations.iter().find(|op| op.id == id)
                 {
+                    // A toolpath that holds the post, or is left out of the
+                    // program, already has its line.
                     if !draft.is_deleted(id)
                         && op.enabled
                         && !blockers.iter().any(|issue| issue["target"]["op"] == id)
+                        && !notes
+                            .iter()
+                            .any(|note| note["kind"] == "leftOut" && note["target"]["op"] == id)
                     {
                         let kind = if message.starts_with("depth limited by vise") {
                             "vise"
@@ -778,13 +796,6 @@ pub(crate) fn snapshot(
             for problem in
                 rows(&verification["problems"]).filter(|problem| problem["accepted"] != true)
             {
-                if problem["source"] == "operationOutcome"
-                    && blockers
-                        .iter()
-                        .any(|issue| issue["target"]["op"] == problem["op"])
-                {
-                    continue;
-                }
                 let kind = problem["kind"].as_str().unwrap_or("verification");
                 let message = ["message", "text", "what"]
                     .into_iter()
@@ -825,38 +836,6 @@ pub(crate) fn snapshot(
         blockers.insert(0, issue("noToolpaths", NO_TOOLPATHS, json!({})));
     }
 
-    let unavailable_operations = blockers
-        .iter()
-        .filter(|blocker| blocker["target"]["problem"].is_null())
-        .filter_map(|blocker| blocker["target"]["op"].as_str().map(str::to_owned))
-        .collect::<HashSet<_>>();
-    for blocker in &mut blockers {
-        let kind = blocker["kind"].as_str().unwrap_or_default();
-        let critical = matches!(
-            kind,
-            "collision"
-                | "fixture"
-                | "holder"
-                | "rapid_into_stock"
-                | "gouge"
-                | "limit"
-                | "workholding_adequacy_refused"
-        );
-        let problem_id = &blocker["target"]["problem"];
-        let operation_refused = blocker["target"]["op"]
-            .as_str()
-            .is_some_and(|op| unavailable_operations.contains(op));
-        let overridable = (!problem_id.is_null()).then(|| {
-            verification.is_some_and(|report| {
-                rows(&report["problems"]).any(|problem| {
-                    problem["id"] == *problem_id && crate::output::post_override_allowed(problem)
-                })
-            })
-        });
-        let disposition = chipwise::release::Disposition::of(operation_refused, overridable);
-        blocker["safetyCritical"] = json!(critical);
-        blocker["postDisposition"] = json!(disposition.as_str());
-    }
     for finding in blockers.iter_mut().chain(&mut notes).filter(|finding| {
         matches!(
             finding["kind"].as_str(),
@@ -938,6 +917,7 @@ pub(crate) fn snapshot(
     let notes = group_notes(notes);
     let (mut switched_off, mut material_left, mut vise_stopped, mut features_without_cut) =
         (0, 0, 0, 0);
+    let mut left_out_count = 0;
     for note in &notes {
         if matches!(note["status"].as_str(), Some("pass" | "fail" | "info")) {
             continue;
@@ -946,6 +926,7 @@ pub(crate) fn snapshot(
         let kind = note["kind"].as_str().unwrap_or_default();
         match kind {
             "switchedOff" => switched_off += count,
+            "leftOut" => left_out_count += count,
             "left" => material_left += count,
             "vise" => vise_stopped += count,
             _ => {
@@ -982,7 +963,13 @@ pub(crate) fn snapshot(
         "feature without its own cut",
         "features without their own cut",
     );
+    let left_out_summary = phrase(
+        left_out_count,
+        "toolpath not in the program",
+        "toolpaths not in the program",
+    );
     let unfinished: Vec<_> = [
+        (left_out_count, &left_out_summary),
         (switched_off, &off_summary),
         (material_left, &left_summary),
         (vise_stopped, &vise_summary),
@@ -992,6 +979,7 @@ pub(crate) fn snapshot(
     .filter_map(|(count, text)| (count > 0).then_some(text))
     .collect();
     let blocked_coverage: Vec<_> = [
+        (left_out_count > 0).then(|| format!("{left_out_summary}.")),
         (switched_off > 0).then(|| format!("{off_summary}.")),
         (material_left > 0 || !leftover_count.is_null()).then(|| format!("{left_summary}.")),
     ]
@@ -1016,12 +1004,21 @@ pub(crate) fn snapshot(
         "toolLibrary":draft.tool_catalog().ok().map(|library| tool_views(&library["tools"])),
         "readiness":{"state":state, "blockers":blockers, "notes":notes,
             "leftoverCount":leftover_count, "unfinished":unfinished, "blockedCoverage":blocked_coverage,
-            "coverage":{"switchedOff":switched_off, "materialLeft":material_left,
+            "coverage":{"leftOut":left_out_count, "switchedOff":switched_off, "materialLeft":material_left,
                 "viseStopped":vise_stopped, "featuresWithoutCut":features_without_cut}}});
     // Turning the part is offered only on a machine that can.
     if let Some(axes) = profile.get("rotaryAxes") {
         view["rotaryAxes"] = axes.clone();
     }
+    // The warnings a post goes past: the Issues list's "Worth a look", so
+    // the job never reads plainly ready while one stands.
+    let report = verification.map(crate::output::verification_response);
+    view["readiness"]["warnings"] = json!(
+        crate::api::collect_issues(&view, report.as_ref())
+            .iter()
+            .filter(|issue| issue["severity"] == "warn" && issue["accepted"] != true)
+            .count()
+    );
     view
 }
 
@@ -1040,7 +1037,7 @@ fn group_notes(notes: Vec<Value>) -> Vec<Value> {
             )
         });
         let scope = match kind.as_str() {
-            "chip_evacuation" => note["target"]["op"].as_str(),
+            "chip_evacuation" | "leftOut" => note["target"]["op"].as_str(),
             "workholding_adequacy_warning" => note["target"]["setup"].as_str(),
             _ => None,
         }
@@ -1089,8 +1086,10 @@ fn group_notes(notes: Vec<Value>) -> Vec<Value> {
             let mut note = json!({"kind":kind, "text":text, "target":first["target"], "count":count, "targets":targets,
                 "severity":first["severity"],
                 "detail":(same_reason && text != first_text).then_some(first_text)});
-            if let Some(diagnostic) = first.get("diagnostic") {
-                note["diagnostic"] = diagnostic.clone();
+            for key in ["diagnostic", "reason", "fix"] {
+                if let Some(value) = first.get(key) {
+                    note[key] = value.clone();
+                }
             }
             note
         })
@@ -1140,7 +1139,7 @@ fn operation_view(
     time: f64,
     working: bool,
     labels: &DiagnosticLabels,
-    blockers: &mut Vec<Value>,
+    left_out_notes: &mut Vec<Value>,
 ) -> Value {
     let edit = draft.ops.get(&op.id);
     let empty = Value::Null;
@@ -1349,20 +1348,16 @@ fn operation_view(
             let message = param["message"]
                 .as_str()
                 .unwrap_or("Review the operation limit");
-            let mut blocker = issue(
-                "limit",
-                &labels.for_operation(&op.id, message),
-                json!({"op":op.id,"field":field}),
-            );
+            let mut note = left_out(labels, &op.id, message, json!({"op":op.id,"field":field}));
             if !outcome["fix"].is_null() {
-                blocker["fix"] = outcome["fix"].clone();
+                note["fix"] = outcome["fix"].clone();
             } else if !param["suggested"].is_null() {
-                blocker["fix"] = json!({
+                note["fix"] = json!({
                     "label":format!("Use calculated {field}"),
                     "patch":{"op":op.id,"params":{field:{"source":"calc"}}}
                 });
             }
-            blockers.push(blocker);
+            left_out_notes.push(note);
         }
     }
     let status = if !op.enabled {
@@ -1394,27 +1389,25 @@ fn operation_view(
     // no toolpath was made and they stay sharp. Only a skip with nothing
     // left to cut is done.
     let left_uncut = status == "skipped" && rows(&outcome["chamfer_notes"]).next().is_some();
+    // A switched-on toolpath with no toolpath is a warning, not a hold: the
+    // program is posted without it, and the line says so (Gardner,
+    // 2026-12-09).
     if op.enabled
         && (matches!(status, "noTool" | "refused" | "uncertain" | "blocked") || left_uncut)
         && (!invalid || !selection_issues.is_empty())
     {
-        let mut blocker = issue(
-            match status {
-                "noTool" => "tool",
-                "uncertain" => "verification",
-                _ if outcome["issue"] == "limit" => "limit",
-                _ => "operation",
-            },
-            &labels.for_operation(
-                &op.id,
-                reason.unwrap_or("Review the operation before posting"),
-            ),
+        let mut note = left_out(
+            labels,
+            &op.id,
+            reason.unwrap_or("No toolpath was made"),
             json!({"op":op.id}),
         );
-        if !outcome["fix"].is_null() {
-            blocker["fix"] = outcome["fix"].clone();
-        }
-        blockers.push(blocker);
+        note["fix"] = if outcome["fix"].is_null() {
+            json!({"label":"Switch it off","patch":{"op":op.id,"enabled":false}})
+        } else {
+            outcome["fix"].clone()
+        };
+        left_out_notes.push(note);
     }
     let chip_load_unit = calculated_kind
         .and_then(spec::calculated_chip_load_unit)
@@ -1523,6 +1516,9 @@ fn operation_view(
         }
         notes
     });
+    // A spindle too slow for the material is the machine's, not this
+    // toolpath's: the job notes say it once per tool.
+    let (speed_limit, calculation_notes) = split_speed_limit(calculation_notes);
     let skipped_features = rows(&outcome["skippedFeatures"])
         .map(|skipped| {
             let mut feature = skipped.clone();
@@ -1546,7 +1542,8 @@ fn operation_view(
             "toolNumber":tool.and_then(|tool| tool["number"].as_u64()),
             "rpm":region.spindle_rpm,"feed":region.feed_mm_min,"plunge":region.plunge_mm_min,
             "params":client_params(&region.params),
-            "calculationNotes":region.calculation_notes.iter().map(|note| labels.text(note)).collect::<Vec<_>>()})
+            "calculationNotes":region.calculation_notes.iter().map(|note| labels.text(note))
+                .filter(|note| !is_speed_limit(note)).collect::<Vec<_>>()})
         })
         .collect::<Vec<_>>();
     let operation_tools = op
@@ -1563,6 +1560,7 @@ fn operation_view(
         "status":status, "reason":reason.map(|reason| labels.text(reason)), "toolId":tool_id,
         "toolDescription":description, "toolNumber":tool["number"], "toolSource":tool_source, "time":time,
         "targets":targets, "targetsAuthored":targets_authored, "resolvedTargets":resolved_targets, "params":params, "readouts":readouts, "calculationNotes":calculation_notes,
+        "speedLimit":speed_limit,
         "tools":operation_tools, "regions":regions, "skippedFeatures":skipped_features,
         "edgeNotes":geometry::chamfer_edge_notes(geometry, op, outcome),
         "holeCycle":report.hole_cycle, "depthIsLength":report.depth_is_length,
@@ -2189,6 +2187,23 @@ pub(crate) fn display_kind_id(kind: &str) -> &str {
         .map_or(kind, |client| client.id)
 }
 
+fn is_speed_limit(note: &str) -> bool {
+    note.starts_with("Spindle maximum ") && note.contains(" rpm limits cutting speed to ")
+        || note.starts_with("No cut fits in the spindle-limited speed range")
+}
+
+/// The spindle-speed limit out of a toolpath's calculation notes, and the rest.
+fn split_speed_limit(notes: Option<Vec<String>>) -> (Option<String>, Option<Vec<String>>) {
+    let Some(notes) = notes else {
+        return (None, None);
+    };
+    let (limits, rest): (Vec<_>, Vec<_>) = notes.into_iter().partition(|note| is_speed_limit(note));
+    (
+        limits.into_iter().next(),
+        (!rest.is_empty()).then_some(rest),
+    )
+}
+
 pub(crate) fn operation_display_name(
     draft: Option<&Draft>,
     op: &Operation,
@@ -2249,27 +2264,62 @@ fn switched_off_reason(reason: &str, name: &str) -> String {
     text.to_owned()
 }
 
-/// A refused operation is counted once: its later blockers are removed and
-/// what they say that the first does not is added to the first.
-fn one_blocker_for(blockers: &mut Vec<Value>, op: &Value) {
-    let same_op = |issue: &Value| issue["target"]["op"] == *op;
-    let Some(first) = blockers.iter().position(same_op) else {
-        return;
-    };
-    let mut messages = vec![
-        blockers[first]["text"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned(),
-    ];
-    for issue in blockers.extract_if(first + 1.., |issue| same_op(issue)) {
-        if let Some(text) = issue["text"].as_str()
-            && !messages.iter().any(|m| m == text)
-        {
-            messages.push(text.to_owned());
+/// A switched-on toolpath that is not in the program, as a warning whose
+/// line says so: "<name> is not in the program: <why>". `reason` keeps the
+/// planner's words for the Issues list.
+fn left_out(labels: &DiagnosticLabels, op: &str, reason: &str, target: Value) -> Value {
+    let reason = labels.text(reason);
+    let mut note = issue("leftOut", &left_out_line(labels, op, &reason), target);
+    note["severity"] = json!("warning");
+    note["reason"] = json!(reason);
+    note
+}
+
+fn left_out_line(labels: &DiagnosticLabels, op: &str, reason: &str) -> String {
+    let line = labels.for_operation(op, reason);
+    match labels.operation(op) {
+        Some(name) => {
+            let why = line.strip_prefix(&format!("{name}: ")).unwrap_or(&line);
+            format!("{name} is not in the program: {why}")
         }
+        None => format!("Not in the program: {line}"),
     }
-    blockers[first]["text"] = json!(messages.join(" "));
+}
+
+/// A toolpath left out of the program is one warning: its later notes are
+/// removed and the reasons they add are joined to the first.
+fn merge_left_out(labels: &DiagnosticLabels, notes: &mut Vec<Value>) {
+    let mut index = 0;
+    while index < notes.len() {
+        let Some(op) = notes[index]["target"]["op"]
+            .as_str()
+            .filter(|_| notes[index]["kind"] == "leftOut")
+            .map(str::to_owned)
+        else {
+            index += 1;
+            continue;
+        };
+        let later: Vec<_> = notes
+            .extract_if(index + 1.., |note| {
+                note["kind"] == "leftOut" && note["target"]["op"] == op.as_str()
+            })
+            .collect();
+        let first = &mut notes[index];
+        let mut reason = first["reason"].as_str().unwrap_or_default().to_owned();
+        for note in later {
+            if let Some(more) = note["reason"].as_str()
+                && !reason.contains(more)
+            {
+                reason = format!("{reason} {more}");
+            }
+            if first["fix"].is_null() {
+                first["fix"] = note["fix"].clone();
+            }
+        }
+        first["text"] = json!(left_out_line(labels, &op, &reason));
+        first["reason"] = json!(reason);
+        index += 1;
+    }
 }
 
 fn issue(kind: &str, text: &str, target: Value) -> Value {
@@ -2432,6 +2482,21 @@ mod tests {
             assert!(seen.insert(kind["id"].as_str().unwrap()), "{}", kind["id"]);
             assert_ne!(kind["name"], kind["id"], "{}", kind["id"]);
         }
+    }
+
+    #[test]
+    fn a_spindle_speed_limit_leaves_the_toolpath_notes() {
+        let limit = "Spindle maximum 10350 rpm limits cutting speed to 81.3 m/min, below the profile minimum of 400.1 m/min.";
+        let reach = "Stickout 12 mm cannot reach the floor.";
+        assert_eq!(
+            split_speed_limit(Some(vec![limit.into(), reach.into()])),
+            (Some(limit.into()), Some(vec![reach.into()]))
+        );
+        assert_eq!(
+            split_speed_limit(Some(vec![limit.into()])),
+            (Some(limit.into()), None)
+        );
+        assert_eq!(split_speed_limit(None), (None, None));
     }
 
     #[test]
@@ -2649,9 +2714,10 @@ mod tests {
     }
 
     /// A finishing toolpath refused at its entry keeps the faces it was
-    /// aimed at, shows no planned faces, and blocks the job once.
+    /// aimed at, shows no planned faces, and is one warning that it is not
+    /// in the program: it does not block (Gardner, 2026-12-09).
     #[test]
-    fn a_refused_finish_keeps_its_targets_and_blocks_once() {
+    fn a_refused_finish_keeps_its_targets_and_is_one_warning() {
         let draft = Draft::new("part.step", "");
         let op = Operation {
             id: "steep".into(),
@@ -2695,35 +2761,47 @@ mod tests {
                 .contains("setup X12.50, Y-3.25, Z-8.00"),
             "{view}"
         );
-        assert_eq!(blockers.len(), 1, "{blockers:?}");
-        assert_eq!(blockers[0]["kind"], "operation");
-        assert_eq!(blockers[0]["target"], json!({"op":"steep"}));
+        let mut notes = blockers;
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert_eq!(notes[0]["kind"], "leftOut");
+        assert_eq!(notes[0]["severity"], "warning");
+        assert_eq!(notes[0]["target"], json!({"op":"steep"}));
+        assert!(
+            notes[0]["text"]
+                .as_str()
+                .unwrap()
+                .starts_with("Not in the program: "),
+            "{notes:?}"
+        );
 
-        // The plan's own findings about the same toolpath join that blocker.
-        blockers.push(issue(
-            "collision",
-            "Tool hits the vise.",
-            json!({"op":"other"}),
-        ));
-        let said = blockers[0]["text"].as_str().unwrap().to_owned();
-        blockers.push(issue("operation", &said, json!({"op":"steep"})));
-        blockers.push(issue(
-            "operation",
+        // Another reason the same toolpath is left out joins that warning.
+        let labels = DiagnosticLabels::new(Some(&draft), None);
+        let said = notes[0]["reason"].as_str().unwrap().to_owned();
+        notes.push(issue("vise", "Tool hits the vise.", json!({"op":"other"})));
+        notes.push(left_out(&labels, "steep", &said, json!({"op":"steep"})));
+        notes.push(left_out(
+            &labels,
+            "steep",
             "Rough an entry first.",
             json!({"op":"steep","field":"floorZ"}),
         ));
-        one_blocker_for(&mut blockers, &json!("steep"));
-        one_blocker_for(&mut blockers, &json!("no-such-op"));
-        assert_eq!(blockers.len(), 2, "{blockers:?}");
-        assert_eq!(blockers[0]["text"], format!("{said} Rough an entry first."));
-        assert_eq!(blockers[1]["target"], json!({"op":"other"}));
+        merge_left_out(&labels, &mut notes);
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert_eq!(notes[0]["reason"], format!("{said} Rough an entry first."));
+        assert!(
+            notes[0]["text"]
+                .as_str()
+                .unwrap()
+                .ends_with("Rough an entry first.")
+        );
+        assert_eq!(notes[1]["target"], json!({"op":"other"}));
     }
 
     /// A chamfer that found edges but could cut none of them made no
-    /// toolpath, so it blocks posting. A skip with nothing left to cut does
-    /// not.
+    /// toolpath: it is a warning that it is not in the program, and does
+    /// not block. A skip with nothing left to cut says nothing.
     #[test]
-    fn a_chamfer_that_cut_none_of_its_edges_blocks() {
+    fn a_chamfer_that_cut_none_of_its_edges_is_a_warning() {
         let draft = Draft::new("part.step", "");
         let op = Operation {
             id: "op-4".into(),
@@ -2737,7 +2815,7 @@ mod tests {
         let nothing = json!({"status":"skipped", "reason":"No eligible chamfer edges"});
         let cleared = json!({"status":"skipped", "reason":"No material remaining.",
             "diagnostic":{"code":"no_material_remaining"}});
-        for (outcome, blocks) in [(uncut, true), (nothing, false), (cleared, false)] {
+        for (outcome, warns) in [(uncut, true), (nothing, false), (cleared, false)] {
             let mut blockers = Vec::new();
             let view = operation_view(
                 &draft,
@@ -2753,16 +2831,18 @@ mod tests {
                 &mut blockers,
             );
             assert_eq!(view["status"], "skipped", "{view}");
-            if blocks {
+            if warns {
                 assert_eq!(blockers.len(), 1, "{blockers:?}");
-                assert_eq!(blockers[0]["kind"], "operation");
+                assert_eq!(blockers[0]["kind"], "leftOut");
+                assert_eq!(blockers[0]["severity"], "warning");
                 assert_eq!(blockers[0]["target"], json!({"op":"op-4"}));
+                let text = blockers[0]["text"].as_str().unwrap();
                 assert!(
-                    blockers[0]["text"]
-                        .as_str()
-                        .unwrap()
-                        .contains("Cut clearance")
+                    text.starts_with("Not in the program: ") && text.contains("Cut clearance"),
+                    "{text}"
                 );
+                // Switching it off is one click.
+                assert_eq!(blockers[0]["fix"]["patch"]["enabled"], false);
             } else {
                 assert_eq!(blockers, Vec::<Value>::new(), "{outcome}");
             }
@@ -3038,7 +3118,11 @@ mod tests {
         assert_eq!(op["id"], id);
         assert_eq!(op["toolId"], "em10");
         assert_eq!(op["toolDescription"], "10 mm 3-flute flat end mill");
-        assert_eq!(blockers[0]["text"], reason);
+        // The warning names the toolpath and says it is not in the program.
+        assert_eq!(
+            blockers[0]["text"],
+            "Finish floor Z-8 is not in the program: selected tool 10 mm 3-flute flat end mill: the cutter does not fit."
+        );
         assert_eq!(blockers[0]["target"]["op"], id);
         assert_eq!(
             labels.text("em10, em100, pre-em10; drill4.2."),
