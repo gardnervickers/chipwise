@@ -109,7 +109,12 @@ pub fn work_envelope(setup: &Value) -> Result<Aabb3, String> {
         min: Point3::from_array(min),
         max: Point3::from_array(max),
     };
-    for item in setup["fixtures"].as_array().into_iter().flatten() {
+    for item in setup["fixtures"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| !crate::fixtures::drawn_only(item))
+    {
         let Bounds { min, max } = read::<Bounds>(item, "fixture bounds")?;
         envelope.min = envelope.min.min(Point3::from_array(min));
         envelope.max = envelope.max.max(Point3::from_array(max));
@@ -300,7 +305,7 @@ pub(crate) fn collect_fixture_meshes(
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|item| include(item))
+        .filter(|item| !crate::fixtures::drawn_only(item) && include(item))
         .map(|item| {
             let name = read(&item["id"], "fixture ID")?;
             let Bounds { min, max } =

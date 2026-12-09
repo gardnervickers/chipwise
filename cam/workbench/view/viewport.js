@@ -70,6 +70,7 @@ function toolModel(tool) {
       const mesh = new THREE.Mesh(new THREE.LatheGeometry(points.map((p) => new THREE.Vector2(...p)),32),
         kind === 'cutter' ? metal(0xf2f6fb) : metal(0x9db8e0,.32));
       mesh.rotation.x = Math.PI/2;
+      mesh.userData.holder = kind !== 'cutter';
       model.add(mesh);
     }
     return model;
@@ -87,19 +88,20 @@ function toolModel(tool) {
   const cutter = new THREE.Mesh(new THREE.LatheGeometry(points,32),metal(0xf2f6fb));
   cutter.rotation.x = Math.PI/2;
   model.add(cutter);
-  const cylinder = (d, z0, h, material) => {
+  const cylinder = (d, z0, h, material, holder = false) => {
     if (!(d > 0 && h > 0)) return;
     const mesh = new THREE.Mesh(new THREE.CylinderGeometry(d/2,d/2,h,32),material);
     mesh.rotation.x = Math.PI/2;
     mesh.position.z = z0+h/2;
     mesh.renderOrder = 7;
+    mesh.userData.holder = holder;
     model.add(mesh);
   };
   const stickout = tool?.stickout ?? length;
   cylinder(tool?.shankDiameter ?? radius*2,length,stickout-length,metal(0xdfe8f3));
   let z = stickout;
   for (const {diameter, length:h} of tool?.holder ?? []) {
-    cylinder(diameter,z,h,metal(0x9db8e0,.28));
+    cylinder(diameter,z,h,metal(0x9db8e0,.28),true);
     z += h;
   }
   return model;
@@ -203,6 +205,9 @@ export class Viewport extends EventTarget {
     this.partMaterial = new THREE.MeshStandardMaterial({color:PART,metalness:.25,roughness:.42,
       polygonOffset:true,polygonOffsetFactor:1,polygonOffsetUnits:1});
     this.fixtureMaterial = new THREE.MeshStandardMaterial({color:0x223c69,metalness:.2,roughness:.7,transparent:true});
+    // A stock body from the file, seen through to the part inside it.
+    this.stockBodyMaterial = new THREE.MeshStandardMaterial({color:0xf5a524,metalness:.1,roughness:.6,transparent:true,opacity:.16,depthWrite:false});
+    this.bodyRoles = {};
     this.highlight = new THREE.MeshBasicMaterial({color:0x8fd6ff,transparent:true,opacity:.55,depthWrite:false,
       side:THREE.DoubleSide,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-2});
     this.hoverMaterial = this.highlight.clone();
@@ -261,6 +266,7 @@ export class Viewport extends EventTarget {
     this.setups = new Map();     // id → {group, part, fixtures, paths, volume, frame, center, ...}
     this.active = null;
     this.layers = {stock:true, paths:true, fixtures:true, lens:true};
+    this.heat = false;
     this.view = 'part';
     this.lock = 'work';
     this.cam = {th:HOME[0], ph:HOME[1], r:600, t:new V3()};
@@ -353,7 +359,9 @@ export class Viewport extends EventTarget {
     s.frame = frame;
     this.placeOrigin(s, wcs);
     // The setup in view sits again on its new stock (a new size moves its centre).
-    if (!this.active || this.active === id && !this.transition) this.activate(id,false);
+    // A pinned setup (an open setup panel) stays in view.
+    if (this.pinned ? this.pinned === id && this.active !== id : !this.active || this.active === id && !this.transition) this.activate(id,false);
+    else if (this.active === id && !this.transition) this.activate(id,false);
     this.layoutMachine();
   }
 
@@ -449,6 +457,8 @@ export class Viewport extends EventTarget {
       const faceIds = geometry.userData?.faceIds;
       const mesh = new THREE.Mesh(geometry,this.partMaterial);
       mesh.userData.faceIds = faceIds;
+      mesh.userData.bodyIds = geometry.userData?.bodyIds;
+      this.styleBodies(mesh);
       part.add(mesh);
       if (faceIds) this.indexFaces(s,geometry,faceIds);
     });
@@ -456,6 +466,32 @@ export class Viewport extends EventTarget {
     s.part = part;
     s.group.add(part);
     this.applyOpen(s);
+  }
+
+  // Which bodies of the file are the stock and the fixture; their
+  // triangles draw see-through and as workholding.
+  setBodyRoles(roles = {}) {
+    if (roles.stock === this.bodyRoles.stock && roles.fixture === this.bodyRoles.fixture) return;
+    this.bodyRoles = {...roles};
+    for (const s of this.setups.values()) s.part?.children.forEach((mesh) => this.styleBodies(mesh));
+    this.dirty();
+  }
+
+  styleBodies(mesh) {
+    const bodies = mesh.userData?.bodyIds;
+    const geometry = mesh.geometry;
+    geometry.clearGroups();
+    const {stock, fixture} = this.bodyRoles;
+    if (!bodies || stock == null && fixture == null) { mesh.material = this.partMaterial; return; }
+    // Runs of triangles drawn with the material of their body's role.
+    const role = (t) => bodies[t] === stock ? 1 : bodies[t] === fixture ? 2 : 0;
+    let start = 0;
+    for (let t = 1; t <= bodies.length; t++) {
+      if (t < bodies.length && role(t) === role(start)) continue;
+      geometry.addGroup(start * 3, (t - start) * 3, role(start));
+      start = t;
+    }
+    mesh.material = [this.partMaterial, this.stockBodyMaterial, this.fixtureMaterial];
   }
 
   // One highlight mesh per STEP face, built lazily from the triangle face ids.
@@ -713,6 +749,7 @@ export class Viewport extends EventTarget {
   async setVolume(id, metadata, decoded, signal) {
     const s = this.setup(id);
     const volume = new StockVolume(this.renderer);
+    volume.setHeat(this.heat);
     await volume.upload(metadata,decoded,signal);
     s.volume?.dispose();
     s.volume = volume;
@@ -721,6 +758,13 @@ export class Viewport extends EventTarget {
   }
 
   hasVolume(id) { return Boolean(this.setups.get(id)?.volume); }
+
+  // Stock coloured by its thickness over the part, in every setup.
+  setHeat(on) {
+    this.heat = Boolean(on);
+    for (const s of this.setups.values()) s.volume?.setHeat(this.heat);
+    this.dirty();
+  }
 
   // ---------- playhead ----------
 
@@ -736,6 +780,7 @@ export class Viewport extends EventTarget {
   // playhead again. null hands the tool back to the playhead.
   previewTool(target) {
     this.preview = target;
+    this.syncHolder();
     const playhead = this.playhead;
     if (playhead && (!target || playhead[0] === target.setup)) {
       this.setPlayhead(...playhead);
@@ -779,6 +824,9 @@ export class Viewport extends EventTarget {
     this.motion = null;
     const s = this.setups.get(id);
     if (!s) return;
+    // The playhead turns the view to its setup, unless another is pinned:
+    // then its tool is not shown over the pinned setup's part.
+    if (this.pinned && this.pinned !== id) { this.showTool(null); return; }
     if (id !== this.active) this.activate(id,true);
     s.volume?.setTime(t);
     s.paths.focus(op,t);
@@ -811,6 +859,15 @@ export class Viewport extends EventTarget {
     if (!tool) return;
     if (!this.toolModels.has(key)) this.toolModels.set(key,toolModel(tool));
     this.tool.add(this.toolModels.get(key));
+    this.syncHolder();
+  }
+
+  // While a toolpath is open or picked for, the holder's see-through bulk
+  // would sit over the work, so only the cutter and shank show; choosing the
+  // toolpath's tool brings the holder back, to judge its reach.
+  syncHolder() {
+    const shown = !(this.picking || this.editing) || Boolean(this.preview);
+    this.tool.traverse((node) => { if (node.userData.holder) node.visible = shown; });
   }
 
   placeTool() {
@@ -927,6 +984,7 @@ export class Viewport extends EventTarget {
       if (!moving) s.fixtures.visible = id === this.active && this.layers.fixtures;
     }
     this.tool.visible = this.layers.paths && !moving && !this.toolQuiet() && Boolean(this.toolKey);
+    this.syncHolder();
     this.dirty();
   }
 

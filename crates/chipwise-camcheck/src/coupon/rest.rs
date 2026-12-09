@@ -10,6 +10,16 @@ use crate::Error;
 /// A 10 mm long channel with a 6 mm nominal width, 3 mm high vertical walls
 /// and a flat floor at Z = 0. Each interior corner has the requested radius.
 pub fn channel(radius_mm: f64) -> Result<TriMesh, Error> {
+    channel_of_length(radius_mm, 10.0)
+}
+
+/// [`channel`] cut to `length_mm` along X, centred on the origin.
+pub fn channel_of_length(radius_mm: f64, length_mm: f64) -> Result<TriMesh, Error> {
+    if !(length_mm > 0.0) {
+        return Err(Error::Invalid(
+            "The rest coupon length must be positive".into(),
+        ));
+    }
     if !(0.0..3.0).contains(&radius_mm) {
         return Err(Error::Invalid(
             "The rest coupon fillet must be in [0, 3) mm".into(),
@@ -36,7 +46,7 @@ pub fn channel(radius_mm: f64) -> Result<TriMesh, Error> {
         section.push((3.0, 0.0, 6));
     }
     section.extend([(3.0, 3.0, 7), (5.0, 3.0, 8)]);
-    extrude_channel(&section)
+    extrude_channel(&section, length_mm / 2.0)
 }
 
 /// A 10 mm long channel with the mold's 8° draft and 2 mm floor blends.
@@ -64,37 +74,42 @@ pub fn drafted_channel() -> Result<TriMesh, Error> {
         wall.2 = 6;
     }
     section.extend([(wall_top, depth, 7), (wall_top + 2.0, depth, 8)]);
-    extrude_channel(&section)
+    extrude_channel(&section, 5.0)
 }
 
-fn extrude_channel(section: &[(f64, f64, u32)]) -> Result<TriMesh, Error> {
+fn extrude_channel(section: &[(f64, f64, u32)], half: f64) -> Result<TriMesh, Error> {
     let at = |x, (y, z, _)| Point3::new(x, y, z);
     let bottom = |x, y| Point3::new(x, y, -1.0);
     let mut mesh = MeshBuilder::default();
     for pair in section.windows(2) {
         let a = pair[0];
         let b = pair[1];
-        mesh.quad([at(-5.0, a), at(5.0, a), at(5.0, b), at(-5.0, b)], a.2);
+        mesh.quad([at(-half, a), at(half, a), at(half, b), at(-half, b)], a.2);
         if a.0 < b.0 {
             mesh.quad(
                 [
-                    at(-5.0, b),
-                    bottom(-5.0, b.0),
-                    bottom(-5.0, a.0),
-                    at(-5.0, a),
+                    at(-half, b),
+                    bottom(-half, b.0),
+                    bottom(-half, a.0),
+                    at(-half, a),
                 ],
                 9,
             );
             mesh.quad(
-                [at(5.0, a), bottom(5.0, a.0), bottom(5.0, b.0), at(5.0, b)],
+                [
+                    at(half, a),
+                    bottom(half, a.0),
+                    bottom(half, b.0),
+                    at(half, b),
+                ],
                 10,
             );
             mesh.quad(
                 [
-                    bottom(-5.0, a.0),
-                    bottom(-5.0, b.0),
-                    bottom(5.0, b.0),
-                    bottom(5.0, a.0),
+                    bottom(-half, a.0),
+                    bottom(-half, b.0),
+                    bottom(half, b.0),
+                    bottom(half, a.0),
                 ],
                 11,
             );
@@ -102,10 +117,10 @@ fn extrude_channel(section: &[(f64, f64, u32)]) -> Result<TriMesh, Error> {
     }
     for (i, &top) in [(0, &section[0]), (1, &section[section.len() - 1])] {
         let mut wall = [
-            at(-5.0, top),
-            bottom(-5.0, top.0),
-            bottom(5.0, top.0),
-            at(5.0, top),
+            at(-half, top),
+            bottom(-half, top.0),
+            bottom(half, top.0),
+            at(half, top),
         ];
         if i == 1 {
             wall.reverse();

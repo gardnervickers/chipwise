@@ -116,6 +116,17 @@ async fn empty_program_is_explicit_in_every_workbench_view() {
         .as_str()
         .unwrap()
         .to_owned();
+    // 10 mm of stock over the top is more than the floor finish can take
+    // once nothing else cuts it.
+    let stocked = job
+        .edit(
+            "PATCH",
+            "/settings",
+            json!({"stock":{"mode":"offset","sides":2.0,"top":10.0,"bottom":1.0}}),
+            rev(&snapshot),
+        )
+        .await;
+    snapshot = job.plan(rev(&stocked)).await;
     // Keep the floor enabled as an authored choice when its facing pass is removed.
     let enabled = job
         .edit(
@@ -254,25 +265,28 @@ async fn readiness_names_operations_without_a_strategy_until_disabled() {
     assert_eq!(finish["enabled"], true);
     assert_eq!(finish["status"], "unavailable");
     assert_eq!(finish["refusal"]["code"], "no_strategy");
-    assert_eq!(snapshot["readiness"]["state"], "blocked");
-    let blocked: Vec<_> = snapshot["readiness"]["blockers"]
+    // The program is posted without it: a warning that says so, never a
+    // hold (Gardner, 2026-12-09).
+    assert_ne!(snapshot["readiness"]["state"], "blocked");
+    assert_ne!(snapshot["readiness"]["state"], "ready");
+    let left_out: Vec<_> = snapshot["readiness"]["notes"]
         .as_array()
         .unwrap()
         .iter()
-        .filter(|blocker| blocker["kind"] == "unavailable")
-        .map(|blocker| blocker["target"]["op"].as_str().unwrap())
+        .filter(|note| note["kind"] == "leftOut" && note["severity"] == "warning")
+        .map(|note| note["target"]["op"].as_str().unwrap())
         .collect();
-    assert_eq!(blocked, [id]);
+    assert_eq!(left_out, [id]);
 
     let disabled = job
         .edit("PATCH", &route, json!({"enabled": false}), rev(&snapshot))
         .await;
     let snapshot = job.plan(rev(&disabled)).await;
     assert!(
-        !snapshot["readiness"]["blockers"]
+        !snapshot["readiness"]["notes"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|blocker| blocker["kind"] == "unavailable")
+            .any(|note| note["kind"] == "leftOut")
     );
 }

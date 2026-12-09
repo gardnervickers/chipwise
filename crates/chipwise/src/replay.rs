@@ -656,9 +656,13 @@ const LISTED_WARNINGS: [&str; 1] = [
 ];
 
 /// Whether a decoder finding belongs in a host's list (#153). An error
-/// always does. This is a choice about noise: a warning never blocks.
+/// always does, and so does a doubt the replay could not settle: it no
+/// longer blocks, so the list is the only place it shows. This is a choice
+/// about noise: a warning never blocks.
 fn listed(finding: &Finding) -> bool {
-    finding.severity == Severity::Error || LISTED_WARNINGS.contains(&finding.code.as_str())
+    finding.severity == Severity::Error
+        || finding.class == Class::Inconclusive
+        || LISTED_WARNINGS.contains(&finding.code.as_str())
 }
 
 /// The tip feed a lowered item was planned at, in mm/min, when it is one
@@ -1120,6 +1124,13 @@ mod tests {
             assert!(!listed(&decoder(name, Severity::Warning)), "{name}");
             assert!(listed(&decoder(name, Severity::Error)), "{name}");
         }
+        // A blend the replay cannot bound is a warning now, and still listed.
+        let doubt = Finding::new(
+            Code::scoped(code::CONTROLLER, "unbounded_blend"),
+            Class::Inconclusive,
+            Severity::Warning,
+        );
+        assert!(listed(&doubt));
     }
 
     /// From #154: a run of colliding moves against one body is one contact,

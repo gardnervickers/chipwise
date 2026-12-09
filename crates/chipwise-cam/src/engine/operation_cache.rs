@@ -55,12 +55,22 @@ pub(crate) fn scope(
     machine: &chipwise_feeds::MachineProfile,
     registry_revision: u64,
     stock_builder: [u8; 32],
+    coolant: impl Serialize,
 ) -> Option<Key> {
     // Local inputs are keyed separately so editing one operation does not
     // invalidate the prefix or an unchanged suffix.
     let mut settings = serde_json::to_value(job).ok()?;
     let settings = settings.as_object_mut()?;
-    for field in ["operations", "setups", "fixtures"] {
+    // A post writes the planned toolpaths. It reaches the plan only through
+    // the coolant it can command, which is keyed as the coolant the cut
+    // calculations are given.
+    for field in [
+        "operations",
+        "setups",
+        "fixtures",
+        "postprocessor",
+        "post_options",
+    ] {
         settings.remove(field);
     }
     if let Some(prefs) = settings.get_mut("prefs").and_then(Value::as_object_mut) {
@@ -77,6 +87,7 @@ pub(crate) fn scope(
         super::uses_swarf(job),
         // A plan made on one stock model is never reused on another.
         stock_builder,
+        coolant,
     ))
 }
 

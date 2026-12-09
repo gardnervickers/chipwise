@@ -66,9 +66,9 @@ pub(crate) struct Released {
     pub response: Value,
 }
 
-/// Verify and post a planned job in one step, as the CLI does. Reviewable
-/// findings the draft has not accepted block, just as they need an explicit
-/// override in the workbench.
+/// Verify and post a planned job in one step, as the CLI does, with the
+/// same release rule as the workbench: what holds a post there holds it
+/// here, and warnings are posted past.
 pub(crate) fn release(part: &Part, planned: &Planned, draft: &Draft) -> Result<Released, String> {
     let rev = ONE_SHOT_REV;
     let simulations = Simulations::default();
@@ -84,7 +84,6 @@ pub(crate) fn release(part: &Part, planned: &Planned, draft: &Draft) -> Result<R
         rev,
         "",
         Some(&verification),
-        None,
         &|setup| simulations.completed(setup)?.lowering.clone(),
     )?;
     let export = &posted.response["export"];
@@ -530,5 +529,194 @@ mod tests {
             "{gouge}"
         );
         assert!(release(&part, &overcut, &draft).is_err());
+    }
+
+    /// The release rule on the cube (Gardner, 2026-12-09: surface warnings
+    /// rather than block). A gouge that was found holds the post. A doubt
+    /// where nothing was found, a toolpath the planner refused and a chamfer
+    /// that cut none of its edges each leave posting allowed: they are
+    /// listed as warnings the post names, and readiness counts them, so the
+    /// job never reads plainly ready.
+    #[test]
+    fn only_what_was_found_holds_the_post_and_the_rest_is_a_warning() {
+        use chipwise_finding::{At, Class, Finding, Frame, Severity, code};
+        use chipwise_verify::clearance::FIXTURE_CLEARANCE_UNRESOLVED;
+
+        let cube = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
+        let part = analyse_step(cube).unwrap();
+        let mut draft = Draft::new("cube.step", "");
+        let mut job = Planner::default()
+            .outline(
+                &part,
+                draft.prepare(&part).unwrap(),
+                chipwise_cam::engine::NextRegistry::production(),
+            )
+            .unwrap()
+            .job;
+        job.prefs.keep_operation_order = true;
+        for op in &mut job.operations {
+            op.enabled = matches!(op.kind.as_str(), targets::FACING | targets::FLAT_FINISH);
+        }
+        // The job's readiness lists the draft's toolpaths.
+        draft.engine = job.clone();
+        let draft = draft;
+        // A warm planner gives each variant below its own plan quickly.
+        let mut planner = Planner::default();
+        let planned = planner.plan_preview(&part, job.clone()).unwrap();
+        let ids = |kind: &str| -> Vec<String> {
+            planned
+                .job
+                .operations
+                .iter()
+                .filter(|op| op.enabled && op.kind == kind)
+                .map(|op| op.id.clone())
+                .collect()
+        };
+        let (facing, floor) = (ids(targets::FACING), ids(targets::FLAT_FINISH));
+        assert!(
+            !facing.is_empty() && !floor.is_empty(),
+            "{:?}",
+            planned.job.operations
+        );
+        let setup = planned.programs[0].setup.clone();
+
+        let simulations = Simulations::default();
+        let post = |planned: &Planned, report: &Value, simulations: &Simulations| {
+            let snapshot = snapshot(&part, planned, &draft, report, ONE_SHOT_REV);
+            let posted = output::post(
+                &part,
+                planned,
+                &snapshot,
+                &json!({"post": planned.job.postprocessor}),
+                ONE_SHOT_REV,
+                "",
+                Some(report),
+                &|setup| simulations.completed(setup)?.lowering.clone(),
+            )
+            .unwrap();
+            (snapshot, posted.response["export"].clone())
+        };
+        let report = verify(
+            &part,
+            &planned,
+            &draft,
+            &simulations,
+            ONE_SHOT_REV,
+            "",
+            |_| {},
+        )
+        .unwrap();
+        let (clean, export) = post(&planned, &report, &simulations);
+        assert_eq!(export["eligible"], true, "{export}");
+        assert_eq!(
+            clean["readiness"]["state"], "ready",
+            "{}",
+            clean["readiness"]
+        );
+        assert_eq!(clean["readiness"]["warnings"], 0);
+
+        // One finding added to the replay's report, as the replay words it.
+        let with = |finding: Finding| {
+            let mut row = crate::simulation::issue(&Finding {
+                setup: Some(setup.clone()),
+                op: Some(facing[0].clone()),
+                at: Some(At {
+                    frame: Frame::Setup,
+                    xyz: [1., 2., 3.],
+                }),
+                ..finding
+            });
+            let mut report = report.clone();
+            let problems = report["problems"].as_array_mut().unwrap();
+            row["id"] = json!(problems.len() + 1);
+            row["text"] = row["message"].clone();
+            row["setup"] = json!(setup);
+            row["accepted"] = json!(false);
+            problems.push(row);
+            report
+        };
+
+        // A gouge that was found holds the post, and the post names it.
+        let gouge = with(Finding::new(code::GOUGE, Class::Gouge, Severity::Error));
+        let (held, export) = post(&planned, &gouge, &simulations);
+        assert_eq!(held["readiness"]["state"], "blocked");
+        assert_eq!(export["eligible"], false, "{export}");
+        assert!(
+            export["heldBy"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entry| entry["target"]["op"] == facing[0].as_str()),
+            "{export}"
+        );
+
+        // A doubt where nothing was found is posted past and listed.
+        let doubt = with(Finding {
+            detail: Some("Clearance from the fixtures could not be confirmed here".into()),
+            ..Finding::new(
+                FIXTURE_CLEARANCE_UNRESOLVED,
+                Class::Inconclusive,
+                Severity::Warning,
+            )
+        });
+        let (warned, export) = post(&planned, &doubt, &simulations);
+        assert_ne!(warned["readiness"]["state"], "blocked");
+        assert!(warned["readiness"]["warnings"].as_u64().unwrap() > 0);
+        assert_eq!(export["eligible"], true, "{export}");
+        assert!(
+            export["warnings"].as_array().unwrap().iter().any(|entry| {
+                entry["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("could not be confirmed"))
+            }),
+            "{export}"
+        );
+
+        // The planner left the floor finish out: refused, or a chamfer-like
+        // skip that names what it could not cut. The program is posted
+        // without it, and the warning says it is not in the program.
+        let mut without_floor = |outcome: Value| {
+            let mut left = planner.plan_preview(&part, job.clone()).unwrap();
+            let mut outcomes = serde_json::to_value(&left.operation_outcomes).unwrap();
+            for row in outcomes.as_array_mut().unwrap() {
+                if row["id"] == floor[0].as_str() {
+                    for (key, value) in outcome.as_object().unwrap() {
+                        row[key] = value.clone();
+                    }
+                }
+            }
+            left.operation_outcomes = serde_json::from_value(outcomes).unwrap();
+            for program in &mut left.programs {
+                program.toolpaths.retain(|path| path.op.0 != floor[0]);
+            }
+            left
+        };
+        let reason = "Cut clearance: Cutter could not be certified clear of Part on pass 1.";
+        for outcome in [
+            json!({"status":"refused", "reason":reason}),
+            json!({"status":"skipped", "reason":reason, "chamfer_notes":[
+                {"edge":"edge-7", "location":[0.0, 0.0, 0.0], "reason":"clearance", "message":reason}]}),
+        ] {
+            let left = without_floor(outcome.clone());
+            // A different program: a replay of its own.
+            let simulations = Simulations::default();
+            let report =
+                verify(&part, &left, &draft, &simulations, ONE_SHOT_REV, "", |_| {}).unwrap();
+            let (snapshot, export) = post(&left, &report, &simulations);
+            let readiness = &snapshot["readiness"];
+            assert_eq!(readiness["state"], "incomplete", "{outcome}: {readiness}");
+            assert!(readiness["warnings"].as_u64().unwrap() > 0, "{readiness}");
+            assert_eq!(readiness["coverage"]["leftOut"], 1, "{readiness}");
+            assert_eq!(export["eligible"], true, "{outcome}: {export}");
+            assert!(
+                export["warnings"].as_array().unwrap().iter().any(|entry| {
+                    entry["target"]["op"] == floor[0].as_str()
+                        && entry["text"]
+                            .as_str()
+                            .is_some_and(|text| text.ends_with("so it is not in the program"))
+                }),
+                "{outcome}: {export}"
+            );
+        }
     }
 }

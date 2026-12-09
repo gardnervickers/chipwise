@@ -233,6 +233,30 @@ pub struct Vise {
     pub jaw_thickness: f64,
 }
 
+impl Vise {
+    /// The deepest grip that leaves the side clearance below the top of
+    /// stock `height` mm tall; a grip must be less than this.
+    pub fn max_grip(&self, height: f64) -> f64 {
+        height - self.clearance.max(0.03)
+    }
+
+    /// Refuse a set grip that stock `height` mm tall cannot take, naming
+    /// the range it can.
+    pub fn check_grip(&self, height: f64) -> Result<(), String> {
+        let Some(grip) = self.grip_depth else {
+            return Ok(());
+        };
+        let most = self.max_grip(height);
+        if grip < most {
+            return Ok(());
+        }
+        Err(format!(
+            "The vise grip must be from 0 to under {most:.2} mm: the stock is {height:.2} mm tall and keeps {:.2} mm clear above the jaws",
+            height - most
+        ))
+    }
+}
+
 /// A rotary chuck holding the part at the chuck end of the setup's rotary
 /// line, and an optional tailstock at the other end. Modelled for collision
 /// checks as the boxes round their cylinders.
@@ -590,9 +614,41 @@ pub struct FixtureItem {
     pub corner: Option<Corner>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub depth: Option<Depth>,
+    /// The stock face it stands on, keeping its height as the stock
+    /// changes. A clamp always bears on the stock's top.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seat: Option<Seat>,
+}
+
+/// A stock face an item stands on.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Seat {
+    /// On the stock's top, as a toe clamp bears down on it.
+    StockTop,
+    /// Under the stock's bottom, as a fixture plate holds it up.
+    StockBottom,
 }
 
 impl FixtureItem {
+    /// Stand `bounds` on the stock face the item sits on, keeping its
+    /// height; as given when it sits on none.
+    fn seated(&self, mut bounds: Bounds, stock: Bounds) -> Bounds {
+        let seat = match self.kind {
+            FixtureKind::Clamp => Some(Seat::StockTop),
+            _ => self.seat,
+        };
+        let height = bounds.max[2] - bounds.min[2];
+        match seat {
+            Some(Seat::StockTop) => (bounds.min[2], bounds.max[2]) = (stock.max[2], stock.max[2] + height),
+            Some(Seat::StockBottom) => {
+                (bounds.min[2], bounds.max[2]) = (stock.min[2] - height, stock.min[2]);
+            }
+            None => {}
+        }
+        bounds
+    }
+
     /// Whether the item belongs to the setup with this ID.
     pub fn in_setup(&self, setup: &str) -> bool {
         self.setup
@@ -617,6 +673,7 @@ impl FixtureItem {
             height: None,
             z_min: None,
             z_max: None,
+            seat: None,
         }
     }
 
@@ -797,10 +854,15 @@ fn authored_items(
             &format!("item-{index}"),
             item.name.as_deref().unwrap_or(&item.id),
             item.kind,
-            match item.frame {
-                ItemFrame::Work => item.bounds(stock, part)?,
-                ItemFrame::Model => item.model_bounds(&transform)?,
-            },
+            // Placed in the model or the work frame, it stands on the stock
+            // it holds, wherever the stock's faces now are.
+            item.seated(
+                match item.frame {
+                    ItemFrame::Work => item.bounds(stock, part)?,
+                    ItemFrame::Model => item.model_bounds(&transform)?,
+                },
+                stock,
+            ),
             &item.applies_to,
         );
         resolved["id"] = json!(item.id);
@@ -933,7 +995,9 @@ fn resolve_in(
             .effective_grip(fixture, stock.max[2] - stock.min[2])
             .expect("resolved vise");
         setup["vise"] = json!({
-            "gripDepth":depth, "jawWidth":vise.jaw_width,
+            "gripDepth":depth,
+            "gripDepthMax":plan::r(vise.max_grip(stock.max[2] - stock.min[2])),
+            "jawWidth":vise.jaw_width,
             "axis":vise.axis, "jawThickness":vise.jaw_thickness, "clearance":vise.clearance,
             "underStockClearance":vise.under_stock_clearance,
             "gripDepthSource":if vise.grip_depth.is_some() {"job"} else {"auto"},
@@ -955,6 +1019,9 @@ fn resolve_in(
         };
         let across = 1 - along;
         let center = (stock.min[along] + stock.max[along]) / 2.;
+        // The jaws stand on the vise floor, below the stock by the gap of
+        // its parallels.
+        let floor = stock.min[2] - vise.under_stock_clearance;
         for (index, (lo, hi)) in [
             (stock.min[across] - vise.jaw_thickness, stock.min[across]),
             (stock.max[across], stock.max[across] + vise.jaw_thickness),
@@ -967,6 +1034,7 @@ fn resolve_in(
             bounds.max[along] = center + vise.jaw_width / 2.;
             bounds.min[across] = lo;
             bounds.max[across] = hi;
+            bounds.min[2] = floor;
             bounds.max[2] = grip;
             let name = format!("Vise jaw {}", index + 1);
             bounds.validate(&name)?;
@@ -980,6 +1048,13 @@ fn resolve_in(
             jaw["source"] = json!(if has_authored_vise { "job" } else { "auto" });
             boxes.push(jaw);
         }
+        let mut body = stock;
+        body.min[along] = center - vise.jaw_width / 2.;
+        body.max[along] = center + vise.jaw_width / 2.;
+        body.min[across] = stock.min[across] - vise.jaw_thickness;
+        body.max[across] = stock.max[across] + vise.jaw_thickness;
+        (body.min[2], body.max[2]) = (floor - vise_body_depth(stock), floor);
+        boxes.push(vise_body(body, has_authored_vise));
         // Keep the closed jaw surface clear even if the job requests zero clearance.
         let limit = grip + fixtures.vise_side_clearance();
         if limit >= stock.max[2] {
@@ -991,6 +1066,33 @@ fn resolve_in(
     }
     setup["fixtures"] = json!(boxes);
     Ok(())
+}
+
+/// How deep the drawn vise body runs below its floor: the stock's own
+/// thickness, as the collision model's vise base below the stock is.
+fn vise_body_depth(stock: Bounds) -> f64 {
+    (stock.max[2] - stock.min[2]).max(1.)
+}
+
+/// The vise's body under the stock and jaws, drawn so the jaws stand on
+/// something. It is not checked for collisions: the vise base below the
+/// stock is, with no clearance of its own (`engine::environment::vise_support`).
+fn vise_body(bounds: Bounds, authored: bool) -> Value {
+    let mut body = resolved_box(
+        "vise-body",
+        "Vise body",
+        FixtureKind::Vise,
+        bounds,
+        &AppliesTo::default(),
+    );
+    body["source"] = json!(if authored { "job" } else { "auto" });
+    body["drawnOnly"] = json!(true);
+    body
+}
+
+/// Whether a resolved fixture item is drawn only, not an obstacle.
+pub(crate) fn drawn_only(item: &Value) -> bool {
+    item["drawnOnly"] == true
 }
 
 /// The cutter's below-stock envelope in an axial drill's setup frame.
@@ -1016,6 +1118,19 @@ pub(crate) fn seat_automatic_vise(
     let gap = (bottom - deepest + margin).ceil();
     setup["vise"]["underStockClearance"] = json!(gap);
     setup["vise"]["underStockClearanceSource"] = json!("auto");
+    // The jaws and body now stand on the floor below the parallels.
+    let floor = bottom - gap;
+    for item in setup["fixtures"].as_array_mut().into_iter().flatten() {
+        if item["kind"] != "vise" {
+            continue;
+        }
+        if drawn_only(item) {
+            item["min"][2] = json!(floor - vise_body_depth(stock));
+            item["max"][2] = json!(floor);
+        } else {
+            item["min"][2] = json!(floor);
+        }
+    }
 
     // The default jaws run along X. Reserve the full cutter radius in Y at
     // every exit, then fit the parallels into the two remaining edge strips.
@@ -1183,5 +1298,118 @@ mod tests {
         };
         assert_eq!(resolved(blank), ([0., 15.], [-20., 0.]));
         assert_eq!(resolved(carried), ([-2., 13.], [-20., -2.]));
+    }
+
+    /// A clamp and a seated plate placed in model coordinates keep their
+    /// place over the part but stand on the stock as it changes: a stock
+    /// grown 2 mm higher lifts the clamp onto its new top, and a plate set
+    /// under the stock drops with its bottom. A block on no seat stays put.
+    #[test]
+    fn clamps_and_plates_stand_on_the_stock_as_it_changes() {
+        let fixtures = |stock_top: f64| -> Fixtures {
+            serde_json::from_value(json!({"items":[
+                {"id":"toe","kind":"clamp","frame":"model","center":[-30.0,0.0],"size":[20.0,20.0],
+                 "zMin":stock_top,"zMax":stock_top + 15.0},
+                {"id":"plate","kind":"box","frame":"model","seat":"stockBottom","center":[0.0,0.0],
+                 "size":[90.0,80.0],"zMin":-25.0,"zMax":-10.0},
+                {"id":"block","kind":"box","frame":"model","center":[60.0,0.0],"size":[10.0,10.0],
+                 "zMin":-10.0,"zMax":-3.0},
+            ]}))
+            .unwrap()
+        };
+        let part = Bounds {
+            min: [-18., -13., -10.],
+            max: [18., 13., 0.],
+        };
+        let resolved = |stock: Bounds| {
+            let mut setup = json!({"id":"top","origin_model":[0.0,0.0,0.0],
+                "rotation":[[1.0,0.0,0.0],[0.0,1.0,0.0],[0.0,0.0,1.0]],
+                "stock":stock, "incoming_stock":stock, "gripped_stock":stock});
+            // Placed when the stock's top was at 0 and its bottom at -10.
+            resolve_in(&mut setup, &fixtures(0.), Some(SetupFixture::Clamp), part, &Value::Null)
+                .unwrap();
+            let z = |id: &str| {
+                let item = setup["fixtures"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|item| item["id"] == id)
+                    .unwrap()
+                    .clone();
+                [item["min"][2].as_f64().unwrap(), item["max"][2].as_f64().unwrap()]
+            };
+            (z("toe"), z("plate"), z("block"))
+        };
+        let placed = Bounds {
+            min: [-35., -30., -10.],
+            max: [35., 30., 0.],
+        };
+        assert_eq!(resolved(placed), ([0., 15.], [-25., -10.], [-10., -3.]));
+        let grown = Bounds {
+            min: [-35., -30., -11.],
+            max: [35., 30., 2.],
+        };
+        assert_eq!(resolved(grown), ([2., 17.], [-26., -11.], [-10., -3.]));
+    }
+
+    /// The default vise stands its jaws on a body under the stock, so it
+    /// is drawn as a vise rather than two bars; the body is drawn only.
+    /// Raised on parallels for a drill, the jaws and body drop with the
+    /// floor, under the drill's exit.
+    #[test]
+    fn the_vise_jaws_stand_on_a_body_under_the_stock() {
+        let stock = Bounds {
+            min: [0., 0., -20.],
+            max: [100., 60., 0.],
+        };
+        let part = Bounds {
+            min: [1., 1., -19.],
+            max: [99., 59., -1.],
+        };
+        let mut setup = json!({"id":"top","origin_model":[0.0,0.0,0.0],
+            "rotation":[[1.0,0.0,0.0],[0.0,1.0,0.0],[0.0,0.0,1.0]],
+            "stock":stock, "incoming_stock":stock, "gripped_stock":stock});
+        resolve_in(
+            &mut setup,
+            &Fixtures::default(),
+            Some(SetupFixture::Vise),
+            part,
+            &Value::Null,
+        )
+        .unwrap();
+        let z = |setup: &Value, id: &str| -> [f64; 2] {
+            let item = setup["fixtures"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["id"] == id)
+                .unwrap_or_else(|| panic!("{id} in {}", setup["fixtures"]));
+            [item["min"][2].as_f64().unwrap(), item["max"][2].as_f64().unwrap()]
+        };
+        let grip = setup["vise"]["gripDepth"].as_f64().unwrap();
+        assert_eq!(z(&setup, "jaw-0"), [-20., -20. + grip]);
+        assert_eq!(z(&setup, "jaw-1"), [-20., -20. + grip]);
+        // As deep again as the stock, across both jaws.
+        assert_eq!(z(&setup, "vise-body"), [-40., -20.]);
+        let body = setup["fixtures"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == "vise-body")
+            .unwrap()
+            .clone();
+        assert_eq!(body["min"][1], -15.);
+        assert_eq!(body["max"][1], 75.);
+        assert!(drawn_only(&body));
+        let drill = DrillBreakthrough {
+            center: [50., 30.],
+            radius: 2.5,
+            tip_z: -23.,
+        };
+        seat_automatic_vise(&mut setup, &[drill], 0.01).unwrap();
+        let gap = setup["vise"]["underStockClearance"].as_f64().unwrap();
+        assert_eq!(gap, 4.);
+        assert_eq!(z(&setup, "jaw-0"), [-24., -20. + grip]);
+        assert_eq!(z(&setup, "vise-body"), [-44., -24.]);
     }
 }

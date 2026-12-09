@@ -202,7 +202,8 @@ pub struct File {
 #[derive(Serialize)]
 pub struct PostResult {
     pub files: Vec<File>,
-    warnings: Vec<String>,
+    /// What the program was posted past, one plain line each.
+    pub warnings: Vec<String>,
     checks: Vec<Value>,
 }
 
@@ -251,7 +252,18 @@ fn post_job(
             .into_iter()
             .map(|(name, text)| File { name, text })
             .collect(),
-        warnings: strings(&export["limitations"]),
+        // The post's own limitations, then each warning it was posted past
+        // as the Issues list words it.
+        warnings: strings(&export["limitations"])
+            .into_iter()
+            .chain(
+                export["warnings"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|warning| warning["text"].as_str().map(str::to_owned)),
+            )
+            .collect(),
         checks: released.response["checks"]
             .as_array()
             .cloned()

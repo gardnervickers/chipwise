@@ -126,9 +126,18 @@ async fn cube_blocker() {
         "{}",
         edit["op"]
     );
+    // The refused facing is left out of the program: a warning, not a hold
+    // (Gardner, 2026-12-09). The part is not finished, and every view
+    // agrees on that.
     let snapshot = check_proof("cube-blocker", &job, rev(&edit)).await.snapshot;
-    assert!(unaccepted_blockers(&snapshot) > 0);
-    assert_eq!(snapshot["readiness"]["state"], "blocked");
+    assert_eq!(unaccepted_blockers(&snapshot), 0, "{}", snapshot["readiness"]);
+    assert_eq!(snapshot["readiness"]["state"], "incomplete");
+    assert!(
+        rows(&snapshot["readiness"]["notes"])
+            .any(|note| note["kind"] == "leftOut" && note["target"]["op"] == id),
+        "{}",
+        snapshot["readiness"]
+    );
 }
 
 #[tokio::test]
@@ -153,12 +162,11 @@ async fn empty_program_has_one_blocker_and_no_ready_claim() {
     assert_eq!(snapshot["readiness"]["unfinished"], json!([]));
     assert_eq!(
         snapshot["readiness"]["coverage"],
-        json!({"switchedOff":0, "materialLeft":0, "viseStopped":0, "featuresWithoutCut":0})
+        json!({"leftOut":0, "switchedOff":0, "materialLeft":0, "viseStopped":0, "featuresWithoutCut":0})
     );
     assert_eq!(
         snapshot["readiness"]["blockers"],
-        json!([{"kind":"noToolpaths", "text":MESSAGE, "target":{},
-            "safetyCritical":false, "postDisposition":"resolve"}])
+        json!([{"kind":"noToolpaths", "text":MESSAGE, "target":{}}])
     );
     let refused = json_request(
         "POST",

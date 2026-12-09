@@ -76,7 +76,7 @@ impl NextPlanner for Planner {
         };
         if matches!(kind, HoleKind::Tapping) && !input.job.rigid_tapping() {
             return Err(invalid(
-                "Rigid tapping requires a machine with spindle synchronization enabled.".into(),
+                "This machine has no rigid tapping, so a tap can't run on it.".into(),
             ));
         }
         let selection = selection(operation).map_err(invalid)?;
@@ -618,11 +618,24 @@ fn breakthrough_refusal(
             })
             .then_some(limit)
     });
-    let raise_mm = lift_mm.filter(|_| {
-        support.is_some_and(|base| base.name == *fixture)
-            && environment::operation_frame(input.resolved_setup)
-                .is_ok_and(|(_, setup_axis)| setup_axis.angle_to(&strategy.axis) < 1e-9)
-    });
+    // Raising the stock on parallels clears the vise base under it: by the
+    // lift along a drill square to the setup, and for a tilted drill by as
+    // far as its tip goes below the top of the base.
+    let raise_mm = support
+        .is_some_and(|base| base.name == *fixture)
+        .then(|| {
+            let square = environment::operation_frame(input.resolved_setup)
+                .is_ok_and(|(_, setup_axis)| setup_axis.angle_to(&strategy.axis) < 1e-9);
+            if square {
+                *lift_mm
+            } else {
+                let gap = input.resolved_setup["vise"]["underStockClearance"]
+                    .as_f64()
+                    .unwrap_or(0.);
+                Some(stock_bottom - gap - to_setup(tip.to_array())[2] + 0.01)
+            }
+        })
+        .flatten();
     Some(NextPlanError::BreakthroughFixture {
         operation: error.op.0.clone(),
         location: tip.to_array(),
@@ -744,8 +757,9 @@ fn kind(operation: &Operation, tool: &Value, rigid_tap: bool) -> Result<HoleKind
                     }
                 ));
             }
-            // Unset on a machine that can't tap rigidly: planning chose a thread mill.
-            None if !rigid_tap => HoleKind::ThreadMill,
+            // Unset on a machine that can't tap rigidly: planning chose a
+            // thread mill, unless a tap was picked (a thread mill has teeth).
+            None if !rigid_tap && tool.get("tooth_height").is_some() => HoleKind::ThreadMill,
             _ => HoleKind::Tapping,
         },
         "counterbore" => HoleKind::Counterbore,

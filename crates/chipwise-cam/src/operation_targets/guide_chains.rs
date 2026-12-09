@@ -35,6 +35,18 @@ pub(super) fn geometry(
             return Ok(slot);
         }
     }
+    // An open slot picked as one open chain round its rim, as Fusion's Slot
+    // takes one: its first and last straight runs are the opposing walls.
+    if kind == targets::SLOT
+        && let [chain] = picks.chains.as_slice()
+        && let Ok(rim) = surface.part.resolve_curve(chain).map(|curve| curve.in_frame(&transform))
+        && !rim.closed
+        && let Some([near, far]) = slot::opposing_runs(&rim)
+        && let Some(floor) = wall_floor(surface, [chain, chain], &transform)
+        && let Some(slot) = slot::between_rims(operation, [&near, &far], floor, surface.setup)?
+    {
+        return Ok(slot);
+    }
     let mut regions = Vec::new();
     let mut chamfer_guides = Vec::new();
     for (group, chain) in picks.chains.iter().enumerate() {

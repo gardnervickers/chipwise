@@ -227,8 +227,20 @@ impl NextPlanner for Planner {
             parameters: Default::default(),
         };
         let selected = job.with_selection(&selection);
-        let mut planned = chain(&selected.as_input(), links)
-            .map_err(|error| floor_link_error(error, input.resolved_setup, one_way))?;
+        let safe = super::finish_excess::safe_limits(
+            links
+                .finish_stock
+                .expect("floor finishing checks its stock"),
+            tool["diameter"].as_f64().unwrap_or(0.0),
+            super::finish_excess::Engagement::Floor,
+        );
+        let (mut planned, warning) = super::finish_excess::plan(
+            links,
+            safe,
+            input.resolved_setup,
+            |links| chain(&selected.as_input(), links),
+            |error| floor_link_error(error, input.resolved_setup, one_way),
+        )?;
         planned.spindle_rpm = Some(rpm);
         if planned.path.is_some() {
             planned.execution = Some(OperationExecution {
@@ -236,6 +248,7 @@ impl NextPlanner for Planner {
                 notes: Vec::new(),
             });
         }
+        super::finish_excess::warn(&mut planned, warning);
         Ok(planned)
     }
 }

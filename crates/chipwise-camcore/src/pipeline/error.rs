@@ -116,6 +116,9 @@ pub struct PlanError {
     pub pose_hit: Option<Box<PoseHit>>,
     /// Explanation suitable for a machinist.
     pub message: String,
+    /// Every piece `skip_unlinkable` left out, when it left out all of
+    /// them; this error is the first. Empty otherwise.
+    pub left_out: Box<[PlanError]>,
 }
 
 impl PlanError {
@@ -136,6 +139,7 @@ impl PlanError {
             assembly_contact: None,
             pose_hit: None,
             message: message.into(),
+            left_out: Box::default(),
         }
     }
 

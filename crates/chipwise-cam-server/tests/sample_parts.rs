@@ -37,6 +37,8 @@ struct Sample {
     post: Value,
     /// The posted programs, in the order of the post response's files.
     programs: Vec<String>,
+    /// The verification of the planned revision.
+    verification: Value,
 }
 
 /// Plan the sample's default job once and run the checks every sample shares
@@ -59,6 +61,7 @@ async fn check_sample(name: &'static str) -> Sample {
         programs.push(program);
     }
     assert_default_job_is_complete(name, &proof.snapshot);
+    assert_held_adequately(name, &proof.snapshot);
     let verification = job.verify(rev(&plan)).await;
     // The mold's default job leaves stock for the operator to accept; the
     // others pass outright.
@@ -72,6 +75,25 @@ async fn check_sample(name: &'static str) -> Sample {
         snapshot: proof.snapshot,
         post: proof.post,
         programs,
+        verification,
+    }
+}
+
+/// Every setup of a sample's default job is held well enough for its
+/// heaviest cut: classified OK, with a safety factor of at least one.
+fn assert_held_adequately(name: &str, snapshot: &Value) {
+    for setup in snapshot["setups"].as_array().unwrap() {
+        let adequacy = &setup["workholdingAdequacy"];
+        assert_eq!(
+            adequacy["classification"], "OK",
+            "{name} {}: {adequacy}",
+            setup["id"]
+        );
+        assert!(
+            adequacy["safetyFactor"].as_f64().unwrap() >= 1.,
+            "{name} {}: {adequacy}",
+            setup["id"]
+        );
     }
 }
 
@@ -295,4 +317,22 @@ async fn default_mold() {
     assert!(land.area() > 1000.0);
     let below = distance_fed_below_a_land(feed_moves(surface_finish), &land, -1.0, TOL);
     assert!(below > 100.0, "{below} mm");
+
+    // Wavefront Adaptive roughs the mold, and its posted program replays
+    // with no gouge, collision or rapid into stock. Issue #89 was such a
+    // rapid, over a skin of stock on the faced top; the stock the adaptive
+    // strategy reads is now the shared one (private_stock_models.rs).
+    let roughing = rows(&top["ops"])
+        .find(|op| op["kind"] == "adaptive")
+        .expect("Wavefront Adaptive roughing");
+    assert_eq!(roughing["status"], "generated", "{roughing}");
+    let dangers: Vec<_> = rows(&sample.verification["problems"])
+        .filter(|problem| {
+            matches!(
+                problem["kind"].as_str(),
+                Some("gouge" | "collision" | "rapid_into_stock")
+            )
+        })
+        .collect();
+    assert!(dangers.is_empty(), "{dangers:?}");
 }

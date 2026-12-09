@@ -7,19 +7,8 @@
 # This list only shrinks (AGENTS.md "Tests", scripts/suite_rules.py): preflight
 # refuses a change that adds a line. Delete a line when its test is converted
 # to coupons, joins its sample's integration test or takes a few seconds.
-chipwise-cam bracket_spot_drill_edits_replan_only_what_cuts_its_holes  # 140 on NixOS at load 50-78
-chipwise-cam default_sample_workholding_adequacy  # 334
-chipwise-cam-server mold_wavefront_graze_job_plans_and_replays_without_dangers  # 230 (NixOS box, release, 4 jobs)
-chipwise-cam manifold_bottom_facing_plans_after_the_top_contour  # 196
-chipwise-cam a_canceled_plan_stops_without_changing_the_next_one  # 135
-chipwise-cam job_workholding_defaults_to_visible_vise_and_explicit_modes_remove_its_limit  # 71
 # Added after timing the gate on the NixOS box (8 slots, RAYON_NUM_THREADS=2):
-chipwise-cam default_bracket_job_chamfers_after_the_outside_profile  # 113
-chipwise-cam slot_strategy_plans_default_step_slots_on_default_stock  # 82
 chipwise-cam-server default_mold # 318
-chipwise-cam unchanged_manifold_reuses_every_operation # 258
 chipwise-cam-server default_manifold # 167
 chipwise-gate sphere_contours_on_all_three_five_axis_profiles # 65
-chipwise-cam-server setup_rotary_axis_is_suggested_set_and_seats_the_zero # 65
-chipwise-cam-server automatic_indexing_splits_an_operation_into_visits # 83
 chipwise-cam a_pinned_tip_offset_is_never_replaced  # 164 in gate, NixOS under slow-tier load

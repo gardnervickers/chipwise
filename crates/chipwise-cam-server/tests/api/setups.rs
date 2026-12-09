@@ -1399,11 +1399,39 @@ async fn a_tilted_hole_is_picked_along_the_operations_own_axis() {
     // The hole's axis runs from its mouth into the part along (0, 1/2, -√3/2).
     let (sin, cos) = 30f64.to_radians().sin_cos();
     let ids = drill_along(&job, &setup, &mut at, [0.0, -sin, cos], "holes:7").await;
-    let planned = job.plan(rev(&at)).await;
+    let mut planned = job.plan(rev(&at)).await;
     for id in &ids {
         let op = op_by_id(&planned, id);
         assert_eq!(op["status"], "generated", "{op}");
         assert_eq!(op["targets"], json!({"features":["holes:7"]}), "{op}");
+    }
+    // Both posts turn the trunnion to the hole before they drill it: A-30,
+    // with C at 0, and no move at the index is posted without them.
+    for post in ["linuxcnc", "iso-tcp"] {
+        planned = job.settings(json!({"post":post}), rev(&planned)).await;
+        job.verify(rev(&planned)).await;
+        let posted =
+            json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
+        let url = posted["files"][0]["url"].as_str().unwrap();
+        let response = request("GET", url, "", Body::empty(), None).await;
+        let program = String::from_utf8(response_bytes(response, StatusCode::OK).await).unwrap();
+        let rotary = |word: char| {
+            program.lines().find_map(|line| {
+                line.split_whitespace()
+                    .find_map(|token| token.strip_prefix(word)?.parse::<f64>().ok())
+            })
+        };
+        let (a, c) = (rotary('A'), rotary('C'));
+        assert!(
+            a.is_some_and(|a| (a + 30.0).abs() < 1e-3) && c.is_some_and(|c| c.abs() < 1e-3),
+            "{post}: A {a:?} C {c:?}\n{program}"
+        );
+        // The first move of the spot drill comes after the rotaries.
+        let first_rotary = program
+            .lines()
+            .position(|line| line.contains(" A") || line.starts_with('A'));
+        let first_cut = program.lines().position(|line| line.starts_with("G1"));
+        assert!(first_rotary < first_cut, "{post}\n{program}");
     }
 }
 

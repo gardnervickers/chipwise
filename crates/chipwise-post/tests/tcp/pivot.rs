@@ -136,6 +136,15 @@ fn a_profile_without_tcp_posts_with_pivot_math_only() {
         assert_eq!(instead.id(), pivot);
         let posted = job.post(pivot, &options);
         assert!(posted.text.contains("G93") && !posted.text.contains("G43.4"));
+        // The TCP post's own options, such as the workbench's defaults for
+        // its TCP switch, don't stop its pivot post.
+        let tcp_defaults = Options {
+            tcp_on_m: Some(428),
+            tcp_off_m: Some(429),
+            ..options.clone()
+        };
+        let swapped = super::tcp::pivot_options(&tcp_defaults);
+        assert_eq!(job.post(pivot, &swapped).text, posted.text);
         // With TCP declared, the TCP post stays.
         assert!(super::tcp::pivot_for(chosen.as_ref(), &quarter_turn().machine).is_none());
     }

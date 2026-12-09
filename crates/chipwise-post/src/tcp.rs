@@ -12,7 +12,7 @@ mod readback;
 
 pub use dialect::{
     AngularFeed, Descriptor, Dialect, FeedLimit, Options, Orientation, Switch, lookup, pivot_for,
-    registry,
+    pivot_options, registry,
 };
 pub use emit::{blend_candidate, blend_tolerance_mm};
 

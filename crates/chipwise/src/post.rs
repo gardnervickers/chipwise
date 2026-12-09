@@ -101,7 +101,6 @@ pub struct PostHeader<'a> {
     /// The host's name for an operation, by id. An operation without one
     /// is named by its id.
     pub operation_names: &'a BTreeMap<String, String>,
-    pub override_comments: &'a [String],
 }
 
 pub fn post_setup_with_lowering(
@@ -145,7 +144,6 @@ pub fn post_setup_for_replay(
         PostHeader {
             number,
             operation_names,
-            override_comments: &[],
         },
         Some(canceled),
         None,
@@ -189,7 +187,6 @@ fn post_lowered_setup(
     PostHeader {
         number,
         operation_names,
-        override_comments,
     }: PostHeader<'_>,
     canceled: Option<&std::sync::atomic::AtomicBool>,
     replayed: Option<&Lowering>,
@@ -258,7 +255,6 @@ fn post_lowered_setup(
             comments.push(format!("Z0 is {:.1} mm {direction} the jaw tops", z.abs()));
         }
     }
-    comments.extend(override_comments.iter().cloned());
     let posted = chain::post(
         &lowered.lowering,
         chain::PostInput {

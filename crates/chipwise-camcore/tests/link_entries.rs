@@ -95,8 +95,10 @@ impl Pattern for Levels {
 
 fn tool(shape: CutterShape) -> Assembly {
     let diameter = match shape {
-        CutterShape::Flat { diameter } | CutterShape::Drill { diameter, .. } => diameter,
-        _ => unreachable!("These coupons use a flat end mill or a drill"),
+        CutterShape::Flat { diameter }
+        | CutterShape::Ball { diameter }
+        | CutterShape::Drill { diameter, .. } => diameter,
+        _ => unreachable!("These coupons use a flat or ball end mill or a drill"),
     };
     Assembly::new(
         Cutter::new(shape, 2.5).unwrap(),
@@ -1259,6 +1261,88 @@ fn a_pass_with_its_own_way_down_is_reached_by_the_drop_too() {
     assert_eq!(fast.curve.start().truncate(), START.truncate());
     assert_eq!(slow.curve.end(), START);
     replay(&path, &tool, &stock);
+}
+
+#[test]
+fn a_crease_under_a_thin_skin_is_entered_by_a_fed_drop() {
+    // An earlier finish left 0.1 mm over the start of a pencil crease and
+    // its allowance on the wall beside it, 0.1 mm inside the ball's rim and
+    // 0.6 mm high. No station at the start is open air, so a ball cannot
+    // plunge in from air; it drops straight down and through the skin.
+    let flat = tool(CutterShape::Flat { diameter: 4.0 });
+    // A 4 mm cutter 0.1 mm above the start, in rows across the blank
+    // whose first stops 0.9 mm short of it.
+    let rows = [
+        (1.1, -6.0),
+        (1.1, 6.0),
+        (4.9, 6.0),
+        (4.9, -6.0),
+        (7.0, -6.0),
+        (7.0, 6.0),
+    ];
+    let skin = Toolpath {
+        op: OpId("earlier finish".into()),
+        tool: ToolId("flat".into()),
+        spans: vec![Span::ConstantAxis {
+            axis: Unit3::Z,
+            moves: rows
+                .windows(2)
+                .map(|pair| Move {
+                    curve: Curve3::Line {
+                        from: Point3::new(pair[0].0, pair[0].1, 0.1),
+                        to: Point3::new(pair[1].0, pair[1].1, 0.1),
+                    },
+                    kind: MoveKind::Cut,
+                    feed: Feed::PerMinute(120.0),
+                    tag: Default::default(),
+                })
+                .collect(),
+        }],
+        tolerance: Default::default(),
+    };
+    let mut tools = ToolTable::new();
+    tools.insert(skin.tool.clone(), flat);
+    let stock = blank(-3.0)
+        .commit(
+            &skin,
+            &tools,
+            CommitOptions {
+                budget: BUDGET,
+                ..CommitOptions::default()
+            },
+        )
+        .unwrap();
+    let ball = tool(CutterShape::Ball { diameter: 2.0 });
+    // As in a crease between walls of the part, no ramp or helix fits.
+    let plan = |drop_beside_stock_rim: f64| {
+        linked(
+            &ball,
+            Some(&stock),
+            &[],
+            DQuat::IDENTITY,
+            LinkOptions {
+                drop_beside_stock_rim,
+                ..entry_options(Vec::new())
+            },
+        )
+    };
+    assert_entry_failure(&plan(0.0).unwrap_err());
+
+    let (path, report) = plan(1.0).unwrap();
+    assert_eq!(
+        report.pieces[0].entry,
+        Some(EntrySelection::DropBesideStock)
+    );
+    let entry: Vec<_> = fixed_moves(&path)
+        .take_while(|m| m.kind != MoveKind::Cut)
+        .collect();
+    let [.., fast, slow] = entry.as_slice() else {
+        panic!("expected a fast drop and a plunge through the skin: {entry:?}");
+    };
+    assert_eq!((fast.kind, slow.kind), (MoveKind::Ramp, MoveKind::Plunge));
+    assert_eq!(slow.curve.end(), START);
+    assert!(slow.curve.length() < 0.5, "{}", slow.curve.length());
+    replay(&path, &ball, &stock);
 }
 
 fn shaped(shape: LeadShape) -> LinkOptions {

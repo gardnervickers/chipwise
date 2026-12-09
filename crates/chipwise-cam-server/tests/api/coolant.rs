@@ -153,7 +153,6 @@ async fn explicit_unsupported_coolant_blocks_verification_and_names_the_operatio
         .iter()
         .find(|issue| issue["kind"] == "unsupported_coolant" && issue["target"]["op"] == face["id"])
         .expect("typed coolant readiness blocker");
-    assert_eq!(finding["postDisposition"], "resolve");
     assert!(
         finding["text"]
             .as_str()

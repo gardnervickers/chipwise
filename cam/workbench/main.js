@@ -4,6 +4,7 @@ import { api, ApiError } from './api.js';
 import { $, $$, get, h, num, set, template } from './format.js';
 import { Manifest } from './contracts/manifest.js';
 import { buildDocument, findEntity, valueOf } from './contracts/document.js';
+import { STOCK_SCALE, scalePosition } from './view/volume.js';
 import { Timeline, loadSimulations } from './contracts/timeline.js';
 import { loadSimulationManifest, loadSimulationVolume } from './sim.js';
 import { awaitingChecks, firstChanged, pathPrint, planningIsNews, unchangedPrefix } from './contracts/replan.js';
@@ -30,7 +31,7 @@ import { Shop } from './ui/shop.js';
 import { ToolDrawer } from './ui/drawer.js';
 import { stateOf, widgetOf } from './ui/fields.js';
 import { compound } from './ui/compound.js';
-import { axisMap, bodiesHtml, defaultBarAxis, lineAxis, machineHtml, materialHtml, modelAxisOf, modelHtml, panelHtml, relativeRows, relativeStock, roundDiameter, roundStock, stockKind, toModel as setupToModel, toSetup } from './ui/setuppanel.js';
+import { axisMap, setupValueProblem, bodiesHtml, defaultBarAxis, lineAxis, machineHtml, materialHtml, modelAxisOf, modelHtml, panelHtml, relativeRows, relativeStock, roundDiameter, roundStock, stockKind, toModel as setupToModel, toSetup } from './ui/setuppanel.js';
 
 const SAMPLES = [['bracket','Bracket'],['manifold','Manifold'],['mold','Mold'],['shaft','Shaft (4th axis)'],['bearing-block','Bearing block (4th axis)']];
 const STORE = 'chipwise.workbench.job';
@@ -46,6 +47,7 @@ const S = {
   published:null, // the newest revision whose plan this page has loaded (or is loading)
   prints:new Map(), // op → print of its path in that plan, to see what the next plan changed
   cut:null,     // that plan's {order, prints}: what each simulation of it shows
+  planned:new Map(), // op → its view in the last published plan, kept on its row during a replan
   anchor:null,  // where the playhead should be: {op, f}, kept across new timelines
   mark:null,    // the issue or refusal marked on the part: {kind, op, title, item}, kept across plans
   focus:null,   // the one setup being worked in, or null for the whole job
@@ -210,6 +212,8 @@ async function attach(id) {
     gen:null, published:null, anchor:null, mark:null, focus:null, progress:null, phase:null, ready:0, sel:null, items:null, stage:null, step:null, routeSetup:null,
     panel:null, armed:null, pendingX:null, bodies:null, reimport:null});
   S.orient.clear();
+  viewport.pinned = null;
+  viewport.setBodyRoles({});
   S.prints.clear();
   S.cut = null;
   S.pending.clear();
@@ -314,6 +318,16 @@ function tickPlanning() {
   }, 1000);
 }
 
+// A toolpath's row while a replan is under way and has not reached it: its
+// last planned tool, time and state under its current name and number.
+function keptRow(op) {
+  // The toolpath a failed plan stopped on carries its error.
+  const failed = S.job?.planError;
+  if (failed?.op === op.id && !S.job.planning) return {...op, status:'refused', refusal:{title:failed.message}};
+  const last = op.status === 'planning' && S.planned.get(op.id);
+  return last ? {...last, id:op.id, n:op.n, name:op.name, enabled:op.enabled, isNew:op.isNew} : op;
+}
+
 // Where each toolpath is while the plan is being made: done, current or queued.
 function planning() {
   const job = S.job;
@@ -321,6 +335,8 @@ function planning() {
   // Progress for a newer revision than the snapshot means an edit is being planned.
   const p = S.progress?.rev >= job.rev ? S.progress : null;
   if (!p && job.planRevision === job.rev && !job.planning) return null;
+  // A plan that failed is not still being made: its error is shown instead.
+  if (job.planError && !job.planning && !(p?.rev > job.rev)) return null;
   const order = [...S.doc.ops.keys()];
   // Published but not in hand yet: whatever is not made yet is loading.
   const loading = publishedPlan(S.phase, S.ready, job.rev) && !(p?.rev > job.rev);
@@ -330,8 +346,12 @@ function planning() {
   const state = new Map();
   // A toolpath made again just as it was is not news: its row stays as it was.
   const unchanged = (id) => S.gen?.prints.has(id) && S.gen.prints.get(id) === S.cut?.prints.get(id);
+  // Until the planner reaches it, a toolpath that has a result keeps it on
+  // screen: most edits leave most toolpaths as they were.
+  const kept = (id) => S.cut?.prints.has(id) || S.planned.get(id)?.status === 'generated';
   order.forEach((id, i) => {
     if (made(id, i) && unchanged(id)) return;
+    if (!made(id, i) && id !== current && kept(id)) return;
     state.set(id, made(id, i) ? 'built' : loading ? 'loading' : id === current ? 'calc' : 'queued');
   });
   return {state, current, index:p?.index ?? 0, total:p?.total ?? order.length, since:p?.since ?? null, loading};
@@ -525,6 +545,9 @@ function apply(job) {
   if (job.planRevision === job.rev && !job.planning && !(S.progress?.rev > job.rev)) S.progress = null;
   api.setRevision(job.jobId, job.rev);
   S.doc = buildDocument(S.manifest, job);
+  // What each toolpath was when last planned, shown on its row while a
+  // replan has not reached it yet.
+  if (job.planRevision === job.rev && !job.planning) S.planned = new Map(S.doc.ops);
   checkChainReview(job);
   if (S.focus && !job.setups.some((s) => s.id === S.focus)) { S.focus = null; $('#scope').hidden = true; }
   // A job opens on its toolpaths, with each setup's steps above them: as
@@ -957,6 +980,7 @@ function renderTree() {
   }
   tree.render(S.doc, {selected:S.selected, current:S.selected && !S.doc.ops.has(S.selected) ? null : S.current, done, total:S.timeline.total,
     planning:planning(), focus:S.focus, experimental:(op) => opIsExperimental(S.manifest, op),
+    shown:(op) => keptRow(op),
     open:S.panel?.kind === 'setup' ? S.panel.id : null, sub:setupSub, canAdd:Boolean(S.job?.settings?.machine?.profileId)});
 }
 
@@ -1439,9 +1463,12 @@ function renderPane() {
   const ctx = {manifest:S.manifest, job:S.job, items:S.items, features:S.features.get(S.doc.opSetup.get(S.selected) ?? viewport.active),
     focus:S.focus, live:S.live?.op === S.selected ? S.live.key : null, liveSlot:S.live?.op === S.selected ? S.live.slot : null, cutLive:S.cutLive === S.selected,
     pickType:op ? pickMode(op) : null, samePlane:S.samePlane,
-    chainDraft:op && S.chain?.op === op.id ? S.chain : null, sameDia:S.sameDia, orientPick:S.orientPick, axisAngles:op && S.axisAngles?.get(op.id), valuePick:S.valuePick, geo:geoOf(S.doc.opSetup.get(S.selected) ?? viewport.active),
+    chainDraft:op && S.chain?.op === op.id ? S.chain : null, sameDia:S.sameDia, orientPick:S.orientPick, anglesPending:S.anglesPending, axisAngles:op && S.axisAngles?.get(op.id), valuePick:S.valuePick, geo:geoOf(S.doc.opSetup.get(S.selected) ?? viewport.active),
     pointName:(id, slot, point) => { const n = S.pointNames.get(`${id}:${slot}`); return n && n.point.every((v, i) => Math.abs(v - point[i]) < 1e-3) ? n.name : null; }};
-  if (op) return inspector.showOp(ctx, withPending(op));
+  if (op) {
+    lookUpAngles(op);
+    return inspector.showOp(ctx, withPending(op));
+  }
   const entity = findEntity(S.doc, S.selected);
   if (entity) inspector.showEntity(ctx, entity);
   else inspector.close();
@@ -1563,6 +1590,21 @@ function pickValue({op:opId, key, pick}, detail) {
   const field = op && S.manifest.fields(op.kind).find((f) => f.key === key);
   enqueue(`Change ${field?.label ?? key}`, (id) => api.editOp(id, opId, {params:{[key]:value}}));
   renderInspector();
+}
+
+// A direction given as an axis reads as the rotary angles it turns to.
+// Before the plan says, ask the machine once, outside the edit queue.
+function lookUpAngles(op) {
+  if (op.orientation?.kind !== 'tool_axis' || op.readouts?.rotaryIndex || !S.job?.rotaryAxes?.length) return;
+  S.axisAngles ??= new Map();
+  if (S.axisAngles.has(op.id)) return;
+  S.axisAngles.set(op.id, {});
+  const job = S.jobId;
+  api.axisPreview(job, op.id, {orientation:op.orientation}).then((preview) => {
+    if (S.jobId !== job || !preview?.inTravel) return;
+    S.axisAngles.set(op.id, preview.angles ?? {});
+    if (S.selected === op.id) renderPane();
+  }).catch(() => {});
 }
 
 // Checks a tool direction against the machine's reach, then keeps it. A
@@ -1872,6 +1914,7 @@ async function loadBodies() {
       const bodies = await api.bodies(id);
       if (S.jobId !== id) return;
       S.bodies = bodies;
+      viewport.setBodyRoles(bodies.selection ?? {});
       renderTree();
       if (S.panel) renderInspector();
       return;
@@ -1893,6 +1936,8 @@ function openPanel(panel) {
   disarm();
   S.zeroPick = null;
   S.snapHot = null;
+  // The setup a panel is open on stays in view whatever the playhead does.
+  viewport.pinned = panel.kind === 'setup' ? panel.id : null;
   if (panel.kind === 'setup') showSetup(panel.id);
   renderTree();
   renderInspector();
@@ -1901,6 +1946,7 @@ function openPanel(panel) {
 
 function closePanel() {
   S.panel = null;
+  viewport.pinned = null;
   if (S.reimport) viewport.setModelGhost(null, null);
   S.reimport = null;
   disarm();
@@ -2043,7 +2089,6 @@ function addSetup() {
     if (result?.job) apply(result.job);
     if (added) {
       openPanel({kind:'setup', id:added, tab:'wcs'});
-      if (S.bodies?.selection?.fixture != null) enqueue('Workholding from the file', (id) => api.editSetup(id, added, {fixture:'none'}));
       // A turned part on a machine with a rotary starts on the 4th axis: its
       // own round faces (not its bores) give the axis, and its section
       // across that axis is about as wide as it is deep.
@@ -2244,11 +2289,6 @@ function panelAction(act, v, b) {
     selection[role] = act === 'body' ? +v : null;
     S.bodyHot = act === 'body' ? +v : null;
     enqueue(act === 'body' ? `Body ${+v + 1} is the ${role}` : `No ${role} body`, (id) => api.pickBodies(id, selection)).then(loadBodies);
-    // A fixture body holds the part instead of the vise.
-    if (role === 'fixture') {
-      const fixture = selection.fixture != null ? 'none' : null;
-      for (const x of S.job?.setups ?? []) enqueue('Workholding from the file', (id) => api.editSetup(id, x.id, {fixture}));
-    }
     syncSnaps();
     return;
   }
@@ -2782,6 +2822,9 @@ function edit(target, field, value, reset) {
     // A setup's workholding writes that setup's own settings.
     const id = target.type === 'fixture' ? target.entity.id.split(':')[1] : target.entity.record.id;
     const setup = S.job.setups.find((x) => x.id === id) ?? target.entity.record;
+    // A workholding size out of range stays in its box, marked, and is not sent.
+    const bad = !clear && setupValueProblem(setup, write.path, value);
+    if (bad) { S.typed.set(field.key, {value, ...bad, done:false}); renderInspector(); return; }
     typed(field, clear, value, enqueue(`Change ${field.label}`, (id) => api.commands(id, [{action:write.action, target:setup.id,
       body:setupSettingsBody(setup, write.path, clear ? null : value)}])));
     return;
@@ -3198,6 +3241,8 @@ function action(target, name, data) {
     // From part comes back to the axis picked before; a second click picks anew.
     if (data.value === 'part' && kept && o?.kind !== 'tool_axis') { S.orientPick = null; orient(op.id, kept, 'Use the picked direction'); renderInspector(); return; }
     S.orientPick = data.value === 'part' && S.orientPick !== op.id ? op.id : null;
+    // Angles opens straight away, before the edit behind it comes back.
+    S.anglesPending = data.value === 'angles' ? op.id : null;
     if (data.value === 'setup' && o) enqueue('Use setup Z', (id) => api.editOp(id, op.id, {orientation:null}));
     // Angles start from where the picked axis or the plan turns the part.
     if (data.value === 'angles' && o?.kind !== 'rotary') {
@@ -3892,15 +3937,46 @@ $('#rbody').addEventListener('pointerover', (e) => {
 
 function renderLayers() {
   $('#layers').innerHTML = S.manifest.layers.filter((l) => l.id !== 'part').map((l) =>
-    `<button data-layer="${h(l.id)}" aria-pressed="${viewport.layers[l.id] !== false}" class="${l.accent === 'amber' ? 'amber' : ''}"><i></i>${h(l.label)}</button>`).join('');
+    `<button data-layer="${h(l.id)}" aria-pressed="${viewport.layers[l.id] !== false}" class="${l.accent === 'amber' ? 'amber' : ''}"><i></i>${h(l.label)}</button>${
+      l.id === 'stock' ? `<button id="heat" class="sub" aria-pressed="${viewport.heat}" title="Colour the stock by how thick it stands over the part"><i></i>By thickness</button>${stockScaleHtml()}` : ''}`).join('');
+  syncScale();
+}
+
+// The thickness switch and its colours show only with the stock.
+function syncScale() {
+  const stock = viewport.layers.stock !== false;
+  $('#heat')?.toggleAttribute('hidden', !stock);
+  $('#scale')?.toggleAttribute('hidden', !(stock && viewport.heat));
+}
+
+// Stock coloured by thickness is a choice the browser remembers.
+const HEAT_KEY = 'chipwise.workbench.heat';
+try { viewport.setHeat(localStorage.getItem(HEAT_KEY) === '1'); } catch { /* storage unavailable */ }
+
+// The stock-left colours, under their layer switch: how thick the stock
+// stands over the part, in mm.
+function stockScaleHtml() {
+  const stops = STOCK_SCALE.map(({mm, color}) => `${color} ${(scalePosition(mm)*100).toFixed(1)}%`).join(',');
+  const ticks = STOCK_SCALE.map(({mm, unlabelled}, k) => unlabelled ? '' :
+    `<span style="left:${(scalePosition(mm)*100).toFixed(1)}%">${k === STOCK_SCALE.length-1 ? `${mm}+` : mm}</span>`).join('');
+  return `<div id="scale" title="Stock left over the part, measured along the surface normal. Values below about one voxel of the simulation read as on the part.">
+    <div class="ramp" style="background:linear-gradient(90deg,${stops})"></div><div class="ticks num">${ticks}</div><small>mm of stock left</small></div>`;
 }
 
 $('#layers').addEventListener('click', (e) => {
   const b = e.target.closest('button');
   if (!b) return;
+  if (b.id === 'heat') {
+    viewport.setHeat(!viewport.heat);
+    b.setAttribute('aria-pressed', String(viewport.heat));
+    try { localStorage.setItem(HEAT_KEY, viewport.heat ? '1' : '0'); } catch { /* storage unavailable */ }
+    syncScale();
+    return;
+  }
   const on = b.getAttribute('aria-pressed') !== 'true';
   b.setAttribute('aria-pressed', String(on));
   viewport.setLayer(b.dataset.layer, on);
+  if (b.dataset.layer === 'stock') syncScale();
   if (!on && b.dataset.layer === 'lens') $('#lens').hidden = true;
   if (b.dataset.layer === 'stock') syncSnaps();
 });
