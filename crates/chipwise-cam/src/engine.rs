@@ -268,8 +268,11 @@ impl fmt::Display for NextPlanError {
                     f,
                     "{operation}: No cuts: the tool reaches none of this stock"
                 )?;
-                if let Some(gap) = gaps.first() {
-                    write!(f, ". {}", gap.note())?;
+                if let Some(gap) = adaptive_gap::largest(gaps) {
+                    write!(f, ". Largest {}", gap.note())?;
+                    if let Some(width) = gap.width_mm() {
+                        write!(f, ", about {width:.1} mm wide")?;
+                    }
                     if gaps.len() > 1 {
                         write!(f, "; {} more stock regions", gaps.len() - 1)?;
                     }
