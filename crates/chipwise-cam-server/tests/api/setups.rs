@@ -687,55 +687,6 @@ async fn model_frame_fixtures_round_trip_and_stay_with_the_part() {
     assert_ne!(before["center"], after["center"]);
 }
 
-/// A keep-out adds to the automatic vise and its parallels instead of
-/// replacing them. Clear of the cutters, it leaves the plan as it was.
-#[tokio::test]
-async fn keep_outs_add_to_the_automatic_vise_and_parallels() {
-    let job = Job::sample("bracket").await;
-    let initial = job.plan(1).await;
-    let ids = |setup: &Value| {
-        let mut ids = setup["fixtures"]["items"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|item| item["id"].as_str().unwrap().to_owned())
-            .collect::<Vec<_>>();
-        ids.sort();
-        ids
-    };
-    assert_eq!(
-        ids(&initial["setups"][0]),
-        ["auto-parallel-0", "auto-parallel-1"]
-    );
-    let item = |x: f64| {
-        json!({"items":[{"id":"k1","name":"Clamp 1","kind":"box","center":[x,0],
-            "size":[20,30],"zMin":-1,"zMax":36,"frame":"model","appliesTo":"all","setup":"top"}]})
-    };
-    // The reported box stands 10 mm above the stock top, 5 mm from its
-    // edge, where the face mill overhangs: it stays an obstacle, but the
-    // vise, its parallels and the flip remain.
-    let edit = job.edit("PUT", "/fixtures", item(-77.), 1).await;
-    let near = job.plan(rev(&edit)).await;
-    assert_eq!(
-        ids(&near["setups"][0]),
-        ["auto-parallel-0", "auto-parallel-1", "k1"]
-    );
-    assert_eq!(near["setups"].as_array().unwrap().len(), 2);
-
-    let edit = job.edit("PUT", "/fixtures", item(-120.), rev(&near)).await;
-    let clear = job.plan(rev(&edit)).await;
-    assert_eq!(
-        ids(&clear["setups"][0]),
-        ["auto-parallel-0", "auto-parallel-1", "k1"]
-    );
-    assert_eq!(
-        readiness(&clear),
-        readiness(&initial),
-        "{}",
-        clear["readiness"]
-    );
-}
-
 /// The drilled plate's through hole seats the stock on the automatic vise's
 /// parallels. A keep-out adds to the vise and its parallels instead of
 /// replacing them. Clear of the cutters, it leaves the plan as it was.
