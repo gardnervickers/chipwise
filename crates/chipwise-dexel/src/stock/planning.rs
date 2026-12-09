@@ -414,6 +414,13 @@ fn sweep_continuation(
             uncut_box,
             sparse_remaining,
             column_reach: Default::default(),
+            uncompressible: std::sync::atomic::AtomicBool::new(planning_predecessor.is_some_and(
+                |stock| {
+                    stock
+                        .uncompressible
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                },
+            )),
         },
         removed_mm3,
         collisions,
@@ -534,6 +541,9 @@ pub struct PlanningStock {
     sparse_remaining: Option<sparse::Remaining>,
     /// Per axis, where along each column uncut material can be.
     column_reach: [OnceLock<reach::ColumnReach>; 3],
+    /// This stock, or one it was cut from, has too many changed slices for
+    /// its boundary to be meshed on them. See [boundary::mesh].
+    uncompressible: std::sync::atomic::AtomicBool,
 }
 
 struct MotionBlock {
@@ -1072,7 +1082,7 @@ impl PlanningStock {
         if self.is_empty() {
             return Ok(StockMesh::default());
         }
-        boundary::mesh(&self.stock, self.box_blank)
+        boundary::mesh(&self.stock, self.box_blank, &self.uncompressible)
     }
 
     /// Build a spatial index over the commanded envelopes retained by this
