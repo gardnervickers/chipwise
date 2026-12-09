@@ -2224,6 +2224,35 @@ pub(crate) fn unit(key: &str) -> &'static str {
     fields::display_unit(key).as_str()
 }
 
+/// What the published operation will say of a toolpath made, or refused,
+/// while the plan is still being made: `refused` and its `refusal`, and the
+/// `errors` on a path the planner still made (for a refusal, its title).
+pub(crate) fn built_result(draft: &Draft, kind: &str, outcome: &Value) -> Value {
+    let labels = DiagnosticLabels::new(Some(draft), None);
+    if outcome["status"] == "refused" {
+        let refusal = refusal::refusal(outcome, kind, &labels);
+        let text = refusal["title"]
+            .as_str()
+            .or(outcome["reason"].as_str())
+            .map(|text| labels.text(text));
+        return json!({"refused":true, "refusal":refusal, "errors":[{"text":text}]});
+    }
+    let errors: Vec<Value> = rows(&outcome["errors"])
+        .map(|error| {
+            let mut error = error.clone();
+            if let Some(text) = error["text"].as_str() {
+                error["text"] = json!(crate::api::round_numbers(&labels.text(text)));
+            }
+            error
+        })
+        .collect();
+    if errors.is_empty() {
+        json!({})
+    } else {
+        json!({"errors":errors})
+    }
+}
+
 fn rows(value: &Value) -> impl Iterator<Item = &Value> {
     value.as_array().into_iter().flatten()
 }
@@ -2391,6 +2420,34 @@ mod tests {
         assert_eq!(view["targetsAuthored"], true);
         assert_eq!(view["targets"], json!({"faces":["face-99"]}));
         assert!(view.get("planFaces").is_none());
+    }
+
+    #[test]
+    fn a_built_result_names_a_refusal_and_the_errors_on_a_made_path() {
+        let draft = Draft::new("part.step", "");
+        let refused = built_result(
+            &draft,
+            "adaptive",
+            &json!({"status":"refused","reason":"Rough: No pass reaches material.",
+                "diagnostic":{"code":"no_material_remaining","stage":"Stock"}}),
+        );
+        assert_eq!(refused["refused"], true);
+        assert!(refused["refusal"]["title"].is_string(), "{refused}");
+        assert_eq!(refused["errors"][0]["text"], refused["refusal"]["title"]);
+        let made = built_result(
+            &draft,
+            "adaptive",
+            &json!({"status":"planned","errors":[{"text":"Holder hits stock at 1.23456 mm"}]}),
+        );
+        assert!(made.get("refused").is_none());
+        // Numbers are rounded as on the published operation.
+        let text = made["errors"][0]["text"].as_str().unwrap();
+        assert!(text.starts_with("Holder hits stock at 1.2"), "{text}");
+        assert!(!text.contains("1.23456"), "{text}");
+        assert_eq!(
+            built_result(&draft, "adaptive", &json!({"status":"planned"})),
+            json!({})
+        );
     }
 
     /// A suggestion the plan could not make is reported as switched off

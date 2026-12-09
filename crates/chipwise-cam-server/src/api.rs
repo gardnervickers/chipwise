@@ -730,14 +730,21 @@ async fn built_toolpaths(
                 .ops
                 .iter()
                 .filter(|(op, ..)| query.op.as_ref().is_none_or(|id| id == op))
-                .map(|(_, frame, path)| (*frame, Arc::clone(path)))
+                .map(|(op, frame, path, result)| {
+                    (op.clone(), *frame, path.clone(), result.clone())
+                })
                 .collect()
         } else {
             Vec::new()
         }
     };
     let body = toolpath_body(move |writer| {
-        geometry::write_built_toolpaths(writer, paths.iter().map(|(frame, path)| (*frame, &**path)))
+        geometry::write_built_toolpaths(
+            writer,
+            paths
+                .iter()
+                .map(|(op, frame, path, result)| (op.as_str(), *frame, path.as_deref(), result)),
+        )
     });
     Ok(([(header::CONTENT_TYPE, "application/json")], body).into_response())
 }
