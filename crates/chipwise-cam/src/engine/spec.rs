@@ -679,6 +679,8 @@ static SPECS: &[StrategySpec] = &[
                     &CUT_DIRECTION,
                     &RAMP_ANGLE,
                     &CONTAINMENT,
+                    &BOUNDARY_CONTAINMENT,
+                    &BOUNDARY_OFFSET,
                 ],
                 CLEARANCE_LAST,
             ),
@@ -1509,6 +1511,13 @@ mod tests {
 
     use super::*;
     use crate::engine::NextRegistry;
+
+    /// The Geometry tab's boundary settings are the keys Adaptive reads.
+    #[test]
+    fn boundary_settings_are_the_keys_adaptive_reads() {
+        assert_eq!(BOUNDARY_CONTAINMENT.native, adaptive::BOUNDARY_CONTAINMENT);
+        assert_eq!(BOUNDARY_OFFSET.native, adaptive::BOUNDARY_OFFSET);
+    }
 
     #[test]
     fn only_the_primary_chamfer_kind_leaves_edges_for_hand_work() {

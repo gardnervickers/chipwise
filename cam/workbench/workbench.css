@@ -791,7 +791,8 @@ summary i.dot{display:inline-block;width:6px;height:6px;border-radius:50%;backgr
 
 .picktype{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .picktype label{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--ink-2)}
-.picktype select{width:auto;min-width:150px;padding:5px 8px}
+.picktype>span{font-size:12.5px;color:var(--ink-2)}
+.picktype .seg{flex-wrap:wrap;margin-top:0}
 .samestart{font-size:12.5px;color:var(--ink-2);display:flex;gap:8px;align-items:center}
 
 /* keep-out blocks: clamps, plates and blocks a setup's toolpaths keep clear of */
@@ -814,3 +815,8 @@ summary i.dot{display:inline-block;width:6px;height:6px;border-radius:50%;backgr
 #pickchip button.q{background:none;color:var(--ink);border:1px solid var(--hair)}
 #pickchip button.q[aria-pressed=true]{border-color:var(--cyan);color:var(--cyan)}
 #pickchip small{min-width:15em;display:inline-block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:22em}
+.opmenu{position:fixed;z-index:40;display:flex;flex-direction:column;min-width:150px;padding:4px}
+.opmenu button{text-align:left;padding:7px 10px;border-radius:6px;color:var(--ink)}
+.opmenu button:hover,.opmenu button:focus-visible{background:var(--glass-2)}
+.opmenu button.danger{color:var(--bad)}
+#roff[aria-pressed="true"]{color:var(--amber-ink)}

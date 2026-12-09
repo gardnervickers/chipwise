@@ -101,8 +101,8 @@ impl Job {
             return Err(format!("unknown setup {setup}"));
         }
         // The create alias supplies a cutting method for the shared hole planner.
-        if kind == "bore" {
-            overrides.entry("hole_method").or_insert(json!("bore"));
+        if let Some(method) = crate::spec::targets::hole_method(kind) {
+            overrides.entry("hole_method").or_insert(json!(method));
         }
         let operation = Operation {
             kind: canonical.into(),
