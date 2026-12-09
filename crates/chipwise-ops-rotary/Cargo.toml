@@ -11,6 +11,7 @@ chipwise-contact = { path = "../chipwise-contact" }
 chipwise-cutter = { path = "../chipwise-cutter" }
 chipwise-geom = { path = "../chipwise-geom" }
 chipwise-kinematics = { path = "../chipwise-kinematics" }
+chipwise-stockview = { path = "../chipwise-stockview" }
 chipwise-toolpath = { path = "../chipwise-toolpath" }
 chipwise-tools = { path = "../chipwise-tools" }
 chipwise-trig = { path = "../chipwise-trig" }
