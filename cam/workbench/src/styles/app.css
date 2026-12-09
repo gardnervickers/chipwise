@@ -442,3 +442,22 @@ details > summary:hover { color: var(--text); }
   .left { left: 0; } .right { right: 0; }
   #app.no-left .left, #app.no-right .right { display: none; }
 }
+
+/* ---------- toolpath pane details ---------- */
+.chains { border: 0; margin: 0; padding: 0; display: grid; gap: 6px; min-width: 0; }
+.chains:disabled { opacity: .6; }
+.hrows { display: grid; gap: 2px; }
+.hrow { border-radius: var(--r); border: 1px solid transparent; }
+.hrow[open], .hrow.live { border-color: var(--line); background: var(--bg-0); }
+.hrow.live { border-color: var(--accent); }
+.hrow > summary, .hrow .hsum { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; grid-template-rows: auto auto; align-items: center; gap: 0 8px; padding: 6px 8px; color: var(--text); }
+.hrow > summary::before { display: none; }
+.hrow > summary:hover { background: var(--hover); border-radius: var(--r); }
+.hrow .sw { width: 10px; height: 10px; border-radius: 3px; background: var(--hc); grid-row: span 2; }
+.hrow b { font-weight: 500; }
+.hrow .num { color: var(--text); }
+.hrow small { grid-column: 2 / -1; color: var(--text-3); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hrow.set small { color: var(--accent); }
+.hrow > .fields { padding: 4px 8px 10px; }
+.stops summary { color: var(--amber-ink); }
+.ico.on, .ico[aria-pressed="true"] { color: var(--accent); background: var(--accent-bg); }

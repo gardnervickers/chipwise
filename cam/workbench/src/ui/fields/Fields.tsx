@@ -93,7 +93,8 @@ export function Field({field, state, ctx}: {field: any, state: any, ctx: FieldCt
   const cls = cx('fld', wide && 'wide', override && 'override', state.valid === false && 'invalid');
   const reset = override && editable && <ResetButton field={field} state={state} unit={unit} onEdit={ctx.onEdit} />;
   if (widget && ctx.widgets?.[widget]) {
-    return <div class={cls}>{label}<div class="ctl">{ctx.widgets[widget](field, state, {id, editable})}{reset}</div><Extras field={field} state={state} ctx={ctx} /></div>;
+    // The heights read as their own rows under the tab of the same name.
+    return <div class={cls}>{widget !== 'heights' && label}<div class="ctl">{ctx.widgets[widget](field, state, {id, editable})}{reset}</div><Extras field={field} state={state} ctx={ctx} /></div>;
   }
   if (field.type === 'bool') {
     return <div class={cx(cls, 'wide')}>
