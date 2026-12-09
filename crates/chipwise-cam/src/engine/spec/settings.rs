@@ -136,6 +136,8 @@ settings! {
     FLOOR_ENTRY = ("floorEntry", "floor_entry", "Entry", None, Choice(&["auto", "ramp", "helix", "vertical_arc"]), Some(Text("auto")), Hidden, choices = FLOOR_ENTRIES, family = SettingFamily::Leads);
     SLOT_WIDTH = ("slotWidth", "slot_width_mm", "Centerline slot width", Mm, Positive, None, Standard, family = SettingFamily::Geometry, visible_when = Some(OPEN_CHAIN_VISIBLE));
     SLOT_START_END = ("slotStartEnd", "slot_start_end", "Centerline start end shape", None, Choice(&["round", "square", "open"]), None, Standard, choices = options!("round" => "Round (cap center)", "square" => "Square wall", "open" => "Open to stock"), family = SettingFamily::Geometry, visible_when = Some(OPEN_CHAIN_VISIBLE));
+    // Fusion's Tangential fragment extension distance on Slot and Trace.
+    TANGENTIAL_EXTENSION = ("tangentialExtension", "tangential_extension_mm", "Tangential extension", Mm, NonNegative, Some(Number(0.0)), Standard, family = SettingFamily::Links);
     SLOT_FINISH_END = ("slotFinishEnd", "slot_finish_end", "Centerline finish end shape", None, Choice(&["round", "square", "open"]), None, Standard, choices = options!("round" => "Round (cap center)", "square" => "Square wall", "open" => "Open to stock"), family = SettingFamily::Geometry, visible_when = Some(OPEN_CHAIN_VISIBLE));
     // Fusion's Tool containment and Additional offset for a machining
     // boundary; the spellings are spec::adaptive's BOUNDARY_* keys.

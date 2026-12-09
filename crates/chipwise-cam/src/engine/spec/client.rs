@@ -77,6 +77,7 @@ pub(super) const TRACE_FIELDS: &[&Setting] = &[
     &LEAD_OUT_LINE,
     &LEAD_OUT_PERPENDICULAR,
     &LEAD_OUT_VERTICAL,
+    &TANGENTIAL_EXTENSION,
     &TOOL,
 ];
 // The rotary methods: radial steps, the picked band and its offsets.
@@ -103,6 +104,7 @@ pub(super) const SLOT_FIELDS: &[&Setting] = &[
     &SLOT_WIDTH,
     &SLOT_START_END,
     &SLOT_FINISH_END,
+    &TANGENTIAL_EXTENSION,
     &RAMP,
     &STAY_DOWN,
     &STEPDOWN,
