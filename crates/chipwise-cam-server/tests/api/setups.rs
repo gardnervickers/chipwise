@@ -992,6 +992,30 @@ async fn bodies_are_picked_as_stock_and_fixture() {
             .clone()
     };
     let (stock, fixture) = (find(-1., 44.), find(-6., 60.));
+    // The part mesh says which body each triangle belongs to.
+    let bytes = response_bytes(
+        request("GET", &job.path("/mesh?what=part"), "", Body::empty(), None).await,
+        StatusCode::OK,
+    )
+    .await;
+    let length = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    let gltf: Value = serde_json::from_slice(&bytes[20..20 + length]).unwrap();
+    fn find_key<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
+        match value {
+            Value::Object(fields) => fields
+                .get(key)
+                .or_else(|| fields.values().find_map(|item| find_key(item, key))),
+            Value::Array(items) => items.iter().find_map(|item| find_key(item, key)),
+            _ => None,
+        }
+    }
+    let body_ids: std::collections::BTreeSet<u64> = find_key(&gltf, "bodyIds")
+        .and_then(Value::as_array)
+        .unwrap()
+        .iter()
+        .map(|id| id.as_u64().unwrap())
+        .collect();
+    assert_eq!(body_ids, [0, 1, 2].into());
     let picked = job
         .edit(
             "PUT",
@@ -1102,6 +1126,17 @@ async fn a_changed_model_keeps_the_zero_on_its_moved_hole() {
     );
     assert_eq!(checked["report"]["detached"], json!([]));
     assert!(checked["jobId"].is_null());
+    // How far the hole moved, and the new model's mesh to show over the
+    // old part before the change is applied.
+    let moved_by = &checked["report"]["faces"]["movedBy"][wall.to_string()];
+    assert!((moved_by[0].as_f64().unwrap() - 6.).abs() < 1e-6, "{checked}");
+    let model = checked["preview"]["model"].as_str().unwrap();
+    let mesh = |model: &str| {
+        let path = job.path(&format!("/mesh?what=part&model={model}"));
+        async move { request("GET", &path, "application/json", Vec::new(), None).await }
+    };
+    assert_eq!(mesh(model).await.status(), StatusCode::OK);
+    assert_eq!(mesh("0").await.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let applied = response_bytes(
         request(
             "POST",
@@ -1275,4 +1310,226 @@ async fn suggestions_are_listed_before_they_are_added() {
         suggested[1..].iter().all(|id| now.contains(id)),
         "{now:?} {suggested:?}"
     );
+}
+
+/// A hole on the 30° face of `angled-hole.step` is picked for a spot drill
+/// and a drill whose tool direction runs down that hole. Both find it in
+/// their own tilted chart and plan at that index, though the setup looks
+/// straight down and cannot see the hole.
+#[tokio::test]
+async fn a_tilted_hole_is_picked_along_the_operations_own_axis() {
+    let job = Job::upload_empty(
+        "angled-hole.step",
+        include_bytes!("../../../../cam/fixtures/coupons/angled-hole.step"),
+    )
+    .await;
+    let snapshot = job.plan(1).await;
+    let snapshot = job
+        .settings(
+            json!({"machine":{"profileId":"generic-tcp-trunnion"}, "workholding":"none"}),
+            rev(&snapshot),
+        )
+        .await;
+    let mut at = job.edit("POST", "/setups", json!({}), rev(&snapshot)).await;
+    let setup = at["setup"]["id"].as_str().unwrap().to_owned();
+    // The hole's axis runs from its mouth into the part along (0, 1/2, -√3/2).
+    let (sin, cos) = 30f64.to_radians().sin_cos();
+    let ids = drill_along(&job, &setup, &mut at, [0.0, -sin, cos], "holes:7").await;
+    let planned = job.plan(rev(&at)).await;
+    for id in &ids {
+        let op = op_by_id(&planned, id);
+        assert_eq!(op["status"], "generated", "{op}");
+        assert_eq!(op["targets"], json!({"features":["holes:7"]}), "{op}");
+    }
+}
+
+/// The 30° face of `angled-hole.step`, seen from its own index, is a floor
+/// to finish although its stored vertices are level only to the mesh's
+/// precision there. Uncut, it has stock above it to rough first.
+#[tokio::test]
+async fn a_tilted_face_is_a_floor_at_its_own_index() {
+    let job = Job::upload_empty(
+        "angled-hole.step",
+        include_bytes!("../../../../cam/fixtures/coupons/angled-hole.step"),
+    )
+    .await;
+    let snapshot = job.plan(1).await;
+    let snapshot = job
+        .settings(
+            json!({"machine":{"profileId":"generic-tcp-trunnion"}, "workholding":"none"}),
+            rev(&snapshot),
+        )
+        .await;
+    let at = job.edit("POST", "/setups", json!({}), rev(&snapshot)).await;
+    let setup = at["setup"]["id"].as_str().unwrap().to_owned();
+    let at = job
+        .edit(
+            "POST",
+            "/ops",
+            json!({"kind":"flatFinish", "setup":setup}),
+            rev(&at),
+        )
+        .await;
+    let id = at["op"]["id"].as_str().unwrap().to_owned();
+    let (sin, cos) = 30f64.to_radians().sin_cos();
+    let at = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{id}"),
+            json!({"orientation":{"kind":"tool_axis","axis":[0.0, -sin, cos]},
+                "targets":{"faces":["face-2"]}}),
+            rev(&at),
+        )
+        .await;
+    let planned = job.plan(rev(&at)).await;
+    let op = op_by_id(&planned, &id);
+    assert_eq!(op["refusal"]["code"], "finish_stock", "{op}");
+}
+
+/// A chamfer whose tool runs down the tilted hole of `angled-hole.step`
+/// takes the hole, or its rim, as found in its own chart. On the uncut blank
+/// the face round the rim is still under stock, so it waits for that.
+#[tokio::test]
+async fn a_tilted_hole_rim_is_picked_for_a_chamfer() {
+    let job = Job::upload_empty(
+        "angled-hole.step",
+        include_bytes!("../../../../cam/fixtures/coupons/angled-hole.step"),
+    )
+    .await;
+    let snapshot = job.plan(1).await;
+    let snapshot = job
+        .settings(
+            json!({"machine":{"profileId":"generic-tcp-trunnion"}, "workholding":"none"}),
+            rev(&snapshot),
+        )
+        .await;
+    let mut at = job.edit("POST", "/setups", json!({}), rev(&snapshot)).await;
+    let setup = at["setup"]["id"].as_str().unwrap().to_owned();
+    let (sin, cos) = 30f64.to_radians().sin_cos();
+    let mut ids = Vec::new();
+    for targets in [
+        json!({"features":["holes:7"]}),
+        json!({"edges":["edge-10"]}),
+    ] {
+        at = job
+            .edit(
+                "POST",
+                "/ops",
+                json!({"kind":"chamfer", "setup":setup}),
+                rev(&at),
+            )
+            .await;
+        let id = at["op"]["id"].as_str().unwrap().to_owned();
+        at = job
+            .edit(
+                "PATCH",
+                &format!("/ops/{id}"),
+                json!({"orientation":{"kind":"tool_axis","axis":[0.0, -sin, cos]},
+                    "targets":targets, "toolId":"cm10"}),
+                rev(&at),
+            )
+            .await;
+        ids.push((id, targets));
+    }
+    let planned = job.plan(rev(&at)).await;
+    for (id, targets) in &ids {
+        let op = op_by_id(&planned, id);
+        assert_eq!(op["targets"], *targets, "{op}");
+        assert_eq!(op["status"], "skipped", "{op}");
+        assert_eq!(
+            op["reason"], "Prepare the wall and top at this edge before chamfering.",
+            "{op}"
+        );
+    }
+}
+
+/// On a trunnion the setup's suggestions include the 30° hole of
+/// `angled-hole.step`, drilled at the index that turns its mouth up. A
+/// three-axis machine cannot drill it and suggests no hole.
+#[tokio::test]
+async fn suggestions_drill_a_tilted_hole_at_an_index() {
+    for (machine, drills) in [("generic-tcp-trunnion", true), ("generic-mill", false)] {
+        let job = Job::upload_empty(
+            "angled-hole.step",
+            include_bytes!("../../../../cam/fixtures/coupons/angled-hole.step"),
+        )
+        .await;
+        let snapshot = job.plan(1).await;
+        let snapshot = job
+            .settings(
+                json!({"machine":{"profileId":machine}, "workholding":"none"}),
+                rev(&snapshot),
+            )
+            .await;
+        let at = job.edit("POST", "/setups", json!({}), rev(&snapshot)).await;
+        let setup = at["setup"]["id"].as_str().unwrap();
+        let preview = get(&job.path(&format!("/setups/{setup}/auto-toolpaths/preview"))).await;
+        let holes: Vec<_> = preview["suggested"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|op| op["kind"] == "holes")
+            .collect();
+        assert_eq!(holes.len(), usize::from(drills), "{machine}: {preview}");
+    }
+}
+
+/// The shaft's 5 mm cross hole, through the bar along model Y, is drilled
+/// at a 4th-axis index from either side. Its rims on the round bar are no
+/// flat circles, but the hole picked by itself is selected whole. On bar
+/// stock the setup also drills it at an index by default; a hand-built
+/// drill's pick still selects the hole in its own chart.
+#[tokio::test]
+async fn a_cross_hole_is_drilled_at_an_index_from_either_side() {
+    for axis in [[0.0, 1.0, 0.0], [0.0, -1.0, 0.0]] {
+        let job = Job::upload_empty(
+            "shaft.step",
+            include_bytes!("../../../../cam/samples/shaft.step"),
+        )
+        .await;
+        let snapshot = job.plan(1).await;
+        let snapshot = job
+            .settings(
+                json!({"machine":{"profileId":"pm728vt"}, "workholding":"none",
+                "stock":{"mode":"cylinder","axis":"x","diameter":24.0,"ends":1.0}}),
+                rev(&snapshot),
+            )
+            .await;
+        let mut at = job.edit("POST", "/setups", json!({}), rev(&snapshot)).await;
+        let setup = at["setup"]["id"].as_str().unwrap().to_owned();
+        let ids = drill_along(&job, &setup, &mut at, axis, "holes:10").await;
+        let planned = job.plan(rev(&at)).await;
+        for id in &ids {
+            let op = op_by_id(&planned, id);
+            assert_eq!(op["status"], "generated", "{axis:?} {op}");
+        }
+    }
+}
+
+/// A spot drill and a drill of one hole with their tool down `axis`.
+async fn drill_along(
+    job: &Job,
+    setup: &str,
+    at: &mut Value,
+    axis: [f64; 3],
+    hole: &str,
+) -> Vec<String> {
+    let mut ids = Vec::new();
+    for kind in ["spot", "drilling"] {
+        *at = job
+            .edit("POST", "/ops", json!({"kind":kind, "setup":setup}), rev(at))
+            .await;
+        let id = at["op"]["id"].as_str().unwrap().to_owned();
+        *at = job
+            .edit(
+                "PATCH",
+                &format!("/ops/{id}"),
+                json!({"orientation":{"kind":"tool_axis","axis":axis},
+                    "targets":{"features":[hole]}}),
+                rev(at),
+            )
+            .await;
+        ids.push(id);
+    }
+    ids
 }

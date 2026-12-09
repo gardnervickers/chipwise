@@ -246,7 +246,7 @@ impl Dialect for Iso {
         "iso-tcp"
     }
     fn display_name(&self) -> &'static str {
-        "Generic ISO TCP"
+        "Generic ISO"
     }
     fn options_schema(&self) -> Value {
         schema(true, false)
@@ -293,7 +293,7 @@ impl Dialect for LinuxCnc {
         "linuxcnc-tcp"
     }
     fn display_name(&self) -> &'static str {
-        "LinuxCNC TCP (switchkins)"
+        "LinuxCNC"
     }
     fn options_schema(&self) -> Value {
         schema(false, true)

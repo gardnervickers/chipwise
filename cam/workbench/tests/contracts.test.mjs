@@ -166,6 +166,8 @@ test('status pill shows the worst open issue without gating on verification', ()
   assert.equal(pill(job({planRevision:3, readiness:{blockers:[]}})).tone, 'busy');  // a server without readiness.state
   const blocked = job({readiness:{state:'blocked', blockers:[{text:'Stock too small', target:{entity:'stock'}}, {text:'x'}]}});
   assert.equal(pill(blocked).text, '2 to fix before posting');
+  // The loaded issues list groups blockers; the pill counts as it does.
+  assert.equal(pill(blocked, {blocking:[{title:'The cutter could not be confirmed clear'}]}).text, 'The cutter could not be confirmed clear');
   assert.equal(pill(job({verification:{error:'boom'}})).retry, true);
   assert.equal(rechecking(job({verification:{pct:40, current:false}})), true);
   assert.equal(rechecking(job()), false);

@@ -376,3 +376,14 @@ fn setup_heights_fill_the_slots_an_operation_leaves_automatic() {
             .is_none()
     );
 }
+
+#[test]
+fn flat_finish_takes_top_and_bottom_as_its_height_band() {
+    let mut map = overrides(json!({
+        "top": {"from": "origin", "offset": -2},
+        "bottom": {"from": "origin", "offset": -12},
+    }));
+    apply(crate::spec::targets::FLAT_FINISH, &mut map, &upright()).unwrap();
+    assert_eq!(map["height"], json!({"bottom": -12.0, "top": -2.0}));
+    assert!(map.get("floor_z_mm").is_none());
+}

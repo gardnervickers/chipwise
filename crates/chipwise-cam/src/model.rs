@@ -66,6 +66,10 @@ pub enum Stock {
         diameter: Size,
         /// The bar's length, or what it adds past each end of the part.
         length: Size,
+        /// More bar past the part's low and high end along the axis, on top
+        /// of `length`: the length a chuck holds and the jaws' clearance.
+        #[serde(default, skip_serializing_if = "no_stick_out")]
+        stick_out: [f64; 2],
     },
 }
 
@@ -116,6 +120,10 @@ pub struct BarBlank {
     pub start: [f64; 3],
     pub end: [f64; 3],
     pub radius: f64,
+}
+
+fn no_stick_out(ends: &[f64; 2]) -> bool {
+    *ends == [0.; 2]
 }
 
 fn millimetres(value: f64, what: &str) -> Result<f64, String> {
@@ -207,18 +215,70 @@ impl Stock {
         Ok(bounds)
     }
 
+    /// The stock with a grown bar's diameter measured on the part: the
+    /// circle round the part's farthest vertex from the bar's axis, plus
+    /// twice the growth. A round part in a bar of its own diameter has no
+    /// growth, where the circle round its bounds would add the corners.
+    /// Other stock is returned as it is.
+    pub fn measured(&self, part: &crate::Part) -> Result<Self, String> {
+        let &Self::Round {
+            axis,
+            diameter: Size::Grow(grow),
+            length,
+            stick_out,
+        } = self
+        else {
+            return Ok(self.clone());
+        };
+        let grow = millimetres(grow, "bar stock growth")?;
+        let along = axis.index();
+        let bbox = part.bbox;
+        let center: [f64; 3] = std::array::from_fn(|i| (bbox.min[i] + bbox.max[i]) / 2.);
+        let positions: Vec<f64> =
+            serde_json::from_value(part.mesh["positions"].clone()).unwrap_or_default();
+        // Never narrower than the part's bounds across the axis.
+        let mut radius = (0..3)
+            .filter(|&i| i != along)
+            .map(|i| (bbox.max[i] - bbox.min[i]) / 2.)
+            .fold(0.0, f64::max);
+        if positions.len() < 3 {
+            radius = (0..3)
+                .filter(|&i| i != along)
+                .map(|i| ((bbox.max[i] - bbox.min[i]) / 2.).powi(2))
+                .sum::<f64>()
+                .sqrt();
+        }
+        for vertex in positions.chunks_exact(3) {
+            let across = (0..3)
+                .filter(|&i| i != along)
+                .map(|i| (vertex[i] - center[i]).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            radius = radius.max(across);
+        }
+        Ok(Self::Round {
+            axis,
+            diameter: Size::Fixed(2. * (radius + grow)),
+            length,
+            stick_out,
+        })
+    }
+
     /// The bar blank in part coordinates, for round stock.
     ///
     /// The bar is centred on the part's bounds across its axis. A grown
     /// diameter is the circle round the part's bounds across the axis plus
-    /// twice the growth. A fixed one must at least span the part across that
-    /// axis; a part with corners outside the circle is reported by the
-    /// planner and the verifier. A fixed length is centred on the part.
+    /// twice the growth; [`Stock::measured`] replaces it with the circle
+    /// round the part itself. A fixed one must at least span the part across
+    /// that axis; a part with corners outside the circle is reported by the
+    /// planner and the verifier. A fixed length is centred on the part and
+    /// its stick-out, which each end adds to.
     pub fn bar(&self, part: Bounds) -> Result<Option<BarBlank>, String> {
         let &Self::Round {
             axis,
             diameter,
             length,
+            stick_out,
         } = self
         else {
             return Ok(None);
@@ -247,21 +307,33 @@ impl Stock {
             }
         };
         let extent = part.max[along] - part.min[along];
+        let stick_out = [
+            millimetres(stick_out[0], "bar stick-out")?,
+            millimetres(stick_out[1], "bar stick-out")?,
+        ];
         let ends = match length {
             Size::Fixed(length) => {
-                if !(length.is_finite() && length + 1e-7 >= extent && length <= 1e6) {
-                    return Err(format!(
-                        "a {length} mm bar is shorter than the part's {extent:.3} mm along its axis"
-                    ));
+                let needed = extent + stick_out[0] + stick_out[1];
+                if !(length.is_finite() && length + 1e-7 >= needed && length <= 1e6) {
+                    return Err(if needed > extent {
+                        format!(
+                            "a {length} mm bar is shorter than the part's {extent:.3} mm along its axis and its {:.3} mm stick-out",
+                            stick_out[0] + stick_out[1]
+                        )
+                    } else {
+                        format!(
+                            "a {length} mm bar is shorter than the part's {extent:.3} mm along its axis"
+                        )
+                    });
                 }
-                (length - extent) / 2.
+                (length - needed).max(0.) / 2.
             }
             Size::Grow(ends) => millimetres(ends, "bar stock end allowance")?,
         };
         let mut start = center;
         let mut end = center;
-        start[along] = part.min[along] - ends;
-        end[along] = part.max[along] + ends;
+        start[along] = part.min[along] - ends - stick_out[0];
+        end[along] = part.max[along] + ends + stick_out[1];
         Ok(Some(BarBlank {
             start,
             end,
@@ -981,6 +1053,9 @@ impl Job {
     pub fn workholding_setting(&self, setup: Option<&Setup>) -> (Workholding, &'static str) {
         if let Some(fixture) = setup.and_then(|setup| setup.fixture) {
             (fixture.into(), "setup")
+        } else if self.bodies.fixture.is_some() {
+            // A picked fixture body holds the part in place of a vise.
+            (Workholding::None, "body")
         } else if let Some(workholding) = self.workholding {
             (workholding, "job")
         } else if let Some(fixture) = self.default_setup_fixture {

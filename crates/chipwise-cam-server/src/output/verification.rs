@@ -176,22 +176,23 @@ fn evidence_key(
 
 #[cfg(test)]
 #[test]
-fn shallow_mold_parallel_has_clear_withdrawals() {
+fn shallow_dome_parallel_has_clear_withdrawals() {
     use std::time::Instant;
 
     use chipwise_cam::{Planner, analyse_step, engine::NextRegistry};
 
-    let mold = include_bytes!("../../../../cam/samples/mold.step");
-    let part = analyse_step(mold).unwrap();
-    let mut draft = Draft::new("mold.step", "");
+    let dome = include_bytes!("../../../../cam/fixtures/coupons/dome.step");
+    let part = analyse_step(dome).unwrap();
+    let mut draft = Draft::new("dome.step", "");
     let mut planner = Planner::default();
     let job = draft.prepare(&part).unwrap();
     draft.engine = planner
         .plan_preview_with_registry(&part, job, &NextRegistry::default())
         .unwrap()
         .job;
-    // An authored Parallel finish over every face of the Mold with T10, the
-    // corner-radius cutter, limited to the shallow band below the part top.
+    // An authored Parallel finish over every face of the dome coupon with
+    // T10, the corner-radius cutter, limited to the shallow band below the
+    // part top.
     for operation in &mut draft.engine.operations {
         operation.enabled = false;
     }
@@ -218,7 +219,7 @@ fn shallow_mold_parallel_has_clear_withdrawals() {
     let started = Instant::now();
     let planned = planner.plan_preview(&part, job).unwrap();
     eprintln!(
-        "Mold parallel preview {:.3} s",
+        "Dome parallel preview {:.3} s",
         started.elapsed().as_secs_f64()
     );
     assert!(planned.has_toolpaths(), "{:?}", planned.operation_outcomes);
@@ -402,6 +403,7 @@ pub(crate) fn format_verification(
                 "code",
                 "class",
                 "finding",
+                "causedByFinding",
                 "machinePart",
                 "predecessor",
                 "source",

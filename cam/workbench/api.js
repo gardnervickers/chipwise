@@ -59,10 +59,16 @@ export async function request(path, { method = 'GET', body, format = 'json', sig
   return response[format]();
 }
 
+// A toolpath made while its plan is still being made also carries what the
+// published toolpath will say of it: its collision notes, and for a refused
+// edit, `refused` and its `refusal` with no path.
+const BUILT = ['playbackTime', 'time', 'errors', 'refused', 'refusal'];
+
 export function decodeToolpaths({ ops }) {
-  return ops.map(({ id, segments, kinds, motions, toolAxis }) => {
-    const bytes = Uint8Array.from(atob(segments), (c) => c.charCodeAt(0));
-    return { id, positions: new Float32Array(bytes.buffer, 0, Math.floor(bytes.length / 4)), kinds, motions, toolAxis };
+  return ops.map(({ id, segments, kinds, motions, toolAxis, ...rest }) => {
+    const bytes = Uint8Array.from(atob(segments ?? ''), (c) => c.charCodeAt(0));
+    const result = Object.fromEntries(BUILT.filter((key) => rest[key] !== undefined).map((key) => [key, rest[key]]));
+    return { id, positions: new Float32Array(bytes.buffer, 0, Math.floor(bytes.length / 4)), kinds, motions, toolAxis, result };
   });
 }
 
@@ -76,11 +82,12 @@ export const api = {
     if (saved) form.append('saved', JSON.stringify(saved));
     return request('/api/jobs', { method: 'POST', body: form });
   },
+  recent: () => request('/api/jobs'),
   events: (id) => new EventSource(url(job(id, '/events'))),
   // A page that has the job on screen says so, so the server plans it
   // ahead of saved jobs that other tabs only resumed.
   job: (id) => request(query(job(id), { view: globalThis.document?.visibilityState === 'visible' ? 1 : null })),
-  mesh: (id, what, setup, rev, signal) => request(query(job(id, '/mesh'), { what, setup, rev }), { format: 'arrayBuffer', signal }),
+  mesh: (id, what, setup, rev, signal, model) => request(query(job(id, '/mesh'), { what, setup, rev, model }), { format: 'arrayBuffer', signal }),
   features: (id, setup, rev, signal) => request(query(job(id, '/features'), { setup, rev }), { signal }),
   async toolpaths(id, setup, rev, signal) {
     return decodeToolpaths(await request(query(job(id, '/toolpaths'), { setup, rev }), { signal }));

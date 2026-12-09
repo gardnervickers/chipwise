@@ -63,7 +63,7 @@ pub(super) fn router_for(app: Arc<App>) -> Router {
     Router::new()
         .route(
             "/api/jobs",
-            post(create).layer(DefaultBodyLimit::max(
+            get(recent_jobs).post(create).layer(DefaultBodyLimit::max(
                 MAX_STEP_BYTES + MAX_JSON_BYTES + 8192,
             )),
         )
@@ -488,6 +488,11 @@ async fn create(
     ))
 }
 
+/// The jobs to go back to: the workspace's edited jobs, the latest first.
+async fn recent_jobs(State(app): State<Arc<App>>) -> Json<Value> {
+    Json(json!(app.recent_jobs(8)))
+}
+
 #[derive(Deserialize)]
 struct JobQuery {
     /// Set by a page that has the job on screen.
@@ -596,6 +601,9 @@ struct MeshQuery {
     what: String,
     setup: Option<String>,
     rev: Option<u64>,
+    /// A re-import's preview model, by its STEP's SHA-256, in place of the
+    /// job's part.
+    model: Option<String>,
 }
 
 fn part_mesh() -> String {
@@ -613,6 +621,12 @@ async fn mesh(
         check_rev(&state, query.rev)?;
         let planned = state.display_plan()?;
         (state.part.clone().expect("planned part"), planned)
+    };
+    let part = match &query.model {
+        Some(sha) => app.cached_part(sha).ok_or_else(|| {
+            ApiError::invalid("The model preview has expired: send the file again")
+        })?,
+        None => part,
     };
     let bytes = tokio::task::spawn_blocking(move || {
         geometry::mesh(&part, &planned, &query.what, query.setup.as_deref())
@@ -724,23 +738,65 @@ async fn built_toolpaths(
     Query(query): Query<BuiltQuery>,
 ) -> Result<Response, ApiError> {
     let job = app.find(&id)?;
-    let paths: Vec<_> = {
+    let (rev, base, part, mut paths) = {
         let state = job.lock()?;
         check_rev(&state, query.rev)?;
-        if state.built.rev == state.rev {
+        let paths: Vec<_> = if state.built.rev == state.rev {
             state
                 .built
                 .ops
                 .iter()
                 .filter(|(op, ..)| query.op.as_ref().is_none_or(|id| id == op))
-                .map(|(_, frame, path)| (*frame, Arc::clone(path)))
+                .map(|(op, frame, path, result)| {
+                    let setup = state.built.setups.get(op).cloned();
+                    (op.clone(), *frame, path.clone(), result.clone(), setup)
+                })
                 .collect()
         } else {
             Vec::new()
-        }
+        };
+        (state.rev, state.built_base(), state.part.clone(), paths)
     };
+    // Each made toolpath is timed once, lowered alone, and its times kept.
+    let untimed = paths
+        .iter()
+        .any(|(_, _, path, result, _)| path.is_some() && result.get("time").is_none());
+    if untimed && let (Some(base), Some(part)) = (base, part) {
+        paths = tokio::task::spawn_blocking(move || {
+            for (_, _, path, result, setup) in &mut paths {
+                if let (Some(path), Some(setup)) = (path, setup)
+                    && result.get("time").is_none()
+                    && let Some(times) = presentation::built_times(&part, &base, setup, path)
+                    && let (Some(result), Some(times)) = (result.as_object_mut(), times.as_object())
+                {
+                    result.extend(times.clone());
+                }
+            }
+            paths
+        })
+        .await
+        .map_err(ApiError::internal)?;
+        if let Ok(mut state) = job.lock()
+            && state.rev == rev
+            && state.built.rev == rev
+        {
+            for (op, _, _, timed, _) in &paths {
+                if let Some((.., result)) = state.built.ops.iter_mut().find(|(id, ..)| id == op)
+                    && result.get("time").is_none()
+                    && timed.get("time").is_some()
+                {
+                    *result = timed.clone();
+                }
+            }
+        }
+    }
     let body = toolpath_body(move |writer| {
-        geometry::write_built_toolpaths(writer, paths.iter().map(|(frame, path)| (*frame, &**path)))
+        geometry::write_built_toolpaths(
+            writer,
+            paths
+                .iter()
+                .map(|(op, frame, path, result, _)| (op.as_str(), *frame, path.as_deref(), result)),
+        )
     });
     Ok(([(header::CONTENT_TYPE, "application/json")], body).into_response())
 }

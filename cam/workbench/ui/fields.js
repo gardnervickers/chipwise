@@ -75,6 +75,12 @@ export function renderField(field, state, ctx) {
     const list = options(field, ctx.manifest, value);
     // Choices the server says the job cannot use stay visible, marked and off.
     const off = state.unsupported ?? {};
+    // With nothing else this job can use, the choice is a fact, not a menu.
+    const others = list.filter((o) => o.value !== value);
+    if (others.length && others.every((o) => off[o.value])) {
+      const shown = list.find((o) => o.value === value)?.label ?? String(value ?? '');
+      return `<div class="${cls}"><label>${h(field.label)}</label><p class="ro" id="${id}" title="${h(off[others[0].value])}">${h(shown)}</p></div>`;
+    }
     control = `<select id="${id}" data-field="${h(field.key)}" ${editable ? '' : 'disabled'}>${list.map((o) =>
       `<option value="${h(o.value)}" ${o.value === value ? 'selected' : ''} ${off[o.value] && o.value !== value ? 'disabled' : ''}
         ${off[o.value] ? `title="${h(off[o.value])}"` : ''}>${h(o.label)}${off[o.value] ? ' · not supported' : ''}</option>`).join('')}</select>`;
@@ -113,8 +119,11 @@ function extras(field, state, unit) {
     out += `<div class="msg">${h(state.message || 'This value is not valid.')}${state.suggested != null
       ? ` <button class="link" data-suggest="${h(field.key)}" data-value="${h(state.suggested)}">Use ${h(num(state.suggested,3))}</button>` : ''}</div>`;
   }
+  // A value you set hands back to the plan from the corner of its label, so
+  // setting one never pushes the fields below it down.
   if (state.source === 'override' && !(field.type === 'number' && !widgetOf(field))) {
-    out += `<button class="reset link" data-reset="${h(field.key)}">${state.calc != null ? `Reset to ${h(num(state.calc,3))}${unit ? ' '+h(unit) : ''}` : 'Reset'}</button>`;
+    const back = state.calc != null ? `Back to ${num(state.calc, 3)}${unit ? ' ' + unit : ''}` : 'Back to the plan';
+    out += `<button class="ureset" data-reset="${h(field.key)}" title="${h(back)}" aria-label="${h(back)}">↺</button>`;
   }
   return out;
 }

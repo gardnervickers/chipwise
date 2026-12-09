@@ -120,8 +120,15 @@ pub(super) fn edited_axes(
             x,
         };
     } else if let Some(value) = body.get("x") {
-        let [x, _, _] = axes.rows()?;
+        let [x, _, z] = axes.rows()?;
         axes.x = axis_from(part, value, x, "x")?;
+        // An X along the setup's Z lays the part down: Z takes X's old
+        // place, unless a new Z was asked for too.
+        let picked = axes.x.direction;
+        let length = dot(picked, picked).sqrt();
+        if body.get("z").is_none() && length > 0. && (dot(picked, z) / length).abs() > 1. - 1e-6 {
+            axes.z = SetupAxis::along(x);
+        }
     } else if let Some(value) = body.get("y") {
         // Y runs where it is picked; X is then Y × Z.
         let [_, y, z] = axes.rows()?;
@@ -271,7 +278,25 @@ impl Draft {
                 }
             }
         }
-        let report = reimport::report(old, new, &matches, detached);
+        // The engine job and the client's values name the same picks: one
+        // entry for each setup and operation, each pick once.
+        let mut merged: Vec<reimport::Detached> = Vec::new();
+        for entry in detached {
+            match merged
+                .iter_mut()
+                .find(|seen| seen.kind == entry.kind && seen.id == entry.id)
+            {
+                Some(seen) => {
+                    for pick in entry.picks {
+                        if !seen.picks.contains(&pick) {
+                            seen.picks.push(pick);
+                        }
+                    }
+                }
+                None => merged.push(entry),
+            }
+        }
+        let report = reimport::report(old, new, &matches, merged);
         (draft, json!(report))
     }
 
@@ -328,7 +353,12 @@ impl Draft {
         if let Some(pick) = setup.origin.pick {
             setup.origin.picked = Some(tool_axis::pick_point(part, pick)?);
         }
-        let stock = native_stock(&self.settings["stock"], part.bbox)?;
+        // The stock as the plan will hold it: measured round the part, and
+        // sticking out of the chuck.
+        let mut job = self.engine.clone();
+        job.stock = native_stock(&self.settings["stock"], part.bbox)?;
+        job.setups[index] = setup.clone();
+        let stock = chipwise_cam::rotary_plan::held_stock(&job, part)?;
         let frame = chipwise_cam::plan::setup_coordinates(part.bbox, &stock, &setup)?;
         let rows = frame.rotation;
         let o = frame.origin_model;
@@ -435,6 +465,10 @@ mod tests {
         let rows = edit(json!({"x":{"direction":[0, 1, 0]},"y":{"direction":[0, 0, 1]}})).unwrap();
         assert_eq!(rows, [[0., 1., 0.], [0., 0., 1.], [1., 0., 0.]]);
         assert!(edit(json!({"z":{"pick":"vertex-1"}})).is_err());
+        // An X picked along Z lays the part down: Z takes the old X.
+        let rows = edit(json!({"x":{"pick":format!("face-{hole}")}})).unwrap();
+        assert_eq!(rows[2], [1., 0., 0.]);
+        assert_eq!(rows[0][2].abs(), 1.);
     }
 
     /// A zero picked on a hole's wall sits on the hole's centre line in X

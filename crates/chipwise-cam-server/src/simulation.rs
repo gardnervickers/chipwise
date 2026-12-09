@@ -32,6 +32,7 @@ use chipwise_sim::{
     playback,
     verdict::{Simulation, Unjudged},
 };
+use chipwise_verify::clearance::GougeMemo;
 use serde_json::{Value, json};
 
 use crate::{geometry, output, presentation::DiagnosticLabels, sessions::log_timing};
@@ -94,14 +95,17 @@ pub(crate) struct Simulations {
     setups: Mutex<HashMap<String, SetupCell>>,
     playbacks: Mutex<HashMap<String, PlaybackCell>>,
     canceled: Arc<AtomicBool>,
+    /// What the part sweep has answered before, in any job or revision.
+    gouge_memo: Arc<GougeMemo>,
 }
 
 impl Simulations {
-    pub(crate) fn new(canceled: Arc<AtomicBool>) -> Self {
+    pub(crate) fn new(canceled: Arc<AtomicBool>, gouge_memo: Arc<GougeMemo>) -> Self {
         Self {
             setups: Mutex::default(),
             playbacks: Mutex::default(),
             canceled,
+            gouge_memo,
         }
     }
 
@@ -268,8 +272,24 @@ impl Simulations {
                         "Simulation revision was superseded".into(),
                     ));
                 }
-                let result =
-                    SetupSimulation::build(setup_id, part, planned, transfer, rev, self.canceled());
+                let (reused, swept) = self.gouge_memo.counts();
+                let result = SetupSimulation::build(
+                    setup_id,
+                    part,
+                    planned,
+                    transfer,
+                    rev,
+                    &self.gouge_memo,
+                    self.canceled(),
+                );
+                if std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some() {
+                    let (now_reused, now_swept) = self.gouge_memo.counts();
+                    eprintln!(
+                        "chipwise-cam server timing: revision {rev} {setup_id} part sweep took {} of {} chords from earlier replays",
+                        now_reused - reused,
+                        now_reused - reused + now_swept - swept
+                    );
+                }
                 log_timing(rev, &format!("{setup_id} canonical simulation"), started);
                 Ok(Arc::new(result?))
             })
@@ -334,6 +354,7 @@ impl SetupSimulation {
         planned: &Planned,
         transfer: Option<StockTransfer<'_>>,
         rev: u64,
+        gouge_memo: &GougeMemo,
         canceled: &AtomicBool,
     ) -> Result<Self, SimulationError> {
         let program = planned
@@ -364,6 +385,7 @@ impl SetupSimulation {
             planned,
             operation_names: &output::operation_names(&labels, program),
             transfer,
+            gouge_memo: Some(gouge_memo),
             canceled,
             timing: &|stage, started| log_timing(rev, stage, started),
         })?;
@@ -596,6 +618,10 @@ pub(crate) fn issue(finding: &Finding) -> Value {
     if let Some(source) = finding.source {
         issue["source"] = json!(source);
     }
+    // The `finding` of the row this one follows from.
+    if let Some(cause) = &finding.caused_by {
+        issue["causedByFinding"] = json!(cause);
+    }
     if let Some(depth) = finding.observed {
         issue["depth"] = json!(depth);
     }
@@ -788,6 +814,7 @@ mod tests {
             &motion,
             &frame,
             &context,
+            None,
             &AtomicBool::new(false),
         )
         .unwrap();
@@ -870,6 +897,7 @@ mod tests {
                 &motion,
                 &frame,
                 &context,
+                None,
                 &AtomicBool::new(false),
             )
             .unwrap()
@@ -978,6 +1006,7 @@ mod tests {
             &motion,
             &frame,
             &context,
+            None,
             &AtomicBool::new(false),
         )
         .unwrap();

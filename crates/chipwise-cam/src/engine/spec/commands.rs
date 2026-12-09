@@ -824,4 +824,27 @@ mod tests {
         assert_eq!(kept.faces, [4]);
         assert!(kept.features.is_empty() && kept.filter.is_none());
     }
+
+    #[test]
+    fn changing_method_renames_only_a_name_that_said_the_old_method() {
+        let op = |name: &str| Operation {
+            id: "a".into(),
+            kind: "scallop".into(),
+            name: name.into(),
+            command: Some(CommandId::FinishFaces),
+            method: Some("scallop".into()),
+            ..Operation::default()
+        };
+        let mut named = op("Scallop finish");
+        change_method(&mut named, CommandId::FinishFaces, "parallel");
+        assert_eq!(
+            named.name,
+            find_method(CommandId::FinishFaces, "parallel")
+                .unwrap()
+                .label
+        );
+        let mut own = op("Dome");
+        change_method(&mut own, CommandId::FinishFaces, "parallel");
+        assert_eq!(own.name, "Dome");
+    }
 }

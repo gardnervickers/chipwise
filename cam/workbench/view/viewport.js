@@ -147,7 +147,7 @@ function band(points, material) {
   return mesh;
 }
 
-const SNAP_COLORS = {stock:0xf5a524, part:0x6cc4ff, model:0x7ee081};
+const SNAP_COLORS = {stock:0xf5a524, part:0x6cc4ff, model:0x7ee081, body:0xeaf4ff, fixture:0xb89cff};
 const snapTextures = new Map();
 // One marker picture per kind, box and state: a square corner, a diamond
 // edge middle, a ring for a face or box centre; the hot one ringed in white.
@@ -407,6 +407,31 @@ export class Viewport extends EventTarget {
     return scene;
   }
 
+  // Another version of the part drawn see-through over the one in view, as
+  // a re-import compares them; null takes it away.
+  async setModelGhost(id, bytes) {
+    for (const s of this.setups.values()) if (s.modelGhost) { s.group.remove(s.modelGhost); dispose(s.modelGhost); s.modelGhost = null; }
+    if (!bytes) { this.dirty(); return; }
+    const s = this.setup(id);
+    const scene = await this.loadMesh(bytes);
+    scene.updateMatrixWorld(true);
+    const ghost = new THREE.Group();
+    const fill = new THREE.MeshBasicMaterial({color:0x8fd6ff, transparent:true, opacity:.22, depthWrite:false, side:THREE.DoubleSide});
+    const lines = new THREE.LineBasicMaterial({color:0x8fd6ff, transparent:true, opacity:.9, depthTest:false});
+    scene.traverse((node) => {
+      if (!node.isMesh) return;
+      const geometry = node.geometry.clone().applyMatrix4(node.matrixWorld);
+      ghost.add(new THREE.Mesh(geometry, fill));
+      const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geometry, 30), lines);
+      edges.renderOrder = 9;
+      ghost.add(edges);
+    });
+    dispose(scene);
+    s.modelGhost = ghost;
+    s.group.add(ghost);
+    this.dirty();
+  }
+
   async setPart(id, bytes) {
     const s = this.setup(id);
     const scene = await this.loadMesh(bytes);
@@ -605,6 +630,18 @@ export class Viewport extends EventTarget {
     }
     s.group.add(s.errors);
     this.dirty();
+  }
+
+  // Whether a finding's mark (or the marker) is under a screen point: such
+  // a click is about the finding, never a pick on the part.
+  markAt(x, y) {
+    const s = this.setups.get(this.active);
+    const r = this.canvas.getBoundingClientRect();
+    const dots = [...(s?.errors?.children ?? []), ...(this.marker.visible ? [this.marker] : [])];
+    return dots.some((dot) => {
+      const p = dot.getWorldPosition(new V3()).project(this.camera);
+      return Math.hypot((p.x+1)/2*r.width + r.left - x, (1-p.y)/2*r.height + r.top - y) < 10;
+    });
   }
 
   // Outlines the faces of features no toolpath cuts yet on one setup; they
@@ -857,11 +894,12 @@ export class Viewport extends EventTarget {
   }
 
   // While a toolpath is open for editing, the stock left stays out of the
-  // way of its part and path until the playhead is moved or played.
+  // way of its part and path until the playhead is moved or played. Once the
+  // sim has been played, opening a toolpath keeps its stock in view: the
+  // part with its holes drawn open would say they are cut.
   setEditing(on) {
     if (this.editing === Boolean(on)) return;
     this.editing = Boolean(on);
-    this.revealed = false;
     this.syncVisibility();
   }
 
@@ -935,11 +973,24 @@ export class Viewport extends EventTarget {
     return new V3(0,0,s ? s.center.z-(s.bottom ?? 0) : 0);
   }
 
+  // Far enough to see the stock and, when shown, the workholding round it:
+  // a chuck bigger than the bar must not leave the camera inside it.
   fitRadius() {
     const s = this.setups.get(this.active);
     const half = this.camera.fov/2*Math.PI/180;
     const h = Math.min(half,Math.atan(Math.tan(half)*this.camera.aspect));
-    return (s?.radius ?? 100)*1.35/Math.sin(h);
+    let radius = s?.radius ?? 100;
+    if (s?.fixtures?.visible && s.fixtures.children.length) {
+      const box = new THREE.Box3().setFromObject(s.fixtures);
+      if (!box.isEmpty()) radius = Math.max(radius, box.getBoundingSphere(new THREE.Sphere()).radius);
+    }
+    return radius*1.35/Math.sin(h);
+  }
+
+  // Quiets everything but what a toolpath cuts, leaving the camera alone.
+  emphasize() {
+    this.dimTarget = 1;
+    this.dirty();
   }
 
   camTo(th, ph, r, t, ms = 480) {

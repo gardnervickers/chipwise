@@ -422,7 +422,8 @@ impl HeightSupport {
             return Self::NONE;
         }
         let mut support = spec.heights;
-        support.bottom |= has(&settings::FLOOR_Z);
+        // A height band limits from below as well as from above.
+        support.bottom |= has(&settings::FLOOR_Z) || has(&settings::HEIGHT);
         support.top |= has(&settings::HEIGHT);
         support
     }
@@ -974,17 +975,30 @@ pub fn apply(
     if let Some(z) = resolved.at(Slot::Clearance) {
         overrides.insert(settings::CLEARANCE.native.into(), json!(z));
     }
-    if let Some(z) = resolved.at(Slot::Bottom) {
-        overrides.insert(settings::FLOOR_Z.native.into(), json!(z));
-    }
-    if let Some(z) = resolved.at(Slot::Top) {
+    // A strategy without its own floor Z takes Bottom as the low end of its
+    // height band, as Top is the high end.
+    let has = |setting: &Setting| {
+        super::spec(kind).is_some_and(|spec| spec.settings.iter().any(|s| std::ptr::eq(*s, setting)))
+    };
+    let band_bottom = !has(&settings::FLOOR_Z) && has(&settings::HEIGHT);
+    let band = |overrides: &mut Map<String, Value>, key: &str, z: f64| {
         let mut height = overrides
             .get(settings::HEIGHT.native)
             .filter(|value| value.is_object())
             .cloned()
             .unwrap_or_else(|| json!({}));
-        height["top"] = json!(z);
+        height[key] = json!(z);
         overrides.insert(settings::HEIGHT.native.into(), height);
+    };
+    if let Some(z) = resolved.at(Slot::Bottom) {
+        if band_bottom {
+            band(overrides, "bottom", z);
+        } else {
+            overrides.insert(settings::FLOOR_Z.native.into(), json!(z));
+        }
+    }
+    if let Some(z) = resolved.at(Slot::Top) {
+        band(overrides, "top", z);
     }
     if resolved.drill_tip_through_bottom == Some(true)
         && let Some(depth) = resolved.break_through_depth

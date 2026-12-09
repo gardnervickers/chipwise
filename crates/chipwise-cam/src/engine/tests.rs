@@ -21,6 +21,7 @@ mod timing;
 
 const SAMPLE: &[u8] = include_bytes!("../../../../cam/fixtures/step-units/cube-mm.step");
 const MOLD: &[u8] = include_bytes!("../../../../cam/samples/mold.step");
+const DOME: &[u8] = include_bytes!("../../../../cam/fixtures/coupons/dome.step");
 
 #[test]
 fn mold_chart_containment_outside_stock_is_refused() {
@@ -301,10 +302,10 @@ fn enable_mold_finish(job: &mut Job, part: &crate::Part, kind: &str, containment
 }
 
 #[test]
-fn production_registry_plans_the_mold_waterline_finish() {
-    let part = analyse_step(MOLD).unwrap();
+fn production_registry_plans_a_waterline_finish_on_the_dome() {
+    let part = analyse_step(DOME).unwrap();
     let mut planner = Planner::default();
-    let suggested = planner
+    let mut job = planner
         .plan_preview_with_registry(
             &part,
             crate::Planner::default()
@@ -312,16 +313,30 @@ fn production_registry_plans_the_mold_waterline_finish() {
                 .unwrap(),
             &NextRegistry::default(),
         )
-        .unwrap();
-    let mut job = suggested.job.clone();
-    let id = add_mold_finish(&mut job, &part, "waterline_finish");
-    let finish = job.operations.iter_mut().find(|op| op.id == id).unwrap();
-    // Give the finishing regression the shallow band just below the part top.
-    finish.overrides.insert("floor_z_mm".into(), json!(-1.25));
-    let id = finish.id.clone();
+        .unwrap()
+        .job;
     for operation in &mut job.operations {
-        operation.enabled = operation.id == id;
+        operation.enabled = false;
     }
+    let faces = part.analysis["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|face| face["id"].as_u64())
+        .collect();
+    // The shallow band just below the cap's top.
+    let id = job
+        .add_operation(
+            "waterline_finish",
+            "top",
+            OperationTargets {
+                faces,
+                ..Default::default()
+            },
+            None,
+            serde_json::from_value(json!({"floor_z_mm": -1.25})).unwrap(),
+        )
+        .unwrap();
     let planned = planner.plan_preview(&part, job).unwrap();
     let registry = NextRegistry::production();
     assert!(registry.supports("parallel_finish"));

@@ -8338,7 +8338,11 @@
       "choices": [
         {
           "value": "auto",
-          "label": "Auto evenly"
+          "label": "Number of tabs"
+        },
+        {
+          "value": "spacing",
+          "label": "By distance"
         },
         {
           "value": "pick",

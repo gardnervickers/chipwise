@@ -1,5 +1,5 @@
 name: tormach_770
-description: Classic example profile carried over from the original calculator.
+description: Tormach PCNC 770 bench mill with a manual TTS tool change, flood and mist coolant and PathPilot (LinuxCNC).
 min_rpm: 525
 max_rpm: 10350
 peak_torque_rpm: 5020
@@ -9,3 +9,14 @@ power_scale: 0.9
 torque_scale: 0.9
 surface_speed_scale: 0.9
 chipload_scale: 0.9
+travel: {x: 355.6, y: 190.5, z: 336.5}
+max_rapid_mm_min: 3429
+tool_changer:
+  kind: manual
+  capacity: 1
+  tool_change_time_s: 30
+spindle_taper: R8
+coolant: [flood, mist]
+controller: linuxcnc
+default_post: linuxcnc
+work_offsets: [G54, G55, G56, G57, G58, G59]

@@ -315,7 +315,13 @@ impl Frame {
             .iter()
             .map(|row| {
                 row.iter()
-                    .map(|v| if v.fract() == 0. { json!(*v as i64) } else { json!(v) })
+                    .map(|v| {
+                        if v.fract() == 0. {
+                            json!(*v as i64)
+                        } else {
+                            json!(v)
+                        }
+                    })
                     .collect()
             })
             .collect();
@@ -445,6 +451,167 @@ pub(crate) fn indexed_flats(part: &crate::Part, setup: &Value) -> Result<Vec<Val
     .into_iter()
     .filter(|op| op["kind"] == strategy_targets::FLAT_FINISH)
     .collect())
+}
+
+/// Chamfer and deburr templates for the edges a setup document's chart (an
+/// operation's index frame) sees, found as the setup's own are.
+pub(crate) fn indexed_edges(part: &crate::Part, setup: &Value) -> Result<Vec<Value>, String> {
+    let rows: Rows =
+        serde_json::from_value(setup["rotation"].clone()).map_err(|e| e.to_string())?;
+    let origin_model = v3(&setup["origin_model"])?;
+    let stock: Bounds =
+        serde_json::from_value(setup["stock"].clone()).map_err(|e| e.to_string())?;
+    let frame = Frame {
+        rows,
+        zeroed_on: "custom",
+        shift: scale(rotate(&rows, origin_model), -1.0),
+        stock: (stock.min, stock.max),
+        origin_model,
+        triangles: OnceCell::new(),
+    };
+    let faces: HashMap<u64, &Value> = part.analysis["faces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|face| face["id"].as_u64().map(|id| (id, face)))
+        .collect();
+    let features = part.analysis["features"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let all = mesh_triangles(&part.mesh)?;
+    let mut chamfers =
+        operation_geometry::chamfers(&part.mesh, &all, &frame, &faces, &features, &[]);
+    // A rim names the hole whose wall it bounds, so picking the hole picks it.
+    let walls: Vec<(&str, Vec<u64>)> = features
+        .iter()
+        .filter(|feature| feature["family"] == HOLE_FEATURE_FAMILY)
+        .filter_map(|feature| {
+            let walls = feature["faces"]
+                .as_array()?
+                .iter()
+                .filter_map(Value::as_u64);
+            Some((feature["id"].as_str()?, walls.collect()))
+        })
+        .collect();
+    for template in &mut chamfers {
+        let mut named = Vec::new();
+        for path in template["chamfer_paths"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+        {
+            let holes: Vec<&str> = walls
+                .iter()
+                .filter(|(_, walls)| {
+                    path["faces"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_u64)
+                        .any(|face| walls.contains(&face))
+                })
+                .map(|(id, _)| *id)
+                .collect();
+            for id in holes {
+                if let Some(ids) = path["features"].as_array_mut()
+                    && !ids.iter().any(|known| known == id)
+                {
+                    ids.push(json!(id));
+                }
+                named.push(id);
+            }
+        }
+        if let Some(ids) = template["features"].as_array_mut() {
+            for id in named {
+                if !ids.iter().any(|known| known == id) {
+                    ids.push(json!(id));
+                }
+            }
+        }
+    }
+    Ok(chamfers)
+}
+
+/// Spot, drill and counterbore templates for the holes whose axis runs down
+/// the chart Z of a setup document (an operation's index frame), placed in
+/// that chart and marked as authored there. Each names its hole's wall
+/// faces, so a face pick selects the hole as it does in a setup.
+pub(crate) fn holes_along_axis(part: &crate::Part, setup: &Value) -> Result<Vec<Value>, String> {
+    let rows: Rows =
+        serde_json::from_value(setup["rotation"].clone()).map_err(|e| e.to_string())?;
+    let faces: HashMap<u64, &Value> = part.analysis["faces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|face| face["id"].as_u64().map(|id| (id, face)))
+        .collect();
+    let mut drills = Vec::new();
+    let mut seats = Vec::new();
+    for feature in part.analysis["features"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|feature| feature["family"] == HOLE_FEATURE_FAMILY)
+    {
+        let (Some(id), Ok(axis)) = (feature["id"].as_str(), v3(&feature["record"]["axis"])) else {
+            continue;
+        };
+        // The record's axis runs from the mouth into the part, down the chart.
+        // A plain through hole is also entered from its exit, up the chart.
+        let along = dot(rows[2], unit(axis)?);
+        let plain = !["cbore", "spotface", "csink", "outer_steps"]
+            .iter()
+            .any(|key| truthy(feature["record"].get(*key)));
+        let record = if along < AXIS_TOLERANCE - 1. {
+            feature["record"].clone()
+        } else if along > 1. - AXIS_TOLERANCE && plain && feature["record"]["bottom"] == "through" {
+            let mut exit = feature["record"].clone();
+            let depth = f(&exit, "depth")?;
+            exit["location"] = json!(add(v3(&exit["location"])?, scale(axis, depth)));
+            exit["axis"] = json!(scale(axis, -1.));
+            exit
+        } else {
+            continue;
+        };
+        let record = &record;
+        let walls: Vec<u64> = feature["faces"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_u64)
+            .filter(|id| faces.get(id).is_some_and(|face| face["kind"] == "cylinder"))
+            .collect();
+        let template = |kind: &str, key: &str| {
+            json!({"kind": kind, "hole": record, "features": [id],
+                "target_key": format!("axis-{key}-{id}")})
+        };
+        let place = |template: Value| -> Result<Value, String> {
+            let mut geometry = crate::rotary_plan::hole_in_chart(&template, setup)?;
+            geometry["hole_faces"] = json!({id: walls});
+            Ok(geometry)
+        };
+        if record["cbore"].is_object() {
+            seats.push(place(template(
+                strategy_targets::COUNTERBORE_KIND,
+                "cbore",
+            ))?);
+        }
+        drills.push(place(template(strategy_targets::HOLES, "hole"))?);
+    }
+    let mut templates = operation_geometry::spots(&drills);
+    for (spot, drill) in templates.iter_mut().zip(&drills) {
+        for key in ["hole_faces", "index_chart"] {
+            spot[key] = drill[key].clone();
+        }
+        spot["target_key"] = json!(format!(
+            "axis-spot-{}",
+            drill["features"][0].as_str().unwrap_or("")
+        ));
+    }
+    templates.extend(drills);
+    templates.extend(seats);
+    Ok(templates)
 }
 
 fn nums(v: &Value) -> Result<Vec<f64>, String> {

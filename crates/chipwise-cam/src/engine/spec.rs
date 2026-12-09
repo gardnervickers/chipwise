@@ -868,6 +868,8 @@ static SPECS: &[StrategySpec] = &[
                     &FLOOR_ENTRY,
                     &CUT_DIRECTION,
                     &CONTAINMENT,
+                    // Heights' Top and Bottom set this band: floors outside it are left.
+                    &HEIGHT,
                 ],
                 CLEARANCE_LAST,
             ),
@@ -1172,7 +1174,6 @@ static SPECS: &[StrategySpec] = &[
         inspector_fields: client::CHAMFER_FIELDS,
         overrides: client::CHAMFER,
         chain: Chain::Custom(chamfer::checked_path),
-        app_supported: capabilities::SETUP_FIXED,
         targets: targets::CHAMFER,
         cutting: cutting::CHAMFER,
         naming: naming::CHAMFER,

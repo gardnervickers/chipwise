@@ -27,6 +27,10 @@
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "face_mill",
+        "end_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -751,6 +755,9 @@
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "end_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -1380,6 +1387,10 @@
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "ball_mill",
+        "bull_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -2188,6 +2199,10 @@
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "ball_mill",
+        "bull_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -3127,6 +3142,11 @@
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "end_mill",
+        "bull_mill",
+        "ball_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -3747,6 +3767,10 @@
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "ball_mill",
+        "bull_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -4478,6 +4502,10 @@
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "ball_mill",
+        "bull_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -5205,10 +5233,15 @@
       "floorEntry",
       "cutDirection",
       "containment",
+      "height",
       "clearance",
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "end_mill",
+        "bull_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -5602,6 +5635,20 @@
           "tier": "hidden",
           "editable": true,
           "family": "leads"
+        },
+        {
+          "key": "height",
+          "native": "height",
+          "label": "Height",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "Text",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "finish-limits",
+          "widget": "height"
         }
       ],
       "capabilities": {
@@ -5828,7 +5875,7 @@
           {
             "key": "top",
             "label": "Top height",
-            "supported": false,
+            "supported": true,
             "references": [
               {
                 "value": "clearance",
@@ -5871,7 +5918,7 @@
           {
             "key": "bottom",
             "label": "Bottom height",
-            "supported": false,
+            "supported": true,
             "references": [
               {
                 "value": "clearance",
@@ -5945,6 +5992,8 @@
       "tabWidth",
       "tabHeight",
       "tabPlacement",
+      "tabSpacing",
+      "tabShape",
       "tabPositions",
       "ra",
       "breakthrough",
@@ -5967,6 +6016,10 @@
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "end_mill",
+        "bull_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -6643,7 +6696,11 @@
           "choices": [
             {
               "value": "auto",
-              "label": "Auto evenly"
+              "label": "Number of tabs"
+            },
+            {
+              "value": "spacing",
+              "label": "By distance"
             },
             {
               "value": "pick",
@@ -6655,6 +6712,45 @@
             }
           ],
           "default": "auto",
+          "tier": "panel",
+          "editable": true,
+          "family": "tabs"
+        },
+        {
+          "key": "tabSpacing",
+          "native": "spacing_mm",
+          "label": "Distance between tabs",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "Positive",
+          "choices": null,
+          "default": 50.0,
+          "tier": "panel",
+          "editable": true,
+          "family": "tabs",
+          "visibleWhen": {
+            "key": "tabPlacement",
+            "equals": "spacing"
+          }
+        },
+        {
+          "key": "tabShape",
+          "native": "shape",
+          "label": "Shape",
+          "unit": "",
+          "type": "choice",
+          "valueKind": "Choice",
+          "choices": [
+            {
+              "value": "rectangle",
+              "label": "Rectangular"
+            },
+            {
+              "value": "trapezoid",
+              "label": "Ramped"
+            }
+          ],
+          "default": "rectangle",
           "tier": "panel",
           "editable": true,
           "family": "tabs"
@@ -7098,6 +7194,9 @@
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "spot_drill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -7836,6 +7935,10 @@
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "tap",
+        "thread_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -8554,6 +8657,9 @@
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "drill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -9179,6 +9285,9 @@
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "reamer"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -9765,6 +9874,10 @@
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "drill",
+        "end_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -10599,6 +10712,10 @@
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "drill",
+        "end_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -11433,6 +11550,10 @@
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "drill",
+        "end_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -12130,6 +12251,10 @@
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "counterbore",
+        "end_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -12774,6 +12899,9 @@
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "end_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -12929,7 +13057,11 @@
           "default": null,
           "tier": "standard",
           "editable": true,
-          "family": "geometry"
+          "family": "geometry",
+          "visibleWhen": {
+            "key": "openChain",
+            "truthy": true
+          }
         },
         {
           "key": "slotStartEnd",
@@ -12955,7 +13087,11 @@
           "default": null,
           "tier": "standard",
           "editable": true,
-          "family": "geometry"
+          "family": "geometry",
+          "visibleWhen": {
+            "key": "openChain",
+            "truthy": true
+          }
         },
         {
           "key": "slotFinishEnd",
@@ -12981,7 +13117,11 @@
           "default": null,
           "tier": "standard",
           "editable": true,
-          "family": "geometry"
+          "family": "geometry",
+          "visibleWhen": {
+            "key": "openChain",
+            "truthy": true
+          }
         },
         {
           "key": "ramp",
@@ -13416,6 +13556,9 @@
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "thread_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -14074,6 +14217,9 @@
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "end_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -14856,6 +15002,11 @@
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "chamfer_mill",
+        "spot_drill",
+        "drill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -15124,6 +15275,16 @@
         },
         {
           "chart": "plane",
+          "axis": "fixed",
+          "machine": "xyzac-table-table"
+        },
+        {
+          "chart": "tilted",
+          "axis": "fixed",
+          "machine": "xyza-table"
+        },
+        {
+          "chart": "tilted",
           "axis": "fixed",
           "machine": "xyzac-table-table"
         }
@@ -15419,6 +15580,11 @@
       "stepdown"
     ],
     "schema": {
+      "toolTypes": [
+        "ball_mill",
+        "bull_mill",
+        "end_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -16231,6 +16397,11 @@
       "stepdown"
     ],
     "schema": {
+      "toolTypes": [
+        "end_mill",
+        "bull_mill",
+        "ball_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -16966,6 +17137,9 @@
       "offsetPasses"
     ],
     "schema": {
+      "toolTypes": [
+        "ball_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -17694,6 +17868,12 @@
       "leadOverlap"
     ],
     "schema": {
+      "toolTypes": [
+        "end_mill",
+        "bull_mill",
+        "ball_mill",
+        "chamfer_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -18422,6 +18602,10 @@
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "end_mill",
+        "bull_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -18883,6 +19067,12 @@
       "traceDepth"
     ],
     "schema": {
+      "toolTypes": [
+        "end_mill",
+        "bull_mill",
+        "ball_mill",
+        "chamfer_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -19349,6 +19539,10 @@
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "end_mill",
+        "bull_mill"
+      ],
       "fields": [
         {
           "key": "rpm",
@@ -19851,6 +20045,10 @@
       "heights"
     ],
     "schema": {
+      "toolTypes": [
+        "ball_mill",
+        "bull_mill"
+      ],
       "fields": [
         {
           "key": "rpm",

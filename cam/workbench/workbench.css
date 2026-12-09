@@ -43,7 +43,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,#gl:focus-visible,
 #mark{width:26px;height:26px;flex:none}
 #file{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:240px}
 /* A fixed width, so the toolbar holds still while the text changes. */
-#status{display:flex;align-items:center;gap:7px;padding:4px 10px;border-radius:99px;background:var(--glass-2);white-space:nowrap;font-size:13px;flex:0 1 300px;width:auto;min-width:110px}
+#status{display:flex;align-items:center;gap:7px;padding:4px 10px;border-radius:99px;background:var(--glass-2);white-space:nowrap;font-size:13px;flex:none;width:min(290px,40vw)}
 #status span{overflow:hidden;text-overflow:ellipsis;min-width:0;text-align:left}
 #status i{width:8px;height:8px;border-radius:50%;background:var(--cyan);flex:none}
 #status.warn i{background:var(--amber)} #status.warn{color:var(--amber-ink)}
@@ -372,6 +372,10 @@ details>.fields,details>.stack{margin-top:10px}
 #start p{color:var(--ink-2);margin:0 0 14px}
 .samples{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:10px 0 4px}
 .samples .btn{padding:10px}
+.recent{display:grid;gap:4px;margin:14px 0 4px;max-height:240px;overflow:auto}
+.recent .row{display:grid;text-align:left;padding:7px 10px;border-radius:8px;border:1px solid var(--hair);background:none;color:var(--ink)}
+.recent .row:hover,.recent .row.on{border-color:var(--scribe)}
+.recent .row small{color:var(--ink-2)}
 #drop{display:block;margin:14px 0 12px;border:1.5px dashed var(--hair);border-radius:12px;padding:16px;text-align:center;color:var(--ink-2)}
 #drop.over{border-color:var(--cyan);color:var(--cyan)}
 #progress{height:3px;background:var(--glass-2);border-radius:2px;overflow:hidden;margin-top:12px}
@@ -683,6 +687,13 @@ summary i.dot{display:inline-block;width:6px;height:6px;border-radius:50%;backgr
 .sp-src:hover{border-color:rgba(143,214,255,.55)}
 .sp-src.on{border-color:var(--cyan);background:rgba(143,214,255,.12);color:var(--cyan)}
 .sp-axis .ico,.sp-slot .ico{border:1px solid var(--hair);height:31px;width:31px;font-size:14px}
+.sp-bars{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.sp-bars button{display:flex;flex-direction:column;align-items:flex-start;gap:1px;padding:6px 9px;border-radius:9px;border:1px solid var(--hair);text-align:left}
+.sp-bars button:hover{border-color:rgba(143,214,255,.55)}
+.sp-bars button[aria-pressed=true]{border-color:var(--cyan);background:rgba(143,214,255,.12)}
+.sp-bars b{font-weight:600;font-size:13px}
+.sp-bars small{font-size:11.5px;color:var(--ink-2);font-family:var(--f-num)}
+.sp-bars small.warn{color:var(--amber-ink)}
 .sp-axis .ico.on{border-color:var(--cyan);color:var(--cyan);background:rgba(143,214,255,.12)}
 .sp-row{display:flex;align-items:center;gap:8px}
 .sp-row .sp-seg{flex:1;width:auto}
@@ -741,7 +752,7 @@ summary i.dot{display:inline-block;width:6px;height:6px;border-radius:50%;backgr
 .chain-editor.inline .chain-controls{gap:6px}
 .cuts.drafting .chips .empty{display:none}
 /* the picking chip over the view */
-#pickchip{position:fixed;left:50%;bottom:132px;transform:translateX(-50%);z-index:40;display:flex;align-items:center;gap:10px;padding:7px 8px 7px 14px;border-radius:99px;
+#pickchip{position:fixed;left:50%;top:84px;transform:translateX(-50%);z-index:40;display:flex;align-items:center;gap:10px;padding:7px 8px 7px 14px;border-radius:99px;
   background:var(--glass, rgba(12,24,44,.94));border:1px solid rgba(143,214,255,.4);backdrop-filter:blur(10px);font-size:13.5px}
 #pickchip small{color:var(--ink-2)}
 #pickchip button{padding:5px 14px;border-radius:99px;background:var(--cyan);color:var(--dye-1);font-weight:650}
@@ -753,3 +764,38 @@ summary i.dot{display:inline-block;width:6px;height:6px;border-radius:50%;backgr
 .fchip{text-transform:none}
 .stops summary.warn{color:var(--amber);font-size:12.5px;cursor:pointer}
 .stops .note{margin:6px 0 0}
+
+/* selection boxes: a box takes clicks on the part only while lit */
+.sec.pick{border:1px solid var(--hair);border-radius:10px;padding:8px 10px;margin:8px 0;box-shadow:none;transition:border-color .12s,background .12s}
+.sec.pick+.sec.pick{border-top:1px solid var(--hair)}
+.sec.pick:hover{border-color:rgba(143,214,255,.45)}
+.sec.pick.live,.sec.cuts.live{border-color:var(--cyan);background:rgba(143,214,255,.08);box-shadow:0 0 0 2px rgba(143,214,255,.18);padding-left:10px}
+.sec.pick>.label{display:flex;justify-content:space-between;align-items:center}
+.sec.pick>.label::after{content:'';width:14px;height:14px;opacity:.55;background:no-repeat center/14px url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23a9bcd8' stroke-width='1.5'%3E%3Ccircle cx='8' cy='8' r='5'/%3E%3Cpath d='M8 0v4M8 12v4M0 8h4M12 8h4'/%3E%3C/svg%3E")}
+.sec.pick.live>.label::after{opacity:1;filter:brightness(1.6)}
+
+.picktype{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.picktype label{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--ink-2)}
+.picktype select{width:auto;min-width:150px;padding:5px 8px}
+.samestart{font-size:12.5px;color:var(--ink-2);display:flex;gap:8px;align-items:center}
+
+/* keep-out blocks: clamps, plates and blocks a setup's toolpaths keep clear of */
+.items{display:flex;flex-direction:column;gap:8px}
+.items .item{display:flex;flex-direction:column;gap:8px;padding:9px 10px;border:1px solid var(--hair);border-radius:10px}
+.items .item.fixed{flex-direction:row;align-items:baseline;justify-content:space-between;gap:8px}
+.itemhead{display:flex;align-items:center;gap:6px}
+.itemhead input{flex:1;min-width:0;background:none;border:0;border-bottom:1px solid transparent;color:var(--ink);font:600 13.5px var(--f-body);padding:2px 0}
+.itemhead input:hover,.itemhead input:focus{border-bottom-color:var(--hair);outline:none}
+.itemhead .x{width:26px;height:26px;border-radius:7px;color:var(--ink-2);font-size:16px}
+.itemhead .x:hover{background:var(--glass-2);color:var(--ink)}
+.itemplace{margin:0;align-items:center}
+.itemplace span{font-size:12px;color:var(--ink-2);padding:0 6px 0 4px}
+.itemplace button{flex:1;padding:3px 4px}
+.items .presets{display:flex;flex-wrap:wrap;gap:6px;margin-top:2px}
+.items .presets .btn{flex:1 1 auto;justify-content:center}
+.otabs{margin-bottom:6px}
+.chipline{font-size:12px;color:var(--ink-2);text-align:right;margin:2px 0 0}
+#pickchip button:disabled{opacity:.45;cursor:default}
+#pickchip button.q{background:none;color:var(--ink);border:1px solid var(--hair)}
+#pickchip button.q[aria-pressed=true]{border-color:var(--cyan);color:var(--cyan)}
+#pickchip small{min-width:15em;display:inline-block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:22em}

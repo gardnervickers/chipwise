@@ -112,6 +112,19 @@ export function machineHtml(machines, current) {
     <b>${h(m.name)}</b><small>${h(machineSub(m))}</small></button>`).join('')}</div>`;
 }
 
+// Materials by group, saved ones under their own group.
+export function materialHtml(materials, current) {
+  const groups = new Map();
+  for (const m of materials) {
+    const g = m.mine ? 'Saved' : m.group ?? 'Other';
+    if (!groups.has(g)) groups.set(g, []);
+    groups.get(g).push(m);
+  }
+  return [...groups].map(([g, list]) => `<div class="sp-sub label">${h(g)}</div><div class="sp-list">${list.map((m) =>
+    `<button class="sp-card sm${m.id === current ? ' on' : ''}" data-sp="material" data-v="${h(m.id)}"><b>${h(m.name ?? m.id)}</b>${
+      m.recommendedCoolant ? `<small>Coolant ${h(m.recommendedCoolant)}</small>` : ''}</button>`).join('')}</div>`).join('');
+}
+
 const ROLES = [['part', 'Part'], ['stock', 'Stock'], ['fixture', 'Fixture']];
 export function bodiesHtml(bodies, role) {
   const sel = bodies?.selection ?? {};
@@ -134,24 +147,44 @@ const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 // What a newer version of the model changes, from the server's report:
 // lines for what changed, and what loses a pick it was attached to.
-export function reimportLines(report, names) {
+export function reimportLines(report, names, features = []) {
   const changed = [];
   const {faces = {}, edges = {}, size} = report ?? {};
   if (size?.before && size?.after && size.before.some((v, i) => Math.abs(v - size.after[i]) > 0.005)) {
     changed.push(`Size ${size.before.map(mm).join(' × ')} → ${size.after.map(mm).join(' × ')} mm`);
   }
-  if (faces.moved) changed.push(plural(faces.moved, 'face moved', 'faces moved'));
+  // Moved faces said by the feature they make, and how far when the
+  // server says: "Hole Ø5 · 8 deep moved +6 mm X".
+  const moved = new Set(faces.movedIds ?? []);
+  const named = new Set();
+  // The feature with the most faces first: a hole before its top edge.
+  for (const f of [...features].sort((a, b) => (b.faces?.length ?? 0) - (a.faces?.length ?? 0))) {
+    const ids = (f.faces ?? []).map((x) => Number(String(x).replace(/^\D+/, '')));
+    if (!ids.length || !ids.every((id) => moved.has(id))) continue;
+    if (ids.some((id) => named.has(id))) continue;
+    ids.forEach((id) => named.add(id));
+    const by = faces.movedBy?.[ids[0]];
+    const shift = by ? AX.map((a, i) => Math.abs(by[i]) > 0.005 ? `${by[i] > 0 ? '+' : '−'}${mm(Math.abs(by[i]))} mm ${a}` : '').filter(Boolean).join(', ') : '';
+    changed.push(`${f.name} moved${shift ? ` ${shift}` : ''}`);
+  }
+  const loose = (faces.movedIds ? [...moved].filter((id) => !named.has(id)).length : faces.moved) ?? 0;
+  if (loose) changed.push(plural(loose, 'face moved', 'faces moved'));
   if (faces.lost) changed.push(plural(faces.lost, 'face changed shape or gone', 'faces changed shape or gone'));
   // Edges follow their faces; they only say something when no face did.
   if (!faces.moved && !faces.lost && (edges.moved || edges.lost)) changed.push(plural(edges.moved + edges.lost, 'edge changed', 'edges changed'));
-  const detached = (report?.detached ?? []).map(({kind, id, picks}) =>
-    `${names(kind, id)}: ${plural(picks.length, 'pick')} to make again`);
+  // One line per setup or toolpath, however many of its picks were lost.
+  const lost = new Map();
+  for (const {kind, id, picks} of report?.detached ?? []) {
+    const key = `${kind}:${id}`;
+    lost.set(key, {kind, id, picks:new Set([...(lost.get(key)?.picks ?? []), ...picks])});
+  }
+  const detached = [...lost.values()].map(({kind, id, picks}) => `${names(kind, id)}: ${plural(picks.size, 'pick')} to make again`);
   return {changed, detached};
 }
 
 // The model panel: the file the job is on, and a newer version of it
 // compared before the job moves onto it.
-export function modelHtml({file, reimport, setups, ops, names}) {
+export function modelHtml({file, reimport, setups, ops, names, features = []}) {
   const keep = `${plural(setups, 'setup')} and ${plural(ops, 'toolpath')}`;
   const drop = `<label class="sp-drop" data-sp-drop>Drop the new version here, or <button class="link" type="button" data-sp="pickmodel">choose a file</button>
     <input type="file" accept=".step,.stp" hidden data-sp-file></label>`;
@@ -164,7 +197,7 @@ export function modelHtml({file, reimport, setups, ops, names}) {
   if (!reimport.report) {
     return `<div class="sp-sec"><p class="sp-note">Comparing <b>${h(reimport.name)}</b> with the model…</p><div class="sp-busy"><i></i></div></div>`;
   }
-  const {changed, detached} = reimportLines(reimport.report, names);
+  const {changed, detached} = reimportLines(reimport.report, names, features);
   const list = (items) => `<ul class="sp-lines">${items.map((t) => `<li>${h(t)}</li>`).join('')}</ul>`;
   return `<div class="sp-sec"><span class="label">What changed</span>
       ${changed.length ? list(changed) : '<p class="sp-note">Every face and edge is where it was.</p>'}</div>
@@ -209,6 +242,21 @@ export function signHtml(sign) {
       : `Seen from the tailstock. ${sign.source === 'job' ? 'Set for this job' : 'From the machine profile'}, not yet checked: jog A+ to confirm.`}</p></div>`;
 }
 
+// The axis a 4th-axis setup turns the part about by default: round stock's
+// own axis, else the server's candidate that reaches the most holes, then
+// the longest, as a bar is held.
+export function defaultBarAxis(candidates, stock) {
+  if (stock?.mode === 'cylinder' && stock.axis) return stock.axis;
+  if (!candidates?.length) return 'x';
+  return candidates.reduce((a, b) => (b.holesReached > a.holesReached || b.holesReached === a.holesReached && b.length > a.length + 1e-6 ? b : a)).axis;
+}
+
+// The model axis a line runs along, or null when it runs at an angle.
+export function lineAxis(direction) {
+  const k = [0, 1, 2].find((i) => Math.abs(direction?.[i] ?? 0) > 0.999);
+  return k == null ? null : 'xyz'[k];
+}
+
 // The 3-axis / 4th-axis switch and, on the A axis, where the axis and the
 // zero along it come from. Y0 and Z0 sit on the axis.
 function rotaryHtml(ctx) {
@@ -219,11 +267,17 @@ function rotaryHtml(ctx) {
   if (!on) return `<div class="sp-sec">${modes}</div>`;
   const picking = armed === 'a';
   const x0 = setup.origin?.x ?? 'min';
+  const along = rotary.axis?.source === 'set' && rotary.axis.face == null && rotary.axis.edge == null ? lineAxis(rotary.axis.direction) : null;
+  const bars = rotary.axis?.candidates ?? [];
+  const reach = (b) => b.holes ? `${b.holesReached} of ${b.holes} ${b.holes === 1 ? 'hole in reach' : 'holes in reach'}` : '';
+  const choices = bars.length ? `<div class="sp-bars" role="group" aria-label="Bar along">${bars.map((b) =>
+    `<button data-sp="abar" data-v="${b.axis}" aria-pressed="${along === b.axis}" title="A bar along the part's ${b.axis.toUpperCase()}, ${mm(b.length)} mm long${b.holes ? `; indexing about it: ${reach(b)}` : ''}">
+      <b>Part ${b.axis.toUpperCase()}</b><small>Ø${mm(Math.ceil(b.barDiameter * 10) / 10)} × ${mm(b.length)}</small>${b.holes ? `<small class="${b.holesReached < b.holes ? 'warn' : ''}">${reach(b)}</small>` : ''}</button>`).join('')}</div>` : '';
   return `<div class="sp-sec">${modes}</div>
-  <div class="sp-sec"><div class="sp-head"><span class="label">A axis</span>
-      <span class="sp-tools"><button class="btn quiet small" data-sp="areset">Reset</button></span></div>
+  <div class="sp-sec"><span class="label">A axis along</span>
+    ${choices}
     <div class="sp-axis"><span class="an a-a">A</span>
-      <button class="sp-src${picking ? ' on' : ''}" data-sp="arm" data-v="a" aria-pressed="${picking}">${h(picking ? 'Pick a round face or an edge…' : rotaryWords(rotary.axis))}</button>
+      <button class="sp-src${picking ? ' on' : ''}" data-sp="arm" data-v="a" aria-pressed="${picking}">${h(picking ? 'Pick a round face or an edge…' : along ? 'Or pick a round face or an edge' : rotaryWords(rotary.axis))}</button>
       <button class="ico${setup.rotaryReversed ? ' on' : ''}" data-sp="arev" title="Turn the part end for end" aria-label="Turn the part end for end" aria-pressed="${Boolean(setup.rotaryReversed)}">⇄</button></div>
     <p class="sp-hint">Y0 and Z0 sit on the A axis.</p></div>
   ${signHtml(rotary.sign)}
@@ -285,11 +339,14 @@ export function stockHtml(ctx) {
   } else {
     body += seg([['rel', 'Relative to the part'], ['fixed', 'Fixed size']], mode, 'smode', ' style="width:100%"');
     if (kind === 'round') {
-      body += `<div class="sp-row"><span class="sp-lab">Axis along</span>${seg(AX.map((a) => [a.toLowerCase(), a]), setupAxisOf(stock.axis ?? 'z', rot), 'raxis')}</div>`;
+      // On the 4th axis the bar runs along A; otherwise it lies along a setup axis.
+      body += ctx.rotary?.on ? ''
+        : `<div class="sp-row"><span class="sp-lab">Along setup</span>${seg(AX.map((a) => [a.toLowerCase(), a]), setupAxisOf(stock.axis ?? 'z', rot), 'raxis')}</div>`;
       if (mode === 'rel') body += `<div class="sp-row"><span class="sp-lab">Radial</span>${stepper('Radial', 'radial', stock.grow ?? 2, {min: 0})}</div>
         <div class="sp-row"><span class="sp-lab">Ends</span>${stepper('Ends', 'ends', stock.ends ?? 1, {min: 0})}</div>`;
       else body += `<div class="sp-row"><span class="sp-lab">Diameter</span>${stepper('Diameter', 'diameter', stock.diameter ?? 0, {step: 1, min: 1})}</div>
-        <div class="sp-row"><span class="sp-lab">Length</span>${stepper('Length', 'length', stock.height ?? 0, {step: 1, min: 1})}</div>`;
+        <div class="sp-row"><span class="sp-lab">Length</span>${stepper('Length', 'length', stock.height ?? 0, {step: 1, min: 1})}</div>
+        ${ctx.shortest != null && (stock.height ?? 0) < ctx.shortest - 1e-6 ? `<p class="sp-note warn">Too short to hold in the chuck: at least ${mm(Math.ceil(ctx.shortest))} mm.</p>` : ''}`;
     } else if (mode === 'fixed') {
       const size = toSetup(stock.size ?? setup.stockSize ?? [0, 0, 0], rot);
       body += ['Width X', 'Depth Y', 'Height Z'].map((label, i) =>
@@ -311,22 +368,25 @@ export function stockHtml(ctx) {
 // A turning setup's chuck, and the tailstock when there is one.
 export function chuckHtml(chuck) {
   const tail = Boolean(chuck?.tailstock);
-  const row = (label, key, value) => `<div class="sp-row"><span class="sp-lab">${label}</span>${stepper(label, `chuck.${key}`, value ?? 0, {step: key === 'grip' ? 1 : 5, min: 0})}</div>`;
+  const row = (label, key, value) => `<div class="sp-row"><span class="sp-lab">${label}</span>${stepper(label, `chuck.${key}`, value ?? 0, {step: key === 'grip' || key === 'stickOut' ? 1 : 5, min: 0})}</div>`;
   return `<div class="sp-sec">${seg([['tail', 'Chuck + tailstock'], ['chuck', 'Chuck only']], tail ? 'tail' : 'chuck', 'hold', ' style="width:100%"')}</div>
   <div class="sp-sec"><span class="label">Chuck</span>
-    ${row('Diameter', 'diameter', chuck?.diameter)}${row('Length', 'length', chuck?.length)}${row('Grip', 'grip', chuck?.grip)}</div>
+    ${row('Diameter', 'diameter', chuck?.diameter)}${row('Length', 'length', chuck?.length)}${row('Grip', 'grip', chuck?.grip)}
+    ${row('Stick-out', 'stickOut', chuck?.stickOut)}</div>
   ${tail ? `<div class="sp-sec"><span class="label">Tailstock</span>
     ${row('Diameter', 'tailstockDiameter', chuck?.tailstockDiameter)}${row('Length', 'tailstockLength', chuck?.tailstockLength)}</div>` : ''}`;
 }
 
 export function holdHtml(ctx) {
-  const {fixtureBody, fields, setup, rotary} = ctx;
+  const {fixtureBody, fields, setup, rotary, holdKinds = []} = ctx;
   if (rotary?.on) return chuckHtml(setup.chuck);
   if (fixtureBody != null) {
     return `<div class="sp-sec"><p class="sp-note">Body ${fixtureBody + 1} from the file holds the part.</p>
       <button class="btn" data-sp="unbody" data-v="fixture">Stop using the body</button></div>`;
   }
-  return fields;
+  // What holds the part, as buttons: the choices the manifest offers.
+  const kinds = holdKinds.length ? `<div class="sp-sec">${seg(holdKinds.map((c) => [c.value, c.label]), setup.workholding?.value ?? setup.fixture, 'hkind', ' style="width:100%"')}</div>` : '';
+  return `${kinds}${fields}`;
 }
 
 export function panelHtml(ctx) {

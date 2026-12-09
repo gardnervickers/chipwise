@@ -53,14 +53,13 @@ test('imported face wires can distinguish different rims meeting at a vertex', (
   assert.throws(() => rimAt(faceEdges,'face-1',faceEdges[2]), /branches/);
 });
 
-test('a feature-derived loop is editable and clearing the final loop is explicit', () => {
+test('a feature-derived loop is editable and removable', () => {
   const source = {features:['pocket-1']};
   const resolved = {chains:[{edges:['edge-0'],closed:true,reversed:false}]};
   const html = chainEditor(['closed'],[],source,null,resolved);
   assert.match(html,/Edge chains · 1 loop/);
   assert.match(html,/chain-edit/);
-  assert.doesNotMatch(html,/chain-remove/);
-  assert.match(html,/data-action="chain-clear"/);
+  assert.match(html,/data-action="chain-remove"/);
   const override = chainEditor(['closed'],[],{...source,...resolved},null,resolved);
   assert.match(override,/Use feature geometry/);
 });
@@ -97,10 +96,9 @@ test('stock side in setup XY changes with travel direction', async () => {
   assert.ok(labels(true).find(l => l.text === 'Stock side').at[1] < 0);
 });
 
-test('removing the last manual-only chain requires explicit automatic selection', () => {
+test('the last chain is removed on its own, leaving the other picks', () => {
   const html = chainEditor(['open'],[],{chains:[chainPath(edges,['edge-0'])]},null);
-  assert.doesNotMatch(html,/chain-remove/);
-  assert.match(html,/data-action="chain-clear"/);
+  assert.match(html,/data-action="chain-remove"/);
 });
 
 test('area loops have no direction while followed and open chains do', async () => {

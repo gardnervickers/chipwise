@@ -287,6 +287,21 @@ mod tests {
                 .iter()
                 .any(|item| item.min[2] == -6. && item.max[2] == -1.)
         );
+        // The fixture body holds it: no vise.
+        let setup = &planned.plan["setups"][0];
+        assert_eq!(
+            setup["workholding"],
+            json!({"value": "none", "source": "body"})
+        );
+        assert!(
+            setup["fixtures"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|item| item["kind"] != "vise"),
+            "{}",
+            setup["fixtures"]
+        );
         // The machined part is the plate alone: its bounds and its hole.
         let machined = apply(&part, &mut planned.job.clone()).unwrap().unwrap();
         assert_eq!(machined.bbox.min, [-20., -15., 0.]);

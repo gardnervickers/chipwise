@@ -265,7 +265,7 @@ const CUT_TRACK_CHORDS: usize = 4096;
 /// count as over it.
 const CUT_TRACK_SIDE_MM: f64 = 0.005;
 
-/// The straight cuts an operation has made so far, in order.
+/// The straight and circular cuts an operation has made so far, in order.
 ///
 /// A pose on one of them, or straight above it along the tool axis, is in
 /// space the tool has already been in, provided the tool gets no narrower
@@ -274,53 +274,95 @@ const CUT_TRACK_SIDE_MM: f64 = 0.005;
 /// stock is left there whatever a stock model from before the operation
 /// says, and however close the walls of the tool's own slot stand.
 #[derive(Default)]
-pub(super) struct CutTrack(Mutex<Vec<(u64, Point3, Point3, Unit3)>>);
+pub(super) struct CutTrack(Mutex<Vec<(u64, Curve3, Unit3)>>);
 
 impl CutTrack {
-    fn chords(&self) -> std::sync::MutexGuard<'_, Vec<(u64, Point3, Point3, Unit3)>> {
+    fn cuts(&self) -> std::sync::MutexGuard<'_, Vec<(u64, Curve3, Unit3)>> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Add a straight cut between two poses on one axis.
-    pub(super) fn record(&self, from: ToolPose, to: ToolPose) {
-        if from.axis != to.axis {
-            return;
+    /// Add a cut made at one tool axis: a line, or an arc in a plane square
+    /// to the axis. Other cuts are not kept.
+    pub(super) fn record(&self, curve: Curve3, axis: Unit3) {
+        match curve {
+            Curve3::Line { .. } => {}
+            Curve3::Arc { normal, .. } if normal.get().dot(axis.get()).abs() >= 1.0 - 1e-12 => {}
+            _ => return,
         }
-        let mut chords = self.chords();
-        let serial = chords.last().map_or(0, |last| last.0 + 1);
-        if chords.len() == 2 * CUT_TRACK_CHORDS {
-            chords.drain(..CUT_TRACK_CHORDS);
+        let mut cuts = self.cuts();
+        let serial = cuts.last().map_or(0, |last| last.0 + 1);
+        if cuts.len() == 2 * CUT_TRACK_CHORDS {
+            cuts.drain(..CUT_TRACK_CHORDS);
         }
-        chords.push((serial, from.tip, to.tip, from.axis));
+        cuts.push((serial, curve, axis));
     }
 
     /// A mark to [Self::rewind] to.
     pub(super) fn mark(&self) -> u64 {
-        self.chords().last().map_or(0, |last| last.0 + 1)
+        self.cuts().last().map_or(0, |last| last.0 + 1)
     }
 
     /// Forget the cuts recorded since a mark.
     pub(super) fn rewind(&self, mark: u64) {
-        self.chords().retain(|chord| chord.0 < mark);
+        self.cuts().retain(|cut| cut.0 < mark);
     }
 
     /// Whether a pose is on an earlier cut or straight above it.
     fn covers(&self, pose: ToolPose) -> bool {
         let axis = pose.axis.get();
-        self.chords().iter().rev().any(|&(_, from, to, along)| {
-            if along != pose.axis {
-                return false;
-            }
-            let chord = to - from;
-            let length_squared = chord.length_squared();
-            let s = if length_squared > 0.0 {
-                ((pose.tip - from).dot(chord) / length_squared).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let above = pose.tip - (from + chord * s);
+        // Whether the pose stands over a point of the cut.
+        let over = |point: Point3| {
+            let above = pose.tip - point;
             let height = above.dot(axis);
             height >= -CUT_TRACK_SIDE_MM && (above - axis * height).length() <= CUT_TRACK_SIDE_MM
+        };
+        self.cuts().iter().rev().any(|&(_, curve, along)| {
+            if along.get().dot(axis) < 1.0 - 1e-12 {
+                return false;
+            }
+            match curve {
+                Curve3::Line { from, to } => {
+                    let chord = to - from;
+                    let length_squared = chord.length_squared();
+                    let s = if length_squared > 0.0 {
+                        ((pose.tip - from).dot(chord) / length_squared).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    over(from + chord * s)
+                }
+                Curve3::Arc {
+                    from,
+                    to,
+                    center,
+                    normal,
+                } => {
+                    let normal = normal.get();
+                    let flat = |point: Point3| {
+                        let out = point - center;
+                        out - normal * out.dot(normal)
+                    };
+                    let (start, end, out) = (flat(from), flat(to), flat(pose.tip));
+                    let radius = start.length();
+                    if out.length() <= CUT_TRACK_SIDE_MM || radius <= CUT_TRACK_SIDE_MM {
+                        return false;
+                    }
+                    // The pose's direction from the centre lies within the
+                    // sweep from `start` round to `end` about the normal.
+                    let turn = |a: Vec3, b: Vec3| a.cross(b).dot(normal);
+                    let within = if from == to {
+                        true
+                    } else if turn(start, end) >= 0.0 && start.dot(end) > -radius * radius {
+                        turn(start, out) >= 0.0 && turn(out, end) >= 0.0
+                    } else {
+                        // A sweep of a half turn or more: outside the
+                        // short way back from `end` to `start`.
+                        !(turn(end, out) > 0.0 && turn(out, start) > 0.0)
+                    };
+                    within && over(center + out * (radius / out.length()))
+                }
+                Curve3::Helix { .. } => false,
+            }
         })
     }
 }

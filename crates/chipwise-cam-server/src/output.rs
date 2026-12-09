@@ -13,9 +13,18 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::presentation::{self, DiagnosticLabels};
 
+/// The posts to choose from, one per controller. A controller's post
+/// without TCP is left out: posting swaps it in by itself on a machine
+/// with one rotary and no TCP (`tcp::pivot_for`).
 pub fn posts() -> Value {
-    json!(tcp::registry()
+    let registry = tcp::registry();
+    let pivots: BTreeSet<&str> = registry
         .iter()
+        .filter_map(|post| post.without_tcp())
+        .collect();
+    json!(registry
+        .iter()
+        .filter(|post| !pivots.contains(post.id()))
         .map(|post| {
             let id = match post.id() {
                 "linuxcnc-tcp" => "linuxcnc",

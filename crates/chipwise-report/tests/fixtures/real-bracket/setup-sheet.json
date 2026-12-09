@@ -180,16 +180,6 @@
           "detail": ""
         },
         {
-          "label": "Clamps",
-          "value": "None",
-          "detail": ""
-        },
-        {
-          "label": "Keep-outs",
-          "value": "None",
-          "detail": ""
-        },
-        {
           "label": "Deepest cut",
           "value": "Z −29.7039 mm (op 5, drill)",
           "detail": ""

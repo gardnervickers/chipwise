@@ -137,13 +137,28 @@ pub(crate) fn mesh(
                 .collect::<Vec<_>>();
             let indices = part_indices(part)?;
             let mut face_ids = vec![None; indices.len() / 3];
+            // With more than one solid, which body each triangle belongs to,
+            // so a view can draw the stock or fixture body apart.
+            let bodies = chipwise_cam::bodies::bodies(part);
+            let body_of: std::collections::HashMap<usize, usize> = bodies
+                .iter()
+                .enumerate()
+                .flat_map(|(body, found)| found.faces.iter().map(move |face| (*face, body)))
+                .collect();
+            let mut body_ids = vec![None; indices.len() / 3];
             for (index, [start, count]) in face_triangles(part)?.into_iter().enumerate() {
-                let triangles = face_ids
-                    .get_mut(start..start + count)
-                    .ok_or("face range outside STEP mesh")?;
-                triangles.fill(Some(face_id(index)));
+                let range = start..start + count;
+                face_ids
+                    .get_mut(range.clone())
+                    .ok_or("face range outside STEP mesh")?
+                    .fill(Some(face_id(index)));
+                body_ids[range].fill(body_of.get(&index).copied());
             }
-            glb.triangles(&vertices, &indices, None, json!({"faceIds": face_ids}))?;
+            let mut extras = json!({"faceIds": face_ids});
+            if bodies.len() > 1 {
+                extras["bodyIds"] = json!(body_ids);
+            }
+            glb.triangles(&vertices, &indices, None, extras)?;
             for (index, polyline) in edge_polylines(part).enumerate() {
                 let vertices = polyline?
                     .into_iter()
@@ -158,6 +173,10 @@ pub(crate) fn mesh(
         }
         "fixtures" => {
             for fixture in values(&setup["fixtures"]) {
+                // A chuck's jaws are drawn with its cylinder.
+                if !fixture["partOf"].is_null() {
+                    continue;
+                }
                 let extras = json!({
                     "fixtureId": fixture["id"],
                     "name": fixture["label"],
@@ -517,6 +536,54 @@ mod tests {
     }
 
     #[test]
+    fn built_operations_carry_their_result_and_a_refusal_has_no_path() {
+        use chipwise_geom::{Curve3, Point3, Unit3};
+        use chipwise_toolpath::{Move, OpId, ToolId};
+
+        let path = Toolpath {
+            op: OpId("made".into()),
+            tool: ToolId("T1".into()),
+            spans: vec![Span::ConstantAxis {
+                axis: Unit3::Z,
+                moves: vec![Move {
+                    curve: Curve3::line(Point3::ZERO, Point3::X).unwrap(),
+                    kind: MoveKind::Cut,
+                    feed: Feed::PerMinute(100.0),
+                    tag: Default::default(),
+                }],
+            }],
+            tolerance: Default::default(),
+        };
+        let frame = Frame {
+            origin: [0.0; 3],
+            rows: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        };
+        let errors = json!({"errors":[{"text":"Holder hits stock"}]});
+        let refused = json!({"refused":true, "errors":[{"text":"No pass reaches material"}]});
+        let mut encoded = Vec::new();
+        write_built_toolpaths(
+            &mut encoded,
+            [
+                ("made", frame, Some(&path), &errors),
+                ("refused", frame, None, &refused),
+            ],
+        )
+        .unwrap();
+        let built: Value = serde_json::from_slice(&encoded).unwrap();
+        let [made, refused_op] = built["ops"].as_array().unwrap().as_slice() else {
+            panic!("{built}");
+        };
+        assert_eq!(made["id"], "made");
+        assert!(made["segments"].as_str().is_some_and(|s| !s.is_empty()));
+        assert_eq!(made["errors"], errors["errors"]);
+        assert!(made.get("refused").is_none());
+        assert_eq!(
+            *refused_op,
+            json!({"id":"refused", "refused":true, "errors":[{"text":"No pass reaches material"}]})
+        );
+    }
+
+    #[test]
     fn entries_links_and_retracts_display_as_leads_and_keep_their_move_type() {
         use chipwise_geom::{Point3, Unit3};
         use chipwise_toolpath::{Move, OpId, ToolId};
@@ -670,16 +737,37 @@ pub(crate) fn write_toolpaths(
 
 /// Toolpaths planned so far for a revision still being planned, each in its
 /// own setup's work frame, in the same shape as [write_toolpaths].
+/// Each made operation as a display operation with the fields of `result`
+/// added; a refused one is its id and `result` alone.
 pub(crate) fn write_built_toolpaths<'a>(
     mut writer: impl Write,
-    paths: impl IntoIterator<Item = (Frame, &'a Toolpath)>,
+    paths: impl IntoIterator<Item = (&'a str, Frame, Option<&'a Toolpath>, &'a Value)>,
 ) -> io::Result<()> {
     writer.write_all(br#"{"ops":["#)?;
-    for (k, (frame, path)) in paths.into_iter().enumerate() {
+    for (k, (op, frame, path, result)) in paths.into_iter().enumerate() {
         if k > 0 {
             writer.write_all(b",")?;
         }
-        write_display_operation(&mut writer, path, frame)?;
+        let mut fields = result.as_object().cloned().unwrap_or_default();
+        fields.insert("id".into(), op.into());
+        match path {
+            Some(path) => {
+                // The display operation is an object: its closing brace
+                // makes way for the result's fields.
+                let mut display = Vec::new();
+                write_display_operation(&mut display, path, frame)?;
+                display.pop();
+                writer.write_all(&display)?;
+                for (key, value) in fields.iter().filter(|(key, _)| *key != "id") {
+                    writer.write_all(b",")?;
+                    serde_json::to_writer(&mut writer, key)?;
+                    writer.write_all(b":")?;
+                    serde_json::to_writer(&mut writer, value)?;
+                }
+                writer.write_all(b"}")?;
+            }
+            None => serde_json::to_writer(&mut writer, &fields)?,
+        }
     }
     writer.write_all(b"]}")
 }

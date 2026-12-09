@@ -10,7 +10,7 @@ import { chainsFor, chainSources, hasChainSource, missingEdges } from '../contra
 import { kindChoice } from '../contracts/proposals.js';
 import { machineNeed } from './adder.js';
 import { depthLine } from './planes.js';
-import { changedFrom, firstOpen, groupSteps, nextNeeding, problemStep, remembered, stepLine } from './opsteps.js';
+import { changedFrom, groupSteps, nextNeeding, problemStep, stepLine } from './opsteps.js';
 
 // The field that picks the cutter, drawn with the job's tool list.
 const isTool = (f) => widgetOf(f) === 'tool';
@@ -31,6 +31,9 @@ export class Inspector {
       if (e.target.dataset.chainExtension) return this.onAction(this.target, 'chain-extension', {key:e.target.dataset.chainExtension,value:e.target.value});
       if (e.target.hasAttribute('data-chain-source') && e.target.value) return this.onAction(this.target, 'chain-link', {value:e.target.value});
       if (e.target.hasAttribute('data-chain-closure')) return this.onAction(this.target, 'chain-closure', {value:e.target.value});
+      if (e.target.hasAttribute('data-pick-type')) return this.onAction(this.target, 'pick-type', {value:e.target.value});
+      if (e.target.hasAttribute('data-same-plane')) return this.onAction(this.target, 'same-plane', {value:e.target.checked});
+      if (e.target.hasAttribute('data-same-start')) return this.onAction(this.target, 'same-start', {value:e.target.checked});
       if (e.target.dataset.part != null) return this.compound(e.target.closest('[data-compound]'));
       if (e.target.dataset.method != null && this.target?.type === 'toolpath') return this.onAction(this.target, 'change-kind', {kind:e.target.value});
       if (e.target.dataset.angle && this.target) return this.onAction(this.target, 'direction-angle', {axis:e.target.dataset.angle, value:e.target.value});
@@ -64,7 +67,7 @@ export class Inspector {
         return;
       }
       if (!b) return;
-      if (b.dataset.ostepToggle) this.toggleStep(b.dataset.ostepToggle, e.shiftKey);
+      if (b.dataset.ostepToggle) this.toggleStep(b.dataset.ostepToggle);
       else if (b.dataset.ostepNext) this.nextStep(b.dataset.ostepNext);
       else if (b.dataset.cmpOp) this.compound(b.closest('[data-compound]'), b.dataset.cmpOp);
       else if (b.dataset.reset) this.onEdit(this.targetOf(b.dataset.reset), this.fields.get(b.dataset.reset), {source:'calc'}, true);
@@ -97,32 +100,25 @@ export class Inspector {
     else this.showOp(this.ctx, this.target.op);
   }
 
-  // Which steps of the open toolpath are open. A newly opened toolpath opens
-  // its problem's step, else the step last used on its type, else the first;
-  // a problem that appears later opens its step too.
+  // Which tab of the open toolpath is open. Opening a toolpath always opens
+  // its first tab, the tool; a problem marks its tab but never moves you.
   stepState(op, groups, problem) {
     if (this.ostep?.op !== op.id) {
-      const first = firstOpen(groups, problem, remembered.get(op.kind));
+      const first = groups[0]?.step.id;
       this.ostep = {op:op.id, kind:op.kind, open:new Set(first ? [first] : []), problem, groups};
       return;
     }
-    if (problem && problem !== this.ostep.problem) this.ostep.open = new Set([problem]);
     this.ostep.problem = problem;
     this.ostep.groups = groups;
   }
 
   stepOpen(id) { return this.target?.type === 'toolpath' && Boolean(this.ostep?.open.has(id)); }
 
-  // Opening a step closes the one before it; shift keeps both open.
-  toggleStep(id, keep = false) {
+  // A tab click opens that tab; the open one stays open.
+  toggleStep(id) {
     if (!this.ostep || this.target?.type !== 'toolpath') return;
-    const open = this.ostep.open;
-    if (open.has(id)) open.delete(id);
-    else {
-      if (!keep) open.clear();
-      open.add(id);
-      remembered.set(this.ostep.kind, id);
-    }
+    if (this.ostep.open.has(id) && this.ostep.open.size === 1) return;
+    this.ostep.open = new Set([id]);
     this.restep();
   }
 
@@ -131,7 +127,6 @@ export class Inspector {
     const id = this.ostep?.groups?.[index]?.step.id;
     if (!id || this.target?.type !== 'toolpath') return false;
     this.ostep.open = new Set([id]);
-    remembered.set(this.ostep.kind, id);
     this.restep();
     return true;
   }
@@ -251,27 +246,34 @@ export class Inspector {
         return control.render(f, s, {...o, draft:d?.parts, error:d?.error, ctx:{bounds, live:ctx.live, liveSlot:ctx.liveSlot, readouts:op.readouts, kind}});
       };
     }
-    const fctx = {scope:op.id, manifest, widgets, context:{kind:op.kind}, valuePick:ctx.valuePick?.op === op.id ? ctx.valuePick.key : null};
+    const fctx = {scope:op.id, manifest, widgets, context:{kind:op.kind, openChain:chainsFor(op).some((c) => !c.closed)}, valuePick:ctx.valuePick?.op === op.id ? ctx.valuePick.key : null};
     let out = '';
+    // What went wrong sits under the settings, where it can grow without
+    // moving the tabs and fields under the cursor.
+    let status = '';
     const {available, why} = manifest.availability(op.kind);
-    if (!available) out += `<div class="sec"><p class="note warn">${h(kind?.name ?? op.kind)} can't be planned here: ${h(why)}</p></div>`;
-    if (op.enabled === false) out += `<div class="sec"><p class="note">This toolpath is switched off.</p></div>`;
+    if (!available) status += `<div class="sec"><p class="note warn">${h(kind?.name ?? op.kind)} can't be planned here: ${h(why)}</p></div>`;
+    if (op.enabled === false) status += `<div class="sec"><p class="note">This toolpath is switched off.</p></div>`;
+    // What stopped the feeds being worked out (a stickout the tool can't
+    // reach to, say) comes first: it is usually why the plan failed.
+    const calcNotes = op.enabled === false || op.status === 'generated' ? [] : op.calculationNotes ?? [];
+    if (calcNotes.length) status += `<div class="sec">${calcNotes.map((n) => `<p class="note warn">${h(n)}</p>`).join('')}</div>`;
     if (op.refusal && op.enabled !== false) {
       const r = op.refusal;
       // One plain line, where it happened on the part, and the planner's own
       // words only behind Details.
       const where = r.at?.xyz ? '<button class="btn" data-action="refusal-where">Show where</button>' : '';
-      const fixes = (r.actions ?? []).map((a, i) => a.patch ? `<button class="btn" data-action="patch" data-index="${i}">${h(a.label)}</button>` : '').join('');
-      out += `<div class="sec"><p class="note warn"><b>${h(r.title)}</b>${r.detail ? `<br>${h(r.detail)}` : ''}</p>
+      const fixes = (r.actions ?? []).map((a, i) => a.patch || a.setup ? `<button class="btn" data-action="patch" data-index="${i}">${h(a.label)}</button>` : '').join('');
+      status += `<div class="sec"><p class="note warn"><b>${h(r.title)}</b>${r.detail ? `<br>${h(r.detail)}` : ''}</p>
         ${where || fixes ? `<div class="acts">${where}${fixes}</div>` : ''}
         ${r.technical ? `<details data-id="refusal-details"><summary>Details</summary><p class="note">${h(r.technical)}</p></details>` : ''}</div>`;
     } else if (op.reason && op.enabled !== false && op.status !== 'generated') {
-      out += `<div class="sec"><p class="note warn">${h(op.reason)}</p></div>`;
+      status += `<div class="sec"><p class="note warn">${h(op.reason)}</p></div>`;
     }
     // Collisions on a path it still made: one line each, which puts the
     // playhead on that move and lights its mark.
     if (op.errors?.length && op.enabled !== false) {
-      out += `<div class="sec errs"><div class="stack">${op.errors.map((e, i) => `<button class="opt err" data-action="collision" data-index="${i}">
+      status += `<div class="sec errs"><div class="stack">${op.errors.map((e, i) => `<button class="opt err" data-action="collision" data-index="${i}">
         <span class="n">!</span><span><b>${h(e.text)}</b></span></button>`).join('')}</div></div>`;
     }
     // What it cuts is the live field: clicks on the part add to it or take
@@ -285,7 +287,9 @@ export class Inspector {
     const needs = !cuts && !chains.length && t && op.status !== 'generated' && (t.minCount > 0 || t.picksTargetFaces || Boolean(op.refusal) && pickable);
     const what = t?.faces?.length && !t?.featureKinds?.length ? 'faces' : t?.edges?.length && !t?.featureKinds?.length ? 'edges' : 'features';
     // Holes only: the other holes of the same size, or those at the same start height.
-    const grow = !ctx.live && ctx.grow?.length ? `<div class="acts">${ctx.grow.map((g, i) => `<button class="btn quiet" data-action="grow" data-index="${i}">${h(g.text)}</button>`).join('')}</div>` : '';
+    // Holes come with every hole of their size; this narrows that to one start height.
+    const holes = t?.featureKinds?.length && t.featureKinds.every((k) => manifest.feature(k).dimensions?.includes('{dia}'));
+    const grow = holes ? `<label class="check samestart"><input type="checkbox" data-same-start${ctx.sameStart ? ' checked' : ''}> Same start height only</label>` : '';
     // The pick lists: what it cuts, and where it stays off or inside. The
     // active one takes clicks on the part; a click on a list makes it active.
     const hasBoundary = fields.some((f) => widgetOf(f) === 'boundary' && f.editable) || Boolean(t?.chainKinds?.includes('closed'));
@@ -297,17 +301,30 @@ export class Inspector {
     // One list of what it cuts: picked features, loops and chains, and a
     // switch for what a click on the part takes next.
     const edgeIds = features?.length ? new Set(features.filter((f) => f.id?.startsWith('edge-')).map((f) => f.id)) : null;
-    const drafting = ctx.chainDraft && !ctx.chainDraft.paused ? ctx.chainDraft.mode : null;
+    const cutDraft = ctx.chainDraft?.into === 'stock' ? null : ctx.chainDraft;
+    const drafting = cutDraft && !cutDraft.paused ? cutDraft.mode : null;
+    // What a click on the part takes, named as Fusion names its selection types.
+    const closedOk = t?.chainKinds?.includes('closed');
+    const holeOnly = t?.featureKinds?.length && t.featureKinds.every((k) => manifest.feature(k).dimensions?.includes('{dia}'));
     const modes = [
-      ...(pickable ? [['feature', 'Feature', 'chain-cancel']] : []),
-      ...(t?.chainKinds?.includes('closed') ? [['loop', 'Loop', 'chain-start']] : []),
-      ...(t?.chainKinds?.length ? [['manual', 'Chain', 'chain-start']] : []),
+      ...(t?.featureKinds?.length ? [['pockets', holeOnly ? 'Holes' : 'Pockets']] : []),
+      ...(t?.faces?.length ? [['faces', 'Faces']] : []),
+      ...(closedOk ? [['loop', 'Chain · closed']] : []),
+      ...(t?.chainKinds?.includes('open') ? [['manual', 'Chain · open']] : []),
     ];
-    const pressed = (key) => key === (drafting ?? (ctx.live ? null : 'feature'));
-    const modeSwitch = modes.length > 1 ? `<div class="seg pickmode">${modes.map(([key, label, act]) =>
-      `<button type="button" data-action="${act}"${key === 'feature' ? '' : ` data-value="${key}"`} aria-pressed="${pressed(key)}">${label}</button>`).join('')}</div>` : '';
-    const chainRows = chainEditor(t?.chainKinds, t?.chainClosures, op.targets, ctx.chainDraft, op.resolvedTargets, t?.chainKinds?.length ? chainSources(job, op, t.chainKinds) : [], t?.chainExtensions, op.id, edgeIds, ctx.geo?.chainName, true);
-    let targets = `<div class="sec cuts pick${ctx.live || drafting ? '' : ' live'}${drafting ? ' drafting' : ''}" data-picklist=""><span class="label">Cut</span><div class="chips">${cuts || empty}</div>${grow}${chainRows}${modeSwitch}</div>`;
+    const current = drafting ?? ctx.pickType ?? modes[0]?.[0];
+    const modeSwitch = modes.length > 1 ? `<div class="picktype"><label>Select<select data-pick-type>${modes.map(([key, label]) =>
+      `<option value="${key}"${key === current ? ' selected' : ''}>${label}</option>`).join('')}</select></label>${current === 'pockets' && !holeOnly
+      ? `<label class="check"><input type="checkbox" data-same-plane${ctx.samePlane ? ' checked' : ''}> Same plane faces</label>` : ''}</div>` : '';
+    // Stock contours: loops that stand in for the stock outline, as Fusion's.
+    const stockChains = op.targets?.stockChains ?? [];
+    const stockLive = ctx.chainDraft?.into === 'stock' && !ctx.chainDraft.paused;
+    const stockBox = t?.chainClosures?.length ? `<div class="sec pick${stockLive ? ' live' : ''}" data-picklist="__stock"><span class="label">Stock contours</span><div class="chips">${stockChains.length
+      ? stockChains.map((c, i) => `<span class="chip"><button>${h(ctx.geo?.chainName?.(c) ?? `Loop · ${c.edges.length} edges`)}</button><button class="x" data-action="stock-remove" data-index="${i}" aria-label="Remove stock contour" title="Remove stock contour">×</button></span>`).join('')
+      : '<span class="empty">Setup stock</span>'}</div></div>` : '';
+    const chainRows = chainEditor(t?.chainKinds, t?.chainClosures, op.targets, cutDraft, op.resolvedTargets, t?.chainKinds?.length ? chainSources(job, op, t.chainKinds) : [], t?.chainExtensions, op.id, edgeIds, ctx.geo?.chainName, true);
+    // The box lit is the one clicks on the part go to; none is lit until clicked.
+    let targets = `<div class="sec cuts pick${ctx.cutLive || drafting ? ' live' : ''}${drafting ? ' drafting' : ''}" data-picklist=""><span class="label">Cut</span><div class="chips">${cuts || empty}</div>${grow}${chainRows}${modeSwitch}</div>${stockBox}`;
     for (const f of lists) {
       const control = compound[widgetOf(f)];
       const chips = control.chips(f, stateOf(op.params?.[f.key]), {editable:true, geo:ctx.geo});
@@ -349,14 +366,18 @@ export class Inspector {
       const lead = core.filter(isTool);
       if (lead.length) body += `<div class="sec"><div class="fields">${renderFields(lead, values, fctx)}</div>
         <div class="acts"><button class="btn quiet" data-action="shop-tool" title="Change its size, stickout and holder">Edit this tool in the Shop</button></div></div>`;
-      if (lead.length && tilts) body += directionRow(op, job.rotaryAxes, ctx.orientPick === op.id);
+      if (lead.length && tilts) body += directionRow(op, job.rotaryAxes, ctx.orientPick === op.id, ctx.axisAngles);
       const feeds = [...core, ...more].filter(inFeedTable);
-      if (feeds.length) body += `<div class="sec">${feedTable(feeds, values, {scope:op.id})}</div>`;
+      // The chip it actually cuts, after chip thinning: the feed per tooth it
+      // programs reads heavier than it is on a light radial pass.
+      const chip = op.readouts?.chipLoad;
+      const chipLine = Number.isFinite(chip) ? `<p class="ro chipline">Chip ${h(num(chip, 3))} ${h(op.readouts.chipLoadUnit ?? 'mm/tooth')}</p>` : '';
+      if (feeds.length) body += `<div class="sec">${feedTable(feeds, values, {scope:op.id})}${chipLine}</div>`;
       const rest = [...core.filter((f) => !lead.includes(f)), ...more].filter((f) => !feeds.includes(f));
       if (shownFields(rest, values, fctx).length) body += `<div class="sec"><div class="fields">${renderFields(rest, values, fctx)}</div></div>`;
       panel = `<section class="ostep open" data-ostep="${h(step.id)}"><div class="obody">${body}</div></section>`;
     });
-    out += `<nav class="otabs" role="tablist">${tabs}</nav>${panel}`;
+    out += `<nav class="otabs" role="tablist">${tabs}</nav>${panel}${status}`;
     // The cut as the machine will see it, and what the plan says about this
     // toolpath. How the feeds were worked out stays out of the pane.
     const readouts = cutData(op.readouts);
@@ -367,10 +388,12 @@ export class Inspector {
         ${readouts.map(([label, value]) => `<div class="kv"><span>${h(label)}</span><span class="num">${h(value)}</span></div>`).join('')}
         ${notes.map((n) => `<p class="note">${h(n)}</p>`).join('')}</div></details></div>`;
     }
-    out += `<div class="sec"><div class="acts">
+    // Switching off, duplicating and deleting sit behind one fold, away from
+    // the settings a click meant for them could land on.
+    out += `<div class="sec"><details class="opmore" data-id="opmore"><summary>Toolpath</summary><div class="acts">
       <button class="btn" data-action="toggle">${op.enabled === false ? 'Switch on' : 'Switch off'}</button>
       <button class="btn" data-action="duplicate">Duplicate</button>
-      <button class="btn danger" data-action="delete">Delete</button></div></div>`;
+      <button class="btn danger" data-action="delete">Delete</button></div></details></div>`;
     this.render(out);
     this.open();
     this.syncToolStep();
@@ -482,7 +505,7 @@ export function methodRow(manifest, job, current) {
 // Which way the tool points while this toolpath cuts: setup Z, along a face
 // or edge picked on the part (kept linked to it, and flippable), or typed
 // rotary angles. Under it, the rotary position the plan used.
-export function directionRow(op, rotaryAxes, picking) {
+export function directionRow(op, rotaryAxes, picking, picked = null) {
   const o = op.orientation;
   const mode = picking ? 'part' : !o ? 'setup' : o.kind === 'tool_axis' ? 'part' : 'angles';
   const seg = [['setup', 'Setup Z'], ['part', 'From part'], ['angles', 'Angles']].map(([value, label]) =>
@@ -492,14 +515,17 @@ export function directionRow(op, rotaryAxes, picking) {
   else if (mode === 'part') {
     const [what, id] = Object.entries(o.from ?? {})[0] ?? [];
     const label = what ? `${sentence(what)} ${id}` : `Along ${o.axis.map((v) => num(v, 3)).join(', ')}`;
-    detail = `<div class="chips"><span class="chip"><button tabindex="-1">${h(label)}</button><button class="x" data-action="direction-flip" aria-label="Flip" title="Flip">⇅</button></span></div>`;
+    // Pointing at the chip lights the face or edge it came from.
+    const source = what ? `${what}-${String(id).replace(/^\D+-/, '')}` : '';
+    detail = `<div class="chips"><span class="chip"${source ? ` data-ids="${h(source)}"` : ''}><button tabindex="-1"${source ? ` data-feature="${h(source)}"` : ''}>${h(label)}</button><button class="x" data-action="direction-flip" aria-label="Flip" title="Flip">⇅</button></span></div>`;
   } else if (mode === 'angles') {
     detail = `<div class="fields">${rotaryAxes.map((axis) => {
       const value = o[axis.toLowerCase()] ?? 0;
       return `<div class="fld"><label for="dir-${h(axis)}">${h(axis)}</label><div class="box unit"><input type="text" inputmode="decimal" id="dir-${h(axis)}" data-angle="${h(axis)}" value="${h(num(value, 3))}"><span class="u">°</span></div></div>`;
     }).join('')}</div>`;
   }
-  const index = op.readouts?.rotaryIndex;
+  // The angles it turns to: the plan's, else those the pick was checked at.
+  const index = op.readouts?.rotaryIndex ?? (picked && Object.keys(picked).length ? picked : null);
   const at = index ? Object.entries(index).map(([axis, v]) => `${axis} ${num(v, 1)}°`).join(' · ') : '';
   return `<div class="sec dir"><span class="label">Tool direction</span><div class="seg" role="group" aria-label="Tool direction">${seg}</div>${detail}${at ? `<p class="ro">${h(at)}</p>` : ''}</div>`;
 }
@@ -577,10 +603,9 @@ export function chainEditor(kinds, closures, targets, draft, resolvedTargets, so
     // A saved chain whose edges the model no longer has needs a repair.
     const lost = missingEdges(chain, known);
     const state = lost ? ' · <span class="warn">' + (lost === 1 ? '1 edge' : lost + ' edges') + ' no longer in the model</span>' : '';
-    // The chip shows the chain on the part; its × takes it away, and the
-    // last one away means automatic again.
+    // The chip shows the chain on the part; its × takes just that chain away.
     const label = describe(chain) + (chain.reversed && directed(chain) ? ' · reversed' : '');
-    const x = '<button class="x" data-action="chain-' + (saved.length > 1 ? 'remove' : 'clear') + '" ' + index + ' aria-label="Remove ' + h(label) + '" title="Remove ' + h(label) + '">×</button>';
+    const x = '<button class="x" data-action="chain-remove" ' + index + ' aria-label="Remove ' + h(label) + '" title="Remove ' + h(label) + '">×</button>';
     return '<div class="chain-saved' + (lost ? ' broken' : '') + '"><span class="chip"><button data-action="chain-show" ' + index + '>' + h(label) + '</button>' + x + '</span>' + state +
       '<div class="acts">' + action('edit', lost ? 'Re-pick' : 'Edit',index) + (directed(chain) && !lost ? action('reverse','Reverse',index) : '') + '</div></div>';
   });
@@ -595,8 +620,8 @@ export function chainEditor(kinds, closures, targets, draft, resolvedTargets, so
   if (!link && saved.length && hasChainSource(targets) && targets.chains?.length) rows.push(action('feature','Use feature geometry'));
   if (link || saved.length > 1) rows.push('<div class="acts">'+action('clear','Reset to automatic')+'</div>');
   if (saved.some(c => !c.closed) && closures?.length) {
-    const labels = {tangent:'Extend tangent', closest:'Closest stock edge', parallel:'Parallel extension', join:'Join the ends'};
-    rows.push('<label>Open chain closure <select data-chain-closure>' + closures.map(key =>
+    const labels = {tangent:'Tangent', closest:'Closest boundary', parallel:'Parallel', join:'Join the ends'};
+    rows.push('<label>Extension method <select data-chain-closure>' + closures.map(key =>
       '<option value="'+ h(key) +'"' + ((targets.openClosure ?? closures[0]) === key ? ' selected' : '') + '>' + h(labels[key] ?? key) + '</option>').join('')+'</select></label>');
   }
   if (inline && (!draft || draft.paused)) {
@@ -611,19 +636,20 @@ export function chainEditor(kinds, closures, targets, draft, resolvedTargets, so
     const path = draft.path;
     const valid = path && !draft.saving && !draft.invalid && kinds?.includes(path.closed ? 'closed' : 'open');
     if (!inline) rows.push('<div class="acts chain-modes">'+modesHtml+'</div>');
-    if (draft.message) rows.push('<p class="note'+(draft.invalid ? ' warn' : '')+'" role="status">'+h(draft.message)+'</p>');
+    if (draft.message && !inline) rows.push('<p class="note'+(draft.invalid ? ' warn' : '')+'" role="status">'+h(draft.message)+'</p>');
     else if (draft.mode === 'loop' && !path && !inline) rows.push('<p class="note" role="status">'+(draft.saving ? 'Saving loop…' : 'Click a floor or a rim edge.')+'</p>');
-    if (path) rows.push('<div class="chain-draft">'+h(draft.join && !path.closed ? 'Closed by a line · ' + count(path) : describe(path))+'</div>');
+    // Inline, the draft's state and actions live in the picking chip.
+    if (path && !inline) rows.push('<div class="chain-draft">'+h(draft.join && !path.closed ? 'Closed by a line · ' + count(path) : describe(path))+'</div>');
     // An open chain closes by a line between its ends, where the toolpath can take that.
-    if (path && !path.closed && closures?.includes('join')) rows.push('<div class="acts">'+action('join', draft.join ? 'Leave open' : 'Close', 'aria-pressed="'+Boolean(draft.join)+'"')+'</div>');
+    if (path && !path.closed && closures?.includes('join') && !inline) rows.push('<div class="acts">'+action('join', draft.join ? 'Leave open' : 'Close', 'aria-pressed="'+Boolean(draft.join)+'"')+'</div>');
     if (extensions && path && !path.closed) {
       rows.push('<div class="fields">' + [['startExtension','Start extension'],['endExtension','End extension']].map(([key,label]) =>
         '<label>'+label+' (mm)<input type="number" min="0" step="any" data-chain-extension="'+key+'" value="'+h(path[key] ?? 0)+'"></label>').join('')+'</div>');
     }
     if (draft.ranges?.length > 1) rows.push(action('arc','Use other arc'));
-    if (path && !draft.join && !kinds?.includes(path.closed ? 'closed' : 'open')) rows.push('<p class="note warn">'+h(path.closed ? 'Needs an open chain' : 'Needs a closed loop')+'</p>');
+    if (path && !inline && !draft.join && !kinds?.includes(path.closed ? 'closed' : 'open')) rows.push('<p class="note warn">'+h(path.closed ? 'Needs an open chain' : 'Needs a closed loop')+'</p>');
     const add = draft.mode === 'loop' && draft.index == null ? '' : action('apply', draft.index == null ? 'Add chain' : 'Save chain',valid ? '' : 'disabled');
-    if (add) rows.push('<div class="acts">'+add+action('cancel','Cancel')+'</div>');
+    if (add && !inline) rows.push('<div class="acts">'+add+action('cancel','Cancel')+'</div>');
   }
   const controls = '<fieldset class="chain-controls"'+(draft?.saving ? ' disabled' : '')+'>'+rows.join('')+'</fieldset>';
   const fromFeature = saved.length && !link && !targets?.chains?.length && !targets?.edges?.length && hasChainSource(targets);

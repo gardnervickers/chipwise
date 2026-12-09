@@ -47,8 +47,6 @@ HOLDING AND ORIGIN
   Touch off    X0 left face of stock, Y0 front face of stock, Z0 top of stock
   Stock        104 x 74 x 44 mm
   Vise         Jaws along X, 150 mm wide. Grip bottom 6.0 mm. Stock stands 38.0 mm proud.
-  Clamps       None
-  Keep-outs    None
   Deepest cut  Z -37.5 mm (op 9, contour)
 
 OPERATIONS  (F mm/min, ap/ae mm, Z = lowest point; * = override)
@@ -93,7 +91,6 @@ HOLDING AND ORIGIN
   Touch off    X0 left face (finished), Y0 front face (finished), Z0 top of remaining stock
   Size now     100 x 70 x 42 mm
   Vise         Soft jaws along X, 150 mm wide. Grip bottom 6.0 mm. Stock stands 36.0 mm proud.
-  Clamps       None
   Keep-outs    K1 datum pad X 0-20 Y 0-20 mm
   Deepest cut  Z -43.7 mm (op 5, drill) Keep parallels clear of X 60-75 mm for op 5.
 
