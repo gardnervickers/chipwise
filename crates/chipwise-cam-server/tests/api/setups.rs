@@ -312,7 +312,6 @@ async fn setup_settings_null_restores_the_fallback_and_rejects_bad_values() {
     let top_id = top["id"].as_str().unwrap();
     let prior = rev(&initial);
     for (setup, body) in [
-        (id, json!({"wcs": top["wcs"]})),
         (id, json!({"wcs":"G60"})),
         (id, json!({"origin":{"z":"middle"}})),
         (id, json!({"origin":{"ref":"table"}})),
@@ -323,17 +322,10 @@ async fn setup_settings_null_restores_the_fallback_and_rejects_bad_values() {
     ] {
         refused_setup_settings(&job, setup, body, prior).await;
     }
-    let duplicate = refused_setup_settings(&job, id, json!({"wcs": top["wcs"]}), prior).await;
-    assert!(
-        duplicate["error"]
-            .as_str()
-            .unwrap()
-            .contains("already used by setup"),
-        "{duplicate}"
-    );
     assert_eq!(rev(&job.plan(prior).await), prior);
 
-    // The first setup's settings are the job settings; null restores their defaults.
+    // The first setup's zero and offset are its own settings, as any
+    // setup's; null restores the planner's.
     let model = setup_settings(
         &job,
         top_id,
@@ -341,9 +333,18 @@ async fn setup_settings_null_restores_the_fallback_and_rejects_bad_values() {
         prior,
     )
     .await;
-    assert_eq!(model["settings"]["origin"]["ref"], "part");
-    assert_eq!(model["settings"]["wcs"], "G56");
+    assert_eq!(model["setups"][0]["setupSettings"]["origin"]["ref"], "part");
+    assert!(model["settings"]["origin"].is_null() && model["settings"]["wcs"].is_null());
     assert_eq!(model["setups"][0]["wcs"], "G56");
+    // Another setup cannot claim an offset a setup has taken.
+    let duplicate = refused_setup_settings(&job, id, json!({"wcs":"G56"}), rev(&model)).await;
+    assert!(
+        duplicate["error"]
+            .as_str()
+            .unwrap()
+            .contains("already used by setup"),
+        "{duplicate}"
+    );
     let [stock_origin, model_origin] = [top, &model["setups"][0]]
         .map(|setup| setup["frame"]["originModel"].as_array().unwrap().clone());
     // The default cube stock extends 2 mm past the model on each side.
@@ -356,7 +357,7 @@ async fn setup_settings_null_restores_the_fallback_and_rejects_bad_values() {
     }
     assert_eq!(model_origin[2], stock_origin[2]);
     let reset = setup_settings(&job, top_id, json!({"origin":null,"wcs":null}), rev(&model)).await;
-    assert_eq!(reset["settings"]["wcs"], "G54");
+    assert_eq!(reset["setups"][0]["wcs"], "G54");
     assert_eq!(reset["setups"][0]["frame"], top["frame"]);
     assert_eq!(reset["setups"][1]["frame"], bottom["frame"]);
 }

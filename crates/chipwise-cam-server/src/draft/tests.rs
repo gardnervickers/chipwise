@@ -83,10 +83,14 @@ fn stock_frame_keepout_stays_in_work_coordinates() {
     let part = example_part();
     let mut draft = Draft::new("bracket.step", &part.sha256);
     draft
+        .edit("settings", None, &json!({"stock":{"top":3.}}), None, &part)
+        .unwrap();
+    draft.add_setup("top", None).unwrap();
+    draft
         .edit(
-            "settings",
-            None,
-            &json!({"wcs":"G55","stock":{"top":3.}}),
+            "setupSettings",
+            Some("top"),
+            &json!({"wcs":"G55"}),
             None,
             &part,
         )
@@ -131,6 +135,7 @@ fn new_workbench_setup_uses_stock_and_preserves_distinct_saved_offsets() {
     );
 
     // Saved workbench files may have a duplicate offset and an explicit part datum.
+    draft.engine.setups[0].work_offset = "G54".into();
     draft.engine.setups[1].work_offset = "G54".into();
     draft.engine.setups[1].origin.reference = Reference::Part;
     let native = draft.prepare(&part).unwrap();
@@ -344,7 +349,6 @@ fn settings_patch_projects_e3_job_fields() {
             &json!({
                 "material":"acetal",
                 "machine":{"profileId":"generic-vmc-linuxcnc","powerKw":0.8,"rpmMin":6000.,"rpmMax":24000.,"maxFeed":1200.,"rigidTap":true},
-                "wcs":"G55","origin":{"x":"center","y":"max","z":"partTop"},
                 "stock":{"mode":"explicit","min":[-65.,-45.,-1.],"max":[65.,45.,28.]},
                 "tools":{"restrict":true,"allowed":["T1"],"shortestStickout":false}
             }),
@@ -359,15 +363,13 @@ fn settings_patch_projects_e3_job_fields() {
     assert_eq!(prepared.machine_overrides.rpm_max, Some(24000.));
     assert_eq!(prepared.machine_overrides.max_feed, Some(1200.));
     assert_eq!(prepared.machine_overrides.rigid_tap, Some(true));
-    assert_eq!(prepared.wcs, Some(WorkOffset::G55));
-    assert!(matches!(
-        prepared.setups[0].origin.x,
-        Some(chipwise_cam::OriginAxis::Center)
-    ));
-    assert!(matches!(
-        prepared.setups[0].origin.y,
-        Some(chipwise_cam::OriginAxis::Max)
-    ));
+    // A job has no zero or work offset of its own; its setups do.
+    assert_eq!(prepared.wcs, None);
+    assert!(
+        draft
+            .edit("settings", None, &json!({"wcs":"G55"}), None, &part)
+            .is_err()
+    );
     assert!(matches!(
         prepared.stock,
         Stock::Bounds {

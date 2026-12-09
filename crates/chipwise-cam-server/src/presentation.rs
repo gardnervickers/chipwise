@@ -574,16 +574,11 @@ pub(crate) fn snapshot(
             }
             // Every setup has a zero: the default (stock top, front left, its
             // work offset) until it is changed. `chosen` says it was changed:
-            // every workbench origin edit sends `ref`, which the defaults never
-            // carry; later setups keep theirs in setup settings.
-            let chosen = if job.setups.first().is_some_and(|first| first.id == setup.id) {
-                draft.settings["origin"].get("ref").is_some()
-            } else {
-                draft
-                    .setup_settings
-                    .get(&setup.id)
-                    .is_some_and(|values| !values["origin"].is_null())
-            };
+            // the setup's settings hold a zero.
+            let chosen = draft
+                .setup_settings
+                .get(&setup.id)
+                .is_some_and(|values| !values["origin"].is_null());
             // The suggestion is the zero the planner already uses, so the usual
             // answer is one click.
             let origin = &view["origin"];

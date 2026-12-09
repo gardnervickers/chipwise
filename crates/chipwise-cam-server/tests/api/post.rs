@@ -510,14 +510,17 @@ async fn a_cubes_setup_sheet_names_its_work_frame_and_planned_operations() {
     let job = Job::cube().await;
     let snapshot = job.plan(1).await;
     let snapshot = job
-        .settings(
-            json!({
-                "wcs":"G55", "origin":{"x":"min","y":"min","z":"stockTop"},
-                "coolant":"mist"
-            }),
+        .settings(json!({"coolant":"mist"}), rev(&snapshot))
+        .await;
+    let zeroed = job
+        .edit(
+            "PATCH",
+            "/setups/top",
+            json!({"wcs":"G55", "origin":{"x":"min","y":"min","z":"stockTop"}}),
             rev(&snapshot),
         )
         .await;
+    let snapshot = job.plan(rev(&zeroed)).await;
     let face = ops(&snapshot)
         .find(|operation| operation["kind"] == "facing")
         .expect("planned facing operation");

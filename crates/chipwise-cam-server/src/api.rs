@@ -445,11 +445,14 @@ async fn create(
                         let settings = &mut draft.settings;
                         settings["stock"] =
                             json!({"mode":"cylinder","axis":"x","diameter":diameter,"ends":ends});
-                        settings["origin"] = json!({"custom":[0.,0.,0.]});
                         settings["machine"]["profileId"] = json!("pm728vt");
                         // The bar is held in the rotary's chuck, not a vise.
-                        // The chuck is not modelled yet.
                         settings["workholding"] = json!("none");
+                        // One setup, its zero on the bar's axis.
+                        let top = draft.add_setup("top", None)?;
+                        draft
+                            .setup_settings
+                            .insert(top, json!({"origin":{"custom":[0., 0., 0.]}}));
                         Ok(())
                     })?
                 } else if TWO_SIDED_SAMPLES.contains(&sample.as_str()) {
