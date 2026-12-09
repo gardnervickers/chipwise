@@ -1403,6 +1403,25 @@ impl JobState {
         }
     }
 
+    /// The plan a geometry pick is checked against: the current one, or while
+    /// a later one is being made, the last one published, as long as no edit
+    /// since has changed anything but the toolpaths. Their setups, stock and
+    /// settings, and so the features a pick names, are still that plan's.
+    pub fn pick_plan(&self, part: &Part) -> Option<&Planned> {
+        if !self.working {
+            return self.current_plan();
+        }
+        let plan = self.plan.as_deref()?;
+        let published = self.input.as_ref()?;
+        let now = serde_json::to_value(self.editable_draft().prepare(part).ok()?).ok()?;
+        let without_operations = |job: &Value| {
+            let mut job = job.clone();
+            job.as_object_mut()?.remove("operations");
+            Some(job)
+        };
+        (without_operations(published)? == without_operations(&now)?).then_some(plan)
+    }
+
     pub fn current_plan(&self) -> Option<&Planned> {
         if self.working || self.error.is_some() {
             None
