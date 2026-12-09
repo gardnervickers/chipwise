@@ -2271,7 +2271,7 @@ fn plan_with_assemblies(
     notes.extend(operation_outcomes.iter().flat_map(|outcome| {
         outcome.fixture_leftovers().map(|fixture| {
             json!({
-                "kind":"left", "severity":"note",
+                "kind":"left", "severity":"warning",
                 "text":verification::fixture_leftover_message(fixture),
                 "target":{"op":outcome["id"], "setup":outcome["setup"], "fixture":fixture},
             })
@@ -2282,7 +2282,8 @@ fn plan_with_assemblies(
             })
         })).chain(outcome.wall_leftovers().map(|leftover| {
             json!({
-                "kind":"left", "severity":"note", "text":leftover["text"],
+                "kind":"left", "severity":leftover["severity"].as_str().unwrap_or("note"),
+                "text":leftover["text"], "radiusMm":leftover["radiusMm"],
                 "target":{"op":outcome["id"], "setup":outcome["setup"], "wallLeftover":leftover["name"]},
             })
         }))

@@ -417,6 +417,49 @@ fn a_cut_deeper_than_tolerance_is_a_gouge_with_its_depth_and_a_shallower_one_is_
     }
 }
 
+/// A move the sweep cannot certify within its budget is swept again in
+/// pieces of the same motion: a clear move is then certified clear, and a
+/// gouge is still found with its depth (ux40 r2 S8).
+#[test]
+fn an_uncertified_move_is_certified_in_pieces_and_a_gouge_still_found() {
+    let block = block();
+    let scene = part_scene(&block);
+    let ball = ball();
+    let pose = |x: f64, z: f64| ToolPose {
+        tip: Point3::new(x, 5.0, z),
+        axis: Unit3::Z,
+    };
+    // A sweep allowed too few evaluations for the whole 16 mm pass.
+    let options = SweepOptions {
+        tolerance: 0.05,
+        max_evaluations: 64,
+        ..SweepOptions::default()
+    };
+    for (depth, gouges) in [(0.0, false), (0.08, true)] {
+        let curve =
+            LinearMove::for_gouge(pose(-3.0, 5.0 - depth), pose(13.0, 5.0 - depth), &ball).unwrap();
+        let whole = swept_gouge_batch(&scene, &ball, &[curve], options)
+            .remove(0)
+            .unwrap();
+        if !gouges {
+            assert!(
+                matches!(whole.status, SweepStatus::Unknown { .. }),
+                "{:?}",
+                whole.status
+            );
+        }
+        let found = refine(&scene, &ball, &curve, options, REFINE_LEVELS).unwrap();
+        match found {
+            None => assert!(!gouges, "{depth}"),
+            Some((_, point, Some(found))) => {
+                assert!(gouges, "{depth}: {found} at {point:?}");
+                assert!((found - depth).abs() < 0.01, "{found} for {depth}");
+            }
+            Some(doubt) => panic!("{depth}: still uncertified {doubt:?}"),
+        }
+    }
+}
+
 /// A chord already answered is not swept again, and what the memo gives
 /// back is what the sweep gives. A different part, tool, tolerance or
 /// blend bound is a different question.

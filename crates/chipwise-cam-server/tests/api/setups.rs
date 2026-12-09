@@ -685,6 +685,43 @@ async fn centered_origin_keeps_the_second_side_and_names_an_overlapping_fixture(
     );
 }
 
+/// ux40 r2 S7: a clamp that keeps the tool off part of a toolpath's cut
+/// is one warning for that toolpath, naming the clamp as the job names it,
+/// not a note with its internal id.
+#[tokio::test]
+async fn a_clamp_that_trims_a_cut_is_a_warning_for_the_toolpath() {
+    let job = Job::cube().await;
+    let initial = job.plan(1).await;
+    let setup = initial["setups"][0]["id"].clone();
+    let stock = &initial["setups"][0]["stockBounds"];
+    let (x, y, top) = (
+        stock["max"][0].as_f64().unwrap(),
+        stock["max"][1].as_f64().unwrap(),
+        stock["max"][2].as_f64().unwrap(),
+    );
+    // Over the stock's back right corner, clear of its top.
+    let clamp = json!({"items":[{"id":"k1","name":"Toe clamp","kind":"box","center":[x, y],
+        "size":[12,12],"zMin":top + 0.5,"zMax":top + 15.,"appliesTo":"all","setup":setup}]});
+    let edit = job.edit("PUT", "/fixtures", clamp, rev(&initial)).await;
+    let planned = job.plan(rev(&edit)).await;
+    job.verify(rev(&planned)).await;
+    let issues = get(&job.path("/issues")).await;
+    let trims: Vec<_> = issues["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|issue| {
+            issue["kind"] == "left" && issue["text"].as_str().unwrap().contains("Toe clamp")
+        })
+        .collect();
+    assert!(!trims.is_empty(), "{issues}");
+    for trim in &trims {
+        assert_eq!(trim["severity"], "warn", "{trim}");
+        assert!(trim["op"]["id"].is_string(), "{trim}");
+    }
+    assert!(!issues.to_string().contains("'k1'"), "{issues}");
+}
+
 /// A work-frame box converted to model coordinates with the snapshot frame
 /// (model = Rᵀ·work + originModel) resolves back to the same work box, and
 /// stays fixed to the part when the setup origin moves: on the cube set up
@@ -1188,6 +1225,87 @@ async fn bodies_are_picked_as_stock_and_fixture() {
     assert!(twice.to_string().contains("not two of them"), "{twice}");
 }
 
+/// ux40 r2 S10: on the plate picked out of a STEP with its stock and
+/// fixture bodies, the 5 mm hole drilled to the fixture's limit takes a
+/// 0.5 mm chamfer on its rim. The chamfer was refused with every tool
+/// because its clearance surface held the stock body around the plate.
+#[tokio::test]
+async fn a_hole_on_a_body_picked_part_takes_its_chamfer() {
+    const BODIES: &[u8] = include_bytes!("../../../../cam/fixtures/coupons/bodies.step");
+    let job = Job::upload_step("bodies.step", BODIES).await;
+    let opened = job.plan(1).await;
+    let listed = get(&job.path("/bodies")).await;
+    let bodies = listed["bodies"].as_array().unwrap();
+    let find = |z_min: f64, x: f64| {
+        bodies
+            .iter()
+            .find(|body| {
+                let b = &body["bounds"];
+                (b["min"][2].as_f64().unwrap() - z_min).abs() < 1e-3
+                    && (b["max"][0].as_f64().unwrap() - b["min"][0].as_f64().unwrap() - x).abs()
+                        < 1e-3
+            })
+            .unwrap()["id"]
+            .clone()
+    };
+    let picked = job
+        .edit(
+            "PUT",
+            "/bodies",
+            json!({"stock":find(-1., 44.),"fixture":find(-6., 60.)}),
+            rev(&opened),
+        )
+        .await;
+    let planned = job.plan(rev(&picked)).await;
+    // The drill stops above the fixture, as the refusal's own fix offers.
+    let drill = planned["setups"][0]["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["refusal"]["code"] == "breakthrough_fixture")
+        .expect("drill held by the fixture body");
+    let limit = drill["refusal"]["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|action| action.get("patch"))
+        .unwrap()
+        .clone();
+    let id = drill["id"].as_str().unwrap();
+    let at = job
+        .edit("PATCH", &format!("/ops/{id}"), limit, rev(&planned))
+        .await;
+    let setup = planned["setups"][0]["id"].as_str().unwrap().to_owned();
+    let at = job
+        .edit(
+            "POST",
+            "/ops",
+            json!({"kind":"chamfer", "setup":setup}),
+            rev(&at),
+        )
+        .await;
+    let chamfer = at["op"]["id"].as_str().unwrap().to_owned();
+    let at = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{chamfer}"),
+            json!({"targets":{"features":["holes:6"]}, "toolId":"cm10"}),
+            rev(&at),
+        )
+        .await;
+    let planned = job.plan(rev(&at)).await;
+    let op = op_by_id(&planned, &chamfer);
+    assert_eq!(op["status"], "generated", "{op}");
+    let report = job.verify(rev(&planned)).await;
+    let found: Vec<_> = report["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|problem| problem["op"] == chamfer.as_str() && problem["kind"] != "left")
+        .collect();
+    assert_eq!(found, Vec::<&Value>::new(), "{report}");
+}
+
 /// A changed model is matched to the job before it is swapped in: the
 /// report says what moved, and the job opened on the new model keeps its
 /// zero on the moved hole.
@@ -1582,14 +1700,39 @@ async fn an_edge_chamfer_is_confirmed_clear_inside_its_removal() {
         )
         .await;
     let id = added["op"]["id"].as_str().unwrap().to_owned();
-    let planned = job.plan(rev(&added)).await;
-    assert_eq!(op_by_id(&planned, &id)["status"], "generated");
+    // ux40 r2 S8: the 0.5 mm chamfer on the 5 mm hole's rim, picked as the
+    // hole, with the 10 mm chamfer mill.
+    let hole = job
+        .edit(
+            "POST",
+            "/ops",
+            json!({"kind":"chamfer", "setup":setup}),
+            rev(&added),
+        )
+        .await;
+    let rim = hole["op"]["id"].as_str().unwrap().to_owned();
+    let hole = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{rim}"),
+            json!({"targets":{"features":["holes:6"]}, "toolId":"cm10"}),
+            rev(&hole),
+        )
+        .await;
+    let planned = job.plan(rev(&hole)).await;
+    for id in [&id, &rim] {
+        assert_eq!(op_by_id(&planned, id)["status"], "generated", "{id}");
+    }
     let report = job.verify(rev(&planned)).await;
+    // Neither is held, nor left in doubt: a correct chamfer gives no warning.
     let doubts: Vec<_> = report["problems"]
         .as_array()
         .unwrap()
         .iter()
-        .filter(|problem| problem["op"] == id.as_str() && problem["severity"] == "error")
+        .filter(|problem| {
+            (problem["op"] == id.as_str() || problem["op"] == rim.as_str())
+                && problem["kind"] != "left"
+        })
         .collect();
     assert_eq!(doubts, Vec::<&Value>::new(), "{report}");
     let job_now = get(&job.route).await;

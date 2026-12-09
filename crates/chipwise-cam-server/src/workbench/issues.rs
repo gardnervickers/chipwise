@@ -172,6 +172,7 @@ fn gather(snapshot: &Value, verification: Option<&Value>) -> Vec<Value> {
             "finding": problem["finding"],
             "causedByFinding": problem["causedByFinding"],
             "text": problem["text"],
+            "gap": problem["gapReason"],
             "target": {"problem": pid, "op": problem["op"], "setup": problem["setup"]},
             "at": at(problem),
             "accepted": problem["accepted"] == true,
