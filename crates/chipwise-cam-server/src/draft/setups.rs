@@ -240,7 +240,7 @@ impl Draft {
                 }
             }
         }
-        let report = reimport::report(old, &matches, detached);
+        let report = reimport::report(old, new, &matches, detached);
         (draft, json!(report))
     }
 

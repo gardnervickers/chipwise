@@ -1084,6 +1084,21 @@ async fn a_changed_model_keeps_the_zero_on_its_moved_hole() {
         checked["report"]["faces"]["moved"].as_u64().unwrap() >= 1,
         "{checked}"
     );
+    assert_eq!(
+        checked["report"]["size"]["before"],
+        json!([40.0, 30.0, 12.0])
+    );
+    assert_eq!(
+        checked["report"]["size"]["after"],
+        json!([40.0, 30.0, 12.0])
+    );
+    assert!(
+        checked["report"]["faces"]["movedIds"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(wall)),
+        "{checked}"
+    );
     assert_eq!(checked["report"]["detached"], json!([]));
     assert!(checked["jobId"].is_null());
     let applied = response_bytes(
