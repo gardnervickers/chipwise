@@ -461,3 +461,4 @@ details > summary:hover { color: var(--text); }
 .hrow > .fields { padding: 4px 8px 10px; }
 .stops summary { color: var(--amber-ink); }
 .ico.on, .ico[aria-pressed="true"] { color: var(--accent); background: var(--accent-bg); }
+.jobhead .jh:last-child:nth-child(odd) { grid-column: 1 / -1; }

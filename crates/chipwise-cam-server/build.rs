@@ -47,7 +47,7 @@ fn main() -> io::Result<()> {
 /// app.js and app.css under OUT_DIR, which the server embeds.
 fn bundle_workbench(root: &std::path::Path) -> io::Result<()> {
     let workbench = root.join("cam/workbench");
-    for input in ["src", "contracts", "view", "sim.js", "node_modules", "vendor/npm", "tsconfig.json"] {
+    for input in ["src", "contracts", "view", "sim.js", "node_modules", "npm", "tsconfig.json"] {
         println!("cargo:rerun-if-changed={}", workbench.join(input).display());
     }
     println!("cargo:rerun-if-env-changed=CHIPWISE_ESBUILD");

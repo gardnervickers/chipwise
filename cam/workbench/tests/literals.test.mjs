@@ -20,7 +20,7 @@ const modules = [];
 (function walk(dir) {
   for (const name of readdirSync(dir).sort()) {
     const path = join(dir, name);
-    if (['vendor', 'tests', 'node_modules'].includes(name)) continue;
+    if (['vendor', 'npm', 'tests', 'node_modules'].includes(name)) continue;
     if (statSync(path).isDirectory()) walk(path);
     else if (/\.(js|ts|tsx)$/.test(name)) modules.push(path);
   }
