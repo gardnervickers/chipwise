@@ -69,6 +69,7 @@ mod wrapped_trace;
 use spec::Chain;
 
 pub use adaptive_gap::{AdaptiveGap, AdaptiveGapReason};
+pub(crate) use adaptive_gap::stock_left_warning;
 
 use environment::{
     ProgramGeometry, assembly_for_machine, fixture_meshes, import_library, setup_mount,

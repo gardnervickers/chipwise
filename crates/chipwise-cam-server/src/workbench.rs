@@ -860,7 +860,9 @@ fn authored_commands() -> Value {
                     "label": method.label,
                     "kind": method.kind,
                     "search": method.search,
-                    "available": method.available(),
+                    // A withdrawn toolpath stays out of the picker.
+                    "available": method.available()
+                        && !method.kind.is_some_and(picker::withdrawn),
                     "cycles": method.cycles().iter().map(|choice| json!({
                         "value": choice.value,
                         "label": choice.label,

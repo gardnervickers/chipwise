@@ -1,5 +1,6 @@
 use chipwise_geom::{Aabb3, Point3};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 /// Why an adaptive level left its recorded stock region in place.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -68,4 +69,63 @@ impl AdaptiveGap {
         }
         note
     }
+}
+
+/// One plain line about the stock an adaptive leaves, with where, for the
+/// toolpath's row: the widest region it leaves, if any region is larger
+/// than the corners a round tool always leaves. `tool_diameter` names the
+/// tool the gaps are too narrow for.
+pub(crate) fn stock_left_warning(
+    gaps: &[AdaptiveGap],
+    tool_diameter: Option<f64>,
+) -> Option<Value> {
+    // A round tool leaves a crescent in every inside corner; those are not
+    // worth a line. A region the size of the tool's own footprint is.
+    let least = tool_diameter.map_or(10.0, |diameter| (0.25 * diameter * diameter).max(10.0));
+    let gap = gaps
+        .iter()
+        .filter(|gap| gap.area_mm2 >= least)
+        .max_by(|a, b| a.area_mm2.total_cmp(&b.area_mm2))?;
+    // A strip's width is close to twice its area over its outline length.
+    let perimeter: f64 = gap
+        .rings
+        .iter()
+        .map(|ring| {
+            ring.iter()
+                .zip(ring.iter().cycle().skip(1))
+                .map(|(a, b)| chipwise_trig::hypot(b[0] - a[0], b[1] - a[1]))
+                .sum::<f64>()
+        })
+        .sum();
+    let width = (perimeter > 0.0).then(|| 2.0 * gap.area_mm2 / perimeter);
+    let fit = matches!(
+        gap.reason,
+        AdaptiveGapReason::OutsideToolReach
+            | AdaptiveGapReason::NarrowerThanMinimumClearingWidth
+            | AdaptiveGapReason::CentreClearanceMargin
+            | AdaptiveGapReason::NoLegalHelix
+            | AdaptiveGapReason::EngagementLimitedSlot
+    );
+    let size = |mm: f64| {
+        if mm >= 1.0 {
+            format!("{mm:.0}")
+        } else {
+            format!("{mm:.1}")
+        }
+    };
+    let text = match (fit, width, tool_diameter) {
+        (true, Some(width), Some(diameter)) => format!(
+            "Stock left: {} mm gaps too narrow for the {} mm tool",
+            size(width),
+            size(diameter)
+        ),
+        (true, Some(width), None) => {
+            format!(
+                "Stock left: {} mm gaps too narrow for the tool",
+                size(width)
+            )
+        }
+        _ => format!("Stock left: {}", gap.reason.explanation()),
+    };
+    Some(json!({"text": text, "xyzPart": gap.location()}))
 }
