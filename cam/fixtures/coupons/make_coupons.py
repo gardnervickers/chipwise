@@ -21,6 +21,8 @@ underside-pocket.step - pocket.step upside down: a 40 x 30 x 10 plate with the
 slots.step      - 40 x 40 x 16 plate with two slots: one 12 mm wide and 11 mm deep,
                   open at one edge and ending square 28 mm in; one closed,
                   6 mm wide, 24 mm long and 4 mm deep with round ends.
+split-slot.step - 40 x 24 x 20 block split by a slot 10 wide and 12 deep along X,
+                  open at both ends, like bearing-block.step's.
 bodies.step     - three solids in one part: drilled-plate.step's plate, a
                   44 x 34 x 12 stock block around it (z -1..11) and a
                   60 x 20 x 5 fixture plate under it (z -6..-1).
@@ -162,6 +164,10 @@ def slots():
     return cut(part, obround)
 
 
+def split_slot():
+    return cut(box(0, 0, 0, 40, 24, 20), box(0, 0, 8, 42, 10, 13))
+
+
 def blind_hole_moved():
     return cut(box(0, 0, 0, 40, 30, 12), cylinder(6, 0, 4, 2.5, 9))
 
@@ -218,7 +224,7 @@ COUPONS = {"pocket": pocket, "holes": holes, "dome": dome, "flip": flip, "profil
            "slots": slots, "bodies": bodies, "blind-hole-moved": blind_hole_moved,
            "angled-hole": angled_hole, "tilted-plate": tilted_plate,
            "deep-pocket": deep_pocket, "boss-pocket": boss_pocket,
-           "deep-boss-pocket": deep_boss_pocket}
+           "deep-boss-pocket": deep_boss_pocket, "split-slot": split_slot}
 
 
 def write(shape, path, name):
