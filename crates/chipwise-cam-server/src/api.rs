@@ -42,7 +42,7 @@ mod auto_index;
 #[path = "next.rs"]
 mod next;
 #[path = "workbench.rs"]
-mod workbench;
+pub(crate) mod workbench;
 pub(crate) use workbench::{collect_issues, round_numbers};
 
 const MAX_JSON_BYTES: usize = 2 * 1024 * 1024;
@@ -959,6 +959,8 @@ async fn mutate(
         let rev = state.rev + 1;
         let before = state.snapshot(&id);
         let mut draft = state.editable_draft().clone();
+        // The shop as it is now, for a job limited to its tools.
+        draft.shop_tools = workbench::shop::tools(&app);
         let extra = match edit.action {
             "restore" => {
                 draft = crate::draft::read_draft(edit.body).map_err(ApiError::job_file)?;

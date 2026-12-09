@@ -28,8 +28,9 @@ use crate::{
 };
 
 use super::{
-    CollisionResponse, FixedAxisCurve, OpInput, PlanEnv, PlanError, PlanErrorKind, PlanOptions,
-    PlanStats, PlanTimings, PlanWork, PoseHit, Projection, SmoothingOptions, Stage,
+    CancellationToken, CollisionResponse, FixedAxisCurve, OpInput, PlanEnv, PlanError,
+    PlanErrorKind, PlanOptions, PlanStats, PlanTimings, PlanWork, PoseHit, Projection,
+    SmoothingOptions, Stage,
     avoidance::{Avoidance, AvoidanceAction, Blame, Ledger, Note},
     collision::{Previous, Recovery, collision, validate_responses},
     linker::KnownMotion,
@@ -1420,7 +1421,8 @@ impl PassResolver<'_, '_, '_> {
                     budget = ToleranceBudget::new(budget.total(), shares)
                         .map_err(|_| orientation_budget_error(job, first))?;
                 }
-                let path = sample_guide(locator, &guide, &options, &budget).map_err(error)?;
+                let path = sample_guide(locator, &guide, &options, &budget, &env.cancellation)
+                    .map_err(error)?;
                 if seeded.is_some() {
                     for sample in &path.samples {
                         if !valid_contact(job, env, locator, sample.axis, &sample.contact) {
@@ -2726,14 +2728,15 @@ impl PassResolver<'_, '_, '_> {
                 minimum_step: (contact * fraction).min(0.001),
                 ..AdaptiveOptions::default()
             };
-            let adapted = match sample_guide(locator, &guide_query, &options, &budget) {
-                Ok(path) => path,
-                Err(
-                    chipwise_contact::ContactError::Precision { .. }
-                    | chipwise_contact::ContactError::StartInCollision { .. },
-                ) => return Ok(None),
-                Err(error) => return Err(PlanError::contact(&job.op, stage, Some(a), error)),
-            };
+            let adapted =
+                match sample_guide(locator, &guide_query, &options, &budget, &env.cancellation) {
+                    Ok(path) => path,
+                    Err(
+                        chipwise_contact::ContactError::Precision { .. }
+                        | chipwise_contact::ContactError::StartInCollision { .. },
+                    ) => return Ok(None),
+                    Err(error) => return Err(PlanError::contact(&job.op, stage, Some(a), error)),
+                };
             if controls_contact
                 && adapted
                     .samples
@@ -3355,17 +3358,21 @@ fn record(
     })
 }
 
+/// Sample a guide, stopping soon after the plan is cancelled: one guide can
+/// refine for many seconds.
 fn sample_guide(
     locator: &Locator<'_>,
     guide: &Guide<'_>,
     options: &AdaptiveOptions,
     budget: &ToleranceBudget,
+    cancellation: &CancellationToken,
 ) -> Result<AdaptivePath, chipwise_contact::ContactError> {
+    let stop = cancellation.flag();
     if !stats::enabled() {
-        return locator.sample_guide(guide, options, budget);
+        return locator.sample_guide_until(guide, options, budget, stop, None);
     }
     let mut queries = 0;
-    let path = locator.sample_guide_with_query_count(guide, options, budget, &mut queries);
+    let path = locator.sample_guide_until(guide, options, budget, stop, Some(&mut queries));
     stats::record(|work| work.locate_calls += queries);
     path
 }

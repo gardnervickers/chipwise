@@ -63,13 +63,19 @@ const axesHtml = (kind) => {
   return modes.length ? `<span class="axes" title="${h(modes.map((m) => m.words).join(', '))}">${modes.map((m) => `<i>${m.tag}</i>`).join('')}</span>` : '';
 };
 
-// Features of the setup that no toolpath cuts yet, each with the kinds that
-// declare they cut it.
+// A toolpath cuts what it targets only while it is in the program: switched
+// on and made. One that failed or is switched off cuts nothing. One being
+// planned again keeps its place until it is decided, so a replan does not
+// reopen every feature.
+const inProgram = (op) => op.enabled !== false && (op.status === 'generated' || op.status === 'planning');
+
+// Features of the setup that no toolpath in the program cuts yet, each with
+// the kinds that declare they cut it.
 export function openWork(manifest, job, features, setupId) {
   const out = [];
   for (const feature of features ?? []) {
     if (manifest.feature(feature.kind).generic) continue;
-    if (machinedBy(job, feature).length) continue;
+    if (machinedBy(job, feature).some(({op}) => inProgram(op))) continue;
     const {suggested} = machineFeature(manifest, job, features, feature, setupId);
     if (suggested.length) out.push({feature, kinds:suggested.filter((o) => o.score >= 100).map((o) => o.kind)});
   }

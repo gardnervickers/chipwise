@@ -438,6 +438,8 @@ impl App {
     ) -> Result<Arc<Session>, ApiError> {
         let id = Uuid::new_v4().to_string();
         let sha = draft.engine.step.sha256.clone();
+        let mut draft = draft;
+        draft.shop_tools = crate::api::workbench::shop::tools(self);
         self.persist(&id, 1, &draft)?;
         let job = Arc::new(Session::new(id.clone(), 1, draft, self.event_log.clone()));
         self.jobs
@@ -510,10 +512,12 @@ impl App {
         }
         let sha = step.sha256.clone();
         let bytes = self.workspace_step(&step.filename, &sha)?;
+        let mut draft = persisted.draft;
+        draft.shop_tools = crate::api::workbench::shop::tools(self);
         let job = Arc::new(Session::new(
             id.into(),
             persisted.rev,
-            persisted.draft,
+            draft,
             self.event_log.clone(),
         ));
         jobs.insert(id.into(), job.clone());
@@ -1297,6 +1301,8 @@ pub(crate) struct JobState {
     /// Stops this revision's plan.
     cancellation: CancellationToken,
     pub error: Option<String>,
+    /// The operation being planned when the plan failed, if it had started one.
+    pub error_operation: Option<String>,
     pub verification: Option<Value>,
     pub verification_error: Option<String>,
     pub verification_pct: u8,
@@ -1442,6 +1448,21 @@ impl JobState {
         }
         snapshot["planRevision"] = json!(self.current_plan().and(self.plan_revision));
         snapshot["planning"] = json!(self.working);
+        // A plan that failed: its error, and the operation and setup it was
+        // planning, so the page says what went wrong where.
+        if let Some(message) = self.error.as_deref().filter(|_| !self.working) {
+            let operation = self.error_operation.as_deref();
+            let setup = operation.and_then(|op| {
+                snapshot["setups"].as_array()?.iter().find_map(|setup| {
+                    setup["ops"]
+                        .as_array()?
+                        .iter()
+                        .any(|row| row["id"] == op)
+                        .then(|| setup["id"].clone())
+                })
+            });
+            snapshot["planError"] = json!({"message":message, "op":operation, "setup":setup});
+        }
         snapshot["outline"] = json!(outline.is_some());
         snapshot["history"] = json!({
             "undo":self.undo.back().map(|(label, _)| label),
@@ -1695,6 +1716,7 @@ impl Session {
                 input: None,
                 plan_cache_keys: None,
                 error: None,
+                error_operation: None,
                 verification: None,
                 verification_error: None,
                 verification_pct: 0,
@@ -1865,6 +1887,7 @@ impl Session {
         state.working = true;
         state.verifying = false;
         state.error = None;
+        state.error_operation = None;
         state.verification_error = None;
         state.verification = None;
         state.verification_pct = 0;
@@ -1889,6 +1912,15 @@ impl Session {
                     .find_map(|event| event["phase"].as_str());
                 json!({"stage":phase, "reason":code})
             });
+            // The planner announces each operation as it starts it, so the
+            // last one announced is the one it failed on.
+            state.error_operation = state
+                .events
+                .iter()
+                .rev()
+                .find(|event| event["phase"] == "planning" && event["rev"] == rev)
+                .and_then(|event| event["op"].as_str())
+                .map(str::to_owned);
             state.error = Some(reason.clone());
             self.event(
                 &mut state,
@@ -2765,6 +2797,59 @@ mod tests {
         assert!(failed["planRevision"].is_null());
         assert!(failed["verification"]["error"].is_null());
         assert!(!app.start_verification(&job, 2));
+        // A failed plan says so, and names no operation it had not started.
+        assert_eq!(failed["planning"], false);
+        assert_eq!(failed["planError"]["message"], "Plan failed");
+        assert!(
+            failed["planError"]["op"].is_null(),
+            "{}",
+            failed["planError"]
+        );
+    }
+
+    /// A plan that fails while planning an operation names that operation
+    /// and its setup, so the page shows the error on its row.
+    #[tokio::test]
+    async fn a_failed_plan_names_the_operation_it_stopped_on() {
+        let app = App::open_with_registry(None, None).unwrap();
+        let job = Arc::new(Session::new(
+            "test".into(),
+            1,
+            Draft::new("cube.step", ""),
+            None,
+        ));
+        let bytes = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
+        app.analyze(&job, 1, "cube", bytes).unwrap();
+        app.plan(&job, 1, false).unwrap();
+        let (op, setup) = {
+            let snapshot = job.lock().unwrap().snapshot(&job.id);
+            let setup = &snapshot["setups"][0];
+            (
+                setup["ops"][0]["id"].as_str().unwrap().to_owned(),
+                setup["id"].clone(),
+            )
+        };
+        let mut state = job.lock().unwrap();
+        let draft = state.draft.clone();
+        job.begin_revision(&mut state, draft, 2);
+        drop(state);
+        job.plan_progress(
+            2,
+            PlanProgress {
+                operation: &op,
+                done: 0,
+                total: 1,
+                pass: 0,
+            },
+        );
+        let failed = job
+            .fail_plan(2, "The vise cannot grip this stock", "planner_error", true)
+            .unwrap();
+        assert_eq!(failed["planning"], false);
+        assert_eq!(
+            failed["planError"],
+            json!({"message":"The vise cannot grip this stock", "op":op, "setup":setup})
+        );
     }
 
     #[tokio::test]

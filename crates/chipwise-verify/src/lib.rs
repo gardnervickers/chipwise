@@ -10,6 +10,8 @@
 //!   unsupported blocks, motion the replay cannot bound.
 //! - [stock_findings] reports what the stock sweep found: rapids and
 //!   non-cutting contact with stock, and gouges into the part.
+//! - [axis_findings] reports cutting moves the program holds off their
+//!   planned tool axis.
 //! - [clearance] checks the same motion against the bodies the stock sweep
 //!   does not model: fixtures and the machine.
 //! - [mark_consequences] names what follows from a toolpath the replay had
@@ -31,7 +33,10 @@ use chipwise_sim::{
     verdict::{Region, RegionKind, Simulation},
 };
 
+mod axis;
 pub mod clearance;
+
+pub use axis::{PlannedAxis, axis_findings};
 
 pub use chipwise_finding as finding;
 

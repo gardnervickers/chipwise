@@ -30,7 +30,7 @@ pub(crate) use issues::{collect as collect_issues, round_numbers};
 #[path = "workbench/proposals.rs"]
 mod proposals;
 #[path = "workbench/shop.rs"]
-mod shop;
+pub(crate) mod shop;
 
 pub(super) fn router() -> Router<Arc<App>> {
     Router::new()
@@ -860,7 +860,9 @@ fn authored_commands() -> Value {
                     "label": method.label,
                     "kind": method.kind,
                     "search": method.search,
-                    "available": method.available(),
+                    // A withdrawn toolpath stays out of the picker.
+                    "available": method.available()
+                        && !method.kind.is_some_and(picker::withdrawn),
                     "cycles": method.cycles().iter().map(|choice| json!({
                         "value": choice.value,
                         "label": choice.label,
@@ -952,6 +954,28 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Rotary rough planned for minutes on the bearing block, so the picker
+    /// does not offer it until it plans in seconds; its kind still plans.
+    #[test]
+    fn the_picker_does_not_offer_rotary_rough() {
+        let manifest = manifest();
+        let rough = manifest["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|command| command["methods"].as_array().unwrap())
+            .find(|method| method["kind"] == chipwise_cam::spec::targets::ROTARY_ROUGH)
+            .unwrap();
+        assert_eq!(rough["available"], false, "{rough}");
+        assert!(
+            manifest["toolpathKinds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|kind| kind["id"] == rough["kind"])
+        );
     }
 
     /// Every listed kind names the command and method it carries out, and

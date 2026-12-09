@@ -207,10 +207,26 @@ fn retained_samples(sim: &SweptStock) -> [Vec<usize>; 3] {
             .map(|index| grid.coordinate(axis, index))
             .collect()
     });
-    let mut changes: [Vec<i64>; 3] = std::array::from_fn(|axis| vec![0; grid.dims[axis] + 1]);
-    for (axis, rays) in sim.rays.iter().enumerate() {
-        let (u, v) = axes(axis);
-        for (index, ray) in rays.iter().enumerate() {
+    // Counts add in any order, so the rays are scanned in parallel.
+    let none = || -> [Vec<i64>; 3] { std::array::from_fn(|axis| vec![0; grid.dims[axis] + 1]) };
+    let add = |mut sum: [Vec<i64>; 3], other: [Vec<i64>; 3]| {
+        for (sum, other) in sum.iter_mut().zip(other) {
+            for (sum, other) in sum.iter_mut().zip(other) {
+                *sum += other;
+            }
+        }
+        sum
+    };
+    let changes = (0..3)
+        .into_par_iter()
+        .flat_map(|axis| {
+            (0..sim.rays[axis].len())
+                .into_par_iter()
+                .map(move |index| (axis, index))
+        })
+        .fold(none, |mut changes, (axis, index)| {
+            let (u, v) = axes(axis);
+            let ray = &sim.rays[axis][index];
             let mut changed = false;
             for removed in ray.intervals.iter().filter(|run| run.source != UNCUT) {
                 let first = centres[axis].partition_point(|&p| p < removed.range.low);
@@ -227,8 +243,9 @@ fn retained_samples(sim: &SweptStock) -> [Vec<usize>; 3] {
                     changes[transverse][sample + 1] -= 1;
                 }
             }
-        }
-    }
+            changes
+        })
+        .reduce(none, add);
     std::array::from_fn(|axis| {
         let active: Vec<_> = (0..grid.dims[axis])
             .scan(0, |count, i| {
@@ -668,6 +685,67 @@ mod tests {
             assert_eq!(extent(&compact), extent(&full));
         }
         assert_eq!(compact.0.iter().map(|p| p[2]).fold(0.0, f32::max), 1.5);
+    }
+
+    /// The slices a single pass over the rays retains, for comparison.
+    fn retained_in_one_pass(sim: &SweptStock) -> [Vec<usize>; 3] {
+        let grid = sim.grid;
+        let centres: [Vec<_>; 3] = std::array::from_fn(|axis| {
+            (0..grid.dims[axis])
+                .map(|index| grid.coordinate(axis, index))
+                .collect()
+        });
+        let mut changes: [Vec<i64>; 3] = std::array::from_fn(|axis| vec![0; grid.dims[axis] + 1]);
+        for (axis, rays) in sim.rays.iter().enumerate() {
+            let (u, v) = axes(axis);
+            for (index, ray) in rays.iter().enumerate() {
+                let mut changed = false;
+                for removed in ray.intervals.iter().filter(|run| run.source != UNCUT) {
+                    let first = centres[axis].partition_point(|&p| p < removed.range.low);
+                    let end = centres[axis].partition_point(|&p| p <= removed.range.high);
+                    if first < end {
+                        changes[axis][first] += 1;
+                        changes[axis][end] -= 1;
+                        changed = true;
+                    }
+                }
+                if changed {
+                    for (transverse, sample) in
+                        [(u, index % grid.dims[u]), (v, index / grid.dims[u])]
+                    {
+                        changes[transverse][sample] += 1;
+                        changes[transverse][sample + 1] -= 1;
+                    }
+                }
+            }
+        }
+        std::array::from_fn(|axis| {
+            let active: Vec<_> = (0..grid.dims[axis])
+                .scan(0, |count, i| {
+                    *count += changes[axis][i];
+                    Some(*count > 0)
+                })
+                .collect();
+            (0..active.len())
+                .filter(|&i| {
+                    i == 0 || i + 1 == active.len() || active[i - 1] || active[i] || active[i + 1]
+                })
+                .collect()
+        })
+    }
+
+    #[test]
+    fn retained_slices_do_not_depend_on_the_order_rays_are_scanned() {
+        for size in [9.0, 16.0, 23.0] {
+            let sim = &sparse_box(size).stock;
+            let retained = retained_samples(sim);
+            assert_eq!(retained, retained_in_one_pass(sim));
+            assert!(
+                retained
+                    .iter()
+                    .any(|indices| indices.len() < sim.grid.dims[0])
+            );
+        }
     }
 
     #[test]

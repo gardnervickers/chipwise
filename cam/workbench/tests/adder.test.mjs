@@ -60,8 +60,14 @@ test('fit counts come from the features nothing cuts yet', () => {
   const {fits} = model();
   assert.equal(fitWords(manifest, fits.get('k1')), '2 pockets');
   assert.equal(fitWords(manifest, fits.get('k3')), '1 hole');
-  const cut = {setups:[{id:'s1', ops:[{id:'o', kind:'k1', targets:{features:['p1']}}]}]};
+  const cut = {setups:[{id:'s1', ops:[{id:'o', kind:'k1', status:'generated', targets:{features:['p1']}}]}]};
   assert.equal(fitWords(manifest, adderModel({manifest, job:cut, setup:cut.setups[0], features}).fits.get('k1')), '1 pocket');
+  // Only a toolpath in the program cuts what it targets: one that failed or
+  // is switched off leaves its features open.
+  for (const op of [{status:'refused'}, {status:'blocked'}, {status:'generated', enabled:false}]) {
+    const failed = {setups:[{id:'s1', ops:[{id:'o', kind:'k1', targets:{features:['p1']}, ...op}]}]};
+    assert.equal(fitWords(manifest, adderModel({manifest, job:failed, setup:failed.setups[0], features}).fits.get('k1')), '2 pockets', JSON.stringify(op));
+  }
 });
 
 test('a search names a command, or opens the methods it names under their command', () => {

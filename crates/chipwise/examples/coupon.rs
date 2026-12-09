@@ -47,7 +47,9 @@ pub fn run(step: &[u8], name: &str) -> Result<Run, chipwise::Error> {
     });
     let plan = engine.plan(&document, &PlanControl::default())?;
     let verification = engine.verify(&document, &plan, &SimControl::default())?;
-    let files = engine.post(&document, &plan, &verification, &PostRequest::default())?;
+    let files = engine
+        .post(&document, &plan, &verification, &PostRequest::default())?
+        .files;
     Ok(Run {
         verification,
         files,

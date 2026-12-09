@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { postMenu, postStatus } from '../ui/menus.js';
+import { postMenu, programNumberProblem, postStatus } from '../ui/menus.js';
 
 const job = (readiness, extra = {}) => ({rev:4, readiness, ...extra});
 
@@ -47,4 +47,29 @@ test('warnings never hold the post: it says how many it can post, or posted, pas
   const html = postMenu({manifest:{library:() => []}, job:{...ready, settings:{}, file:{name:'p.step'}}, result:posted});
   assert.match(html, /Posted with <button class="link" data-menu="to-issues">1 warning<\/button>\.<\/p>/);
   assert.equal(postStatus(job({state:'ready', warnings:0}), {rev:4, export:{eligible:true, warnings:[]}}).text, 'Posted.');
+});
+
+test('a clean setup is posted while another is held, and its held file goes to what holds it', () => {
+  const holder = {text:'Drill 2: A machine part would hit the vise', target:{op:'op-7'}, setup:{id:'s1', name:'Setup 1'}};
+  const posted = {rev:4, files:[{name:'p-setup2.ngc', url:'/posted/k/p-setup2.ngc', setup:'s2'}],
+    export:{eligible:true, heldBy:[holder], held:[{name:'p-setup1.ngc', setup:'s1', heldBy:holder}]}};
+  const status = postStatus(job({state:'blocked'}), posted);
+  assert.equal(status.text, 'Posted 1 of 2 setups. Held by Drill 2: A machine part would hit the vise');
+  assert.equal(status.held, holder);
+  const html = postMenu({manifest:{library:() => []}, job:{...job({state:'blocked'}), settings:{}, file:{name:'p.step'}}, result:posted});
+  assert.match(html, /<span>p-setup2\.ngc<\/span>\s*<span><a class="link" href="\/posted\/k\/p-setup2\.ngc" download="p-setup2\.ngc">Download<\/a><\/span>/);
+  assert.match(html, /<span>p-setup1\.ngc<\/span>\s*<button class="link" data-menu="held" data-held="0"[^>]*>held<\/button>/);
+  assert.doesNotMatch(html, /<span class="note">held<\/span>/);
+});
+
+test('the post takes a program number, O and up to five digits', () => {
+  assert.equal(programNumberProblem('O1002'), '');
+  assert.equal(programNumberProblem('2040'), '');
+  assert.match(programNumberProblem('O0'), /1 to 99999/);
+  assert.match(programNumberProblem('O123456'), /1 to 99999/);
+  assert.match(programNumberProblem('abc'), /1 to 99999/);
+  const html = postMenu({manifest:{library:() => []}, job:{...job({state:'ready'}), settings:{}, file:{name:'p.step'}}, program:'O2040'});
+  assert.match(html, /id="post-program"[\s\S]*value="O2040"/);
+  assert.match(postMenu({manifest:{library:() => []}, job:{...job({state:'ready'}), settings:{}, file:{name:'p.step'}}, comment:'Bracket rev B'}),
+    /id="post-comment"[^>]*value="Bracket rev B"/);
 });

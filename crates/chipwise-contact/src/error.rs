@@ -76,6 +76,19 @@ pub enum ContactError {
         /// Part-frame guide point.
         location: Point3,
     },
+    /// Refining one guide took more steps than any guide should. A surface
+    /// that needs more is refused rather than left to run without end.
+    WorkLimit {
+        /// Part-frame start of the guide.
+        location: Point3,
+        /// Refinement steps taken.
+        steps: usize,
+    },
+    /// The caller asked the refinement to stop.
+    Stopped {
+        /// Part-frame start of the guide.
+        location: Point3,
+    },
     /// Invalid clearance input or unrepresentable geometry (WP-12).
     Clearance {
         /// Part-frame location associated with the query.
@@ -141,6 +154,12 @@ impl fmt::Display for ContactError {
                     "Cannot resolve contact within the requested tolerance at {location}"
                 )
             }
+            Self::WorkLimit { location, steps } => write!(
+                f,
+                "Contact along one pass needed more than {steps} refinement steps from {location}. \
+                 Loosen the tolerance or limit the region"
+            ),
+            Self::Stopped { location } => write!(f, "Contact sampling stopped at {location}"),
             Self::Clearance { location, message } => write!(f, "{message} at {location} mm"),
         }
     }
