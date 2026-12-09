@@ -276,6 +276,36 @@ fn turning_line(
     })
 }
 
+/// The job's stock as it is planned: a grown bar measured round the part
+/// ([`crate::Stock::measured`]), and the end the first turning setup's
+/// chuck holds sticking out past the part by at least the chuck's grip and
+/// stick-out, so its jaws never close on the part.
+pub fn held_stock(job: &Job, part: &Part) -> Result<crate::Stock, String> {
+    let mut stock = job.stock.measured(part)?;
+    let crate::Stock::Round { axis, .. } = stock else {
+        return Ok(stock);
+    };
+    let measured = Job {
+        stock: stock.clone(),
+        ..Job::default()
+    };
+    for setup in &job.setups {
+        let Some(chuck) = &setup.chuck else {
+            continue;
+        };
+        let Some(line) = turning_line(&measured, part, setup)? else {
+            continue;
+        };
+        // The chuck holds the end the line starts from.
+        let end = usize::from(line.direction[axis.index()] < 0.);
+        if let crate::Stock::Round { stick_out, .. } = &mut stock {
+            stick_out[end] = stick_out[end].max(chuck.grip + chuck.stick_out);
+        }
+        break;
+    }
+    Ok(stock)
+}
+
 fn bar_line(job: &Job, part: &Part) -> Result<Option<crate::RotaryLine>, String> {
     Ok(match job.stock.bar(part.bbox)? {
         Some(bar) => Some(crate::RotaryLine::new(
@@ -1034,6 +1064,7 @@ mod three_axis_tests {
                 axis: BarAxis::X,
                 diameter: Size::Grow(1.),
                 length: Size::Grow(1.),
+                stick_out: [0.; 2],
             },
             setups: vec![Setup {
                 three_axis,
@@ -1054,9 +1085,9 @@ mod three_axis_tests {
         assert!(still.job.setups[0].origin.custom.is_none());
     }
 
-    /// A chuck and tailstock hold a setup turning on the rotary: they are
-    /// boxes round their cylinders, the chuck behind the stock's chuck end
-    /// and over its grip, the tailstock beyond the other end. A setup held
+    /// A chuck and tailstock hold a setup turning on the rotary: the chuck's
+    /// body behind the stock's chuck end, its jaws beside the bar over its
+    /// grip, the tailstock beyond the other end, none overlapping the stock. A setup held
     /// still has no rotary line for them (#205).
     #[test]
     fn a_chuck_and_tailstock_hold_a_turning_setup() {
@@ -1073,6 +1104,7 @@ mod three_axis_tests {
                 axis: BarAxis::X,
                 diameter: Size::Grow(1.),
                 length: Size::Grow(1.),
+                stick_out: [0.; 2],
             },
             setups: vec![Setup {
                 three_axis,
@@ -1091,12 +1123,36 @@ mod three_axis_tests {
                 item["max"][i].as_f64().unwrap() - item["min"][i].as_f64().unwrap()
             })
         };
-        // The bar runs along the setup's X: 60 behind the stock and 10 of grip.
+        // The bar runs along the setup's X: the body 60 behind the stock, and
+        // four jaws beside the bar over its 10 of grip; the drawn cylinder
+        // spans both.
         let chuck_size = size("chuck");
-        assert!((chuck_size[0] - 70.).abs() < 1e-9, "{chuck_size:?}");
+        assert!((chuck_size[0] - 60.).abs() < 1e-9, "{chuck_size:?}");
         assert!((chuck_size[1] - 125.).abs() < 1e-9 && (chuck_size[2] - 125.).abs() < 1e-9);
         let chuck_item = fixtures.iter().find(|item| item["id"] == "chuck").unwrap();
         assert_eq!(chuck_item["cylinder"]["radius"], 62.5);
+        let drawn = &chuck_item["cylinder"];
+        let span = (drawn["end"][0].as_f64().unwrap() - drawn["start"][0].as_f64().unwrap()).abs();
+        assert!((span - 70.).abs() < 1e-9, "{span}");
+        let jaws: Vec<_> = fixtures.iter().filter(|item| item["partOf"] == "chuck").collect();
+        assert_eq!(jaws.len(), 4);
+        // Workholding, not keep-outs that transfers rise over.
+        assert!(fixtures.iter().all(|item| !crate::engine::environment::is_keep_out(item, "op")));
+        // Nothing that holds the bar overlaps it (the plan rounds the stock
+        // to 0.1 µm).
+        let stock = &planned.plan["setups"][0]["stock"];
+        let at = |value: &serde_json::Value, i: usize| value[i].as_f64().unwrap();
+        for item in fixtures {
+            let id = &item["id"];
+            if *id != "tailstock" && *id != "chuck" {
+                assert!((size(id.as_str().unwrap())[0] - 10.).abs() < 1e-9, "{item}");
+            }
+            let overlaps = (0..3).all(|i| {
+                at(&item["min"], i) < at(&stock["max"], i) - 1e-3
+                    && at(&item["max"], i) > at(&stock["min"], i) + 1e-3
+            });
+            assert!(!overlaps, "{item} overlaps the stock {stock}");
+        }
         let tail = size("tailstock");
         assert!(
             (tail[0] - 80.).abs() < 1e-9 && (tail[1] - 40.).abs() < 1e-9,
@@ -1119,6 +1175,15 @@ mod three_axis_tests {
             )
         };
         assert_eq!(chuck_x(&planned), (true, false));
+        // The held end sticks out its grip and 10 mm more, so the jaws stop
+        // 10 mm short of the part; the bar's other end grows by 1.
+        let bounds = &planned.plan["setups"][0]["part_bounds"];
+        let reach = jaws
+            .iter()
+            .map(|jaw| at(&jaw["max"], 0))
+            .fold(f64::NEG_INFINITY, f64::max);
+        assert!((at(&bounds["min"], 0) - reach - 11.).abs() < 1e-3, "{reach} {bounds}");
+        assert!((at(&stock["max"], 0) - at(&bounds["max"], 0) - 1.).abs() < 1e-3);
         let mut reversed = job(false);
         reversed.setups[0].rotary_reversed = true;
         let planned = Planner::default()
@@ -1130,6 +1195,40 @@ mod three_axis_tests {
             .err()
             .unwrap();
         assert!(refused.contains("rotary axis"), "{refused}");
+    }
+
+    /// A grown bar is the circle round the part, not round its bounds: a
+    /// Ø24 round part in a bar grown by nothing is Ø24, where the circle
+    /// round its 24 mm square bounds would be Ø33.9.
+    #[test]
+    fn a_grown_bar_is_measured_round_the_part() {
+        let ring: Vec<f64> = (0..32)
+            .flat_map(|step| {
+                let (sin, cos) = chipwise_trig::sin_cos(f64::from(step) * std::f64::consts::TAU / 32.);
+                [0., 12. * cos, 12. * sin, 40., 12. * cos, 12. * sin]
+            })
+            .collect();
+        let part = crate::Part {
+            chamfer_surface: None,
+            sha256: String::new(),
+            bbox: crate::Bounds {
+                min: [0., -12., -12.],
+                max: [40., 12., 12.],
+            },
+            analysis: serde_json::json!({}),
+            mesh: serde_json::json!({ "positions": ring }),
+        };
+        let grown = |grow: f64| Stock::Round {
+            axis: BarAxis::X,
+            diameter: Size::Grow(grow),
+            length: Size::Grow(0.),
+            stick_out: [0.; 2],
+        };
+        let radius = |stock: Stock| stock.measured(&part).unwrap().bar(part.bbox).unwrap().unwrap().radius;
+        assert!((radius(grown(0.)) - 12.).abs() < 1e-9);
+        assert!((radius(grown(1.5)) - 13.5).abs() < 1e-9);
+        // Unmeasured, the bounds' circle stands.
+        assert!((grown(0.).bar(part.bbox).unwrap().unwrap().radius - 288f64.sqrt()).abs() < 1e-9);
     }
 
     /// The machine profile's rotary sign is reported unverified; a job that

@@ -1147,6 +1147,7 @@ fn cylinder_stock_is_a_diameter_or_a_radial_grow() {
             axis: chipwise_cam::BarAxis::X,
             diameter: chipwise_cam::Size::Grow(1.),
             length: chipwise_cam::Size::Grow(2.),
+            stick_out: [0.; 2],
         }
     );
     assert!((grown.bar(part).unwrap().unwrap().radius - 6.).abs() < 1e-12);

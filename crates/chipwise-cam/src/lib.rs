@@ -804,6 +804,7 @@ fn plan_with_assemblies(
     // The stock and fixture bodies become the job's; the rest is machined.
     let machined = bodies::apply(part, &mut job)?;
     let part = machined.as_ref().unwrap_or(part);
+    job.stock = rotary_plan::held_stock(&job, part)?;
     tool_axis::relink(part, &mut job);
     job.validate(&part.sha256)?;
     let implicit_primary = job.setups.is_empty();
