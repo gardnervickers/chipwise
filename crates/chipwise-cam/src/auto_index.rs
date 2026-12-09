@@ -32,7 +32,7 @@ fn job_scene(
         .flatten()
         .find(|setup| setup["id"] == setup_id)
         .ok_or_else(|| format!("Unknown setup {setup_id:?}"))?;
-    let machine = catalogs::rotary_machine_model(&job.machine)?;
+    let machine = catalogs::job_rotary_model(job)?;
     let mount = environment::setup_mount(setup)?;
     let library = environment::import_library(&catalogs::job_library(job)?)?;
     let tool = library
