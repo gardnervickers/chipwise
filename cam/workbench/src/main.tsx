@@ -3,7 +3,7 @@
 import { render } from 'preact';
 import { App } from './ui/App.tsx';
 import { Viewport } from '../view/viewport.js';
-import { S, setViewport } from './app/state.ts';
+import { S, redraw, setViewport } from './app/state.ts';
 import { boot } from './app/session.ts';
 import { onTick } from './app/plan.ts';
 import { click, grabAt, hover, onGrab, placeTags } from './app/picking.ts';
@@ -28,5 +28,5 @@ viewport.addEventListener('render', () => { if (S.planeTags?.length) placeTags()
 viewport.grab = grabAt;
 viewport.setHeat(stored('chipwise.workbench.heat') === '1');
 window.addEventListener('keydown', onKey);
-(window as any).__workbench = {S, viewport};
+(window as any).__workbench = {S, viewport, redraw};
 void boot();

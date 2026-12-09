@@ -3,6 +3,7 @@
 // chose reads "auto"; one you set carries ↺ to hand it back to the plan.
 import type { ComponentChildren, VNode } from 'preact';
 import { shownFields, stateOf, widgetOf } from '../../../ui/fields.js';
+import { compound } from '../../../ui/compound.js';
 import { num } from '../../lib/format.ts';
 import { Input, NumberBox, cx } from '../kit.tsx';
 
@@ -94,7 +95,7 @@ export function Field({field, state, ctx}: {field: any, state: any, ctx: FieldCt
   const reset = override && editable && <ResetButton field={field} state={state} unit={unit} onEdit={ctx.onEdit} />;
   if (widget && ctx.widgets?.[widget]) {
     // The heights read as their own rows under the tab of the same name.
-    return <div class={cls}>{widget !== 'heights' && label}<div class="ctl">{ctx.widgets[widget](field, state, {id, editable})}{reset}</div><Extras field={field} state={state} ctx={ctx} /></div>;
+    return <div class={cls}>{(compound as any)[widget] !== compound.heights && label}<div class="ctl">{ctx.widgets[widget](field, state, {id, editable})}{reset}</div><Extras field={field} state={state} ctx={ctx} /></div>;
   }
   if (field.type === 'bool') {
     return <div class={cx(cls, 'wide')}>

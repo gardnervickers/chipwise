@@ -209,14 +209,14 @@ function Heights({c}: {c: CompoundCtx}) {
   </div>;
 }
 
+// Each control by the logic object it draws, so no widget is named here.
+const DRAWN = new Map<any, (props: {c: CompoundCtx}) => any>([
+  [compound.boundary, Boundary], [compound.height, Height], [compound.containment, Containment], [compound.avoid, Avoid], [compound.heights, Heights],
+]);
+
 export function CompoundControl({c, widget}: {c: CompoundCtx, widget: string}) {
-  switch (widget) {
-    case 'boundary': return <Boundary c={c} />;
-    case 'height': return <Height c={c} />;
-    case 'containment': return <Containment c={c} />;
-    case 'avoid': return <Avoid c={c} />;
-    case 'heights': return <Heights c={c} />;
-  }
+  const Drawn = DRAWN.get((compound as any)[widget]);
+  if (Drawn) return <Drawn c={c} />;
   // A compound value with no control of its own reads as its JSON.
   const text = c.state.value == null ? '' : JSON.stringify(c.state.value);
   return <Input value={text} disabled={!c.editable} onCommit={(t) => {
@@ -229,7 +229,8 @@ export function CompoundControl({c, widget}: {c: CompoundCtx, widget: string}) {
 // its × when it can change.
 export function compoundChips(c: CompoundCtx, widget: string, geo: any): {label: string, op: string}[] {
   const v = c.state.value;
-  if (widget === 'boundary') {
+  const control = (compound as any)[widget];
+  if (control === compound.boundary) {
     const source = v?.source;
     if (!source) return [];
     const named = source.kind === 'edgeLoop' ? geo?.loopName(source.edges ?? []) : null;
@@ -237,8 +238,8 @@ export function compoundChips(c: CompoundCtx, widget: string, geo: any): {label:
       : source.kind === 'rectangle' ? `Box · ${num(source.maxX - source.minX, 1)} × ${num(source.maxY - source.minY, 1)} mm` : 'Silhouette of the part';
     return [{label, op:'clear'}];
   }
-  if (widget === 'containment') return v ? [{label:`Box · ${num(v.maxX - v.minX, 1)} × ${num(v.maxY - v.minY, 1)} mm`, op:'clear'}] : [];
-  if (widget === 'avoid') return (Array.isArray(v) ? v : []).map((z: any, i: number) => ({label:z.name || `Zone ${i + 1}`, op:`remove.${i}`}));
+  if (control === compound.containment) return v ? [{label:`Box · ${num(v.maxX - v.minX, 1)} × ${num(v.maxY - v.minY, 1)} mm`, op:'clear'}] : [];
+  if (control === compound.avoid) return (Array.isArray(v) ? v : []).map((z: any, i: number) => ({label:z.name || `Zone ${i + 1}`, op:`remove.${i}`}));
   return [];
 }
 
