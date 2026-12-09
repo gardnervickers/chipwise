@@ -398,16 +398,19 @@ impl LivePattern<'_> {
         // where this tool cannot go, is nothing left to rough, not a
         // planning failure. Stock in regions narrower than the planner's
         // minimum clearing width is not: the tool fits there, and the
-        // refusal reports it.
+        // refusal reports it. Nor is stock the tool cannot reach inside a
+        // picked area: that area is what the operation was asked to cut.
+        let picked = self.recipe.clearing_region().is_some();
         if pass_count == 0
             && (!removable
                 || prepared.gaps.iter().all(|gap| {
                     gap.area_mm2 < FRAGMENT_REMOVAL_MM2
-                        || matches!(
-                            gap.reason,
-                            AdaptiveGapReason::OutsideToolReach
-                                | AdaptiveGapReason::CentreClearanceMargin
-                        )
+                        || !picked
+                            && matches!(
+                                gap.reason,
+                                AdaptiveGapReason::OutsideToolReach
+                                    | AdaptiveGapReason::CentreClearanceMargin
+                            )
                 }))
         {
             return Err(NO_MATERIAL.into());

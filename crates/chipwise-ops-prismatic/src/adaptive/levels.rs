@@ -634,11 +634,21 @@ impl PlanarLevels<'_> {
             expand(&shadow, radius + params.radial_allowance + reserve)?,
             radius,
         )?;
+        // At the floor, a pick the tool cannot get into is refused. One the
+        // part fills at this depth holds nothing to reach: a boundary picked
+        // on a rim, whose own floor lies above the operation's, ends there.
         if let Some(extent) = picked_floor.or(ctx.region)
             && level.depth == params.floor + params.bottom_allowance
             && combine(extent, &cutter_keep_out, BooleanOp::Difference)?
                 .components()
                 .is_empty()
+            && !combine(
+                &combine(&stock, extent, BooleanOp::Intersection)?,
+                &part_reserved,
+                BooleanOp::Difference,
+            )?
+            .components()
+            .is_empty()
         {
             return Err(error(
                 ctx,

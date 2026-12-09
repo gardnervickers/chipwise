@@ -21,6 +21,7 @@ const BORES: &[u8] = include_bytes!("../../../cam/fixtures/coupons/bores.step");
 const DEEP_POCKET: &[u8] = include_bytes!("../../../cam/fixtures/coupons/deep-pocket.step");
 const DEEP_BOSS_POCKET: &[u8] =
     include_bytes!("../../../cam/fixtures/coupons/deep-boss-pocket.step");
+const SLOTS: &[u8] = include_bytes!("../../../cam/fixtures/coupons/slots.step");
 const UNDERSIDE: &[u8] = include_bytes!("../../../cam/fixtures/coupons/underside-pocket.step");
 
 const PICKED: &str = "3c1275d1-1008-407e-ba03-abb216640731";
@@ -877,4 +878,83 @@ fn rim_loop_alone_roughs_the_pocket_to_its_floor() {
         (deepest - DEEP_FLOOR - leave).abs() < 0.02,
         "deepest cut at Z{deepest}, floor allowance {leave}"
     );
+}
+
+/// The closed loops of an upward face of a coupon at `z`, in part Z.
+fn face_loops(coupon: &Coupon, z: f64) -> Vec<chipwise_cam::GeometryChain> {
+    let face = coupon.part.analysis["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|face| {
+            face["centroid"][2]
+                .as_f64()
+                .is_some_and(|c| (c - z).abs() < 1e-6)
+                && face["direction"][2].as_f64().is_some_and(|n| n > 0.99)
+        })
+        .unwrap_or_else(|| panic!("no upward face at Z{z}"))["id"]
+        .as_u64()
+        .unwrap() as usize;
+    coupon.part.face_chains(face).unwrap()
+}
+
+/// Roughing bounded by one loop, with a named tool.
+fn bounded(chain: &chipwise_cam::GeometryChain, tool: &str) -> Operation {
+    let mut op = picked("top", json!({}), Some(tool));
+    op.targets = Some(serde_json::from_value(json!({ "chains": [chain] })).unwrap());
+    op
+}
+
+// The slots coupon: a 12 mm slot open at X-20, floor at Z5, from X-21 to
+// X8 and Y-14 to Y-2, and a closed 6 x 24 mm obround 4 mm deep at Y10, in a
+// 40 x 40 x 16 plate.
+const OPEN_SLOT_FLOOR: f64 = 5.;
+
+/// A loop picked on the open slot's floor bounds roughing to the slot. The
+/// slot runs below the top of the vise jaws, but it lies inside the part's
+/// outline where the jaws cannot be, so the roughing goes to its floor.
+#[test]
+fn open_slot_loop_is_roughed_to_its_floor_below_the_vise_jaws() {
+    let coupon = Coupon::open(SLOTS);
+    let loops = face_loops(&coupon, OPEN_SLOT_FLOOR);
+    assert_eq!(loops.len(), 1, "the slot floor's outline");
+    let planned = coupon.plan(vec![bounded(&loops[0], "em8")]);
+    let result = outcome(&planned, PICKED);
+    assert_eq!(result["status"], "planned", "{result}");
+    let ends = cut_ends(&planned, PICKED);
+    let (deepest, _) = extent(&ends, |point| point.z);
+    let leave = allowance(&planned, PICKED, "bottom_allowance_mm");
+    assert!(
+        (deepest - OPEN_SLOT_FLOOR - leave).abs() < 0.02,
+        "deepest cut at Z{deepest}, floor allowance {leave}"
+    );
+    // The top of the jaws, Z6 here, is above the slot floor.
+    let jaws = planned.plan["setups"][0]["vise_lowest_side_z"]["value"]
+        .as_f64()
+        .unwrap()
+        + 17.;
+    assert!(jaws > OPEN_SLOT_FLOOR + 0.5, "jaws reach Z{jaws}");
+}
+
+/// A loop round the obround, whose floor lies above the operation's: the
+/// part fills the loop below it, which is not a floor the tool cannot
+/// reach. An 8 mm tool cannot enter the 6 mm obround at all, and says so
+/// with where, instead of calling it nothing left to rough.
+#[test]
+fn a_loop_the_tool_cannot_enter_is_reported_where_it_is() {
+    let coupon = Coupon::open(SLOTS);
+    let loops = face_loops(&coupon, 16.);
+    let obround = loops
+        .iter()
+        .find(|chain| chain.edges.len() == 4)
+        .expect("the obround's rim");
+    let planned = coupon.plan(vec![bounded(obround, "em8")]);
+    let result = outcome(&planned, PICKED);
+    assert_eq!(result["status"], "refused", "{result}");
+    let reason = result["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("outside tool reach") && reason.contains("Y 10.00"),
+        "{reason}"
+    );
+    assert!(!reason.contains("picked roughing floor"), "{reason}");
 }
