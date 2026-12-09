@@ -62,6 +62,9 @@ function prepareTimeline(manifest) {
     splineSteps[index] = clamp(Math.ceil(Math.sqrt(.75*Math.max(first,last)/.05)),1,4096);
   }
   return {
+    // A simulation plays before its plan is checked; `problems` are the
+    // check's, and are empty until then.
+    verified:manifest.verified !== false,
     joints, jointIndex, kinematics, ops, tools, problems, count, total,
     t0:Float64Array.from(segments.t0),
     t1:Float64Array.from(segments.t1),

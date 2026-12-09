@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { firstChanged, pathPrint, planningIsNews, unchangedPrefix } from '../contracts/replan.js';
+import { awaitingChecks, firstChanged, pathPrint, planningIsNews, unchangedPrefix } from '../contracts/replan.js';
 
 const path = (...points) => ({positions:new Float32Array(points)});
 
@@ -60,4 +60,20 @@ test('progress for a plan already loaded is old news', () => {
   assert.equal(planningIsNews(4, 5), false);
   // The next edit is news again.
   assert.equal(planningIsNews(6, 5), true);
+});
+
+test('what the check found is fetched once for each simulation playing without it', () => {
+  const sims = new Map([
+    ['top', {rev:4, timeline:{verified:false}}],
+    // Already has the check's findings.
+    ['side', {rev:4, timeline:{verified:true}}],
+    // Of an earlier plan, kept playing: its check is not this plan's.
+    ['back', {rev:3, timeline:{verified:false}}],
+    // Toolpaths made so far, while the plan is still being made.
+    ['left', {rev:4, timeline:{verified:false}, partial:true}],
+    // Asked already; a check that failed has nothing to add.
+    ['right', {rev:4, timeline:{verified:false}, asked:true}],
+  ]);
+  assert.deepEqual(awaitingChecks(sims, 4), ['top']);
+  assert.deepEqual(awaitingChecks(new Map(), 4), []);
 });

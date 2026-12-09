@@ -64,6 +64,9 @@ pub(crate) struct App {
     analyzers: Arc<Semaphore>,
     planners: Arc<PlanQueue>,
     verifiers: Arc<Semaphore>,
+    /// Playback work has its own lane, so the view never queues behind a
+    /// verification that holds the verifier.
+    players: Arc<Semaphore>,
     simulations: Mutex<SimulationCache>,
     pub(crate) event_log: Option<Arc<EventLog>>,
 }
@@ -118,6 +121,7 @@ impl VerificationRun {
             .await;
     }
 
+    #[cfg(test)]
     pub(crate) async fn wait_for_report(&self) {
         let mut status = self.status.subscribe();
         let _ = status
@@ -138,22 +142,45 @@ impl App {
             None => application_registry(),
         }
     }
-    async fn simulation_permit(&self, run: &VerificationRun) -> Option<OwnedSemaphorePermit> {
+    async fn simulation_permit(
+        &self,
+        lane: &Arc<Semaphore>,
+        run: &VerificationRun,
+    ) -> Option<OwnedSemaphorePermit> {
         tokio::select! {
             biased;
             _ = run.superseded() => None,
-            permit = self.verifiers.clone().acquire_owned() => Some(permit.expect("verifier open")),
+            permit = lane.clone().acquire_owned() => Some(permit.expect("lane open")),
         }
     }
 
-    /// Keep the permit through an HTTP disconnect and release it immediately
-    /// when a newer revision supersedes the blocking work.
+    /// Run verification work: one at a time for the whole process.
     pub(crate) async fn run_simulation_work<T: Send + 'static>(
         &self,
         run: &VerificationRun,
         work: impl FnOnce() -> T + Send + 'static,
     ) -> Result<Option<T>, JoinError> {
-        let Some(permit) = self.simulation_permit(run).await else {
+        self.run_lane_work(&self.verifiers, run, work).await
+    }
+
+    /// Run playback work, beside any verification rather than after it.
+    pub(crate) async fn run_playback_work<T: Send + 'static>(
+        &self,
+        run: &VerificationRun,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<Option<T>, JoinError> {
+        self.run_lane_work(&self.players, run, work).await
+    }
+
+    /// Keep the permit through an HTTP disconnect and release it immediately
+    /// when a newer revision supersedes the blocking work.
+    async fn run_lane_work<T: Send + 'static>(
+        &self,
+        lane: &Arc<Semaphore>,
+        run: &VerificationRun,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<Option<T>, JoinError> {
+        let Some(permit) = self.simulation_permit(lane, run).await else {
             return Ok(None);
         };
         let run = run.clone();
@@ -260,6 +287,7 @@ impl App {
             analyzers: Arc::new(Semaphore::new(1)),
             planners: Arc::default(),
             verifiers: Arc::new(Semaphore::new(1)),
+            players: Arc::new(Semaphore::new(1)),
             simulations: Mutex::default(),
             event_log,
         }))
@@ -2264,14 +2292,14 @@ mod tests {
             .clone();
         let simulation = tokio::task::spawn_blocking(move || {
             simulations
-                .get(rev, &setup, &part, &planned)
+                .playback(rev, &setup, &part, &planned)
                 .map_err(|e| e.to_string())
         })
         .await
         .unwrap()
         .unwrap();
         let labels = presentation::DiagnosticLabels::new(None, None);
-        let manifest = simulation.manifest(rev, "s", String::new(), 64, &[], &labels);
+        let manifest = simulation.manifest(rev, "s", String::new(), 64, None, &labels);
         let simulated: Vec<_> = manifest["ops"]
             .as_array()
             .unwrap()
@@ -2286,6 +2314,108 @@ mod tests {
         assert!(manifest["total"].as_f64().unwrap() > 0.);
         job.lock().unwrap().cancellation.cancel();
         finish.send(()).unwrap();
+    }
+
+    /// From #209: the simulation plays as soon as the toolpaths are made. It
+    /// does not wait for the plan to be verified, and what verification
+    /// finds is added to the same playback afterwards.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_simulation_plays_before_the_plan_is_verified() {
+        use axum::{
+            body::{Body, to_bytes},
+            http::Request,
+        };
+        use tower::ServiceExt;
+
+        let app = App::open(None, None, None).unwrap();
+        // Nothing is verified while this is held.
+        let verifier = app.verifiers.clone().acquire_owned().await.unwrap();
+        let cube = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
+        let job = app.create("cube.step", cube.to_vec()).unwrap();
+        let (past, mut live) = job.subscribe().unwrap();
+        let mut ready = past
+            .iter()
+            .any(|event| event["type"] == "rev" && event["state"] == "ready");
+        while !ready {
+            let event = live.recv().await.unwrap();
+            ready = event["type"] == "rev" && event["state"] == "ready";
+        }
+        let router = crate::api::router_for(app.clone());
+        let get = |uri: String| {
+            let router = router.clone();
+            async move {
+                let request = Request::builder()
+                    .uri(uri)
+                    .header("host", "127.0.0.1:8737")
+                    .body(Body::empty())
+                    .unwrap();
+                let response = router.oneshot(request).await.unwrap();
+                let status = response.status();
+                let bytes = to_bytes(response.into_body(), 64 * 1024 * 1024)
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    status,
+                    StatusCode::OK,
+                    "{}",
+                    String::from_utf8_lossy(&bytes)
+                );
+                bytes
+            }
+        };
+        let manifest = || async {
+            let uri = format!("/api/jobs/{}/sim?resolution=32", job.id);
+            serde_json::from_slice::<Value>(&get(uri).await).unwrap()
+        };
+
+        let playing = manifest().await;
+        {
+            let state = job.lock().unwrap();
+            assert!(state.verifying, "the check waits its turn");
+            assert!(state.verification.is_none());
+        }
+        assert_eq!(playing["verified"], false);
+        assert_eq!(playing["source"], "planned");
+        assert!(playing["total"].as_f64().unwrap() > 0.);
+        assert!(playing["segments"]["count"].as_u64().unwrap() > 0);
+        assert!(playing["ops"].as_array().unwrap().len() > 1);
+        assert!(playing["summary"]["remainingMm3"].as_f64().unwrap() > 0.);
+        // What went wrong is the check's to say, and it has not said yet.
+        assert_eq!(playing["problems"], json!([]));
+        assert!(playing["summary"]["collisions"].is_null());
+        assert!(playing["summary"]["gougeMaxMm"].is_null());
+        assert!(playing["machineTotal"].is_null());
+        let volume = get(playing["volume"]["url"].as_str().unwrap().to_owned()).await;
+        assert!(!volume.is_empty(), "the stock plays too");
+
+        drop(verifier);
+        let run = job.lock().unwrap().verification_run();
+        run.wait_for_report().await;
+        let checked = manifest().await;
+        assert_eq!(checked["verified"], true);
+        assert_eq!(checked["summary"]["collisions"], 0);
+        assert_eq!(checked["summary"]["gougeMaxMm"], 0.0);
+        // The check adds to the playback; it does not replace what plays.
+        assert_eq!(checked["segments"], playing["segments"]);
+        assert_eq!(checked["total"], playing["total"]);
+        assert_eq!(checked["volume"], playing["volume"]);
+        for (after, before) in checked["ops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(playing["ops"].as_array().unwrap())
+        {
+            assert_eq!(after["id"], before["id"]);
+            assert_eq!(after["t0"], before["t0"]);
+            assert_eq!(after["t1"], before["t1"]);
+        }
+        // Each finding the check timed sits on the playback's clock.
+        let total = checked["total"].as_f64().unwrap();
+        for problem in checked["problems"].as_array().unwrap() {
+            if let Some(t) = problem["t"].as_f64() {
+                assert!((0. ..=total).contains(&t), "{problem}");
+            }
+        }
     }
 
     /// After a restart every open tab resumes its saved job the same way. The
@@ -2430,7 +2560,7 @@ mod tests {
                 .await
         });
         running.await.unwrap();
-        let mut queued = std::pin::pin!(app.simulation_permit(&old));
+        let mut queued = std::pin::pin!(app.simulation_permit(&app.verifiers, &old));
         std::future::poll_fn(|cx| {
             assert!(queued.as_mut().poll(cx).is_pending());
             std::task::Poll::Ready(())
@@ -2445,7 +2575,7 @@ mod tests {
         assert!(tokio::time::timeout(wait, queued).await.unwrap().is_none());
         assert!(!old.is_current());
         assert!(new.is_current());
-        let current = tokio::time::timeout(wait, app.simulation_permit(&new))
+        let current = tokio::time::timeout(wait, app.simulation_permit(&app.verifiers, &new))
             .await
             .unwrap()
             .unwrap();
