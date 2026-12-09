@@ -7,7 +7,6 @@
   {"file": "crates/chipwise-cam-server/src/draft.rs", "literal": "cutDirection", "count": 4, "reason": "Initialize, validate, and check compatibility of the job-wide cutting preference."},
   {"file": "crates/chipwise-cam-server/src/draft.rs", "literal": "height", "count": 2, "reason": "Reject a misplaced operation height limit and read the cylindrical stock height."},
   {"file": "crates/chipwise-cam-server/src/draft.rs", "literal": "linking", "count": 1, "reason": "Translate the workbench oneWay value into the native linking spelling."},
-  {"file": "crates/chipwise-cam-server/src/draft.rs", "literal": "mode", "count": 3, "reason": "Initialize, validate, and decode the job stock mode."},
   {"file": "crates/chipwise-cam-server/src/draft.rs", "literal": "start_point", "count": 1, "reason": "Convert a saved XY profile start from text into the native point."},
   {"file": "crates/chipwise-cam-server/src/draft.rs", "literal": "stepdown", "count": 3, "reason": "Select and report the flat-finish stepdown limit during edit validation."},
   {"file": "crates/chipwise-cam-server/src/draft.rs", "literal": "stepover", "count": 3, "reason": "Select and validate the tool-dependent flat-finish stepover limit."},
