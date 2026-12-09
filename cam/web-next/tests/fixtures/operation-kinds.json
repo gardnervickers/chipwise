@@ -5205,6 +5205,7 @@
       "floorEntry",
       "cutDirection",
       "containment",
+      "height",
       "clearance",
       "heights"
     ],
@@ -5602,6 +5603,20 @@
           "tier": "hidden",
           "editable": true,
           "family": "leads"
+        },
+        {
+          "key": "height",
+          "native": "height",
+          "label": "Height",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "Text",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "finish-limits",
+          "widget": "height"
         }
       ],
       "capabilities": {
@@ -5828,7 +5843,7 @@
           {
             "key": "top",
             "label": "Top height",
-            "supported": false,
+            "supported": true,
             "references": [
               {
                 "value": "clearance",
@@ -5871,7 +5886,7 @@
           {
             "key": "bottom",
             "label": "Bottom height",
-            "supported": false,
+            "supported": true,
             "references": [
               {
                 "value": "clearance",
