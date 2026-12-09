@@ -1382,6 +1382,19 @@ fn plan_with_assemblies(
             if let Some(heights) = heights {
                 operation.readouts["heights"] = heights;
             }
+            // Cutting data that was declined before a tool was chosen, as
+            // for a tool the spindle cannot hold, leaves the planner
+            // nothing to plan with. Its reason is the operation's refusal,
+            // not the first value the planner then finds missing (#231).
+            if operation.enabled
+                && !target["refusal"].is_string()
+                && let Some(reason) = declined_cutting_data(operation)
+            {
+                outcome["diagnostic"] = json!({
+                    "code":"cutting_data", "stage":"Selection", "detail":reason,
+                });
+                target["refusal"] = json!(reason);
+            }
             if let Some(error) = job_policy::SetupAssemblies::refusal(&setup_stickouts, operation) {
                 outcome["diagnostic"] = error.diagnostic(setup);
                 target["refusal"] = json!(error.to_string());
@@ -2327,6 +2340,23 @@ fn publish_operation(operation: &mut Operation, outcome: &Value) {
         region.status = operation.status.clone().unwrap_or_default();
         region.reason = operation.reason.clone();
     }
+}
+
+/// Why an operation has no cutting data at all: the note its calculation
+/// was declined with, when it chose no tool for the operation or for any of
+/// its regions.
+fn declined_cutting_data(operation: &Operation) -> Option<String> {
+    let calculated = operation.calculated.as_ref()?;
+    if calculated["tool"].is_string() || operation.regions.iter().any(|region| region.tool.is_some())
+    {
+        return None;
+    }
+    calculated["notes"]
+        .as_array()?
+        .iter()
+        .find_map(Value::as_str)
+        .or_else(|| operation.readouts["calculationNote"].as_str())
+        .map(str::to_owned)
 }
 
 fn remove_internal_mesh(target: &mut Value) {
