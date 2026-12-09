@@ -1516,14 +1516,39 @@ async fn an_edge_chamfer_is_confirmed_clear_inside_its_removal() {
         )
         .await;
     let id = added["op"]["id"].as_str().unwrap().to_owned();
-    let planned = job.plan(rev(&added)).await;
-    assert_eq!(op_by_id(&planned, &id)["status"], "generated");
+    // ux40 r2 S8: the 0.5 mm chamfer on the 5 mm hole's rim, picked as the
+    // hole, with the 10 mm chamfer mill.
+    let hole = job
+        .edit(
+            "POST",
+            "/ops",
+            json!({"kind":"chamfer", "setup":setup}),
+            rev(&added),
+        )
+        .await;
+    let rim = hole["op"]["id"].as_str().unwrap().to_owned();
+    let hole = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{rim}"),
+            json!({"targets":{"features":["holes:6"]}, "toolId":"cm10"}),
+            rev(&hole),
+        )
+        .await;
+    let planned = job.plan(rev(&hole)).await;
+    for id in [&id, &rim] {
+        assert_eq!(op_by_id(&planned, id)["status"], "generated", "{id}");
+    }
     let report = job.verify(rev(&planned)).await;
+    // Neither is held, nor left in doubt: a correct chamfer gives no warning.
     let doubts: Vec<_> = report["problems"]
         .as_array()
         .unwrap()
         .iter()
-        .filter(|problem| problem["op"] == id.as_str() && problem["severity"] == "error")
+        .filter(|problem| {
+            (problem["op"] == id.as_str() || problem["op"] == rim.as_str())
+                && problem["kind"] != "left"
+        })
         .collect();
     assert_eq!(doubts, Vec::<&Value>::new(), "{report}");
     let job_now = get(&job.route).await;
