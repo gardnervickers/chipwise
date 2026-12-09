@@ -114,7 +114,8 @@ function parameter(op, definition, hooks) {
     source, invalid:p?.valid === false,
   }) + (source === 'override' ? resetControl(key,label,p.calc,unit) : '') +
     (p?.valid === false ? `<p class="note bad">${h(p.message || 'The server marked this value invalid.')}
-      ${p.suggested == null ? '' : link(`Use ${fmt(p.suggested,unit ? ' '+unit : '')} (calculated)`,'fix-param',{value:key})}</p>` : '');
+      ${p.suggested == null ? '' : link(`Use ${fmt(p.suggested,unit ? ' '+unit : '')} (calculated)`,'fix-param',{value:key})}</p>` :
+      p?.warning ? `<p class="note warn">${h(p.warning)}</p>` : '');
 }
 
 function booleanParameter(op, definition, id = `param-${definition.key}`) {

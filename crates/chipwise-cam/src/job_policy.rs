@@ -242,7 +242,9 @@ fn holder_clearance(tool: &Value, reach: f64) -> f64 {
     } else {
         number(tool, "flute_length")
     };
-    1.0f64.max(shoulder - reach)
+    // The holder stays clear of the stock top by at least 1 mm, above the
+    // flutes however shallow the cut.
+    1.0 + (shoulder - reach).max(0.0)
 }
 
 pub(crate) fn minimum_stickout(tool: &Value, reach: f64) -> f64 {
