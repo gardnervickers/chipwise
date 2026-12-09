@@ -1673,11 +1673,19 @@ async function compareModel(file) {
   S.reimport = {file, name:file.name};
   renderInspector();
   try {
-    const {report} = await api.reimport(id, file, false);
+    const result = await api.reimport(id, file, false);
+    const {report} = result;
     if (S.jobId !== id || S.reimport?.file !== file) return;
+    const {preview} = result;
     S.reimport = {file, name:file.name, report};
-    // The faces the new version changes, lit on the part as it is now.
+    // The faces the new version changes, lit on the part as it is now, and
+    // the new version drawn see-through over it.
     viewport.setHighlight(selectionFaces(), [...(report?.faces?.movedIds ?? []), ...(report?.faces?.lostIds ?? [])]);
+    if (preview?.model) {
+      const setup = viewport.active || undefined;
+      api.mesh(id, 'part', setup, undefined, undefined, preview.model)
+        .then((bytes) => { if (S.reimport?.file === file) viewport.setModelGhost(viewport.active, bytes); }).catch(() => {});
+    }
   } catch (error) {
     if (S.jobId !== id) return;
     S.reimport = {error:error.message};
@@ -1762,6 +1770,7 @@ function openPanel(panel) {
 
 function closePanel() {
   S.panel = null;
+  if (S.reimport) viewport.setModelGhost(null, null);
   S.reimport = null;
   disarm();
   S.zeroPick = null;
@@ -2071,7 +2080,7 @@ function panelAction(act, v, b) {
     return;
   }
   if (act === 'pickmodel') { $('[data-sp-file]', $('#rbody'))?.click(); return; }
-  if (act === 'notnow') { S.reimport = null; viewport.setHighlight(selectionFaces()); renderInspector(); return; }
+  if (act === 'notnow') { S.reimport = null; viewport.setHighlight(selectionFaces()); viewport.setModelGhost(null, null); renderInspector(); return; }
   if (act === 'usemodel') { useModel(); return; }
   if (act === 'role') { S.panel = {...panel, role:v}; renderInspector(); return; }
   if (act === 'body' || act === 'unbody') {

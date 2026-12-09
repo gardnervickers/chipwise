@@ -86,7 +86,7 @@ export const api = {
   // A page that has the job on screen says so, so the server plans it
   // ahead of saved jobs that other tabs only resumed.
   job: (id) => request(query(job(id), { view: globalThis.document?.visibilityState === 'visible' ? 1 : null })),
-  mesh: (id, what, setup, rev, signal) => request(query(job(id, '/mesh'), { what, setup, rev }), { format: 'arrayBuffer', signal }),
+  mesh: (id, what, setup, rev, signal, model) => request(query(job(id, '/mesh'), { what, setup, rev, model }), { format: 'arrayBuffer', signal }),
   features: (id, setup, rev, signal) => request(query(job(id, '/features'), { setup, rev }), { signal }),
   async toolpaths(id, setup, rev, signal) {
     return decodeToolpaths(await request(query(job(id, '/toolpaths'), { setup, rev }), { signal }));
