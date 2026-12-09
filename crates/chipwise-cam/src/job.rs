@@ -717,7 +717,7 @@ impl<'a> Library<'a> {
                     self.preferred(shapes, |tool| cutting::chamfer_slope(tool).is_ok())
                 }
                 CutModel::Tapping if wanted["tap_mode"] != TAP_THREAD_MILL => {
-                    let tap = |tool: &Value| tool["type"] == "tap" && tap(tool);
+                    let tap = |tool: &Value| is_tap(tool) && tap(tool);
                     self.preferred(shapes, |tool| {
                         let floor = target["bottom_z"].as_f64().unwrap_or(stock_top);
                         tap(tool)
@@ -758,6 +758,10 @@ impl<'a> Library<'a> {
             tool_kind(tool).ok_or_else(|| format!("Tool {} is unsuitable for {kind}", id(tool)))?;
         Ok((tool, cut_kind, model))
     }
+}
+
+fn is_tap(tool: &Value) -> bool {
+    tool["type"] == "tap"
 }
 
 fn diameter(tool: &Value) -> f64 {
@@ -1155,8 +1159,17 @@ impl CutContext<'_> {
         operation.calculated = (!values.is_null()).then_some(values);
     }
 
+    /// A tap with no mode thread-mills on a machine that cannot tap rigidly,
+    /// unless a tap was chosen: then it stays a tap and says why it can't run.
     fn default_tap_mode(&self, operation: &Operation, wanted: &Value) -> Option<Value> {
+        let chose_tap = wanted["tool"].as_str().is_some_and(|id| {
+            self.tools
+                .tools
+                .iter()
+                .any(|tool| tool["id"] == id && is_tap(tool))
+        });
         (!self.rigid_tap
+            && !chose_tap
             && wanted.get("tap_mode").is_none()
             && CuttingSpec::for_operation(&operation.kind).model == CutModel::Tapping)
             .then(|| json!(TAP_THREAD_MILL))
@@ -1949,3 +1962,7 @@ mod cutting_capture;
 #[cfg(test)]
 #[path = "../tests/support/plastic_finish.rs"]
 mod plastic_finish;
+
+#[cfg(test)]
+#[path = "../tests/support/slow_spindle.rs"]
+mod slow_spindle;

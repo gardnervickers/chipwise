@@ -176,3 +176,4 @@ fn authored_spring_passes_are_kept_in_plastic_with_a_rubbing_note() {
         "{result}"
     );
 }
+
