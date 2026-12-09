@@ -110,6 +110,7 @@ export const api = {
   commands: (id, commands) => request(job(id, '/commands'), { method: 'POST', body: { commands } }),
   addSetup: (id, body) => request(job(id, '/setups'), { method: 'POST', body }),
   editSetup: (id, setup, body) => request(job(id, `/setups/${encodeURIComponent(setup)}`), { method: 'PATCH', body }),
+  autoToolpaths: (id, setup) => request(job(id, `/setups/${encodeURIComponent(setup)}/auto-toolpaths`), { method: 'POST', body: { keepEdited: true } }),
   deleteSetup: (id, setup, body) => request(job(id, `/setups/${encodeURIComponent(setup)}`), { method: 'DELETE', body }),
   bodies: (id) => request(job(id, '/bodies')),
   pickBodies: (id, body) => request(job(id, '/bodies'), { method: 'PUT', body }),
