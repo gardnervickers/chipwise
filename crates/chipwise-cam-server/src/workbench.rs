@@ -649,22 +649,46 @@ fn with_operation_steps(mut kinds: Value) -> Value {
             let core = matches!(field["tier"].as_str(), Some("essential" | "panel"));
             field["step"] = json!(step);
             field["core"] = json!(core);
-            // Rows can be laid along an edge picked on the part, and a
-            // slope read off a picked face.
+            // Geometric values read off the part (#83): rows laid along a
+            // picked edge, a slope or radius read off a picked face, and
+            // depths kept linked to a picked point, written to `pickKey`.
             {
                 use chipwise_cam::spec::settings::{
-                    CROSSOVER_SLOPE, PASS_ANGLE, REST_SLOPE, SLOPE_MAX, SLOPE_MIN, START_POINT,
+                    CHAMFER_ANGLE, CHAMFER_WIDTH, CROSSOVER_SLOPE, CUT_OVER_HOLES, PASS_ANGLE,
+                    REACH_POINT, REFERENCE_CORNER_RADIUS, REFERENCE_DIAMETER, REST_SLOPE,
+                    SLOPE_MAX, SLOPE_MIN, START_POINT, STICKOUT, TRACE_DEPTH, TRACE_DEPTH_TO,
                 };
                 if key == PASS_ANGLE.client {
                     field["pick"] = json!("edgeAngle");
                 } else if key == START_POINT.client {
                     // A closed pass can start at a point picked on an edge.
                     field["pick"] = json!("startPoint");
-                } else if [&SLOPE_MIN, &SLOPE_MAX, &REST_SLOPE, &CROSSOVER_SLOPE]
+                } else if [
+                    &SLOPE_MIN,
+                    &SLOPE_MAX,
+                    &REST_SLOPE,
+                    &CROSSOVER_SLOPE,
+                    &CHAMFER_ANGLE,
+                ]
+                .iter()
+                .any(|s| key == s.client)
+                {
+                    field["pick"] = json!("faceSlope");
+                } else if key == REFERENCE_CORNER_RADIUS.client {
+                    field["pick"] = json!("faceRadius");
+                } else if [&REFERENCE_DIAMETER, &CUT_OVER_HOLES]
                     .iter()
                     .any(|s| key == s.client)
                 {
-                    field["pick"] = json!("faceSlope");
+                    field["pick"] = json!("faceDiameter");
+                } else if key == CHAMFER_WIDTH.client {
+                    field["pick"] = json!("chamferFace");
+                } else if key == TRACE_DEPTH.client {
+                    field["pick"] = json!("depthBelow");
+                    field["pickKey"] = json!(TRACE_DEPTH_TO.client);
+                } else if key == STICKOUT.client {
+                    field["pick"] = json!("reachPoint");
+                    field["pickKey"] = json!(REACH_POINT.client);
                 }
             }
             // Feeds read as one table under the cutter, always shown; next
