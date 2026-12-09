@@ -8,24 +8,24 @@
     "provenance": true
   },
   "description": "Fast 4kb React-compatible Virtual DOM library.",
-  "main": "dist/preact.mjs",
-  "module": "dist/preact.mjs",
+  "main": "lib/preact.mjs",
+  "module": "lib/preact.mjs",
   "exports": {
     ".": {
       "types": "./src/index.d.ts",
-      "default": "./dist/preact.mjs"
+      "default": "./lib/preact.mjs"
     },
     "./hooks": {
       "types": "./hooks/src/index.d.ts",
-      "default": "./hooks/dist/hooks.mjs"
+      "default": "./hooks/lib/hooks.mjs"
     },
     "./jsx-runtime": {
       "types": "./jsx-runtime/src/index.d.ts",
-      "default": "./jsx-runtime/dist/jsxRuntime.mjs"
+      "default": "./jsx-runtime/lib/jsxRuntime.mjs"
     },
     "./jsx-dev-runtime": {
       "types": "./jsx-runtime/src/index.d.ts",
-      "default": "./jsx-runtime/dist/jsxRuntime.mjs"
+      "default": "./jsx-runtime/lib/jsxRuntime.mjs"
     },
     "./package.json": "./package.json",
     "./hooks/package.json": "./hooks/package.json",

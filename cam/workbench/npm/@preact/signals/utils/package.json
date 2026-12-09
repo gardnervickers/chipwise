@@ -3,13 +3,13 @@
   "description": "Sub package for @preact/signals that contains some useful utilities",
   "private": true,
   "amdName": "preactSignalsutils",
-  "main": "dist/utils.js",
-  "module": "dist/utils.module.js",
-  "types": "dist/index.d.ts",
+  "main": "lib/utils.js",
+  "module": "lib/utils.module.js",
+  "types": "lib/index.d.ts",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/utils.mjs"
+      "types": "./lib/index.d.ts",
+      "import": "./lib/utils.mjs"
     }
   },
   "dependencies": {

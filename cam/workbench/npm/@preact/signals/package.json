@@ -19,17 +19,17 @@
     "url": "https://opencollective.com/preact"
   },
   "amdName": "preactSignals",
-  "main": "dist/signals.js",
-  "module": "dist/signals.module.js",
-  "types": "dist/signals.d.ts",
+  "main": "lib/signals.js",
+  "module": "lib/signals.module.js",
+  "types": "lib/signals.d.ts",
   "exports": {
     ".": {
-      "types": "./dist/signals.d.ts",
-      "import": "./dist/signals.mjs"
+      "types": "./lib/signals.d.ts",
+      "import": "./lib/signals.mjs"
     },
     "./utils": {
-      "types": "./utils/dist/index.d.ts",
-      "import": "./utils/dist/utils.mjs"
+      "types": "./utils/lib/index.d.ts",
+      "import": "./utils/lib/utils.mjs"
     }
   },
   "dependencies": {

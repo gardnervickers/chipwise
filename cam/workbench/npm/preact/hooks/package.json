@@ -2,8 +2,8 @@
   "name": "preact-hooks",
   "private": true,
   "description": "Hook addon for Preact",
-  "main": "dist/hooks.mjs",
-  "module": "dist/hooks.mjs",
+  "main": "lib/hooks.mjs",
+  "module": "lib/hooks.mjs",
   "types": "src/index.d.ts",
   "license": "MIT",
   "peerDependencies": {

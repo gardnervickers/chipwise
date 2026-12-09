@@ -18,14 +18,14 @@
     "url": "https://opencollective.com/preact"
   },
   "amdName": "preactSignalsCore",
-  "main": "dist/signals-core.js",
-  "module": "dist/signals-core.module.js",
-  "types": "dist/signals-core.d.ts",
+  "main": "lib/signals-core.js",
+  "module": "lib/signals-core.module.js",
+  "types": "lib/signals-core.d.ts",
   "sideEffects": false,
   "exports": {
     ".": {
-      "types": "./dist/signals-core.d.ts",
-      "import": "./dist/signals-core.mjs"
+      "types": "./lib/signals-core.d.ts",
+      "import": "./lib/signals-core.mjs"
     }
   },
   "publishConfig": {

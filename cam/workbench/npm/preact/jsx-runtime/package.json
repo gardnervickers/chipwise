@@ -2,8 +2,8 @@
   "name": "jsx-runtime",
   "private": true,
   "description": "Preact JSX runtime",
-  "main": "dist/jsxRuntime.mjs",
-  "module": "dist/jsxRuntime.mjs",
+  "main": "lib/jsxRuntime.mjs",
+  "module": "lib/jsxRuntime.mjs",
   "types": "src/index.d.ts",
   "license": "MIT",
   "peerDependencies": {
