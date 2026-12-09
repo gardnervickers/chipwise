@@ -474,12 +474,16 @@ fn geometry_without_chains(
                 return Err(format!("Face {id} has no machinable STEP surface"));
             }
         }
-        if faces.len() < rules.min_count {
-            // What is missing, said as state: the Geometry tab shows how to pick it.
+        // What is missing, said as state: the Geometry tab shows how to pick it.
+        if rules.faces.is_empty() {
+            // A trace follows picked edges, or the edges of picked faces.
+            if faces.is_empty() && targets.edges.is_empty() && targets.chains.is_empty() {
+                return Err("No edges picked.".into());
+            }
+        } else if faces.len() < rules.min_count {
             return Err(match kind {
                 spec::targets::WRAPPED_POCKET => "No pocket floor picked.",
                 spec::targets::ROTARY_FINISH => "No faces around the rotary axis picked.",
-                spec::targets::WRAPPED_TRACE => "No edges picked.",
                 _ => "No wall faces picked.",
             }
             .into());

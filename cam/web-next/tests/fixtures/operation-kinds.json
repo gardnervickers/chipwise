@@ -17861,7 +17861,8 @@
       "toolTypes": [
         "end_mill",
         "bull_mill",
-        "ball_mill"
+        "ball_mill",
+        "chamfer_mill"
       ],
       "fields": [
         {
@@ -19059,7 +19060,8 @@
       "toolTypes": [
         "end_mill",
         "bull_mill",
-        "ball_mill"
+        "ball_mill",
+        "chamfer_mill"
       ],
       "fields": [
         {

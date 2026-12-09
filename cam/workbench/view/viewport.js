@@ -147,7 +147,7 @@ function band(points, material) {
   return mesh;
 }
 
-const SNAP_COLORS = {stock:0xf5a524, part:0x6cc4ff, model:0x7ee081};
+const SNAP_COLORS = {stock:0xf5a524, part:0x6cc4ff, model:0x7ee081, body:0xeaf4ff, fixture:0xb89cff};
 const snapTextures = new Map();
 // One marker picture per kind, box and state: a square corner, a diamond
 // edge middle, a ring for a face or box centre; the hot one ringed in white.
