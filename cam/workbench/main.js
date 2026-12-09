@@ -1447,9 +1447,12 @@ function renderPane() {
   const ctx = {manifest:S.manifest, job:S.job, items:S.items, features:S.features.get(S.doc.opSetup.get(S.selected) ?? viewport.active),
     focus:S.focus, live:S.live?.op === S.selected ? S.live.key : null, liveSlot:S.live?.op === S.selected ? S.live.slot : null, cutLive:S.cutLive === S.selected,
     pickType:op ? pickMode(op) : null, samePlane:S.samePlane,
-    chainDraft:op && S.chain?.op === op.id ? S.chain : null, sameStart:S.sameStart, orientPick:S.orientPick, axisAngles:op && S.axisAngles?.get(op.id), valuePick:S.valuePick, geo:geoOf(S.doc.opSetup.get(S.selected) ?? viewport.active),
+    chainDraft:op && S.chain?.op === op.id ? S.chain : null, sameStart:S.sameStart, orientPick:S.orientPick, anglesPending:S.anglesPending, axisAngles:op && S.axisAngles?.get(op.id), valuePick:S.valuePick, geo:geoOf(S.doc.opSetup.get(S.selected) ?? viewport.active),
     pointName:(id, slot, point) => { const n = S.pointNames.get(`${id}:${slot}`); return n && n.point.every((v, i) => Math.abs(v - point[i]) < 1e-3) ? n.name : null; }};
-  if (op) return inspector.showOp(ctx, withPending(op));
+  if (op) {
+    lookUpAngles(op);
+    return inspector.showOp(ctx, withPending(op));
+  }
   const entity = findEntity(S.doc, S.selected);
   if (entity) inspector.showEntity(ctx, entity);
   else inspector.close();
@@ -1571,6 +1574,21 @@ function pickValue({op:opId, key, pick}, detail) {
   const field = op && S.manifest.fields(op.kind).find((f) => f.key === key);
   enqueue(`Change ${field?.label ?? key}`, (id) => api.editOp(id, opId, {params:{[key]:value}}));
   renderInspector();
+}
+
+// A direction given as an axis reads as the rotary angles it turns to.
+// Before the plan says, ask the machine once, outside the edit queue.
+function lookUpAngles(op) {
+  if (op.orientation?.kind !== 'tool_axis' || op.readouts?.rotaryIndex || !S.job?.rotaryAxes?.length) return;
+  S.axisAngles ??= new Map();
+  if (S.axisAngles.has(op.id)) return;
+  S.axisAngles.set(op.id, {});
+  const job = S.jobId;
+  api.axisPreview(job, op.id, {orientation:op.orientation}).then((preview) => {
+    if (S.jobId !== job || !preview?.inTravel) return;
+    S.axisAngles.set(op.id, preview.angles ?? {});
+    if (S.selected === op.id) renderPane();
+  }).catch(() => {});
 }
 
 // Checks a tool direction against the machine's reach, then keeps it. A
@@ -3208,6 +3226,8 @@ function action(target, name, data) {
     // From part comes back to the axis picked before; a second click picks anew.
     if (data.value === 'part' && kept && o?.kind !== 'tool_axis') { S.orientPick = null; orient(op.id, kept, 'Use the picked direction'); renderInspector(); return; }
     S.orientPick = data.value === 'part' && S.orientPick !== op.id ? op.id : null;
+    // Angles opens straight away, before the edit behind it comes back.
+    S.anglesPending = data.value === 'angles' ? op.id : null;
     if (data.value === 'setup' && o) enqueue('Use setup Z', (id) => api.editOp(id, op.id, {orientation:null}));
     // Angles start from where the picked axis or the plan turns the part.
     if (data.value === 'angles' && o?.kind !== 'rotary') {
