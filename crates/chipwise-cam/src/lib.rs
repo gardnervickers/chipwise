@@ -2303,6 +2303,10 @@ fn normalize_geometry(
         if let Some(line) = rotary_plan::height_line(job, part, &setup)? {
             document["rotary_line"] = line;
         }
+        // The chuck and tailstock that hold a setup turning on the rotary.
+        if let Some(chuck) = &setup.chuck {
+            document["chuck"] = json!(chuck);
+        }
         // Until paths are planned every setup is shown held on the blank.
         document["incoming_stock"] = document["stock"].clone();
         document["incoming_stock_source"] = json!(engine::stock::EntrySource::Blank);

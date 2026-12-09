@@ -533,7 +533,7 @@ pub(crate) fn snapshot(
             } else {
                 format!("{label} ({workholding})")
             };
-            let mut view = json!({"id":setup.id, "name":name, "side":face, "axes":setup.axes, "threeAxis":setup.three_axis,
+            let mut view = json!({"id":setup.id, "name":name, "side":face, "axes":setup.axes, "threeAxis":setup.three_axis, "chuck":setup.chuck,
                 "wcs":setup.work_offset,
                 "fixture":fixture, "time":time, "toolChangeTime":tool_change_time, "ops":ops,
                 "playbackTime":motion_summary.setup_times.get(&setup.id).copied().unwrap_or_default(),

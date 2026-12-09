@@ -233,6 +233,158 @@ pub struct Vise {
     pub jaw_thickness: f64,
 }
 
+/// A rotary chuck holding the part at the chuck end of the setup's rotary
+/// line, and an optional tailstock at the other end. Modelled for collision
+/// checks as the boxes round their cylinders.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Chuck {
+    /// Outside diameter of the chuck body and its jaws, in mm.
+    #[serde(default = "chuck_diameter")]
+    pub diameter: f64,
+    /// Length of the chuck behind the stock's end, in mm.
+    #[serde(default = "chuck_length")]
+    pub length: f64,
+    /// How much of the stock's end the jaws hold, in mm.
+    #[serde(default = "chuck_grip")]
+    pub grip: f64,
+    /// A tailstock supports the other end.
+    #[serde(default)]
+    pub tailstock: bool,
+    #[serde(default = "tailstock_diameter")]
+    pub tailstock_diameter: f64,
+    /// Length of the tailstock beyond the stock's end, in mm.
+    #[serde(default = "tailstock_length")]
+    pub tailstock_length: f64,
+}
+
+fn chuck_diameter() -> f64 {
+    125.
+}
+
+fn chuck_length() -> f64 {
+    60.
+}
+
+fn chuck_grip() -> f64 {
+    10.
+}
+
+fn tailstock_diameter() -> f64 {
+    40.
+}
+
+fn tailstock_length() -> f64 {
+    80.
+}
+
+impl Chuck {
+    pub fn validate(&self) -> Result<(), String> {
+        for (value, name) in [
+            (self.diameter, "chuck diameter"),
+            (self.length, "chuck length"),
+            (self.tailstock_diameter, "tailstock diameter"),
+            (self.tailstock_length, "tailstock length"),
+        ] {
+            if !(value.is_finite() && value > 0. && value <= 1e4) {
+                return Err(format!("The {name} must be positive millimetres"));
+            }
+        }
+        if !(self.grip.is_finite() && (0. ..=1e4).contains(&self.grip)) {
+            return Err("The chuck grip must be nonnegative millimetres".into());
+        }
+        Ok(())
+    }
+}
+
+/// The chuck and tailstock as boxes in the setup's work frame: cylinders
+/// coaxial with the setup's rotary line, the chuck from `length` behind the
+/// stock's chuck end to `grip` into the stock, the tailstock beyond its
+/// other end.
+fn chuck_boxes(
+    setup: &Value,
+    chuck: &Chuck,
+    transform: &impl Fn([f64; 3]) -> [f64; 3],
+) -> Result<Vec<Value>, String> {
+    let line = &setup["rotary_line"];
+    let read = |key: &str| {
+        serde_json::from_value::<[f64; 3]>(line[key].clone()).map_err(|_| {
+            "A chuck holds a setup that turns on the rotary: give it a rotary axis".to_string()
+        })
+    };
+    let (point, direction) = (read("point")?, read("direction")?);
+    let along: [f64; 2] = serde_json::from_value(line["along"].clone())
+        .map_err(|_| "The setup's rotary line has no stock extent".to_string())?;
+    // Two unit vectors square to the line.
+    let helper = if direction[0].abs() < 0.9 {
+        [1., 0., 0.]
+    } else {
+        [0., 1., 0.]
+    };
+    let cross = |a: [f64; 3], b: [f64; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let u = {
+        let c = cross(direction, helper);
+        let n = (c[0] * c[0] + c[1] * c[1] + c[2] * c[2]).sqrt();
+        c.map(|v| v / n)
+    };
+    let v = cross(direction, u);
+    let cylinder = |from: f64, to: f64, radius: f64| {
+        let corners: Vec<[f64; 3]> = (0..8)
+            .map(|c| {
+                let t = if c & 1 == 0 { from } else { to };
+                let a = if c & 2 == 0 { -radius } else { radius };
+                let b = if c & 4 == 0 { -radius } else { radius };
+                transform(std::array::from_fn(|i| {
+                    point[i] + t * direction[i] + a * u[i] + b * v[i]
+                }))
+            })
+            .collect();
+        Bounds {
+            min: std::array::from_fn(|i| {
+                corners.iter().map(|p| p[i]).fold(f64::INFINITY, f64::min)
+            }),
+            max: std::array::from_fn(|i| {
+                corners
+                    .iter()
+                    .map(|p| p[i])
+                    .fold(f64::NEG_INFINITY, f64::max)
+            }),
+        }
+    };
+    let all = AppliesTo::default();
+    let mut boxes = vec![resolved_box(
+        "chuck",
+        "Chuck",
+        FixtureKind::Box,
+        cylinder(
+            along[0] - chuck.length,
+            along[0] + chuck.grip,
+            chuck.diameter / 2.,
+        ),
+        &all,
+    )];
+    if chuck.tailstock {
+        boxes.push(resolved_box(
+            "tailstock",
+            "Tailstock",
+            FixtureKind::Box,
+            cylinder(
+                along[1],
+                along[1] + chuck.tailstock_length,
+                chuck.tailstock_diameter / 2.,
+            ),
+            &all,
+        ));
+    }
+    Ok(boxes)
+}
+
 fn vise_clearance() -> f64 {
     1.
 }
@@ -658,7 +810,12 @@ fn resolve_in(
     let transform = plan::setup_transform(setup)?;
     let part = part_in_setup(part, vertices, setup, &transform);
     setup["part_bounds"] = json!(part);
-    if legacy.is_empty() && vise.is_none() && items.is_empty() {
+    let chuck: Option<Chuck> = serde_json::from_value(setup["chuck"].clone())
+        .map_err(|error| format!("setup chuck: {error}"))?;
+    if vise.is_some() && chuck.is_some() {
+        return Err("A setup is held in a vise or a chuck, not both".into());
+    }
+    if legacy.is_empty() && vise.is_none() && items.is_empty() && chuck.is_none() {
         setup["fixtures"] = json!([]);
         return Ok(());
     }
@@ -685,6 +842,10 @@ fn resolve_in(
         ));
     }
     boxes.extend(authored_items(setup, items, stock, part, &transform)?);
+    if let Some(chuck) = &chuck {
+        chuck.validate()?;
+        boxes.extend(chuck_boxes(setup, chuck, &transform)?);
+    }
     if let Some(vise) = vise {
         // The jaws grip and seat on the stock that is there.
         let stock = gripped_stock(setup)?;

@@ -410,6 +410,10 @@ pub struct Setup {
     /// zero is placed on it; only its position along the line is chosen.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rotary_axis: Option<RotaryLine>,
+    /// The rotary chuck (and tailstock) holding this setup's part, for
+    /// collision checks. Only a setup that turns on the rotary has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chuck: Option<crate::fixtures::Chuck>,
     /// Hold the part still: no rotary turns it, even round stock on a
     /// machine with one.
     #[serde(skip_serializing_if = "is_false")]
@@ -666,6 +670,7 @@ impl Default for Setup {
             vise: None,
             fixture_clearance: None,
             rotary_axis: None,
+            chuck: None,
             three_axis: false,
             suggest: true,
             heights: SetupHeights::default(),
