@@ -105,6 +105,7 @@ impl Engine {
                 &options,
                 PostHeader {
                     number,
+                    comment: None,
                     operation_names: &operation_names,
                 },
                 replay.lowering.as_ref(),
