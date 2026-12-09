@@ -41,7 +41,7 @@ fn job_workholding_defaults_to_visible_vise_and_explicit_modes_remove_its_limit(
     assert_eq!(
         fixtures
             .iter()
-            .filter(|item| item["kind"] == "vise")
+            .filter(|item| item["kind"] == "vise" && item["drawnOnly"] != true)
             .count(),
         2
     );
@@ -285,7 +285,7 @@ fn a_second_side_is_held_on_the_stock_the_first_side_left() {
             .as_array()
             .unwrap()
             .iter()
-            .filter(|item| item["kind"] == "vise")
+            .filter(|item| item["kind"] == "vise" && item["drawnOnly"] != true)
             .map(|jaw| [z(&jaw["min"][2]), z(&jaw["max"][2])])
             .collect()
     };
