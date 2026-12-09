@@ -8,7 +8,7 @@ import { compound, partsOf } from './compound.js';
 import { itemsHtml } from './items.js';
 import { chainsFor, chainSources, hasChainSource, missingEdges } from '../contracts/chains.js';
 import { kindChoice } from '../contracts/proposals.js';
-import { machineNeed } from './adder.js';
+import { entryWords, picksOf } from '../contracts/picks.js';
 import { depthLine } from './planes.js';
 import { changedFrom, groupSteps, nextNeeding, problemStep, stepLine } from './opsteps.js';
 
@@ -32,9 +32,8 @@ export class Inspector {
       if (e.target.hasAttribute('data-chain-source') && e.target.value) return this.onAction(this.target, 'chain-link', {value:e.target.value});
       if (e.target.hasAttribute('data-chain-closure')) return this.onAction(this.target, 'chain-closure', {value:e.target.value});
       if (e.target.hasAttribute('data-same-plane')) return this.onAction(this.target, 'same-plane', {value:e.target.checked});
-      if (e.target.hasAttribute('data-same-start')) return this.onAction(this.target, 'same-start', {value:e.target.checked});
+      if (e.target.hasAttribute('data-same-dia')) return this.onAction(this.target, 'same-dia', {value:e.target.checked});
       if (e.target.dataset.part != null) return this.compound(e.target.closest('[data-compound]'));
-      if (e.target.dataset.method != null && this.target?.type === 'toolpath') return this.onAction(this.target, 'change-kind', {kind:e.target.value});
       if (e.target.dataset.angle && this.target) return this.onAction(this.target, 'direction-angle', {axis:e.target.dataset.angle, value:e.target.value});
       const key = e.target.dataset.field;
       if (!key || !this.fields.has(key)) return;
@@ -109,6 +108,9 @@ export class Inspector {
     }
     this.ostep.problem = problem;
     this.ostep.groups = groups;
+    // One tab is always open, so the pane never collapses under the cursor.
+    const ids = groups.map(({step}) => step.id);
+    if (![...this.ostep.open].some((id) => ids.includes(id))) this.ostep.open = new Set(ids.slice(0, 1));
   }
 
   stepOpen(id) { return this.target?.type === 'toolpath' && Boolean(this.ostep?.open.has(id)); }
@@ -130,20 +132,12 @@ export class Inspector {
     return true;
   }
 
-  // A finishing act on a step folds it and opens the next one that still
-  // needs something, or none when the rest are fine as planned.
+  // A finishing act on a step opens the next one that still needs
+  // something; when the rest are fine as planned, the step stays open.
   nextStep(id) {
     if (!this.ostep) return;
     const next = nextNeeding(this.ostep.groups, id, (step) => step === this.ostep.problem);
-    this.ostep.open.delete(id);
-    if (next) this.ostep.open.add(next);
-    this.restep();
-  }
-
-  // Leaves the open step: no tab open.
-  closeSteps() {
-    if (!this.ostep || this.target?.type !== 'toolpath') return;
-    this.ostep.open.clear();
+    if (next) this.ostep.open = new Set([next]);
     this.restep();
   }
 
@@ -239,7 +233,10 @@ export class Inspector {
     this.ctx = ctx;
     this.target = {type:'toolpath', id:op.id, op};
     this.routes = null;
-    this.title(op.name, op.playbackTime ?? op.time, op);
+    // The strategy reads as plain text by the name: it is chosen once, in
+    // the add-toolpath picker, the one place a toolpath's kind is picked.
+    const strategy = manifest.kindLabel(kindChoice(manifest, op));
+    this.title(strategy && !op.name.toLowerCase().includes(strategy.toLowerCase()) ? `${op.name} · ${strategy}` : op.name, op.playbackTime ?? op.time, op);
     const kind = manifest.kind(op.kind);
     const fields = manifest.fields(op.kind);
     this.fields = new Map(fields.map((f) => [f.key, f]));
@@ -293,10 +290,10 @@ export class Inspector {
     // A toolpath that made a path from its automatic choice needs no pick.
     const needs = !cuts && !chains.length && t && op.status !== 'generated' && (t.minCount > 0 || t.picksTargetFaces || Boolean(op.refusal) && pickable);
     const what = t?.faces?.length && !t?.featureKinds?.length ? 'faces' : t?.edges?.length && !t?.featureKinds?.length ? 'edges' : 'features';
-    // Holes only: the other holes of the same size, or those at the same start height.
-    // Holes come with every hole of their size; this narrows that to one start height.
+    // Holes only: a click takes the one hole, or with Same diameter every
+    // hole of its size along the tool, as Fusion's Select same diameter.
     const holes = t?.featureKinds?.length && t.featureKinds.every((k) => manifest.feature(k).dimensions?.includes('{dia}'));
-    const grow = holes ? `<label class="check samestart"><input type="checkbox" data-same-start${ctx.sameStart ? ' checked' : ''}> Same start height only</label>` : '';
+    const grow = holes ? `<label class="check samestart"><input type="checkbox" data-same-dia${ctx.sameDia ? ' checked' : ''}> Same diameter</label>` : '';
     // The pick lists: what it cuts, and where it stays off or inside. The
     // active one takes clicks on the part; a click on a list makes it active.
     const hasBoundary = fields.some((f) => widgetOf(f) === 'boundary' && f.editable) || Boolean(t?.chainKinds?.includes('closed'));
@@ -366,7 +363,6 @@ export class Inspector {
     const tool = op.toolNumber != null ? `T${op.toolNumber} · ${op.toolDescription ?? ''}` : '';
     const cutCount = (op.targets?.features?.length ?? 0) + (op.targets?.faces?.length ?? 0) + (op.targets?.edges?.length ?? 0);
     const cutLine = [cutCount ? `${cutCount} ${cutCount === 1 ? what.replace(/s$/, '') : what}` : '', chains.length ? `${chains.length} chain${chains.length === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ');
-    out += methodRow(manifest, job, kindChoice(manifest, op));
     // The steps are tabs: one open at a time, its head the tab. A closed
     // tab's one-line summary is its tooltip; a dot marks changes and amber a problem.
     let tabs = '', panel = '';
@@ -495,23 +491,6 @@ export function cutData(readouts = {}) {
   return out;
 }
 
-// The methods that carry out this toolpath's command, the one it uses
-// chosen. Changing it carries the settings the new method shares over.
-// Only methods this job's machine can plan are offered.
-export function methodRow(manifest, job, current) {
-  const id = manifest.kind(current)?.command;
-  const command = (manifest.data?.commands ?? []).find((c) => c.id === id);
-  if (!command) return '';
-  const choices = (command.methods ?? []).filter((m) => {
-    // A method kept out of the picker still shows on its own toolpaths.
-    const kind = (m.available !== false || m.kind === current) && manifest.kind(m.kind);
-    return kind && (m.kind === current || manifest.availability(m.kind).available && !machineNeed(kind, job.rotaryAxes));
-  });
-  if (choices.length < 2) return '';
-  return `<div class="sec method"><div class="fields"><div class="fld wide"><label for="method-pick">${h(command.label)}</label>
-    <select id="method-pick" data-method="">${choices.map((m) => `<option value="${h(m.kind)}" ${m.kind === current ? 'selected' : ''}>${h(m.label)}</option>`).join('')}</select></div></div></div>`;
-}
-
 // Which way the tool points while this toolpath cuts: setup Z, along a face
 // or edge picked on the part (kept linked to it, and flippable), or typed
 // rotary angles. Under it, the rotary position the plan used.
@@ -547,7 +526,7 @@ export function directionRow(op, rotaryAxes, picking, picked = null, anglesPendi
 }
 
 // Whether the app plans this kind at a fixed rotary index away from the setup's axis.
-const indexes = (kind) => kind?.schema?.app_supported?.some((c) => c.chart === 'tilted' && c.axis === 'fixed');
+export const indexes = (kind) => kind?.schema?.app_supported?.some((c) => c.chart === 'tilted' && c.axis === 'fixed');
 
 const icon = () => '<svg viewBox="0 0 34 34" aria-hidden="true"><rect x="8" y="11" width="18" height="13" rx="1.5" stroke-dasharray="3 3"/></svg>';
 
@@ -570,34 +549,23 @@ export function featureLabel(manifest, feature) {
 
 function cutChips(manifest, features, op, geo) {
   if (!features) return '';
-  const byId = new Map(features.map((f) => [f.id, f]));
-  const faceOwner = new Map();
-  for (const f of features) if (manifest.feature(f.kind).address === 'faces') for (const face of f.faces ?? []) faceOwner.set(String(face), f);
-  // Faces that make up a whole region read as that region.
-  const faces = new Set((op.targets?.faces ?? []).map(String));
-  const regions = [];
-  for (const face of faces) {
-    const region = geo?.region(face);
-    if (!region || regions.includes(region) || !region.faces.every((f) => faces.has(String(f)))) continue;
-    regions.push(region);
-  }
-  for (const region of regions) for (const f of region.faces) faces.delete(String(f));
-  const picked = [
-    ...(op.targets?.features ?? []).map((id) => byId.get(id)),
-    ...(op.targets?.edges ?? []).map((id) => byId.get(id)),
-    ...[...faces].map((face) => faceOwner.get(face)),
-  ].filter(Boolean);
-  const regionChips = regions.map((r) => `<span class="chip" data-ids="${h(r.faces.join(' '))}"><button data-feature="${h(r.faces[0])}">${h(`Region ×${r.faces.length}`)}</button><button class="x" data-action="untarget" data-ids="${h(r.faces.join(' '))}" aria-label="Stop cutting this region" title="Stop cutting this region">×</button></span>`).join('');
-  const seen = new Map();
   // Picks of one kind and size share a chip: two Ø6 holes, not a Ø6 and a Ø20 as "Hole ×2".
-  for (const f of new Set(picked)) {
-    const {name: base, dims} = featureLabel(manifest, f);
-    const name = dims ? `${base} ${dims}` : base;
+  const seen = new Map();
+  for (const pick of picksOf(manifest, features, op.targets, geo)) {
+    let name = pick.label;
+    if (!name && pick.feature) {
+      const {name: base, dims} = featureLabel(manifest, pick.feature);
+      name = dims ? `${base} ${dims}` : base;
+    }
+    name ??= 'Picked face';
     if (!seen.has(name)) seen.set(name, []);
-    seen.get(name).push(f.id);
+    seen.get(name).push(pick);
   }
-  return regionChips + [...seen].slice(0, 12).map(([name, ids]) =>
-    `<span class="chip" data-ids="${h(ids.join(' '))}"><button data-feature="${h(ids[0])}">${h(name)}${ids.length > 1 ? ` ×${ids.length}` : ''}</button><button class="x" data-action="untarget" data-ids="${h(ids.join(' '))}" aria-label="Stop cutting ${h(name)}" title="Stop cutting ${h(name)}">×</button></span>`).join('');
+  return [...seen].slice(0, 12).map(([name, picks]) => {
+    const words = h(entryWords(picks.flatMap((p) => p.entries)));
+    const lit = h(picks.map((p) => p.first).join(' '));
+    return `<span class="chip" data-ids="${lit}"><button data-feature="${h(picks[0].first)}">${h(name)}${picks.length > 1 ? ` ×${picks.length}` : ''}</button><button class="x" data-action="untarget" data-entries="${words}" aria-label="Stop cutting ${h(name)}" title="Stop cutting ${h(name)}">×</button></span>`;
+  }).join('');
 }
 
 // The server advertises exactly the chain forms an operation consumes.

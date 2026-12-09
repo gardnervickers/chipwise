@@ -321,6 +321,7 @@ fn operation_schema(choice: &Value) -> Value {
     targets["chainClosures"] = json!(spec::targets::chain_closures(strategy.native_kind));
     json!({
         "toolTypes":spec::targets::tool_types(strategy.native_kind),
+        "taps":spec::targets::taps(strategy.native_kind),
         "fields":fields,
         "capabilities":schema_capabilities(&strategy.capabilities),
         "app_supported":schema_cells(strategy.app_supported),
@@ -1039,6 +1040,8 @@ pub(crate) fn snapshot(
             "leftoverCount":leftover_count, "unfinished":unfinished, "blockedCoverage":blocked_coverage,
             "coverage":{"leftOut":left_out_count, "switchedOff":switched_off, "materialLeft":material_left,
                 "viseStopped":vise_stopped, "featuresWithoutCut":features_without_cut}}});
+    // A Tap is offered only on a machine that taps rigidly.
+    view["rigidTap"] = json!(draft.engine.rigid_tapping());
     // Turning the part is offered only on a machine that can.
     if let Some(axes) = profile.get("rotaryAxes") {
         view["rotaryAxes"] = axes.clone();

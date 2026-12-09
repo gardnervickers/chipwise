@@ -2,7 +2,6 @@
   {"file": "cam/web-next/app.js", "literal": "boundary", "count": 4, "reason": "Routes boundary picking and field focus to the boundary panel."},
   {"file": "cam/web-next/app.js", "literal": "compensation", "count": 3, "reason": "Dispatches the wear panel, which does not pick geometry."},
   {"file": "cam/web-next/app.js", "literal": "depth", "count": 3, "reason": "Routes saved floor or breakthrough findings to the depth panel."},
-  {"file": "cam/web-next/app.js", "literal": "mode", "count": 2, "reason": "Reads and focuses the stock-mode control."},
   {"file": "cam/web-next/app.js", "literal": "peck", "count": 1, "reason": "Identifies a hole-picking operation when creating an operation."},
   {"file": "cam/web-next/app.js", "literal": "tabCount", "count": 2, "reason": "Resets the computed count when editing tab positions or placement."},
   {"file": "cam/web-next/app.js", "literal": "tabPlacement", "count": 1, "reason": "Resets the computed tab count when changing placement."},
