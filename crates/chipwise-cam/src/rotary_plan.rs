@@ -977,4 +977,57 @@ mod three_axis_tests {
         assert!(still.job.setups[0].three_axis);
         assert!(still.job.setups[0].origin.custom.is_none());
     }
+
+    /// A chuck and tailstock hold a setup turning on the rotary: they are
+    /// boxes round their cylinders, the chuck behind the stock's chuck end
+    /// and over its grip, the tailstock beyond the other end. A setup held
+    /// still has no rotary line for them (#205).
+    #[test]
+    fn a_chuck_and_tailstock_hold_a_turning_setup() {
+        let part = analyse_step(include_bytes!(
+            "../../../cam/fixtures/coupons/blind-hole.step"
+        ))
+        .unwrap();
+        let chuck: crate::fixtures::Chuck =
+            serde_json::from_value(serde_json::json!({"tailstock":true})).unwrap();
+        let job = |three_axis: bool| Job {
+            machine: "pm728vt".into(),
+            workholding: Some(Workholding::None),
+            stock: Stock::Round {
+                axis: BarAxis::X,
+                diameter: Size::Grow(1.),
+                length: Size::Grow(1.),
+            },
+            setups: vec![Setup {
+                three_axis,
+                chuck: Some(chuck.clone()),
+                ..Setup::default()
+            }],
+            ..Job::default()
+        };
+        let planned = Planner::default()
+            .outline(&part, job(false), &NextRegistry::default())
+            .unwrap();
+        let fixtures = planned.plan["setups"][0]["fixtures"].as_array().unwrap();
+        let size = |id: &str| -> [f64; 3] {
+            let item = fixtures.iter().find(|item| item["id"] == id).unwrap();
+            std::array::from_fn(|i| {
+                item["max"][i].as_f64().unwrap() - item["min"][i].as_f64().unwrap()
+            })
+        };
+        // The bar runs along the setup's X: 60 behind the stock and 10 of grip.
+        let chuck_size = size("chuck");
+        assert!((chuck_size[0] - 70.).abs() < 1e-9, "{chuck_size:?}");
+        assert!((chuck_size[1] - 125.).abs() < 1e-9 && (chuck_size[2] - 125.).abs() < 1e-9);
+        let tail = size("tailstock");
+        assert!(
+            (tail[0] - 80.).abs() < 1e-9 && (tail[1] - 40.).abs() < 1e-9,
+            "{tail:?}"
+        );
+        let refused = Planner::default()
+            .outline(&part, job(true), &NextRegistry::default())
+            .err()
+            .unwrap();
+        assert!(refused.contains("rotary axis"), "{refused}");
+    }
 }

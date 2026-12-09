@@ -8,7 +8,7 @@ use super::{Draft, compat, native_origin, native_stock, object, string};
 
 /// Edit keys that turn the part or set its heights. The rest are the
 /// setup's settings.
-const SETUP_KEYS: [&str; 9] = [
+const SETUP_KEYS: [&str; 10] = [
     "faceUp",
     "axes",
     "x",
@@ -18,6 +18,7 @@ const SETUP_KEYS: [&str; 9] = [
     "turn",
     "heights",
     "threeAxis",
+    "chuck",
 ];
 
 /// The setup's heights after an edit: each of clearance and retract is
@@ -211,6 +212,15 @@ impl Draft {
         self.engine.setups[index].axes = axes;
         self.engine.setups[index].heights = heights;
         self.engine.setups[index].three_axis = three_axis;
+        let chuck_before = self.engine.setups[index].chuck.clone();
+        if let Some(value) = fields.get("chuck") {
+            let chuck: Option<chipwise_cam::fixtures::Chuck> =
+                serde_json::from_value(value.clone()).map_err(|error| format!("chuck: {error}"))?;
+            if let Some(chuck) = &chuck {
+                chuck.validate()?;
+            }
+            self.engine.setups[index].chuck = chuck;
+        }
         let applied = if settings.is_empty() {
             self.prepare(part).map(drop)
         } else {
@@ -227,6 +237,7 @@ impl Draft {
             self.engine.setups[index].axes = before;
             self.engine.setups[index].heights = heights_before;
             self.engine.setups[index].three_axis = three_axis_before;
+            self.engine.setups[index].chuck = chuck_before;
             return Err(reason);
         }
         Ok(json!({"setupId":id}))

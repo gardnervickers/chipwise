@@ -304,6 +304,16 @@ Resolved setup (what the viewport draws):
   `Size::Grow`, so it follows a changed model), plus `"ends"` (per end) or
   `"height"` (fixed length).
 
+- 4th-axis setups (#205): `PATCH .../setups/{id}` `{"threeAxis":true}`
+  holds the part still even on round stock (no turning line, zero not
+  seated on the bar; clears the setup's rotaryAxis). `{"chuck":{...}}`
+  (null clears) holds a turning setup in a chuck: `diameter` 125, `length`
+  60 behind the stock's chuck end, `grip` 10 into the stock, `tailstock`
+  false, `tailstockDiameter` 40, `tailstockLength` 80 beyond the other end
+  (defaults in mm). Both are boxes round their cylinders in the collision
+  checks; a chuck on a setup that does not turn is refused at planning, and
+  a vise and a chuck together are refused.
+
 Not yet: the client stock/origin settings still use the workbench's
 existing keys, and the first setup's zero and work offset still live in
 the job settings (#194, waits for the new setup panel).
