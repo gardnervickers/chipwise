@@ -35,13 +35,16 @@ pub(super) struct KeepOuts<'a> {
     pub material: &'a Region2,
 }
 
-/// Below the top of the vise jaws the tool keeps to what the part itself
-/// encloses: pockets and bores, where the jaws cannot be. Stock beside the
-/// part there is left standing, and tool centres stay a radius off it.
+/// Below the top of the vise jaws the tool keeps inside the part's
+/// silhouette: pockets, bores and slots, open to a side or not, where the
+/// jaws cannot be. Stock beside the part there is left standing, and tool
+/// centres stay a radius off it.
 pub(super) struct BelowJaws<'a> {
     pub inner: &'a dyn LevelFamily,
     /// Lowest tip depth beside the part, in the chart.
     pub limit: f64,
+    /// The whole part's outline seen along the tool axis, holes filled in.
+    pub silhouette: &'a Region2,
 }
 
 /// How far the part's outline is moved off the section boundaries it
@@ -75,18 +78,10 @@ impl BelowJaws<'_> {
                 .map(|result| result.region)
                 .map_err(geometry)
         };
-        // The part's outline at this level, with its pockets filled in.
-        let mut outline = Region2::default();
-        for component in section.protected.components() {
-            let filled =
-                Region2::from_contours(vec![component.outer.clone()], options.tolerance_mm)
-                    .map_err(geometry)?;
-            outline = combine(&outline, &filled, BooleanOp::Union)?;
-        }
-        // The outline runs along the section's own boundaries. Booleans
+        // The silhouette runs along the section's own boundaries. Booleans
         // against it use a copy a hair inside or outside them.
         let hair = |by: f64| {
-            outline
+            self.silhouette
                 .offset(by, options)
                 .map(|moved| moved.region)
                 .map_err(geometry)
