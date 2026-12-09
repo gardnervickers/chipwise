@@ -162,6 +162,15 @@ impl PlanError {
         fallback: Option<Point3>,
         error: ContactError,
     ) -> Self {
+        if let ContactError::Stopped { location } = error {
+            return Self::new(
+                op,
+                stage,
+                Some(location),
+                PlanErrorKind::Cancelled,
+                "Planning was cancelled.",
+            );
+        }
         let location = match &error {
             ContactError::NonFinite { location, .. }
             | ContactError::InvalidPushDirection { location, .. } => *location,
@@ -172,6 +181,7 @@ impl PlanError {
             | ContactError::Unsupported { location, .. }
             | ContactError::StartInCollision { location, .. }
             | ContactError::Precision { location, .. }
+            | ContactError::WorkLimit { location, .. }
             | ContactError::Clearance { location, .. } => Some(*location),
             _ => None,
         };
