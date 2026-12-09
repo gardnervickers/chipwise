@@ -1,6 +1,7 @@
 //! Intersection of translated flat cutters with the native dexel intervals.
 
 use chipwise_trig::hypot;
+use rayon::prelude::*;
 
 use super::{
     Component, PlanningStock, Point, ProfileSlab, Range, SlabRadius, Sweep, UNCUT, axes, ray_point,
@@ -105,98 +106,126 @@ impl PlanningStock {
         }
         let first = grid.coord_index(lo);
         let last = grid.coord_index(hi);
-        for axis in 0..3 {
-            let (u, v) = axes(axis);
-            for row in first[v]..=last[v] {
-                for col in first[u]..=last[u] {
-                    result.columns_tested += 1;
-                    let ray = &self.stock.rays[axis][col + grid.dims[u] * row];
-                    let Some(material) = ray.material else {
-                        continue;
-                    };
-                    if material.high < lo[axis] || material.low > hi[axis] {
-                        continue;
+        let column = |axis: usize, row: usize, col: usize| -> Column {
+            let (u, _) = axes(axis);
+            let ray = &self.stock.rays[axis][col + grid.dims[u] * row];
+            let Some(material) = ray.material else {
+                return Column::Clear;
+            };
+            if material.high < lo[axis] || material.low > hi[axis] {
+                return Column::Clear;
+            }
+            let mut point = ray_point(grid, axis, col, row);
+            let relative = std::array::from_fn(|i| point[i] - from[i]);
+            let section = |inset| {
+                let r = radius_mm - inset;
+                let slab = Range::new(axial.low + inset, axial.high - inset);
+                if r <= 0.0 || slab.low >= slab.high {
+                    return None;
+                }
+                let range = cylinder_section(spindle, axis, relative, delta, r, slab)?;
+                Some(Range::new(range.low + from[axis], range.high + from[axis]))
+            };
+            let Some(outer) = section(tolerance_mm - pad) else {
+                return Column::Clear;
+            };
+            if !ray.has_material(outer) {
+                return Column::Clear;
+            }
+            if let Some(mut inner) =
+                section(tolerance_mm + pad).filter(|range| ray.has_material(*range))
+            {
+                // Tighten the lower bound at this first witnessed
+                // column. Keep the interval that certified that bound.
+                let mut low = tolerance_mm;
+                let mut high = radius_mm.min(flute_mm / 2.0);
+                while high - low > tolerance_mm {
+                    let depth = low.midpoint(high);
+                    if depth <= low || depth >= high {
+                        break;
                     }
-                    let mut point = ray_point(grid, axis, col, row);
-                    let relative = std::array::from_fn(|i| point[i] - from[i]);
-                    let section = |inset| {
-                        let r = radius_mm - inset;
-                        let slab = Range::new(axial.low + inset, axial.high - inset);
-                        if r <= 0.0 || slab.low >= slab.high {
-                            return None;
-                        }
-                        let range = cylinder_section(spindle, axis, relative, delta, r, slab)?;
-                        Some(Range::new(range.low + from[axis], range.high + from[axis]))
-                    };
-                    let Some(outer) = section(tolerance_mm - pad) else {
-                        continue;
-                    };
-                    if !ray.has_material(outer) {
-                        continue;
-                    }
-                    if let Some(mut inner) =
-                        section(tolerance_mm + pad).filter(|range| ray.has_material(*range))
+                    if let Some(range) =
+                        section(depth + pad).filter(|range| ray.has_material(*range))
                     {
-                        // Tighten the lower bound at this first witnessed
-                        // column. Keep the interval that certified that bound.
-                        let mut low = tolerance_mm;
-                        let mut high = radius_mm.min(flute_mm / 2.0);
-                        while high - low > tolerance_mm {
-                            let depth = low.midpoint(high);
-                            if depth <= low || depth >= high {
-                                break;
-                            }
-                            if let Some(range) =
-                                section(depth + pad).filter(|range| ray.has_material(*range))
-                            {
-                                low = depth;
-                                inner = range;
-                            } else {
-                                high = depth;
-                            }
-                        }
-                        let first = ray.intervals.partition_upper(|end| end <= inner.low);
-                        if let Some(overlap) = ray
-                            .intervals
-                            .from(first)
-                            .take_while(|interval| interval.range.low < inner.high)
-                            .find(|interval| interval.source == UNCUT)
-                        {
-                            point[axis] = inner
-                                .low
-                                .max(overlap.range.low)
-                                .midpoint(inner.high.min(overlap.range.high));
-                            // Clamp the planar closest approach to the part
-                            // of the move where the flute spans this column point.
-                            let Some(window) =
-                                times(point[spindle] - from[spindle], delta[spindle], axial)
-                            else {
-                                result.verdict = CutterColumnVerdict::Unresolved;
-                                continue;
-                            };
-                            let (a, b) = axes(spindle);
-                            let speed = hypot(delta[a], delta[b]);
-                            let fraction = if speed == 0.0 {
-                                window.low.midpoint(window.high)
-                            } else {
-                                let along = (point[a] - from[a]) * (delta[a] / speed)
-                                    + (point[b] - from[b]) * (delta[b] / speed);
-                                (along / speed).clamp(window.low, window.high)
-                            };
-                            result.verdict = CutterColumnVerdict::Contact {
-                                point,
-                                fraction,
-                                depth_mm: low,
-                            };
-                            return result;
-                        }
+                        low = depth;
+                        inner = range;
+                    } else {
+                        high = depth;
                     }
-                    // A column between the two roundoff bounds cannot certify
-                    // clearance. Keep searching for a definite contact.
-                    result.verdict = CutterColumnVerdict::Unresolved;
+                }
+                let first = ray.intervals.partition_upper(|end| end <= inner.low);
+                if let Some(overlap) = ray
+                    .intervals
+                    .from(first)
+                    .take_while(|interval| interval.range.low < inner.high)
+                    .find(|interval| interval.source == UNCUT)
+                {
+                    point[axis] = inner
+                        .low
+                        .max(overlap.range.low)
+                        .midpoint(inner.high.min(overlap.range.high));
+                    // Clamp the planar closest approach to the part
+                    // of the move where the flute spans this column point.
+                    let Some(window) = times(point[spindle] - from[spindle], delta[spindle], axial)
+                    else {
+                        return Column::Unresolved;
+                    };
+                    let (a, b) = axes(spindle);
+                    let speed = hypot(delta[a], delta[b]);
+                    let fraction = if speed == 0.0 {
+                        window.low.midpoint(window.high)
+                    } else {
+                        let along = (point[a] - from[a]) * (delta[a] / speed)
+                            + (point[b] - from[b]) * (delta[b] / speed);
+                        (along / speed).clamp(window.low, window.high)
+                    };
+                    return Column::Contact(CutterColumnVerdict::Contact {
+                        point,
+                        fraction,
+                        depth_mm: low,
+                    });
+                }
+            }
+            // A column between the two roundoff bounds cannot certify
+            // clearance. Keep searching for a definite contact.
+            Column::Unresolved
+        };
+        // Columns are tested in parallel and read in the order of one pass:
+        // by axis, then row, then column. The first contact in that order is
+        // the witness, as if the pass had stopped there.
+        let spans: [[usize; 2]; 3] = std::array::from_fn(|axis| {
+            let (u, v) = axes(axis);
+            [last[u] - first[u] + 1, last[v] - first[v] + 1]
+        });
+        let starts = spans.map(|[columns, rows]| columns * rows);
+        let total: usize = starts.iter().sum();
+        let outcomes: Vec<Column> = (0..total)
+            .into_par_iter()
+            .with_min_len(256)
+            .map(|mut index| {
+                let mut axis = 0;
+                while index >= starts[axis] {
+                    index -= starts[axis];
+                    axis += 1;
+                }
+                let (u, v) = axes(axis);
+                let [columns, _] = spans[axis];
+                column(axis, first[v] + index / columns, first[u] + index % columns)
+            })
+            .collect();
+        for (index, outcome) in outcomes.into_iter().enumerate() {
+            match outcome {
+                Column::Clear => {}
+                Column::Unresolved => result.verdict = CutterColumnVerdict::Unresolved,
+                Column::Contact(verdict) => {
+                    return CutterColumnAudit {
+                        columns_tested: index + 1,
+                        verdict,
+                    };
                 }
             }
         }
+        result.columns_tested = total;
         result
     }
 }
@@ -334,6 +363,13 @@ impl PlanningStock {
     }
 }
 
+/// What one ray column says about a cutter sweep.
+enum Column {
+    Clear,
+    Unresolved,
+    Contact(CutterColumnVerdict),
+}
+
 /// Sweep time for which a translated interval contains a query coordinate.
 /// No small-motion cutoff: a nonzero translation can cross a thin interval.
 fn times(query: f64, speed: f64, band: Range) -> Option<Range> {
@@ -463,6 +499,48 @@ mod tests {
         }
         let audit = stock.audit_flat_cutter(standing_at(0.5));
         assert!(matches!(audit.verdict, CutterColumnVerdict::Contact { .. }));
+    }
+
+    /// The columns are tested in parallel; the answer is the one pass's,
+    /// whatever the thread count: the same witness and the same count of
+    /// columns tested before it.
+    #[test]
+    fn a_cutter_audit_does_not_depend_on_the_thread_count() {
+        let stock = tilted_cut([0.0, 0.0, 1.0], [8.0, 10.0, 14.0]);
+        let moves = [
+            ([8.0, 10.0, 14.0], [12.0, 10.0, 14.0]),
+            ([12.0, 10.0, 14.0], [15.0, 10.0, 14.0]),
+            ([8.0, 10.0, 14.0], [8.0, 13.0, 14.0]),
+            ([8.0, 10.0, 22.0], [8.0, 10.0, 13.5]),
+        ];
+        let audit = |threads: usize| {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            pool.install(|| {
+                moves
+                    .map(|(from, to)| {
+                        let audit = stock.audit_flat_cutter(FlatCutterSweep {
+                            from,
+                            to,
+                            axis: [0.0, 0.0, 1.0],
+                            radius_mm: 1.5,
+                            flute_mm: 10.0,
+                            tolerance_mm: 0.01,
+                        });
+                        format!("{} {:?}", audit.columns_tested, audit.verdict)
+                    })
+                    .to_vec()
+            })
+        };
+        let one = audit(1);
+        assert_eq!(audit(7), one);
+        assert!(one[0].contains("Clear"), "{one:?}");
+        assert!(
+            one[1].contains("Contact") && one[2].contains("Contact"),
+            "{one:?}"
+        );
     }
 
     /// A 20 mm cube with a 3 mm cutter plunged along an axis tilted 30
