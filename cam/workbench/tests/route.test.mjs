@@ -87,6 +87,13 @@ test('a step card routes each field to the entity that owns it', () => {
   assert.match(stepCard({manifest, doc, job, setupId:'top', step:'part'}).html, /mold\.step · 31 features found/);
 });
 
+test('a value typed but not yet planned shows as typed', () => {
+  const shown = (pending) => stepCard({manifest, doc, job, setupId:'bottom', step:'zero', pending}).html.match(/value="(G5\d)" selected/)?.[1];
+  const planned = shown(new Map());
+  const typed = planned === 'G55' ? 'G54' : 'G55';
+  assert.equal(shown(new Map([['setup:bottom|wcs', {value:typed, done:false}]])), typed);
+});
+
 test('a rotary axis step shows only for a setup that carries an axis, picked from the part', () => {
   const rotary = new Manifest({...manifest.data,
     setupRoute:[...manifest.setupRoute.slice(0, 2), {id:'rotary', label:'Rotary axis', needs:'rotaryAxis'}, manifest.setupRoute[2]],
