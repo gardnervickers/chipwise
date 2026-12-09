@@ -241,7 +241,11 @@ Resolved setup (what the viewport draws):
   and `snaps {stock, model}`: 27 points each, `{x,y,z: min|center|max,
   point: [model xyz]}`, and the job `rev`.
 - `POST /api/jobs/{id}/setups/{setup}/auto-toolpaths`: adds the recognized
-  operations for that setup (`keepEdited`, default true).
+  operations for that setup (`keepEdited`, default true; `skip`: IDs from
+  the dry run to leave out).
+- `GET /api/jobs/{id}/setups/{setup}/auto-toolpaths/preview`: the dry run,
+  `{rev, setup, suggested:[{id, kind, name, features, faces}]}`, adding
+  nothing (#206).
 
 - Opening a part (`POST /api/jobs` multipart with only `file`) gives an
   empty job: no setups, nothing planned. A multipart field

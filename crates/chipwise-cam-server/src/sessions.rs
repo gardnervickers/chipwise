@@ -315,6 +315,51 @@ impl App {
         self.create_session(draft, bytes, "reopen")
     }
 
+    /// The operations a setup's auto-toolpaths would add, without adding
+    /// them: the setup is outlined with its suggestions on. Each comes with
+    /// its ID, kind, name and what it cuts. Blocks while it outlines.
+    pub fn suggestions(self: &Arc<Self>, id: &str, setup: &str) -> Result<Value, ApiError> {
+        let job = self.find(id)?;
+        let (mut draft, part, rev) = {
+            let state = job.lock()?;
+            let part = state
+                .part
+                .clone()
+                .ok_or_else(|| ApiError::invalid("The job's STEP is still being read"))?;
+            (state.draft.clone(), part, state.rev)
+        };
+        let present: BTreeSet<String> = draft
+            .engine
+            .operations
+            .iter()
+            .filter(|op| !draft.is_deleted(&op.id))
+            .map(|op| op.id.clone())
+            .collect();
+        let target = draft
+            .engine
+            .setups
+            .iter_mut()
+            .find(|candidate| candidate.id == setup)
+            .ok_or_else(|| ApiError::invalid(format!("unknown setup {setup:?}")))?;
+        target.suggest = true;
+        let input = draft.prepare(&part).map_err(ApiError::invalid)?;
+        let outlined = Planner::default()
+            .outline(&part, input, self.registry())
+            .map_err(ApiError::invalid)?;
+        let suggested: Vec<Value> = outlined
+            .job
+            .operations
+            .iter()
+            .filter(|op| op.setup == setup && !present.contains(&op.id))
+            .map(|op| {
+                json!({"id":op.id, "kind":op.kind, "name":op.name,
+                    "features":op.targets.as_ref().map(|t| &t.features),
+                    "faces":op.targets.as_ref().map(|t| &t.faces)})
+            })
+            .collect();
+        Ok(json!({"rev": rev, "setup": setup, "suggested": suggested}))
+    }
+
     /// Match a changed STEP to a job's part and report what stays attached.
     /// With `apply`, open the job on the new model as a new job, its picks
     /// renumbered; the old job is left as it was. Analyses the new STEP, so
@@ -724,8 +769,8 @@ impl App {
         let analyzed = state.analyzed.clone().ok_or("STEP import did not finish")?;
         // The bodies the job machines; the stock and fixture bodies are not
         // part of what it cuts or checks.
-        let machined = chipwise_cam::bodies::machined(&analyzed.part, draft.engine.bodies)?
-            .map(Arc::new);
+        let machined =
+            chipwise_cam::bodies::machined(&analyzed.part, draft.engine.bodies)?.map(Arc::new);
         let prior = state.plan.clone();
         let prior_input = state.input.clone();
         let cancellation = state.cancellation.clone();
