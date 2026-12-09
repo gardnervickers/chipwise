@@ -132,7 +132,9 @@ export class ToolDrawer {
   shown() {
     const {section, records, used, fits} = this.source();
     const found = records.filter((r) => matches(section, r, this.query, this.filters, used));
-    if (!this.fitOnly || !fits?.length) return rankTools(found, used);
+    // A search looks through the whole library: the short list is where it
+    // opens, not a wall round what can be found.
+    if (!this.fitOnly || !fits?.length || this.query.trim()) return rankTools(found, used);
     return fitting(found, fits, this.chosen);
   }
 

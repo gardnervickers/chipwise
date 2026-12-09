@@ -607,6 +607,18 @@ export class Viewport extends EventTarget {
     this.dirty();
   }
 
+  // Whether a finding's mark (or the marker) is under a screen point: such
+  // a click is about the finding, never a pick on the part.
+  markAt(x, y) {
+    const s = this.setups.get(this.active);
+    const r = this.canvas.getBoundingClientRect();
+    const dots = [...(s?.errors?.children ?? []), ...(this.marker.visible ? [this.marker] : [])];
+    return dots.some((dot) => {
+      const p = dot.getWorldPosition(new V3()).project(this.camera);
+      return Math.hypot((p.x+1)/2*r.width + r.left - x, (1-p.y)/2*r.height + r.top - y) < 10;
+    });
+  }
+
   // Outlines the faces of features no toolpath cuts yet on one setup; they
   // show with that setup. An empty list clears them.
   setOpen(id, faces = []) {

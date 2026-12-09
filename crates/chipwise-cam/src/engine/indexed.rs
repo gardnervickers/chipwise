@@ -173,10 +173,7 @@ pub(crate) fn prepare(
             | "spot"
             | "holes"
             | "tap"
-    ) && (!direct
-        || operation
-            .overrides
-            .contains_key(crate::operation_targets::WORKBENCH_TARGETS))
+    ) && !direct
     {
         return Err(invalid(
             "Supply authored hole geometry in the indexed chart for this selection".into(),
