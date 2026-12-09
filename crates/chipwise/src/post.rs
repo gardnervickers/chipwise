@@ -68,7 +68,7 @@ pub fn post_setup_reusing(
     replayed: Option<&Lowering>,
 ) -> Result<tcp::Posted, ChainError> {
     post_lowered_setup(
-        part, planned, program, dialect, options, header, None, replayed,
+        part, planned, program, dialect, options, header, None, replayed, None,
     )
     .map(|(posted, _)| posted)
 }
@@ -112,18 +112,23 @@ pub fn post_setup_with_lowering(
     options: &tcp::Options,
     header: PostHeader<'_>,
 ) -> Result<(tcp::Posted, Arc<LoweredSetup>), ChainError> {
-    post_lowered_setup(part, planned, program, dialect, options, header, None, None)
-        .map(|(posted, lowering)| (posted, lowering.setup))
+    post_lowered_setup(
+        part, planned, program, dialect, options, header, None, None, None,
+    )
+    .map(|(posted, lowering)| (posted, lowering.setup))
 }
 
 /// Post a setup program for replay with the default export options. Preview
 /// strategies post here too: replay shows them, only their export is blocked.
+/// `blends` spares certifying again the blending of operations it has
+/// answered for before.
 pub fn post_setup_for_replay(
     part: &Part,
     planned: &Planned,
     program: &SetupProgram,
     operation_names: &BTreeMap<String, String>,
     canceled: &std::sync::atomic::AtomicBool,
+    blends: Option<&chain::BlendMemo>,
 ) -> Result<(tcp::Posted, Lowering), ChainError> {
     let dialect = lookup(&planned.job.postprocessor)?;
     let options = tcp_options(planned, None)?;
@@ -144,6 +149,7 @@ pub fn post_setup_for_replay(
         },
         Some(canceled),
         None,
+        blends,
     )
 }
 
@@ -173,6 +179,7 @@ pub fn program_identity(text: &str) -> String {
     format!("{:x}", hash.finalize())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn post_lowered_setup(
     part: &Part,
     planned: &Planned,
@@ -186,6 +193,7 @@ fn post_lowered_setup(
     }: PostHeader<'_>,
     canceled: Option<&std::sync::atomic::AtomicBool>,
     replayed: Option<&Lowering>,
+    blends: Option<&chain::BlendMemo>,
 ) -> Result<(tcp::Posted, Lowering), ChainError> {
     if has_collision(planned, &program.setup) {
         return Err("Resolve the toolpath collision before posting.".into());
@@ -212,6 +220,7 @@ fn post_lowered_setup(
                     program,
                     &mut options,
                     canceled,
+                    blends,
                 )?,
                 None => LoweredSetup::build_for_post(part, planned, program, &mut options)?,
             };

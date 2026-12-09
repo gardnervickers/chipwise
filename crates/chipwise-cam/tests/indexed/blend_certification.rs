@@ -34,6 +34,17 @@ fn certified(
     gap: Option<f64>,
     edit: impl FnOnce(&mut tcp::Options),
 ) -> tcp::Options {
+    certified_with(machine, gap, edit, None)
+}
+
+/// [certified], and with a memo through the entry that builds its own scene
+/// from the same part, fixture and blank.
+fn certified_with(
+    machine: &MachineModel,
+    gap: Option<f64>,
+    edit: impl FnOnce(&mut tcp::Options),
+    memo: Option<&product::BlendMemo>,
+) -> tcp::Options {
     let mut case = four_flat();
     let mut setup = Setup::default();
     let stock = blank(&case);
@@ -128,7 +139,38 @@ fn certified(
         ..tcp::Options::default()
     };
     edit(&mut options);
-    product::certify_blending(&lowering, &paths, scene, &stock, &tools, &mut options);
+    let Some(memo) = memo else {
+        product::certify_blending(&lowering, &paths, scene, &stock, &tools, &mut options);
+        return options;
+    };
+    let StockShape::Box { min, max } = case.stock else {
+        panic!("the four-flat block starts from a box");
+    };
+    let fixtures: Vec<_> = fixture
+        .iter()
+        .map(|fixture| product::FixtureMesh {
+            name: &fixture.name,
+            mesh: &fixture.mesh,
+            clearance_mm: 0.0,
+        })
+        .collect();
+    product::certify_blending_in(
+        &lowering,
+        &paths,
+        &product::BlendScene {
+            part: &case.part,
+            fixtures: &fixtures,
+            allowance: 0.0,
+            blank: StockBlank::Box(Aabb3 {
+                min: Point3::from_array(min),
+                max: Point3::from_array(max),
+            }),
+            blank_tolerance: 0.008,
+        },
+        &tools,
+        &mut options,
+        Some(memo),
+    );
     options
 }
 
@@ -169,6 +211,46 @@ fn an_obstacle_inside_the_blend_margin_keeps_the_operation_exact() {
     assert_eq!(near.operation_blend_caps_mm[OP], 0.0);
     let far = certified(&bare_xyz(), Some(8.0 * margin), |_| {});
     assert!((far.operation_blend_caps_mm[OP] - half_post_share()).abs() < 1e-9);
+}
+
+/// An operation whose moves, tool and scene were certified before is not
+/// swept again, and gets the cap it would get fresh. Another scene, or
+/// another margin, is another question.
+#[test]
+fn a_remembered_certification_gives_the_same_caps_and_sweeps_nothing_twice() {
+    let machine = bare_xyz();
+    let memo = product::BlendMemo::default();
+    let fresh = certified(&machine, None, |_| {});
+    let first = certified_with(&machine, None, |_| {}, Some(&memo));
+    assert_eq!(first.operation_blend_caps_mm, fresh.operation_blend_caps_mm);
+    assert_eq!(memo.counts(), (0, 1));
+    let again = certified_with(&machine, None, |_| {}, Some(&memo));
+    assert_eq!(again.operation_blend_caps_mm, fresh.operation_blend_caps_mm);
+    assert_eq!(memo.counts(), (1, 1), "the operation was not swept again");
+
+    // A fixture inside the blend margin, then one well clear of it: each is
+    // a scene the memo has not seen, and each gets its own answer.
+    let margin = 2.0 * half_post_share();
+    let near = certified_with(&machine, Some(0.25 * margin), |_| {}, Some(&memo));
+    assert_eq!(near.operation_blend_caps_mm[OP], 0.0);
+    assert_eq!(memo.counts(), (1, 2));
+    let far = certified_with(&machine, Some(8.0 * margin), |_| {}, Some(&memo));
+    assert!((far.operation_blend_caps_mm[OP] - half_post_share()).abs() < 1e-9);
+    assert_eq!(memo.counts(), (1, 3));
+    // The near fixture again is the scene that kept the operation exact.
+    let near = certified_with(&machine, Some(0.25 * margin), |_| {}, Some(&memo));
+    assert_eq!(near.operation_blend_caps_mm[OP], 0.0);
+    assert_eq!(memo.counts(), (2, 3));
+
+    // A smaller blend needs a smaller margin: asked afresh.
+    let capped = certified_with(
+        &machine,
+        None,
+        |options| options.blend_tolerance_mm = Some(0.001),
+        Some(&memo),
+    );
+    assert_eq!(capped.operation_blend_caps_mm[OP], 0.001);
+    assert_eq!(memo.counts(), (2, 4));
 }
 
 #[test]
