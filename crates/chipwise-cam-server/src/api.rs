@@ -596,6 +596,9 @@ struct MeshQuery {
     what: String,
     setup: Option<String>,
     rev: Option<u64>,
+    /// A re-import's preview model, by its STEP's SHA-256, in place of the
+    /// job's part.
+    model: Option<String>,
 }
 
 fn part_mesh() -> String {
@@ -613,6 +616,12 @@ async fn mesh(
         check_rev(&state, query.rev)?;
         let planned = state.display_plan()?;
         (state.part.clone().expect("planned part"), planned)
+    };
+    let part = match &query.model {
+        Some(sha) => app.cached_part(sha).ok_or_else(|| {
+            ApiError::invalid("The model preview has expired: send the file again")
+        })?,
+        None => part,
     };
     let bytes = tokio::task::spawn_blocking(move || {
         geometry::mesh(&part, &planned, &query.what, query.setup.as_deref())
