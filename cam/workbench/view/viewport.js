@@ -973,11 +973,24 @@ export class Viewport extends EventTarget {
     return new V3(0,0,s ? s.center.z-(s.bottom ?? 0) : 0);
   }
 
+  // Far enough to see the stock and, when shown, the workholding round it:
+  // a chuck bigger than the bar must not leave the camera inside it.
   fitRadius() {
     const s = this.setups.get(this.active);
     const half = this.camera.fov/2*Math.PI/180;
     const h = Math.min(half,Math.atan(Math.tan(half)*this.camera.aspect));
-    return (s?.radius ?? 100)*1.35/Math.sin(h);
+    let radius = s?.radius ?? 100;
+    if (s?.fixtures?.visible && s.fixtures.children.length) {
+      const box = new THREE.Box3().setFromObject(s.fixtures);
+      if (!box.isEmpty()) radius = Math.max(radius, box.getBoundingSphere(new THREE.Sphere()).radius);
+    }
+    return radius*1.35/Math.sin(h);
+  }
+
+  // Quiets everything but what a toolpath cuts, leaving the camera alone.
+  emphasize() {
+    this.dimTarget = 1;
+    this.dirty();
   }
 
   camTo(th, ph, r, t, ms = 480) {

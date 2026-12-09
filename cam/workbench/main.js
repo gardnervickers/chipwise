@@ -908,7 +908,8 @@ function select(id) {
       const setup = S.doc.opSetup.get(id);
       if (setup !== viewport.active) viewport.activate(setup, true);
     }
-    viewport.dive(facesOf(S.doc.opSetup.get(op.id), targetsOf(op)));
+    // The camera stays where it was put: only the user moves it.
+    viewport.emphasize();
   } else {
     viewport.undive();
     const entity = findEntity(S.doc, id);
@@ -1300,7 +1301,12 @@ function syncPickChip() {
     chip = document.createElement('div');
     chip.id = 'pickchip';
     chip.addEventListener('click', (e) => {
-      if (!e.target.closest('button')) return;
+      const b = e.target.closest('button');
+      if (!b) return;
+      // A chain being drawn is closed, added or dropped from here, where the
+      // buttons never move as the draft grows.
+      const op = openOp();
+      if (b.dataset.chain && op) { chainAction(op, b.dataset.chain, {}); return; }
       S.chain = null;
       S.cutLive = null;
       if (!S.live?.slot) S.live = null;
@@ -1316,7 +1322,22 @@ function syncPickChip() {
   const count = field ? 0 : (t.features?.length ?? 0) + (t.faces?.length ?? 0) + (t.edges?.length ?? 0) + chainsFor(withPending(op)).filter(() => t.chains?.length).length;
   const what = box === 'stock' ? 'Picking stock contours' : field ? `Picking for ${compound[widgetOf(field)]?.title ?? field.label}` : mode === 'loop' ? 'Picking loops' : mode ? 'Picking a chain' : 'Picking features';
   chip.hidden = false;
-  chip.innerHTML = `<b>${h(what)}</b><small>${count ? `${count} picked` : 'Nothing picked'}</small><button type="button">Done</button>`;
+  const draft = activeChain(op);
+  const spec = S.manifest.kind(op.kind)?.schema?.targets;
+  const path = draft?.path;
+  let state = count ? `${count} picked` : 'Nothing picked';
+  let acts = '<button type="button">Done</button>';
+  if (draft && draft.mode !== 'loop' && draft.into !== 'stock') {
+    // The draft's state and its three actions, in fixed places.
+    const edges = path ? `${path.edges.length} edge${path.edges.length === 1 ? '' : 's'}` : 'No edges yet';
+    state = draft.message || (path ? `${path.closed ? 'Closed loop' : draft.join ? 'Closed by a line' : 'Open chain'} · ${edges}` : edges);
+    const canJoin = path && !path.closed && spec?.chainClosures?.includes('join');
+    const valid = path && !draft.saving && !draft.invalid && (draft.join || spec?.chainKinds?.includes(path.closed ? 'closed' : 'open'));
+    acts = `<button type="button" class="q" data-chain="chain-join" ${canJoin ? '' : 'disabled'} aria-pressed="${Boolean(draft.join)}">Close</button>` +
+      `<button type="button" data-chain="chain-apply" ${valid ? '' : 'disabled'}>${draft.index == null ? 'Add chain' : 'Save chain'}</button>` +
+      `<button type="button" class="q" data-chain="chain-cancel">Cancel</button>`;
+  } else if (draft?.message) state = draft.message;
+  chip.innerHTML = `<b>${h(what)}</b><small>${h(state)}</small>${acts}`;
 }
 
 // Whether the open toolpath shows an earlier plan's result: it is being made
@@ -2006,15 +2027,14 @@ function roundSection(bounds, axis) {
   return Math.min(a, b) > 0 && Math.max(a, b) / Math.min(a, b) < 1.25;
 }
 
-// An edit to the open setup. One that turns the part frames it again.
-const TURNS = ['faceUp', 'axes', 'x', 'y', 'z', 'flip', 'turn'];
+// An edit to the open setup.
 function editSetup(label, body) {
   const id = S.panel?.id;
   if (!id) return;
-  const turns = TURNS.some((k) => k in body);
   const entry = {body:{...S.typedSetups.get(id)?.body, ...body}, done:false};
   S.typedSetups.set(id, entry);
-  return enqueue(label, (job) => api.editSetup(job, id, body)).then(() => { entry.done = true; if (turns && viewport.active === id) viewport.home(); });
+  // Turning the setup re-poses the part; the camera stays put (Home fits it).
+  return enqueue(label, (job) => api.editSetup(job, id, body)).then(() => { entry.done = true; });
 }
 
 // The job's stock: every key written, so one kind's values never linger

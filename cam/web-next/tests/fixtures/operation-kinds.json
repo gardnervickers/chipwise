@@ -13057,7 +13057,11 @@
           "default": null,
           "tier": "standard",
           "editable": true,
-          "family": "geometry"
+          "family": "geometry",
+          "visibleWhen": {
+            "key": "openChain",
+            "truthy": true
+          }
         },
         {
           "key": "slotStartEnd",
@@ -13083,7 +13087,11 @@
           "default": null,
           "tier": "standard",
           "editable": true,
-          "family": "geometry"
+          "family": "geometry",
+          "visibleWhen": {
+            "key": "openChain",
+            "truthy": true
+          }
         },
         {
           "key": "slotFinishEnd",
@@ -13109,7 +13117,11 @@
           "default": null,
           "tier": "standard",
           "editable": true,
-          "family": "geometry"
+          "family": "geometry",
+          "visibleWhen": {
+            "key": "openChain",
+            "truthy": true
+          }
         },
         {
           "key": "ramp",

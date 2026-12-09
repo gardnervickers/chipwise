@@ -474,10 +474,11 @@ fn geometry_without_chains(
                 return Err(format!("Face {id} has no machinable STEP surface"));
             }
         }
+        // What is missing, said as state: the Geometry tab shows how to pick it.
         if rules.faces.is_empty() {
             // A trace follows picked edges, or the edges of picked faces.
             if faces.is_empty() && targets.edges.is_empty() && targets.chains.is_empty() {
-                return Err("Pick the edges to follow".into());
+                return Err("No edges picked.".into());
             }
         } else if faces.is_empty()
             && matches!(
@@ -493,12 +494,10 @@ fn geometry_without_chains(
             return Ok(template.clone());
         } else if faces.len() < rules.min_count {
             return Err(match kind {
-                spec::targets::WRAPPED_POCKET => {
-                    "Click the pocket's floor: the curved face at the bottom of the pocket or groove"
-                }
-                spec::targets::ROTARY_FINISH => "Click the faces around the rotary axis to finish",
-                spec::targets::ROTARY_ROUGH => "Click the faces around the rotary axis to rough",
-                _ => "Select one or more swarf wall faces",
+                spec::targets::WRAPPED_POCKET => "No pocket floor picked.",
+                spec::targets::ROTARY_FINISH => "No faces around the rotary axis picked.",
+                spec::targets::ROTARY_ROUGH => "No turned faces picked.",
+                _ => "No wall faces picked.",
             }
             .into());
         }
@@ -1175,7 +1174,7 @@ mod tests {
         let taken = geometry(&operation, std::slice::from_ref(&template), &surface).unwrap();
         assert_eq!(taken, template);
         let asked = geometry(&operation, &[], &surface).unwrap_err();
-        assert_eq!(asked, "Click the faces around the rotary axis to rough");
+        assert_eq!(asked, "No turned faces picked.");
     }
 
     #[test]
