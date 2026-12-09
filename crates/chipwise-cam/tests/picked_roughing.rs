@@ -18,6 +18,7 @@ const POCKET: &[u8] = include_bytes!("../../../cam/fixtures/coupons/pocket.step"
 const FLIP: &[u8] = include_bytes!("../../../cam/fixtures/coupons/flip.step");
 const PROFILE: &[u8] = include_bytes!("../../../cam/fixtures/coupons/profile.step");
 const BORES: &[u8] = include_bytes!("../../../cam/fixtures/coupons/bores.step");
+const DEEP_POCKET: &[u8] = include_bytes!("../../../cam/fixtures/coupons/deep-pocket.step");
 const UNDERSIDE: &[u8] = include_bytes!("../../../cam/fixtures/coupons/underside-pocket.step");
 
 const PICKED: &str = "3c1275d1-1008-407e-ba03-abb216640731";
@@ -644,4 +645,61 @@ fn generated_floor_rest_is_roughed_inside_the_pocket() {
     );
     // The finish it prepares then plans.
     assert_eq!(outcome(&planned, &floor)["status"], "planned");
+}
+
+// The deep-pocket coupon: a 34 x 24 x 10 pocket centred on a 50 x 40 x 12 plate.
+const DEEP_X: [f64; 2] = [-17., 17.];
+const DEEP_Y: [f64; 2] = [-12., 12.];
+const DEEP_FLOOR: f64 = 2.;
+
+/// Whole-part roughing stops beside the part at the top of the vise jaws,
+/// and goes on below them inside a closed pocket, where the jaws are not.
+/// The pocket's suggested floor and wall finishes then plan (#204).
+#[test]
+fn deep_pocket_is_roughed_below_the_vise_jaws() {
+    let coupon = Coupon::open(DEEP_POCKET);
+    let find = |kind: &str, name: &str| {
+        coupon
+            .suggested
+            .operations
+            .iter()
+            .find(|op| op.kind == kind && op.name.starts_with(name))
+            .unwrap_or_else(|| panic!("no suggested {name}"))
+            .id
+            .clone()
+    };
+    let whole = find("roughing", "Rough stock");
+    let floor = find("flat_finish", "Finish floor");
+    let wall = find("wall_finish", "Finish pocket wall");
+    let planned = coupon.plan(vec![
+        suggested(&coupon.suggestion("top", "facing")),
+        suggested(&whole),
+        suggested(&floor),
+        suggested(&wall),
+    ]);
+    for id in [&whole, &floor, &wall] {
+        let result = outcome(&planned, id);
+        assert_eq!(result["status"], "planned", "{result}");
+    }
+    let ends = cut_ends(&planned, &whole);
+    let (deepest, _) = extent(&ends, |point| point.z);
+    let leave = allowance(&planned, &whole, "bottom_allowance_mm");
+    assert!(
+        (deepest - DEEP_FLOOR - leave).abs() < 0.01,
+        "deepest cut at Z{deepest}, floor allowance {leave}"
+    );
+    // The jaws' top in part Z. The setup's Z0 is the stock top, 1 mm above
+    // the 12 mm plate.
+    let jaws = planned.plan["setups"][0]["vise_lowest_side_z"]["value"]
+        .as_f64()
+        .unwrap()
+        + 13.;
+    assert!(jaws > DEEP_FLOOR + 1., "jaws reach Z{jaws}");
+    let (below, above): (Vec<Point3>, Vec<Point3>) =
+        ends.iter().partition(|point| point.z < jaws + leave - 0.01);
+    let radius = tool_diameter(&planned, &whole) / 2.;
+    assert_centres_inside(&below, DEEP_X, DEEP_Y, radius, "below the jaws");
+    // Above them it still roughs the stock around the plate.
+    let (x_min, x_max) = extent(&above, |point| point.x);
+    assert!(x_min < -25. && x_max > 25., "X {x_min:.3}..{x_max:.3}");
 }
