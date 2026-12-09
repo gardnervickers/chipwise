@@ -824,3 +824,10 @@ summary i.dot{display:inline-block;width:6px;height:6px;border-radius:50%;backgr
 .opmenu button.danger{color:var(--bad)}
 #roff[aria-pressed="true"]{color:var(--amber-ink)}
 #start-version{display:block;margin:10px auto 0}
+
+#shead .shoponly{display:inline-flex;align-items:center;gap:8px}
+#shead .shoponly i{width:26px;height:14px;border-radius:7px;background:var(--hair);position:relative;flex:none}
+#shead .shoponly i::after{content:"";position:absolute;top:2px;left:2px;width:10px;height:10px;border-radius:50%;background:var(--ink-2);transition:left .15s}
+#shead .shoponly[aria-pressed=true]{border-color:var(--cyan);color:var(--cyan)}
+#shead .shoponly[aria-pressed=true] i{background:rgba(143,214,255,.35)}
+#shead .shoponly[aria-pressed=true] i::after{left:14px;background:var(--cyan)}
