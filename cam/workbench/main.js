@@ -79,6 +79,7 @@ const inspector = new Inspector($('#right'), {onEdit:edit, onAction:action, onFe
   onPickStep:(op) => {
     if (viewport.picking === Boolean(op)) return;
     viewport.setPicking(Boolean(op));
+    viewport.setHighlight(selectionFaces());
     showChain(displayedChain(openOp()));
   }});
 const scrubber = new Scrubber($('#bar'), {onSeek:(t) => { S.playing = false; S.firstPlan = false; viewport.undive(); seek(t); }, onPlay:togglePlay,
@@ -2767,8 +2768,12 @@ function facesOf(setup, targets) {
   return [...faces];
 }
 
+// The faces lit as picked: the free selection, or while a toolpath's picks
+// are being made, what it cuts (its chains are drawn as lines instead).
 function selectionFaces() {
-  return S.sel ? S.sel.ids.flatMap((id) => featureById(id)?.faces ?? []) : [];
+  if (S.sel) return S.sel.ids.flatMap((id) => featureById(id)?.faces ?? []);
+  const op = viewport.picking && openOp();
+  return op ? facesOf(S.doc.opSetup.get(op.id), {...targetsOf(op), chains:[]}) : [];
 }
 
 // The words at the cursor: what a click takes (its name and rung), and
@@ -2935,8 +2940,10 @@ function click(detail) {
   if (live && feature) { toggleLive(op, live, feature); return; }
   if (op) {
     if (!feature) return;
-    // What the open toolpath can't cut closes it and is selected on the part.
+    // What the open toolpath can't cut closes it and is selected on the
+    // part, unless its picks are being made: then the tag has said why not.
     if (!accepts(S.manifest, op.kind, feature) && !cutsFeature(targetsOf(op), feature)) {
+      if (viewport.picking) return;
       select(null);
       pickFree(feature, false);
       return;
@@ -3051,6 +3058,7 @@ function toggleLive(op, live, feature) {
 
 // The camera stays where it is: what was clicked is already in view.
 function refreshPicks(op) {
+  viewport.setHighlight(selectionFaces(), viewport.lit?.[1] ?? []);
   if (S.selected === op.id) renderInspector();
 }
 

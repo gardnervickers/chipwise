@@ -525,8 +525,10 @@ function cutChips(manifest, features, op, geo) {
   ].filter(Boolean);
   const regionChips = regions.map((r) => `<span class="chip" data-ids="${h(r.faces.join(' '))}"><button data-feature="${h(r.faces[0])}">${h(`Region ×${r.faces.length}`)}</button><button class="x" data-action="untarget" data-ids="${h(r.faces.join(' '))}" aria-label="Stop cutting this region" title="Stop cutting this region">×</button></span>`).join('');
   const seen = new Map();
+  // Picks of one kind and size share a chip: two Ø6 holes, not a Ø6 and a Ø20 as "Hole ×2".
   for (const f of new Set(picked)) {
-    const {name} = featureLabel(manifest, f);
+    const {name: base, dims} = featureLabel(manifest, f);
+    const name = dims ? `${base} ${dims}` : base;
     if (!seen.has(name)) seen.set(name, []);
     seen.get(name).push(f.id);
   }
