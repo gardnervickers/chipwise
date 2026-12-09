@@ -1109,3 +1109,57 @@ fn a_keep_out_below_the_part_keeps_out_only_the_levels_that_reach_it() {
         "the pocket over the fixture plate was not roughed to its floor"
     );
 }
+
+/// A pick on the part kept linked (#83): a face gives its deepest point, an
+/// edge the place along it, a point itself. On the deep pocket, a point
+/// picked 1 mm under the plate makes a pencil's stickout reach it.
+#[test]
+fn a_picked_reach_point_sets_how_far_the_tool_reaches() {
+    use chipwise_cam::spec::resolve_part_pick;
+    let coupon = Coupon::open(DEEP_POCKET);
+    let part = &coupon.part;
+    let down = [0.0, 0.0, -1.0];
+    // The deepest point of every face is at or above the pocket floor, and
+    // the floor's own is on it.
+    let faces = part.analysis["faces"].as_array().unwrap();
+    let lowest = faces
+        .iter()
+        .filter_map(|face| resolve_part_pick(part, &json!({"face": face["id"]}), down))
+        .map(|point| point[2])
+        .fold(f64::INFINITY, f64::min);
+    assert!((lowest - 0.0).abs() < 1e-6, "lowest face point Z{lowest}");
+    assert_eq!(
+        resolve_part_pick(part, &json!({"point": [1.0, 2.0, 3.0]}), down),
+        Some([1.0, 2.0, 3.0])
+    );
+    let edge = resolve_part_pick(part, &json!({"edge": "edge-0", "at": 0.5}), down);
+    assert!(edge.is_some_and(|p| p.iter().all(|v| v.is_finite())), "{edge:?}");
+    assert_eq!(resolve_part_pick(part, &json!({"face": 9999}), down), None);
+
+    // Reach Z-1 from a stock top 1 mm over the 12 mm plate, past the
+    // plate's foot that the pencil reaches on its own.
+    let mut pencil = Operation {
+        id: PICKED.into(),
+        setup: "top".into(),
+        kind: "pencil".into(),
+        targets: Some(Default::default()),
+        ..Operation::default()
+    };
+    let stickout = |pencil: Operation| {
+        let planned = coupon.plan(vec![pencil]);
+        let op = planned.job.operations.iter().find(|op| op.id == PICKED).unwrap();
+        op.calculated.as_ref().unwrap_or_else(|| panic!("{}", outcome(&planned, PICKED)))
+            ["minimum_stickout_mm"]
+            .as_f64()
+            .unwrap_or_else(|| panic!("{:?}", op.calculated))
+    };
+    let unpicked = stickout(pencil.clone());
+    pencil
+        .overrides
+        .insert("reach_point".into(), json!([0.0, 0.0, -1.0]));
+    let picked = stickout(pencil);
+    assert!(
+        picked >= 14.0 + 1.0 - 1e-6 && picked > unpicked,
+        "{unpicked} -> {picked}"
+    );
+}

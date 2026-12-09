@@ -812,6 +812,9 @@ fn cutting_setup(setup: &Value) -> Value {
         "stock":setup["stock"],
         "work_offset":setup["work_offset"],
         "vise_lowest_side_z":setup["vise_lowest_side_z"],
+        // A depth picked on the part is placed in the setup's frame.
+        "origin_model":setup["origin_model"],
+        "rotation":setup["rotation"],
     })
 }
 
