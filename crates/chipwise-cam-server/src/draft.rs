@@ -206,8 +206,6 @@ impl Draft {
 
         // Each setup owns its zero and work offset (its setup settings).
         job.post_options.work_offset = None;
-        job.wcs = None;
-        job.origin = None;
         job.stock = native_stock(&settings["stock"], part.bbox)?;
         let workholding = settings.get("workholding");
         let legacy_job_mode = job.workholding.is_none() && workholding.is_some();
