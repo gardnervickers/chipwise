@@ -63,6 +63,24 @@ const FINE_LINK_TOLERANCE: f64 = 0.02;
 const ROLL_LENGTH: f64 = 2.0;
 /// Smallest round entry orbit, in tool radii.
 const MIN_ORBIT: f64 = 0.25;
+
+/// A round entry orbit of 72 chords that ends exactly where it starts. The
+/// sine of a whole turn is not quite zero, so a last point worked out from
+/// the angle misses the first by a rounding error whenever the centre is
+/// near an axis, and the orbit would not be a closed loop.
+fn round_orbit(centre: P, orbit: f64) -> Vec<P> {
+    let mut points: Vec<P> = (0..72)
+        .map(|k| {
+            let a = f64::from(k) / 72.0 * std::f64::consts::TAU;
+            [
+                centre[0] + orbit * chipwise_trig::cos(a),
+                centre[1] + orbit * chipwise_trig::sin(a),
+            ]
+        })
+        .collect();
+    points.push(points[0]);
+    points
+}
 /// Places tried for a racetrack entry in a pocket whose widest point has
 /// no room for one.
 const SLOT_ENTRY_TRIES: usize = 64;
@@ -1111,15 +1129,7 @@ impl Planner {
         // every helix entry does, and steps out to the loops at depth.
         let inside = self.wall_clearance.max(WALL_MARGIN + self.cg) - WALL_MARGIN - WALL_TOLERANCE;
         let orbit = (loops - inside).max(0.5 * loops);
-        let entry: Vec<P> = (0..=72)
-            .map(|k| {
-                let a = k as f64 / 72.0 * std::f64::consts::TAU;
-                [
-                    centre[0] + orbit * chipwise_trig::cos(a),
-                    centre[1] + orbit * chipwise_trig::sin(a),
-                ]
-            })
-            .collect();
+        let entry = round_orbit(centre, orbit);
         if let Some(from) = self
             .out
             .motions
@@ -1702,16 +1712,7 @@ impl Planner {
         let centre = self.world([(n % w) as f64 + 0.5, (n / w) as f64 + 0.5]);
         let orbit = (0.9 * self.r).min(room);
         let (points, discs) = if orbit >= MIN_ORBIT * self.r {
-            let points: Vec<P> = (0..=72)
-                .map(|k| {
-                    let a = k as f64 / 72.0 * std::f64::consts::TAU;
-                    [
-                        centre[0] + orbit * chipwise_trig::cos(a),
-                        centre[1] + orbit * chipwise_trig::sin(a),
-                    ]
-                })
-                .collect();
-            (points, vec![(centre, self.r + orbit)])
+            (round_orbit(centre, orbit), vec![(centre, self.r + orbit)])
         } else if let Some(entry) = self.slot_entry(centre, room, inset) {
             entry
         } else if let Some(entry) = self.slot_entry_elsewhere(dm, n, inset) {
