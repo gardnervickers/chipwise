@@ -110,7 +110,7 @@ fn floor_parameter_errors() {
             ),
             (
                 json!({"overrides": {"floor_entry": "sideways"}}),
-                "test-op: Choose automatic, ramp or helix for the floor entry.",
+                "test-op: Choose automatic or ramp for the floor entry.",
             ),
             (
                 json!({"overrides": {"stepdown_mm": 0.}}),

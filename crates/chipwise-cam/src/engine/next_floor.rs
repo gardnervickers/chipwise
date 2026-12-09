@@ -1,7 +1,6 @@
 //! Resolve the workbench floor operation and submit it to the job stock chain.
 
 use chipwise_camcore::{
-    link::{EntrySelection, EntryStyle, LeadLog, PieceLinkReport},
     pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanErrorKind, Projection},
     select::Target,
 };
@@ -182,27 +181,17 @@ impl NextPlanner for Planner {
         // The pattern comes in from an open side where a row starts at one.
         // Elsewhere it drops straight down beside the wall's allowance and
         // plunges through the floor skin. Asked to ramp, it ramps along the
-        // row through the skin instead. Asked for a helix, it comes down on
-        // one, as wide as fits, and ramps where none does (#177).
-        let helices = match parameter(op, &FLOOR_ENTRY).map(|value| FLOOR_ENTRY.decode(Some(value)))
-        {
-            None | Some(Some("auto")) => 0..0,
-            Some(Some("ramp")) => {
-                links.drop_beside_stock_rim = 0.0;
-                0..0
-            }
-            Some(Some("helix")) => {
-                links.drop_beside_stock_rim = 0.0;
-                helix_entries(&mut links.entry)
-            }
+        // row through the skin instead (#177).
+        match parameter(op, &FLOOR_ENTRY).map(|value| FLOOR_ENTRY.decode(Some(value))) {
+            None | Some(Some("auto")) => {}
+            // The straight drop would be taken before any entry in the list.
+            Some(Some("ramp")) => links.drop_beside_stock_rim = 0.0,
             Some(_) => {
                 return Err(error(
-                    "Choose automatic, ramp or helix for the floor entry.".into(),
+                    "Choose automatic or ramp for the floor entry.".into(),
                 ));
             }
-        };
-        let lead_log = LeadLog::default();
-        links.lead_log = Some(lead_log.clone());
+        }
         let one_way = links.full_retract_between_pieces;
         let job = OpInput {
             op: OpId(op.id.clone()),
@@ -254,119 +243,11 @@ impl NextPlanner for Planner {
         if planned.path.is_some() {
             planned.execution = Some(OperationExecution {
                 readouts: json!({"floorFinish": {"faces": faces}}),
-                notes: helix_note(&helices, &lead_log.pieces())
-                    .into_iter()
-                    .collect(),
+                notes: Vec::new(),
             });
         }
         super::finish_excess::warn(&mut planned, warning);
         Ok(planned)
-    }
-}
-
-/// Helix radii tried in turn, as fractions of the cutter's diameter: the
-/// widest that has room at the start of a row is taken.
-const HELIX_RADII: [f64; 3] = [0.4, 0.25, 0.15];
-
-/// Put helix entries after an entry from an open side and before the
-/// pattern's own ramps, which stay as the way in where no helix fits.
-/// Returns where in the list the helices are.
-fn helix_entries(entries: &mut Vec<EntryStyle>) -> std::ops::Range<usize> {
-    let ramp_angle = 3.0_f64.to_radians();
-    let first = entries
-        .iter()
-        .take_while(|entry| matches!(entry, EntryStyle::FromOutsideStock { .. }))
-        .count();
-    entries.splice(
-        first..first,
-        HELIX_RADII.map(|radius_fraction| EntryStyle::Helix {
-            radius_fraction,
-            ramp_angle,
-        }),
-    );
-    first..first + HELIX_RADII.len()
-}
-
-/// One plain line when rows that were to come down on a helix ramped in
-/// instead. Rows entered from an open side, or through air, are as asked.
-fn helix_note(helices: &std::ops::Range<usize>, pieces: &[PieceLinkReport]) -> Option<String> {
-    if helices.is_empty() {
-        return None;
-    }
-    let ramped = pieces
-        .iter()
-        .filter(|piece| {
-            matches!(piece.entry, Some(EntrySelection::Style { index }) if index >= helices.end)
-        })
-        .count();
-    (ramped > 0).then(|| {
-        format!(
-            "A helix entry did not fit on {ramped} {}: {} in instead. There is no room for the helix at the start of the row.",
-            if ramped == 1 { "pass" } else { "passes" },
-            if ramped == 1 { "it ramps" } else { "they ramp" },
-        )
-    })
-}
-
-#[cfg(test)]
-mod entry_tests {
-    use chipwise_camcore::link::{LeadSelection, LinkKind};
-
-    use super::*;
-
-    #[test]
-    fn helices_go_after_the_open_side_and_before_the_patterns_ramps() {
-        let ramp_angle = 3.0_f64.to_radians();
-        let mut entries = vec![
-            EntryStyle::FromOutsideStock { max_distance: 20.0 },
-            EntryStyle::RampAlongPass { ramp_angle },
-        ];
-        let helices = helix_entries(&mut entries);
-        assert_eq!(helices, 1..4);
-        assert!(matches!(entries[0], EntryStyle::FromOutsideStock { .. }));
-        let radii: Vec<f64> = entries[helices.clone()]
-            .iter()
-            .map(|entry| match entry {
-                EntryStyle::Helix {
-                    radius_fraction, ..
-                } => *radius_fraction,
-                other => panic!("{other:?}"),
-            })
-            .collect();
-        // Widest first, so the helix shrinks before the style is given up.
-        assert!(radii.windows(2).all(|pair| pair[0] > pair[1]), "{radii:?}");
-        assert!(matches!(entries[4], EntryStyle::RampAlongPass { .. }));
-
-        // Only a row that fell through to a ramp is worth a line.
-        let piece = |entry| PieceLinkReport {
-            piece_index: 0,
-            pass_id: 0,
-            reversed: false,
-            incoming: LinkKind::Start,
-            lead_in: LeadSelection::None,
-            lead_out: LeadSelection::None,
-            entry,
-            lead_in_blocked: None,
-            lead_out_blocked: None,
-        };
-        let taken = [
-            piece(Some(EntrySelection::Style { index: 0 })),
-            piece(Some(EntrySelection::Style { index: 2 })),
-            piece(Some(EntrySelection::Air)),
-            piece(None),
-        ];
-        assert_eq!(helix_note(&helices, &taken), None);
-        let ramped = [
-            piece(Some(EntrySelection::Style { index: 4 })),
-            piece(Some(EntrySelection::Style { index: 1 })),
-        ];
-        assert_eq!(
-            helix_note(&helices, &ramped).as_deref(),
-            Some(
-                "A helix entry did not fit on 1 pass: it ramps in instead. There is no room for the helix at the start of the row."
-            )
-        );
-        assert_eq!(helix_note(&(0..0), &ramped), None);
     }
 }
 

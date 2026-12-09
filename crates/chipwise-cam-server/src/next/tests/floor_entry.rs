@@ -103,23 +103,3 @@ async fn coupon_floor_finish_ramps_through_the_skin_when_asked_to() {
     assert!(travel > 1.0, "the ramp travels {travel} mm: {moves:?}");
     assert!(op["readouts"]["operationNotes"].is_null(), "{op}");
 }
-
-// A 12 mm cutter in a 20 x 14 mm pocket has no room to helix at the start
-// of a row. The toolpath ramps in and says that it did.
-#[tokio::test]
-async fn coupon_floor_finish_says_when_its_helix_did_not_fit() {
-    let (moves, op) = floor_with(json!({"floorEntry":"helix"})).await;
-    let (kind, travel, _) = arrival(&moves);
-    assert_eq!(kind, MoveKind::Ramp, "{moves:?}");
-    assert!(travel > 1.0, "{moves:?}");
-    let notes = op["readouts"]["operationNotes"]
-        .as_array()
-        .expect("a note on the toolpath");
-    assert_eq!(
-        notes.as_slice(),
-        [json!(
-            "A helix entry did not fit on 1 pass: it ramps in instead. There is no room for the helix at the start of the row."
-        )],
-        "{op}"
-    );
-}
