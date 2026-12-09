@@ -4,6 +4,7 @@ import { api, ApiError } from './api.js';
 import { $, $$, get, h, num, set, template } from './format.js';
 import { Manifest } from './contracts/manifest.js';
 import { buildDocument, findEntity, valueOf } from './contracts/document.js';
+import { STOCK_SCALE, scalePosition } from './view/volume.js';
 import { Timeline, loadSimulations } from './contracts/timeline.js';
 import { loadSimulationManifest, loadSimulationVolume } from './sim.js';
 import { awaitingChecks, firstChanged, pathPrint, planningIsNews, unchangedPrefix } from './contracts/replan.js';
@@ -3814,7 +3815,19 @@ $('#rbody').addEventListener('pointerover', (e) => {
 
 function renderLayers() {
   $('#layers').innerHTML = S.manifest.layers.filter((l) => l.id !== 'part').map((l) =>
-    `<button data-layer="${h(l.id)}" aria-pressed="${viewport.layers[l.id] !== false}" class="${l.accent === 'amber' ? 'amber' : ''}"><i></i>${h(l.label)}</button>`).join('');
+    `<button data-layer="${h(l.id)}" aria-pressed="${viewport.layers[l.id] !== false}" class="${l.accent === 'amber' ? 'amber' : ''}"><i></i>${h(l.label)}</button>${
+      l.id === 'stock' ? stockScaleHtml() : ''}`).join('');
+  $('#scale')?.toggleAttribute('hidden', viewport.layers.stock === false);
+}
+
+// The stock-left colours, under their layer switch: how thick the stock
+// stands over the part, in mm.
+function stockScaleHtml() {
+  const stops = STOCK_SCALE.map(({mm, color}) => `${color} ${(scalePosition(mm)*100).toFixed(1)}%`).join(',');
+  const ticks = STOCK_SCALE.map(({mm, unlabelled}, k) => unlabelled ? '' :
+    `<span style="left:${(scalePosition(mm)*100).toFixed(1)}%">${k === STOCK_SCALE.length-1 ? `${mm}+` : mm}</span>`).join('');
+  return `<div id="scale" title="Stock left over the part, measured along the surface normal. Values below about one voxel of the simulation read as on the part.">
+    <div class="ramp" style="background:linear-gradient(90deg,${stops})"></div><div class="ticks num">${ticks}</div><small>mm of stock left</small></div>`;
 }
 
 $('#layers').addEventListener('click', (e) => {
@@ -3823,6 +3836,7 @@ $('#layers').addEventListener('click', (e) => {
   const on = b.getAttribute('aria-pressed') !== 'true';
   b.setAttribute('aria-pressed', String(on));
   viewport.setLayer(b.dataset.layer, on);
+  if (b.dataset.layer === 'stock') $('#scale')?.toggleAttribute('hidden', !on);
   if (!on && b.dataset.layer === 'lens') $('#lens').hidden = true;
   if (b.dataset.layer === 'stock') syncSnaps();
 });
