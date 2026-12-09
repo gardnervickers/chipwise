@@ -106,12 +106,25 @@ fn a_new_chamfer_picks_its_own_chamfer_tool() {
             )
             .unwrap();
         let planned = Planner::default().plan_preview(&part, job).unwrap();
-        let chamfer = planned.job.operations.iter().find(|op| op.id == id).unwrap();
-        let outcome = planned.operation_outcomes.iter().find(|op| op["id"] == id.as_str());
-        let tool = chamfer.calculated.as_ref().and_then(|cut| cut["tool"].as_str());
+        let chamfer = planned
+            .job
+            .operations
+            .iter()
+            .find(|op| op.id == id)
+            .unwrap();
+        let outcome = planned
+            .operation_outcomes
+            .iter()
+            .find(|op| op["id"] == id.as_str());
+        let tool = chamfer
+            .calculated
+            .as_ref()
+            .and_then(|cut| cut["tool"].as_str());
         // The default library's chamfer mills and spot drills.
         assert!(
-            tool.is_some_and(|tool| ["cm6", "cm10", "cm4-long", "spot1", "spot-long"].contains(&tool)),
+            tool.is_some_and(
+                |tool| ["cm6", "cm10", "cm4-long", "spot1", "spot-long"].contains(&tool)
+            ),
             "{tool:?} {outcome:?} {:?}",
             chamfer.calculated
         );
