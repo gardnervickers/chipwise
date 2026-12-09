@@ -1,6 +1,7 @@
 use crate::common::*;
 
 const FLIP: &[u8] = include_bytes!("../../../../cam/fixtures/coupons/flip.step");
+const DRILLED_PLATE: &[u8] = include_bytes!("../../../../cam/fixtures/coupons/drilled-plate.step");
 
 /// Two sides the operator sets up each post in their own work offset, and
 /// the second side's replay starts from the stock the first left (#45). The
@@ -686,11 +687,12 @@ async fn model_frame_fixtures_round_trip_and_stay_with_the_part() {
     assert_ne!(before["center"], after["center"]);
 }
 
-/// A keep-out adds to the automatic vise and its parallels instead of
+/// The drilled plate's through hole seats the stock on the automatic vise's
+/// parallels. A keep-out adds to the vise and its parallels instead of
 /// replacing them. Clear of the cutters, it leaves the plan as it was.
 #[tokio::test]
-async fn keep_outs_add_to_the_automatic_vise_and_parallels() {
-    let job = Job::sample("bracket").await;
+async fn keep_outs_add_to_the_automatic_vise_and_parallels_on_a_drilled_plate() {
+    let job = Job::upload_step("drilled-plate.step", DRILLED_PLATE).await;
     let initial = job.plan(1).await;
     let ids = |setup: &Value| {
         let mut ids = setup["fixtures"]["items"]
@@ -702,26 +704,49 @@ async fn keep_outs_add_to_the_automatic_vise_and_parallels() {
         ids.sort();
         ids
     };
-    assert_eq!(
-        ids(&initial["setups"][0]),
-        ["auto-parallel-0", "auto-parallel-1"]
-    );
-    let item = |x: f64| {
-        json!({"items":[{"id":"k1","name":"Clamp 1","kind":"box","center":[x,0],
-            "size":[20,30],"zMin":-1,"zMax":36,"frame":"model","appliesTo":"all","setup":"top"}]})
+    let top = &initial["setups"][0];
+    assert_eq!(ids(top), ["auto-parallel-0", "auto-parallel-1"], "{top}");
+    let setups = initial["setups"].as_array().unwrap().len();
+    // The stock's -X edge and its top, in the model frame of the top setup,
+    // which is the work frame moved to its origin.
+    let rotation = &top["frame"]["rotation"];
+    for i in 0..3 {
+        for j in 0..3 {
+            let identity = if i == j { 1.0 } else { 0.0 };
+            assert_eq!(rotation[i][j].as_f64().unwrap(), identity, "{rotation}");
+        }
+    }
+    let model = |field: &str, i: usize| {
+        top["stockBounds"][field][i].as_f64().unwrap()
+            + top["frame"]["originModel"][i].as_f64().unwrap()
     };
-    // The reported box stands 10 mm above the stock top, 5 mm from its
-    // edge, where the face mill overhangs: it stays an obstacle, but the
-    // vise, its parallels and the flip remain.
-    let edit = job.edit("PUT", "/fixtures", item(-77.), 1).await;
+    let (left, stock_top) = (model("min", 0), model("max", 2));
+    let middle = (model("min", 1) + model("max", 1)) / 2.;
+    let item = |x: f64| {
+        json!({"items":[{"id":"k1","name":"Clamp 1","kind":"box","center":[x,middle],
+            "size":[20,30],"zMin":-1,"zMax":stock_top + 10.,"frame":"model","appliesTo":"all",
+            "setup":"top"}]})
+    };
+    // The box stands 10 mm above the stock top, 5 mm from its edge, where
+    // the face mill overhangs: facing is trimmed around it, but the vise and
+    // its parallels remain, and so do the setups.
+    let edit = job.edit("PUT", "/fixtures", item(left - 15.), 1).await;
     let near = job.plan(rev(&edit)).await;
     assert_eq!(
         ids(&near["setups"][0]),
         ["auto-parallel-0", "auto-parallel-1", "k1"]
     );
-    assert_eq!(near["setups"].as_array().unwrap().len(), 2);
+    assert_eq!(near["setups"].as_array().unwrap().len(), setups);
+    let trimmed = near["readiness"]["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|note| note["kind"] == "left" && note["target"]["fixture"] == "k1");
+    assert!(trimmed, "{}", near["readiness"]);
 
-    let edit = job.edit("PUT", "/fixtures", item(-120.), rev(&near)).await;
+    let edit = job
+        .edit("PUT", "/fixtures", item(left - 60.), rev(&near))
+        .await;
     let clear = job.plan(rev(&edit)).await;
     assert_eq!(
         ids(&clear["setups"][0]),
