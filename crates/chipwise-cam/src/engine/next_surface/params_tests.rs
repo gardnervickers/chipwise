@@ -388,3 +388,23 @@ fn surface_waterline_offers_a_set_lead_before_its_own_entry() {
         .unwrap();
     }
 }
+
+#[test]
+fn every_surface_finish_keeps_the_passes_it_can_enter() {
+    // A scallop over a dome after a deep-stepdown rough meets terraces it
+    // cannot enter at a few rings; like the other finishes it leaves those
+    // out with a note instead of refusing the whole surface.
+    for library in ["Parallel", "Waterline", "Scallop"] {
+        plan_with_stub(
+            &FinishingPlanner,
+            &json!({"floor_z": -2.}),
+            Some(&json!({"id": "test-tool", "diameter": TOOL_DIAMETER})),
+            &baseline(library),
+            &|_, links| {
+                assert!(links.allow_partial_coverage, "{library}");
+                Ok(Default::default())
+            },
+        )
+        .unwrap();
+    }
+}
