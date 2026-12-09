@@ -5,6 +5,7 @@
 use std::fmt;
 
 pub mod admissible;
+pub mod axis_departure;
 pub mod inverse;
 pub mod jerk_time;
 pub mod lower;
@@ -15,6 +16,7 @@ pub mod profiles;
 pub mod table_seat;
 
 pub use admissible::{Admissible, AzimuthRange, Projection};
+pub use axis_departure::{AXIS_DEPARTURE_TOLERANCE_DEG, axis_departure_deg};
 pub use inverse::{OrientationBranch, RotarySolution, Winding};
 pub use lower::{
     Location, LowerControl, LowerOptions, LowerStage, Lowered, LoweredCycle, LoweredItem,

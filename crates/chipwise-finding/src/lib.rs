@@ -213,9 +213,10 @@ pub struct Finding {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub t: Option<f64>,
     /// The measured value in millimetres: a gouge depth, a stock thickness.
+    /// An angle, in degrees, where the code says so.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observed: Option<f64>,
-    /// The value it was judged against, in millimetres.
+    /// The value it was judged against, in the unit of `observed`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<f64>,
     /// Sampling pitch of the check in millimetres: detail finer than this

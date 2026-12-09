@@ -48,11 +48,14 @@ async fn cube_air() {
         .settings(json!({"coolant":"air","post":"linuxcnc"}), 1)
         .await;
     assert_eq!(plan["settings"]["coolantStatus"]["value"], "air");
-    assert!(
-        rows(&plan["readiness"]["blockers"]).any(|issue| issue["kind"] == "unsupported_coolant")
-    );
+    // The post has no air blast: a warning, posted with the coolant off.
     let snapshot = check_proof("cube-air", &job, rev(&plan)).await.snapshot;
-    assert_eq!(snapshot["readiness"]["state"], "blocked");
+    assert!(
+        !rows(&snapshot["readiness"]["blockers"])
+            .any(|issue| issue["kind"] == "unsupported_coolant")
+    );
+    assert_ne!(snapshot["readiness"]["state"], "blocked");
+    assert!(snapshot["readiness"]["warnings"].as_u64().unwrap() > 0);
 }
 
 #[tokio::test]
@@ -130,7 +133,12 @@ async fn cube_blocker() {
     // (Gardner, 2026-12-09). The part is not finished, and every view
     // agrees on that.
     let snapshot = check_proof("cube-blocker", &job, rev(&edit)).await.snapshot;
-    assert_eq!(unaccepted_blockers(&snapshot), 0, "{}", snapshot["readiness"]);
+    assert_eq!(
+        unaccepted_blockers(&snapshot),
+        0,
+        "{}",
+        snapshot["readiness"]
+    );
     assert_eq!(snapshot["readiness"]["state"], "incomplete");
     assert!(
         rows(&snapshot["readiness"]["notes"])

@@ -310,11 +310,22 @@ async fn a_posted_cube_reports_each_sections_spindle_speed_and_path_control() {
     )
     .await;
     assert_eq!(exact["checks"][0]["status"], "pass", "{exact}");
-    assert!(exact["files"][0]["cycleTimeJerkS"].is_number(), "{exact}");
+    // Verification replayed the job's own blended program, so this one is
+    // held, not handed over: it is listed with what holds it and what it
+    // wrote.
+    assert_eq!(exact["files"], json!([]), "{exact}");
+    let held = &exact["export"]["held"][0];
     assert!(
-        exact["sections"]
-            .as_array()
-            .unwrap()
+        held["heldBy"]["text"]
+            .as_str()
+            .is_some_and(|text| text.contains("differs from the one verification replayed")),
+        "{exact}"
+    );
+    assert!(held["cycleTimeJerkS"].is_number(), "{exact}");
+    let sections = exact["sections"].as_array().unwrap();
+    assert!(!sections.is_empty(), "{exact}");
+    assert!(
+        sections
             .iter()
             .all(|section| section["pathControl"] == json!({"mode":"G61"}))
     );

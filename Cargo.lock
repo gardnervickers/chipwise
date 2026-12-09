@@ -553,6 +553,7 @@ dependencies = [
  "chipwise-geom",
  "chipwise-toolpath",
  "chipwise-tools",
+ "chipwise-trig",
  "serde",
  "serde_json",
  "serde_yaml",

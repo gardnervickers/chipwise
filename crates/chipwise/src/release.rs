@@ -5,17 +5,24 @@
 //!
 //! 1. a gouge that was found;
 //! 2. a collision that was found: the tool or holder in stock on a rapid,
-//!    in a fixture, a machine body in the work, or a collision the planner
-//!    kept on a toolpath;
+//!    in a fixture, a machine body in the work, a collision the planner
+//!    kept on a toolpath, or a fixture overlapping the stock;
 //! 3. motion that cannot be turned into a program at all (lowering or the
 //!    post refuses it, or the setup cannot be replayed), or no program.
 //!
 //! Everything else is a warning: listed with its line and its place, never
 //! holding the post. That covers every doubt where nothing was found, a
-//! switched-on toolpath the planner left out of the program, and stock left.
+//! switched-on toolpath the planner left out of the program, stock left,
+//! stock or workholding that does not fit the machine's table (Gardner,
+//! 2026-12-09: "in general i think we should prefer warning"), and a
+//! coolant the machine or post cannot give, which is posted off.
 //! The checks give their findings that weight where they make them (only
 //! the three above are errors), so [blocks_post] reads the severity, and
 //! [plan_holds] reads the planner's own blockers by kind.
+//!
+//! Each hold is scoped ([Hold]): one about a setup or its toolpaths holds
+//! only that setup's program, and the rest of the job is posted. A hold
+//! about the whole job (no program) holds every setup.
 //!
 //! Every host decides with these functions, so the same finding gets the
 //! same answer whichever way the program leaves Chipwise.
@@ -74,32 +81,65 @@ pub fn region_review_key(problem: &Problem<'_>) -> Option<String> {
 }
 
 /// Whether a blocker the planner reports, by its `kind`, holds the program:
-/// the stock or a fixture meets the machine (`machine_fit`), a fixture
-/// overlaps the stock (`fixture`), a toolpath keeps a collision
-/// (`collision`), or the post cannot express a toolpath's coolant
-/// (`unsupported_coolant`). A toolpath the planner refused or has no
-/// strategy for (`refused`, `unavailable`) is left out of the program, and
-/// a workholding estimate (`workholding_adequacy_refused`) found nothing:
-/// those, and any other kind, are warnings.
+/// a fixture overlaps the stock (`fixture`) or a toolpath keeps a collision
+/// (`collision`). The stock or workholding not fitting the machine's table
+/// (`machine_fit`) and a coolant the machine or post cannot give
+/// (`unsupported_coolant`, posted off) are warnings, as are a toolpath the
+/// planner refused or has no strategy for (`refused`, `unavailable`), which
+/// is left out of the program, a workholding estimate
+/// (`workholding_adequacy_refused`) and any other kind.
 pub fn plan_blocker_holds(kind: &str) -> bool {
-    matches!(
-        kind,
-        "machine_fit" | "fixture" | "collision" | "unsupported_coolant"
-    )
+    matches!(kind, "fixture" | "collision")
+}
+
+/// One thing that holds posting, as one line, and the setup whose program
+/// it holds: `None` holds every setup.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Hold {
+    pub setup: Option<String>,
+    pub text: String,
+}
+
+impl Hold {
+    pub fn new(setup: Option<String>, text: impl Into<String>) -> Self {
+        Self {
+            setup,
+            text: text.into(),
+        }
+    }
+
+    /// Whether this holds the program of `setup`.
+    pub fn holds(&self, setup: &str) -> bool {
+        self.setup.as_deref().is_none_or(|held| held == setup)
+    }
 }
 
 /// What in the plan holds posting, in the planner's words: an empty
-/// program, and each of the planner's blockers that [plan_blocker_holds].
-pub fn plan_holds(planned: &Planned) -> Vec<String> {
+/// program (every setup), and each of the planner's blockers that
+/// [plan_blocker_holds], scoped to the setup it or its toolpath is in.
+pub fn plan_holds(planned: &Planned) -> Vec<Hold> {
     if !planned.has_toolpaths() {
-        return vec![NO_TOOLPATHS.to_owned()];
+        return vec![Hold::new(None, NO_TOOLPATHS)];
     }
     planned.readiness["blockers"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|blocker| blocker["kind"].as_str().is_some_and(plan_blocker_holds))
-        .map(|blocker| blocker["text"].as_str().unwrap_or_default().to_owned())
+        .map(|blocker| {
+            let target = &blocker["target"];
+            let setup = target["setup"].as_str().map(str::to_owned).or_else(|| {
+                let op = target["op"].as_str()?;
+                planned
+                    .job
+                    .operations
+                    .iter()
+                    .find(|operation| operation.id == op)
+                    .map(|operation| operation.setup.clone())
+            });
+            Hold::new(setup, blocker["text"].as_str().unwrap_or_default())
+        })
         .collect()
 }
 
@@ -142,12 +182,26 @@ mod tests {
     /// of it, or an estimate, is a warning.
     #[test]
     fn a_planner_blocker_holds_only_for_something_found_in_the_way() {
-        for kind in ["machine_fit", "fixture", "collision", "unsupported_coolant"] {
+        for kind in ["fixture", "collision"] {
             assert!(plan_blocker_holds(kind), "{kind}");
         }
-        for kind in ["refused", "unavailable", "workholding_adequacy_refused"] {
+        for kind in [
+            "machine_fit",
+            "unsupported_coolant",
+            "refused",
+            "unavailable",
+            "workholding_adequacy_refused",
+        ] {
             assert!(!plan_blocker_holds(kind), "{kind}");
         }
+    }
+
+    #[test]
+    fn a_hold_about_a_setup_holds_only_that_setup() {
+        let top = Hold::new(Some("top".into()), "A gouge");
+        assert!(top.holds("top"));
+        assert!(!top.holds("bottom"));
+        assert!(Hold::new(None, NO_TOOLPATHS).holds("bottom"));
     }
 
     #[test]

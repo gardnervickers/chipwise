@@ -255,7 +255,11 @@ impl NextPlanError {
         {
             let [x, y, z] = transform(location.to_array());
             return text.replacen(
-                &format!("({:?}) at {location} mm", source.stage),
+                &format!(
+                    "({:?}) at {} mm",
+                    source.stage,
+                    chipwise_camcore::pipeline::point_text(location.to_array())
+                ),
                 &format!(
                     "({:?}) near setup X{x:.2}, Y{y:.2}, Z{z:.2} mm",
                     source.stage

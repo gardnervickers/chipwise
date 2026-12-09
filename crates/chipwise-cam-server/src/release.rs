@@ -719,4 +719,93 @@ mod tests {
             );
         }
     }
+
+    /// A gouge found in one setup holds that setup's program only. The flip
+    /// coupon (a pocket on each side) faced from the top and from the
+    /// bottom: the other setup is posted, and the held one is named with
+    /// what holds it.
+    #[test]
+    fn a_setup_with_nothing_holding_it_is_posted_beside_a_held_one() {
+        use chipwise_finding::{At, Class, Finding, Frame, Severity, code};
+
+        let flip = include_bytes!("../../../cam/fixtures/coupons/flip.step");
+        let part = analyse_step(flip).unwrap();
+        let mut draft = Draft::new("flip.step", "");
+        let mut job = Planner::default()
+            .outline(
+                &part,
+                draft.prepare(&part).unwrap(),
+                chipwise_cam::engine::NextRegistry::production(),
+            )
+            .unwrap()
+            .job;
+        job.prefs.keep_operation_order = true;
+        for op in &mut job.operations {
+            op.enabled = op.kind == targets::FACING;
+        }
+        draft.engine = job.clone();
+        let planned = Planner::default().plan_preview(&part, job).unwrap();
+        let setups: Vec<_> = planned
+            .programs
+            .iter()
+            .filter(|program| !program.toolpaths.is_empty())
+            .collect();
+        assert_eq!(setups.len(), 2, "{}", planned.readiness);
+        let (held, clean) = (&setups[0].setup, &setups[1].setup);
+        let op = setups[0].toolpaths[0].op.0.clone();
+
+        let simulations = Simulations::default();
+        let mut report = verify(
+            &part,
+            &planned,
+            &draft,
+            &simulations,
+            ONE_SHOT_REV,
+            "",
+            |_| {},
+        )
+        .unwrap();
+        let mut row = crate::simulation::issue(&Finding {
+            setup: Some(held.clone()),
+            op: Some(op.clone()),
+            at: Some(At {
+                frame: Frame::Setup,
+                xyz: [1., 2., 3.],
+            }),
+            ..Finding::new(code::GOUGE, Class::Gouge, Severity::Error)
+        });
+        let problems = report["problems"].as_array_mut().unwrap();
+        row["id"] = json!(problems.len() + 1);
+        row["text"] = row["message"].clone();
+        row["setup"] = json!(held);
+        row["accepted"] = json!(false);
+        problems.push(row);
+
+        let snapshot = snapshot(&part, &planned, &draft, &report, ONE_SHOT_REV);
+        let posted = output::post(
+            &part,
+            &planned,
+            &snapshot,
+            &json!({"post": planned.job.postprocessor}),
+            ONE_SHOT_REV,
+            "",
+            Some(&report),
+            &|setup| simulations.completed(setup)?.lowering.clone(),
+        )
+        .unwrap();
+        let export = &posted.response["export"];
+        assert_eq!(export["eligible"], true, "{export}");
+        let released: Vec<_> = posted.response["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| file["setup"].as_str().unwrap())
+            .collect();
+        assert_eq!(released, [clean.as_str()], "{}", posted.response);
+        assert_eq!(posted.files.len(), 1);
+        let kept = export["held"].as_array().unwrap();
+        assert_eq!(kept.len(), 1, "{export}");
+        assert_eq!(kept[0]["setup"], held.as_str());
+        assert_eq!(kept[0]["heldBy"]["target"]["op"], op.as_str(), "{export}");
+    }
 }
