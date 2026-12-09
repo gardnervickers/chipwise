@@ -63,7 +63,7 @@ pub(crate) fn fit_wrapped_tool(kind: &str, geometry: &mut Value, part: &Part) {
 /// line passes through the rotary's pivot, where a 4th axis is touched off.
 /// A machine without a table rotary leaves the setups unchanged.
 pub(crate) fn seat_on_rotary(job: &mut Job, part: &Part) -> Result<(), String> {
-    let Ok(machine) = catalogs::rotary_machine_model(&job.machine) else {
+    let Ok(machine) = catalogs::job_rotary_model(job) else {
         return Ok(());
     };
     let Some(rotary) = machine
@@ -267,9 +267,17 @@ fn turning_line(
     if setup.three_axis {
         return Ok(None);
     }
-    Ok(match setup.rotary_axis {
+    let line = match setup.rotary_axis {
         Some(line) => Some(line),
         None => bar_line(job, part)?,
+    };
+    // Turned end for end, the line runs from the other end.
+    Ok(match line {
+        Some(line) if setup.rotary_reversed => Some(crate::RotaryLine::new(
+            line.point,
+            line.direction.map(|v| -v),
+        )?),
+        line => line,
     })
 }
 
@@ -293,7 +301,7 @@ pub(crate) fn height_line(
     part: &Part,
     setup: &crate::Setup,
 ) -> Result<Option<Value>, String> {
-    let carried = catalogs::rotary_machine_model(&job.machine)
+    let carried = catalogs::job_rotary_model(job)
         .ok()
         .and_then(|machine| machine.rotaries().first().map(|rotary| rotary.side))
         .is_some_and(|side| side == RotarySide::Table);
@@ -448,7 +456,7 @@ pub struct AxisView {
 /// carries the part: the line, whether it was set or suggested and what it
 /// came from, and whether the work zero sits on it. None on other machines.
 pub fn axis_view(job: &Job, part: &Part, setting: &Value) -> Option<Value> {
-    let machine = catalogs::rotary_machine_model(&job.machine).ok()?;
+    let machine = catalogs::job_rotary_model(job).ok()?;
     machine
         .rotaries()
         .first()
@@ -612,7 +620,7 @@ pub(crate) fn carries_bar(job: &Job, part: &Part) -> Result<bool, String> {
     let turned = job.setups.first().is_none_or(|setup| !setup.three_axis);
     Ok(turned
         && job.stock.bar(part.bbox)?.is_some()
-        && catalogs::rotary_machine_model(&job.machine)
+        && catalogs::job_rotary_model(job)
             .ok()
             .and_then(|machine| machine.rotaries().first().map(|rotary| rotary.side))
             .is_some_and(|side| side == RotarySide::Table))
@@ -1024,10 +1032,76 @@ mod three_axis_tests {
             (tail[0] - 80.).abs() < 1e-9 && (tail[1] - 40.).abs() < 1e-9,
             "{tail:?}"
         );
+        // The chuck holds the stock's -X end; turned end for end, its +X end.
+        let chuck_x = |planned: &crate::Planned| {
+            let setup = &planned.plan["setups"][0];
+            let chuck = setup["fixtures"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["id"] == "chuck")
+                .unwrap()
+                .clone();
+            let at = |value: &serde_json::Value| value.as_f64().unwrap();
+            (
+                at(&chuck["min"][0]) < at(&setup["part_bounds"]["min"][0]),
+                at(&chuck["max"][0]) > at(&setup["part_bounds"]["max"][0]),
+            )
+        };
+        assert_eq!(chuck_x(&planned), (true, false));
+        let mut reversed = job(false);
+        reversed.setups[0].rotary_reversed = true;
+        let planned = Planner::default()
+            .outline(&part, reversed, &NextRegistry::default())
+            .unwrap();
+        assert_eq!(chuck_x(&planned), (false, true));
         let refused = Planner::default()
             .outline(&part, job(true), &NextRegistry::default())
             .err()
             .unwrap();
         assert!(refused.contains("rotary axis"), "{refused}");
+    }
+
+    /// The machine profile's rotary sign is reported unverified; a job that
+    /// states the sign reverses the rotary in its kinematics (#205).
+    #[test]
+    fn a_job_states_which_way_the_rotary_turns() {
+        let part = analyse_step(include_bytes!(
+            "../../../cam/fixtures/coupons/blind-hole.step"
+        ))
+        .unwrap();
+        let job = |sign: Option<f64>| {
+            let mut job = Job {
+                machine: "pm728vt".into(),
+                workholding: Some(Workholding::None),
+                setups: vec![Setup::default()],
+                ..Job::default()
+            };
+            job.machine_overrides.rotary_sign = sign;
+            job
+        };
+        let outline = |sign| {
+            Planner::default()
+                .outline(&part, job(sign), &NextRegistry::default())
+                .unwrap()
+        };
+        let profile = outline(None);
+        assert_eq!(
+            profile.plan["job_settings"]["rotarySign"],
+            serde_json::json!({"value":1.0,"source":"profile","verified":false})
+        );
+        let stated = outline(Some(-1.));
+        assert_eq!(
+            stated.plan["job_settings"]["rotarySign"],
+            serde_json::json!({"value":-1.0,"source":"job","verified":true})
+        );
+        let turns = |sign| {
+            crate::catalogs::job_rotary_model(&job(sign))
+                .unwrap()
+                .rotaries()[0]
+                .sign
+        };
+        assert_eq!((turns(None), turns(Some(-1.))), (1., -1.));
+        assert!(crate::catalogs::job_rotary_model(&job(Some(0.5))).is_err());
     }
 }

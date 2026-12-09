@@ -909,7 +909,18 @@ fn plan_with_assemblies(
         .shortest_stickout
         .unwrap_or(job.material == "titanium");
     let (workholding, workholding_source) = job.workholding_setting(None);
+    // Which way the rotary turns for a positive angle. A profile's sign is
+    // not measured on the machine, so it stays unverified until the job
+    // states it.
+    let rotary_sign = catalogs::machine_profile(&job.machine)?
+        .rotary_axes()
+        .first()
+        .map(|rotary| match job.machine_overrides.rotary_sign {
+            Some(sign) => json!({"value":sign,"source":"job","verified":true}),
+            None => json!({"value":rotary.sign,"source":"profile","verified":false}),
+        });
     geometry["job_settings"] = json!({
+        "rotarySign":rotary_sign,
         "material":{"value":job.material,"source":"job"},
         "coolant":coolant,
         "machine":{"value":{
@@ -2237,7 +2248,7 @@ fn normalize_geometry(
             .iter()
             .chain(authored.values())
             .any(|operation| operation.orientation.is_some()))
-    .then(|| catalogs::rotary_machine_model(&job.machine))
+    .then(|| catalogs::job_rotary_model(job))
     .and_then(Result::ok)
     .filter(|model| !model.rotaries().is_empty());
     let mut normalized_setups = Vec::new();

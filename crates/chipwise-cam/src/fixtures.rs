@@ -992,11 +992,12 @@ pub(crate) fn limit_side_depth(
         return None;
     }
     let minimum = lowest_side_depth(setup)?;
+    // Roughing keeps its floor: below the jaws it cuts only what the part
+    // encloses, which the vise does not reach.
     let cuts_side = matches!(
         operation["kind"].as_str(),
         Some("contour" | "waterline" | "parallel" | "flat")
-    ) || operation["kind"] == "roughing"
-        && geometry.get("roughing_bores").is_none();
+    );
     if !cuts_side {
         return None;
     }

@@ -21,7 +21,7 @@ use chipwise_ops_prismatic::{
 use rayon::prelude::*;
 use serde_json::Value;
 
-use super::region::{KeepOuts, RegionBound};
+use super::region::{BelowJaws, KeepOuts, RegionBound};
 use crate::{
     polygon_flow::{standing, standing_removable},
     section::{Level, Polylines, PostedModel, Section},
@@ -125,7 +125,7 @@ impl<'a> Recipe<'a> {
         if !(engagement > 0.0 && engagement <= 100.0) {
             return Err("Engagement must be in (0, 100] percent of diameter".into());
         }
-        let params = RoughingParams {
+        let mut params = RoughingParams {
             floor: number("floor_z_mm")?,
             stepdown: number("stepdown_mm")?,
             stepover: number("stepover_mm")?,
@@ -184,6 +184,20 @@ impl<'a> Recipe<'a> {
         } else {
             reserved_bores(input.part, frame)
         };
+        // Below the vise jaws only what the part encloses is roughed, so
+        // whole-blank roughing steps on below them only as far as the
+        // part's lowest floor. A picked floor is its own depth.
+        let side_floor = lowest_side_depth(input.operation_setup);
+        if let Some(limit) = side_floor
+            && region.is_none()
+            && params.floor < limit
+        {
+            let lowest = floors
+                .iter()
+                .map(|floor: &PlanarFloor| floor.z)
+                .fold(limit, f64::min);
+            params.floor = params.floor.max(lowest);
+        }
         // The tool, shank and holder stay off every setup keep-out, at every
         // level: its footprint grown by the widest of them and a clearance
         // is closed to tool centres. The judge still checks every move
@@ -252,7 +266,7 @@ impl<'a> Recipe<'a> {
             floors,
             bores,
             geometry: input.geometry,
-            side_floor: lowest_side_depth(input.operation_setup),
+            side_floor,
             trochoid: input
                 .operation
                 .overrides
@@ -279,12 +293,20 @@ impl<'a> Recipe<'a> {
             return Err("Native adapter requires a planar chart and a flat end mill".into());
         }
         let planar = PlanarLevels { part: self.part };
-        let picked = picked_levels(&planar, self.geometry, &self.params, self.side_floor)?;
+        let picked = picked_levels(&planar, self.geometry, &self.params)?;
         let picked_floor = self.approach.as_ref().and(self.region.as_ref());
         let reserved = planar.with_features(&self.bores, &self.floors, picked_floor);
         let unbounded: &dyn LevelFamily = match &picked {
             Some(picked) => picked,
             None => &reserved,
+        };
+        let below_jaws = self.side_floor.map(|limit| BelowJaws {
+            inner: unbounded,
+            limit,
+        });
+        let unbounded: &dyn LevelFamily = match &below_jaws {
+            Some(below_jaws) => below_jaws,
+            None => unbounded,
         };
         // Prepared motion is never clipped afterwards, so a picked region
         // bounds the level sections instead of the operation input.
@@ -315,7 +337,7 @@ impl<'a> Recipe<'a> {
             }
         })?;
         // Every floor the part or a pick ends on is a level of its own.
-        let stops: Vec<f64> = match &picked {
+        let mut stops: Vec<f64> = match &picked {
             Some(picked) => picked.floors().collect(),
             None => self
                 .floors
@@ -323,6 +345,11 @@ impl<'a> Recipe<'a> {
                 .map(|floor| floor.z + self.params.bottom_allowance)
                 .collect(),
         };
+        // The last level beside the part is one too.
+        stops.extend(
+            self.side_floor
+                .map(|limit| limit + self.params.bottom_allowance),
+        );
         let base = self.levels_through_floors(ctx, &stepped, &stops);
         // Each level's section is independent of the others.
         let mut schedule = base
