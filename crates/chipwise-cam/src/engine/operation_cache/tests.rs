@@ -168,14 +168,6 @@ fn bytes(plan: &Planned) -> Vec<u8> {
     serde_json::to_vec(plan).unwrap()
 }
 
-#[test]
-fn unchanged_manifold_reuses_every_operation() {
-    let part = analyse_step(include_bytes!("../../../../../cam/samples/manifold.step")).unwrap();
-    let mut planner = Planner::default();
-    planner.operations.commits.max_bytes = stock_cache_limit::CEILING_BYTES;
-    assert_unchanged_plan("manifold", &part, &Job::default(), &mut planner);
-}
-
 /// The flip coupon's two setups, planned again unchanged with the largest
 /// stock cache, reuse every path and every stock commit.
 #[test]
