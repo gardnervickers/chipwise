@@ -132,16 +132,6 @@
           "detail": ""
         },
         {
-          "label": "Clamps",
-          "value": "None",
-          "detail": ""
-        },
-        {
-          "label": "Keep-outs",
-          "value": "None",
-          "detail": ""
-        },
-        {
           "label": "Deepest cut",
           "value": "Z −37.5 mm (op 9, contour)",
           "detail": ""
@@ -559,11 +549,6 @@
         {
           "label": "Vise",
           "value": "Soft jaws along X, 150 mm wide. Grip bottom 6.0 mm. Stock stands 36.0 mm proud.",
-          "detail": ""
-        },
-        {
-          "label": "Clamps",
-          "value": "None",
           "detail": ""
         },
         {
