@@ -52,6 +52,8 @@ pocket-hole.step - pocket.step with a 6 mm through hole in the middle of the
                   pocket floor: a bore that opens into a recessed floor.
 filleted-slot.step - 50 x 30 x 10 plate with one closed slot 10 wide, 33 long
                   and 5 deep whose square ends have 4 mm corner fillets.
+chamfered-plate.step - 40 x 30 x 10 plate whose four top edges have a 1 mm
+                  45 degree chamfer.
 
 Add a coupon at the end of COUPONS when a test needs a feature these and the
 cube in ../step-units lack, and commit the STEP file it writes. The STEP
@@ -79,7 +81,12 @@ from OCC.Core.Interface import Interface_Static
 from OCC.Core.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
 from OCC.Core.BRep import BRep_Builder
 from OCC.Core.STEPControl import STEPControl_AsIs, STEPControl_Writer
-from OCC.Core.TopoDS import TopoDS_Compound
+from OCC.Core.TopoDS import TopoDS_Compound, topods
+from OCC.Core.BRepFilletAPI import BRepFilletAPI_MakeChamfer
+from OCC.Core.TopExp import TopExp_Explorer
+from OCC.Core.TopAbs import TopAbs_EDGE
+from OCC.Core.GProp import GProp_GProps
+from OCC.Core.BRepGProp import brepgprop
 
 
 def box(cx, cy, z0, lx, ly, h):
@@ -240,6 +247,20 @@ def filleted_slot():
     return cut(box(0, 0, 0, 50, 30, 10), rounded(0, 0, 5, 33, 10, 4, 6))
 
 
+def chamfered_plate():
+    plate = box(0, 0, 0, 40, 30, 10)
+    chamfer = BRepFilletAPI_MakeChamfer(plate)
+    edges = TopExp_Explorer(plate, TopAbs_EDGE)
+    while edges.More():
+        edge = topods.Edge(edges.Current())
+        props = GProp_GProps()
+        brepgprop.LinearProperties(edge, props)
+        if abs(props.CentreOfMass().Z() - 10) < 1e-9:
+            chamfer.Add(1.0, edge)
+        edges.Next()
+    return chamfer.Shape()
+
+
 COUPONS = {"pocket": pocket, "holes": holes, "dome": dome, "flip": flip, "profile": profile,
            "tall-block": tall_block, "drilled-plate": drilled_plate, "bores": bores,
            "blind-hole": blind_hole, "underside-pocket": underside_pocket,
@@ -248,7 +269,7 @@ COUPONS = {"pocket": pocket, "holes": holes, "dome": dome, "flip": flip, "profil
            "deep-pocket": deep_pocket, "boss-pocket": boss_pocket,
            "deep-boss-pocket": deep_boss_pocket, "split-slot": split_slot,
            "bar-flat": bar_flat, "pocket-hole": pocket_hole,
-           "filleted-slot": filleted_slot}
+           "filleted-slot": filleted_slot, "chamfered-plate": chamfered_plate}
 
 
 def write(shape, path, name):
