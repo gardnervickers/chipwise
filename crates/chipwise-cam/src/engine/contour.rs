@@ -736,6 +736,11 @@ fn tabs(value: &Value) -> Result<Option<Tabs>, String> {
         .decode(params::TAB_PLACEMENT.get(value))
         .unwrap_or("auto")
     {
+        "spacing" => TabPlacement::Spacing(number(
+            &params::TAB_SPACING,
+            params::TAB_SPACING.get(value),
+            "tab spacing",
+        )?),
         "auto" | "evenly" | "auto evenly" => {
             if let Some(spacing) = params::TAB_SPACING.get(value) {
                 TabPlacement::Spacing(number(&params::TAB_SPACING, Some(spacing), "tab spacing")?)

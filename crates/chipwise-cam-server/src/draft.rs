@@ -2064,12 +2064,23 @@ fn apply_op_edit(op: &mut Operation, edit: &OpEdit, settings: &Value) -> Result<
                     (fields::TAB_HEIGHT.native):edit.params.get(fields::TAB_HEIGHT.client).cloned().unwrap_or(json!(1)),
                     (fields::TAB_PLACEMENT.native):placement,
                 });
-                if let Some(count) = edit.params.get(fields::TAB_COUNT.client) {
+                tabs[fields::TAB_SHAPE.native] = edit
+                    .params
+                    .get(fields::TAB_SHAPE.client)
+                    .cloned()
+                    .unwrap_or(json!("rectangle"));
+                if placement == "spacing" {
+                    tabs[fields::TAB_SPACING.native] = edit
+                        .params
+                        .get(fields::TAB_SPACING.client)
+                        .cloned()
+                        .unwrap_or(json!(50));
+                } else if let Some(count) = edit.params.get(fields::TAB_COUNT.client) {
                     tabs[fields::TAB_COUNT.native] = count.clone();
                 } else if placement == "auto" {
                     tabs[fields::TAB_COUNT.native] = json!(4);
                 }
-                if placement != "auto" {
+                if !matches!(placement, "auto" | "spacing") {
                     tabs[fields::TAB_POSITIONS.native] = edit
                         .params
                         .get(fields::TAB_POSITIONS.client)
