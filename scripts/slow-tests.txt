@@ -10,5 +10,3 @@
 # Added after timing the gate on the NixOS box (8 slots, RAYON_NUM_THREADS=2):
 chipwise-cam-server default_mold # 318
 chipwise-cam-server default_manifold # 167
-chipwise-gate sphere_contours_on_all_three_five_axis_profiles # 65
-chipwise-cam a_pinned_tip_offset_is_never_replaced  # 164 in gate, NixOS under slow-tier load

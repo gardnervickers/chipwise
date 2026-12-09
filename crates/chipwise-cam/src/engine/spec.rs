@@ -920,6 +920,9 @@ static SPECS: &[StrategySpec] = &[
                     &COMPENSATION,
                     &START_POINT,
                     &RAMP_ANGLE,
+                    &TANGENT_EXTENSION,
+                    &TANGENT_END_DIFFERENT,
+                    &TANGENT_END_EXTENSION,
                 ],
                 LEADS,
                 CLEARANCE_LAST,
@@ -1108,6 +1111,7 @@ static SPECS: &[StrategySpec] = &[
                     &SLOT_WIDTH,
                     &SLOT_START_END,
                     &SLOT_FINISH_END,
+                    &TANGENTIAL_EXTENSION,
                     &STEPDOWN,
                     &STEPOVER,
                     &LEAVE_WALLS,
@@ -1282,7 +1286,8 @@ static SPECS: &[StrategySpec] = &[
                     &STEPDOWN,
                     &TRACE_DEPTH_FROM,
                     &TRACE_DEPTH,
-                    &RAMP_ANGLE
+                    &RAMP_ANGLE,
+                    &TANGENTIAL_EXTENSION
                 ],
                 LEADS,
             ),

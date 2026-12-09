@@ -20,7 +20,7 @@ use chipwise_stockview::{
     AnalyticStock, Built, CommitOptions, DexelSettings, DexelStock, StockBlank, StockBuilder,
     StockContact, StockModel, StockSnapshot, ToolTable,
 };
-use chipwise_toolpath::{Toolpath, ValidateOptions};
+use chipwise_toolpath::{Feed, Span, Toolpath, ValidateOptions};
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -121,12 +121,26 @@ pub(super) struct Committed {
     pub(super) stock: Arc<dyn StockSnapshot>,
     /// Carried from the blank this stock was cut from.
     coarse: Option<Arc<Finding>>,
+    /// The view whose clearance caches every plan that reaches this stock
+    /// shares, so a later plan does not build its boundary again.
+    view: Arc<std::sync::OnceLock<Arc<dyn StockSnapshot>>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 pub(super) struct StockKey {
     pub(super) paths: Key,
+    /// The paths without their feeds: what the material depends on.
+    geometry: Key,
     assemblies: Key,
+}
+
+impl StockKey {
+    /// Whether stock committed under `other` is this stock's material. The
+    /// commit sweeps where the tool goes, not how fast, so the same motion
+    /// at another feed leaves the same material.
+    pub(super) fn same_material(&self, other: &Self) -> bool {
+        self.geometry == other.geometry && self.assemblies == other.assemblies
+    }
 }
 
 #[derive(Clone)]
@@ -196,6 +210,7 @@ impl JobStock {
             blank_key: digest((bounds, tolerance, shape, builder.identity())).map(|paths| {
                 StockKey {
                     paths,
+                    geometry: paths,
                     assemblies: [0; 32],
                 }
             }),
@@ -241,12 +256,17 @@ impl JobStock {
         let key = self.key().and_then(|before| {
             Some(StockKey {
                 paths: combine(before.paths, digest(&path)?),
+                geometry: combine(before.geometry, digest(&without_feeds(&path))?),
                 assemblies: combine(before.assemblies, sweep.assembly_key?),
             })
         });
         let run = || {
-            self.commit(&path, &sweep)
-                .map(|(stock, coarse)| Committed { key, stock, coarse })
+            self.commit(&path, &sweep).map(|(stock, coarse)| Committed {
+                key,
+                stock,
+                coarse,
+                view: Arc::default(),
+            })
         };
         let next = match key {
             Some(key) => cache.get_or_commit(key, &path.op.0, run),
@@ -265,7 +285,7 @@ impl JobStock {
         if let Some(previous) = self.clearance.take()
             && let Some(view) = next.stock.with_caches_from(previous.as_ref())
         {
-            self.clearance.get_or_init(|| view);
+            next.view.get_or_init(|| view);
         }
         self.committed = Some(next);
         self.initial.take();
@@ -277,13 +297,18 @@ impl JobStock {
         self.committed.map(|stock| stock.stock)
     }
 
-    // The active plan shares the mesh and scenes until it replaces the
-    // snapshot. Raster views are operation-local and the replay cache retains
-    // neither the mesh nor the rasters.
+    // Every plan that reaches this snapshot shares its mesh and scenes, which
+    // the commit cache keeps with it, so an edit downstream of this stock
+    // does not mesh it again. Raster views are operation-local and are not
+    // kept.
     pub(crate) fn query_view(&self) -> Option<Arc<dyn StockSnapshot>> {
-        self.committed
-            .as_ref()
-            .map(|stock| self.query_snapshot(&stock.stock))
+        self.committed.as_ref().map(|committed| {
+            let view = committed.view.get_or_init(|| committed.stock.fresh_view());
+            committed
+                .stock
+                .with_caches_from(view.as_ref())
+                .unwrap_or_else(|| committed.stock.clone())
+        })
     }
 
     #[cfg(test)]
@@ -293,6 +318,7 @@ impl JobStock {
             key: None,
             stock: Arc::new(dexels),
             coarse: None,
+            view: Arc::default(),
         });
         stock
     }
@@ -463,6 +489,30 @@ impl JobStock {
         }
         Ok((next, coarse))
     }
+}
+
+/// `path` with each fed move at a feed of one, for [StockKey::geometry].
+/// Cycles and machine events keep theirs.
+fn without_feeds(path: &Toolpath) -> Toolpath {
+    let unit = |feed: &mut Feed| {
+        *feed = match feed {
+            Feed::Rapid => Feed::Rapid,
+            Feed::PerMinute(_) => Feed::PerMinute(1.0),
+            Feed::PerRevolution(_) => Feed::PerRevolution(1.0),
+        }
+    };
+    let mut path = path.clone();
+    for span in &mut path.spans {
+        match span {
+            Span::ConstantAxis { moves, .. } => moves.iter_mut().for_each(|m| unit(&mut m.feed)),
+            Span::Spline { feed, .. } => unit(feed),
+            Span::Simultaneous { samples, .. } => {
+                samples.iter_mut().for_each(|sample| unit(&mut sample.feed))
+            }
+            _ => {}
+        }
+    }
+    path
 }
 
 /// The pitch the job tolerance asks for. The farthest transverse projection

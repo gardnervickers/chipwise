@@ -58,6 +58,9 @@ bar-cross-bore.step - a 12 mm round bar 24 long along +X from the origin with a
                   4 mm hole through it along Y at its middle: a turned face, two
                   end faces across the bar and a bore through it, for rotary
                   picks.
+dish.step       - 40 x 40 x 10 plate with a spherical dish 6 deep (16 mm
+                  radius) in its top: a top land around a cavity whose wall
+                  is 51 degrees steep at the rim and level at the bottom.
 
 Add a coupon at the end of COUPONS when a test needs a feature these and the
 cube in ../step-units lack, and commit the STEP file it writes. The STEP
@@ -272,6 +275,12 @@ def chamfered_plate():
     return chamfer.Shape()
 
 
+def dish():
+    radius, depth, top = 16.0, 6.0, 10.0
+    sphere = BRepPrimAPI_MakeSphere(gp_Pnt(0, 0, top - depth + radius), radius).Shape()
+    return cut(box(0, 0, 0, 40, 40, top), sphere)
+
+
 COUPONS = {"pocket": pocket, "holes": holes, "dome": dome, "flip": flip, "profile": profile,
            "tall-block": tall_block, "drilled-plate": drilled_plate, "bores": bores,
            "blind-hole": blind_hole, "underside-pocket": underside_pocket,
@@ -281,7 +290,7 @@ COUPONS = {"pocket": pocket, "holes": holes, "dome": dome, "flip": flip, "profil
            "deep-boss-pocket": deep_boss_pocket, "split-slot": split_slot,
            "bar-flat": bar_flat, "pocket-hole": pocket_hole,
            "filleted-slot": filleted_slot, "chamfered-plate": chamfered_plate,
-           "bar-cross-bore": bar_cross_bore}
+           "bar-cross-bore": bar_cross_bore, "dish": dish}
 
 
 def write(shape, path, name):

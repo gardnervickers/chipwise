@@ -71,6 +71,42 @@ fn bulges_and_explicit_start_are_in_the_setup_chart() {
     assert!(boundary.contour.to_bulges().iter().any(|v| v[2] != 0.));
 }
 
+#[test]
+fn an_open_chain_extends_by_one_distance_or_by_one_for_each_end() {
+    use super::tangential_extensions as read;
+    assert_eq!(read(&json!({})).unwrap(), (0.0, 0.0));
+    assert_eq!(
+        read(&json!({"tangential_extension_mm": 3.0})).unwrap(),
+        (3.0, 3.0)
+    );
+    // The end's own distance counts only once it is asked for.
+    let both = json!({"tangential_extension_mm": 3.0, "tangential_end_extension_mm": 1.0});
+    assert_eq!(read(&both).unwrap(), (3.0, 3.0));
+    let mut separate = both.clone();
+    separate["tangential_end_different"] = json!(true);
+    assert_eq!(read(&separate).unwrap(), (3.0, 1.0));
+    assert_eq!(
+        read(&json!({"tangential_extension_mm": 3.0, "tangential_end_different": true})).unwrap(),
+        (3.0, 0.0)
+    );
+    assert!(read(&json!({"tangential_extension_mm": -1.0})).is_err());
+
+    // The extension reaches the open guide and leaves a loop alone.
+    let geometry = json!({"regions":[
+        {"guide_profile":[[0.,0.,0.],[8.,0.,0.]], "closed":false, "guide_side":"outside"},
+        {"outer":[[0.,10.,0.],[8.,10.,0.],[8.,15.,0.],[0.,15.,0.]]},
+    ]});
+    let [open, closed] = boundaries(&geometry, &Value::Null, 0.01)
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let extended = open.extended(3.0, 1.0, 1e-4).unwrap();
+    let ends = extended.contour.segments();
+    assert_eq!(ends[0].from().x, -3.0);
+    assert_eq!(ends[ends.len() - 1].to().x, 9.0);
+    assert_eq!(closed.clone().extended(3.0, 1.0, 1e-4).unwrap(), closed);
+}
+
 /// A part with one L-shaped edge, 8 mm along X then 4 mm along Y.
 fn edge_part() -> Part {
     Part {

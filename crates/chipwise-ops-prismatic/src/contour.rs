@@ -664,6 +664,43 @@ impl Boundary {
         }
     }
 
+    /// Run an open boundary on past its ends in a straight line along the
+    /// tangent there: `start` mm before its first point and `end` mm past
+    /// its last. A closed boundary has no ends and is returned as it is.
+    pub fn extended(mut self, start: f64, end: f64, tolerance: f64) -> Result<Self, Plane2dError> {
+        if !nonnegative(start) || !nonnegative(end) || !nonnegative(tolerance) {
+            return Err(Plane2dError::Topology(
+                "a tangential extension requires finite, nonnegative distances",
+            ));
+        }
+        let mut segments = self.contour.segments().to_vec();
+        let (Some(&first), Some(&last)) = (segments.first(), segments.last()) else {
+            return Ok(self);
+        };
+        if self.contour.is_closed() || (start == 0.0 && end == 0.0) {
+            return Ok(self);
+        }
+        if start > 0.0 {
+            let from = first.from() - first.tangent_at(0.0)?.get() * start;
+            segments.insert(
+                0,
+                Seg2::Line {
+                    from,
+                    to: first.from(),
+                },
+            );
+        }
+        if end > 0.0 {
+            let to = last.to() + last.tangent_at(1.0)?.get() * end;
+            segments.push(Seg2::Line {
+                from: last.to(),
+                to,
+            });
+        }
+        self.contour = Contour2::new(segments, false, tolerance)?;
+        Ok(self)
+    }
+
     pub(crate) fn location(&self, ctx: &PatternCtx<'_>, depth: f64) -> Option<Point3> {
         let start = self.contour.segments().first()?.from();
         ctx.chart.lift(start, depth).ok().map(|at| at.point)

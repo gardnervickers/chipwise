@@ -34,6 +34,7 @@ mod finish_excess;
 mod frame;
 pub(crate) mod heights;
 pub(crate) mod stock_reads;
+pub use finish_excess::WARNING_READOUT as FINISH_STOCK_WARNING;
 pub use frame::OperationFrame;
 mod holes;
 pub mod leads;

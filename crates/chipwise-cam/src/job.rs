@@ -1695,9 +1695,14 @@ impl CutContext<'_> {
         cut["kind"] = json!(calculated_kind.as_str());
         let requested = job_policy::stickout_override(wanted, tool, self.stickout_cap)?;
         let reach = job_policy::required_reach(&cut, tool, stock_top).max(
-            target["reach_floor_z"]
-                .as_f64()
-                .map_or(0.0, |floor| stock_top - floor),
+            target["reach_floor_z"].as_f64().map_or(0.0, |floor| {
+                // A trace cuts its depth below the edge it follows.
+                let below = match model {
+                    CutModel::Trace => wanted["trace_depth_mm"].as_f64().unwrap_or(0.0),
+                    _ => 0.0,
+                };
+                stock_top - floor + below
+            }),
         );
         let resolve_stickout = |requested| {
             let mut selection = job_policy::ReachSelection::default();

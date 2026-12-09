@@ -201,7 +201,7 @@ impl CommitCache {
         if let Some(index) = self
             .entries
             .iter()
-            .position(|(candidate, _)| *candidate == key)
+            .position(|(candidate, _)| candidate.same_material(&key))
         {
             #[cfg(test)]
             {
@@ -210,7 +210,11 @@ impl CommitCache {
             let entry = self.entries.remove(index).expect("located cache entry");
             let result = entry.1.clone();
             self.entries.push_back(entry);
-            return result;
+            // The stock goes on under this job's paths.
+            return result.map(|mut committed| {
+                committed.key = Some(key);
+                committed
+            });
         }
         #[cfg(test)]
         self.misses.push(operation.to_owned());
@@ -646,6 +650,15 @@ fn operation_inputs_key(
                 .find(|setup| setup.id == operation.setup)?,
         )
     };
+    // As for the setup: the published job names the offset's source on the
+    // next edit, and only the mount and offset decide the path.
+    let operation_setup = inputs.operation_setup.map(|operation_setup| {
+        let mut operation_setup = operation_setup.clone();
+        if let Some(fields) = operation_setup.as_object_mut() {
+            fields.remove("work_offset_source");
+        }
+        operation_setup
+    });
     digest((
         inputs.cache_scope?,
         stock_key,
@@ -654,7 +667,7 @@ fn operation_inputs_key(
         authored_setup,
         setup,
         (
-            inputs.operation_setup,
+            operation_setup,
             inputs.index.map(|index| index.joints),
             &operation.orientation,
         ),
