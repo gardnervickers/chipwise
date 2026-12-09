@@ -8,7 +8,6 @@ use serde_json::json;
 mod wavefront;
 
 const BRACKET: &[u8] = include_bytes!("../../../cam/samples/bracket.step");
-const MANIFOLD: &[u8] = include_bytes!("../../../cam/samples/manifold.step");
 const POCKET: &[u8] = include_bytes!("../../../cam/fixtures/coupons/pocket.step");
 const PROFILE: &[u8] = include_bytes!("../../../cam/fixtures/coupons/profile.step");
 
