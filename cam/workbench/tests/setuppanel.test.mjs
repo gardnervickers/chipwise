@@ -2,7 +2,7 @@
 // on the model's sides.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { barSize, relativeRows, relativeStock, roundDiameter, roundStock, stockKind, toModel, toSetup } from '../ui/setuppanel.js';
+import { barSize, reimportLines, relativeRows, relativeStock, roundDiameter, roundStock, stockKind, toModel, toSetup } from '../ui/setuppanel.js';
 
 const I = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
 // Flipped over X: setup Y is model -Y, setup Z is model -Z.
@@ -45,4 +45,16 @@ test('relative round stock grows the part section, so it follows a changed part'
   assert.equal(fixed.height, 10, 'never shorter than the part');
   assert.deepEqual(stockKind(fixed), {kind: 'round', mode: 'fixed'});
   assert.deepEqual(stockKind({mode: 'offset'}, {selection: {stock: 1}}), {kind: 'body', mode: ''});
+});
+
+test('a new version of the model reads as what changed and what loses a pick', () => {
+  const names = (kind, id) => kind === 'setup' ? 'Setup 1' : `Op ${id}`;
+  const report = {faces: {kept: 20, moved: 1, lost: 2}, edges: {kept: 40, moved: 3, lost: 9},
+    size: {before: [120, 80, 25], after: [120, 80, 28]},
+    detached: [{kind: 'operation', id: 'a', picks: ['face-3']}, {kind: 'setup', id: 's', picks: ['face-1', 'edge-2']}]};
+  assert.deepEqual(reimportLines(report, names), {
+    changed: ['Size 120 × 80 × 25 → 120 × 80 × 28 mm', '1 face moved', '2 faces changed shape or gone'],
+    detached: ['Op a: 1 pick to make again', 'Setup 1: 2 picks to make again']});
+  assert.deepEqual(reimportLines({faces: {kept: 9}, edges: {kept: 9, moved: 1, lost: 0}, size: {before: [1, 2, 3], after: [1, 2, 3]}}, names),
+    {changed: ['1 edge changed'], detached: []});
 });
