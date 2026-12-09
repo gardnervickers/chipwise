@@ -237,6 +237,11 @@ enum CutArcAudit {
 }
 
 impl<'a> StandardLinker<'a> {
+    /// The policy this linker certifies moves against.
+    pub fn options(&self) -> &LinkOptions {
+        &self.options
+    }
+
     /// Select the linking policy and the initial fixed stock snapshot.
     pub fn new(options: LinkOptions, stock: Option<&'a dyn StockView>) -> Self {
         Self {

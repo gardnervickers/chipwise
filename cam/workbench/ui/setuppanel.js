@@ -209,13 +209,20 @@ export function signHtml(sign) {
       : `Seen from the tailstock. ${sign.source === 'job' ? 'Set for this job' : 'From the machine profile'}, not yet checked: jog A+ to confirm.`}</p></div>`;
 }
 
+// The part's three candidate bar axes: along each model axis, the bar
+// that just holds the part's section and how long the part is that way.
+export function barAxes(bounds) {
+  if (!bounds) return [];
+  return [0, 1, 2].map((k) => ({axis: 'xyz'[k], length: bounds.max[k] - bounds.min[k],
+    diameter: 2 * sectionRadius(bounds, k)}));
+}
+
 // The axis a 4th-axis setup turns the part about by default: round stock's
-// own axis, else the server's candidate that reaches the most holes, then
-// the longest, as a bar is held.
-export function defaultBarAxis(candidates, stock) {
+// own axis, else the part's longest side, as a bar is held.
+export function defaultBarAxis(bounds, stock) {
   if (stock?.mode === 'cylinder' && stock.axis) return stock.axis;
-  if (!candidates?.length) return 'x';
-  return candidates.reduce((a, b) => (b.holesReached > a.holesReached || b.holesReached === a.holesReached && b.length > a.length + 1e-6 ? b : a)).axis;
+  const bars = barAxes(bounds);
+  return bars.length ? bars.reduce((a, b) => (b.length > a.length + 1e-6 ? b : a)).axis : 'x';
 }
 
 // The model axis a line runs along, or null when it runs at an angle.
@@ -235,11 +242,10 @@ function rotaryHtml(ctx) {
   const picking = armed === 'a';
   const x0 = setup.origin?.x ?? 'min';
   const along = rotary.axis?.source === 'set' && rotary.axis.face == null && rotary.axis.edge == null ? lineAxis(rotary.axis.direction) : null;
-  const bars = rotary.axis?.candidates ?? [];
-  const reach = (b) => b.holes ? `${b.holesReached} of ${b.holes} ${b.holes === 1 ? 'hole in reach' : 'holes in reach'}` : '';
+  const bars = barAxes(ctx.job?.file?.modelBounds ?? ctx.job?.file?.bounds);
   const choices = bars.length ? `<div class="sp-bars" role="group" aria-label="Bar along">${bars.map((b) =>
-    `<button data-sp="abar" data-v="${b.axis}" aria-pressed="${along === b.axis}" title="A bar along the part's ${b.axis.toUpperCase()}, ${mm(b.length)} mm long${b.holes ? `; indexing about it: ${reach(b)}` : ''}">
-      <b>Part ${b.axis.toUpperCase()}</b><small>Ø${mm(Math.ceil(b.barDiameter * 10) / 10)} × ${mm(b.length)}</small>${b.holes ? `<small class="${b.holesReached < b.holes ? 'warn' : ''}">${reach(b)}</small>` : ''}</button>`).join('')}</div>` : '';
+    `<button data-sp="abar" data-v="${b.axis}" aria-pressed="${along === b.axis}" title="A bar along the part's ${b.axis.toUpperCase()}, ${mm(b.length)} mm long">
+      <b>Part ${b.axis.toUpperCase()}</b><small>Ø${mm(Math.ceil(b.diameter * 10) / 10)} × ${mm(b.length)}</small></button>`).join('')}</div>` : '';
   return `<div class="sp-sec">${modes}</div>
   <div class="sp-sec"><span class="label">A axis along</span>
     ${choices}
@@ -343,15 +349,13 @@ export function chuckHtml(chuck) {
 }
 
 export function holdHtml(ctx) {
-  const {fixtureBody, fields, setup, rotary, holdKinds = []} = ctx;
+  const {fixtureBody, fields, setup, rotary} = ctx;
   if (rotary?.on) return chuckHtml(setup.chuck);
   if (fixtureBody != null) {
     return `<div class="sp-sec"><p class="sp-note">Body ${fixtureBody + 1} from the file holds the part.</p>
       <button class="btn" data-sp="unbody" data-v="fixture">Stop using the body</button></div>`;
   }
-  // What holds the part, as buttons: the choices the manifest offers.
-  const kinds = holdKinds.length ? `<div class="sp-sec">${seg(holdKinds.map((c) => [c.value, c.label]), setup.workholding?.value ?? setup.fixture, 'hkind', ' style="width:100%"')}</div>` : '';
-  return `${kinds}${fields}`;
+  return fields;
 }
 
 export function panelHtml(ctx) {

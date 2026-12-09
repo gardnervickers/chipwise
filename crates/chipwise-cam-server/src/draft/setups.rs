@@ -120,15 +120,8 @@ pub(super) fn edited_axes(
             x,
         };
     } else if let Some(value) = body.get("x") {
-        let [x, _, z] = axes.rows()?;
+        let [x, _, _] = axes.rows()?;
         axes.x = axis_from(part, value, x, "x")?;
-        // An X along the setup's Z lays the part down: Z takes X's old
-        // place, unless a new Z was asked for too.
-        let picked = axes.x.direction;
-        let length = dot(picked, picked).sqrt();
-        if body.get("z").is_none() && length > 0. && (dot(picked, z) / length).abs() > 1. - 1e-6 {
-            axes.z = SetupAxis::along(x);
-        }
     } else if let Some(value) = body.get("y") {
         // Y runs where it is picked; X is then Y × Z.
         let [_, y, z] = axes.rows()?;
@@ -442,10 +435,6 @@ mod tests {
         let rows = edit(json!({"x":{"direction":[0, 1, 0]},"y":{"direction":[0, 0, 1]}})).unwrap();
         assert_eq!(rows, [[0., 1., 0.], [0., 0., 1.], [1., 0., 0.]]);
         assert!(edit(json!({"z":{"pick":"vertex-1"}})).is_err());
-        // An X picked along Z lays the part down: Z takes the old X.
-        let rows = edit(json!({"x":{"pick":format!("face-{hole}")}})).unwrap();
-        assert_eq!(rows[2], [1., 0., 0.]);
-        assert_eq!(rows[0][2].abs(), 1.);
     }
 
     /// A zero picked on a hole's wall sits on the hole's centre line in X

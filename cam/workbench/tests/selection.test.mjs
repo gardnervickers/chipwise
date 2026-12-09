@@ -59,9 +59,9 @@ test('the start rung follows the open toolpath', () => {
   const clear = ladder.options(rungs, 'clear', {});
   assert.equal(clear.rungs[0].rung, 'feature');
   assert.equal(clear.rungs.some((r) => r.rung === 'group'), false);
-  // Surface toolpaths start at the face clicked.
+  // Surface toolpaths start at the tangent faces.
   const surf = ladder.options(rungs, 'surf', {});
-  assert.equal(surf.rungs[surf.start].rung, 'oneFace');
+  assert.equal(surf.rungs[surf.start].rung, 'group');
   // A field already holding single faces starts at a single face.
   const singles = ladder.options(rungs, 'surf', {faces:['face-5']});
   assert.equal(singles.rungs[singles.start].rung, 'oneFace');

@@ -118,6 +118,7 @@ export const api = {
   editSetup: (id, setup, body) => request(job(id, `/setups/${encodeURIComponent(setup)}`), { method: 'PATCH', body }),
   autoToolpaths: (id, setup, skip = []) => request(job(id, `/setups/${encodeURIComponent(setup)}/auto-toolpaths`), { method: 'POST', body: { keepEdited: true, skip } }),
   suggestedToolpaths: (id, setup) => request(job(id, `/setups/${encodeURIComponent(setup)}/auto-toolpaths/preview`)),
+  previewSetup: (id, setup, body) => request(job(id, `/setups/${encodeURIComponent(setup)}/preview`), { method: 'POST', body }),
   deleteSetup: (id, setup, body) => request(job(id, `/setups/${encodeURIComponent(setup)}`), { method: 'DELETE', body }),
   bodies: (id) => request(job(id, '/bodies')),
   pickBodies: (id, body) => request(job(id, '/bodies'), { method: 'PUT', body }),
