@@ -103,6 +103,32 @@ fn adaptive_query_count_includes_a_failed_locate() {
     assert_eq!(queries, 1);
 }
 
+/// A caller's stop flag ends sampling at its next check, the first step
+/// included, and leaves the guide unchanged when unset.
+#[test]
+fn a_set_stop_flag_stops_sampling() {
+    let part = strips(&[Vec2::new(-2.0, 0.0), Vec2::new(2.0, 0.0)]);
+    let bvh = Bvh::new(&part);
+    let cutter = ball(0.5);
+    let locator = Locator::new(&bvh, &cutter, 0.0, &FINISH).unwrap();
+    let path = path_between(Vec3::ZERO, Vec3::X);
+    let guide = drop_guide(&path);
+    let options = AdaptiveOptions::default();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let free = locator
+        .sample_guide_until(&guide, &options, &FINISH, &stop, None)
+        .unwrap();
+    assert_eq!(
+        free,
+        locator.sample_guide(&guide, &options, &FINISH).unwrap()
+    );
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    assert!(matches!(
+        locator.sample_guide_until(&guide, &options, &FINISH, &stop, None),
+        Err(chipwise_contact::ContactError::Stopped { .. })
+    ));
+}
+
 #[test]
 fn initial_sample_batch_preserves_the_first_error_and_query_count() {
     let part = strips(&[
