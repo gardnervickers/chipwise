@@ -474,7 +474,12 @@ fn geometry_without_chains(
                 return Err(format!("Face {id} has no machinable STEP surface"));
             }
         }
-        if faces.len() < rules.min_count {
+        if rules.faces.is_empty() {
+            // A trace follows picked edges, or the edges of picked faces.
+            if faces.is_empty() && targets.edges.is_empty() && targets.chains.is_empty() {
+                return Err("Pick the edges to follow".into());
+            }
+        } else if faces.len() < rules.min_count {
             return Err(match kind {
                 spec::targets::WRAPPED_POCKET => {
                     "Click the pocket's floor: the curved face at the bottom of the pocket or groove"
