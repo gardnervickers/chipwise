@@ -6624,24 +6624,6 @@
     },
     {
       "section": "Cutting parameters",
-      "key": "rotaryExtent",
-      "label": "Extent",
-      "unit": "",
-      "type": "select",
-      "choices": [
-        {
-          "value": "picked",
-          "label": "Picked faces"
-        },
-        {
-          "value": "full_turn",
-          "label": "Full turn"
-        }
-      ],
-      "value": "picked"
-    },
-    {
-      "section": "Cutting parameters",
       "key": "stepover",
       "label": "Stepover",
       "unit": "mm",
@@ -6653,6 +6635,15 @@
       "section": "Cutting parameters",
       "key": "bandStart",
       "label": "Band start offset",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
+    },
+    {
+      "section": "Cutting parameters",
+      "key": "bandEnd",
+      "label": "Band end offset",
       "unit": "mm",
       "type": "number",
       "value": "",
@@ -6683,15 +6674,6 @@
       "unit": "",
       "type": "text",
       "value": "rotary_finish"
-    },
-    {
-      "section": "More parameters / Strategy",
-      "key": "bandEnd",
-      "label": "Band end offset",
-      "unit": "mm",
-      "type": "number",
-      "value": "",
-      "placeholder": "Unset"
     },
     {
       "section": "More parameters / Strategy",

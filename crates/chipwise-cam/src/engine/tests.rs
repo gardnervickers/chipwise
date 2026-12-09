@@ -98,6 +98,57 @@ fn planning_fixtures_carry_the_setups_fixture_clearance() {
 }
 
 #[test]
+fn a_support_under_the_stock_allows_a_cut_down_to_its_top() {
+    // A cut through the stock ends on the top of the plate the stock rests
+    // on. That touch is contact, not a collision (#226), so the plate is
+    // planned against as standing 0.05 mm lower: a cut to its top is clear
+    // of it and a deeper one still runs into it. A block that stands
+    // higher than the stock's underside keeps its height.
+    let part = analyse_step(SAMPLE).unwrap();
+    let mut job = Planner::default()
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            &NextRegistry::default(),
+        )
+        .unwrap()
+        .job;
+    let planned = Planner::default().plan_preview(&part, job.clone()).unwrap();
+    let stock: crate::Bounds =
+        serde_json::from_value(planned.plan["setups"][0]["stock"].clone()).unwrap();
+    let [x, y, seat] = stock.min;
+    let item = |id: &str, center: [f64; 2], top: f64| {
+        serde_json::from_value(json!({
+            "id":id, "kind":"box", "center":center, "size":[10.0, 10.0],
+            "zMin":seat - 10.0, "zMax":top,
+        }))
+        .unwrap()
+    };
+    job.fixtures = crate::fixtures::Fixtures::Config(crate::fixtures::FixtureConfig {
+        items: vec![
+            item("plate", [x + 5.0, y + 5.0], seat),
+            item("block", [x - 20.0, y - 20.0], seat + 1.0),
+        ],
+        ..Default::default()
+    });
+    let planned = Planner::default().plan_preview(&part, job).unwrap();
+    let fixtures =
+        environment::collect_fixture_meshes(&planned.plan["setups"][0], |_| true).unwrap();
+    let top = |id: &str| {
+        let fixture = fixtures.iter().find(|fixture| fixture.name == id).unwrap();
+        fixture.mesh.bounds().max.z
+    };
+    assert!(
+        (top("block") - top("plate") - 1.05).abs() < 1e-9,
+        "plate top {} and block top {}",
+        top("plate"),
+        top("block")
+    );
+}
+
+#[test]
 fn mold_partial_chart_containment_cuts_only_where_the_cutter_finds_surface() {
     use chipwise_toolpath::{MoveKind, Span};
 

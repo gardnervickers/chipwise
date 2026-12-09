@@ -68,7 +68,7 @@ export class Tree {
   }
 
   render(doc, opts) {
-    const {selected, current, done, total, planning = null, focus = null, open = null, sub = () => '', canAdd = true, experimental = () => false, shown = null} = opts;
+    const {selected, current, done, total, setupTimes = new Map(), planning = null, focus = null, open = null, sub = () => '', canAdd = true, experimental = () => false, shown = null} = opts;
     let out = '';
     this.orders = new Map(doc.setups.map((s) => [s.id, s.ops.map((op) => op.id)]));
     for (const setup of doc.setups) {
@@ -77,7 +77,7 @@ export class Tree {
       const lock = focus === setup.id ? `Work in the whole job again` : `Work in Setup ${setup.index+1} only`;
       out += `<button class="setup${open === setup.id ? ' on' : ''}${mode}" data-setup="${h(setup.id)}" aria-expanded="${!shut}">
         <span class="sq">S${setup.index+1}</span><span class="t fade"><b>Setup ${setup.index+1}</b><small>${h(sub(setup.id))}</small></span>
-        <span class="num fade">${setup.time ? clock(setup.time) : ''}</span>
+        <span class="num fade">${setupTimes.get(setup.id) ?? setup.time ? clock(setupTimes.get(setup.id) ?? setup.time) : ''}</span>
         <span class="lock fade" role="button" data-focus="${h(setup.id)}" title="${lock}" aria-label="${lock}" aria-pressed="${focus === setup.id}">${LOCK}</span>
         <span class="chev fade" title="Fold"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M4.5 2.5 8 6l-3.5 3.5"/></svg></span></button>
         <div class="kids${shut ? ' shut' : ''}"><div>${setup.ops.map((op) => opRow(shown ? shown(op) : op, {selected, current, done, plan:planning?.state.get(op.id), took:elapsed(planning), lab:experimental(op)})).join('')}${addRow(setup, selected === `add:${setup.id}`)}</div></div>`;

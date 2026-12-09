@@ -24,6 +24,8 @@ use chipwise_toolpath::{MachineEvent, Span};
 
 use serde_json::Value;
 
+use crate::replay::ReplayMemo;
+
 pub struct LoweredSetup {
     pub lowering: chain::LowerOutput,
     pub definitions: BTreeMap<String, chipwise_tools::Tool>,
@@ -72,6 +74,19 @@ impl LoweredSetup {
         Self::build_inner(part, planned, program, canceled, None, None, preview)
     }
 
+    /// [Self::build] that takes the answers of earlier lowerings from
+    /// `memo` and keeps its own there. The result is the same without it.
+    pub fn build_remembering(
+        part: &Part,
+        planned: &Planned,
+        program: &SetupProgram,
+        canceled: Option<&AtomicBool>,
+        memo: &ReplayMemo,
+    ) -> Result<Self, ChainError> {
+        let preview = has_collision(planned, &program.setup);
+        Self::build_inner(part, planned, program, canceled, None, Some(memo), preview)
+    }
+
     /// Lower for viewing only: a move that hits a machine body or cannot
     /// reposition keeps its nominal motion. The result cannot be posted.
     pub fn build_preview(
@@ -93,15 +108,16 @@ impl LoweredSetup {
     }
 
     /// [Self::build_for_post] that stops once `canceled` is set. With
-    /// `blends`, an operation whose blending was certified before, for the
-    /// same moves, tool and scene, is not certified again.
+    /// `memo`, an operation whose blending was certified before, for the
+    /// same moves, tool and scene, is not certified again, and a reposition
+    /// checked before is not checked again.
     pub fn build_for_post_until(
         part: &Part,
         planned: &Planned,
         program: &SetupProgram,
         post: &mut tcp::Options,
         canceled: &AtomicBool,
-        blends: Option<&chain::BlendMemo>,
+        memo: Option<&ReplayMemo>,
     ) -> Result<Self, ChainError> {
         Self::build_inner(
             part,
@@ -109,7 +125,7 @@ impl LoweredSetup {
             program,
             Some(canceled),
             Some(post),
-            blends,
+            memo,
             false,
         )
     }
@@ -120,7 +136,7 @@ impl LoweredSetup {
         program: &SetupProgram,
         canceled: Option<&AtomicBool>,
         mut post: Option<&mut tcp::Options>,
-        blends: Option<&chain::BlendMemo>,
+        memo: Option<&ReplayMemo>,
         preview: bool,
     ) -> Result<Self, ChainError> {
         if program.toolpaths.is_empty() {
@@ -242,6 +258,14 @@ impl LoweredSetup {
             let allowance = program.allowances.values().copied().fold(0.0, f64::max);
             let scene = chain::clearance_scene(&env.part, &meshes, allowance)
                 .map_err(|error| error.to_string())?;
+            // What the scene and the blank were built from, for the memo.
+            let built_from = chain::BlendScene {
+                part: &env.part,
+                fixtures: &meshes,
+                allowance,
+                blank: env.blank,
+                blank_tolerance: env.tolerance.total(),
+            };
             let tools = assemblies
                 .iter()
                 .map(|(id, assembly)| {
@@ -262,6 +286,7 @@ impl LoweredSetup {
                 scene: &scene,
                 stock: &env.stock,
                 tools: &tools,
+                remember: memo.map(|memo| (&memo.clearances, &built_from)),
             };
             let control = LowerControl {
                 cancel: canceled,
@@ -296,16 +321,10 @@ impl LoweredSetup {
                 chain::certify_blending_in(
                     &lowering,
                     &program.toolpaths,
-                    &chain::BlendScene {
-                        part: &env.part,
-                        fixtures: &meshes,
-                        allowance,
-                        blank: env.blank,
-                        blank_tolerance: env.tolerance.total(),
-                    },
+                    &built_from,
                     &tools,
                     post,
-                    blends,
+                    memo.map(|memo| &memo.blends),
                 );
             }
             lowering

@@ -121,15 +121,15 @@ pub fn post_setup_with_lowering(
 
 /// Post a setup program for replay with the default export options. Preview
 /// strategies post here too: replay shows them, only their export is blocked.
-/// `blends` spares certifying again the blending of operations it has
-/// answered for before.
+/// `memo` spares certifying again the blending of operations and the
+/// repositions it has answered for before.
 pub fn post_setup_for_replay(
     part: &Part,
     planned: &Planned,
     program: &SetupProgram,
     operation_names: &BTreeMap<String, String>,
     canceled: &std::sync::atomic::AtomicBool,
-    blends: Option<&chain::BlendMemo>,
+    memo: Option<&crate::replay::ReplayMemo>,
 ) -> Result<(tcp::Posted, Lowering), ChainError> {
     let dialect = lookup(&planned.job.postprocessor)?;
     let options = tcp_options(planned, None)?;
@@ -150,7 +150,7 @@ pub fn post_setup_for_replay(
         },
         Some(canceled),
         None,
-        blends,
+        memo,
     )
 }
 
@@ -203,7 +203,7 @@ fn post_lowered_setup(
     }: PostHeader<'_>,
     canceled: Option<&std::sync::atomic::AtomicBool>,
     replayed: Option<&Lowering>,
-    blends: Option<&chain::BlendMemo>,
+    memo: Option<&crate::replay::ReplayMemo>,
 ) -> Result<(tcp::Posted, Lowering), ChainError> {
     if has_collision(planned, &program.setup) {
         return Err("Resolve the toolpath collision before posting.".into());
@@ -230,7 +230,7 @@ fn post_lowered_setup(
                     program,
                     &mut options,
                     canceled,
-                    blends,
+                    memo,
                 )?,
                 None => LoweredSetup::build_for_post(part, planned, program, &mut options)?,
             };
