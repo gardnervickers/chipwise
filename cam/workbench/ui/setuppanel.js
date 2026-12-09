@@ -345,7 +345,8 @@ export function stockHtml(ctx) {
       if (mode === 'rel') body += `<div class="sp-row"><span class="sp-lab">Radial</span>${stepper('Radial', 'radial', stock.grow ?? 2, {min: 0})}</div>
         <div class="sp-row"><span class="sp-lab">Ends</span>${stepper('Ends', 'ends', stock.ends ?? 1, {min: 0})}</div>`;
       else body += `<div class="sp-row"><span class="sp-lab">Diameter</span>${stepper('Diameter', 'diameter', stock.diameter ?? 0, {step: 1, min: 1})}</div>
-        <div class="sp-row"><span class="sp-lab">Length</span>${stepper('Length', 'length', stock.height ?? 0, {step: 1, min: 1})}</div>`;
+        <div class="sp-row"><span class="sp-lab">Length</span>${stepper('Length', 'length', stock.height ?? 0, {step: 1, min: 1})}</div>
+        ${ctx.shortest != null && (stock.height ?? 0) < ctx.shortest - 1e-6 ? `<p class="sp-note warn">Too short to hold in the chuck: at least ${mm(Math.ceil(ctx.shortest))} mm.</p>` : ''}`;
     } else if (mode === 'fixed') {
       const size = toSetup(stock.size ?? setup.stockSize ?? [0, 0, 0], rot);
       body += ['Width X', 'Depth Y', 'Height Z'].map((label, i) =>

@@ -115,6 +115,11 @@ pub(super) fn geometry(
                     capsule::from_floor(&ids, z, surface)
                         .or_else(|| capsule::from_rim(&ids, &profile, z, surface))
                 });
+                // A slot through the side of the part, from its floor outline.
+                let slot = match slot {
+                    Some(slot) => Some(slot),
+                    None => slot::open_floor(operation, &guide, surface.setup)?,
+                };
                 let slot = slot.ok_or(
                     "Pick a complete straight-slot outline, or pick a straight centerline and specify its width and end shapes."
                 )?;

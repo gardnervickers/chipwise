@@ -67,7 +67,7 @@ impl Section<'_> {
                 || triangles
                     .iter()
                     .flatten()
-                    .any(|p| (p[2] - z).abs() > 0.0001)
+                    .any(|p| (p[2] - z).abs() > FLAT_SPREAD_MM)
                 || reserved_floor(triangles, z, holes, slots)
             {
                 continue;
@@ -91,6 +91,12 @@ impl Section<'_> {
         levels
     }
 }
+
+/// How far a plane's mesh vertices may stand from its level and still be
+/// a floor. Mesh positions are stored to 0.1 µm per coordinate, so a plane
+/// tilted to a frame, such as a 30° face seen from its own index, spreads
+/// by more than that alone (0.12 µm on `angled-hole.step`).
+const FLAT_SPREAD_MM: f64 = 0.0005;
 
 fn reserved_floor(triangles: &[Tri], z: f64, holes: &[Hole], slots: &[Value]) -> bool {
     holes.iter().any(|hole| {

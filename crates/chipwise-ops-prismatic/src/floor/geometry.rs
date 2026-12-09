@@ -6,7 +6,7 @@ use chipwise_camcore::{
     select::Target,
 };
 use chipwise_geom::{
-    Aabb2, Chart, Part, Point2, Point3, PointIn, Rigid, SurfaceHint, TriMesh,
+    Aabb2, Chart, FaceId, Part, Point2, Point3, PointIn, Rigid, SurfaceHint, TriMesh,
     plane2d::{BooleanOp, OffsetOptions, Region2},
     tolerance::ToleranceStage,
 };
@@ -22,7 +22,15 @@ pub(super) struct Floors<'a> {
     mesh: &'a TriMesh,
     local: Vec<Point3>,
     epsilon: f64,
+    /// Planar faces square to a tilted chart, at the highest of their
+    /// vertices. Seen from the tilt, their stored vertices are level only to
+    /// the mesh's precision.
+    tilted_planes: BTreeMap<FaceId, f64>,
 }
+
+/// How far a tilted plane's mesh vertices may stand from its level: mesh
+/// positions are stored to 0.1 µm per coordinate.
+const TILTED_PLANE_SPREAD_MM: f64 = 0.0005;
 
 impl<'a> Floors<'a> {
     pub(super) fn new(mesh: &'a TriMesh, frame: Rigid<Part, Chart>) -> Self {
@@ -35,10 +43,38 @@ impl<'a> Floors<'a> {
             .iter()
             .map(|p| p.abs().max_element())
             .fold(1.0, f64::max);
+        let mut tilted_planes = BTreeMap::new();
+        for face in mesh.faces() {
+            if !matches!(face.hint, SurfaceHint::Plane { .. } | SurfaceHint::Freeform) {
+                continue;
+            }
+            let (low, high) = mesh
+                .face_triangle_ranges(face.id)
+                .iter()
+                .flat_map(|range| {
+                    mesh.triangles()[range.start as usize..range.end as usize]
+                        .iter()
+                        .flatten()
+                })
+                .map(|&vertex| local[vertex as usize].z)
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), z| {
+                    (low.min(z), high.max(z))
+                });
+            // A face square to the chart in the part's own axes keeps exact
+            // vertices and is judged triangle by triangle.
+            let spread = high - low;
+            if spread.is_finite()
+                && spread > 256.0 * f64::EPSILON * magnitude
+                && spread <= TILTED_PLANE_SPREAD_MM
+            {
+                tilted_planes.insert(face.id, high);
+            }
+        }
         Self {
             mesh,
             local,
             epsilon: 256.0 * f64::EPSILON * magnitude,
+            tilted_planes,
         }
     }
 
@@ -91,12 +127,17 @@ impl<'a> Floors<'a> {
             let normal = (b - a).cross(c - a);
             let high = a.z.max(b.z).max(c.z);
             let low = a.z.min(b.z).min(c.z);
-            if normal.z <= 0.0
-                || normal.truncate().length() > normal.z * 1.0e-6
-                || high - low > self.epsilon
-                || wanted
-                    .is_some_and(|z| (z - high).abs() > ctx.tolerance.total().max(self.epsilon))
-            {
+            let high = match self.tilted_planes.get(face) {
+                Some(&level) if normal.z > 0.0 && high - low <= TILTED_PLANE_SPREAD_MM => level,
+                _ if normal.z <= 0.0
+                    || normal.truncate().length() > normal.z * 1.0e-6
+                    || high - low > self.epsilon =>
+                {
+                    continue;
+                }
+                _ => high,
+            };
+            if wanted.is_some_and(|z| (z - high).abs() > ctx.tolerance.total().max(self.epsilon)) {
                 continue;
             }
             floors.push((high, index));

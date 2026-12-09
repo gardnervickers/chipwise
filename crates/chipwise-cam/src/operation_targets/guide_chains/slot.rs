@@ -48,12 +48,25 @@ pub(super) fn authored(
     {
         return Err("Pick a straight, continuous centerline for this slot.".into());
     }
+    straight(op, setup, [a, b], width, ends, points[0][2]).map(Some)
+}
+
+/// A straight slot along `a`–`b`, its floor from the heights, the floor
+/// setting or `z`, and its top from the heights or the stock.
+fn straight(
+    op: &Operation,
+    setup: &Value,
+    [a, b]: [Point2; 2],
+    width: f64,
+    ends: [String; 2],
+    z: f64,
+) -> Result<Value, String> {
     let heights = heights::resolve_for(&op.kind, &op.overrides, setup)?;
     let floor = heights
         .as_ref()
         .and_then(|h| h.at(heights::Slot::Bottom))
         .or_else(|| params::FLOOR_Z.decode(op.overrides.get(params::FLOOR_Z.key())))
-        .unwrap_or(points[0][2]);
+        .unwrap_or(z);
     let top = heights
         .as_ref()
         .and_then(|h| h.at(heights::Slot::Top))
@@ -62,12 +75,90 @@ pub(super) fn authored(
     if floor >= top {
         return Err("The slot bottom must be below its top. Pick a bottom height or a centerline at the slot floor.".into());
     }
-    let overall =
-        length + ends.iter().filter(|end| end.as_str() == "round").count() as f64 * width / 2.;
-    Ok(Some(
+    let overall = a.distance(b)
+        + ends.iter().filter(|end| end.as_str() == "round").count() as f64 * width / 2.;
+    Ok(
         json!({"kind":crate::spec::targets::SLOT,"a":a.to_array(),"b":b.to_array(),"width":width,"length":overall,"ends":ends,
         "rim_z":top,"top_z":top,"floor_z":floor}),
-    ))
+    )
+}
+
+/// A slot through the side of the part, from its picked floor outline: a
+/// rectangle whose ends lie on the part's outline (open) and whose sides
+/// are its walls. An end inside the part is square. `None` for any other
+/// outline, or a rectangle with no end on the part's outline.
+pub(super) fn open_floor(
+    op: &Operation,
+    guide: &DirectedCurve,
+    setup: &Value,
+) -> Result<Option<Value>, String> {
+    const SAME: f64 = 1e-3;
+    if !guide.closed {
+        return Ok(None);
+    }
+    let xy = |p: &[f64; 3]| Point2::new(p[0], p[1]);
+    // The outline's corners: the points where it turns.
+    let mut ring: Vec<Point2> = guide.points.iter().map(xy).collect();
+    if ring.len() > 1 && ring[0].distance(*ring.last().unwrap()) < SAME {
+        ring.pop();
+    }
+    let n = ring.len();
+    let corners: Vec<Point2> = (0..n)
+        .filter(|&i| {
+            let (before, here, after) = (ring[(i + n - 1) % n], ring[i], ring[(i + 1) % n]);
+            let (u, v) = (here - before, after - here);
+            u.length() > SAME
+                && v.length() > SAME
+                && u.perp().dot(v).abs() > SAME * u.length().max(v.length())
+        })
+        .map(|i| ring[i])
+        .collect();
+    let [p0, p1, p2, p3] = corners.as_slice() else {
+        return Ok(None);
+    };
+    let sides = [[*p0, *p1], [*p1, *p2], [*p2, *p3], [*p3, *p0]];
+    let square = (0..4).all(|i| {
+        let (u, v) = (
+            sides[i][1] - sides[i][0],
+            sides[(i + 1) % 4][1] - sides[(i + 1) % 4][0],
+        );
+        u.dot(v).abs() < SAME * u.length() * v.length()
+    });
+    if !square {
+        return Ok(None);
+    }
+    let bounds = if setup["part_bounds"].is_object() {
+        &setup["part_bounds"]
+    } else {
+        &setup["stock"]
+    };
+    // A side along one of the part's outer faces.
+    let open = |[a, b]: [Point2; 2]| {
+        (0..2).any(|i| {
+            ["min", "max"].iter().any(|key| {
+                bounds[key][i].as_f64().is_some_and(|edge| {
+                    (a.to_array()[i] - edge).abs() < SAME && (b.to_array()[i] - edge).abs() < SAME
+                })
+            })
+        })
+    };
+    let Some(ends) = [[sides[0], sides[2]], [sides[1], sides[3]]]
+        .into_iter()
+        .find(|pair| pair.iter().any(|side| open(*side)))
+    else {
+        return Ok(None);
+    };
+    let middle = |[a, b]: [Point2; 2]| Point2::new((a.x + b.x) / 2., (a.y + b.y) / 2.);
+    let shape = |side: [Point2; 2]| if open(side) { "open" } else { "square" }.to_owned();
+    straight(
+        op,
+        setup,
+        [middle(ends[0]), middle(ends[1])],
+        ends[0][0].distance(ends[0][1]),
+        [shape(ends[0]), shape(ends[1])],
+        guide.points[0][2],
+    )
+    .map(Some)
 }
 
 #[cfg(test)]
@@ -110,5 +201,87 @@ mod tests {
             closed: false,
         };
         assert!(authored(&op, &kink, &setup).is_err());
+    }
+}
+
+#[cfg(test)]
+mod open_floor_tests {
+    use super::*;
+    use crate::{OperationTargets, operation_targets::SurfaceTargets};
+
+    /// The split-slot coupon's floor outline, picked whole, is a slot open
+    /// at both ends: 10 wide, along X across the 40 mm block, its floor 12
+    /// below the top.
+    #[test]
+    fn a_slot_through_the_part_is_read_from_its_floor_outline() {
+        let part = crate::analyse_step(include_bytes!(
+            "../../../../../cam/fixtures/coupons/split-slot.step"
+        ))
+        .unwrap();
+        let floor = part.analysis["faces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|face| {
+                face["kind"] == "plane"
+                    && face["centroid"][2].as_f64().is_some_and(|z| (z - 8.).abs() < 1e-6)
+            })
+            .unwrap()["id"]
+            .as_u64()
+            .unwrap() as usize;
+        let setup = json!({
+            "origin_model": [0, 0, 0],
+            "rotation": [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+            "stock": {"min": [-21, -13, 0], "max": [21, 13, 20]},
+            "part_bounds": {"min": [-20, -12, 0], "max": [20, 12, 20]},
+        });
+        let operation = Operation {
+            kind: crate::spec::targets::SLOT.into(),
+            targets: Some(OperationTargets {
+                chains: part.face_chains(floor).unwrap()[..1].to_vec(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let slot = crate::operation_targets::geometry(
+            &operation,
+            &[],
+            &SurfaceTargets::new(&part, &setup),
+        )
+        .unwrap();
+        assert_eq!(slot["ends"], json!(["open", "open"]), "{slot}");
+        assert!((slot["width"].as_f64().unwrap() - 10.).abs() < 1e-6, "{slot}");
+        assert!((slot["length"].as_f64().unwrap() - 40.).abs() < 1e-6, "{slot}");
+        assert_eq!(slot["floor_z"], 8.);
+        assert_eq!(slot["top_z"], 20.);
+        let ends: Vec<[f64; 2]> = ["a", "b"]
+            .iter()
+            .map(|key| serde_json::from_value(slot[key].clone()).unwrap())
+            .collect();
+        assert!(ends.iter().all(|end| end[1].abs() < 1e-6 && (end[0].abs() - 20.).abs() < 1e-6));
+    }
+
+    /// A rectangle with neither end on the part's outline is a pocket, not
+    /// a slot through the side.
+    #[test]
+    fn an_enclosed_rectangle_is_not_an_open_slot() {
+        let guide = DirectedCurve {
+            points: vec![[-5., -2., 3.], [5., -2., 3.], [5., 2., 3.], [-5., 2., 3.], [-5., -2., 3.]],
+            closed: true,
+        };
+        let setup = json!({"stock":{"max":[20,20,10]},"part_bounds":{"min":[-20,-20,0],"max":[20,20,10]}});
+        let op = Operation {
+            kind: crate::spec::targets::SLOT.into(),
+            ..Default::default()
+        };
+        assert!(open_floor(&op, &guide, &setup).unwrap().is_none());
+        // Run out to one side, it is open there and square at its other end.
+        let guide = DirectedCurve {
+            points: vec![[-20., -2., 3.], [5., -2., 3.], [5., 2., 3.], [-20., 2., 3.], [-20., -2., 3.]],
+            closed: true,
+        };
+        let slot = open_floor(&op, &guide, &setup).unwrap().unwrap();
+        assert_eq!(slot["ends"], json!(["square", "open"]), "{slot}");
+        assert_eq!(slot["width"], 4.);
     }
 }
