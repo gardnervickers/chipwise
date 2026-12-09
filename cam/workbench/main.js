@@ -1883,11 +1883,9 @@ function alongX(setup, direction) {
 // tailstock instead of the vise, and stock a round bar along it that
 // sticks out of the chuck by the grip and a little more.
 function turnOnBar(setup, axis, label) {
-  const b = modelBounds();
-  if (!b) return;
-  const k = 'xyz'.indexOf(axis);
-  const direction = [0, 1, 2].map((i) => (i === k ? 1 : 0));
-  const point = [0, 1, 2].map((i) => (b.min[i] + b.max[i]) / 2);
+  const candidate = setup.rotaryAxis?.candidates?.find((c) => c.axis === axis);
+  if (!candidate) return;
+  const {point, direction} = candidate;
   const chuck = {...setup.chuck, tailstock:setup.chuck?.tailstock ?? true};
   editSetup(label, {threeAxis:false, ...alongX(setup, direction), rotaryAxis:{point, direction}, fixture:'none', chuck});
   barStock(axis, chuck);
@@ -1905,15 +1903,12 @@ function barStock(axis, chuck) {
     : {mode:'cylinder', axis, grow:stock.mode === 'cylinder' ? stock.grow ?? 2 : 2, ends});
 }
 
-// The A axis from a picked round face or edge. The server says which way
-// the pick runs; a pick along the setup's Z lays the part down first.
+// The A axis from a picked round face or edge, with the setup's X along
+// it (the server lays the part down for a pick along the setup's Z).
 async function aFromPick(setup, pick) {
   const rotaryAxis = pick.startsWith('edge-') ? {edge:pick} : {face:pick};
-  const rows = setup.frame?.rotation ?? [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
-  let lay = {};
-  try { await api.previewSetup(S.jobId, setup.id, {x:{pick}}); } catch { lay = {z:{direction:rows[1]}}; }
   const chuck = {...setup.chuck, tailstock:setup.chuck?.tailstock ?? true};
-  await editSetup('A axis from the part', {threeAxis:false, ...lay, x:{pick}, rotaryAxis, fixture:'none', chuck});
+  await editSetup('A axis from the part', {threeAxis:false, x:{pick}, rotaryAxis, fixture:'none', chuck});
   // A bar follows its axis when that runs along one of the part's.
   const axis = lineAxis(setupOf()?.rotaryAxis?.direction);
   if (axis) barStock(axis, chuck);
@@ -2034,7 +2029,7 @@ function panelAction(act, v, b) {
       editSetup('3-axis setup', {threeAxis:true, chuck:null, fixture, origin:{x:'min', y:'min', z:'stockTop', ref:'stock'}});
       return;
     }
-    turnOnBar(setup, defaultBarAxis(modelBounds(), stock), '4th-axis setup');
+    turnOnBar(setup, defaultBarAxis(setup.rotaryAxis?.candidates, stock), '4th-axis setup');
     return;
   }
   if (act === 'abar') { disarm(); turnOnBar(setup, v, `A along the part's ${v.toUpperCase()}`); return; }
