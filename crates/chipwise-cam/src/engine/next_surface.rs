@@ -366,8 +366,8 @@ impl NextPlanner for FinishingPlanner {
                 // as Fusion orders contours by area (#183).
                 ordering: link_order(operation, OrderingMode::ByRegion, OrderingMode::ByDepth),
                 stock_linking: StockLinking::Incoming,
-                        local_stock_clearance: true,
-                        drop_beside_stock_rim: 1.0,
+                local_stock_clearance: true,
+                drop_beside_stock_rim: 1.0,
                 // A level steps down the wall to the next one, and
                 // a flat's row steps across to the next, where the
                 // two are within twice their spacing.
@@ -1124,7 +1124,13 @@ mod tests {
         let part =
             analyse_step(include_bytes!("../../../../cam/fixtures/coupons/dome.step")).unwrap();
         let mut job = Planner::default()
-            .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+            .plan_preview_with_registry(
+                &part,
+                crate::Planner::default()
+                    .with_suggested_setups(&part, Job::default())
+                    .unwrap(),
+                &NextRegistry::default(),
+            )
             .unwrap()
             .job;
         let surface = super::super::spec::targets::STEEP_SHALLOW_FINISH;

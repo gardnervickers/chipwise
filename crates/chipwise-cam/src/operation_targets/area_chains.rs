@@ -536,10 +536,15 @@ mod tests {
         let mut job = planner
             .plan_preview_with_registry(
                 &part,
-                Job {
-                    workholding: Some(Workholding::None),
-                    ..Job::default()
-                },
+                crate::Planner::default()
+                    .with_suggested_setups(
+                        &part,
+                        Job {
+                            workholding: Some(Workholding::None),
+                            ..Job::default()
+                        },
+                    )
+                    .unwrap(),
                 &crate::engine::NextRegistry::default(),
             )
             .unwrap()

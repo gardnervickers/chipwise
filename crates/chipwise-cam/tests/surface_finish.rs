@@ -39,7 +39,13 @@ fn a_parallel_finish_over_every_upward_bracket_face_builds_its_silhouette() {
     let part = analyse_step(include_bytes!("../../../cam/samples/bracket.step")).unwrap();
     // The suggested job, unplanned and switched off, with only the new finish.
     let mut job = Planner::default()
-        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+        .plan_preview_with_registry(
+            &part,
+            chipwise_cam::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            &NextRegistry::default(),
+        )
         .unwrap()
         .job;
     for operation in &mut job.operations {
@@ -114,7 +120,13 @@ fn steep_and_shallow_moves_cutting_to_levels_as_the_crossover_drops() {
     // a 60° crossover leaves it all to the rows and a 30° one puts the rim on
     // levels.
     let mut job = Planner::default()
-        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+        .plan_preview_with_registry(
+            &part,
+            chipwise_cam::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            &NextRegistry::default(),
+        )
         .unwrap()
         .job;
     for operation in &mut job.operations {
@@ -159,7 +171,13 @@ fn steep_and_shallow_moves_cutting_to_levels_as_the_crossover_drops() {
 fn a_waterline_finishes_a_selected_upright_wall_on_its_own() {
     let part = analyse_step(include_bytes!("../../../cam/samples/mold.step")).unwrap();
     let mut job = Planner::default()
-        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+        .plan_preview_with_registry(
+            &part,
+            chipwise_cam::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            &NextRegistry::default(),
+        )
         .unwrap()
         .job;
     for operation in &mut job.operations {

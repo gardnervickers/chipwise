@@ -2469,7 +2469,12 @@ mod tests {
         .unwrap();
         let plan = Arc::new(
             Planner::default()
-                .plan_preview(&part, chipwise_cam::Job::default())
+                .plan_preview(
+                    &part,
+                    Planner::default()
+                        .with_suggested_setups(&part, chipwise_cam::Job::default())
+                        .unwrap(),
+                )
                 .unwrap(),
         );
         let first = app.simulation_cache("first", 1, &run, &plan);

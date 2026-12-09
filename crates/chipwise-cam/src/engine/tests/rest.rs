@@ -707,7 +707,13 @@ fn check_mold_pencil_residue(mut case: Case, post: &chipwise_camcheck::posted::P
 }
 pub(super) fn mold_rest_prefix(part: &crate::Part) -> (Job, String) {
     let mut job = Planner::default()
-        .plan_preview_with_registry(part, Job::default(), &NextRegistry::default())
+        .plan_preview_with_registry(
+            part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            &NextRegistry::default(),
+        )
         .unwrap()
         .job;
     for setup in &mut job.setups {

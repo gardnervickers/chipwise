@@ -112,11 +112,16 @@ fn production_registry_plans_an_authored_scallop_finish() {
     let mut job = planner
         .plan_preview_with_registry(
             &part,
-            Job {
-                stock: Stock::grown([0.0, 0.0, 0.0], [0.0, 0.0, 0.04]),
-                default_setup_fixture: Some(SetupFixture::None),
-                ..Job::default()
-            },
+            crate::Planner::default()
+                .with_suggested_setups(
+                    &part,
+                    Job {
+                        stock: Stock::grown([0.0, 0.0, 0.0], [0.0, 0.0, 0.04]),
+                        default_setup_fixture: Some(SetupFixture::None),
+                        ..Job::default()
+                    },
+                )
+                .unwrap(),
             &NextRegistry::default(),
         )
         .unwrap()
@@ -165,10 +170,15 @@ fn app_ball_scallop_measures_mold_ridges_without_replanning() {
     let mut job = Planner::default()
         .plan_preview_with_registry(
             &part,
-            Job {
-                default_setup_fixture: Some(SetupFixture::None),
-                ..Job::default()
-            },
+            crate::Planner::default()
+                .with_suggested_setups(
+                    &part,
+                    Job {
+                        default_setup_fixture: Some(SetupFixture::None),
+                        ..Job::default()
+                    },
+                )
+                .unwrap(),
             &NextRegistry::default(),
         )
         .unwrap()
@@ -201,7 +211,13 @@ fn app_ball_scallop_measures_mold_ridges_without_replanning() {
     let mut registry = NextRegistry::default();
     registry.register(SCALLOP_FINISH, MoldFloorRemnant);
     let planned = Planner::default()
-        .plan_preview_with_registry(&part, job, &registry)
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, job)
+                .unwrap(),
+            &registry,
+        )
         .unwrap();
     let operation = planned
         .job

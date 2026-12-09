@@ -544,6 +544,15 @@ impl Planner {
         Ok(self.outline(part, every_face, registry)?.job.setups)
     }
 
+    /// The job with [`Planner::suggest_setups`]'s setups when it has none of
+    /// its own, each offering its suggested operations.
+    pub fn with_suggested_setups(&mut self, part: &Part, mut job: Job) -> Result<Job, String> {
+        if job.setups.is_empty() {
+            job.setups = self.suggest_setups(part, &job, &engine::NextRegistry::default())?;
+        }
+        Ok(job)
+    }
+
     pub fn outline(
         &mut self,
         part: &Part,
@@ -3669,7 +3678,16 @@ mod suggest_setups_tests {
         let ids: Vec<_> = setups.iter().map(|setup| setup.id.as_str()).collect();
         assert_eq!(ids, ["top", "bottom"]);
         assert_eq!(setups[1].axes.face(), Some("bottom"));
-        let every_face = planner.outline(&flip, Job::default(), &registry).unwrap();
+        let every_face = planner
+            .outline(
+                &flip,
+                Job {
+                    plan_every_face: true,
+                    ..Job::default()
+                },
+                &registry,
+            )
+            .unwrap();
         let given = planner
             .outline(
                 &flip,
@@ -3697,5 +3715,8 @@ mod suggest_setups_tests {
             .suggest_setups(&hole, &Job::default(), &registry)
             .unwrap();
         assert_eq!(setups.len(), 1);
+        // A job with no setups of its own plans nothing.
+        let empty = planner.outline(&hole, Job::default(), &registry).unwrap();
+        assert!(empty.job.setups.is_empty() && empty.job.operations.is_empty());
     }
 }

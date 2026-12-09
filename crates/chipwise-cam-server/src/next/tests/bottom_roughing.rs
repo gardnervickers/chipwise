@@ -166,7 +166,12 @@ fn manifold_bottom_roughing_posted_replay() {
     const SPACING: f64 = 0.25;
     let part = analyse_step(include_bytes!("../../../../../cam/samples/manifold.step")).unwrap();
     let planned = Planner::default()
-        .plan_preview(&part, Job::default())
+        .plan_preview(
+            &part,
+            chipwise_cam::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+        )
         .unwrap();
     assert!(
         planned.export.eligible,

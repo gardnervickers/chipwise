@@ -410,7 +410,13 @@ fn cutting_matches_the_golden() {
     for (sample, bytes) in SAMPLES {
         let part = analyse_step(bytes).unwrap();
         let outline = Planner::default()
-            .outline(&part, defaults.clone(), registry)
+            .outline(
+                &part,
+                crate::Planner::default()
+                    .with_suggested_setups(&part, defaults.clone())
+                    .unwrap(),
+                registry,
+            )
             .unwrap();
         // The planner binds default operations to normalized targets, including
         // floor-rest targets generated from the setup and tool library.

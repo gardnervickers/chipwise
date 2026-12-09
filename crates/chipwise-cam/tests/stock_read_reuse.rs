@@ -46,7 +46,13 @@ fn bracket_spot_drill_edits_replan_only_what_cuts_its_holes() {
     let registry = wavefront::registry();
     let mut planner = Planner::default();
     let cold = planner
-        .plan_preview_with_registry(&part, Job::default(), registry)
+        .plan_preview_with_registry(
+            &part,
+            chipwise_cam::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            registry,
+        )
         .unwrap();
     let spot = cold
         .job

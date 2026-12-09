@@ -15,7 +15,13 @@ fn default_sample_facing_leaves_a_cutting_skin_for_the_flat_finish() {
     for (sample, step) in [("Bracket", BRACKET), ("Manifold", MANIFOLD)] {
         let part = analyse_step(step).unwrap();
         let planned = Planner::default()
-            .plan_with_final_stock_with_registry(&part, Job::default(), wavefront::registry())
+            .plan_with_final_stock_with_registry(
+                &part,
+                chipwise_cam::Planner::default()
+                    .with_suggested_setups(&part, Job::default())
+                    .unwrap(),
+                wavefront::registry(),
+            )
             .unwrap();
         let setup = &planned.plan["setups"][0];
         let targets = setup["operations"].as_array().unwrap();
@@ -83,7 +89,15 @@ fn facing_allowance_follows_the_enabled_matching_finish_and_preserves_overrides(
     let part = analyse_step(BRACKET).unwrap();
     let mut planner = Planner::default();
     let registry = NextRegistry::production();
-    let initial = planner.outline(&part, Job::default(), registry).unwrap();
+    let initial = planner
+        .outline(
+            &part,
+            chipwise_cam::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            registry,
+        )
+        .unwrap();
     let mut job = initial.job;
     let facing = job
         .operations
