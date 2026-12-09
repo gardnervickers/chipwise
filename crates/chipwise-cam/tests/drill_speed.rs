@@ -1,6 +1,7 @@
-//! A twist drill's automatic speed in work-hardening stainless (#219).
+//! A twist drill's automatic speed in work-hardening stainless (#219), and
+//! the drill a chosen Drill cycle takes on a flat-bottomed hole.
 
-use chipwise_cam::{Job, Planner, analyse_step, engine::NextRegistry};
+use chipwise_cam::{Job, OperationTargets, Planner, analyse_step, engine::NextRegistry};
 
 #[test]
 fn a_dry_hss_drill_in_stainless_keeps_the_tables_low_speed() {
@@ -31,4 +32,40 @@ fn a_dry_hss_drill_in_stainless_keeps_the_tables_low_speed() {
     assert!(speed >= 3.96, "{speed} m/min");
     let rpm = drill["spindle_rpm"].as_f64().unwrap();
     assert!(rpm >= 252.0, "{rpm} rpm");
+}
+
+/// A flat-bottomed Ø5 blind hole: left to choose, Machine holes bores it
+/// with an end mill; a chosen Drill cycle takes the 5 mm drill instead.
+#[test]
+fn a_chosen_drill_cycle_takes_a_drill_on_a_flat_bottomed_hole() {
+    let part = analyse_step(include_bytes!(
+        "../../../cam/fixtures/coupons/blind-hole.step"
+    ))
+    .unwrap();
+    let tool = |kind: &str| {
+        let mut job = Planner::default()
+            .with_suggested_setups(&part, Job::default())
+            .unwrap();
+        for operation in &mut job.operations {
+            operation.enabled = false;
+        }
+        let setup = job.setups[0].id.clone();
+        let picks = OperationTargets {
+            features: vec!["holes:6".into()],
+            ..Default::default()
+        };
+        let id = job
+            .add_operation(kind, &setup, picks, None, Default::default())
+            .unwrap();
+        let planned = Planner::default().plan_preview(&part, job).unwrap();
+        let op = planned
+            .job
+            .operations
+            .into_iter()
+            .find(|op| op.id == id)
+            .unwrap();
+        op.calculated.unwrap()["tool"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(tool("drill"), "drill5");
+    assert_ne!(tool("holes"), "drill5");
 }

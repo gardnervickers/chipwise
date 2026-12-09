@@ -233,6 +233,30 @@ pub struct Vise {
     pub jaw_thickness: f64,
 }
 
+impl Vise {
+    /// The deepest grip that leaves the side clearance below the top of
+    /// stock `height` mm tall; a grip must be less than this.
+    pub fn max_grip(&self, height: f64) -> f64 {
+        height - self.clearance.max(0.03)
+    }
+
+    /// Refuse a set grip that stock `height` mm tall cannot take, naming
+    /// the range it can.
+    pub fn check_grip(&self, height: f64) -> Result<(), String> {
+        let Some(grip) = self.grip_depth else {
+            return Ok(());
+        };
+        let most = self.max_grip(height);
+        if grip < most {
+            return Ok(());
+        }
+        Err(format!(
+            "The vise grip must be from 0 to under {most:.2} mm: the stock is {height:.2} mm tall and keeps {:.2} mm clear above the jaws",
+            height - most
+        ))
+    }
+}
+
 /// A rotary chuck holding the part at the chuck end of the setup's rotary
 /// line, and an optional tailstock at the other end. Modelled for collision
 /// checks as the boxes round their cylinders.
@@ -933,7 +957,9 @@ fn resolve_in(
             .effective_grip(fixture, stock.max[2] - stock.min[2])
             .expect("resolved vise");
         setup["vise"] = json!({
-            "gripDepth":depth, "jawWidth":vise.jaw_width,
+            "gripDepth":depth,
+            "gripDepthMax":plan::r(vise.max_grip(stock.max[2] - stock.min[2])),
+            "jawWidth":vise.jaw_width,
             "axis":vise.axis, "jawThickness":vise.jaw_thickness, "clearance":vise.clearance,
             "underStockClearance":vise.under_stock_clearance,
             "gripDepthSource":if vise.grip_depth.is_some() {"job"} else {"auto"},

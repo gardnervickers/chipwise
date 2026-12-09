@@ -50,6 +50,8 @@ bar-flat.step   - a 12 mm round bar 24 long along +X from the origin with a
                   a bar half its diameter, for rotary work on bar stock.
 pocket-hole.step - pocket.step with a 6 mm through hole in the middle of the
                   pocket floor: a bore that opens into a recessed floor.
+filleted-slot.step - 50 x 30 x 10 plate with one closed slot 10 wide, 33 long
+                  and 5 deep whose square ends have 4 mm corner fillets.
 
 Add a coupon at the end of COUPONS when a test needs a feature these and the
 cube in ../step-units lack, and commit the STEP file it writes. The STEP
@@ -234,6 +236,10 @@ def pocket_hole():
     return cut(pocket(), cylinder(0, 0, -1, 3, 12))
 
 
+def filleted_slot():
+    return cut(box(0, 0, 0, 50, 30, 10), rounded(0, 0, 5, 33, 10, 4, 6))
+
+
 COUPONS = {"pocket": pocket, "holes": holes, "dome": dome, "flip": flip, "profile": profile,
            "tall-block": tall_block, "drilled-plate": drilled_plate, "bores": bores,
            "blind-hole": blind_hole, "underside-pocket": underside_pocket,
@@ -241,7 +247,8 @@ COUPONS = {"pocket": pocket, "holes": holes, "dome": dome, "flip": flip, "profil
            "angled-hole": angled_hole, "tilted-plate": tilted_plate,
            "deep-pocket": deep_pocket, "boss-pocket": boss_pocket,
            "deep-boss-pocket": deep_boss_pocket, "split-slot": split_slot,
-           "bar-flat": bar_flat, "pocket-hole": pocket_hole}
+           "bar-flat": bar_flat, "pocket-hole": pocket_hole,
+           "filleted-slot": filleted_slot}
 
 
 def write(shape, path, name):

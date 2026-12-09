@@ -600,8 +600,14 @@ async fn flat_finish_fresh_coupons_require_roughing() {
         timeout(Duration::from_secs(60), verification.wait_for_report())
             .await
             .expect("waiting for sample verification before posting");
+        // A refused floor is left out of the program and listed as a
+        // warning; it does not hold the post (Gardner, 2026-12-09).
         let verified = call(&app, "GET", &job, Value::Null, StatusCode::OK).await;
-        assert_eq!(verified["readiness"]["state"], "blocked", "{sample}");
+        assert_ne!(verified["readiness"]["state"], "ready", "{sample}");
+        assert!(
+            verified["readiness"]["warnings"].as_u64().unwrap() > 0,
+            "{sample}"
+        );
         let post = call(
             &app,
             "POST",
@@ -615,9 +621,8 @@ async fn flat_finish_fresh_coupons_require_roughing() {
             "{}",
             json!({"sample":sample,"post_blockers":export["blockedReasons"]})
         );
-        assert_eq!(export["eligible"], false, "{post}");
-        assert_eq!(export["canPostAnyway"], false, "{post}");
-        let blockers = export["mustResolveReasons"].as_array().unwrap();
+        let blockers = export["blockedReasons"].as_array().unwrap();
+        let warnings = export["warnings"].as_array().unwrap();
         let sections = post["sections"].as_array().unwrap();
         for (_, floor) in floors {
             let section = sections.iter().find(|section| section["op"] == floor["id"]);
@@ -628,11 +633,18 @@ async fn flat_finish_fresh_coupons_require_roughing() {
             }
             assert!(section.is_none(), "{floor}: {post}");
             let name = floor["name"].as_str().unwrap();
-            let detail = floor["refusal"]["detail"].as_str().unwrap();
             assert!(
-                blockers.iter().any(|reason| {
-                    let reason = reason.as_str().unwrap();
-                    reason.starts_with(name) && reason.contains(detail)
+                !blockers
+                    .iter()
+                    .any(|reason| reason.as_str().unwrap().contains(name)),
+                "{floor}: {post}"
+            );
+            assert!(
+                warnings.iter().any(|warning| {
+                    let text = warning["text"].as_str().unwrap();
+                    text.starts_with(name)
+                        && text.ends_with("not in the program")
+                        && warning["target"]["op"] == floor["id"]
                 }),
                 "{floor}: {post}"
             );

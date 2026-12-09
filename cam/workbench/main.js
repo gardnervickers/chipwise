@@ -52,6 +52,7 @@ const S = {
   focus:null,   // the one setup being worked in, or null for the whole job
   sel:null,     // features picked on the part with nothing open: {setup, ids, options}
   pending:new Map(), // op (or op:field) → value clicked on the part, not yet planned
+  pointNames:new Map(), // op:height slot → what a picked height point was clicked on
   typed:new Map(),   // job or setup field key → {value, done}: typed, not yet in a snapshot
   typedStock:null,   // {stock, done}: the stock set from the setup panel, not yet in a snapshot
   typedSetups:new Map(), // setup → {body, done}: panel edits not yet in a snapshot
@@ -98,6 +99,16 @@ function pickBox(op) {
   if (activeChain(op)?.into === 'stock') return 'stock';
   if (S.cutLive === op.id || activeChain(op)) return 'cut';
   return S.live?.op === op.id && !S.live.slot ? S.live.key : null;
+}
+
+// The Select type a click on the part takes for this toolpath: the one
+// chosen on it, else its first (Edges for a chamfer, as in the Cut box).
+function pickMode(op) {
+  if (S.pickType?.op === op.id) return S.pickType.value;
+  const t = S.manifest.kind(op.kind)?.schema?.targets;
+  if (t?.edges?.length && t.featureKinds?.some((k) => /chamfer/.test(k))) return 'edges';
+  if (t?.faces?.length && t.featureKinds?.includes('any')) return 'faces';
+  return t?.featureKinds?.length ? 'pockets' : t?.faces?.length ? 'faces' : null;
 }
 
 function syncPicking() {
@@ -1152,6 +1163,43 @@ $('#rkind').addEventListener('click', () => {
   if (op) openAdder(S.doc.opSetup.get(op.id), op.id);
 });
 
+// Switch off and Delete sit by the name, as Fusion's right-click does on
+// the tree; both undo.
+const opAct = (name, id = S.selected) => {
+  const op = S.doc?.ops.get(id);
+  if (op) action({type:'toolpath', op}, name, {});
+};
+$('#roff').addEventListener('click', () => opAct('toggle'));
+$('#rdel').addEventListener('click', () => opAct('delete'));
+
+// Right-click on a toolpath in the tree.
+const opMenu = document.createElement('div');
+opMenu.className = 'pane opmenu';
+opMenu.hidden = true;
+opMenu.setAttribute('role', 'menu');
+document.body.append(opMenu);
+document.addEventListener('contextmenu', (e) => {
+  const row = e.target.closest('[data-select][data-type="toolpath"]');
+  const op = row && S.doc?.ops.get(row.dataset.select);
+  if (!op) { opMenu.hidden = true; return; }
+  e.preventDefault();
+  opMenu.dataset.op = op.id;
+  opMenu.innerHTML = [['toggle', op.enabled === false ? 'Switch on' : 'Switch off'], ['duplicate', 'Duplicate'], ['delete', 'Delete']]
+    .map(([name, label]) => `<button role="menuitem" data-opmenu="${name}"${name === 'delete' ? ' class="danger"' : ''}>${label}</button>`).join('');
+  opMenu.hidden = false;
+  opMenu.style.left = `${Math.min(e.clientX, innerWidth - opMenu.offsetWidth - 8)}px`;
+  opMenu.style.top = `${Math.min(e.clientY, innerHeight - opMenu.offsetHeight - 8)}px`;
+  opMenu.querySelector('button').focus();
+});
+opMenu.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-opmenu]');
+  if (!b) return;
+  opMenu.hidden = true;
+  opAct(b.dataset.opmenu, opMenu.dataset.op);
+});
+document.addEventListener('pointerdown', (e) => { if (!opMenu.hidden && !opMenu.contains(e.target)) opMenu.hidden = true; }, true);
+opMenu.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.stopPropagation(); opMenu.hidden = true; } });
+
 $('#addbtn').addEventListener('click', () => {
   if (S.job) openAdder(S.focus ?? viewport.active ?? S.job.setups[0]?.id);
 });
@@ -1398,8 +1446,9 @@ function renderPane() {
   const op = S.doc.ops.get(S.selected);
   const ctx = {manifest:S.manifest, job:S.job, items:S.items, features:S.features.get(S.doc.opSetup.get(S.selected) ?? viewport.active),
     focus:S.focus, live:S.live?.op === S.selected ? S.live.key : null, liveSlot:S.live?.op === S.selected ? S.live.slot : null, cutLive:S.cutLive === S.selected,
-    pickType:S.pickType, samePlane:S.samePlane,
-    chainDraft:op && S.chain?.op === op.id ? S.chain : null, sameStart:S.sameStart, orientPick:S.orientPick, axisAngles:op && S.axisAngles?.get(op.id), valuePick:S.valuePick, geo:geoOf(S.doc.opSetup.get(S.selected) ?? viewport.active)};
+    pickType:op ? pickMode(op) : null, samePlane:S.samePlane,
+    chainDraft:op && S.chain?.op === op.id ? S.chain : null, sameStart:S.sameStart, orientPick:S.orientPick, axisAngles:op && S.axisAngles?.get(op.id), valuePick:S.valuePick, geo:geoOf(S.doc.opSetup.get(S.selected) ?? viewport.active),
+    pointName:(id, slot, point) => { const n = S.pointNames.get(`${id}:${slot}`); return n && n.point.every((v, i) => Math.abs(v - point[i]) < 1e-3) ? n.name : null; }};
   if (op) return inspector.showOp(ctx, withPending(op));
   const entity = findEntity(S.doc, S.selected);
   if (entity) inspector.showEntity(ctx, entity);
@@ -2500,11 +2549,19 @@ function heightHover(op, hit, detail) {
   const aim = chart && detail ? heightSnapAt(op, info, detail) : null;
   const hot = aim?.index ?? null;
   if (hot !== S.snapHot || S.partNear !== S.partShown) { S.snapHot = hot; S.partShown = S.partNear; syncSnaps(); }
-  if (!chart || !hit && !aim) { S.heightGhost = null; syncPlanes(); return null; }
+  if (!chart || !hit && !aim) {
+    S.heightGhost = null;
+    syncPlanes();
+    // Before the plan gives levels, the face under the cursor still lights.
+    viewport.setHighlight(selectionFaces(), hit?.face != null ? [hit.face] : []);
+    const face = hit?.face != null ? featureById(`face-${hit.face}`) : null;
+    return face ? pickName(face) : null;
+  }
   const key = S.live.slot;
   const draft = inspector.drafts.get(`${op.id}:${info.field.key}`)?.parts?.[`${key}.offset`];
   const offset = Number(draft ?? info.value?.[key]?.offset ?? 0) || 0;
   const {at, what} = aim ?? snapHeight(info, hit);
+  viewport.setHighlight(selectionFaces(), !aim && hit?.face != null ? [hit.face] : []);
   S.heightGhost = {op:op.id, key, z:at + offset};
   syncPlanes();
   const row = heightLevels(info.block, info.value, info.readout).find((r) => r.key === key);
@@ -3125,7 +3182,7 @@ function action(target, name, data) {
     // The Cut box's selection type; choosing one switches the box on.
     S.valuePick = S.orientPick = S.live = null;
     S.cutLive = op.id;
-    S.pickType = data.value;
+    S.pickType = {op:op.id, value:data.value};
     if (data.value === 'loop' || data.value === 'manual') { chainAction(op, 'chain-start', {value:data.value}); return; }
     S.chain = null;
     viewport.setLines();
@@ -3286,7 +3343,7 @@ function aimAtCursor(detail) {
   const ladder = ladderOf(viewport.active);
   if (!ladder) return {hit};
   const op = openOp();
-  const edgesOnly = op && !S.live && ['features', 'faces'].every((k) => !S.manifest.kind(op.kind)?.schema?.targets?.[k]?.length);
+  const edgesOnly = op && !S.live && (pickMode(op) === 'edges' || ['features', 'faces'].every((k) => !S.manifest.kind(op.kind)?.schema?.targets?.[k]?.length));
   const r = viewport.canvas.getBoundingClientRect();
   const edge = ladder.nearestEdge((p) => viewport.project(p), detail.x - r.left, detail.y - r.top, hit?.face, edgesOnly || activeChain(op) ? 12 : 6, (p) => viewport.seen(p));
   if (activeChain(op)) {
@@ -3307,7 +3364,10 @@ function aimAtCursor(detail) {
   if (!all.length) return {hit};
   let {rungs, start} = op && !S.live ? ladder.options(all, op.kind, targetsOf(op)) : {rungs:all, start:0};
   // Faces takes single faces, Pockets the whole feature.
-  if (op && !S.live && S.pickType === 'faces') { const faces = rungs.filter((r) => r.rung === 'oneFace' || r.rung === 'group'); if (faces.length) { rungs = faces; start = 0; } }
+  // Faces takes the one face; Tab steps out to its smooth region.
+  if (op && !S.live && pickMode(op) === 'faces') { const faces = rungs.filter((r) => r.rung === 'oneFace' || r.rung === 'group'); if (faces.length) { rungs = faces; start = Math.max(0, faces.findIndex((r) => r.rung === 'oneFace')); } }
+  // Edges takes the tangent chain at the cursor; Tab steps to the one edge.
+  if (op && !S.live && pickMode(op) === 'edges') { rungs = all.filter((r) => r.rung === 'chain' || r.rung === 'oneEdge'); start = 0; if (!rungs.length) return {hit}; }
   const spot = `${hit?.face}|${edge?.id}|${op?.id}`;
   if (S.rung?.spot !== spot) S.rung = {spot, index:start};
   if (detail.alt) S.rung.index = rungs.length - 1;
@@ -3581,7 +3641,10 @@ function click(detail) {
     return;
   }
   if (live?.control.pick && hit) {
-    pickPoint(op, live, info?.readout?.chart ? snapHeight(info, hit).point : hit.point.toArray());
+    const snap = info?.readout?.chart ? snapHeight(info, hit) : null;
+    const face = hit.face != null ? featureById(`face-${hit.face}`) : null;
+    const name = [face ? pickName(face) : null, snap && snap.what !== 'Point' ? snap.what : null].filter(Boolean).join(' · ') || null;
+    pickPoint(op, live, snap ? snap.point : hit.point.toArray(), name);
     return;
   }
   if (live && feature) { toggleLive(op, live, feature); return; }
@@ -3608,8 +3671,15 @@ function click(detail) {
 // one plan, not one per click.
 function togglePick(op, feature, single = false) {
   const before = targetsOf(op);
-  const removing = cutsFeature(before, feature);
+  // A click on what is already picked takes it off, however it was picked:
+  // the same floor as a face or as part of a pocket is one pick, not two.
+  const setup = S.doc.opSetup.get(op.id);
+  const own = (feature.faces ?? []).map(String);
+  const covered = new Set(facesOf(setup, {faces:before.faces, features:before.features}).map(String));
+  const overlaps = !feature.edges && own.length && own.every((f) => covered.has(f));
+  const removing = cutsFeature(before, feature) || overlaps;
   let next = (removing ? withoutTarget : withTarget)(S.manifest, before, feature);
+  if (overlaps) next = withoutFaces(setup, next, new Set(own));
   // A hole brings every hole of its size, as Fusion selects same-diameter
   // holes; Same start height narrows that to its level, Alt takes it alone.
   if (!removing && !single) {
@@ -3619,10 +3689,21 @@ function togglePick(op, feature, single = false) {
     for (const other of like) next = withTarget(S.manifest, next, other);
   }
   // Same plane faces: the pockets whose floors share this one's height come too.
-  if (!removing && S.samePlane && S.pickType !== 'faces') {
+  if (!removing && S.samePlane && pickMode(op) !== 'faces') {
     for (const other of samePlane(op, feature)) if (!cutsFeature(next, other)) next = withTarget(S.manifest, next, other);
   }
   setTargets(op, next);
+}
+
+// Picks with any of these faces taken off, whichever way they were picked.
+function withoutFaces(setup, targets, faces) {
+  const byId = new Map((S.features.get(setup) ?? []).map((f) => [f.id, f]));
+  const touches = (id) => (byId.get(id)?.faces ?? []).some((f) => faces.has(String(f)));
+  const out = {...targets};
+  if (out.faces) out.faces = out.faces.filter((f) => !faces.has(String(f)));
+  if (out.features) out.features = out.features.filter((id) => !touches(id));
+  for (const key of ['faces', 'features']) if (out[key] && !out[key].length) delete out[key];
+  return out;
 }
 
 // The lowest height a feature reaches: a pocket's floor.
@@ -3667,7 +3748,7 @@ function liveField(op) {
 }
 
 // A point picked for the heights set from the selection (work frame array), saved in the model frame.
-function pickPoint(op, live, point) {
+function pickPoint(op, live, point, name = null) {
   const setup = S.job.setups.find((s) => s.id === S.doc.opSetup.get(op.id));
   const model = toModel(setup?.frame, point).map((v) => Math.round(v*1e4)/1e4);
   const draft = `${op.id}:${live.field.key}`;
@@ -3675,9 +3756,11 @@ function pickPoint(op, live, point) {
   const parts = inspector.drafts.get(draft)?.parts ?? live.control.parts(live.state, ctx);
   const result = live.control.pick(parts, live.state, ctx, model, S.live?.slot);
   if (!result.value) { if (result.error) toast(result.error, true); return; }
+  if (name) S.pointNames.set(`${op.id}:${S.live?.slot}`, {point:model, name});
   inspector.drafts.delete(draft);
   S.live = null;
   S.heightGhost = null;
+  viewport.setHighlight(selectionFaces());
   enqueue(`Change ${live.field.label}`, (id) => api.editOp(id, op.id, {params:{[live.field.key]:result.value}}));
 }
 
@@ -3889,13 +3972,14 @@ window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     if (leaveAdding()) return;
     if (S.chain && !S.chain.paused) { S.chain = null; viewport.setLines(); renderInspector(); return; }
-    if (S.live) { S.live = null; S.heightGhost = null; renderInspector(); return; }
+    if (S.live) { S.live = null; S.heightGhost = null; viewport.setHighlight(selectionFaces()); renderInspector(); return; }
     if (!$('#menu').hidden) closeMenu();
     else if (S.sel) setSelection(null);
     else if (S.doc?.ops.has(S.selected)) { S.selected = null; viewport.undive(); renderTree(); renderInspector(); }
     else if (S.focus) setFocus(null);
     return;
   }
+  if ((e.key === 'Delete' || e.key === 'Backspace') && S.doc?.ops.has(S.selected) && !S.sel) { e.preventDefault(); opAct('delete'); return; }
   if (e.key === 'a' && !e.ctrlKey && !e.metaKey && S.job) { e.preventDefault(); openAdder(S.focus ?? viewport.active ?? S.job.setups[0]?.id); return; }
   if (e.target.closest('button')) return;
   // Enter takes the selection's first plan or toolpath.

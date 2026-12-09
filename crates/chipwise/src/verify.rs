@@ -113,7 +113,8 @@ impl Engine {
 
     /// Replay every setup that has toolpaths, in machining order. A setup
     /// starts from the stock the setup before it left when that replay has
-    /// nothing blocking; otherwise from its blank, with a finding saying so.
+    /// nothing blocking and ran to the end; otherwise from its blank, with a
+    /// finding saying so.
     pub fn verify(
         &self,
         document: &Document,
@@ -133,7 +134,9 @@ impl Engine {
                 .last()
                 .filter(|previous| {
                     !has_collision(planned, previous.setup())
-                        && !previous.findings().any(Finding::blocks_post)
+                        && !previous.findings().any(|finding| {
+                            finding.blocks_post() || chipwise_verify::stops_decoding(finding)
+                        })
                 })
                 .and_then(|previous| {
                     let this = setup_frame(planned, Some(&program.setup)).ok()?;

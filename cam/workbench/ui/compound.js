@@ -272,7 +272,8 @@ const heights = {
       const shown = row.z == null && row.set ? resolved(now[slot.key]) || '—' : levelText(row);
       let extra = '';
       if (CHAMFER.has(from)) extra = input(`${slot.key}.value`, 'Size', p[`${slot.key}.value`], {disabled:!editable});
-      if (from === SELECTION) extra = `<div class="fld"><label>Picked point</label><p class="ro">${point ? point.map((c) => num(c, 1)).join(', ') : 'Not picked'}</p></div>`;
+      // What was clicked, as the hover named it; the level is in the row.
+      if (from === SELECTION) extra = `<div class="fld"><label>Picked</label><p class="ro">${h(point ? ctx.pointName?.(slot.key, point) ?? 'A point on the part' : 'Nothing yet')}</p></div>`;
       const pick = editable ? `<button class="btn pick${picking ? ' on' : ''}" data-action="live-field" data-key="${h(picking ? '' : field.key)}" data-slot="${h(slot.key)}"
         title="Pick the ${h(slot.label.toLowerCase())} on the part" aria-label="Pick the ${h(slot.label.toLowerCase())} on the part">${CROSSHAIR}</button>` : '';
       return `<details class="hrow${row.set ? ' set' : ''}${picking ? ' live' : ''}" data-id="h-${h(slot.key)}" data-height="${h(slot.key)}" style="--hc:${row.color}"${picking ? ' open' : ''}>

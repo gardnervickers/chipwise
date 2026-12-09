@@ -252,12 +252,13 @@ impl OperationOutcome {
 
     /// Named leftovers from the published cutting path: wall and slot
     /// corners it could not reach, through holes a drill left short, and
-    /// pieces left out of a path that keeps no collision.
+    /// pieces left out of a path that keeps no collision, or of a finish
+    /// skipped because it left out every piece.
     pub fn wall_leftovers(&self) -> impl Iterator<Item = &Value> {
         self.value["wall_leftovers"]
             .as_array()
             .into_iter()
-            .filter(move |_| self.value["status"] == "planned")
+            .filter(move |_| matches!(self.value["status"].as_str(), Some("planned" | "skipped")))
             .flatten()
     }
 
@@ -1635,6 +1636,18 @@ fn plan_with_assemblies(
                             outcome["readouts"] = readouts;
                             None
                         }
+                        // A pencil or rest finish that left out every piece
+                        // warns with each one; it does not block the job.
+                        Err(error @ engine::NextPlanError::Pipeline { .. })
+                            if error.left_out_every_piece() =>
+                        {
+                            if let Value::Object(skip) = skipped_left_out(&error, setup) {
+                                for (key, value) in skip {
+                                    outcome[key] = value;
+                                }
+                            }
+                            None
+                        }
                         Err(error) => {
                             outcome["status"] = json!("refused");
                             outcome["reason"] = json!(error.reason(setup));
@@ -2143,7 +2156,6 @@ fn plan_with_assemblies(
         blockers.push(json!({
             "kind":"collision", "severity":"error", "text":text,
             "target":{"op":outcome["id"], "setup":outcome["setup"]},
-            "safetyCritical":true, "postDisposition":"resolve",
         }));
     }
     let export = ExportEligibility {
@@ -3594,14 +3606,56 @@ fn left_out_leftovers(
     path: &chipwise_toolpath::Toolpath,
     to_setup: &dyn Fn([f64; 3]) -> [f64; 3],
 ) -> Vec<Value> {
-    path.spans
-        .iter()
-        .filter_map(|span| match span {
+    named_left_out(
+        path.spans.iter().filter_map(|span| match span {
             chipwise_toolpath::Span::Event(chipwise_toolpath::MachineEvent::Comment(note)) => {
                 left_out_note(note)
             }
             _ => None,
-        })
+        }),
+        to_setup,
+    )
+}
+
+/// A pencil or rest finish whose every piece was left out, as a skipped
+/// outcome: it cuts nothing, so it warns with each piece where it stands
+/// instead of blocking the job's other toolpaths.
+fn skipped_left_out(error: &engine::NextPlanError, setup: &Value) -> Value {
+    let pieces: &[chipwise_camcore::pipeline::PlanError] = match error {
+        engine::NextPlanError::Pipeline { source, .. } => &source.left_out,
+        _ => &[],
+    };
+    let to_setup = plan::setup_transform(setup);
+    // Without the setup frame, a piece is named without its place.
+    let identity = |xyz: [f64; 3]| xyz;
+    let (pieces, to_setup): (Vec<_>, &dyn Fn([f64; 3]) -> [f64; 3]) = match &to_setup {
+        Ok(to_setup) => (
+            pieces.iter().map(|piece| (piece.location, piece.message.as_str())).collect(),
+            to_setup,
+        ),
+        Err(_) => (
+            pieces.iter().map(|piece| (None, piece.message.as_str())).collect(),
+            &identity,
+        ),
+    };
+    let reach = match pieces.len() {
+        1 => "its one piece".to_owned(),
+        count => format!("any of its {count} pieces"),
+    };
+    json!({
+        "status": "skipped",
+        "reason": format!("No cuts: the tool cannot reach {reach}, so it is left uncut."),
+        "diagnostic": error.diagnostic(setup),
+        "wall_leftovers": named_left_out(pieces.into_iter(), to_setup),
+    })
+}
+
+/// Left-out pieces, by part-frame start and reason, as named leftovers.
+fn named_left_out<'a>(
+    pieces: impl Iterator<Item = (Option<chipwise_geom::Point3>, &'a str)>,
+    to_setup: &dyn Fn([f64; 3]) -> [f64; 3],
+) -> Vec<Value> {
+    pieces
         .enumerate()
         .map(|(index, (at, reason))| {
             let name = format!("Left-out cut {}", index + 1);
@@ -3836,6 +3890,61 @@ mod avoidance_tests {
         assert_eq!(outcome.collision_errors().count(), 0);
         assert_eq!(outcome.wall_leftovers().count(), 2);
         assert!(outcome.declares_cuts_left_out());
+    }
+
+    /// A pencil or rest finish that left out every piece is skipped, not
+    /// refused, and names each piece where it stands.
+    #[test]
+    fn a_finish_that_left_out_every_piece_is_skipped_with_each_named() {
+        use chipwise_camcore::pipeline::{PlanError, PlanErrorKind, Stage};
+        use chipwise_toolpath::OpId;
+        let op = OpId("op".into());
+        let piece = |at: Point3| {
+            PlanError::new(
+                &op,
+                Stage::Linking,
+                Some(at),
+                PlanErrorKind::NoAdmissibleEntry,
+                "No admissible entry, lead-in or link reaches this piece.",
+            )
+        };
+        let pipeline = |source: PlanError| crate::engine::NextPlanError::Pipeline {
+            linear_lead_proven: false,
+            source: Box::new(source),
+            stage: "Linking".into(),
+            message: "No admissible entry".into(),
+        };
+        // An ordinary refusal is still refused.
+        let mut first = piece(Point3::new(41.5, -17.25, 25.0));
+        assert!(!pipeline(first.clone()).left_out_every_piece());
+
+        first.left_out = vec![first.clone(), piece(Point3::new(1.0, 2.0, 3.0))].into();
+        let error = pipeline(first);
+        assert!(error.left_out_every_piece());
+        let setup = json!({
+            "origin_model":[0.0, 0.0, 26.0],
+            "rotation":[[1.0,0.0,0.0],[0.0,1.0,0.0],[0.0,0.0,1.0]],
+        });
+        let mut outcome = super::skipped_left_out(&error, &setup);
+        assert_eq!(outcome["status"], "skipped", "{outcome}");
+        assert_eq!(
+            outcome["reason"],
+            "No cuts: the tool cannot reach any of its 2 pieces, so it is left uncut."
+        );
+        let leftovers = outcome["wall_leftovers"].as_array().unwrap();
+        assert_eq!(leftovers.len(), 2, "{outcome}");
+        assert_eq!(leftovers[0]["code"], "left_out");
+        assert_eq!(
+            leftovers[0]["text"],
+            "Left-out cut 1 at setup X41.500, Y-17.250, Z-1.000 mm was left uncut: \
+             No admissible entry, lead-in or link reaches this piece."
+        );
+        assert_eq!(leftovers[1]["name"], "Left-out cut 2");
+        outcome["id"] = json!("op");
+        outcome["setup"] = json!("top");
+        let outcome: OperationOutcome = serde_json::from_value(outcome).unwrap();
+        assert_eq!(outcome.collision_errors().count(), 0);
+        assert_eq!(outcome.wall_leftovers().count(), 2);
     }
 }
 
