@@ -431,12 +431,12 @@ impl Draft {
                 }
                 // The tool its first plan chose stays its tool until the
                 // person picks another.
-                if !op.overrides.contains_key("tool")
+                if !op.overrides.contains_key(fields::TOOL.native)
                     && !op.overrides.contains_key(chipwise_cam::job::AUTO_TOOL)
                     && let Some(tool) = op
                         .calculated
                         .as_ref()
-                        .and_then(|cut| cut.get("tool"))
+                        .and_then(|cut| cut.get(fields::TOOL.native))
                         .filter(|t| t.is_string())
                 {
                     op.overrides
