@@ -5,6 +5,7 @@ use chipwise_cam::{Job, OperationTargets, Planner, analyse_step, engine::NextReg
 use serde_json::{Value, json};
 
 const PROFILE: &[u8] = include_bytes!("../../../cam/fixtures/coupons/profile.step");
+const ANGLED_HOLE: &[u8] = include_bytes!("../../../cam/fixtures/coupons/angled-hole.step");
 
 /// The coupon's suggested job with every operation switched off.
 fn quiet_job(part: &chipwise_cam::Part) -> Job {
@@ -129,4 +130,40 @@ fn a_new_chamfer_picks_its_own_chamfer_tool() {
             chamfer.calculated
         );
     }
+}
+
+/// The angled-hole coupon's 30° face reads as an 8 mm modeled chamfer, wider
+/// than any cone in the library. It no longer leaves a new chamfer without
+/// a tool for the rim it can deburr.
+#[test]
+fn a_chamfer_too_wide_for_every_cone_keeps_the_tool() {
+    let part = analyse_step(ANGLED_HOLE).unwrap();
+    let mut job: Job =
+        serde_json::from_value(json!({"machine": "generic-mill", "setups": [{"id": "top"}]}))
+            .unwrap();
+    let id = job
+        .add_operation(
+            "chamfer",
+            "top",
+            OperationTargets::default(),
+            None,
+            Default::default(),
+        )
+        .unwrap();
+    let planned = Planner::default().plan_preview(&part, job).unwrap();
+    let chamfer = planned
+        .job
+        .operations
+        .iter()
+        .find(|op| op.id == id)
+        .unwrap();
+    let tool = chamfer
+        .calculated
+        .as_ref()
+        .and_then(|cut| cut["tool"].as_str());
+    assert!(
+        tool.is_some_and(|tool| ["cm6", "cm10", "cm4-long", "spot1", "spot-long"].contains(&tool)),
+        "{:?}",
+        chamfer.calculated
+    );
 }

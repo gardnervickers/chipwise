@@ -251,6 +251,16 @@ impl<'a> Library<'a> {
         chosen
     }
 
+    /// The widest chamfer any conical cutter in the library spans: half its
+    /// diameter less its tip.
+    fn chamfer_reach(&self) -> f64 {
+        self.tools
+            .iter()
+            .filter(|tool| cutting::chamfer_slope(tool).is_ok())
+            .map(|tool| (diameter(tool) - tool["tip_diameter"].as_f64().unwrap_or(0.)) / 2.)
+            .fold(0., f64::max)
+    }
+
     /// The tools the automatic choices since the last call found fitting.
     pub(crate) fn take_fits(&self) -> Vec<String> {
         std::mem::take(&mut self.fits.borrow_mut())
@@ -984,11 +994,21 @@ fn finish_faces(target: &Value, face_z: f64) -> BTreeSet<u64> {
         .collect()
 }
 
-fn chamfer_calculation_target(regions: &[Value], wanted: &Value) -> Option<Value> {
+/// The widest chamfer some cone in the library spans, or the widest of all
+/// when none does: one chamfer too wide for every cutter leaves the others
+/// their tool and cutting data.
+fn chamfer_calculation_target(regions: &[Value], wanted: &Value, reach: f64) -> Option<Value> {
     let eligible = regions
         .iter()
         .filter(|region| !region["refusal"].is_string());
-    let widest = crate::ties::last_max(eligible.clone(), |region| chamfer_width(region, wanted))?;
+    let width = |region: &&Value| chamfer_width(region, wanted);
+    let widest = crate::ties::last_max(
+        eligible
+            .clone()
+            .filter(|region| width(region) <= reach + 1e-9),
+        width,
+    )
+    .or_else(|| crate::ties::last_max(eligible.clone(), width))?;
     let mut combined = widest.clone();
     if let Some(lowest) = eligible
         .filter_map(|region| region["top_z"].as_f64())
@@ -1055,7 +1075,9 @@ impl CutContext<'_> {
         let values = if let Some(regions) = target["regions"].as_array() {
             // These strategies post one tool and feed set across every target.
             let combined = match CuttingSpec::for_operation(&operation.kind).model {
-                CutModel::Chamfer => chamfer_calculation_target(regions, &wanted),
+                CutModel::Chamfer => {
+                    chamfer_calculation_target(regions, &wanted, self.tools.chamfer_reach())
+                }
                 CutModel::FlatFinish => floor_calculation_target(regions),
                 CutModel::WallFinish => wall_calculation_target(regions),
                 _ => None,
@@ -1793,8 +1815,27 @@ mod calculation_target_ties {
             json!({"id":"c","modeled":true,"width":0.2}),
         ];
         assert_eq!(
-            chamfer_calculation_target(&chamfers, &json!({})).unwrap()["id"],
+            chamfer_calculation_target(&chamfers, &json!({}), 5.0).unwrap()["id"],
             "b"
+        );
+    }
+
+    /// An 8 mm modeled chamfer wider than every cone leaves the 0.5 mm
+    /// deburr its tool; with nothing in reach the widest still sizes it.
+    #[test]
+    fn a_chamfer_wider_than_every_cone_does_not_size_the_tool() {
+        let chamfers = [
+            json!({"id":"wide","modeled":true,"width":8.0}),
+            json!({"id":"narrow","modeled":false}),
+        ];
+        let wanted = json!({"width_mm":0.5});
+        assert_eq!(
+            chamfer_calculation_target(&chamfers, &wanted, 5.0).unwrap()["id"],
+            "narrow"
+        );
+        assert_eq!(
+            chamfer_calculation_target(&chamfers, &wanted, 0.1).unwrap()["id"],
+            "wide"
         );
     }
 }
