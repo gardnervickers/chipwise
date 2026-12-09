@@ -1128,7 +1128,8 @@ function renderStep() {
 // In the Setup stage, a setup on a rotary table shows the line its part
 // turns about, long enough to run through the whole part.
 function syncAxis() {
-  const record = S.stage === 'setup' && S.job?.setups.find((x) => x.id === S.routeSetup);
+  const record = S.panel?.kind === 'setup' ? rotaryOf(setupOf()).on && setupOf()
+    : S.stage === 'setup' && S.job?.setups.find((x) => x.id === S.routeSetup);
   const axis = record?.rotaryAxis;
   const bounds = S.job?.file?.modelBounds;
   if (!axis?.point || !axis?.direction || !bounds || viewport.active !== record.id) { viewport.setAxis(null); return; }
@@ -1377,7 +1378,7 @@ function setupSub(id) {
   if (!setup) return '';
   const z = setup.frame?.rotation?.[2] ?? setup.axes?.z?.direction ?? [0, 0, 1];
   const k = [0, 1, 2].find((i) => Math.abs(z[i]) > 0.999);
-  const up = k == null ? 'tilted' : `${z[k] > 0 ? '+' : '−'}${'XYZ'[k]} up`;
+  const up = rotaryOf(setup).on ? 'A axis' : k == null ? 'tilted' : `${z[k] > 0 ? '+' : '−'}${'XYZ'[k]} up`;
   return `${setup.wcs ?? 'G54'} · ${up}`;
 }
 
@@ -1518,7 +1519,8 @@ function renderPanel() {
     extra = card.html;
   }
   const html = panelHtml({tab:panel.tab, job:S.job, setup, index, bodies:S.bodies, fixtureBody:S.bodies?.selection?.fixture ?? null, fields:extra,
-    orient:S.orient.get(setup.id) ?? 'zx', armed:S.armed, pendingX:S.pendingX, zeroPick:zeroPicking(), snapBox:S.snapBox ?? 'stock'});
+    orient:S.orient.get(setup.id) ?? 'zx', armed:S.armed, pendingX:S.pendingX, zeroPick:zeroPicking(), snapBox:S.snapBox ?? 'stock', rotary:rotaryOf(setup)});
+  syncAxis();
   inspector.showPanel(`Setup ${index + 1}`, html, fields);
 }
 
@@ -1627,6 +1629,20 @@ function setStock(label, stock) {
   enqueue(label, (id) => api.settings(id, {stock:{...body, ...stock}}));
 }
 
+// The setting for a rotary line as the server shows it: its pick, or the
+// line itself.
+const axisSetting = (axis) => axis.face != null ? {face:axis.face} : axis.edge != null ? {edge:axis.edge} : {point:axis.point, direction:axis.direction};
+
+// A setup on the job's rotary: whether the machine has one, whether the
+// setup turns on it (a set line, or bar stock about its own axis), and the
+// line as the server reads it.
+function rotaryOf(setup) {
+  const id = S.job?.settings?.machine?.profileId;
+  const machine = !!S.manifest.library('machines').find((m) => m.id === id)?.rotaryAxes?.length;
+  const axis = setup?.rotaryAxis ?? null;
+  return {machine:machine && !!axis, on:!!axis?.zeroOnAxis, bar:axis?.suggestedFrom === 'bar' && axis.source !== 'set', axis};
+}
+
 function setupOf(panel = S.panel) { return S.job?.setups.find((s) => s.id === panel?.id); }
 const modelBounds = () => S.job?.file?.modelBounds ?? S.job?.file?.bounds;
 
@@ -1717,6 +1733,28 @@ function panelAction(act, v, b) {
     return;
   }
   if (act === 'wcs') { editSetup(`Work offset ${v}`, {wcs:v}); return; }
+  if (act === 'axes') {
+    disarm();
+    const axis = setup.rotaryAxis;
+    // Back in the first workholding the manifest offers, zeroed on the
+    // stock's top front-left corner.
+    if (v === '3') {
+      const fixture = S.manifest.entity('fixture').fields.find((f) => f.write?.path === 'fixture')?.choices?.[0]?.value ?? null;
+      editSetup('3-axis setup', {rotaryAxis:null, fixture, origin:{x:'min', y:'min', z:'stockTop', ref:'stock'}});
+      return;
+    }
+    // The suggested line, laid along the setup's X, which runs along the
+    // rotary. The part is held on the rotary, not in a vise.
+    if (axis) editSetup('4th-axis setup', {x:{direction:axis.direction}, rotaryAxis:axisSetting(axis), fixture:'none'});
+    return;
+  }
+  if (act === 'areset') {
+    disarm();
+    const axis = setup.rotaryAxis;
+    editSetup('A axis as suggested', rotaryOf(setup).bar || !axis ? {rotaryAxis:null} : {rotaryAxis:{point:axis.point, direction:axis.direction}});
+    return;
+  }
+  if (act === 'ax0') { editSetup(`X0 at the ${v === 'center' ? 'middle' : v === 'min' ? 'left end' : 'right end'}`, {origin:{x:v, y:'center', z:'center', ref:'stock', offset:setup.origin?.offset}}); return; }
   if (act === 'step') {
     const input = $(`[data-sp-num="${CSS.escape(b.dataset.key)}"]`, $('#rbody'));
     panelNumber(b.dataset.key, Math.round((parseFloat(input?.value) + parseFloat(b.dataset.d)) * 100) / 100);
@@ -1783,6 +1821,13 @@ function pickSetupAxis(aim) {
   const pick = edge ? (edge.startsWith('edge-') ? edge : `edge-${edge}`) : face ? (face.startsWith('face-') ? face : `face-${face}`) : null;
   const setup = setupOf();
   if (!pick || !setup) return;
+  if (S.armed === 'a') {
+    // The A axis along the pick, and the setup's X along the A axis.
+    disarm();
+    editSetup('A axis from the part', {x:{pick}, rotaryAxis:pick.startsWith('edge-') ? {edge:pick} : {face:pick}});
+    renderInspector();
+    return;
+  }
   const mode = S.orient.get(setup.id) ?? 'zx';
   const axis = S.armed;
   const next = AXIS_NEXT[mode]?.[axis] ?? null;

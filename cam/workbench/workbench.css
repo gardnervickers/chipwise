@@ -663,7 +663,7 @@ summary i.dot{display:inline-block;width:6px;height:6px;border-radius:50%;backgr
 .sp-seg button{flex:1;padding:5px 6px;font-size:13px;white-space:nowrap}
 .sp-seg button:disabled{opacity:.35}
 .an{width:22px;flex:none;font:600 13px var(--f-num);text-align:center}
-.a-x{color:#ff7a7a} .a-y{color:#62d892} .a-z{color:#6cb4ff}
+.a-x{color:#ff7a7a} .a-y{color:#62d892} .a-z{color:#6cb4ff} .a-a{color:#f5a524}
 .sp-axes{display:flex;flex-direction:column;gap:6px}
 .sp-axis{display:flex;align-items:center;gap:6px}
 .sp-src{flex:1;min-width:0;text-align:left;padding:6px 10px;border-radius:8px;border:1px solid var(--hair);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

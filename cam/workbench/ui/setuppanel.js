@@ -189,8 +189,38 @@ function axisSource(setup, axis) {
   return along;
 }
 
+// Where the A axis comes from, in words.
+export function rotaryWords(axis) {
+  if (!axis) return '';
+  const k = [0, 1, 2].find((i) => Math.abs(axis.direction?.[i] ?? 0) > 0.999);
+  const along = k != null ? `along Model ${AX[k]}` : 'at an angle';
+  if (axis.source === 'set') return `${axis.edge != null ? 'Edge' : axis.face != null ? 'Face' : 'Set'} · ${along}`;
+  const from = {bar: 'The bar', cylinder: 'Largest round face', longestAxis: 'Longest side'}[axis.suggestedFrom] ?? 'Suggested';
+  return `${from} · ${along}`;
+}
+
+// The 3-axis / 4th-axis switch and, on the A axis, where the axis and the
+// zero along it come from. Y0 and Z0 sit on the axis.
+function rotaryHtml(ctx) {
+  const {setup, armed, rotary} = ctx;
+  const on = rotary.on;
+  const modes = seg([['3', '3-axis', on && rotary.bar, on && rotary.bar ? 'Round stock turns on the A axis' : ''],
+    ['4', '4th axis (A)', !rotary.machine, rotary.machine ? '' : 'This machine has no rotary axis']], on ? '4' : '3', 'axes', ' style="width:100%"');
+  if (!on) return `<div class="sp-sec">${modes}</div>`;
+  const picking = armed === 'a';
+  const x0 = setup.origin?.x ?? 'min';
+  return `<div class="sp-sec">${modes}</div>
+  <div class="sp-sec"><div class="sp-head"><span class="label">A axis</span>
+      <span class="sp-tools"><button class="btn quiet small" data-sp="areset">Reset</button></span></div>
+    <div class="sp-axis"><span class="an a-a">A</span>
+      <button class="sp-src${picking ? ' on' : ''}" data-sp="arm" data-v="a" aria-pressed="${picking}">${h(picking ? 'Pick a round face or an edge…' : rotaryWords(rotary.axis))}</button></div>
+    <p class="sp-hint">Y0 and Z0 sit on the A axis.</p></div>
+  <div class="sp-sec"><span class="label">X0 at</span>
+    ${seg([['min', 'Left end'], ['center', 'Middle'], ['max', 'Right end']], x0, 'ax0')}</div>`;
+}
+
 export function wcsHtml(ctx) {
-  const {setup, orient, armed, zeroPick, snapBox, pendingX} = ctx;
+  const {setup, orient, armed, zeroPick, snapBox, pendingX, rotary} = ctx;
   const rows = AXIS_ROWS[orient] ?? [];
   const axisRows = rows.map((axis) => {
     const on = armed === axis;
@@ -203,17 +233,19 @@ export function wcsHtml(ctx) {
   const shift = origin.offset ?? [0, 0, 0];
   const src = zeroPick ? snapBox : Array.isArray(origin.custom) ? 'point' : origin.reference === 'part' ? 'model' : 'stock';
   const wcs = setup.wcs ?? 'G54';
-  return `<div class="sp-sec"><div class="sp-head"><span class="label">Orientation</span>
+  const offsets = `<div class="sp-sec"><span class="label">Work offset</span>
+    ${seg(['G54', 'G55', 'G56', 'G57', 'G58', 'G59'].map((g) => [g, g]), wcs, 'wcs', ' style="width:100%"')}</div>
+  <div class="sp-sec"><span class="label">Shift the zero</span>
+    <div class="sp-shift">${AX.map((a, i) => `<label><span class="an a-${a.toLowerCase()}">${a}</span>${stepper(`${a} shift`, `shift.${i}`, shift[i] ?? 0)}</label>`).join('')}</div></div>`;
+  if (rotary?.on) return `${rotaryHtml(ctx)}${offsets}`;
+  return `${rotary?.machine ? rotaryHtml(ctx) : ''}<div class="sp-sec"><div class="sp-head"><span class="label">Orientation</span>
       <span class="sp-tools"><button class="btn quiet small" data-sp="turn">↻ 90°</button><button class="btn quiet small" data-sp="reset">Reset</button></span></div>
     ${seg([['model', 'Model'], ['zx', 'Z + X'], ['zy', 'Z + Y'], ['xy', 'X + Y']], orient, 'orient')}
     ${axisRows ? `<div class="sp-axes">${axisRows}</div>` : ''}</div>
   <div class="sp-sec"><div class="sp-head"><span class="label">Zero</span><span class="sp-now">${h(originWords(origin) || 'Stock top, front-left')}</span></div>
     ${seg([['stock', 'Stock box'], ['model', 'Model box'], ['point', 'Point on part']], zeroPick ? snapBox : src, 'zero')}
     ${zeroPick ? `<p class="sp-hint">Click a ${snapBox === 'point' ? 'point on the part' : 'point on the box'} to put the zero there.</p>` : ''}</div>
-  <div class="sp-sec"><span class="label">Work offset</span>
-    ${seg(['G54', 'G55', 'G56', 'G57', 'G58', 'G59'].map((g) => [g, g]), wcs, 'wcs', ' style="width:100%"')}</div>
-  <div class="sp-sec"><span class="label">Shift the zero</span>
-    <div class="sp-shift">${AX.map((a, i) => `<label><span class="an a-${a.toLowerCase()}">${a}</span>${stepper(`${a} shift`, `shift.${i}`, shift[i] ?? 0)}</label>`).join('')}</div></div>`;
+  ${offsets}`;
 }
 
 // A round bar's size from the box that holds it in the setup's axes.
