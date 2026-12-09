@@ -321,6 +321,7 @@ fn operation_schema(choice: &Value) -> Value {
     targets["chainClosures"] = json!(spec::targets::chain_closures(strategy.native_kind));
     json!({
         "toolTypes":spec::targets::tool_types(strategy.native_kind),
+        "taps":spec::targets::taps(strategy.native_kind),
         "fields":fields,
         "capabilities":schema_capabilities(&strategy.capabilities),
         "app_supported":schema_cells(strategy.app_supported),
@@ -723,7 +724,9 @@ pub(crate) fn snapshot(
             }
             // A cut the vise jaws hold above the bottom of the part leaves
             // the rest of that side standing, which the toolpath's own
-            // height does not say.
+            // height does not say. A note, not a warning: a one-setup vise
+            // job leaving the part's bottom is the ordinary case (Fusion
+            // does not warn of it either).
             for setup in &setups {
                 let Some(bottom) = setup["partBounds"]["min"][2].as_f64() else {
                     continue;
@@ -742,7 +745,7 @@ pub(crate) fn snapshot(
                     {
                         continue;
                     }
-                    let mut note = issue(
+                    let note = issue(
                         "vise",
                         &format!(
                             "{name}: stops at Z{deepest:.1}, above the vise jaws. The lowest {:.1} mm of the part is left for another setup.",
@@ -750,7 +753,6 @@ pub(crate) fn snapshot(
                         ),
                         json!({"op":view["id"], "name":name}),
                     );
-                    note["severity"] = json!("warning");
                     notes.push(note);
                 }
             }
@@ -947,9 +949,14 @@ pub(crate) fn snapshot(
             )))
         },
     );
+    // Before a report, the plan's own stock-left notes, counted as the
+    // report counts its rows.
+    let planned_left = notes
+        .iter()
+        .filter(|note| chipwise_cam::verification::leaves_part_unfinished(note))
+        .count() as u64;
     let notes = group_notes(notes);
-    let (mut switched_off, mut material_left, mut vise_stopped, mut features_without_cut) =
-        (0, 0, 0, 0);
+    let (mut switched_off, mut vise_stopped, mut features_without_cut) = (0, 0, 0);
     let mut left_out_count = 0;
     for note in &notes {
         if matches!(note["status"].as_str(), Some("pass" | "fail" | "info")) {
@@ -960,7 +967,7 @@ pub(crate) fn snapshot(
         match kind {
             "switchedOff" => switched_off += count,
             "leftOut" => left_out_count += count,
-            "left" => material_left += count,
+            "left" => {}
             "vise" => vise_stopped += count,
             _ => {
                 if !spec::leaves_edges_for_hand_work(kind)
@@ -974,7 +981,7 @@ pub(crate) fn snapshot(
             }
         }
     }
-    let material_left = leftover_count.as_u64().unwrap_or(material_left);
+    let material_left = leftover_count.as_u64().unwrap_or(planned_left);
     let phrase = |count, one, many| format!("{count} {}", if count == 1 { one } else { many });
     let off_summary = phrase(
         switched_off,
@@ -1005,6 +1012,18 @@ pub(crate) fn snapshot(
         (left_out_count, &left_out_summary),
         (switched_off, &off_summary),
         (material_left, &left_summary),
+    ]
+    .into_iter()
+    .filter_map(|(count, text)| (count > 0).then_some(text))
+    .collect();
+    // Coverage that is worth knowing but does not leave the job unfinished:
+    // notes, which neither make the job incomplete nor count as warnings.
+    // A vise holding a cut above the part's bottom is the ordinary one-setup
+    // job. A feature without its own cut is only one that no finishing
+    // toolpath names; roughing may well have cleared it. It may return to
+    // `unfinished` (a warning) only once it is proven per feature that stock
+    // really stays there.
+    let coverage_notes: Vec<_> = [
         (vise_stopped, &vise_summary),
         (features_without_cut, &feature_summary),
     ]
@@ -1036,9 +1055,11 @@ pub(crate) fn snapshot(
         "settings":settings, "fixtures":draft.fixtures, "setups":setups,
         "toolLibrary":draft.tool_catalog().ok().map(|library| tool_views(&library["tools"])),
         "readiness":{"state":state, "blockers":blockers, "notes":notes,
-            "leftoverCount":leftover_count, "unfinished":unfinished, "blockedCoverage":blocked_coverage,
+            "leftoverCount":leftover_count, "unfinished":unfinished, "coverageNotes":coverage_notes, "blockedCoverage":blocked_coverage,
             "coverage":{"leftOut":left_out_count, "switchedOff":switched_off, "materialLeft":material_left,
                 "viseStopped":vise_stopped, "featuresWithoutCut":features_without_cut}}});
+    // A Tap is offered only on a machine that taps rigidly.
+    view["rigidTap"] = json!(draft.engine.rigid_tapping());
     // Turning the part is offered only on a machine that can.
     if let Some(axes) = profile.get("rotaryAxes") {
         view["rotaryAxes"] = axes.clone();
@@ -1342,6 +1363,14 @@ fn operation_view(
             } else {
                 None
             };
+        // A finish planned through more stock than its limits marks the
+        // setting the stock passed with a warning, not as invalid.
+        let warning = &op.readouts[chipwise_cam::engine::FINISH_STOCK_WARNING];
+        let warned_field = match warning["limit"].as_str() {
+            Some("depth") => Some("stepdown"),
+            Some("width") => Some("stepover"),
+            _ => None,
+        };
         for key in ["stepdown", "stepover"] {
             let param = params
                 .entry(key.to_owned())
@@ -1357,6 +1386,12 @@ fn operation_view(
             {
                 param["valid"] = json!(false);
                 param["message"] = json!(labels.text(detail));
+            }
+            if warned_field == Some(key)
+                && outcome["status"] != "refused"
+                && let Some(detail) = warning["detail"].as_str()
+            {
+                param["warning"] = json!(labels.text(detail));
             }
         }
     }

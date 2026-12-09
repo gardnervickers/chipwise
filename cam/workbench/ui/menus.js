@@ -168,7 +168,14 @@ export function issuesMenu({issues, loading, state}) {
   }
   const open = list.filter((i) => !i.accepted);
   const blocking = open.filter((i) => i.severity === 'blocks-post').length;
-  const lead = blocking ? `${blocking} to fix before posting` : 'Nothing blocks posting';
+  // Warnings never hold the post, but the head never reads as if nothing
+  // stood: it says what the post goes past, toolpaths left out first.
+  const warned = open.filter((i) => i.severity === 'warn').length;
+  const leftOut = open.filter((i) => i.severity === 'warn' && i.kind === 'leftOut').length;
+  const lead = blocking ? `${blocking} to fix before posting`
+    : leftOut ? `Can post, but ${leftOut === 1 ? '1 toolpath is' : `${leftOut} toolpaths are`} not in the program`
+    : warned ? `Can post with ${warned} ${warned === 1 ? 'warning' : 'warnings'}`
+    : 'Nothing blocks posting';
   const checking = state === 'checking' || state === 'working' ? '<p class="note">Still checking…</p>' : '';
   return `<h3>${lead}</h3>${checking}${blocking ? '' : post}${SECTIONS.map((sec) =>
     section(sec, list.filter((i) => (SECTIONS.some((s) => s.severity === i.severity) ? i.severity : 'info') === sec.severity), list)).join('')}`;

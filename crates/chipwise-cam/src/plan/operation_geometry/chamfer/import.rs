@@ -136,15 +136,38 @@ pub(crate) fn edge_data(loaded: &LoadedPart, mesh: &mut Value) {
                 point(coords.last_chunk::<3>()?)?,
             );
             let candidates = by_endpoints.get(&ends)?;
-            let mut matches = candidates.iter().copied().filter(|&i| {
-                let mut samples = part.edges[i].samples.iter().copied().map(key);
-                coords
-                    .chunks_exact(3)
-                    .all(|p| point(p).is_some_and(|p| samples.any(|q| q == p)))
-            });
-            let i = matches.next()?;
+            let shown: Vec<_> = coords.chunks_exact(3).map(point).collect::<Option<_>>()?;
+            let samples =
+                |i: usize| -> Vec<_> { part.edges[i].samples.iter().copied().map(key).collect() };
+            let along: Vec<_> = candidates
+                .iter()
+                .copied()
+                .filter(|&i| {
+                    let samples = samples(i);
+                    let mut ordered = samples.iter();
+                    shown.iter().all(|p| ordered.any(|q| q == p))
+                })
+                .collect();
+            // A straight edge and an arc can share their ends, as a wall's
+            // chord and arc on a round bar do, and the line's two points lie
+            // on the arc's samples too: then the edge whose samples all lie
+            // on the display polyline is the one shown.
+            let exact = || -> Vec<_> {
+                along
+                    .iter()
+                    .copied()
+                    .filter(|&i| samples(i).iter().all(|q| shown.contains(q)))
+                    .collect()
+            };
             // Coincident curves on different solids cannot be distinguished by their samples.
-            matches.next().is_none().then_some(i)
+            match along.as_slice() {
+                [i] => Some(*i),
+                [] => None,
+                _ => match exact().as_slice() {
+                    [i] => Some(*i),
+                    _ => None,
+                },
+            }
         };
         let id = lookup();
         if let Some(native) = id {
@@ -389,5 +412,23 @@ mod tests {
         assert!((side.wall_draft - 0.25).abs() < 1e-12);
         let concave = geometry(&make_part(1.), 0, &[0, 1]).unwrap();
         assert!(concave.sides.iter().all(|side| side.wall != 1));
+    }
+
+    /// A flat between two end walls on a round bar: each wall's chord along
+    /// the flat and its arc on the bar share their ends. Every face keeps its
+    /// trimming loop: the flat four edges, each wall a line and an arc (#222).
+    #[test]
+    fn a_walled_flat_on_a_round_bar_keeps_its_trimming_loops() {
+        let part = crate::analyse_step(include_bytes!(
+            "../../../../../../cam/fixtures/coupons/bar-flat-walled.step"
+        ))
+        .unwrap();
+        let wires = part.mesh["face_wires"].as_array().unwrap();
+        assert_eq!(wires.len(), 6);
+        for (face, wire) in wires.iter().enumerate() {
+            assert!(wire.is_array(), "face {face}: {wire}");
+        }
+        let edges = |face: usize| wires[face][0].as_array().unwrap().len();
+        assert_eq!([edges(3), edges(4), edges(5)], [2, 4, 2]);
     }
 }

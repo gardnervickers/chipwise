@@ -836,6 +836,8 @@ async fn registered_strategy_flows_through_workbench_endpoints() {
     .await;
     assert!(!volume.is_empty());
 
+    // A post before the automatic verification settles is held, with no files.
+    wait_for_current_verification(&app, &job).await;
     let posted = call(
         &app,
         "POST",

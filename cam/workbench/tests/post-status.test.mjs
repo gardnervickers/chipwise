@@ -7,8 +7,8 @@ import { postMenu, programNumberProblem, postStatus } from '../ui/menus.js';
 const job = (readiness, extra = {}) => ({rev:4, readiness, ...extra});
 
 test('a post of an unfinished part says it posted and what is missing', () => {
-  const status = postStatus(job({state:'incomplete', blockers:[], unfinished:['1 feature without its own cut']}), {rev:4});
-  assert.equal(status.text, 'Posted. The part is not finished: 1 feature without its own cut.');
+  const status = postStatus(job({state:'incomplete', blockers:[], unfinished:['1 place with material left']}), {rev:4});
+  assert.equal(status.text, 'Posted. The part is not finished: 1 place with material left.');
   assert.doesNotMatch(status.text, /not ready/i);
 });
 

@@ -23,8 +23,8 @@
 use chipwise_contact::{
     ContactError, ToolPose,
     clearance::{
-        BodyAssembly, ClearanceScene, LinearMove, PoseCurve, SceneObstacle, SweepOptions,
-        SweepStatus, swept_clearance_batch, swept_gouge_batch,
+        BodyAssembly, ClearanceScene, GougeReport, LinearMove, PoseCurve, SceneObstacle,
+        SweepOptions, SweepStatus, swept_clearance_batch, swept_gouge_batch,
     },
 };
 use chipwise_cutter::{Assembly, BoundingCylinder, ComponentKind};
@@ -483,18 +483,10 @@ fn sweep_gouges(
         let mut learned = Vec::new();
         for (((chord, key), curve), report) in pending.into_iter().zip(curves).zip(results) {
             let answer = match report?.status {
-                SweepStatus::Clear => None,
-                SweepStatus::Violation { s, report } => {
-                    let point = report
-                        .witness_part_point
-                        .unwrap_or_else(|| curve.pose(s).tip);
-                    Some((s, [point.x, point.y, point.z], Some(report.depth)))
+                SweepStatus::Unknown { .. } => {
+                    refine(scene, assembly, &curve, options, REFINE_LEVELS)?
                 }
-                SweepStatus::Unknown { s_range: [a, b] } => {
-                    let s = a.midpoint(b);
-                    let point = curve.pose(s).tip;
-                    Some((s, [point.x, point.y, point.z], None))
-                }
+                status => answer(status, &curve),
             };
             gouge(chord, answer);
             learned.extend(key.map(|key| (key, answer)));
@@ -509,6 +501,75 @@ fn sweep_gouges(
     }
     found.sort_by_key(|gouge| gouge.chord);
     Ok(found)
+}
+
+/// A sweep's answer for one move, with the move's own parameter.
+fn answer(status: SweepStatus<GougeReport>, curve: &LinearMove) -> Answer {
+    match status {
+        SweepStatus::Clear => None,
+        SweepStatus::Violation { s, report } => {
+            let point = report
+                .witness_part_point
+                .unwrap_or_else(|| curve.pose(s).tip);
+            Some((s, point.to_array(), Some(report.depth)))
+        }
+        SweepStatus::Unknown { s_range: [a, b] } => {
+            let s = a.midpoint(b);
+            Some((s, curve.pose(s).tip.to_array(), None))
+        }
+    }
+}
+
+/// Pieces an uncertified move is swept again in, and how many times a piece
+/// still uncertified is cut again.
+const REFINE_PIECES: usize = 8;
+const REFINE_LEVELS: u8 = 2;
+
+/// Sweep a move the sweep could not certify again, in pieces. The pieces
+/// are the same motion (the tip runs linearly and the axis along the same
+/// great circle, at the same rate), so together they answer for the move
+/// at the same tolerance; each piece only gets the sweep's whole budget of
+/// evaluations to itself. A gouge in any piece is the move's gouge; a piece
+/// still uncertified after the last level leaves the move uncertified.
+/// A chamfer mill running along a hole's rim was left in doubt this way
+/// though it clears the part (ux40 r2 S8).
+fn refine(
+    scene: &ClearanceScene<'_>,
+    assembly: &Assembly,
+    curve: &LinearMove,
+    options: SweepOptions,
+    levels: u8,
+) -> Result<Answer, ContactError> {
+    let n = REFINE_PIECES as f64;
+    let pieces = (0..REFINE_PIECES)
+        .map(|k| {
+            LinearMove::for_gouge(
+                curve.pose(k as f64 / n),
+                curve.pose((k + 1) as f64 / n),
+                assembly,
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let reports = swept_gouge_batch(scene, assembly, &pieces, options);
+    let mut doubt = None;
+    for (k, (piece, report)) in pieces.iter().zip(reports).enumerate() {
+        let found = match report?.status {
+            SweepStatus::Unknown { .. } if levels > 0 => {
+                refine(scene, assembly, piece, options, levels - 1)?
+            }
+            status => answer(status, piece),
+        };
+        match found {
+            None => {}
+            Some((s, point, Some(depth))) => {
+                return Ok(Some(((k as f64 + s) / n, point, Some(depth))));
+            }
+            Some((s, point, None)) => {
+                doubt.get_or_insert(((k as f64 + s) / n, point, None));
+            }
+        }
+    }
+    Ok(doubt)
 }
 
 /// Whether the bands swept along a chord stay outside every obstacle bound.

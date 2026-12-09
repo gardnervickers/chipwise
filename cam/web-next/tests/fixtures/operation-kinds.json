@@ -31,6 +31,7 @@
         "face_mill",
         "end_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -760,6 +761,7 @@
       "toolTypes": [
         "end_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -1427,6 +1429,7 @@
         "ball_mill",
         "bull_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -2239,6 +2242,7 @@
         "ball_mill",
         "bull_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -3183,6 +3187,7 @@
         "bull_mill",
         "ball_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -3807,6 +3812,7 @@
         "ball_mill",
         "bull_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -4542,6 +4548,7 @@
         "ball_mill",
         "bull_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -5278,6 +5285,7 @@
         "end_mill",
         "bull_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -6059,6 +6067,7 @@
         "end_mill",
         "bull_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -7295,6 +7304,7 @@
       "toolTypes": [
         "spot_drill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -8021,22 +8031,18 @@
       "rpm",
       "stickout",
       "toolId",
-      "tapMode",
       "tap_drill_mm",
       "pitch",
       "tap_lead_mm",
-      "radialPasses",
-      "springPasses",
-      "threadDirection",
       "threadHand",
       "clearance",
       "heights"
     ],
     "schema": {
       "toolTypes": [
-        "tap",
-        "thread_mill"
+        "tap"
       ],
+      "taps": true,
       "fields": [
         {
           "key": "rpm",
@@ -8195,28 +8201,6 @@
           "family": "threads"
         },
         {
-          "key": "tapMode",
-          "native": "tap_mode",
-          "label": "Mode",
-          "unit": "",
-          "type": "choice",
-          "valueKind": "Choice",
-          "choices": [
-            {
-              "value": "rigid",
-              "label": "Rigid tapping (G33.1)"
-            },
-            {
-              "value": "threadMill",
-              "label": "Thread mill"
-            }
-          ],
-          "default": "rigid",
-          "tier": "essential",
-          "editable": true,
-          "family": "threads"
-        },
-        {
           "key": "depth",
           "native": null,
           "label": "Depth",
@@ -8228,88 +8212,6 @@
           "tier": "essential",
           "editable": false,
           "family": "heights"
-        },
-        {
-          "key": "threadDirection",
-          "native": "thread_direction",
-          "label": "Milling direction",
-          "unit": "",
-          "type": "choice",
-          "valueKind": "Choice",
-          "choices": [
-            {
-              "value": "bottom_up",
-              "label": "Bottom-up"
-            },
-            {
-              "value": "top_down",
-              "label": "Top-down"
-            }
-          ],
-          "default": "bottom_up",
-          "tier": "standard",
-          "editable": true,
-          "family": "threads",
-          "visibleWhen": {
-            "key": "tapMode",
-            "equals": "threadMill"
-          }
-        },
-        {
-          "key": "radialPasses",
-          "native": "radial_passes",
-          "label": "Radial passes",
-          "unit": "passes",
-          "type": "number",
-          "valueKind": "Whole",
-          "choices": null,
-          "default": 1.0,
-          "tier": "standard",
-          "editable": true,
-          "family": "threads",
-          "visibleWhen": {
-            "key": "tapMode",
-            "equals": "threadMill"
-          }
-        },
-        {
-          "key": "springPasses",
-          "native": "spring_passes",
-          "label": "Spring passes",
-          "unit": "passes",
-          "type": "number",
-          "valueKind": "Whole",
-          "choices": null,
-          "default": 0.0,
-          "tier": "standard",
-          "editable": true,
-          "family": "threads",
-          "visibleWhen": {
-            "key": "tapMode",
-            "equals": "threadMill"
-          }
-        },
-        {
-          "key": "mode",
-          "native": null,
-          "label": "Mode",
-          "unit": "",
-          "type": "choice",
-          "valueKind": "Text",
-          "choices": [
-            {
-              "value": "rigid",
-              "label": "Rigid tapping (G33.1)"
-            },
-            {
-              "value": "threadMill",
-              "label": "Thread mill"
-            }
-          ],
-          "default": "rigid",
-          "tier": "essential",
-          "editable": false,
-          "family": "threads"
         },
         {
           "key": "toolId",
@@ -8758,6 +8660,7 @@
       "toolTypes": [
         "drill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -9386,6 +9289,7 @@
       "toolTypes": [
         "reamer"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -9976,6 +9880,7 @@
         "drill",
         "end_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -10814,6 +10719,7 @@
         "drill",
         "end_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -11652,6 +11558,7 @@
         "drill",
         "end_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -12353,6 +12260,7 @@
         "counterbore",
         "end_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -13001,6 +12909,7 @@
       "toolTypes": [
         "end_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -13671,6 +13580,7 @@
       "toolTypes": [
         "thread_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -13825,28 +13735,6 @@
           "choices": null,
           "default": null,
           "tier": "essential",
-          "editable": false,
-          "family": "threads"
-        },
-        {
-          "key": "tapMode",
-          "native": "tap_mode",
-          "label": "Mode",
-          "unit": "",
-          "type": "choice",
-          "valueKind": "Choice",
-          "choices": [
-            {
-              "value": "rigid",
-              "label": "Rigid tapping (G33.1)"
-            },
-            {
-              "value": "threadMill",
-              "label": "Thread mill"
-            }
-          ],
-          "default": "rigid",
-          "tier": "standard",
           "editable": false,
           "family": "threads"
         },
@@ -14332,6 +14220,7 @@
       "toolTypes": [
         "end_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -15119,6 +15008,7 @@
         "spot_drill",
         "drill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -15686,7 +15576,6 @@
       "containment",
       "avoid",
       "height",
-      "finishStrategy",
       "restSlope",
       "passAngle",
       "stepdown"
@@ -15697,6 +15586,7 @@
         "bull_mill",
         "end_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -15879,32 +15769,6 @@
           "tier": "standard",
           "editable": true,
           "family": "orientation"
-        },
-        {
-          "key": "finishStrategy",
-          "native": "finish_strategy",
-          "label": "Finishing pattern",
-          "unit": "",
-          "type": "choice",
-          "valueKind": "Choice",
-          "choices": [
-            {
-              "value": "automatic",
-              "label": "Automatic"
-            },
-            {
-              "value": "parallel",
-              "label": "Parallel"
-            },
-            {
-              "value": "waterline",
-              "label": "Waterline"
-            }
-          ],
-          "default": "automatic",
-          "tier": "standard",
-          "editable": true,
-          "family": "rest"
         },
         {
           "key": "restSlope",
@@ -16514,6 +16378,7 @@
         "bull_mill",
         "ball_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -17252,6 +17117,7 @@
       "toolTypes": [
         "ball_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -17987,6 +17853,7 @@
         "ball_mill",
         "chamfer_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -18732,6 +18599,7 @@
         "end_mill",
         "bull_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -19199,6 +19067,7 @@
         "ball_mill",
         "chamfer_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -19669,6 +19538,7 @@
         "end_mill",
         "bull_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -20175,6 +20045,7 @@
         "ball_mill",
         "bull_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",

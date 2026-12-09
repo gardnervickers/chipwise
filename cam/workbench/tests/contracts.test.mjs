@@ -208,7 +208,10 @@ test('status pill words the server readiness state and adds no rules of its own'
 test('with warnings standing the pill says it can post, never plain ready', () => {
   const at = (readiness) => pill(job({readiness, planRevision:1}));
   assert.deepEqual(at({state:'ready', blockers:[], warnings:1}), {tone:'warn', text:'Can post with 1 warning', post:true});
-  assert.equal(at({state:'incomplete', blockers:[], warnings:3, unfinished:['1 toolpath not in the program']}).text, 'Can post with 3 warnings');
+  assert.equal(at({state:'incomplete', blockers:[], warnings:3, unfinished:['2 places with material left']}).text, 'Can post with 3 warnings');
+  // A toolpath left out of the program is named, not counted among them (ux40 r2 S10).
+  assert.equal(at({state:'incomplete', blockers:[], warnings:3, unfinished:['1 toolpath not in the program'],
+    coverage:{leftOut:1}}).text, 'Can post, but 1 toolpath is not in the program');
   // What holds the post still comes first.
   assert.equal(at({state:'blocked', blockers:[{text:'Gouge'}], warnings:2}).text, 'Gouge');
   assert.equal(at({state:'ready', blockers:[], warnings:0}).text, 'Ready to post');

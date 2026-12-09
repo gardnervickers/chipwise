@@ -39,8 +39,6 @@ enum Check {
     SnapshotReadiness,
     SwitchedOffCount,
     MaterialLeftCount,
-    ViseCount,
-    FeatureCount,
     ReadyWithUnfinishedWork,
     BottomZ(u64, u64), // sheet setup and operation numbers
     ApproachZ(u64, u64),
@@ -299,7 +297,7 @@ fn compare_readiness<'a>(
     }
     assert_eq!(off, ops(snapshot).filter(|op| is_switched_off(op)).count());
     assert_eq!(verification["leftoverCount"], left);
-    let mut counts = vec![
+    let counts = vec![
         (
             SwitchedOffCount,
             sheet_count(
@@ -320,28 +318,14 @@ fn compare_readiness<'a>(
             left,
         ),
     ];
-    if unfinished.is_some() {
-        counts.extend([
-            (
-                ViseCount,
-                sheet_count(
-                    unfinished,
-                    "operation stopped above the vise",
-                    "operations stopped above the vise",
-                ),
-                vise,
-            ),
-            (
-                FeatureCount,
-                sheet_count(
-                    unfinished,
-                    "feature without its own cut",
-                    "features without their own cut",
-                ),
-                features,
-            ),
-        ]);
-    }
+    // Toolpaths stopped above the vise and features without their own cut
+    // are notes: the sheet does not list them as unfinished, and they do not
+    // keep a job from reading ready.
+    assert!(
+        rows(&readiness["coverageNotes"]).count()
+            == usize::from(vise > 0) + usize::from(features > 0),
+        "{case:?}: {readiness}"
+    );
     for (check, sheet, other) in counts {
         if sheet != Some(other) {
             gaps.push(Disagreement {
@@ -371,7 +355,7 @@ fn compare_readiness<'a>(
     if (sheet_ready || export_ready || snapshot_ready)
         && (snapshot["programEmpty"] == true
             || !server_unfinished.is_empty()
-            || [left_out, off, blockers, left, vise, features]
+            || [left_out, off, blockers, left]
                 .into_iter()
                 .any(|count| count > 0))
     {

@@ -4,7 +4,7 @@
 //! [swept_stock_clear] bounds the sweep with boxes and asks whether each is
 //! empty. Beside a stock surface the boxes cannot be proved empty, so a move
 //! along a wall or over a floor it just cut comes back unproved. For a
-//! straight move with a fixed tool axis along a part axis, the stock can
+//! straight move with a fixed tool axis, the stock can
 //! test the tool's cylinders directly ([StockView::probe]), which is exact
 //! on its rays.
 
@@ -41,9 +41,9 @@ const AXIS_ROUNDING: f64 = 1e-9;
 /// that floor, and is not held off by the sampling skin that
 /// [StockView::section] shows there.
 ///
-/// Moves the exact test does not cover (arcs, a changing or tilted axis, a
-/// band thinner than the stock's ray spacing, a stock with no exact test)
-/// are answered by [swept_stock_clear], as clear or unknown.
+/// Moves the exact test does not cover (arcs, a changing axis, a band
+/// thinner than the stock's ray spacing, a stock with no exact test) are
+/// answered by [swept_stock_clear], as clear or unknown.
 ///
 /// Set `CHIPWISE_STOCK_PROBE_CHECK=1` to compare every answer with the box
 /// certificate and with the stock mesh, and print each disagreement to
@@ -78,8 +78,8 @@ pub fn swept_stock_probe(
     answer
 }
 
-/// The exact test, when the move is a straight line with a fixed axis along
-/// a part axis.
+/// The exact test, when the move is a straight line with a fixed axis. An
+/// axis within rounding of a part axis is taken as that axis.
 fn exact_line(
     stock: &dyn StockView,
     path: &dyn PoseCurve,
@@ -93,7 +93,7 @@ fn exact_line(
     let (Curve3::Line { from, to }, axis) = path.fixed_curve()? else {
         return None;
     };
-    let axis = part_axis(axis)?;
+    let axis = part_axis(axis).unwrap_or(axis);
     let bands: Vec<_> = assembly
         .bounding_cylinders()
         .into_iter()

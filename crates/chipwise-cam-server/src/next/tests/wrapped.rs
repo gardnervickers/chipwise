@@ -564,15 +564,24 @@ async fn rotary_bar_default_plan_wraps_its_floors() {
 
 /// A 12 mm bar 24 long along X with a flat 1.5 deep along its -Z side.
 const BAR_FLAT: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/bar-flat.step");
+/// The same bar with its flat only from x 8 to x 18, between two end walls:
+/// the shaft sample's flat.
+const BAR_FLAT_WALLED: &[u8] =
+    include_bytes!("../../../../../cam/fixtures/coupons/bar-flat-walled.step");
 
 /// The bar coupon held as the shaft sample is held: round stock along X with
 /// 1 mm past each end, the 4th-axis mill, no vise and one setup zeroed on the
 /// bar's axis. The setup starts with no suggested toolpaths.
 fn bar_coupon_job() -> (axum::Router, String) {
+    bar_job("bar-flat.step", BAR_FLAT)
+}
+
+/// [bar_coupon_job] on another bar's STEP.
+fn bar_job(name: &str, step: &[u8]) -> (axum::Router, String) {
     let server = App::open_with_registry(None, None).unwrap();
     let app = super::super::super::router_for(server.clone());
     let session = server
-        .create_with("bar-flat.step", BAR_FLAT.to_vec(), |draft| {
+        .create_with(name, step.to_vec(), |draft| {
             draft.every_face = false;
             let settings = &mut draft.settings;
             settings["stock"] = json!({"mode":"cylinder","axis":"x","diameter":12.,"ends":1.});
@@ -589,12 +598,13 @@ fn bar_coupon_job() -> (axum::Router, String) {
 }
 
 /// A floor finish after roughing on round bar stock resolves the finishing
-/// stock check (#58): on the bar coupon, held as the shaft sample is held.
+/// stock check (#58): on the walled bar coupon, whose flat between end walls
+/// is the shaft sample's, held as the shaft is held.
 #[tokio::test]
 async fn bar_flat_finish_after_roughing_on_bar_stock() {
     use chipwise_cam::spec::targets::{FLAT_FINISH, ROUGHING};
     // The flat: the one plane face whose normal points down.
-    let part = chipwise_cam::analyse_step(BAR_FLAT).unwrap();
+    let part = chipwise_cam::analyse_step(BAR_FLAT_WALLED).unwrap();
     let down = |face: &&Value| {
         face["kind"] == "plane" && face["direction"].as_array().unwrap()[2].as_f64() == Some(-1.0)
     };
@@ -603,7 +613,7 @@ async fn bar_flat_finish_after_roughing_on_bar_stock() {
         panic!("one downward flat: {faces:?}");
     };
     let flat = format!("face-{}", flat["id"]);
-    let (app, job) = bar_coupon_job();
+    let (app, job) = bar_job("bar-flat-walled.step", BAR_FLAT_WALLED);
     let snapshot = wait_for_plan(&app, &job).await;
     let setup = snapshot["setups"][0]["id"].clone();
     let mut ids = Vec::new();
