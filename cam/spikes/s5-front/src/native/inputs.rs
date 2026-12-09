@@ -22,7 +22,7 @@ use chipwise_ops_prismatic::{
 use rayon::prelude::*;
 use serde_json::Value;
 
-use super::region::{BelowJaws, KeepOuts, RegionBound};
+use super::region::{BelowJaws, KeepOutShape, KeepOuts, RegionBound};
 use crate::{
     polygon_flow::{standing, standing_removable},
     section::{Level, Polylines, PostedModel, Section},
@@ -63,7 +63,7 @@ pub(super) struct Recipe<'a> {
     silhouette: Option<(Region2, Region2)>,
     /// Setup keep-outs in the chart: where tool centres may not go, and the
     /// stock the operation leaves standing under them.
-    keep_outs: Option<(Region2, Region2)>,
+    keep_outs: Option<KeepOutShape>,
 }
 
 pub(super) struct Scheduled {
@@ -241,27 +241,30 @@ impl<'a> Recipe<'a> {
         // level: its footprint grown by the widest of them and a clearance
         // is closed to tool centres. The judge still checks every move
         // against the keep-out's real shape.
-        let footprint: Vec<[Point2; 3]> = keep_out_triangles(input)?
+        // Each keep-out triangle in the chart, with its highest point along
+        // the tool axis: a tip above that cannot bring the tool down on it.
+        let triangles: Vec<([Point2; 3], f64)> = keep_out_triangles(input)?
             .iter()
             .map(|triangle| {
-                triangle.map(|point| {
+                let chart = triangle.map(|point| {
                     frame
                         .frame
                         .inverse()
                         .apply_point(PointIn::new(point))
                         .into_inner()
-                        .truncate()
-                })
+                });
+                (
+                    chart.map(|point| point.truncate()),
+                    chart
+                        .iter()
+                        .map(|point| point.z)
+                        .fold(f64::NEG_INFINITY, f64::max),
+                )
             })
             .collect();
-        let keep_outs = if footprint.is_empty() {
+        let keep_outs = if triangles.is_empty() {
             None
         } else {
-            let options = chipwise_geom::OffsetOptions {
-                tolerance_mm: 0.005,
-            };
-            let invalid = |error| format!("Projecting the setup keep-outs: {error}");
-            let shadow = Region2::union_triangles(&footprint, options).map_err(invalid)?;
             let tool = input.tool.ok_or("Adaptive Wavefront needs a tool")?;
             let width = |key: &str| tool[key].as_f64().unwrap_or(0.0);
             let radius = 0.5 * width("diameter");
@@ -270,13 +273,12 @@ impl<'a> Recipe<'a> {
                     .max(width("shank_diameter"))
                     .max(width("holder_diameter"))
                 + KEEP_OUT_CLEARANCE_MM;
-            let grow = |by: f64| {
-                shadow
-                    .offset(by, options)
-                    .map(|grown| grown.region)
-                    .map_err(invalid)
-            };
-            Some((grow(reach)?, grow((reach - radius).max(0.0))?))
+            Some(KeepOutShape {
+                triangles,
+                centres: reach,
+                material: (reach - radius).max(0.0),
+                clearance: KEEP_OUT_CLEARANCE_MM,
+            })
         };
         // A picked floor is approached through its open ends, like any
         // cleared area, and the stock in front of them goes with it: a
@@ -365,10 +367,9 @@ impl<'a> Recipe<'a> {
             Some(bounded) => bounded,
             None => unbounded,
         };
-        let kept_off = self.keep_outs.as_ref().map(|(centres, material)| KeepOuts {
+        let kept_off = self.keep_outs.as_ref().map(|shape| KeepOuts {
             inner: family,
-            centres,
-            material,
+            shape,
         });
         let family: &dyn LevelFamily = match &kept_off {
             Some(kept_off) => kept_off,
