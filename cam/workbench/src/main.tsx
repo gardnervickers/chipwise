@@ -9,6 +9,7 @@ import { onTick } from './app/plan.ts';
 import { click, grabAt, hover, onGrab, placeTags } from './app/picking.ts';
 import { onKey } from './app/keys.ts';
 import { stored } from './lib/format.ts';
+import { openDrawer, showShop } from './app/shop.ts';
 import './styles/app.css';
 
 render(<App />, document.getElementById('root')!);
@@ -28,5 +29,6 @@ viewport.addEventListener('render', () => { if (S.planeTags?.length) placeTags()
 viewport.grab = grabAt;
 viewport.setHeat(stored('chipwise.workbench.heat') === '1');
 window.addEventListener('keydown', onKey);
-(window as any).__workbench = {S, viewport};
+// openDrawer and showShop are exposed for screenshots only (temporary).
+(window as any).__workbench = {S, viewport, openDrawer, showShop};
 void boot();
