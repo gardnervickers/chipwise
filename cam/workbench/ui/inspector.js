@@ -10,7 +10,7 @@ import { chainsFor, chainSources, hasChainSource, missingEdges } from '../contra
 import { kindChoice } from '../contracts/proposals.js';
 import { machineNeed } from './adder.js';
 import { depthLine } from './planes.js';
-import { changedFrom, firstOpen, groupSteps, nextNeeding, problemStep, remembered, stepLine } from './opsteps.js';
+import { changedFrom, groupSteps, nextNeeding, problemStep, stepLine } from './opsteps.js';
 
 // The field that picks the cutter, drawn with the job's tool list.
 const isTool = (f) => widgetOf(f) === 'tool';
@@ -31,6 +31,8 @@ export class Inspector {
       if (e.target.dataset.chainExtension) return this.onAction(this.target, 'chain-extension', {key:e.target.dataset.chainExtension,value:e.target.value});
       if (e.target.hasAttribute('data-chain-source') && e.target.value) return this.onAction(this.target, 'chain-link', {value:e.target.value});
       if (e.target.hasAttribute('data-chain-closure')) return this.onAction(this.target, 'chain-closure', {value:e.target.value});
+      if (e.target.hasAttribute('data-pick-type')) return this.onAction(this.target, 'pick-type', {value:e.target.value});
+      if (e.target.hasAttribute('data-same-plane')) return this.onAction(this.target, 'same-plane', {value:e.target.checked});
       if (e.target.dataset.part != null) return this.compound(e.target.closest('[data-compound]'));
       if (e.target.dataset.method != null && this.target?.type === 'toolpath') return this.onAction(this.target, 'change-kind', {kind:e.target.value});
       if (e.target.dataset.angle && this.target) return this.onAction(this.target, 'direction-angle', {axis:e.target.dataset.angle, value:e.target.value});
@@ -64,7 +66,7 @@ export class Inspector {
         return;
       }
       if (!b) return;
-      if (b.dataset.ostepToggle) this.toggleStep(b.dataset.ostepToggle, e.shiftKey);
+      if (b.dataset.ostepToggle) this.toggleStep(b.dataset.ostepToggle);
       else if (b.dataset.ostepNext) this.nextStep(b.dataset.ostepNext);
       else if (b.dataset.cmpOp) this.compound(b.closest('[data-compound]'), b.dataset.cmpOp);
       else if (b.dataset.reset) this.onEdit(this.targetOf(b.dataset.reset), this.fields.get(b.dataset.reset), {source:'calc'}, true);
@@ -97,32 +99,25 @@ export class Inspector {
     else this.showOp(this.ctx, this.target.op);
   }
 
-  // Which steps of the open toolpath are open. A newly opened toolpath opens
-  // its problem's step, else the step last used on its type, else the first;
-  // a problem that appears later opens its step too.
+  // Which tab of the open toolpath is open. Opening a toolpath always opens
+  // its first tab, the tool; a problem marks its tab but never moves you.
   stepState(op, groups, problem) {
     if (this.ostep?.op !== op.id) {
-      const first = firstOpen(groups, problem, remembered.get(op.kind));
+      const first = groups[0]?.step.id;
       this.ostep = {op:op.id, kind:op.kind, open:new Set(first ? [first] : []), problem, groups};
       return;
     }
-    if (problem && problem !== this.ostep.problem) this.ostep.open = new Set([problem]);
     this.ostep.problem = problem;
     this.ostep.groups = groups;
   }
 
   stepOpen(id) { return this.target?.type === 'toolpath' && Boolean(this.ostep?.open.has(id)); }
 
-  // Opening a step closes the one before it; shift keeps both open.
-  toggleStep(id, keep = false) {
+  // A tab click opens that tab; the open one stays open.
+  toggleStep(id) {
     if (!this.ostep || this.target?.type !== 'toolpath') return;
-    const open = this.ostep.open;
-    if (open.has(id)) open.delete(id);
-    else {
-      if (!keep) open.clear();
-      open.add(id);
-      remembered.set(this.ostep.kind, id);
-    }
+    if (this.ostep.open.has(id) && this.ostep.open.size === 1) return;
+    this.ostep.open = new Set([id]);
     this.restep();
   }
 
@@ -131,7 +126,6 @@ export class Inspector {
     const id = this.ostep?.groups?.[index]?.step.id;
     if (!id || this.target?.type !== 'toolpath') return false;
     this.ostep.open = new Set([id]);
-    remembered.set(this.ostep.kind, id);
     this.restep();
     return true;
   }
@@ -298,16 +292,21 @@ export class Inspector {
     // switch for what a click on the part takes next.
     const edgeIds = features?.length ? new Set(features.filter((f) => f.id?.startsWith('edge-')).map((f) => f.id)) : null;
     const drafting = ctx.chainDraft && !ctx.chainDraft.paused ? ctx.chainDraft.mode : null;
+    // What a click on the part takes, named as Fusion names its selection types.
+    const closedOk = t?.chainKinds?.includes('closed');
     const modes = [
-      ...(pickable ? [['feature', 'Feature', 'chain-cancel']] : []),
-      ...(t?.chainKinds?.includes('closed') ? [['loop', 'Loop', 'chain-start']] : []),
-      ...(t?.chainKinds?.length ? [['manual', 'Chain', 'chain-start']] : []),
+      ...(t?.featureKinds?.length ? [['pockets', 'Pockets']] : []),
+      ...(t?.faces?.length ? [['faces', 'Faces']] : []),
+      ...(closedOk ? [['loop', 'Chain · closed']] : []),
+      ...(t?.chainKinds?.includes('open') ? [['manual', 'Chain · open']] : []),
     ];
-    const pressed = (key) => key === (drafting ?? (ctx.live ? null : 'feature'));
-    const modeSwitch = modes.length > 1 ? `<div class="seg pickmode">${modes.map(([key, label, act]) =>
-      `<button type="button" data-action="${act}"${key === 'feature' ? '' : ` data-value="${key}"`} aria-pressed="${pressed(key)}">${label}</button>`).join('')}</div>` : '';
+    const current = drafting ?? ctx.pickType ?? modes[0]?.[0];
+    const modeSwitch = modes.length > 1 ? `<div class="picktype"><label>Select<select data-pick-type>${modes.map(([key, label]) =>
+      `<option value="${key}"${key === current ? ' selected' : ''}>${label}</option>`).join('')}</select></label>${current === 'pockets'
+      ? `<label class="check"><input type="checkbox" data-same-plane${ctx.samePlane ? ' checked' : ''}> Same plane faces</label>` : ''}</div>` : '';
     const chainRows = chainEditor(t?.chainKinds, t?.chainClosures, op.targets, ctx.chainDraft, op.resolvedTargets, t?.chainKinds?.length ? chainSources(job, op, t.chainKinds) : [], t?.chainExtensions, op.id, edgeIds, ctx.geo?.chainName, true);
-    let targets = `<div class="sec cuts pick${ctx.live || drafting ? '' : ' live'}${drafting ? ' drafting' : ''}" data-picklist=""><span class="label">Cut</span><div class="chips">${cuts || empty}</div>${grow}${chainRows}${modeSwitch}</div>`;
+    // The box lit is the one clicks on the part go to; none is lit until clicked.
+    let targets = `<div class="sec cuts pick${ctx.cutLive || drafting ? ' live' : ''}${drafting ? ' drafting' : ''}" data-picklist=""><span class="label">Cut</span><div class="chips">${cuts || empty}</div>${grow}${chainRows}${modeSwitch}</div>`;
     for (const f of lists) {
       const control = compound[widgetOf(f)];
       const chips = control.chips(f, stateOf(op.params?.[f.key]), {editable:true, geo:ctx.geo});
@@ -595,8 +594,8 @@ export function chainEditor(kinds, closures, targets, draft, resolvedTargets, so
   if (!link && saved.length && hasChainSource(targets) && targets.chains?.length) rows.push(action('feature','Use feature geometry'));
   if (link || saved.length > 1) rows.push('<div class="acts">'+action('clear','Reset to automatic')+'</div>');
   if (saved.some(c => !c.closed) && closures?.length) {
-    const labels = {tangent:'Extend tangent', closest:'Closest stock edge', parallel:'Parallel extension', join:'Join the ends'};
-    rows.push('<label>Open chain closure <select data-chain-closure>' + closures.map(key =>
+    const labels = {tangent:'Tangent', closest:'Closest boundary', parallel:'Parallel', join:'Join the ends'};
+    rows.push('<label>Extension method <select data-chain-closure>' + closures.map(key =>
       '<option value="'+ h(key) +'"' + ((targets.openClosure ?? closures[0]) === key ? ' selected' : '') + '>' + h(labels[key] ?? key) + '</option>').join('')+'</select></label>');
   }
   if (inline && (!draft || draft.paused)) {
