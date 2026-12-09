@@ -175,7 +175,14 @@ pub(super) fn geometry(
         }
     }
     if kind == targets::TRACE {
-        return Ok(json!({"trace_chains":regions}));
+        // The lowest point traced, for the tool's reach from the stock top.
+        let lowest = regions
+            .iter()
+            .flat_map(|region| region["model_points"].as_array().into_iter().flatten())
+            .filter_map(|point| serde_json::from_value::<[f64; 3]>(point.clone()).ok())
+            .map(|point| transform(point)[2])
+            .reduce(f64::min);
+        return Ok(json!({"trace_chains":regions, "reach_floor_z":lowest}));
     }
     if kind == targets::EDGE_CHAMFER {
         let mut result = if regions.len() == 1 {

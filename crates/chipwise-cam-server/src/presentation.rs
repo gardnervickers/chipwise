@@ -321,6 +321,7 @@ fn operation_schema(choice: &Value) -> Value {
     targets["chainClosures"] = json!(spec::targets::chain_closures(strategy.native_kind));
     json!({
         "toolTypes":spec::targets::tool_types(strategy.native_kind),
+        "taps":spec::targets::taps(strategy.native_kind),
         "fields":fields,
         "capabilities":schema_capabilities(&strategy.capabilities),
         "app_supported":schema_cells(strategy.app_supported),
@@ -1057,6 +1058,8 @@ pub(crate) fn snapshot(
             "leftoverCount":leftover_count, "unfinished":unfinished, "coverageNotes":coverage_notes, "blockedCoverage":blocked_coverage,
             "coverage":{"leftOut":left_out_count, "switchedOff":switched_off, "materialLeft":material_left,
                 "viseStopped":vise_stopped, "featuresWithoutCut":features_without_cut}}});
+    // A Tap is offered only on a machine that taps rigidly.
+    view["rigidTap"] = json!(draft.engine.rigid_tapping());
     // Turning the part is offered only on a machine that can.
     if let Some(axes) = profile.get("rotaryAxes") {
         view["rotaryAxes"] = axes.clone();
@@ -1360,6 +1363,14 @@ fn operation_view(
             } else {
                 None
             };
+        // A finish planned through more stock than its limits marks the
+        // setting the stock passed with a warning, not as invalid.
+        let warning = &op.readouts[chipwise_cam::engine::FINISH_STOCK_WARNING];
+        let warned_field = match warning["limit"].as_str() {
+            Some("depth") => Some("stepdown"),
+            Some("width") => Some("stepover"),
+            _ => None,
+        };
         for key in ["stepdown", "stepover"] {
             let param = params
                 .entry(key.to_owned())
@@ -1375,6 +1386,12 @@ fn operation_view(
             {
                 param["valid"] = json!(false);
                 param["message"] = json!(labels.text(detail));
+            }
+            if warned_field == Some(key)
+                && outcome["status"] != "refused"
+                && let Some(detail) = warning["detail"].as_str()
+            {
+                param["warning"] = json!(labels.text(detail));
             }
         }
     }

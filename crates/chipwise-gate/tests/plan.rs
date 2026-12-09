@@ -16,8 +16,6 @@ mod rotary_finish;
 mod rotary_rough;
 #[path = "plan/ruled.rs"]
 mod ruled;
-#[path = "plan/sphere.rs"]
-mod sphere;
 #[path = "plan/spline.rs"]
 mod spline;
 #[path = "plan/swarf.rs"]

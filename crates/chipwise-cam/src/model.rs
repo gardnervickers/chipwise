@@ -1072,7 +1072,7 @@ impl Job {
         }
     }
 
-    pub(crate) fn rigid_tapping(&self) -> bool {
+    pub fn rigid_tapping(&self) -> bool {
         self.machine_overrides.rigid_tap.unwrap_or_else(|| {
             self.rigid_tap
                 || crate::catalogs::machine_profile(&self.machine)

@@ -193,6 +193,17 @@ impl NextPlanner for Planner {
             tolerance,
         )
         .map_err(invalid)?;
+        // An open chain's passes run on past its ends by the tangential
+        // extension, and past its end by a distance of its own when asked.
+        let (extension, end_extension) = tangential_extensions(&settings).map_err(invalid)?;
+        if extension > 0. || end_extension > 0. {
+            for boundary in &mut boundaries {
+                *boundary = boundary
+                    .clone()
+                    .extended(extension, end_extension, tolerance / 100.)
+                    .map_err(|error| invalid(format!("Tangential extension: {error}")))?;
+            }
+        }
         if let Some(start) = profile_start {
             let [boundary] = boundaries.as_mut_slice() else {
                 return Err(invalid(
@@ -496,6 +507,33 @@ fn number(param: &Param<f64>, value: Option<&Value>, label: &str) -> Result<f64,
     param
         .decode(value)
         .ok_or_else(|| format!("{label} must be a finite number"))
+}
+
+/// How far an open chain is extended before its start and past its end.
+fn tangential_extensions(settings: &Value) -> Result<(f64, f64), String> {
+    let start = optional_number(
+        &params::TANGENT_EXTENSION,
+        params::TANGENT_EXTENSION.get(settings),
+        "tangential extension",
+        0.,
+    )?;
+    let end_differs = match params::TANGENT_END_DIFFERENT.get(settings) {
+        None => false,
+        Some(value) => params::TANGENT_END_DIFFERENT
+            .decode(Some(value))
+            .ok_or("separate end extension must be on or off")?,
+    };
+    let end = if end_differs {
+        optional_number(
+            &params::TANGENT_END_EXTENSION,
+            params::TANGENT_END_EXTENSION.get(settings),
+            "end extension",
+            0.,
+        )?
+    } else {
+        start
+    };
+    Ok((start, end))
 }
 
 fn optional_number(

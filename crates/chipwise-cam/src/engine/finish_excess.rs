@@ -3,7 +3,7 @@
 
 use chipwise_camcore::{
     link::{FinishStockLimits, LinkOptions},
-    pipeline::PlanErrorKind,
+    pipeline::{FinishStockLimit, PlanErrorKind},
 };
 
 use serde_json::Value;
@@ -55,7 +55,7 @@ pub(super) fn plan<T>(
     setup: &Value,
     plan: impl Fn(LinkOptions) -> Result<T, NextPlanError>,
     describe: impl Fn(NextPlanError) -> NextPlanError,
-) -> Result<(T, Option<String>), NextPlanError> {
+) -> Result<(T, Option<Warning>), NextPlanError> {
     let excess = match plan(links.clone()) {
         Err(error) if is_excess(&error) => name_the_fix(describe(error), setup),
         result => return result.map(|planned| (planned, None)).map_err(describe),
@@ -69,27 +69,45 @@ pub(super) fn plan<T>(
         Err(error) if is_excess(&error) => return Err(excess),
         Err(error) => return Err(describe(error)),
     };
-    let NextPlanError::Pipeline { message, .. } = &excess else {
+    let NextPlanError::Pipeline {
+        message, source, ..
+    } = excess
+    else {
         unreachable!("finishing stock refusals come from the pipeline")
     };
     Ok((
         planned,
-        Some(format!(
-            "Finishing through more stock than a finish takes. {message}"
-        )),
+        Some(Warning {
+            limit: source.finish_stock_limit.map(|limit| match limit {
+                FinishStockLimit::Depth => "depth",
+                FinishStockLimit::Width => "width",
+            }),
+            detail: message,
+        }),
     ))
+}
+
+/// Stock a finish planned through past its finishing limits.
+pub(super) struct Warning {
+    /// Which finishing limit the stock passed first: depth or width.
+    limit: Option<&'static str>,
+    /// Where and how much, worded as the refusal it replaced.
+    detail: String,
 }
 
 /// Add a warning from [`plan`] to the toolpath's notes and to the limit
 /// notes the job's readiness shows as warnings.
-pub(super) fn warn(planned: &mut PlannedOperation, warning: Option<String>) {
-    let Some(warning) = warning else {
+pub(super) fn warn(planned: &mut PlannedOperation, warning: Option<Warning>) {
+    let Some(Warning { limit, detail }) = warning else {
         return;
     };
     let execution = planned.execution.get_or_insert_with(|| OperationExecution {
         readouts: serde_json::json!({}),
         notes: Vec::new(),
     });
+    // The setting the stock passed, for the inspector to mark.
+    execution.readouts[WARNING_READOUT] = serde_json::json!({"limit": limit, "detail": detail});
+    let warning = format!("Finishing through more stock than a finish takes. {detail}");
     let limits = &mut execution.readouts[super::next_wall::LIMIT_NOTES];
     if !limits.is_array() {
         *limits = serde_json::json!([]);
@@ -100,6 +118,9 @@ pub(super) fn warn(planned: &mut PlannedOperation, warning: Option<String>) {
         .push(warning.clone().into());
     execution.notes.push(warning);
 }
+
+/// Readout naming the finishing limit a planned finish's stock passed.
+pub const WARNING_READOUT: &str = "finishStockWarning";
 
 /// Advice the finishes end a stock refusal with.
 const ROUGH_FIRST: [&str; 2] = [
