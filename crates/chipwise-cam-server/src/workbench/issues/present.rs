@@ -479,12 +479,17 @@ fn explain(
         let support = number_after(text, "Support ");
         let overhang = number_after(text, "Cut overhang ");
         let mut why = Vec::new();
-        if let Some(support) = support {
+        // Only what is short of full support says why the grip is weak.
+        if let Some(support) =
+            support.filter(|support| support.parse::<f64>().is_ok_and(|v| v < 99.95))
+        {
             why.push(format!("only {support}% of the part rests on supports"));
         }
-        if let Some(overhang) = overhang {
+        if let Some(overhang) =
+            overhang.filter(|overhang| overhang.parse::<f64>().is_ok_and(|v| v > 0.005))
+        {
             why.push(format!(
-                "cuts reach {} mm beyond the jaws",
+                "cuts reach {} mm past the supports",
                 trim_number(overhang)
             ));
         }
@@ -1113,7 +1118,7 @@ mod tests {
             issues[1]["detail"]
                 .as_str()
                 .unwrap()
-                .contains("50.16 mm beyond the jaws")
+                .contains("50.16 mm past the supports")
         );
         let corners = &issues[2];
         assert_eq!(corners["items"].as_array().unwrap().len(), 2);
