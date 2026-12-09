@@ -217,6 +217,52 @@ fn levels_and_ramps_start_at_the_stock_when_it_proves_the_start_clear() {
     );
 }
 
+/// A ring cut all the way round at one level leaves a slot for the next
+/// level to start in. Each later ramp starts half a millimetre above the
+/// floor its ring was last cut to and not above the top of the stock, so
+/// no roughing ramp comes down more than one step and that half
+/// millimetre: 2.5 mm here, where the stock is 4 mm deep. The linker
+/// reaches the low start by the proof that the tool has been there.
+#[test]
+fn a_level_ramps_down_from_the_level_before_it() {
+    let (case, contour) = coupons::roughing_boss(5.0);
+    let stock = incoming_cylinder(&case, 0.1);
+    let mut run = Run::xyz();
+    run.entry[0] = EntryStyle::FromOutsideStock { max_distance: 30.0 };
+    let low = contour.from_stock(STOCK_CUTTING);
+    let path = oracle::plan_in_process(&case, &contour, &low, &run, &stock).unwrap();
+    assert!(low.started_low());
+    // Each unbroken run of ramp moves, as the heights it starts and ends at.
+    let mut ramps: Vec<(f64, f64)> = Vec::new();
+    let mut ramping = false;
+    for span in &path.spans {
+        let Span::ConstantAxis { moves, .. } = span else {
+            continue;
+        };
+        for movement in moves {
+            let (from, to) = (movement.curve.start().z, movement.curve.end().z);
+            match (movement.kind == MoveKind::Ramp, ramping) {
+                (true, true) => ramps.last_mut().unwrap().1 = to,
+                (true, false) => ramps.push((from, to)),
+                (false, _) => {}
+            }
+            ramping = movement.kind == MoveKind::Ramp;
+        }
+    }
+    // The last ramp is the finishing pass's. Its ring lies nearer the wall
+    // than any roughing ring, where no level has cut, so it comes down
+    // from above the stock.
+    let (finishing, roughing) = ramps.split_last().unwrap();
+    assert!(finishing.0 > contour.top && (finishing.1 - contour.floor).abs() < 1e-9);
+    assert!(roughing.len() > 4, "{roughing:?}");
+    for (from, to) in roughing {
+        assert!(
+            from - to <= STOCK_CUTTING.rough_stepdown + 0.5 + 1e-9,
+            "a roughing ramp comes down from Z{from} to Z{to}"
+        );
+    }
+}
+
 fn incoming_cylinder(case: &Case, spacing: f64) -> DexelStock {
     let StockShape::Cylinder { start, end, radius } = case.stock else {
         panic!("expected cylindrical stock");
