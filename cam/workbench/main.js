@@ -1815,7 +1815,7 @@ function renderPanel() {
     extra = card.html;
   }
   const holdKinds = fixtureKindField()?.choices ?? [];
-  const html = panelHtml({holdKinds, tab:panel.tab, job:{...S.job, settings:{...S.job.settings, stock:stockNow()}}, setup:setupNow(setup), index, bodies:S.bodies, fixtureBody:S.bodies?.selection?.fixture ?? null, fields:extra,
+  const html = panelHtml({shortest:shortestBar(setupNow(setup), stockNow()), holdKinds, tab:panel.tab, job:{...S.job, settings:{...S.job.settings, stock:stockNow()}}, setup:setupNow(setup), index, bodies:S.bodies, fixtureBody:S.bodies?.selection?.fixture ?? null, fields:extra,
     orient:S.orient.get(setup.id) ?? 'zx', armed:S.armed, pendingX:S.pendingX, zeroPick:zeroPicking(), snapBox:S.snapBox ?? 'stock', rotary:rotaryOf(setup)});
   syncAxis();
   inspector.showPanel(`Setup ${index + 1}`, html, fields);
@@ -1928,6 +1928,21 @@ function addSetup() {
 function barDiameterNow(setup, stock, bounds) {
   const along = axisMap(setup.frame?.rotation).findIndex(({k}) => k === 'xyz'.indexOf(stock.axis ?? 'z'));
   return setup.stockSize?.[(along + 1) % 3] ?? roundDiameter(stock, bounds);
+}
+
+// A round bar's length as the server sizes it, chuck stick-out included.
+function barLengthNow(setup, stock, fallback) {
+  const along = axisMap(setup.frame?.rotation).findIndex(({k}) => k === 'xyz'.indexOf(stock.axis ?? 'z'));
+  return setup.stockSize?.[along] ?? fallback;
+}
+
+// The shortest bar a turning setup can hold: the part, the jaws' grip and
+// the stick-out beyond them.
+function shortestBar(setup, stock) {
+  const b = modelBounds();
+  if (!rotaryOf(setup).on || !b || stock.mode !== 'cylinder') return null;
+  const k = 'xyz'.indexOf(stock.axis ?? 'z');
+  return b.max[k] - b.min[k] + (setup.chuck?.grip ?? 0) + (setup.chuck?.stickOut ?? 0);
 }
 
 // Whether a part's section across a model axis is near square, as a part
@@ -2180,7 +2195,7 @@ function panelAction(act, v, b) {
       // Between relative and fixed the bar keeps its size.
       const k = 'xyz'.indexOf(axis), extent = b.max[k] - b.min[k];
       const round = stock.mode !== 'cylinder' ? {axis, mode}
-        : mode === 'fixed' ? {axis, mode, diameter:Math.ceil(barDiameterNow(setup, stock, b) * 10) / 10, length:Math.max(stock.height ?? 0, extent + 2 * (stock.ends ?? 1))}
+        : mode === 'fixed' ? {axis, mode, diameter:Math.ceil(barDiameterNow(setup, stock, b) * 10) / 10, length:Math.ceil(barLengthNow(setup, stock, extent + 2 * (stock.ends ?? 1)))}
         : {axis, mode, ends:Math.max(1, ((stock.height ?? extent) - extent) / 2), radial:Math.max(0, ((stock.diameter ?? 0) - (roundDiameter({axis, grow:0}, b) ?? 0)) / 2) || 2};
       setStock('Round stock', roundStock(round, b));
       // A 3-axis setup stays 3-axis: the bar is held still, not turned.
