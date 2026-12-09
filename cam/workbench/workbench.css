@@ -831,3 +831,7 @@ summary i.dot{display:inline-block;width:6px;height:6px;border-radius:50%;backgr
 #shead .shoponly[aria-pressed=true]{border-color:var(--cyan);color:var(--cyan)}
 #shead .shoponly[aria-pressed=true] i{background:rgba(143,214,255,.35)}
 #shead .shoponly[aria-pressed=true] i::after{left:14px;background:var(--cyan)}
+
+.sp-card.ask{border-color:var(--amber)}
+.sp-ask{display:flex;gap:6px;margin:-2px 0 4px}
+.sp-ask .btn{flex:1;justify-content:center}

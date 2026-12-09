@@ -1216,3 +1216,42 @@ fn a_vise_grip_deeper_than_the_stock_allows_is_refused() {
         "{error}"
     );
 }
+
+/// With only shop tools on, the job's library holds the shop's tools and
+/// its automatic choice takes from them alone; with an empty shop it says
+/// so instead of choosing from nothing.
+#[test]
+fn only_shop_tools_limits_the_library_to_the_shop() {
+    let part = chipwise_cam::analyse_step(include_bytes!(
+        "../../../../cam/fixtures/step-units/cube-mm.step"
+    ))
+    .unwrap();
+    let mut draft = Draft::new("cube.step", &part.sha256);
+    draft.settings["tools"]["shopOnly"] = json!(true);
+    let error = draft.prepare(&part).unwrap_err();
+    assert!(error.contains("shop keeps no tools"), "{error}");
+    draft.shop_tools = vec![json!({
+        "id":"my-em5", "name":"My 5 mm end mill", "type":"end_mill", "diameter":5.0,
+        "flutes":3, "flute_length":15.0, "overall_length":50.0, "shank_diameter":6.0,
+        "stickout":20.0, "holder_diameter":20.0, "holder_length":30.0, "mine":true,
+    })];
+    let job = draft.prepare(&part).unwrap();
+    assert!(job.tools.restrict);
+    assert_eq!(job.tools.allowed, ["my-em5"]);
+    let library = chipwise_cam::effective_tool_library(&job).unwrap();
+    let ids: Vec<_> = library["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["my-em5"]);
+    // Off, the catalog is back.
+    draft.settings["tools"]["shopOnly"] = json!(false);
+    let job = draft.prepare(&part).unwrap();
+    assert!(chipwise_cam::effective_tool_library(&job).unwrap()["tools"]
+        .as_array()
+        .unwrap()
+        .len()
+        > 1);
+}

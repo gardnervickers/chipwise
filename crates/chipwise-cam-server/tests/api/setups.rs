@@ -108,7 +108,8 @@ async fn fixture_put_preserves_operation_scope_and_geometry() {
     );
     assert_eq!(facing(&snapshot)["status"], "generated");
     let covered = op_by_id(&snapshot, roughing);
-    assert_eq!(covered["status"], "refused", "{covered}");
+    // It cuts nothing and says why; it does not block the job.
+    assert_eq!(covered["status"], "skipped", "{covered}");
     assert!(
         covered["reason"]
             .as_str()

@@ -425,6 +425,7 @@ pub(super) fn emit<'a>(
                 move_lines: Vec::new(),
                 tool_changes: Vec::new(),
                 decoded_moves: Vec::new(),
+                rotary_position_lines: Vec::new(),
                 spindle_speeds_rpm: Vec::new(),
                 operation_heights: vec![OperationHeights::default(); request.lowered.ops.len()],
                 readback: Default::default(),
@@ -1021,7 +1022,8 @@ impl<'a> Writer<'a> {
                     .map_err(|e| self.bad(e))?,
             );
         }
-        self.block(words.join(" "))?;
+        let line = self.block(words.join(" "))?;
+        self.plan.posted.rotary_position_lines.push(line);
         self.angles = target;
         Ok(())
     }
