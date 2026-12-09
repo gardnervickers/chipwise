@@ -1353,7 +1353,9 @@ async fn a_tilted_face_is_a_floor_at_its_own_index() {
 
 /// The shaft's 5 mm cross hole, through the bar along model Y, is drilled
 /// at a 4th-axis index from either side. Its rims on the round bar are no
-/// flat circles, but the hole picked by itself is selected whole.
+/// flat circles, but the hole picked by itself is selected whole. On bar
+/// stock the setup also drills it at an index by default; a hand-built
+/// drill's pick still selects the hole in its own chart.
 #[tokio::test]
 async fn a_cross_hole_is_drilled_at_an_index_from_either_side() {
     for axis in [[0.0, 1.0, 0.0], [0.0, -1.0, 0.0]] {
@@ -1365,7 +1367,8 @@ async fn a_cross_hole_is_drilled_at_an_index_from_either_side() {
         let snapshot = job.plan(1).await;
         let snapshot = job
             .settings(
-                json!({"machine":{"profileId":"pm728vt"}, "workholding":"none"}),
+                json!({"machine":{"profileId":"pm728vt"}, "workholding":"none",
+                "stock":{"mode":"cylinder","axis":"x","diameter":24.0,"ends":1.0}}),
                 rev(&snapshot),
             )
             .await;
