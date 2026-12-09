@@ -250,7 +250,8 @@ impl OperationOutcome {
             || self.wall_leftovers().next().is_some()
     }
 
-    /// Named wall leftovers from the published cutting path.
+    /// Named leftovers from the published cutting path: wall and slot
+    /// corners it could not reach, and through holes a drill left short.
     pub fn wall_leftovers(&self) -> impl Iterator<Item = &Value> {
         self.value["wall_leftovers"]
             .as_array()
@@ -1662,6 +1663,7 @@ fn plan_with_assemblies(
                         if let Some(leftovers) = readouts
                             .get("wallFinish")
                             .or_else(|| readouts.get("slot"))
+                            .or_else(|| readouts.get("drillDepths"))
                             .and_then(|wall| {
                                 wall["leftovers"]
                                     .as_array()
