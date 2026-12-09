@@ -1,5 +1,5 @@
 //! Trace on a coupon's top edge: cut data for the cutters it accepts, and
-//! what it asks for when nothing is picked.
+//! what it asks for when nothing is picked, and the tool a new chamfer takes.
 
 use chipwise_cam::{Job, OperationTargets, Planner, analyse_step, engine::NextRegistry};
 use serde_json::{Value, json};
@@ -85,4 +85,35 @@ fn a_trace_with_nothing_picked_asks_for_edges() {
     };
     assert!(reason.contains("No edges picked."), "{reason}");
     assert!(!reason.contains("swarf"), "{reason}");
+}
+
+#[test]
+fn a_new_chamfer_picks_its_own_chamfer_tool() {
+    let part = analyse_step(PROFILE).unwrap();
+    // Edge 6 picked, and nothing picked yet.
+    for edges in [vec!["6".to_string()], vec![]] {
+        let mut job = quiet_job(&part);
+        let id = job
+            .add_operation(
+                "chamfer",
+                "top",
+                OperationTargets {
+                    edges,
+                    ..Default::default()
+                },
+                None,
+                Default::default(),
+            )
+            .unwrap();
+        let planned = Planner::default().plan_preview(&part, job).unwrap();
+        let chamfer = planned.job.operations.iter().find(|op| op.id == id).unwrap();
+        let outcome = planned.operation_outcomes.iter().find(|op| op["id"] == id.as_str());
+        let tool = chamfer.calculated.as_ref().and_then(|cut| cut["tool"].as_str());
+        // The default library's chamfer mills and spot drills.
+        assert!(
+            tool.is_some_and(|tool| ["cm6", "cm10", "cm4-long", "spot1", "spot-long"].contains(&tool)),
+            "{tool:?} {outcome:?} {:?}",
+            chamfer.calculated
+        );
+    }
 }
