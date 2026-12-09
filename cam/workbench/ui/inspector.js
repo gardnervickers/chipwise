@@ -1,7 +1,7 @@
 // The right pane: settings for whatever is selected, drawn from the manifest
 // schema of its kind. Toolpaths, stock, workholding, machine and setups all
 // use this one component.
-import { $, clock, get, h, num, sentence, template } from '../format.js';
+import { $, clock, get, h, num, sentence, swap, template } from '../format.js';
 import { readField, renderFields, shownFields, stateOf, widgetOf } from './fields.js';
 import { feedTable, inFeedTable, readFeed } from './feedtable.js';
 import { compound, partsOf } from './compound.js';
@@ -218,13 +218,12 @@ export class Inspector {
 
   // Keep focus and scroll when the same target re-renders after an edit.
   render(html) {
-    const focused = document.activeElement?.dataset?.field;
     const scroll = this.body.scrollTop;
     const open = [...this.body.querySelectorAll('details[open]')].map((d) => d.dataset.id);
-    this.body.innerHTML = html;
+    // Whatever is being typed in keeps its focus, text and caret.
+    swap(this.body, html);
     for (const id of open) this.body.querySelector(`details[data-id="${CSS.escape(id)}"]`)?.setAttribute('open','');
     this.body.scrollTop = scroll;
-    if (focused) this.body.querySelector(`[data-field="${focused}"]`)?.focus({preventScroll:true});
   }
 
   showOp(ctx, op) {
