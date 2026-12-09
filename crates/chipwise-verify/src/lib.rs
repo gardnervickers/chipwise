@@ -12,6 +12,8 @@
 //!   non-cutting contact with stock, and gouges into the part.
 //! - [clearance] checks the same motion against the bodies the stock sweep
 //!   does not model: fixtures and the machine.
+//! - [mark_consequences] names what follows from a toolpath the replay had
+//!   to leave out.
 //!
 //! Locations are in the replay's own frame, the setup work frame with every
 //! rotary at zero.
@@ -59,6 +61,46 @@ impl Context<'_> {
 
     fn op(&self, index: Option<usize>) -> Option<String> {
         self.ops.get(index?).cloned()
+    }
+}
+
+/// Whether a finding depends on the stock earlier toolpaths leave: contact
+/// with stock still standing, and stock left at the end. A gouge into the
+/// part, or contact with a fixture or the machine, is the motion's own doing
+/// whatever was cut before it.
+pub fn reads_stock(finding: &Finding) -> bool {
+    finding.body == Some(Body::Stock) && matches!(finding.class, Class::Collision | Class::Excess)
+}
+
+/// Mark the findings that follow from toolpaths a replay went on without.
+///
+/// A replay that cannot run one toolpath of a setup leaves it out and
+/// replays the rest, so the setup can still be looked at. The stock that
+/// toolpath would have removed is then still standing: a later toolpath can
+/// meet it, and it counts as left at the end. Those findings are true of
+/// the motion replayed and may not be of the whole program.
+///
+/// `order` is the setup's operations in program order. `left_out` holds
+/// each operation left out with the id of the finding that says why. Every
+/// finding that [reads the stock](reads_stock) gets, as its cause, the first
+/// left-out operation before its own; stock left at the end, the first one
+/// of all. A finding on an operation `order` does not name is left alone.
+pub fn mark_consequences(order: &[&str], left_out: &[(String, String)], findings: &mut [Finding]) {
+    let position = |op: &str| order.iter().position(|known| *known == op);
+    let mut causes: Vec<(usize, &str)> = left_out
+        .iter()
+        .filter_map(|(op, cause)| Some((position(op)?, cause.as_str())))
+        .collect();
+    causes.sort_unstable();
+    for finding in findings.iter_mut().filter(|finding| reads_stock(finding)) {
+        let before = match finding.class {
+            Class::Excess => Some(usize::MAX),
+            _ => finding.op.as_deref().and_then(position),
+        };
+        let cause = before.and_then(|own| causes.iter().find(|(index, _)| *index < own));
+        if let Some((_, cause)) = cause {
+            finding.caused_by = Some((*cause).to_owned());
+        }
     }
 }
 

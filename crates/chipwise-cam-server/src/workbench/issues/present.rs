@@ -118,6 +118,25 @@ pub(crate) fn present(job: &Job, raw: Vec<Value>) -> Vec<Value> {
     // A summary that only repeats another row goes when that row is there.
     let has_switched_off = out.iter().any(|issue| issue["kind"] == "switchedOff");
     out.retain(|issue| !(issue["duplicate"] == true && has_switched_off));
+    // A finding that follows from another names the row that one ended up in.
+    let causes: Vec<_> = out
+        .iter()
+        .map(|issue| {
+            issue["causedByFinding"].as_str().and_then(|cause| {
+                out.iter()
+                    .find(|other| {
+                        rows(&other["findings"]).any(|finding| finding.as_str() == Some(cause))
+                    })
+                    .map(|other| other["id"].clone())
+                    .filter(|id| *id != issue["id"])
+            })
+        })
+        .collect();
+    for (issue, cause) in out.iter_mut().zip(causes) {
+        if let Some(cause) = cause {
+            issue["causedBy"] = cause;
+        }
+    }
     for issue in &mut out {
         issue["text"] = json!(match issue["detail"].as_str() {
             Some(detail) if !detail.is_empty() => format!(
@@ -145,7 +164,13 @@ pub(crate) fn present(job: &Job, raw: Vec<Value>) -> Vec<Value> {
     out.sort_by_key(order);
     for issue in &mut out {
         if let Some(fields) = issue.as_object_mut() {
-            for key in ["mergeOp", "generic", "duplicate"] {
+            for key in [
+                "mergeOp",
+                "generic",
+                "duplicate",
+                "findings",
+                "causedByFinding",
+            ] {
                 fields.remove(key);
             }
         }
@@ -207,6 +232,9 @@ fn absorb(existing: &mut Value, issue: Value) {
         }
     }
     existing["items"] = json!(items);
+    let mut findings = existing["findings"].as_array().cloned().unwrap_or_default();
+    findings.extend(rows(&issue["findings"]).cloned());
+    existing["findings"] = json!(findings);
     existing["acceptable"] = json!(false);
     existing["count"] = json!(
         existing["count"]
@@ -245,12 +273,15 @@ fn rewrite(job: &Job, row: Value) -> Value {
         "acceptable",
         "accept",
         "code",
+        "causedByFinding",
     ] {
         if let Some(value) = row.get(key) {
             issue.insert(key.into(), value.clone());
         }
     }
     let mut issue = Value::Object(issue);
+    // The typed findings behind this row, kept while rows merge.
+    issue["findings"] = json!(row["finding"].as_str().into_iter().collect::<Vec<_>>());
     issue["setup"] = setup_id.map_or(
         Value::Null,
         |id| json!({"id":id, "name":job.setup_name(id).unwrap_or(id)}),

@@ -596,6 +596,10 @@ pub(crate) fn issue(finding: &Finding) -> Value {
     if let Some(source) = finding.source {
         issue["source"] = json!(source);
     }
+    // The `finding` of the row this one follows from.
+    if let Some(cause) = &finding.caused_by {
+        issue["causedByFinding"] = json!(cause);
+    }
     if let Some(depth) = finding.observed {
         issue["depth"] = json!(depth);
     }

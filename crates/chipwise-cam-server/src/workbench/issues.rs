@@ -3,7 +3,9 @@
 //! plain title and what to do (`detail`), the setup and toolpath it belongs
 //! to, a target the workbench can select, where it is on the part when known,
 //! one-click `fixes` (command batches for `POST /commands`) and whether the
-//! operator may accept it. See `present` for the wording rules.
+//! operator may accept it. An issue that only follows from another names it
+//! in `causedBy`, so the list says which to fix first. See `present` for the
+//! wording rules.
 
 #[path = "issues/present.rs"]
 mod present;
@@ -86,6 +88,8 @@ fn gather(snapshot: &Value, verification: Option<&Value>) -> Vec<Value> {
             "code": problem.map(|p| &p["code"]),
             "machinePart": problem.map(|p| &p["machinePart"]),
             "reason": problem.map(|p| &p["reason"]),
+            "finding": problem.map(|p| &p["finding"]),
+            "causedByFinding": problem.map(|p| &p["causedByFinding"]),
             "acceptable": false,
         }));
     }
@@ -163,6 +167,8 @@ fn gather(snapshot: &Value, verification: Option<&Value>) -> Vec<Value> {
             "code": problem["code"],
             "machinePart": problem["machinePart"],
             "reason": problem["reason"],
+            "finding": problem["finding"],
+            "causedByFinding": problem["causedByFinding"],
             "text": problem["text"],
             "target": {"problem": pid, "op": problem["op"], "setup": problem["setup"]},
             "at": at(problem),
@@ -200,6 +206,53 @@ mod tests {
         assert_eq!(issues[2]["acceptable"], false);
         assert_eq!(issues[3]["acceptable"], true);
         assert_eq!(issues[3]["at"]["xyz"], json!([1.0, 2.0, 3.0]));
+    }
+
+    /// From #152: a finding that only follows from another names the row
+    /// that one is listed in, wherever that row came from.
+    #[test]
+    fn a_consequence_names_the_issue_to_fix_first() {
+        let snapshot = json!({
+            // The toolpath that could not be lowered is a readiness blocker.
+            "readiness": {"blockers": [
+                {"kind":"limit","text":"Face cannot run","target":{"problem":1,"setup":"top","op":"a"}},
+            ]},
+            "setups": [{"id":"top","ops":[{"id":"a","name":"Face"},{"id":"b","name":"Slot"}]}],
+        });
+        let verification = json!({"problems": [
+            {"id":1,"severity":"error","kind":"limit","code":"lower.invalid_toolpath",
+             "text":"Face cannot run","setup":"top","op":"a","finding":"why-a"},
+            {"id":2,"severity":"error","kind":"rapid_into_stock","code":"replay.rapid_into_stock",
+             "text":"Cutter contacts stock during a rapid","setup":"top","op":"b",
+             "xyz":[1.0,2.0,3.0],"finding":"rapid-b","causedByFinding":"why-a"},
+            {"id":3,"severity":"error","kind":"gouge","code":"replay.gouge",
+             "text":"Cutter removes material inside the part","setup":"top","op":"b",
+             "finding":"gouge-b"},
+        ]});
+        let issues = collect(&snapshot, Some(&verification));
+        let by_id = |id: &str| {
+            issues
+                .iter()
+                .find(|issue| issue["id"] == id)
+                .unwrap_or_else(|| panic!("no {id} in {issues:#?}"))
+        };
+        assert_eq!(by_id("problem:2")["causedBy"], "blocker:0");
+        assert!(by_id("blocker:0").get("causedBy").is_none());
+        assert!(by_id("problem:3").get("causedBy").is_none());
+        // Only the link is shown; the ids behind it stay inside.
+        for issue in &issues {
+            assert!(issue.get("findings").is_none(), "{issue}");
+            assert!(issue.get("causedByFinding").is_none(), "{issue}");
+        }
+
+        // A cause that is not in the list is not named.
+        let mut alone = verification.clone();
+        alone["problems"].as_array_mut().unwrap().remove(0);
+        let issues = collect(
+            &json!({"readiness":{"blockers":[]},"setups":[]}),
+            Some(&alone),
+        );
+        assert!(issues.iter().all(|issue| issue.get("causedBy").is_none()));
     }
 
     #[test]

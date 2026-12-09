@@ -41,7 +41,7 @@ use chipwise_sim::{
         sweep_with_transfer_and_removal_until,
     },
 };
-use chipwise_verify::{Context, clearance, motion_findings, stock_findings};
+use chipwise_verify::{Context, clearance, mark_consequences, motion_findings, stock_findings};
 
 use crate::{
     frame::{Frame, setup_frame},
@@ -172,6 +172,7 @@ impl Replay {
         // volumes are in the setup work frame. Transform all geometry once.
         let frame = setup_frame(planned, Some(setup_id))?;
         let mut failures = Vec::new();
+        let mut left_out = Vec::new();
         let (lowered, mut motion, program_identity, lowering) = match replay {
             Ok((posted, lowering)) => {
                 let lowered = Arc::clone(&lowering.setup);
@@ -209,10 +210,10 @@ impl Replay {
                 )
             }
             Err(failure) => {
-                let (lowered, findings) =
-                    lower_for_view(part, planned, program, Some(failure), canceled)?;
-                failures = findings;
-                let lowered = Arc::new(lowered);
+                let viewable = lower_for_view(part, planned, program, Some(failure), canceled)?;
+                failures = viewable.findings;
+                left_out = viewable.left_out;
+                let lowered = Arc::new(viewable.lowered);
                 let motion = lowered_motion(&lowered, &frame);
                 (lowered, motion, None, None)
             }
@@ -295,7 +296,17 @@ impl Replay {
         }
         .judge(&mut motion)?;
         timing("simulation stock replay", started);
-        let stock_findings = stock_findings(&stock, &context);
+        let mut stock_findings = stock_findings(&stock, &context);
+        // The stock a left-out toolpath would have removed is still standing
+        // in this replay. What a later toolpath meets of it is true of the
+        // motion shown and follows from the toolpath that is missing.
+        let order: Vec<_> = program
+            .toolpaths
+            .iter()
+            .map(|path| path.op.0.as_str())
+            .collect();
+        mark_consequences(&order, &left_out, &mut program_findings);
+        mark_consequences(&order, &left_out, &mut stock_findings);
         let blank_note = (!transferred
             && planned.plan["setups"]
                 .get(0)
@@ -399,7 +410,7 @@ impl Playback {
             .ok_or(NO_TOOLPATHS)?;
         let started = Instant::now();
         // The replay reports what cannot be lowered; the view leaves it out.
-        let (lowered, _) = lower_for_view(part, planned, program, None, canceled)?;
+        let lowered = lower_for_view(part, planned, program, None, canceled)?.lowered;
         timing("playback lowering", started);
         let simulation_mesh = simulation_mesh(part, planned, setup_id)?;
         let frame = setup_frame(planned, Some(setup_id))?;
@@ -602,6 +613,16 @@ fn lowered_motion(lowered: &LoweredSetup, frame: &Frame) -> MotionProgram {
     }
 }
 
+/// A setup lowered so that it can be viewed, and what that took.
+struct Viewable {
+    lowered: LoweredSetup,
+    /// Why the setup cannot run as planned, one finding for each failure.
+    findings: Vec<Finding>,
+    /// The operations left out, each with the id of the finding that says
+    /// why.
+    left_out: Vec<(String, String)>,
+}
+
 /// Lower a setup so that it can be viewed, whatever in it cannot be run.
 ///
 /// `failure` is why posting the setup failed, when that was tried first.
@@ -615,8 +636,9 @@ fn lower_for_view(
     program: &SetupProgram,
     failure: Option<ChainError>,
     canceled: &AtomicBool,
-) -> Result<(LoweredSetup, Vec<Finding>), ReplayError> {
+) -> Result<Viewable, ReplayError> {
     let mut findings = Vec::<Finding>::new();
+    let mut left_out = Vec::new();
     let mut program = std::borrow::Cow::Borrowed(program);
     let mut preview = false;
     let mut posting = failure.is_some();
@@ -642,7 +664,8 @@ fn lower_for_view(
                     .and_then(|index| program.toolpaths.get(index))
                     .map(|path| path.op.0.clone());
             }
-            if !planned_collision && !findings.iter().any(|known| known.id() == finding.id()) {
+            let cause = finding.id();
+            if !planned_collision && !findings.iter().any(|known| known.id() == cause) {
                 findings.push(finding);
             }
             match (&error, failed) {
@@ -656,7 +679,8 @@ fn lower_for_view(
                     _,
                 ) if !preview => preview = true,
                 (ChainError::Lowering(_), Some(index)) if index < program.toolpaths.len() => {
-                    program.to_mut().toolpaths.remove(index);
+                    let path = program.to_mut().toolpaths.remove(index);
+                    left_out.push((path.op.0, cause));
                     if program.toolpaths.is_empty() {
                         return Err(ReplayError::NothingToReplay { findings });
                     }
@@ -671,7 +695,13 @@ fn lower_for_view(
             LoweredSetup::build(part, planned, &program, Some(canceled))
         };
         match lowered {
-            Ok(lowered) => return Ok((lowered, findings)),
+            Ok(lowered) => {
+                return Ok(Viewable {
+                    lowered,
+                    findings,
+                    left_out,
+                });
+            }
             Err(error) => failure = Some(error),
         }
     }
