@@ -346,7 +346,7 @@ details>.fields,details>.stack{margin-top:10px}
 #track:active #head{cursor:grabbing}
 #head::after{content:"";position:absolute;left:-5px;top:-5px;width:12px;height:12px;border-radius:50%;background:var(--scribe)}
 #ticks{position:absolute;left:0;right:0;bottom:-2px;height:12px;pointer-events:none}
-#ticks span{position:absolute;transform:translateX(-50%);font:500 10px var(--f-num);color:var(--ink-2)}
+#ticks span{position:absolute;transform:translateX(-50%);font:500 10px var(--f-num);color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #ticks span.on{color:var(--ink)}
 #marks{position:absolute;left:0;right:0;top:0;height:36px;pointer-events:none}
 #marks button{position:absolute;top:-4px;bottom:0;width:10px;margin-left:-5px;padding:0;pointer-events:auto;cursor:pointer;background:none}
