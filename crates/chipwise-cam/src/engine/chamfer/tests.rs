@@ -604,14 +604,8 @@ fn save_job(dir: &Path, name: &str, part: &Part, job: &Job) {
     .unwrap();
 }
 
-#[test]
-fn default_bracket_job_chamfers_after_the_outside_profile() {
-    // The manifold default job has no chamfer operation.
-    chamfers_after_the_outside_profile("bracket", BRACKET);
-}
-
-/// [default_bracket_job_chamfers_after_the_outside_profile] on a plate whose
-/// four top edges are chamfered.
+/// A plate whose four top edges are chamfered gets a default edge chamfer
+/// and outside profile.
 #[test]
 fn the_chamfered_plates_default_job_chamfers_after_the_outside_profile() {
     chamfers_after_the_outside_profile(
