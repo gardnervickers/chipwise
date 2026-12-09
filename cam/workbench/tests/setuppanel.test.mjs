@@ -2,7 +2,7 @@
 // on the model's sides.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { barSize, reimportLines, relativeRows, relativeStock, roundDiameter, roundStock, stockKind, toModel, toSetup } from '../ui/setuppanel.js';
+import { barSize, reimportLines, relativeRows, rotaryWords, relativeStock, roundDiameter, roundStock, stockKind, toModel, toSetup } from '../ui/setuppanel.js';
 
 const I = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
 // Flipped over X: setup Y is model -Y, setup Z is model -Z.
@@ -57,4 +57,10 @@ test('a new version of the model reads as what changed and what loses a pick', (
     detached: ['Op a: 1 pick to make again', 'Setup 1: 2 picks to make again']});
   assert.deepEqual(reimportLines({faces: {kept: 9}, edges: {kept: 9, moved: 1, lost: 0}, size: {before: [1, 2, 3], after: [1, 2, 3]}}, names),
     {changed: ['1 edge changed'], detached: []});
+});
+
+test('the A axis says where it comes from and which way it runs', () => {
+  assert.equal(rotaryWords({direction: [1, 0, 0], source: 'suggested', suggestedFrom: 'bar'}), 'The bar · along Model X');
+  assert.equal(rotaryWords({direction: [0, -1, 0], source: 'set', edge: 'edge-4'}), 'Edge · along Model Y');
+  assert.equal(rotaryWords({direction: [0.6, 0.8, 0], source: 'set', face: 'face-2'}), 'Face · at an angle');
 });
