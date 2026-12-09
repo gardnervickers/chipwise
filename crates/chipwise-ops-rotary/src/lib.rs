@@ -8,4 +8,5 @@
 pub mod auto_index;
 pub mod finish;
 pub mod indexed;
+pub mod rough;
 pub mod wrapped;

@@ -986,7 +986,9 @@ fn open_slot_mouth_is_roughed_below_the_vise_jaws() {
         .unwrap()
         .iter()
         .find(|face| {
-            face["centroid"][2].as_f64().is_some_and(|z| (z - OPEN_SLOT_FLOOR).abs() < 1e-6)
+            face["centroid"][2]
+                .as_f64()
+                .is_some_and(|z| (z - OPEN_SLOT_FLOOR).abs() < 1e-6)
                 && face["direction"][2].as_f64().is_some_and(|n| n > 0.99)
         })
         .expect("the slot floor")["id"]
@@ -1005,9 +1007,15 @@ fn open_slot_mouth_is_roughed_below_the_vise_jaws() {
             .iter()
             .filter(|point| point.z < jaws && point.x < -21. && (-14. ..-2.).contains(&point.y))
             .count();
-        assert!(mouth > 0, "{targets}: nothing cut in front of the mouth below the jaws");
+        assert!(
+            mouth > 0,
+            "{targets}: nothing cut in front of the mouth below the jaws"
+        );
         let (deepest, _) = extent(&ends, |point| point.z);
-        assert!(deepest < OPEN_SLOT_FLOOR + 0.25, "{targets}: deepest cut at Z{deepest}");
+        assert!(
+            deepest < OPEN_SLOT_FLOOR + 0.25,
+            "{targets}: deepest cut at Z{deepest}"
+        );
     }
 }
 
@@ -1070,4 +1078,34 @@ fn roughing_names_the_gaps_too_narrow_for_its_tool() {
     );
     let [x, y] = [0, 1].map(|axis| warning["xyzPart"][axis].as_f64().unwrap());
     assert!(x.abs() < 4. && (4. ..12.).contains(&y.abs()), "{warning}");
+}
+
+/// A keep-out under the part is kept off only by the levels that come
+/// down to it. A fixture plate under the pocket coupon, 60 x 20 across its
+/// middle, used to keep every level off its footprint, the pocket included;
+/// the pocket is now roughed to its floor above it.
+#[test]
+fn a_keep_out_below_the_part_keeps_out_only_the_levels_that_reach_it() {
+    let coupon = Coupon::open_with(
+        POCKET,
+        Job {
+            fixtures: serde_json::from_value(json!({"items":[{
+                "id":"plate", "name":"Fixture plate", "kind":"box", "center":[0, 0],
+                "size":[60, 20], "zMin":-6, "zMax":-1, "frame":"model",
+                "appliesTo":"all", "setup":"top"
+            }]}))
+            .unwrap(),
+            ..Job::default()
+        },
+    );
+    let planned = coupon.plan(vec![picked("top", json!({}), Some("em8"))]);
+    let result = outcome(&planned, PICKED);
+    assert_eq!(result["status"], "planned", "{result}");
+    // Over the plate's footprint, in the pocket, down to its floor.
+    let ends = cut_ends(&planned, PICKED);
+    assert!(
+        ends.iter()
+            .any(|point| point.x.abs() < 6. && point.y.abs() < 3. && point.z < POCKET_FLOOR + 0.5),
+        "the pocket over the fixture plate was not roughed to its floor"
+    );
 }

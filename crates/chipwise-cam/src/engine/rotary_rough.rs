@@ -2,13 +2,11 @@
 
 use chipwise_camcore::{
     axis::ChartNormal,
-    link::LinkOptions,
-    pattern::LineDirection,
     pipeline::{CollisionResponse, MoveFeeds, OpInput},
 };
 use chipwise_geom::{Unit3, Vec3};
 use chipwise_ops_rotary::{
-    finish::{self, FinishStyle, RotaryFinish, RotaryRough, Stepover},
+    rough::{self, RotaryLevels},
     wrapped::WrapFrame,
 };
 use chipwise_toolpath::{OpId, ToolId};
@@ -20,9 +18,8 @@ use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperati
 
 /// Angular tolerance for holding the tool radial, in radians.
 const REACH_TOLERANCE_RAD: f64 = 1e-6;
-/// Guides start this far inside the lowest point of the picked faces, in
-/// millimetres, so the cutter is always dropped onto the surface.
-const GUIDE_CLEARANCE_MM: f64 = 0.5;
+/// Steepest descent of the ramp into each level, in degrees.
+const RAMP_ANGLE_DEG: f64 = 5.0;
 
 pub(super) struct Planner;
 
@@ -76,32 +73,34 @@ impl NextPlanner for Planner {
         let envelope = stock.map_or(radial[1], |bar| bar.radius.max(radial[1]));
         let frame = WrapFrame::about_part_rotary(&machine, &mount, envelope, seam)
             .map_err(|error| invalid(error.to_string()))?;
-        let (selection, arc) =
-            super::rotary_finish::selection(&frame, input.geometry, &picked.faces)
-                .map_err(invalid)?;
+        // The strokes go all the way round, whatever part of a turn the
+        // picked faces cover.
+        let turn = std::f64::consts::TAU * envelope;
         frame
-            .check_reachable(&machine, &mount, arc.clone(), REACH_TOLERANCE_RAD)
+            .check_reachable(&machine, &mount, 0.0..=turn, REACH_TOLERANCE_RAD)
             .map_err(|error| invalid(error.to_string()))?;
-        let level = radial[0] - envelope - GUIDE_CLEARANCE_MM;
+        // Down to the lowest point of the picked faces, where the cutter
+        // stops on the part and what the rough leaves.
+        let level = radial[0] - envelope;
         if envelope + level <= 0.0 {
             return Err(invalid(
                 "The picked faces reach the rotary axis; rough them at an index instead".into(),
             ));
         }
-        let pattern = RotaryRough {
-            finish: RotaryFinish {
-                style: FinishStyle::Rings,
-                axial,
-                start_arc: *arc.start(),
-                sweep: None,
-                level,
-                envelope_radius: envelope,
-                stepover: Stepover::Distance(stepover),
-                direction: LineDirection::Zigzag,
-            },
+        if level >= 0.0 {
+            return Err(invalid(
+                "The picked faces are at the bar's surface, so there is nothing to rough. Pick faces that lie inside the bar".into(),
+            ));
+        }
+        let pattern = RotaryLevels {
+            axial,
+            start_arc: 0.0,
             // The bar's surface.
             top_level: 0.0,
+            bottom_level: level,
             stepdown,
+            stepover,
+            ramp_angle: RAMP_ANGLE_DEG.to_radians(),
         };
         let job = OpInput {
             op: OpId(operation.id.clone()),
@@ -127,15 +126,7 @@ impl NextPlanner for Planner {
             clearance_margin: 2.0,
             parameters: Default::default(),
         };
-        let mut planned = chain(
-            &job.with_selection(&selection).as_input(),
-            LinkOptions {
-                // The rings ride up onto the part where it stands above a
-                // level; the tool stays down across those changes.
-                join_contact_transitions: true,
-                ..finish::link_options()
-            },
-        )?;
+        let mut planned = chain(&job, rough::link_options())?;
         planned.spindle_rpm = Some(rpm);
         Ok(picked.annotate(planned))
     }

@@ -68,7 +68,7 @@ mod wrapped_trace;
 
 use spec::Chain;
 
-pub use adaptive_gap::{AdaptiveGap, AdaptiveGapReason};
+pub use adaptive_gap::{AdaptiveGap, AdaptiveGapReason, GapPlace, places};
 pub(crate) use adaptive_gap::stock_left_warning;
 
 use environment::{

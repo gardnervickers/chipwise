@@ -169,7 +169,14 @@ pub(super) fn verify(
     if let Some(segment) = dwells.next() {
         return Err(fail(Some(segment.line), "Unexpected dwell".into()));
     }
-    let mut motions = decoded.segments.iter().filter(|s| !s.is_dwell());
+    // A tool change turns the rotaries to where the tool's first move
+    // starts, with the tool retracted. Where they already stand there the
+    // block decodes to no motion; where they do not, it is a turn in place
+    // that comes before the planned motion.
+    let mut motions = decoded
+        .segments
+        .iter()
+        .filter(|s| !s.is_dwell() && !plan.posted.rotary_position_lines.contains(&s.line));
     let mut path_events = decoded
         .events
         .iter()
