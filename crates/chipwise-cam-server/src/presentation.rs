@@ -1098,6 +1098,37 @@ fn group_notes(notes: Vec<Value>) -> Vec<Value> {
 }
 
 #[allow(clippy::too_many_arguments)]
+/// A tool that would hit the chuck's jaws is moved clear by sticking the
+/// bar further out of them: a setup edit that adds the overlap, the setup's
+/// fixture clearance and a millimetre to the chuck's stick-out, at least
+/// 5 mm. A later plan asks again if that is not enough.
+fn chuck_clear(draft: &Draft, op: &Operation, setup: &Value, diagnostic: &Value) -> Option<Value> {
+    if diagnostic["code"] != "fixture_clearance"
+        || !diagnostic["fixture"]
+            .as_str()
+            .is_some_and(|id| id == "chuck" || id.starts_with("chuck-jaw-"))
+    {
+        return None;
+    }
+    let chuck = draft
+        .engine
+        .setups
+        .iter()
+        .find(|candidate| candidate.id == op.setup)?
+        .chuck
+        .clone()?;
+    let needed = diagnostic["penetrationMm"].as_f64().unwrap_or(0.)
+        + setup["fixture_clearance_mm"].as_f64().unwrap_or(0.)
+        + 1.;
+    let more = needed.ceil().max(5.);
+    let mut chuck = serde_json::to_value(&chuck).ok()?;
+    chuck["stickOut"] = json!(chuck["stickOut"].as_f64()? + more);
+    Some(json!({
+        "label": format!("Stick the bar out {more:.0} mm more"),
+        "setup": {"id": op.setup, "patch": {"chuck": chuck}},
+    }))
+}
+
 fn operation_view(
     draft: &Draft,
     profile: &Value,
@@ -1551,6 +1582,11 @@ fn operation_view(
         && matches!(outcome["status"].as_str(), Some("refused" | "unavailable"))
     {
         view["refusal"] = refusal::refusal(outcome, kind, labels);
+        if let Some(action) = chuck_clear(draft, op, setup, &outcome["diagnostic"]) {
+            if let Some(actions) = view["refusal"]["actions"].as_array_mut() {
+                actions.insert(0, action);
+            }
+        }
     }
     // Collisions on a path the planner still made: the path stays, each
     // collision is one plain line with where and when it happens.
@@ -2515,6 +2551,38 @@ mod tests {
             ),
             json!({})
         );
+    }
+
+    /// A tool that would hit the chuck's jaws is offered a setup edit that
+    /// sticks the bar further out; another fixture's hit is not.
+    #[test]
+    fn a_chuck_hit_offers_to_stick_the_bar_out() {
+        let mut draft = Draft::new("part.step", "");
+        draft.engine.setups.push(chipwise_cam::Setup {
+            id: "a".into(),
+            chuck: Some(serde_json::from_value(json!({})).unwrap()),
+            ..Default::default()
+        });
+        let op = Operation {
+            id: "pocket".into(),
+            setup: "a".into(),
+            ..Default::default()
+        };
+        let diagnostic = |fixture: &str| {
+            json!({"code":"fixture_clearance","fixture":fixture,"penetrationMm":2.4})
+        };
+        let setup = json!({"fixture_clearance_mm": 1.0});
+        let action = chuck_clear(&draft, &op, &setup, &diagnostic("chuck-jaw-2")).unwrap();
+        // 2.4 overlap + 1 clearance + 1, rounded up, and at least 5.
+        assert_eq!(action["label"], "Stick the bar out 5 mm more");
+        assert_eq!(action["setup"]["id"], "a");
+        assert_eq!(action["setup"]["patch"]["chuck"]["stickOut"], 15.0);
+        let deep = json!({"code":"fixture_clearance","fixture":"chuck","penetrationMm":7.2});
+        let action = chuck_clear(&draft, &op, &setup, &deep).unwrap();
+        assert_eq!(action["setup"]["patch"]["chuck"]["stickOut"], 20.0);
+        assert!(chuck_clear(&draft, &op, &setup, &diagnostic("vise")).is_none());
+        draft.engine.setups[0].chuck = None;
+        assert!(chuck_clear(&draft, &op, &setup, &diagnostic("chuck")).is_none());
     }
 
     /// A suggestion the plan could not make is reported as switched off
