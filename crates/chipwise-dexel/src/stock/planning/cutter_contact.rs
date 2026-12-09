@@ -2,9 +2,11 @@
 
 use chipwise_trig::hypot;
 
-use super::{PlanningStock, Point, Range, UNCUT, axes, ray_point};
+use super::{
+    Component, PlanningStock, Point, ProfileSlab, Range, SlabRadius, Sweep, UNCUT, axes, ray_point,
+};
 
-/// A fixed Cartesian flat cutter swept between two part-frame tips.
+/// A fixed-axis flat cutter swept between two part-frame tips.
 #[derive(Clone, Copy, Debug)]
 pub struct FlatCutterSweep {
     pub from: Point,
@@ -48,9 +50,11 @@ impl CutterColumnAudit {
 impl PlanningStock {
     /// Check every native ray in the sweep's projected bounds, on all three
     /// grids. Only uncut ray intervals decide contact; no boundary is meshed.
+    ///
+    /// An axis along no grid axis is answered by [Self::audit_tilted_cutter].
     pub fn audit_flat_cutter(&self, motion: FlatCutterSweep) -> CutterColumnAudit {
         let Some(spindle) = motion.axis.iter().position(|v| v.abs() == 1.0) else {
-            return CutterColumnAudit::unresolved();
+            return self.audit_tilted_cutter(motion);
         };
         let FlatCutterSweep {
             from,
@@ -197,6 +201,139 @@ impl PlanningStock {
     }
 }
 
+impl PlanningStock {
+    /// [Self::audit_flat_cutter] for a tool axis along no grid axis. Each
+    /// native ray meets the swept cylinder where the sweep that commits cut
+    /// with says it does, so a cylinder at the radius a commit cut to meets
+    /// that cut's wall on its surface, and only stock deeper than the
+    /// tolerance counts. Only uncut ray intervals decide contact.
+    pub fn audit_tilted_cutter(&self, motion: FlatCutterSweep) -> CutterColumnAudit {
+        let FlatCutterSweep {
+            from,
+            to,
+            axis,
+            radius_mm,
+            flute_mm,
+            tolerance_mm,
+        } = motion;
+        let length = axis.iter().map(|v| v * v).sum::<f64>().sqrt();
+        if !from.into_iter().chain(to).chain(axis).all(f64::is_finite)
+            || (length - 1.0).abs() > 1e-9
+            || !radius_mm.is_finite()
+            || radius_mm <= 0.0
+            || !flute_mm.is_finite()
+            || flute_mm <= 0.0
+            || !tolerance_mm.is_finite()
+            || tolerance_mm <= 0.0
+        {
+            return CutterColumnAudit::unresolved();
+        }
+        let grid = self.stock.grid;
+        // Contact is decided on ray centre lines. A cutter no wider than a
+        // cell diagonal across any ray direction can stand between them.
+        let diagonal = (0..3)
+            .map(|axis| {
+                let (u, v) = axes(axis);
+                hypot(grid.pitch[u], grid.pitch[v]) / 2.0
+            })
+            .fold(0.0, f64::max);
+        if radius_mm - tolerance_mm <= diagonal {
+            return CutterColumnAudit::unresolved();
+        }
+        let pad = super::clearance::cylinder_roundoff(grid, from, to, radius_mm + flute_mm);
+        if pad >= tolerance_mm {
+            return CutterColumnAudit::unresolved();
+        }
+        // The cutter with `inset` taken off its side and both ends.
+        let swept = |inset: f64| {
+            let radius = radius_mm - inset;
+            let layer = ProfileSlab {
+                z: [inset, flute_mm - inset],
+                radius: SlabRadius::Linear {
+                    low: radius,
+                    high: radius,
+                },
+                component: Component::Cutter,
+            }
+            .layer()
+            .ok()?;
+            let pose = |tip| chipwise_geom::array::Pose { tip, axis };
+            Some(Sweep::new(pose(from), pose(to), axis, layer))
+        };
+        let Some(outer) = swept(tolerance_mm - pad) else {
+            return CutterColumnAudit::unresolved();
+        };
+        let inner = swept(tolerance_mm + pad);
+        let mut result = CutterColumnAudit {
+            columns_tested: 0,
+            verdict: CutterColumnVerdict::Clear,
+        };
+        let (lo, hi) = (outer.min, outer.max);
+        if (0..3).any(|i| lo[i] > grid.max[i] || hi[i] < grid.min[i]) {
+            return result;
+        }
+        let first = grid.coord_index(lo);
+        let last = grid.coord_index(hi);
+        for axis in 0..3 {
+            let (u, v) = axes(axis);
+            let limits = Range::new(grid.min[axis], grid.max[axis]);
+            let (outer_ray, inner_ray) = (outer.along(axis), inner.as_ref().map(|s| s.along(axis)));
+            for row in first[v]..=last[v] {
+                for col in first[u]..=last[u] {
+                    result.columns_tested += 1;
+                    let ray = &self.stock.rays[axis][col + grid.dims[u] * row];
+                    let Some(material) = ray.material else {
+                        continue;
+                    };
+                    if material.high < lo[axis] || material.low > hi[axis] {
+                        continue;
+                    }
+                    let mut point = ray_point(grid, axis, col, row);
+                    let Some(range) = outer_ray.at(point, limits) else {
+                        continue;
+                    };
+                    if !ray.has_material(range) {
+                        continue;
+                    }
+                    let deep = inner_ray
+                        .as_ref()
+                        .and_then(|inner| inner.at(point, limits))
+                        .filter(|range| ray.has_material(*range));
+                    if let Some(inner_range) = deep {
+                        let first = ray.intervals.partition_upper(|end| end <= inner_range.low);
+                        if let Some(overlap) = ray
+                            .intervals
+                            .from(first)
+                            .take_while(|interval| interval.range.low < inner_range.high)
+                            .find(|interval| interval.source == UNCUT)
+                        {
+                            point[axis] = inner_range
+                                .low
+                                .max(overlap.range.low)
+                                .midpoint(inner_range.high.min(overlap.range.high));
+                            let fraction = inner
+                                .as_ref()
+                                .and_then(|inner| inner.first_contact(point))
+                                .unwrap_or(0.0)
+                                .clamp(0.0, 1.0);
+                            result.verdict = CutterColumnVerdict::Contact {
+                                point,
+                                fraction,
+                                depth_mm: tolerance_mm,
+                            };
+                            return result;
+                        }
+                    }
+                    // Stock between the two roundoff bounds cannot certify
+                    // clearance. Keep searching for a definite contact.
+                    result.verdict = CutterColumnVerdict::Unresolved;
+                }
+            }
+        }
+        result
+    }
+}
+
 /// Sweep time for which a translated interval contains a query coordinate.
 /// No small-motion cutoff: a nonzero translation can cross a thin interval.
 fn times(query: f64, speed: f64, band: Range) -> Option<Range> {
@@ -326,5 +463,87 @@ mod tests {
         }
         let audit = stock.audit_flat_cutter(standing_at(0.5));
         assert!(matches!(audit.verdict, CutterColumnVerdict::Contact { .. }));
+    }
+
+    /// A 20 mm cube with a 3 mm cutter plunged along an axis tilted 30
+    /// degrees from Z, to a tip at `bottom`, then fed 4 mm along X.
+    fn tilted_cut(axis: Point, bottom: Point) -> PlanningStock {
+        let shape = StockShape::Box {
+            min: [0.0; 3],
+            max: [20.0; 3],
+        };
+        let settings = Settings {
+            spacing: Some(0.25),
+            ..Settings::default()
+        };
+        let slabs = BTreeMap::from([(
+            1,
+            vec![ProfileSlab {
+                z: [0.0, 10.0],
+                radius: SlabRadius::Linear {
+                    low: 1.5,
+                    high: 1.5,
+                },
+                component: Component::Cutter,
+            }],
+        )]);
+        let pose = |tip| chipwise_geom::array::Pose { tip, axis };
+        let above = std::array::from_fn(|i| bottom[i] + 8.0 * axis[i]);
+        let along = [bottom[0] + 4.0, bottom[1], bottom[2]];
+        let moves: Vec<_> = [(above, bottom), (bottom, along)]
+            .into_iter()
+            .enumerate()
+            .map(|(i, (from, to))| crate::stock::PoseMove {
+                from: pose(from),
+                to: pose(to),
+                rapid: false,
+                tool: Some(1),
+                op: Some(0),
+                line: i,
+                t0: i as f64,
+                t1: i as f64 + 1.0,
+            })
+            .collect();
+        sweep(&moves, shape, &slabs, settings, None).unwrap().stock
+    }
+
+    #[test]
+    fn a_tilted_cutter_is_proved_clear_where_it_cut_and_meets_the_stock_beside_it() {
+        let (sin, cos) = (30f64.to_radians().sin(), 30f64.to_radians().cos());
+        let axis = [0.0, -sin, cos];
+        let bottom = [8.0, 10.0, 14.0];
+        let stock = tilted_cut(axis, bottom);
+        let above = std::array::from_fn(|i| bottom[i] + 8.0 * axis[i]);
+        let along = [bottom[0] + 4.0, bottom[1], bottom[2]];
+        let audit = |from, to, radius_mm| {
+            stock
+                .audit_flat_cutter(FlatCutterSweep {
+                    from,
+                    to,
+                    axis,
+                    radius_mm,
+                    flute_mm: 10.0,
+                    tolerance_mm: 1e-6,
+                })
+                .verdict
+        };
+        let clear = |verdict| matches!(verdict, CutterColumnVerdict::Clear);
+        let contact = |verdict| matches!(verdict, CutterColumnVerdict::Contact { .. });
+        // Out of the column it cut, back in, and along the slot it cut.
+        assert!(
+            clear(audit(bottom, above, 1.5)),
+            "{:?}",
+            audit(bottom, above, 1.5)
+        );
+        assert!(clear(audit(above, bottom, 1.5)));
+        assert!(clear(audit(bottom, along, 1.5)));
+        assert!(clear(audit(along, bottom, 1.5)));
+        // Beyond the slot, and a wider cutter in the column, meet stock.
+        let further = [bottom[0] + 7.0, bottom[1], bottom[2]];
+        assert!(contact(audit(along, further, 1.5)));
+        assert!(contact(audit(bottom, above, 1.6)));
+        // Lower than the cut, the end of the cutter is in stock.
+        let deeper = std::array::from_fn(|i| bottom[i] - 0.3 * axis[i]);
+        assert!(contact(audit(above, deeper, 1.5)));
     }
 }
