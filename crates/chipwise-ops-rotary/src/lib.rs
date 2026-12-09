@@ -7,6 +7,7 @@
 
 pub mod auto_index;
 pub mod finish;
+pub mod index_move;
 pub mod indexed;
 pub mod rough;
 pub mod wrapped;
