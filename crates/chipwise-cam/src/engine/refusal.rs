@@ -217,6 +217,9 @@ impl NextPlanError {
                     json!({"frame":"setup", "xyz":transform(hit.witness_part_point.to_array())});
                 diagnostic["component"] = json!(hit.tool_component);
                 diagnostic["penetrationMm"] = json!((-hit.distance).max(0.0));
+                if hit.obstacle_kind == ObstacleKind::Fixture {
+                    diagnostic["fixture"] = json!(hit.obstacle_name);
+                }
             }
         }
         diagnostic

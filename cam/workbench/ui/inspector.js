@@ -256,7 +256,7 @@ export class Inspector {
       // One plain line, where it happened on the part, and the planner's own
       // words only behind Details.
       const where = r.at?.xyz ? '<button class="btn" data-action="refusal-where">Show where</button>' : '';
-      const fixes = (r.actions ?? []).map((a, i) => a.patch ? `<button class="btn" data-action="patch" data-index="${i}">${h(a.label)}</button>` : '').join('');
+      const fixes = (r.actions ?? []).map((a, i) => a.patch || a.setup ? `<button class="btn" data-action="patch" data-index="${i}">${h(a.label)}</button>` : '').join('');
       out += `<div class="sec"><p class="note warn"><b>${h(r.title)}</b>${r.detail ? `<br>${h(r.detail)}` : ''}</p>
         ${where || fixes ? `<div class="acts">${where}${fixes}</div>` : ''}
         ${r.technical ? `<details data-id="refusal-details"><summary>Details</summary><p class="note">${h(r.technical)}</p></details>` : ''}</div>`;
