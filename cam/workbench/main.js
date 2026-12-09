@@ -1,7 +1,7 @@
 // The viewport workbench. Wires the six contracts (manifest, document,
 // proposals, scene, timeline, status) to the panes around one 3D viewport.
 import { api, ApiError } from './api.js';
-import { $, $$, get, h, num, set, template } from './format.js';
+import { $, $$, get, h, num, set, swap, template } from './format.js';
 import { Manifest } from './contracts/manifest.js';
 import { buildDocument, findEntity, valueOf } from './contracts/document.js';
 import { STOCK_SCALE, scalePosition } from './view/volume.js';
@@ -978,8 +978,8 @@ function renderTree() {
   const features = [...S.features.values()];
   if (S.jobLine?.job !== S.job || S.jobLine.features.some((f, i) => f !== features[i]) || S.jobLine.features.length !== features.length) {
     S.jobLine = {job:S.job, features};
-    $('#jobsum').innerHTML = summaryHtml(jobSummary({manifest:S.manifest, job:S.job, features:S.features}), h,
-      S.job ? jobControlsHtml(S.manifest, S.job.settings, h) : '');
+    swap($('#jobsum'), summaryHtml(jobSummary({manifest:S.manifest, job:S.job, features:S.features}), h,
+      S.job ? jobControlsHtml(S.manifest, S.job.settings, h) : ''));
     for (const {id} of S.job?.setups ?? []) viewport.setOpen(id, openWork(S.manifest, S.job, S.features.get(id), id).flatMap(({feature}) => feature.faces ?? []));
     renderErrors();
   }

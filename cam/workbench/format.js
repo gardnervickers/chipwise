@@ -75,3 +75,48 @@ export function scrollStrips(root, selector) {
   root.addEventListener('pointerup', end);
   root.addEventListener('pointercancel', () => { drag = null; });
 }
+
+// Replaces a pane's contents without losing an edit in progress. Panes are
+// redrawn whole on every plan event, and what someone is typing lives only
+// in the DOM, so a redraw would drop the focus, the typed text and the
+// caret. The control with focus is found again by a stable key (its id, or
+// else its tag, name and data attributes) and gets them back; text typed
+// but not yet committed wins over the redrawn value.
+const EDITABLE = /^(INPUT|TEXTAREA|SELECT)$/;
+
+export function editKey(el) {
+  if (el.id) return `#${el.id}`;
+  const data = el.getAttributeNames().filter((n) => n.startsWith('data-') || n === 'name').sort();
+  return `${el.tagName.toLowerCase()}${data.map((n) => `[${n}="${el.getAttribute(n)}"]`).join('')}`;
+}
+
+export function swap(container, html, doc = document) {
+  const active = doc.activeElement;
+  let kept = null;
+  if (active && active !== container && container.contains(active) && EDITABLE.test(active.tagName)) {
+    const typed = 'defaultValue' in active && active.value !== active.defaultValue;
+    kept = {key:editKey(active), value:active.value, typed, start:active.selectionStart, end:active.selectionEnd};
+  }
+  const scroll = container.scrollTop;
+  container.innerHTML = html;
+  container.scrollTop = scroll;
+  if (!kept) return null;
+  const el = container.querySelector(kept.key.startsWith('#') ? `#${CSS.escape(kept.key.slice(1))}` : kept.key);
+  if (!el) return null;
+  if (kept.typed) {
+    // A value set by script fires no change of its own when the field is
+    // left, so the restored text still commits as if typed here.
+    const rendered = el.value;
+    el.value = kept.value;
+    let changed = false;
+    el.addEventListener('change', () => { changed = true; }, {once:true});
+    el.addEventListener('blur', () => {
+      if (!changed && el.value !== rendered) el.dispatchEvent(new Event('change', {bubbles:true}));
+    }, {once:true});
+  }
+  el.focus({preventScroll:true});
+  if (kept.start != null && typeof el.setSelectionRange === 'function') {
+    try { el.setSelectionRange(kept.start, kept.end); } catch { /* not a text control */ }
+  }
+  return el;
+}
