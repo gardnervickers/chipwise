@@ -286,15 +286,37 @@ impl StandardLinker<'_> {
 
 fn plunge_error(checks: &Checks<'_, '_, '_>, plunge: Motion) -> PlanError {
     let bottom = plunge.end().tip;
-    let failure = fixture_hit(checks, plunge).unwrap_or(PlanErrorKind::CollisionUnresolved);
-    checks.error(
+    let hit = fixture_hit(checks, plunge);
+    let mut error = checks.error(
         bottom,
-        failure,
+        hit.as_ref()
+            .map_or(PlanErrorKind::CollisionUnresolved, |(kind, _)| kind.clone()),
         "The hole's plunge or withdrawal cannot clear the retained part, fixture or non-cutting assembly. Check the hole axis, cutter diameter and reach.",
-    )
+    );
+    error.assembly_contact = hit.map(|(_, contact)| Box::new(contact));
+    error
 }
 
-fn fixture_hit(checks: &Checks<'_, '_, '_>, plunge: Motion) -> Option<PlanErrorKind> {
+/// A hole cycle rapid that cannot clear the scene. When a fixture is what
+/// it meets, the error carries that witness, so it is named as the fixture
+/// and not guessed from the text.
+fn route_error(checks: &Checks<'_, '_, '_>, route: &[Motion], at: Point3) -> PlanError {
+    let mut error = checks.error(
+        at,
+        PlanErrorKind::CollisionUnresolved,
+        "A hole cycle rapid cannot clear the part, fixture or incoming stock. Raise the R or initial plane, or change the setup.",
+    );
+    error.assembly_contact = route
+        .iter()
+        .find_map(|&motion| fixture_hit(checks, motion))
+        .map(|(_, contact)| Box::new(contact));
+    error
+}
+
+fn fixture_hit(
+    checks: &Checks<'_, '_, '_>,
+    plunge: Motion,
+) -> Option<(PlanErrorKind, chipwise_contact::Contact)> {
     // Refusal diagnosis uses a witnessed collision. An unresolved sweep or an
     // incoming-stock failure alone cannot identify a fixture as the cause.
     let options = SweepOptions {
@@ -330,11 +352,14 @@ fn fixture_hit(checks: &Checks<'_, '_, '_>, plunge: Motion) -> Option<PlanErrorK
         let lift = top - tool_bottom + obstacle.required_clearance + checks.env.tolerance.total();
         (lift.is_finite() && lift > 0.0).then_some(lift)
     });
-    Some(PlanErrorKind::HoleFixtureCollision {
-        fixture: hit.obstacle_name,
-        contact_at: hit.witness_part_point,
-        lift_mm,
-    })
+    Some((
+        PlanErrorKind::HoleFixtureCollision {
+            fixture: hit.obstacle_name.clone(),
+            contact_at: hit.witness_part_point,
+            lift_mm,
+        },
+        hit,
+    ))
 }
 
 fn return_tip(hole: HoleTarget, axis: Unit3) -> Point3 {
@@ -376,13 +401,9 @@ fn check_route(
     if checks.exterior_transfer(route)? {
         return Ok(());
     }
-    Err(checks.avoid_error(pass).unwrap_or_else(|| {
-        checks.error(
-            at,
-            PlanErrorKind::CollisionUnresolved,
-            "A hole cycle rapid cannot clear the part, fixture or incoming stock. Raise the R or initial plane, or change the setup.",
-        )
-    }))
+    Err(checks
+        .avoid_error(pass)
+        .unwrap_or_else(|| route_error(checks, route, at)))
 }
 
 fn append_route(spans: &mut Vec<Span>, axis: Unit3, route: Vec<Motion>) {
