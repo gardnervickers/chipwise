@@ -49,7 +49,9 @@ pub use chipwise_dexel::{stock::Collision, tool::Component};
 pub use chipwise_toolpath::{Pose, ToolId, Toolpath};
 
 use chipwise_contact::ContactBackend;
-use chipwise_geom::{Aabb2, Aabb3, Chart, ChartGeometry, Part, Point3, Rigid, TriMesh, Unit3};
+use chipwise_geom::{
+    Aabb2, Aabb3, Chart, ChartGeometry, Part, Point2, Point3, Rigid, TriMesh, Unit3,
+};
 use serde::Serialize;
 use std::{
     collections::BTreeMap,
@@ -127,6 +129,23 @@ pub trait StockView: Send + Sync {
     fn top_height(&self, frame: &PlaneFrame, grid: Grid2) -> Result<Option<f64>> {
         let field = self.heightfield(frame, grid)?;
         Ok(field.heights_mm.iter().flatten().copied().reduce(f64::max))
+    }
+
+    /// The greatest height in [Self::heightfield] over the cells of `grid`
+    /// whose centres lie within `reach` of `center`, or `None` when none of
+    /// them holds material. Ask this when only the top under a footprint
+    /// matters: the answer changes only when the stock under the footprint
+    /// does, wherever else the grid reaches.
+    fn top_within(
+        &self,
+        frame: &PlaneFrame,
+        grid: Grid2,
+        center: Point2,
+        reach: f64,
+    ) -> Result<Option<f64>> {
+        views::top_within(grid, center, reach, false, |window| {
+            self.heightfield(frame, window)
+        })
     }
 
     fn section(
@@ -678,6 +697,20 @@ impl<M: StockModel> StockView for M {
 
     fn heightfield(&self, frame: &PlaneFrame, grid: Grid2) -> Result<Arc<HeightField>> {
         views::heightfield(self, frame, grid)
+    }
+
+    fn top_within(
+        &self,
+        frame: &PlaneFrame,
+        grid: Grid2,
+        center: Point2,
+        reach: f64,
+    ) -> Result<Option<f64>> {
+        // A snapshot that keeps its fields reads whole tiles, which nearby
+        // footprints then share.
+        views::top_within(grid, center, reach, self.cache().is_some(), |window| {
+            views::heightfield(self, frame, window)
+        })
     }
 
     fn section(

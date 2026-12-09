@@ -14,7 +14,7 @@
 use std::sync::{Arc, Mutex};
 
 use chipwise_contact::ContactBackend;
-use chipwise_geom::{Aabb2, Aabb3, ChartGeometry, Point3, TriMesh, Unit3};
+use chipwise_geom::{Aabb2, Aabb3, ChartGeometry, Point2, Point3, TriMesh, Unit3};
 use chipwise_stockview::{
     Bitmap, CommitOptions, CommitRecord, CutterColumnAudit, Engagement, EngagementBand,
     EngagementDensity, FlatCutterSweep, Grid2, HeightField, Occupancy, PlaneFrame, PlaneSection,
@@ -211,6 +211,17 @@ impl StockView for Recorder<'_> {
     fn top_height(&self, frame: &PlaneFrame, grid: Grid2) -> Answer<Option<f64>> {
         let frame = *frame;
         self.ask(move |stock| stock.top_height(&frame, grid))
+    }
+
+    fn top_within(
+        &self,
+        frame: &PlaneFrame,
+        grid: Grid2,
+        center: Point2,
+        reach: f64,
+    ) -> Answer<Option<f64>> {
+        let frame = *frame;
+        self.ask(move |stock| stock.top_within(&frame, grid, center, reach))
     }
 
     fn section(

@@ -263,7 +263,7 @@ impl fmt::Display for NextPlanError {
             Self::NoAdaptiveCuts { operation, gaps } => {
                 write!(
                     f,
-                    "{operation}: Native adapter did not generate a cutting pass"
+                    "{operation}: No cuts: the tool reaches none of this stock"
                 )?;
                 if let Some(gap) = gaps.first() {
                     write!(f, ". {}", gap.note())?;

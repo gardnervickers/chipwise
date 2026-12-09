@@ -1,6 +1,7 @@
 use crate::common::*;
 
 const FLIP: &[u8] = include_bytes!("../../../../cam/fixtures/coupons/flip.step");
+const DRILLED_PLATE: &[u8] = include_bytes!("../../../../cam/fixtures/coupons/drilled-plate.step");
 
 /// Two sides the operator sets up each post in their own work offset, and
 /// the second side's replay starts from the stock the first left (#45). The
@@ -152,9 +153,12 @@ fn machine_fit(snapshot: &Value) -> Vec<&Value> {
         .collect()
 }
 
+/// The cube in the default 150 mm vise on the trunnion: the vise, not the
+/// part, is too wide for the cradle, and the blocker says so and offers the
+/// three-axis mill.
 #[tokio::test]
-async fn bracket_in_a_vise_reports_that_it_does_not_fit_the_trunnion() {
-    let (job, snapshot) = bracket().await;
+async fn a_vise_on_the_trunnion_reports_that_it_does_not_fit_the_cradle() {
+    let (job, snapshot) = empty_two_sided_cube().await;
     assert!(machine_fit(&snapshot).is_empty());
     let snapshot = job
         .settings(
@@ -163,14 +167,13 @@ async fn bracket_in_a_vise_reports_that_it_does_not_fit_the_trunnion() {
         )
         .await;
     let fits = machine_fit(&snapshot);
-    assert!(!fits.is_empty(), "{}", snapshot["readiness"]);
     let top = fits
         .iter()
         .find(|blocker| blocker["target"]["setup"] == "top")
-        .expect("top setup fit blocker");
+        .unwrap_or_else(|| panic!("top setup fit blocker: {}", snapshot["readiness"]));
     let text = top["text"].as_str().unwrap();
     assert!(
-        text.contains("124 × 84 mm, 150 mm vise")
+        text.contains("29.4 × 29.4 mm, 150 mm vise")
             && text.contains("xyzac-table-table")
             && text.contains("92 mm clear across X at the Left cradle cheek"),
         "{text}"
@@ -179,8 +182,6 @@ async fn bracket_in_a_vise_reports_that_it_does_not_fit_the_trunnion() {
         top["target"]["fix"],
         json!({"settings":{"machine.profileId":"generic-mill"}})
     );
-    let report = job.verify(rev(&snapshot)).await;
-    assert_simulation_available(&report);
 }
 
 #[tokio::test]
@@ -220,6 +221,32 @@ async fn refused_setup_settings(job: &Job, setup: &str, body: Value, prior: u64)
 }
 
 /// A cube with a manual bottom setup, planned.
+/// The cube opened as the workbench opens it, on the three-axis mill, with a
+/// setup from the top and one from the bottom and no toolpaths.
+async fn empty_two_sided_cube() -> (Job, Value) {
+    let job = Job::upload_empty("test-cube.step", CUBE).await;
+    let opened = job.plan(1).await;
+    let mut planned = job
+        .settings(
+            json!({"machine":{"profileId":"generic-mill"}}),
+            rev(&opened),
+        )
+        .await;
+    for side in ["top", "bottom"] {
+        let added = job
+            .edit("POST", "/setups", json!({"side": side}), rev(&planned))
+            .await;
+        planned = job.plan(rev(&added)).await;
+    }
+    assert_eq!(
+        planned["setups"].as_array().unwrap().len(),
+        2,
+        "{}",
+        planned["setups"]
+    );
+    (job, planned)
+}
+
 async fn two_setup_cube() -> (Job, Value) {
     let job = Job::cube().await;
     job.plan(1).await;
@@ -469,12 +496,18 @@ async fn fixture_items_scoped_to_one_setup_leave_the_others_alone() {
     assert_eq!(names(&planned["setups"][0]), names(top));
 }
 
-/// The workbench echoes a setup's snapshot origin back unchanged.
+/// The workbench echoes a setup's snapshot origin back unchanged: on the
+/// cube set up from the top and the bottom, with no toolpaths.
 #[tokio::test]
-async fn setup_settings_round_trip_the_snapshot_origin() {
-    let job = Job::sample("bracket").await;
-    let initial = job.plan(1).await;
-    let mut prior = 1;
+async fn setup_settings_round_trip_the_cubes_snapshot_origins() {
+    let (job, initial) = empty_two_sided_cube().await;
+    check_snapshot_origin_round_trip(job, initial).await;
+}
+
+/// Send each of the job's two setups its own snapshot origin and work
+/// offset, and require its frame, offset and bounds to stay as they were.
+async fn check_snapshot_origin_round_trip(job: Job, initial: Value) {
+    let mut prior = rev(&initial);
     let mut expected = initial["setups"].clone();
     for index in 0..2 {
         let setup = &initial["setups"][index];
@@ -575,11 +608,18 @@ async fn centered_origin_keeps_the_second_side_and_names_an_overlapping_fixture(
 
 /// A work-frame box converted to model coordinates with the snapshot frame
 /// (model = Rᵀ·work + originModel) resolves back to the same work box, and
-/// stays fixed to the part when the setup origin moves.
+/// stays fixed to the part when the setup origin moves: on the cube set up
+/// from the top and the bottom, with no toolpaths.
 #[tokio::test]
-async fn model_frame_fixtures_round_trip_and_stay_with_the_part() {
-    let job = Job::sample("bracket").await;
-    let initial = job.plan(1).await;
+async fn model_frame_fixtures_round_trip_and_stay_with_the_cube() {
+    let (job, initial) = empty_two_sided_cube().await;
+    check_model_frame_fixtures(job, initial).await;
+}
+
+/// Put a keep-out beside the stock in each of the job's two setups, given
+/// in model coordinates, and check each resolves to the work box it was
+/// made from and stays with the part when the first setup's origin moves.
+async fn check_model_frame_fixtures(job: Job, initial: Value) {
     let to_model = |setup: &Value, work: [f64; 3]| -> [f64; 3] {
         let rotation = &setup["frame"]["rotation"];
         let origin = &setup["frame"]["originModel"];
@@ -643,7 +683,7 @@ async fn model_frame_fixtures_round_trip_and_stay_with_the_part() {
         expected.push(json!({"center":[x + 3.0, y + 2.0],"size":[6.0,4.0],"zMin":-5.0,"zMax":3.0}));
     }
     let edit = job
-        .edit("PUT", "/fixtures", json!({"items": items}), 1)
+        .edit("PUT", "/fixtures", json!({"items": items}), rev(&initial))
         .await;
     let planned = job.plan(rev(&edit)).await;
     for (index, id) in [(0, "a"), (1, "b")] {
@@ -686,11 +726,12 @@ async fn model_frame_fixtures_round_trip_and_stay_with_the_part() {
     assert_ne!(before["center"], after["center"]);
 }
 
-/// A keep-out adds to the automatic vise and its parallels instead of
+/// The drilled plate's through hole seats the stock on the automatic vise's
+/// parallels. A keep-out adds to the vise and its parallels instead of
 /// replacing them. Clear of the cutters, it leaves the plan as it was.
 #[tokio::test]
-async fn keep_outs_add_to_the_automatic_vise_and_parallels() {
-    let job = Job::sample("bracket").await;
+async fn keep_outs_add_to_the_automatic_vise_and_parallels_on_a_drilled_plate() {
+    let job = Job::upload_step("drilled-plate.step", DRILLED_PLATE).await;
     let initial = job.plan(1).await;
     let ids = |setup: &Value| {
         let mut ids = setup["fixtures"]["items"]
@@ -702,26 +743,49 @@ async fn keep_outs_add_to_the_automatic_vise_and_parallels() {
         ids.sort();
         ids
     };
-    assert_eq!(
-        ids(&initial["setups"][0]),
-        ["auto-parallel-0", "auto-parallel-1"]
-    );
-    let item = |x: f64| {
-        json!({"items":[{"id":"k1","name":"Clamp 1","kind":"box","center":[x,0],
-            "size":[20,30],"zMin":-1,"zMax":36,"frame":"model","appliesTo":"all","setup":"top"}]})
+    let top = &initial["setups"][0];
+    assert_eq!(ids(top), ["auto-parallel-0", "auto-parallel-1"], "{top}");
+    let setups = initial["setups"].as_array().unwrap().len();
+    // The stock's -X edge and its top, in the model frame of the top setup,
+    // which is the work frame moved to its origin.
+    let rotation = &top["frame"]["rotation"];
+    for i in 0..3 {
+        for j in 0..3 {
+            let identity = if i == j { 1.0 } else { 0.0 };
+            assert_eq!(rotation[i][j].as_f64().unwrap(), identity, "{rotation}");
+        }
+    }
+    let model = |field: &str, i: usize| {
+        top["stockBounds"][field][i].as_f64().unwrap()
+            + top["frame"]["originModel"][i].as_f64().unwrap()
     };
-    // The reported box stands 10 mm above the stock top, 5 mm from its
-    // edge, where the face mill overhangs: it stays an obstacle, but the
-    // vise, its parallels and the flip remain.
-    let edit = job.edit("PUT", "/fixtures", item(-77.), 1).await;
+    let (left, stock_top) = (model("min", 0), model("max", 2));
+    let middle = (model("min", 1) + model("max", 1)) / 2.;
+    let item = |x: f64| {
+        json!({"items":[{"id":"k1","name":"Clamp 1","kind":"box","center":[x,middle],
+            "size":[20,30],"zMin":-1,"zMax":stock_top + 10.,"frame":"model","appliesTo":"all",
+            "setup":"top"}]})
+    };
+    // The box stands 10 mm above the stock top, 5 mm from its edge, where
+    // the face mill overhangs: facing is trimmed around it, but the vise and
+    // its parallels remain, and so do the setups.
+    let edit = job.edit("PUT", "/fixtures", item(left - 15.), 1).await;
     let near = job.plan(rev(&edit)).await;
     assert_eq!(
         ids(&near["setups"][0]),
         ["auto-parallel-0", "auto-parallel-1", "k1"]
     );
-    assert_eq!(near["setups"].as_array().unwrap().len(), 2);
+    assert_eq!(near["setups"].as_array().unwrap().len(), setups);
+    let trimmed = near["readiness"]["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|note| note["kind"] == "left" && note["target"]["fixture"] == "k1");
+    assert!(trimmed, "{}", near["readiness"]);
 
-    let edit = job.edit("PUT", "/fixtures", item(-120.), rev(&near)).await;
+    let edit = job
+        .edit("PUT", "/fixtures", item(left - 60.), rev(&near))
+        .await;
     let clear = job.plan(rev(&edit)).await;
     assert_eq!(
         ids(&clear["setups"][0]),

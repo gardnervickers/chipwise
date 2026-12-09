@@ -327,12 +327,6 @@ pub(crate) fn assert_floor_generated(op: &Value) {
     }
 }
 
-pub(crate) async fn bracket() -> (Job, Value) {
-    let job = Job::sample("bracket").await;
-    let snapshot = job.plan(1).await;
-    (job, snapshot)
-}
-
 pub(crate) fn assert_no_rubbing(job: &str, snapshot: &Value) {
     let notes: Vec<_> = snapshot["readiness"]["notes"]
         .as_array()
