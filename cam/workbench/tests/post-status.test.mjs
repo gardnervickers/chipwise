@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { postStatus } from '../ui/menus.js';
+import { postMenu, postStatus } from '../ui/menus.js';
 
 const job = (readiness, extra = {}) => ({rev:4, readiness, ...extra});
 
@@ -16,9 +16,18 @@ test('a finished post just says posted', () => {
   assert.equal(postStatus(job({state:'ready'}), {rev:4}).text, 'Posted.');
 });
 
-test('a held post says it is held and why', () => {
-  const status = postStatus(job({state:'blocked', blockers:[{text:'Tool too short'}]}), {rev:4, export:{eligible:false, reason:'Resolve the collision first.'}});
-  assert.equal(status.text, 'Posted, but held. Resolve the collision first.');
+test('a held post names what holds it, with a target to go to', () => {
+  const held = {text:'Chamfer: The cutter could not be confirmed clear of the part', target:{op:'op-4'}, op:{id:'op-4', name:'Chamfer'}};
+  const other = {text:'Setup 1: The part is lightly held', target:{setup:'s1'}};
+  const status = postStatus(job({state:'blocked'}), {rev:4, export:{eligible:false, heldBy:[held, other], blockedReasons:['x']}});
+  assert.equal(status.text, 'Posted, but held by Chamfer: The cutter could not be confirmed clear of the part and 1 more');
+  assert.equal(status.held, held);
+  assert.equal(status.more, 1);
+  const html = postMenu({manifest:{library:() => []}, job:{...job({state:'blocked'}), settings:{}, file:{name:'p.step'}}, result:{rev:4, export:{eligible:false, heldBy:[held]}}});
+  assert.match(html, /Posted, but held by <button class="link" data-menu="held"[^>]*>Chamfer: The cutter could not be confirmed clear of the part<\/button><\/p>/);
+  // Without a named holder it still says why.
+  assert.equal(postStatus(job({state:'blocked'}), {rev:4, export:{eligible:false, blockedReasons:['Run verification for the current job revision']}}).text,
+    'Posted, but held. Run verification for the current job revision');
 });
 
 test('before posting it says what stands in the way, or nothing', () => {
