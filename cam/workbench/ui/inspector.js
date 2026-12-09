@@ -503,7 +503,8 @@ export function methodRow(manifest, job, current) {
   const command = (manifest.data?.commands ?? []).find((c) => c.id === id);
   if (!command) return '';
   const choices = (command.methods ?? []).filter((m) => {
-    const kind = m.available !== false && manifest.kind(m.kind);
+    // A method kept out of the picker still shows on its own toolpaths.
+    const kind = (m.available !== false || m.kind === current) && manifest.kind(m.kind);
     return kind && (m.kind === current || manifest.availability(m.kind).available && !machineNeed(kind, job.rotaryAxes));
   });
   if (choices.length < 2) return '';

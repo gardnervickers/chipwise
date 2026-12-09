@@ -954,6 +954,28 @@ mod tests {
         }
     }
 
+    /// Rotary rough planned for minutes on the bearing block, so the picker
+    /// does not offer it until it plans in seconds; its kind still plans.
+    #[test]
+    fn the_picker_does_not_offer_rotary_rough() {
+        let manifest = manifest();
+        let rough = manifest["commands"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|command| command["methods"].as_array().unwrap())
+            .find(|method| method["id"] == "rotary_rough")
+            .unwrap();
+        assert_eq!(rough["available"], false, "{rough}");
+        assert!(
+            manifest["toolpathKinds"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|kind| kind["id"] == rough["kind"])
+        );
+    }
+
     /// Every listed kind names the command and method it carries out, and
     /// every available method's kind is in the list.
     #[test]
