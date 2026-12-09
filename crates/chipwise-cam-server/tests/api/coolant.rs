@@ -137,8 +137,11 @@ async fn delrin_coolant_posts_m7_when_the_dialect_declares_air() {
     );
 }
 
+/// A coolant the machine or post cannot give is a warning, not a hold
+/// (Gardner, 2026-12-09): the toolpath is posted with the coolant off, and
+/// one line naming the toolpath says so.
 #[tokio::test]
-async fn explicit_unsupported_coolant_blocks_verification_and_names_the_operation() {
+async fn explicit_unsupported_coolant_posts_with_the_coolant_off_and_says_so() {
     let job = Job::cube().await;
     let initial = job.plan(1).await;
     let snapshot = job.settings(json!({"coolant":"air"}), rev(&initial)).await;
@@ -147,22 +150,46 @@ async fn explicit_unsupported_coolant_blocks_verification_and_names_the_operatio
     assert!(status["unsupported"]["air"].is_string(), "{status}");
     let face = facing(&snapshot);
     assert_eq!(face["params"]["coolant"]["value"], "air");
-    let finding = snapshot["readiness"]["blockers"]
+    let report = job.verify(rev(&snapshot)).await;
+    let warning = report["problems"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|issue| issue["kind"] == "unsupported_coolant" && issue["target"]["op"] == face["id"])
-        .expect("typed coolant readiness blocker");
+        .find(|issue| issue["kind"] == "unsupported_coolant" && issue["op"] == face["id"])
+        .expect("typed coolant warning");
+    assert_eq!(warning["severity"], "warning", "{warning}");
+    let text = warning["text"].as_str().unwrap();
     assert!(
-        finding["text"]
-            .as_str()
-            .unwrap()
-            .starts_with(face["name"].as_str().unwrap())
+        text.starts_with(face["name"].as_str().unwrap())
+            && text.ends_with("so it is posted with the coolant off."),
+        "{text}"
     );
-    let report = job.verify(rev(&snapshot)).await;
-    assert!(report["problems"].as_array().unwrap().iter().any(|issue| {
-        issue["kind"] == "unsupported_coolant"
-            && issue["op"] == face["id"]
-            && issue["severity"] == "error"
-    }));
+    let snapshot = job.plan(rev(&snapshot)).await;
+    assert!(
+        !snapshot["readiness"]["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|issue| issue["kind"] == "unsupported_coolant"),
+        "{}",
+        snapshot["readiness"]
+    );
+    let posted = json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
+    assert_eq!(posted["export"]["eligible"], true, "{posted}");
+    let url = posted["files"][0]["url"].as_str().unwrap();
+    let program = String::from_utf8(
+        response_bytes(
+            request("GET", url, "", Body::empty(), None).await,
+            StatusCode::OK,
+        )
+        .await,
+    )
+    .unwrap();
+    // No coolant is switched on: the facing runs with it off.
+    assert!(
+        !program
+            .lines()
+            .any(|line| ["M7", "M8"].contains(&line.trim())),
+        "{program}"
+    );
 }

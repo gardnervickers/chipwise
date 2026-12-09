@@ -30,7 +30,7 @@ pub(crate) use issues::{collect as collect_issues, round_numbers};
 #[path = "workbench/proposals.rs"]
 mod proposals;
 #[path = "workbench/shop.rs"]
-mod shop;
+pub(crate) mod shop;
 
 pub(super) fn router() -> Router<Arc<App>> {
     Router::new()
@@ -860,7 +860,9 @@ fn authored_commands() -> Value {
                     "label": method.label,
                     "kind": method.kind,
                     "search": method.search,
-                    "available": method.available(),
+                    // A withdrawn toolpath stays out of the picker.
+                    "available": method.available()
+                        && !method.kind.is_some_and(picker::withdrawn),
                     "cycles": method.cycles().iter().map(|choice| json!({
                         "value": choice.value,
                         "label": choice.label,
@@ -952,6 +954,26 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A full-turn rotary finish still plans on the slow ring path, so the
+    /// pane does not offer the choice.
+    #[test]
+    fn rotary_finish_does_not_offer_a_full_turn() {
+        let manifest = manifest();
+        let finish = manifest["toolpathKinds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|kind| kind["id"] == chipwise_cam::spec::targets::ROTARY_FINISH)
+            .unwrap();
+        let extent = finish["schema"]["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|field| field["key"] == "rotaryExtent")
+            .unwrap();
+        assert_eq!(extent["tier"], "hidden", "{extent}");
     }
 
     /// Every listed kind names the command and method it carries out, and

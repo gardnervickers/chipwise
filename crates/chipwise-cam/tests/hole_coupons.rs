@@ -105,3 +105,31 @@ fn drill_under_a_counterbore_authorizes_its_wall() {
         json!([{"mouth":[11., 0., 8.], "axis_out":[0., 0., 1.], "depth_mm":8., "radius_mm":3.}])
     );
 }
+
+// A vise sits on the table, so its base below a tall stock never meets the
+// machine's bed or saddle. The holes coupon on 32 mm of extra stock below
+// it (42 mm in all) in the default vise on the generic three-axis mill:
+// its blind 4.2 mm hole drills as it does in a thin plate.
+#[test]
+fn a_drill_in_a_vise_on_tall_stock_clears_the_machine_bed() {
+    let mut coupon = Coupon::open(HOLES);
+    coupon.suggested.machine = "xyz".into();
+    coupon.suggested.stock = chipwise_cam::Stock::grown([2., 2., 32.], [2., 2., 0.]);
+    let op = coupon
+        .suggested
+        .operations
+        .iter_mut()
+        .find(|op| op.name == "Machine 1 × Ø4.2 mm")
+        .expect("suggested 4.2 mm hole");
+    op.overrides.insert("tool".into(), json!("drill4.2"));
+    let drill = op.id.clone();
+    let planned = coupon.plan(vec![suggested(&drill)]);
+    let setup = &planned.plan["setups"][0];
+    assert_eq!(
+        setup["vise"]["underStockClearance"], 0.,
+        "{}",
+        setup["vise"]
+    );
+    let result = outcome(&planned, &drill);
+    assert_eq!(result["status"], "planned", "{result}");
+}

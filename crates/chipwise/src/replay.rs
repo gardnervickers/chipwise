@@ -45,7 +45,7 @@ use chipwise_sim::{
 };
 use chipwise_toolpath::Feed;
 use chipwise_verify::{
-    Context,
+    Context, PlannedAxis, axis_findings,
     clearance::{self, GougeMemo},
     mark_consequences, motion_findings, stock_findings,
 };
@@ -147,6 +147,8 @@ pub struct ReplayMemo {
     pub blends: chipwise_cam::chain::BlendMemo,
     /// What the part sweep found along each chord.
     pub gouges: GougeMemo,
+    /// Whether lowering's repositions were clear.
+    pub clearances: chipwise_cam::chain::ClearanceMemo,
 }
 
 impl Replay {
@@ -187,7 +189,7 @@ impl Replay {
             program,
             operation_names,
             canceled,
-            memo.map(|memo| &memo.blends),
+            memo,
         ) {
             Ok((posted, lowered)) => Ok((posted, lowered)),
             Err(_) if canceled.load(Ordering::Relaxed) => {
@@ -202,6 +204,7 @@ impl Replay {
         let frame = setup_frame(planned, Some(setup_id))?;
         let mut failures = Vec::new();
         let mut left_out = Vec::new();
+        let mut planned_axes = Vec::new();
         let (lowered, mut motion, program_identity, lowering) = match replay {
             Ok((posted, lowering)) => {
                 let lowered = Arc::clone(&lowering.setup);
@@ -226,14 +229,36 @@ impl Replay {
                         })
                     })
                     .collect();
+                // Decode from the machine as the program finds it, not from
+                // the rotaries its first move assumes: a program that never
+                // commands them leaves the tool where the machine has it.
+                let config = chipwise_post::tcp::commanded_config(
+                    &posted.machine_config,
+                    lowered.lowering.setup().start_joints,
+                );
                 let motion = decode_with_tools(
                     &posted.text,
-                    &posted.machine_config,
+                    &config,
                     machine.as_ref(),
                     &lines,
                     None,
                     &posted.gauge_lengths,
                 );
+                planned_axes = lowered
+                    .lowering
+                    .lowered
+                    .moves()
+                    .zip(&posted.move_lines)
+                    .filter_map(|(planned, entry)| {
+                        let lines = entry.lines?;
+                        Some(PlannedAxis {
+                            first: lines.first,
+                            last: lines.last,
+                            from: planned.from,
+                            to: planned.to,
+                        })
+                    })
+                    .collect();
                 (
                     lowered,
                     motion,
@@ -285,6 +310,13 @@ impl Replay {
             .machine
             .kinematics(&Setup::default())
             .map_err(|error| error.to_string())?;
+        // A tool held off its planned axis cuts where nothing planned it to.
+        program_findings.extend(axis_findings(
+            &motion,
+            machine.as_ref(),
+            &planned_axes,
+            &context,
+        ));
         if program_identity.is_some() {
             let started = Instant::now();
             program_findings.extend(clearance_findings(

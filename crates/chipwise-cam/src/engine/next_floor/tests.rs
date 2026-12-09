@@ -89,20 +89,18 @@ fn flat_finish_default_sample_operations_on_precleared_stock() {
                     )
                 };
                 if sample == "bracket" && operation.name == "Finish top face Z-1" {
+                    // The untouched 1 mm top skin is more than a floor finish
+                    // takes but within what the cutter can: it plans, and
+                    // says where the stock stood.
                     let blank = engine::stock::JobStock::new(stock_bounds, job.finish_tolerance_mm);
-                    let Err(NextPlanError::Pipeline {
-                        source, message, ..
-                    }) = plan(&blank)
-                    else {
-                        panic!("The untouched 1 mm top skin should refuse floor finishing");
-                    };
-                    assert_eq!(source.kind, PlanErrorKind::ExcessFinishStock);
+                    let planned = plan(&blank).expect("the top skin is within the safe limit");
+                    let notes = planned.execution.map(|e| e.notes).unwrap_or_default();
                     assert!(
-                        message
-                            .starts_with("Incoming stock stands 1.00 mm above the floor at setup"),
-                        "{message}"
+                        notes.iter().any(|note| note.starts_with(
+                            "Finishing through more stock than a finish takes. Incoming stock stands 1.00 mm above the floor at setup"
+                        ) && note.contains("Rough this area first")),
+                        "{notes:?}"
                     );
-                    assert!(message.contains("Rough this area first"), "{message}");
                     checked_untouched_top = true;
                 }
                 let start = Instant::now();

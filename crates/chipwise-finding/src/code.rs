@@ -31,6 +31,11 @@ pub const ROTARY_RAPID_INTO_STOCK: Code = Code::new("replay.rotary_rapid_into_st
 pub const TOOL_CONTACT: Code = Code::new("replay.tool_contact");
 /// Stock remains beyond the tolerance when the program ends.
 pub const EXCESS: Code = Code::new("replay.excess");
+/// A cutting move holds the tool off its planned axis: the program's rotary
+/// words, read from the machine as the program finds it, give another tool
+/// axis than lowering planned. `observed` is the largest angle in the
+/// operation and `limit` the tolerance, both in degrees.
+pub const AXIS_MISMATCH: Code = Code::new("replay.axis_mismatch");
 /// The setup was replayed from its blank because the stock the previous
 /// setup left could not be carried over.
 pub const STOCK_FROM_BLANK: Code = Code::new("replay.stock_from_blank");

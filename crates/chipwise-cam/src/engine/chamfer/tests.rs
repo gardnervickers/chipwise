@@ -324,6 +324,7 @@ fn replay(part: &Part, planned: &Planned, name: &str, chamfer_id: &str) -> Value
             tolerance: env.tolerance,
             scene: &scene,
             stock: &env.stock,
+            remember: None,
             tools: &lower_tools,
         },
         &Default::default(),
@@ -604,50 +605,58 @@ fn save_job(dir: &Path, name: &str, part: &Part, job: &Job) {
     .unwrap();
 }
 
+/// A plate whose four top edges are chamfered gets a default edge chamfer
+/// and outside profile.
 #[test]
-fn default_bracket_job_chamfers_after_the_outside_profile() {
-    // The manifold default job has no chamfer operation.
-    for (name, step) in [("bracket", BRACKET)] {
-        let part = analyse_step(step).unwrap();
-        let job = AppPlanner::default()
-            .plan_preview_with_registry(
-                &part,
-                crate::Planner::default()
-                    .with_suggested_setups(&part, Job::default())
-                    .unwrap(),
-                NextRegistry::production(),
-            )
-            .unwrap()
-            .job;
-        let position = |kind| job.operations.iter().position(|op| op.kind == kind);
-        let chamfer = position("edge_chamfer").expect("default chamfer");
-        let profile = position("outside_profile").expect("default outside profile");
-        assert!(profile < chamfer, "{name}: chamfer before outside profile");
-        let profile_id = job.operations[profile].id.clone();
-        let id = job.operations[chamfer].id.clone();
-        let planned = AppPlanner::default()
-            .plan_with_final_stock(&part, job)
-            .unwrap();
-        assert!(
-            planned.programs[0]
-                .toolpaths
-                .iter()
-                .any(|path| path.op.0 == profile_id && path.cutting_length() > 0.0),
-            "{name}: missing outside profile cuts"
-        );
-        let outcome = planned
-            .operation_outcomes
-            .iter()
-            .find(|outcome| outcome["id"] == id)
-            .unwrap();
-        assert_eq!(outcome["status"], "planned", "{name}: {}", **outcome);
-        let path = planned.programs[0]
+fn the_chamfered_plates_default_job_chamfers_after_the_outside_profile() {
+    chamfers_after_the_outside_profile(
+        "chamfered plate",
+        include_bytes!("../../../../../cam/fixtures/coupons/chamfered-plate.step"),
+    );
+}
+
+/// The part's default job orders its edge chamfer after its outside
+/// profile, and with the profile's stock taken the chamfer plans and cuts.
+fn chamfers_after_the_outside_profile(name: &str, step: &[u8]) {
+    let part = analyse_step(step).unwrap();
+    let job = AppPlanner::default()
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            NextRegistry::production(),
+        )
+        .unwrap()
+        .job;
+    let position = |kind| job.operations.iter().position(|op| op.kind == kind);
+    let chamfer = position("edge_chamfer").expect("default chamfer");
+    let profile = position("outside_profile").expect("default outside profile");
+    assert!(profile < chamfer, "{name}: chamfer before outside profile");
+    let profile_id = job.operations[profile].id.clone();
+    let id = job.operations[chamfer].id.clone();
+    let planned = AppPlanner::default()
+        .plan_with_final_stock(&part, job)
+        .unwrap();
+    assert!(
+        planned.programs[0]
             .toolpaths
             .iter()
-            .find(|path| path.op.0 == id)
-            .expect("chamfer path");
-        assert!(path.cutting_length() > 0.0, "{name}");
-    }
+            .any(|path| path.op.0 == profile_id && path.cutting_length() > 0.0),
+        "{name}: missing outside profile cuts"
+    );
+    let outcome = planned
+        .operation_outcomes
+        .iter()
+        .find(|outcome| outcome["id"] == id)
+        .unwrap();
+    assert_eq!(outcome["status"], "planned", "{name}: {}", **outcome);
+    let path = planned.programs[0]
+        .toolpaths
+        .iter()
+        .find(|path| path.op.0 == id)
+        .expect("chamfer path");
+    assert!(path.cutting_length() > 0.0, "{name}");
 }
 
 #[test]

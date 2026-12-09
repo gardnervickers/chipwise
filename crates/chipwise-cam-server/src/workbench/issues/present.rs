@@ -535,7 +535,12 @@ fn explain(
         if let Some(support) =
             support.filter(|support| support.parse::<f64>().is_ok_and(|v| v < 99.95))
         {
-            why.push(format!("only {support}% of the part rests on supports"));
+            // A part raised clear of everything reads "-0.00": nothing.
+            why.push(if support.parse::<f64>().is_ok_and(|v| v < 0.005) {
+                "none of the part rests on supports".to_owned()
+            } else {
+                format!("only {support}% of the part rests on supports")
+            });
             remedies.push(
                 "put parallels or supports under more of the part (a deeper vise grip does not change this)",
             );

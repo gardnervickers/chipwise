@@ -245,7 +245,8 @@ impl AvoidHit<'_> {
             PlanErrorKind::CollisionUnresolved,
             format!(
                 "{motion} cannot clear avoid zone '{}' at {} mm.",
-                self.name, self.at
+                self.name,
+                crate::pipeline::point_text(self.at.to_array())
             ),
         )
     }

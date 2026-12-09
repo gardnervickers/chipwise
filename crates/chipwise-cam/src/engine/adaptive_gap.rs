@@ -1,5 +1,6 @@
 use chipwise_geom::{Aabb3, Point3};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 /// Why an adaptive level left its recorded stock region in place.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -67,5 +68,164 @@ impl AdaptiveGap {
             note.push_str(&format!(" near part X {x:.2}, Y {y:.2}, Z {z:.2} mm"));
         }
         note
+    }
+}
+
+/// One plain line about the stock an adaptive leaves, with where, for the
+/// toolpath's row: the widest region it leaves, if any region is larger
+/// than the corners a round tool always leaves. `tool_diameter` names the
+/// tool the gaps are too narrow for.
+pub(crate) fn stock_left_warning(
+    gaps: &[AdaptiveGap],
+    tool_diameter: Option<f64>,
+) -> Option<Value> {
+    // A round tool leaves a crescent in every inside corner; those are not
+    // worth a line. A region the size of the tool's own footprint is.
+    let least = tool_diameter.map_or(10.0, |diameter| (0.25 * diameter * diameter).max(10.0));
+    let gap = gaps
+        .iter()
+        .filter(|gap| gap.area_mm2 >= least)
+        .max_by(|a, b| a.area_mm2.total_cmp(&b.area_mm2))?;
+    // A strip's width is close to twice its area over its outline length.
+    let perimeter: f64 = gap
+        .rings
+        .iter()
+        .map(|ring| {
+            ring.iter()
+                .zip(ring.iter().cycle().skip(1))
+                .map(|(a, b)| chipwise_trig::hypot(b[0] - a[0], b[1] - a[1]))
+                .sum::<f64>()
+        })
+        .sum();
+    let width = (perimeter > 0.0).then(|| 2.0 * gap.area_mm2 / perimeter);
+    let fit = matches!(
+        gap.reason,
+        AdaptiveGapReason::OutsideToolReach
+            | AdaptiveGapReason::NarrowerThanMinimumClearingWidth
+            | AdaptiveGapReason::CentreClearanceMargin
+            | AdaptiveGapReason::NoLegalHelix
+            | AdaptiveGapReason::EngagementLimitedSlot
+    );
+    let size = |mm: f64| {
+        if mm >= 1.0 {
+            format!("{mm:.0}")
+        } else {
+            format!("{mm:.1}")
+        }
+    };
+    let text = match (fit, width, tool_diameter) {
+        (true, Some(width), Some(diameter)) => format!(
+            "Stock left: {} mm gaps too narrow for the {} mm tool",
+            size(width),
+            size(diameter)
+        ),
+        (true, Some(width), None) => {
+            format!(
+                "Stock left: {} mm gaps too narrow for the tool",
+                size(width)
+            )
+        }
+        _ => format!("Stock left: {}", gap.reason.explanation()),
+    };
+    Some(json!({"text": text, "xyzPart": gap.location()}))
+}
+
+/// Gaps that lie over one another at several levels, as one place: the
+/// largest gap there, and the depths of its levels.
+pub struct GapPlace<'a> {
+    pub gap: &'a AdaptiveGap,
+    pub depths: Vec<f64>,
+}
+
+/// The places stock is left, each once however many levels leave it.
+/// Gaps whose footprints overlap, within half a millimetre, are one place.
+pub fn places(gaps: &[AdaptiveGap]) -> Vec<GapPlace<'_>> {
+    let footprint = |gap: &AdaptiveGap| {
+        let bounds =
+            Aabb3::from_points(gap.rings.iter().flatten().copied().map(Point3::from_array));
+        (!bounds.is_empty()).then(|| {
+            [
+                bounds.min.x - 0.5,
+                bounds.min.y - 0.5,
+                bounds.max.x + 0.5,
+                bounds.max.y + 0.5,
+            ]
+        })
+    };
+    let boxes: Vec<_> = gaps.iter().map(footprint).collect();
+    let mut place: Vec<usize> = (0..gaps.len()).collect();
+    fn root(place: &mut [usize], mut i: usize) -> usize {
+        while place[i] != i {
+            place[i] = place[place[i]];
+            i = place[i];
+        }
+        i
+    }
+    for i in 0..gaps.len() {
+        for j in i + 1..gaps.len() {
+            let (Some(a), Some(b)) = (boxes[i], boxes[j]) else {
+                continue;
+            };
+            if a[0] <= b[2] && b[0] <= a[2] && a[1] <= b[3] && b[1] <= a[3] {
+                let (a, b) = (root(&mut place, i), root(&mut place, j));
+                place[a.max(b)] = a.min(b);
+            }
+        }
+    }
+    let mut out: Vec<(usize, GapPlace<'_>)> = Vec::new();
+    for (i, gap) in gaps.iter().enumerate() {
+        let id = root(&mut place, i);
+        match out.iter_mut().find(|(known, _)| *known == id) {
+            Some((_, place)) => {
+                if gap.area_mm2 > place.gap.area_mm2 {
+                    place.gap = gap;
+                }
+                place.depths.push(gap.level_depth_mm);
+            }
+            None => out.push((
+                id,
+                GapPlace {
+                    gap,
+                    depths: vec![gap.level_depth_mm],
+                },
+            )),
+        }
+    }
+    out.into_iter().map(|(_, place)| place).collect()
+}
+
+#[cfg(test)]
+mod place_tests {
+    use super::*;
+
+    fn square(x: f64, y: f64, z: f64, area: f64) -> AdaptiveGap {
+        AdaptiveGap {
+            reason: AdaptiveGapReason::OutsideToolReach,
+            area_mm2: area,
+            rings: vec![vec![
+                [x, y, z],
+                [x + 2., y, z],
+                [x + 2., y + 2., z],
+                [x, y + 2., z],
+            ]],
+            level_depth_mm: z,
+        }
+    }
+
+    /// Stock left in one corner at three levels is one place; stock left
+    /// elsewhere is another.
+    #[test]
+    fn gaps_over_one_another_are_one_place() {
+        let gaps = [
+            square(0., 0., 9., 2.),
+            square(0.2, 0., 6., 3.),
+            square(0., 0.1, 3., 1.),
+            square(20., 0., 6., 2.),
+        ];
+        let places = places(&gaps);
+        assert_eq!(places.len(), 2);
+        assert_eq!(places[0].depths, [9., 6., 3.]);
+        assert_eq!(places[0].gap.area_mm2, 3.);
+        assert_eq!(places[1].depths, [6.]);
     }
 }

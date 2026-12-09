@@ -30,6 +30,7 @@ pub(crate) mod chamfer;
 mod contour;
 pub mod environment;
 mod facing;
+mod finish_excess;
 mod frame;
 pub(crate) mod heights;
 pub(crate) mod stock_reads;
@@ -67,7 +68,8 @@ mod wrapped_trace;
 
 use spec::Chain;
 
-pub use adaptive_gap::{AdaptiveGap, AdaptiveGapReason};
+pub use adaptive_gap::{AdaptiveGap, AdaptiveGapReason, GapPlace, places};
+pub(crate) use adaptive_gap::stock_left_warning;
 
 use environment::{
     ProgramGeometry, assembly_for_machine, fixture_meshes, import_library, setup_mount,
@@ -296,8 +298,12 @@ impl fmt::Display for NextPlanError {
                 message,
             } => {
                 write!(f, "{operation} ({stage}): {message}")?;
-                if let Some([x, y, z]) = location {
-                    write!(f, " at [{x}, {y}, {z}] mm")?;
+                if let Some(location) = location {
+                    write!(
+                        f,
+                        " at {} mm",
+                        chipwise_camcore::pipeline::point_text(*location)
+                    )?;
                 }
                 Ok(())
             }

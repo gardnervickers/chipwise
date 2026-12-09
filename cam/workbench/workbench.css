@@ -346,7 +346,7 @@ details>.fields,details>.stack{margin-top:10px}
 #track:active #head{cursor:grabbing}
 #head::after{content:"";position:absolute;left:-5px;top:-5px;width:12px;height:12px;border-radius:50%;background:var(--scribe)}
 #ticks{position:absolute;left:0;right:0;bottom:-2px;height:12px;pointer-events:none}
-#ticks span{position:absolute;transform:translateX(-50%);font:500 10px var(--f-num);color:var(--ink-2)}
+#ticks span{position:absolute;transform:translateX(-50%);font:500 10px var(--f-num);color:var(--ink-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #ticks span.on{color:var(--ink)}
 #marks{position:absolute;left:0;right:0;top:0;height:36px;pointer-events:none}
 #marks button{position:absolute;top:-4px;bottom:0;width:10px;margin-left:-5px;padding:0;pointer-events:auto;cursor:pointer;background:none}
@@ -368,6 +368,9 @@ details>.fields,details>.stack{margin-top:10px}
 #layers button i{width:10px;height:10px;border-radius:3px;border:1.5px solid currentColor}
 #layers button[aria-pressed=true] i{background:currentColor}
 #layers button:hover{background:var(--glass-2)}
+#layers button.sub{padding:3px 9px 3px 27px;font-size:12px}
+#layers button.sub i{width:8px;height:8px}
+#layers button.sub[hidden]{display:none}
 #scale{width:172px;box-sizing:border-box;padding:2px 9px 6px 27px;font-size:11px;color:var(--ink-2)}
 #scale[hidden]{display:none}
 #scale .ramp{height:6px;border-radius:3px}
@@ -820,3 +823,15 @@ summary i.dot{display:inline-block;width:6px;height:6px;border-radius:50%;backgr
 .opmenu button:hover,.opmenu button:focus-visible{background:var(--glass-2)}
 .opmenu button.danger{color:var(--bad)}
 #roff[aria-pressed="true"]{color:var(--amber-ink)}
+#start-version{display:block;margin:10px auto 0}
+
+#shead .shoponly{display:inline-flex;align-items:center;gap:8px}
+#shead .shoponly i{width:26px;height:14px;border-radius:7px;background:var(--hair);position:relative;flex:none}
+#shead .shoponly i::after{content:"";position:absolute;top:2px;left:2px;width:10px;height:10px;border-radius:50%;background:var(--ink-2);transition:left .15s}
+#shead .shoponly[aria-pressed=true]{border-color:var(--cyan);color:var(--cyan)}
+#shead .shoponly[aria-pressed=true] i{background:rgba(143,214,255,.35)}
+#shead .shoponly[aria-pressed=true] i::after{left:14px;background:var(--cyan)}
+
+.sp-card.ask{border-color:var(--amber)}
+.sp-ask{display:flex;gap:6px;margin:-2px 0 4px}
+.sp-ask .btn{flex:1;justify-content:center}

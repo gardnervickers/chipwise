@@ -70,6 +70,7 @@ function toolModel(tool) {
       const mesh = new THREE.Mesh(new THREE.LatheGeometry(points.map((p) => new THREE.Vector2(...p)),32),
         kind === 'cutter' ? metal(0xf2f6fb) : metal(0x9db8e0,.32));
       mesh.rotation.x = Math.PI/2;
+      mesh.userData.holder = kind !== 'cutter';
       model.add(mesh);
     }
     return model;
@@ -87,19 +88,20 @@ function toolModel(tool) {
   const cutter = new THREE.Mesh(new THREE.LatheGeometry(points,32),metal(0xf2f6fb));
   cutter.rotation.x = Math.PI/2;
   model.add(cutter);
-  const cylinder = (d, z0, h, material) => {
+  const cylinder = (d, z0, h, material, holder = false) => {
     if (!(d > 0 && h > 0)) return;
     const mesh = new THREE.Mesh(new THREE.CylinderGeometry(d/2,d/2,h,32),material);
     mesh.rotation.x = Math.PI/2;
     mesh.position.z = z0+h/2;
     mesh.renderOrder = 7;
+    mesh.userData.holder = holder;
     model.add(mesh);
   };
   const stickout = tool?.stickout ?? length;
   cylinder(tool?.shankDiameter ?? radius*2,length,stickout-length,metal(0xdfe8f3));
   let z = stickout;
   for (const {diameter, length:h} of tool?.holder ?? []) {
-    cylinder(diameter,z,h,metal(0x9db8e0,.28));
+    cylinder(diameter,z,h,metal(0x9db8e0,.28),true);
     z += h;
   }
   return model;
@@ -264,6 +266,7 @@ export class Viewport extends EventTarget {
     this.setups = new Map();     // id → {group, part, fixtures, paths, volume, frame, center, ...}
     this.active = null;
     this.layers = {stock:true, paths:true, fixtures:true, lens:true};
+    this.heat = false;
     this.view = 'part';
     this.lock = 'work';
     this.cam = {th:HOME[0], ph:HOME[1], r:600, t:new V3()};
@@ -746,6 +749,7 @@ export class Viewport extends EventTarget {
   async setVolume(id, metadata, decoded, signal) {
     const s = this.setup(id);
     const volume = new StockVolume(this.renderer);
+    volume.setHeat(this.heat);
     await volume.upload(metadata,decoded,signal);
     s.volume?.dispose();
     s.volume = volume;
@@ -754,6 +758,13 @@ export class Viewport extends EventTarget {
   }
 
   hasVolume(id) { return Boolean(this.setups.get(id)?.volume); }
+
+  // Stock coloured by its thickness over the part, in every setup.
+  setHeat(on) {
+    this.heat = Boolean(on);
+    for (const s of this.setups.values()) s.volume?.setHeat(this.heat);
+    this.dirty();
+  }
 
   // ---------- playhead ----------
 
@@ -769,6 +780,7 @@ export class Viewport extends EventTarget {
   // playhead again. null hands the tool back to the playhead.
   previewTool(target) {
     this.preview = target;
+    this.syncHolder();
     const playhead = this.playhead;
     if (playhead && (!target || playhead[0] === target.setup)) {
       this.setPlayhead(...playhead);
@@ -847,6 +859,15 @@ export class Viewport extends EventTarget {
     if (!tool) return;
     if (!this.toolModels.has(key)) this.toolModels.set(key,toolModel(tool));
     this.tool.add(this.toolModels.get(key));
+    this.syncHolder();
+  }
+
+  // While a toolpath is open or picked for, the holder's see-through bulk
+  // would sit over the work, so only the cutter and shank show; choosing the
+  // toolpath's tool brings the holder back, to judge its reach.
+  syncHolder() {
+    const shown = !(this.picking || this.editing) || Boolean(this.preview);
+    this.tool.traverse((node) => { if (node.userData.holder) node.visible = shown; });
   }
 
   placeTool() {
@@ -963,6 +984,7 @@ export class Viewport extends EventTarget {
       if (!moving) s.fixtures.visible = id === this.active && this.layers.fixtures;
     }
     this.tool.visible = this.layers.paths && !moving && !this.toolQuiet() && Boolean(this.toolKey);
+    this.syncHolder();
     this.dirty();
   }
 

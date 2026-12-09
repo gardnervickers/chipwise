@@ -369,7 +369,7 @@
         {
           "key": "runPast",
           "native": "run_past_mm",
-          "label": "Run past stock",
+          "label": "Pass extension",
           "unit": "mm",
           "type": "number",
           "valueKind": "NonNegative",
@@ -382,7 +382,7 @@
         {
           "key": "edgeOverlap",
           "native": "edge_overlap_mm",
-          "label": "Overlap past edge",
+          "label": "Stock offset",
           "unit": "mm",
           "type": "number",
           "valueKind": "NonNegative",
@@ -20230,28 +20230,6 @@
           "family": "coolant"
         },
         {
-          "key": "rotaryExtent",
-          "native": "rotary_extent",
-          "label": "Extent",
-          "unit": "",
-          "type": "choice",
-          "valueKind": "Choice",
-          "choices": [
-            {
-              "value": "picked",
-              "label": "Picked faces"
-            },
-            {
-              "value": "full_turn",
-              "label": "Full turn"
-            }
-          ],
-          "default": "picked",
-          "tier": "essential",
-          "editable": true,
-          "family": "cut"
-        },
-        {
           "key": "stepover",
           "native": "stepover_mm",
           "label": "Stepover",
@@ -20303,6 +20281,19 @@
           "editable": true,
           "family": "tool",
           "widget": "tool"
+        },
+        {
+          "key": "rotaryExtent",
+          "native": "rotary_extent",
+          "label": "Extent",
+          "unit": "",
+          "type": "choice",
+          "valueKind": "Choice",
+          "choices": [],
+          "default": "picked",
+          "tier": "hidden",
+          "editable": true,
+          "family": "cut"
         }
       ],
       "capabilities": {
