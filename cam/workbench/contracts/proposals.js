@@ -36,9 +36,25 @@ export function declares(manifest, kind, feature) {
   const t = kind.schema?.targets;
   if (!t) return null;
   const address = manifest.feature(feature.kind)?.address;
-  if (address === 'faces') return Boolean(t.faces?.length);
+  if (address === 'faces') return Boolean(t.faces?.length) && facesTake(t.faces, feature);
   if (address === 'edges') return Boolean(t.edges?.length);
   return Boolean(t.featureKinds?.includes(feature.kind));
+}
+
+// Whether a kind's face targets take this face, by which way it looks
+// (the features list's facing and shape). Floors and tops take only
+// up-facing flat faces, a bore wall a cylinder, walls upright or curved
+// faces, an upward surface anything not facing down; the rest take any face. A face without a facing is
+// taken, as before the list carried one.
+const FLOORS = new Set(['planarUp', 'floor']);
+export function facesTake(targets, face) {
+  if (!face.facing) return true;
+  if (targets.every((t) => FLOORS.has(t) || t === 'boreWall')) {
+    return face.facing === 'up' || targets.includes('boreWall') && face.shape === 'cylinder';
+  }
+  if (targets.every((t) => t === 'upwardSurface')) return face.facing !== 'down';
+  if (targets.every((t) => t === 'wall' || t === 'outerContourWall')) return face.facing === 'wall' || face.facing === 'curved';
+  return true;
 }
 
 export function machineFeature(manifest, job, features, feature, setupId) {

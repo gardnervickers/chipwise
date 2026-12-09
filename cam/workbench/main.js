@@ -84,15 +84,20 @@ const inspector = new Inspector($('#right'), {onEdit:edit, onAction:action, onFe
     viewport.previewTool(setup ? {setup:setup.id, op:op.id} : null);
   },
   onPickStep:(op) => {
+    // Opening the Geometry tab switches its Cut box on, as Fusion's first
+    // selection box is live when its tab opens; Done or a click elsewhere
+    // switches it off, and a click on the box back on.
+    const entering = op && S.geometryTab !== op.id;
     S.geometryTab = op?.id ?? null;
+    if (entering && !S.cutLive && !S.chain && !S.live) { S.cutLive = op.id; queueMicrotask(renderInspector); }
     // Leaving the Geometry tab ends any picking.
     if (!op && (S.cutLive || S.chain || S.live && !S.live.slot)) { S.cutLive = null; S.chain = null; if (!S.live?.slot) S.live = null; }
     syncPicking();
   }});
 
-// Picking runs only while a selection box on the Geometry tab is switched
-// on: the Cut box (S.cutLive), a chain being drawn in it, or another pick
-// list (S.live). Then the view shows the bare part and the chip.
+// Picking runs while a selection box on the Geometry tab is switched on:
+// the Cut box (S.cutLive, on as the tab opens), a chain being drawn in it,
+// or another pick list (S.live). Then the view shows the bare part and the chip.
 function pickBox(op) {
   if (!op || S.geometryTab !== op.id) return null;
   if (activeChain(op)?.into === 'stock') return 'stock';
@@ -3179,7 +3184,6 @@ function action(target, name, data) {
   if (name === 'same-dia') { S.sameDia = Boolean(data.value); renderInspector(); return; }
   if (name === 'section') { syncPlanes(); return; }
   if (name === 'height-hover') { S.heightHover = data.key || null; syncPlanes(); return; }
-  if (name === 'change-kind') { switchKind(op, data.kind); return; }
   if (name === 'toggle') enqueue('Switch', (id) => api.editOp(id, op.id, {enabled:op.enabled === false}));
   else if (name === 'duplicate') enqueue('Duplicate', async (id) => {
     const result = await api.duplicateOp(id, op.id);

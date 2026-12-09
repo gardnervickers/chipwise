@@ -73,11 +73,12 @@ async fn authored_pins_survive_edits_history_and_reopen() {
     let initial = job.plan(1).await;
     let setup = initial["setups"][0]["id"].as_str().unwrap();
 
-    // Planning a fresh job pins nothing: suggestions carry no overrides.
+    // Planning a fresh job pins nothing but each toolpath's first tool,
+    // kept so later edits never swap it.
     let file = get(&job.path("/file")).await;
     assert_eq!(file["engine"]["schema_version"], 2);
     for op in file["engine"]["operations"].as_array().unwrap() {
-        assert_eq!(op["overrides"], json!({}), "{op}");
+        assert_eq!(unpinned(op), json!({}), "{op}");
         assert!(op["command"].is_string(), "{op}");
     }
 
@@ -112,7 +113,7 @@ async fn authored_pins_survive_edits_history_and_reopen() {
     assert_eq!(engine_op(&file, &rough_id)["command"], "clear_material");
     assert_eq!(engine_op(&file, &rough_id)["method"], "adaptive");
     // Planning resolved heights but wrote none of them into the pins.
-    assert_eq!(engine_op(&file, &rough_id)["overrides"], json!({}));
+    assert_eq!(unpinned(engine_op(&file, &rough_id)), json!({}));
 
     // Reset removes one pin and leaves the others as they were.
     let reset = job
@@ -497,4 +498,14 @@ async fn changing_to_an_unknown_or_unplanned_method_is_refused() {
         assert!(refused["error"].is_string(), "{body}: {refused}");
     }
     assert_eq!(rev(&get(&job.route).await), rev(&initial));
+}
+
+/// An operation's overrides without the automatic tool its first plan kept.
+fn unpinned(op: &Value) -> Value {
+    let mut overrides = op["overrides"].clone();
+    overrides
+        .as_object_mut()
+        .unwrap()
+        .remove(chipwise_cam::job::AUTO_TOOL);
+    overrides
 }

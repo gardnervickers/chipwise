@@ -31,6 +31,10 @@ fn id(t: &Value) -> &str {
 /// The tap mode that thread-mills instead of tapping.
 const TAP_THREAD_MILL: &str = "threadMill";
 
+/// Operation setting the application keeps for a toolpath without a picked
+/// tool: the tool its first plan chose, so later edits never swap it.
+pub const AUTO_TOOL: &str = "auto_tool";
+
 pub struct Library<'a> {
     tools: Vec<&'a Value>,
     drill_tolerance: f64,
@@ -754,7 +758,14 @@ impl<'a> Library<'a> {
                     .ok_or_else(|| format!("Tool {id} is outside the effective catalog"))?,
             )
         } else {
-            auto
+            // The tool chosen automatically when the toolpath was first
+            // planned stays its tool, as Fusion's does, while it still suits
+            // the cut: edits elsewhere in the job never swap it.
+            wanted[AUTO_TOOL]
+                .as_str()
+                .and_then(|pinned| self.tools.iter().copied().find(|tool| tool["id"] == pinned))
+                .filter(|tool| tool_kind(tool).is_some())
+                .or(auto)
         };
         let tool = selected
             .ok_or_else(|| format!("No compatible tool in the effective catalog for {kind}"))?;
@@ -1043,6 +1054,24 @@ pub(crate) struct CutContext<'a> {
 }
 
 impl CutContext<'_> {
+    /// The tool an operation the plan keeps uses, offered first to the
+    /// operations after it. Only the plan's own pass records one: the
+    /// trial calculations for stickouts and the vise never do, so an
+    /// operation's automatic tool depends on nothing after it.
+    pub fn record_tool(&self, operation: &Operation) {
+        let Some(tool) = operation
+            .calculated
+            .as_ref()
+            .and_then(|cut| cut["tool"].as_str())
+        else {
+            return;
+        };
+        let mut in_job = self.tools.in_job.borrow_mut();
+        if !in_job.iter().any(|used| used == tool) {
+            in_job.push(tool.to_string());
+        }
+    }
+
     pub fn update_operation(&self, operation: &mut Operation, target: &Value) {
         // Fits other planning noted belong to no toolpath here.
         self.tools.take_fits();
@@ -1144,12 +1173,6 @@ impl CutContext<'_> {
         }
         operation.readouts = values["readouts"].clone();
         let fits = self.tools.take_fits();
-        if let Some(tool) = values["tool"].as_str() {
-            let mut in_job = self.tools.in_job.borrow_mut();
-            if !in_job.iter().any(|used| used == tool) {
-                in_job.push(tool.to_string());
-            }
-        }
         if !fits.is_empty() && operation.readouts.is_object() {
             operation.readouts["toolFits"] = json!(fits);
         }

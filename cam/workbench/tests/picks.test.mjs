@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { Manifest } from '../contracts/manifest.js';
+import { facesTake } from '../contracts/proposals.js';
 import { alongAxis, entriesOf, entryWords, pickAt, picksOf, withoutEntries } from '../contracts/picks.js';
 
 const manifest = new Manifest({
@@ -47,4 +48,14 @@ test('a hole is along the tool either way round, and not when tilted 30°', () =
   const s = Math.sin(Math.PI / 6), c = Math.cos(Math.PI / 6);
   assert.equal(alongAxis(features[4], [0, -s, c]), false);
   assert.equal(alongAxis({dia:5}, [0, -s, c]), true);
+});
+
+test('a floor pick list refuses a wall, and a wall finish a floor', () => {
+  const wall = {facing:'wall', shape:'plane'}, floor = {facing:'up', shape:'plane'}, bore = {facing:'curved', shape:'cylinder'};
+  assert.equal(facesTake(['planarUp', 'boreWall'], wall), false);
+  assert.equal(facesTake(['planarUp', 'boreWall'], floor), true);
+  assert.equal(facesTake(['planarUp', 'boreWall'], bore), true);
+  assert.equal(facesTake(['wall'], floor), false);
+  assert.equal(facesTake(['upwardSurface'], {facing:'down'}), false);
+  assert.equal(facesTake(['surface'], wall), true);
 });

@@ -110,11 +110,13 @@ fn drop_wide_bevels(analysis: &mut Value) {
     if let Some(features) = analysis["features"].as_array_mut() {
         features.retain(|feature| {
             let record = &feature["record"];
-            !matches!(feature["family"].as_str(), Some("chamfers" | "oriented_chamfers"))
-                || ["leg1", "leg2"]
-                    .iter()
-                    .filter_map(|leg| record[leg].as_f64())
-                    .all(|leg| leg <= MAX_CHAMFER_LEG_MM)
+            !matches!(
+                feature["family"].as_str(),
+                Some("chamfers" | "oriented_chamfers")
+            ) || ["leg1", "leg2"]
+                .iter()
+                .filter_map(|leg| record[leg].as_f64())
+                .all(|leg| leg <= MAX_CHAMFER_LEG_MM)
         });
     }
 }
@@ -1362,6 +1364,7 @@ fn plan_with_assemblies(
                 None
             };
             inputs.update_operation(operation, target);
+            inputs.record_tool(operation);
             if let Some(heights) = heights {
                 operation.readouts["heights"] = heights;
             }

@@ -243,9 +243,25 @@ pub(crate) fn features(
         {
             tags.push("outer-wall");
         }
-        let name = face_name(face);
+        // Which way a flat face looks in this setup, so a pick list can
+        // refuse a wall where it takes floors, and a wall never reads as a
+        // level at its middle height.
+        let plane = face["kind"] == "plane";
+        let facing = match normal[2] {
+            _ if !plane => "curved",
+            z if z > 0.999 => "up",
+            z if z < -0.999 => "down",
+            z if z.abs() < 0.001 => "wall",
+            _ => "sloped",
+        };
+        let name = if facing == "wall" {
+            "Wall face"
+        } else {
+            face_name(face)
+        };
         let mut row = json!({
             "id":id, "kind":FACE, "name":name, "faces":[id], "z":rounded(centroid[2], 100.),
+            "facing":facing, "shape":face["kind"],
             "adjacent":values(&part.mesh["face_adjacency"][index]),
             "tags":tags,
         });

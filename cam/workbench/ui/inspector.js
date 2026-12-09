@@ -9,7 +9,6 @@ import { itemsHtml } from './items.js';
 import { chainsFor, chainSources, hasChainSource, missingEdges } from '../contracts/chains.js';
 import { kindChoice } from '../contracts/proposals.js';
 import { entryWords, picksOf } from '../contracts/picks.js';
-import { machineNeed } from './adder.js';
 import { depthLine } from './planes.js';
 import { changedFrom, groupSteps, nextNeeding, problemStep, stepLine } from './opsteps.js';
 
@@ -35,7 +34,6 @@ export class Inspector {
       if (e.target.hasAttribute('data-same-plane')) return this.onAction(this.target, 'same-plane', {value:e.target.checked});
       if (e.target.hasAttribute('data-same-dia')) return this.onAction(this.target, 'same-dia', {value:e.target.checked});
       if (e.target.dataset.part != null) return this.compound(e.target.closest('[data-compound]'));
-      if (e.target.dataset.method != null && this.target?.type === 'toolpath') return this.onAction(this.target, 'change-kind', {kind:e.target.value});
       if (e.target.dataset.angle && this.target) return this.onAction(this.target, 'direction-angle', {axis:e.target.dataset.angle, value:e.target.value});
       const key = e.target.dataset.field;
       if (!key || !this.fields.has(key)) return;
@@ -235,7 +233,10 @@ export class Inspector {
     this.ctx = ctx;
     this.target = {type:'toolpath', id:op.id, op};
     this.routes = null;
-    this.title(op.name, op.playbackTime ?? op.time, op);
+    // The strategy reads as plain text by the name: it is chosen once, in
+    // the add-toolpath picker, the one place a toolpath's kind is picked.
+    const strategy = manifest.kindLabel(kindChoice(manifest, op));
+    this.title(strategy && !op.name.toLowerCase().includes(strategy.toLowerCase()) ? `${op.name} · ${strategy}` : op.name, op.playbackTime ?? op.time, op);
     const kind = manifest.kind(op.kind);
     const fields = manifest.fields(op.kind);
     this.fields = new Map(fields.map((f) => [f.key, f]));
@@ -362,7 +363,6 @@ export class Inspector {
     const tool = op.toolNumber != null ? `T${op.toolNumber} · ${op.toolDescription ?? ''}` : '';
     const cutCount = (op.targets?.features?.length ?? 0) + (op.targets?.faces?.length ?? 0) + (op.targets?.edges?.length ?? 0);
     const cutLine = [cutCount ? `${cutCount} ${cutCount === 1 ? what.replace(/s$/, '') : what}` : '', chains.length ? `${chains.length} chain${chains.length === 1 ? '' : 's'}` : ''].filter(Boolean).join(' · ');
-    out += methodRow(manifest, job, kindChoice(manifest, op));
     // The steps are tabs: one open at a time, its head the tab. A closed
     // tab's one-line summary is its tooltip; a dot marks changes and amber a problem.
     let tabs = '', panel = '';
@@ -489,22 +489,6 @@ export function cutData(readouts = {}) {
     out.push(['Tip travel · full diameter', `${num(drill.tipTravelMm, 2)} · ${num(drill.fullDiameterMm, 2)} mm`]);
   }
   return out;
-}
-
-// The methods that carry out this toolpath's command, the one it uses
-// chosen. Changing it carries the settings the new method shares over.
-// Only methods this job's machine can plan are offered.
-export function methodRow(manifest, job, current) {
-  const id = manifest.kind(current)?.command;
-  const command = (manifest.data?.commands ?? []).find((c) => c.id === id);
-  if (!command) return '';
-  // The row depends only on the command, so it never comes and goes under
-  // the cursor; a method this machine can't plan shows, switched off.
-  const choices = (command.methods ?? []).filter((m) => m.available !== false && manifest.kind(m.kind));
-  if (choices.length < 2) return '';
-  const open = (m) => m.kind === current || manifest.availability(m.kind).available && !machineNeed(manifest.kind(m.kind), job.rotaryAxes);
-  return `<div class="sec method"><div class="fields"><div class="fld wide"><label for="method-pick">${h(command.label)}</label>
-    <select id="method-pick" data-method="">${choices.map((m) => `<option value="${h(m.kind)}" ${m.kind === current ? 'selected' : ''} ${open(m) ? '' : 'disabled'}>${h(m.label)}</option>`).join('')}</select></div></div></div>`;
 }
 
 // Which way the tool points while this toolpath cuts: setup Z, along a face
