@@ -81,8 +81,11 @@ export function renderField(field, state, ctx) {
   } else if (field.type === 'number') {
     const shown = value == null ? '' : num(value, 3);
     const placeholder = state.calc != null ? num(state.calc, 3) : field.default != null ? num(field.default, 3) : '';
-    control = `<div class="box${unit ? ' unit' : ''}"><input type="text" inputmode="decimal" id="${id}" data-field="${h(field.key)}"
-      value="${h(shown)}" placeholder="${h(placeholder)}" ${editable ? '' : 'disabled'}>${unit ? `<span class="u">${h(unit)}</span>` : ''}</div>`;
+    // The plan's own value reads "auto" in the box; one you set carries ↺ to hand it back.
+    const back = override && editable ? `<button class="ureset" data-reset="${h(field.key)}" title="Back to ${h(state.calc != null ? num(state.calc, 3) : 'the plan')}" aria-label="Hand back to the plan">↺</button>` : '';
+    const tail = [unit, !override && state.calc != null ? 'auto' : ''].filter(Boolean).join(' · ');
+    control = `<div class="box${tail ? ' unit' : ''}"><input type="text" inputmode="decimal" id="${id}" data-field="${h(field.key)}"
+      value="${h(shown)}" placeholder="${h(placeholder)}" ${editable ? '' : 'disabled'}>${tail ? `<span class="u">${h(tail)}</span>` : ''}</div>${back}`;
     // An angle can be read off an edge picked on the part, a slope off a face.
     if (PICKS[field.pick] && editable) control = `<div class="pickrow">${control}${pickButton(field, ctx)}</div>`;
   } else if (!editable && field.type === 'text') {
@@ -110,7 +113,7 @@ function extras(field, state, unit) {
     out += `<div class="msg">${h(state.message || 'This value is not valid.')}${state.suggested != null
       ? ` <button class="link" data-suggest="${h(field.key)}" data-value="${h(state.suggested)}">Use ${h(num(state.suggested,3))}</button>` : ''}</div>`;
   }
-  if (state.source === 'override') {
+  if (state.source === 'override' && !(field.type === 'number' && !widgetOf(field))) {
     out += `<button class="reset link" data-reset="${h(field.key)}">${state.calc != null ? `Reset to ${h(num(state.calc,3))}${unit ? ' '+h(unit) : ''}` : 'Reset'}</button>`;
   }
   return out;

@@ -80,10 +80,11 @@ const inspector = new Inspector($('#right'), {onEdit:edit, onAction:action, onFe
   onPickStep:(op) => {
     if (viewport.picking === Boolean(op)) return;
     viewport.setPicking(Boolean(op));
+    syncPickChip();
     viewport.setHighlight(selectionFaces());
     showChain(displayedChain(openOp()));
   }});
-const scrubber = new Scrubber($('#bar'), {onSeek:(t) => { S.playing = false; S.firstPlan = false; viewport.undive(); seek(t); }, onPlay:togglePlay,
+const scrubber = new Scrubber($('#bar'), {onSeek:(t) => { S.playing = false; S.firstPlan = false; viewport.reveal(); viewport.undive(); seek(t); }, onPlay:togglePlay,
   onMark:(key) => { const stop = collisionStops().find((c) => c.key === key); if (stop) { S.playing = false; S.firstPlan = false; showCollision(stop); } }});
 setSheetUrl((job, params) => api.sheetUrl(job.jobId, 'html', params));
 
@@ -737,6 +738,7 @@ function togglePlay() {
   S.firstPlan = false;
   if (!S.playing && S.t >= tl.total-1e-6 && !stopBetween(collisionStops(), S.t, tl.total, S.pausedAt)) seek(0);
   S.playing = !S.playing;
+  viewport.reveal();
   viewport.undive();
   seek(S.t, S.t > tl.limit);
 }
@@ -993,10 +995,6 @@ function addToSetup(setup, kind, features = []) {
     const result = await api.commands(id, [{action:'add', body}]);
     const added = result?.op?.id;
     if (added) { S.selected = added; S.fresh = added; }
-    // Which way the tool points carries over where the new kind can tilt.
-    if (added && op.orientation) {
-      try { result = await api.editOp(id, added, {orientation:op.orientation}); carried = [...carried, 'its tool direction']; } catch { /* the new kind stays on setup Z */ }
-    }
     return result;
   });
 }
@@ -1183,7 +1181,34 @@ function withPending(op) {
   return out;
 }
 
+// While a toolpath's picks are being made, a chip over the view says what a
+// click takes and how many picks it has, with the one way out.
+function syncPickChip() {
+  let chip = $('#pickchip');
+  const op = viewport.picking && openOp();
+  if (!op) { if (chip) chip.hidden = true; return; }
+  if (!chip) {
+    chip = document.createElement('div');
+    chip.id = 'pickchip';
+    chip.addEventListener('click', (e) => {
+      if (!e.target.closest('button')) return;
+      S.chain = null;
+      viewport.setLines();
+      inspector.closeSteps();
+    });
+    document.body.append(chip);
+  }
+  const mode = activeChain(op)?.mode;
+  const t = targetsOf(op);
+  const count = (t.features?.length ?? 0) + (t.faces?.length ?? 0) + (t.edges?.length ?? 0) + chainsFor(withPending(op)).filter(() => t.chains?.length).length;
+  const what = mode === 'loop' ? 'Picking loops' : mode ? 'Picking a chain' : 'Picking features';
+  chip.hidden = false;
+  chip.innerHTML = `<b>${h(what)}</b><small>${count ? `${count} picked` : 'Nothing picked'}</small><button type="button">Done</button>`;
+}
+
 function renderInspector() {
+  // Choosing or editing a toolpath works on the bare part.
+  viewport.setEditing(Boolean(S.doc?.ops.get(S.selected) || S.adding));
   $('#right').classList.toggle('adding', !!S.adding);
   // The layer switches sit under the pane; the picker uses their room.
   $('#layers').classList.toggle('under', !!S.adding || !!S.panel);
@@ -1192,6 +1217,7 @@ function renderInspector() {
   renderPane();
   syncPlanes();
   syncSnaps();
+  syncPickChip();
 }
 
 function renderPane() {
