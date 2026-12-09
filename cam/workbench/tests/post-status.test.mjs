@@ -70,4 +70,6 @@ test('the post takes a program number, O and up to five digits', () => {
   assert.match(programNumberProblem('abc'), /1 to 99999/);
   const html = postMenu({manifest:{library:() => []}, job:{...job({state:'ready'}), settings:{}, file:{name:'p.step'}}, program:'O2040'});
   assert.match(html, /id="post-program"[\s\S]*value="O2040"/);
+  assert.match(postMenu({manifest:{library:() => []}, job:{...job({state:'ready'}), settings:{}, file:{name:'p.step'}}, comment:'Bracket rev B'}),
+    /id="post-comment"[^>]*value="Bracket rev B"/);
 });

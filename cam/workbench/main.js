@@ -4216,7 +4216,7 @@ function download(files) {
 function closeMenu() { $('#menu').hidden = true; S.menu = null; }
 
 function renderMenu() {
-  if (S.menu === 'post' && S.job) $('#menu').innerHTML = postMenu({manifest:S.manifest, job:S.job, ...S.post, program:programNumber(), programError:S.programError ?? ''});
+  if (S.menu === 'post' && S.job) $('#menu').innerHTML = postMenu({manifest:S.manifest, job:S.job, ...S.post, program:programNumber(), programError:S.programError ?? '', comment:programComment()});
   if (S.menu === 'issues') {
     $('#menu').innerHTML = issuesMenu({...S.issues ?? {loading:true}, state:S.job?.readiness?.state});
     if (S.issues?.rev !== S.job?.rev && !S.issues?.loading) void loadIssues();
@@ -4247,7 +4247,15 @@ const PROGRAM_KEY = 'chipwise.wb.program.';
 function programNumber() {
   try { return localStorage.getItem(PROGRAM_KEY + S.jobId) || 'O1001'; } catch { return 'O1001'; }
 }
+const COMMENT_KEY = 'chipwise.wb.comment.';
+function programComment() {
+  try { return localStorage.getItem(COMMENT_KEY + S.jobId) ?? ''; } catch { return ''; }
+}
 $('#menu').addEventListener('input', (e) => {
+  if ('menuComment' in e.target.dataset) {
+    try { localStorage.setItem(COMMENT_KEY + S.jobId, e.target.value); } catch { /* storage unavailable */ }
+    return;
+  }
   if (!('menuProgram' in e.target.dataset)) return;
   const text = e.target.value.trim().toUpperCase();
   S.programError = programNumberProblem(text);
@@ -4305,7 +4313,7 @@ $('#menu').addEventListener('click', async (e) => {
     S.post = {busy:true};
     renderMenu();
     try {
-      const result = await api.post(job.jobId, {programNumber:programNumber(), fileName:job.file.name.replace(/\.(step|stp)$/i, ''),
+      const result = await api.post(job.jobId, {programNumber:programNumber(), comment:programComment() || null, fileName:job.file.name.replace(/\.(step|stp)$/i, ''),
         split:'perSetup', post:job.settings.post, options:defaults});
       S.post = {result};
       if (result?.export?.eligible !== false) { download(downloads(job, result)); result.downloaded = true; }
