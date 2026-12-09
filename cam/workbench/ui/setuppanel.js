@@ -204,7 +204,7 @@ export function rotaryWords(axis) {
 function rotaryHtml(ctx) {
   const {setup, armed, rotary} = ctx;
   const on = rotary.on;
-  const modes = seg([['3', '3-axis', on && rotary.bar, on && rotary.bar ? 'Round stock turns on the A axis' : ''],
+  const modes = seg([['3', '3-axis'],
     ['4', '4th axis (A)', !rotary.machine, rotary.machine ? '' : 'This machine has no rotary axis']], on ? '4' : '3', 'axes', ' style="width:100%"');
   if (!on) return `<div class="sp-sec">${modes}</div>`;
   const picking = armed === 'a';
