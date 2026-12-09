@@ -63,7 +63,7 @@ pub(super) fn router_for(app: Arc<App>) -> Router {
     Router::new()
         .route(
             "/api/jobs",
-            post(create).layer(DefaultBodyLimit::max(
+            get(recent_jobs).post(create).layer(DefaultBodyLimit::max(
                 MAX_STEP_BYTES + MAX_JSON_BYTES + 8192,
             )),
         )
@@ -486,6 +486,11 @@ async fn create(
             "changed": {"opsRecalculated": 0, "opsNoTool": [], "cycleTime": {"before":0,"after":0}},
         })),
     ))
+}
+
+/// The jobs to go back to: the workspace's edited jobs, the latest first.
+async fn recent_jobs(State(app): State<Arc<App>>) -> Json<Value> {
+    Json(json!(app.recent_jobs(8)))
 }
 
 #[derive(Deserialize)]

@@ -555,6 +555,40 @@ impl App {
             .map(|(rev, id)| json!({"jobId":id, "rev":rev, "edited":null}))
     }
 
+    /// The workspace's edited jobs, the latest first: what each is on, how
+    /// many toolpaths it has, and when it was last saved.
+    pub fn recent_jobs(&self, limit: usize) -> Vec<Value> {
+        let Some(workspace) = &self.workspace else {
+            return Vec::new();
+        };
+        let Ok(entries) = fs::read_dir(workspace) else {
+            return Vec::new();
+        };
+        let mut saved: Vec<_> = entries
+            .filter_map(|entry| {
+                let entry = entry.ok()?;
+                let name = entry.file_name();
+                let id = name.to_str()?.strip_suffix(".job.json")?.to_owned();
+                Uuid::parse_str(&id).ok()?;
+                Some((entry.metadata().ok()?.modified().ok()?, id, entry.path()))
+            })
+            .collect();
+        saved.sort_by(|a, b| b.0.cmp(&a.0));
+        saved
+            .into_iter()
+            .filter_map(|(modified, id, path)| {
+                let file: SavedFile = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+                let engine = &file.draft["engine"];
+                let edited = modified.duration_since(UNIX_EPOCH).ok()?.as_millis() as u64;
+                (file.rev > 1).then(|| {
+                    json!({"jobId":id, "file":engine["step"]["filename"], "edited":edited,
+                        "toolpaths":engine["operations"].as_array().map_or(0, Vec::len)})
+                })
+            })
+            .take(limit)
+            .collect()
+    }
+
     pub fn persist(&self, id: &str, rev: u64, draft: &Draft) -> Result<(), ApiError> {
         if let Some(workspace) = &self.workspace {
             let bytes = serde_json::to_vec(&SavedRef { rev, draft }).map_err(ApiError::internal)?;
@@ -1930,6 +1964,39 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recent_jobs_lists_edited_jobs_latest_first() {
+        let workspace = tempfile::tempdir().unwrap();
+        let save = |id: Uuid, rev: u64, file: &str, ops: usize| {
+            let draft =
+                json!({"engine":{"step":{"filename":file}, "operations":vec![json!({}); ops]}});
+            fs::write(
+                workspace.path().join(format!("{id}.job.json")),
+                serde_json::to_vec(&json!({"rev":rev, "draft":draft})).unwrap(),
+            )
+            .unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        let (older, untouched, newer) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        save(older, 4, "bracket.step", 3);
+        save(untouched, 1, "fresh.step", 0);
+        save(newer, 2, "mold.step", 1);
+        let app = App::open(Some(workspace.path().into()), None, None).unwrap();
+        let recent = app.recent_jobs(8);
+        let listed: Vec<_> = recent
+            .iter()
+            .map(|job| (job["file"].clone(), job["toolpaths"].clone()))
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                (json!("mold.step"), json!(1)),
+                (json!("bracket.step"), json!(3))
+            ]
+        );
+        assert_eq!(recent[0]["jobId"], json!(newer.to_string()));
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_new_part_is_shown_while_its_first_plan_waits() {

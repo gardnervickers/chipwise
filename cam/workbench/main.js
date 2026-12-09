@@ -127,6 +127,28 @@ function showStart(note = '') {
   $('#start').hidden = false;
   $('#start-note').textContent = note;
   $('#progress').hidden = true;
+  showRecent();
+}
+
+// The jobs to go back to, the open one marked. Opening another part leaves
+// each of them saved as it was.
+async function showRecent() {
+  let jobs = [];
+  try { jobs = await api.recent(); } catch { /* no workspace list */ }
+  const list = $('#recent');
+  list.hidden = !jobs.length;
+  list.innerHTML = jobs.length ? `<div class="label">Recent</div>${jobs.map((j) =>
+    `<button class="row${j.jobId === S.jobId ? ' on' : ''}" data-recent="${h(j.jobId)}"><b>${h(j.file ?? 'Job')}</b>
+      <small>${j.jobId === S.jobId ? 'Open · ' : ''}${j.toolpaths} toolpath${j.toolpaths === 1 ? '' : 's'} · ${h(ago(j.edited))}</small></button>`).join('')}` : '';
+}
+
+function ago(ms) {
+  const min = Math.round((Date.now() - ms) / 60000);
+  if (min < 1) return 'just now';
+  if (min < 60) return `${min} min ago`;
+  const hr = Math.round(min / 60);
+  if (hr < 24) return `${hr} h ago`;
+  return new Date(ms).toLocaleDateString();
 }
 
 async function create(input) {
@@ -3668,6 +3690,12 @@ $('#menu').addEventListener('click', async (e) => {
 $('#samples').addEventListener('click', (e) => {
   const b = e.target.closest('[data-sample]');
   if (b) create(b.dataset.sample);
+});
+$('#recent').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-recent]');
+  if (!b) return;
+  if (b.dataset.recent === S.jobId) $('#start').hidden = true;
+  else attach(b.dataset.recent).catch((error) => showStart(error.message));
 });
 $('#pick').addEventListener('click', () => $('#file-input').click());
 $('#file-input').addEventListener('change', (e) => { const f = e.target.files?.[0]; if (f) create(f); });
