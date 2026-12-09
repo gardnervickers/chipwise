@@ -16,7 +16,31 @@ fn lead_lacked_air(links: &LinkOptions) -> bool {
     })
 }
 
+/// Whether a plan failed for want of a way into a piece.
+fn no_entry(error: &NextPlanError) -> bool {
+    matches!(error, NextPlanError::Pipeline { source, .. }
+        if source.stage == Stage::Linking && source.kind == PlanErrorKind::NoAdmissibleEntry)
+}
+
 pub(super) fn plan(
+    chain: &PlanChain<'_>,
+    op: OpInput<'_>,
+    links: LinkOptions,
+    contour: &StockContour<'_>,
+) -> Result<(PlannedOperation, StockReport), NextPlanError> {
+    match plan_once(chain, op.clone(), links.clone(), contour) {
+        // A ramp started just above the stock is inside the blank's box,
+        // where the linker has to prove its way in. Where it cannot, start
+        // every ramp in the open air above the blank, as a profile that
+        // knows nothing of the stock's top does.
+        Err(error) if no_entry(&error) && contour.started_low() => {
+            plan_once(chain, op, links, &contour.with_open_entries())
+        }
+        result => result,
+    }
+}
+
+fn plan_once(
     chain: &PlanChain<'_>,
     op: OpInput<'_>,
     mut links: LinkOptions,
