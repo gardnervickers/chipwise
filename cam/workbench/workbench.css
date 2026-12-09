@@ -43,7 +43,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,#gl:focus-visible,
 #mark{width:26px;height:26px;flex:none}
 #file{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:240px}
 /* A fixed width, so the toolbar holds still while the text changes. */
-#status{display:flex;align-items:center;gap:7px;padding:4px 10px;border-radius:99px;background:var(--glass-2);white-space:nowrap;font-size:13px;flex:0 1 300px;width:auto;min-width:110px}
+#status{display:flex;align-items:center;gap:7px;padding:4px 10px;border-radius:99px;background:var(--glass-2);white-space:nowrap;font-size:13px;flex:none;width:min(290px,40vw)}
 #status span{overflow:hidden;text-overflow:ellipsis;min-width:0;text-align:left}
 #status i{width:8px;height:8px;border-radius:50%;background:var(--cyan);flex:none}
 #status.warn i{background:var(--amber)} #status.warn{color:var(--amber-ink)}

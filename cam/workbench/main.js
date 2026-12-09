@@ -3643,7 +3643,8 @@ document.addEventListener('pointerdown', (e) => {
   if ($('#menu').hidden || e.button !== 0) return;
   const t = e.target;
   if (t.closest('#menu, #postbtn, #status, #gl, #toast')) return;
-  if (!t.closest('button, input, select, label, a, [data-select], [data-jp], [role="button"]')) { closeMenu(); return; }
+  // The top strip's own buttons still act; the menu only covers the panes.
+  if (t.closest('#top') || !t.closest('button, input, select, label, a, [data-select], [data-jp], [role="button"]')) { closeMenu(); return; }
   e.preventDefault();
   e.stopPropagation();
   closeMenu();
