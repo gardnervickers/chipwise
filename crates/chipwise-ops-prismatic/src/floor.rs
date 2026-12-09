@@ -775,6 +775,41 @@ mod tests {
 
     use super::*;
 
+    /// A floor's wall loop runs beside a wall that still carries its
+    /// allowance, where no start is open air below the top of the stock.
+    /// Without the linker's fed drop it is entered by a ramp along itself
+    /// from the top: four turns round a 23 mm deep pocket of the Manifold
+    /// sample. The drop itself is covered by the linker's coupon
+    /// `a_start_beside_a_wall_is_entered_by_a_fed_drop`.
+    #[test]
+    fn every_floor_pattern_allows_the_drop_beside_a_wall() {
+        for pattern in [
+            FloorPattern::Offset { inside_out: true },
+            FloorPattern::Offset { inside_out: false },
+            FloorPattern::Parallel {
+                angle_rad: None,
+                zigzag: true,
+            },
+            FloorPattern::Parallel {
+                angle_rad: None,
+                zigzag: false,
+            },
+        ] {
+            let links = FloorFinish::new(FloorOptions {
+                stepover_mm: 2.0,
+                wall_allowance_mm: 0.0,
+                floor_allowance_mm: 0.0,
+                pattern,
+                boundary_cleanup: false,
+                direction: FloorDirection::Climb,
+                detect_z: None,
+                cut_over_holes_mm: 0.0,
+            })
+            .link_options(0.3, 0.3);
+            assert!(links.drop_beside_stock_rim > 0.0, "{pattern:?}");
+        }
+    }
+
     #[test]
     fn floor_fill_preserves_cut_direction_and_finishes_with_wall_loop() {
         let chart = PlaneChart::new(
