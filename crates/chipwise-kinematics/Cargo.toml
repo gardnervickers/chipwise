@@ -12,6 +12,7 @@ chipwise-finding = { path = "../chipwise-finding" }
 chipwise-tools = { path = "../chipwise-tools" }
 chipwise-geom = { path = "../chipwise-geom" }
 chipwise-toolpath = { path = "../chipwise-toolpath" }
+chipwise-trig = { path = "../chipwise-trig" }
 serde.workspace = true
 serde_yaml = "0.9"
 

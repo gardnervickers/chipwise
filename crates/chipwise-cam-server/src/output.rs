@@ -201,9 +201,24 @@ pub fn post(
                     "approachZMm":facts.approach_z_mm, "toolNumbers":facts.tool_numbers,
                     "programIdentity":identity,
                 }));
+                // The replay holds such a program with its own finding; the
+                // sheet must not call its readback a pass either.
+                let (status, text) = match posted.checks.axis_departure {
+                    Some(departure) if !posted.checks.holds_planned_axis() => (
+                        "fail",
+                        format!(
+                            "TCP post readback: the program holds the tool {:.1}° from the planned axis (line {})",
+                            departure.degrees, departure.line
+                        ),
+                    ),
+                    _ => (
+                        "pass",
+                        "TCP post readback matches lowered motion".to_owned(),
+                    ),
+                };
                 checks.push(json!({
-                    "id":format!("{}-readback", setup.setup), "status":"pass", "setup":setup.setup,
-                    "file":name, "text":"TCP post readback matches lowered motion",
+                    "id":format!("{}-readback", setup.setup), "status":status, "setup":setup.setup,
+                    "file":name, "text":text,
                     "source":"chipwise-post", "evidence":posted.checks,
                 }));
                 files.push((name, posted.text));
