@@ -129,11 +129,12 @@ impl PlanningStock {
             let Some(outer) = section(tolerance_mm - pad) else {
                 return Column::Clear;
             };
-            if !ray.has_material(outer) {
+            let voted = |range: Range| self.voted(axis, col, row, range);
+            if voted(outer).is_none() {
                 return Column::Clear;
             }
             if let Some(mut inner) =
-                section(tolerance_mm + pad).filter(|range| ray.has_material(*range))
+                section(tolerance_mm + pad).filter(|range| voted(*range).is_some())
             {
                 // Tighten the lower bound at this first witnessed
                 // column. Keep the interval that certified that bound.
@@ -145,7 +146,7 @@ impl PlanningStock {
                         break;
                     }
                     if let Some(range) =
-                        section(depth + pad).filter(|range| ray.has_material(*range))
+                        section(depth + pad).filter(|range| voted(*range).is_some())
                     {
                         low = depth;
                         inner = range;
@@ -153,17 +154,8 @@ impl PlanningStock {
                         high = depth;
                     }
                 }
-                let first = ray.intervals.partition_upper(|end| end <= inner.low);
-                if let Some(overlap) = ray
-                    .intervals
-                    .from(first)
-                    .take_while(|interval| interval.range.low < inner.high)
-                    .find(|interval| interval.source == UNCUT)
-                {
-                    point[axis] = inner
-                        .low
-                        .max(overlap.range.low)
-                        .midpoint(inner.high.min(overlap.range.high));
+                if let Some(overlap) = voted(inner) {
+                    point[axis] = overlap.low.midpoint(overlap.high);
                     // Clamp the planar closest approach to the part
                     // of the move where the flute spans this column point.
                     let Some(window) = times(point[spindle] - from[spindle], delta[spindle], axial)
@@ -321,37 +313,26 @@ impl PlanningStock {
                     let Some(range) = outer_ray.at(point, limits) else {
                         continue;
                     };
-                    if !ray.has_material(range) {
+                    if self.voted(axis, col, row, range).is_none() {
                         continue;
                     }
                     let deep = inner_ray
                         .as_ref()
                         .and_then(|inner| inner.at(point, limits))
-                        .filter(|range| ray.has_material(*range));
-                    if let Some(inner_range) = deep {
-                        let first = ray.intervals.partition_upper(|end| end <= inner_range.low);
-                        if let Some(overlap) = ray
-                            .intervals
-                            .from(first)
-                            .take_while(|interval| interval.range.low < inner_range.high)
-                            .find(|interval| interval.source == UNCUT)
-                        {
-                            point[axis] = inner_range
-                                .low
-                                .max(overlap.range.low)
-                                .midpoint(inner_range.high.min(overlap.range.high));
-                            let fraction = inner
-                                .as_ref()
-                                .and_then(|inner| inner.first_contact(point))
-                                .unwrap_or(0.0)
-                                .clamp(0.0, 1.0);
-                            result.verdict = CutterColumnVerdict::Contact {
-                                point,
-                                fraction,
-                                depth_mm: tolerance_mm,
-                            };
-                            return result;
-                        }
+                        .and_then(|range| self.voted(axis, col, row, range));
+                    if let Some(overlap) = deep {
+                        point[axis] = overlap.low.midpoint(overlap.high);
+                        let fraction = inner
+                            .as_ref()
+                            .and_then(|inner| inner.first_contact(point))
+                            .unwrap_or(0.0)
+                            .clamp(0.0, 1.0);
+                        result.verdict = CutterColumnVerdict::Contact {
+                            point,
+                            fraction,
+                            depth_mm: tolerance_mm,
+                        };
+                        return result;
                     }
                     // Stock between the two roundoff bounds cannot certify
                     // clearance. Keep searching for a definite contact.
@@ -360,6 +341,63 @@ impl PlanningStock {
             }
         }
         result
+    }
+}
+
+impl PlanningStock {
+    /// The first part of `range`, on the ray along `axis` through column
+    /// (`col`, `row`), that the stock holds as material: the ray is uncut
+    /// there, and the rays across it through the same cells give it the
+    /// majority [SweptStock::contains] counts. Stock on this ray alone, that
+    /// the rays across it call removed, is not material.
+    fn voted(&self, axis: usize, col: usize, row: usize, range: Range) -> Option<Range> {
+        let grid = self.stock.grid;
+        let (u, v) = axes(axis);
+        let ray = &self.stock.rays[axis][col + grid.dims[u] * row];
+        let across = [grid.coordinate(u, col), grid.coordinate(v, row)];
+        // The cell along the ray a coordinate falls in, as a point's
+        // material picks its rays.
+        let cell = |at: f64| {
+            (((at - grid.min[axis]) / grid.pitch[axis]) as usize).min(grid.dims[axis] - 1)
+        };
+        let first = ray.intervals.partition_upper(|end| end <= range.low);
+        for interval in ray
+            .intervals
+            .from(first)
+            .take_while(|interval| interval.range.low < range.high)
+            .filter(|interval| interval.source == UNCUT)
+        {
+            let overlap = Range::new(
+                interval.range.low.max(range.low),
+                interval.range.high.min(range.high),
+            );
+            if overlap.high <= overlap.low {
+                continue;
+            }
+            for index in cell(overlap.low)..=cell(overlap.high) {
+                let low = grid.min[axis] + grid.pitch[axis] * index as f64;
+                let part = Range::new(
+                    overlap.low.max(low),
+                    overlap.high.min(low + grid.pitch[axis]),
+                );
+                if part.high <= part.low {
+                    continue;
+                }
+                let votes = [
+                    self.stock.rays[u][row + grid.dims[v] * index].at(across[0]),
+                    self.stock.rays[v][index + grid.dims[axis] * col].at(across[1]),
+                ];
+                let present = votes.iter().filter(|vote| vote.is_some()).count();
+                let removed = votes
+                    .iter()
+                    .filter(|vote| vote.is_some_and(|source| source != UNCUT))
+                    .count();
+                if present >= 1 && removed < 2 {
+                    return Some(part);
+                }
+            }
+        }
+        None
     }
 }
 
@@ -541,6 +579,87 @@ mod tests {
             one[1].contains("Contact") && one[2].contains("Contact"),
             "{one:?}"
         );
+    }
+
+    /// A floor faced in the lower half of a ray cell. The rays across that
+    /// cell pass above the floor, where the face removed the stock, so the
+    /// stock model holds the sliver of the cell under the floor as air, and
+    /// the cutter's audit does too. One cell down it is stock to both.
+    #[test]
+    fn a_cutter_audit_counts_stock_as_the_stock_model_does() {
+        let shape = StockShape::Box {
+            min: [0.0; 3],
+            max: [10.0, 10.0, 10.0],
+        };
+        let settings = Settings {
+            spacing: Some(0.25),
+            ..Settings::default()
+        };
+        // Cells along Z run from 5.0 to 5.25 with their centre at 5.125.
+        let floor = 5.05;
+        let slabs = BTreeMap::from([(
+            1,
+            vec![ProfileSlab {
+                z: [0.0, 8.0],
+                radius: SlabRadius::Linear {
+                    low: 3.0,
+                    high: 3.0,
+                },
+                component: Component::Cutter,
+            }],
+        )]);
+        let pose = |x: f64, y: f64| chipwise_geom::array::Pose {
+            tip: [x, y, floor],
+            axis: [0.0, 0.0, 1.0],
+        };
+        let rows: Vec<_> = (0..6)
+            .flat_map(|row| {
+                let y = 2.0 + 1.5 * row as f64;
+                [(pose(-4.0, y), pose(14.0, y))]
+            })
+            .enumerate()
+            .map(|(i, (from, to))| crate::stock::PoseMove {
+                from,
+                to,
+                rapid: false,
+                tool: Some(1),
+                op: Some(0),
+                line: i,
+                t0: i as f64,
+                t1: i as f64 + 1.0,
+            })
+            .collect();
+        let stock = sweep(&rows, shape, &slabs, settings, None).unwrap().stock;
+        let travel = |z: f64| {
+            stock
+                .audit_flat_cutter(FlatCutterSweep {
+                    from: [3.0, 5.0, z],
+                    to: [7.0, 5.0, z],
+                    axis: [0.0, 0.0, 1.0],
+                    radius_mm: 1.0,
+                    flute_mm: 2.0,
+                    tolerance_mm: 0.001,
+                })
+                .verdict
+        };
+        // 0.03 mm under the floor: stock on the Z rays, air to the model.
+        assert!(
+            !stock
+                .stock
+                .contains([5.0, 5.0, floor - 0.02], f64::INFINITY)
+        );
+        assert!(
+            matches!(travel(floor - 0.03), CutterColumnVerdict::Clear),
+            "{:?}",
+            travel(floor - 0.03)
+        );
+        // Into the cell below, whose centre is under the floor.
+        let below = 4.8;
+        assert!(stock.stock.contains([5.0, 5.0, below], f64::INFINITY));
+        let CutterColumnVerdict::Contact { point, .. } = travel(below) else {
+            panic!("{:?}", travel(below));
+        };
+        assert!(stock.stock.contains(point, f64::INFINITY), "{point:?}");
     }
 
     /// A 20 mm cube with a 3 mm cutter plunged along an axis tilted 30
