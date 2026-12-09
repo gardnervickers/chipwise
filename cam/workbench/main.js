@@ -46,6 +46,7 @@ const S = {
   prints:new Map(), // op → print of its path in that plan, to see what the next plan changed
   cut:null,     // that plan's {order, prints}: what each simulation of it shows
   anchor:null,  // where the playhead should be: {op, f}, kept across new timelines
+  mark:null,    // the issue or refusal marked on the part: {kind, op, title, item}, kept across plans
   focus:null,   // the one setup being worked in, or null for the whole job
   sel:null,     // features picked on the part with nothing open: {setup, ids, options}
   pending:new Map(), // op (or op:field) → value clicked on the part, not yet planned
@@ -167,7 +168,7 @@ async function attach(id) {
   const job = await api.job(id);
   S.unsubscribe?.();
   Object.assign(S, {jobId:id, job:null, sceneKey:null, planKey:null, firstPlan:true, selected:null, current:null, t:0, post:{},
-    gen:null, published:null, anchor:null, focus:null, progress:null, phase:null, ready:0, sel:null, items:null, stage:null, step:null, routeSetup:null,
+    gen:null, published:null, anchor:null, mark:null, focus:null, progress:null, phase:null, ready:0, sel:null, items:null, stage:null, step:null, routeSetup:null,
     panel:null, armed:null, pendingX:null, bodies:null, reimport:null});
   S.orient.clear();
   S.prints.clear();
@@ -182,6 +183,7 @@ async function attach(id) {
   S.valuePick = S.live = S.orientPick = null;
   S.features.clear(); S.sims.clear(); S.volumes.clear();
   viewport.clearSetups();
+  viewport.setMarker(null);
   try { sessionStorage.setItem(STORE, id); } catch { /* storage unavailable */ }
   history.replaceState(null, '', `#job=${encodeURIComponent(id)}`);
   $('#start').hidden = true;
@@ -510,6 +512,7 @@ function apply(job) {
   const planned = job.planRevision === job.rev && !job.planning;
   if (planned) loadPlan(job);
   else if (job.planning) beginGen(job.rev);
+  syncMark();
   showWorking();
 }
 
@@ -1667,7 +1670,12 @@ async function useModel() {
   renderInspector();
   try {
     const {jobId} = await api.reimport(S.jobId, r.file, true);
+    // The toolpaths keep their ids on the new model, so a marked issue is
+    // looked for again in its plan.
+    const mark = S.mark;
     await attach(jobId);
+    S.mark = mark;
+    syncMark();
     toast(`The job is on ${r.name} now`);
   } catch (error) {
     S.reimport = {error:error.message};
@@ -2420,6 +2428,29 @@ async function loadIssues() {
   }
   if (S.menu === 'issues') renderMenu();
   syncIssues();
+  syncMark();
+}
+
+// The marked place follows the plan on screen: it moves where the new plan
+// puts the same issue, hides while that plan's issues are on their way and
+// while its toolpath is switched off, and goes once the issue is gone.
+function syncMark() {
+  const m = S.mark;
+  if (!m || !S.doc) return;
+  const op = m.op ? S.doc.ops.get(m.op) : null;
+  if (m.op && !op) { S.mark = null; viewport.setMarker(null); return; }
+  if (op?.enabled === false) { viewport.setMarker(null); return; }
+  if (m.kind === 'refusal') {
+    const xyz = op.refusal?.at?.xyz;
+    if (!xyz) S.mark = null;
+    viewport.setMarker(xyz ?? null);
+    return;
+  }
+  if (S.issues?.asked !== S.job.rev || S.issues.loading) { viewport.setMarker(null); return; }
+  const issue = S.issues.issues?.find((i) => (i.target?.op ?? i.op?.id ?? null) === m.op && i.title === m.title);
+  const at = m.item == null ? issue?.at : issue?.items?.find((x) => x.text === m.item)?.at;
+  if (!at?.xyz) S.mark = null;
+  viewport.setMarker(at?.xyz ?? null);
 }
 
 // ---------- issues ----------
@@ -2440,13 +2471,15 @@ function showSetup(setupId) {
 }
 
 // Selects what an issue is about and marks where it is on the part.
-function showIssue(issue) {
+// `item` names the one place of the issue that was picked.
+function showIssue(issue, item = null) {
   closeMenu();
+  S.mark = {kind:'issue', op:issue.target?.op ?? issue.op?.id ?? null, title:issue.title, item:item?.text ?? null};
   const t = {...(issue.target ?? {})};
   if (!t.op && issue.op?.id) t.op = issue.op.id;
   if (!t.setup && issue.setup?.id) t.setup = issue.setup.id;
   // An issue a setup step fixes opens that step.
-  if (t.setup && t.step && S.manifest.setupRoute.some((s) => s.id === t.step)) { viewport.setMarker(null); setStage('setup', {setup:t.setup, step:t.step}); return; }
+  if (t.setup && t.step && S.manifest.setupRoute.some((s) => s.id === t.step)) { S.mark = null; viewport.setMarker(null); setStage('setup', {setup:t.setup, step:t.step}); return; }
   if (t.op && S.doc.ops.has(t.op)) select(t.op);
   else if (t.entity) select(t.entity);
   else if (t.setup) select(`setup:${t.setup}`);
@@ -2994,6 +3027,7 @@ function action(target, name, data) {
     const at = op.refusal?.at;
     const setup = at?.setup ?? S.doc.opSetup.get(op.id);
     if (setup && setup !== viewport.active) viewport.activate(setup, true);
+    S.mark = {kind:'refusal', op:op.id};
     if (at?.xyz) viewport.setMarker(at.xyz);
   }
 }
@@ -3857,7 +3891,7 @@ $('#menu').addEventListener('click', async (e) => {
   if (b.dataset.menu === 'issue-item') {
     const issue = S.issues.issues[Number(b.dataset.index)];
     const item = issue.items[Number(b.dataset.item)];
-    showIssue({...issue, target:{...issue.target, ...item.target}, at:item.at ?? null});
+    showIssue({...issue, target:{...issue.target, ...item.target}, at:item.at ?? null}, item);
     return;
   }
   if (b.dataset.menu === 'fix' || b.dataset.menu === 'item-fix') {
