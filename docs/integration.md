@@ -82,19 +82,18 @@ The numbers and checks are in `scripts/suite_rules.py`.
   `scripts/rust_tests.py` names the gate tests over 5 s
   (`CHIPWISE_TEST_BUDGET`) and those over 60 s (`CHIPWISE_GATE_TEST_LIMIT`).
   A test over the limit goes back to its owner; it cannot be moved to the
-  slow list. The gate fails on one once `TEST_LIMIT_ENFORCED` is set in
-  `scripts/suite_rules.py` (or with `CHIPWISE_ENFORCE_TEST_LIMIT=1`).
+  slow list. The gate fails on one (`TEST_LIMIT_ENFORCED` in
+  `scripts/suite_rules.py`).
 - **The suite has a cap.** Each full `scripts/check.sh` ends with a line that
   starts `SUITE TIME`: its wall time against the 300 s cap and the number of
   tests still on the slow list. Report that line with every batch. Over the
-  cap the check fails once `SUITE_CAP_ENFORCED` is set in
-  `scripts/suite_rules.py` (or with `CHIPWISE_ENFORCE_SUITE_CAP=1`).
+  cap the check fails (`SUITE_CAP_ENFORCED` in `scripts/suite_rules.py`).
 
-The two timed checks start as reports, because a check the suite does not yet
-meet would stop every landing. Set each switch in the change that first shows
-a quiet-host run meeting it, and do not unset it. Wall time rises with load on
-a shared host, so even when on they are reported but not enforced while the
-one-minute load is above the CPU count (`CHIPWISE_TIME_MAX_LOAD`). Rerun on
+The two timed checks started as reports, because a check the suite did not
+yet meet would have stopped every landing. Both were switched on with the
+first quiet-host full run meeting them, and stay on. Wall time rises with load
+on a shared host, so they are reported but not enforced while the one-minute
+load is above the CPU count (`CHIPWISE_TIME_MAX_LOAD`). Rerun on
 a quieter host before reading anything into a time taken under load.
 
 ## Check tiers

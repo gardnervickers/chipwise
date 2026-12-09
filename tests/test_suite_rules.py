@@ -78,3 +78,9 @@ def test_suite_time_is_reported_against_the_cap_and_fails_over_it_once_enforced(
 def test_the_cap_is_five_minutes_and_the_budget_a_few_seconds():
     assert suite_rules.SUITE_CAP == 300
     assert suite_rules.TEST_BUDGET <= 5
+
+
+def test_both_timed_checks_stay_switched_on():
+    # Switching one off is Gardner's decision alone (AGENTS.md "Tests").
+    assert suite_rules.TEST_LIMIT_ENFORCED and suite_rules.limit_enforced()
+    assert suite_rules.SUITE_CAP_ENFORCED and suite_rules.suite_cap_enforced()
