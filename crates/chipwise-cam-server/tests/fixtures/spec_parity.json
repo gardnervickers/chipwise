@@ -1571,6 +1571,12 @@
       "finish": false,
       "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
     },
+    "tangential_extension_mm": {
+      "client": "tangentialExtension",
+      "unit": "",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 3 0 0 0 0 0 0 0 0 1 1 1 1"
+    },
     "tapMode": {
       "client": "tapMode",
       "unit": "",
@@ -2709,6 +2715,10 @@
           "FTFTFT"
         ],
         "tabs": [
+          null,
+          "TTTTTT"
+        ],
+        "tangential_extension_mm": [
           null,
           "TTTTTT"
         ],
@@ -5112,6 +5122,10 @@
         "stickout_mm": [
           "stickout_mm",
           "FFFFFF"
+        ],
+        "tangential_extension_mm": [
+          "tangential_extension_mm",
+          "FFFFFF"
         ]
       }
     },
@@ -5805,6 +5819,10 @@
         ],
         "stickout_mm": [
           "stickout_mm",
+          "FFFFFF"
+        ],
+        "tangential_extension_mm": [
+          "tangential_extension_mm",
           "FFFFFF"
         ],
         "trace_depth_mm": [

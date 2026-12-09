@@ -170,6 +170,7 @@ impl Param<usize> {
 pub const SLOT_WIDTH: Param<f64> = Param::new(&settings::SLOT_WIDTH);
 pub const SLOT_START_END: Param<str> = Param::new(&settings::SLOT_START_END);
 pub const SLOT_FINISH_END: Param<str> = Param::new(&settings::SLOT_FINISH_END);
+pub const TANGENTIAL_EXTENSION: Param<f64> = Param::new(&settings::TANGENTIAL_EXTENSION);
 pub const CHIP_CLEARANCE: Param<bool> = Param::new(&settings::CHIP_CLEARANCE);
 pub const DWELL: Param<f64> = Param::new(&settings::DWELL);
 pub const LEGACY_DWELL: Param<f64> = Param::new(&settings::LEGACY_DWELL);

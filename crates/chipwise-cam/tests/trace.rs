@@ -175,3 +175,45 @@ fn a_chamfer_too_wide_for_every_cone_keeps_the_tool() {
         chamfer.calculated
     );
 }
+
+/// Fusion's tangential extension: a trace along an open chain runs on past
+/// both of its ends by the set distance.
+#[test]
+fn a_tangential_extension_runs_a_trace_past_both_ends() {
+    let part = analyse_step(PROFILE).unwrap();
+    let cut_length = |extension: Option<f64>| {
+        let mut job = quiet_job(&part);
+        let mut settings = json!({"tool": "em2", "trace_depth_mm": 0.2});
+        if let Some(mm) = extension {
+            settings["tangential_extension_mm"] = json!(mm);
+        }
+        let id = job
+            .add_operation(
+                "trace",
+                "top",
+                OperationTargets {
+                    chains: vec![chipwise_cam::GeometryChain {
+                        edges: vec!["edge-6".into()],
+                        closed: false,
+                        reversed: false,
+                        start_extension: 0.0,
+                        end_extension: 0.0,
+                    }],
+                    ..Default::default()
+                },
+                None,
+                serde_json::from_value(settings).unwrap(),
+            )
+            .unwrap();
+        let planned = Planner::default().plan_preview(&part, job).unwrap();
+        let path = planned
+            .programs
+            .iter()
+            .flat_map(|program| &program.toolpaths)
+            .find(|path| path.op.0 == id)
+            .unwrap_or_else(|| panic!("{:?}", planned.operation_outcomes));
+        path.cutting_length()
+    };
+    let (plain, extended) = (cut_length(None), cut_length(Some(3.0)));
+    assert!(extended - plain > 5.9, "{plain} mm, extended {extended} mm");
+}

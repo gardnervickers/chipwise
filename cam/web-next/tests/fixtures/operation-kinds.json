@@ -375,7 +375,7 @@
           "valueKind": "NonNegative",
           "choices": null,
           "default": null,
-          "tier": "advanced",
+          "tier": "standard",
           "editable": true,
           "family": "links"
         },
@@ -388,7 +388,7 @@
           "valueKind": "NonNegative",
           "choices": null,
           "default": null,
-          "tier": "advanced",
+          "tier": "standard",
           "editable": true,
           "family": "links"
         },
@@ -12924,6 +12924,7 @@
       "slotWidth",
       "slotStartEnd",
       "slotFinishEnd",
+      "tangentialExtension",
       "stepdown",
       "stepover",
       "leaveWalls",
@@ -13158,6 +13159,19 @@
             "key": "openChain",
             "truthy": true
           }
+        },
+        {
+          "key": "tangentialExtension",
+          "native": "tangential_extension_mm",
+          "label": "Tangential extension",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": 0.0,
+          "tier": "standard",
+          "editable": true,
+          "family": "links"
         },
         {
           "key": "ramp",
@@ -17890,6 +17904,7 @@
       "depthFrom",
       "traceDepth",
       "rampAngle",
+      "tangentialExtension",
       "leadInRadius",
       "leadInSweep",
       "leadInLine",
@@ -18277,6 +18292,19 @@
             "key": "leadOutDifferent",
             "truthy": true
           }
+        },
+        {
+          "key": "tangentialExtension",
+          "native": "tangential_extension_mm",
+          "label": "Tangential extension",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": 0.0,
+          "tier": "standard",
+          "editable": true,
+          "family": "links"
         },
         {
           "key": "toolId",

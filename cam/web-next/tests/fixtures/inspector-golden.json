@@ -4067,6 +4067,15 @@
     },
     {
       "section": "More parameters / Strategy",
+      "key": "tangentialExtension",
+      "label": "Tangential extension",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "0"
+    },
+    {
+      "section": "More parameters / Strategy",
       "key": "ramp",
       "label": "Ramp",
       "unit": "mm/min",
@@ -5976,6 +5985,15 @@
       "section": "More parameters / Strategy",
       "key": "leadOutVertical",
       "label": "Vertical lead-out radius",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "0"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "tangentialExtension",
+      "label": "Tangential extension",
       "unit": "mm",
       "type": "number",
       "value": "",
@@ -8010,6 +8028,15 @@
         }
       ],
       "value": ""
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "tangentialExtension",
+      "label": "Tangential extension",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "0"
     },
     {
       "section": "More parameters / Strategy",
