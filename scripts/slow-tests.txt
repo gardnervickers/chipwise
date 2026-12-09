@@ -7,7 +7,6 @@
 # This list only shrinks (AGENTS.md "Tests", scripts/suite_rules.py): preflight
 # refuses a change that adds a line. Delete a line when its test is converted
 # to coupons, joins its sample's integration test or takes a few seconds.
-chipwise-cam-server mold_wavefront_graze_job_plans_and_replays_without_dangers  # 230 (NixOS box, release, 4 jobs)
 # Added after timing the gate on the NixOS box (8 slots, RAYON_NUM_THREADS=2):
 chipwise-cam-server default_mold # 318
 chipwise-cam-server default_manifold # 167
