@@ -107,6 +107,36 @@ fn an_open_chain_extends_by_one_distance_or_by_one_for_each_end() {
     assert_eq!(closed.clone().extended(3.0, 1.0, 1e-4).unwrap(), closed);
 }
 
+#[test]
+fn a_composed_lead_is_offered_again_with_a_vertical_arc() {
+    use chipwise_camcore::link::LeadStyle;
+    let shape = LeadShape {
+        radius: 2.0,
+        sweep: std::f64::consts::FRAC_PI_2,
+        line_length: 3.0,
+        perpendicular: false,
+        vertical_radius: 0.0,
+    };
+    let mut styles = vec![LeadStyle::Shape(shape), LeadStyle::None];
+    assert!(super::with_vertical_arc(&mut styles));
+    // The lead as set comes first; the lifted one is as high as it is long.
+    assert_eq!(styles[0], LeadStyle::Shape(shape));
+    assert_eq!(
+        styles[1],
+        LeadStyle::Shape(LeadShape {
+            vertical_radius: 3.0,
+            ..shape
+        })
+    );
+    assert_eq!(styles[2], LeadStyle::None);
+    // A lead that already has its vertical arc, or none at all, is left.
+    let mut lifted = vec![styles[1]];
+    assert!(!super::with_vertical_arc(&mut lifted));
+    assert_eq!(lifted.len(), 1);
+    let mut none = vec![LeadStyle::None];
+    assert!(!super::with_vertical_arc(&mut none));
+}
+
 /// A part with one L-shaped edge, 8 mm along X then 4 mm along Y.
 fn edge_part() -> Part {
     Part {
