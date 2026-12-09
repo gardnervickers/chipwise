@@ -19,8 +19,12 @@ const SAME: f64 = 1e-3;
 pub struct Matches {
     pub faces: BTreeMap<usize, usize>,
     pub edges: BTreeMap<usize, usize>,
-    /// Faces matched by shape after moving: same kind, size and direction.
-    pub moved_faces: BTreeSet<usize>,
+    /// Faces matched by shape after moving (same kind, size and
+    /// direction), with how far their centroids moved (mm).
+    pub moved_faces: BTreeMap<usize, [f64; 3]>,
+    /// Edges matched by shape after moving (same length, ends and middle
+    /// shifted together), with how far they moved (mm).
+    pub moved_edges: BTreeMap<usize, [f64; 3]>,
 }
 
 /// What a re-import keeps and loses.
@@ -52,6 +56,9 @@ pub struct Counts {
     pub moved_ids: Vec<usize>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub lost_ids: Vec<usize>,
+    /// How far each moved one went, by its old number (mm).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub moved_by: BTreeMap<usize, [f64; 3]>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -112,8 +119,8 @@ fn alike(a: &Face, b: &Face) -> bool {
         }
 }
 
-/// Each edge's ends and middle, as a polyline from the mesh.
-fn edges(part: &Part) -> Vec<Option<[[f64; 3]; 3]>> {
+/// Each edge's ends and middle, and its length, from the mesh's polyline.
+fn edges(part: &Part) -> Vec<Option<([[f64; 3]; 3], f64)>> {
     part.mesh["edges"]
         .as_array()
         .into_iter()
@@ -124,7 +131,11 @@ fn edges(part: &Part) -> Vec<Option<[[f64; 3]; 3]>> {
                 .chunks_exact(3)
                 .map(|p| std::array::from_fn(|i| p[i].as_f64().unwrap_or(f64::NAN)))
                 .collect();
-            Some([*points.first()?, points[points.len() / 2], *points.last()?])
+            let length = points.windows(2).map(|pair| distance(pair[0], pair[1])).sum();
+            Some((
+                [*points.first()?, points[points.len() / 2], *points.last()?],
+                length,
+            ))
         })
         .collect()
 }
@@ -161,7 +172,10 @@ pub fn matches(old: &Part, new: &Part) -> Matches {
             && candidates.get(1).is_none_or(|next| next.0 - nearest > SAME)
         {
             matched.faces.insert(*id, new_id);
-            matched.moved_faces.insert(*id);
+            let moved = after[&new_id].centroid;
+            matched
+                .moved_faces
+                .insert(*id, std::array::from_fn(|i| moved[i] - face.centroid[i]));
             taken.insert(new_id);
         }
     }
@@ -173,13 +187,60 @@ pub fn matches(old: &Part, new: &Part) -> Matches {
     };
     let mut taken = BTreeSet::new();
     for (id, edge) in before.iter().enumerate() {
-        let Some(edge) = edge else {
+        let Some((edge, _)) = edge else {
             continue;
         };
         if let Some(new_id) = after.iter().enumerate().position(|(new_id, candidate)| {
-            !taken.contains(&new_id) && candidate.as_ref().is_some_and(|c| same(edge, c))
+            !taken.contains(&new_id) && candidate.as_ref().is_some_and(|(c, _)| same(edge, c))
         }) {
             matched.edges.insert(id, new_id);
+            taken.insert(new_id);
+        }
+    }
+    // Moved: the same length, and its middle and other end shifted with
+    // its first end (either way round); the one such edge left, nearest
+    // first, when no other is as near.
+    let shift = |a: &[[f64; 3]; 3], b: &[[f64; 3]; 3]| -> Option<[f64; 3]> {
+        let by = |from: [f64; 3], to: [f64; 3]| -> [f64; 3] { std::array::from_fn(|i| to[i] - from[i]) };
+        let moved = by(a[0], b[0]);
+        let reversed = by(a[0], b[2]);
+        let along = |d: [f64; 3], ends: [usize; 3]| {
+            (0..3).all(|k| distance(by(a[k], b[ends[k]]), d) <= SAME)
+        };
+        if along(moved, [0, 1, 2]) {
+            Some(moved)
+        } else if along(reversed, [2, 1, 0]) {
+            Some(reversed)
+        } else {
+            None
+        }
+    };
+    for (id, edge) in before.iter().enumerate() {
+        let Some((edge, length)) = edge else {
+            continue;
+        };
+        if matched.edges.contains_key(&id) {
+            continue;
+        }
+        let mut candidates: Vec<(f64, usize, [f64; 3])> = after
+            .iter()
+            .enumerate()
+            .filter(|(new_id, _)| !taken.contains(new_id))
+            .filter_map(|(new_id, candidate)| {
+                let (candidate, candidate_length) = candidate.as_ref()?;
+                if (candidate_length - length).abs() > SAME {
+                    return None;
+                }
+                let by = shift(edge, candidate)?;
+                Some((distance(by, [0.; 3]), new_id, by))
+            })
+            .collect();
+        candidates.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if let Some(&(nearest, new_id, by)) = candidates.first()
+            && candidates.get(1).is_none_or(|next| next.0 - nearest > SAME)
+        {
+            matched.edges.insert(id, new_id);
+            matched.moved_edges.insert(id, by);
             taken.insert(new_id);
         }
     }
@@ -331,6 +392,9 @@ pub fn report(old: &Part, new: &Part, matches: &Matches, detached: Vec<Detached>
         .filter(|id| !matches.faces.contains_key(id))
         .collect();
     let edge_count = old.mesh["edges"].as_array().map_or(0, Vec::len);
+    let lost_edges: Vec<usize> = (0..edge_count)
+        .filter(|id| !matches.edges.contains_key(id))
+        .collect();
     Report {
         size: Size {
             before: size(old),
@@ -340,14 +404,17 @@ pub fn report(old: &Part, new: &Part, matches: &Matches, detached: Vec<Detached>
             kept: matches.faces.len() - matches.moved_faces.len(),
             moved: matches.moved_faces.len(),
             lost: lost_ids.len(),
-            moved_ids: matches.moved_faces.iter().copied().collect(),
+            moved_ids: matches.moved_faces.keys().copied().collect(),
             lost_ids,
+            moved_by: matches.moved_faces.clone(),
         },
         edges: Counts {
-            kept: matches.edges.len(),
-            moved: 0,
-            lost: edge_count - matches.edges.len(),
-            ..Counts::default()
+            kept: matches.edges.len() - matches.moved_edges.len(),
+            moved: matches.moved_edges.len(),
+            lost: lost_edges.len(),
+            moved_ids: matches.moved_edges.keys().copied().collect(),
+            lost_ids: lost_edges,
+            moved_by: matches.moved_edges.clone(),
         },
         detached,
     }
@@ -397,7 +464,7 @@ mod tests {
         let found = matches(&old, &new);
         let (wall, moved_wall) = (hole(&old), hole(&new));
         assert_eq!(found.faces.get(&wall), Some(&moved_wall));
-        assert!(found.moved_faces.contains(&wall));
+        assert!(found.moved_faces.contains_key(&wall));
         let mut setup = Setup::default();
         setup.origin.pick = Some(AxisPick::Face(wall));
         let mut job = Job {
@@ -435,6 +502,12 @@ mod tests {
         assert!(report.faces.lost_ids.is_empty());
         assert!(report.faces.moved_ids.contains(&wall));
         assert_eq!(report.faces.moved, report.faces.moved_ids.len());
+        // The hole went 6 mm along X, and its rim edges with it.
+        let six = |by: &[f64; 3]| (by[0] - 6.).abs() < 1e-6 && by[1].abs() < 1e-6 && by[2].abs() < 1e-6;
+        assert!(six(&report.faces.moved_by[&wall]), "{:?}", report.faces.moved_by);
+        assert_eq!(report.edges.lost, 0, "{:?}", report.edges.lost_ids);
+        assert!(report.edges.moved > 0);
+        assert!(report.edges.moved_by.values().all(six), "{:?}", report.edges.moved_by);
         // The hole moved inside the same 40 x 30 x 12 plate.
         assert_eq!(report.size.before, [40., 30., 12.]);
         assert_eq!(report.size.after, [40., 30., 12.]);

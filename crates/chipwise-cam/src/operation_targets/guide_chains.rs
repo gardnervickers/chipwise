@@ -20,6 +20,21 @@ pub(super) fn geometry(
         .as_ref()
         .ok_or("Missing guide selections.")?;
     let transform = crate::plan::setup_transform(surface.setup)?;
+    // A slot picked by the top edges of its two walls, as two open chains.
+    if kind == targets::SLOT
+        && let [first, second] = picks.chains.as_slice()
+    {
+        let rims = [first, second]
+            .map(|chain| surface.part.resolve_curve(chain).map(|curve| curve.in_frame(&transform)));
+        if let [Ok(near), Ok(far)] = &rims
+            && !near.closed
+            && !far.closed
+            && let Some(floor) = wall_floor(surface, [first, second], &transform)
+            && let Some(slot) = slot::between_rims(operation, [near, far], floor, surface.setup)?
+        {
+            return Ok(slot);
+        }
+    }
     let mut regions = Vec::new();
     let mut chamfer_guides = Vec::new();
     for (group, chain) in picks.chains.iter().enumerate() {
@@ -361,6 +376,34 @@ fn slot_matches(
                         .any(|id| edge.strip_prefix("edge-") == Some(id.as_str()))
                 })
         })
+}
+
+/// The lowest point, in the setup frame, of the faces either side of the
+/// picked edges: the floor their walls run down to.
+fn wall_floor(
+    surface: &SurfaceTargets<'_>,
+    chains: [&crate::GeometryChain; 2],
+    transform: &impl Fn([f64; 3]) -> [f64; 3],
+) -> Option<f64> {
+    let mesh = &surface.part.mesh;
+    let owners = mesh["edge_face_ids"].as_array()?;
+    let positions = mesh["positions"].as_array()?;
+    let indices = mesh["indices"].as_array()?;
+    let ranges = mesh["faces"].as_array()?;
+    let mut lowest = f64::INFINITY;
+    for id in chains.iter().flat_map(|chain| &chain.edges) {
+        let edge: usize = id.trim_start_matches("edge-").parse().ok()?;
+        for face in owners.get(edge)?.as_array()? {
+            let range = ranges.get(usize::try_from(face.as_u64()?).ok()?)?;
+            let (start, count) = (range[0].as_u64()? as usize, range[1].as_u64()? as usize);
+            for index in indices.iter().skip(start * 3).take(count * 3) {
+                let at = index.as_u64()? as usize * 3;
+                let point = std::array::from_fn(|i| positions.get(at + i).and_then(Value::as_f64).unwrap_or(f64::NAN));
+                lowest = lowest.min(transform(point)[2]);
+            }
+        }
+    }
+    lowest.is_finite().then_some(lowest)
 }
 
 pub(super) fn wall_band(

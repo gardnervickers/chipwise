@@ -416,7 +416,9 @@ impl App {
         let sha = format!("{:x}", Sha256::digest(&bytes));
         let new = self.part(0, &sha, &bytes).map_err(ApiError::invalid)?.part;
         let (mut draft, report) = draft.reimport(&old, &new);
-        let mut result = json!({"report": report});
+        // The new model stays in the part cache, so its mesh can be shown
+        // over the old part before the change is applied.
+        let mut result = json!({"report": report, "preview": {"model": sha}});
         if apply {
             draft.engine.step.filename = check_filename(filename).map_err(ApiError::invalid)?;
             draft.engine.step.sha256 = sha.clone();
@@ -601,6 +603,16 @@ impl App {
                 .map_err(ApiError::internal)?;
         }
         Ok(())
+    }
+
+    /// A model read earlier, such as a re-import's preview, while it is
+    /// still in memory.
+    pub fn cached_part(&self, sha: &str) -> Option<Arc<Part>> {
+        let parts = self.parts.lock().ok()?;
+        parts
+            .iter()
+            .find(|entry| entry.0 == sha)
+            .map(|entry| entry.1.part.clone())
     }
 
     fn part(&self, rev: u64, sha: &str, bytes: &[u8]) -> Result<Analyzed, String> {

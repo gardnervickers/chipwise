@@ -278,7 +278,25 @@ impl Draft {
                 }
             }
         }
-        let report = reimport::report(old, new, &matches, detached);
+        // The engine job and the client's values name the same picks: one
+        // entry for each setup and operation, each pick once.
+        let mut merged: Vec<reimport::Detached> = Vec::new();
+        for entry in detached {
+            match merged
+                .iter_mut()
+                .find(|seen| seen.kind == entry.kind && seen.id == entry.id)
+            {
+                Some(seen) => {
+                    for pick in entry.picks {
+                        if !seen.picks.contains(&pick) {
+                            seen.picks.push(pick);
+                        }
+                    }
+                }
+                None => merged.push(entry),
+            }
+        }
+        let report = reimport::report(old, new, &matches, merged);
         (draft, json!(report))
     }
 

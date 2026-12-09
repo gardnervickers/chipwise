@@ -1126,6 +1126,17 @@ async fn a_changed_model_keeps_the_zero_on_its_moved_hole() {
     );
     assert_eq!(checked["report"]["detached"], json!([]));
     assert!(checked["jobId"].is_null());
+    // How far the hole moved, and the new model's mesh to show over the
+    // old part before the change is applied.
+    let moved_by = &checked["report"]["faces"]["movedBy"][wall.to_string()];
+    assert!((moved_by[0].as_f64().unwrap() - 6.).abs() < 1e-6, "{checked}");
+    let model = checked["preview"]["model"].as_str().unwrap();
+    let mesh = |model: &str| {
+        let path = job.path(&format!("/mesh?what=part&model={model}"));
+        async move { request("GET", &path, "application/json", Vec::new(), None).await }
+    };
+    assert_eq!(mesh(model).await.status(), StatusCode::OK);
+    assert_eq!(mesh("0").await.status(), StatusCode::UNPROCESSABLE_ENTITY);
     let applied = response_bytes(
         request(
             "POST",
