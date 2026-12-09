@@ -101,6 +101,45 @@ pub(super) fn op<'a>(snapshot: &'a Value, id: &str) -> &'a Value {
         .unwrap_or_else(|| panic!("{id} is not in the job"))
 }
 
+// In a vise the outside profile stops above the jaws, well short of the
+// bottom of the part. The job says so in one line, with how much is left.
+#[tokio::test]
+async fn coupon_outside_profile_held_up_by_the_vise_says_what_is_left() {
+    let draft = draft_running("blind-hole.step", BLIND_HOLE, |op| {
+        op["name"] == "Mill outside profile"
+    })
+    .await;
+    let app = router_for(App::open_with_registry(None, None).unwrap());
+    let (_, snapshot) = upload(&app, "blind-hole.step", BLIND_HOLE, Some(&draft)).await;
+    let setup = &snapshot["setups"][0];
+    let bottom = setup["partBounds"]["min"][2].as_f64().unwrap();
+    let limit = setup["viseLowestSideZ"]["value"].as_f64().unwrap();
+    let profile = ops(&snapshot)
+        .find(|op| op["name"] == "Mill outside profile")
+        .unwrap();
+    assert_eq!(profile["status"], "generated", "{profile}");
+    assert_eq!(profile["zMin"], limit, "{profile}");
+    assert!(limit > bottom + 1.0, "{setup}");
+    let notes: Vec<&Value> = snapshot["readiness"]["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|note| note["kind"] == "vise")
+        .collect();
+    let [note] = notes.as_slice() else {
+        panic!("{}", snapshot["readiness"]);
+    };
+    assert_eq!(note["target"]["op"], profile["id"], "{note}");
+    assert_eq!(note["severity"], "warning", "{note}");
+    assert_eq!(
+        note["text"],
+        format!(
+            "Mill outside profile: stops at Z{limit:.1}, above the vise jaws. The lowest {:.1} mm of the part is left for another setup.",
+            limit - bottom
+        )
+    );
+}
+
 // A through drill breaks out under the stock, into the gap the parallels
 // leave. With the stock seated on the vise bed each through hole is refused
 // with the two ways out, and limiting the depth of one leaves the other
