@@ -1443,6 +1443,37 @@ async fn a_tilted_hole_rim_is_picked_for_a_chamfer() {
     }
 }
 
+/// On a trunnion the setup's suggestions include the 30° hole of
+/// `angled-hole.step`, drilled at the index that turns its mouth up. A
+/// three-axis machine cannot drill it and suggests no hole.
+#[tokio::test]
+async fn suggestions_drill_a_tilted_hole_at_an_index() {
+    for (machine, drills) in [("generic-tcp-trunnion", true), ("generic-mill", false)] {
+        let job = Job::upload_empty(
+            "angled-hole.step",
+            include_bytes!("../../../../cam/fixtures/coupons/angled-hole.step"),
+        )
+        .await;
+        let snapshot = job.plan(1).await;
+        let snapshot = job
+            .settings(
+                json!({"machine":{"profileId":machine}, "workholding":"none"}),
+                rev(&snapshot),
+            )
+            .await;
+        let at = job.edit("POST", "/setups", json!({}), rev(&snapshot)).await;
+        let setup = at["setup"]["id"].as_str().unwrap();
+        let preview = get(&job.path(&format!("/setups/{setup}/auto-toolpaths/preview"))).await;
+        let holes: Vec<_> = preview["suggested"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|op| op["kind"] == "holes")
+            .collect();
+        assert_eq!(holes.len(), usize::from(drills), "{machine}: {preview}");
+    }
+}
+
 /// The shaft's 5 mm cross hole, through the bar along model Y, is drilled
 /// at a 4th-axis index from either side. Its rims on the round bar are no
 /// flat circles, but the hole picked by itself is selected whole. On bar

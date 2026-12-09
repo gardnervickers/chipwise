@@ -2284,8 +2284,23 @@ fn normalize_geometry(
         used_offsets.insert(offset.code().into());
     }
     let standalone_bottom = setups.len() == 1 && setups[0]["rotation"][2] == json!([0, 0, -1]);
+    // Holes the first setup cannot drill from above are drilled at an index
+    // on a machine that can turn the part to them.
+    let first_up = match job.setups.first() {
+        Some(first) => {
+            let mut first = first.clone();
+            settings::configure_setup(job, true, &mut first);
+            Some(plan::setup_coordinates(part.bbox, &job.stock, &first)?.rotation[2])
+        }
+        None => None,
+    };
+    let tilts = catalogs::rotary_machine_model(&job.machine)
+        .is_ok_and(|model| !model.rotaries().is_empty())
+        && !rotary_plan::carries_bar(job, part)?
+        && first_up.is_some_and(|up| !rotary_plan::tilted_holes(part, up).is_empty());
     // Turned operations resolve their targets in their own index frame.
     let rotary_model = (rotary_plan::carries_bar(job, part)?
+        || tilts
         || job
             .operations
             .iter()
@@ -2450,6 +2465,11 @@ fn normalize_geometry(
                 .position(|op| op["kind"] == strategy_targets::ROUGHING)
                 .map_or(0, |index| index + 1);
             templates.splice(at..at, turned);
+        }
+        if setup_index == 0 && tilts {
+            let rows: [[f64; 3]; 3] = serde_json::from_value(document["rotation"].clone())
+                .map_err(|error| format!("setup rotation: {error}"))?;
+            templates.extend(rotary_plan::tilted_holes(part, rows[2]));
         }
         let templates = templates;
         let surface = operation_targets::SurfaceTargets::new(part, document);

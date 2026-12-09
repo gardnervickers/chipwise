@@ -978,6 +978,37 @@ pub(crate) fn indexed_holes(job: &Job, part: &Part, up: [f64; 3]) -> Result<Vec<
         .collect())
 }
 
+/// A drilling template for each hole the setup cannot drill from above,
+/// at the index that turns its mouth to the spindle, on a part that is not
+/// a bar: a 3+2 hole on a trunnion or a tilting table. Its geometry is
+/// placed in that index's chart when the index is known (see
+/// [hole_in_chart]).
+pub(crate) fn tilted_holes(part: &Part, up: [f64; 3]) -> Vec<Value> {
+    let dot = |a: [f64; 3], b: [f64; 3]| (0..3).map(|i| a[i] * b[i]).sum::<f64>();
+    part.analysis["features"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|feature| feature["family"] == crate::spec::targets::HOLE_FEATURE_FAMILY)
+        .filter_map(|feature| {
+            let record = &feature["record"];
+            let axis: [f64; 3] = serde_json::from_value(record["axis"].clone()).ok()?;
+            let id = feature["id"].as_str()?;
+            // The record's axis runs from the mouth into the part. A hole
+            // square to the setup is drilled from one of its sides.
+            (dot(axis, up).abs() < 1.0 - AXIS_TOLERANCE).then(|| {
+                json!({
+                    "kind": crate::spec::targets::HOLES,
+                    "orientation": {"kind":"tool_axis", "axis": axis.map(|v| -v)},
+                    "hole": record,
+                    "features": [id],
+                    "target_key": format!("indexed-hole-{id}"),
+                })
+            })
+        })
+        .collect()
+}
+
 /// A hole template's geometry in an index chart given by a setup
 /// document's rotation and origin, marked as authored in that chart: for
 /// drilling, the hole from its mouth down through any seat there, with its
