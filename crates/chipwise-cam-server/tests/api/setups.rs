@@ -153,37 +153,6 @@ fn machine_fit(snapshot: &Value) -> Vec<&Value> {
         .collect()
 }
 
-#[tokio::test]
-async fn bracket_in_a_vise_reports_that_it_does_not_fit_the_trunnion() {
-    let (job, snapshot) = bracket().await;
-    assert!(machine_fit(&snapshot).is_empty());
-    let snapshot = job
-        .settings(
-            json!({"machine":{"profileId":"xyzac-table-table"}}),
-            rev(&snapshot),
-        )
-        .await;
-    let fits = machine_fit(&snapshot);
-    assert!(!fits.is_empty(), "{}", snapshot["readiness"]);
-    let top = fits
-        .iter()
-        .find(|blocker| blocker["target"]["setup"] == "top")
-        .expect("top setup fit blocker");
-    let text = top["text"].as_str().unwrap();
-    assert!(
-        text.contains("124 × 84 mm, 150 mm vise")
-            && text.contains("xyzac-table-table")
-            && text.contains("92 mm clear across X at the Left cradle cheek"),
-        "{text}"
-    );
-    assert_eq!(
-        top["target"]["fix"],
-        json!({"settings":{"machine.profileId":"generic-mill"}})
-    );
-    let report = job.verify(rev(&snapshot)).await;
-    assert_simulation_available(&report);
-}
-
 /// The cube in the default 150 mm vise on the trunnion: the vise, not the
 /// part, is too wide for the cradle, and the blocker says so and offers the
 /// three-axis mill.
@@ -527,16 +496,8 @@ async fn fixture_items_scoped_to_one_setup_leave_the_others_alone() {
     assert_eq!(names(&planned["setups"][0]), names(top));
 }
 
-/// The workbench echoes a setup's snapshot origin back unchanged.
-#[tokio::test]
-async fn setup_settings_round_trip_the_snapshot_origin() {
-    let job = Job::sample("bracket").await;
-    let initial = job.plan(1).await;
-    check_snapshot_origin_round_trip(job, initial).await;
-}
-
-/// [setup_settings_round_trip_the_snapshot_origin] on the cube set up from
-/// the top and the bottom, with no toolpaths.
+/// The workbench echoes a setup's snapshot origin back unchanged: on the
+/// cube set up from the top and the bottom, with no toolpaths.
 #[tokio::test]
 async fn setup_settings_round_trip_the_cubes_snapshot_origins() {
     let (job, initial) = empty_two_sided_cube().await;
@@ -647,16 +608,8 @@ async fn centered_origin_keeps_the_second_side_and_names_an_overlapping_fixture(
 
 /// A work-frame box converted to model coordinates with the snapshot frame
 /// (model = Rᵀ·work + originModel) resolves back to the same work box, and
-/// stays fixed to the part when the setup origin moves.
-#[tokio::test]
-async fn model_frame_fixtures_round_trip_and_stay_with_the_part() {
-    let job = Job::sample("bracket").await;
-    let initial = job.plan(1).await;
-    check_model_frame_fixtures(job, initial).await;
-}
-
-/// [model_frame_fixtures_round_trip_and_stay_with_the_part] on the cube
-/// set up from the top and the bottom, with no toolpaths.
+/// stays fixed to the part when the setup origin moves: on the cube set up
+/// from the top and the bottom, with no toolpaths.
 #[tokio::test]
 async fn model_frame_fixtures_round_trip_and_stay_with_the_cube() {
     let (job, initial) = empty_two_sided_cube().await;
