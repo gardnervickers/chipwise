@@ -37,14 +37,19 @@ pub(super) struct KeepOuts<'a> {
 
 /// Below the top of the vise jaws the tool keeps inside the part's
 /// silhouette: pockets, bores and slots, open to a side or not, where the
-/// jaws cannot be. Stock beside the part there is left standing, and tool
-/// centres stay a radius off it.
+/// jaws cannot be. Where such a cut opens to the side of the part, the
+/// stock in front of its mouth goes too, away from the jaws. Other stock
+/// beside the part there is left standing, and tool centres stay a radius
+/// off it.
 pub(super) struct BelowJaws<'a> {
     pub inner: &'a dyn LevelFamily,
     /// Lowest tip depth beside the part, in the chart.
     pub limit: f64,
     /// The whole part's outline seen along the tool axis, holes filled in.
     pub silhouette: &'a Region2,
+    /// The vise jaws seen along the tool axis, grown by the clearance the
+    /// tool keeps from them.
+    pub jaws: &'a Region2,
 }
 
 /// How far the part's outline is moved off the section boundaries it
@@ -86,22 +91,43 @@ impl BelowJaws<'_> {
                 .map(|moved| moved.region)
                 .map_err(geometry)
         };
-        let outside = combine(
-            &section.stock,
-            &hair(OUTLINE_HAIR_MM)?,
+        let radius = ctx.cutter.profile().max_radius();
+        let grow = |region: &Region2, by: f64| {
+            region
+                .offset(by, options)
+                .map(|grown| grown.region)
+                .map_err(geometry)
+        };
+        // A cut inside the silhouette that runs out to its edge, an open
+        // slot, has stock in front of its mouth out to the blank's edge.
+        // That stock is within this far of the cut.
+        let blank = section.stock.bounds();
+        let outline = self.silhouette.bounds();
+        let margin = (outline.min - blank.min)
+            .max(blank.max - outline.max)
+            .max_element()
+            .max(0.0);
+        let inside = combine(
+            &section.removable,
+            &hair(-OUTLINE_HAIR_MM)?,
+            BooleanOp::Intersection,
+        )?;
+        let mouths = combine(
+            &grow(&inside, margin + radius)?,
+            &grow(self.jaws, radius)?,
             BooleanOp::Difference,
         )?;
-        let keep_out = outside
-            .offset(
-                ctx.cutter.profile().max_radius() + options.tolerance_mm,
-                options,
-            )
-            .map_err(geometry)?
-            .region;
+        let allowed = combine(&hair(OUTLINE_HAIR_MM)?, &mouths, BooleanOp::Union)?;
+        let outside = combine(&section.stock, &allowed, BooleanOp::Difference)?;
+        let keep_out = combine(
+            &grow(&outside, radius + options.tolerance_mm)?,
+            &grow(self.jaws, radius + options.tolerance_mm)?,
+            BooleanOp::Union,
+        )?;
         Ok(AdaptiveSection {
             removable: combine(
                 &section.removable,
-                &hair(-OUTLINE_HAIR_MM)?,
+                &grow(&allowed, -OUTLINE_HAIR_MM)?,
                 BooleanOp::Intersection,
             )?,
             centre_domain: combine(&section.centre_domain, &keep_out, BooleanOp::Difference)?,

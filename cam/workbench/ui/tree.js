@@ -107,6 +107,7 @@ function opRow(op, {selected, current, done, plan, took, lab}) {
   const time = op.playbackTime ?? (op.time > 0 ? op.time : null);
   const sub = refused ? `<small class="why">${h(op.refusal?.title ?? op.reason ?? 'No toolpath')}</small>`
     : errors ? `<small class="why">${errors === 1 ? h(op.errors[0].text) : `${errors} collisions`}</small>`
+    : op.warning && !off ? `<small class="why" title="${h(op.warning.text)}">${h(op.warning.text)}</small>`
     : `<small>${lab ? badgeHtml() : ''}${op.toolNumber != null ? `T${h(op.toolNumber)} · ` : ''}${h(op.toolDescription ?? '')}</small>`;
   return `<button class="${cls.filter(Boolean).join(' ')}" data-select="${h(op.id)}" data-type="toolpath" aria-current="${current === op.id}" draggable="true" title="Drag to change the order">
     <span class="n">${h(op.n)}</span><span class="fade" style="min-width:0"><b>${h(op.name)}${op.isNew ? '<span class="new">NEW</span>' : ''}</b>${sub}</span>

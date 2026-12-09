@@ -1607,6 +1607,16 @@ fn operation_view(
         if !errors.is_empty() {
             view["errors"] = json!(errors);
         }
+        // A toolpath that planned but leaves stock it cannot reach, or one
+        // skipped for having nothing it can cut, warns in one plain line.
+        let warning = &outcome["stockLeft"];
+        if let Some(text) = warning["text"].as_str() {
+            view["warning"] = json!({"text":labels.text(text), "xyzPart":warning["xyzPart"]});
+        } else if outcome["status"] == "skipped"
+            && let Some(reason) = reason
+        {
+            view["warning"] = json!({"text":labels.text(reason)});
+        }
     }
     if !working
         && !op.enabled

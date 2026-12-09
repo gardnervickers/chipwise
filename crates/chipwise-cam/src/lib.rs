@@ -1803,6 +1803,16 @@ fn plan_with_assemblies(
                 blocking_reasons.push(format!("{id}: {reason}"));
                 blockers.push(json!({"kind":"refused","text":reason,"target":{"op":id}}));
             }
+            // The stock an adaptive leaves is one plain line on its row,
+            // besides the located issues verification reports.
+            if let Some(warning) = engine::stock_left_warning(
+                &adaptive_gaps,
+                operation.calculated.as_ref().and_then(|cut| {
+                    cut["readouts"]["cuttingLoad"]["effectiveDiameterMm"].as_f64()
+                }),
+            ) {
+                outcome["stockLeft"] = warning;
+            }
             operation_outcomes.push(OperationOutcome {
                 value: outcome,
                 adaptive_gaps,
