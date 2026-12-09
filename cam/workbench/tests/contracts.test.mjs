@@ -205,6 +205,15 @@ test('status pill words the server readiness state and adds no rules of its own'
   assert.deepEqual(at({state:'blocked', blockers:[{text:'a'}, {text:'b'}, {text:'c'}]}), {tone:'bad', text:'3 to fix before posting', target:undefined});
 });
 
+test('with warnings standing the pill says it can post, never plain ready', () => {
+  const at = (readiness) => pill(job({readiness, planRevision:1}));
+  assert.deepEqual(at({state:'ready', blockers:[], warnings:1}), {tone:'warn', text:'Can post with 1 warning', post:true});
+  assert.equal(at({state:'incomplete', blockers:[], warnings:3, unfinished:['1 toolpath not in the program']}).text, 'Can post with 3 warnings');
+  // What holds the post still comes first.
+  assert.equal(at({state:'blocked', blockers:[{text:'Gouge'}], warnings:2}).text, 'Gouge');
+  assert.equal(at({state:'ready', blockers:[], warnings:0}).text, 'Ready to post');
+});
+
 test('proposals address features the way the manifest says', () => {
   assert.deepEqual(featureTargets(manifest, {id:'h1', kind:'f1', faces:[1]}), {features:['h1']});
   assert.deepEqual(featureTargets(manifest, {id:'x', kind:'f2', faces:[3, 4]}), {faces:[3, 4]});

@@ -69,7 +69,7 @@ async fn facing_one_way_climb_preserves_material_side_and_retracts_between_rows(
 }
 
 #[test]
-fn cli_post_refuses_operations_without_a_strategy() {
+fn cli_post_names_operations_without_a_strategy_and_posts_the_rest() {
     let directory = tempfile::tempdir().unwrap();
     let step = directory.path().join("cube.step");
     let job_file = directory.path().join("cube.json");
@@ -97,9 +97,17 @@ fn cli_post_refuses_operations_without_a_strategy() {
         .arg(&program)
         .output()
         .unwrap();
-    assert!(!result.status.success());
-    assert!(String::from_utf8_lossy(&result.stderr).contains("has no strategy yet"));
-    assert!(!program.exists());
+    // The program is posted without it, and the command says so (Gardner,
+    // 2026-12-09: surface warnings rather than block).
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(result.status.success(), "{stderr}");
+    assert!(
+        stderr
+            .lines()
+            .any(|line| line.starts_with("warning: ") && line.contains("not in the program")),
+        "{stderr}"
+    );
+    assert!(program.exists());
 }
 
 /// Post the saved job through the web workbench and the CLI library entry
@@ -211,9 +219,8 @@ async fn export_refuses_a_program_verification_did_not_replay() {
     .await;
     let export = &posted["export"];
     assert_eq!(export["eligible"], false, "{export}");
-    assert_eq!(export["canPostAnyway"], false, "{export}");
     assert!(
-        export["mustResolveReasons"]
+        export["blockedReasons"]
             .as_array()
             .unwrap()
             .iter()
