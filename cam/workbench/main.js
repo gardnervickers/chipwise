@@ -25,7 +25,7 @@ import { edgeSnaps, nearestSnap, partSnapsNear, setupSnaps, snapOrigin } from '.
 import { Scrubber } from './ui/scrubber.js';
 import { selectionHtml, suggestedOption } from './ui/options.js';
 import { axisBody, firstUnzeroed, gateStep, routeOf, setItemsRenderer, stepCard, zeroBody, zeroOf } from './ui/route.js';
-import { downloads, issuesMenu, postMenu, setSheetUrl } from './ui/menus.js';
+import { downloads, issuesMenu, postMenu, programNumberProblem, setSheetUrl } from './ui/menus.js';
 import { Shop } from './ui/shop.js';
 import { ToolDrawer } from './ui/drawer.js';
 import { stateOf, widgetOf } from './ui/fields.js';
@@ -1934,7 +1934,7 @@ function disarm() {
 function renderPanel() {
   const panel = S.panel;
   if (panel.kind === 'machine') {
-    inspector.showPanel('Machine', `<p class="sp-hint">One machine for the whole job.</p>${machineHtml(S.manifest.library('machines'), S.job?.settings?.machine?.profileId)}`);
+    inspector.showPanel('Machine', machineHtml(S.manifest.library('machines'), S.job?.settings?.machine?.profileId, panel.asking ?? null));
     return;
   }
   if (panel.kind === 'material') {
@@ -2230,9 +2230,17 @@ function originOf(setup) {
 
 function panelAction(act, v, b) {
   const panel = S.panel;
-  if (act === 'machine') {
-    const first = !S.job.settings?.machine?.profileId;
-    enqueue('Pick the machine', (id) => api.settings(id, {machine:{profileId:v}})).then(() => {
+  if (act === 'machine-no') { S.panel = {...panel, asking:null}; renderInspector(); return; }
+  if (act === 'machine' || act === 'machine-yes') {
+    const was = S.job.settings?.machine?.profileId;
+    const first = !was;
+    if (v === was) { S.panel = {...panel, asking:null}; renderInspector(); return; }
+    // A job that has a machine changes it only on a second, deliberate press.
+    if (!first && act === 'machine') { S.panel = {...panel, asking:v}; renderInspector(); return; }
+    S.panel = {...panel, asking:null};
+    const named = (id) => S.manifest.library('machines').find((m) => m.id === id)?.name ?? id;
+    enqueue(first ? 'Pick the machine' : `Machine: ${named(v)}`, (id) => api.settings(id, {machine:{profileId:v}})).then(() => {
+      if (!first) toast(`Machine changed from ${named(was)} to ${named(v)}. Undo puts it back.`);
       if (!first || S.job?.setups.length) return;
       if ((S.bodies?.bodies?.length ?? 0) > 1) openPanel({kind:'bodies', role:'part'});
       else addSetup();
@@ -4178,7 +4186,7 @@ function download(files) {
 function closeMenu() { $('#menu').hidden = true; S.menu = null; }
 
 function renderMenu() {
-  if (S.menu === 'post' && S.job) $('#menu').innerHTML = postMenu({manifest:S.manifest, job:S.job, ...S.post});
+  if (S.menu === 'post' && S.job) $('#menu').innerHTML = postMenu({manifest:S.manifest, job:S.job, ...S.post, program:programNumber(), programError:S.programError ?? ''});
   if (S.menu === 'issues') {
     $('#menu').innerHTML = issuesMenu({...S.issues ?? {loading:true}, state:S.job?.readiness?.state});
     if (S.issues?.rev !== S.job?.rev && !S.issues?.loading) void loadIssues();
@@ -4203,6 +4211,22 @@ document.addEventListener('pointerdown', (e) => {
   setTimeout(() => removeEventListener('click', swallow, {capture:true}), 600);
 }, true);
 $('#openbtn').addEventListener('click', () => { closeMenu(); showStart(); });
+// The job's program number, kept for the job between posts, so two jobs
+// need not both post as O1001.
+const PROGRAM_KEY = 'chipwise.wb.program.';
+function programNumber() {
+  try { return localStorage.getItem(PROGRAM_KEY + S.jobId) || 'O1001'; } catch { return 'O1001'; }
+}
+$('#menu').addEventListener('input', (e) => {
+  if (!('menuProgram' in e.target.dataset)) return;
+  const text = e.target.value.trim().toUpperCase();
+  S.programError = programNumberProblem(text);
+  if (!S.programError) { try { localStorage.setItem(PROGRAM_KEY + S.jobId, text); } catch { /* storage unavailable */ } }
+  const box = e.target.closest('.fld');
+  box.classList.toggle('invalid', Boolean(S.programError));
+  box.querySelector('.msg')?.remove();
+  if (S.programError) box.insertAdjacentHTML('beforeend', `<div class="msg">${h(S.programError)}</div>`);
+});
 $('#menu').addEventListener('change', (e) => {
   if (e.target.dataset.menu === 'post') enqueue('Change post', (id) => api.settings(id, {post:e.target.value}));
 });
@@ -4238,6 +4262,7 @@ $('#menu').addEventListener('click', async (e) => {
     return;
   }
   if (b.dataset.menu === 'run-post') {
+    if (S.programError) { $('#post-program')?.focus(); return; }
     const job = S.job;
     const entry = S.manifest.library('posts').find((p) => p.id === job.settings.post);
     const defaults = Object.fromEntries(Object.entries(entry?.optionsSchema?.properties ?? {})
@@ -4245,7 +4270,7 @@ $('#menu').addEventListener('click', async (e) => {
     S.post = {busy:true};
     renderMenu();
     try {
-      const result = await api.post(job.jobId, {programNumber:'O1001', fileName:job.file.name.replace(/\.(step|stp)$/i, ''),
+      const result = await api.post(job.jobId, {programNumber:programNumber(), fileName:job.file.name.replace(/\.(step|stp)$/i, ''),
         split:'perSetup', post:job.settings.post, options:defaults});
       S.post = {result};
       if (result?.export?.eligible !== false) { download(downloads(job, result)); result.downloaded = true; }
