@@ -1513,16 +1513,16 @@ mod tests {
         assert_eq!(note["items"][1]["target"]["op"], "op-2");
     }
 
-    /// A toolpath the vise holds above the part's bottom is one warning at
+    /// A toolpath the vise holds above the part's bottom is one note at
     /// that toolpath; the coverage summary does not say it again.
     #[test]
-    fn a_toolpath_stopped_above_the_vise_is_one_warning() {
+    fn a_toolpath_stopped_above_the_vise_is_one_note() {
         let snapshot = json!({"setups":[{"id":"top","name":"Top","ops":[
             {"id":"op-4","n":4,"name":"Mill outside profile"},
         ]}]});
         let raw = vec![
-            json!({"id":"unfinished:0","severity":"warn","source":"coverage","text":"1 operation stopped above the vise"}),
-            json!({"id":"note:1","severity":"warn","source":"plan","kind":"vise","count":1,
+            json!({"id":"coverageNote:0","severity":"info","source":"coverage","text":"1 operation stopped above the vise"}),
+            json!({"id":"note:1","severity":"info","source":"plan","kind":"vise","count":1,
                 "text":"Mill outside profile: stops at Z-7.0, above the vise jaws. The lowest 6.0 mm of the part is left for another setup.",
                 "target":{"op":"op-4","name":"Mill outside profile"},
                 "targets":[{"op":"op-4","name":"Mill outside profile"}]}),
@@ -1530,7 +1530,7 @@ mod tests {
         let issues = present(&Job::new(&snapshot), raw);
         assert_eq!(issues.len(), 1, "{issues:#?}");
         let vise = &issues[0];
-        assert_eq!(vise["severity"], "warn");
+        assert_eq!(vise["severity"], "info");
         assert_eq!(vise["op"]["id"], "op-4");
         assert_eq!(vise["title"], "Stops at Z-7, above the vise jaws");
     }
@@ -1543,7 +1543,7 @@ mod tests {
         ]}]});
         let raw = vec![
             json!({"id":"unfinished:0","severity":"warn","source":"coverage","text":"2 operations switched off"}),
-            json!({"id":"unfinished:1","severity":"warn","source":"coverage","text":"10 features without their own cut"}),
+            json!({"id":"coverageNote:0","severity":"info","source":"coverage","text":"10 features without their own cut"}),
             json!({"id":"note:2","severity":"warn","source":"plan","kind":"switchedOff","count":2,
                 "text":"2 operations switched off: Finish floor Z-11, Finish floor Z-18","target":{"op":"a1","name":"Finish floor Z-11"},
                 "targets":[{"op":"a1","name":"Finish floor Z-11","text":"No pass reaches material."},{"op":"a2","name":"Finish floor Z-18","text":"Prepare the wall."}]}),
@@ -1562,8 +1562,8 @@ mod tests {
         assert_eq!(
             titles,
             [
-                "10 features without their own cut",
                 "2 suggested toolpaths were switched off",
+                "10 features without their own cut",
                 "4 fillets are only roughed",
                 "3 step levels need a look",
             ],
