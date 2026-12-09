@@ -633,7 +633,6 @@ export class Viewport extends EventTarget {
     await volume.upload(metadata,decoded,signal);
     s.volume?.dispose();
     s.volume = volume;
-    s.oldVolume = false;
     s.group.add(volume.mesh);
     this.syncVisibility();
   }
@@ -645,7 +644,6 @@ export class Viewport extends EventTarget {
   setTimeline(id, timeline) {
     const s = this.setup(id);
     s.timeline = timeline;
-    s.stale = false;
     if (this.preview?.setup === id) this.previewTool(this.preview);
   }
 
@@ -671,7 +669,7 @@ export class Viewport extends EventTarget {
   // not reached it, else -1.
   previewCut(t) {
     const s = this.setups.get(this.preview.setup);
-    return s?.timeline && !s.stale ? heldCut(s.timeline,this.preview.op,t) : -1;
+    return s?.timeline ? heldCut(s.timeline,this.preview.op,t) : -1;
   }
 
   // The tool and its pose at the start of the toolpath's first cutting move.
@@ -683,21 +681,6 @@ export class Viewport extends EventTarget {
     this.showTool(timeline.tools[timeline.tool[index]]);
   }
 
-  // While a setup's toolpaths are being made again its simulation is out of
-  // date: the stock holds still and fades, the tool is put away, and only the
-  // paths finished so far play. A new timeline and volume end it.
-  setStale(id) {
-    const s = this.setups.get(id);
-    if (!s) return;
-    s.stale = s.oldVolume = true;
-    if (s.volume) {
-      s.volume.setTime(0);
-      s.volume.mesh.material.uniforms.opacity.value = .2;
-    }
-    if (id === this.active) this.showTool(null);
-    this.syncVisibility();
-  }
-
   // t is the setup clock in seconds; op the display op id whose path is in focus.
   setPlayhead(id, t, op) {
     this.playhead = [id,t,op];
@@ -705,12 +688,12 @@ export class Viewport extends EventTarget {
     const s = this.setups.get(id);
     if (!s) return;
     if (id !== this.active) this.activate(id,true);
-    if (!s.oldVolume) s.volume?.setTime(t);
+    s.volume?.setTime(t);
     s.paths.focus(op,t);
     const timeline = s.timeline;
     // Past what a simulation of the toolpaths made so far covers, only
     // their paths play.
-    if (s.stale || timeline?.partial && t > timeline.total) this.showTool(null);
+    if (timeline?.partial && t > timeline.total) this.showTool(null);
     else if (timeline?.count) {
       const head = atTime(timeline,t);
       // Between moves (a dwell, a tool change) nothing is moving.

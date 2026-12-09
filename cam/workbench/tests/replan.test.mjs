@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { firstChanged, pathPrint, planningIsNews } from '../contracts/replan.js';
+import { firstChanged, pathPrint, planningIsNews, unchangedPrefix } from '../contracts/replan.js';
 
 const path = (...points) => ({positions:new Float32Array(points)});
 
@@ -31,6 +31,24 @@ test('the sim restarts from the first toolpath that came out different', () => {
   // A deleted toolpath is not a place to restart from.
   const fewer = new Map(before); fewer.delete('face');
   assert.equal(firstChanged(order, before, fewer), null);
+});
+
+test('an earlier simulation plays on up to the first toolpath that is not the same', () => {
+  const before = {order:['face', 'rough', 'drill', 'finish'], prints:new Map([['face', 'a'], ['rough', 'b'], ['drill', 'c'], ['finish', 'd']])};
+  // The new plan has made face and rough again just as they were, and drill differently.
+  const making = {order:before.order, prints:new Map([['face', 'a'], ['rough', 'b'], ['drill', 'C']])};
+  assert.deepEqual([...unchangedPrefix(before, making)], ['face', 'rough']);
+  // Not made yet: the earlier simulation stops there too.
+  assert.deepEqual([...unchangedPrefix(before, {order:before.order, prints:new Map([['face', 'a']])})], ['face']);
+  // Made the same but cut later: it starts from other stock, so it is not the same.
+  const swapped = {order:['rough', 'face', 'drill', 'finish'], prints:before.prints};
+  assert.deepEqual([...unchangedPrefix(before, swapped)], []);
+  // A toolpath added before drill changes what drill cuts.
+  const added = {order:['face', 'rough', 'spot', 'drill', 'finish'], prints:new Map([...before.prints, ['spot', 'e']])};
+  assert.deepEqual([...unchangedPrefix(before, added)], ['face', 'rough']);
+  // Nothing changed: all of it plays.
+  assert.equal(unchangedPrefix(before, {order:before.order, prints:new Map(before.prints)}).size, 4);
+  assert.equal(unchangedPrefix(before, null).size, 0);
 });
 
 test('progress for a plan already loaded is old news', () => {
