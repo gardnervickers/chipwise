@@ -1053,6 +1053,9 @@ impl Job {
     pub fn workholding_setting(&self, setup: Option<&Setup>) -> (Workholding, &'static str) {
         if let Some(fixture) = setup.and_then(|setup| setup.fixture) {
             (fixture.into(), "setup")
+        } else if self.bodies.fixture.is_some() {
+            // A picked fixture body holds the part in place of a vise.
+            (Workholding::None, "body")
         } else if let Some(workholding) = self.workholding {
             (workholding, "job")
         } else if let Some(fixture) = self.default_setup_fixture {
