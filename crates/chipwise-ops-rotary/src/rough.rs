@@ -12,6 +12,11 @@
 //! stroke only where that profile is below the level above, which is where
 //! stock is left, and follows the higher of the level and the profile. The
 //! part is therefore located once per stroke line, not once per pose.
+//!
+//! With the stock in process at hand, a stroke is also cut only where that
+//! stock still stands above its path, so what earlier operations removed is
+//! not cut again. Areas apart from each other are separate pieces that start
+//! and end over the bar, which the linker joins through open air at rapid.
 
 use chipwise_camcore::{
     chart::OffsetModel,
@@ -21,7 +26,8 @@ use chipwise_camcore::{
 use chipwise_contact::{
     AdaptiveInterval, AdaptiveOptions, AdaptivePath, Guide, GuideAxes, GuideProjection, Locator,
 };
-use chipwise_geom::{Point2, Polyline3, Unit3};
+use chipwise_geom::{Aabb2, Point2, Polyline3, Unit3};
+use chipwise_stockview::{Grid2, PlaneFrame, StockView};
 use chipwise_toolpath::{Feed, MoveKind, MoveTag, PoseSample};
 
 const MAX_LEVELS: f64 = 10_000.0;
@@ -43,6 +49,19 @@ const WALL_BRACKET_MM: f64 = 0.05;
 const PROFILE_FIT_MM: f64 = 0.01;
 /// Depth by which the chord of a step around the axis may dip, in mm.
 const STEP_CHORD_MM: f64 = 0.01;
+/// Finest and coarsest spacing at which the stock in process is read under
+/// the cutter, in millimetres. It is a quarter of the cutter's radius.
+const STOCK_PITCH_MM: [f64; 2] = [0.25, 1.0];
+/// Poses nearer than this are one pose, in millimetres.
+const SAME_PLACE_MM: f64 = 1e-7;
+/// Stations around a ring at which the stock in process is read.
+const RING_STOCK_STATIONS: usize = 72;
+/// Most a ring goes down in one plunge on its way into a level, in mm.
+const RING_STEP_DOWN_MM: f64 = 0.5;
+/// Finest and coarsest spacing around the axis of the lines the part is
+/// located along for rings, in millimetres at the bar's surface. It is half
+/// the cutter's radius.
+const RING_LINE_PITCH_MM: [f64; 2] = [0.5, 2.0];
 
 /// Rough the bar down toward the part in levels around the rotary axis.
 ///
@@ -66,6 +85,19 @@ pub struct RotaryLevels {
     pub stepover: f64,
     /// Steepest descent of the ramp into each level, in radians.
     pub ramp_angle: f64,
+    /// Which way the cuts of a level run.
+    pub passes: Passes,
+}
+
+/// Which way the cuts of a level run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Passes {
+    /// Straight strokes along the axis with the rotary still, stepping
+    /// around the axis between strokes.
+    Along,
+    /// Rings around the axis with the rotary turning, stepping along the
+    /// axis between rings. The stepover is then the distance between rings.
+    Around,
 }
 
 /// Cut in the generated order.
@@ -175,14 +207,15 @@ fn below(profile: &[[f64; 2]], level: f64) -> Option<[f64; 2]> {
     range.filter(|[low, high]| high > low)
 }
 
-/// A located stroke line as a profile that is nowhere lower than the
-/// located heights. An interval without a chord certificate, such as a wall
+/// A located guide as a profile that is nowhere lower than the located
+/// heights. A position on it is `first` plus `scale` times the distance
+/// along the guide. An interval without a chord certificate, such as a wall
 /// across the stroke, takes the higher of its ends.
-fn profile(path: &AdaptivePath, first: f64, bottom: f64) -> Profile {
+fn profile(path: &AdaptivePath, first: f64, scale: f64, bottom: f64) -> Profile {
     let mut points = Profile::with_capacity(path.samples.len());
     let level = |index: usize| bottom + path.samples[index].contact.t;
     for (index, sample) in path.samples.iter().enumerate() {
-        let u = first + sample.s;
+        let u = first + sample.s * scale;
         let certified = |interval: usize| {
             matches!(
                 path.intervals.get(interval),
@@ -230,10 +263,127 @@ fn profile(path: &AdaptivePath, first: f64, bottom: f64) -> Profile {
         .collect()
 }
 
-struct Stroke {
-    /// Unwrapped chart arc of the stroke line.
-    arc: f64,
+/// One line of cut of a level: a stroke along the axis at one arc, or a
+/// ring around it at one axial position. Positions on it run along the
+/// axis for a stroke and in unwrapped chart arc for a ring.
+struct Track {
+    /// The chart arc of a stroke, or the axial position of a ring.
+    across: f64,
+    /// First and last position on the track.
+    range: [f64; 2],
     profile: Profile,
+    /// The top of the stock in process under the cutter along the track, as
+    /// `[position, chart level]` stations, when that stock is known.
+    stock: Option<Vec<[f64; 2]>>,
+}
+
+/// The top of the stock under a cutter of a radius along a stroke line that
+/// starts at `start` with the tool along `axis`, at stations from `first`
+/// to `last`. Heights are read from `bottom`, the chart level of `start`.
+fn stock_tops(
+    stock: &dyn StockView,
+    start: chipwise_geom::Point3,
+    along: Unit3,
+    axis: Unit3,
+    [first, last]: [f64; 2],
+    bottom: f64,
+    radius: f64,
+) -> Result<Vec<[f64; 2]>, String> {
+    let pitch = (0.25 * radius).clamp(STOCK_PITCH_MM[0], STOCK_PITCH_MM[1]);
+    let length = last - first;
+    let across = Unit3::new(axis.get().cross(along.get())).ok_or("The stroke has no direction")?;
+    let frame = PlaneFrame::from_axes(start, along, across, 1e-8).map_err(|e| e.to_string())?;
+    let columns = ((length + 2.0 * radius) / pitch).ceil().max(1.0) as usize;
+    let rows = (2.0 * radius / pitch).ceil().max(1.0) as usize;
+    let grid = Grid2::new(
+        Aabb2 {
+            min: Point2::new(-radius, -radius),
+            max: Point2::new(length + radius, radius),
+        },
+        [columns, rows],
+    )
+    .map_err(|error| error.to_string())?;
+    let field = stock
+        .heightfield(&frame, grid)
+        .map_err(|error| error.to_string())?;
+    // A cell counts when the cutter can reach any of it.
+    let reach = radius + pitch;
+    let stations = (length / pitch).ceil().max(1.0) as usize;
+    Ok((0..=stations)
+        .map(|station| {
+            let x = length * station as f64 / stations as f64;
+            let mut top = f64::NEG_INFINITY;
+            for row in 0..rows {
+                for column in 0..columns {
+                    let Some(centre) = grid.center(column, row) else {
+                        continue;
+                    };
+                    if centre.distance(Point2::new(x, 0.0)) <= reach
+                        && let Some(Some(height)) = field.heights_mm.get(column + columns * row)
+                    {
+                        top = top.max(*height);
+                    }
+                }
+            }
+            [first + x, bottom + top]
+        })
+        .collect())
+}
+
+/// The axial range over which stock stands more than `worth` above a
+/// level's path, and the highest it stands there. The stock is no higher
+/// than `above`, which the level above cut down to.
+fn standing(
+    stock: &[[f64; 2]],
+    floor: &[[f64; 2]],
+    above: f64,
+    worth: f64,
+) -> Option<([f64; 2], f64)> {
+    let step = stock
+        .windows(2)
+        .map(|pair| pair[1][0] - pair[0][0])
+        .next()?;
+    let mut found: Option<([f64; 2], f64)> = None;
+    for &[u, top] in stock {
+        let top = top.min(above);
+        if top > height(floor, u) + worth {
+            let ([low, high], highest) = found.unwrap_or(([u, u], top));
+            found = Some(([low.min(u - step), high.max(u + step)], highest.max(top)));
+        }
+    }
+    found
+}
+
+/// A range of a track to cut at a level.
+struct Cut<'a> {
+    track: &'a Track,
+    range: [f64; 2],
+    /// The highest the stock stands over the range, no higher than the
+    /// level above.
+    top: f64,
+    /// Cuts of one run are neighbours, each reached from the one before.
+    run: usize,
+}
+
+/// The ranges of a profile that lie below a level, longer than `least`.
+fn under(profile: &[[f64; 2]], level: f64, least: f64) -> Vec<[f64; 2]> {
+    let mut ranges: Vec<[f64; 2]> = Vec::new();
+    for pair in profile.windows(2) {
+        let ([u0, z0], [u1, z1]) = (pair[0], pair[1]);
+        let cross = || u0 + (u1 - u0) * (level - z0) / (z1 - z0);
+        let piece = match (z0 <= level, z1 <= level) {
+            (true, true) => [u0, u1],
+            (true, false) => [u0, cross()],
+            (false, true) => [cross(), u1],
+            (false, false) => continue,
+        };
+        match ranges.last_mut() {
+            Some(last) if piece[0] <= last[1] => last[1] = last[1].max(piece[1]),
+            _ => ranges.push(piece),
+        }
+    }
+    ranges.retain(|[low, high]| high - low > least);
+    ranges
 }
 
 /// The motion so far and where the tool is.
@@ -241,16 +391,62 @@ struct Motion<'a, 'c> {
     ctx: &'a PatternCtx<'c>,
     feeds: &'a MoveFeeds,
     reference: f64,
+    passes: Passes,
     samples: Vec<PoseSample>,
-    /// Axial position, chart arc and chart level of the last pose.
+    /// Finished pieces, each one continuous motion with its own entry.
+    pieces: Vec<Vec<PoseSample>>,
+    /// Position on the track, the track and the chart level of the last
+    /// pose.
     at: Option<[f64; 3]>,
 }
 
 impl Motion<'_, '_> {
-    fn push(&mut self, u: f64, arc: f64, level: f64, kind: MoveKind) -> Result<(), PlanError> {
-        if self.at == Some([u, arc, level]) {
+    /// Axial position and chart arc of a position on a track.
+    fn place(&self, at: f64, across: f64) -> [f64; 2] {
+        match self.passes {
+            Passes::Along => [at, across],
+            Passes::Around => [across, at],
+        }
+    }
+
+    /// Move to a position on a track at a level. A move that turns about
+    /// the axis is cut into chords that dip below its path by at most the
+    /// step chord allowance.
+    fn push(&mut self, at: f64, across: f64, level: f64, kind: MoveKind) -> Result<(), PlanError> {
+        if self.at == Some([at, across, level]) {
             return Ok(());
         }
+        let [u, arc] = self.place(at, across);
+        let from = self
+            .at
+            .map(|[at, across, level]| (self.place(at, across), level));
+        let chords = from.map_or(1, |([_, from_arc], from_level)| {
+            let radius = self.reference + level.max(from_level);
+            let angle = ((arc - from_arc) / self.reference).abs();
+            let widest = (8.0 * STEP_CHORD_MM / radius)
+                .sqrt()
+                .min(std::f64::consts::FRAC_PI_4);
+            (angle / widest).ceil().max(1.0) as usize
+        });
+        for chord in 1..=chords {
+            let (u, arc, level) = match from {
+                Some(([from_u, from_arc], from_level)) if chord < chords => {
+                    let t = chord as f64 / chords as f64;
+                    (
+                        from_u + (u - from_u) * t,
+                        from_arc + (arc - from_arc) * t,
+                        from_level + (level - from_level) * t,
+                    )
+                }
+                _ => (u, arc, level),
+            };
+            self.pose(u, arc, level, kind)?;
+        }
+        self.at = Some([at, across, level]);
+        Ok(())
+    }
+
+    fn pose(&mut self, u: f64, arc: f64, level: f64, kind: MoveKind) -> Result<(), PlanError> {
         let lifted = self
             .ctx
             .chart
@@ -264,56 +460,49 @@ impl Motion<'_, '_> {
                     error.to_string(),
                 )
             })?;
-        let feed = match kind {
+        // Two positions on a track can be one place: a ring ends where it
+        // began, and a corner can fall a rounding error from the last.
+        if self.samples.last().is_some_and(|last| {
+            last.tip.distance(lifted.point) <= SAME_PLACE_MM
+                && last.axis.get().distance(lifted.normal.get()) <= SAME_PLACE_MM
+        }) {
+            return Ok(());
+        }
+        let feed = Feed::PerMinute(match kind {
             MoveKind::Ramp => self.feeds.ramp,
             MoveKind::Plunge => self.feeds.plunge,
             MoveKind::Lead => self.feeds.lead,
             _ => self.feeds.cut,
-        };
+        });
         self.samples.push(PoseSample {
             tip: lifted.point,
             axis: lifted.normal,
-            // The first pose is where the pass starts, not a move.
-            kind: if self.at.is_none() {
+            // The first pose is where the piece starts, not a move.
+            kind: if self.samples.is_empty() {
                 MoveKind::Cut
             } else {
                 kind
             },
-            feed: Feed::PerMinute(feed),
+            feed,
             contact: None,
             tag: MoveTag::default(),
         });
-        self.at = Some([u, arc, level]);
         Ok(())
     }
 
-    /// Straight moves along a stroke line through `[axial, level]` corners.
-    fn line(&mut self, arc: f64, corners: &[[f64; 2]], kind: MoveKind) -> Result<(), PlanError> {
-        for &[u, level] in corners {
-            self.push(u, arc, level, kind)?;
+    /// End the piece in hand. The next pose starts another.
+    fn split(&mut self) {
+        let samples = std::mem::take(&mut self.samples);
+        if samples.len() >= 2 {
+            self.pieces.push(samples);
         }
-        Ok(())
+        self.at = None;
     }
 
-    /// Turn about the axis at one axial position and level. The chords dip
-    /// below the level by at most the step chord allowance.
-    fn turn(&mut self, u: f64, to: f64, level: f64, kind: MoveKind) -> Result<(), PlanError> {
-        let Some([_, from, _]) = self.at else {
-            return self.push(u, to, level, kind);
-        };
-        let radius = self.reference + level;
-        let angle = ((to - from) / self.reference).abs();
-        let widest = (8.0 * STEP_CHORD_MM / radius)
-            .sqrt()
-            .min(std::f64::consts::FRAC_PI_4);
-        let pieces = (angle / widest).ceil().max(1.0) as usize;
-        for piece in 1..=pieces {
-            let arc = if piece == pieces {
-                to
-            } else {
-                from + (to - from) * piece as f64 / pieces as f64
-            };
-            self.push(u, arc, level, kind)?;
+    /// Moves along a track through `[position, level]` corners.
+    fn line(&mut self, across: f64, corners: &[[f64; 2]], kind: MoveKind) -> Result<(), PlanError> {
+        for &[at, level] in corners {
+            self.push(at, across, level, kind)?;
         }
         Ok(())
     }
@@ -379,7 +568,7 @@ impl RotaryLevels {
         above: f64,
         from: f64,
         forward: bool,
-    ) -> Result<Vec<Stroke>, PlanError> {
+    ) -> Result<Vec<Track>, PlanError> {
         let period = std::f64::consts::TAU * reference;
         // Strokes are farthest apart at the top of the level.
         let count = (std::f64::consts::TAU * (reference + above) / self.stepover)
@@ -408,10 +597,38 @@ impl RotaryLevels {
                     )
                 })
         };
+        let radius = env.assembly.cutter().profile().max_radius();
         let mut lines: Vec<(f64, Polyline3, Unit3)> = Vec::with_capacity(count as usize);
+        let mut stocks = Vec::with_capacity(count as usize);
         for index in 0..count {
             let arc = from + step * f64::from(index);
             let (start, end) = (lift(first, arc)?, lift(last, arc)?);
+            let stock = env
+                .stock
+                .map(|stock| {
+                    let along = Unit3::new(end.point - start.point)
+                        .ok_or("The band has no length".to_owned())?;
+                    stock_tops(
+                        stock,
+                        start.point,
+                        along,
+                        start.normal,
+                        self.axial,
+                        self.bottom_level,
+                        radius,
+                    )
+                })
+                .transpose()
+                .map_err(|error| {
+                    PlanError::new(
+                        ctx.op,
+                        Stage::Pattern,
+                        Some(start.point),
+                        PlanErrorKind::InvalidInput,
+                        format!("The stock in process could not be read under a stroke. {error}"),
+                    )
+                })?;
+            stocks.push(stock);
             let path = Polyline3::new(vec![start.point, end.point]).map_err(|error| {
                 Self::error(ctx, PlanErrorKind::InvalidInput, error.to_string())
             })?;
@@ -436,7 +653,8 @@ impl RotaryLevels {
             .sample_guides(&guides, &options, &env.tolerance)
             .into_iter()
             .zip(&lines)
-            .map(|(located, (arc, path, _))| {
+            .zip(stocks)
+            .map(|((located, (arc, path, _)), stock)| {
                 let located = located.map_err(|error| {
                     PlanError::new(
                         ctx.op,
@@ -446,15 +664,220 @@ impl RotaryLevels {
                         format!("The part could not be located under a stroke. {error}"),
                     )
                 })?;
-                Ok(Stroke {
-                    arc: *arc,
-                    profile: profile(&located, first, self.bottom_level),
+                Ok(Track {
+                    across: *arc,
+                    range: self.axial,
+                    profile: profile(&located, first, 1.0, self.bottom_level),
+                    stock,
                 })
             })
             .collect()
     }
 
-    /// Ramp to and fro along a stroke's uncut range down to the level, then
+    /// The rings of every level: one around the axis at each step along the
+    /// band, starting and ending at the start arc. The part under a ring is
+    /// the same at every level, so the rings are made once.
+    ///
+    /// The part is located along straight lines down the band, spaced
+    /// around the axis, as for strokes: a fixed-axis line is cheap to
+    /// locate and certify, and a ring with the tool turning is not. Between
+    /// two lines a ring's profile takes the higher of them.
+    fn rings(
+        &self,
+        ctx: &PatternCtx<'_>,
+        env: &PlanEnv<'_>,
+        locator: &Locator<'_>,
+        reference: f64,
+    ) -> Result<Vec<Track>, PlanError> {
+        let period = std::f64::consts::TAU * reference;
+        let [first, last] = self.axial;
+        let count = ((last - first) / self.stepover).ceil().max(1.0);
+        if count > MAX_STROKES {
+            return Err(Self::error(
+                ctx,
+                PlanErrorKind::ToleranceNotAchievable,
+                "The stepover is too fine for the band.",
+            ));
+        }
+        let count = count as u32;
+        let failed = |stage, error: String| {
+            PlanError::new(ctx.op, stage, None, PlanErrorKind::InvalidInput, error)
+        };
+        let lift = |u: f64, arc: f64| {
+            ctx.chart
+                .lift(Point2::new(u, arc), self.bottom_level)
+                .map_err(|error| failed(Stage::Chart, error.to_string()))
+        };
+        let radius = env.assembly.cutter().profile().max_radius();
+        let pitch = (0.5 * radius).clamp(RING_LINE_PITCH_MM[0], RING_LINE_PITCH_MM[1]);
+        let lines = (std::f64::consts::TAU * (reference + self.top_level) / pitch)
+            .ceil()
+            .max(8.0) as usize;
+        let arc_of = |line: usize| self.start_arc + period * line as f64 / lines as f64;
+        let mut paths = Vec::with_capacity(lines);
+        for line in 0..lines {
+            let (start, end) = (lift(first, arc_of(line))?, lift(last, arc_of(line))?);
+            let path = Polyline3::new(vec![start.point, end.point])
+                .map_err(|error| failed(Stage::Pattern, error.to_string()))?;
+            paths.push((path, start.normal));
+        }
+        let guides: Vec<_> = paths
+            .iter()
+            .map(|(path, axis)| Guide {
+                path,
+                axes: GuideAxes::Fixed(*axis),
+                projection: GuideProjection::ToolAxis,
+                t_min: 0.0,
+                t_max: self.top_level - self.bottom_level + ENTRY_CLEARANCE_MM,
+            })
+            .collect();
+        let options = AdaptiveOptions {
+            initial_spacing: 1.0,
+            minimum_step: WALL_BRACKET_MM,
+            max_depth: 12,
+        };
+        ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+        let along: Vec<Profile> = locator
+            .sample_guides(&guides, &options, &env.tolerance)
+            .into_iter()
+            .zip(&paths)
+            .map(|(located, (path, _))| {
+                let located = located.map_err(|error| {
+                    PlanError::new(
+                        ctx.op,
+                        Stage::Contact,
+                        Some(path.points()[0]),
+                        PlanErrorKind::InvalidInput,
+                        format!("The part could not be located under a ring. {error}"),
+                    )
+                })?;
+                Ok(profile(&located, first, 1.0, self.bottom_level))
+            })
+            .collect::<Result<_, PlanError>>()?;
+        let mut rings = Vec::with_capacity(count as usize + 1);
+        for index in 0..=count {
+            ctx.cancellation.check(ctx.op, Stage::Pattern)?;
+            let u = first + (last - first) * f64::from(index) / f64::from(count);
+            let heights: Vec<f64> = along.iter().map(|line| height(line, u)).collect();
+            // Between two lines, the higher of them.
+            let mut around = Profile::with_capacity(2 * lines);
+            for line in 0..lines {
+                let high = heights[line].max(heights[(line + 1) % lines]);
+                around.push([arc_of(line), high]);
+                around.push([arc_of(line + 1), high]);
+            }
+            let stock = env
+                .stock
+                .map(|model| {
+                    (0..=RING_STOCK_STATIONS)
+                        .map(|station| {
+                            let arc =
+                                self.start_arc + period * station as f64 / RING_STOCK_STATIONS as f64;
+                            let at = lift(u, arc)?;
+                            let along = Unit3::new(lift(u + 1.0, arc)?.point - at.point)
+                                .ok_or_else(|| failed(Stage::Chart, "The chart has no axis".into()))?;
+                            let top = stock_tops(
+                                model,
+                                at.point,
+                                along,
+                                at.normal,
+                                [0.0, 0.0],
+                                self.bottom_level,
+                                // Wide enough to meet the next station's reach.
+                                radius + 0.5 * period / RING_STOCK_STATIONS as f64,
+                            )
+                            .map_err(|error| {
+                                failed(
+                                    Stage::Pattern,
+                                    format!(
+                                        "The stock in process could not be read under a ring. {error}"
+                                    ),
+                                )
+                            })?;
+                            Ok([arc, top[0][1]])
+                        })
+                        .collect::<Result<Vec<_>, PlanError>>()
+                })
+                .transpose()?;
+            rings.push(Track {
+                across: u,
+                range: [self.start_arc, self.start_arc + period],
+                profile: around,
+                stock,
+            });
+        }
+        Ok(rings)
+    }
+
+    /// What is left to cut on the tracks of a level, in cutting order.
+    ///
+    /// A stroke along the axis is cut over the whole range that holds
+    /// everything left on it, riding over the part where that stands above
+    /// the level: a fixed-axis move is cheap wherever it goes. A ring is cut
+    /// only where the part is below the level, so the tool stays at the
+    /// level and every cut is a plain turn about the axis; what stands
+    /// between the level and the part there is left for the levels' steps.
+    fn cuts<'a>(&self, tracks: &[&'a Track], level: f64, above: f64, worth: f64) -> Vec<Cut<'a>> {
+        // The ranges left on each track.
+        let mut left: Vec<Vec<([f64; 2], f64)>> = tracks
+            .iter()
+            .map(|track| {
+                let floor = upper(
+                    &track.profile,
+                    [track.range[0], level],
+                    [track.range[1], level],
+                );
+                let standing = |range: [f64; 2]| {
+                    let Some(stock) = &track.stock else {
+                        return Some((range, above));
+                    };
+                    let ([low, high], top) = standing(stock, &floor, above, worth)?;
+                    let range = [range[0].max(low), range[1].min(high)];
+                    (range[1] > range[0]).then_some((range, top))
+                };
+                match self.passes {
+                    Passes::Along => below(&track.profile, above - WORTH_CUTTING_MM)
+                        .and_then(standing)
+                        .into_iter()
+                        .collect(),
+                    Passes::Around => under(&track.profile, level, SHORTEST_RAMP_MM)
+                        .into_iter()
+                        .filter_map(standing)
+                        .collect(),
+                }
+            })
+            .collect();
+        let mut cuts = Vec::new();
+        let mut run = 0;
+        // Follow each run from track to track while the next track has a
+        // range that overlaps the one just taken.
+        while let Some(start) = left.iter().position(|ranges| !ranges.is_empty()) {
+            let mut at: Option<[f64; 2]> = None;
+            for (track, ranges) in tracks.iter().zip(&mut left).skip(start) {
+                let next = match at {
+                    None => (!ranges.is_empty()).then_some(0),
+                    Some([low, high]) => ranges
+                        .iter()
+                        .position(|(range, _)| range[0] < high && range[1] > low),
+                };
+                let Some(next) = next else {
+                    break;
+                };
+                let (range, top) = ranges.remove(next);
+                at = Some(range);
+                cuts.push(Cut {
+                    track,
+                    range,
+                    top,
+                    run,
+                });
+            }
+            run += 1;
+        }
+        cuts
+    }
+
+    /// Ramp to and fro along a track's uncut range down to the level, then
     /// cut the range once at the level. The tool starts above one end.
     #[allow(clippy::too_many_arguments)]
     fn enter(
@@ -467,9 +890,36 @@ impl RotaryLevels {
         level: f64,
         mut ceiling: f64,
     ) -> Result<(), PlanError> {
-        let length = (ends[1] - ends[0]).abs();
+        // A ring's positions are arcs at the reference radius; its path at
+        // the level is shorter.
+        let stretch = match self.passes {
+            Passes::Along => 1.0,
+            Passes::Around => (motion.reference + level) / motion.reference,
+        };
+        let length = (ends[1] - ends[0]).abs() * stretch;
         if length < SHORTEST_RAMP_MM {
             motion.push(ends[0], arc, height(floor, ends[0]), MoveKind::Plunge)?;
+        } else if self.passes == Passes::Around {
+            // A ring goes down in steps, each a short plunge and a turn at
+            // one radius to and fro, at the ramp's average descent: a turn
+            // at one radius is the cheap move, a ramp around the axis is
+            // not.
+            let drop = (length * chipwise_trig::tan(self.ramp_angle)).min(RING_STEP_DOWN_MM);
+            let mut legs = 0;
+            while ceiling > level {
+                legs += 1;
+                if legs > MAX_RAMP_LEGS {
+                    return Err(Self::error(
+                        ctx,
+                        PlanErrorKind::InvalidInput,
+                        "The way down into a level needs too many passes; use a steeper ramp.",
+                    ));
+                }
+                ceiling = (ceiling - drop).max(level);
+                motion.push(ends[0], arc, ceiling, MoveKind::Plunge)?;
+                motion.push(ends[1], arc, ceiling, MoveKind::Cut)?;
+                ends.swap(0, 1);
+            }
         } else {
             let drop = length * chipwise_trig::tan(self.ramp_angle);
             let mut legs = 0;
@@ -511,35 +961,77 @@ impl RotaryLevels {
         )
         .map(|locator| locator.with_backend(env.scene.backend()))
         .map_err(|error| Self::error(ctx, PlanErrorKind::InvalidInput, error.to_string()))?;
-        let [first, last] = self.axial;
         let safe = self.top_level + ENTRY_CLEARANCE_MM;
+        let worth = WORTH_CUTTING_MM + env.stock.map_or(0.0, |stock| stock.sampling_error());
         let mut motion = Motion {
             ctx,
             feeds: &job.feeds,
             reference,
+            passes: self.passes,
             samples: Vec::new(),
+            pieces: Vec::new(),
             at: None,
         };
         let mut above = self.top_level;
         let mut clearance = ENTRY_CLEARANCE_MM;
         let mut arc = self.start_arc;
+        let rings = match self.passes {
+            Passes::Along => Vec::new(),
+            Passes::Around => self.rings(ctx, env, &locator, reference)?,
+        };
+        // A ring stays at its level, so it cannot settle onto the part the
+        // way a stroke does where the part stands just at a level, as a
+        // picked floor does at the deepest. Rings therefore cut each level
+        // higher by what the rough leaves on the part.
+        let lift = match self.passes {
+            Passes::Along => 0.0,
+            Passes::Around => job.allowance + 2.0 * PROFILE_FIT_MM,
+        };
         for (index, &level) in levels.iter().enumerate() {
+            let level = level + lift;
             ctx.cancellation.check(ctx.op, Stage::Pattern)?;
-            // Alternate levels turn opposite ways, so the rotary never
-            // winds up and each level starts where the last one ended.
-            let strokes =
-                self.strokes(ctx, env, &locator, reference, above, arc, index % 2 == 0)?;
+            // Alternate levels run opposite ways, so each starts where the
+            // last one ended and, with strokes, the rotary never winds up.
+            let forward = index % 2 == 0;
+            let strokes;
+            let tracks: Vec<&Track> = match self.passes {
+                Passes::Along => {
+                    strokes = self.strokes(ctx, env, &locator, reference, above, arc, forward)?;
+                    strokes.iter().collect()
+                }
+                Passes::Around if forward => rings.iter().collect(),
+                Passes::Around => rings.iter().rev().collect(),
+            };
             ctx.cancellation.check(ctx.op, Stage::Pattern)?;
-            let mut beside = false;
-            for stroke in &strokes {
-                arc = stroke.arc;
-                let Some([low, high]) = below(&stroke.profile, above - WORTH_CUTTING_MM) else {
-                    beside = false;
-                    continue;
+            // What is left to cut at this level, as runs of neighbouring
+            // tracks: each cut continues beside the one before it in its
+            // run, and a new run is reached over the bar.
+            let cuts = self.cuts(&tracks, level, above, worth);
+            let mut run = None;
+            for cut in &cuts {
+                let (stroke, [low, high], top) = (cut.track, cut.range, cut.top);
+                let beside = run.replace(cut.run) == Some(cut.run);
+                let [first, last] = stroke.range;
+                if self.passes == Passes::Along {
+                    arc = stroke.across;
+                }
+                let arc = stroke.across;
+                // The level's path along a stroke: the level, or the part
+                // where it stands higher. A ring is cut only where the part
+                // is below the level, and stays at it.
+                let floor = match self.passes {
+                    Passes::Along => upper(&stroke.profile, [first, level], [last, level]),
+                    Passes::Around => vec![[first, level], [last, level]],
                 };
-                // The level's path along this line: the level, or the
-                // part where it stands higher.
-                let floor = upper(&stroke.profile, [first, level], [last, level]);
+                if beside
+                    && self.passes == Passes::Around
+                    && let Some([u, on, z]) = motion.at
+                {
+                    // A ring is cut only where the part is below the level.
+                    // Come back along the ring just cut to where the next
+                    // one is open before stepping across to it.
+                    motion.push(u.clamp(low, high), on, z, MoveKind::Cut)?;
+                }
                 match motion.at {
                     Some([u, _, z]) if beside => {
                         // Step around the axis at the end of the last
@@ -548,7 +1040,7 @@ impl RotaryLevels {
                         let here = height(&floor, u);
                         let over = z.max(here);
                         motion.push(u, motion.at.map_or(arc, |at| at[1]), over, MoveKind::Cut)?;
-                        motion.turn(u, arc, over, MoveKind::Cut)?;
+                        motion.push(u, arc, over, MoveKind::Cut)?;
                         motion.push(u, arc, here, MoveKind::Plunge)?;
                         let (near, far) = if (u - low).abs() <= (u - high).abs() {
                             (low, high)
@@ -567,26 +1059,37 @@ impl RotaryLevels {
                         )?;
                     }
                     at => {
-                        let ceiling = above + clearance;
+                        // Ramps start just above the stock that stands here.
+                        let ceiling = top + clearance;
                         let ends = match at {
                             Some([u, ..]) if (u - high).abs() < (u - low).abs() => [high, low],
                             _ => [low, high],
                         };
-                        let start = height(&stroke.profile, ends[0]).max(above) + clearance;
+                        let start = height(&stroke.profile, ends[0]).max(top) + clearance;
                         match at {
                             // A deeper level on the line the tool is on:
                             // travel along it just above the last level.
-                            Some([u, on, _]) if on == arc => {
+                            Some([u, on, _])
+                                if on == arc
+                                    && (self.passes == Passes::Along
+                                        || (low..=high).contains(&u)) =>
+                            {
                                 let over = upper(&stroke.profile, [u, above], [ends[0], above])
                                     .into_iter()
                                     .map(|[u, z]| [u, z + clearance])
                                     .collect::<Vec<_>>();
                                 motion.line(arc, &over, MoveKind::Lead)?;
                             }
-                            // Elsewhere around the part: go over the bar.
+                            // Elsewhere around the part: lift out of
+                            // the cut and end the piece over the bar.
+                            // The next piece starts over the bar too, so
+                            // the linker joins the two through open air
+                            // at rapid. A piece cannot start down in what
+                            // this operation has cut: the linker judges
+                            // an entry against stock from before it.
                             Some([u, on, _]) => {
                                 motion.push(u, on, safe, MoveKind::Lead)?;
-                                motion.turn(u, arc, safe, MoveKind::Lead)?;
+                                motion.split();
                                 motion.push(ends[0], arc, safe, MoveKind::Lead)?;
                             }
                             None => {}
@@ -595,28 +1098,43 @@ impl RotaryLevels {
                         self.enter(ctx, &mut motion, arc, &floor, ends, level, ceiling)?;
                     }
                 }
-                beside = true;
             }
             // Strokes leave ridges between their flat cuts: a flat a half
             // step from its centre is farther from the axis than the level.
-            let half = std::f64::consts::PI / strokes.len() as f64;
-            let ridge = (reference + level) * (1.0 / chipwise_trig::cos(half) - 1.0);
+            // Rings leave a true cylinder.
+            let ridge = match self.passes {
+                Passes::Along => {
+                    let half = std::f64::consts::PI / tracks.len() as f64;
+                    (reference + level) * (1.0 / chipwise_trig::cos(half) - 1.0)
+                }
+                Passes::Around => 0.0,
+            };
             clearance = RAMP_CLEARANCE_MM.max(ridge + RIDGE_CLEARANCE_MM);
             above = level;
         }
-        if motion.samples.len() < 2 {
+        // End over the bar, as every piece does: the linker judges the last
+        // retract against stock from before the operation too.
+        if let Some([at, across, _]) = motion.at {
+            motion.push(at, across, safe, MoveKind::Lead)?;
+        }
+        motion.split();
+        if motion.pieces.is_empty() {
             return Err(Self::error(
                 ctx,
                 PlanErrorKind::NoMaterialRemaining,
                 "No stock stands above the part in this band; there is nothing to rough.",
             ));
         }
-        let mut info = PassInfo::cut(0, self.bottom_level);
-        info.prepared_entry = true;
-        Ok(vec![Pass::Poses {
-            info,
-            samples: motion.samples,
-        }])
+        Ok(motion
+            .pieces
+            .into_iter()
+            .enumerate()
+            .map(|(index, samples)| {
+                let mut info = PassInfo::cut(index as u32, self.bottom_level);
+                info.prepared_entry = true;
+                Pass::Poses { info, samples }
+            })
+            .collect())
     }
 }
 
@@ -649,6 +1167,10 @@ impl Pattern for RotaryLevels {
             self.stepdown,
             self.stepover,
             self.ramp_angle,
+            match self.passes {
+                Passes::Along => 0.0,
+                Passes::Around => 1.0,
+            },
         ] {
             h.write_f64(value);
         }

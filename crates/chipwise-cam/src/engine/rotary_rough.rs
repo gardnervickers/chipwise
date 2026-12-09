@@ -6,7 +6,7 @@ use chipwise_camcore::{
 };
 use chipwise_geom::{Unit3, Vec3};
 use chipwise_ops_rotary::{
-    rough::{self, RotaryLevels},
+    rough::{self, Passes, RotaryLevels},
     wrapped::WrapFrame,
 };
 use chipwise_toolpath::{OpId, ToolId};
@@ -18,6 +18,10 @@ use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperati
 
 /// Angular tolerance for holding the tool radial, in radians.
 const REACH_TOLERANCE_RAD: f64 = 1e-6;
+/// The override that chooses which way a level's cuts run, and its value
+/// for rings around the axis.
+const PASSES: &str = "rotaryPasses";
+const AROUND: &str = "around";
 /// Steepest descent of the ramp into each level, in degrees.
 const RAMP_ANGLE_DEG: f64 = 5.0;
 
@@ -92,6 +96,13 @@ impl NextPlanner for Planner {
                 "The picked faces are at the bar's surface, so there is nothing to rough. Pick faces that lie inside the bar".into(),
             ));
         }
+        // Strokes along the bar unless the operation asks for rings around
+        // it. Rings are not offered in the workbench until they plan in
+        // seconds on every part.
+        let passes = match operation.overrides.get(PASSES).and_then(Value::as_str) {
+            Some(AROUND) => Passes::Around,
+            _ => Passes::Along,
+        };
         let pattern = RotaryLevels {
             axial,
             start_arc: 0.0,
@@ -101,6 +112,7 @@ impl NextPlanner for Planner {
             stepdown,
             stepover,
             ramp_angle: RAMP_ANGLE_DEG.to_radians(),
+            passes,
         };
         let job = OpInput {
             op: OpId(operation.id.clone()),
