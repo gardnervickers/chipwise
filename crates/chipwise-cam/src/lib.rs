@@ -1066,6 +1066,7 @@ fn plan_with_assemblies(
             tools: &tools,
             job_material: &job.material,
             machine: &machine_profile,
+            rigid_tap,
             coolant: effective_coolant,
             coolant_details: &coolant_details,
             setup: &setup_inputs,

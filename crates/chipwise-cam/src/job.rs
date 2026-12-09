@@ -966,6 +966,8 @@ pub(crate) struct CutContext<'a> {
     pub tools: &'a Library<'a>,
     pub job_material: &'a str,
     pub machine: &'a MachineProfile,
+    /// The machine taps rigidly. Without it a tap thread-mills by default.
+    pub rigid_tap: bool,
     pub coolant: PostCoolant,
     pub coolant_details: &'a Value,
     pub setup: &'a Value,
@@ -1087,6 +1089,13 @@ impl CutContext<'_> {
         operation.calculated = (!values.is_null()).then_some(values);
     }
 
+    fn default_tap_mode(&self, operation: &Operation, wanted: &Value) -> Option<Value> {
+        (!self.rigid_tap
+            && wanted.get("tap_mode").is_none()
+            && CuttingSpec::for_operation(&operation.kind).model == CutModel::Tapping)
+            .then(|| json!("threadMill"))
+    }
+
     fn calculate(
         &self,
         operation: &Operation,
@@ -1104,10 +1113,17 @@ impl CutContext<'_> {
         let stock_top = self.setup["stock"]["max"][2]
             .as_f64()
             .ok_or("missing setup stock top")?;
+        // A tap on a machine that can't tap rigidly thread-mills unless told otherwise.
+        let machine_tap_mode = self.default_tap_mode(operation, wanted);
+        let tap_wanted = machine_tap_mode.as_ref().map(|mode| {
+            let mut wanted = wanted.clone();
+            wanted["tap_mode"] = mode.clone();
+            wanted
+        });
         let (tool, kind, model) = self.tools.select(
             operation,
             target,
-            wanted,
+            tap_wanted.as_ref().unwrap_or(wanted),
             stock_top,
             self.job_material,
             self.machine,
@@ -1425,7 +1441,8 @@ impl CutContext<'_> {
             );
         }
         if model == CutModel::Tapping {
-            settings.resolve("tap_mode", wanted, &Value::Null, json!("rigid"));
+            let job = machine_tap_mode.clone().unwrap_or(Value::Null);
+            settings.resolve("tap_mode", wanted, &job, json!("rigid"));
             let mut alternative = wanted.as_object().cloned().unwrap_or_default();
             alternative.remove("tool");
             alternative.insert("tap_mode".into(), json!("threadMill"));

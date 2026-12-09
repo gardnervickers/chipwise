@@ -57,6 +57,7 @@ fn outside_profile(material: &str, prefs: &JobPreferences, wanted: Value) -> Out
         tools: &tools,
         job_material: material,
         machine: &machine,
+        rigid_tap: true,
         coolant: PostCoolant::Flood,
         coolant_details: &coolant_details,
         setup: &inputs,

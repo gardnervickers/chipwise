@@ -713,6 +713,8 @@ fn kind(operation: &Operation, tool: &Value) -> Result<HoleKind, String> {
                     }
                 ));
             }
+            // Unset on a machine that can't tap rigidly: planning chose a thread mill.
+            None if tool["type"] == "thread_mill" => HoleKind::ThreadMill,
             _ => HoleKind::Tapping,
         },
         "counterbore" => HoleKind::Counterbore,
