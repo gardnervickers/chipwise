@@ -112,7 +112,14 @@ fn trace_parameter_errors() {
             ),
             (
                 json!({"calculated": {"feed_mm_min": "bad"}}),
-                "test-op: Trace requires a finite feed_mm_min",
+                "test-op: No feed is set for this toolpath. Set a feed or choose a tool with cut data.",
+            ),
+            (
+                json!({"calculated": {
+                    "feed_mm_min": null,
+                    "notes": ["Requested stickout must be positive and at most 18.000 mm for this tool and job."]
+                }}),
+                "test-op: No cut data for this tool: Requested stickout must be positive and at most 18.000 mm for this tool and job.",
             ),
             (
                 json!({"calculated": {"plunge_mm_min": "bad"}}),
@@ -140,7 +147,7 @@ fn trace_parameter_errors() {
             ),
             (
                 json!({"calculated": {"feed_mm_min": "bad", "spindle_rpm": "bad"}}),
-                "test-op: Trace requires a finite feed_mm_min",
+                "test-op: No feed is set for this toolpath. Set a feed or choose a tool with cut data.",
             ),
             (
                 json!({

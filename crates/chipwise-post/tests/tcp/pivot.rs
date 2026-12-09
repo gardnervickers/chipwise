@@ -75,6 +75,42 @@ fn turning_blocks_follow_the_pivot_in_inverse_time() {
     assert!(post.checks.max_tip_error_mm <= post.checks.rounding_mm + post.checks.linearization_mm);
 }
 
+/// A program whose first move is at an index the table does not stand at:
+/// the tool change turns the table there with the tool retracted, and the
+/// program reads back. Readback once took that turn for a planned move and
+/// refused the program as out of order.
+#[test]
+fn a_program_that_starts_at_an_index_turns_there_at_the_tool_change() {
+    let job = Job::new(
+        "xyza-table",
+        vec![line(
+            [10., 5., 30., 90., 0., 0.],
+            [20., 5., 30., 90., 0., 0.],
+        )],
+    );
+    let post = job.post(PIVOT, &Options::default());
+    let blocks: Vec<_> = post.text.lines().collect();
+    let change = blocks
+        .iter()
+        .position(|block| block.ends_with("M6"))
+        .unwrap();
+    let turn = blocks[change + 1];
+    assert!(turn.starts_with("G0 "), "{turn}");
+    assert_eq!(words(turn, 'A'), Some(90.0), "{turn}");
+    assert!(
+        ['X', 'Y', 'Z']
+            .iter()
+            .all(|&axis| words(turn, axis).is_none()),
+        "{turn}"
+    );
+    // The cut along the axis then turns nothing.
+    let cut = post.move_lines[0].lines.unwrap();
+    assert!(cut.first > change + 2, "{}", post.text);
+    let block = blocks[cut.last - 1];
+    assert!(block.contains("X20"), "{block}");
+    assert!(words(block, 'A').is_none(), "{block}");
+}
+
 #[test]
 fn edited_pivot_blocks_fail_readback_at_their_line() {
     let job = quarter_turn();
@@ -209,7 +245,11 @@ fn the_profile_names_the_iso_tcp_word() {
     };
     let options = Options::default();
     let haas = with_codes(&["G234"]).post("iso-tcp", &options);
-    assert!(haas.text.lines().any(|line| line.starts_with("G234 H7")), "{}", haas.text);
+    assert!(
+        haas.text.lines().any(|line| line.starts_with("G234 H7")),
+        "{}",
+        haas.text
+    );
     assert!(!haas.text.contains("G43.4") && haas.text.contains("G49"));
     let fanuc = with_codes(&["G43.4", "G43.5"]).post("iso-tcp", &options);
     assert!(fanuc.text.lines().any(|line| line.starts_with("G43.4 H7")));

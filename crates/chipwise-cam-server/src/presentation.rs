@@ -721,6 +721,39 @@ pub(crate) fn snapshot(
                     json!({"op":view["id"]}),
                 ));
             }
+            // A cut the vise jaws hold above the bottom of the part leaves
+            // the rest of that side standing, which the toolpath's own
+            // height does not say.
+            for setup in &setups {
+                let Some(bottom) = setup["partBounds"]["min"][2].as_f64() else {
+                    continue;
+                };
+                for view in rows(&setup["ops"]) {
+                    let (Some(name), Some(deepest)) =
+                        (view["name"].as_str(), view["zMin"].as_f64())
+                    else {
+                        continue;
+                    };
+                    if view["enabled"] == false
+                        || !view["readouts"]["fixtureNote"]
+                            .as_str()
+                            .is_some_and(|note| note.starts_with("depth limited by vise"))
+                        || deepest - bottom <= 1e-6
+                    {
+                        continue;
+                    }
+                    let mut note = issue(
+                        "vise",
+                        &format!(
+                            "{name}: stops at Z{deepest:.1}, above the vise jaws. The lowest {:.1} mm of the part is left for another setup.",
+                            deepest - bottom
+                        ),
+                        json!({"op":view["id"], "name":name}),
+                    );
+                    note["severity"] = json!("warning");
+                    notes.push(note);
+                }
+            }
             let mut skipped_warnings = HashSet::new();
             for skipped in rows(&plan.plan["skipped"]) {
                 let (Some(feature), Some(reason)) =
@@ -1309,6 +1342,14 @@ fn operation_view(
             } else {
                 None
             };
+        // A finish planned through more stock than its limits marks the
+        // setting the stock passed with a warning, not as invalid.
+        let warning = &op.readouts[chipwise_cam::engine::FINISH_STOCK_WARNING];
+        let warned_field = match warning["limit"].as_str() {
+            Some("depth") => Some("stepdown"),
+            Some("width") => Some("stepover"),
+            _ => None,
+        };
         for key in ["stepdown", "stepover"] {
             let param = params
                 .entry(key.to_owned())
@@ -1324,6 +1365,12 @@ fn operation_view(
             {
                 param["valid"] = json!(false);
                 param["message"] = json!(labels.text(detail));
+            }
+            if warned_field == Some(key)
+                && outcome["status"] != "refused"
+                && let Some(detail) = warning["detail"].as_str()
+            {
+                param["warning"] = json!(labels.text(detail));
             }
         }
     }
@@ -1610,8 +1657,8 @@ fn operation_view(
     {
         view["refusal"] = refusal::refusal(outcome, kind, labels);
         let diagnostic = &outcome["diagnostic"];
-        if let Some(action) = chuck_clear(draft, op, setup, diagnostic)
-            .or_else(|| vise_raise(draft, op, diagnostic))
+        if let Some(action) =
+            chuck_clear(draft, op, setup, diagnostic).or_else(|| vise_raise(draft, op, diagnostic))
         {
             if let Some(actions) = view["refusal"]["actions"].as_array_mut() {
                 actions.insert(0, action);
@@ -2024,7 +2071,7 @@ pub(crate) fn built_times(
         .flatten()
         .find(|item| item["id"] == planned.job.machine)
         .unwrap_or(&Value::Null);
-    let summary = operation_motion_summary(part, &planned, profile);
+    let summary = operation_motion_summary(part, &planned, profile, None);
     let motion = summary.operations.get(&path.op.0)?;
     Some(json!({
         "time": motion.seconds(),
@@ -2032,10 +2079,13 @@ pub(crate) fn built_times(
     }))
 }
 
+/// With `memo`, lowering takes the answers of earlier lowerings and keeps
+/// its own; the summary is the same without it.
 pub(crate) fn operation_motion_summary(
     part: &Part,
     planned: &Planned,
     profile: &Value,
+    memo: Option<&chipwise::replay::ReplayMemo>,
 ) -> MotionSummary {
     let tool_change_seconds = profile["toolChangeSeconds"].as_f64().unwrap_or(0.);
     let mut summaries = MotionSummary::default();
@@ -2044,7 +2094,10 @@ pub(crate) fn operation_motion_summary(
             continue;
         }
         let (Ok(lowered), Ok(frame)) = (
-            LoweredSetup::build(part, planned, setup, None),
+            match memo {
+                Some(memo) => LoweredSetup::build_remembering(part, planned, setup, None, memo),
+                None => LoweredSetup::build(part, planned, setup, None),
+            },
             geometry::display_frame(planned, Some(&setup.setup)),
         ) else {
             continue;
@@ -2614,7 +2667,7 @@ mod tests {
             .flatten()
             .find(|item| item["id"] == planned.job.machine)
             .unwrap_or(&Value::Null);
-        let whole = operation_motion_summary(&part, &planned, profile);
+        let whole = operation_motion_summary(&part, &planned, profile, None);
         let expected = whole.operations.get(&first.op.0).unwrap();
         let built = built_times(&part, &planned, &program.setup, first).unwrap();
         assert!(
@@ -2696,9 +2749,7 @@ mod tests {
             setup: "a".into(),
             ..Default::default()
         };
-        let diagnostic = |fixture: &str| {
-            json!({"code":"fixture_clearance","fixture":fixture,"penetrationMm":2.4})
-        };
+        let diagnostic = |fixture: &str| json!({"code":"fixture_clearance","fixture":fixture,"penetrationMm":2.4});
         let setup = json!({"fixture_clearance_mm": 1.0});
         let action = chuck_clear(&draft, &op, &setup, &diagnostic("chuck-jaw-2")).unwrap();
         // 2.4 overlap + 1 clearance + 1, rounded up, and at least 5.

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { postMenu, postStatus } from '../ui/menus.js';
+import { postMenu, programNumberProblem, postStatus } from '../ui/menus.js';
 
 const job = (readiness, extra = {}) => ({rev:4, readiness, ...extra});
 
@@ -60,4 +60,16 @@ test('a clean setup is posted while another is held, and its held file goes to w
   assert.match(html, /<span>p-setup2\.ngc<\/span>\s*<span><a class="link" href="\/posted\/k\/p-setup2\.ngc" download="p-setup2\.ngc">Download<\/a><\/span>/);
   assert.match(html, /<span>p-setup1\.ngc<\/span>\s*<button class="link" data-menu="held" data-held="0"[^>]*>held<\/button>/);
   assert.doesNotMatch(html, /<span class="note">held<\/span>/);
+});
+
+test('the post takes a program number, O and up to five digits', () => {
+  assert.equal(programNumberProblem('O1002'), '');
+  assert.equal(programNumberProblem('2040'), '');
+  assert.match(programNumberProblem('O0'), /1 to 99999/);
+  assert.match(programNumberProblem('O123456'), /1 to 99999/);
+  assert.match(programNumberProblem('abc'), /1 to 99999/);
+  const html = postMenu({manifest:{library:() => []}, job:{...job({state:'ready'}), settings:{}, file:{name:'p.step'}}, program:'O2040'});
+  assert.match(html, /id="post-program"[\s\S]*value="O2040"/);
+  assert.match(postMenu({manifest:{library:() => []}, job:{...job({state:'ready'}), settings:{}, file:{name:'p.step'}}, comment:'Bracket rev B'}),
+    /id="post-comment"[^>]*value="Bracket rev B"/);
 });

@@ -374,6 +374,7 @@ fn post_facing(
             tolerance: env.tolerance,
             scene: &scene,
             stock: &env.stock,
+            remember: None,
             tools: &BTreeMap::from([(
                 path.tool.0.clone(),
                 chain::LowerTool {

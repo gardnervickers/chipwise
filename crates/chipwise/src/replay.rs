@@ -147,6 +147,8 @@ pub struct ReplayMemo {
     pub blends: chipwise_cam::chain::BlendMemo,
     /// What the part sweep found along each chord.
     pub gouges: GougeMemo,
+    /// Whether lowering's repositions were clear.
+    pub clearances: chipwise_cam::chain::ClearanceMemo,
 }
 
 impl Replay {
@@ -187,7 +189,7 @@ impl Replay {
             program,
             operation_names,
             canceled,
-            memo.map(|memo| &memo.blends),
+            memo,
         ) {
             Ok((posted, lowered)) => Ok((posted, lowered)),
             Err(_) if canceled.load(Ordering::Relaxed) => {

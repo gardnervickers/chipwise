@@ -334,11 +334,24 @@ impl NextPlanner for Planner {
         };
         let selected = op.with_selection(&selection);
         let op = selected.as_input();
-        let to_next_error = |error: PlanError| NextPlanError::Strategy {
-            operation: error.op.0,
-            stage: format!("{:?}", error.stage),
-            location: error.location.map(|point| point.to_array()),
-            message: error.message,
+        // A machine body or fixture witness stays with the error, so the
+        // refusal names what was hit instead of guessing from the text.
+        let to_next_error = |error: PlanError| {
+            if error.pose_hit.is_some() || error.assembly_contact.is_some() {
+                NextPlanError::Pipeline {
+                    linear_lead_proven: false,
+                    stage: format!("{:?}", error.stage),
+                    message: error.message.clone(),
+                    source: Box::new(error),
+                }
+            } else {
+                NextPlanError::Strategy {
+                    operation: error.op.0,
+                    stage: format!("{:?}", error.stage),
+                    location: error.location.map(|point| point.to_array()),
+                    message: error.message,
+                }
+            }
         };
         let cycle_transfer_floor_point = transfer_floor
             .map(|retract| chart.lift(Point2::ZERO, retract).map(|lifted| lifted.point))

@@ -7,7 +7,7 @@ import { get, h, num, scrollStrips, sentence, template } from '../format.js';
 const n1 = (x) => num(x, 1);
 
 export class Shop {
-  constructor(el, {manifest, onUse, onSave, onCreate, onClose, onStore, onCopy, onRemove, onAdd}) {
+  constructor(el, {manifest, onUse, onSave, onCreate, onClose, onStore, onCopy, onRemove, onAdd, onShopOnly}) {
     this.el = el;
     scrollStrips(el, '.rack, .slist');
     this.manifest = manifest;
@@ -26,6 +26,7 @@ export class Shop {
       else if (b.dataset.copy != null) onCopy?.(this.section, this.current());
       else if (b.dataset.remove != null) onRemove?.(this.section, this.current());
       else if (b.dataset.add != null) onAdd?.(this.section, this.current());
+      else if (b.dataset.shoponly != null) onShopOnly?.(b.getAttribute('aria-pressed') !== 'true');
       else if (b.id === 'shopx') onClose();
     });
     el.addEventListener('change', (e) => {
@@ -123,6 +124,13 @@ export class Shop {
     else this.render();
   }
 
+  // Whether this job picks its tools only from the ones kept in the shop.
+  shopOnlyHtml() {
+    const on = Boolean(this.job?.settings?.tools?.shopOnly);
+    return `<button class="chip shoponly" data-shoponly aria-pressed="${on}" title="The job picks its tools only from the ones in your shop">
+      <i aria-hidden="true"></i>Only my shop tools</button>`;
+  }
+
   render() {
     const section = this.section;
     if (!section) return;
@@ -151,7 +159,7 @@ export class Shop {
     // The strip stays where it was scrolled; the picked tool only comes into view.
     const left = this.el.querySelector('.rack')?.scrollLeft ?? 0;
     this.el.innerHTML = `<div id="shead"><h1>Shop</h1><div id="stabs" class="seg" role="group" aria-label="Shop section">${tabs}</div>
-      <p>What you have on hand. Every job picks from here.</p><button id="shopx" class="chip">Back to the job</button></div>
+      <p>What you have on hand. Every job picks from here.</p>${section.rack && this.job ? this.shopOnlyHtml() : ''}<button id="shopx" class="chip">Back to the job</button></div>
       <div id="sbody" class="${section.rack ? 'tools' : ''}">${picker}${detail}</div>`;
     if (focus) this.el.querySelector(`[data-k="${focus}"]`)?.focus({preventScroll:true});
     const rack = this.el.querySelector('.rack');

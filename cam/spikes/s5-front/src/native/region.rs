@@ -26,13 +26,46 @@ impl RegionBound<'_> {
     }
 }
 
-/// Setup keep-outs the tool stays off at every level. Tool centres keep
-/// out of `centres`; the stock under `material` is not this operation's to
-/// remove and is left standing.
+/// Setup keep-outs in an operation's chart: each triangle with its highest
+/// point along the tool axis, and how far the footprint is grown for tool
+/// centres and for the stock left under it.
+pub(super) struct KeepOutShape {
+    pub triangles: Vec<([Point2; 3], f64)>,
+    pub centres: f64,
+    pub material: f64,
+    /// Room kept above a keep-out, mm.
+    pub clearance: f64,
+}
+
+impl KeepOutShape {
+    /// Where tool centres may not go at a tip depth, and the stock left
+    /// standing there: the footprint of the keep-outs a tip at `depth`
+    /// comes down to. A keep-out wholly below the tip is out of its way.
+    fn at(&self, depth: f64) -> Result<Option<(Region2, Region2)>, Plane2dError> {
+        let footprint: Vec<[Point2; 3]> = self
+            .triangles
+            .iter()
+            .filter(|(_, top)| *top > depth - self.clearance)
+            .map(|(triangle, _)| *triangle)
+            .collect();
+        if footprint.is_empty() {
+            return Ok(None);
+        }
+        let options = OffsetOptions {
+            tolerance_mm: 0.005,
+        };
+        let shadow = Region2::union_triangles(&footprint, options)?;
+        let grow = |by: f64| shadow.offset(by, options).map(|grown| grown.region);
+        Ok(Some((grow(self.centres)?, grow(self.material)?)))
+    }
+}
+
+/// Setup keep-outs the tool stays off at every level that comes down to
+/// them. Tool centres keep out of the footprint grown by the tool's reach;
+/// the stock under it is not this operation's to remove and is left.
 pub(super) struct KeepOuts<'a> {
     pub inner: &'a dyn LevelFamily,
-    pub centres: &'a Region2,
-    pub material: &'a Region2,
+    pub shape: &'a KeepOutShape,
 }
 
 /// Below the top of the vise jaws the tool keeps inside the part's
@@ -211,24 +244,29 @@ impl LevelFamily for KeepOuts<'_> {
         let options = OffsetOptions {
             tolerance_mm: (ctx.tolerance.total() / 20.0).min(0.005),
         };
+        let invalid = |err: Plane2dError| {
+            PlanError::new(
+                ctx.op,
+                Stage::Pattern,
+                None,
+                PlanErrorKind::InvalidInput,
+                format!("Keeping the roughing section off the setup keep-outs: {err}"),
+            )
+        };
+        let Some((centres, material)) = self.shape.at(level.depth).map_err(invalid)? else {
+            return Ok(section);
+        };
+        let (centres, material) = (&centres, &material);
         let combine = |left: &Region2, right: &Region2, op| {
             left.boolean(right, op, options)
                 .map(|result| result.region)
-                .map_err(|err| {
-                    PlanError::new(
-                        ctx.op,
-                        Stage::Pattern,
-                        None,
-                        PlanErrorKind::InvalidInput,
-                        format!("Keeping the roughing section off the setup keep-outs: {err}"),
-                    )
-                })
+                .map_err(invalid)
         };
         Ok(AdaptiveSection {
-            removable: combine(&section.removable, self.material, BooleanOp::Difference)?,
-            centre_domain: combine(&section.centre_domain, self.centres, BooleanOp::Difference)?,
-            protected: combine(&section.protected, self.material, BooleanOp::Union)?,
-            wall_offset: combine(&section.wall_offset, self.centres, BooleanOp::Union)?,
+            removable: combine(&section.removable, material, BooleanOp::Difference)?,
+            centre_domain: combine(&section.centre_domain, centres, BooleanOp::Difference)?,
+            protected: combine(&section.protected, material, BooleanOp::Union)?,
+            wall_offset: combine(&section.wall_offset, centres, BooleanOp::Union)?,
             ..section
         })
     }

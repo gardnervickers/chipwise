@@ -56,6 +56,14 @@ fn a_chamfer_mill_trace_gets_its_cut_data() {
             "{key}: {calculated}"
         );
     }
+    let outcomes = serde_json::to_value(&planned.operation_outcomes).unwrap();
+    let outcome = outcomes
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|outcome| outcome["id"] == id.as_str())
+        .unwrap();
+    assert_eq!(outcome["status"], "planned", "{outcome}");
 }
 
 #[test]
@@ -165,5 +173,80 @@ fn a_chamfer_too_wide_for_every_cone_keeps_the_tool() {
         tool.is_some_and(|tool| ["cm6", "cm10", "cm4-long", "spot1", "spot-long"].contains(&tool)),
         "{:?}",
         chamfer.calculated
+    );
+}
+
+/// Fusion's tangential extension: a trace along an open chain runs on past
+/// both of its ends by the set distance.
+#[test]
+fn a_tangential_extension_runs_a_trace_past_both_ends() {
+    let part = analyse_step(PROFILE).unwrap();
+    let cut_length = |extension: Option<f64>| {
+        let mut job = quiet_job(&part);
+        let mut settings = json!({"tool": "em2", "trace_depth_mm": 0.2});
+        if let Some(mm) = extension {
+            settings["tangential_extension_mm"] = json!(mm);
+        }
+        let id = job
+            .add_operation(
+                "trace",
+                "top",
+                OperationTargets {
+                    chains: vec![chipwise_cam::GeometryChain {
+                        edges: vec!["edge-6".into()],
+                        closed: false,
+                        reversed: false,
+                        start_extension: 0.0,
+                        end_extension: 0.0,
+                    }],
+                    ..Default::default()
+                },
+                None,
+                serde_json::from_value(settings).unwrap(),
+            )
+            .unwrap();
+        let planned = Planner::default().plan_preview(&part, job).unwrap();
+        let path = planned
+            .programs
+            .iter()
+            .flat_map(|program| &program.toolpaths)
+            .find(|path| path.op.0 == id)
+            .unwrap_or_else(|| panic!("{:?}", planned.operation_outcomes));
+        path.cutting_length()
+    };
+    let (plain, extended) = (cut_length(None), cut_length(Some(3.0)));
+    assert!(extended - plain > 5.9, "{plain} mm, extended {extended} mm");
+}
+
+/// With the shortest stickout, a shallow chamfer trace still mounts its tool
+/// so the holder stands at least 1 mm above both the flutes and the stock
+/// top over the cut. The cm6 chamfer mill has 3 mm of flute, and the rim
+/// edge lies 1 mm under the stock top, cut 0.5 mm deep.
+#[test]
+fn a_shortest_stickout_trace_keeps_its_holder_above_the_stock() {
+    let part = analyse_step(PROFILE).unwrap();
+    let mut job = quiet_job(&part);
+    job.tools.shortest_stickout = Some(true);
+    let id = job
+        .add_operation(
+            "trace",
+            "top",
+            OperationTargets {
+                edges: vec!["6".into()],
+                ..Default::default()
+            },
+            None,
+            serde_json::from_value(json!({"tool": "cm6", "trace_depth_mm": 0.5})).unwrap(),
+        )
+        .unwrap();
+    let planned = Planner::default().plan_preview(&part, job).unwrap();
+    let op = planned.job.operations.iter().find(|op| op.id == id).unwrap();
+    let calculated = op.calculated.as_ref().unwrap();
+    let stickout = calculated["stickout_mm"].as_f64().unwrap();
+    let flutes: f64 = 3.0;
+    let below_stock_top = 1.0 + 0.5;
+    assert!(
+        stickout >= flutes.max(below_stock_top) + 1.0 - 1e-6,
+        "stickout {stickout} mm: {calculated}"
     );
 }

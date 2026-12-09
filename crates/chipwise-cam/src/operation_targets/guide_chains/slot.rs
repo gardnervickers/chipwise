@@ -75,6 +75,11 @@ fn straight(
     if floor >= top {
         return Err("The slot bottom must be below its top. Pick a bottom height or a centerline at the slot floor.".into());
     }
+    // The tangential extension carries each open end on past the mouth.
+    let extension = super::tangential_extension(op)?;
+    let outward = (b - a) / a.distance(b).max(f64::MIN_POSITIVE);
+    let a = if ends[0] == "open" { a - outward * extension } else { a };
+    let b = if ends[1] == "open" { b + outward * extension } else { b };
     let overall = a.distance(b)
         + ends.iter().filter(|end| end.as_str() == "round").count() as f64 * width / 2.;
     Ok(
@@ -485,6 +490,14 @@ mod rim_tests {
         assert_eq!(slot["b"], json!([8., -8.]));
         assert_eq!(slot["ends"], json!(["open", "square"]), "{slot}");
         assert_eq!(slot["floor_z"], 5.);
+        // A tangential extension carries the open mouth on past the part.
+        let mut extended = op.clone();
+        extended
+            .overrides
+            .insert(params::TANGENTIAL_EXTENSION.key().into(), json!(2.0));
+        let slot = between_rims(&extended, [&near, &far], 5., &setup).unwrap().unwrap();
+        assert_eq!(slot["a"], json!([-22., -8.]));
+        assert_eq!(slot["b"], json!([8., -8.]));
         // An L round a corner has no opposing walls.
         let corner = DirectedCurve {
             points: vec![[-20., -14., 16.], [8., -14., 16.], [8., -2., 16.]],

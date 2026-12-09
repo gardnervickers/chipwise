@@ -52,7 +52,17 @@ pub(super) fn geometry(
     for (group, chain) in picks.chains.iter().enumerate() {
         let mut curve = surface.part.resolve_curve(chain)?;
         if kind == targets::TRACE {
-            chain.extend_ends(&mut curve.points)?;
+            // The toolpath's tangential extension runs past both ends of an
+            // open chain that sets no extension of its own.
+            let extension = tangential_extension(operation)?;
+            if !chain.closed && !chain.has_extensions() && extension > 0.0 {
+                let mut extended = chain.clone();
+                extended.start_extension = extension;
+                extended.end_extension = extension;
+                extended.extend_ends(&mut curve.points)?;
+            } else {
+                chain.extend_ends(&mut curve.points)?;
+            }
             regions.push(json!({"edges":chain.edges,"model_points":curve.points}));
             continue;
         }
@@ -165,7 +175,14 @@ pub(super) fn geometry(
         }
     }
     if kind == targets::TRACE {
-        return Ok(json!({"trace_chains":regions}));
+        // The lowest point traced, for the tool's reach from the stock top.
+        let lowest = regions
+            .iter()
+            .flat_map(|region| region["model_points"].as_array().into_iter().flatten())
+            .filter_map(|point| serde_json::from_value::<[f64; 3]>(point.clone()).ok())
+            .map(|point| transform(point)[2])
+            .reduce(f64::min);
+        return Ok(json!({"trace_chains":regions, "reach_floor_z":lowest}));
     }
     if kind == targets::EDGE_CHAMFER {
         let mut result = if regions.len() == 1 {
@@ -394,6 +411,18 @@ fn slot_matches(
 
 /// The lowest point, in the setup frame, of the faces either side of the
 /// picked edges: the floor their walls run down to.
+/// The toolpath's tangential extension past each open end, in mm.
+fn tangential_extension(operation: &Operation) -> Result<f64, String> {
+    let key = crate::spec::params::TANGENTIAL_EXTENSION;
+    match operation.overrides.get(key.key()) {
+        None => Ok(0.0),
+        value => key
+            .decode(value)
+            .filter(|mm| *mm >= 0.0)
+            .ok_or_else(|| "The tangential extension must be zero or more.".into()),
+    }
+}
+
 fn wall_floor(
     surface: &SurfaceTargets<'_>,
     chains: [&crate::GeometryChain; 2],

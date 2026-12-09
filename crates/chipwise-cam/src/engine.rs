@@ -34,6 +34,7 @@ mod finish_excess;
 mod frame;
 pub(crate) mod heights;
 pub(crate) mod stock_reads;
+pub use finish_excess::WARNING_READOUT as FINISH_STOCK_WARNING;
 pub use frame::OperationFrame;
 mod holes;
 pub mod leads;
@@ -68,7 +69,7 @@ mod wrapped_trace;
 
 use spec::Chain;
 
-pub use adaptive_gap::{AdaptiveGap, AdaptiveGapReason};
+pub use adaptive_gap::{AdaptiveGap, AdaptiveGapReason, GapPlace, places};
 pub(crate) use adaptive_gap::stock_left_warning;
 
 use environment::{

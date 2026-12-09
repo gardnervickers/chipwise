@@ -375,7 +375,7 @@
           "valueKind": "NonNegative",
           "choices": null,
           "default": null,
-          "tier": "advanced",
+          "tier": "standard",
           "editable": true,
           "family": "links"
         },
@@ -388,7 +388,7 @@
           "valueKind": "NonNegative",
           "choices": null,
           "default": null,
-          "tier": "advanced",
+          "tier": "standard",
           "editable": true,
           "family": "links"
         },
@@ -6036,6 +6036,9 @@
       "compensation",
       "profileStart",
       "rampAngle",
+      "tangentialExtension",
+      "tangentialEndDifferent",
+      "tangentialEndExtension",
       "leadInRadius",
       "leadInSweep",
       "leadInLine",
@@ -6238,6 +6241,65 @@
           "tier": "essential",
           "editable": true,
           "family": "geometry"
+        },
+        {
+          "key": "tangentialExtension",
+          "native": "tangential_extension_mm",
+          "label": "Tangential extension",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": 0.0,
+          "tier": "standard",
+          "editable": true,
+          "family": "geometry",
+          "visibleWhen": {
+            "key": "openChain",
+            "truthy": true
+          }
+        },
+        {
+          "key": "tangentialEndDifferent",
+          "native": "tangential_end_different",
+          "label": "Separate end extension",
+          "unit": "",
+          "type": "bool",
+          "valueKind": "Bool",
+          "choices": null,
+          "default": false,
+          "tier": "standard",
+          "editable": true,
+          "family": "geometry",
+          "visibleWhen": {
+            "key": "openChain",
+            "truthy": true
+          }
+        },
+        {
+          "key": "tangentialEndExtension",
+          "native": "tangential_end_extension_mm",
+          "label": "End extension",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": 0.0,
+          "tier": "standard",
+          "editable": true,
+          "family": "geometry",
+          "visibleWhen": {
+            "all": [
+              {
+                "key": "openChain",
+                "truthy": true
+              },
+              {
+                "key": "tangentialEndDifferent",
+                "truthy": true
+              }
+            ]
+          }
         },
         {
           "key": "cutDirection",
@@ -12924,6 +12986,7 @@
       "slotWidth",
       "slotStartEnd",
       "slotFinishEnd",
+      "tangentialExtension",
       "stepdown",
       "stepover",
       "leaveWalls",
@@ -13158,6 +13221,19 @@
             "key": "openChain",
             "truthy": true
           }
+        },
+        {
+          "key": "tangentialExtension",
+          "native": "tangential_extension_mm",
+          "label": "Tangential extension",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": 0.0,
+          "tier": "standard",
+          "editable": true,
+          "family": "links"
         },
         {
           "key": "ramp",
@@ -17890,6 +17966,7 @@
       "depthFrom",
       "traceDepth",
       "rampAngle",
+      "tangentialExtension",
       "leadInRadius",
       "leadInSweep",
       "leadInLine",
@@ -18277,6 +18354,19 @@
             "key": "leadOutDifferent",
             "truthy": true
           }
+        },
+        {
+          "key": "tangentialExtension",
+          "native": "tangential_extension_mm",
+          "label": "Tangential extension",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": 0.0,
+          "tier": "standard",
+          "editable": true,
+          "family": "links"
         },
         {
           "key": "toolId",
@@ -20230,28 +20320,6 @@
           "family": "coolant"
         },
         {
-          "key": "rotaryExtent",
-          "native": "rotary_extent",
-          "label": "Extent",
-          "unit": "",
-          "type": "choice",
-          "valueKind": "Choice",
-          "choices": [
-            {
-              "value": "picked",
-              "label": "Picked faces"
-            },
-            {
-              "value": "full_turn",
-              "label": "Full turn"
-            }
-          ],
-          "default": "picked",
-          "tier": "essential",
-          "editable": true,
-          "family": "cut"
-        },
-        {
           "key": "stepover",
           "native": "stepover_mm",
           "label": "Stepover",
@@ -20303,6 +20371,19 @@
           "editable": true,
           "family": "tool",
           "widget": "tool"
+        },
+        {
+          "key": "rotaryExtent",
+          "native": "rotary_extent",
+          "label": "Extent",
+          "unit": "",
+          "type": "choice",
+          "valueKind": "Choice",
+          "choices": [],
+          "default": "picked",
+          "tier": "hidden",
+          "editable": true,
+          "family": "cut"
         }
       ],
       "capabilities": {

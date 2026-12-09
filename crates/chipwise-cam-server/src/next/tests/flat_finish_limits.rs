@@ -51,8 +51,11 @@ async fn flat_finish_edits_share_depth_and_engagement_limits_with_planning() {
     .await;
     let op = &depth["op"];
     assert_eq!(op["params"]["stepdown"]["max"], 0.6, "{op}");
-    assert_eq!(op["params"]["stepdown"]["valid"], false, "{op}");
-    let message = op["params"]["stepdown"]["message"].as_str().unwrap();
+    // The raw top skin is more than the floor finish takes but within what
+    // the cutter can: it plans, and the stepdown carries the warning.
+    assert_eq!(op["status"], "generated", "{op}");
+    assert_ne!(op["params"]["stepdown"]["valid"], false, "{op}");
+    let message = op["params"]["stepdown"]["warning"].as_str().unwrap();
     assert!(
         message.contains("0.80 mm") && message.contains("0.70 mm"),
         "{message}"
@@ -67,8 +70,8 @@ async fn flat_finish_edits_share_depth_and_engagement_limits_with_planning() {
     )
     .await;
     let op = &width["op"];
-    assert_eq!(op["params"]["stepover"]["valid"], false, "{op}");
-    let message = op["params"]["stepover"]["message"].as_str().unwrap();
+    assert_ne!(op["params"]["stepover"]["valid"], false, "{op}");
+    let message = op["params"]["stepover"]["warning"].as_str().unwrap();
     assert!(
         message.contains("5.10 mm") && message.contains("cutter width"),
         "{message}"

@@ -604,6 +604,7 @@ dependencies = [
  "chipwise-cutter",
  "chipwise-geom",
  "chipwise-kinematics",
+ "chipwise-stockview",
  "chipwise-toolpath",
  "chipwise-tools",
  "chipwise-trig",

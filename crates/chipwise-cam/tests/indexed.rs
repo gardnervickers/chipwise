@@ -47,6 +47,8 @@ use chipwise_tools::{Geometry, Holder, HolderSegment, Tool, ToolKind};
 
 #[path = "indexed/blend_certification.rs"]
 mod blend_certification;
+#[path = "indexed/clearance_memo.rs"]
+mod clearance_memo;
 
 const SPACING: f64 = 0.075;
 const TOLERANCE: f64 = 0.075;

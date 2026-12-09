@@ -38,110 +38,116 @@ struct Strokes(Vec<Trace>);
 /// Sides of the prism standing in for the cutter at each stroke vertex.
 const VERTEX_SIDES: usize = 16;
 
-impl Strokes {
-    /// The groove each stroke cuts: a slab along every segment and a prism
-    /// around every vertex, from below the deepest level to above the start.
-    fn groove(&self, ctx: &PatternCtx<'_>, trace: &Trace) -> Result<Vec<RemovalVolume>, PlanError> {
-        let TracePath::Continuous(path) = &trace.path else {
-            return Ok(Vec::new());
-        };
-        let tolerance = ctx.tolerance.total();
-        let radius = ctx.cutter.profile().max_radius() + tolerance;
-        let bottom = trace.final_level - tolerance;
-        let top = trace.start_level.max(trace.final_level) + radius;
-        let lift = |point: Point2, level: f64| {
-            ctx.chart
-                .lift(point, level)
-                .map(|lifted| lifted.point)
-                .map_err(|error| {
-                    PlanError::new(
-                        ctx.op,
-                        chipwise_camcore::pipeline::Stage::Pattern,
-                        None,
-                        PlanErrorKind::InvalidInput,
-                        format!("The trace guide leaves its plane: {error}"),
-                    )
-                })
-        };
-        // A convex prism over a chart polygon, its outward planes lifted.
-        let prism = |corners: &[Point2]| -> Result<Option<RemovalVolume>, PlanError> {
-            let mut planes = Vec::with_capacity(corners.len() + 2);
-            let mut bounds: Option<Aabb3> = None;
-            let mut include = |point: Point3| {
-                bounds = Some(match bounds {
-                    None => Aabb3 {
-                        min: point,
-                        max: point,
-                    },
-                    Some(mut bounds) => {
-                        bounds.min = bounds.min.min(point);
-                        bounds.max = bounds.max.max(point);
-                        bounds
-                    }
-                });
-            };
-            let centre =
-                corners.iter().fold(Point2::ZERO, |sum, p| sum + *p) / corners.len() as f64;
-            for (i, &a) in corners.iter().enumerate() {
-                let b = corners[(i + 1) % corners.len()];
-                let (low, high, side) = (lift(a, bottom)?, lift(a, top)?, lift(b, bottom)?);
-                include(low);
-                include(high);
-                let mut normal = (side - low).cross(high - low);
-                if normal.dot(low - lift(centre, bottom)?) < 0.0 {
-                    normal = -normal;
+/// The groove a trace cuts: a slab along every segment and a prism around
+/// every vertex, from below the deepest level to above the start, lifted
+/// through the trace's chart (a plane, or a bar's cylinder).
+pub(super) fn groove(ctx: &PatternCtx<'_>, trace: &Trace) -> Result<Vec<RemovalVolume>, PlanError> {
+    let TracePath::Continuous(path) = &trace.path else {
+        return Ok(Vec::new());
+    };
+    let tolerance = ctx.tolerance.total();
+    let radius = ctx.cutter.profile().max_radius() + tolerance;
+    let bottom = trace.final_level - tolerance;
+    let top = trace.start_level.max(trace.final_level) + radius;
+    let lift = |point: Point2, level: f64| {
+        ctx.chart
+            .lift(point, level)
+            .map(|lifted| lifted.point)
+            .map_err(|error| {
+                PlanError::new(
+                    ctx.op,
+                    chipwise_camcore::pipeline::Stage::Pattern,
+                    None,
+                    PlanErrorKind::InvalidInput,
+                    format!("The trace guide leaves its plane: {error}"),
+                )
+            })
+    };
+    // A convex prism over a chart polygon, its outward planes lifted.
+    let prism = |corners: &[Point2]| -> Result<Option<RemovalVolume>, PlanError> {
+        let mut planes = Vec::with_capacity(corners.len() + 2);
+        let mut bounds: Option<Aabb3> = None;
+        let mut include = |point: Point3| {
+            bounds = Some(match bounds {
+                None => Aabb3 {
+                    min: point,
+                    max: point,
+                },
+                Some(mut bounds) => {
+                    bounds.min = bounds.min.min(point);
+                    bounds.max = bounds.max.max(point);
+                    bounds
                 }
-                let Some(normal) = Unit3::new(normal) else {
-                    continue;
-                };
-                planes.push(RemovalPlane { at: low, normal });
-            }
-            let (floor, roof) = (lift(centre, bottom)?, lift(centre, top)?);
-            if let Some(up) = Unit3::new(roof - floor) {
-                planes.push(RemovalPlane {
-                    at: roof,
-                    normal: up,
-                });
-                planes.push(RemovalPlane {
-                    at: floor,
-                    normal: Unit3::new(-up.get()).unwrap_or(up),
-                });
-            }
-            Ok(bounds.and_then(|bounds| RemovalVolume::new(bounds, planes)))
+            });
         };
-        let points = path.points();
-        let mut cells = Vec::new();
-        for pair in points.windows(2) {
-            let along = pair[1] - pair[0];
-            let Some(along) = along.try_normalize() else {
+        let centre = corners.iter().fold(Point2::ZERO, |sum, p| sum + *p) / corners.len() as f64;
+        for (i, &a) in corners.iter().enumerate() {
+            let b = corners[(i + 1) % corners.len()];
+            let (low, high, side) = (lift(a, bottom)?, lift(a, top)?, lift(b, bottom)?);
+            include(low);
+            include(high);
+            let mut normal = (side - low).cross(high - low);
+            if normal.dot(low - lift(centre, bottom)?) < 0.0 {
+                normal = -normal;
+            }
+            let Some(normal) = Unit3::new(normal) else {
                 continue;
             };
-            let across = along.perp() * radius;
-            if let Some(cell) = prism(&[
-                pair[0] - across,
-                pair[1] - across,
-                pair[1] + across,
-                pair[0] + across,
-            ])? {
-                cells.push(cell);
-            }
+            planes.push(RemovalPlane { at: low, normal });
         }
-        // Circumscribe the cutter so the prism covers every point it reaches.
-        let outer = radius / chipwise_trig::cos(std::f64::consts::PI / VERTEX_SIDES as f64);
-        for &point in points {
-            let corners: Vec<_> = (0..VERTEX_SIDES)
-                .map(|i| {
-                    let angle = std::f64::consts::TAU * i as f64 / VERTEX_SIDES as f64;
-                    let (sin, cos) = chipwise_trig::sin_cos(angle);
-                    point + Point2::new(cos, sin) * outer
-                })
-                .collect();
-            if let Some(cell) = prism(&corners)? {
-                cells.push(cell);
+        let (mut floor, roof) = (lift(centre, bottom)?, lift(centre, top)?);
+        if let Some(up) = Unit3::new(roof - floor) {
+            // On a bar's cylinder the floor curves away below the plane at
+            // the centre: lower that plane to its lowest corner.
+            let mut sag: f64 = 0.0;
+            for &corner in corners {
+                sag = sag.min(up.get().dot(lift(corner, bottom)? - floor));
             }
+            floor += up.get() * sag;
+            include(floor);
+            planes.push(RemovalPlane {
+                at: roof,
+                normal: up,
+            });
+            planes.push(RemovalPlane {
+                at: floor,
+                normal: Unit3::new(-up.get()).unwrap_or(up),
+            });
         }
-        Ok(cells)
+        Ok(bounds.and_then(|bounds| RemovalVolume::new(bounds, planes)))
+    };
+    let points = path.points();
+    let mut cells = Vec::new();
+    for pair in points.windows(2) {
+        let along = pair[1] - pair[0];
+        let Some(along) = along.try_normalize() else {
+            continue;
+        };
+        let across = along.perp() * radius;
+        if let Some(cell) = prism(&[
+            pair[0] - across,
+            pair[1] - across,
+            pair[1] + across,
+            pair[0] + across,
+        ])? {
+            cells.push(cell);
+        }
     }
+    // Circumscribe the cutter so the prism covers every point it reaches.
+    let outer = radius / chipwise_trig::cos(std::f64::consts::PI / VERTEX_SIDES as f64);
+    for &point in points {
+        let corners: Vec<_> = (0..VERTEX_SIDES)
+            .map(|i| {
+                let angle = std::f64::consts::TAU * i as f64 / VERTEX_SIDES as f64;
+                let (sin, cos) = chipwise_trig::sin_cos(angle);
+                point + Point2::new(cos, sin) * outer
+            })
+            .collect();
+        if let Some(cell) = prism(&corners)? {
+            cells.push(cell);
+        }
+    }
+    Ok(cells)
 }
 
 /// Plans a trace with its grooves authorized: the tip runs where it is
@@ -164,7 +170,7 @@ impl Pattern for Strokes {
     fn authorized_removal(&self, ctx: &PatternCtx<'_>) -> Result<RemovalVolumes, PlanError> {
         let mut cells = Vec::new();
         for trace in &self.0 {
-            cells.extend(self.groove(ctx, trace)?);
+            cells.extend(groove(ctx, trace)?);
         }
         Ok(RemovalVolumes::new(cells))
     }
@@ -211,7 +217,17 @@ impl NextPlanner for Planner {
                 ])
                 .ok_or_else(|| invalid(format!("Trace requires a finite {}", param.key())))
         };
-        let feed = number(&FEED)?;
+        // A missing feed usually means the cut data could not be calculated;
+        // its note says why.
+        let feed = number(&FEED).map_err(|_| {
+            invalid(match calculated["notes"][0].as_str() {
+                Some(note) => format!("No cut data for this tool: {note}"),
+                None => {
+                    "No feed is set for this toolpath. Set a feed or choose a tool with cut data."
+                        .into()
+                }
+            })
+        })?;
         let plunge = number(&PLUNGE)?;
         let rpm = number(&SPINDLE_RPM)?;
         if feed <= 0.0 || plunge <= 0.0 || rpm <= 0.0 {

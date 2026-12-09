@@ -1,4 +1,5 @@
 use crate::common::*;
+use crate::posted::check_sheet_heights;
 
 const FLIP: &[u8] = include_bytes!("../../../../cam/fixtures/coupons/flip.step");
 const DRILLED_PLATE: &[u8] = include_bytes!("../../../../cam/fixtures/coupons/drilled-plate.step");
@@ -33,6 +34,29 @@ async fn assert_two_sides(job: &Job, name: &str) {
         "{}",
         second["ops"]
     );
+    // Both sides are roughed and finished down to their pocket floors: the
+    // 4 mm top pocket under the 1 mm top allowance, and the 3 mm one beneath.
+    for (setup, kind, op_name) in [
+        (primary, "adaptive", "Rough stock"),
+        (primary, "flatFinish", "Finish top face Z-1"),
+        (primary, "flatFinish", "Finish floor Z-5"),
+        (primary, "contour", "Mill outside profile"),
+        (second, "adaptive", "Rough stock"),
+        (second, "flatFinish", "Finish floor Z-4"),
+    ] {
+        assert!(
+            setup["ops"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|op| op["kind"] == kind
+                    && op["name"] == op_name
+                    && op["status"] == "generated"),
+            "{name} {} {kind} {op_name}: {}",
+            setup["side"],
+            setup["ops"]
+        );
+    }
     let report = job.verify(1).await;
     assert_verification_passed(&report);
     for (index, setup) in setups.iter().enumerate() {
@@ -67,6 +91,48 @@ async fn assert_two_sides(job: &Job, name: &str) {
             index + 1
         );
     }
+    // The second side starts from the stock the first left: the blank, 2 mm
+    // over the 40 x 30 x 12 part on each side and 1 mm above and below, less
+    // the 1 mm the top facing took. With no grip set the vise grips 15% of
+    // that height, at least 6 mm and at most half: 6 mm of 13, so the stock
+    // stands 7 mm proud.
+    let (sheets, text) = check_sheet_heights(name, job).await;
+    assert_eq!(sheets.len(), 2, "{name}");
+    for (sheet, wcs) in sheets.iter().zip(["G54", "G55"]) {
+        assert_eq!(sheet.sheet["wcs"], wcs, "{name}");
+        assert!(sheet.facing_retract, "{name} {wcs}");
+    }
+    let flip = &sheets[1];
+    let holding = |label: &str| {
+        flip.sheet["hold"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|fact| fact["label"] == label)
+            .unwrap_or_else(|| panic!("{name}: no {label} in {}", flip.sheet["hold"]))["value"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(holding("Stock on entry"), "44 × 34 × 13 mm");
+    let vise = holding("Vise");
+    assert!(
+        vise.contains("Grip bottom 6.0 mm. Stock stands 7.0 mm proud."),
+        "{vise}"
+    );
+    assert!(text.contains("Stock on entry 44 x 34 x 13 mm"), "{text}");
+    assert!(
+        text.contains("Check: Z0 is 7.0 mm above the jaw tops."),
+        "{text}"
+    );
+    assert!(
+        flip.program
+            .contains("(PROGRAM Stock = 44.00 x 34.00 x 13.00 mm)")
+    );
+    assert!(
+        flip.program
+            .contains("(PROGRAM Z0 is 7.0 mm above the jaw tops)")
+    );
 }
 
 #[tokio::test]
@@ -108,7 +174,8 @@ async fn fixture_put_preserves_operation_scope_and_geometry() {
     );
     assert_eq!(facing(&snapshot)["status"], "generated");
     let covered = op_by_id(&snapshot, roughing);
-    assert_eq!(covered["status"], "refused", "{covered}");
+    // It cuts nothing and says why; it does not block the job.
+    assert_eq!(covered["status"], "skipped", "{covered}");
     assert!(
         covered["reason"]
             .as_str()

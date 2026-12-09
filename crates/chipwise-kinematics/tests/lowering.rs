@@ -332,7 +332,7 @@ fn nonsampled_pole_crossings_and_near_misses_obey_the_hold() {
         ..LowerOptions::default()
     };
     let mut random = seed(1_732_565);
-    for name in ["xyzac-table-table", "xyzbc-head-head"] {
+    for name in FIVE_AXIS {
         let machine = profiles::named(name).unwrap();
         let setup = random_mounting(&mut random);
         let kinematics = machine.kinematics(&setup).unwrap();

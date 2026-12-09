@@ -19,6 +19,8 @@ use super::{
 };
 
 const MAX_CELLS: usize = 4096;
+/// Pieces of one chord certified again after it runs out of cells.
+const MAX_PIECES: usize = 64;
 
 pub(super) fn distance(
     source: &dyn DistanceSource,
@@ -71,8 +73,47 @@ pub(super) fn chord_clear(
     end: Point3,
     reserve: f64,
 ) -> bool {
+    let travel = end - from.tip;
     let placed = PlacedTool::new(from);
-    blocked(source, removal, &placed, solid, end - from.tip, reserve).is_none()
+    match blocked(source, removal, &placed, solid, travel, reserve) {
+        None => true,
+        Some(Blockage::Inside(_)) => false,
+        // A long chord splits its cells mostly across the travel, which
+        // can exhaust the cell budget beside a tilted axis. The swept
+        // volume of the chord is the union of those of consecutive
+        // pieces on it, so clear pieces prove the chord clear. Each piece
+        // is short enough to split its cells in every direction.
+        Some(Blockage::Unresolved) => {
+            let span = 2.0 * solid.r_max;
+            let length = travel.length();
+            if length.is_nan() || length <= span {
+                return false;
+            }
+            let mut pieces = (length / span).ceil();
+            if length / pieces > span {
+                pieces += 1.0;
+            }
+            if pieces > MAX_PIECES as f64 {
+                return false;
+            }
+            let pieces = pieces as usize;
+            let at = |i: usize| {
+                if i == pieces {
+                    end
+                } else {
+                    from.tip + travel * (i as f64 / pieces as f64)
+                }
+            };
+            (0..pieces).all(|i| {
+                let (start, stop) = (at(i), at(i + 1));
+                let placed = PlacedTool::new(ToolPose {
+                    tip: start,
+                    axis: from.axis,
+                });
+                blocked(source, removal, &placed, solid, stop - start, reserve).is_none()
+            })
+        }
+    }
 }
 
 enum Blockage {
@@ -222,10 +263,13 @@ impl Check<'_> {
 #[cfg(test)]
 mod tests {
     use chipwise_cutter::{Cutter, CutterShape};
-    use chipwise_geom::{Unit3, removal::RemovalPlane};
+    use chipwise_geom::{MeshBuildOptions, TriMesh, Unit3, removal::RemovalPlane};
 
     use crate::clearance::{
-        ClearanceScene, LinearMove, SweepOptions, SweepStatus, clearance, gouge, swept_gouge,
+        ClearanceScene, LinearMove, SweepOptions, SweepStatus, clearance, gouge,
+        scene::MeshSource,
+        solid::prepare_assembly,
+        swept_gouge,
         test_support::{assembly, box_mesh},
     };
 
@@ -317,5 +361,80 @@ mod tests {
             axis: Unit3::Z,
         };
         assert!(!clearance(&scene, &tool, deep, 0.01).unwrap().ok);
+    }
+
+    #[test]
+    fn long_tilted_withdrawal_from_a_shallow_groove_is_certified_in_pieces() {
+        // A block whose top face is normal to a radial axis of a 4th-axis
+        // job (issue #224). A 2 mm flat cutter sits 0.5 mm deep in an
+        // authorized groove and withdraws 10.47 mm along its axis.
+        let axis = Unit3::new(Vec3::new(0.0, 0.943, 0.333)).unwrap();
+        let out = axis.get();
+        let across = Vec3::new(0.0, out.z, -out.y);
+        let flat = box_mesh(Point3::splat(-10.0), Point3::new(10.0, 10.0, 0.0));
+        let mesh = TriMesh::new(
+            flat.vertices()
+                .iter()
+                .map(|p| Vec3::X * p.x + across * p.y + out * p.z)
+                .collect(),
+            flat.triangles().to_vec(),
+            flat.face_of().to_vec(),
+            flat.faces().to_vec(),
+            MeshBuildOptions::default(),
+        )
+        .unwrap();
+        let source = MeshSource::new(&mesh);
+        let depth = 0.5;
+        let tip = -out * depth;
+        let mut groove = Aabb3 {
+            min: Point3::new(-1.0, f64::INFINITY, f64::INFINITY),
+            max: Point3::new(1.0, f64::NEG_INFINITY, f64::NEG_INFINITY),
+        };
+        for p in [tip, Point3::ZERO]
+            .map(|p| [p + across, p - across])
+            .as_flattened()
+        {
+            groove.min = groove.min.min(*p);
+            groove.max = groove.max.max(*p);
+        }
+        let groove = RemovalVolume::new(
+            groove.expanded(0.05),
+            vec![RemovalPlane {
+                at: tip - out * 0.05,
+                normal: -axis,
+            }],
+        )
+        .unwrap();
+        let removal = RemovalVolumes::new(vec![groove]);
+        let tool = assembly(
+            Cutter::new(CutterShape::Flat { diameter: 2.0 }, 6.0).unwrap(),
+            20.0,
+            2.0,
+        );
+        let cutting = prepare_assembly(&tool).unwrap().cutting;
+        let from = ToolPose { tip, axis };
+        let reserve = 0.01;
+        let withdrawn = tip + out * 10.47;
+        for solid in &cutting {
+            // One chord runs out of cells. Its pieces are certified clear.
+            let single = blocked(
+                &source,
+                &removal,
+                &PlacedTool::new(from),
+                solid,
+                withdrawn - tip,
+                reserve,
+            );
+            assert!(matches!(single, Some(Blockage::Unresolved)));
+            assert!(chord_clear(
+                &source, &removal, solid, from, withdrawn, reserve
+            ));
+            // Moving sideways under the top face cuts unauthorized
+            // material. The pieces still refuse it.
+            let sideways = tip + across * 10.47;
+            assert!(!chord_clear(
+                &source, &removal, solid, from, sideways, reserve
+            ));
+        }
     }
 }
