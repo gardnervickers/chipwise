@@ -63,6 +63,9 @@ const FINE_LINK_TOLERANCE: f64 = 0.02;
 const ROLL_LENGTH: f64 = 2.0;
 /// Smallest round entry orbit, in tool radii.
 const MIN_ORBIT: f64 = 0.25;
+/// Places tried for a racetrack entry in a pocket whose widest point has
+/// no room for one.
+const SLOT_ENTRY_TRIES: usize = 64;
 /// A strip is cut with trochoids when its free width along its length
 /// stays within this share of its widest.
 const TROCHOID_TAPER: f64 = 0.8;
@@ -1626,6 +1629,49 @@ impl Planner {
         Some((points, discs))
     }
 
+    /// The roomiest racetrack entry anywhere in the pocket of node `n`, for
+    /// when its widest point has no room for one: a banana-shaped pocket is
+    /// widest in a blob where every line is short, and has its long clear
+    /// line somewhere narrower.
+    #[allow(clippy::type_complexity)]
+    fn slot_entry_elsewhere(
+        &self,
+        dm: &Field,
+        n: usize,
+        inset: f64,
+    ) -> Option<(Vec<P>, Vec<(P, f64)>)> {
+        let w = self.cw;
+        let touch = (self.r / self.cg) as f32;
+        let floor = ((inset + MIN_SLOT_HALF) / self.cg) as f32;
+        let mut nodes: Vec<usize> = (0..self.components.len())
+            .filter(|&m| {
+                self.components[m] == self.components[n]
+                    && dm.values[m] <= touch
+                    && self.domain.field.values[m] >= floor
+            })
+            .collect();
+        nodes.sort_by(|a, b| {
+            self.domain.field.values[*b]
+                .total_cmp(&self.domain.field.values[*a])
+                .then(a.cmp(b))
+        });
+        let stride = nodes.len().div_ceil(SLOT_ENTRY_TRIES).max(1);
+        nodes
+            .into_iter()
+            .step_by(stride)
+            .filter_map(|m| {
+                let room = f64::from(self.domain.field.values[m]) * self.cg - inset;
+                let centre = self.world([(m % w) as f64 + 0.5, (m / w) as f64 + 0.5]);
+                self.slot_entry(centre, room, inset)
+            })
+            // The widest loop, then the longest: passes grow out of its
+            // width, and a long thin loop along a wall seeds none.
+            .max_by(|(_, a), (_, b)| {
+                let half = |discs: &[(P, f64)]| ((discs[0].1 - self.r) / self.cg).round();
+                half(a).total_cmp(&half(b)).then(a.len().cmp(&b.len()))
+            })
+    }
+
     /// Helix entry into a pocket the tool cannot reach from cleared space.
     fn helix(&mut self, dm: &Field, free_level: f32, pos: Option<P>) -> Option<P> {
         let (w, h) = (self.cw, self.ch);
@@ -1667,6 +1713,8 @@ impl Planner {
                 .collect();
             (points, vec![(centre, self.r + orbit)])
         } else if let Some(entry) = self.slot_entry(centre, room, inset) {
+            entry
+        } else if let Some(entry) = self.slot_entry_elsewhere(dm, n, inset) {
             entry
         } else {
             // Too tight to enter. Block it so the level can finish.
