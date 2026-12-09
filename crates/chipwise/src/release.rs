@@ -17,6 +17,10 @@
 //! the three above are errors), so [blocks_post] reads the severity, and
 //! [plan_holds] reads the planner's own blockers by kind.
 //!
+//! Each hold is scoped ([Hold]): one about a setup or its toolpaths holds
+//! only that setup's program, and the rest of the job is posted. A hold
+//! about the whole job (no program) holds every setup.
+//!
 //! Every host decides with these functions, so the same finding gets the
 //! same answer whichever way the program leaves Chipwise.
 
@@ -88,18 +92,54 @@ pub fn plan_blocker_holds(kind: &str) -> bool {
     )
 }
 
+/// One thing that holds posting, as one line, and the setup whose program
+/// it holds: `None` holds every setup.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Hold {
+    pub setup: Option<String>,
+    pub text: String,
+}
+
+impl Hold {
+    pub fn new(setup: Option<String>, text: impl Into<String>) -> Self {
+        Self {
+            setup,
+            text: text.into(),
+        }
+    }
+
+    /// Whether this holds the program of `setup`.
+    pub fn holds(&self, setup: &str) -> bool {
+        self.setup.as_deref().is_none_or(|held| held == setup)
+    }
+}
+
 /// What in the plan holds posting, in the planner's words: an empty
-/// program, and each of the planner's blockers that [plan_blocker_holds].
-pub fn plan_holds(planned: &Planned) -> Vec<String> {
+/// program (every setup), and each of the planner's blockers that
+/// [plan_blocker_holds], scoped to the setup it or its toolpath is in.
+pub fn plan_holds(planned: &Planned) -> Vec<Hold> {
     if !planned.has_toolpaths() {
-        return vec![NO_TOOLPATHS.to_owned()];
+        return vec![Hold::new(None, NO_TOOLPATHS)];
     }
     planned.readiness["blockers"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|blocker| blocker["kind"].as_str().is_some_and(plan_blocker_holds))
-        .map(|blocker| blocker["text"].as_str().unwrap_or_default().to_owned())
+        .map(|blocker| {
+            let target = &blocker["target"];
+            let setup = target["setup"].as_str().map(str::to_owned).or_else(|| {
+                let op = target["op"].as_str()?;
+                planned
+                    .job
+                    .operations
+                    .iter()
+                    .find(|operation| operation.id == op)
+                    .map(|operation| operation.setup.clone())
+            });
+            Hold::new(setup, blocker["text"].as_str().unwrap_or_default())
+        })
         .collect()
 }
 
@@ -148,6 +188,14 @@ mod tests {
         for kind in ["refused", "unavailable", "workholding_adequacy_refused"] {
             assert!(!plan_blocker_holds(kind), "{kind}");
         }
+    }
+
+    #[test]
+    fn a_hold_about_a_setup_holds_only_that_setup() {
+        let top = Hold::new(Some("top".into()), "A gouge");
+        assert!(top.holds("top"));
+        assert!(!top.holds("bottom"));
+        assert!(Hold::new(None, NO_TOOLPATHS).holds("bottom"));
     }
 
     #[test]

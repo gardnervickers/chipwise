@@ -252,10 +252,21 @@ fn post_job(
             .into_iter()
             .map(|(name, text)| File { name, text })
             .collect(),
-        // The post's own limitations, then each warning it was posted past
-        // as the Issues list words it.
-        warnings: strings(&export["limitations"])
+        // Each setup held back and what holds it, the post's own
+        // limitations, then each warning it was posted past as the Issues
+        // list words it.
+        warnings: export["held"]
+            .as_array()
             .into_iter()
+            .flatten()
+            .map(|held| {
+                format!(
+                    "{} is held by {}",
+                    held["name"].as_str().unwrap_or_default(),
+                    held["heldBy"]["text"].as_str().unwrap_or_default()
+                )
+            })
+            .chain(strings(&export["limitations"]))
             .chain(
                 export["warnings"]
                     .as_array()
