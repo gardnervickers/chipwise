@@ -92,3 +92,53 @@ fn bracket_spot_drill_edits_replan_only_what_cuts_its_holes() {
     );
     assert!(replanned[2].contains("-thread-"), "{replanned:?}");
 }
+
+/// The same on the drilled plate: a feed edit to its spot drill replans the
+/// spot drill alone, and a deeper spot drill replans it and the drill that
+/// follows it into the hole, with every reused result checked against a
+/// fresh plan.
+#[test]
+fn drilled_plate_spot_drill_edits_replan_only_what_cuts_its_hole() {
+    let part = analyse_step(include_bytes!(
+        "../../../cam/fixtures/coupons/drilled-plate.step"
+    ))
+    .unwrap();
+    let registry = wavefront::registry();
+    let mut planner = Planner::default();
+    let cold = planner
+        .plan_preview_with_registry(
+            &part,
+            chipwise_cam::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            registry,
+        )
+        .unwrap();
+    let spot = cold
+        .job
+        .operations
+        .iter()
+        .find(|op| op.kind == "spot" && op.enabled)
+        .unwrap();
+    let id = spot.id.clone();
+    let feed = spot.calculated.as_ref().unwrap()["feed_mm_min"]
+        .as_f64()
+        .unwrap();
+
+    // A feed edit changes no material, so no other toolpath sees new stock.
+    let mut job = cold.job.clone();
+    set(&mut job, &id, "feed_mm_min", json!(feed * 0.9));
+    let fed = planner
+        .plan_preview_with_registry(&part, job, registry)
+        .unwrap();
+    assert_eq!(replanned(&fed), [id.clone()]);
+
+    // A deeper spot drill changes the stock in its hole only.
+    let mut job = cold.job.clone();
+    set(&mut job, &id, "depth_z_mm", json!(-1.5));
+    verify_read_reuse_for_test(true);
+    let deeper = planner.plan_preview_with_registry(&part, job, registry);
+    verify_read_reuse_for_test(false);
+    let replanned = replanned(&deeper.unwrap());
+    assert_eq!(replanned, [id.clone(), id.replace("-spot-", "-holes-")]);
+}

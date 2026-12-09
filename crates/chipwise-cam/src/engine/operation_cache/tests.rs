@@ -176,6 +176,20 @@ fn unchanged_manifold_reuses_every_operation() {
     assert_unchanged_plan("manifold", &part, &Job::default(), &mut planner);
 }
 
+/// The flip coupon's two setups, planned again unchanged with the largest
+/// stock cache, reuse every path and every stock commit.
+#[test]
+fn unchanged_flip_coupon_reuses_every_operation() {
+    let part = analyse_step(include_bytes!(
+        "../../../../../cam/fixtures/coupons/flip.step"
+    ))
+    .unwrap();
+    let mut planner = Planner::default();
+    planner.operations.commits.max_bytes = stock_cache_limit::CEILING_BYTES;
+    let cold = assert_unchanged_plan("flip coupon", &part, &Job::default(), &mut planner);
+    assert_eq!(cold.programs.len(), 2);
+}
+
 fn assert_unchanged_plan(name: &str, part: &Part, inputs: &Job, planner: &mut Planner) -> Planned {
     let inputs = &Planner::default()
         .with_suggested_setups(part, inputs.clone())
