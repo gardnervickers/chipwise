@@ -26,6 +26,8 @@ pub struct Matches {
 /// What a re-import keeps and loses.
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct Report {
+    /// The part's bounding-box size in the model frame, before and after.
+    pub size: Size,
     pub faces: Counts,
     pub edges: Counts,
     /// Setups and operations with a pick the new model has no match for.
@@ -33,10 +35,23 @@ pub struct Report {
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
+pub struct Size {
+    pub before: [f64; 3],
+    pub after: [f64; 3],
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Counts {
     pub kept: usize,
     pub moved: usize,
     pub lost: usize,
+    /// The old numbers of the faces matched after moving, and of those with
+    /// no match.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub moved_ids: Vec<usize>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lost_ids: Vec<usize>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -309,19 +324,30 @@ pub fn renumber_value(value: &mut Value, matches: &Matches) -> Vec<String> {
 }
 
 /// The counts of a match between two parts.
-pub fn report(old: &Part, matches: &Matches, detached: Vec<Detached>) -> Report {
-    let face_count = old.analysis["faces"].as_array().map_or(0, Vec::len);
+pub fn report(old: &Part, new: &Part, matches: &Matches, detached: Vec<Detached>) -> Report {
+    let size = |part: &Part| std::array::from_fn(|i| part.bbox.max[i] - part.bbox.min[i]);
+    let lost_ids: Vec<usize> = faces(old)
+        .into_keys()
+        .filter(|id| !matches.faces.contains_key(id))
+        .collect();
     let edge_count = old.mesh["edges"].as_array().map_or(0, Vec::len);
     Report {
+        size: Size {
+            before: size(old),
+            after: size(new),
+        },
         faces: Counts {
             kept: matches.faces.len() - matches.moved_faces.len(),
             moved: matches.moved_faces.len(),
-            lost: face_count - matches.faces.len(),
+            lost: lost_ids.len(),
+            moved_ids: matches.moved_faces.iter().copied().collect(),
+            lost_ids,
         },
         edges: Counts {
             kept: matches.edges.len(),
             moved: 0,
             lost: edge_count - matches.edges.len(),
+            ..Counts::default()
         },
         detached,
     }
@@ -404,8 +430,39 @@ mod tests {
         let detached = renumber(&mut lost, &found);
         assert_eq!(detached[0].picks, ["face-9999"]);
         assert_eq!(lost.setups[0].origin.pick, Some(AxisPick::Face(9999)));
-        let report = report(&old, &found, Vec::new());
+        let report = report(&old, &new, &found, Vec::new());
         assert_eq!(report.faces.lost, 0);
-        assert!(report.faces.moved >= 1);
+        assert!(report.faces.lost_ids.is_empty());
+        assert!(report.faces.moved_ids.contains(&wall));
+        assert_eq!(report.faces.moved, report.faces.moved_ids.len());
+        // The hole moved inside the same 40 x 30 x 12 plate.
+        assert_eq!(report.size.before, [40., 30., 12.]);
+        assert_eq!(report.size.after, [40., 30., 12.]);
+    }
+
+    /// A plate 2 mm thinner with a through hole instead of the blind one:
+    /// the size line shows the change and the faces with no match are named.
+    #[test]
+    fn a_changed_part_reports_its_size_and_lost_faces() {
+        const DRILLED: &[u8] = include_bytes!("../../../cam/fixtures/coupons/drilled-plate.step");
+        let (old, new) = (
+            analyse_step(BLIND_HOLE).unwrap(),
+            analyse_step(DRILLED).unwrap(),
+        );
+        let found = matches(&old, &new);
+        let report = report(&old, &new, &found, Vec::new());
+        assert_eq!(report.size.before, [40., 30., 12.]);
+        assert_eq!(report.size.after, [40., 30., 10.]);
+        assert!(!report.faces.lost_ids.is_empty());
+        assert_eq!(report.faces.lost, report.faces.lost_ids.len());
+        assert!(
+            report
+                .faces
+                .lost_ids
+                .iter()
+                .all(|id| !found.faces.contains_key(id))
+        );
+        let json = serde_json::to_value(&report).unwrap();
+        assert!(json["faces"]["lostIds"].is_array(), "{json}");
     }
 }

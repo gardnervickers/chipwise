@@ -241,7 +241,11 @@ Resolved setup (what the viewport draws):
   and `snaps {stock, model}`: 27 points each, `{x,y,z: min|center|max,
   point: [model xyz]}`, and the job `rev`.
 - `POST /api/jobs/{id}/setups/{setup}/auto-toolpaths`: adds the recognized
-  operations for that setup (`keepEdited`, default true).
+  operations for that setup (`keepEdited`, default true; `skip`: IDs from
+  the dry run to leave out).
+- `GET /api/jobs/{id}/setups/{setup}/auto-toolpaths/preview`: the dry run,
+  `{rev, setup, suggested:[{id, kind, name, features, faces}]}`, adding
+  nothing (#206).
 
 - Opening a part (`POST /api/jobs` multipart with only `file`) gives an
   empty job: no setups, nothing planned. A multipart field
@@ -271,7 +275,9 @@ Resolved setup (what the viewport draws):
   optional `apply=true`. Faces are matched by kind, area, radius and
   direction: in place (same centroid) or moved (the one alike face left,
   nearest, with no tie); edges by their ends and middle. The response's
-  `report` counts kept, moved and lost faces and edges and lists `detached`
+  `report` has `size {before, after}` (the part's bounding-box size in the
+  model frame), counts of kept, moved and lost faces and edges, the old
+  face numbers `faces.movedIds` and `faces.lostIds`, and lists `detached`
   setups and operations (each with the picks it lost). Setup axes, zero
   picks, operation targets, chains and tool axes are renumbered; a pick
   with no match keeps its number and is listed, never moved to another

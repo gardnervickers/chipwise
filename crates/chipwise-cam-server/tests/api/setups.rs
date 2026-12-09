@@ -1084,6 +1084,21 @@ async fn a_changed_model_keeps_the_zero_on_its_moved_hole() {
         checked["report"]["faces"]["moved"].as_u64().unwrap() >= 1,
         "{checked}"
     );
+    assert_eq!(
+        checked["report"]["size"]["before"],
+        json!([40.0, 30.0, 12.0])
+    );
+    assert_eq!(
+        checked["report"]["size"]["after"],
+        json!([40.0, 30.0, 12.0])
+    );
+    assert!(
+        checked["report"]["faces"]["movedIds"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(wall)),
+        "{checked}"
+    );
     assert_eq!(checked["report"]["detached"], json!([]));
     assert!(checked["jobId"].is_null());
     let applied = response_bytes(
@@ -1124,5 +1139,92 @@ async fn a_changed_model_keeps_the_zero_on_its_moved_hole() {
     assert!(
         (preview["frame"]["origin"][0].as_f64().unwrap() - 6.).abs() < 1e-9,
         "{preview}"
+    );
+}
+
+/// A setup is switched to three axes and back through the setup API.
+#[tokio::test]
+async fn a_setup_switches_to_three_axes() {
+    let job = Job::cube().await;
+    let planned = job.plan(1).await;
+    let still = job
+        .edit(
+            "PATCH",
+            "/setups/top",
+            json!({"threeAxis":true}),
+            rev(&planned),
+        )
+        .await;
+    assert_eq!(still["setup"]["threeAxis"], true, "{}", still["setup"]);
+    let planned = job.plan(rev(&still)).await;
+    let turned = job
+        .edit(
+            "PATCH",
+            "/setups/top",
+            json!({"threeAxis":false}),
+            rev(&planned),
+        )
+        .await;
+    assert_eq!(turned["setup"]["threeAxis"], false);
+    let refused = json_request(
+        "PATCH",
+        &job.path("/setups/top"),
+        json!({"threeAxis":"yes"}),
+        Some(rev(&turned)),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    assert!(refused.to_string().contains("threeAxis"), "{refused}");
+}
+
+/// A setup's suggested toolpaths are listed before any is added; adding
+/// them while skipping one leaves that one out.
+#[tokio::test]
+async fn suggestions_are_listed_before_they_are_added() {
+    let job = Job::upload_empty("test-cube.step", CUBE).await;
+    job.plan(1).await;
+    let picked = job
+        .edit(
+            "PATCH",
+            "/settings",
+            json!({"machine":{"profileId":"generic-mill"}}),
+            1,
+        )
+        .await;
+    let planned = job.plan(rev(&picked)).await;
+    let added = job.edit("POST", "/setups", json!({}), rev(&planned)).await;
+    let planned = job.plan(rev(&added)).await;
+    let enabled = |job: &Value| {
+        ops(job)
+            .filter(|op| op["enabled"] == true)
+            .map(|op| op["id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert!(enabled(&planned).is_empty());
+    let preview = get(&job.path("/setups/top/auto-toolpaths/preview")).await;
+    let suggested: Vec<String> = preview["suggested"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|op| op["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert!(suggested.len() >= 2, "{preview}");
+    // Listing adds nothing.
+    assert_eq!(get(&job.path("")).await["rev"], planned["rev"]);
+    let skipped = suggested[0].clone();
+    let asked = job
+        .edit(
+            "POST",
+            "/setups/top/auto-toolpaths",
+            json!({"skip":[skipped]}),
+            rev(&planned),
+        )
+        .await;
+    let planned = job.plan(rev(&asked)).await;
+    let now = enabled(&planned);
+    assert!(!now.contains(&skipped), "{now:?}");
+    assert!(
+        suggested[1..].iter().all(|id| now.contains(id)),
+        "{now:?} {suggested:?}"
     );
 }

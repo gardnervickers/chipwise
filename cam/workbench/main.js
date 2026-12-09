@@ -29,7 +29,7 @@ import { Shop } from './ui/shop.js';
 import { ToolDrawer } from './ui/drawer.js';
 import { stateOf, widgetOf } from './ui/fields.js';
 import { compound } from './ui/compound.js';
-import { axisMap, bodiesHtml, machineHtml, modelAxisOf, panelHtml, relativeRows, relativeStock, roundStock, stockKind, toModel as setupToModel, toSetup } from './ui/setuppanel.js';
+import { axisMap, bodiesHtml, machineHtml, modelAxisOf, modelHtml, panelHtml, relativeRows, relativeStock, roundDiameter, roundStock, stockKind, toModel as setupToModel, toSetup } from './ui/setuppanel.js';
 
 const SAMPLES = [['bracket','Bracket'],['manifold','Manifold'],['mold','Mold'],['shaft','Shaft (4th axis)'],['bearing-block','Bearing block (4th axis)']];
 const STORE = 'chipwise.workbench.job';
@@ -138,7 +138,7 @@ async function attach(id) {
   S.unsubscribe?.();
   Object.assign(S, {jobId:id, job:null, sceneKey:null, planKey:null, firstPlan:true, selected:null, current:null, t:0, post:{},
     gen:null, published:null, anchor:null, focus:null, progress:null, phase:null, ready:0, sel:null, items:null, stage:null, step:null, routeSetup:null,
-    panel:null, armed:null, pendingX:null, bodies:null});
+    panel:null, armed:null, pendingX:null, bodies:null, reimport:null});
   S.orient.clear();
   S.prints.clear();
   S.pending.clear();
@@ -840,7 +840,7 @@ function saveAddView() {
 function adderArgs(setup) {
   const switching = S.switching && S.doc.ops.get(S.switching);
   return {manifest:S.manifest, job:S.job, setup, features:S.features.get(setup.id), filter:S.addFilter, view:S.addView, lab:S.addLab,
-    open:S.addOpen ?? new Set(), current:switching ? kindChoice(S.manifest, switching) : null};
+    open:S.addOpen ?? new Set(), current:switching ? kindChoice(S.manifest, switching) : null, suggest:!switching};
 }
 
 // The card beside the pane for the toolpath row under the pointer or focus.
@@ -988,6 +988,13 @@ $('#rbody').addEventListener('click', (e) => {
   const view = e.target.closest('[data-add-view]');
   if (view) { S.addView = view.dataset.addView; saveAddView(); renderAdder(); return; }
   if (e.target.closest('[data-add-lab]')) { S.addLab = !S.addLab; saveAddView(); renderAdder(); return; }
+  // The toolpaths the part's features call for on this setup, added at once.
+  if (e.target.closest('[data-add-suggest]')) {
+    const setup = S.adding, n = S.job.setups.findIndex((x) => x.id === setup) + 1;
+    leaveAdding();
+    enqueue(`Suggested toolpaths for Setup ${n}`, (id) => api.autoToolpaths(id, setup));
+    return;
+  }
   // A command opens to its methods, or closes again.
   const expand = e.target.closest('[data-add-expand]');
   if (expand) {
@@ -1128,7 +1135,8 @@ function renderStep() {
 // In the Setup stage, a setup on a rotary table shows the line its part
 // turns about, long enough to run through the whole part.
 function syncAxis() {
-  const record = S.stage === 'setup' && S.job?.setups.find((x) => x.id === S.routeSetup);
+  const record = S.panel?.kind === 'setup' ? rotaryOf(setupOf()).on && setupOf()
+    : S.stage === 'setup' && S.job?.setups.find((x) => x.id === S.routeSetup);
   const axis = record?.rotaryAxis;
   const bounds = S.job?.file?.modelBounds;
   if (!axis?.point || !axis?.direction || !bounds || viewport.active !== record.id) { viewport.setAxis(null); return; }
@@ -1359,7 +1367,10 @@ document.addEventListener('click', (e) => {
 // The left pane's head: the file, then the job's machine and its bodies.
 function renderJobHead() {
   const job = S.job;
-  $('#jobname').textContent = job?.file?.name ?? 'Job';
+  const name = $('#jobname');
+  name.textContent = job?.file?.name ?? 'Job';
+  name.classList.toggle('on', S.panel?.kind === 'model');
+  name.title = 'The model this job is on';
   const id = job?.settings?.machine?.profileId;
   const machine = S.manifest.library('machines').find((m) => m.id === id);
   const many = (S.bodies?.bodies?.length ?? 0) > 1;
@@ -1374,7 +1385,7 @@ function setupSub(id) {
   if (!setup) return '';
   const z = setup.frame?.rotation?.[2] ?? setup.axes?.z?.direction ?? [0, 0, 1];
   const k = [0, 1, 2].find((i) => Math.abs(z[i]) > 0.999);
-  const up = k == null ? 'tilted' : `${z[k] > 0 ? '+' : '−'}${'XYZ'[k]} up`;
+  const up = rotaryOf(setup).on ? 'A axis' : k == null ? 'tilted' : `${z[k] > 0 ? '+' : '−'}${'XYZ'[k]} up`;
   return `${setup.wcs ?? 'G54'} · ${up}`;
 }
 
@@ -1385,6 +1396,57 @@ $('#jobhead').addEventListener('click', (e) => {
   if (S.panel?.kind === kind) closePanel();
   else openPanel({kind, role:'part'});
 });
+
+$('#jobname').addEventListener('click', () => {
+  if (!S.job) return;
+  if (S.panel?.kind === 'model') closePanel();
+  else openPanel({kind:'model'});
+});
+
+// A newer version of the model: compared first, then the job moves onto it
+// as a new job when the operator says so. The old job stays as it was.
+async function compareModel(file) {
+  const id = S.jobId;
+  if (!id || !file) return;
+  if (S.panel?.kind !== 'model') openPanel({kind:'model'});
+  S.reimport = {file, name:file.name};
+  renderInspector();
+  try {
+    const {report} = await api.reimport(id, file, false);
+    if (S.jobId !== id || S.reimport?.file !== file) return;
+    S.reimport = {file, name:file.name, report};
+    // The faces the new version changes, lit on the part as it is now.
+    viewport.setHighlight(selectionFaces(), [...(report?.faces?.movedIds ?? []), ...(report?.faces?.lostIds ?? [])]);
+  } catch (error) {
+    if (S.jobId !== id) return;
+    S.reimport = {error:error.message};
+  }
+  renderInspector();
+}
+
+async function useModel() {
+  const r = S.reimport;
+  if (!r?.report || r.applying) return;
+  S.reimport = {...r, applying:true};
+  renderInspector();
+  try {
+    const {jobId} = await api.reimport(S.jobId, r.file, true);
+    await attach(jobId);
+    toast(`The job is on ${r.name} now`);
+  } catch (error) {
+    S.reimport = {error:error.message};
+    renderInspector();
+  }
+}
+
+// What a detached setup or toolpath is called in the job list.
+function entityName(kind, id) {
+  if (kind === 'setup') {
+    const i = S.job?.setups.findIndex((s) => s.id === id) ?? -1;
+    return i >= 0 ? `Setup ${i + 1}` : 'A setup';
+  }
+  return S.doc?.ops.get(id)?.name ?? 'A toolpath';
+}
 
 async function loadBodies() {
   const id = S.jobId;
@@ -1422,6 +1484,7 @@ function openPanel(panel) {
 
 function closePanel() {
   S.panel = null;
+  S.reimport = null;
   disarm();
   S.zeroPick = null;
   S.snapHot = null;
@@ -1444,6 +1507,11 @@ function renderPanel() {
     inspector.showPanel('Machine', `<p class="sp-hint">One machine for the whole job.</p>${machineHtml(S.manifest.library('machines'), S.job?.settings?.machine?.profileId)}`);
     return;
   }
+  if (panel.kind === 'model') {
+    inspector.showPanel(S.job?.file?.name ?? 'Model', modelHtml({file:S.job?.file?.name ?? 'the model', reimport:S.reimport,
+      setups:S.job?.setups.length ?? 0, ops:S.doc?.ops.size ?? 0, names:entityName}));
+    return;
+  }
   if (panel.kind === 'bodies') {
     inspector.showPanel('Bodies', `<p class="sp-hint">Pick a slot, then the body that fills it.</p>${bodiesHtml(S.bodies, panel.role)}`);
     return;
@@ -1458,7 +1526,8 @@ function renderPanel() {
     extra = card.html;
   }
   const html = panelHtml({tab:panel.tab, job:S.job, setup, index, bodies:S.bodies, fixtureBody:S.bodies?.selection?.fixture ?? null, fields:extra,
-    orient:S.orient.get(setup.id) ?? 'zx', armed:S.armed, pendingX:S.pendingX, zeroPick:zeroPicking(), snapBox:S.snapBox ?? 'stock'});
+    orient:S.orient.get(setup.id) ?? 'zx', armed:S.armed, pendingX:S.pendingX, zeroPick:zeroPicking(), snapBox:S.snapBox ?? 'stock', rotary:rotaryOf(setup)});
+  syncAxis();
   inspector.showPanel(`Setup ${index + 1}`, html, fields);
 }
 
@@ -1487,7 +1556,7 @@ function stockHandles() {
   if (kind === 'round') {
     const axis = axisMap(rot).findIndex(({k}) => k === 'xyz'.indexOf(stock.axis ?? 'z'));
     const side = [0, 1, 2].find((i) => i !== axis);
-    out.push({key:'radial', i:side, sign:1, axis, point:at(side, box.max[side]), value:stock.radial ?? 2});
+    out.push({key:'radial', i:side, sign:1, axis, point:at(side, box.max[side]), value:stock.grow ?? 2});
     for (const sign of [-1, 1]) out.push({key:'ends', i:axis, sign, point:at(axis, sign > 0 ? box.max[axis] : box.min[axis]), value:stock.ends ?? 1});
   } else {
     relativeRows(stock, rot).forEach((row, i) => {
@@ -1561,10 +1630,24 @@ function editSetup(label, body) {
 
 // The job's stock: every key written, so one kind's values never linger
 // under another's.
-const STOCK_KEYS = ['sides', 'perSide', 'top', 'bottom', 'size', 'min', 'max', 'axis', 'diameter', 'ends', 'height', 'radial'];
+const STOCK_KEYS = ['sides', 'perSide', 'top', 'bottom', 'size', 'min', 'max', 'axis', 'diameter', 'ends', 'height', 'grow'];
 function setStock(label, stock) {
   const body = Object.fromEntries(STOCK_KEYS.map((k) => [k, null]));
   enqueue(label, (id) => api.settings(id, {stock:{...body, ...stock}}));
+}
+
+// The setting for a rotary line as the server shows it: its pick, or the
+// line itself.
+const axisSetting = (axis) => axis.face != null ? {face:axis.face} : axis.edge != null ? {edge:axis.edge} : {point:axis.point, direction:axis.direction};
+
+// A setup on the job's rotary: whether the machine has one, whether the
+// setup turns on it (a set line, or bar stock about its own axis), and the
+// line as the server reads it.
+function rotaryOf(setup) {
+  const id = S.job?.settings?.machine?.profileId;
+  const machine = !!S.manifest.library('machines').find((m) => m.id === id)?.rotaryAxes?.length;
+  const axis = setup?.rotaryAxis ?? null;
+  return {machine:machine && !!axis, on:!setup.threeAxis && !!axis?.zeroOnAxis, bar:axis?.suggestedFrom === 'bar' && axis.source !== 'set', axis};
 }
 
 function setupOf(panel = S.panel) { return S.job?.setups.find((s) => s.id === panel?.id); }
@@ -1590,8 +1673,8 @@ function panelNumber(key, value) {
     size[+at] = Math.max(1, value);
     setStock('Stock size', {mode:'box', size:setupToModel(size, rot)});
   } else if (['radial', 'ends', 'diameter', 'length'].includes(name)) {
-    const mode = stock.radial != null ? 'rel' : 'fixed';
-    const round = {axis:stock.axis ?? 'z', mode, radial:stock.radial ?? 2, ends:stock.ends ?? 1, diameter:stock.diameter, length:stock.height, [name]:Math.max(0, value)};
+    const mode = stock.grow != null ? 'rel' : 'fixed';
+    const round = {axis:stock.axis ?? 'z', mode, radial:stock.grow ?? 2, ends:stock.ends ?? 1, diameter:roundDiameter(stock, modelBounds()), length:stock.height, [name]:Math.max(0, value)};
     setStock(`Stock ${name}`, roundStock(round, modelBounds()));
   }
 }
@@ -1613,6 +1696,9 @@ function panelAction(act, v, b) {
     });
     return;
   }
+  if (act === 'pickmodel') { $('[data-sp-file]', $('#rbody'))?.click(); return; }
+  if (act === 'notnow') { S.reimport = null; viewport.setHighlight(selectionFaces()); renderInspector(); return; }
+  if (act === 'usemodel') { useModel(); return; }
   if (act === 'role') { S.panel = {...panel, role:v}; renderInspector(); return; }
   if (act === 'body' || act === 'unbody') {
     const role = act === 'body' ? panel.role : v;
@@ -1654,6 +1740,35 @@ function panelAction(act, v, b) {
     return;
   }
   if (act === 'wcs') { editSetup(`Work offset ${v}`, {wcs:v}); return; }
+  if (act === 'axes') {
+    disarm();
+    const axis = setup.rotaryAxis;
+    // Back in the first workholding the manifest offers, zeroed on the
+    // stock's top front-left corner.
+    if (v === '3') {
+      const fixture = S.manifest.entity('fixture').fields.find((f) => f.write?.path === 'fixture')?.choices?.[0]?.value ?? null;
+      editSetup('3-axis setup', {threeAxis:true, fixture, origin:{x:'min', y:'min', z:'stockTop', ref:'stock'}});
+      return;
+    }
+    // The suggested line, laid along the setup's X, which runs along the
+    // rotary. The part is held on the rotary, not in a vise.
+    // A line along the setup's Z, such as a bar standing up, lays the part
+    // down first: the old Y becomes Z.
+    if (axis) {
+      const rows = setup.frame?.rotation ?? [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+      const upright = Math.abs(axis.direction.reduce((sum, v, i) => sum + v * rows[2][i], 0)) > 0.999;
+      editSetup('4th-axis setup', {threeAxis:false, ...(upright ? {z:{direction:rows[1]}} : {}), x:{direction:axis.direction},
+        rotaryAxis:axisSetting(axis), fixture:'none'});
+    }
+    return;
+  }
+  if (act === 'areset') {
+    disarm();
+    const axis = setup.rotaryAxis;
+    editSetup('A axis as suggested', rotaryOf(setup).bar || !axis ? {rotaryAxis:null} : {rotaryAxis:{point:axis.point, direction:axis.direction}});
+    return;
+  }
+  if (act === 'ax0') { editSetup(`X0 at the ${v === 'center' ? 'middle' : v === 'min' ? 'left end' : 'right end'}`, {origin:{x:v, y:'center', z:'center', ref:'stock', offset:setup.origin?.offset}}); return; }
   if (act === 'step') {
     const input = $(`[data-sp-num="${CSS.escape(b.dataset.key)}"]`, $('#rbody'));
     panelNumber(b.dataset.key, Math.round((parseFloat(input?.value) + parseFloat(b.dataset.d)) * 100) / 100);
@@ -1663,14 +1778,23 @@ function panelAction(act, v, b) {
     const now = stockKind(stock, S.bodies);
     const kind = act === 'skind' ? v : now.kind, mode = act === 'smode' ? v : now.mode || 'rel';
     if (kind === now.kind && mode === now.mode) return;
-    if (kind === 'round') setStock('Round stock', roundStock({axis:modelAxisOf('z', rot), mode}, modelBounds()));
+    // A bar on the rotary runs along the setup's X, as the A axis does;
+    // otherwise along the part's longest side.
+    if (kind === 'round') {
+      const b = modelBounds();
+      const longest = 'xyz'[[0, 1, 2].reduce((k, i) => b.max[i] - b.min[i] > b.max[k] - b.min[k] ? i : k, 2)];
+      const {machine, on} = rotaryOf(setup);
+      setStock('Round stock', roundStock({axis:on ? modelAxisOf('x', rot) : longest, mode}, b));
+      // A 3-axis setup stays 3-axis: the bar is held still, not turned.
+      if (machine && !on && !setup.threeAxis) editSetup('Hold the bar still', {threeAxis:true});
+    }
     else if (mode === 'fixed') setStock('Fixed stock size', {mode:'box', size:(setup.stockSize ?? [0, 0, 0]).map((x) => Math.ceil(x))});
     else setStock('Stock relative to the part', {mode:'offset', sides:2, top:1, bottom:1});
     return;
   }
   if (act === 'raxis') {
-    const mode = stock.radial != null ? 'rel' : 'fixed';
-    setStock(`Round stock along ${v.toUpperCase()}`, roundStock({axis:modelAxisOf(v, rot), mode, radial:stock.radial ?? 2, ends:stock.ends ?? 1, diameter:stock.diameter}, modelBounds()));
+    const mode = stock.grow != null ? 'rel' : 'fixed';
+    setStock(`Round stock along ${v.toUpperCase()}`, roundStock({axis:modelAxisOf(v, rot), mode, radial:stock.grow ?? 2, ends:stock.ends ?? 1, diameter:roundDiameter(stock, modelBounds())}, modelBounds()));
     return;
   }
   if (act.startsWith('side.')) {
@@ -1691,6 +1815,7 @@ $('#right').addEventListener('click', (e) => {
   panelAction(b.dataset.sp, b.dataset.v, b);
 });
 $('#right').addEventListener('change', (e) => {
+  if (e.target.matches?.('[data-sp-file]')) { compareModel(e.target.files?.[0]); return; }
   const key = e.target.dataset?.spNum;
   if (key && S.panel) panelNumber(key, parseFloat(e.target.value));
 });
@@ -1719,6 +1844,13 @@ function pickSetupAxis(aim) {
   const pick = edge ? (edge.startsWith('edge-') ? edge : `edge-${edge}`) : face ? (face.startsWith('face-') ? face : `face-${face}`) : null;
   const setup = setupOf();
   if (!pick || !setup) return;
+  if (S.armed === 'a') {
+    // The A axis along the pick, and the setup's X along the A axis.
+    disarm();
+    editSetup('A axis from the part', {x:{pick}, rotaryAxis:pick.startsWith('edge-') ? {edge:pick} : {face:pick}});
+    renderInspector();
+    return;
+  }
   const mode = S.orient.get(setup.id) ?? 'zx';
   const axis = S.armed;
   const next = AXIS_NEXT[mode]?.[axis] ?? null;
@@ -3238,6 +3370,23 @@ drop.addEventListener('drop', (e) => {
   drop.classList.remove('over');
   const f = e.dataTransfer.files?.[0];
   if (f) create(f);
+});
+// A STEP dropped on an open job is a newer version of its model.
+const app = $('#app');
+const isStep = (f) => /\.(step|stp)$/i.test(f?.name ?? '');
+app.addEventListener('dragover', (e) => {
+  if (!S.job || !$('#start').hidden || !e.dataTransfer?.types.includes('Files')) return;
+  e.preventDefault();
+  app.classList.add('dropping');
+});
+app.addEventListener('dragleave', (e) => { if (!e.relatedTarget || !app.contains(e.relatedTarget)) app.classList.remove('dropping'); });
+app.addEventListener('drop', (e) => {
+  app.classList.remove('dropping');
+  if (!S.job || !$('#start').hidden) return;
+  e.preventDefault();
+  const f = e.dataTransfer.files?.[0];
+  if (isStep(f)) compareModel(f);
+  else if (f) toast('Drop a .step file to bring in a new version of the model');
 });
 $('#start').addEventListener('click', (e) => { if (e.target.id === 'start' && S.job) $('#start').hidden = true; });
 

@@ -563,6 +563,7 @@ summary i.dot{display:inline-block;width:6px;height:6px;border-radius:50%;backgr
 :root{--lab:#c7a6ff;--lab-bg:rgba(199,166,255,.12)}
 .addhead{position:sticky;top:0;z-index:2;margin:0 -14px;padding:2px 14px 8px;background:#0c1d37;border-bottom:1px solid var(--hair);box-shadow:0 8px 14px -10px rgba(2,8,20,.8)}
 .addchips{display:flex;gap:6px;flex-wrap:wrap;margin:2px 0 0}
+.addsuggest{width:100%;margin:10px 0 2px;justify-content:center}
 .addchip{display:inline-flex;align-items:center;gap:4px;padding:3px 10px;border-radius:99px;border:1px solid var(--hair);font-size:12.5px;color:var(--ink-2)}
 .addchip.on{border-color:var(--cyan);color:var(--ink);background:rgba(143,214,255,.13)}
 .addchip.lab{color:var(--lab);border-style:dashed;border-color:rgba(199,166,255,.45)}
@@ -663,7 +664,7 @@ summary i.dot{display:inline-block;width:6px;height:6px;border-radius:50%;backgr
 .sp-seg button{flex:1;padding:5px 6px;font-size:13px;white-space:nowrap}
 .sp-seg button:disabled{opacity:.35}
 .an{width:22px;flex:none;font:600 13px var(--f-num);text-align:center}
-.a-x{color:#ff7a7a} .a-y{color:#62d892} .a-z{color:#6cb4ff}
+.a-x{color:#ff7a7a} .a-y{color:#62d892} .a-z{color:#6cb4ff} .a-a{color:#f5a524}
 .sp-axes{display:flex;flex-direction:column;gap:6px}
 .sp-axis{display:flex;align-items:center;gap:6px}
 .sp-src{flex:1;min-width:0;text-align:left;padding:6px 10px;border-radius:8px;border:1px solid var(--hair);font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -698,3 +699,14 @@ summary i.dot{display:inline-block;width:6px;height:6px;border-radius:50%;backgr
 #right.panel .inner{width:338px}
 .sp-shift .sp-step{flex:0 0 150px}
 .setup .num:empty{display:none}
+.sp-note b{color:var(--ink);font-weight:600}
+.sp-note.warn{color:var(--amber-ink)}
+.sp-drop{display:block;border:1.5px dashed var(--hair);border-radius:10px;padding:14px 12px;text-align:center;font-size:13px;color:var(--ink-2)}
+.sp-drop.over,#app.dropping .sp-drop{border-color:var(--cyan);color:var(--cyan)}
+.sp-lines{margin:0;padding:0 0 0 18px;display:flex;flex-direction:column;gap:4px;font-size:13.5px}
+.sp-busy{height:3px;border-radius:2px;background:var(--hair);overflow:hidden}
+.sp-busy i{display:block;height:100%;width:35%;background:var(--cyan);animation:sp-busy 1.1s ease-in-out infinite alternate}
+@keyframes sp-busy{from{margin-left:0}to{margin-left:65%}}
+#jobname{font:inherit;color:inherit;border-radius:7px;padding:2px 6px;margin-left:-6px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}
+#jobname:hover{background:var(--glass-2)}
+#jobname.on{background:rgba(143,214,255,.12);color:var(--cyan)}

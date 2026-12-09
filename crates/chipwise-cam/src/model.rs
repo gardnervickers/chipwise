@@ -410,6 +410,10 @@ pub struct Setup {
     /// zero is placed on it; only its position along the line is chosen.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rotary_axis: Option<RotaryLine>,
+    /// Hold the part still: no rotary turns it, even round stock on a
+    /// machine with one.
+    #[serde(skip_serializing_if = "is_false")]
+    pub three_axis: bool,
     /// Whether the planner adds the operations it recognizes for this
     /// setup. Off, only the operator's own operations plan.
     #[serde(skip_serializing_if = "is_true")]
@@ -662,6 +666,7 @@ impl Default for Setup {
             vise: None,
             fixture_clearance: None,
             rotary_axis: None,
+            three_axis: false,
             suggest: true,
             heights: SetupHeights::default(),
         }

@@ -62,7 +62,7 @@ const setupAxisOf = (modelAxis, rotation) => 'xyz'[axisMap(rotation).findIndex((
 // What the stock is, in the panel's words.
 export function stockKind(stock, bodies) {
   if (bodies?.selection?.stock != null) return {kind: 'body', mode: ''};
-  if (stock?.mode === 'cylinder') return {kind: 'round', mode: stock.radial != null ? 'rel' : 'fixed'};
+  if (stock?.mode === 'cylinder') return {kind: 'round', mode: stock.grow != null ? 'rel' : 'fixed'};
   if (stock?.mode === 'box' || stock?.mode === 'explicit') return {kind: 'box', mode: 'fixed'};
   return {kind: 'box', mode: 'rel'};
 }
@@ -74,17 +74,21 @@ function sectionRadius(partBounds, k) {
   return Math.hypot(w, d) / 2;
 }
 
-// A round stock setting: relative grows the part's section by `radial`, the
-// ends by `ends`; fixed has its own diameter and length.
+// A round stock setting: relative grows the part's section by `radial` (the
+// server's `grow`, so the bar follows a changed model), the ends by `ends`;
+// fixed has its own diameter and length.
 export function roundStock({axis, mode, radial = 2, ends = 1, diameter, length}, modelBounds) {
   const k = 'xyz'.indexOf(axis);
-  if (mode === 'rel') {
-    const dia = 2 * (sectionRadius(modelBounds, k) + radial);
-    return {mode: 'cylinder', axis, diameter: Math.ceil(dia * 10) / 10, ends, radial};
-  }
+  if (mode === 'rel') return {mode: 'cylinder', axis, grow: radial, ends};
   const extent = modelBounds.max[k] - modelBounds.min[k];
   return {mode: 'cylinder', axis, diameter: diameter ?? Math.ceil(2 * sectionRadius(modelBounds, k) + 4),
     height: Math.max(length ?? extent + 2, extent)};
+}
+
+// A round bar's diameter: its own, or the part's section grown all round.
+export function roundDiameter(stock, modelBounds) {
+  if (stock?.grow == null || !modelBounds) return stock?.diameter;
+  return 2 * (sectionRadius(modelBounds, 'xyz'.indexOf(stock.axis ?? 'z')) + stock.grow);
 }
 
 // ---------- HTML ----------
@@ -126,6 +130,51 @@ export function bodiesHtml(bodies, role) {
   return `${slots}<div class="sp-sub label">Bodies in the file</div><div class="sp-list">${list}</div>`;
 }
 
+const plural = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+// What a newer version of the model changes, from the server's report:
+// lines for what changed, and what loses a pick it was attached to.
+export function reimportLines(report, names) {
+  const changed = [];
+  const {faces = {}, edges = {}, size} = report ?? {};
+  if (size?.before && size?.after && size.before.some((v, i) => Math.abs(v - size.after[i]) > 0.005)) {
+    changed.push(`Size ${size.before.map(mm).join(' × ')} → ${size.after.map(mm).join(' × ')} mm`);
+  }
+  if (faces.moved) changed.push(plural(faces.moved, 'face moved', 'faces moved'));
+  if (faces.lost) changed.push(plural(faces.lost, 'face changed shape or gone', 'faces changed shape or gone'));
+  // Edges follow their faces; they only say something when no face did.
+  if (!faces.moved && !faces.lost && (edges.moved || edges.lost)) changed.push(plural(edges.moved + edges.lost, 'edge changed', 'edges changed'));
+  const detached = (report?.detached ?? []).map(({kind, id, picks}) =>
+    `${names(kind, id)}: ${plural(picks.length, 'pick')} to make again`);
+  return {changed, detached};
+}
+
+// The model panel: the file the job is on, and a newer version of it
+// compared before the job moves onto it.
+export function modelHtml({file, reimport, setups, ops, names}) {
+  const keep = `${plural(setups, 'setup')} and ${plural(ops, 'toolpath')}`;
+  const drop = `<label class="sp-drop" data-sp-drop>Drop the new version here, or <button class="link" type="button" data-sp="pickmodel">choose a file</button>
+    <input type="file" accept=".step,.stp" hidden data-sp-file></label>`;
+  if (!reimport) {
+    return `<div class="sp-sec"><p class="sp-note">The job's setups and toolpaths are on <b>${h(file)}</b>. When the part changes, bring in the new version: they move onto it and you see what changed first.</p>${drop}</div>`;
+  }
+  if (reimport.error) {
+    return `<div class="sp-sec"><p class="sp-note warn">${h(reimport.error)}</p>${drop}</div>`;
+  }
+  if (!reimport.report) {
+    return `<div class="sp-sec"><p class="sp-note">Comparing <b>${h(reimport.name)}</b> with the model…</p><div class="sp-busy"><i></i></div></div>`;
+  }
+  const {changed, detached} = reimportLines(reimport.report, names);
+  const list = (items) => `<ul class="sp-lines">${items.map((t) => `<li>${h(t)}</li>`).join('')}</ul>`;
+  return `<div class="sp-sec"><span class="label">What changed</span>
+      ${changed.length ? list(changed) : '<p class="sp-note">Every face and edge is where it was.</p>'}</div>
+    <div class="sp-sec"><span class="label">Stays attached</span>
+      <p class="sp-note">${detached.length ? `${h(keep)}, except:` : `${h(keep)}. Zeros and toolpaths follow the new shape.`}</p>
+      ${detached.length ? list(detached) : ''}</div>
+    <div class="sp-foot"><button class="btn quiet" data-sp="notnow" ${reimport.applying ? 'disabled' : ''}>Not now</button>
+      <button class="btn primary" data-sp="usemodel" ${reimport.applying ? 'disabled' : ''}>${reimport.applying ? 'Opening…' : 'Use the new version'}</button></div>`;
+}
+
 const AXIS_ROWS = {zx: ['z', 'x'], zy: ['z', 'y'], xy: ['x', 'y']};
 
 // Where an axis of the setup comes from, in words.
@@ -140,8 +189,38 @@ function axisSource(setup, axis) {
   return along;
 }
 
+// Where the A axis comes from, in words.
+export function rotaryWords(axis) {
+  if (!axis) return '';
+  const k = [0, 1, 2].find((i) => Math.abs(axis.direction?.[i] ?? 0) > 0.999);
+  const along = k != null ? `along Model ${AX[k]}` : 'at an angle';
+  if (axis.source === 'set') return `${axis.edge != null ? 'Edge' : axis.face != null ? 'Face' : 'Set'} · ${along}`;
+  const from = {bar: 'The bar', cylinder: 'Largest round face', longestAxis: 'Longest side'}[axis.suggestedFrom] ?? 'Suggested';
+  return `${from} · ${along}`;
+}
+
+// The 3-axis / 4th-axis switch and, on the A axis, where the axis and the
+// zero along it come from. Y0 and Z0 sit on the axis.
+function rotaryHtml(ctx) {
+  const {setup, armed, rotary} = ctx;
+  const on = rotary.on;
+  const modes = seg([['3', '3-axis'],
+    ['4', '4th axis (A)', !rotary.machine, rotary.machine ? '' : 'This machine has no rotary axis']], on ? '4' : '3', 'axes', ' style="width:100%"');
+  if (!on) return `<div class="sp-sec">${modes}</div>`;
+  const picking = armed === 'a';
+  const x0 = setup.origin?.x ?? 'min';
+  return `<div class="sp-sec">${modes}</div>
+  <div class="sp-sec"><div class="sp-head"><span class="label">A axis</span>
+      <span class="sp-tools"><button class="btn quiet small" data-sp="areset">Reset</button></span></div>
+    <div class="sp-axis"><span class="an a-a">A</span>
+      <button class="sp-src${picking ? ' on' : ''}" data-sp="arm" data-v="a" aria-pressed="${picking}">${h(picking ? 'Pick a round face or an edge…' : rotaryWords(rotary.axis))}</button></div>
+    <p class="sp-hint">Y0 and Z0 sit on the A axis.</p></div>
+  <div class="sp-sec"><span class="label">X0 at</span>
+    ${seg([['min', 'Left end'], ['center', 'Middle'], ['max', 'Right end']], x0, 'ax0')}</div>`;
+}
+
 export function wcsHtml(ctx) {
-  const {setup, orient, armed, zeroPick, snapBox, pendingX} = ctx;
+  const {setup, orient, armed, zeroPick, snapBox, pendingX, rotary} = ctx;
   const rows = AXIS_ROWS[orient] ?? [];
   const axisRows = rows.map((axis) => {
     const on = armed === axis;
@@ -154,17 +233,25 @@ export function wcsHtml(ctx) {
   const shift = origin.offset ?? [0, 0, 0];
   const src = zeroPick ? snapBox : Array.isArray(origin.custom) ? 'point' : origin.reference === 'part' ? 'model' : 'stock';
   const wcs = setup.wcs ?? 'G54';
-  return `<div class="sp-sec"><div class="sp-head"><span class="label">Orientation</span>
+  const offsets = `<div class="sp-sec"><span class="label">Work offset</span>
+    ${seg(['G54', 'G55', 'G56', 'G57', 'G58', 'G59'].map((g) => [g, g]), wcs, 'wcs', ' style="width:100%"')}</div>
+  <div class="sp-sec"><span class="label">Shift the zero</span>
+    <div class="sp-shift">${AX.map((a, i) => `<label><span class="an a-${a.toLowerCase()}">${a}</span>${stepper(`${a} shift`, `shift.${i}`, shift[i] ?? 0)}</label>`).join('')}</div></div>`;
+  if (rotary?.on) return `${rotaryHtml(ctx)}${offsets}`;
+  return `${rotary?.machine ? rotaryHtml(ctx) : ''}<div class="sp-sec"><div class="sp-head"><span class="label">Orientation</span>
       <span class="sp-tools"><button class="btn quiet small" data-sp="turn">↻ 90°</button><button class="btn quiet small" data-sp="reset">Reset</button></span></div>
     ${seg([['model', 'Model'], ['zx', 'Z + X'], ['zy', 'Z + Y'], ['xy', 'X + Y']], orient, 'orient')}
     ${axisRows ? `<div class="sp-axes">${axisRows}</div>` : ''}</div>
   <div class="sp-sec"><div class="sp-head"><span class="label">Zero</span><span class="sp-now">${h(originWords(origin) || 'Stock top, front-left')}</span></div>
     ${seg([['stock', 'Stock box'], ['model', 'Model box'], ['point', 'Point on part']], zeroPick ? snapBox : src, 'zero')}
     ${zeroPick ? `<p class="sp-hint">Click a ${snapBox === 'point' ? 'point on the part' : 'point on the box'} to put the zero there.</p>` : ''}</div>
-  <div class="sp-sec"><span class="label">Work offset</span>
-    ${seg(['G54', 'G55', 'G56', 'G57', 'G58', 'G59'].map((g) => [g, g]), wcs, 'wcs', ' style="width:100%"')}</div>
-  <div class="sp-sec"><span class="label">Shift the zero</span>
-    <div class="sp-shift">${AX.map((a, i) => `<label><span class="an a-${a.toLowerCase()}">${a}</span>${stepper(`${a} shift`, `shift.${i}`, shift[i] ?? 0)}</label>`).join('')}</div></div>`;
+  ${offsets}`;
+}
+
+// A round bar's size from the box that holds it in the setup's axes.
+export function barSize(box, stock, rotation) {
+  const along = axisMap(rotation).findIndex(({k}) => k === 'xyz'.indexOf(stock?.axis ?? 'z'));
+  return `Ø${mm(box[(along + 1) % 3])} × ${mm(box[along])}`;
 }
 
 export function stockHtml(ctx) {
@@ -187,7 +274,7 @@ export function stockHtml(ctx) {
     body += seg([['rel', 'Relative to the part'], ['fixed', 'Fixed size']], mode, 'smode', ' style="width:100%"');
     if (kind === 'round') {
       body += `<div class="sp-row"><span class="sp-lab">Axis along</span>${seg(AX.map((a) => [a.toLowerCase(), a]), setupAxisOf(stock.axis ?? 'z', rot), 'raxis')}</div>`;
-      if (mode === 'rel') body += `<div class="sp-row"><span class="sp-lab">Radial</span>${stepper('Radial', 'radial', stock.radial ?? 2, {min: 0})}</div>
+      if (mode === 'rel') body += `<div class="sp-row"><span class="sp-lab">Radial</span>${stepper('Radial', 'radial', stock.grow ?? 2, {min: 0})}</div>
         <div class="sp-row"><span class="sp-lab">Ends</span>${stepper('Ends', 'ends', stock.ends ?? 1, {min: 0})}</div>`;
       else body += `<div class="sp-row"><span class="sp-lab">Diameter</span>${stepper('Diameter', 'diameter', stock.diameter ?? 0, {step: 1, min: 1})}</div>
         <div class="sp-row"><span class="sp-lab">Length</span>${stepper('Length', 'length', stock.height ?? 0, {step: 1, min: 1})}</div>`;
@@ -201,9 +288,9 @@ export function stockHtml(ctx) {
         ${stepper(`${row.axis} allowance`, `rel.${i}`, row.amt, {min: 0})}</div>`).join('')}</div>`;
     }
   }
-  const size = setup.stockSize ? setup.stockSize.map(mm).join(' × ') : '';
+  const size = setup.stockSize ? kind === 'round' ? barSize(setup.stockSize, stock, rot) : setup.stockSize.map(mm).join(' × ') : '';
   return `<div class="sp-sec">${seg(kinds, kind, 'skind', ' style="width:100%"')}
-    ${size ? `<p class="sp-size num">${kind === 'round' ? `Ø${mm(stock.diameter)} × ${mm(setup.stockSize[2])}` : size} mm</p>` : ''}</div>
+    ${size ? `<p class="sp-size num">${size} mm</p>` : ''}</div>
     <div class="sp-sec">${body}</div>`;
 }
 

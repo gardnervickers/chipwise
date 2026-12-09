@@ -74,10 +74,8 @@ pub(crate) fn seat_on_rotary(job: &mut Job, part: &Part) -> Result<(), String> {
         return Ok(());
     };
     let along = rotary.direction.get().to_array();
-    // Bar stock turns about its own axis unless a setup says otherwise.
-    let bar = bar_line(job, part)?;
     for index in 0..job.setups.len() {
-        let Some(line) = job.setups[index].rotary_axis.or(bar) else {
+        let Some(line) = turning_line(job, part, &job.setups[index])? else {
             continue;
         };
         let mut setup = job.setups[index].clone();
@@ -259,6 +257,22 @@ fn edge_line(points: &[[f64; 3]]) -> Option<crate::RotaryLine> {
 /// How far a picked edge may stray from a line or circle, in millimetres.
 const EDGE_TOLERANCE_MM: f64 = 0.01;
 
+/// The line a setup turns the part about: its own rotary line, or bar
+/// stock's axis, unless the setup holds the part still.
+fn turning_line(
+    job: &Job,
+    part: &Part,
+    setup: &crate::Setup,
+) -> Result<Option<crate::RotaryLine>, String> {
+    if setup.three_axis {
+        return Ok(None);
+    }
+    Ok(match setup.rotary_axis {
+        Some(line) => Some(line),
+        None => bar_line(job, part)?,
+    })
+}
+
 fn bar_line(job: &Job, part: &Part) -> Result<Option<crate::RotaryLine>, String> {
     Ok(match job.stock.bar(part.bbox)? {
         Some(bar) => Some(crate::RotaryLine::new(
@@ -286,7 +300,7 @@ pub(crate) fn height_line(
     if !carried {
         return Ok(None);
     }
-    let Some(line) = setup.rotary_axis.or(bar_line(job, part)?) else {
+    let Some(line) = turning_line(job, part, setup)? else {
         return Ok(None);
     };
     let measure = |point: [f64; 3]| {
@@ -589,11 +603,15 @@ pub(crate) fn turned_surfaces(job: &Job, part: &Part) -> Result<Vec<Value>, Stri
         .collect())
 }
 
-/// Whether the job is bar stock on a machine whose table rotary carries it.
+/// Whether the job is bar stock on a machine whose table rotary carries it,
+/// and its first setup turns it.
 /// Such a job is machined by turning the bar: wrapped and indexed cuts in
 /// one setup, rather than three-axis passes and a second setup.
 pub(crate) fn carries_bar(job: &Job, part: &Part) -> Result<bool, String> {
-    Ok(job.stock.bar(part.bbox)?.is_some()
+    // A job whose first setup holds the bar still is planned in three axes.
+    let turned = job.setups.first().is_none_or(|setup| !setup.three_axis);
+    Ok(turned
+        && job.stock.bar(part.bbox)?.is_some()
         && catalogs::rotary_machine_model(&job.machine)
             .ok()
             .and_then(|machine| machine.rotaries().first().map(|rotary| rotary.side))
@@ -916,4 +934,47 @@ pub(crate) fn indexed_hole_features(
         .flat_map(|template| template["features"].as_array().cloned().unwrap_or_default())
         .filter_map(|id| id.as_str().map(str::to_owned))
         .collect())
+}
+
+#[cfg(test)]
+mod three_axis_tests {
+    use crate::{
+        BarAxis, Job, Planner, Setup, Size, Stock, Workholding, analyse_step, engine::NextRegistry,
+    };
+
+    /// Round stock on a machine with a rotary turns about the bar unless the
+    /// setup holds it still: then its zero stays where its origin puts it
+    /// and no turning line is planned (#205).
+    #[test]
+    fn a_three_axis_setup_holds_round_stock_still() {
+        let part = analyse_step(include_bytes!(
+            "../../../cam/fixtures/coupons/blind-hole.step"
+        ))
+        .unwrap();
+        let job = |three_axis: bool| Job {
+            machine: "pm728vt".into(),
+            workholding: Some(Workholding::None),
+            stock: Stock::Round {
+                axis: BarAxis::X,
+                diameter: Size::Grow(1.),
+                length: Size::Grow(1.),
+            },
+            setups: vec![Setup {
+                three_axis,
+                ..Setup::default()
+            }],
+            ..Job::default()
+        };
+        let outline = |three_axis| {
+            Planner::default()
+                .outline(&part, job(three_axis), &NextRegistry::default())
+                .unwrap()
+        };
+        let turned = outline(false);
+        assert!(turned.plan["setups"][0]["rotary_line"].is_object());
+        let still = outline(true);
+        assert!(still.plan["setups"][0]["rotary_line"].is_null());
+        assert!(still.job.setups[0].three_axis);
+        assert!(still.job.setups[0].origin.custom.is_none());
+    }
 }

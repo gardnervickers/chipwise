@@ -132,3 +132,8 @@ test('axis tags come from the cells the app plans, and the machine gates them', 
   assert.equal(machineNeed(wrap, ['A']), null);
   assert.equal(machineNeed(wrap, ['A', 'C']), null);
 });
+
+test('adding offers the setup a suggested set, switching a kind does not', () => {
+  assert.match(adderHtml({manifest, job, setup, features, suggest:true}), /data-add-suggest/);
+  assert.doesNotMatch(adderHtml({manifest, job, setup, features, current:'k2'}), /data-add-suggest/);
+});

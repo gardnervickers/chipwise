@@ -113,6 +113,10 @@ pub(super) fn router_for(app: Arc<App>) -> Router {
             "/api/jobs/{id}/setups/{setup}/auto-toolpaths",
             post(auto_toolpaths),
         )
+        .route(
+            "/api/jobs/{id}/setups/{setup}/auto-toolpaths/preview",
+            get(suggestions),
+        )
         .route("/api/jobs/{id}/verify", get(verification).post(verify))
         .route("/api/jobs/{id}/verify/stock", get(deviation))
         .route("/api/jobs/{id}/sim", get(simulation))
@@ -1209,6 +1213,18 @@ async fn bodies(
 }
 targeted_edit!(delete_setup, "setupDelete", "Delete setup");
 targeted_edit!(auto_toolpaths, "autoToolpaths", "Add suggested toolpaths");
+
+/// The operations a setup's auto-toolpaths would add, for a checklist
+/// before anything is added. Adds nothing.
+async fn suggestions(
+    State(app): State<Arc<App>>,
+    Path((id, setup)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    let result = tokio::task::spawn_blocking(move || app.suggestions(&id, &setup))
+        .await
+        .map_err(ApiError::internal)??;
+    Ok(Json(result))
+}
 
 /// A setup as an edit would leave it, for live dragging and hovering. Reads
 /// the job and applies nothing.

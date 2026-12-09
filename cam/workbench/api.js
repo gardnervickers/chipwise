@@ -110,9 +110,18 @@ export const api = {
   commands: (id, commands) => request(job(id, '/commands'), { method: 'POST', body: { commands } }),
   addSetup: (id, body) => request(job(id, '/setups'), { method: 'POST', body }),
   editSetup: (id, setup, body) => request(job(id, `/setups/${encodeURIComponent(setup)}`), { method: 'PATCH', body }),
+  autoToolpaths: (id, setup) => request(job(id, `/setups/${encodeURIComponent(setup)}/auto-toolpaths`), { method: 'POST', body: { keepEdited: true } }),
   deleteSetup: (id, setup, body) => request(job(id, `/setups/${encodeURIComponent(setup)}`), { method: 'DELETE', body }),
   bodies: (id) => request(job(id, '/bodies')),
   pickBodies: (id, body) => request(job(id, '/bodies'), { method: 'PUT', body }),
+  // A newer version of the model: what it keeps and loses, and with
+  // `apply` the job moved onto it as a new job.
+  reimport(id, file, apply) {
+    const form = new FormData();
+    form.append('file', file);
+    if (apply) form.append('apply', 'true');
+    return request(job(id, '/model'), { method: 'POST', body: form });
+  },
   verify: (id) => request(job(id, '/verify'), { method: 'POST', body: {} }),
   verification: (id) => request(job(id, '/verify')),
   post: (id, body) => request(job(id, '/post'), { method: 'POST', body }),
