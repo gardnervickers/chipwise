@@ -15,7 +15,9 @@ export function issues(job) {
 
 // The server says whether the job is ready (readiness.state); the pill only
 // words that state. Servers without it fall through to the older fields.
-export function pill(job, {planning, offline, error} = {}) {
+// `blocking`, when given, is the loaded issues list's open blockers, which
+// the pill counts in place of the readiness blockers it groups.
+export function pill(job, {planning, offline, error, blocking} = {}) {
   if (offline) return {tone:'bad', text:offline};
   if (error) return {tone:'bad', text:error};
   if (!job) return {tone:'', text:'Open a part'};
@@ -24,7 +26,7 @@ export function pill(job, {planning, offline, error} = {}) {
   // A job still being set up has nothing wrong with it, only nothing to cut.
   if (!job.setups?.some((s) => s.ops?.length)) return {tone:'', text:job.setups?.length ? 'No toolpaths yet' : 'No setups yet'};
   const state = job.readiness?.state;
-  if (state) return stated(job, state, planning);
+  if (state) return stated(job, state, planning, blocking);
   if (planning || job.planning || job.planRevision !== job.rev) return {tone:'busy', text:'Planning toolpaths'};
   if (job.programEmpty) return {tone:'warn', text:job.programMessage || 'No toolpaths yet'};
   const blocker = job.readiness?.blockers?.[0];
@@ -36,12 +38,13 @@ export function pill(job, {planning, offline, error} = {}) {
   return {tone:'', text:'Ready to post', post:true};
 }
 
-function stated(job, state, planning) {
+function stated(job, state, planning, blocking) {
   const r = job.readiness;
   if (state === 'blocked') {
     // One blocker reads as itself; several read as the issues list heads them.
-    const blocker = r.blockers?.[0];
-    const count = r.blockers?.length ?? 0;
+    const listed = blocking?.length ? blocking : null;
+    const blocker = listed ? {text:listed[0].title ?? listed[0].text} : r.blockers?.[0];
+    const count = listed?.length ?? r.blockers?.length ?? 0;
     const text = count > 1 ? `${count} to fix before posting` : blocker?.text ?? 'Not ready to post';
     return {tone:'bad', text, target:count > 1 ? undefined : blocker?.target};
   }

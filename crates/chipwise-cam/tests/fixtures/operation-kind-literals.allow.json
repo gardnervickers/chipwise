@@ -53,7 +53,7 @@
   "crates/chipwise-cam/src/feature_coverage.rs": 12,
   "crates/chipwise-cam/src/finish_selection.rs": 5,
   "crates/chipwise-cam/src/fixtures.rs": 6,
-  "crates/chipwise-cam/src/job.rs": 30,
+  "crates/chipwise-cam/src/job.rs": 27,
   "crates/chipwise-cam/src/job_policy.rs": 8,
   "crates/chipwise-cam/src/lib.rs": 8,
   "crates/chipwise-cam/src/operation_metadata.rs": 1,

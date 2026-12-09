@@ -82,6 +82,7 @@ export const api = {
     if (saved) form.append('saved', JSON.stringify(saved));
     return request('/api/jobs', { method: 'POST', body: form });
   },
+  recent: () => request('/api/jobs'),
   events: (id) => new EventSource(url(job(id, '/events'))),
   // A page that has the job on screen says so, so the server plans it
   // ahead of saved jobs that other tabs only resumed.

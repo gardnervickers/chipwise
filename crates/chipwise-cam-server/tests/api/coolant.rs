@@ -78,7 +78,7 @@ async fn delrin_coolant_falls_back_to_off_and_posts_with_a_setup_sheet_note() {
             .is_some_and(|reason| reason.contains("post does not declare air blast"))
     );
     let reason = status["reason"].as_str().unwrap();
-    assert!(reason.contains("LinuxCNC TCP (switchkins) post does not declare air blast"));
+    assert!(reason.contains("LinuxCNC post does not declare air blast"));
     assert!(
         snapshot["readiness"]["notes"]
             .as_array()
