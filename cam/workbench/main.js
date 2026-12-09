@@ -15,7 +15,7 @@ import { Ladder, RUNG_WORDS, edgeAngle, faceSlope, nearestOnEdge } from './contr
 import { Viewport } from './view/viewport.js';
 import { Tree } from './ui/tree.js';
 import { Inspector, featureLabel } from './ui/inspector.js';
-import { adderHtml, adderModel, fitSentence, kindCardHtml, openWork, opIsExperimental, pickerName } from './ui/adder.js';
+import { adderHtml, adderModel, fitSentence, kindCardHtml, suggestionSkipped, openWork, opIsExperimental, pickerName } from './ui/adder.js';
 import { itemsAfter, itemsHtml, toModel, toWork } from './ui/items.js';
 import { heightLevels, heightSurface, indexTurn, levelAt, levelText, radial } from './ui/planes.js';
 import { setupSettingsBody } from './contracts/setup.js';
@@ -1146,10 +1146,11 @@ $('#rbody').addEventListener('click', (e) => {
     return;
   }
   if (e.target.closest('[data-sug-add]') && S.suggestion?.rows) {
-    const {setup, off} = S.suggestion, n = S.job.setups.findIndex((x) => x.id === setup) + 1;
+    const {setup, off, rows} = S.suggestion, n = S.job.setups.findIndex((x) => x.id === setup) + 1;
+    const skip = suggestionSkipped(rows, off, S.addFilter);
     S.suggestion = null;
     leaveAdding();
-    enqueue(`Suggested toolpaths for Setup ${n}`, (id) => api.autoToolpaths(id, setup, [...off]));
+    enqueue(`Suggested toolpaths for Setup ${n}`, (id) => api.autoToolpaths(id, setup, skip));
     return;
   }
   // A command opens to its methods, or closes again.
