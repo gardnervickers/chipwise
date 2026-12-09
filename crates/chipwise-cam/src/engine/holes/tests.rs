@@ -934,6 +934,7 @@ fn post_hole_job(
             tolerance: env.tolerance,
             scene: &scene,
             stock: &env.stock,
+            remember: None,
             tools: &lower_tools,
         },
         &LowerControl {

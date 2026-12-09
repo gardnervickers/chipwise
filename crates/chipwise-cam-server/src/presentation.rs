@@ -2024,7 +2024,7 @@ pub(crate) fn built_times(
         .flatten()
         .find(|item| item["id"] == planned.job.machine)
         .unwrap_or(&Value::Null);
-    let summary = operation_motion_summary(part, &planned, profile);
+    let summary = operation_motion_summary(part, &planned, profile, None);
     let motion = summary.operations.get(&path.op.0)?;
     Some(json!({
         "time": motion.seconds(),
@@ -2032,10 +2032,13 @@ pub(crate) fn built_times(
     }))
 }
 
+/// With `memo`, lowering takes the answers of earlier lowerings and keeps
+/// its own; the summary is the same without it.
 pub(crate) fn operation_motion_summary(
     part: &Part,
     planned: &Planned,
     profile: &Value,
+    memo: Option<&chipwise::replay::ReplayMemo>,
 ) -> MotionSummary {
     let tool_change_seconds = profile["toolChangeSeconds"].as_f64().unwrap_or(0.);
     let mut summaries = MotionSummary::default();
@@ -2044,7 +2047,10 @@ pub(crate) fn operation_motion_summary(
             continue;
         }
         let (Ok(lowered), Ok(frame)) = (
-            LoweredSetup::build(part, planned, setup, None),
+            match memo {
+                Some(memo) => LoweredSetup::build_remembering(part, planned, setup, None, memo),
+                None => LoweredSetup::build(part, planned, setup, None),
+            },
             geometry::display_frame(planned, Some(&setup.setup)),
         ) else {
             continue;
@@ -2614,7 +2620,7 @@ mod tests {
             .flatten()
             .find(|item| item["id"] == planned.job.machine)
             .unwrap_or(&Value::Null);
-        let whole = operation_motion_summary(&part, &planned, profile);
+        let whole = operation_motion_summary(&part, &planned, profile, None);
         let expected = whole.operations.get(&first.op.0).unwrap();
         let built = built_times(&part, &planned, &program.setup, first).unwrap();
         assert!(

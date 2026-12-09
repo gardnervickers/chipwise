@@ -94,6 +94,7 @@ fn certified_with(
             tolerance: budget(),
             scene: &part_scene(),
             stock: &stock,
+            remember: None,
             tools: &tools,
         },
         &LowerControl {

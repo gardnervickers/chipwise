@@ -633,6 +633,7 @@ fn replay_program(
             tolerance: env.tolerance,
             scene: &scene,
             stock: &env.stock,
+            remember: None,
             tools: &lower_tools,
         },
         &LowerControl {
