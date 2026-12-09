@@ -179,6 +179,10 @@ async function attach(id) {
   S.valuePick = S.live = S.orientPick = null;
   S.features.clear(); S.sims.clear(); S.volumes.clear();
   viewport.clearSetups();
+  // Nothing of the last job stays in the view: its tool and its marker.
+  viewport.showTool(null);
+  viewport.tool.visible = false;
+  viewport.setMarker(null);
   try { sessionStorage.setItem(STORE, id); } catch { /* storage unavailable */ }
   history.replaceState(null, '', `#job=${encodeURIComponent(id)}`);
   $('#start').hidden = true;
