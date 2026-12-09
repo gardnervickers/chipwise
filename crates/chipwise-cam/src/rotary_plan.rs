@@ -496,11 +496,26 @@ pub fn axis_candidates(part: &Part) -> Vec<AxisCandidate> {
         .enumerate()
         .map(|(along, name)| {
             let direction: [f64; 3] = std::array::from_fn(|i| f64::from(u8::from(i == along)));
-            let across = (0..3)
-                .filter(|&i| i != along)
-                .map(|i| (max[i] - min[i]).powi(2))
-                .sum::<f64>()
-                .sqrt();
+            // The bar a grown round stock would be, measured round the part.
+            let axis = [crate::BarAxis::X, crate::BarAxis::Y, crate::BarAxis::Z][along];
+            let bar = crate::Stock::Round {
+                axis,
+                diameter: crate::Size::Grow(0.),
+                length: crate::Size::Grow(0.),
+                stick_out: [0.; 2],
+            }
+            .measured(part);
+            let across = match bar {
+                Ok(crate::Stock::Round {
+                    diameter: crate::Size::Fixed(diameter),
+                    ..
+                }) => diameter,
+                _ => (0..3)
+                    .filter(|&i| i != along)
+                    .map(|i| (max[i] - min[i]).powi(2))
+                    .sum::<f64>()
+                    .sqrt(),
+            };
             let holes_reached = hole_axes
                 .iter()
                 .filter(|axis| {
