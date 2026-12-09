@@ -296,9 +296,13 @@ fn a_run_of_chords_on_one_fixture_is_one_finding_per_operation() {
             ("slot", "replay.fixture_clearance_unresolved", 0.0),
         ]
     );
+    // A doubt with no contact found is a warning: it does not hold the
+    // program. The contacts beside it do.
     let unsure = &findings[2];
     assert_eq!(unsure.class, Class::Inconclusive);
-    assert!(unsure.blocks_post() && !unsure.dangerous());
+    assert_eq!(unsure.severity, Severity::Warning);
+    assert!(!unsure.blocks_post() && !unsure.dangerous());
+    assert!(findings[0].blocks_post() && findings[1].blocks_post());
 }
 
 #[test]
@@ -326,7 +330,9 @@ fn a_machine_collision_names_the_body_and_times_the_witness() {
     let unsure = machine_finding(&collision(true), &movement, &context(&ops));
     assert_eq!(unsure.code, MACHINE_CLEARANCE_UNRESOLVED);
     assert_eq!(unsure.class, Class::Inconclusive);
-    assert!(unsure.blocks_post() && !unsure.dangerous());
+    assert_eq!(unsure.severity, Severity::Warning);
+    assert!(!unsure.blocks_post() && !unsure.dangerous());
+    assert!(hit.blocks_post());
 }
 
 /// A 2 mm ball on a 10 mm flute, with no holder.
@@ -690,6 +696,10 @@ fn a_run_of_gouging_chords_is_one_finding_at_its_deepest_point() {
         ]
     );
     assert_eq!(findings[0].at.unwrap().xyz[0], 1.0);
+    // A doubt with no gouge found is a warning: it does not hold the
+    // program. The gouges beside it do.
     assert_eq!(findings[1].class, Class::Inconclusive);
-    assert!(findings[1].blocks_post() && !findings[1].dangerous());
+    assert_eq!(findings[1].severity, Severity::Warning);
+    assert!(!findings[1].blocks_post() && !findings[1].dangerous());
+    assert!(findings[0].blocks_post() && findings[2].blocks_post());
 }

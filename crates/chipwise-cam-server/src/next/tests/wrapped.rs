@@ -311,7 +311,6 @@ async fn shaft_wrapped(
         &Default::default(),
         4040,
         &DiagnosticLabels::new(None, Some(&planned)),
-        &[],
     )
     .unwrap();
     assert_eq!(checked.text, text);
@@ -389,21 +388,21 @@ async fn shaft_wrapped(
 
 /// A setup on a machine whose table rotary carries the part says which
 /// line turns on it: suggested from the bar, set from a pick or a line, and
-/// the work zero's Y and Z sit on it.
+/// the work zero's Y and Z sit on it. On the bar coupon, whose face-0 is a
+/// side of the bar.
 #[tokio::test]
-async fn setup_rotary_axis_is_suggested_set_and_seats_the_zero() {
-    let server = App::open_with_registry(None, None).unwrap();
-    let app = super::super::super::router_for(server.clone());
-    let created = call(
-        &app,
-        "POST",
-        "/api/jobs",
-        json!({"sample":"shaft"}),
-        StatusCode::ACCEPTED,
-    )
-    .await;
-    let job = format!("/api/jobs/{}", created["jobId"].as_str().unwrap());
-    let snapshot = wait_for_plan(&app, &job).await;
+async fn the_bar_coupons_rotary_axis_is_suggested_set_and_seats_the_zero() {
+    let (app, job) = bar_coupon_job();
+    rotary_axis_is_suggested_set_and_seats_the_zero(&app, &job).await;
+}
+
+/// The setup's rotary axis is suggested from the bar, set from a picked face
+/// (face-0, a side of the bar) or a line, and the zero's Y and Z follow the
+/// line. A line across the rotary is refused with the reason, null returns
+/// to the suggestion, and a setting that is neither a pick nor a line is
+/// refused.
+async fn rotary_axis_is_suggested_set_and_seats_the_zero(app: &axum::Router, job: &str) {
+    let snapshot = wait_for_plan(app, job).await;
     let axis = &snapshot["setups"][0]["rotaryAxis"];
     assert_eq!(axis["source"], "suggested", "{axis}");
     assert_eq!(axis["suggestedFrom"], "bar", "{axis}");
@@ -563,22 +562,48 @@ async fn rotary_bar_default_plan_wraps_its_floors() {
     }
 }
 
-/// A floor finish after roughing on round bar stock resolves the finishing
-/// stock check (#58).
-#[tokio::test]
-async fn shaft_flat_finish_after_roughing_on_bar_stock() {
-    use chipwise_cam::spec::targets::{FLAT_FINISH, ROUGHING};
+/// A 12 mm bar 24 long along X with a flat 1.5 deep along its -Z side.
+const BAR_FLAT: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/bar-flat.step");
+
+/// The bar coupon held as the shaft sample is held: round stock along X with
+/// 1 mm past each end, the 4th-axis mill, no vise and one setup zeroed on the
+/// bar's axis. The setup starts with no suggested toolpaths.
+fn bar_coupon_job() -> (axum::Router, String) {
     let server = App::open_with_registry(None, None).unwrap();
     let app = super::super::super::router_for(server.clone());
-    let created = call(
-        &app,
-        "POST",
-        "/api/jobs",
-        json!({"sample":"shaft"}),
-        StatusCode::ACCEPTED,
-    )
-    .await;
-    let job = format!("/api/jobs/{}", created["jobId"].as_str().unwrap());
+    let session = server
+        .create_with("bar-flat.step", BAR_FLAT.to_vec(), |draft| {
+            draft.every_face = false;
+            let settings = &mut draft.settings;
+            settings["stock"] = json!({"mode":"cylinder","axis":"x","diameter":12.,"ends":1.});
+            settings["machine"]["profileId"] = json!("pm728vt");
+            settings["workholding"] = json!("none");
+            let top = draft.add_setup("top", None)?;
+            draft
+                .setup_settings
+                .insert(top, json!({"origin":{"custom":[0., 0., 0.]}}));
+            Ok(())
+        })
+        .unwrap();
+    (app, format!("/api/jobs/{}", session.id))
+}
+
+/// A floor finish after roughing on round bar stock resolves the finishing
+/// stock check (#58): on the bar coupon, held as the shaft sample is held.
+#[tokio::test]
+async fn bar_flat_finish_after_roughing_on_bar_stock() {
+    use chipwise_cam::spec::targets::{FLAT_FINISH, ROUGHING};
+    // The flat: the one plane face whose normal points down.
+    let part = chipwise_cam::analyse_step(BAR_FLAT).unwrap();
+    let down = |face: &&Value| {
+        face["kind"] == "plane" && face["direction"].as_array().unwrap()[2].as_f64() == Some(-1.0)
+    };
+    let faces = part.analysis["faces"].as_array().unwrap();
+    let [flat] = faces.iter().filter(down).collect::<Vec<_>>()[..] else {
+        panic!("one downward flat: {faces:?}");
+    };
+    let flat = format!("face-{}", flat["id"]);
+    let (app, job) = bar_coupon_job();
     let snapshot = wait_for_plan(&app, &job).await;
     let setup = snapshot["setups"][0]["id"].clone();
     let mut ids = Vec::new();
@@ -592,34 +617,35 @@ async fn shaft_flat_finish_after_roughing_on_bar_stock() {
         )
         .await;
         let op = added["op"]["id"].as_str().unwrap().to_owned();
-        // The 1.5 mm flat on the -Z side, turned up to face the tool.
+        // The flat on the -Z side, turned up to face the tool.
         call(
             &app,
             "PATCH",
             &format!("{job}/ops/{op}"),
             json!({"orientation":{"kind":"tool_axis","axis":[0.,0.,-1.]},
-                "targets":{"faces":["face-2"]}}),
+                "targets":{"faces":[flat]}}),
             StatusCode::OK,
         )
         .await;
         ids.push(op);
     }
-    let planned = wait_for_plan_with_deadline(&app, &job, Duration::from_secs(600)).await;
+    let planned = wait_for_plan(&app, &job).await;
     let ops: Vec<_> = planned["setups"]
         .as_array()
         .unwrap()
         .iter()
         .flat_map(|setup| setup["ops"].as_array().unwrap())
         .collect();
+    // The roughing turns the bar half a turn to cut the flat.
     let roughing = ops.iter().find(|op| op["id"] == ids[0].as_str()).unwrap();
-    // The sample's own plan may already have roughed this flat; the added
-    // roughing then has nothing left to remove and is skipped.
-    assert!(
-        roughing["status"] == "generated" || roughing["status"] == "skipped",
+    assert_eq!(roughing["status"], "generated", "{roughing}");
+    assert_eq!(
+        roughing["readouts"]["rotaryIndex"]["A"], 180.0,
         "{roughing}"
     );
     // The check resolves on the bar: it either passes or reports the real
-    // stock height, as it does on a box blank.
+    // stock height, as it does on a box blank. Without the fix for #58 it
+    // could not verify the stock at all.
     let finish = ops.iter().find(|op| op["id"] == ids[1].as_str()).unwrap();
     let reason = finish["reason"].as_str().unwrap_or_default();
     assert!(

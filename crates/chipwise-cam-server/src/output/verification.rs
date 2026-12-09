@@ -27,9 +27,7 @@ pub(crate) fn release_problem(problem: &Value) -> release::Problem<'_> {
     let mut read = release::Problem::default();
     read.severity = serde_json::from_value(problem["severity"].clone()).ok();
     read.kind = problem["kind"].as_str();
-    read.code = problem["code"].as_str();
     read.accepted = problem["accepted"] == true;
-    read.review_blocks = problem["blocksPost"] == true;
     read.region_fingerprint = problem["regionFingerprint"].as_str();
     read
 }
@@ -463,27 +461,9 @@ pub(crate) fn format_verification(
             problems.push(problem);
         }
     }
-    for outcome in &planned.operation_outcomes {
-        if !matches!(
-            outcome["status"].as_str(),
-            Some("refused" | "uncertain" | "pending" | "noTool")
-        ) || problems
-            .iter()
-            .any(|issue| issue["op"] == outcome["id"] && issue["source"] != ADAPTIVE_STOCK_LEFT)
-        {
-            continue;
-        }
-        let text = outcome["reason"]
-            .as_str()
-            .unwrap_or("Operation verification was incomplete");
-        let mut problem = json!({
-            "id":problems.len() + 1, "kind":"limit", "severity":"error", "source":"operationOutcome",
-            "setup":outcome["setup"], "op":outcome["id"], "text":labels.text(text), "t":null, "line":null,
-            "accepted":false,
-        });
-        problem["fix"] = json!({"label":"Defer this operation","patch":{"op":outcome["id"],"enabled":false}});
-        problems.push(problem);
-    }
+    // A switched-on toolpath the planner refused or could not finish is not
+    // in the program. The job's readiness lists it as a warning with its
+    // reason; the replay has nothing of it to report.
     for finding in values(&planned.readiness["blockers"])
         .iter()
         .filter(|finding| finding["kind"] == "unsupported_coolant")

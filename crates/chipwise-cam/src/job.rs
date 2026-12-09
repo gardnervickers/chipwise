@@ -690,7 +690,11 @@ impl<'a> Library<'a> {
                     } else {
                         bore_mill(&bore)
                     };
-                    if thread_pilot && wanted["hole_method"] != "bore" {
+                    // A chosen drill cycle takes a drill or nothing: a mill
+                    // would make it a bore.
+                    if wanted["hole_method"] == crate::spec::targets::DRILL_METHOD
+                        || thread_pilot && wanted["hole_method"] != "bore"
+                    {
                         preferred_drill()
                     } else if flat_floor || wanted["hole_method"] == "bore" {
                         mill.or_else(|| {
@@ -1653,7 +1657,11 @@ impl CutContext<'_> {
         };
         cut["kind"] = json!(calculated_kind.as_str());
         let requested = job_policy::stickout_override(wanted, tool, self.stickout_cap)?;
-        let reach = job_policy::required_reach(&cut, tool, stock_top);
+        let reach = job_policy::required_reach(&cut, tool, stock_top).max(
+            target["reach_floor_z"]
+                .as_f64()
+                .map_or(0.0, |floor| stock_top - floor),
+        );
         let resolve_stickout = |requested| {
             let mut selection = job_policy::ReachSelection::default();
             selection.record(tool, reach, requested);

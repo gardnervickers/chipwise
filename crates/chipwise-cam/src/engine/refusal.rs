@@ -8,6 +8,26 @@ use super::NextPlanError;
 use crate::plan::setup_transform;
 
 impl NextPlanError {
+    /// Whether the operation could cut none of the stock it was aimed at,
+    /// which leaves that stock standing rather than making the job wrong.
+    pub(crate) fn leaves_stock(&self) -> bool {
+        match self {
+            Self::NoAdaptiveCuts { .. } => true,
+            // The roughing levels' refusal reaches here wrapped in the
+            // planner's own error, under whichever stage reported it.
+            Self::Pipeline { .. } | Self::Strategy { .. } => self
+                .to_string()
+                .contains("The selected tool cannot reach the picked roughing floor"),
+            _ => false,
+        }
+    }
+
+    /// Whether linking left out every piece of a pencil or rest finish,
+    /// which cuts nothing rather than making the job wrong.
+    pub(crate) fn left_out_every_piece(&self) -> bool {
+        matches!(self, Self::Pipeline { source, .. } if !source.left_out.is_empty())
+    }
+
     pub(crate) fn diagnostic(&self, setup: &Value) -> Value {
         let (code, stage, detail, point) = match self {
             Self::Pipeline {
@@ -224,6 +244,27 @@ impl NextPlanError {
         }
         diagnostic
     }
+
+    /// The refusal as the user reads it, with a linker location in setup
+    /// coordinates instead of model coordinates.
+    pub(crate) fn reason(&self, setup: &Value) -> String {
+        let text = self.to_string();
+        if let Self::Pipeline { source, .. } = self
+            && let Some(location) = source.location
+            && let Ok(transform) = setup_transform(setup)
+        {
+            let [x, y, z] = transform(location.to_array());
+            return text.replacen(
+                &format!("({:?}) at {location} mm", source.stage),
+                &format!(
+                    "({:?}) near setup X{x:.2}, Y{y:.2}, Z{z:.2} mm",
+                    source.stage
+                ),
+                1,
+            );
+        }
+        text
+    }
 }
 
 fn component_name(component: ComponentKind) -> &'static str {
@@ -371,6 +412,32 @@ mod tests {
         assert_eq!(
             failure.diagnostic(&setup)["at"],
             json!({"frame":"setup","xyz":[1.,2.,-4.]})
+        );
+    }
+
+    #[test]
+    fn linker_refusal_reason_says_where_in_setup_coordinates() {
+        use chipwise_camcore::pipeline::{PlanError, Stage};
+        use chipwise_geom::Point3;
+        use chipwise_toolpath::OpId;
+
+        let setup = json!({"origin_model":[10.,20.,30.],"rotation":[[1,0,0],[0,0,1],[0,-1,0]]});
+        let source = PlanError::new(
+            &OpId("op".into()),
+            Stage::Linking,
+            Some(Point3::new(11., 24., 32.)),
+            PlanErrorKind::NoAdmissibleEntry,
+            "No entry.",
+        );
+        let failure = NextPlanError::Pipeline {
+            linear_lead_proven: false,
+            message: source.to_string(),
+            source: Box::new(source),
+            stage: "Link".into(),
+        };
+        assert_eq!(
+            failure.reason(&setup),
+            "op (Link): op (Linking) near setup X1.00, Y2.00, Z-4.00 mm \u{2014} No entry."
         );
     }
 }

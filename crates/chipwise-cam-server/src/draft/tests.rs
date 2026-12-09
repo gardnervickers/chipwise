@@ -1180,3 +1180,39 @@ fn a_bar_too_short_for_its_chuck_is_refused() {
     draft.settings["stock"] = bar(50.);
     draft.prepare(&part).unwrap();
 }
+
+/// A vise grip the stock cannot take is refused with the range it can: the
+/// 25.4 mm cube keeps 1 mm clear above the jaws.
+#[test]
+fn a_vise_grip_deeper_than_the_stock_allows_is_refused() {
+    let part = chipwise_cam::analyse_step(include_bytes!(
+        "../../../../cam/fixtures/step-units/cube-mm.step"
+    ))
+    .unwrap();
+    let mut draft = Draft::new("cube.step", &part.sha256);
+    draft.engine.setups.push(Setup::default());
+    let height = {
+        let job = draft.prepare(&part).unwrap();
+        let frame = chipwise_cam::plan::setup_coordinates(part.bbox, &job.stock, &job.setups[0])
+            .unwrap();
+        frame.stock.max[2] - frame.stock.min[2]
+    };
+    let grip = |depth: f64| {
+        let mut draft = draft.clone();
+        draft
+            .edit(
+                "setupSettings",
+                Some(&draft.engine.setups[0].id.clone()),
+                &json!({"vise":{"gripDepth":depth}}),
+                None,
+                &part,
+            )
+            .map(drop)
+    };
+    grip(height - 2.).unwrap();
+    let error = grip(height).unwrap_err();
+    assert!(
+        error.contains(&format!("under {:.2} mm", height - 1.)),
+        "{error}"
+    );
+}

@@ -59,6 +59,7 @@ async fn check_sample(name: &'static str) -> Sample {
         programs.push(program);
     }
     assert_default_job_is_complete(name, &proof.snapshot);
+    assert_held_adequately(name, &proof.snapshot);
     let verification = job.verify(rev(&plan)).await;
     // The mold's default job leaves stock for the operator to accept; the
     // others pass outright.
@@ -72,6 +73,24 @@ async fn check_sample(name: &'static str) -> Sample {
         snapshot: proof.snapshot,
         post: proof.post,
         programs,
+    }
+}
+
+/// Every setup of a sample's default job is held well enough for its
+/// heaviest cut: classified OK, with a safety factor of at least one.
+fn assert_held_adequately(name: &str, snapshot: &Value) {
+    for setup in snapshot["setups"].as_array().unwrap() {
+        let adequacy = &setup["workholdingAdequacy"];
+        assert_eq!(
+            adequacy["classification"], "OK",
+            "{name} {}: {adequacy}",
+            setup["id"]
+        );
+        assert!(
+            adequacy["safetyFactor"].as_f64().unwrap() >= 1.,
+            "{name} {}: {adequacy}",
+            setup["id"]
+        );
     }
 }
 
