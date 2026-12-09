@@ -748,3 +748,133 @@ fn deep_pocket_lobes_beside_a_boss_get_a_rest_tool_with_helix_room() {
         "deepest cut at Z{deepest}, floor allowance {leave}"
     );
 }
+
+/// A loop picked as a machining boundary limits whole-part roughing by the
+/// tool containment: the whole tool inside it, its centre on it, or the
+/// whole tool past it; the boundary offset then moves it. The loop here is
+/// the outline of the pocket coupon's 40 x 30 plate, in stock 20 mm wider
+/// on every side.
+#[test]
+fn machining_boundary_follows_the_tool_containment_and_offset() {
+    let coupon = Coupon::open_with(
+        POCKET,
+        Job {
+            stock: serde_json::from_value(json!({
+                "kind": "relative", "xMin": 20., "xMax": 20., "yMin": 20., "yMax": 20., "zMin": 1.,
+                "zMax": 1.
+            }))
+            .unwrap(),
+            ..Job::default()
+        },
+    );
+    let top = coupon.part.analysis["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|face| {
+            face["centroid"][2]
+                .as_f64()
+                .is_some_and(|z| (z - 10.).abs() < 1e-6)
+        })
+        .max_by(|a, b| {
+            a["area"]
+                .as_f64()
+                .unwrap()
+                .total_cmp(&b["area"].as_f64().unwrap())
+        })
+        .expect("the plate's top face")["id"]
+        .as_u64()
+        .unwrap() as usize;
+    let outline: Vec<_> = coupon
+        .part
+        .face_chains(top)
+        .unwrap()
+        .into_iter()
+        .filter(|chain| chain.edges.len() == 4)
+        .collect();
+    assert_eq!(outline.len(), 1, "the plate outline");
+    // Farthest cutter centre from the middle of the plate along X.
+    let reach = |settings: Value| {
+        let mut op = picked("top", json!({}), Some("em8"));
+        op.targets = Some(serde_json::from_value(json!({ "chains": outline })).unwrap());
+        for (key, value) in settings.as_object().unwrap() {
+            op.overrides.insert(key.clone(), value.clone());
+        }
+        let planned = coupon.plan(vec![op]);
+        let result = outcome(&planned, PICKED);
+        assert_eq!(result["status"], "planned", "{settings}: {result}");
+        let (low, high) = extent(&cut_ends(&planned, PICKED), |point| point.x);
+        high.max(-low)
+    };
+    // Inside the plate's outline, or with its centre on it, the 8 mm tool
+    // has only the pocket to cut.
+    let inside = reach(json!({}));
+    assert!(inside < 6., "inside: centres reach X{inside:.2}");
+    let center = reach(json!({"boundary_containment":"center"}));
+    assert!(
+        (center - inside).abs() < 0.01,
+        "center: centres reach X{center:.2}"
+    );
+    // The offset moves the boundary: 10 mm out, the centre reaches 30 mm,
+    // in a channel wide enough to helix into this deep in the stock.
+    let moved = reach(json!({"boundary_containment":"center","boundary_offset_mm":10.0}));
+    assert!(
+        moved > 29. && moved <= 30.05,
+        "center, 10 mm out: centres reach X{moved:.2}"
+    );
+    // Outside the boundary the whole tool passes it, with its allowance
+    // off the wall and the 3 mm minimum clearing width to run in.
+    let outside = reach(json!({"boundary_containment":"outside","boundary_offset_mm":3.0}));
+    assert!(
+        outside > 29.3 && outside <= 20. + 3. + 4. + 0.3 + 3.05,
+        "outside, 3 mm out: centres reach X{outside:.2}"
+    );
+}
+
+/// A loop picked on a pocket's rim, with no floor picked, bounds roughing
+/// to the pocket. The roughing goes as deep as the part does inside the
+/// loop: the levels below the pocket's floor find nothing to cut there,
+/// and that is not a floor the tool cannot reach.
+#[test]
+fn rim_loop_alone_roughs_the_pocket_to_its_floor() {
+    let coupon = Coupon::open(DEEP_POCKET);
+    let top = coupon.part.analysis["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|face| {
+            face["centroid"][2]
+                .as_f64()
+                .is_some_and(|z| (z - 12.).abs() < 1e-6)
+        })
+        .max_by(|a, b| {
+            a["area"]
+                .as_f64()
+                .unwrap()
+                .total_cmp(&b["area"].as_f64().unwrap())
+        })
+        .expect("the plate's top face")["id"]
+        .as_u64()
+        .unwrap() as usize;
+    let rim: Vec<_> = coupon
+        .part
+        .face_chains(top)
+        .unwrap()
+        .into_iter()
+        .filter(|chain| chain.edges.len() == 8)
+        .collect();
+    assert_eq!(rim.len(), 1, "the pocket rim");
+    let mut op = picked("top", json!({}), Some("em8"));
+    op.targets = Some(serde_json::from_value(json!({ "chains": rim })).unwrap());
+    let planned = coupon.plan(vec![op]);
+    let result = outcome(&planned, PICKED);
+    assert_eq!(result["status"], "planned", "{result}");
+    let ends = cut_ends(&planned, PICKED);
+    assert_centres_inside(&ends, DEEP_X, DEEP_Y, 4., "rim loop");
+    let (deepest, _) = extent(&ends, |point| point.z);
+    let leave = allowance(&planned, PICKED, "bottom_allowance_mm");
+    assert!(
+        (deepest - DEEP_FLOOR - leave).abs() < 0.02,
+        "deepest cut at Z{deepest}, floor allowance {leave}"
+    );
+}
