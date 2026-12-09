@@ -542,7 +542,9 @@ impl DexelStock {
         tools: &ToolTable,
         options: CommitOptions,
     ) -> Result<(Self, Replay)> {
-        self.apply_with_replay(path, tools, options, false)
+        // Sweep only the rays the path reaches. The full pass gives the same
+        // stock and totals, and costs a pass over every ray of the stock.
+        self.apply_with_replay(path, tools, options, true)
     }
 
     /// Whether a tool shoulder of this radius, this far above the tip,
