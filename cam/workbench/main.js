@@ -1681,7 +1681,7 @@ function rotaryOf(setup) {
   const id = S.job?.settings?.machine?.profileId;
   const machine = !!S.manifest.library('machines').find((m) => m.id === id)?.rotaryAxes?.length;
   const axis = setup?.rotaryAxis ?? null;
-  return {machine:machine && !!axis, on:!setup.threeAxis && !!axis?.zeroOnAxis, bar:axis?.suggestedFrom === 'bar' && axis.source !== 'set', axis};
+  return {machine:machine && !!axis, on:!setup.threeAxis && !!axis?.zeroOnAxis, sign:S.job?.settings?.rotarySignStatus ?? null, bar:axis?.suggestedFrom === 'bar' && axis.source !== 'set', axis};
 }
 
 function setupOf(panel = S.panel) { return S.job?.setups.find((s) => s.id === panel?.id); }
@@ -1802,6 +1802,11 @@ function panelAction(act, v, b) {
     disarm();
     const axis = setup.rotaryAxis;
     editSetup('A axis as suggested', rotaryOf(setup).bar || !axis ? {rotaryAxis:null} : {rotaryAxis:{point:axis.point, direction:axis.direction}});
+    return;
+  }
+  if (act === 'arev') { editSetup('Turn the part end for end', {rotaryReversed:!setup.rotaryReversed}); return; }
+  if (act === 'asign') {
+    enqueue(`A+ turns ${v === '1' ? 'counter-clockwise' : 'clockwise'}`, (id) => api.settings(id, {machine:{...S.job.settings.machine, rotarySign:+v}}));
     return;
   }
   if (act === 'hold') { editSetup(v === 'tail' ? 'Chuck and tailstock' : 'Chuck only', {chuck:{...setup.chuck, tailstock:v === 'tail'}}); return; }
