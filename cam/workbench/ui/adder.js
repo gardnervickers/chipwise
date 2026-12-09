@@ -203,13 +203,27 @@ function commandHtml(manifest, {command, best, rows, shown, expanded}, current) 
   </div>`;
 }
 
-export function adderHtml({manifest, job, setup, features, filter = '', view = 'all', lab = true, current = null, open = new Set(), suggest = false}) {
+// The suggested set for a setup, ticked by default: what each toolpath
+// is and what it cuts, and one button that adds the ticked ones.
+export function suggestionHtml(suggestion) {
+  const {rows, off = new Set(), error} = suggestion;
+  if (error) return `<div class="sugset"><p class="note warn">${h(error)}</p></div>`;
+  if (!rows) return `<div class="sugset"><p class="note">Finding what this setup can cut…</p></div>`;
+  if (!rows.length) return `<div class="sugset"><p class="note">Nothing left on this setup to suggest.</p></div>`;
+  const n = rows.filter((r) => !off.has(r.id)).length;
+  return `<div class="sugset">${rows.map((r) => `<label class="sugrow"><input type="checkbox" data-sug-id="${h(r.id)}"${off.has(r.id) ? '' : ' checked'}>
+      <span><b>${h(r.label)}</b>${r.why ? `<small>${h(r.why)}</small>` : ''}</span></label>`).join('')}
+    <button class="btn primary addsuggest" data-sug-add${n ? '' : ' disabled'}>${n === 1 ? 'Add 1 toolpath' : `Add ${n} toolpaths`}</button></div>`;
+}
+
+export function adderHtml({manifest, job, setup, features, filter = '', view = 'all', lab = true, current = null, open = new Set(), suggest = false, suggestion = null}) {
   const {commands, hiddenLab} = adderModel({manifest, job, setup, features, filter, view, lab, open, current});
   const chip = (attr, on, label, cls = '') => `<button class="addchip${on ? ' on' : ''}${cls}" ${attr} aria-pressed="${on}">${label}</button>`;
   let out = `<div class="sec addhead">
     <div class="fld wide"><div class="box"><input type="search" id="kindfilter" placeholder="Search" value="${h(filter)}" autocomplete="off"></div></div>
     <div class="addchips">${chip('data-add-view="all"', view !== 'fits', 'All')}${chip('data-add-view="fits"', view === 'fits', 'Fits this part')}${chip('data-add-lab', lab, `${FLASK}Experimental`, ' lab')}</div>
-    ${suggest ? '<button class="btn addsuggest" data-add-suggest title="Add a toolpath for each feature this setup can cut">Suggest a set for this setup</button>' : ''}</div>`;
+    ${suggest ? `<button class="btn addsuggest${suggestion ? ' on' : ''}" data-add-suggest aria-expanded="${Boolean(suggestion)}">Suggest a set for this setup</button>` : ''}</div>`;
+  if (suggest && suggestion) out += suggestionHtml(suggestion);
   out += commands.map((row) => commandHtml(manifest, row, current)).join('');
   if (!commands.length) out += `<div class="sec"><p class="note">${view === 'fits' ? 'Nothing left on this setup fits a toolpath.' : 'No match.'}</p></div>`;
   if (hiddenLab) out += `<div class="sec"><p class="note">${hiddenLab} experimental hidden.</p></div>`;

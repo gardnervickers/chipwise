@@ -15,7 +15,7 @@ import { Ladder, RUNG_WORDS, edgeAngle, faceSlope, nearestOnEdge } from './contr
 import { Viewport } from './view/viewport.js';
 import { Tree } from './ui/tree.js';
 import { Inspector, featureLabel } from './ui/inspector.js';
-import { adderHtml, adderModel, kindCardHtml, openWork, opIsExperimental, pickerName } from './ui/adder.js';
+import { adderHtml, adderModel, fitSentence, kindCardHtml, openWork, opIsExperimental, pickerName } from './ui/adder.js';
 import { itemsAfter, itemsHtml, toModel, toWork } from './ui/items.js';
 import { heightLevels, heightSurface, indexTurn, levelAt, levelText, radial } from './ui/planes.js';
 import { setupSettingsBody } from './contracts/setup.js';
@@ -783,6 +783,7 @@ function renderTree() {
 function leaveAdding() {
   if (!S.adding) return false;
   S.adding = null;
+  S.suggestion = null;
   // Switching a toolpath's kind and backing out goes back to that toolpath.
   S.selected = S.switching && S.doc?.ops.has(S.switching) ? S.switching : null;
   S.switching = null;
@@ -817,6 +818,23 @@ function openAdder(setupId, switching = null) {
   if (switching) $('#rbody .kindrow.current')?.scrollIntoView({block:'center'});
 }
 
+async function loadSuggestion(setup) {
+  const job = S.jobId;
+  S.suggestion = {setup, rows:null, off:new Set()};
+  try {
+    const {suggested} = await api.suggestedToolpaths(job, setup);
+    if (S.suggestion?.setup !== setup || S.jobId !== job) return;
+    S.suggestion.rows = suggested.map((op) => {
+      const features = (op.features ?? []).map(featureById).filter(Boolean);
+      return {id:op.id, label:op.name || S.manifest.kindLabel(op.kind), why:features.length ? fitSentence(S.manifest, features) : ''};
+    });
+  } catch (error) {
+    if (S.suggestion?.setup !== setup) return;
+    S.suggestion.error = error.message;
+  }
+  if (S.adding === setup) renderAdder();
+}
+
 function renderAdder() {
   const setup = S.job.setups.find((x) => x.id === S.adding);
   if (!setup) { S.adding = null; inspector.close(); return; }
@@ -840,7 +858,8 @@ function saveAddView() {
 function adderArgs(setup) {
   const switching = S.switching && S.doc.ops.get(S.switching);
   return {manifest:S.manifest, job:S.job, setup, features:S.features.get(setup.id), filter:S.addFilter, view:S.addView, lab:S.addLab,
-    open:S.addOpen ?? new Set(), current:switching ? kindChoice(S.manifest, switching) : null, suggest:!switching};
+    open:S.addOpen ?? new Set(), current:switching ? kindChoice(S.manifest, switching) : null, suggest:!switching,
+    suggestion:S.suggestion?.setup === setup.id ? S.suggestion : null};
 }
 
 // The card beside the pane for the toolpath row under the pointer or focus.
@@ -988,11 +1007,26 @@ $('#rbody').addEventListener('click', (e) => {
   const view = e.target.closest('[data-add-view]');
   if (view) { S.addView = view.dataset.addView; saveAddView(); renderAdder(); return; }
   if (e.target.closest('[data-add-lab]')) { S.addLab = !S.addLab; saveAddView(); renderAdder(); return; }
-  // The toolpaths the part's features call for on this setup, added at once.
+  // The toolpaths the part's features call for on this setup: listed and
+  // ticked first, then the ticked ones added at once.
   if (e.target.closest('[data-add-suggest]')) {
-    const setup = S.adding, n = S.job.setups.findIndex((x) => x.id === setup) + 1;
+    if (S.suggestion?.setup === S.adding) S.suggestion = null;
+    else loadSuggestion(S.adding);
+    renderAdder();
+    return;
+  }
+  const tick = e.target.closest('[data-sug-id]');
+  if (tick && S.suggestion) {
+    S.suggestion.off = new Set(S.suggestion.off);
+    if (tick.checked) S.suggestion.off.delete(tick.dataset.sugId); else S.suggestion.off.add(tick.dataset.sugId);
+    renderAdder();
+    return;
+  }
+  if (e.target.closest('[data-sug-add]') && S.suggestion?.rows) {
+    const {setup, off} = S.suggestion, n = S.job.setups.findIndex((x) => x.id === setup) + 1;
+    S.suggestion = null;
     leaveAdding();
-    enqueue(`Suggested toolpaths for Setup ${n}`, (id) => api.autoToolpaths(id, setup));
+    enqueue(`Suggested toolpaths for Setup ${n}`, (id) => api.autoToolpaths(id, setup, [...off]));
     return;
   }
   // A command opens to its methods, or closes again.
