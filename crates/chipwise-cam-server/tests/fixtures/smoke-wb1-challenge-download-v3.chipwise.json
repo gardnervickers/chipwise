@@ -72,7 +72,6 @@
       "keepOperationOrder": false
     },
     "finish_tolerance_mm": 0.1,
-    "wcs": "G54",
     "postprocessor": "linuxcnc",
     "post_options": {
       "air_via_m7": false,

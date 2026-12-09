@@ -442,10 +442,12 @@ fn mold_rest_chain_posts_replays_and_builds_setup_sheet() {
 
 pub(super) fn mold_draft_well_chain(part: &crate::Part) -> (Job, [String; 4]) {
     let (mut job, _) = mold_rest_prefix(part);
-    job.origin = Some(crate::Origin {
-        custom: Some([0.0, 0.0, part.bbox.max[2]]),
-        ..Default::default()
-    });
+    for setup in &mut job.setups {
+        setup.origin = crate::Origin {
+            custom: Some([0.0, 0.0, part.bbox.max[2]]),
+            ..Default::default()
+        };
+    }
     job.stock = crate::Stock::grown([0.0; 3], [0.0, 0.0, 0.5]);
     // The built-in 3 mm ball has a 4 mm shank starting 10 mm from the tip.
     // Use a long-reach cutter whose shank stays above this 12 mm well.

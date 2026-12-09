@@ -45,9 +45,7 @@ pub(crate) fn resolve(sources: &FrameSources<'_>) -> Result<OperationFrame, Stri
         "edge_chamfer" => mounted(sources.resolved_setup),
         "roughing" => work_origin(sources.operation_setup),
         "swarf_finish" => resolved_rotation(sources.resolved_setup),
-        "rest" | "rest_rough" | "pencil" => {
-            recomputed(sources.setup, sources.job, sources.part, sources.stock)
-        }
+        "rest" | "rest_rough" | "pencil" => recomputed(sources.setup, sources.part, sources.stock),
         _ => environment::operation_frame(sources.operation_setup)
             .map(|(frame, axis)| OperationFrame { frame, axis }),
     }
@@ -99,16 +97,9 @@ fn resolved_rotation(resolved_setup: &Value) -> Result<OperationFrame, String> {
     Ok(OperationFrame { frame, axis: z })
 }
 
-/// Rest: setup coordinates recomputed with the job origin override.
-fn recomputed(
-    setup: &Setup,
-    job: &Job,
-    part: Bounds,
-    stock: &Stock,
-) -> Result<OperationFrame, String> {
-    let mut setup = setup.clone();
-    setup.origin = job.origin.unwrap_or(setup.origin);
-    let setup = crate::plan::setup_coordinates(part, stock, &setup)?;
+/// Rest: setup coordinates recomputed from the setup.
+fn recomputed(setup: &Setup, part: Bounds, stock: &Stock) -> Result<OperationFrame, String> {
+    let setup = crate::plan::setup_coordinates(part, stock, setup)?;
     let [Some(x), Some(y), Some(z)] = setup.rotation.map(|v| Unit3::new(Point3::from_array(v)))
     else {
         return Err("Invalid setup tool frame".into());
@@ -227,8 +218,7 @@ mod tests {
             min: [-10., -5., -4.],
             max: [10., 5., 0.],
         };
-        let mut setup = Setup::default();
-        setup.origin = job.origin.unwrap_or(setup.origin);
+        let setup = Setup::default();
         let expected = crate::plan::setup_coordinates(part, &job.stock, &setup).unwrap();
         let ignored = setup_value(tilted(), [7., 7., 7.]);
         for kind in ["rest", "rest_rough", "pencil"] {

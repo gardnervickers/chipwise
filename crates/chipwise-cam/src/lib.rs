@@ -842,17 +842,11 @@ fn plan_with_assemblies(
     let primary_frame = plan::setup_coordinates(
         part.bbox,
         &job.stock,
-        &job.setups.first().map_or_else(
-            || Setup {
-                origin: job.origin.unwrap_or_default(),
-                ..Setup::default()
-            },
-            |setup| {
-                let mut setup = setup.clone();
-                settings::configure_setup(&job, true, &mut setup);
-                setup
-            },
-        ),
+        &job.setups.first().map_or_else(Setup::default, |setup| {
+            let mut setup = setup.clone();
+            settings::configure_setup(&job, true, &mut setup);
+            setup
+        }),
     )?;
     let primary_fixture = job.effective_workholding(job.setups.first());
     let second_side_grip = job
@@ -901,7 +895,6 @@ fn plan_with_assemblies(
             && (implicit_primary || job.setups.iter().any(|setup| setup.secondary_roughing)),
         setups: settings::effective_setups(&job),
         every_face: job.plan_every_face,
-        origin: job.origin,
         finish_outer,
         second_side_grip,
         tap_threads: rigid_tap && saved_tapping.unwrap_or(true),
@@ -962,9 +955,8 @@ fn plan_with_assemblies(
         "plasticFinish":{"value":plastic_finish,"source":if job.prefs.plastic_finish.is_some() {"job"} else {"auto"}},
         "stock":{"value":job.stock,"source":"job","result":geometry["stock_result"]},
         "workholding":{"value":workholding,"source":workholding_source},
-        "wcs":{"value":job.post_options.work_offset.or(job.wcs).map(|wcs| wcs.code()),
-            "source":if job.wcs.is_some() || job.post_options.work_offset.is_some() {"job"} else {"auto"}},
-        "origin":{"value":job.origin,"source":if job.origin.is_some() {"job"} else {"auto"}},
+        "wcs":{"value":job.post_options.work_offset.map(|wcs| wcs.code()),
+            "source":if job.post_options.work_offset.is_some() {"job"} else {"auto"}},
         "tools":{"value":job.tools,"source":"job"},
     });
     let mut programs = Vec::with_capacity(job.setups.len());
@@ -2289,7 +2281,6 @@ fn normalize_geometry(
                 // A job with no setups of its own plans one for each part
                 // face it cuts, named by the face.
                 axes: SetupAxes::facing(&id).ok_or("missing setup face")?,
-                origin: job.origin.unwrap_or_default(),
                 secondary_roughing: setup_index > 0
                     && document["operations"].as_array().is_some_and(|ops| {
                         ops.iter()

@@ -364,7 +364,6 @@ fn settings_patch_projects_e3_job_fields() {
     assert_eq!(prepared.machine_overrides.max_feed, Some(1200.));
     assert_eq!(prepared.machine_overrides.rigid_tap, Some(true));
     // A job has no zero or work offset of its own; its setups do.
-    assert_eq!(prepared.wcs, None);
     assert!(
         draft
             .edit("settings", None, &json!({"wcs":"G55"}), None, &part)
