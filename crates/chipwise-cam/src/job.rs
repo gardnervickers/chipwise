@@ -18,6 +18,11 @@ pub(crate) fn num(v: &Value, key: &str) -> Result<f64, String> {
         .and_then(Value::as_f64)
         .ok_or_else(|| format!("missing number {key}"))
 }
+
+/// Largest cutter an automatic trace takes when its target gives no groove
+/// width: an engraving-size end mill.
+const TRACE_DEFAULT_MAX_DIAMETER_MM: f64 = 3.0;
+
 fn id(t: &Value) -> &str {
     t["id"].as_str().unwrap_or("")
 }
@@ -596,7 +601,17 @@ impl<'a> Library<'a> {
                                 .then(a["number"].as_u64().cmp(&b["number"].as_u64()))
                         })
                 }
-                CutModel::Fixed(_) | CutModel::Trace => {
+                CutModel::Trace => {
+                    // A trace engraves or follows an edge; with no groove
+                    // width on its target it takes an engraving-size cutter,
+                    // not the largest mill.
+                    let limit = target["max_tool_diameter"]
+                        .as_f64()
+                        .unwrap_or(TRACE_DEFAULT_MAX_DIAMETER_MM);
+                    self.preferred(shapes, |tool| diameter(tool) <= limit + 1e-8)
+                        .or_else(|| self.preferred(shapes, |_| true))
+                }
+                CutModel::Fixed(_) => {
                     let limit = target["max_tool_diameter"].as_f64();
                     self.preferred(shapes, |tool| {
                         limit.is_none_or(|limit| diameter(tool) <= limit + 1e-8)
@@ -1869,6 +1884,57 @@ mod bore_tools {
             tool("counterbore", 15.0, 8.0, json!({"tool":"em12"})),
             "em12"
         );
+    }
+}
+
+#[cfg(test)]
+mod trace_tools {
+    use super::*;
+
+    fn trace_tool(geometry: Value) -> String {
+        let library = cutting::default_library();
+        let library = Library::new(&library).unwrap();
+        let machine = cutting::machine_profile(cutting::DEFAULT_MACHINE).unwrap();
+        let operation = Operation {
+            kind: crate::engine::spec::targets::TRACE.into(),
+            ..Default::default()
+        };
+        let (selected, _, _) = library
+            .select(
+                &operation,
+                &geometry,
+                &json!({}),
+                0.0,
+                cutting::DEFAULT_MATERIAL,
+                &machine,
+                CoolantMode::Flood,
+                0.0,
+                0.0,
+            )
+            .unwrap();
+        id(selected).to_string()
+    }
+
+    #[test]
+    fn an_automatic_trace_takes_an_engraving_size_cutter() {
+        let library = cutting::default_library();
+        let width = |tool_id: &str| {
+            library["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|tool| tool["id"] == tool_id)
+                .map(diameter)
+                .unwrap()
+        };
+        let default = trace_tool(json!({}));
+        assert!(
+            width(&default) <= TRACE_DEFAULT_MAX_DIAMETER_MM,
+            "{default}"
+        );
+        let groove = trace_tool(json!({"max_tool_diameter": 6.0}));
+        assert!(width(&groove) <= 6.0, "{groove}");
+        assert!(width(&groove) >= width(&default), "{groove} {default}");
     }
 }
 
