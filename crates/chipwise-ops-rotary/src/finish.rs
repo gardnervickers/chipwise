@@ -227,6 +227,9 @@ impl Pattern for RotaryFinish {
         let mut push = |points: Vec<Point2>, reversed: bool| -> Result<(), PlanError> {
             ctx.cancellation.check(ctx.op, Stage::Pattern)?;
             let mut info = PassInfo::cut(passes.len() as u32, self.level);
+            // The pass rides a finished surface: where its contact changes
+            // phase the tool stays down rather than lifting between pieces.
+            info.prepared_entry = true;
             if reversed {
                 info.direction = DirectionHint::Reverse;
             }
