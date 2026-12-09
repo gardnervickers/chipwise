@@ -475,12 +475,12 @@ fn geometry_without_chains(
             }
         }
         if faces.len() < rules.min_count {
+            // What is missing, said as state: the Geometry tab shows how to pick it.
             return Err(match kind {
-                spec::targets::WRAPPED_POCKET => {
-                    "Click the pocket's floor: the curved face at the bottom of the pocket or groove"
-                }
-                spec::targets::ROTARY_FINISH => "Click the faces around the rotary axis to finish",
-                _ => "Select one or more swarf wall faces",
+                spec::targets::WRAPPED_POCKET => "No pocket floor picked.",
+                spec::targets::ROTARY_FINISH => "No faces around the rotary axis picked.",
+                spec::targets::WRAPPED_TRACE => "No edges picked.",
+                _ => "No wall faces picked.",
             }
             .into());
         }

@@ -789,3 +789,4 @@ summary i.dot{display:inline-block;width:6px;height:6px;border-radius:50%;backgr
 .itemplace button{flex:1;padding:3px 4px}
 .items .presets{display:flex;flex-wrap:wrap;gap:6px;margin-top:2px}
 .items .presets .btn{flex:1 1 auto;justify-content:center}
+.otabs{margin-bottom:6px}

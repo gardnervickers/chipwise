@@ -75,6 +75,12 @@ export function renderField(field, state, ctx) {
     const list = options(field, ctx.manifest, value);
     // Choices the server says the job cannot use stay visible, marked and off.
     const off = state.unsupported ?? {};
+    // With nothing else this job can use, the choice is a fact, not a menu.
+    const others = list.filter((o) => o.value !== value);
+    if (others.length && others.every((o) => off[o.value])) {
+      const shown = list.find((o) => o.value === value)?.label ?? String(value ?? '');
+      return `<div class="${cls}"><label>${h(field.label)}</label><p class="ro" id="${id}" title="${h(off[others[0].value])}">${h(shown)}</p></div>`;
+    }
     control = `<select id="${id}" data-field="${h(field.key)}" ${editable ? '' : 'disabled'}>${list.map((o) =>
       `<option value="${h(o.value)}" ${o.value === value ? 'selected' : ''} ${off[o.value] && o.value !== value ? 'disabled' : ''}
         ${off[o.value] ? `title="${h(off[o.value])}"` : ''}>${h(o.label)}${off[o.value] ? ' · not supported' : ''}</option>`).join('')}</select>`;
