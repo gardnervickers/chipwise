@@ -586,11 +586,11 @@ fn breakthrough_refusal(
     let stock_bottom = crate::fixtures::held_stock(input.resolved_setup).ok()?.min[2];
     if to_setup(contact_at.to_array())[2] > stock_bottom + 1e-6
         || to_setup(tip.to_array())[2] >= stock_bottom
+        // A tip below the surface the part rests on breaks through, whether
+        // or not the model names the hole as through.
         || !strategy.holes.iter().any(|hole| {
             let travel = hole.mouth - tip;
-            hole.through
-                && travel.cross(axis).length() <= 1e-6
-                && travel.dot(axis) >= hole.depth_mm - 1e-6
+            travel.cross(axis).length() <= 1e-6 && travel.dot(axis) >= hole.depth_mm - 1e-6
         })
     {
         return None;
