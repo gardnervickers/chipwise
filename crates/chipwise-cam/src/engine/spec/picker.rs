@@ -455,7 +455,10 @@ pub fn picker_info(client_id: &str) -> Option<&'static PickerInfo> {
 /// seconds and succeed on ordinary parts (Gardner, 2026-12-09: an
 /// unacceptably slow toolpath comes out of the UI until it is fixed). Jobs
 /// that already hold one still load and plan it.
-const WITHDRAWN: &[&str] = &["restRough"];
+const WITHDRAWN: &[&str] = &[REST_ROUGH];
+
+/// Rest roughing's client kind.
+pub const REST_ROUGH: &str = "restRough";
 
 /// Whether a toolpath is withdrawn from the picker and its suggestions.
 pub fn withdrawn(client_id: &str) -> bool {
@@ -469,7 +472,7 @@ pub fn withdrawn(client_id: &str) -> bool {
 pub fn follow_up(after: Option<&str>) -> Option<&'static str> {
     let clearing =
         after.is_none_or(|id| picker_info(id).is_some_and(|info| info.stage == Stage::Clearing));
-    let kind = if clearing { "restRough" } else { "pencil" };
+    let kind = if clearing { REST_ROUGH } else { "pencil" };
     (!withdrawn(kind)).then_some(kind)
 }
 

@@ -875,7 +875,7 @@ mod tests {
         // Pencil follows a finishing toolpath. Rest roughing, which would
         // follow one that clears stock, is withdrawn for now: nothing is
         // offered after one.
-        let rough = "restRough";
+        let rough = chipwise_cam::spec::picker::REST_ROUGH;
         let pencil = chipwise_cam::spec::picker::follow_up(Some("k2")).unwrap();
         let manifest = json!({"toolpathKinds":[
             {"id":rough,"name":"Rest roughing"},
