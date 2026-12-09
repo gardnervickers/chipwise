@@ -214,24 +214,27 @@ pub fn post(
                 let facts = extract_program_facts(&posted.text, &posted.readback);
                 limitations.extend(posted.warnings.iter().cloned());
                 let held = holds.iter().find(|hold| hold.holds(&setup.setup));
+                // What the post wrote, held or not: its sections and facts.
+                sections.extend(post_sections(setup, &posted, &tools, &name, &facts));
+                let mut info = json!({
+                    "name":name, "lines":posted.text.lines().count(), "bytes":posted.text.len(),
+                    "setup":setup.setup, "program":format!("O{number}"),
+                    "cycleTimeJerkS":posted.cycle_time_jerk_s,
+                    "approachZMm":facts.approach_z_mm, "toolNumbers":facts.tool_numbers,
+                    "programIdentity":identity,
+                });
                 if let Some(hold) = held {
-                    // A held program is not handed over. The Issues line
-                    // that holds it goes with its name.
+                    // A held program is not handed over: it is listed with
+                    // the Issues line that holds it, never as a file.
                     skipped_setups.insert(setup.setup.clone(), hold.text.clone());
-                    held_files.push(held_entry(&hold.text));
+                    info["heldBy"] = held_entry(&hold.text)["heldBy"].take();
+                    held_files.push(info);
                 } else {
-                    sections.extend(post_sections(setup, &posted, &tools, &name, &facts));
                     skipped_setups.remove(&setup.setup);
                     numbers.extend(facts.tool_numbers.iter().copied());
                     wear_registers.extend(posted.wear_registers.iter().copied());
-                    file_infos.push(json!({
-                        "name":name, "lines":posted.text.lines().count(), "bytes":posted.text.len(),
-                        "setup":setup.setup, "program":format!("O{number}"),
-                        "url":format!("{}/{name}", file_base.trim_end_matches('/')),
-                        "cycleTimeJerkS":posted.cycle_time_jerk_s,
-                        "approachZMm":facts.approach_z_mm, "toolNumbers":facts.tool_numbers,
-                        "programIdentity":identity,
-                    }));
+                    info["url"] = json!(format!("{}/{name}", file_base.trim_end_matches('/')));
+                    file_infos.push(info);
                     files.push((name.clone(), posted.text));
                 }
                 // The replay holds such a program with its own finding; the
