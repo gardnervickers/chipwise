@@ -5444,6 +5444,32 @@
           "family": "links"
         },
         {
+          "key": "floorEntry",
+          "native": "floor_entry",
+          "label": "Entry",
+          "unit": "",
+          "type": "choice",
+          "valueKind": "Choice",
+          "choices": [
+            {
+              "value": "auto",
+              "label": "Automatic"
+            },
+            {
+              "value": "ramp",
+              "label": "Ramp"
+            },
+            {
+              "value": "helix",
+              "label": "Helix"
+            }
+          ],
+          "default": "auto",
+          "tier": "standard",
+          "editable": true,
+          "family": "leads"
+        },
+        {
           "key": "ra",
           "native": "surface_finish_ra",
           "label": "Surface finish Ra",
@@ -5666,19 +5692,6 @@
           "tier": "standard",
           "editable": true,
           "family": "links"
-        },
-        {
-          "key": "floorEntry",
-          "native": "floor_entry",
-          "label": "Entry",
-          "unit": "",
-          "type": "choice",
-          "valueKind": "Choice",
-          "choices": [],
-          "default": "auto",
-          "tier": "hidden",
-          "editable": true,
-          "family": "leads"
         },
         {
           "key": "height",

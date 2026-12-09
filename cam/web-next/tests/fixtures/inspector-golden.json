@@ -1893,6 +1893,28 @@
     },
     {
       "section": "More parameters / Strategy",
+      "key": "floorEntry",
+      "label": "Entry",
+      "unit": "",
+      "type": "select",
+      "choices": [
+        {
+          "value": "auto",
+          "label": "Automatic"
+        },
+        {
+          "value": "ramp",
+          "label": "Ramp"
+        },
+        {
+          "value": "helix",
+          "label": "Helix"
+        }
+      ],
+      "value": "auto"
+    },
+    {
+      "section": "More parameters / Strategy",
       "key": "stepdown",
       "label": "Finishing stepdown limit",
       "unit": "mm",
@@ -7416,6 +7438,28 @@
       "type": "number",
       "value": "",
       "placeholder": "Unset"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "floorEntry",
+      "label": "Entry",
+      "unit": "",
+      "type": "select",
+      "choices": [
+        {
+          "value": "auto",
+          "label": "Automatic"
+        },
+        {
+          "value": "ramp",
+          "label": "Ramp"
+        },
+        {
+          "value": "helix",
+          "label": "Helix"
+        }
+      ],
+      "value": "auto"
     },
     {
       "section": "More parameters / Strategy",

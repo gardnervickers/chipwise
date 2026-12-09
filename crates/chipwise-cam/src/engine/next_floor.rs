@@ -184,7 +184,8 @@ impl NextPlanner for Planner {
         // plunges through the floor skin. Asked to ramp, it ramps along the
         // row through the skin instead. Asked for a helix, it comes down on
         // one, as wide as fits, and ramps where none does (#177).
-        let helices = match parameter(op, &FLOOR_ENTRY).map(|value| FLOOR_ENTRY.decode(Some(value))) {
+        let helices = match parameter(op, &FLOOR_ENTRY).map(|value| FLOOR_ENTRY.decode(Some(value)))
+        {
             None | Some(Some("auto")) => 0..0,
             Some(Some("ramp")) => {
                 links.drop_beside_stock_rim = 0.0;
