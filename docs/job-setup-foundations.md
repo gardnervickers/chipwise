@@ -271,7 +271,9 @@ Resolved setup (what the viewport draws):
   optional `apply=true`. Faces are matched by kind, area, radius and
   direction: in place (same centroid) or moved (the one alike face left,
   nearest, with no tie); edges by their ends and middle. The response's
-  `report` counts kept, moved and lost faces and edges and lists `detached`
+  `report` has `size {before, after}` (the part's bounding-box size in the
+  model frame), counts of kept, moved and lost faces and edges, the old
+  face numbers `faces.movedIds` and `faces.lostIds`, and lists `detached`
   setups and operations (each with the picks it lost). Setup axes, zero
   picks, operation targets, chains and tool axes are renumbered; a pick
   with no match keeps its number and is listed, never moved to another
