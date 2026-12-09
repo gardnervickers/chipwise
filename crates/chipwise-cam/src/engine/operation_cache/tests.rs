@@ -255,6 +255,54 @@ fn a_post_change_reuses_every_operation() {
     assert_eq!(cold.programs[0].toolpaths, reposted.programs[0].toolpaths);
 }
 
+/// The published job names the source of its work offset, "job", where the
+/// first plan resolved one, "auto". An indexed operation keys on its own
+/// setup at the index too, and that difference alone replans nothing.
+#[test]
+fn an_indexed_operation_is_reused_once_the_offset_source_is_named() {
+    let test = Coupon::new();
+    let mut auto_setups = test.job.clone();
+    auto_setups.machine = "xyza-table".into();
+    for setup in &mut auto_setups.setups {
+        setup.work_offset.clear();
+    }
+    for op in &mut auto_setups.operations {
+        if test.ids.contains(&op.id) {
+            op.orientation = Some(serde_json::from_value(json!({"kind":"rotary","a":90})).unwrap());
+        }
+    }
+    let mut cache = Planner::default();
+    let cold = test.plan(&mut cache, &auto_setups);
+    test.assert_calls(&test.ids.each_ref().map(String::as_str));
+    assert_eq!(cold.programs[0].rotary_indexes.len(), 3, "each is indexed");
+    assert!(
+        cold.job
+            .setups
+            .iter()
+            .all(|setup| !setup.work_offset.is_empty())
+    );
+    let published = test.plan(&mut cache, &cold.job);
+    test.assert_calls(&[]);
+    assert_eq!(cold.programs[0].toolpaths, published.programs[0].toolpaths);
+}
+
+/// Stock removal follows where the tool goes, not how fast: after a feed
+/// edit no stock is committed again.
+#[test]
+fn a_feed_edit_commits_no_stock_again() {
+    let test = Coupon::new();
+    let mut cache = Planner::default();
+    let cold = test.plan(&mut cache, &test.job);
+    assert!(!std::mem::take(&mut cache.operations.commits.misses).is_empty());
+    let mut edited = cold.job.clone();
+    operation(&mut edited, &test.ids[1])
+        .overrides
+        .insert("test_feed".into(), json!(150.0));
+    let changed = test.plan(&mut cache, &edited);
+    assert_ne!(cold.programs[0].toolpaths, changed.programs[0].toolpaths);
+    assert!(cache.operations.commits.misses.is_empty());
+}
+
 #[test]
 fn operation_edits_reuse_the_prefix_and_stop_when_path_bytes_match() {
     let test = Coupon::new();
