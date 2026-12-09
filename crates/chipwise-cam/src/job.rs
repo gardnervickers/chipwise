@@ -2054,5 +2054,27 @@ mod shank_tests {
         assert_eq!(outcome["status"], "refused", "{said}");
         assert!(said.contains("holds up to 7 mm"), "{said}");
         assert_eq!(outcome["diagnostic"]["code"], "cutting_data", "{said}");
+
+        // So is any other declined calculation, such as a stickout the tool
+        // does not have. A Trace used to answer this one with "Trace
+        // requires a finite feed_mm_min".
+        let mut job = outline.job.clone();
+        job.operations[0]
+            .overrides
+            .insert("stickout_mm".into(), serde_json::json!(500.0));
+        let long = Planner::default()
+            .outline(&part, job, NextRegistry::production())
+            .unwrap();
+        let outcome = long
+            .operation_outcomes
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap();
+        let said = format!("{} {}", outcome["status"], outcome["reason"]);
+        assert_eq!(outcome["status"], "refused", "{said}");
+        assert!(
+            said.contains("stickout must be positive and at most"),
+            "{said}"
+        );
     }
 }
