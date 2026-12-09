@@ -298,20 +298,10 @@ pub(super) const DRILL_FIELDS: &[&Setting] = &[
     &FULL_DIAMETER_DEPTH,
     &TOOL,
 ];
-// Tap can switch to the thread-mill inspector without changing client kind.
-pub(super) const TAP_FIELDS: &[&Setting] = &[
-    &THREAD,
-    &TAP_MODE,
-    &DEPTH,
-    &THREAD_DIRECTION,
-    &RADIAL_PASSES,
-    &SPRING_PASSES,
-    &MODE,
-    &TOOL,
-];
+// Tap taps; thread milling is its own entry in the picker.
+pub(super) const TAP_FIELDS: &[&Setting] = &[&THREAD, &DEPTH, &TOOL];
 pub(super) const THREAD_FIELDS: &[&Setting] = &[
     &THREAD,
-    &TAP_MODE,
     &DEPTH,
     &THREAD_DIRECTION,
     &RADIAL_PASSES,
@@ -354,13 +344,7 @@ const REST_INSPECTOR_FIELDS: &[&Setting] = &[
     &HEIGHT,
 ];
 pub(super) const REST_FIELDS: &[&Setting] = fields!(
-    &[
-        &STEPOVER,
-        &STEPDOWN,
-        &PASS_ANGLE,
-        &FINISH_STRATEGY,
-        &REST_SLOPE
-    ],
+    &[&STEPOVER, &STEPDOWN, &PASS_ANGLE, &REST_SLOPE],
     REST_INSPECTOR_FIELDS
 );
 pub(super) const REST_ROUGH_FIELDS: &[&Setting] =
@@ -614,13 +598,7 @@ const THREAD_MILLING: SettingOverride = SettingOverride {
     }),
     ..STANDARD
 };
-pub(super) const TAP: &[(&str, SettingOverride)] = &[
-    ("thread", ESSENTIAL),
-    ("depth", ESSENTIAL),
-    ("threadDirection", THREAD_MILLING),
-    ("radialPasses", THREAD_MILLING),
-    ("springPasses", THREAD_MILLING),
-];
+pub(super) const TAP: &[(&str, SettingOverride)] = &[("thread", ESSENTIAL), ("depth", ESSENTIAL)];
 
 pub(super) const THREAD_MILL: &[(&str, SettingOverride)] = &[
     ("thread", ESSENTIAL),

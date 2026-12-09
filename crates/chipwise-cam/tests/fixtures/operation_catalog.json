@@ -293,13 +293,9 @@
       "spindle_rpm",
       "stickout_mm",
       "tool",
-      "tap_mode",
       "tap_drill_mm",
       "pitch_mm",
       "tap_lead_mm",
-      "radial_passes",
-      "spring_passes",
-      "thread_direction",
       "thread_hand",
       "clearance_z_mm",
       "heights"
@@ -507,7 +503,6 @@
       "containment",
       "avoid",
       "height",
-      "finish_strategy",
       "rest_slope_deg",
       "pass_angle_deg",
       "stepdown_mm"

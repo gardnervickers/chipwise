@@ -972,12 +972,11 @@ static SPECS: &[StrategySpec] = &[
                     &SPINDLE_RPM,
                     &STICKOUT,
                     &TOOL,
-                    &TAP_MODE,
                     &TAP_DRILL,
                     &PITCH,
-                    &TAP_LEAD
+                    &TAP_LEAD,
+                    &THREAD_HAND
                 ],
-                THREAD_PASSES,
                 CLEARANCE_LAST,
             ),
         )
@@ -1214,7 +1213,7 @@ static SPECS: &[StrategySpec] = &[
                 COMMON_CUT,
                 REST_COMMON,
                 REST_FIELDS,
-                &[&FINISH_STRATEGY, &REST_SLOPE, &PASS_ANGLE, &STEPDOWN]
+                &[&REST_SLOPE, &PASS_ANGLE, &STEPDOWN]
             ),
             capabilities::REST,
             || Box::new(rest::RestPlanner),
