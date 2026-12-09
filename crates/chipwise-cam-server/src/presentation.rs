@@ -24,6 +24,7 @@ use crate::{
     setup_context::SetupContext,
 };
 
+mod calculator_notes;
 mod collision_clock;
 mod diagnostics;
 mod refusal;
@@ -813,17 +814,7 @@ pub(crate) fn snapshot(
             }
             notes.extend(
                 rows(&plan.readiness["notes"])
-                    .filter(|note| {
-                        matches!(
-                            note["kind"].as_str(),
-                            Some(
-                                "coolant_fallback"
-                                    | "workholding_adequacy_warning"
-                                    | "chip_evacuation"
-                                    | "rubbing"
-                            )
-                        ) || (verification.is_none() && note["kind"] == "left")
-                    })
+                    .filter(|note| listed_plan_note(note, verification.is_some()))
                     .cloned(),
             );
         }
@@ -1074,6 +1065,20 @@ pub(crate) fn snapshot(
             .count()
     );
     view
+}
+
+/// The plan's own readiness notes the Issues list shows. A rubbing note is a
+/// calculator message, listed only when it is a real problem: advice such as
+/// that plastic spring passes may rub is not.
+fn listed_plan_note(note: &Value, verified: bool) -> bool {
+    match note["kind"].as_str() {
+        Some("coolant_fallback" | "workholding_adequacy_warning" | "chip_evacuation") => true,
+        Some("rubbing") => note["text"]
+            .as_str()
+            .is_some_and(calculator_notes::is_problem),
+        Some("left") => !verified,
+        _ => false,
+    }
 }
 
 fn group_notes(notes: Vec<Value>) -> Vec<Value> {
@@ -1590,14 +1595,18 @@ fn operation_view(
                 || edit.duplicate_of.is_some()
                 || !edit.params.is_empty()
         });
-    // An over-limit selection or a failed calculation is a warning too.
+    // The calculator's messages are warnings only when they are a real
+    // problem; how a number was worked out and general advice are not
+    // shown. An over-limit selection or a failed calculation is a warning.
     let limit_note = op.readouts["calculationNote"].as_str();
+    let declined = calculator_notes::declined(calculated);
     let calculation_notes = (calculated["notes"].is_array() || limit_note.is_some()).then(|| {
         let mut notes = calculated["notes"]
             .as_array()
             .into_iter()
             .flatten()
             .filter_map(Value::as_str)
+            .filter(|note| declined || is_speed_limit(note) || calculator_notes::is_problem(note))
             .map(|note| labels.text(note))
             .collect::<Vec<_>>();
         if let Some(note) = limit_note.map(|note| labels.text(note))
@@ -1629,13 +1638,16 @@ fn operation_view(
                 .tool
                 .as_deref()
                 .and_then(|id| tool_entry(&draft.engine, id));
+            let region_declined = region.feed_mm_min.is_none() && region.spindle_rpm.is_none();
             json!({"id":region.id,"name":region.name,"status":region.status,
             "reason":region.reason.as_deref().map(|reason| labels.text(reason)),
             "toolId":region.tool,"toolDescription":tool.map(tool_description),
             "toolNumber":tool.and_then(|tool| tool["number"].as_u64()),
             "rpm":region.spindle_rpm,"feed":region.feed_mm_min,"plunge":region.plunge_mm_min,
             "params":client_params(&region.params),
-            "calculationNotes":region.calculation_notes.iter().map(|note| labels.text(note))
+            "calculationNotes":region.calculation_notes.iter()
+                .filter(|note| region_declined || calculator_notes::is_problem(note))
+                .map(|note| labels.text(note))
                 .filter(|note| !is_speed_limit(note)).collect::<Vec<_>>()})
         })
         .collect::<Vec<_>>();
@@ -2609,6 +2621,105 @@ mod tests {
             (Some(limit.into()), None)
         );
         assert_eq!(split_speed_limit(None), (None, None));
+    }
+
+    /// Advice and how a number was worked out are not warnings: of a
+    /// calculation's messages a toolpath shows only the real problems on the
+    /// allowlist, and every message of a calculation that gave no feeds.
+    #[test]
+    fn a_toolpath_shows_only_the_calculators_real_problems() {
+        let advice = [
+            "Aluminum chips can weld to the edge or be cut again. Use air blast to clear chips or mist for added lubrication.",
+            "The bore feed accounts for its smallest tool-center orbit (5.000 mm diameter).",
+            "Calculator limits: feed, power, torque",
+            "Roughing feed models full-width engagement when the first pass opens material.",
+            cutting_spring_pass_note(),
+        ];
+        let deflects = "The tool deflects about 0.040 mm, 2.0x its 0.020 mm limit. Leave at least that much stock for finishing, and reduce stepdown or engagement if the tool chatters.";
+        let rubs = "Actual maximum chip thickness 0.0084 mm is below the chipload range minimum 0.0748 mm at this stepover; the cutter may rub. Enable radial chip thinning, increase stepover, or confirm CAM corrects the feed.";
+        let limit = "Spindle maximum 10350 rpm limits cutting speed to 81.3 m/min, below the profile minimum of 400.1 m/min.";
+        let notes: Vec<_> = advice
+            .iter()
+            .copied()
+            .chain([deflects, rubs, limit])
+            .collect();
+        let region = |feed: Option<f64>| -> chipwise_cam::OperationRegion {
+            serde_json::from_value(json!({"id":"r","name":"R","status":"planned",
+                "feed_mm_min":feed, "calculation_notes":notes, "params":{}}))
+            .unwrap()
+        };
+        let view = |calculated: Value, readouts: Value| {
+            let draft = Draft::new("part.step", "");
+            let op = Operation {
+                calculated: Some(calculated),
+                readouts,
+                regions: vec![region(Some(900.)), region(None)],
+                ..Operation::default()
+            };
+            operation_view(
+                &draft,
+                &Value::Null,
+                &op,
+                &Value::Null,
+                &Value::Null,
+                &json!({"status":"generated"}),
+                1,
+                0.,
+                false,
+                &DiagnosticLabels::new(Some(&draft), None),
+                &mut Vec::new(),
+            )
+        };
+        let shown = view(
+            json!({"spindle_rpm":10350., "feed_mm_min":900., "notes":notes}),
+            json!({"calculationNote":"The selected engagement or feed exceeds the modeled cutting limits."}),
+        );
+        assert_eq!(
+            shown["calculationNotes"],
+            json!([
+                deflects,
+                rubs,
+                "The selected engagement or feed exceeds the modeled cutting limits."
+            ])
+        );
+        assert_eq!(shown["speedLimit"], limit);
+        assert_eq!(
+            shown["regions"][0]["calculationNotes"],
+            json!([deflects, rubs])
+        );
+        // A calculation that gave no feeds says why in its messages.
+        assert_eq!(
+            shown["regions"][1]["calculationNotes"],
+            json!(notes[..notes.len() - 1])
+        );
+        let failed = view(
+            json!({"notes":["Stickout 12 mm cannot reach the floor."]}),
+            json!({}),
+        );
+        assert_eq!(
+            failed["calculationNotes"],
+            json!(["Stickout 12 mm cannot reach the floor."])
+        );
+    }
+
+    fn cutting_spring_pass_note() -> &'static str {
+        "Spring passes retrace the finished surface at 0.0000 mm nominal chip thickness and may rub or heat the plastic."
+    }
+
+    /// Of the plan's rubbing notes the Issues list keeps the cutter that rubs
+    /// at the feed it was given, not the advice that spring passes may.
+    #[test]
+    fn issues_list_rubbing_only_when_the_cutter_rubs() {
+        let note = |kind: &str, text: &str| json!({"kind":kind, "severity":"warning", "text":text});
+        let rubs = "Actual maximum chip thickness 0.0084 mm is below the chipload range minimum 0.0748 mm at this stepover; the cutter may rub.";
+        assert!(listed_plan_note(&note("rubbing", rubs), true));
+        assert!(!listed_plan_note(
+            &note("rubbing", cutting_spring_pass_note()),
+            true
+        ));
+        assert!(listed_plan_note(&note("left", "Stock left"), false));
+        assert!(!listed_plan_note(&note("left", "Stock left"), true));
+        assert!(!listed_plan_note(&note("limit", "Stops short"), false));
     }
 
     #[test]
