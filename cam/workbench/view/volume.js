@@ -1,11 +1,12 @@
 // The volume layer: in-process stock at any time, ray-marched from the
 // simulator's removal-time planes. Only material still to remove is drawn,
-// coloured by how thick it stands over the part, as a stock comparison does;
-// the finished part is the shaded mesh beneath it.
+// in amber, or on request coloured by how thick it stands over the part, as
+// a stock comparison does; the finished part is the shaded mesh beneath it.
 import * as THREE from 'three';
 import { volumeBrickSize } from '../sim.js';
 
 const UPLOAD_BYTES = 2*1024*1024;
+const AMBER = new THREE.Color(0xffa424);
 
 // Stock left over the part, in mm, and its colour: green where the part is
 // nearly reached, through yellow and orange to red for thick stock. Colours
@@ -74,6 +75,7 @@ export class StockVolume {
     this.renderer = renderer;
     this.textures = {};
     this.time = 0;
+    this.heat = false;
   }
 
   async upload(metadata, decoded, signal) {
@@ -124,7 +126,7 @@ export class StockVolume {
       transparent:true, depthWrite:false,
       uniforms:{
         removal:{value:textures.removal}, classification:{value:textures.classification}, bricks:{value:textures.bricks},
-        scaleColors:{value:scaleColors}, scaleStops:{value:scaleStops}, dims:{value:new THREE.Vector3(...dims)}, boundsMin:{value:new THREE.Vector3(...min)},
+        amber:{value:AMBER}, heat:{value:this.heat}, scaleColors:{value:scaleColors}, scaleStops:{value:scaleStops}, dims:{value:new THREE.Vector3(...dims)}, boundsMin:{value:new THREE.Vector3(...min)},
         pitch:{value:pitch}, timeScale:{value:timeScale}, playhead:{value:0}, opacity:{value:.66},
         eyeVoxel:{value:new THREE.Vector3()}, clipFromLocal:{value:new THREE.Matrix4()}, normalFromLocal:{value:new THREE.Matrix3()},
       },
@@ -143,6 +145,12 @@ export class StockVolume {
       u.normalFromLocal.value.getNormalMatrix(mesh.matrixWorld);
     };
     return mesh;
+  }
+
+  // Colour the stock by its thickness over the part, or draw it all amber.
+  setHeat(on) {
+    this.heat = Boolean(on);
+    if (this.mesh) this.mesh.material.uniforms.heat.value = this.heat;
   }
 
   setTime(t) {
@@ -231,6 +239,8 @@ const fragmentShader = `
   uniform usampler3D removal;
   uniform usampler3D classification;
   uniform usampler3D bricks;
+  uniform vec3 amber;
+  uniform bool heat;
   uniform vec3 scaleColors[${STOCK_SCALE.length}];
   uniform float scaleStops[${STOCK_SCALE.length}];
   uniform vec3 dims;
@@ -362,7 +372,8 @@ const fragmentShader = `
     vec3 outward = normalize(ln / pitch);
     vec3 n = normalize(normalFromLocal * outward);
     float light = 0.62 + 0.22 * (0.5 + 0.5 * n.z) + 0.3 * max(0.0, dot(n, normalize(vec3(1.0, -3.0, 5.0))));
-    fragColor = linearToOutputTexel(vec4(stockColor(thickness(hv, outward)) * light, opacity));
+    vec3 color = heat ? stockColor(thickness(hv, outward)) : amber;
+    fragColor = linearToOutputTexel(vec4(color * light, opacity));
     // Sit just behind the true surface so material within a voxel of the part
     // never shows through the part's own faces. Thin stock already lies
     // outside the part, so draw it where it is.

@@ -3902,9 +3902,20 @@ $('#rbody').addEventListener('pointerover', (e) => {
 function renderLayers() {
   $('#layers').innerHTML = S.manifest.layers.filter((l) => l.id !== 'part').map((l) =>
     `<button data-layer="${h(l.id)}" aria-pressed="${viewport.layers[l.id] !== false}" class="${l.accent === 'amber' ? 'amber' : ''}"><i></i>${h(l.label)}</button>${
-      l.id === 'stock' ? stockScaleHtml() : ''}`).join('');
-  $('#scale')?.toggleAttribute('hidden', viewport.layers.stock === false);
+      l.id === 'stock' ? `<button id="heat" class="sub" aria-pressed="${viewport.heat}" title="Colour the stock by how thick it stands over the part"><i></i>By thickness</button>${stockScaleHtml()}` : ''}`).join('');
+  syncScale();
 }
+
+// The thickness switch and its colours show only with the stock.
+function syncScale() {
+  const stock = viewport.layers.stock !== false;
+  $('#heat')?.toggleAttribute('hidden', !stock);
+  $('#scale')?.toggleAttribute('hidden', !(stock && viewport.heat));
+}
+
+// Stock coloured by thickness is a choice the browser remembers.
+const HEAT_KEY = 'chipwise.workbench.heat';
+try { viewport.setHeat(localStorage.getItem(HEAT_KEY) === '1'); } catch { /* storage unavailable */ }
 
 // The stock-left colours, under their layer switch: how thick the stock
 // stands over the part, in mm.
@@ -3919,10 +3930,17 @@ function stockScaleHtml() {
 $('#layers').addEventListener('click', (e) => {
   const b = e.target.closest('button');
   if (!b) return;
+  if (b.id === 'heat') {
+    viewport.setHeat(!viewport.heat);
+    b.setAttribute('aria-pressed', String(viewport.heat));
+    try { localStorage.setItem(HEAT_KEY, viewport.heat ? '1' : '0'); } catch { /* storage unavailable */ }
+    syncScale();
+    return;
+  }
   const on = b.getAttribute('aria-pressed') !== 'true';
   b.setAttribute('aria-pressed', String(on));
   viewport.setLayer(b.dataset.layer, on);
-  if (b.dataset.layer === 'stock') $('#scale')?.toggleAttribute('hidden', !on);
+  if (b.dataset.layer === 'stock') syncScale();
   if (!on && b.dataset.layer === 'lens') $('#lens').hidden = true;
   if (b.dataset.layer === 'stock') syncSnaps();
 });

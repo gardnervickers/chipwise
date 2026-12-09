@@ -618,11 +618,24 @@ fn breakthrough_refusal(
             })
             .then_some(limit)
     });
-    let raise_mm = lift_mm.filter(|_| {
-        support.is_some_and(|base| base.name == *fixture)
-            && environment::operation_frame(input.resolved_setup)
-                .is_ok_and(|(_, setup_axis)| setup_axis.angle_to(&strategy.axis) < 1e-9)
-    });
+    // Raising the stock on parallels clears the vise base under it: by the
+    // lift along a drill square to the setup, and for a tilted drill by as
+    // far as its tip goes below the top of the base.
+    let raise_mm = support
+        .is_some_and(|base| base.name == *fixture)
+        .then(|| {
+            let square = environment::operation_frame(input.resolved_setup)
+                .is_ok_and(|(_, setup_axis)| setup_axis.angle_to(&strategy.axis) < 1e-9);
+            if square {
+                *lift_mm
+            } else {
+                let gap = input.resolved_setup["vise"]["underStockClearance"]
+                    .as_f64()
+                    .unwrap_or(0.);
+                Some(stock_bottom - gap - to_setup(tip.to_array())[2] + 0.01)
+            }
+        })
+        .flatten();
     Some(NextPlanError::BreakthroughFixture {
         operation: error.op.0.clone(),
         location: tip.to_array(),
