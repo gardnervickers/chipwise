@@ -55,6 +55,10 @@ function stated(job, state, planning, blocking) {
   // Warnings never hold the post, but the job never reads plainly ready
   // while one stands: it says how many there are to look at.
   const warned = r.warnings ?? 0;
+  // A toolpath the program goes without is said by name of kind, not as
+  // one warning among others.
+  const leftOut = r.coverage?.leftOut ?? 0;
+  if (leftOut > 0) return {tone:'warn', text:`Can post, but ${leftOut === 1 ? '1 toolpath is' : `${leftOut} toolpaths are`} not in the program`, post:true};
   if (warned > 0) return {tone:'warn', text:`Can post with ${warned} ${warned === 1 ? 'warning' : 'warnings'}`, post:true};
   if (state === 'incomplete') {
     const first = r.unfinished?.[0];
