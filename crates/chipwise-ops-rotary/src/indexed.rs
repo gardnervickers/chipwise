@@ -224,8 +224,15 @@ pub fn connect(
         .iter()
         .any(|span| matches!(span, Span::Simultaneous { .. }));
     if turned || from.axis.angle_to(&to.axis) > ANGULAR_EPS {
+        // After the next toolpath's spindle and coolant events, so the part
+        // turns and the tool travels at that toolpath's speed.
+        let events = next
+            .spans
+            .iter()
+            .take_while(|span| matches!(span, Span::Event(_)))
+            .count();
         next.spans.insert(
-            0,
+            events,
             Span::Reposition {
                 from,
                 to,
