@@ -1308,6 +1308,49 @@ async fn a_tilted_hole_is_picked_along_the_operations_own_axis() {
     }
 }
 
+/// The 30° face of `angled-hole.step`, seen from its own index, is a floor
+/// to finish although its stored vertices are level only to the mesh's
+/// precision there. Uncut, it has stock above it to rough first.
+#[tokio::test]
+async fn a_tilted_face_is_a_floor_at_its_own_index() {
+    let job = Job::upload_empty(
+        "angled-hole.step",
+        include_bytes!("../../../../cam/fixtures/coupons/angled-hole.step"),
+    )
+    .await;
+    let snapshot = job.plan(1).await;
+    let snapshot = job
+        .settings(
+            json!({"machine":{"profileId":"generic-tcp-trunnion"}, "workholding":"none"}),
+            rev(&snapshot),
+        )
+        .await;
+    let at = job.edit("POST", "/setups", json!({}), rev(&snapshot)).await;
+    let setup = at["setup"]["id"].as_str().unwrap().to_owned();
+    let at = job
+        .edit(
+            "POST",
+            "/ops",
+            json!({"kind":"flatFinish", "setup":setup}),
+            rev(&at),
+        )
+        .await;
+    let id = at["op"]["id"].as_str().unwrap().to_owned();
+    let (sin, cos) = 30f64.to_radians().sin_cos();
+    let at = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{id}"),
+            json!({"orientation":{"kind":"tool_axis","axis":[0.0, -sin, cos]},
+                "targets":{"faces":["face-2"]}}),
+            rev(&at),
+        )
+        .await;
+    let planned = job.plan(rev(&at)).await;
+    let op = op_by_id(&planned, &id);
+    assert_eq!(op["refusal"]["code"], "finish_stock", "{op}");
+}
+
 /// The shaft's 5 mm cross hole, through the bar along model Y, is drilled
 /// at a 4th-axis index from either side. Its rims on the round bar are no
 /// flat circles, but the hole picked by itself is selected whole.
