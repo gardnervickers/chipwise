@@ -59,7 +59,6 @@ impl Capture {
         let calculated = context.calculate(operation, target, &wanted);
         let mut updated = operation.clone();
         context.update_operation(&mut updated, target);
-        context.record_tool(&updated);
         self.0.push(json!({
             "case": name,
             "kind": operation.kind,

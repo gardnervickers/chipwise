@@ -31,10 +31,6 @@ fn id(t: &Value) -> &str {
 /// The tap mode that thread-mills instead of tapping.
 const TAP_THREAD_MILL: &str = "threadMill";
 
-/// Operation setting the application keeps for a toolpath without a picked
-/// tool: the tool its first plan chose, so later edits never swap it.
-pub const AUTO_TOOL: &str = "auto_tool";
-
 pub struct Library<'a> {
     tools: Vec<&'a Value>,
     drill_tolerance: f64,
@@ -44,9 +40,6 @@ pub struct Library<'a> {
     /// Whether `preferred` is running for a toolpath's own choice; other
     /// questions about the library (the bulk rougher's size) list nothing.
     choosing: std::cell::Cell<bool>,
-    /// Tools earlier toolpaths of this plan already use. An automatic choice
-    /// takes one of these when it fits, so a job changes tools less.
-    in_job: std::cell::RefCell<Vec<String>>,
     /// The widest shank the machine's spindle holds, in mm. An automatic
     /// choice never takes a wider one, and a picked one is refused.
     max_shank: Option<f64>,
@@ -145,7 +138,6 @@ impl<'a> Library<'a> {
             breakthrough: data["breakthrough_mm"].as_f64().unwrap_or(1.),
             fits: Default::default(),
             choosing: Default::default(),
-            in_job: Default::default(),
             max_shank: None,
         })
     }
@@ -165,7 +157,9 @@ impl<'a> Library<'a> {
 
 /// A tool's shank diameter: its cutting diameter when none is given.
 fn shank(tool: &Value) -> f64 {
-    tool["shank_diameter"].as_f64().unwrap_or_else(|| diameter(tool))
+    tool["shank_diameter"]
+        .as_f64()
+        .unwrap_or_else(|| diameter(tool))
 }
 
 use crate::{
@@ -240,20 +234,15 @@ impl<'a> Library<'a> {
                 .total_cmp(&diameter(b))
                 .then_with(|| b["number"].as_u64().cmp(&a["number"].as_u64()))
         };
-        let in_job = self.in_job.borrow();
+        // A toolpath's automatic tool depends only on its own cut, never on
+        // the tools of other toolpaths: changing one never swaps another's.
         let chosen = kinds.iter().find_map(|kind| {
-            let fitting = || {
-                self.tools
-                    .iter()
-                    .copied()
-                    .filter(|tool| tool["type"] == *kind && self.holdable(tool) && fits(tool))
-            };
-            fitting()
-                .filter(|tool| self.choosing.get() && in_job.iter().any(|used| used == id(tool)))
+            self.tools
+                .iter()
+                .copied()
+                .filter(|tool| tool["type"] == *kind && self.holdable(tool) && fits(tool))
                 .max_by(order)
-                .or_else(|| fitting().max_by(order))
         });
-        drop(in_job);
         // The rule that chose also names the others it would take: the
         // short list a person picks a different tool from.
         if chosen.is_some() && self.choosing.get() {
@@ -795,14 +784,7 @@ impl<'a> Library<'a> {
                     })?,
             )
         } else {
-            // The tool chosen automatically when the toolpath was first
-            // planned stays its tool, as Fusion's does, while it still suits
-            // the cut: edits elsewhere in the job never swap it.
-            wanted[AUTO_TOOL]
-                .as_str()
-                .and_then(|pinned| self.tools.iter().copied().find(|tool| tool["id"] == pinned))
-                .filter(|tool| tool_kind(tool).is_some())
-                .or(auto)
+            auto
         };
         let tool = selected
             .ok_or_else(|| format!("No compatible tool in the effective catalog for {kind}"))?;
@@ -1095,24 +1077,6 @@ pub(crate) struct CutContext<'a> {
 }
 
 impl CutContext<'_> {
-    /// The tool an operation the plan keeps uses, offered first to the
-    /// operations after it. Only the plan's own pass records one: the
-    /// trial calculations for stickouts and the vise never do, so an
-    /// operation's automatic tool depends on nothing after it.
-    pub fn record_tool(&self, operation: &Operation) {
-        let Some(tool) = operation
-            .calculated
-            .as_ref()
-            .and_then(|cut| cut["tool"].as_str())
-        else {
-            return;
-        };
-        let mut in_job = self.tools.in_job.borrow_mut();
-        if !in_job.iter().any(|used| used == tool) {
-            in_job.push(tool.to_string());
-        }
-    }
-
     pub fn update_operation(&self, operation: &mut Operation, target: &Value) {
         // Fits other planning noted belong to no toolpath here.
         self.tools.take_fits();
