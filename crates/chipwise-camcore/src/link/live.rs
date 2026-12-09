@@ -5,13 +5,10 @@
 //! every move, so a height field that misses a thin feature costs a
 //! fallback rather than a collision.
 
-use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex},
-};
+use std::sync::{Arc, Mutex};
 
 use chipwise_geom::{Aabb2, Aabb3, Point2, Point3, Rigid, Unit3, UnitIn};
-use chipwise_stockview::{Grid2, HeightField, PlaneFrame, Region, StockView};
+use chipwise_stockview::{Grid2, PlaneFrame, Region, StockView};
 
 use super::stock::corners;
 
@@ -19,21 +16,16 @@ use super::stock::corners;
 const PITCH_MM: std::ops::RangeInclusive<f64> = 0.05..=0.5;
 /// Largest height field, in cells. A larger stock is sampled more coarsely.
 const MAX_CELLS: f64 = 400_000.0;
-/// Cells along one side of a tile of a height field.
-const TILE_CELLS: usize = 32;
 
-/// The height field over the whole scope along one axis, read from the
-/// stock a tile at a time as footprints reach it. Every tile is a window of
-/// the one grid, so a height is the same whichever tiles have been read.
-/// The stock is then asked only about the tiles a footprint touched, and a
-/// cut elsewhere leaves every answer it gave as it was.
+/// One height field grid over the whole scope along one axis. The stock is
+/// asked for the top under each footprint on it, so a cut elsewhere leaves
+/// every answer it gave as it was.
 struct Layer<'a> {
     stock: &'a dyn StockView,
     u: Unit3,
     v: Unit3,
     frame: PlaneFrame,
     grid: Grid2,
-    tiles: Mutex<HashMap<[usize; 2], Option<Arc<HeightField>>>>,
 }
 
 /// Height fields of one stock snapshot along the tool axes that ask for one.
@@ -98,7 +90,6 @@ impl<'a> LiveStock<'a> {
             v,
             frame,
             grid,
-            tiles: Mutex::default(),
         })
     }
 
@@ -158,74 +149,17 @@ impl Layer<'_> {
         Point2::new(point.dot(self.u.get()), point.dot(self.v.get()))
     }
 
-    /// The tile holding a cell, read from the stock the first time a cell
-    /// in it is asked for. `None` when the stock has no heights there.
-    fn tile(&self, tile: [usize; 2]) -> Option<Arc<HeightField>> {
-        let tiles = || self.tiles.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(known) = tiles().get(&tile) {
-            return known.clone();
-        }
-        // The stock samples in parallel, so the lock is not held meanwhile.
-        // Two readers of one new tile are given the same heights.
-        let [nx, ny] = self.grid.dimensions();
-        let cells =
-            |tile: usize, count: usize| tile * TILE_CELLS..((tile + 1) * TILE_CELLS).min(count);
-        let field = self
-            .grid
-            .window(cells(tile[0], nx), cells(tile[1], ny))
-            .ok()
-            .and_then(|window| self.stock.heightfield(&self.frame, window).ok());
-        tiles().entry(tile).or_insert(field).clone()
-    }
-
     /// Highest sample within `radius` of a chart point, as a coordinate
-    /// along the axis. Samples sit at cell centres, so the disc grows by a
-    /// cell diagonal. `None` when the stock has no heights for a tile the
-    /// disc reaches.
+    /// along the axis, and negative infinity when there is none. Samples
+    /// sit at cell centres, so the disc grows by a cell diagonal. `None`
+    /// when the stock cannot give heights there.
     fn top(&self, center: Point2, radius: f64) -> Option<f64> {
-        let grid = self.grid;
-        let pitch = grid.pitch();
-        let [nx, ny] = grid.dimensions();
-        let reach = radius + pitch.length();
-        let min = grid.domain().min;
-        let cell = |value: f64, pitch: f64, count: usize| {
-            ((value / pitch).floor().max(0.0) as usize).min(count - 1)
-        };
-        if center.x + reach < min.x
-            || center.y + reach < min.y
-            || center.x - reach > grid.domain().max.x
-            || center.y - reach > grid.domain().max.y
-        {
-            return Some(f64::NEG_INFINITY);
-        }
-        let columns = cell(center.x - reach - min.x, pitch.x, nx)
-            ..=cell(center.x + reach - min.x, pitch.x, nx);
-        let rows = cell(center.y - reach - min.y, pitch.y, ny)
-            ..=cell(center.y + reach - min.y, pitch.y, ny);
-        let mut top = f64::NEG_INFINITY;
-        // The tile the last cell was in: neighbouring cells share it.
-        let mut held: Option<([usize; 2], Arc<HeightField>)> = None;
-        for row in rows {
-            for column in columns.clone() {
-                let Some(at) = grid.center(column, row) else {
-                    continue;
-                };
-                if at.distance_squared(center) > reach * reach {
-                    continue;
-                }
-                let tile = [column / TILE_CELLS, row / TILE_CELLS];
-                if held.as_ref().is_none_or(|(known, _)| *known != tile) {
-                    held = Some((tile, self.tile(tile)?));
-                }
-                let (_, field) = held.as_ref()?;
-                let [width, _] = field.grid.dimensions();
-                let cell = column % TILE_CELLS + width * (row % TILE_CELLS);
-                if let Some(height) = field.heights_mm[cell] {
-                    top = top.max(height);
-                }
-            }
-        }
-        Some(top)
+        let reach = radius + self.grid.pitch().length();
+        let top = self
+            .stock
+            .top_within(&self.frame, self.grid, center, reach)
+            .ok()?;
+        Some(top.unwrap_or(f64::NEG_INFINITY))
     }
 }
 
@@ -234,7 +168,9 @@ mod tests {
     use super::*;
     use chipwise_cutter::{Assembly, AssemblyGeometry, Cutter, CutterShape};
     use chipwise_geom::Curve3;
-    use chipwise_stockview::{CommitOptions, DexelSettings, DexelStock, StockBlank, ToolTable};
+    use chipwise_stockview::{
+        CommitOptions, DexelSettings, DexelStock, HeightField, StockBlank, ToolTable,
+    };
     use chipwise_toolpath::{Feed, Move, MoveKind, OpId, Span, ToolId, Toolpath};
 
     /// A block with a stepped slot cut across it, so heights differ from
@@ -317,19 +253,14 @@ mod tests {
     }
 
     #[test]
-    fn tiles_give_the_heights_of_the_whole_field_and_read_only_where_asked() {
+    fn a_footprint_top_is_the_top_of_the_whole_field_under_it() {
         let (stock, scope) = stepped();
         let live = LiveStock::new(stock.as_ref(), scope, 0.8);
         let layer = live.layer(Unit3::Z).unwrap();
         let [nx, ny] = layer.grid.dimensions();
-        assert!(nx > 3 * TILE_CELLS && ny > 3 * TILE_CELLS, "{nx} x {ny}");
-        assert!(nx % TILE_CELLS != 0 || ny % TILE_CELLS != 0, "{nx} x {ny}");
-
-        // One small disc reads the tiles it reaches and no others.
-        let near = layer.chart(Point3::new(-3.0, 2.0, 0.0));
-        assert!(layer.top(near, 0.4).is_some());
-        let read = layer.tiles.lock().unwrap().len();
-        assert!((1..=4).contains(&read), "{read} tiles for one small disc");
+        // Larger than a tile of the stock's cache, and not a whole number of them.
+        assert!(nx > 96 && ny > 96, "{nx} x {ny}");
+        assert!(nx % 32 != 0 || ny % 32 != 0, "{nx} x {ny}");
 
         let whole = stock.heightfield(&layer.frame, layer.grid).unwrap();
         let mut state = 0x9e37_79b9_7f4a_7c15_u64;
