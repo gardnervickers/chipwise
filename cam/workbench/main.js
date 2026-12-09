@@ -45,6 +45,7 @@ const S = {
   published:null, // the newest revision whose plan this page has loaded (or is loading)
   prints:new Map(), // op → print of its path in that plan, to see what the next plan changed
   cut:null,     // that plan's {order, prints}: what each simulation of it shows
+  planned:new Map(), // op → its view in the last published plan, kept on its row during a replan
   anchor:null,  // where the playhead should be: {op, f}, kept across new timelines
   mark:null,    // the issue or refusal marked on the part: {kind, op, title, item}, kept across plans
   focus:null,   // the one setup being worked in, or null for the whole job
@@ -297,6 +298,13 @@ function tickPlanning() {
   }, 1000);
 }
 
+// A toolpath's row while a replan is under way and has not reached it: its
+// last planned tool, time and state under its current name and number.
+function keptRow(op) {
+  const last = op.status === 'planning' && S.planned.get(op.id);
+  return last ? {...last, id:op.id, n:op.n, name:op.name, enabled:op.enabled, isNew:op.isNew} : op;
+}
+
 // Where each toolpath is while the plan is being made: done, current or queued.
 function planning() {
   const job = S.job;
@@ -313,8 +321,12 @@ function planning() {
   const state = new Map();
   // A toolpath made again just as it was is not news: its row stays as it was.
   const unchanged = (id) => S.gen?.prints.has(id) && S.gen.prints.get(id) === S.cut?.prints.get(id);
+  // Until the planner reaches it, a toolpath that has a result keeps it on
+  // screen: most edits leave most toolpaths as they were.
+  const kept = (id) => S.cut?.prints.has(id) || S.planned.get(id)?.status === 'generated';
   order.forEach((id, i) => {
     if (made(id, i) && unchanged(id)) return;
+    if (!made(id, i) && id !== current && kept(id)) return;
     state.set(id, made(id, i) ? 'built' : loading ? 'loading' : id === current ? 'calc' : 'queued');
   });
   return {state, current, index:p?.index ?? 0, total:p?.total ?? order.length, since:p?.since ?? null, loading};
@@ -508,6 +520,9 @@ function apply(job) {
   if (job.planRevision === job.rev && !job.planning && !(S.progress?.rev > job.rev)) S.progress = null;
   api.setRevision(job.jobId, job.rev);
   S.doc = buildDocument(S.manifest, job);
+  // What each toolpath was when last planned, shown on its row while a
+  // replan has not reached it yet.
+  if (job.planRevision === job.rev && !job.planning) S.planned = new Map(S.doc.ops);
   checkChainReview(job);
   if (S.focus && !job.setups.some((s) => s.id === S.focus)) { S.focus = null; $('#scope').hidden = true; }
   // A job opens on its toolpaths, with each setup's steps above them: as
@@ -940,6 +955,7 @@ function renderTree() {
   }
   tree.render(S.doc, {selected:S.selected, current:S.selected && !S.doc.ops.has(S.selected) ? null : S.current, done, total:S.timeline.total,
     planning:planning(), focus:S.focus, experimental:(op) => opIsExperimental(S.manifest, op),
+    shown:(op) => keptRow(op),
     open:S.panel?.kind === 'setup' ? S.panel.id : null, sub:setupSub, canAdd:Boolean(S.job?.settings?.machine?.profileId)});
 }
 
