@@ -544,7 +544,7 @@ export function chainEditor(kinds, closures, targets, draft, resolvedTargets, so
   const count = chain => chain.edges.length + (chain.edges.length === 1 ? ' edge' : ' edges');
   const describe = chain => {
     const named = name?.(chain);
-    return named ? named + ' · ' + count(chain) : (chain.closed ? 'Closed loop' : 'Open chain') + ' · ' + count(chain);
+    return named ? named + ' · ' + count(chain) : (chain.closed ? 'Closed loop' : targets?.openClosure === 'join' ? 'Chain closed by a line' : 'Open chain') + ' · ' + count(chain);
   };
   // An area loop bounds material; only a followed or open chain has a direction.
   const directed = chain => !chain.closed || !closures?.length;
@@ -571,7 +571,7 @@ export function chainEditor(kinds, closures, targets, draft, resolvedTargets, so
   if (!link && saved.length && hasChainSource(targets) && targets.chains?.length) rows.push(action('feature','Use feature geometry'));
   if (link || saved.length > 1) rows.push('<div class="acts">'+action('clear','Reset to automatic')+'</div>');
   if (saved.some(c => !c.closed) && closures?.length) {
-    const labels = {tangent:'Extend tangent', closest:'Closest stock edge', parallel:'Parallel extension'};
+    const labels = {tangent:'Extend tangent', closest:'Closest stock edge', parallel:'Parallel extension', join:'Join the ends'};
     rows.push('<label>Open chain closure <select data-chain-closure>' + closures.map(key =>
       '<option value="'+ h(key) +'"' + ((targets.openClosure ?? closures[0]) === key ? ' selected' : '') + '>' + h(labels[key] ?? key) + '</option>').join('')+'</select></label>');
   }
@@ -580,20 +580,22 @@ export function chainEditor(kinds, closures, targets, draft, resolvedTargets, so
   } else if (draft.paused) {
     rows.push('<div class="acts">'+action('resume','Resume chain edit')+action('cancel','Discard draft')+'</div>');
   } else {
-    const modes = [['loop','Loop'],['manual','Edges'],['range','Edge range']].filter(([mode]) => mode !== 'loop' || kinds?.includes('closed'));
+    const modes = [['loop','Loop'],['manual','Chain'],['range','Edge range']].filter(([mode]) => mode !== 'loop' || kinds?.includes('closed'));
     const modesHtml = modes.map(([key,label]) => action('pick-style',label,'data-value="'+key+'" aria-pressed="'+(draft.mode === key)+'"')).join('');
     const path = draft.path;
     const valid = path && !draft.saving && !draft.invalid && kinds?.includes(path.closed ? 'closed' : 'open');
     rows.push('<div class="acts chain-modes">'+modesHtml+'</div>');
     if (draft.message) rows.push('<p class="note'+(draft.invalid ? ' warn' : '')+'" role="status">'+h(draft.message)+'</p>');
     else if (draft.mode === 'loop' && !path) rows.push('<p class="note" role="status">'+(draft.saving ? 'Saving loop…' : 'Click a floor or a rim edge.')+'</p>');
-    if (path) rows.push('<div class="chain-draft">'+h(describe(path))+'</div>');
+    if (path) rows.push('<div class="chain-draft">'+h(draft.join && !path.closed ? 'Closed by a line · ' + count(path) : describe(path))+'</div>');
+    // An open chain closes by a line between its ends, where the toolpath can take that.
+    if (path && !path.closed && closures?.includes('join')) rows.push('<div class="acts">'+action('join', draft.join ? 'Leave open' : 'Close', 'aria-pressed="'+Boolean(draft.join)+'"')+'</div>');
     if (extensions && path && !path.closed) {
       rows.push('<div class="fields">' + [['startExtension','Start extension'],['endExtension','End extension']].map(([key,label]) =>
         '<label>'+label+' (mm)<input type="number" min="0" step="any" data-chain-extension="'+key+'" value="'+h(path[key] ?? 0)+'"></label>').join('')+'</div>');
     }
     if (draft.ranges?.length > 1) rows.push(action('arc','Use other arc'));
-    if (path && !kinds?.includes(path.closed ? 'closed' : 'open')) rows.push('<p class="note warn">'+h(path.closed ? 'Needs an open chain' : 'Needs a closed loop')+'</p>');
+    if (path && !draft.join && !kinds?.includes(path.closed ? 'closed' : 'open')) rows.push('<p class="note warn">'+h(path.closed ? 'Needs an open chain' : 'Needs a closed loop')+'</p>');
     const add = draft.mode === 'loop' && draft.index == null ? '' : action('apply', draft.index == null ? 'Add chain' : 'Save chain',valid ? '' : 'disabled');
     if (add) rows.push('<div class="acts">'+add+action('cancel','Cancel')+'</div>');
   }

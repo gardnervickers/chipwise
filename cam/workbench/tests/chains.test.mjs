@@ -135,3 +135,13 @@ test('linking to another toolpath sits below the chains and names no raw ID', ()
   assert.match(html,/Missing toolpath/);
   assert.doesNotMatch(html,/Unresolved source|gone</);
 });
+
+test('an open chain names its two ends, where a line closes it', async () => {
+  const {chainEnds} = await import('../contracts/chains.js');
+  const a = {...edge('edge-1',1,2),points:[[0,0,0],[10,0,0]]};
+  const b = {...edge('edge-2',2,3),points:[[10,0,0],[10,5,0]]};
+  assert.deepEqual(chainEnds([a,b],{edges:['edge-1','edge-2'],closed:false}),[[0,0,0],[10,5,0]]);
+  const html = chainEditor(['open','closed'],['tangent','join'],{},{mode:'manual',path:chainPath([a,b],['edge-1','edge-2'])});
+  assert.match(html,/data-action="chain-join"/);
+  assert.match(chainEditor(['open','closed'],['tangent','join'],{},{mode:'manual',join:true,path:chainPath([a,b],['edge-1','edge-2'])}),/Closed by a line/);
+});
