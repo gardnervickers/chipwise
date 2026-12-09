@@ -16,7 +16,8 @@ use chipwise_toolpath::{OpId, ToolId};
 use serde_json::Value;
 
 use super::spec::params::{
-    BAND_END, BAND_START, FEED, PLUNGE, Param, ROTARY_EXTENT, SPINDLE_RPM, STEPOVER,
+    BAND_END, BAND_END_FROM, BAND_START, BAND_START_FROM, FEED, PLUNGE, Param, ROTARY_EXTENT,
+    SPINDLE_RPM, STEPOVER,
 };
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, environment};
 
@@ -125,11 +126,40 @@ impl PickedBand {
                 .decode(value)
                 .ok_or_else(|| invalid(format!("The band {name} offset must be a length"))),
         };
+        // Each end of the band is taken from the picked faces, the part or
+        // the stock, as Fusion's Front and Back modes are.
+        let mut ends = [axial; 2];
+        for (index, param) in [&BAND_START_FROM, &BAND_END_FROM].into_iter().enumerate() {
+            let from = match parameter(operation, param) {
+                None => "picked",
+                value => param.decode(value).ok_or_else(|| {
+                    invalid("Choose picked faces, the part end or the stock end".into())
+                })?,
+            };
+            ends[index] = match from {
+                "model" => along_range(&probe, mesh.vertices().iter().copied()),
+                "stock" => {
+                    let stock = input.stock_bounds;
+                    let corners = (0..8).map(|corner: usize| {
+                        let pick = |i: usize| {
+                            if corner >> i & 1 == 0 {
+                                stock.min[i]
+                            } else {
+                                stock.max[i]
+                            }
+                        };
+                        chipwise_geom::Point3::new(pick(0), pick(1), pick(2))
+                    });
+                    along_range(&probe, corners)
+                }
+                _ => axial,
+            };
+        }
         // Offsets follow the rotary axis: a positive start offset narrows
         // the band, a positive end offset widens it.
         let axial = [
-            axial[0] + offset(&BAND_START, "start")?,
-            axial[1] + offset(&BAND_END, "end")?,
+            ends[0][0] + offset(&BAND_START, "start")?,
+            ends[1][1] + offset(&BAND_END, "end")?,
         ];
         if axial[0] >= axial[1] {
             return Err(invalid(format!(
@@ -177,6 +207,14 @@ impl PickedBand {
         }
         planned
     }
+}
+
+/// First and last position of `points` along the rotary axis.
+fn along_range(probe: &WrapFrame, points: impl Iterator<Item = chipwise_geom::Point3>) -> [f64; 2] {
+    points.fold([f64::INFINITY, f64::NEG_INFINITY], |[low, high], point| {
+        let (along, _) = probe.cylindrical(point);
+        [low.min(along), high.max(along)]
+    })
 }
 
 /// Largest share of a face's surface normal along the axis for it to count
