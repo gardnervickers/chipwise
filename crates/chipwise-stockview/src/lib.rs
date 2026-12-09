@@ -120,6 +120,15 @@ pub trait StockView: Send + Sync {
     }
 
     fn heightfield(&self, frame: &PlaneFrame, grid: Grid2) -> Result<Arc<HeightField>>;
+
+    /// The greatest height in [Self::heightfield] over this grid, or `None`
+    /// when no sample holds material. Ask this when only the top matters:
+    /// unlike the field, the answer changes only when the top does.
+    fn top_height(&self, frame: &PlaneFrame, grid: Grid2) -> Result<Option<f64>> {
+        let field = self.heightfield(frame, grid)?;
+        Ok(field.heights_mm.iter().flatten().copied().reduce(f64::max))
+    }
+
     fn section(
         &self,
         frame: &PlaneFrame,

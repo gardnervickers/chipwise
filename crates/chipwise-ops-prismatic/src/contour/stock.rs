@@ -257,14 +257,14 @@ impl Contour {
         let pitch = (radius / 2.0).clamp(0.2, 1.0);
         let grid = Grid2::from_pitch(incoming.region.bounds(), pitch)
             .map_err(|error| failed(error.to_string()))?;
-        let heights = stock
-            .heightfield(&plane, grid)
-            .map_err(|error| failed(error.to_string()))?;
-        let highest = heights
-            .heights_mm
-            .iter()
-            .flatten()
-            .fold(f64::NEG_INFINITY, |highest, &height| highest.max(height));
+        // Only the top is asked for. A cut that leaves the top where it was
+        // leaves this answer, and a plan made from it, as they were.
+        let Some(highest) = stock
+            .top_height(&plane, grid)
+            .map_err(|error| failed(error.to_string()))?
+        else {
+            return Ok(None);
+        };
         let top = self.floor + highest;
         // A top within a micron of the given one is the given one.
         Ok((top > self.floor + 1e-6 && top < self.top - 1e-3).then_some(top))
