@@ -29,7 +29,7 @@ import { Shop } from './ui/shop.js';
 import { ToolDrawer } from './ui/drawer.js';
 import { stateOf, widgetOf } from './ui/fields.js';
 import { compound } from './ui/compound.js';
-import { axisMap, bodiesHtml, machineHtml, modelAxisOf, panelHtml, relativeRows, relativeStock, roundStock, stockKind, toModel as setupToModel, toSetup } from './ui/setuppanel.js';
+import { axisMap, bodiesHtml, machineHtml, modelAxisOf, panelHtml, relativeRows, relativeStock, roundDiameter, roundStock, stockKind, toModel as setupToModel, toSetup } from './ui/setuppanel.js';
 
 const SAMPLES = [['bracket','Bracket'],['manifold','Manifold'],['mold','Mold'],['shaft','Shaft (4th axis)'],['bearing-block','Bearing block (4th axis)']];
 const STORE = 'chipwise.workbench.job';
@@ -1487,7 +1487,7 @@ function stockHandles() {
   if (kind === 'round') {
     const axis = axisMap(rot).findIndex(({k}) => k === 'xyz'.indexOf(stock.axis ?? 'z'));
     const side = [0, 1, 2].find((i) => i !== axis);
-    out.push({key:'radial', i:side, sign:1, axis, point:at(side, box.max[side]), value:stock.radial ?? 2});
+    out.push({key:'radial', i:side, sign:1, axis, point:at(side, box.max[side]), value:stock.grow ?? 2});
     for (const sign of [-1, 1]) out.push({key:'ends', i:axis, sign, point:at(axis, sign > 0 ? box.max[axis] : box.min[axis]), value:stock.ends ?? 1});
   } else {
     relativeRows(stock, rot).forEach((row, i) => {
@@ -1561,7 +1561,7 @@ function editSetup(label, body) {
 
 // The job's stock: every key written, so one kind's values never linger
 // under another's.
-const STOCK_KEYS = ['sides', 'perSide', 'top', 'bottom', 'size', 'min', 'max', 'axis', 'diameter', 'ends', 'height', 'radial'];
+const STOCK_KEYS = ['sides', 'perSide', 'top', 'bottom', 'size', 'min', 'max', 'axis', 'diameter', 'ends', 'height', 'grow'];
 function setStock(label, stock) {
   const body = Object.fromEntries(STOCK_KEYS.map((k) => [k, null]));
   enqueue(label, (id) => api.settings(id, {stock:{...body, ...stock}}));
@@ -1590,8 +1590,8 @@ function panelNumber(key, value) {
     size[+at] = Math.max(1, value);
     setStock('Stock size', {mode:'box', size:setupToModel(size, rot)});
   } else if (['radial', 'ends', 'diameter', 'length'].includes(name)) {
-    const mode = stock.radial != null ? 'rel' : 'fixed';
-    const round = {axis:stock.axis ?? 'z', mode, radial:stock.radial ?? 2, ends:stock.ends ?? 1, diameter:stock.diameter, length:stock.height, [name]:Math.max(0, value)};
+    const mode = stock.grow != null ? 'rel' : 'fixed';
+    const round = {axis:stock.axis ?? 'z', mode, radial:stock.grow ?? 2, ends:stock.ends ?? 1, diameter:roundDiameter(stock, modelBounds()), length:stock.height, [name]:Math.max(0, value)};
     setStock(`Stock ${name}`, roundStock(round, modelBounds()));
   }
 }
@@ -1669,8 +1669,8 @@ function panelAction(act, v, b) {
     return;
   }
   if (act === 'raxis') {
-    const mode = stock.radial != null ? 'rel' : 'fixed';
-    setStock(`Round stock along ${v.toUpperCase()}`, roundStock({axis:modelAxisOf(v, rot), mode, radial:stock.radial ?? 2, ends:stock.ends ?? 1, diameter:stock.diameter}, modelBounds()));
+    const mode = stock.grow != null ? 'rel' : 'fixed';
+    setStock(`Round stock along ${v.toUpperCase()}`, roundStock({axis:modelAxisOf(v, rot), mode, radial:stock.grow ?? 2, ends:stock.ends ?? 1, diameter:roundDiameter(stock, modelBounds())}, modelBounds()));
     return;
   }
   if (act.startsWith('side.')) {

@@ -62,7 +62,7 @@ const setupAxisOf = (modelAxis, rotation) => 'xyz'[axisMap(rotation).findIndex((
 // What the stock is, in the panel's words.
 export function stockKind(stock, bodies) {
   if (bodies?.selection?.stock != null) return {kind: 'body', mode: ''};
-  if (stock?.mode === 'cylinder') return {kind: 'round', mode: stock.radial != null ? 'rel' : 'fixed'};
+  if (stock?.mode === 'cylinder') return {kind: 'round', mode: stock.grow != null ? 'rel' : 'fixed'};
   if (stock?.mode === 'box' || stock?.mode === 'explicit') return {kind: 'box', mode: 'fixed'};
   return {kind: 'box', mode: 'rel'};
 }
@@ -74,17 +74,21 @@ function sectionRadius(partBounds, k) {
   return Math.hypot(w, d) / 2;
 }
 
-// A round stock setting: relative grows the part's section by `radial`, the
-// ends by `ends`; fixed has its own diameter and length.
+// A round stock setting: relative grows the part's section by `radial` (the
+// server's `grow`, so the bar follows a changed model), the ends by `ends`;
+// fixed has its own diameter and length.
 export function roundStock({axis, mode, radial = 2, ends = 1, diameter, length}, modelBounds) {
   const k = 'xyz'.indexOf(axis);
-  if (mode === 'rel') {
-    const dia = 2 * (sectionRadius(modelBounds, k) + radial);
-    return {mode: 'cylinder', axis, diameter: Math.ceil(dia * 10) / 10, ends, radial};
-  }
+  if (mode === 'rel') return {mode: 'cylinder', axis, grow: radial, ends};
   const extent = modelBounds.max[k] - modelBounds.min[k];
   return {mode: 'cylinder', axis, diameter: diameter ?? Math.ceil(2 * sectionRadius(modelBounds, k) + 4),
     height: Math.max(length ?? extent + 2, extent)};
+}
+
+// A round bar's diameter: its own, or the part's section grown all round.
+export function roundDiameter(stock, modelBounds) {
+  if (stock?.grow == null || !modelBounds) return stock?.diameter;
+  return 2 * (sectionRadius(modelBounds, 'xyz'.indexOf(stock.axis ?? 'z')) + stock.grow);
 }
 
 // ---------- HTML ----------
@@ -167,6 +171,12 @@ export function wcsHtml(ctx) {
     <div class="sp-shift">${AX.map((a, i) => `<label><span class="an a-${a.toLowerCase()}">${a}</span>${stepper(`${a} shift`, `shift.${i}`, shift[i] ?? 0)}</label>`).join('')}</div></div>`;
 }
 
+// A round bar's size from the box that holds it in the setup's axes.
+export function barSize(box, stock, rotation) {
+  const along = axisMap(rotation).findIndex(({k}) => k === 'xyz'.indexOf(stock?.axis ?? 'z'));
+  return `Ø${mm(box[(along + 1) % 3])} × ${mm(box[along])}`;
+}
+
 export function stockHtml(ctx) {
   const {job, setup, index, bodies} = ctx;
   if (index > 0) {
@@ -187,7 +197,7 @@ export function stockHtml(ctx) {
     body += seg([['rel', 'Relative to the part'], ['fixed', 'Fixed size']], mode, 'smode', ' style="width:100%"');
     if (kind === 'round') {
       body += `<div class="sp-row"><span class="sp-lab">Axis along</span>${seg(AX.map((a) => [a.toLowerCase(), a]), setupAxisOf(stock.axis ?? 'z', rot), 'raxis')}</div>`;
-      if (mode === 'rel') body += `<div class="sp-row"><span class="sp-lab">Radial</span>${stepper('Radial', 'radial', stock.radial ?? 2, {min: 0})}</div>
+      if (mode === 'rel') body += `<div class="sp-row"><span class="sp-lab">Radial</span>${stepper('Radial', 'radial', stock.grow ?? 2, {min: 0})}</div>
         <div class="sp-row"><span class="sp-lab">Ends</span>${stepper('Ends', 'ends', stock.ends ?? 1, {min: 0})}</div>`;
       else body += `<div class="sp-row"><span class="sp-lab">Diameter</span>${stepper('Diameter', 'diameter', stock.diameter ?? 0, {step: 1, min: 1})}</div>
         <div class="sp-row"><span class="sp-lab">Length</span>${stepper('Length', 'length', stock.height ?? 0, {step: 1, min: 1})}</div>`;
@@ -201,9 +211,9 @@ export function stockHtml(ctx) {
         ${stepper(`${row.axis} allowance`, `rel.${i}`, row.amt, {min: 0})}</div>`).join('')}</div>`;
     }
   }
-  const size = setup.stockSize ? setup.stockSize.map(mm).join(' × ') : '';
+  const size = setup.stockSize ? kind === 'round' ? barSize(setup.stockSize, stock, rot) : setup.stockSize.map(mm).join(' × ') : '';
   return `<div class="sp-sec">${seg(kinds, kind, 'skind', ' style="width:100%"')}
-    ${size ? `<p class="sp-size num">${kind === 'round' ? `Ø${mm(stock.diameter)} × ${mm(setup.stockSize[2])}` : size} mm</p>` : ''}</div>
+    ${size ? `<p class="sp-size num">${size} mm</p>` : ''}</div>
     <div class="sp-sec">${body}</div>`;
 }
 
