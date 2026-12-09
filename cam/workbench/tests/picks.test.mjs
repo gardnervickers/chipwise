@@ -51,7 +51,7 @@ test('a hole is along the tool either way round, and not when tilted 30°', () =
 });
 
 test('a floor pick list refuses a wall, and a wall finish a floor', () => {
-  const wall = {facing:'wall', shape:'plane'}, floor = {facing:'up', shape:'plane'}, bore = {facing:'curved', shape:'cylinder'};
+  const wall = {facing:'upright', shape:'plane'}, floor = {facing:'up', shape:'plane'}, bore = {facing:'curved', shape:'cylinder'};
   assert.equal(facesTake(['planarUp', 'boreWall'], wall), false);
   assert.equal(facesTake(['planarUp', 'boreWall'], floor), true);
   assert.equal(facesTake(['planarUp', 'boreWall'], bore), true);

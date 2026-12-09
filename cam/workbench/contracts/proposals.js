@@ -53,7 +53,7 @@ export function facesTake(targets, face) {
     return face.facing === 'up' || targets.includes('boreWall') && face.shape === 'cylinder';
   }
   if (targets.every((t) => t === 'upwardSurface')) return face.facing !== 'down';
-  if (targets.every((t) => t === 'wall' || t === 'outerContourWall')) return face.facing === 'wall' || face.facing === 'curved';
+  if (targets.every((t) => t === 'wall' || t === 'outerContourWall')) return face.facing === 'upright' || face.facing === 'curved';
   return true;
 }
 

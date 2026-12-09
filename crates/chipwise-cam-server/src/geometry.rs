@@ -251,10 +251,10 @@ pub(crate) fn features(
             _ if !plane => "curved",
             z if z > 0.999 => "up",
             z if z < -0.999 => "down",
-            z if z.abs() < 0.001 => "wall",
+            z if z.abs() < 0.001 => "upright",
             _ => "sloped",
         };
-        let name = if facing == "wall" {
+        let name = if facing == "upright" {
             "Wall face"
         } else {
             face_name(face)
