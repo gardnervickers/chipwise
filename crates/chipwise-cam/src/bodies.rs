@@ -317,6 +317,23 @@ mod tests {
                 .iter()
                 .any(|feature| feature["family"] == crate::spec::targets::HOLE_FEATURE_FAMILY)
         );
+        // The surface an interior chamfer is certified against is the
+        // plate's alone, not the stock block or fixture around it
+        // (ux40 r2 S10).
+        let surface = machined
+            .chamfer_surface
+            .as_ref()
+            .unwrap()
+            .mesh(&machined)
+            .unwrap();
+        for vertex in surface.vertices() {
+            assert!(
+                vertex.x.abs() <= 20. + 1e-6
+                    && vertex.y.abs() <= 15. + 1e-6
+                    && (-1e-6..=10. + 1e-6).contains(&vertex.z),
+                "{vertex:?}"
+            );
+        }
         // The same body cannot fill two slots.
         let mut twice = Job {
             bodies: BodySelection {

@@ -1122,6 +1122,87 @@ async fn bodies_are_picked_as_stock_and_fixture() {
     assert!(twice.to_string().contains("not two of them"), "{twice}");
 }
 
+/// ux40 r2 S10: on the plate picked out of a STEP with its stock and
+/// fixture bodies, the 5 mm hole drilled to the fixture's limit takes a
+/// 0.5 mm chamfer on its rim. The chamfer was refused with every tool
+/// because its clearance surface held the stock body around the plate.
+#[tokio::test]
+async fn a_hole_on_a_body_picked_part_takes_its_chamfer() {
+    const BODIES: &[u8] = include_bytes!("../../../../cam/fixtures/coupons/bodies.step");
+    let job = Job::upload_step("bodies.step", BODIES).await;
+    let opened = job.plan(1).await;
+    let listed = get(&job.path("/bodies")).await;
+    let bodies = listed["bodies"].as_array().unwrap();
+    let find = |z_min: f64, x: f64| {
+        bodies
+            .iter()
+            .find(|body| {
+                let b = &body["bounds"];
+                (b["min"][2].as_f64().unwrap() - z_min).abs() < 1e-3
+                    && (b["max"][0].as_f64().unwrap() - b["min"][0].as_f64().unwrap() - x).abs()
+                        < 1e-3
+            })
+            .unwrap()["id"]
+            .clone()
+    };
+    let picked = job
+        .edit(
+            "PUT",
+            "/bodies",
+            json!({"stock":find(-1., 44.),"fixture":find(-6., 60.)}),
+            rev(&opened),
+        )
+        .await;
+    let planned = job.plan(rev(&picked)).await;
+    // The drill stops above the fixture, as the refusal's own fix offers.
+    let drill = planned["setups"][0]["ops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|op| op["refusal"]["code"] == "breakthrough_fixture")
+        .expect("drill held by the fixture body");
+    let limit = drill["refusal"]["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|action| action.get("patch"))
+        .unwrap()
+        .clone();
+    let id = drill["id"].as_str().unwrap();
+    let at = job
+        .edit("PATCH", &format!("/ops/{id}"), limit, rev(&planned))
+        .await;
+    let setup = planned["setups"][0]["id"].as_str().unwrap().to_owned();
+    let at = job
+        .edit(
+            "POST",
+            "/ops",
+            json!({"kind":"chamfer", "setup":setup}),
+            rev(&at),
+        )
+        .await;
+    let chamfer = at["op"]["id"].as_str().unwrap().to_owned();
+    let at = job
+        .edit(
+            "PATCH",
+            &format!("/ops/{chamfer}"),
+            json!({"targets":{"features":["holes:6"]}, "toolId":"cm10"}),
+            rev(&at),
+        )
+        .await;
+    let planned = job.plan(rev(&at)).await;
+    let op = op_by_id(&planned, &chamfer);
+    assert_eq!(op["status"], "generated", "{op}");
+    let report = job.verify(rev(&planned)).await;
+    let found: Vec<_> = report["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|problem| problem["op"] == chamfer.as_str() && problem["kind"] != "left")
+        .collect();
+    assert_eq!(found, Vec::<&Value>::new(), "{report}");
+}
+
 /// A changed model is matched to the job before it is swapped in: the
 /// report says what moved, and the job opened on the new model keeps its
 /// zero on the moved hole.
