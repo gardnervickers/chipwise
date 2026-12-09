@@ -311,7 +311,6 @@ async fn shaft_wrapped(
         &Default::default(),
         4040,
         &DiagnosticLabels::new(None, Some(&planned)),
-        &[],
     )
     .unwrap();
     assert_eq!(checked.text, text);

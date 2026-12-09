@@ -69,12 +69,6 @@ pub struct Posted {
     pub files: Vec<(String, String)>,
 }
 
-pub const POST_CONFIRMATION: &str = "POST ANYWAY";
-
-pub(crate) fn post_override_allowed(problem: &Value) -> bool {
-    chipwise::release::post_override_allowed(&verification::release_problem(problem))
-}
-
 pub fn post(
     part: &Part,
     planned: &Planned,
@@ -83,7 +77,6 @@ pub fn post(
     rev: u64,
     file_base: &str,
     verification: Option<&Value>,
-    confirmation_key: Option<&str>,
     replayed: &dyn Fn(&str) -> Option<Lowering>,
 ) -> Result<Posted, String> {
     if !planned.has_toolpaths() {
@@ -122,44 +115,27 @@ pub fn post(
         Some(value) => Some(parse_program_number(value)?),
     };
     let labels = DiagnosticLabels::from_snapshot(snapshot, planned);
-    let mut blockers: BTreeSet<_> = planned
-        .export
-        .blocking_reasons
+    // What holds the program (chipwise::release): the plan's own holds and
+    // the snapshot's blockers. Everything else is a warning it is posted
+    // past; the response lists those.
+    let mut blockers: BTreeSet<_> = chipwise::release::plan_holds(planned)
         .iter()
         .map(|reason| labels.text(reason))
         .collect();
     let verified =
         verification.is_some_and(|report| report["current"] == true && report["rev"] == rev);
-    let mut review = BTreeMap::new();
-    for blocker in snapshot["readiness"]["blockers"]
-        .as_array()
-        .into_iter()
-        .flatten()
-    {
-        let reason = blocker["text"]
-            .as_str()
-            .unwrap_or("Unresolved job blocker")
-            .to_owned();
-        if blocker["postDisposition"] == "confirm" {
-            review.insert(reason, blocker["safetyCritical"] == true);
-        } else {
-            blockers.insert(reason);
-        }
-    }
-    let critical_reasons: Vec<_> = review
-        .iter()
-        .filter_map(|(reason, critical)| critical.then_some(reason))
-        .collect();
-    let override_comments = confirmation_key.map_or_else(Vec::new, |key| {
-        vec![
-            format!(
-                "Operator override: {POST_CONFIRMATION} - {} reviewed reasons, {} safety-critical",
-                review.len(),
-                critical_reasons.len()
-            ),
-            format!("Override review SHA-256: {key}"),
-        ]
-    });
+    blockers.extend(
+        snapshot["readiness"]["blockers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|blocker| {
+                blocker["text"]
+                    .as_str()
+                    .unwrap_or("Unresolved job blocker")
+                    .to_owned()
+            }),
+    );
     let tools = chipwise_cam::effective_tool_library(&planned.job)?;
     let mut files = Vec::new();
     let mut skipped_setups = skipped_setup_reasons(snapshot, true);
@@ -196,7 +172,6 @@ pub fn post(
             PostHeader {
                 number,
                 operation_names: &operation_names(&labels, setup),
-                override_comments: &override_comments,
             },
             reuse.as_ref(),
         ) {
@@ -245,7 +220,7 @@ pub fn post(
             }
         }
     }
-    let state = if !blockers.is_empty() || !review.is_empty() {
+    let state = if !blockers.is_empty() {
         "blocked"
     } else if !verified {
         "checking"
@@ -257,10 +232,6 @@ pub fn post(
     if !verified {
         blockers.insert("Run verification for the current job revision".into());
     }
-    let blocked_reasons = blockers
-        .iter()
-        .chain(review.keys())
-        .collect::<BTreeSet<_>>();
     let program_tools: Vec<_> = numbers
         .iter()
         .map(|number| {
@@ -272,13 +243,12 @@ pub fn post(
         "rev":rev, "files":file_infos, "sections":sections, "checks":checks,
         "skippedSetups":skipped_setups,
         "toolNumbers":numbers, "programTools":program_tools,
-        "export":{"state":state, "eligible":blocked_reasons.is_empty() && !files.is_empty(),
-            "canPostAnyway":blockers.is_empty() && !review.is_empty() && !files.is_empty(),
-            "blockedReasons":blocked_reasons, "mustResolveReasons": blockers,
-            "criticalReviewReasons":critical_reasons, "limitations":limitations},
+        "export":{"state":state, "eligible":blockers.is_empty() && !files.is_empty(),
+            "blockedReasons":blockers, "limitations":limitations,
+            "warnings":listed(snapshot, verification, "warn")},
     });
-    if !blocked_reasons.is_empty() {
-        response["export"]["heldBy"] = json!(held_by(snapshot, verification));
+    if !blockers.is_empty() {
+        response["export"]["heldBy"] = json!(listed(snapshot, verification, "blocks-post"));
     }
     if !wear_registers.is_empty() {
         response["cutterWear"] = json!({
@@ -289,16 +259,17 @@ pub fn post(
     Ok(Posted { response, files })
 }
 
-/// What holds a post, as the Issues list words it: each open issue that
-/// blocks posting and follows from no other, first the toolpath or setup it
-/// is about, then why, in one line. Each keeps the issue's target and place
-/// so the workbench can go there.
-fn held_by(snapshot: &Value, verification: Option<&Value>) -> Vec<Value> {
+/// The open issues of one severity as the Issues list words them: what
+/// holds a post (`blocks-post`), or the warnings it was posted past
+/// (`warn`). Each is one line, first the toolpath or setup it is about,
+/// then why, and keeps the issue's target and place so the workbench can go
+/// there. An issue that follows from another is not named.
+fn listed(snapshot: &Value, verification: Option<&Value>, severity: &str) -> Vec<Value> {
     let verification = verification.map(verification_response);
     crate::api::collect_issues(snapshot, verification.as_ref())
         .into_iter()
         .filter(|issue| {
-            issue["severity"] == "blocks-post"
+            issue["severity"] == severity
                 && issue["accepted"] != true
                 && issue["causedBy"].is_null()
         })
@@ -373,7 +344,6 @@ pub(crate) fn post_setup(
     options: &tcp::Options,
     number: u32,
     labels: &DiagnosticLabels,
-    override_comments: &[String],
 ) -> Result<tcp::Posted, String> {
     Ok(post_setup_reusing(
         part,
@@ -384,7 +354,6 @@ pub(crate) fn post_setup(
         PostHeader {
             number,
             operation_names: &operation_names(labels, program),
-            override_comments,
         },
         None,
     )?)
@@ -567,16 +536,6 @@ fn omit_null(value: &mut Value, key: &str) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn a_failure_to_lower_or_post_cannot_be_confirmed_past() {
-        let replayed = json!({"kind":"collision","code":"replay.tool_contact"});
-        assert!(post_override_allowed(&replayed));
-        for code in ["lower.machine_collision", "post.travel_exceeded"] {
-            let failed = json!({"kind":"collision","code":code});
-            assert!(!post_override_allowed(&failed), "{code}");
-        }
-    }
-
     /// A held post names each toolpath or setup that holds it and why, with
     /// the target the Issues list gives it. What only follows from another
     /// is not named.
@@ -596,7 +555,7 @@ mod tests {
              "text":"Cutter contacts stock during a rapid","setup":"top","op":"op-4",
              "xyz":[1.0,2.0,3.0],"finding":"rapid-4","causedByFinding":"why-1"},
         ]});
-        let held = held_by(&snapshot, Some(&verification));
+        let held = listed(&snapshot, Some(&verification), "blocks-post");
         let lines: Vec<_> = held
             .iter()
             .map(|entry| entry["text"].as_str().unwrap())

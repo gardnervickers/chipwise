@@ -144,6 +144,8 @@ fn gather(snapshot: &Value, verification: Option<&Value>) -> Vec<Value> {
             "source": "plan",
             "kind": note["kind"],
             "text": note["text"],
+            "reason": note["reason"],
+            "fix": note["fix"],
             "detail": note["detail"],
             "count": note["count"],
             "targets": note["targets"],

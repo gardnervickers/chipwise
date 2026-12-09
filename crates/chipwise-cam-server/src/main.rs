@@ -157,7 +157,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
             out,
         } => {
             let (part, filename) = read_part(&step)?;
-            let files = match job {
+            let posted = match job {
                 Some(path) => {
                     post_job_file_for_part(&part, &filename, &fs::read(path)?, post.as_deref())?
                 }
@@ -168,8 +168,12 @@ async fn main() -> Result<(), Box<dyn Error>> {
                     }
                     post_for_part(&part, &filename, job)?
                 }
+            };
+            // What the program was posted past, one line each.
+            for warning in &posted.warnings {
+                eprintln!("warning: {warning}");
             }
-            .files;
+            let files = posted.files;
             if out.is_dir() {
                 for file in files {
                     write_atomic(&out.join(file.name), file.text.as_bytes())?;

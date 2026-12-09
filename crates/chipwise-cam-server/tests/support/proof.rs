@@ -275,9 +275,10 @@ fn compare_readiness<'a>(
     }
 
     let coverage = readiness["coverage"].as_object().expect("coverage counts");
-    assert_eq!(coverage.len(), 4);
+    assert_eq!(coverage.len(), 5);
     let count = |field| coverage[field].as_u64().unwrap() as usize;
-    let (off, left, vise, features) = (
+    let (left_out, off, left, vise, features) = (
+        count("leftOut"),
         count("switchedOff"),
         count("materialLeft"),
         count("viseStopped"),
@@ -366,7 +367,7 @@ fn compare_readiness<'a>(
     if (sheet_ready || export_ready || snapshot_ready)
         && (snapshot["programEmpty"] == true
             || !server_unfinished.is_empty()
-            || [off, blockers, left, vise, features]
+            || [left_out, off, blockers, left, vise, features]
                 .into_iter()
                 .any(|count| count > 0))
     {

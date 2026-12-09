@@ -38,8 +38,9 @@ impl Engine {
     /// Write each setup's program with the job's post.
     ///
     /// Only what was replayed is released: the verification must be of this
-    /// plan and this revision, nothing in it may block, and each program
-    /// must be the one its setup's replay decoded.
+    /// plan and this revision, nothing in it or in the plan may hold it
+    /// ([release]), and each program must be the one its setup's replay
+    /// decoded. A toolpath the planner left out is not in the program.
     pub fn post(
         &self,
         document: &Document,
@@ -54,7 +55,7 @@ impl Engine {
             return Err(Error::Stale);
         }
         let planned = plan.planned();
-        let mut blocked = planned.export.blocking_reasons.clone();
+        let mut blocked = release::plan_holds(planned);
         blocked.extend(
             verification
                 .findings()
@@ -105,7 +106,6 @@ impl Engine {
                 PostHeader {
                     number,
                     operation_names: &operation_names,
-                    override_comments: &[],
                 },
                 replay.lowering.as_ref(),
             )

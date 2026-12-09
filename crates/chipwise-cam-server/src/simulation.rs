@@ -257,10 +257,14 @@ impl Simulations {
                     let result = self.get(rev, id, part, planned).ok()?;
                     let this = geometry::display_frame(planned, Some(setup_id)).ok()?;
                     let other = geometry::display_frame(planned, Some(id)).ok()?;
-                    (!result
-                        .issues
-                        .iter()
-                        .any(|issue| issue["severity"] == "error" && issue["kind"] == "limit"))
+                    // Nor can a replay that could not run a toolpath, or
+                    // stopped short of the program's end.
+                    (!result.issues.iter().any(|issue| {
+                        (issue["severity"] == "error" && issue["kind"] == "limit")
+                            || issue["code"]
+                                .as_str()
+                                .is_some_and(|code| chipwise_verify::STOPS_DECODING.contains(&code))
+                    }))
                     .then(|| (result, this.transform_into(other)))
                 });
                 let transfer = previous

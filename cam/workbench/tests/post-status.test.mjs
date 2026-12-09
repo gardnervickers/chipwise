@@ -37,3 +37,14 @@ test('before posting it says what stands in the way, or nothing', () => {
   assert.equal(postStatus(job({state:'ready'}, {planning:true}), null).text, 'Still planning.');
   assert.match(postStatus(job({state:'checking'}), null).text, /^Still checking/);
 });
+
+test('warnings never hold the post: it says how many it can post, or posted, past', () => {
+  const ready = job({state:'ready', warnings:2});
+  assert.equal(postStatus(ready, null).text, 'Can post with 2 warnings.');
+  const posted = {rev:4, export:{eligible:true, warnings:[{text:'Chamfer: Cut clearance, so it is not in the program', target:{op:'op-4'}}]}};
+  assert.equal(postStatus(ready, posted).text, 'Posted with 1 warning.');
+  // The count opens the Issues list.
+  const html = postMenu({manifest:{library:() => []}, job:{...ready, settings:{}, file:{name:'p.step'}}, result:posted});
+  assert.match(html, /Posted with <button class="link" data-menu="to-issues">1 warning<\/button>\.<\/p>/);
+  assert.equal(postStatus(job({state:'ready', warnings:0}), {rev:4, export:{eligible:true, warnings:[]}}).text, 'Posted.');
+});

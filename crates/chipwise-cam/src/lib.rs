@@ -2156,7 +2156,6 @@ fn plan_with_assemblies(
         blockers.push(json!({
             "kind":"collision", "severity":"error", "text":text,
             "target":{"op":outcome["id"], "setup":outcome["setup"]},
-            "safetyCritical":true, "postDisposition":"resolve",
         }));
     }
     let export = ExportEligibility {
