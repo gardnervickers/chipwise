@@ -154,6 +154,57 @@ async fn edits_answered_before_their_plan_can_follow_each_other() {
     assert_eq!(facing(&planned)["params"]["speed"]["value"], 4321);
 }
 
+/// A geometry pick made while the plan of an earlier edit is still being
+/// made is taken at once, checked against the features of the last plan.
+#[tokio::test]
+async fn geometry_picks_do_not_wait_for_the_plan_in_progress() {
+    let job = Job::cube().await;
+    let initial = job.plan(1).await;
+    let flat = ops(&initial).find(|op| op["kind"] == "flatFinish").unwrap();
+    let path = job.path(&format!("/ops/{}", flat["id"].as_str().unwrap()));
+    let edit = |body: Value, rev: u64, status: StatusCode| {
+        let request = Request::builder()
+            .method("PATCH")
+            .uri(&path)
+            .header(header::HOST, "127.0.0.1:8737")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::IF_MATCH, rev.to_string())
+            .header("Prefer", "respond-async")
+            .body(Body::from(body.to_string()))
+            .unwrap();
+        async move {
+            let response = app().clone().oneshot(request).await.unwrap();
+            let bytes = response_bytes(response, status).await;
+            serde_json::from_slice::<Value>(&bytes).unwrap()
+        }
+    };
+    let feed = flat["params"]["feed"]["value"].as_f64().unwrap() as u64 - 100;
+    let first = edit(json!({"params":{"feed":feed}}), 1, StatusCode::OK).await;
+    assert_eq!(first["job"]["planning"], true);
+    let picked = edit(json!({"targets":flat["targets"]}), 2, StatusCode::OK).await;
+    assert_eq!(rev(&picked), 3);
+    // A pick of geometry the part does not have is still refused, unapplied.
+    let failed = edit(
+        json!({"targets":{"faces":["face-9999"]}}),
+        3,
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    assert!(
+        failed["error"]
+            .as_str()
+            .unwrap()
+            .to_lowercase()
+            .contains("geometry"),
+        "{failed}"
+    );
+    let planned = job.plan(3).await;
+    assert_eq!(
+        op_by_id(&planned, flat["id"].as_str().unwrap())["targets"],
+        flat["targets"]
+    );
+}
+
 /// A roughing toolpath added for a pocket floor is planned ahead of that
 /// floor's finish, which still plans once it is switched back on.
 #[tokio::test]
