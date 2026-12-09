@@ -68,7 +68,7 @@ impl NextPlanner for Planner {
             .as_f64()
             .filter(|v| v.is_finite() && *v > 0.0)
             .ok_or_else(|| invalid("The hole tool needs a positive diameter.".into()))?;
-        let kind = kind(operation, tool).map_err(invalid)?;
+        let kind = kind(operation, tool, input.job.rigid_tapping()).map_err(invalid)?;
         let mut thread_mill = if kind == HoleKind::ThreadMill {
             Some(thread_mill_parameters(operation, tool).map_err(invalid)?)
         } else {
@@ -695,7 +695,7 @@ pub(crate) fn breakthroughs(
     Some(drills)
 }
 
-fn kind(operation: &Operation, tool: &Value) -> Result<HoleKind, String> {
+fn kind(operation: &Operation, tool: &Value, rigid_tap: bool) -> Result<HoleKind, String> {
     let tap_mode = || params::TAP_MODE.decode(operation.overrides.get(params::TAP_MODE.key()));
     Ok(match operation.kind.as_str() {
         "spot" | "spot_drill" => HoleKind::SpotDrill,
@@ -713,6 +713,8 @@ fn kind(operation: &Operation, tool: &Value) -> Result<HoleKind, String> {
                     }
                 ));
             }
+            // Unset on a machine that can't tap rigidly: planning chose a thread mill.
+            None if !rigid_tap => HoleKind::ThreadMill,
             _ => HoleKind::Tapping,
         },
         "counterbore" => HoleKind::Counterbore,

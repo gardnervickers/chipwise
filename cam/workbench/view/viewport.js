@@ -407,6 +407,31 @@ export class Viewport extends EventTarget {
     return scene;
   }
 
+  // Another version of the part drawn see-through over the one in view, as
+  // a re-import compares them; null takes it away.
+  async setModelGhost(id, bytes) {
+    for (const s of this.setups.values()) if (s.modelGhost) { s.group.remove(s.modelGhost); dispose(s.modelGhost); s.modelGhost = null; }
+    if (!bytes) { this.dirty(); return; }
+    const s = this.setup(id);
+    const scene = await this.loadMesh(bytes);
+    scene.updateMatrixWorld(true);
+    const ghost = new THREE.Group();
+    const fill = new THREE.MeshBasicMaterial({color:0x8fd6ff, transparent:true, opacity:.22, depthWrite:false, side:THREE.DoubleSide});
+    const lines = new THREE.LineBasicMaterial({color:0x8fd6ff, transparent:true, opacity:.9, depthTest:false});
+    scene.traverse((node) => {
+      if (!node.isMesh) return;
+      const geometry = node.geometry.clone().applyMatrix4(node.matrixWorld);
+      ghost.add(new THREE.Mesh(geometry, fill));
+      const edges = new THREE.LineSegments(new THREE.EdgesGeometry(geometry, 30), lines);
+      edges.renderOrder = 9;
+      ghost.add(edges);
+    });
+    dispose(scene);
+    s.modelGhost = ghost;
+    s.group.add(ghost);
+    this.dirty();
+  }
+
   async setPart(id, bytes) {
     const s = this.setup(id);
     const scene = await this.loadMesh(bytes);

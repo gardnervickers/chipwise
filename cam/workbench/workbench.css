@@ -43,7 +43,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,#gl:focus-visible,
 #mark{width:26px;height:26px;flex:none}
 #file{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:240px}
 /* A fixed width, so the toolbar holds still while the text changes. */
-#status{display:flex;align-items:center;gap:7px;padding:4px 10px;border-radius:99px;background:var(--glass-2);white-space:nowrap;font-size:13px;flex:0 1 300px;width:auto;min-width:110px}
+#status{display:flex;align-items:center;gap:7px;padding:4px 10px;border-radius:99px;background:var(--glass-2);white-space:nowrap;font-size:13px;flex:none;width:min(290px,40vw)}
 #status span{overflow:hidden;text-overflow:ellipsis;min-width:0;text-align:left}
 #status i{width:8px;height:8px;border-radius:50%;background:var(--cyan);flex:none}
 #status.warn i{background:var(--amber)} #status.warn{color:var(--amber-ink)}
@@ -372,6 +372,10 @@ details>.fields,details>.stack{margin-top:10px}
 #start p{color:var(--ink-2);margin:0 0 14px}
 .samples{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:10px 0 4px}
 .samples .btn{padding:10px}
+.recent{display:grid;gap:4px;margin:14px 0 4px;max-height:240px;overflow:auto}
+.recent .row{display:grid;text-align:left;padding:7px 10px;border-radius:8px;border:1px solid var(--hair);background:none;color:var(--ink)}
+.recent .row:hover,.recent .row.on{border-color:var(--scribe)}
+.recent .row small{color:var(--ink-2)}
 #drop{display:block;margin:14px 0 12px;border:1.5px dashed var(--hair);border-radius:12px;padding:16px;text-align:center;color:var(--ink-2)}
 #drop.over{border-color:var(--cyan);color:var(--cyan)}
 #progress{height:3px;background:var(--glass-2);border-radius:2px;overflow:hidden;margin-top:12px}
