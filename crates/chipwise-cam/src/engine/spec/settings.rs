@@ -116,6 +116,8 @@ settings! {
     SPINDLE_RPM = ("rpm", "spindle_rpm", "Spindle", Rpm, Positive, None, Standard, family = SettingFamily::Feeds);
     FEED = ("feed", "feed_mm_min", "Feed", MmPerMin, Positive, None, Standard, family = SettingFamily::Feeds);
     STICKOUT = ("stickout", "stickout_mm", "Stickout", Mm, Positive, None, Standard, family = SettingFamily::Tool);
+    // The deepest point the automatic stickout must reach, picked on the part (#83).
+    REACH_POINT = ("reachPoint", "reach_point", "Reach down to", None, ValueKind::PartPoint, None, Hidden, family = SettingFamily::Tool);
     TOOL = ("toolId", "tool", "Tool", None, ValueKind::Text, None, Panel, maps = false, family = SettingFamily::Tool, widget = Some(Widget::Tool));
     PLUNGE = ("plunge", "plunge_mm_min", "Plunge / ramp", MmPerMin, Positive, None, Standard, family = SettingFamily::Feeds);
     RAMP = ("ramp", "ramp_mm_min", "Ramp", MmPerMin, Positive, None, Standard, family = SettingFamily::Feeds);
@@ -158,6 +160,8 @@ settings! {
     TANGENT_END_EXTENSION = ("tangentialEndExtension", "tangential_end_extension_mm", "End extension", Mm, NonNegative, Some(Number(0.0)), Standard, family = SettingFamily::Geometry, visible_when = Some(TANGENT_END_VISIBLE));
     TRACE_DEPTH_FROM = ("depthFrom", "depth_from", "Depth from", None, Choice(&["edge", "stock_top"]), Some(Text("edge")), Essential, choices = options!("edge" => "Picked edge", "stock_top" => "Stock top"), family = SettingFamily::Heights);
     TRACE_DEPTH = ("traceDepth", "trace_depth_mm", "Depth", Mm, NonNegative, None, Essential, family = SettingFamily::Heights);
+    // The trace depth down to a point picked on the part, kept linked (#83).
+    TRACE_DEPTH_TO = ("traceDepthTo", "trace_depth_to", "Depth down to", None, ValueKind::PartPoint, None, Hidden, family = SettingFamily::Heights);
     ROTARY_EXTENT = ("rotaryExtent", "rotary_extent", "Extent", None, Choice(&["picked", "full_turn"]), Some(Text("picked")), Essential, choices = options!("picked" => "Picked faces", "full_turn" => "Full turn"));
     BAND_START = ("bandStart", "band_start_mm", "Band start offset", Mm, Signed, None, Essential);
     BAND_END = ("bandEnd", "band_end_mm", "Band end offset", Mm, Signed, None, Essential);
@@ -331,7 +335,7 @@ pub fn display_unit(key: &str) -> Unit {
         .map_or(Unit::None, |setting| setting.unit)
 }
 
-pub const COMMON_CUT: &[&Setting] = &[&SPINDLE_RPM, &FEED, &STICKOUT];
+pub const COMMON_CUT: &[&Setting] = &[&SPINDLE_RPM, &FEED, &STICKOUT, &REACH_POINT];
 pub const REST_COMMON: &[&Setting] = &[
     &TOOL, &PLUNGE, &STEPOVER, &FLOOR_Z, &CLEARANCE, &HEIGHTS, &SLOPE_MIN, &SLOPE_MAX,
 ];

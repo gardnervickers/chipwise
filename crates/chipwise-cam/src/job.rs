@@ -1665,6 +1665,15 @@ impl CutContext<'_> {
                 stock_top - floor + below
             }),
         );
+        // Points picked on the part that the tool must reach (#83): the
+        // stickout's own, and a trace's depth picked as a point.
+        let mut reach = reach;
+        for key in ["reach_point", "trace_depth_to"] {
+            if let Some(point) = crate::engine::spec::part_point(&wanted[key]) {
+                let to_setup = crate::plan::setup_transform(self.setup)?;
+                reach = reach.max(stock_top - to_setup(point)[2]);
+            }
+        }
         let resolve_stickout = |requested| {
             let mut selection = job_policy::ReachSelection::default();
             selection.record(tool, reach, requested);

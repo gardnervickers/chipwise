@@ -196,6 +196,7 @@ pub const PILOT_DIAMETER: Param<f64> = Param::new(&settings::PILOT_DIAMETER);
 
 pub const TRACE_DEPTH_FROM: Param<str> = Param::new(&settings::TRACE_DEPTH_FROM);
 pub const TRACE_DEPTH: Param<f64> = Param::new(&settings::TRACE_DEPTH);
+pub const TRACE_DEPTH_TO: Param<Value> = Param::new(&settings::TRACE_DEPTH_TO);
 pub const ROTARY_EXTENT: Param<str> = Param::new(&settings::ROTARY_EXTENT);
 pub const BAND_START: Param<f64> = Param::new(&settings::BAND_START);
 pub const BAND_END: Param<f64> = Param::new(&settings::BAND_END);
@@ -239,3 +240,4 @@ pub const OFFSET_PASSES: Param<usize> = Param::new(&settings::OFFSET_PASSES);
 pub const ENGAGEMENT: Param<f64> = Param::new(&settings::ENGAGEMENT);
 pub const STRATEGY: Param<str> = Param::new(&settings::STRATEGY);
 pub const STICKOUT: Param<f64> = Param::new(&settings::STICKOUT);
+pub const REACH_POINT: Param<Value> = Param::new(&settings::REACH_POINT);

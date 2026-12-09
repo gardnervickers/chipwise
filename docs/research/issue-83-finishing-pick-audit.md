@@ -21,7 +21,7 @@ A value is **geometric** when it names a place, size or direction on the part. A
 | Reference corner radius | Rest finish, Rest roughing, Pencil | A fillet or cylinder face (`faceRadius`) | The face's radius |
 | Reference diameter | Rest finish, Rest roughing, Pencil | A fillet or cylinder face (`faceDiameter`) | Twice its radius |
 | Cut over holes up to | Flat finish | A hole's wall (`faceDiameter`) | The hole's diameter |
-| Chamfer width | Chamfer | A modelled chamfer face (`chamferWidth`) | Its width across the edge |
+| Chamfer width | Chamfer | A modelled chamfer face (`chamferFace`) | Its width across the edge |
 | Angle | Chamfer | A modelled chamfer face (`faceSlope`, existing) | Its slope |
 | Depth | Trace | A point or edge below the traced edge (`depthBelow`, linked) | Height of the traced edge minus the pick's height |
 | Stickout | all | The deepest point the tool must reach (`reachPoint`, linked) | Computed by the planner: stock top minus the point's height, plus the holder clearance, so it follows the stock |
@@ -34,5 +34,5 @@ Stepover, Stepdown, Leave on walls and floors, Stock to leave, Final skim, Pass 
 
 ## Who builds what
 
-- Workbench pick modes (`cam/workbench/main.js` `pickValue`, `ui/fields.js` `PICKS`): the geometry picking thread. New modes: `faceRadius`, `faceDiameter`, `chamferWidth`, `depthBelow` and `reachPoint`.
+- Workbench pick modes (`cam/workbench/main.js` `pickValue`, `ui/fields.js` `PICKS`): the geometry picking thread. New modes: `faceRadius`, `faceDiameter`, `chamferFace`, `depthBelow` and `reachPoint`.
 - Server: the Finish faces thread. It marks each field with its pick in `with_operation_steps`, accepts the linked `depthBelow` and `reachPoint` values, and resolves them in planning (`job.rs` reach, the trace depth).
