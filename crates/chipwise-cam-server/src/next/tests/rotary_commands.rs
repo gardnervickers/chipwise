@@ -449,3 +449,32 @@ fn first_cut_states(program: &str, operations: usize) {
     }
     assert!(changes >= operations, "{changes} tool changes:\n{program}");
 }
+
+/// UX round two: a Rotary rough on the bearing block with a planar and a
+/// cylindrical face picked and an 8 mm end mill answered nothing for over
+/// 13 minutes. It must answer within a minute, planned or refused.
+#[tokio::test]
+#[ignore = "STEP sample on the rotary"]
+async fn bearing_block_rotary_rough_on_two_picks_answers() {
+    const BEARING: &[u8] = include_bytes!("../../../../../cam/samples/bearing-block.step");
+    let saved: Value = serde_json::from_str(include_str!(
+        "../../../tests/fixtures/bearing_rotary_rough_job.json"
+    ))
+    .unwrap();
+    let server = App::open_with_registry(None, None).unwrap();
+    let app = super::super::super::router_for(server.clone());
+    let job = submit_step(&app, "bearing-block.step", BEARING, Some(&saved)).await;
+    let started = std::time::Instant::now();
+    let snapshot = wait_for_plan_with_deadline(&app, &job, Duration::from_secs(60)).await;
+    let op = &snapshot["setups"][0]["ops"][0];
+    eprintln!(
+        "{:.1} s: {} {}",
+        started.elapsed().as_secs_f64(),
+        op["status"],
+        op["reason"]
+    );
+    assert!(
+        op["status"] == "generated" || op["status"] == "refused",
+        "{op}"
+    );
+}
