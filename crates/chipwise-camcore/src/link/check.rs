@@ -257,6 +257,72 @@ impl StockCertificates {
     }
 }
 
+/// Most straight cuts kept in a [CutTrack]. Older ones are forgotten.
+const CUT_TRACK_CHORDS: usize = 4096;
+/// Distance in mm a pose may stand to the side of an earlier cut and still
+/// count as over it.
+const CUT_TRACK_SIDE_MM: f64 = 0.005;
+
+/// The straight cuts an operation has made so far, in order.
+///
+/// A pose on one of them, or straight above it along the tool axis, is in
+/// space the tool has already been in, provided the tool gets no narrower
+/// upward: every cross-section of the raised tool then lies inside the
+/// cross-section the tool had at that height when it made the cut. No
+/// stock is left there whatever a stock model from before the operation
+/// says, and however close the walls of the tool's own slot stand.
+#[derive(Default)]
+pub(super) struct CutTrack(Mutex<Vec<(u64, Point3, Point3, Unit3)>>);
+
+impl CutTrack {
+    fn chords(&self) -> std::sync::MutexGuard<'_, Vec<(u64, Point3, Point3, Unit3)>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Add a straight cut between two poses on one axis.
+    pub(super) fn record(&self, from: ToolPose, to: ToolPose) {
+        if from.axis != to.axis {
+            return;
+        }
+        let mut chords = self.chords();
+        let serial = chords.last().map_or(0, |last| last.0 + 1);
+        if chords.len() == 2 * CUT_TRACK_CHORDS {
+            chords.drain(..CUT_TRACK_CHORDS);
+        }
+        chords.push((serial, from.tip, to.tip, from.axis));
+    }
+
+    /// A mark to [Self::rewind] to.
+    pub(super) fn mark(&self) -> u64 {
+        self.chords().last().map_or(0, |last| last.0 + 1)
+    }
+
+    /// Forget the cuts recorded since a mark.
+    pub(super) fn rewind(&self, mark: u64) {
+        self.chords().retain(|chord| chord.0 < mark);
+    }
+
+    /// Whether a pose is on an earlier cut or straight above it.
+    fn covers(&self, pose: ToolPose) -> bool {
+        let axis = pose.axis.get();
+        self.chords().iter().rev().any(|&(_, from, to, along)| {
+            if along != pose.axis {
+                return false;
+            }
+            let chord = to - from;
+            let length_squared = chord.length_squared();
+            let s = if length_squared > 0.0 {
+                ((pose.tip - from).dot(chord) / length_squared).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let above = pose.tip - (from + chord * s);
+            let height = above.dot(axis);
+            height >= -CUT_TRACK_SIDE_MM && (above - axis * height).length() <= CUT_TRACK_SIDE_MM
+        })
+    }
+}
+
 pub(super) struct LinkAvoids<'a> {
     scenes: &'a AvoidScenes<'a>,
     block: Mutex<Option<AvoidHit<'a>>>,
@@ -305,6 +371,8 @@ pub(super) struct Checks<'a, 'job, 'env> {
     pub(super) support_cache: &'a SupportCache,
     pub(super) line_certificates: &'a LineCertificates,
     pub(super) stock_certificates: &'a StockCertificates,
+    /// The cuts this operation has made so far.
+    pub(super) cut_track: &'a CutTrack,
     pub(super) virtual_stock: bool,
     #[cfg(test)]
     pub(super) test_fault: super::TestFault,
@@ -858,6 +926,29 @@ impl<'a> Checks<'a, '_, '_> {
         cutting: bool,
         margin: f64,
     ) -> Result<bool, PlanError> {
+        // A move straight along the tool axis whose lower end is over one
+        // of this operation's own cuts stays in space the tool has been in.
+        // Only a move that may touch stock is granted this way: the walls
+        // of the tool's own slot stand at its rim, and a stock model sees
+        // a rapid or a link between them as a graze.
+        if margin == 0.0
+            && motion.kind.is_cutting()
+            && motion.kind != MoveKind::Cut
+            && let Curve3::Line { from, to } = motion.curve
+        {
+            let axis = motion.axis.get();
+            let travel = to - from;
+            let along = travel.dot(axis);
+            if (travel - axis * along).length() <= CURVE_EPS
+                && self.over_own_cut(if along < 0.0 {
+                    motion.end()
+                } else {
+                    motion.start()
+                })
+            {
+                return Ok(true);
+            }
+        }
         // Candidate connections often retry the same withdrawal, approach,
         // or axial rapid suffix. Preserve the directed sweep and its exact
         // roles and margin. Bulk cutting chords are checked only once here.
@@ -1068,6 +1159,11 @@ impl<'a> Checks<'a, '_, '_> {
 
     pub(super) fn station_air(&self, pose: ToolPose, margin: f64) -> Result<bool, PlanError> {
         if self.station_outside_bound(pose, margin) {
+            return Ok(true);
+        }
+        // The walls of the tool's own slot stand at its rim, so only a
+        // station asked for with no margin can be granted from the track.
+        if margin == 0.0 && self.over_own_cut(pose) {
             return Ok(true);
         }
         if self.virtual_stock
@@ -1519,6 +1615,36 @@ impl<'a> Checks<'a, '_, '_> {
         (self.stock_clear(motion, false, margin)? && self.line_clear(motion)?)
             .then(|| withdrawal(kind))
             .transpose()
+    }
+
+    /// Whether a pose is in space this operation's own cuts have already
+    /// swept: on an earlier straight cut or straight above it, with a tool
+    /// that gets no narrower upward. See [CutTrack].
+    pub(super) fn over_own_cut(&self, pose: ToolPose) -> bool {
+        self.cut_track.covers(pose) && self.widens_upward()
+    }
+
+    fn widens_upward(&self) -> bool {
+        let assembly = self.env.assembly;
+        let (low, high) = assembly.profile().z_range();
+        let mut heights: Vec<f64> = (0..=256)
+            .map(|step| low + (high - low) * f64::from(step) / 256.0)
+            .collect();
+        // Either side of every joint, where a radius can step.
+        for band in &assembly.bounding_cylinders() {
+            for joint in [band.z_low, band.z_high] {
+                heights.extend([joint - 1e-6, joint + 1e-6]);
+            }
+        }
+        heights.retain(|height| (low..=high).contains(height));
+        heights.sort_by(f64::total_cmp);
+        let mut widest = 0.0_f64;
+        heights.into_iter().all(|height| {
+            let radius = assembly.radius_at(height).unwrap_or(widest);
+            let widens = radius >= widest - 1e-9;
+            widest = widest.max(radius);
+            widens
+        })
     }
 
     fn motion_execution_margin(&self) -> f64 {
