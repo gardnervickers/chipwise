@@ -403,7 +403,24 @@ async fn setup_rotary_axis_is_suggested_set_and_seats_the_zero() {
     )
     .await;
     let job = format!("/api/jobs/{}", created["jobId"].as_str().unwrap());
-    let snapshot = wait_for_plan(&app, &job).await;
+    rotary_axis_is_suggested_set_and_seats_the_zero(&app, &job).await;
+}
+
+/// [setup_rotary_axis_is_suggested_set_and_seats_the_zero] on the bar coupon,
+/// whose face-0 is a side of the bar.
+#[tokio::test]
+async fn the_bar_coupons_rotary_axis_is_suggested_set_and_seats_the_zero() {
+    let (app, job) = bar_coupon_job();
+    rotary_axis_is_suggested_set_and_seats_the_zero(&app, &job).await;
+}
+
+/// The setup's rotary axis is suggested from the bar, set from a picked face
+/// (face-0, a side of the bar) or a line, and the zero's Y and Z follow the
+/// line. A line across the rotary is refused with the reason, null returns
+/// to the suggestion, and a setting that is neither a pick nor a line is
+/// refused.
+async fn rotary_axis_is_suggested_set_and_seats_the_zero(app: &axum::Router, job: &str) {
+    let snapshot = wait_for_plan(app, job).await;
     let axis = &snapshot["setups"][0]["rotaryAxis"];
     assert_eq!(axis["source"], "suggested", "{axis}");
     assert_eq!(axis["suggestedFrom"], "bar", "{axis}");
@@ -566,6 +583,29 @@ async fn rotary_bar_default_plan_wraps_its_floors() {
 /// A 12 mm bar 24 long along X with a flat 1.5 deep along its -Z side.
 const BAR_FLAT: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/bar-flat.step");
 
+/// The bar coupon held as the shaft sample is held: round stock along X with
+/// 1 mm past each end, the 4th-axis mill, no vise and one setup zeroed on the
+/// bar's axis. The setup starts with no suggested toolpaths.
+fn bar_coupon_job() -> (axum::Router, String) {
+    let server = App::open_with_registry(None, None).unwrap();
+    let app = super::super::super::router_for(server.clone());
+    let session = server
+        .create_with("bar-flat.step", BAR_FLAT.to_vec(), |draft| {
+            draft.every_face = false;
+            let settings = &mut draft.settings;
+            settings["stock"] = json!({"mode":"cylinder","axis":"x","diameter":12.,"ends":1.});
+            settings["machine"]["profileId"] = json!("pm728vt");
+            settings["workholding"] = json!("none");
+            let top = draft.add_setup("top", None)?;
+            draft
+                .setup_settings
+                .insert(top, json!({"origin":{"custom":[0., 0., 0.]}}));
+            Ok(())
+        })
+        .unwrap();
+    (app, format!("/api/jobs/{}", session.id))
+}
+
 /// A floor finish after roughing on round bar stock resolves the finishing
 /// stock check (#58): on the bar coupon, held as the shaft sample is held.
 #[tokio::test]
@@ -581,26 +621,7 @@ async fn bar_flat_finish_after_roughing_on_bar_stock() {
         panic!("one downward flat: {faces:?}");
     };
     let flat = format!("face-{}", flat["id"]);
-    let server = App::open_with_registry(None, None).unwrap();
-    let app = super::super::super::router_for(server.clone());
-    // The shaft sample's bar: round stock along X with 1 mm past each end,
-    // the 4th-axis mill, no vise and one setup zeroed on the bar's axis. The
-    // setup starts with no suggested toolpaths.
-    let session = server
-        .create_with("bar-flat.step", BAR_FLAT.to_vec(), |draft| {
-            draft.every_face = false;
-            let settings = &mut draft.settings;
-            settings["stock"] = json!({"mode":"cylinder","axis":"x","diameter":12.,"ends":1.});
-            settings["machine"]["profileId"] = json!("pm728vt");
-            settings["workholding"] = json!("none");
-            let top = draft.add_setup("top", None)?;
-            draft
-                .setup_settings
-                .insert(top, json!({"origin":{"custom":[0., 0., 0.]}}));
-            Ok(())
-        })
-        .unwrap();
-    let job = format!("/api/jobs/{}", session.id);
+    let (app, job) = bar_coupon_job();
     let snapshot = wait_for_plan(&app, &job).await;
     let setup = snapshot["setups"][0]["id"].clone();
     let mut ids = Vec::new();
