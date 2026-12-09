@@ -1,11 +1,18 @@
 // Menus that drop from the top strip: posting and file actions.
 import { h } from '../format.js';
 
-export function postMenu({manifest, job, result, busy, error}) {
+// A program number as posts take it: O and up to five digits, or digits.
+export function programNumberProblem(text) {
+  return /^O?\d{1,5}$/i.test(String(text).trim()) && Number(String(text).trim().replace(/^O/i, '')) > 0 ? '' : 'Use a number from 1 to 99999, with or without the O.';
+}
+
+export function postMenu({manifest, job, result, busy, error, program = 'O1001', programError = ''}) {
   const posts = manifest.library('posts');
   let out = `<h3>Post G-code</h3>
     <div class="fld"><label for="post-choice">Post</label><select id="post-choice" data-menu="post">${posts.map((p) =>
-      `<option value="${h(p.id)}" ${p.id === job.settings.post ? 'selected' : ''}>${h(p.name)}</option>`).join('')}</select></div>`;
+      `<option value="${h(p.id)}" ${p.id === job.settings.post ? 'selected' : ''}>${h(p.name)}</option>`).join('')}</select></div>
+    <div class="fld${programError ? ' invalid' : ''}"><label for="post-program">Program number</label><div class="box"><input type="text" id="post-program"
+      data-menu-program value="${h(program)}" inputmode="numeric" autocomplete="off"></div>${programError ? `<div class="msg">${h(programError)}</div>` : ''}</div>`;
   const posted = result?.rev === job.rev ? result : null;
   const eligible = posted && posted.export?.eligible !== false;
   const status = postStatus(job, posted);

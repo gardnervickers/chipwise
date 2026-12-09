@@ -121,9 +121,14 @@ function machineSub(m) {
   return `${axes}${travel} · ${Math.round(m.rpmMax)} rpm`;
 }
 
-export function machineHtml(machines, current) {
-  return `<div class="sp-list">${machines.map((m) => `<button class="sp-card${m.id === current ? ' on' : ''}" data-sp="machine" data-v="${h(m.id)}">
-    <b>${h(m.name)}</b><small>${h(machineSub(m))}</small></button>`).join('')}</div>`;
+// The machines to pick from. Changing the job's machine asks first: the
+// card picked waits under a Switch / Keep row until one is pressed.
+export function machineHtml(machines, current, asking = null) {
+  const name = (id) => machines.find((m) => m.id === id)?.name ?? id;
+  return `<div class="sp-list">${machines.map((m) => `<button class="sp-card${m.id === current ? ' on' : ''}${m.id === asking ? ' ask' : ''}" data-sp="machine" data-v="${h(m.id)}">
+    <b>${h(m.name)}</b><small>${h(machineSub(m))}</small></button>
+    ${m.id === asking ? `<div class="sp-ask"><button class="btn primary" data-sp="machine-yes" data-v="${h(m.id)}" title="Switch the job to ${h(m.name)}">Switch machine</button>
+      <button class="btn quiet" data-sp="machine-no" title="Keep ${h(name(current))}">Keep current</button></div>` : ''}`).join('')}</div>`;
 }
 
 // Materials by group, saved ones under their own group.

@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { postMenu, postStatus } from '../ui/menus.js';
+import { postMenu, programNumberProblem, postStatus } from '../ui/menus.js';
 
 const job = (readiness, extra = {}) => ({rev:4, readiness, ...extra});
 
@@ -47,4 +47,14 @@ test('warnings never hold the post: it says how many it can post, or posted, pas
   const html = postMenu({manifest:{library:() => []}, job:{...ready, settings:{}, file:{name:'p.step'}}, result:posted});
   assert.match(html, /Posted with <button class="link" data-menu="to-issues">1 warning<\/button>\.<\/p>/);
   assert.equal(postStatus(job({state:'ready', warnings:0}), {rev:4, export:{eligible:true, warnings:[]}}).text, 'Posted.');
+});
+
+test('the post takes a program number, O and up to five digits', () => {
+  assert.equal(programNumberProblem('O1002'), '');
+  assert.equal(programNumberProblem('2040'), '');
+  assert.match(programNumberProblem('O0'), /1 to 99999/);
+  assert.match(programNumberProblem('O123456'), /1 to 99999/);
+  assert.match(programNumberProblem('abc'), /1 to 99999/);
+  const html = postMenu({manifest:{library:() => []}, job:{...job({state:'ready'}), settings:{}, file:{name:'p.step'}}, program:'O2040'});
+  assert.match(html, /id="post-program"[\s\S]*value="O2040"/);
 });
