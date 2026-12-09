@@ -1,11 +1,25 @@
 // The volume layer: in-process stock at any time, ray-marched from the
 // simulator's removal-time planes. Only material still to remove is drawn,
-// in amber; the finished part is the shaded mesh beneath it.
+// coloured by how thick it stands over the part, as a stock comparison does;
+// the finished part is the shaded mesh beneath it.
 import * as THREE from 'three';
 import { volumeBrickSize } from '../sim.js';
 
 const UPLOAD_BYTES = 2*1024*1024;
-const AMBER = new THREE.Color(0xffa424);
+
+// Stock left over the part, in mm, and its colour: green where the part is
+// nearly reached, through yellow and orange to red for thick stock. Colours
+// blend on a log scale between these stops, so tenths stay apart.
+export const STOCK_SCALE = [
+  {mm:0, color:'#3ccf6e'}, {mm:.25, color:'#b8e04a', unlabelled:true}, {mm:1, color:'#ffd84a'},
+  {mm:3, color:'#ff9a2e'}, {mm:8, color:'#ff4d4f'},
+];
+const scaleTop = STOCK_SCALE.at(-1).mm, scaleKnee = STOCK_SCALE[1].mm;
+// Where a thickness falls on the scale, 0 to 1.
+export const scalePosition = (mm) =>
+  Math.max(0, Math.min(1, Math.log2(1 + Math.max(0, mm)/scaleKnee)/Math.log2(1 + scaleTop/scaleKnee)));
+const scaleColors = STOCK_SCALE.map(({color}) => new THREE.Color(color));
+const scaleStops = STOCK_SCALE.map(({mm}) => scalePosition(mm));
 // Classification planes: 0 air, 1 uncut stock, 2 model, 3 gouge, 4 collision,
 // 6 stock thinner than a voxel that its centre misses (a roughing allowance).
 const MODEL = 2;
@@ -110,7 +124,7 @@ export class StockVolume {
       transparent:true, depthWrite:false,
       uniforms:{
         removal:{value:textures.removal}, classification:{value:textures.classification}, bricks:{value:textures.bricks},
-        amber:{value:AMBER}, dims:{value:new THREE.Vector3(...dims)}, boundsMin:{value:new THREE.Vector3(...min)},
+        scaleColors:{value:scaleColors}, scaleStops:{value:scaleStops}, dims:{value:new THREE.Vector3(...dims)}, boundsMin:{value:new THREE.Vector3(...min)},
         pitch:{value:pitch}, timeScale:{value:timeScale}, playhead:{value:0}, opacity:{value:.66},
         eyeVoxel:{value:new THREE.Vector3()}, clipFromLocal:{value:new THREE.Matrix4()}, normalFromLocal:{value:new THREE.Matrix3()},
       },
@@ -217,7 +231,8 @@ const fragmentShader = `
   uniform usampler3D removal;
   uniform usampler3D classification;
   uniform usampler3D bricks;
-  uniform vec3 amber;
+  uniform vec3 scaleColors[${STOCK_SCALE.length}];
+  uniform float scaleStops[${STOCK_SCALE.length}];
   uniform vec3 dims;
   uniform vec3 boundsMin;
   uniform vec3 pitch;
@@ -265,6 +280,46 @@ const fragmentShader = `
     return max(0.0, min(dist.x, min(dist.y, dist.z)));
   }
 
+  // Stock left over the part at a surface point: marched inward along a
+  // direction (in mm) to the first part voxel, in mm. With no part below,
+  // the stock is as thick as it gets.
+  float depthAlong(vec3 hv, vec3 normal) {
+    float step = 0.5 * min(pitch.x, min(pitch.y, pitch.z));
+    vec3 dv = -normal * step / pitch;
+    vec3 p = hv;
+    for (int i = 0; i < 128; i++) {
+      p += dv;
+      ivec3 c = ivec3(floor(p));
+      if (!inGrid(c)) break;
+      if (texelFetch(classification, c, 0).r == ${MODEL}u) return (float(i) + 0.5) * step;
+      if (!hasStock(texelFetch(removal, c, 0).r)) break;
+    }
+    return 1e3;
+  }
+
+  // How far the part is from a surface point of the stock: the nearest of
+  // the depths along the surface normal and along the six axes. Stock beside
+  // a wall is as thick as its distance to that wall, whichever way it faces.
+  float thickness(vec3 hv, vec3 normal) {
+    float depth = depthAlong(hv, normal);
+    for (int axis = 0; axis < 3; axis++) {
+      vec3 e = vec3(0.0);
+      e[axis] = 1.0;
+      depth = min(depth, min(depthAlong(hv, e), depthAlong(hv, -e)));
+    }
+    return depth;
+  }
+
+  vec3 stockColor(float mm) {
+    float x = clamp(log2(1.0 + mm / ${scaleKnee.toFixed(4)}) / log2(1.0 + ${(scaleTop/scaleKnee).toFixed(4)}), 0.0, 1.0);
+    vec3 color = scaleColors[0];
+    for (int i = 1; i < ${STOCK_SCALE.length}; i++) {
+      float f = clamp((x - scaleStops[i-1]) / (scaleStops[i] - scaleStops[i-1]), 0.0, 1.0);
+      color = mix(color, scaleColors[i], f);
+    }
+    return color;
+  }
+
   vec3 grad(ivec3 c, vec3 f) {
     ivec3 dx = ivec3(2,0,0), dy = ivec3(0,2,0), dz = ivec3(0,0,2);
     return vec3(trilinear(corners(c + dx), f) - trilinear(corners(c - dx), f),
@@ -304,9 +359,10 @@ const fragmentShader = `
     ivec3 c = ivec3(floor(co));
     vec3 g = grad(c, fract(co));
     vec3 ln = dot(g, g) > 1e-7 ? -g : -dir;
-    vec3 n = normalize(normalFromLocal * (ln / pitch));
+    vec3 outward = normalize(ln / pitch);
+    vec3 n = normalize(normalFromLocal * outward);
     float light = 0.62 + 0.22 * (0.5 + 0.5 * n.z) + 0.3 * max(0.0, dot(n, normalize(vec3(1.0, -3.0, 5.0))));
-    fragColor = linearToOutputTexel(vec4(amber * light, opacity));
+    fragColor = linearToOutputTexel(vec4(stockColor(thickness(hv, outward)) * light, opacity));
     // Sit just behind the true surface so material within a voxel of the part
     // never shows through the part's own faces. Thin stock already lies
     // outside the part, so draw it where it is.
