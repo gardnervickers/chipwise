@@ -114,27 +114,15 @@ fn cli_post_names_operations_without_a_strategy_and_posts_the_rest() {
 /// and require one decision: the same blocked reasons, or the same NC.
 async fn assert_web_and_cli_release_agree(job: &Job, revision: u64) -> Value {
     let report = job.verify(revision).await;
-    // Post as the workbench does: its program number, file name and the
-    // post's option defaults.
+    // Post as the workbench does: its program number and file name, and no
+    // post options, so the job's own are the ones posted and replayed.
     let snapshot = get(&job.route).await;
     let post = snapshot["settings"]["post"].as_str().unwrap_or("linuxcnc");
-    let posts = get("/api/posts").await;
-    let defaults: serde_json::Map<String, Value> = posts
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|entry| entry["id"] == post)
-        .and_then(|entry| entry["optionsSchema"]["properties"].as_object())
-        .into_iter()
-        .flatten()
-        .filter(|(_, property)| !property["default"].is_null())
-        .map(|(key, property)| (key.clone(), property["default"].clone()))
-        .collect();
     let web = json_request(
         "POST",
         &job.path("/post"),
         json!({"programNumber":"O1001", "fileName":"test-cube", "split":"perSetup",
-            "post":post, "options":defaults}),
+            "post":post}),
         Some(revision),
         StatusCode::OK,
     )
