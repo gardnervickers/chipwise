@@ -161,6 +161,11 @@ async function boot() {
 
 function showStart(note = '') {
   $('#start').hidden = false;
+  // With a job open, a changed file can come in as a new version of its
+  // model instead of a new job.
+  const version = $('#start-version');
+  version.hidden = !S.job?.file?.name;
+  if (S.job?.file?.name) version.textContent = `New version of ${S.job.file.name}`;
   $('#start-note').textContent = note;
   $('#progress').hidden = true;
   showRecent();
@@ -973,6 +978,9 @@ function renderTree() {
     renderErrors();
   }
   tree.render(S.doc, {selected:S.selected, current:S.selected && !S.doc.ops.has(S.selected) ? null : S.current, done, total:S.timeline.total,
+    // Each setup's time as the job's clock lays it out, so the setups add
+    // up to the job's total.
+    setupTimes:new Map(S.timeline.setups.map((x) => [x.id, x.t1 - x.t0])),
     planning:planning(), focus:S.focus, experimental:(op) => opIsExperimental(S.manifest, op),
     shown:(op) => keptRow(op),
     open:S.panel?.kind === 'setup' ? S.panel.id : null, sub:setupSub, canAdd:Boolean(S.job?.settings?.machine?.profileId)});
@@ -3997,6 +4005,7 @@ window.addEventListener('keydown', (e) => {
   if (shop?.open) return;
   if (e.key === 'Escape' && drawer.open) { closeDrawer(); return; }
   if (e.target.closest('input,select,textarea,#track')) return;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); saveJob(); return; }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); $(e.shiftKey ? '#redo' : '#undo').click(); return; }
   if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey && S.lastHover && stepRung(e.shiftKey)) { e.preventDefault(); return; }
   if (e.key === ']') { stepSpeed(1); return; }
@@ -4289,16 +4298,30 @@ $('#menu').addEventListener('click', async (e) => {
     }
     renderMenu();
   } else if (b.dataset.menu === 'save') {
+    await saveJob();
+  }
+});
+
+// The job as a file in the downloads, to open again later.
+async function saveJob() {
+  if (!S.jobId || !S.job) return;
+  try {
     const text = await api.saveFile(S.jobId);
     const href = URL.createObjectURL(new Blob([text], {type:'application/json'}));
     download([{name:`${S.job.file.name.replace(/\.(step|stp)$/i, '')}.chipwise.json`, url:href}]);
     setTimeout(() => URL.revokeObjectURL(href), 1000);
     toast('Job saved to your downloads.');
-  }
-});
+  } catch (error) { toast(error.message, true); }
+}
+$('#savebtn').addEventListener('click', saveJob);
 
 // ---------- start screen ----------
 
+$('#start-version').addEventListener('click', () => {
+  $('#start').hidden = true;
+  openPanel({kind:'model'});
+  $('[data-sp-file]', $('#rbody'))?.click();
+});
 $('#samples').addEventListener('click', (e) => {
   const b = e.target.closest('[data-sample]');
   if (b) create(b.dataset.sample);

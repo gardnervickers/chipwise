@@ -823,3 +823,4 @@ summary i.dot{display:inline-block;width:6px;height:6px;border-radius:50%;backgr
 .opmenu button:hover,.opmenu button:focus-visible{background:var(--glass-2)}
 .opmenu button.danger{color:var(--bad)}
 #roff[aria-pressed="true"]{color:var(--amber-ink)}
+#start-version{display:block;margin:10px auto 0}
