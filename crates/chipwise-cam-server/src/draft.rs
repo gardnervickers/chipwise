@@ -379,7 +379,16 @@ impl Draft {
         // left for every operation's plan to fail on. A picked stock body
         // replaces it when the job is planned.
         if job.bodies.stock.is_none() {
-            chipwise_cam::rotary_plan::held_stock(&job, part)?.bounds(part.bbox)?;
+            let stock = chipwise_cam::rotary_plan::held_stock(&job, part)?;
+            stock.bounds(part.bbox)?;
+            // A vise grip the setup's stock cannot take is refused with the
+            // range it can, rather than left for planning to fail on.
+            for setup in &job.setups {
+                if let Some(vise) = &setup.vise {
+                    let frame = chipwise_cam::plan::setup_coordinates(part.bbox, &stock, setup)?;
+                    vise.check_grip(frame.stock.max[2] - frame.stock.min[2])?;
+                }
+            }
         }
         Ok(job)
     }
