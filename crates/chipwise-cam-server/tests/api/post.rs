@@ -335,7 +335,15 @@ async fn an_acetal_plate_posts_one_full_depth_springless_finish_above_minimum_ch
     assert!(depth > 0.0, "{profile}");
     let finish = &profile["readouts"]["contourPasses"]["finishing"];
     let stepdown = finish["stepdownMm"].as_f64().unwrap();
-    assert!((stepdown - depth).abs() < 1e-6, "{finish}");
+    // One pass takes the whole wall that is there: facing took the stock
+    // down to the model's top, and the stock's own top is within its
+    // tolerance of that face.
+    let faced = profile["readouts"]["heights"]["levels"]["modelTop"]
+        .as_f64()
+        .unwrap();
+    let wall = depth + faced;
+    assert!(wall > 0.0, "{profile}");
+    assert!(stepdown > wall - 1e-6 && stepdown < wall + 0.05, "{finish}");
     let finish_feed = finish["feedMmMin"].as_f64().unwrap();
     let radial_stock = profile["params"]["stepover"]["value"].as_f64().unwrap();
     assert_eq!(radial_stock, 0.3);

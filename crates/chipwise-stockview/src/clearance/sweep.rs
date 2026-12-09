@@ -6,11 +6,13 @@ use std::{
     },
 };
 
-use chipwise_contact::{PoseCurve, ToolPose};
+use chipwise_contact::{
+    ContactError, PoseCurve, SweepOptions, SweepStatus, ToolPose, swept_clearance_status,
+};
 use chipwise_cutter::{Assembly, BoundingCylinder, ProfileSegment, SegmentRole};
 use chipwise_geom::{Aabb3, Curve3, Point2, Point3, Seg2, Unit3, Vec3};
 
-use crate::{Region, StockView};
+use crate::{Region, StockScenes, StockView};
 
 const MAX_BOXES: usize = 8_192;
 const MIN_CELL: f64 = 0.0125;
@@ -198,6 +200,64 @@ fn swept_clear(
         sweep.interval(0.0, 1.0, bands, &|z| assembly.radius_at(z)),
         Cell::Clear
     )
+}
+
+/// Where a swept check reads the stock from. The caller chooses one; the
+/// check does not go on to another when its source cannot prove the sweep.
+#[derive(Clone, Copy)]
+pub enum SweptSource<'a> {
+    /// Box certificates, with this cache of them in front.
+    Scoped(&'a LocalStockClearance<'a>),
+    /// Box certificates asked of the stock itself ([swept_stock_clear]).
+    View(&'a dyn StockView),
+    /// The stock's boundary mesh, swept by the contact checker.
+    Scenes(&'a StockScenes<'a>),
+}
+
+/// The answer of [swept_stock_status].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SweptStatus {
+    /// The swept assembly was proved clear of the stock. False covers both
+    /// a sweep that meets stock and one that could not be proved.
+    pub clear: bool,
+    /// Contact evaluations a mesh sweep spent. `None` for box certificates.
+    pub evaluations: Option<usize>,
+}
+
+/// Whether a swept assembly stays clear of stock, from one source. Every
+/// band is widened by `options.required_margin`, and with `cutting` only the
+/// non-cutting bands have to clear. The other options steer a mesh sweep
+/// only, which is also the only source that can fail.
+pub fn swept_stock_status(
+    source: SweptSource<'_>,
+    path: &dyn PoseCurve,
+    assembly: &Assembly,
+    cutting: bool,
+    options: SweepOptions,
+) -> std::result::Result<SweptStatus, ContactError> {
+    let margin = options.required_margin;
+    let boxes = |clear| SweptStatus {
+        clear,
+        evaluations: None,
+    };
+    Ok(match source {
+        SweptSource::Scoped(stock) => boxes(stock.swept_clear(path, assembly, cutting, margin)),
+        SweptSource::View(stock) => {
+            boxes(swept_stock_clear(stock, path, assembly, cutting, margin))
+        }
+        SweptSource::Scenes(stock) => {
+            let scene = if cutting {
+                &stock.cuttable
+            } else {
+                &stock.solid
+            };
+            let result = swept_clearance_status(scene, assembly, path, options)?;
+            SweptStatus {
+                clear: matches!(result.status, SweepStatus::Clear),
+                evaluations: Some(result.evaluations),
+            }
+        }
+    })
 }
 
 /// A sweep through the stock above a cut, with a witness when stock was found.

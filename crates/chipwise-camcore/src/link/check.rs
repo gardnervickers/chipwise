@@ -8,11 +8,13 @@ use std::{
 
 use chipwise_contact::{
     ClearanceChecker, DistanceSource, LinearMove, PolylineMove, PoseCurve, SweepOptions,
-    SweepStatus, ToolPose, swept_clearance_status,
+    SweepStatus, ToolPose,
 };
 use chipwise_cutter::{BoundingCylinder, CutterShape, SegmentRole};
 use chipwise_geom::{Aabb3, Curve3, Point3, Unit3, Vec3, tolerance::ToleranceStage};
-use chipwise_stockview::{LocalStockClearance, Region, StockScenes, StockView, swept_stock_clear};
+use chipwise_stockview::{
+    LocalStockClearance, Region, StockScenes, StockView, SweptSource, swept_stock_status,
+};
 use chipwise_toolpath::{CompensationSide, CubicSpline, Feed, MoveKind, PoseSample};
 use rayon::prelude::*;
 
@@ -993,34 +995,26 @@ impl<'a> Checks<'a, '_, '_> {
                     })
             }));
         }
-        if let Some(stock) = self.scoped_stock() {
-            self.count.fetch_add(1, Ordering::Relaxed);
-            return Ok(stock.swept_clear(path, self.env.assembly, cutting, margin));
-        }
-        if let Some(stock) = self.local_sweep_stock() {
-            self.count.fetch_add(1, Ordering::Relaxed);
-            return Ok(swept_stock_clear(
-                stock,
-                path,
-                self.env.assembly,
-                cutting,
-                margin,
-            ));
-        }
-        let fallback = self.fallback_stock(path.pose(0.0).tip)?;
-        let Some(stock) = self.stock.or(fallback) else {
-            return Ok(false);
-        };
-        let scene = if cutting {
-            &stock.cuttable
+        // One source answers each sweep: the scoped box cache, the stock's
+        // own box certificates, or its boundary mesh. A source that cannot
+        // prove the sweep is not followed by another.
+        let source = if let Some(stock) = self.scoped_stock() {
+            SweptSource::Scoped(stock)
+        } else if let Some(stock) = self.local_sweep_stock() {
+            SweptSource::View(stock)
         } else {
-            &stock.solid
+            let fallback = self.fallback_stock(path.pose(0.0).tip)?;
+            let Some(stock) = self.stock.or(fallback) else {
+                return Ok(false);
+            };
+            SweptSource::Scenes(stock)
         };
         self.count.fetch_add(1, Ordering::Relaxed);
-        let result = swept_clearance_status(
-            scene,
-            self.env.assembly,
+        let status = swept_stock_status(
+            source,
             path,
+            self.env.assembly,
+            cutting,
             SweepOptions {
                 // The contact budget is the verifier rather than planner spacing.
                 required_margin: margin,
@@ -1028,8 +1022,10 @@ impl<'a> Checks<'a, '_, '_> {
             },
         )
         .map_err(|err| self.contact(path.pose(0.0).tip, err))?;
-        stats::sweep_evaluations(result.evaluations);
-        Ok(matches!(result.status, SweepStatus::Clear))
+        if let Some(evaluations) = status.evaluations {
+            stats::sweep_evaluations(evaluations);
+        }
+        Ok(status.clear)
     }
 
     fn scoped_stock(&self) -> Option<&LocalStockClearance<'_>> {
@@ -1607,13 +1603,17 @@ impl<'a> Checks<'a, '_, '_> {
                     match Motion::line(pose.tip, far.tip, near.axis, MoveKind::Rapid) {
                         Some(motion) if motion.curve.validate(CURVE_EPS).is_ok() => {
                             self.stock_enclosure_clear(motion, false, margin)
-                                || swept_stock_clear(
-                                    local.view,
+                                || swept_stock_status(
+                                    SweptSource::View(local.view),
                                     &motion.path(),
                                     self.env.assembly,
                                     false,
-                                    margin,
+                                    SweepOptions {
+                                        required_margin: margin,
+                                        ..self.sweep()
+                                    },
                                 )
+                                .is_ok_and(|status| status.clear)
                         }
                         _ => false,
                     },
