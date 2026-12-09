@@ -102,7 +102,8 @@ pub(super) fn op<'a>(snapshot: &'a Value, id: &str) -> &'a Value {
 }
 
 // In a vise the outside profile stops above the jaws, well short of the
-// bottom of the part. The job says so in one line, with how much is left.
+// bottom of the part. The job says so in one line, with how much is left:
+// a note, as in Fusion, since a one-setup vise job always leaves the bottom.
 #[tokio::test]
 async fn coupon_outside_profile_held_up_by_the_vise_says_what_is_left() {
     let draft = draft_running("blind-hole.step", BLIND_HOLE, |op| {
@@ -110,7 +111,7 @@ async fn coupon_outside_profile_held_up_by_the_vise_says_what_is_left() {
     })
     .await;
     let app = router_for(App::open_with_registry(None, None).unwrap());
-    let (_, snapshot) = upload(&app, "blind-hole.step", BLIND_HOLE, Some(&draft)).await;
+    let (job, snapshot) = upload(&app, "blind-hole.step", BLIND_HOLE, Some(&draft)).await;
     let setup = &snapshot["setups"][0];
     let bottom = setup["partBounds"]["min"][2].as_f64().unwrap();
     let limit = setup["viseLowestSideZ"]["value"].as_f64().unwrap();
@@ -130,7 +131,7 @@ async fn coupon_outside_profile_held_up_by_the_vise_says_what_is_left() {
         panic!("{}", snapshot["readiness"]);
     };
     assert_eq!(note["target"]["op"], profile["id"], "{note}");
-    assert_eq!(note["severity"], "warning", "{note}");
+    assert_ne!(note["severity"], "warning", "{note}");
     assert_eq!(
         note["text"],
         format!(
@@ -138,6 +139,54 @@ async fn coupon_outside_profile_held_up_by_the_vise_says_what_is_left() {
             limit - bottom
         )
     );
+    let revision = snapshot["rev"].as_u64().unwrap();
+    verified(&app, &job, revision).await;
+    let snapshot = call(&app, "GET", &job, Value::Null, StatusCode::OK).await;
+    let readiness = &snapshot["readiness"];
+    // The vise hold-up and the hole without its own cut are notes: only the
+    // switched-off suggestions leave the job unfinished and count as a
+    // warning.
+    assert_eq!(readiness["state"], "incomplete", "{readiness}");
+    assert_eq!(
+        readiness["unfinished"],
+        json!(["5 operations switched off"]),
+        "{readiness}"
+    );
+    assert_eq!(
+        readiness["coverageNotes"],
+        json!([
+            "1 operation stopped above the vise",
+            "1 feature without its own cut"
+        ]),
+        "{readiness}"
+    );
+    let issues = call(
+        &app,
+        "GET",
+        &format!("{job}/issues"),
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    let warnings: Vec<_> = issues["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|issue| issue["severity"] == "warn")
+        .collect();
+    let [switched_off] = warnings.as_slice() else {
+        panic!("{issues:#}");
+    };
+    assert_eq!(switched_off["kind"], "switchedOff", "{switched_off}");
+    assert_eq!(readiness["warnings"], 1, "{readiness}");
+    let vise = issues["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|issue| issue["kind"] == "vise")
+        .expect("the vise row");
+    assert_eq!(vise["severity"], "info", "{vise}");
+    assert_eq!(vise["op"]["id"], profile["id"], "{vise}");
 }
 
 // A through drill breaks out under the stock, into the gap the parallels

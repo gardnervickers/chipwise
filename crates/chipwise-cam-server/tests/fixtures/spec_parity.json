@@ -15,7 +15,7 @@
     "The requested feed exceeds the machine's maximum feed.",
     "Enter a whole number.",
     "Choose one of automatic, parallel, waterline, scallop.",
-    "Choose one of auto, ramp, helix, vertical_arc.",
+    "Choose one of auto, ramp.",
     "Invalid heights: invalid type: boolean `true`, expected struct Heights",
     "Invalid heights: invalid type: string \"x\", expected struct Heights",
     "Invalid heights: invalid type: string \"climb\", expected struct Heights",
