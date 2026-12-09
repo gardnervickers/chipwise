@@ -209,6 +209,28 @@ export function signHtml(sign) {
       : `Seen from the tailstock. ${sign.source === 'job' ? 'Set for this job' : 'From the machine profile'}, not yet checked: jog A+ to confirm.`}</p></div>`;
 }
 
+// The part's three candidate bar axes: along each model axis, the bar
+// that just holds the part's section and how long the part is that way.
+export function barAxes(bounds) {
+  if (!bounds) return [];
+  return [0, 1, 2].map((k) => ({axis: 'xyz'[k], length: bounds.max[k] - bounds.min[k],
+    diameter: 2 * sectionRadius(bounds, k)}));
+}
+
+// The axis a 4th-axis setup turns the part about by default: round stock's
+// own axis, else the part's longest side, as a bar is held.
+export function defaultBarAxis(bounds, stock) {
+  if (stock?.mode === 'cylinder' && stock.axis) return stock.axis;
+  const bars = barAxes(bounds);
+  return bars.length ? bars.reduce((a, b) => (b.length > a.length + 1e-6 ? b : a)).axis : 'x';
+}
+
+// The model axis a line runs along, or null when it runs at an angle.
+export function lineAxis(direction) {
+  const k = [0, 1, 2].find((i) => Math.abs(direction?.[i] ?? 0) > 0.999);
+  return k == null ? null : 'xyz'[k];
+}
+
 // The 3-axis / 4th-axis switch and, on the A axis, where the axis and the
 // zero along it come from. Y0 and Z0 sit on the axis.
 function rotaryHtml(ctx) {
@@ -219,11 +241,16 @@ function rotaryHtml(ctx) {
   if (!on) return `<div class="sp-sec">${modes}</div>`;
   const picking = armed === 'a';
   const x0 = setup.origin?.x ?? 'min';
+  const along = rotary.axis?.source === 'set' && rotary.axis.face == null && rotary.axis.edge == null ? lineAxis(rotary.axis.direction) : null;
+  const bars = barAxes(ctx.job?.file?.modelBounds ?? ctx.job?.file?.bounds);
+  const choices = bars.length ? `<div class="sp-bars" role="group" aria-label="Bar along">${bars.map((b) =>
+    `<button data-sp="abar" data-v="${b.axis}" aria-pressed="${along === b.axis}" title="A bar along the part's ${b.axis.toUpperCase()}, ${mm(b.length)} mm long">
+      <b>Part ${b.axis.toUpperCase()}</b><small>Ø${mm(Math.ceil(b.diameter * 10) / 10)} × ${mm(b.length)}</small></button>`).join('')}</div>` : '';
   return `<div class="sp-sec">${modes}</div>
-  <div class="sp-sec"><div class="sp-head"><span class="label">A axis</span>
-      <span class="sp-tools"><button class="btn quiet small" data-sp="areset">Reset</button></span></div>
+  <div class="sp-sec"><span class="label">A axis along</span>
+    ${choices}
     <div class="sp-axis"><span class="an a-a">A</span>
-      <button class="sp-src${picking ? ' on' : ''}" data-sp="arm" data-v="a" aria-pressed="${picking}">${h(picking ? 'Pick a round face or an edge…' : rotaryWords(rotary.axis))}</button>
+      <button class="sp-src${picking ? ' on' : ''}" data-sp="arm" data-v="a" aria-pressed="${picking}">${h(picking ? 'Pick a round face or an edge…' : along ? 'Or pick a round face or an edge' : rotaryWords(rotary.axis))}</button>
       <button class="ico${setup.rotaryReversed ? ' on' : ''}" data-sp="arev" title="Turn the part end for end" aria-label="Turn the part end for end" aria-pressed="${Boolean(setup.rotaryReversed)}">⇄</button></div>
     <p class="sp-hint">Y0 and Z0 sit on the A axis.</p></div>
   ${signHtml(rotary.sign)}
@@ -285,9 +312,11 @@ export function stockHtml(ctx) {
   } else {
     body += seg([['rel', 'Relative to the part'], ['fixed', 'Fixed size']], mode, 'smode', ' style="width:100%"');
     if (kind === 'round') {
-      body += `<div class="sp-row"><span class="sp-lab">Axis along</span>${seg(AX.map((a) => [a.toLowerCase(), a]), setupAxisOf(stock.axis ?? 'z', rot), 'raxis')}</div>`;
+      // On the 4th axis the bar runs along A; otherwise it lies along a setup axis.
+      body += ctx.rotary?.on ? `<p class="sp-hint">The bar runs along the A axis.</p>`
+        : `<div class="sp-row"><span class="sp-lab">Along setup</span>${seg(AX.map((a) => [a.toLowerCase(), a]), setupAxisOf(stock.axis ?? 'z', rot), 'raxis')}</div>`;
       if (mode === 'rel') body += `<div class="sp-row"><span class="sp-lab">Radial</span>${stepper('Radial', 'radial', stock.grow ?? 2, {min: 0})}</div>
-        <div class="sp-row"><span class="sp-lab">Ends</span>${stepper('Ends', 'ends', stock.ends ?? 1, {min: 0})}</div>`;
+        <div class="sp-row"><span class="sp-lab">${ctx.rotary?.on ? 'Each end' : 'Ends'}</span>${stepper('Ends', 'ends', stock.ends ?? 1, {min: 0})}</div>`;
       else body += `<div class="sp-row"><span class="sp-lab">Diameter</span>${stepper('Diameter', 'diameter', stock.diameter ?? 0, {step: 1, min: 1})}</div>
         <div class="sp-row"><span class="sp-lab">Length</span>${stepper('Length', 'length', stock.height ?? 0, {step: 1, min: 1})}</div>`;
     } else if (mode === 'fixed') {

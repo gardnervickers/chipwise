@@ -29,7 +29,7 @@ import { Shop } from './ui/shop.js';
 import { ToolDrawer } from './ui/drawer.js';
 import { stateOf, widgetOf } from './ui/fields.js';
 import { compound } from './ui/compound.js';
-import { axisMap, bodiesHtml, machineHtml, modelAxisOf, modelHtml, panelHtml, relativeRows, relativeStock, roundDiameter, roundStock, stockKind, toModel as setupToModel, toSetup } from './ui/setuppanel.js';
+import { axisMap, bodiesHtml, defaultBarAxis, lineAxis, machineHtml, modelAxisOf, modelHtml, panelHtml, relativeRows, relativeStock, roundDiameter, roundStock, stockKind, toModel as setupToModel, toSetup } from './ui/setuppanel.js';
 
 const SAMPLES = [['bracket','Bracket'],['manifold','Manifold'],['mold','Mold'],['shaft','Shaft (4th axis)'],['bearing-block','Bearing block (4th axis)']];
 const STORE = 'chipwise.workbench.job';
@@ -1869,6 +1869,56 @@ function setupNow(setup) {
   return out;
 }
 
+// The setup's X laid along a model direction, which the rotary turns
+// about. A direction along the setup's Z, such as a bar standing up, lays
+// the part down first: the old Y becomes Z.
+function alongX(setup, direction) {
+  const rows = setup.frame?.rotation ?? [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+  const upright = Math.abs(direction.reduce((sum, v, i) => sum + v * rows[2][i], 0)) > 0.999;
+  return {...(upright ? {z:{direction:rows[1]}} : {}), x:{direction}};
+}
+
+// The part held on the rotary as a bar along one of its own axes: the A
+// axis through the middle of the part, the setup's X along it, a chuck and
+// tailstock instead of the vise, and stock a round bar along it that
+// sticks out of the chuck by the grip and a little more.
+function turnOnBar(setup, axis, label) {
+  const b = modelBounds();
+  if (!b) return;
+  const k = 'xyz'.indexOf(axis);
+  const direction = [0, 1, 2].map((i) => (i === k ? 1 : 0));
+  const point = [0, 1, 2].map((i) => (b.min[i] + b.max[i]) / 2);
+  const chuck = {...setup.chuck, tailstock:setup.chuck?.tailstock ?? true};
+  editSetup(label, {threeAxis:false, ...alongX(setup, direction), rotaryAxis:{point, direction}, fixture:'none', chuck});
+  barStock(axis, chuck);
+}
+
+// Round stock along the bar's axis, long enough to clear the chuck jaws.
+const CHUCK_GRIP = 10, CHUCK_CLEAR = 3;
+function barStock(axis, chuck) {
+  const stock = stockNow();
+  if (stockKind(stock, S.bodies).kind === 'body') return;
+  const ends = Math.max(stock.ends ?? 1, (chuck?.grip ?? CHUCK_GRIP) + CHUCK_CLEAR);
+  if (stock.mode === 'cylinder' && stock.axis === axis && (stock.ends ?? 0) >= ends) return;
+  const fixed = stock.mode === 'cylinder' && stock.grow == null;
+  setStock('Round bar along the A axis', fixed ? roundStock({axis, mode:'fixed', diameter:stock.diameter}, modelBounds())
+    : {mode:'cylinder', axis, grow:stock.mode === 'cylinder' ? stock.grow ?? 2 : 2, ends});
+}
+
+// The A axis from a picked round face or edge. The server says which way
+// the pick runs; a pick along the setup's Z lays the part down first.
+async function aFromPick(setup, pick) {
+  const rotaryAxis = pick.startsWith('edge-') ? {edge:pick} : {face:pick};
+  const rows = setup.frame?.rotation ?? [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+  let lay = {};
+  try { await api.previewSetup(S.jobId, setup.id, {x:{pick}}); } catch { lay = {z:{direction:rows[1]}}; }
+  const chuck = {...setup.chuck, tailstock:setup.chuck?.tailstock ?? true};
+  await editSetup('A axis from the part', {threeAxis:false, ...lay, x:{pick}, rotaryAxis, fixture:'none', chuck});
+  // A bar follows its axis when that runs along one of the part's.
+  const axis = lineAxis(setupOf()?.rotaryAxis?.direction);
+  if (axis) barStock(axis, chuck);
+}
+
 // The setting for a rotary line as the server shows it: its pick, or the
 // line itself.
 const axisSetting = (axis) => axis.face != null ? {face:axis.face} : axis.edge != null ? {edge:axis.edge} : {point:axis.point, direction:axis.direction};
@@ -1977,7 +2027,6 @@ function panelAction(act, v, b) {
   if (act === 'wcs') { editSetup(`Work offset ${v}`, {wcs:v}); return; }
   if (act === 'axes') {
     disarm();
-    const axis = setup.rotaryAxis;
     // Back in the first workholding the manifest offers, zeroed on the
     // stock's top front-left corner.
     if (v === '3') {
@@ -1985,24 +2034,10 @@ function panelAction(act, v, b) {
       editSetup('3-axis setup', {threeAxis:true, chuck:null, fixture, origin:{x:'min', y:'min', z:'stockTop', ref:'stock'}});
       return;
     }
-    // The suggested line, laid along the setup's X, which runs along the
-    // rotary. The part is held on the rotary, not in a vise.
-    // A line along the setup's Z, such as a bar standing up, lays the part
-    // down first: the old Y becomes Z.
-    if (axis) {
-      const rows = setup.frame?.rotation ?? [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
-      const upright = Math.abs(axis.direction.reduce((sum, v, i) => sum + v * rows[2][i], 0)) > 0.999;
-      editSetup('4th-axis setup', {threeAxis:false, ...(upright ? {z:{direction:rows[1]}} : {}), x:{direction:axis.direction},
-        rotaryAxis:axisSetting(axis), fixture:'none', chuck:{...setup.chuck, tailstock:setup.chuck?.tailstock ?? true}});
-    }
+    turnOnBar(setup, defaultBarAxis(modelBounds(), stock), '4th-axis setup');
     return;
   }
-  if (act === 'areset') {
-    disarm();
-    const axis = setup.rotaryAxis;
-    editSetup('A axis as suggested', rotaryOf(setup).bar || !axis ? {rotaryAxis:null} : {rotaryAxis:{point:axis.point, direction:axis.direction}});
-    return;
-  }
+  if (act === 'abar') { disarm(); turnOnBar(setup, v, `A along the part's ${v.toUpperCase()}`); return; }
   if (act === 'arev') { editSetup('Turn the part end for end', {rotaryReversed:!setup.rotaryReversed}); return; }
   if (act === 'asign') {
     enqueue(`A+ turns ${v === '1' ? 'counter-clockwise' : 'clockwise'}`, (id) => api.settings(id, {machine:{...S.job.settings.machine, rotarySign:+v}}));
@@ -2025,7 +2060,15 @@ function panelAction(act, v, b) {
       const b = modelBounds();
       const longest = 'xyz'[[0, 1, 2].reduce((k, i) => b.max[i] - b.min[i] > b.max[k] - b.min[k] ? i : k, 2)];
       const {machine, on} = rotaryOf(setup);
-      setStock('Round stock', roundStock({axis:on ? modelAxisOf('x', rot) : longest, mode}, b));
+      const axis = stock.mode === 'cylinder' ? stock.axis ?? 'z' : on ? modelAxisOf('x', rot) : longest;
+      // Between relative and fixed the bar keeps its size; on the rotary it
+      // sticks out of the chuck by the grip and a little more.
+      const k = 'xyz'.indexOf(axis), extent = b.max[k] - b.min[k];
+      const grip = on ? (setup.chuck?.grip ?? CHUCK_GRIP) + CHUCK_CLEAR : 1;
+      const round = stock.mode !== 'cylinder' ? {axis, mode, ends:grip, length:extent + 2 * grip}
+        : mode === 'fixed' ? {axis, mode, diameter:Math.ceil(roundDiameter(stock, b) * 10) / 10, length:Math.max(stock.height ?? 0, extent + 2 * (stock.ends ?? 1))}
+        : {axis, mode, ends:Math.max(grip, ((stock.height ?? extent) - extent) / 2), radial:Math.max(0, ((stock.diameter ?? 0) - (roundDiameter({axis, grow:0}, b) ?? 0)) / 2) || 2};
+      setStock('Round stock', roundStock(round, b));
       // A 3-axis setup stays 3-axis: the bar is held still, not turned.
       if (machine && !on && !setup.threeAxis) editSetup('Hold the bar still', {threeAxis:true});
     }
@@ -2086,10 +2129,9 @@ function pickSetupAxis(aim) {
   const setup = setupOf();
   if (!pick || !setup) return;
   if (S.armed === 'a') {
-    // The A axis along the pick, and the setup's X along the A axis.
     disarm();
-    editSetup('A axis from the part', {x:{pick}, rotaryAxis:pick.startsWith('edge-') ? {edge:pick} : {face:pick}});
     renderInspector();
+    aFromPick(setup, pick);
     return;
   }
   const mode = S.orient.get(setup.id) ?? 'zx';
