@@ -659,6 +659,8 @@ fn explain(
         )
         .is_some()
         {
+            // Each toolpath stopped above the vise has its own row.
+            issue["duplicate"] = json!("vise");
             return (
                 text.to_owned(),
                 "The vise jaws are in the way, so these toolpaths stop short of full depth. \
@@ -704,6 +706,30 @@ fn explain(
         issue["setup"] = Value::Null;
         issue["coolantOff"] = json!(true);
         return (reason.to_owned(), String::new());
+    }
+    // Toolpaths the vise holds above the part's bottom: one row with each
+    // toolpath as an item when there are several; one toolpath reads as its
+    // own line.
+    if row["kind"] == "vise"
+        && let Some(count) = row["count"].as_u64().filter(|n| *n > 1)
+    {
+        issue["op"] = Value::Null;
+        issue["items"] = json!(
+            rows(&row["targets"])
+                .map(|target| json!({"text":plain(
+                    target["text"].as_str().or(row["detail"].as_str()).unwrap_or_default(), None, None),
+                    "target":target}))
+                .collect::<Vec<_>>()
+        );
+        return (
+            format!("{count} toolpaths stop above the vise jaws"),
+            "The part below them is left for another setup.".into(),
+        );
+    }
+    if row["kind"] == "vise"
+        && let Some((title, detail)) = text.split_once(". ")
+    {
+        return (capitalise(title), sentence(detail));
     }
     if let Some(count) = text.strip_suffix(" places with material left") {
         return (
@@ -1456,6 +1482,28 @@ mod tests {
             "T12 10 mm 90° chamfer mill: 188.5 m/min, the material wants 400.1 m/min"
         );
         assert_eq!(note["items"][1]["target"]["op"], "op-2");
+    }
+
+    /// A toolpath the vise holds above the part's bottom is one warning at
+    /// that toolpath; the coverage summary does not say it again.
+    #[test]
+    fn a_toolpath_stopped_above_the_vise_is_one_warning() {
+        let snapshot = json!({"setups":[{"id":"top","name":"Top","ops":[
+            {"id":"op-4","n":4,"name":"Mill outside profile"},
+        ]}]});
+        let raw = vec![
+            json!({"id":"unfinished:0","severity":"warn","source":"coverage","text":"1 operation stopped above the vise"}),
+            json!({"id":"note:1","severity":"warn","source":"plan","kind":"vise","count":1,
+                "text":"Mill outside profile: stops at Z-7.0, above the vise jaws. The lowest 6.0 mm of the part is left for another setup.",
+                "target":{"op":"op-4","name":"Mill outside profile"},
+                "targets":[{"op":"op-4","name":"Mill outside profile"}]}),
+        ];
+        let issues = present(&Job::new(&snapshot), raw);
+        assert_eq!(issues.len(), 1, "{issues:#?}");
+        let vise = &issues[0];
+        assert_eq!(vise["severity"], "warn");
+        assert_eq!(vise["op"]["id"], "op-4");
+        assert_eq!(vise["title"], "Stops at Z-7, above the vise jaws");
     }
 
     #[test]
