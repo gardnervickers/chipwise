@@ -428,6 +428,28 @@ impl Draft {
         Ok(job)
     }
 
+    /// Before any edit, each toolpath without a picked tool keeps the tool
+    /// its last plan chose, so the edit never swaps it. Planning alone
+    /// changes nothing, so a plan is never out of date for it.
+    fn pin_auto_tools(&mut self) {
+        for op in &mut self.engine.operations {
+            if op.overrides.contains_key(fields::TOOL.native)
+                || op.overrides.contains_key(chipwise_cam::job::AUTO_TOOL)
+            {
+                continue;
+            }
+            if let Some(tool) = op
+                .calculated
+                .as_ref()
+                .and_then(|cut| cut.get(fields::TOOL.native))
+                .filter(|tool| tool.is_string())
+            {
+                op.overrides
+                    .insert(chipwise_cam::job::AUTO_TOOL.into(), tool.clone());
+            }
+        }
+    }
+
     pub fn reconcile(&mut self, planned: &Planned) {
         let mut engine = planned.job.clone();
         engine.post_options = self.engine.post_options.clone();
@@ -463,19 +485,6 @@ impl Draft {
                     // A suggested operation has no pins yet. What the planner
                     // left in its overrides (resolved heights) was computed.
                     op.overrides = Map::new();
-                }
-                // The tool its first plan chose stays its tool until the
-                // person picks another.
-                if !op.overrides.contains_key(fields::TOOL.native)
-                    && !op.overrides.contains_key(chipwise_cam::job::AUTO_TOOL)
-                    && let Some(tool) = op
-                        .calculated
-                        .as_ref()
-                        .and_then(|cut| cut.get(fields::TOOL.native))
-                        .filter(|t| t.is_string())
-                {
-                    op.overrides
-                        .insert(chipwise_cam::job::AUTO_TOOL.into(), tool.clone());
                 }
                 op
             })
@@ -628,6 +637,7 @@ impl Draft {
         part: &Part,
     ) -> Result<Value, String> {
         object(body, "request")?;
+        self.pin_auto_tools();
         let result = match action {
             "settings" => {
                 if body.get("origin").is_some() || body.get("wcs").is_some() {
