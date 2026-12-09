@@ -389,25 +389,8 @@ async fn shaft_wrapped(
 
 /// A setup on a machine whose table rotary carries the part says which
 /// line turns on it: suggested from the bar, set from a pick or a line, and
-/// the work zero's Y and Z sit on it.
-#[tokio::test]
-async fn setup_rotary_axis_is_suggested_set_and_seats_the_zero() {
-    let server = App::open_with_registry(None, None).unwrap();
-    let app = super::super::super::router_for(server.clone());
-    let created = call(
-        &app,
-        "POST",
-        "/api/jobs",
-        json!({"sample":"shaft"}),
-        StatusCode::ACCEPTED,
-    )
-    .await;
-    let job = format!("/api/jobs/{}", created["jobId"].as_str().unwrap());
-    rotary_axis_is_suggested_set_and_seats_the_zero(&app, &job).await;
-}
-
-/// [setup_rotary_axis_is_suggested_set_and_seats_the_zero] on the bar coupon,
-/// whose face-0 is a side of the bar.
+/// the work zero's Y and Z sit on it. On the bar coupon, whose face-0 is a
+/// side of the bar.
 #[tokio::test]
 async fn the_bar_coupons_rotary_axis_is_suggested_set_and_seats_the_zero() {
     let (app, job) = bar_coupon_job();

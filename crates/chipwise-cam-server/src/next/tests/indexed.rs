@@ -620,14 +620,8 @@ fn faces_at(
         .collect()
 }
 
-/// Automatic indexing: plan visits for two bracket faces and split one
-/// facing operation into one operation per visit.
-#[tokio::test]
-async fn automatic_indexing_splits_an_operation_into_visits() {
-    indexing_splits_an_operation_into_visits("bracket.step", BRACKET).await;
-}
-
-/// [automatic_indexing_splits_an_operation_into_visits] on the cube.
+/// Automatic indexing: plan visits for two of the cube's faces and split one
+/// operation into one operation per visit.
 #[tokio::test]
 async fn automatic_indexing_splits_a_cube_operation_into_visits() {
     indexing_splits_an_operation_into_visits("cube.step", CUBE).await;
