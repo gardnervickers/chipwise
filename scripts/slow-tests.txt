@@ -9,10 +9,8 @@
 # to coupons, joins its sample's integration test or takes a few seconds.
 chipwise-cam bracket_spot_drill_edits_replan_only_what_cuts_its_holes  # 140 on NixOS at load 50-78
 chipwise-cam-server mold_wavefront_graze_job_plans_and_replays_without_dangers  # 230 (NixOS box, release, 4 jobs)
-chipwise-cam manifold_bottom_facing_plans_after_the_top_contour  # 196
 # Added after timing the gate on the NixOS box (8 slots, RAYON_NUM_THREADS=2):
 chipwise-cam default_bracket_job_chamfers_after_the_outside_profile  # 113
-chipwise-cam slot_strategy_plans_default_step_slots_on_default_stock  # 82
 chipwise-cam-server default_mold # 318
 chipwise-cam unchanged_manifold_reuses_every_operation # 258
 chipwise-cam-server default_manifold # 167

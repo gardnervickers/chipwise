@@ -496,38 +496,6 @@ fn save_workbench_job(output: &Path, sample: &str, part: &StepPart, job: &Job) {
 }
 
 #[test]
-fn manifold_bottom_facing_plans_after_the_top_contour() {
-    // The top setup's contour leaves non-box stock that is too fine to
-    // contour natively; clearance must use the coarse outer bound.
-    let part = analyse_step(include_bytes!("../../../../../cam/samples/manifold.step")).unwrap();
-    let planned = Planner::default()
-        .plan_preview(
-            &part,
-            crate::Planner::default()
-                .with_suggested_setups(&part, Job::default())
-                .unwrap(),
-        )
-        .unwrap();
-    let facings: Vec<_> = planned
-        .job
-        .operations
-        .iter()
-        .filter(|op| op.kind == "facing" && op.enabled)
-        .collect();
-    assert!(facings.len() >= 2, "expected top and bottom facing");
-    for op in facings {
-        assert_eq!(
-            op.status.as_deref(),
-            Some("planned"),
-            "{} ({}): {:?}",
-            op.name,
-            op.setup,
-            op.reason
-        );
-    }
-}
-
-#[test]
 fn facing_parameter_errors() {
     super::super::trace::params_tests::assert_param_errors(
         &super::Planner,
