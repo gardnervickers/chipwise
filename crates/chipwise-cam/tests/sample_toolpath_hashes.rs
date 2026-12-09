@@ -30,7 +30,13 @@ fn default_job_toolpath_digests() {
         let part = analyse_step(step).unwrap();
         let start = std::time::Instant::now();
         let planned = Planner::default()
-            .plan_preview_with_registry(&part, Job::default(), wavefront::registry())
+            .plan_preview_with_registry(
+                &part,
+                Planner::default()
+                    .with_suggested_setups(&part, Job::default())
+                    .unwrap(),
+                wavefront::registry(),
+            )
             .unwrap();
         let mut paths = 0;
         let mut all = Sha256::new();
