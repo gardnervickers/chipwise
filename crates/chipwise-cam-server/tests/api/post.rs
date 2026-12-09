@@ -748,8 +748,9 @@ async fn a_cube_on_a_plate_posts_four_holding_tabs_and_refuses_bad_ones() {
 }
 
 /// Flat finishing as posted, on a plate with one closed pocket: the top face
-/// in one-way rows and the pocket floor zig-zag. One-way rows are refused on
-/// the closed floor.
+/// in one-way rows and the pocket floor zig-zag. One-way rows on the closed
+/// floor have no opening to enter from, so each is entered by a straight
+/// drop beside the pocket's wall.
 #[tokio::test]
 async fn a_pocket_plates_flats_post_one_way_on_top_and_zigzag_on_the_floor() {
     let job = Job::upload_step("pocket.step", POCKET_PLATE).await;
@@ -802,14 +803,9 @@ async fn a_pocket_plates_flats_post_one_way_on_top_and_zigzag_on_the_floor() {
     let explicit = job.plan(rev(&update)).await;
     let floor = op_by_id(&explicit, id);
     assert_params(floor, &json!({"linking":"oneWay"}));
-    // A closed pocket has no opening to enter a one-way row from.
-    assert_eq!(floor["status"], "refused", "{floor}");
-    assert_eq!(floor["refusal"]["code"], "entry_blocked", "{floor}");
-    assert!(
-        floor["reason"]
-            .as_str()
-            .unwrap()
-            .contains("One-way finishing needs a cleared entry opening"),
-        "{floor}"
-    );
+    // A closed pocket has no opening to enter a one-way row from. The rows
+    // were refused for that until the tool could drop beside the wall.
+    assert_eq!(floor["status"], "generated", "{floor}");
+    let (posted, program) = post(rev(&explicit)).await;
+    assert_posted_flat_rows(posted_feed_moves(&posted, &program, id), -5.0, TOL, true);
 }
