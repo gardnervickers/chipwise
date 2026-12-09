@@ -1508,7 +1508,28 @@ function nearPart(setupId, hit) {
   return S.partNear;
 }
 
+// While the Bodies panel is open, the body under the pointer or just
+// picked is outlined, and so are the stock and fixture bodies in their
+// colours, in the frame of what is in view.
+function bodyBoxes() {
+  if (S.panel?.kind !== 'bodies' || !S.bodies?.bodies) return [];
+  const setup = S.job?.setups.find((x) => x.id === viewport.active);
+  const inView = (b) => {
+    if (!setup) return b;
+    const [p, q] = [toWork(setup.frame, b.min), toWork(setup.frame, b.max)];
+    return {min:p.map((v, i) => Math.min(v, q[i])), max:p.map((v, i) => Math.max(v, q[i]))};
+  };
+  const sel = S.bodies.selection ?? {};
+  const of = (id) => S.bodies.bodies.find((b) => b.id === id)?.bounds;
+  const out = [];
+  for (const [role, ref] of [['stock', 'stock'], ['fixture', 'fixture']]) if (sel[role] != null && of(sel[role])) out.push({box:inView(of(sel[role])), ref});
+  if (S.bodyHot != null && of(S.bodyHot)) out.push({box:inView(of(S.bodyHot)), ref:'body'});
+  return out;
+}
+
 function syncSnaps() {
+  const boxes = bodyBoxes();
+  if (boxes.length || S.panel?.kind === 'bodies') { viewport.setSnaps([], null, boxes); return; }
   const op = heightPicking();
   if (op) { viewport.setSnaps(heightSnaps(op), S.snapHot); return; }
   if (!zeroPicking()) { viewport.setSnaps(stockHandles(), S.stockHot ?? null, stockBox()); return; }
@@ -1770,7 +1791,8 @@ function renderPanel() {
     return;
   }
   if (panel.kind === 'bodies') {
-    inspector.showPanel('Bodies', `<p class="sp-hint">Pick a slot, then the body that fills it.</p>${bodiesHtml(S.bodies, panel.role)}`);
+    inspector.showPanel('Bodies', bodiesHtml(S.bodies, panel.role));
+    syncSnaps();
     return;
   }
   const setup = S.job.setups.find((s) => s.id === panel.id);
@@ -1877,6 +1899,7 @@ function addSetup() {
     if (result?.job) apply(result.job);
     if (added) {
       openPanel({kind:'setup', id:added, tab:'wcs'});
+      if (S.bodies?.selection?.fixture != null) enqueue('Workholding from the file', (id) => api.editSetup(id, added, {fixture:'none'}));
       // A turned part on a machine with a rotary starts on the 4th axis: its
       // own round faces (not its bores) give the axis, and its section
       // across that axis is about as wide as it is deep.
@@ -2056,7 +2079,14 @@ function panelAction(act, v, b) {
     const selection = {...(S.bodies?.selection ?? {})};
     for (const r of ['part', 'stock', 'fixture']) if (act === 'body' && selection[r] === +v) selection[r] = null;
     selection[role] = act === 'body' ? +v : null;
+    S.bodyHot = act === 'body' ? +v : null;
     enqueue(act === 'body' ? `Body ${+v + 1} is the ${role}` : `No ${role} body`, (id) => api.pickBodies(id, selection)).then(loadBodies);
+    // A fixture body holds the part instead of the vise.
+    if (role === 'fixture') {
+      const fixture = selection.fixture != null ? 'none' : null;
+      for (const x of S.job?.setups ?? []) enqueue('Workholding from the file', (id) => api.editSetup(id, x.id, {fixture}));
+    }
+    syncSnaps();
     return;
   }
   const setup = setupNow(setupOf());
@@ -2171,6 +2201,12 @@ $('#right').addEventListener('click', (e) => {
   const b = e.target.closest('[data-sp]');
   if (!b || !S.panel || b.disabled) return;
   panelAction(b.dataset.sp, b.dataset.v, b);
+});
+$('#right').addEventListener('pointerover', (e) => {
+  if (S.panel?.kind !== 'bodies') return;
+  const row = e.target.closest('[data-sp="body"]');
+  const hot = row ? +row.dataset.v : null;
+  if (hot !== S.bodyHot && (row || !e.target.closest('[data-sp]'))) { S.bodyHot = hot; syncSnaps(); }
 });
 $('#right').addEventListener('change', (e) => {
   if (e.target.matches?.('[data-sp-file]')) { compareModel(e.target.files?.[0]); return; }
