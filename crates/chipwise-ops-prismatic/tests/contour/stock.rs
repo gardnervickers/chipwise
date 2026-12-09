@@ -131,14 +131,17 @@ fn in_process_stock_within_finishing_stepover_needs_no_roughing() {
 
 /// The stock a profile is planned on can stand lower than the top the
 /// profile is given, which is the top of the blank: an earlier cut took it
-/// down. Here a wide cutter has taken the whole blank down 2.5 mm. The
-/// profile's cutting levels start at the stock that is there, so no level
-/// is cut in the air above it. Its ramps still start above the top it was
-/// given, in the open air over the whole blank: a start just above the
-/// stock itself is inside the blank's box, where the linker has to prove
-/// its way in and, on the default bracket job, could not (#203).
+/// down. Here a wide cutter has taken the whole blank down 2.5 mm.
+///
+/// The profile's cutting levels start at the stock that is there, so no
+/// level is cut in the air above it. Its ramps start just above that stock
+/// too, because the stock proves the cutter clear where each would start.
+/// Told to enter in the open, the same profile starts its ramps above the
+/// top it was given: the way in that needs no proof, which the application
+/// falls back to when the linker finds none from the low start, as on the
+/// default bracket job (#203).
 #[test]
-fn levels_start_at_the_stock_and_entries_above_the_blank() {
+fn levels_and_ramps_start_at_the_stock_when_it_proves_the_start_clear() {
     let (case, contour) = coupons::roughing_boss(5.0);
     let stock_top = contour.top - 2.5;
     // One short pass of a cutter wider than the blank.
@@ -173,38 +176,43 @@ fn levels_start_at_the_stock_and_entries_above_the_blank() {
 
     let mut run = Run::xyz();
     run.entry[0] = EntryStyle::FromOutsideStock { max_distance: 30.0 };
-    let path = oracle::plan_in_process(
-        &case,
-        &contour,
-        &contour.from_stock(STOCK_CUTTING),
-        &run,
-        &stock,
-    )
-    .unwrap();
-    let highest_cut = cuts(&path)
-        .flat_map(|cut| [cut.curve.start().z, cut.curve.end().z])
-        .fold(f64::NEG_INFINITY, f64::max);
-    assert!(cuts(&path).count() > 0);
+    // The highest level cut, and the highest point of any ramp.
+    let heights = |path: &Toolpath| {
+        let highest = |kind: MoveKind| {
+            path.spans
+                .iter()
+                .flat_map(|span| match span {
+                    Span::ConstantAxis { moves, .. } => moves.as_slice(),
+                    _ => &[],
+                })
+                .filter(|movement| movement.kind == kind)
+                .flat_map(|movement| [movement.curve.start().z, movement.curve.end().z])
+                .fold(f64::NEG_INFINITY, f64::max)
+        };
+        (highest(MoveKind::Cut), highest(MoveKind::Ramp))
+    };
+
+    let low = contour.from_stock(STOCK_CUTTING);
+    let path = oracle::plan_in_process(&case, &contour, &low, &run, &stock).unwrap();
+    let (cut, ramp) = heights(&path);
     assert!(
-        highest_cut < stock_top - 0.1,
-        "a level is cut at Z{highest_cut}, above stock that stands to Z{stock_top}"
+        cut < stock_top - 0.1,
+        "a level is cut at Z{cut}, above stock that stands to Z{stock_top}"
     );
-    let ramps: Vec<_> = path
-        .spans
-        .iter()
-        .flat_map(|span| match span {
-            Span::ConstantAxis { moves, .. } => moves.as_slice(),
-            _ => &[],
-        })
-        .filter(|movement| movement.kind == MoveKind::Ramp)
-        .collect();
-    let highest_ramp = ramps
-        .iter()
-        .flat_map(|ramp| [ramp.curve.start().z, ramp.curve.end().z])
-        .fold(f64::NEG_INFINITY, f64::max);
+    assert!(low.started_low());
     assert!(
-        !ramps.is_empty() && highest_ramp >= contour.top,
-        "ramps start at Z{highest_ramp}, inside the blank's box (top Z{})",
+        (stock_top + 0.5 - 1e-9..=stock_top + 1.0 + 1e-9).contains(&ramp),
+        "ramps start at Z{ramp}, not just above stock that stands to Z{stock_top}"
+    );
+
+    let open = low.with_open_entries();
+    let path = oracle::plan_in_process(&case, &contour, &open, &run, &stock).unwrap();
+    let (cut, ramp) = heights(&path);
+    assert!(cut < stock_top - 0.1, "a level is cut at Z{cut}");
+    assert!(!open.started_low());
+    assert!(
+        ramp >= contour.top,
+        "ramps start at Z{ramp}, inside the blank's box (top Z{})",
         contour.top
     );
 }

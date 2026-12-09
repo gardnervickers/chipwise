@@ -21,7 +21,9 @@ impl Coupon {
     /// the setups the operator sets up.
     pub fn open_with(step: &[u8], job: Job) -> Self {
         let part = analyse_step(step).unwrap();
-        let suggested = Planner::default()
+        let mut planner = Planner::default();
+        let job = planner.with_suggested_setups(&part, job).unwrap();
+        let suggested = planner
             .outline(&part, job, wavefront::registry())
             .unwrap()
             .job;

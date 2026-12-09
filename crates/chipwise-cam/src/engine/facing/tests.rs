@@ -68,7 +68,13 @@ fn fractional_stepover_uses_the_same_cutting_calculation_as_millimetres() {
     let part = analyse_step(SAMPLE).unwrap();
     let mut planner = Planner::default();
     let mut job = planner
-        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            &NextRegistry::default(),
+        )
         .unwrap()
         .job;
     let index = job
@@ -495,7 +501,12 @@ fn manifold_bottom_facing_plans_after_the_top_contour() {
     // contour natively; clearance must use the coarse outer bound.
     let part = analyse_step(include_bytes!("../../../../../cam/samples/manifold.step")).unwrap();
     let planned = Planner::default()
-        .plan_preview(&part, Job::default())
+        .plan_preview(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+        )
         .unwrap();
     let facings: Vec<_> = planned
         .job
@@ -610,7 +621,13 @@ fn facing_cuts(overrides: &[(&str, Value)]) -> (Vec<chipwise_toolpath::Move>, f6
     let part = analyse_step(SAMPLE).unwrap();
     let mut planner = Planner::default();
     let mut job = planner
-        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            &NextRegistry::default(),
+        )
         .unwrap()
         .job;
     let op = job
@@ -726,7 +743,13 @@ fn a_skim_deeper_than_the_stepdown_is_refused() {
     let part = analyse_step(SAMPLE).unwrap();
     let mut planner = Planner::default();
     let mut job = planner
-        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            &NextRegistry::default(),
+        )
         .unwrap()
         .job;
     let op = job

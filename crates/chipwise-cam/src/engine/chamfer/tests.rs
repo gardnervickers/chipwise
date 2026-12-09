@@ -64,7 +64,10 @@ fn chamfer_workbench_samples() {
     ] {
         let part = analyse_step(step).unwrap();
         let mut job = Job {
-            stock: Stock::grown([0., 0., if bottom { 0.5 } else { 0.0 }], [0., 0., if bottom { 0.0 } else { 0.5 }]),
+            stock: Stock::grown(
+                [0., 0., if bottom { 0.5 } else { 0.0 }],
+                [0., 0., if bottom { 0.0 } else { 0.5 }],
+            ),
             setups: vec![if bottom {
                 Setup {
                     id: "bottom".into(),
@@ -80,7 +83,13 @@ fn chamfer_workbench_samples() {
         // allowance, so the chamfer planner reads the committed snapshot.
         job.prefs.keep_operation_order = true;
         let mut job = AppPlanner::default()
-            .plan_preview_with_registry(&part, job, &NextRegistry::default())
+            .plan_preview_with_registry(
+                &part,
+                crate::Planner::default()
+                    .with_suggested_setups(&part, job)
+                    .unwrap(),
+                &NextRegistry::default(),
+            )
             .unwrap()
             .job;
         job.step.filename = format!("{}.step", if bottom { "bracket" } else { name });
@@ -601,7 +610,13 @@ fn default_bracket_job_chamfers_after_the_outside_profile() {
     for (name, step) in [("bracket", BRACKET)] {
         let part = analyse_step(step).unwrap();
         let job = AppPlanner::default()
-            .plan_preview_with_registry(&part, Job::default(), NextRegistry::production())
+            .plan_preview_with_registry(
+                &part,
+                crate::Planner::default()
+                    .with_suggested_setups(&part, Job::default())
+                    .unwrap(),
+                NextRegistry::production(),
+            )
             .unwrap()
             .job;
         let position = |kind| job.operations.iter().position(|op| op.kind == kind);
@@ -640,7 +655,12 @@ fn default_bracket_switches_no_chamfer_off() {
     // Top-face corner cones open away from the flipped setup's spindle.
     let part = analyse_step(BRACKET).unwrap();
     let planned = AppPlanner::default()
-        .plan_with_final_stock(&part, Job::default())
+        .plan_with_final_stock(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+        )
         .unwrap();
     // Without Adaptive Wavefront, which the application registers, the
     // roughing suggestions are switched off here; no chamfer may be.
@@ -801,7 +821,13 @@ fn chamfer_parameter_errors() {
 fn a_pinned_tip_offset_is_never_replaced() {
     let part = analyse_step(BRACKET).unwrap();
     let job = AppPlanner::default()
-        .plan_preview_with_registry(&part, Job::default(), NextRegistry::production())
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            NextRegistry::production(),
+        )
         .unwrap()
         .job;
     let id = job
@@ -817,7 +843,13 @@ fn a_pinned_tip_offset_is_never_replaced() {
         let op = job.operations.iter_mut().find(|op| op.id == id).unwrap();
         op.overrides.insert("tip_offset_mm".into(), json!(offset));
         let planned = AppPlanner::default()
-            .plan_preview_with_registry(&part, job, NextRegistry::production())
+            .plan_preview_with_registry(
+                &part,
+                crate::Planner::default()
+                    .with_suggested_setups(&part, job)
+                    .unwrap(),
+                NextRegistry::production(),
+            )
             .unwrap();
         let path = NextRegistry::production()
             .plan_operation(&planned, &id)

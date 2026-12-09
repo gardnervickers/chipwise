@@ -105,7 +105,14 @@ fn production_sample_commit_cache_storage() {
     for (name, step) in DEFAULT_SAMPLES {
         let part = analyse_step(step).unwrap();
         let mut planner = Planner::default();
-        planner.plan_preview(&part, Job::default()).unwrap();
+        planner
+            .plan_preview(
+                &part,
+                crate::Planner::default()
+                    .with_suggested_setups(&part, Job::default())
+                    .unwrap(),
+            )
+            .unwrap();
         planner.operations.commits.report_storage(name);
     }
 }
@@ -387,7 +394,13 @@ fn sample_contact_backend_timing() {
     ] {
         let part = analyse_step(step).unwrap();
         let mut job = Planner::default()
-            .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+            .plan_preview_with_registry(
+                &part,
+                crate::Planner::default()
+                    .with_suggested_setups(&part, Job::default())
+                    .unwrap(),
+                &NextRegistry::default(),
+            )
             .unwrap()
             .job;
         for operation in &mut job.operations {

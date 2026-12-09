@@ -27,6 +27,25 @@ export function firstChanged(order, before, after) {
   return null;
 }
 
+// The toolpaths a simulation of an earlier plan still plays truly: the
+// longest run from the start of the job, in cutting order, whose toolpaths
+// are the same ones in the same places with the same prints. Each cuts the
+// same stock as before, so the earlier simulation of them is still right;
+// from the first difference on, the stock they start from may not be.
+// `before` is the plan that was simulated and `after` what is known of the
+// new one, each {order, prints}; a toolpath not made yet has no print.
+export function unchangedPrefix(before, after) {
+  const same = new Set();
+  if (!before?.order || !after?.order) return same;
+  for (let i = 0; i < before.order.length; i++) {
+    const id = before.order[i];
+    const print = after.prints.get(id);
+    if (after.order[i] !== id || print == null || print !== before.prints.get(id)) break;
+    same.add(id);
+  }
+  return same;
+}
+
 // Whether a sign of planning for `rev` is news. A plan the page has already
 // loaded is done: a late progress event, or a snapshot that was in flight
 // while it was published, must not start that revision over.
