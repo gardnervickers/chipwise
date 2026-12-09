@@ -167,24 +167,46 @@ fn skipped(verification: &Value) -> Vec<&Value> {
 }
 
 #[tokio::test]
-async fn samples_finish_their_faces_without_skipped_notes() {
-    for sample in ["bracket", "manifold"] {
-        let job = Job::sample(sample).await;
-        job.plan(1).await;
-        let verification = job.verify(1).await;
-        assert_eq!(skipped(&verification), Vec::<&Value>::new(), "{sample}");
-    }
-    // The Mold's surface finish keeps to its faces, and the floor finish's
-    // 8 mm cutter cannot reach one pocket corner of the Z-13 floor: the one
-    // note, located there (#157).
-    let job = Job::sample("mold").await;
+async fn a_floor_finish_notes_the_pocket_corners_its_cutter_cannot_reach() {
+    let job = Job::upload_step(
+        "pocket.step",
+        include_bytes!("../../../../cam/fixtures/coupons/pocket.step"),
+    )
+    .await;
+    // The default job finishes the pocket's floor and walls: no notes.
     let snapshot = job.plan(1).await;
     let verification = job.verify(1).await;
+    assert_eq!(skipped(&verification), Vec::<&Value>::new());
+    // Without the wall finish, a 10 mm floor cutter cannot reach into the
+    // pocket's 3 mm corners: one note, on the floor finish, at a corner.
+    let mut revision = 1;
+    let mut floor = String::new();
+    for op in ops(&snapshot) {
+        let id = op["id"].as_str().unwrap().to_owned();
+        let body = match op["kind"].as_str().unwrap() {
+            "wallFinish" => json!({"enabled": false}),
+            "flatFinish" if op["name"] == "Finish floor Z-5" => {
+                floor.clone_from(&id);
+                json!({"toolId": "em10"})
+            }
+            _ => continue,
+        };
+        revision = rev(&job.edit("PATCH", &format!("/ops/{id}"), body, revision).await);
+    }
+    assert!(!floor.is_empty());
+    let snapshot = job.plan(revision).await;
+    assert_eq!(op_by_id(&snapshot, &floor)["status"], "generated");
+    let verification = job.verify(revision).await;
     let notes = skipped(&verification);
     assert_eq!(notes.len(), 1, "{notes:?}");
-    assert_eq!(op_by_id(&snapshot, notes[0]["op"].as_str().unwrap())["name"], "Finish floor Z-13");
-    let [x, y, z]: [f64; 3] = serde_json::from_value(notes[0]["xyz"].clone()).unwrap();
-    assert!((x - 75.9).abs() < 2.0 && (y - 15.8).abs() < 2.0 && (z + 11.7).abs() < 1.0, "{}", notes[0]);
+    assert_eq!(notes[0]["op"], floor.as_str(), "{}", notes[0]);
+    // The 20 x 14 pocket sits in the middle of the 40 x 30 plate.
+    let [x, y, _]: [f64; 3] = serde_json::from_value(notes[0]["xyz"].clone()).unwrap();
+    let corner = [(10.0, 8.0), (30.0, 8.0), (10.0, 22.0), (30.0, 22.0)]
+        .into_iter()
+        .map(|(cx, cy)| f64::hypot(x - cx, y - cy))
+        .fold(f64::INFINITY, f64::min);
+    assert!(corner < 6.0, "{}", notes[0]);
 }
 
 #[tokio::test]
@@ -256,3 +278,4 @@ async fn a_finish_held_off_part_of_its_face_is_a_located_note() {
         snapshot["readiness"]
     );
 }
+
