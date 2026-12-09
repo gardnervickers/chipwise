@@ -201,6 +201,7 @@ pub(super) const STEEP_SHALLOW_FIELDS: &[&Setting] = &[
 ];
 pub(super) const FLAT_FINISH_FIELDS: &[&Setting] = &[
     &STAY_DOWN,
+    &FLOOR_ENTRY,
     &RA,
     &STEPOVER,
     &STEPDOWN,
