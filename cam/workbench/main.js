@@ -4075,6 +4075,7 @@ function makeShop(manifest) {
     onRemove: async (section, record) => {
       try {
         shop.setStore(await api.shopRemove(section.store.route.replace('{id}', encodeURIComponent(record.id))));
+        rereadShop();
         shop.sel[section.id] = section.store.base ? record[section.store.base] : undefined;
         shop.render();
       } catch (error) { toast(error.message); }
@@ -4084,6 +4085,10 @@ function makeShop(manifest) {
       enqueue(`Edit ${record.name ?? 'the tool'}`, (id) => api.saveTool(id, record.id, patch));
     },
     onCreate: (section, record) => createTool(section, record),
+    onShopOnly: (on) => {
+      if (!S.job) return;
+      enqueue(on ? 'Only my shop tools' : 'Every tool in the catalog', (id) => api.settings(id, {tools:{shopOnly:on}})).then(() => shop.render());
+    },
   });
 }
 
@@ -4110,11 +4115,18 @@ function useRecord(section, record) {
   enqueue(section.use.label ?? 'Use for this job', (id) => api.settings(id, patch));
 }
 
+// A job that takes only shop tools reads the shop again at its next edit;
+// a change to the shop is that edit.
+function rereadShop() {
+  if (S.job?.settings?.tools?.shopOnly) enqueue('Shop tools', (id) => api.settings(id, {tools:{shopOnly:true}}));
+}
+
 async function saveToShop(section, id, body, {select, reapply} = {}) {
   try {
     const store = await api.shopSave(section.store.route.replace('{id}', encodeURIComponent(id)), body);
     if (select) shop.sel[section.id] = id;
     shop.setStore(store);
+    rereadShop();
     const record = shop.records(section).find((r) => r.id === id);
     if (reapply && record) useRecord(section, record);
   } catch (error) { toast(error.message); shop.render(); }
