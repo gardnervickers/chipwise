@@ -312,7 +312,12 @@ async function built(event) {
   if (S.gen?.rev !== event.rev) return;
   try {
     const [op] = await api.built(S.jobId, event.rev, event.op);
-    if (op && addBuilt(event.rev, op)) { rebuildTimeline(); simulateBuiltSoon(); }
+    if (!op || !addBuilt(event.rev, op)) return;
+    rebuildTimeline();
+    if (op.id === S.selected) renderInspector();
+    // A toolpath that came out different plays as soon as it is simulated;
+    // ones made again the same only extend what already plays.
+    simulateBuiltSoon(S.gen.prints.get(op.id) === S.cut?.prints.get(op.id) ? 600 : 0);
   } catch { /* the plan moved on or was published */ }
 }
 
@@ -1177,7 +1182,8 @@ $('#rbody').addEventListener('keydown', (e) => {
 
 // The op as the pane shows it: with clicks on the part that are not planned yet.
 function withPending(op) {
-  let out = op;
+  // Made in the plan still being made: its new time and notes, ahead of the plan.
+  let out = S.gen?.paths.has(op.id) ? {...op, ...S.gen.paths.get(op.id).result} : op;
   if (S.pending.has(op.id)) out = {...out, targets:targetsOf(op), resolvedTargets:null};
   for (const [key, entry] of S.pending) {
     const [id, field] = key.split(':');
