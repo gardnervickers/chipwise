@@ -14,7 +14,7 @@ use chipwise_kinematics::Kinematics;
 
 use crate::{
     motion::JointMove,
-    verdict::{RemovalAuthorization, Simulation, simulate_machine},
+    verdict::{RemovalAuthorization, Simulation, Unjudged, simulate_machine, sweep_machine},
 };
 
 static NEVER_CANCELED: AtomicBool = AtomicBool::new(false);
@@ -164,6 +164,31 @@ pub fn simulate_with_transfer_and_removal_until(
     simulate_from_with_removal_until(
         machine,
         moves,
+        StockSource::from_shape_and_transfer(shape, transfer),
+        tools,
+        part,
+        settings,
+        removal,
+        canceled,
+    )
+}
+
+/// Sweep timed joints as [simulate_with_transfer_and_removal_until] does,
+/// without judging the stock against the part: what a view plays.
+#[allow(clippy::too_many_arguments)]
+pub fn sweep_with_transfer_and_removal_until(
+    machine: &dyn Kinematics,
+    moves: &[JointMove],
+    shape: StockShape,
+    tools: &[Tool],
+    part: Option<&PartMesh>,
+    settings: Settings,
+    transfer: Option<StockTransfer<'_>>,
+    removal: Option<RemovalAuthorization>,
+    canceled: &AtomicBool,
+) -> Result<Unjudged, String> {
+    sweep_machine(
+        &Joints { machine, moves },
         StockSource::from_shape_and_transfer(shape, transfer),
         tools,
         part,
