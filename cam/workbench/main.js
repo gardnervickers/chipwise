@@ -195,6 +195,7 @@ async function attach(id) {
     panel:null, armed:null, pendingX:null, bodies:null, reimport:null});
   S.orient.clear();
   viewport.pinned = null;
+  viewport.setBodyRoles({});
   S.prints.clear();
   S.cut = null;
   S.pending.clear();
@@ -1829,6 +1830,7 @@ async function loadBodies() {
       const bodies = await api.bodies(id);
       if (S.jobId !== id) return;
       S.bodies = bodies;
+      viewport.setBodyRoles(bodies.selection ?? {});
       renderTree();
       if (S.panel) renderInspector();
       return;
@@ -2003,7 +2005,6 @@ function addSetup() {
     if (result?.job) apply(result.job);
     if (added) {
       openPanel({kind:'setup', id:added, tab:'wcs'});
-      if (S.bodies?.selection?.fixture != null) enqueue('Workholding from the file', (id) => api.editSetup(id, added, {fixture:'none'}));
       // A turned part on a machine with a rotary starts on the 4th axis: its
       // own round faces (not its bores) give the axis, and its section
       // across that axis is about as wide as it is deep.
@@ -2204,11 +2205,6 @@ function panelAction(act, v, b) {
     selection[role] = act === 'body' ? +v : null;
     S.bodyHot = act === 'body' ? +v : null;
     enqueue(act === 'body' ? `Body ${+v + 1} is the ${role}` : `No ${role} body`, (id) => api.pickBodies(id, selection)).then(loadBodies);
-    // A fixture body holds the part instead of the vise.
-    if (role === 'fixture') {
-      const fixture = selection.fixture != null ? 'none' : null;
-      for (const x of S.job?.setups ?? []) enqueue('Workholding from the file', (id) => api.editSetup(id, x.id, {fixture}));
-    }
     syncSnaps();
     return;
   }
