@@ -740,7 +740,7 @@ summary i.dot{display:inline-block;width:6px;height:6px;border-radius:50%;backgr
 .chain-editor.inline .chain-controls{gap:6px}
 .cuts.drafting .chips .empty{display:none}
 /* the picking chip over the view */
-#pickchip{position:fixed;left:50%;bottom:132px;transform:translateX(-50%);z-index:40;display:flex;align-items:center;gap:10px;padding:7px 8px 7px 14px;border-radius:99px;
+#pickchip{position:fixed;left:50%;top:84px;transform:translateX(-50%);z-index:40;display:flex;align-items:center;gap:10px;padding:7px 8px 7px 14px;border-radius:99px;
   background:var(--glass, rgba(12,24,44,.94));border:1px solid rgba(143,214,255,.4);backdrop-filter:blur(10px);font-size:13.5px}
 #pickchip small{color:var(--ink-2)}
 #pickchip button{padding:5px 14px;border-radius:99px;background:var(--cyan);color:var(--dye-1);font-weight:650}

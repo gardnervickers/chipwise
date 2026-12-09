@@ -248,25 +248,28 @@ export class Inspector {
     }
     const fctx = {scope:op.id, manifest, widgets, context:{kind:op.kind}, valuePick:ctx.valuePick?.op === op.id ? ctx.valuePick.key : null};
     let out = '';
+    // What went wrong sits under the settings, where it can grow without
+    // moving the tabs and fields under the cursor.
+    let status = '';
     const {available, why} = manifest.availability(op.kind);
-    if (!available) out += `<div class="sec"><p class="note warn">${h(kind?.name ?? op.kind)} can't be planned here: ${h(why)}</p></div>`;
-    if (op.enabled === false) out += `<div class="sec"><p class="note">This toolpath is switched off.</p></div>`;
+    if (!available) status += `<div class="sec"><p class="note warn">${h(kind?.name ?? op.kind)} can't be planned here: ${h(why)}</p></div>`;
+    if (op.enabled === false) status += `<div class="sec"><p class="note">This toolpath is switched off.</p></div>`;
     if (op.refusal && op.enabled !== false) {
       const r = op.refusal;
       // One plain line, where it happened on the part, and the planner's own
       // words only behind Details.
       const where = r.at?.xyz ? '<button class="btn" data-action="refusal-where">Show where</button>' : '';
       const fixes = (r.actions ?? []).map((a, i) => a.patch ? `<button class="btn" data-action="patch" data-index="${i}">${h(a.label)}</button>` : '').join('');
-      out += `<div class="sec"><p class="note warn"><b>${h(r.title)}</b>${r.detail ? `<br>${h(r.detail)}` : ''}</p>
+      status += `<div class="sec"><p class="note warn"><b>${h(r.title)}</b>${r.detail ? `<br>${h(r.detail)}` : ''}</p>
         ${where || fixes ? `<div class="acts">${where}${fixes}</div>` : ''}
         ${r.technical ? `<details data-id="refusal-details"><summary>Details</summary><p class="note">${h(r.technical)}</p></details>` : ''}</div>`;
     } else if (op.reason && op.enabled !== false && op.status !== 'generated') {
-      out += `<div class="sec"><p class="note warn">${h(op.reason)}</p></div>`;
+      status += `<div class="sec"><p class="note warn">${h(op.reason)}</p></div>`;
     }
     // Collisions on a path it still made: one line each, which puts the
     // playhead on that move and lights its mark.
     if (op.errors?.length && op.enabled !== false) {
-      out += `<div class="sec errs"><div class="stack">${op.errors.map((e, i) => `<button class="opt err" data-action="collision" data-index="${i}">
+      status += `<div class="sec errs"><div class="stack">${op.errors.map((e, i) => `<button class="opt err" data-action="collision" data-index="${i}">
         <span class="n">!</span><span><b>${h(e.text)}</b></span></button>`).join('')}</div></div>`;
     }
     // What it cuts is the live field: clicks on the part add to it or take
@@ -294,7 +297,8 @@ export class Inspector {
     // One list of what it cuts: picked features, loops and chains, and a
     // switch for what a click on the part takes next.
     const edgeIds = features?.length ? new Set(features.filter((f) => f.id?.startsWith('edge-')).map((f) => f.id)) : null;
-    const drafting = ctx.chainDraft && !ctx.chainDraft.paused ? ctx.chainDraft.mode : null;
+    const cutDraft = ctx.chainDraft?.into === 'stock' ? null : ctx.chainDraft;
+    const drafting = cutDraft && !cutDraft.paused ? cutDraft.mode : null;
     // What a click on the part takes, named as Fusion names its selection types.
     const closedOk = t?.chainKinds?.includes('closed');
     const holeOnly = t?.featureKinds?.length && t.featureKinds.every((k) => manifest.feature(k).dimensions?.includes('{dia}'));
@@ -308,9 +312,15 @@ export class Inspector {
     const modeSwitch = modes.length > 1 ? `<div class="picktype"><label>Select<select data-pick-type>${modes.map(([key, label]) =>
       `<option value="${key}"${key === current ? ' selected' : ''}>${label}</option>`).join('')}</select></label>${current === 'pockets' && !holeOnly
       ? `<label class="check"><input type="checkbox" data-same-plane${ctx.samePlane ? ' checked' : ''}> Same plane faces</label>` : ''}</div>` : '';
-    const chainRows = chainEditor(t?.chainKinds, t?.chainClosures, op.targets, ctx.chainDraft, op.resolvedTargets, t?.chainKinds?.length ? chainSources(job, op, t.chainKinds) : [], t?.chainExtensions, op.id, edgeIds, ctx.geo?.chainName, true);
+    // Stock contours: loops that stand in for the stock outline, as Fusion's.
+    const stockChains = op.targets?.stockChains ?? [];
+    const stockLive = ctx.chainDraft?.into === 'stock' && !ctx.chainDraft.paused;
+    const stockBox = t?.chainClosures?.length ? `<div class="sec pick${stockLive ? ' live' : ''}" data-picklist="__stock"><span class="label">Stock contours</span><div class="chips">${stockChains.length
+      ? stockChains.map((c, i) => `<span class="chip"><button>${h(ctx.geo?.chainName?.(c) ?? `Loop · ${c.edges.length} edges`)}</button><button class="x" data-action="stock-remove" data-index="${i}" aria-label="Remove stock contour" title="Remove stock contour">×</button></span>`).join('')
+      : '<span class="empty">Setup stock</span>'}</div></div>` : '';
+    const chainRows = chainEditor(t?.chainKinds, t?.chainClosures, op.targets, cutDraft, op.resolvedTargets, t?.chainKinds?.length ? chainSources(job, op, t.chainKinds) : [], t?.chainExtensions, op.id, edgeIds, ctx.geo?.chainName, true);
     // The box lit is the one clicks on the part go to; none is lit until clicked.
-    let targets = `<div class="sec cuts pick${ctx.cutLive || drafting ? ' live' : ''}${drafting ? ' drafting' : ''}" data-picklist=""><span class="label">Cut</span><div class="chips">${cuts || empty}</div>${grow}${chainRows}${modeSwitch}</div>`;
+    let targets = `<div class="sec cuts pick${ctx.cutLive || drafting ? ' live' : ''}${drafting ? ' drafting' : ''}" data-picklist=""><span class="label">Cut</span><div class="chips">${cuts || empty}</div>${grow}${chainRows}${modeSwitch}</div>${stockBox}`;
     for (const f of lists) {
       const control = compound[widgetOf(f)];
       const chips = control.chips(f, stateOf(op.params?.[f.key]), {editable:true, geo:ctx.geo});
@@ -359,7 +369,7 @@ export class Inspector {
       if (shownFields(rest, values, fctx).length) body += `<div class="sec"><div class="fields">${renderFields(rest, values, fctx)}</div></div>`;
       panel = `<section class="ostep open" data-ostep="${h(step.id)}"><div class="obody">${body}</div></section>`;
     });
-    out += `<nav class="otabs" role="tablist">${tabs}</nav>${panel}`;
+    out += `<nav class="otabs" role="tablist">${tabs}</nav>${panel}${status}`;
     // The cut as the machine will see it, and what the plan says about this
     // toolpath. How the feeds were worked out stays out of the pane.
     const readouts = cutData(op.readouts);
@@ -370,10 +380,12 @@ export class Inspector {
         ${readouts.map(([label, value]) => `<div class="kv"><span>${h(label)}</span><span class="num">${h(value)}</span></div>`).join('')}
         ${notes.map((n) => `<p class="note">${h(n)}</p>`).join('')}</div></details></div>`;
     }
-    out += `<div class="sec"><div class="acts">
+    // Switching off, duplicating and deleting sit behind one fold, away from
+    // the settings a click meant for them could land on.
+    out += `<div class="sec"><details class="opmore" data-id="opmore"><summary>Toolpath</summary><div class="acts">
       <button class="btn" data-action="toggle">${op.enabled === false ? 'Switch on' : 'Switch off'}</button>
       <button class="btn" data-action="duplicate">Duplicate</button>
-      <button class="btn danger" data-action="delete">Delete</button></div></div>`;
+      <button class="btn danger" data-action="delete">Delete</button></div></details></div>`;
     this.render(out);
     this.open();
     this.syncToolStep();
