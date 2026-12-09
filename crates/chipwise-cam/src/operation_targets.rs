@@ -47,7 +47,6 @@ impl Operation {
         } else if targets.faces.is_empty()
             && targets.edges.is_empty()
             && targets.chains.is_empty()
-            && targets.stock_chains.is_empty()
             && targets.chain_source.is_none()
             && targets.features.is_empty()
             && targets.filter.is_none()
@@ -285,15 +284,6 @@ fn resolve_geometry(
         let mut expanded = operation.clone();
         expanded.targets.as_mut().expect("selected chamfer").chains = chains;
         return geometry(&expanded, templates, surface);
-    }
-    if !targets.stock_chains.is_empty() {
-        if targets.stock_chains.iter().any(|chain| !chain.closed) {
-            return Err("A stock contour must be a closed loop.".into());
-        }
-        if !matches!(rules.resolution, Resolution::Roughing | Resolution::Flat | Resolution::Facing) {
-            return Err(format!("{kind} does not take stock contours."));
-        }
-        return area_chains::geometry(operation, templates, surface, rules.resolution);
     }
     if !targets.chains.is_empty() {
         use spec::targets::{EDGE_CHAMFER, OUTSIDE_PROFILE, SLOT, TRACE, WALL_FINISH};

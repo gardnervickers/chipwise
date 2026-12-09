@@ -211,17 +211,14 @@ impl NextPlanner for FinishingPlanner {
             retract: feed,
             rapid: None,
         };
-        // A surface finish keeps the passes it can enter and
+        // A parallel or waterline finish keeps the passes it can enter and
         // reports the pieces it cannot, rather than refusing the whole
         // surface over one corner the roughing did not reach. The suggested
         // ball rest pass still refuses: on its own it would repeat the first
         // parallel pass with the same cutter.
         let partial_coverage = matches!(
             kind,
-            FinishKind::Parallel
-                | FinishKind::SteepShallow
-                | FinishKind::Waterline
-                | FinishKind::Scallop
+            FinishKind::Parallel | FinishKind::SteepShallow | FinishKind::Waterline
         ) && geometry["ball_rest"] != true
             || geometry["cross_finish"] == true && geometry.get("flat_finish_protection").is_some();
         let run = |pattern: &dyn Pattern, mut options: LinkOptions, selection: &Selection| {

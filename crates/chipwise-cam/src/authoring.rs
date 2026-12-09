@@ -585,12 +585,6 @@ fn split_targets(
     if moved.chains.iter().any(|chain| !chain.closed) {
         moved.open_closure = targets.open_closure;
     }
-    // Stock contours go with the kinds that close areas against the stock.
-    if closure_supported {
-        kept.stock_chains = targets.stock_chains;
-    } else {
-        moved.stock_chains = targets.stock_chains;
-    }
     if let Some(source) = targets.chain_source {
         let receiver = if shapes.is_empty() {
             &mut moved
@@ -602,7 +596,6 @@ fn split_targets(
     }
     let empty = moved.chain_source.is_none()
         && moved.chains.is_empty()
-        && moved.stock_chains.is_empty()
         && moved.faces.is_empty()
         && moved.edges.is_empty()
         && moved.features.is_empty()

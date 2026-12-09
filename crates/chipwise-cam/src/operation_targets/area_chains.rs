@@ -29,11 +29,6 @@ pub(super) fn geometry(
     // A chain completed by a line between its ends bounds an area like a loop.
     let joined = targets.open_closure == Some(OpenClosure::Join);
     let open = !joined && targets.chains.iter().any(|chain| !chain.closed);
-    // With stock contours, closed chains outline what stands inside them.
-    let stock = !targets.stock_chains.is_empty();
-    if stock && open {
-        return Err("With stock contours, pick closed loops or join the chain's ends.".into());
-    }
     let mut original = op.clone();
     let base = original.targets.as_mut().unwrap();
     let floor_strategy = matches!(resolution, Resolution::Flat | Resolution::Roughing);
@@ -42,7 +37,7 @@ pub(super) fn geometry(
         && base.edges.is_empty()
         && base.filter.is_none();
     // A rim's edges also border the face above it, which is not its floor.
-    let floors = if floor_strategy && !joined && !stock && (standalone || !open) {
+    let floors = if floor_strategy && !joined && (standalone || !open) {
         matching_floors(surface, &base.chains)?
     } else {
         Vec::new()
@@ -53,7 +48,6 @@ pub(super) fn geometry(
         base.faces.clone_from(&floors);
     }
     base.chains.clear();
-    base.stock_chains.clear();
     let mut geometry = geometry_without_chains(&original, templates, surface)?;
     // A complete floor pick retains its native wall/open-mouth classification.
     // A second geometric fence would turn the stock opening into a wall.
@@ -71,24 +65,11 @@ pub(super) fn geometry(
             surface.part.resolve_chain(chain)?;
         }
     } else {
-        let closure = targets.open_closure.unwrap_or_default();
-        let area = if stock {
-            let outer = region(surface, &targets.stock_chains, closure)?;
-            if targets.chains.is_empty() {
-                outer
-            } else {
-                outer
-                    .boolean(
-                        &region(surface, &targets.chains, closure)?,
-                        BooleanOp::Difference,
-                        OffsetOptions { tolerance_mm: TOL },
-                    )
-                    .map_err(|e| e.to_string())?
-                    .region
-            }
-        } else {
-            region(surface, &targets.chains, closure)?
-        };
+        let area = region(
+            surface,
+            &targets.chains,
+            targets.open_closure.unwrap_or_default(),
+        )?;
         restrict(
             &mut geometry,
             &area,
@@ -97,9 +78,6 @@ pub(super) fn geometry(
         )?;
     }
     geometry["resolved_chains"] = json!(targets.chains);
-    if stock {
-        geometry["resolved_stock_chains"] = json!(targets.stock_chains);
-    }
     Ok(geometry)
 }
 

@@ -1276,3 +1276,91 @@ async fn suggestions_are_listed_before_they_are_added() {
         "{now:?} {suggested:?}"
     );
 }
+
+/// A hole on the 30° face of `angled-hole.step` is picked for a spot drill
+/// and a drill whose tool direction runs down that hole. Both find it in
+/// their own tilted chart and plan at that index, though the setup looks
+/// straight down and cannot see the hole.
+#[tokio::test]
+async fn a_tilted_hole_is_picked_along_the_operations_own_axis() {
+    let job = Job::upload_empty(
+        "angled-hole.step",
+        include_bytes!("../../../../cam/fixtures/coupons/angled-hole.step"),
+    )
+    .await;
+    let snapshot = job.plan(1).await;
+    let snapshot = job
+        .settings(
+            json!({"machine":{"profileId":"generic-tcp-trunnion"}, "workholding":"none"}),
+            rev(&snapshot),
+        )
+        .await;
+    let mut at = job.edit("POST", "/setups", json!({}), rev(&snapshot)).await;
+    let setup = at["setup"]["id"].as_str().unwrap().to_owned();
+    // The hole's axis runs from its mouth into the part along (0, 1/2, -√3/2).
+    let (sin, cos) = 30f64.to_radians().sin_cos();
+    let ids = drill_along(&job, &setup, &mut at, [0.0, -sin, cos], "holes:7").await;
+    let planned = job.plan(rev(&at)).await;
+    for id in &ids {
+        let op = op_by_id(&planned, id);
+        assert_eq!(op["status"], "generated", "{op}");
+        assert_eq!(op["targets"], json!({"features":["holes:7"]}), "{op}");
+    }
+}
+
+/// The shaft's 5 mm cross hole, through the bar along model Y, is drilled
+/// at a 4th-axis index from either side. Its rims on the round bar are no
+/// flat circles, but the hole picked by itself is selected whole.
+#[tokio::test]
+async fn a_cross_hole_is_drilled_at_an_index_from_either_side() {
+    for axis in [[0.0, 1.0, 0.0], [0.0, -1.0, 0.0]] {
+        let job = Job::upload_empty(
+            "shaft.step",
+            include_bytes!("../../../../cam/samples/shaft.step"),
+        )
+        .await;
+        let snapshot = job.plan(1).await;
+        let snapshot = job
+            .settings(
+                json!({"machine":{"profileId":"pm728vt"}, "workholding":"none"}),
+                rev(&snapshot),
+            )
+            .await;
+        let mut at = job.edit("POST", "/setups", json!({}), rev(&snapshot)).await;
+        let setup = at["setup"]["id"].as_str().unwrap().to_owned();
+        let ids = drill_along(&job, &setup, &mut at, axis, "holes:10").await;
+        let planned = job.plan(rev(&at)).await;
+        for id in &ids {
+            let op = op_by_id(&planned, id);
+            assert_eq!(op["status"], "generated", "{axis:?} {op}");
+        }
+    }
+}
+
+/// A spot drill and a drill of one hole with their tool down `axis`.
+async fn drill_along(
+    job: &Job,
+    setup: &str,
+    at: &mut Value,
+    axis: [f64; 3],
+    hole: &str,
+) -> Vec<String> {
+    let mut ids = Vec::new();
+    for kind in ["spot", "drilling"] {
+        *at = job
+            .edit("POST", "/ops", json!({"kind":kind, "setup":setup}), rev(at))
+            .await;
+        let id = at["op"]["id"].as_str().unwrap().to_owned();
+        *at = job
+            .edit(
+                "PATCH",
+                &format!("/ops/{id}"),
+                json!({"orientation":{"kind":"tool_axis","axis":axis},
+                    "targets":{"features":[hole]}}),
+                rev(at),
+            )
+            .await;
+        ids.push(id);
+    }
+    ids
+}

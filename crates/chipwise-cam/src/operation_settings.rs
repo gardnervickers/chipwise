@@ -123,11 +123,6 @@ pub struct OperationTargets {
     pub chain_source: Option<String>,
     #[serde(rename = "openClosure", skip_serializing_if = "Option::is_none")]
     pub open_closure: Option<crate::OpenClosure>,
-    /// Stock contours: closed loops that stand in for the setup stock outline.
-    /// The area cut lies inside them and outside any closed `chains`, which
-    /// then outline standing bosses.
-    #[serde(rename = "stockChains", skip_serializing_if = "Vec::is_empty")]
-    pub stock_chains: Vec<crate::GeometryChain>,
     pub features: Vec<String>,
     pub filter: Option<TargetFilter>,
 }
