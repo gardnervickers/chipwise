@@ -13,7 +13,7 @@ import { accepts } from './proposals.js';
 // Neighbouring faces meet tangent when their normals differ by less than this.
 const TANGENT_DEG = 1;
 // Edges continue a chain when their directions differ by less than this.
-const CHAIN_DEG = 3;
+const CHAIN_DEG = 8;
 
 export const RUNG_WORDS = {feature:'feature', parent:'whole feature', group:'tangent faces', oneFace:'single face', chain:'tangent chain', oneEdge:'single edge'};
 
@@ -103,10 +103,20 @@ export class Ladder {
   chain(edge) {
     if (this.chains.has(edge.id)) return this.chains.get(edge.id);
     const ends = (e) => [e.points[0], e.points.at(-1)];
+    // Outward direction at an end. A curve comes as chords, and its end
+    // chord leans in by half a chord's turn, so with three points the
+    // tangent is read off the parabola through them, unless the chords are
+    // too uneven for that to beat the end chord. Points a hair from the end
+    // (closing chords of a few microns) say nothing about direction.
     const dir = (e, end) => {
-      const p = e.points;
-      const [a, b] = end ? [p.at(-2), p.at(-1)] : [p[1], p[0]];
-      return unit(sub(b, a));
+      const all = end ? e.points : e.points.slice().reverse();
+      const tip = all.at(-1), near = Math.max(.05, (e.size ?? 0)*.02);
+      const p = [...all.slice(0, -1).filter((q) => Math.hypot(...sub(tip, q)) > near), tip];
+      const [c, a, b] = [p.at(-3), p.at(-2), p.at(-1)];
+      const chord = unit(sub(b, a));
+      if (!c) return chord;
+      const curve = unit(b.map((v, i) => 3*v - 4*a[i] + c[i]));
+      return angle(chord, curve) < 20 ? curve : chord;
     };
     const key = (p) => p.map((v) => Math.round(v*1e3)).join();
     const at = new Map();

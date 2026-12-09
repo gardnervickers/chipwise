@@ -337,7 +337,7 @@ pub fn chain_closures(kind: &str) -> &'static [&'static str] {
     match kind {
         FACING | ROUGHING | FLAT_FINISH | PARALLEL_FINISH | WATERLINE_FINISH
         | STEEP_SHALLOW_FINISH | "scallop_finish" | "pencil" | REST_FINISH | REST_ROUGH => {
-            &["tangent", "closest", "parallel"]
+            &["tangent", "closest", "parallel", "join"]
         }
         _ => &[],
     }
