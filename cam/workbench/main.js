@@ -10,12 +10,13 @@ import { loadSimulationManifest, loadSimulationVolume } from './sim.js';
 import { awaitingChecks, firstChanged, pathPrint, planningIsNews, unchangedPrefix } from './contracts/replan.js';
 import { collisions, pill, rechecking, stopBetween, subscribe } from './contracts/status.js';
 import { jobControlsHtml, jobSummary, summaryHtml } from './ui/jobsum.js';
+import { alongAxis, entriesOf, pickAt, picksOf, withoutEntries } from './contracts/picks.js';
 import { accepts, aimAt, changeKind, kindChoice, withoutCarriedTargets, cutsFeature, featurePlans, machineFeature, machinedBy, withTarget, withoutTarget } from './contracts/proposals.js';
 import { chainEnds, chainPath, chainPreview, chainsFor, overrideChains, rimAt, rimRanges } from './contracts/chains.js';
 import { Ladder, RUNG_WORDS, edgeAngle, faceSlope, nearestOnEdge } from './contracts/ladder.js';
 import { Viewport } from './view/viewport.js';
 import { Tree } from './ui/tree.js';
-import { Inspector, featureLabel } from './ui/inspector.js';
+import { Inspector, featureLabel, indexes } from './ui/inspector.js';
 import { adderHtml, adderModel, fitSentence, kindCardHtml, suggestionSkipped, openWork, opIsExperimental, pickerName } from './ui/adder.js';
 import { forSetup, itemsAfter, itemsHtml, toModel, toWork } from './ui/items.js';
 import { heightLevels, heightSurface, indexTurn, levelAt, levelText, radial } from './ui/planes.js';
@@ -85,15 +86,20 @@ const inspector = new Inspector($('#right'), {onEdit:edit, onAction:action, onFe
     viewport.previewTool(setup ? {setup:setup.id, op:op.id} : null);
   },
   onPickStep:(op) => {
+    // Opening the Geometry tab switches its Cut box on, as Fusion's first
+    // selection box is live when its tab opens; Done or a click elsewhere
+    // switches it off, and a click on the box back on.
+    const entering = op && S.geometryTab !== op.id;
     S.geometryTab = op?.id ?? null;
+    if (entering && !S.cutLive && !S.chain && !S.live) { S.cutLive = op.id; queueMicrotask(renderInspector); }
     // Leaving the Geometry tab ends any picking.
     if (!op && (S.cutLive || S.chain || S.live && !S.live.slot)) { S.cutLive = null; S.chain = null; if (!S.live?.slot) S.live = null; }
     syncPicking();
   }});
 
-// Picking runs only while a selection box on the Geometry tab is switched
-// on: the Cut box (S.cutLive), a chain being drawn in it, or another pick
-// list (S.live). Then the view shows the bare part and the chip.
+// Picking runs while a selection box on the Geometry tab is switched on:
+// the Cut box (S.cutLive, on as the tab opens), a chain being drawn in it,
+// or another pick list (S.live). Then the view shows the bare part and the chip.
 function pickBox(op) {
   if (!op || S.geometryTab !== op.id) return null;
   if (activeChain(op)?.into === 'stock') return 'stock';
@@ -1122,6 +1128,11 @@ function addToSetup(setup, kind, features = []) {
   }
   // Features it was added for: it starts out cutting them.
   if (features.length) body.targets = features.reduce((t, f) => withTarget(S.manifest, t, f), {});
+  // It points the tool the way the setup's last toolpath does, as the next
+  // op at a tilted face nearly always cuts that face too.
+  const last = (S.job.setups.find((x) => x.id === setup)?.ops ?? []).at(-1);
+  const along = last && S.doc.ops.get(last.id)?.orientation;
+  if (S.job.rotaryAxes?.length && along && along.kind !== 'setup' && indexes(S.manifest.kind(body.kind))) body.orientation = along;
   toast(`Adding ${S.manifest.kindLabel(kind)}…`);
   enqueue(`Add ${S.manifest.kindLabel(kind)}`, async (id) => {
     const result = await api.commands(id, [{action:'add', body}]);
@@ -1391,7 +1402,7 @@ function syncPickChip() {
   const box = pickBox(op);
   const t = targetsOf(op);
   const field = box !== 'cut' && box !== 'stock' && S.manifest.fields(op.kind).find((f) => f.key === box);
-  const count = field ? 0 : (t.features?.length ?? 0) + (t.faces?.length ?? 0) + (t.edges?.length ?? 0) + chainsFor(withPending(op)).filter(() => t.chains?.length).length;
+  const count = field ? 0 : picksFor(op).length + (t.chains?.length ?? 0);
   const what = box === 'stock' ? 'Picking stock contours' : field ? `Picking for ${compound[widgetOf(field)]?.title ?? field.label}` : mode === 'loop' ? 'Picking loops' : mode ? 'Picking a chain' : 'Picking features';
   chip.hidden = false;
   const draft = activeChain(op);
@@ -1452,7 +1463,7 @@ function renderPane() {
   const ctx = {manifest:S.manifest, job:S.job, items:S.items, features:S.features.get(S.doc.opSetup.get(S.selected) ?? viewport.active),
     focus:S.focus, live:S.live?.op === S.selected ? S.live.key : null, liveSlot:S.live?.op === S.selected ? S.live.slot : null, cutLive:S.cutLive === S.selected,
     pickType:op ? pickMode(op) : null, samePlane:S.samePlane,
-    chainDraft:op && S.chain?.op === op.id ? S.chain : null, sameStart:S.sameStart, orientPick:S.orientPick, anglesPending:S.anglesPending, axisAngles:op && S.axisAngles?.get(op.id), valuePick:S.valuePick, geo:geoOf(S.doc.opSetup.get(S.selected) ?? viewport.active),
+    chainDraft:op && S.chain?.op === op.id ? S.chain : null, sameDia:S.sameDia, orientPick:S.orientPick, anglesPending:S.anglesPending, axisAngles:op && S.axisAngles?.get(op.id), valuePick:S.valuePick, geo:geoOf(S.doc.opSetup.get(S.selected) ?? viewport.active),
     pointName:(id, slot, point) => { const n = S.pointNames.get(`${id}:${slot}`); return n && n.point.every((v, i) => Math.abs(v - point[i]) < 1e-3) ? n.name : null; }};
   if (op) {
     lookUpAngles(op);
@@ -3218,10 +3229,9 @@ function action(target, name, data) {
     return;
   }
   if (name === 'same-plane') { S.samePlane = Boolean(data.value); renderInspector(); return; }
-  if (name === 'same-start') { S.sameStart = Boolean(data.value); renderInspector(); return; }
+  if (name === 'same-dia') { S.sameDia = Boolean(data.value); renderInspector(); return; }
   if (name === 'section') { syncPlanes(); return; }
   if (name === 'height-hover') { S.heightHover = data.key || null; syncPlanes(); return; }
-  if (name === 'change-kind') { switchKind(op, data.kind); return; }
   if (name === 'toggle') enqueue('Switch', (id) => api.editOp(id, op.id, {enabled:op.enabled === false}));
   else if (name === 'duplicate') enqueue('Duplicate', async (id) => {
     const result = await api.duplicateOp(id, op.id);
@@ -3273,12 +3283,7 @@ function action(target, name, data) {
     S.selected = null;
     enqueue('Delete', (id) => api.deleteOp(id, op.id));
   } else if (name === 'untarget') {
-    let targets = targetsOf(op);
-    for (const fid of data.ids.split(' ')) {
-      const feature = featureById(fid);
-      if (feature) targets = withoutTarget(S.manifest, targets, feature);
-    }
-    setTargets(op, targets);
+    setTargets(op, withoutEntries(targetsOf(op), entriesOf(data.entries)));
   } else if (name === 'tool-drawer') {
     openDrawer(op);
   } else if (name === 'shop-tool') {
@@ -3457,6 +3462,26 @@ function openOp() {
 // A toolpath's targets, including picks still on their way to the server.
 function targetsOf(op) { return S.pending.get(op.id)?.targets ?? op.targets ?? {}; }
 
+// The open toolpath's picks, one per thing clicked (contracts/picks.js).
+function picksFor(op) {
+  const setup = S.doc.opSetup.get(op.id);
+  return picksOf(S.manifest, S.features.get(setup), targetsOf(op), geoOf(setup));
+}
+
+// The way the tool points for this toolpath, in the model frame: its picked
+// direction, else its setup's Z.
+function toolDirection(op) {
+  if (op.orientation?.kind === 'tool_axis' && op.orientation.axis) return op.orientation.axis;
+  const setup = S.job.setups.find((s) => s.id === S.doc.opSetup.get(op.id));
+  return setup?.frame?.rotation?.[2] ?? [0, 0, 1];
+}
+
+// Whether a click can add this to what the toolpath cuts: a kind it takes,
+// and for a hole, one the tool runs along.
+function takes(op, feature) {
+  return accepts(S.manifest, op.kind, feature) && (feature.dia == null || alongAxis(feature, toolDirection(op)));
+}
+
 function facesOf(setup, targets) {
   const byId = new Map((S.features.get(setup) ?? []).map((f) => [f.id, f]));
   const faces = new Set(targets.faces ?? []);
@@ -3481,10 +3506,11 @@ function tagFor(feature, rung, loop) {
   const live = op && liveField(op);
   if (live?.control.pick) return {text:'', light:true};
   const word = RUNG_WORDS[rung] ?? '';
-  if (op && !live && !accepts(S.manifest, op.kind, feature) && !cutsFeature(targetsOf(op), feature)) {
-    return {text:pickName(feature), word, no:`Not for ${S.manifest.kindLabel(op.kind)}`, light:false};
+  if (op && !live && !takes(op, feature) && !pickAt(picksFor(op), feature)) {
+    const off = accepts(S.manifest, op.kind, feature) ? 'Not along the tool direction' : `Not for ${S.manifest.kindLabel(op.kind)}`;
+    return {text:pickName(feature), word, no:off, light:false};
   }
-  const on = op ? (live ? live.control.has(live.state, feature, geoOf(S.doc.opSetup.get(op.id))) : cutsFeature(targetsOf(op), feature))
+  const on = op ? (live ? live.control.has(live.state, feature, geoOf(S.doc.opSetup.get(op.id))) : Boolean(pickAt(picksFor(op), feature)))
     : S.sel?.ids.includes(feature.id);
   return {text:pickName(feature), word, on, light:true};
 }
@@ -3682,7 +3708,7 @@ function click(detail) {
     if (!feature) return;
     // What the open toolpath can't cut closes it and is selected on the
     // part, unless its picks are being made: then the tag has said why not.
-    if (!accepts(S.manifest, op.kind, feature) && !cutsFeature(targetsOf(op), feature)) {
+    if (!takes(op, feature) && !pickAt(picksFor(op), feature)) {
       if (viewport.picking) return;
       select(null);
       pickFree(feature, false);
@@ -3701,39 +3727,24 @@ function click(detail) {
 // one plan, not one per click.
 function togglePick(op, feature, single = false) {
   const before = targetsOf(op);
-  // A click on what is already picked takes it off, however it was picked:
-  // the same floor as a face or as part of a pocket is one pick, not two.
-  const setup = S.doc.opSetup.get(op.id);
-  const own = (feature.faces ?? []).map(String);
-  const covered = new Set(facesOf(setup, {faces:before.faces, features:before.features}).map(String));
-  const overlaps = !feature.edges && own.length && own.every((f) => covered.has(f));
-  const removing = cutsFeature(before, feature) || overlaps;
-  let next = (removing ? withoutTarget : withTarget)(S.manifest, before, feature);
-  if (overlaps) next = withoutFaces(setup, next, new Set(own));
-  // A hole brings every hole of its size, as Fusion selects same-diameter
-  // holes; Same start height narrows that to its level, Alt takes it alone.
-  if (!removing && !single) {
+  // A click on what is picked takes that pick off, however it was picked.
+  const picked = pickAt(picksFor(op), feature);
+  if (picked) { setTargets(op, withoutEntries(before, picked.entries)); return; }
+  let next = withTarget(S.manifest, before, feature);
+  // Same diameter: every other hole of its size along the tool, as Fusion's
+  // Select same diameter. Off, a click takes the one hole under it.
+  if (S.sameDia && !single) {
     const offers = ladderOf(S.doc.opSetup.get(op.id))?.grow(op.kind, before, feature) ?? [];
-    const level = (f) => f.z != null && feature.z != null && Math.abs(f.z - feature.z) < 1e-3;
-    const like = (offers[0]?.features ?? []).filter((f) => !S.sameStart || level(f));
-    for (const other of like) next = withTarget(S.manifest, next, other);
+    for (const other of (offers[0]?.features ?? []).filter((f) => takes(op, f))) next = withTarget(S.manifest, next, other);
   }
   // Same plane faces: the pockets whose floors share this one's height come too.
-  if (!removing && S.samePlane && pickMode(op) !== 'faces') {
-    for (const other of samePlane(op, feature)) if (!cutsFeature(next, other)) next = withTarget(S.manifest, next, other);
+  if (S.samePlane && pickMode(op) !== 'faces') {
+    const setup = S.doc.opSetup.get(op.id);
+    for (const other of samePlane(op, feature)) {
+      if (!pickAt(picksOf(S.manifest, S.features.get(setup), next, geoOf(setup)), other)) next = withTarget(S.manifest, next, other);
+    }
   }
   setTargets(op, next);
-}
-
-// Picks with any of these faces taken off, whichever way they were picked.
-function withoutFaces(setup, targets, faces) {
-  const byId = new Map((S.features.get(setup) ?? []).map((f) => [f.id, f]));
-  const touches = (id) => (byId.get(id)?.faces ?? []).some((f) => faces.has(String(f)));
-  const out = {...targets};
-  if (out.faces) out.faces = out.faces.filter((f) => !faces.has(String(f)));
-  if (out.features) out.features = out.features.filter((id) => !touches(id));
-  for (const key of ['faces', 'features']) if (out[key] && !out[key].length) delete out[key];
-  return out;
 }
 
 // The lowest height a feature reaches: a pocket's floor.

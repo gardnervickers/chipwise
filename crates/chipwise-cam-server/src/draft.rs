@@ -429,6 +429,19 @@ impl Draft {
                     // left in its overrides (resolved heights) was computed.
                     op.overrides = Map::new();
                 }
+                // The tool its first plan chose stays its tool until the
+                // person picks another.
+                if !op.overrides.contains_key("tool")
+                    && !op.overrides.contains_key(chipwise_cam::job::AUTO_TOOL)
+                    && let Some(tool) = op
+                        .calculated
+                        .as_ref()
+                        .and_then(|cut| cut.get("tool"))
+                        .filter(|t| t.is_string())
+                {
+                    op.overrides
+                        .insert(chipwise_cam::job::AUTO_TOOL.into(), tool.clone());
+                }
                 op
             })
             .collect();

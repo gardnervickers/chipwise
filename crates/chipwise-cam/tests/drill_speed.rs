@@ -69,3 +69,49 @@ fn a_chosen_drill_cycle_takes_a_drill_on_a_flat_bottomed_hole() {
     assert_eq!(tool("drill"), "drill5");
     assert_ne!(tool("holes"), "drill5");
 }
+
+/// An operation's automatic tool depends on nothing after it: adding a
+/// hole after the profile, whose vise check tries a small end mill, leaves
+/// the profile's tool as it was.
+#[test]
+fn a_later_hole_leaves_the_profile_tool_alone() {
+    let part = analyse_step(include_bytes!(
+        "../../../cam/fixtures/coupons/blind-hole.step"
+    ))
+    .unwrap();
+    let profile_tool = |with_hole: bool| {
+        let mut job = Planner::default()
+            .with_suggested_setups(&part, Job::default())
+            .unwrap();
+        for operation in &mut job.operations {
+            operation.enabled = false;
+        }
+        let setup = job.setups[0].id.clone();
+        let id = job
+            .add_operation(
+                "outside_profile",
+                &setup,
+                OperationTargets::default(),
+                None,
+                Default::default(),
+            )
+            .unwrap();
+        if with_hole {
+            let picks = OperationTargets {
+                features: vec!["holes:6".into()],
+                ..Default::default()
+            };
+            job.add_operation("holes", &setup, picks, None, Default::default())
+                .unwrap();
+        }
+        let planned = Planner::default().plan_preview(&part, job).unwrap();
+        let op = planned
+            .job
+            .operations
+            .into_iter()
+            .find(|op| op.id == id)
+            .unwrap();
+        op.calculated.unwrap()["tool"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(profile_tool(true), profile_tool(false));
+}

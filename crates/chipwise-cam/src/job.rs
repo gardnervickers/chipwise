@@ -31,6 +31,10 @@ fn id(t: &Value) -> &str {
 /// The tap mode that thread-mills instead of tapping.
 const TAP_THREAD_MILL: &str = "threadMill";
 
+/// Operation setting the application keeps for a toolpath without a picked
+/// tool: the tool its first plan chose, so later edits never swap it.
+pub const AUTO_TOOL: &str = "auto_tool";
+
 pub struct Library<'a> {
     tools: Vec<&'a Value>,
     drill_tolerance: f64,
@@ -754,7 +758,14 @@ impl<'a> Library<'a> {
                     .ok_or_else(|| format!("Tool {id} is outside the effective catalog"))?,
             )
         } else {
-            auto
+            // The tool chosen automatically when the toolpath was first
+            // planned stays its tool, as Fusion's does, while it still suits
+            // the cut: edits elsewhere in the job never swap it.
+            wanted[AUTO_TOOL]
+                .as_str()
+                .and_then(|pinned| self.tools.iter().copied().find(|tool| tool["id"] == pinned))
+                .filter(|tool| tool_kind(tool).is_some())
+                .or(auto)
         };
         let tool = selected
             .ok_or_else(|| format!("No compatible tool in the effective catalog for {kind}"))?;
@@ -1047,6 +1058,24 @@ pub(crate) struct CutContext<'a> {
 }
 
 impl CutContext<'_> {
+    /// The tool an operation the plan keeps uses, offered first to the
+    /// operations after it. Only the plan's own pass records one: the
+    /// trial calculations for stickouts and the vise never do, so an
+    /// operation's automatic tool depends on nothing after it.
+    pub fn record_tool(&self, operation: &Operation) {
+        let Some(tool) = operation
+            .calculated
+            .as_ref()
+            .and_then(|cut| cut["tool"].as_str())
+        else {
+            return;
+        };
+        let mut in_job = self.tools.in_job.borrow_mut();
+        if !in_job.iter().any(|used| used == tool) {
+            in_job.push(tool.to_string());
+        }
+    }
+
     pub fn update_operation(&self, operation: &mut Operation, target: &Value) {
         // Fits other planning noted belong to no toolpath here.
         self.tools.take_fits();
@@ -1148,12 +1177,6 @@ impl CutContext<'_> {
         }
         operation.readouts = values["readouts"].clone();
         let fits = self.tools.take_fits();
-        if let Some(tool) = values["tool"].as_str() {
-            let mut in_job = self.tools.in_job.borrow_mut();
-            if !in_job.iter().any(|used| used == tool) {
-                in_job.push(tool.to_string());
-            }
-        }
         if !fits.is_empty() && operation.readouts.is_object() {
             operation.readouts["toolFits"] = json!(fits);
         }
@@ -1163,20 +1186,16 @@ impl CutContext<'_> {
         operation.calculated = (!values.is_null()).then_some(values);
     }
 
-    /// A tap with no mode thread-mills on a machine that cannot tap rigidly,
-    /// unless a tap was chosen: then it stays a tap and says why it can't run.
-    fn default_tap_mode(&self, operation: &Operation, wanted: &Value) -> Option<Value> {
-        let chose_tap = wanted["tool"].as_str().is_some_and(|id| {
-            self.tools
-                .tools
-                .iter()
-                .any(|tool| tool["id"] == id && is_tap(tool))
-        });
-        (!self.rigid_tap
-            && !chose_tap
-            && wanted.get("tap_mode").is_none()
-            && CuttingSpec::for_operation(&operation.kind).model == CutModel::Tapping)
-            .then(|| json!(TAP_THREAD_MILL))
+    /// A Tap always taps rigidly: on a machine that can't, it is refused,
+    /// never turned into a thread mill, which is its own toolpath.
+    fn tap_mode(&self, operation: &Operation) -> Result<Option<Value>, String> {
+        if CuttingSpec::for_operation(&operation.kind).model != CutModel::Tapping {
+            return Ok(None);
+        }
+        if !self.rigid_tap {
+            return Err("This machine doesn't tap rigidly.".into());
+        }
+        Ok(Some(json!("rigid")))
     }
 
     fn calculate(
@@ -1196,8 +1215,7 @@ impl CutContext<'_> {
         let stock_top = self.setup["stock"]["max"][2]
             .as_f64()
             .ok_or("missing setup stock top")?;
-        // A tap on a machine that can't tap rigidly thread-mills unless told otherwise.
-        let machine_tap_mode = self.default_tap_mode(operation, wanted);
+        let machine_tap_mode = self.tap_mode(operation)?;
         let tap_wanted = machine_tap_mode.as_ref().map(|mode| {
             let mut wanted = wanted.clone();
             wanted["tap_mode"] = mode.clone();
@@ -1524,28 +1542,7 @@ impl CutContext<'_> {
             );
         }
         if model == CutModel::Tapping {
-            let job = machine_tap_mode.clone().unwrap_or(Value::Null);
-            settings.resolve("tap_mode", wanted, &job, json!("rigid"));
-            let mut alternative = wanted.as_object().cloned().unwrap_or_default();
-            alternative.remove("tool");
-            alternative.insert("tap_mode".into(), json!(TAP_THREAD_MILL));
-            if self
-                .tools
-                .select(
-                    operation,
-                    target,
-                    &Value::Object(alternative),
-                    stock_top,
-                    self.job_material,
-                    self.machine,
-                    coolant,
-                    0.0,
-                    0.0,
-                )
-                .is_ok()
-            {
-                settings.set("thread_mill_alternative", json!(true), "auto");
-            }
+            settings.set("tap_mode", json!("rigid"), "auto");
         }
         if kind == ThreadMill {
             let hand = if target["left_hand"] == true {

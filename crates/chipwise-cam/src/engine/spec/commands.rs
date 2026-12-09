@@ -636,13 +636,13 @@ mod tests {
         assert_eq!(cycles(CommandId::MachineHoles, "spot"), ["G81", "G82"]);
         assert_eq!(cycles(CommandId::MachineHoles, "ream"), ["G85", "G89"]);
         assert!(cycles(CommandId::MachineHoles, "bore").is_empty());
-        let modes = find_method(CommandId::Thread, "tap")
-            .unwrap()
-            .offered(&settings::TAP_MODE)
-            .iter()
-            .map(|choice| choice.value)
-            .collect::<Vec<_>>();
-        assert_eq!(modes, ["rigid", "threadMill"]);
+        // Tap only taps: thread milling is its own entry in the picker.
+        assert!(
+            find_method(CommandId::Thread, "tap")
+                .unwrap()
+                .offered(&settings::TAP_MODE)
+                .is_empty()
+        );
     }
 
     #[test]

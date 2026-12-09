@@ -351,6 +351,11 @@ pub fn tool_types(kind: &str) -> &'static [&'static str] {
     super::CuttingSpec::for_operation(kind).tool_preferences
 }
 
+/// Whether this kind taps, so needs a machine that taps rigidly.
+pub fn taps(kind: &str) -> bool {
+    super::CuttingSpec::for_operation(kind).model == super::CutModel::Tapping
+}
+
 /// Ways the area resolver can close an open wall selection against stock.
 pub fn chain_closures(kind: &str) -> &'static [&'static str] {
     match kind {

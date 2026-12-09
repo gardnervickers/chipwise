@@ -1372,6 +1372,7 @@ fn plan_with_assemblies(
                 None
             };
             inputs.update_operation(operation, target);
+            inputs.record_tool(operation);
             if let Some(heights) = heights {
                 operation.readouts["heights"] = heights;
             }

@@ -321,6 +321,7 @@ fn operation_schema(choice: &Value) -> Value {
     targets["chainClosures"] = json!(spec::targets::chain_closures(strategy.native_kind));
     json!({
         "toolTypes":spec::targets::tool_types(strategy.native_kind),
+        "taps":spec::targets::taps(strategy.native_kind),
         "fields":fields,
         "capabilities":schema_capabilities(&strategy.capabilities),
         "app_supported":schema_cells(strategy.app_supported),
@@ -1006,6 +1007,8 @@ pub(crate) fn snapshot(
             "leftoverCount":leftover_count, "unfinished":unfinished, "blockedCoverage":blocked_coverage,
             "coverage":{"leftOut":left_out_count, "switchedOff":switched_off, "materialLeft":material_left,
                 "viseStopped":vise_stopped, "featuresWithoutCut":features_without_cut}}});
+    // A Tap is offered only on a machine that taps rigidly.
+    view["rigidTap"] = json!(draft.engine.rigid_tapping());
     // Turning the part is offered only on a machine that can.
     if let Some(axes) = profile.get("rotaryAxes") {
         view["rotaryAxes"] = axes.clone();
@@ -1610,8 +1613,8 @@ fn operation_view(
     {
         view["refusal"] = refusal::refusal(outcome, kind, labels);
         let diagnostic = &outcome["diagnostic"];
-        if let Some(action) = chuck_clear(draft, op, setup, diagnostic)
-            .or_else(|| vise_raise(draft, op, diagnostic))
+        if let Some(action) =
+            chuck_clear(draft, op, setup, diagnostic).or_else(|| vise_raise(draft, op, diagnostic))
         {
             if let Some(actions) = view["refusal"]["actions"].as_array_mut() {
                 actions.insert(0, action);
@@ -2696,9 +2699,7 @@ mod tests {
             setup: "a".into(),
             ..Default::default()
         };
-        let diagnostic = |fixture: &str| {
-            json!({"code":"fixture_clearance","fixture":fixture,"penetrationMm":2.4})
-        };
+        let diagnostic = |fixture: &str| json!({"code":"fixture_clearance","fixture":fixture,"penetrationMm":2.4});
         let setup = json!({"fixture_clearance_mm": 1.0});
         let action = chuck_clear(&draft, &op, &setup, &diagnostic("chuck-jaw-2")).unwrap();
         // 2.4 overlap + 1 clearance + 1, rounded up, and at least 5.
