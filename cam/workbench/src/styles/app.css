@@ -462,3 +462,5 @@ details > summary:hover { color: var(--text); }
 .stops summary { color: var(--amber-ink); }
 .ico.on, .ico[aria-pressed="true"] { color: var(--accent); background: var(--accent-bg); }
 .jobhead .jh:last-child:nth-child(odd) { grid-column: 1 / -1; }
+/* The tool drawer takes the browser's column, widened, so nothing under it is hidden. */
+#app.drawing { --left: 420px; }

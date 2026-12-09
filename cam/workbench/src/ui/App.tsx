@@ -41,7 +41,7 @@ export function App() {
       else toast('Drop a .step file to bring in a new version of the model');
     },
   };
-  return <div id="app" class={cx(!right && 'no-right', !left && 'no-left', dropping && 'dropping')} {...drop}>
+  return <div id="app" class={cx(!right && 'no-right', !left && !S.drawer?.open && 'no-left', S.drawer?.open && 'drawing', dropping && 'dropping')} {...drop}>
     <TopBar />
     <aside class="left" aria-label="Job: machine, setups and toolpaths"><Browser /></aside>
     <main class="view">
