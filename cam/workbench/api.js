@@ -60,9 +60,9 @@ export async function request(path, { method = 'GET', body, format = 'json', sig
 }
 
 // A toolpath made while its plan is still being made also carries what the
-// published toolpath will say of it: its times and collision notes, and for
-// a refused edit, `refused` with no path.
-const BUILT = ['playbackTime', 'time', 'errors', 'refused'];
+// published toolpath will say of it: its collision notes, and for a refused
+// edit, `refused` and its `refusal` with no path.
+const BUILT = ['playbackTime', 'time', 'errors', 'refused', 'refusal'];
 
 export function decodeToolpaths({ ops }) {
   return ops.map(({ id, segments, kinds, motions, toolAxis, ...rest }) => {

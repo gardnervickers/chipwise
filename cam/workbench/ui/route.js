@@ -132,7 +132,7 @@ export function setupChips({manifest, doc, job, setupId}) {
 
 // The right card for one step: the fields it holds, each section routed to
 // the entity that owns it, plus what the step itself adds.
-export function stepCard({manifest, doc, job, setupId, step, items, picking = false, zeroPicking = false, snapBox = 'stock', nav: withNav = true}) {
+export function stepCard({manifest, doc, job, setupId, step, items, picking = false, zeroPicking = false, snapBox = 'stock', nav: withNav = true, pending = new Map(), omit = []}) {
   const setup = doc.setups.find((s) => s.id === setupId);
   const route = routeOf(manifest, setup?.record);
   const at = route.findIndex((s) => s.id === step);
@@ -147,9 +147,12 @@ export function stepCard({manifest, doc, job, setupId, step, items, picking = fa
       const state = stateOf(raw);
       const source = f.source ? get(entity.record, f.source) : state.source;
       values[f.key] = {...state, source:source === 'auto' ? 'calc' : source};
+      // A value typed but not yet planned shows as typed.
+      if (pending.has(f.key)) values[f.key] = {...values[f.key], value:pending.get(f.key).value, source:'override'};
       fields.push({key:f.key, field:f, entity});
     }
-    const shown = keyed.filter((f) => f.editable || values[f.key].value != null || widgetOf(f));
+    // A field the caller draws its own way is left out here.
+    const shown = keyed.filter((f) => !omit.includes(f.write?.path) && (f.editable || values[f.key].value != null || widgetOf(f)));
     // Visibility rules name sibling fields by their own keys.
     const context = Object.fromEntries(keyed.map((f) => [f.base, values[f.key].value]));
     const fctx = {scope:entity.id, manifest, setupScoped:entity.type !== 'stock', context,

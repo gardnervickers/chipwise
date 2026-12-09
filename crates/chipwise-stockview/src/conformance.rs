@@ -165,6 +165,7 @@ pub fn check(stock: Arc<dyn StockView>, bounds: Aabb3) -> Report {
         }
     }
     determinism(&stock, &points, &[], "blank", &mut report);
+    material_box(stock.as_ref(), &points, &before, "blank", &mut report);
 
     let slot = Slot::new(bounds);
     let tool = ToolId("conformance flat".into());
@@ -222,6 +223,7 @@ pub fn check(stock: Arc<dyn StockView>, bounds: Aabb3) -> Report {
         }
     }
 
+    material_box(cut.as_ref(), &points, &after, "cut", &mut report);
     certificates(cut.as_ref(), &regions, &mut random, "cut", &mut report);
     for region in &regions {
         if region.known_clear {
@@ -613,6 +615,46 @@ fn determinism(
     });
     if !agree || ask(stock.as_ref()) != first {
         report.fail(|| format!("{stage}: repeated questions gave different answers"));
+    }
+}
+
+/// The material box holds every point the stock holds, and where the model
+/// says its built boundary stays inside that box, the distance source's box
+/// is the same one.
+fn material_box(
+    stock: &dyn StockView,
+    points: &[Point3],
+    samples: &[Occupancy],
+    stage: &str,
+    report: &mut Report,
+) {
+    let Some(bounds) = stock.material_bounds() else {
+        if samples.iter().any(|sample| sample.inside) {
+            report.fail(|| format!("{stage}: material_bounds is None but the stock has material"));
+        }
+        if stock.boundary_within_bounds() {
+            report.fail(|| format!("{stage}: boundary_within_bounds without material"));
+        }
+        return;
+    };
+    let reach = bounds.expanded(stock.sampling_error() + 1e-9);
+    for (&point, sample) in points.iter().zip(samples) {
+        if sample.inside && !reach.contains_point(point) {
+            report.fail(|| format!("{stage}: {point:?} is in the stock, outside {bounds:?}"));
+        }
+    }
+    if stock.material_bounds() != Some(bounds) {
+        report.fail(|| format!("{stage}: material_bounds gave different answers"));
+    }
+    if stock.boundary_within_bounds() {
+        use chipwise_contact::DistanceSource;
+        match stock.distance_source().map(|source| source.bounds()) {
+            Ok(Some(source)) if source == bounds => {}
+            Ok(source) => report.fail(|| {
+                format!("{stage}: the distance source's box is {source:?}, not {bounds:?}")
+            }),
+            Err(error) => report.fail(|| format!("{stage}: distance_source failed: {error}")),
+        }
     }
 }
 

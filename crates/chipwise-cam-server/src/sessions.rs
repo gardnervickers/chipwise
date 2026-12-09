@@ -64,6 +64,9 @@ pub(crate) struct App {
     analyzers: Arc<Semaphore>,
     planners: Arc<PlanQueue>,
     verifiers: Arc<Semaphore>,
+    /// Answers of the replay's part sweep, kept for the life of the process
+    /// and shared by every job: they are keyed by what was asked.
+    gouge_memo: Arc<chipwise_verify::clearance::GougeMemo>,
     /// Playback work has its own lane, so the view never queues behind a
     /// verification that holds the verifier.
     players: Arc<Semaphore>,
@@ -213,7 +216,8 @@ impl App {
             .get(&key)
             .and_then(Weak::upgrade)
             .unwrap_or_else(|| {
-                let mut simulations = Simulations::new(run.canceled.clone());
+                let mut simulations =
+                    Simulations::new(run.canceled.clone(), self.gouge_memo.clone());
                 if let Some((_, _, previous)) = cache
                     .retained
                     .iter()
@@ -287,6 +291,7 @@ impl App {
             analyzers: Arc::new(Semaphore::new(1)),
             planners: Arc::default(),
             verifiers: Arc::new(Semaphore::new(1)),
+            gouge_memo: Arc::default(),
             players: Arc::new(Semaphore::new(1)),
             simulations: Mutex::default(),
             event_log,
@@ -1308,11 +1313,14 @@ pub(crate) struct BuiltPaths {
     pub setups: HashMap<String, String>,
 }
 
-/// An operation id, its setup's work frame and its toolpath.
+/// An operation id, its setup's work frame, its toolpath (none when it was
+/// refused) and what the published operation will say of it: `refused`,
+/// `refusal` and `errors`.
 pub(crate) type BuiltPath = (
     String,
     crate::geometry::Frame,
-    Arc<chipwise_toolpath::Toolpath>,
+    Option<Arc<chipwise_toolpath::Toolpath>>,
+    Value,
 );
 
 /// The simulation of the toolpaths finished so far while a revision is
@@ -1345,8 +1353,10 @@ impl JobState {
                 .or_else(|| self.plan.clone())
                 .ok_or_else(too_early)?;
             let mut toolpaths: BTreeMap<String, Vec<_>> = BTreeMap::new();
-            for (op, _, path) in &self.built.ops {
-                if let Some(setup) = self.built.setups.get(op) {
+            for (op, _, path, _) in &self.built.ops {
+                if let Some(path) = path
+                    && let Some(setup) = self.built.setups.get(op)
+                {
                     toolpaths
                         .entry(setup.clone())
                         .or_default()
@@ -1362,6 +1372,15 @@ impl JobState {
             });
         }
         Ok(self.partial.as_ref().expect("partial simulation"))
+    }
+
+    /// The plan toolpaths made so far are lowered on: the outline of the
+    /// first plan, or the last plan.
+    pub(crate) fn built_base(&self) -> Option<Arc<Planned>> {
+        self.outline
+            .as_ref()
+            .map(|outline| outline.planned.clone())
+            .or_else(|| self.plan.clone())
     }
 
     /// Drop the preview simulation, stopping any of its work still running.
@@ -1909,11 +1928,12 @@ impl Session {
         let Ok(frame) = crate::geometry::Frame::from_setup(built.setup) else {
             return;
         };
-        let path = Arc::new(built.path.clone());
+        let path = built.path.map(|path| Arc::new(path.clone()));
         let Ok(mut state) = self.lock() else { return };
         if state.rev != rev || !state.working {
             return;
         }
+        let result = presentation::built_result(&state.draft, built.kind, built.outcome);
         if state.built.rev != rev {
             state.built = BuiltPaths {
                 rev,
@@ -1929,8 +1949,8 @@ impl Session {
         state.built.version += 1;
         let ops = &mut state.built.ops;
         match ops.iter_mut().find(|(id, ..)| id == built.operation) {
-            Some(entry) => *entry = (built.operation.to_owned(), frame, path),
-            None => ops.push((built.operation.to_owned(), frame, path)),
+            Some(entry) => *entry = (built.operation.to_owned(), frame, path, result),
+            None => ops.push((built.operation.to_owned(), frame, path, result)),
         }
         // Live only: a client that joins later asks /built for all of them,
         // so these never push earlier events out of the replay buffer.
@@ -2510,6 +2530,91 @@ mod tests {
                 assert!((0. ..=total).contains(&t), "{problem}");
             }
         }
+    }
+
+    /// The replay's sweep of the cutter against the part is asked again only
+    /// about motion it has not seen. A feed edit changes when the tool is
+    /// where, not where it goes, so the verification after it takes its
+    /// answers from the one before and finds the same.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn verification_after_an_edit_sweeps_only_new_motion_against_the_part() {
+        use axum::{
+            body::{Body, to_bytes},
+            http::{Request, header},
+        };
+        use tower::ServiceExt;
+
+        let app = App::open(None, None, None).unwrap();
+        let cube = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
+        let job = app.create("cube.step", cube.to_vec()).unwrap();
+        let (past, mut live) = job.subscribe().unwrap();
+        let mut ready = past
+            .iter()
+            .any(|event| event["type"] == "rev" && event["state"] == "ready");
+        while !ready {
+            let event = live.recv().await.unwrap();
+            ready = event["type"] == "rev" && event["state"] == "ready";
+        }
+        let verified = || async {
+            let run = job.lock().unwrap().verification_run();
+            run.wait_for_report().await;
+            let state = job.lock().unwrap();
+            let report = state.verification.clone().expect("a report");
+            (state.rev, report)
+        };
+        let part_rows = |report: &Value| -> Vec<Value> {
+            report["problems"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|problem| problem["kind"] == "gouge")
+                .map(|problem| json!([problem["code"], problem["op"], problem["xyz"]]))
+                .collect()
+        };
+        let (rev, first) = verified().await;
+        let (reused, swept) = app.gouge_memo.counts();
+        assert_eq!(reused, 0, "nothing to reuse the first time");
+        assert!(swept > 0, "every cutting chord was swept");
+
+        let snapshot = job.lock().unwrap().snapshot(&job.id);
+        let facing = snapshot["setups"][0]["ops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|op| op["kind"] == chipwise_cam::spec::targets::FACING)
+            .expect("the cube is faced");
+        let feed = facing["params"]["feed"]["value"].as_f64().unwrap() * 0.9;
+        let request = Request::builder()
+            .method("PATCH")
+            .uri(format!(
+                "/api/jobs/{}/ops/{}",
+                job.id,
+                facing["id"].as_str().unwrap()
+            ))
+            .header(header::HOST, "127.0.0.1:8737")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::IF_MATCH, format!("\"{rev}\""))
+            .body(Body::from(json!({"params":{"feed":feed}}).to_string()))
+            .unwrap();
+        let response = crate::api::router_for(app.clone())
+            .oneshot(request)
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), 16 * 1024 * 1024)
+            .await
+            .unwrap();
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+
+        let (edited, second) = verified().await;
+        assert_eq!(edited, rev + 1);
+        let (now_reused, now_swept) = app.gouge_memo.counts();
+        assert_eq!(
+            (now_reused, now_swept),
+            (swept, swept),
+            "every chord was answered from the first verification"
+        );
+        assert_eq!(part_rows(&second), part_rows(&first));
     }
 
     /// After a restart every open tab resumes its saved job the same way. The

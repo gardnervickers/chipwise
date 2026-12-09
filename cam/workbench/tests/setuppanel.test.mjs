@@ -2,7 +2,7 @@
 // on the model's sides.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { barSize, chuckHtml, signHtml, reimportLines, relativeRows, rotaryWords, relativeStock, roundDiameter, roundStock, stockKind, toModel, toSetup } from '../ui/setuppanel.js';
+import { barSize, chuckHtml, defaultBarAxis, lineAxis, signHtml, reimportLines, relativeRows, rotaryWords, relativeStock, roundDiameter, roundStock, stockKind, toModel, toSetup } from '../ui/setuppanel.js';
 
 const I = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
 // Flipped over X: setup Y is model -Y, setup Z is model -Z.
@@ -77,4 +77,14 @@ test('which way A+ turns says when nobody has checked it', () => {
   assert.match(signHtml({value: 1, source: 'machine', verified: false}), /sp-hint warn">Seen from the tailstock. From the machine profile, not yet checked/);
   assert.match(signHtml({value: -1, source: 'job', verified: true}), /data-v="-1" aria-pressed="true"[\s\S]*Set for this job\./);
   assert.equal(signHtml(null), '');
+});
+
+test('a part goes on the 4th axis as a bar along the axis that reaches most holes, or along its round stock', () => {
+  const candidates = [{axis: 'x', length: 50, holesReached: 1, holes: 2}, {axis: 'y', length: 36, holesReached: 2, holes: 2},
+    {axis: 'z', length: 36, holesReached: 0, holes: 2}];
+  assert.equal(defaultBarAxis(candidates, {mode: 'offset'}), 'y');
+  assert.equal(defaultBarAxis(candidates.map((c) => ({...c, holesReached: 0})), {mode: 'offset'}), 'x');
+  assert.equal(defaultBarAxis(candidates, {mode: 'cylinder', axis: 'z'}), 'z');
+  assert.equal(lineAxis([0, -1, 0]), 'y');
+  assert.equal(lineAxis([0.6, 0.8, 0]), null);
 });

@@ -499,7 +499,7 @@ fn explicit_tab_positions_reach_native_contour_and_can_be_reset() {
     assert_eq!(
         native.operations[0].overrides["tabs"],
         json!({
-            "placement":"positions","width":3,"height":1,"positions":[[-20.,-40.],[20.,-40.]]
+            "placement":"positions","width":3,"height":1,"shape":"rectangle","positions":[[-20.,-40.],[20.,-40.]]
         })
     );
     assert!(draft.limitations_details().is_empty());
@@ -1147,6 +1147,7 @@ fn cylinder_stock_is_a_diameter_or_a_radial_grow() {
             axis: chipwise_cam::BarAxis::X,
             diameter: chipwise_cam::Size::Grow(1.),
             length: chipwise_cam::Size::Grow(2.),
+            stick_out: [0.; 2],
         }
     );
     assert!((grown.bar(part).unwrap().unwrap().radius - 6.).abs() < 1e-12);

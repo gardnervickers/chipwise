@@ -430,14 +430,20 @@ pub struct PlanProgress<'a> {
 
 type PlanProgressFn = Box<dyn Fn(PlanProgress) + Send>;
 
-/// One operation's toolpath has just been planned. A preview only: the plan
-/// that is published can still differ, and a later pass can plan it again.
+/// One operation's toolpath has just been planned, or the operation was
+/// refused. A preview only: the plan that is published can still differ,
+/// and a later pass can plan it again.
 #[derive(Clone, Copy)]
 pub struct PlanBuilt<'a> {
     pub operation: &'a str,
+    pub kind: &'a str,
     /// The plan's setup record, with its `origin_model` and `rotation`.
     pub setup: &'a Value,
-    pub path: &'a Toolpath,
+    /// `None` when the operation was refused.
+    pub path: Option<&'a Toolpath>,
+    /// The operation's outcome so far: its status, and its reason,
+    /// diagnostic and errors when it has them.
+    pub outcome: &'a Value,
     pub pass: usize,
 }
 
@@ -798,6 +804,7 @@ fn plan_with_assemblies(
     // The stock and fixture bodies become the job's; the rest is machined.
     let machined = bodies::apply(part, &mut job)?;
     let part = machined.as_ref().unwrap_or(part);
+    job.stock = rotary_plan::held_stock(&job, part)?;
     tool_axis::relink(part, &mut job);
     job.validate(&part.sha256)?;
     let implicit_primary = job.setups.is_empty();
@@ -1700,13 +1707,30 @@ fn plan_with_assemblies(
                     {
                         built(PlanBuilt {
                             operation: &id,
+                            kind: &operation.kind,
                             setup,
-                            path: &path,
+                            path: Some(&path),
+                            outcome: &outcome,
                             pass,
                         });
                     }
                     toolpaths.push(path);
                 }
+            }
+            // A refusal is shown as soon as it is known, like a toolpath.
+            if operation.enabled
+                && outcome["status"] == "refused"
+                && let PlanScope::Paths { pass, .. } = scope
+                && let Some(built) = &cache.built
+            {
+                built(PlanBuilt {
+                    operation: &id,
+                    kind: &operation.kind,
+                    setup,
+                    path: None,
+                    outcome: &outcome,
+                    pass,
+                });
             }
             if let Some(notes) = outcome
                 .get("readouts")

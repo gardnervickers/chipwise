@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { Manifest } from '../contracts/manifest.js';
-import { adderHtml, adderModel, fitWords, kindCardHtml, opIsExperimental, suggestionHtml } from '../ui/adder.js';
+import { adderHtml, adderModel, fitWords, kindCardHtml, opIsExperimental, suggestionHtml, suggestionSkipped } from '../ui/adder.js';
 
 const targets = (featureKinds) => ({featureKinds, faces:[], edges:[]});
 const manifest = new Manifest({
@@ -146,4 +146,15 @@ test('the suggested set lists each toolpath ticked and adds the ticked ones', ()
   assert.match(html, /Add 1 toolpath</);
   assert.match(suggestionHtml({rows, off: new Set(['a', 'b'])}), /data-sug-add disabled/);
   assert.match(suggestionHtml({rows: null}), /Finding/);
+});
+
+test('the search narrows the suggested set, and only what it shows is added', () => {
+  const rows = [{id: 'a', label: 'Face stock', why: ''}, {id: 'b', label: 'Spot drill 1 hole', why: ''}, {id: 'c', label: 'Mill modeled chamfers Z-1', why: ''}];
+  const html = suggestionHtml({rows, off: new Set()}, 'hole');
+  assert.match(html, /data-sug-id="b"/);
+  assert.doesNotMatch(html, /data-sug-id="a"|data-sug-id="c"/);
+  assert.match(html, /Add 1 toolpath</);
+  assert.deepEqual(suggestionSkipped(rows, new Set(['c']), 'stock'), ['b', 'c']);
+  assert.deepEqual(suggestionSkipped(rows, new Set(), ''), []);
+  assert.match(suggestionHtml({rows, off: new Set()}, 'thread'), /No suggested toolpath matches/);
 });

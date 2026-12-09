@@ -182,7 +182,7 @@ pub fn resolve_with_options(
     options: &PlanOptions,
 ) -> Result<ResolvedOperation, PlanError> {
     stats::log_timings(&job.op, "resolve", |stats| {
-        resolve_inner(job, env, options, false, stats)
+        resolve_inner(job, env, options, stats)
     })
 }
 
@@ -193,7 +193,7 @@ pub fn resolve_with_stats(
     options: &PlanOptions,
 ) -> Result<(ResolvedOperation, PlanStats), PlanError> {
     let mut stats = PlanStats::default();
-    let resolved = resolve_inner(job, env, options, false, Some(&mut stats))?;
+    let resolved = resolve_inner(job, env, options, Some(&mut stats))?;
     Ok((resolved, stats))
 }
 
@@ -201,10 +201,9 @@ pub(super) fn resolve_inner(
     job: &OpInput<'_>,
     env: &PlanEnv<'_>,
     options: &PlanOptions,
-    local_stock: bool,
     stats: Option<&mut PlanStats>,
 ) -> Result<ResolvedOperation, PlanError> {
-    resolve_passes(job, env, options, local_stock, false, stats)
+    resolve_passes(job, env, options, false, stats)
 }
 
 /// Only the preview entry point may retain a blocked cut. It independently
@@ -213,7 +212,6 @@ pub(super) fn resolve_passes(
     job: &OpInput<'_>,
     env: &PlanEnv<'_>,
     options: &PlanOptions,
-    local_stock: bool,
     preview_cuts: bool,
     mut stats: Option<&mut PlanStats>,
 ) -> Result<ResolvedOperation, PlanError> {
@@ -275,17 +273,7 @@ pub(super) fn resolve_passes(
             "Supply a positive mesh-normal crease angle at most pi radians.",
         ));
     }
-    let local_bounds = options
-        .local_stock_bounds
-        .then(|| {
-            env.stock
-                .and_then(chipwise_stockview::StockView::local_clearance_bounds)
-        })
-        .flatten();
-    let stock_bounds = match local_bounds {
-        Some(bounds) => Some(bounds),
-        None => env.stock_bounds_with(&job.op, Stage::Clearance, local_stock)?,
-    };
+    let stock_bounds = env.stock_bounds();
     if env.bound_vertices(stock_bounds).any(|p| !p.is_finite()) {
         return Err(error(
             Stage::Clearance,

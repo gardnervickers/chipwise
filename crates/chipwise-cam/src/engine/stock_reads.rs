@@ -284,8 +284,8 @@ impl StockView for Recorder<'_> {
         self.ask(move |stock| stock.engaged_flanks_above(&cutter, &queries, density, height))
     }
 
-    fn conservative_bounds(&self) -> Answer<Option<Aabb3>> {
-        self.ask(|stock| stock.conservative_bounds())
+    fn material_bounds(&self) -> Option<Aabb3> {
+        self.ask(|stock| stock.material_bounds())
     }
 
     fn distance_source(&self) -> Answer<StockDistance<'_>> {
@@ -297,21 +297,13 @@ impl StockView for Recorder<'_> {
             .logged_clearance_scenes(backend, self.source_log())
     }
 
-    fn clearance_bounds(&self) -> Answer<Option<Aabb3>> {
-        self.ask(|stock| stock.clearance_bounds())
-    }
-
     fn probe(&self, region: &Region, tolerance: f64) -> Presence {
         let region = *region;
         self.ask(move |stock| stock.probe(&region, tolerance))
     }
 
-    fn local_clearance_bounds(&self) -> Option<Aabb3> {
-        self.ask(|stock| stock.local_clearance_bounds())
-    }
-
-    fn entry_probe_bounds(&self) -> Option<Aabb3> {
-        self.ask(|stock| stock.entry_probe_bounds())
+    fn boundary_within_bounds(&self) -> bool {
+        self.ask(|stock| stock.boundary_within_bounds())
     }
 
     fn entry_support_height(&self, axis: Unit3) -> Option<f64> {

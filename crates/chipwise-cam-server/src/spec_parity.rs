@@ -230,6 +230,8 @@ const KEYS: &[&str] = &[
     "tabHeight",
     "tabPlacement",
     "tabPositions",
+    "tabShape",
+    "tabSpacing",
     "tabWidth",
     "tabs",
     "tapMode",
