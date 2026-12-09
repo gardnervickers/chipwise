@@ -137,13 +137,28 @@ pub(crate) fn mesh(
                 .collect::<Vec<_>>();
             let indices = part_indices(part)?;
             let mut face_ids = vec![None; indices.len() / 3];
+            // With more than one solid, which body each triangle belongs to,
+            // so a view can draw the stock or fixture body apart.
+            let bodies = chipwise_cam::bodies::bodies(part);
+            let body_of: std::collections::HashMap<usize, usize> = bodies
+                .iter()
+                .enumerate()
+                .flat_map(|(body, found)| found.faces.iter().map(move |face| (*face, body)))
+                .collect();
+            let mut body_ids = vec![None; indices.len() / 3];
             for (index, [start, count]) in face_triangles(part)?.into_iter().enumerate() {
-                let triangles = face_ids
-                    .get_mut(start..start + count)
-                    .ok_or("face range outside STEP mesh")?;
-                triangles.fill(Some(face_id(index)));
+                let range = start..start + count;
+                face_ids
+                    .get_mut(range.clone())
+                    .ok_or("face range outside STEP mesh")?
+                    .fill(Some(face_id(index)));
+                body_ids[range].fill(body_of.get(&index).copied());
             }
-            glb.triangles(&vertices, &indices, None, json!({"faceIds": face_ids}))?;
+            let mut extras = json!({"faceIds": face_ids});
+            if bodies.len() > 1 {
+                extras["bodyIds"] = json!(body_ids);
+            }
+            glb.triangles(&vertices, &indices, None, extras)?;
             for (index, polyline) in edge_polylines(part).enumerate() {
                 let vertices = polyline?
                     .into_iter()

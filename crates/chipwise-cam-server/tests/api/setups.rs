@@ -992,6 +992,30 @@ async fn bodies_are_picked_as_stock_and_fixture() {
             .clone()
     };
     let (stock, fixture) = (find(-1., 44.), find(-6., 60.));
+    // The part mesh says which body each triangle belongs to.
+    let bytes = response_bytes(
+        request("GET", &job.path("/mesh?what=part"), "", Body::empty(), None).await,
+        StatusCode::OK,
+    )
+    .await;
+    let length = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    let gltf: Value = serde_json::from_slice(&bytes[20..20 + length]).unwrap();
+    fn find_key<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
+        match value {
+            Value::Object(fields) => fields
+                .get(key)
+                .or_else(|| fields.values().find_map(|item| find_key(item, key))),
+            Value::Array(items) => items.iter().find_map(|item| find_key(item, key)),
+            _ => None,
+        }
+    }
+    let body_ids: std::collections::BTreeSet<u64> = find_key(&gltf, "bodyIds")
+        .and_then(Value::as_array)
+        .unwrap()
+        .iter()
+        .map(|id| id.as_u64().unwrap())
+        .collect();
+    assert_eq!(body_ids, [0, 1, 2].into());
     let picked = job
         .edit(
             "PUT",
