@@ -205,11 +205,26 @@ function commandHtml(manifest, {command, best, rows, shown, expanded}, current) 
 
 // The suggested set for a setup, ticked by default: what each toolpath
 // is and what it cuts, and one button that adds the ticked ones.
-export function suggestionHtml(suggestion) {
-  const {rows, off = new Set(), error} = suggestion;
+// The suggested toolpaths the search words name; with no words, all.
+export function suggestionShown(rows, filter = '') {
+  const words = filter.trim().toLowerCase();
+  return words ? rows.filter((r) => hasAll(`${r.label} ${r.why ?? ''}`.toLowerCase(), words)) : rows;
+}
+
+// The suggested toolpaths left out when the set is added: the unticked,
+// and those the search hides.
+export function suggestionSkipped(rows, off, filter = '') {
+  const shown = new Set(suggestionShown(rows, filter).map((r) => r.id));
+  return rows.filter((r) => off.has(r.id) || !shown.has(r.id)).map((r) => r.id);
+}
+
+export function suggestionHtml(suggestion, filter = '') {
+  const {rows: all, off = new Set(), error} = suggestion;
   if (error) return `<div class="sugset"><p class="note warn">${h(error)}</p></div>`;
-  if (!rows) return `<div class="sugset"><p class="note">Finding what this setup can cut…</p></div>`;
-  if (!rows.length) return `<div class="sugset"><p class="note">Nothing left on this setup to suggest.</p></div>`;
+  if (!all) return `<div class="sugset"><p class="note">Finding what this setup can cut…</p></div>`;
+  if (!all.length) return `<div class="sugset"><p class="note">Nothing left on this setup to suggest.</p></div>`;
+  const rows = suggestionShown(all, filter);
+  if (!rows.length) return `<div class="sugset"><p class="note">No suggested toolpath matches.</p></div>`;
   const n = rows.filter((r) => !off.has(r.id)).length;
   return `<div class="sugset">${rows.map((r) => `<label class="sugrow"><input type="checkbox" data-sug-id="${h(r.id)}"${off.has(r.id) ? '' : ' checked'}>
       <span><b>${h(r.label)}</b>${r.why ? `<small>${h(r.why)}</small>` : ''}</span></label>`).join('')}
@@ -223,7 +238,7 @@ export function adderHtml({manifest, job, setup, features, filter = '', view = '
     <div class="fld wide"><div class="box"><input type="search" id="kindfilter" placeholder="Search" value="${h(filter)}" autocomplete="off"></div></div>
     <div class="addchips">${chip('data-add-view="all"', view !== 'fits', 'All')}${chip('data-add-view="fits"', view === 'fits', 'Fits this part')}${chip('data-add-lab', lab, `${FLASK}Experimental`, ' lab')}</div>
     ${suggest ? `<button class="btn addsuggest${suggestion ? ' on' : ''}" data-add-suggest aria-expanded="${Boolean(suggestion)}">Suggest a set for this setup</button>` : ''}</div>`;
-  if (suggest && suggestion) out += suggestionHtml(suggestion);
+  if (suggest && suggestion) out += suggestionHtml(suggestion, filter);
   out += commands.map((row) => commandHtml(manifest, row, current)).join('');
   if (!commands.length) out += `<div class="sec"><p class="note">${view === 'fits' ? 'Nothing left on this setup fits a toolpath.' : 'No match.'}</p></div>`;
   if (hiddenLab) out += `<div class="sec"><p class="note">${hiddenLab} experimental hidden.</p></div>`;
