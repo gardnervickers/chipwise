@@ -3,6 +3,8 @@
 // toolpath, in that order.
 import { S, version } from '../app/state.ts';
 import { OpPane } from './OpPane.tsx';
+import { AdderPane } from './panes/AdderPane.tsx';
+import { SelectionPane } from './panes/SelectionPane.tsx';
 
 export function propertiesOpen() {
   return Boolean(S.doc && (S.panel || S.adding || S.sel || S.doc.ops.has(S.selected)));
@@ -12,8 +14,8 @@ export function Properties() {
   version.value;
   const op = S.doc?.ops.get(S.selected);
   if (S.panel) return <div class="phead"><h2>Panel: {S.panel.kind}</h2></div>;
-  if (S.adding) return <div class="phead"><h2>Add a toolpath</h2></div>;
-  if (S.sel && !S.selected) return <div class="phead"><h2>Selection</h2></div>;
+  if (S.adding) return <AdderPane />;
+  if (S.sel && !S.selected) return <SelectionPane />;
   if (op) return <OpPane key={op.id} op={op} />;
   return null;
 }

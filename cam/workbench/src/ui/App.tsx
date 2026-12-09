@@ -10,6 +10,7 @@ import { Properties, propertiesOpen } from './Properties.tsx';
 import { Timeline } from './Timeline.tsx';
 import { ViewOverlays } from './ViewOverlays.tsx';
 import { Menus } from './Menus.tsx';
+import { KindCard } from './panes/AdderPane.tsx';
 import { Start } from './Start.tsx';
 import { Shop } from './Shop.tsx';
 import { cx } from './kit.tsx';
@@ -49,6 +50,7 @@ export function App() {
     </main>
     <footer class="timeline"><Timeline /></footer>
     <aside class="right" aria-label="Properties">{right && <Properties />}</aside>
+    <KindCard />
     <Menus />
     <Shop />
     <Start />
