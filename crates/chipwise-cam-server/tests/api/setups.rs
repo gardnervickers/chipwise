@@ -1141,3 +1141,38 @@ async fn a_changed_model_keeps_the_zero_on_its_moved_hole() {
         "{preview}"
     );
 }
+
+/// A setup is switched to three axes and back through the setup API.
+#[tokio::test]
+async fn a_setup_switches_to_three_axes() {
+    let job = Job::cube().await;
+    let planned = job.plan(1).await;
+    let still = job
+        .edit(
+            "PATCH",
+            "/setups/top",
+            json!({"threeAxis":true}),
+            rev(&planned),
+        )
+        .await;
+    assert_eq!(still["setup"]["threeAxis"], true, "{}", still["setup"]);
+    let planned = job.plan(rev(&still)).await;
+    let turned = job
+        .edit(
+            "PATCH",
+            "/setups/top",
+            json!({"threeAxis":false}),
+            rev(&planned),
+        )
+        .await;
+    assert_eq!(turned["setup"]["threeAxis"], false);
+    let refused = json_request(
+        "PATCH",
+        &job.path("/setups/top"),
+        json!({"threeAxis":"yes"}),
+        Some(rev(&turned)),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    assert!(refused.to_string().contains("threeAxis"), "{refused}");
+}
