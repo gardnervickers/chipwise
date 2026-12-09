@@ -3285,11 +3285,13 @@ fn index_frame_templates(
     setup["origin_model"] = json!(origin_model);
     setup["stock"] = json!({"min":min, "max":max});
     let flats = plan::indexed_flats(part, &setup)?;
-    // Holes down the index axis are found in its chart; the setup's own
-    // holes stay in the setup's frame and are not drilled at the index.
+    // Holes down the index axis are found in its chart. The setup's own
+    // hole templates are placed in the setup's frame and are left out, so a
+    // pick of a hole the setup also drills selects it in the chart.
     let holes = plan::holes_along_axis(part, &setup)?;
     let templates = templates
         .iter()
+        .filter(|template| template.get("centers").is_none() && template.get("hole").is_none())
         .map(|template| {
             let mut turned = template.clone();
             if let Some(positions) = template["positions"].as_array() {
