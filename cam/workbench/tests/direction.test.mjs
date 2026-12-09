@@ -35,3 +35,22 @@ test('angles take one box per rotary axis the machine has', () => {
   assert.match(html, /data-angle="C" value="0"/);
   assert.doesNotMatch(html, /data-angle="B"/);
 });
+
+test('Angles opens at once, from where the part turns now', () => {
+  const op = {orientation:{kind:'tool_axis', axis:[0, 1, 0]}, readouts:{rotaryIndex:{A:90}}};
+  const html = directionRow(op, ['A'], false, null, true);
+  assert.deepEqual(pressed(html), ['angles']);
+  assert.match(html, /data-angle="A" value="90"/);
+  const fresh = directionRow({orientation:null}, ['A'], false, null, true);
+  assert.deepEqual(pressed(fresh), ['angles']);
+  assert.match(fresh, /data-angle="A" value="0"/);
+});
+
+test('a direction with no pick behind it reads as its rotary angle', () => {
+  const op = {orientation:{kind:'tool_axis', axis:[0, 1, 0]}};
+  const html = directionRow(op, ['A'], false, {A:90});
+  assert.match(html, />A 90°</);
+  assert.doesNotMatch(html, /Along/);
+  // Until the angle is known, the axis itself.
+  assert.match(directionRow(op, ['A'], false), />Along 0, 1, 0</);
+});
