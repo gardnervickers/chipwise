@@ -495,7 +495,8 @@
         "chainClosures": [
           "tangent",
           "closest",
-          "parallel"
+          "parallel",
+          "join"
         ]
       },
       "heights": {
@@ -1119,7 +1120,8 @@
         "chainClosures": [
           "tangent",
           "closest",
-          "parallel"
+          "parallel",
+          "join"
         ]
       },
       "heights": {
@@ -1916,7 +1918,8 @@
         "chainClosures": [
           "tangent",
           "closest",
-          "parallel"
+          "parallel",
+          "join"
         ]
       },
       "heights": {
@@ -2870,7 +2873,8 @@
         "chainClosures": [
           "tangent",
           "closest",
-          "parallel"
+          "parallel",
+          "join"
         ]
       },
       "heights": {
@@ -4217,7 +4221,8 @@
         "chainClosures": [
           "tangent",
           "closest",
-          "parallel"
+          "parallel",
+          "join"
         ]
       },
       "heights": {
@@ -4945,7 +4950,8 @@
         "chainClosures": [
           "tangent",
           "closest",
-          "parallel"
+          "parallel",
+          "join"
         ]
       },
       "heights": {
@@ -5680,7 +5686,8 @@
         "chainClosures": [
           "tangent",
           "closest",
-          "parallel"
+          "parallel",
+          "join"
         ]
       },
       "heights": {
@@ -15962,7 +15969,8 @@
         "chainClosures": [
           "tangent",
           "closest",
-          "parallel"
+          "parallel",
+          "join"
         ]
       },
       "heights": {
@@ -16696,7 +16704,8 @@
         "chainClosures": [
           "tangent",
           "closest",
-          "parallel"
+          "parallel",
+          "join"
         ]
       },
       "heights": {
@@ -17425,7 +17434,8 @@
         "chainClosures": [
           "tangent",
           "closest",
-          "parallel"
+          "parallel",
+          "join"
         ]
       },
       "heights": {

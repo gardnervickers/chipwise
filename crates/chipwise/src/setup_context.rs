@@ -35,7 +35,7 @@ impl SetupContext {
         let stock = Option::<Bounds>::deserialize(&geometry["incoming_stock"]).ok()?;
         let part = serde_json::from_value(geometry["part_bounds"].clone()).ok()?;
         Some(Self {
-            origin: planned.job.origin.unwrap_or(setup.origin),
+            origin: setup.origin,
             origin_model: serde_json::from_value(geometry["origin_model"].clone()).ok()?,
             rotation: serde_json::from_value(geometry["rotation"].clone()).ok()?,
             index,

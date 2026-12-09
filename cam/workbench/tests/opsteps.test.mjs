@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { firstOpen, groupSteps, nextNeeding, problemStep, stepHead, stepLine } from '../ui/opsteps.js';
+import { firstOpen, groupSteps, nextNeeding, problemStep, stepLine } from '../ui/opsteps.js';
 
 const route = [
   {id:'tool', label:'Tool'}, {id:'geometry', label:'Geometry', targets:true},
@@ -35,7 +35,6 @@ test('a folded step reads as one line, changed values included', () => {
   assert.equal(stepLine(groups[0], {}, {tool:'T7 · 12 mm flat', isTool:(f) => f.widget === 'tool'}), 'T7 · 12 mm flat');
   assert.equal(stepLine(groups[1], {}, {cuts:'3 features'}), '3 features');
   assert.equal(stepLine(groups[1], {}), 'As planned');
-  assert.match(stepHead(groups[2], 2, {open:false, line:'x', dot:true}), /class="dot"[\s\S]*<kbd>3<\/kbd>/);
 });
 
 test('a problem opens its step; otherwise the remembered step, else the first', () => {

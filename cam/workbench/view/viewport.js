@@ -110,17 +110,20 @@ function toolModel(tool) {
 // A polyline as a band 2 × `width` pixels wide: each segment is a
 // quad whose corners the vertex shader pushes apart across the segment on
 // screen. WebGL draws plain lines one pixel wide.
-function bandMaterial(color, width) {
+// `hidden` draws only where the part covers the band, faintly; otherwise it
+// is drawn where in sight, pulled a touch toward the camera so the faces it
+// lies on do not hide it.
+function bandMaterial(color, width, hidden = false) {
   return new THREE.ShaderMaterial({
-    uniforms:{color:{value:new THREE.Color(color)}, width:{value:width}, size:{value:new THREE.Vector2(400,300)}},
-    vertexShader:`attribute vec3 other; attribute float across; uniform float width; uniform vec2 size;
+    uniforms:{color:{value:new THREE.Color(color)}, width:{value:width}, size:{value:new THREE.Vector2(400,300)}, alpha:{value:hidden ? .3 : 1}, pull:{value:hidden ? 0 : .0015}},
+    vertexShader:`attribute vec3 other; attribute float across; uniform float width; uniform vec2 size; uniform float pull;
       void main() {
         vec4 a = projectionMatrix*modelViewMatrix*vec4(position,1.), b = projectionMatrix*modelViewMatrix*vec4(other,1.);
         vec2 d = normalize((b.xy/b.w - a.xy/a.w)*size + 1e-9);
-        gl_Position = a + vec4(vec2(-d.y,d.x)*across*width/size*a.w, 0., 0.);
+        gl_Position = a + vec4(vec2(-d.y,d.x)*across*width/size*a.w, -pull*a.w, 0.);
       }`,
-    fragmentShader:`uniform vec3 color; void main() { gl_FragColor = vec4(color, 1.); }`,
-    depthTest:false, transparent:true,
+    fragmentShader:`uniform vec3 color; uniform float alpha; void main() { gl_FragColor = vec4(color, alpha); }`,
+    depthTest:true, depthFunc:hidden ? THREE.GreaterDepth : THREE.LessEqualDepth, depthWrite:false, transparent:true,
   });
 }
 
@@ -249,6 +252,7 @@ export class Viewport extends EventTarget {
     this.lines = new THREE.Group();
     this.lines.renderOrder = 11;
     this.lineMaterial = bandMaterial(0x8fd6ff, 1.5);
+    this.hiddenLineMaterial = bandMaterial(0x8fd6ff, 1, true);
     this.work.add(this.lines);
     // The line a setup's part turns about on a rotary table, when shown.
     this.axis = null;
@@ -304,7 +308,7 @@ export class Viewport extends EventTarget {
     this.renderer.setSize(w,h,false);
     this.camera.aspect = w/h;
     this.camera.updateProjectionMatrix();
-    this.lineMaterial?.uniforms.size.value.set(w/2,h/2);
+    for (const m of [this.lineMaterial, this.hiddenLineMaterial]) m?.uniforms.size.value.set(w/2,h/2);
     this.dirty();
   }
 
@@ -498,7 +502,10 @@ export class Viewport extends EventTarget {
     for (const points of polylines) {
       const line = band(points,this.lineMaterial);
       line.renderOrder = 11;
-      this.lines.add(line);
+      const behind = new THREE.Mesh(line.geometry,this.hiddenLineMaterial);
+      behind.frustumCulled = false;
+      behind.renderOrder = 11;
+      this.lines.add(line,behind);
     }
     for (const {at,text} of labels) {
       const {material,aspect} = this.chainLabel(text);
@@ -720,6 +727,15 @@ export class Viewport extends EventTarget {
     this.showTool(timeline.tools[timeline.tool[index]]);
   }
 
+  // Draws one toolpath whole in place of the playhead's, as for the open
+  // toolpath while it waits behind the fence for its new plan.
+  showPath(id, op) {
+    const s = this.setups.get(id);
+    if (!s) return;
+    s.paths.focus(op, null);
+    this.dirty();
+  }
+
   // t is the setup clock in seconds; op the display op id whose path is in focus.
   setPlayhead(id, t, op) {
     this.playhead = [id,t,op];
@@ -772,7 +788,7 @@ export class Viewport extends EventTarget {
     } else this.stage.position.set(0,0,0);
     this.tool.position.copy(tip);
     this.tool.quaternion.setFromUnitVectors(new V3(0,0,1),axis.normalize());
-    this.tool.visible = this.layers.paths && !this.picking && this.toolKey !== undefined && this.toolKey !== '';
+    this.tool.visible = this.layers.paths && !this.toolQuiet() && this.toolKey !== undefined && this.toolKey !== '';
     this.head.position.set(0,90,tip.z+120);
   }
 
@@ -836,21 +852,43 @@ export class Viewport extends EventTarget {
   setPicking(on) {
     if (this.picking === Boolean(on)) return;
     this.picking = Boolean(on);
+    if (this.picking) this.revealed = false;
+    this.syncVisibility();
+  }
+
+  // While a toolpath is open for editing, the stock left stays out of the
+  // way of its part and path until the playhead is moved or played.
+  setEditing(on) {
+    if (this.editing === Boolean(on)) return;
+    this.editing = Boolean(on);
+    this.revealed = false;
+    this.syncVisibility();
+  }
+
+  // The tool stands over the part only while it is being chosen, or once
+  // the playhead has been moved or played.
+  toolQuiet() {
+    return (this.picking || this.editing && !this.preview) && !this.revealed;
+  }
+
+  reveal() {
+    if (this.revealed) return;
+    this.revealed = true;
     this.syncVisibility();
   }
 
   syncVisibility() {
-    const moving = this.transition, picking = Boolean(this.picking);
+    const moving = this.transition, quiet = (this.picking || this.editing) && !this.revealed;
     for (const [id, s] of this.setups) {
       const shown = id === this.active || (moving && s === moving.from);
       const own = moving ? s === moving.from : id === this.active;
       s.group.visible = Boolean(own || (!moving && shown));
-      if (s.volume) s.volume.mesh.visible = this.layers.stock && !picking;
+      if (s.volume) s.volume.mesh.visible = this.layers.stock && !quiet;
       s.paths.group.visible = this.layers.paths && !moving;
-      s.paths.quiet(picking);
+      s.paths.quiet(Boolean(this.picking));
       if (!moving) s.fixtures.visible = id === this.active && this.layers.fixtures;
     }
-    this.tool.visible = this.layers.paths && !moving && !picking && Boolean(this.toolKey);
+    this.tool.visible = this.layers.paths && !moving && !this.toolQuiet() && Boolean(this.toolKey);
     this.dirty();
   }
 

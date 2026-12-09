@@ -1,4 +1,4 @@
-use chipwise_post::{PostOptions, WorkOffset};
+use chipwise_post::PostOptions;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
@@ -892,10 +892,6 @@ pub struct Job {
     pub prefs: JobPreferences,
     /// Signed stock-deviation threshold in millimetres.
     pub finish_tolerance_mm: f64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub wcs: Option<WorkOffset>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub origin: Option<Origin>,
     pub postprocessor: String,
     pub post_options: PostOptions,
     pub stock: Stock,
@@ -947,8 +943,6 @@ impl Default for Job {
             tools: ToolSelection::default(),
             prefs: JobPreferences::default(),
             finish_tolerance_mm: DEFAULT_FINISH_TOLERANCE_MM,
-            wcs: None,
-            origin: None,
             postprocessor: "linuxcnc".into(),
             post_options: PostOptions::default(),
             stock: Stock::default(),
@@ -1023,9 +1017,6 @@ impl Job {
             return Err("job STEP SHA-256 does not match the uploaded part".into());
         }
         self.fixtures.validate()?;
-        if let Some(origin) = self.origin {
-            origin.validate()?;
-        }
         let mut ids = BTreeSet::new();
         for setup in &self.setups {
             if setup.id.is_empty()

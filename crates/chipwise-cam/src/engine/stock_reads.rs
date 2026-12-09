@@ -74,14 +74,18 @@ impl ReadLog {
 }
 
 /// A commit record as its readers see it. Planners read its collisions,
-/// with their times, and the volume it removed. A record without collisions
-/// is the same answer at any position on the replay clock, so a cut that only
-/// lengthens earlier machining does not change it.
+/// with their times, and whether it removed any material, never how much.
+/// A record without collisions is the same answer at any position on the
+/// replay clock, so a cut that only lengthens earlier machining does not
+/// change it. A cut elsewhere that leaves less for the commit to remove
+/// does not change it either.
 fn commit_answer(record: &CommitRecord) -> Option<String> {
     let mut value = serde_json::to_value(record).ok()?;
+    let fields = value.as_object_mut()?;
     if record.collisions.is_empty() {
-        value.as_object_mut()?.remove("time_s");
+        fields.remove("time_s");
     }
+    fields.insert("removed_mm3".into(), (record.removed_mm3 > 0.0).into());
     serde_json::to_string(&value).ok()
 }
 

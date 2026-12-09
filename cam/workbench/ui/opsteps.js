@@ -3,7 +3,7 @@
 // each field with its step and marks as core the few that sum up a folded
 // step. Only one step is open at a time; an open step shows all of its
 // fields, and a folded step reads as one line.
-import { h, num } from '../format.js';
+import { num } from '../format.js';
 import { stateOf, widgetOf } from './fields.js';
 
 // The steps a toolpath of these fields shows, each with the core fields that
@@ -74,14 +74,6 @@ export function firstOpen(groups, problem, remembered) {
 export function nextNeeding(groups, from, needs) {
   const at = groups.findIndex(({step}) => step.id === from);
   return groups.slice(at + 1).find(({step}) => needs(step.id))?.step.id ?? null;
-}
-
-// The head of a step: its number, label, one line and a dot when anything in
-// it was changed, a warning mark when a problem belongs to it.
-export function stepHead(group, index, {open, line, dot, warn}) {
-  const {step} = group;
-  return `<button class="ohead${warn ? ' warn' : ''}" data-ostep-toggle="${h(step.id)}" aria-expanded="${open}" title="${h(step.hint ?? '')}">
-    <i class="${dot ? 'dot' : ''}"></i><span><b>${h(step.label)}</b>${open ? '' : `<small>${h(line)}</small>`}</span><kbd>${index + 1}</kbd></button>`;
 }
 
 // Remembers the step last used on each type of toolpath, per viewer.

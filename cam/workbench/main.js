@@ -10,7 +10,7 @@ import { awaitingChecks, firstChanged, pathPrint, planningIsNews, unchangedPrefi
 import { collisions, pill, rechecking, stopBetween, subscribe } from './contracts/status.js';
 import { jobControlsHtml, jobSummary, summaryHtml } from './ui/jobsum.js';
 import { accepts, aimAt, changeKind, kindChoice, withoutCarriedTargets, cutsFeature, featurePlans, machineFeature, machinedBy, withTarget, withoutTarget } from './contracts/proposals.js';
-import { chainPath, chainPreview, chainsFor, overrideChains, rimAt, rimRanges } from './contracts/chains.js';
+import { chainEnds, chainPath, chainPreview, chainsFor, overrideChains, rimAt, rimRanges } from './contracts/chains.js';
 import { Ladder, RUNG_WORDS, edgeAngle, faceSlope, nearestOnEdge } from './contracts/ladder.js';
 import { Viewport } from './view/viewport.js';
 import { Tree } from './ui/tree.js';
@@ -80,10 +80,11 @@ const inspector = new Inspector($('#right'), {onEdit:edit, onAction:action, onFe
   onPickStep:(op) => {
     if (viewport.picking === Boolean(op)) return;
     viewport.setPicking(Boolean(op));
+    syncPickChip();
     viewport.setHighlight(selectionFaces());
     showChain(displayedChain(openOp()));
   }});
-const scrubber = new Scrubber($('#bar'), {onSeek:(t) => { S.playing = false; S.firstPlan = false; viewport.undive(); seek(t); }, onPlay:togglePlay,
+const scrubber = new Scrubber($('#bar'), {onSeek:(t) => { S.playing = false; S.firstPlan = false; viewport.reveal(); viewport.undive(); seek(t); }, onPlay:togglePlay,
   onMark:(key) => { const stop = collisionStops().find((c) => c.key === key); if (stop) { S.playing = false; S.firstPlan = false; showCollision(stop); } }});
 setSheetUrl((job, params) => api.sheetUrl(job.jobId, 'html', params));
 
@@ -694,6 +695,11 @@ function seek(t, keep = false, follow = true) {
     viewport.setPlayhead(at.setup, at.local, at.span.op);
     if (!keep) S.anchor = {op:at.span.op, t:S.t, f:Math.max(0, Math.min(1, (S.t-at.span.t0)/Math.max(1e-9, at.span.t1-at.span.t0)))};
   }
+  // The open toolpath stays in sight while it is made again, though the
+  // playhead waits before it: its last path until the new one is made.
+  const open = S.doc?.ops.has(S.selected) ? tl.span(S.selected) : null;
+  if (open?.pending && open.setup === viewport.active) viewport.showPath(open.setup, S.selected);
+  syncBusy();
   const op = S.doc?.ops.get(S.current);
   const waiting = at?.span.pending ? at.span : tl.fence != null && S.t >= tl.limit - 1e-3 ? tl.spans.find((s) => s.pending) : null;
   const next = waiting && S.doc?.ops.get(waiting.op);
@@ -737,6 +743,7 @@ function togglePlay() {
   S.firstPlan = false;
   if (!S.playing && S.t >= tl.total-1e-6 && !stopBetween(collisionStops(), S.t, tl.total, S.pausedAt)) seek(0);
   S.playing = !S.playing;
+  viewport.reveal();
   viewport.undive();
   seek(S.t, S.t > tl.limit);
 }
@@ -993,10 +1000,6 @@ function addToSetup(setup, kind, features = []) {
     const result = await api.commands(id, [{action:'add', body}]);
     const added = result?.op?.id;
     if (added) { S.selected = added; S.fresh = added; }
-    // Which way the tool points carries over where the new kind can tilt.
-    if (added && op.orientation) {
-      try { result = await api.editOp(id, added, {orientation:op.orientation}); carried = [...carried, 'its tool direction']; } catch { /* the new kind stays on setup Z */ }
-    }
     return result;
   });
 }
@@ -1183,15 +1186,59 @@ function withPending(op) {
   return out;
 }
 
+// While a toolpath's picks are being made, a chip over the view says what a
+// click takes and how many picks it has, with the one way out.
+function syncPickChip() {
+  let chip = $('#pickchip');
+  const op = viewport.picking && openOp();
+  if (!op) { if (chip) chip.hidden = true; return; }
+  if (!chip) {
+    chip = document.createElement('div');
+    chip.id = 'pickchip';
+    chip.addEventListener('click', (e) => {
+      if (!e.target.closest('button')) return;
+      S.chain = null;
+      viewport.setLines();
+      inspector.closeSteps();
+    });
+    document.body.append(chip);
+  }
+  const mode = activeChain(op)?.mode;
+  const t = targetsOf(op);
+  const count = (t.features?.length ?? 0) + (t.faces?.length ?? 0) + (t.edges?.length ?? 0) + chainsFor(withPending(op)).filter(() => t.chains?.length).length;
+  const what = mode === 'loop' ? 'Picking loops' : mode ? 'Picking a chain' : 'Picking features';
+  chip.hidden = false;
+  chip.innerHTML = `<b>${h(what)}</b><small>${count ? `${count} picked` : 'Nothing picked'}</small><button type="button">Done</button>`;
+}
+
+// Whether the open toolpath shows an earlier plan's result: it is being made
+// again, or is made and waits for its simulation.
+function updating(id) {
+  if (!S.doc?.ops.has(id)) return false;
+  return Boolean(S.gen && !S.gen.paths.has(id)) || Boolean(S.timeline.span(id)?.pending);
+}
+
+// A thin bar under the open toolpath's name while its result is updating;
+// its last path and time stay until the new ones arrive.
+function syncBusy() {
+  const busy = !S.panel && !S.adding && updating(S.selected);
+  const bar = $('#rbusy');
+  if (bar.hidden === busy) bar.hidden = !busy;
+}
+
 function renderInspector() {
+  // Choosing or editing a toolpath works on the bare part.
+  viewport.setEditing(Boolean(S.doc?.ops.get(S.selected) || S.adding));
   $('#right').classList.toggle('adding', !!S.adding);
   // The layer switches sit under the pane; the picker uses their room.
   $('#layers').classList.toggle('under', !!S.adding || !!S.panel);
   $('#right').classList.toggle('panel', !!S.panel);
   if (!S.adding) hideKindCard();
   renderPane();
+  syncBusy();
   syncPlanes();
   syncSnaps();
+  syncPickChip();
 }
 
 function renderPane() {
@@ -2249,8 +2296,9 @@ let queue = Promise.resolve();
 function enqueue(label, run) {
   queue = queue.then(async () => {
     try {
-      // An edit that aims at features needs the last plan; while one is being
-      // made the server says "too early", so wait for it and send again.
+      // An edit that aims at features is checked against the last plan with
+      // the same setups; while a change to the setups is being planned the
+      // server says "too early", so wait for it and send again.
       let result;
       for (let attempt = 0; ; attempt++) {
         try { result = await run(S.jobId); break; } catch (error) {
@@ -2474,6 +2522,8 @@ function chainAction(op, name, data) {
     S.valuePick = S.live = S.orientPick = null;
   } else if (name === 'chain-cancel') {
     S.chain = null;
+  } else if (name === 'chain-join' && S.chain?.path && !S.chain.path.closed) {
+    S.chain.join = !S.chain.join;
   } else if (name === 'chain-arc' && S.chain?.ranges?.length > 1) {
     S.chain.invalid = false;
     S.chain.arc = 1 - S.chain.arc;
@@ -2494,6 +2544,8 @@ function chainAction(op, name, data) {
     draft.saving = true;
     draft.message = 'Saving chain…';
     const next = overrideChains(targets, chains);
+    // Closing an open chain joins its ends with a line.
+    if (draft.join && spec.chainClosures?.includes('join')) next.openClosure = 'join';
     renderInspector();
     enqueue('Save edge chain', async id => {
       try { return await api.commands(id,[{action:'edit',target:op.id,body:{targets:next}}]); }
@@ -2609,9 +2661,15 @@ function chainPick(op, edge, face, chosen = null) {
       // A loop is whole as clicked: it joins the toolpath straight away.
       if (draft.index == null) { chainAction(op, 'chain-apply', {}); return; }
     } else {
+      // A picked run leaves again when clicked; otherwise what it adds joins the chain.
       const ids = draft.path?.edges ?? [];
-      const next = ids.includes(edge.id) ? ids.filter(id => id !== edge.id) : [...ids, edge.id];
-      draft.path = next.length ? withChainExtensions({...chainPath(edges, next), reversed:draft.path?.reversed ?? false}, draft.path) : null;
+      const run = edge.edges ?? [edge.id];
+      const build = (add) => {
+        const next = add.every((id) => ids.includes(id)) ? ids.filter((id) => !add.includes(id)) : [...ids, ...add.filter((id) => !ids.includes(id))];
+        return next.length ? withChainExtensions({...chainPath(edges, next), reversed:draft.path?.reversed ?? false}, draft.path) : null;
+      };
+      try { draft.path = build(run); } catch (error) { if (run.length === 1) throw error; draft.path = build([edge.id.replace(/^chain:/, '')]); }
+      if (draft.path?.closed) draft.join = false;
       draft.message = '';
     }
   } catch (error) {
@@ -2783,7 +2841,11 @@ function aimAtCursor(detail) {
   const edge = ladder.nearestEdge((p) => viewport.project(p), detail.x - r.left, detail.y - r.top, hit?.face, edgesOnly || activeChain(op) ? 12 : 6, (p) => viewport.seen(p));
   if (activeChain(op)) {
     // In loop mode the cursor names the whole loop a click would take.
-    if (S.chain.mode !== 'loop') return {hit, feature:edge, rung:'oneEdge', rungs:[]};
+    // A click takes the edge's tangent chain, as Fusion's does; Alt takes the edge alone.
+    if (S.chain.mode !== 'loop') {
+      const chain = S.chain.mode === 'manual' && edge && !detail.alt ? ladder.chain(edge) : null;
+      return {hit, feature:chain ?? edge, rung:chain ? 'chain' : 'oneEdge', rungs:[]};
+    }
     const rungs = loopOptions(op, edge, hit?.face, detail);
     const spot = `loop|${rungs.map((o) => o.face).join()}|${op.id}`;
     if (S.rung?.spot !== spot) S.rung = {spot, index:0};
@@ -2873,7 +2935,7 @@ function selectionFaces() {
 function tagFor(feature, rung, loop) {
   const op = openOp();
   if (loop) return {text:loopName(S.doc.opSetup.get(op.id), loop) ?? 'Loop', word:`${loop.edges.length} edge${loop.edges.length === 1 ? '' : 's'}`, light:true};
-  if (activeChain(op)) return {text:pickName(feature), word:RUNG_WORDS.oneEdge, light:true};
+  if (activeChain(op)) return {text:pickName(feature), word:rung === 'chain' ? '' : RUNG_WORDS.oneEdge, light:true};
   const live = op && liveField(op);
   if (live?.control.pick) return {text:'', light:true};
   const word = RUNG_WORDS[rung] ?? '';
@@ -2982,8 +3044,12 @@ function showChain(path, hoverLines = [], focus = false) {
   // When the operation has its own chart, setup XY alone cannot identify
   // its physical left side. The planner owns the chart projection.
   const area = Boolean(spec?.chainClosures?.length);
-  const {lines, labels} = chainPreview(ladderOf(viewport.active)?.edges ?? [], path, !op?.orientation && area, !area);
-  viewport.setLines([...saved,...lines,...hoverLines], labels);
+  const edges = ladderOf(viewport.active)?.edges ?? [];
+  const joined = !path.closed && (S.chain?.path === path ? S.chain.join : targetsOf(op ?? {}).openClosure === 'join');
+  const {lines, labels} = chainPreview(edges, path, !op?.orientation && area && !joined, !area);
+  const join = joined ? chainEnds(edges, path) : null;
+  // A chain closed by a line bounds an area: no start, end or stock side to name.
+  viewport.setLines([...saved,...lines,...(join ? [join] : []),...hoverLines], joined ? [] : labels);
   if (focus) viewport.dive([],lines.flat());
 }
 
@@ -2991,7 +3057,11 @@ function showChain(path, hoverLines = [], focus = false) {
 function pickedLines(op) {
   if (!op || !viewport.picking) return [];
   const edges = ladderOf(viewport.active)?.edges ?? [];
-  return chainsFor(withPending(op)).flatMap((chain) => chainPreview(edges, chain, false, false).lines);
+  const joined = targetsOf(op).openClosure === 'join';
+  return chainsFor(withPending(op)).flatMap((chain) => {
+    const ends = joined && !chain.closed ? chainEnds(edges, chain) : null;
+    return [...chainPreview(edges, chain, false, false).lines, ...(ends ? [ends] : [])];
+  });
 }
 
 function edgeLines(feature) {

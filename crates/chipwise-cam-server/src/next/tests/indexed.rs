@@ -39,7 +39,7 @@ const WARM_BUDGET_MS: f64 = 250.;
 async fn indexed_bracket_draft(app: &Router, file: &str, part: &Part, machine: &str) -> Value {
     let mut draft = call(app, "GET", file, Value::Null, StatusCode::OK).await;
     draft["settings"]["machine"]["profileId"] = json!(machine);
-    draft["settings"]["origin"] = json!({"x":"center","y":"center","z":"partTop"});
+    draft["setup_settings"] = json!({"top":{"origin":{"x":"center","y":"center","z":"partTop"}}});
     draft["settings"]["stock"] =
         json!({"mode":"offset","sides":0.,"top":0.8,"bottom":0.,"perSide":{"maxY":0.8}});
     draft["settings"]["workholding"] = json!("none");

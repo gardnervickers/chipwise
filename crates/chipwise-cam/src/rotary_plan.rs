@@ -104,11 +104,6 @@ pub(crate) fn seat_on_rotary(job: &mut Job, part: &Part) -> Result<(), String> {
         let on = line.nearest(coords.origin_model);
         let zero: [f64; 3] = std::array::from_fn(|i| on[i] - across[i]);
         job.setups[index].origin.custom = Some(zero);
-        if index == 0
-            && let Some(origin) = job.origin.as_mut()
-        {
-            origin.custom = Some(zero);
-        }
     }
     Ok(())
 }

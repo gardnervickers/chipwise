@@ -108,12 +108,7 @@ pub fn pick_point(part: &Part, pick: AxisPick) -> Result<[f64; 3], String> {
 /// no longer has keeps its last direction.
 pub(crate) fn relink(part: &Part, job: &mut Job) {
     // A zero on a picked feature follows it; a lost pick keeps its point.
-    let origins = job
-        .setups
-        .iter_mut()
-        .map(|setup| &mut setup.origin)
-        .chain(job.origin.as_mut());
-    for origin in origins {
+    for origin in job.setups.iter_mut().map(|setup| &mut setup.origin) {
         if let Some(point) = origin.pick.and_then(|pick| pick_point(part, pick).ok()) {
             origin.picked = Some(point);
         }

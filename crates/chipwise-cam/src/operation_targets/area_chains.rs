@@ -13,6 +13,8 @@ pub enum OpenClosure {
     Tangent,
     Closest,
     Parallel,
+    /// A straight line from the chain's end back to its start completes it.
+    Join,
 }
 
 const TOL: f64 = 1e-6;
@@ -24,7 +26,9 @@ pub(super) fn geometry(
     resolution: Resolution,
 ) -> Result<Value, String> {
     let targets = op.targets.as_ref().ok_or("Missing area targets.")?;
-    let open = targets.chains.iter().any(|chain| !chain.closed);
+    // A chain completed by a line between its ends bounds an area like a loop.
+    let joined = targets.open_closure == Some(OpenClosure::Join);
+    let open = !joined && targets.chains.iter().any(|chain| !chain.closed);
     let mut original = op.clone();
     let base = original.targets.as_mut().unwrap();
     let floor_strategy = matches!(resolution, Resolution::Flat | Resolution::Roughing);
@@ -32,7 +36,8 @@ pub(super) fn geometry(
         && base.features.is_empty()
         && base.edges.is_empty()
         && base.filter.is_none();
-    let floors = if floor_strategy && (standalone || !open) {
+    // A rim's edges also border the face above it, which is not its floor.
+    let floors = if floor_strategy && !joined && (standalone || !open) {
         matching_floors(surface, &base.chains)?
     } else {
         Vec::new()
@@ -182,7 +187,10 @@ fn projected_contour(
         .map(|[x, y, _]| Point2::new(x, y))
         .collect();
     points.dedup_by(|a, b| a.distance(*b) < TOL);
-    if !curve.closed {
+    if !curve.closed && method == OpenClosure::Join {
+        let start = points[0];
+        points.push(start);
+    } else if !curve.closed {
         let stock: crate::Bounds = serde_json::from_value(stock.clone())
             .map_err(|_| "Open pocket closure requires setup stock bounds.")?;
         close_to_stock(&mut points, stock, method)?;
@@ -366,6 +374,12 @@ fn close_to_stock(
             };
             route(hits([closest(ends[0])?, closest(ends[1])?])?)?
         }
+        // Joining the ends needs no stock; `projected_contour` does it first.
+        OpenClosure::Join => {
+            let mut joined = points.clone();
+            joined.push(points[0]);
+            joined
+        }
         OpenClosure::Parallel => match route(hits(directions)?) {
             Ok(closed) => closed,
             Err(_) => {
@@ -428,6 +442,16 @@ mod tests {
                 assert_eq!(region.signed_clearance(Point2::new(8., 5.)) > 0., reversed);
             }
         }
+    }
+
+    #[test]
+    fn joining_the_ends_completes_an_open_chain_without_stock() {
+        let curve = DirectedCurve {
+            points: vec![[0., 0., 0.], [4., 0., 0.], [4., 3., 0.]],
+            closed: false,
+        };
+        let joined = projected_contour(curve, &Value::Null, OpenClosure::Join).unwrap();
+        assert_eq!(joined.signed_area().abs(), 6.);
     }
 
     #[test]

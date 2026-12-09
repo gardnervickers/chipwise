@@ -112,8 +112,18 @@ async fn shaft_wrapped(
                 "PATCH",
                 &format!("{job}/settings"),
                 json!({"stock":{"mode":"cylinder","axis":"x","diameter":24.,"ends":1.},
-                    "origin":{"custom":[0.,0.,0.]},"machine":{"profileId":"pm728vt"},
+                    "machine":{"profileId":"pm728vt"},
                     "workholding":"none"}),
+                StatusCode::OK,
+            )
+            .await;
+            // The zero on the bar's axis at the model's origin.
+            wait_for_plan(&app, &job).await;
+            call(
+                &app,
+                "PATCH",
+                &format!("{job}/setups/top"),
+                json!({"origin":{"custom":[0., 0., 0.]}}),
                 StatusCode::OK,
             )
             .await;
@@ -513,8 +523,18 @@ async fn rotary_bar_default_plan_wraps_its_floors() {
         "PATCH",
         &format!("{job}/settings"),
         json!({"stock":{"mode":"cylinder","axis":"x","diameter":24.,"ends":1.},
-            "origin":{"custom":[0.,0.,0.]},"machine":{"profileId":"pm728vt"},
+            "machine":{"profileId":"pm728vt"},
             "workholding":"none"}),
+        StatusCode::OK,
+    )
+    .await;
+    // The zero on the bar's axis at the model's origin.
+    wait_for_plan(&app, &job).await;
+    call(
+        &app,
+        "PATCH",
+        &format!("{job}/setups/top"),
+        json!({"origin":{"custom":[0., 0., 0.]}}),
         StatusCode::OK,
     )
     .await;
@@ -659,8 +679,18 @@ async fn lobe_default_plan_roughs_and_finishes_turning() {
         "PATCH",
         &format!("{job}/settings"),
         json!({"stock":{"mode":"cylinder","axis":"x","diameter":24.,"ends":1.},
-            "origin":{"custom":[0.,0.,0.]},"machine":{"profileId":"pm728vt"},
+            "machine":{"profileId":"pm728vt"},
             "workholding":"none"}),
+        StatusCode::OK,
+    )
+    .await;
+    // The zero on the bar's axis at the model's origin.
+    wait_for_plan(&app, &job).await;
+    call(
+        &app,
+        "PATCH",
+        &format!("{job}/setups/top"),
+        json!({"origin":{"custom":[0., 0., 0.]}}),
         StatusCode::OK,
     )
     .await;
@@ -750,8 +780,18 @@ async fn groove_line_is_engraved_around_the_bar() {
         "PATCH",
         &format!("{job}/settings"),
         json!({"stock":{"mode":"cylinder","axis":"x","diameter":24.,"ends":1.},
-            "origin":{"custom":[0.,0.,0.]},"machine":{"profileId":"pm728vt"},
+            "machine":{"profileId":"pm728vt"},
             "workholding":"none"}),
+        StatusCode::OK,
+    )
+    .await;
+    // The zero on the bar's axis at the model's origin.
+    wait_for_plan(&app, &job).await;
+    call(
+        &app,
+        "PATCH",
+        &format!("{job}/setups/top"),
+        json!({"origin":{"custom":[0., 0., 0.]}}),
         StatusCode::OK,
     )
     .await;

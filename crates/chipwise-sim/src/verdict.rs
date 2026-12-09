@@ -39,6 +39,7 @@ mod surface_gouge;
 pub use crate::joint::{
     simulate, simulate_from, simulate_from_until, simulate_from_with_removal_until,
     simulate_with_transfer, simulate_with_transfer_and_removal_until, simulate_with_transfer_until,
+    sweep_with_transfer_and_removal_until,
 };
 pub use metrics::{DeviationMeasurement, DeviationMetrics, DeviationQuery, DeviationScope};
 
@@ -165,6 +166,73 @@ impl AsRef<SweptStock> for Simulation {
     }
 }
 
+/// A swept stock and the part it is cut towards, not judged against it: what
+/// a view plays.
+///
+/// It encodes playback volumes, classing each voxel at its own centre, and is
+/// a [SweptStock] for everything else. Whether stock is left, where the part
+/// was cut into and how far the result deviates are a [Simulation]'s to
+/// answer; this type has no such queries, so none can be read from a stock
+/// that was never judged.
+pub struct Unjudged(Simulation);
+
+impl Deref for Unjudged {
+    type Target = SweptStock;
+
+    fn deref(&self) -> &SweptStock {
+        &self.0.stock
+    }
+}
+
+impl AsRef<SweptStock> for Unjudged {
+    fn as_ref(&self) -> &SweptStock {
+        &self.0.stock
+    }
+}
+
+impl Unjudged {
+    /// As [Simulation::volume_spec].
+    pub fn volume_spec(&self, resolution: usize, total: f64) -> VolumeSpec {
+        self.0.volume_spec(resolution, total)
+    }
+
+    /// As [Simulation::volume_until]. The voxels are classed against the
+    /// part at any resolution, there being no judged cells to read.
+    pub fn volume_until(
+        &self,
+        resolution: usize,
+        total: f64,
+        canceled: &AtomicBool,
+    ) -> Option<Volume> {
+        self.0.volume_until(resolution, total, canceled)
+    }
+}
+
+/// Sweep moves as [simulate_machine] does and stop there, for a view: the
+/// stock is not classed against `part`, no regions are found and no
+/// deviation is sampled. `part` and `removal` only colour the volume.
+pub fn sweep_machine(
+    moves: &dyn MachineMoves,
+    stock: StockSource<'_>,
+    tools: &[Tool],
+    part: Option<&PartMesh>,
+    settings: Settings,
+    removal: Option<RemovalAuthorization>,
+    canceled: &AtomicBool,
+) -> Result<Unjudged, String> {
+    Ok(Unjudged(Simulation::unjudged(
+        sweep_input(
+            ReplayInput::Machine(moves, tools),
+            stock,
+            settings,
+            canceled,
+        )?,
+        part,
+        settings.finish_tolerance,
+        removal,
+    )))
+}
+
 /// Sweep moves whose paths and times come from a machine model. Each move's
 /// tool index addresses `tools`.
 pub fn simulate_machine(
@@ -274,13 +342,28 @@ impl Simulation {
     /// Judge a swept stock against `part`. Without a part there is nothing
     /// to classify and the result holds the stock and its contacts alone.
     fn judge(
-        (stock, collisions): (SweptStock, Vec<Collision>),
+        swept: (SweptStock, Vec<Collision>),
         part: Option<&PartMesh>,
         finish_tolerance: f64,
         removal: Option<RemovalAuthorization>,
         canceled: &AtomicBool,
     ) -> Result<Self, String> {
-        let mut result = Self {
+        let mut result = Self::unjudged(swept, part, finish_tolerance, removal);
+        result.classify(part, finish_tolerance, canceled)?;
+        if let Some(part) = part {
+            result.find_surface_gouges(part, finish_tolerance, canceled)?;
+        }
+        Ok(result)
+    }
+
+    /// A swept stock with its part, before anything is judged.
+    fn unjudged(
+        (stock, collisions): (SweptStock, Vec<Collision>),
+        part: Option<&PartMesh>,
+        finish_tolerance: f64,
+        removal: Option<RemovalAuthorization>,
+    ) -> Self {
+        Self {
             summary: Summary {
                 remaining_mm3: stock.remaining_mm3(),
                 collisions: collisions.len(),
@@ -296,12 +379,7 @@ impl Simulation {
             part: part.cloned(),
             finish_tolerance,
             removal,
-        };
-        result.classify(part, finish_tolerance, canceled)?;
-        if let Some(part) = part {
-            result.find_surface_gouges(part, finish_tolerance, canceled)?;
         }
-        Ok(result)
     }
 
     fn authorized_distance(&self, removal: Removal<'_>, point: Point) -> f64 {
@@ -503,8 +581,13 @@ impl Simulation {
         let spec = self.volume_spec(resolution, total);
         let count = grid.count();
         // Native classes came from these exact points when the grids coincide.
-        // Otherwise use the requested voxel centers and a BVH tolerance query.
-        let exact = self.part.as_ref().filter(|_| grid.dims != self.grid().dims);
+        // Otherwise, and for a stock that was never judged, use the requested
+        // voxel centers and a BVH tolerance query.
+        let judged = !matches!(self.classes, Classes::Unclassified);
+        let exact = self
+            .part
+            .as_ref()
+            .filter(|_| !judged || grid.dims != self.grid().dims);
         let crossings = exact
             .map(|part| part_crossings(grid, part, canceled))
             .transpose()
@@ -700,6 +783,13 @@ impl Simulation {
                     else {
                         continue;
                     };
+                    // Where the part, with its tolerance, fills the voxel
+                    // along this ray, nothing on the ray can lie outside it.
+                    if inside.chunks_exact(2).any(|solid| {
+                        solid[0] - tolerance <= along.low && along.high <= solid[1] + tolerance
+                    }) {
+                        continue;
+                    }
                     for interval in self.runs_above(axis, slot, along.low) {
                         if interval.range.low >= along.high {
                             break;
