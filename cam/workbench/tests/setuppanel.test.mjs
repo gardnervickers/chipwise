@@ -2,7 +2,7 @@
 // on the model's sides.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { relativeRows, relativeStock, roundStock, stockKind, toModel, toSetup } from '../ui/setuppanel.js';
+import { barSize, relativeRows, relativeStock, roundDiameter, roundStock, stockKind, toModel, toSetup } from '../ui/setuppanel.js';
 
 const I = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
 // Flipped over X: setup Y is model -Y, setup Z is model -Z.
@@ -31,10 +31,15 @@ test('sizes move between setup and model axes', () => {
   assert.deepEqual(toModel([120, 25, 80], FRONT), [120, 80, 25]);
 });
 
-test('round stock holds the part section plus the radial allowance', () => {
+test('relative round stock grows the part section, so it follows a changed part', () => {
   const bounds = {min: [0, 0, 0], max: [30, 40, 10]};
   const rel = roundStock({axis: 'z', mode: 'rel', radial: 2, ends: 1}, bounds);
-  assert.deepEqual(rel, {mode: 'cylinder', axis: 'z', diameter: 54, ends: 1, radial: 2});
+  assert.deepEqual(rel, {mode: 'cylinder', axis: 'z', grow: 2, ends: 1});
+  assert.equal(roundDiameter(rel, bounds), 54);
+  assert.equal(roundDiameter(rel, {min: [0, 0, 0], max: [60, 80, 10]}), 104);
+  // A bar along model X, seen in a setup with the front face up.
+  assert.equal(barSize([120, 25, 25], {axis: 'x'}, FRONT), 'Ø25 × 120');
+  assert.equal(barSize([25, 25, 120], {axis: 'y'}, FRONT), 'Ø25 × 120');
   assert.deepEqual(stockKind(rel), {kind: 'round', mode: 'rel'});
   const fixed = roundStock({axis: 'z', mode: 'fixed', diameter: 60, length: 5}, bounds);
   assert.equal(fixed.height, 10, 'never shorter than the part');
