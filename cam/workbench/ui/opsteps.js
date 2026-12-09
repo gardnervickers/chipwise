@@ -60,31 +60,9 @@ export function problemStep(groups, op, {needsTargets = false} = {}) {
   return null;
 }
 
-// The step to open when a toolpath is opened: its problem, else the step
-// last used on this type of toolpath, else the first.
-export function firstOpen(groups, problem, remembered) {
-  const ids = groups.map(({step}) => step.id);
-  if (problem && ids.includes(problem)) return problem;
-  if (remembered && ids.includes(remembered)) return remembered;
-  return ids[0] ?? null;
-}
-
 // After a finishing act on a step, the next one that still needs something;
 // null when the rest are fine as planned.
 export function nextNeeding(groups, from, needs) {
   const at = groups.findIndex(({step}) => step.id === from);
   return groups.slice(at + 1).find(({step}) => needs(step.id))?.step.id ?? null;
 }
-
-// Remembers the step last used on each type of toolpath, per viewer.
-const KEY = 'chipwise.wb.opstep';
-export const remembered = {
-  get(kind) { try { return JSON.parse(localStorage.getItem(KEY) ?? '{}')[kind] ?? null; } catch { return null; } },
-  set(kind, step) {
-    try {
-      const all = JSON.parse(localStorage.getItem(KEY) ?? '{}');
-      all[kind] = step;
-      localStorage.setItem(KEY, JSON.stringify(all));
-    } catch { /* storage may be unavailable; the default step still opens */ }
-  },
-};

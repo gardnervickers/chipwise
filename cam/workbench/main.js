@@ -78,12 +78,30 @@ const inspector = new Inspector($('#right'), {onEdit:edit, onAction:action, onFe
     viewport.previewTool(setup ? {setup:setup.id, op:op.id} : null);
   },
   onPickStep:(op) => {
-    if (viewport.picking === Boolean(op)) return;
-    viewport.setPicking(Boolean(op));
-    syncPickChip();
+    S.geometryTab = op?.id ?? null;
+    // Leaving the Geometry tab ends any picking.
+    if (!op && (S.cutLive || S.chain || S.live && !S.live.slot)) { S.cutLive = null; S.chain = null; if (!S.live?.slot) S.live = null; }
+    syncPicking();
+  }});
+
+// Picking runs only while a selection box on the Geometry tab is switched
+// on: the Cut box (S.cutLive), a chain being drawn in it, or another pick
+// list (S.live). Then the view shows the bare part and the chip.
+function pickBox(op) {
+  if (!op || S.geometryTab !== op.id) return null;
+  if (S.cutLive === op.id || activeChain(op)) return 'cut';
+  return S.live?.op === op.id && !S.live.slot ? S.live.key : null;
+}
+
+function syncPicking() {
+  const on = Boolean(pickBox(openOp()));
+  if (viewport.picking !== on) {
+    viewport.setPicking(on);
     viewport.setHighlight(selectionFaces());
     showChain(displayedChain(openOp()));
-  }});
+  }
+  syncPickChip();
+}
 const scrubber = new Scrubber($('#bar'), {onSeek:(t) => { S.playing = false; S.firstPlan = false; viewport.reveal(); viewport.undive(); seek(t); }, onPlay:togglePlay,
   onMark:(key) => { const stop = collisionStops().find((c) => c.key === key); if (stop) { S.playing = false; S.firstPlan = false; showCollision(stop); } }});
 setSheetUrl((job, params) => api.sheetUrl(job.jobId, 'html', params));
@@ -807,6 +825,7 @@ function select(id) {
   S.sel?.abort.abort();
   S.sel = null;
   if (S.live?.op !== id) S.live = null;
+  if (S.cutLive !== id) S.cutLive = null;
   if (S.orientPick !== id) S.orientPick = null;
   if (S.chainFocus?.op !== id) S.chainFocus = null;
   if (S.chainReview?.draft.op !== id) S.chainReview = null;
@@ -1193,15 +1212,19 @@ function syncPickChip() {
     chip.addEventListener('click', (e) => {
       if (!e.target.closest('button')) return;
       S.chain = null;
+      S.cutLive = null;
+      if (!S.live?.slot) S.live = null;
       viewport.setLines();
-      inspector.closeSteps();
+      renderInspector();
     });
     document.body.append(chip);
   }
   const mode = activeChain(op)?.mode;
+  const box = pickBox(op);
   const t = targetsOf(op);
-  const count = (t.features?.length ?? 0) + (t.faces?.length ?? 0) + (t.edges?.length ?? 0) + chainsFor(withPending(op)).filter(() => t.chains?.length).length;
-  const what = mode === 'loop' ? 'Picking loops' : mode ? 'Picking a chain' : 'Picking features';
+  const field = box !== 'cut' && S.manifest.fields(op.kind).find((f) => f.key === box);
+  const count = field ? 0 : (t.features?.length ?? 0) + (t.faces?.length ?? 0) + (t.edges?.length ?? 0) + chainsFor(withPending(op)).filter(() => t.chains?.length).length;
+  const what = field ? `Picking for ${compound[widgetOf(field)]?.title ?? field.label}` : mode === 'loop' ? 'Picking loops' : mode ? 'Picking a chain' : 'Picking features';
   chip.hidden = false;
   chip.innerHTML = `<b>${h(what)}</b><small>${count ? `${count} picked` : 'Nothing picked'}</small><button type="button">Done</button>`;
 }
@@ -1217,7 +1240,7 @@ function renderInspector() {
   renderPane();
   syncPlanes();
   syncSnaps();
-  syncPickChip();
+  syncPicking();
 }
 
 function renderPane() {
@@ -1228,7 +1251,7 @@ function renderPane() {
   if (!S.doc || !S.selected) { inspector.close(); return; }
   const op = S.doc.ops.get(S.selected);
   const ctx = {manifest:S.manifest, job:S.job, items:S.items, features:S.features.get(S.doc.opSetup.get(S.selected) ?? viewport.active),
-    focus:S.focus, live:S.live?.op === S.selected ? S.live.key : null, liveSlot:S.live?.op === S.selected ? S.live.slot : null,
+    focus:S.focus, live:S.live?.op === S.selected ? S.live.key : null, liveSlot:S.live?.op === S.selected ? S.live.slot : null, cutLive:S.cutLive === S.selected,
     chainDraft:op && S.chain?.op === op.id ? S.chain : null, grow:op && growOffer(op), orientPick:S.orientPick, valuePick:S.valuePick, geo:geoOf(S.doc.opSetup.get(S.selected) ?? viewport.active)};
   if (op) return inspector.showOp(ctx, withPending(op));
   const entity = findEntity(S.doc, S.selected);
@@ -2491,6 +2514,7 @@ function chainAction(op, name, data) {
     S.chain.path = {...S.chain.path, [data.key]:value};
   } else if (name === 'chain-start' || name === 'chain-edit' || name === 'chain-pick-style') {
     S.valuePick = S.live = S.orientPick = null;
+    S.cutLive = op.id;
     const editIndex = name === 'chain-edit' ? index : name === 'chain-pick-style' ? S.chain?.index : undefined;
     const path = name === 'chain-edit' ? chains[editIndex] : null;
     const mode = data.value ?? (spec?.chainKinds?.includes('closed') ? 'loop' : 'manual');
@@ -2673,10 +2697,23 @@ function action(target, name, data) {
     return;
   }
   if (name === 'live-field') {
+    // A click on a selection box switches its picking on, or off again.
+    const was = data.key ? S.live?.op === op.id && S.live.key === data.key && (S.live.slot ?? '') === (data.slot ?? '') : S.cutLive === op.id;
     pauseChain();
+    S.chain = null;
     S.valuePick = S.orientPick = null;
-    S.live = data.key ? {op:op.id, key:data.key, ...(data.slot ? {slot:data.slot} : {})} : null;
+    S.cutLive = !data.key && !was ? op.id : null;
+    S.live = data.key && !was ? {op:op.id, key:data.key, ...(data.slot ? {slot:data.slot} : {})} : null;
     S.heightGhost = null;
+    renderInspector();
+    return;
+  }
+  if (name === 'pick-features') {
+    // The Cut box's Feature mode: clicks pick features, not edges.
+    S.chain = null;
+    S.valuePick = S.orientPick = S.live = null;
+    S.cutLive = op.id;
+    viewport.setLines();
     renderInspector();
     return;
   }
@@ -2997,6 +3034,14 @@ function hover(detail) {
     viewport.canvas.style.cursor = text ? 'crosshair' : 'grab';
     return;
   }
+  const idle = openOp();
+  if (idle && !pickBox(idle)) {
+    // Nothing to pick into: no tags, nothing lit.
+    $('#lens').hidden = true;
+    if (S.hover) { S.hover = null; viewport.setHighlight(selectionFaces()); showChain(displayedChain(idle)); lightChips([]); }
+    viewport.canvas.style.cursor = 'grab';
+    return;
+  }
   const aim = aimAtCursor(detail);
   const {feature} = aim;
   const tag = showTag(detail, aim);
@@ -3062,6 +3107,10 @@ function click(detail) {
   if (S.axisPick && S.stage === 'setup') { pickAxis(S.axisPick, aimAtCursor(detail)); return; }
   if (S.orientPick && S.stage !== 'setup') { pickOrientation(S.orientPick, aimAtCursor(detail)); return; }
   if (zeroPicking()) { pickZero(detail); return; }
+  // With a toolpath open, the part takes clicks only while one of its
+  // selection boxes is switched on.
+  const open = openOp();
+  if (open && !pickBox(open) && !S.live?.slot) return;
   const at = aimAtCursor(detail);
   const {hit, feature} = at;
   const op = openOp();
