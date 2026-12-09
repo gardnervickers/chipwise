@@ -525,7 +525,37 @@ impl Holes {
                 ));
             }
             let r_level = match self.r_plane {
-                None => surface + self.retract_mm,
+                None => {
+                    // The linker keeps the tool's station at the R plane
+                    // clear of stock by its margin, shank and all. Stock in
+                    // that wider ring standing above the plane, such as the
+                    // walls a smaller spot left in material above the mouth,
+                    // lifts the plane over it. The holder above the stickout
+                    // is left to the linker.
+                    let level = surface + self.retract_mm;
+                    let shank = (0..=env.assembly.stickout().ceil() as usize)
+                        .filter_map(|z| env.assembly.radius_at(z as f64))
+                        .fold(radius, f64::max);
+                    let ring = match env.stock {
+                        Some(stock) => {
+                            stock::levels(
+                                stock,
+                                &frame,
+                                center,
+                                shank + linker.options().stock_margin,
+                                None,
+                                edge_tolerance,
+                            )
+                            .map_err(|error| stock_error(job, hole.mouth, error))?
+                            .surface
+                        }
+                        None => None,
+                    };
+                    match ring {
+                        Some(ring) if ring >= level => ring + self.retract_mm,
+                        _ => level,
+                    }
+                }
                 Some(RPlane::Level(level)) => level,
                 Some(RPlane::AboveMouth(distance)) => mouth_level + distance,
             };
