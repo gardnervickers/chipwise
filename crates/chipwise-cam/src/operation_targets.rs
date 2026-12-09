@@ -572,6 +572,11 @@ fn geometry_without_chains(
         if !matches_kind || candidate.get("refusal").is_some() {
             continue;
         }
+        // A template planned at an index of its own is not this
+        // operation's to cut when the operation holds its own index.
+        if operation.orientation.is_some() && candidate.get("orientation").is_some() {
+            continue;
+        }
         let filter_matches = filter.is_some_and(|filter| {
             candidate["target_filter"]
                 .as_str()
