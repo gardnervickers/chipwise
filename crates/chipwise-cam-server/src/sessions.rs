@@ -1279,11 +1279,14 @@ pub(crate) struct BuiltPaths {
     pub setups: HashMap<String, String>,
 }
 
-/// An operation id, its setup's work frame and its toolpath.
+/// An operation id, its setup's work frame, its toolpath (none when it was
+/// refused) and what the published operation will say of it: `refused`,
+/// `refusal` and `errors`.
 pub(crate) type BuiltPath = (
     String,
     crate::geometry::Frame,
-    Arc<chipwise_toolpath::Toolpath>,
+    Option<Arc<chipwise_toolpath::Toolpath>>,
+    Value,
 );
 
 /// The simulation of the toolpaths finished so far while a revision is
@@ -1316,8 +1319,10 @@ impl JobState {
                 .or_else(|| self.plan.clone())
                 .ok_or_else(too_early)?;
             let mut toolpaths: BTreeMap<String, Vec<_>> = BTreeMap::new();
-            for (op, _, path) in &self.built.ops {
-                if let Some(setup) = self.built.setups.get(op) {
+            for (op, _, path, _) in &self.built.ops {
+                if let Some(path) = path
+                    && let Some(setup) = self.built.setups.get(op)
+                {
                     toolpaths
                         .entry(setup.clone())
                         .or_default()
@@ -1333,6 +1338,15 @@ impl JobState {
             });
         }
         Ok(self.partial.as_ref().expect("partial simulation"))
+    }
+
+    /// The plan toolpaths made so far are lowered on: the outline of the
+    /// first plan, or the last plan.
+    pub(crate) fn built_base(&self) -> Option<Arc<Planned>> {
+        self.outline
+            .as_ref()
+            .map(|outline| outline.planned.clone())
+            .or_else(|| self.plan.clone())
     }
 
     /// Drop the preview simulation, stopping any of its work still running.
@@ -1880,11 +1894,12 @@ impl Session {
         let Ok(frame) = crate::geometry::Frame::from_setup(built.setup) else {
             return;
         };
-        let path = Arc::new(built.path.clone());
+        let path = built.path.map(|path| Arc::new(path.clone()));
         let Ok(mut state) = self.lock() else { return };
         if state.rev != rev || !state.working {
             return;
         }
+        let result = presentation::built_result(&state.draft, built.kind, built.outcome);
         if state.built.rev != rev {
             state.built = BuiltPaths {
                 rev,
@@ -1900,8 +1915,8 @@ impl Session {
         state.built.version += 1;
         let ops = &mut state.built.ops;
         match ops.iter_mut().find(|(id, ..)| id == built.operation) {
-            Some(entry) => *entry = (built.operation.to_owned(), frame, path),
-            None => ops.push((built.operation.to_owned(), frame, path)),
+            Some(entry) => *entry = (built.operation.to_owned(), frame, path, result),
+            None => ops.push((built.operation.to_owned(), frame, path, result)),
         }
         // Live only: a client that joins later asks /built for all of them,
         // so these never push earlier events out of the replay buffer.
