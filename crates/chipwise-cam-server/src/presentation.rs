@@ -1936,6 +1936,30 @@ impl OperationMotionSummary {
     }
 }
 
+/// `time` (machine seconds with its tool change) and `playbackTime` of one
+/// toolpath made while its plan is still being made, lowered alone in its
+/// setup on `base`. Links to its neighbours come with the published plan.
+pub(crate) fn built_times(
+    part: &Part,
+    base: &Planned,
+    setup: &str,
+    path: &chipwise_toolpath::Toolpath,
+) -> Option<Value> {
+    let planned = base.with_toolpaths(BTreeMap::from([(setup.to_owned(), vec![path.clone()])]));
+    let profile = libraries()["machines"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|item| item["id"] == planned.job.machine)
+        .unwrap_or(&Value::Null);
+    let summary = operation_motion_summary(part, &planned, profile);
+    let motion = summary.operations.get(&path.op.0)?;
+    Some(json!({
+        "time": motion.seconds(),
+        "playbackTime": motion.last_move_end - motion.first_move_start.unwrap_or_default(),
+    }))
+}
+
 pub(crate) fn operation_motion_summary(
     part: &Part,
     planned: &Planned,
@@ -2420,6 +2444,49 @@ mod tests {
         assert_eq!(view["targetsAuthored"], true);
         assert_eq!(view["targets"], json!({"faces":["face-99"]}));
         assert!(view.get("planFaces").is_none());
+    }
+
+    /// The cube's first toolpath of a setup, timed alone on the outline,
+    /// takes as long as it does in the published plan.
+    #[test]
+    fn a_built_toolpath_is_timed_as_in_the_published_plan() {
+        let part = chipwise_cam::analyse_step(include_bytes!(
+            "../../../cam/fixtures/step-units/cube-mm.step"
+        ))
+        .unwrap();
+        let planned = chipwise_cam::Planner::default()
+            .plan_preview_with_registry(
+                &part,
+                chipwise_cam::Planner::default()
+                    .with_suggested_setups(&part, chipwise_cam::Job::default())
+                    .unwrap(),
+                crate::sessions::application_registry(),
+            )
+            .unwrap();
+        let program = planned
+            .programs
+            .iter()
+            .find(|program| !program.toolpaths.is_empty())
+            .unwrap();
+        let first = &program.toolpaths[0];
+        let profile = libraries()["machines"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|item| item["id"] == planned.job.machine)
+            .unwrap_or(&Value::Null);
+        let whole = operation_motion_summary(&part, &planned, profile);
+        let expected = whole.operations.get(&first.op.0).unwrap();
+        let built = built_times(&part, &planned, &program.setup, first).unwrap();
+        assert!(
+            (built["time"].as_f64().unwrap() - expected.seconds()).abs() < 1e-6,
+            "{built}"
+        );
+        let playback = expected.last_move_end - expected.first_move_start.unwrap_or_default();
+        assert!(
+            (built["playbackTime"].as_f64().unwrap() - playback).abs() < 1e-6,
+            "{built}"
+        );
     }
 
     #[test]

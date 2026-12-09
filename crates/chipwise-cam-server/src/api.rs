@@ -721,29 +721,64 @@ async fn built_toolpaths(
     Query(query): Query<BuiltQuery>,
 ) -> Result<Response, ApiError> {
     let job = app.find(&id)?;
-    let paths: Vec<_> = {
+    let (rev, base, part, mut paths) = {
         let state = job.lock()?;
         check_rev(&state, query.rev)?;
-        if state.built.rev == state.rev {
+        let paths: Vec<_> = if state.built.rev == state.rev {
             state
                 .built
                 .ops
                 .iter()
                 .filter(|(op, ..)| query.op.as_ref().is_none_or(|id| id == op))
                 .map(|(op, frame, path, result)| {
-                    (op.clone(), *frame, path.clone(), result.clone())
+                    let setup = state.built.setups.get(op).cloned();
+                    (op.clone(), *frame, path.clone(), result.clone(), setup)
                 })
                 .collect()
         } else {
             Vec::new()
-        }
+        };
+        (state.rev, state.built_base(), state.part.clone(), paths)
     };
+    // Each made toolpath is timed once, lowered alone, and its times kept.
+    let untimed = paths
+        .iter()
+        .any(|(_, _, path, result, _)| path.is_some() && result.get("time").is_none());
+    if untimed && let (Some(base), Some(part)) = (base, part) {
+        paths = tokio::task::spawn_blocking(move || {
+            for (_, _, path, result, setup) in &mut paths {
+                if let (Some(path), Some(setup)) = (path, setup)
+                    && result.get("time").is_none()
+                    && let Some(times) = presentation::built_times(&part, &base, setup, path)
+                    && let (Some(result), Some(times)) = (result.as_object_mut(), times.as_object())
+                {
+                    result.extend(times.clone());
+                }
+            }
+            paths
+        })
+        .await
+        .map_err(ApiError::internal)?;
+        if let Ok(mut state) = job.lock()
+            && state.rev == rev
+            && state.built.rev == rev
+        {
+            for (op, _, _, timed, _) in &paths {
+                if let Some((.., result)) = state.built.ops.iter_mut().find(|(id, ..)| id == op)
+                    && result.get("time").is_none()
+                    && timed.get("time").is_some()
+                {
+                    *result = timed.clone();
+                }
+            }
+        }
+    }
     let body = toolpath_body(move |writer| {
         geometry::write_built_toolpaths(
             writer,
             paths
                 .iter()
-                .map(|(op, frame, path, result)| (op.as_str(), *frame, path.as_deref(), result)),
+                .map(|(op, frame, path, result, _)| (op.as_str(), *frame, path.as_deref(), result)),
         )
     });
     Ok(([(header::CONTENT_TYPE, "application/json")], body).into_response())

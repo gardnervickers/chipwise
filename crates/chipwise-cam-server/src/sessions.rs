@@ -1335,6 +1335,15 @@ impl JobState {
         Ok(self.partial.as_ref().expect("partial simulation"))
     }
 
+    /// The plan toolpaths made so far are lowered on: the outline of the
+    /// first plan, or the last plan.
+    pub(crate) fn built_base(&self) -> Option<Arc<Planned>> {
+        self.outline
+            .as_ref()
+            .map(|outline| outline.planned.clone())
+            .or_else(|| self.plan.clone())
+    }
+
     /// Drop the preview simulation, stopping any of its work still running.
     fn stop_partial(&mut self) {
         if let Some(partial) = self.partial.take() {
