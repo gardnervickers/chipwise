@@ -1551,7 +1551,14 @@ pub(crate) fn apply_acceptances(draft: &Draft, verification: &mut Value) {
     }
 }
 
+/// What an accepted problem is recorded under.
 pub(crate) fn problem_key(problem: &Value) -> String {
+    // A typed finding is known by its code and place (`Finding::id`), which
+    // is also what the library's post request takes. Rewording it, or an
+    // edit that moves its program line or time, keeps the acceptance.
+    if let Some(finding) = problem["finding"].as_str() {
+        return finding.to_owned();
+    }
     // The native region identity is independent of presentation labels.
     problem["noteReview"].as_str().map_or_else(
         || legacy_note_key(problem),
@@ -2677,6 +2684,77 @@ mod tests {
         let key = problem_key(&after);
         after["text"] = json!("Updated feature label");
         assert_eq!(key, problem_key(&after));
+    }
+
+    /// From #126: an acceptance is recorded under the finding's code and
+    /// place. Rewording the finding, or an edit that moves its program line
+    /// or its time, keeps the acceptance; the same finding somewhere else is
+    /// a new one to look at.
+    #[test]
+    fn an_acceptance_follows_the_finding_not_its_wording() {
+        use chipwise_finding::{At, Class, Finding, Frame, Severity, code};
+
+        let finding = Finding {
+            setup: Some("top".into()),
+            op: Some("op-2".into()),
+            at: Some(At {
+                frame: Frame::Setup,
+                xyz: [5., 10., 0.],
+            }),
+            line: Some(120),
+            t: Some(31.5),
+            ..Finding::new(code::STOCK_FROM_BLANK, Class::Inconclusive, Severity::Note)
+        };
+        let row = crate::simulation::issue(&finding);
+        // The library's post request accepts by the same id.
+        assert_eq!(problem_key(&row), finding.id());
+
+        let mut reworded = row.clone();
+        reworded["message"] = json!("The same thing in other words");
+        reworded["text"] = json!("The same thing in other words");
+        assert_eq!(problem_key(&reworded), problem_key(&row));
+        // Accepted once, it stays accepted in the next report, reworded and
+        // all; the gouge beside it cannot be accepted whatever is recorded.
+        let mut draft = Draft::new("cube.step", "");
+        draft.accepted.insert(problem_key(&row));
+        let gouge = crate::simulation::issue(&Finding {
+            setup: Some("top".into()),
+            ..Finding::new(code::GOUGE, Class::Gouge, Severity::Error)
+        });
+        draft.accepted.insert(problem_key(&gouge));
+        let mut report = json!({"problems":[reworded.clone(), gouge]});
+        apply_acceptances(&draft, &mut report);
+        assert_eq!(report["problems"][0]["accepted"], true);
+        assert_ne!(report["problems"][1]["accepted"], true);
+        let later = Finding {
+            line: Some(340),
+            t: Some(48.),
+            ..finding.clone()
+        };
+        assert_eq!(
+            problem_key(&crate::simulation::issue(&later)),
+            problem_key(&row)
+        );
+
+        let moved = Finding {
+            at: Some(At {
+                frame: Frame::Setup,
+                xyz: [5., 12., 0.],
+            }),
+            ..finding.clone()
+        };
+        assert_ne!(
+            problem_key(&crate::simulation::issue(&moved)),
+            problem_key(&row)
+        );
+        let other_toolpath = Finding {
+            op: Some("op-3".into()),
+            ..finding
+        };
+        assert_ne!(
+            problem_key(&crate::simulation::issue(&other_toolpath)),
+            problem_key(&row)
+        );
     }
 }
 

@@ -562,6 +562,9 @@ pub(crate) fn issue(finding: &Finding) -> Value {
         "kind":chipwise_verify::kind(finding), "severity":finding.severity,
         "code":finding.code, "class":finding.class, "message":finding.text(),
         "line":finding.line, "t":finding.t, "op":finding.op,
+        // What an acceptance is recorded under: the finding's code and
+        // place, whatever its wording, line or time.
+        "finding":finding.id(),
     });
     // A place in the part's own frame is shown through the model frame.
     if let Some(at) = finding.at {
@@ -1061,6 +1064,7 @@ mod tests {
                 "contact_body":"part", "tool_part":"cutter",
                 "bounds":{"min":[0., 1., 2.], "max":[2., 4., 3.]},
                 "regionSize":[2., 3., 1.], "depth":0.2, "regionFingerprint":"cells",
+                "finding":gouge.id(),
             })
         );
 

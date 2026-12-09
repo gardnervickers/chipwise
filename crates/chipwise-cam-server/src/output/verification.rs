@@ -401,6 +401,7 @@ pub(crate) fn format_verification(
                 "volumeMm3",
                 "code",
                 "class",
+                "finding",
                 "machinePart",
                 "predecessor",
                 "source",
