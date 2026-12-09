@@ -338,7 +338,7 @@ export function chuckHtml(chuck) {
   return `<div class="sp-sec">${seg([['tail', 'Chuck + tailstock'], ['chuck', 'Chuck only']], tail ? 'tail' : 'chuck', 'hold', ' style="width:100%"')}</div>
   <div class="sp-sec"><span class="label">Chuck</span>
     ${row('Diameter', 'diameter', chuck?.diameter)}${row('Length', 'length', chuck?.length)}${row('Grip', 'grip', chuck?.grip)}
-    ${row('Stick-out', 'stickOut', chuck?.stickOut)}<p class="sp-hint">How far the part sits out from the jaws.</p></div>
+    ${row('Stick-out', 'stickOut', chuck?.stickOut)}</div>
   ${tail ? `<div class="sp-sec"><span class="label">Tailstock</span>
     ${row('Diameter', 'tailstockDiameter', chuck?.tailstockDiameter)}${row('Length', 'tailstockLength', chuck?.tailstockLength)}</div>` : ''}`;
 }
