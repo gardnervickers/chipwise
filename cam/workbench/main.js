@@ -2273,7 +2273,11 @@ function snapHeight(info, hit) {
 // ---------- status ----------
 
 function renderStatus() {
-  const p = pill(S.job, {offline:S.offline, planning:Boolean(planning())});
+  // The issues list, once loaded for this revision, counts what to fix the
+  // way its menu heads it.
+  const listed = S.issues?.asked === S.job?.rev && !S.issues?.loading && !S.issues?.error
+    ? (S.issues.issues ?? []).filter((i) => !i.accepted && i.severity === 'blocks-post') : null;
+  const p = pill(S.job, {offline:S.offline, planning:Boolean(planning()), blocking:listed});
   const el = $('#status');
   el.className = p.tone;
   let text = p.text;
@@ -2304,6 +2308,7 @@ async function loadIssues() {
     S.issues = {issues:[], error:error.message, asked:rev};
   }
   if (S.menu === 'issues') renderMenu();
+  renderStatus();
   syncIssues();
 }
 
@@ -3627,6 +3632,21 @@ function renderMenu() {
 }
 
 $('#postbtn').addEventListener('click', () => S.menu === 'post' ? closeMenu() : openMenu('post'));
+// A press on another control while a menu is open only closes the menu, so
+// a menu that shrank never hands its click to what lay under it. The view
+// stays live under the menu.
+document.addEventListener('pointerdown', (e) => {
+  if ($('#menu').hidden || e.button !== 0) return;
+  const t = e.target;
+  if (t.closest('#menu, #postbtn, #status, #gl, #toast')) return;
+  if (!t.closest('button, input, select, label, a, [data-select], [data-jp], [role="button"]')) { closeMenu(); return; }
+  e.preventDefault();
+  e.stopPropagation();
+  closeMenu();
+  const swallow = (c) => { c.preventDefault(); c.stopPropagation(); };
+  addEventListener('click', swallow, {capture:true, once:true});
+  setTimeout(() => removeEventListener('click', swallow, {capture:true}), 600);
+}, true);
 $('#openbtn').addEventListener('click', () => { closeMenu(); showStart(); });
 $('#menu').addEventListener('change', (e) => {
   if (e.target.dataset.menu === 'post') enqueue('Change post', (id) => api.settings(id, {post:e.target.value}));
