@@ -12,6 +12,7 @@ const manifest = new Manifest({
     {id:'clear', name:'Clear', schema:{targets:{featureKinds:['f1', 'f4'], faces:['planarUp'], edges:[]}}},
     {id:'surf', name:'Surface', schema:{targets:{featureKinds:['any'], faces:['upwardSurface'], edges:['openChain']}}},
     {id:'trace', name:'Trace', schema:{targets:{featureKinds:[], faces:[], edges:['openChain']}}},
+    {id:'wrap', name:'Wrap', schema:{targets:{featureKinds:[], faces:['surface'], edges:[]}}},
   ],
   featureKinds: [
     {id:'f1', label:'Bore', dimensions:'Ø{dia} · {depth} deep', address:'features', generic:false},
@@ -67,6 +68,18 @@ test('the start rung follows the open toolpath', () => {
   assert.equal(singles.rungs[singles.start].rung, 'oneFace');
   // A toolpath that takes only edges takes nothing here without an edge.
   assert.equal(ladder.options(rungs, 'trace', {}).start, -1);
+});
+
+test('a kind that takes faces takes the face a one-face feature stands for', () => {
+  const ladder = new Ladder(manifest, features);
+  // Bore 2 is all of face 5, so the ladder there holds only the bore.
+  const rungs = ladder.rungs('face-5');
+  assert.deepEqual(rungs.map((r) => r.feature.id), ['bore:2']);
+  const wrap = ladder.options(rungs, 'wrap', {});
+  assert.deepEqual(wrap.rungs.map((r) => [r.rung, r.feature.id]), [['oneFace', 'face-5']]);
+  assert.equal(wrap.start, 0);
+  // A kind that takes the feature keeps it.
+  assert.equal(ladder.options(rungs, 'clear', {}).rungs[0].feature.id, 'bore:2');
 });
 
 test('edges snap within the radius and only on the face under the cursor', () => {

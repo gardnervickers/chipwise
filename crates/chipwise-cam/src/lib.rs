@@ -99,6 +99,26 @@ impl Part {
     }
 }
 
+/// The widest leg of a modeled chamfer, in millimetres. A bevel wider than
+/// this is a face of the part, such as the 30° face of `angled-hole.step`
+/// with a hole in it, and is machined as one, not chamfered.
+const MAX_CHAMFER_LEG_MM: f64 = 5.0;
+
+/// Leave the recognized chamfers wider than [MAX_CHAMFER_LEG_MM] as plain
+/// faces.
+fn drop_wide_bevels(analysis: &mut Value) {
+    if let Some(features) = analysis["features"].as_array_mut() {
+        features.retain(|feature| {
+            let record = &feature["record"];
+            !matches!(feature["family"].as_str(), Some("chamfers" | "oriented_chamfers"))
+                || ["leg1", "leg2"]
+                    .iter()
+                    .filter_map(|leg| record[leg].as_f64())
+                    .all(|leg| leg <= MAX_CHAMFER_LEG_MM)
+        });
+    }
+}
+
 pub fn analyse_step(bytes: &[u8]) -> Result<Part, String> {
     let sha256 = format!("{:x}", Sha256::digest(bytes));
     let loaded = {
@@ -111,6 +131,7 @@ pub fn analyse_step(bytes: &[u8]) -> Result<Part, String> {
         analysis["recognized_threads"] = json!(chipwise_part_insight::recognized_threads(
             &loaded, &analysis
         ));
+        drop_wide_bevels(&mut analysis);
         analysis
     };
     let _timing = timing::stage("STEP mesh");
@@ -2284,8 +2305,23 @@ fn normalize_geometry(
         used_offsets.insert(offset.code().into());
     }
     let standalone_bottom = setups.len() == 1 && setups[0]["rotation"][2] == json!([0, 0, -1]);
+    // Holes the first setup cannot drill from above are drilled at an index
+    // on a machine that can turn the part to them.
+    let first_up = match job.setups.first() {
+        Some(first) => {
+            let mut first = first.clone();
+            settings::configure_setup(job, true, &mut first);
+            Some(plan::setup_coordinates(part.bbox, &job.stock, &first)?.rotation[2])
+        }
+        None => None,
+    };
+    let tilts = catalogs::rotary_machine_model(&job.machine)
+        .is_ok_and(|model| !model.rotaries().is_empty())
+        && !rotary_plan::carries_bar(job, part)?
+        && first_up.is_some_and(|up| !rotary_plan::tilted_holes(part, up).is_empty());
     // Turned operations resolve their targets in their own index frame.
     let rotary_model = (rotary_plan::carries_bar(job, part)?
+        || tilts
         || job
             .operations
             .iter()
@@ -2450,6 +2486,11 @@ fn normalize_geometry(
                 .position(|op| op["kind"] == strategy_targets::ROUGHING)
                 .map_or(0, |index| index + 1);
             templates.splice(at..at, turned);
+        }
+        if setup_index == 0 && tilts {
+            let rows: [[f64; 3]; 3] = serde_json::from_value(document["rotation"].clone())
+                .map_err(|error| format!("setup rotation: {error}"))?;
+            templates.extend(rotary_plan::tilted_holes(part, rows[2]));
         }
         let templates = templates;
         let surface = operation_targets::SurfaceTargets::new(part, document);
@@ -3289,6 +3330,7 @@ fn index_frame_templates(
     // hole templates are placed in the setup's frame and are left out, so a
     // pick of a hole the setup also drills selects it in the chart.
     let holes = plan::holes_along_axis(part, &setup)?;
+    let edges = plan::indexed_edges(part, &setup)?;
     let templates = templates
         .iter()
         .filter(|template| template.get("centers").is_none() && template.get("hole").is_none())
@@ -3311,6 +3353,7 @@ fn index_frame_templates(
         })
         .chain(flats)
         .chain(holes)
+        .chain(edges)
         .collect();
     Ok(IndexTemplates { templates, setup })
 }

@@ -453,6 +453,86 @@ pub(crate) fn indexed_flats(part: &crate::Part, setup: &Value) -> Result<Vec<Val
     .collect())
 }
 
+/// Chamfer and deburr templates for the edges a setup document's chart (an
+/// operation's index frame) sees, found as the setup's own are.
+pub(crate) fn indexed_edges(part: &crate::Part, setup: &Value) -> Result<Vec<Value>, String> {
+    let rows: Rows =
+        serde_json::from_value(setup["rotation"].clone()).map_err(|e| e.to_string())?;
+    let origin_model = v3(&setup["origin_model"])?;
+    let stock: Bounds =
+        serde_json::from_value(setup["stock"].clone()).map_err(|e| e.to_string())?;
+    let frame = Frame {
+        rows,
+        zeroed_on: "custom",
+        shift: scale(rotate(&rows, origin_model), -1.0),
+        stock: (stock.min, stock.max),
+        origin_model,
+        triangles: OnceCell::new(),
+    };
+    let faces: HashMap<u64, &Value> = part.analysis["faces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|face| face["id"].as_u64().map(|id| (id, face)))
+        .collect();
+    let features = part.analysis["features"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let all = mesh_triangles(&part.mesh)?;
+    let mut chamfers =
+        operation_geometry::chamfers(&part.mesh, &all, &frame, &faces, &features, &[]);
+    // A rim names the hole whose wall it bounds, so picking the hole picks it.
+    let walls: Vec<(&str, Vec<u64>)> = features
+        .iter()
+        .filter(|feature| feature["family"] == HOLE_FEATURE_FAMILY)
+        .filter_map(|feature| {
+            let walls = feature["faces"]
+                .as_array()?
+                .iter()
+                .filter_map(Value::as_u64);
+            Some((feature["id"].as_str()?, walls.collect()))
+        })
+        .collect();
+    for template in &mut chamfers {
+        let mut named = Vec::new();
+        for path in template["chamfer_paths"]
+            .as_array_mut()
+            .into_iter()
+            .flatten()
+        {
+            let holes: Vec<&str> = walls
+                .iter()
+                .filter(|(_, walls)| {
+                    path["faces"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_u64)
+                        .any(|face| walls.contains(&face))
+                })
+                .map(|(id, _)| *id)
+                .collect();
+            for id in holes {
+                if let Some(ids) = path["features"].as_array_mut()
+                    && !ids.iter().any(|known| known == id)
+                {
+                    ids.push(json!(id));
+                }
+                named.push(id);
+            }
+        }
+        if let Some(ids) = template["features"].as_array_mut() {
+            for id in named {
+                if !ids.iter().any(|known| known == id) {
+                    ids.push(json!(id));
+                }
+            }
+        }
+    }
+    Ok(chamfers)
+}
+
 /// Spot, drill and counterbore templates for the holes whose axis runs down
 /// the chart Z of a setup document (an operation's index frame), placed in
 /// that chart and marked as authored there. Each names its hole's wall

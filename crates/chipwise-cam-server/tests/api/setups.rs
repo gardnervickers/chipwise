@@ -1386,6 +1386,94 @@ async fn a_tilted_face_is_a_floor_at_its_own_index() {
     assert_eq!(op["refusal"]["code"], "finish_stock", "{op}");
 }
 
+/// A chamfer whose tool runs down the tilted hole of `angled-hole.step`
+/// takes the hole, or its rim, as found in its own chart. On the uncut blank
+/// the face round the rim is still under stock, so it waits for that.
+#[tokio::test]
+async fn a_tilted_hole_rim_is_picked_for_a_chamfer() {
+    let job = Job::upload_empty(
+        "angled-hole.step",
+        include_bytes!("../../../../cam/fixtures/coupons/angled-hole.step"),
+    )
+    .await;
+    let snapshot = job.plan(1).await;
+    let snapshot = job
+        .settings(
+            json!({"machine":{"profileId":"generic-tcp-trunnion"}, "workholding":"none"}),
+            rev(&snapshot),
+        )
+        .await;
+    let mut at = job.edit("POST", "/setups", json!({}), rev(&snapshot)).await;
+    let setup = at["setup"]["id"].as_str().unwrap().to_owned();
+    let (sin, cos) = 30f64.to_radians().sin_cos();
+    let mut ids = Vec::new();
+    for targets in [
+        json!({"features":["holes:7"]}),
+        json!({"edges":["edge-10"]}),
+    ] {
+        at = job
+            .edit(
+                "POST",
+                "/ops",
+                json!({"kind":"chamfer", "setup":setup}),
+                rev(&at),
+            )
+            .await;
+        let id = at["op"]["id"].as_str().unwrap().to_owned();
+        at = job
+            .edit(
+                "PATCH",
+                &format!("/ops/{id}"),
+                json!({"orientation":{"kind":"tool_axis","axis":[0.0, -sin, cos]},
+                    "targets":targets, "toolId":"cm10"}),
+                rev(&at),
+            )
+            .await;
+        ids.push((id, targets));
+    }
+    let planned = job.plan(rev(&at)).await;
+    for (id, targets) in &ids {
+        let op = op_by_id(&planned, id);
+        assert_eq!(op["targets"], *targets, "{op}");
+        assert_eq!(op["status"], "skipped", "{op}");
+        assert_eq!(
+            op["reason"], "Prepare the wall and top at this edge before chamfering.",
+            "{op}"
+        );
+    }
+}
+
+/// On a trunnion the setup's suggestions include the 30° hole of
+/// `angled-hole.step`, drilled at the index that turns its mouth up. A
+/// three-axis machine cannot drill it and suggests no hole.
+#[tokio::test]
+async fn suggestions_drill_a_tilted_hole_at_an_index() {
+    for (machine, drills) in [("generic-tcp-trunnion", true), ("generic-mill", false)] {
+        let job = Job::upload_empty(
+            "angled-hole.step",
+            include_bytes!("../../../../cam/fixtures/coupons/angled-hole.step"),
+        )
+        .await;
+        let snapshot = job.plan(1).await;
+        let snapshot = job
+            .settings(
+                json!({"machine":{"profileId":machine}, "workholding":"none"}),
+                rev(&snapshot),
+            )
+            .await;
+        let at = job.edit("POST", "/setups", json!({}), rev(&snapshot)).await;
+        let setup = at["setup"]["id"].as_str().unwrap();
+        let preview = get(&job.path(&format!("/setups/{setup}/auto-toolpaths/preview"))).await;
+        let holes: Vec<_> = preview["suggested"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|op| op["kind"] == "holes")
+            .collect();
+        assert_eq!(holes.len(), usize::from(drills), "{machine}: {preview}");
+    }
+}
+
 /// The shaft's 5 mm cross hole, through the bar along model Y, is drilled
 /// at a 4th-axis index from either side. Its rims on the round bar are no
 /// flat circles, but the hole picked by itself is selected whole. On bar

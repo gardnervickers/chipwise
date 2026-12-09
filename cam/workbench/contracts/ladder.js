@@ -70,7 +70,13 @@ export class Ladder {
     const spec = kind && this.manifest.kind(kind)?.schema?.targets;
     // Tangent faces bend, so only a kind that takes curved surfaces takes them.
     const bends = !spec || (spec.faces ?? []).some((f) => /surface/i.test(f));
-    const taken = kind ? rungs.filter((r) => accepts(this.manifest, kind, r.feature) && (r.rung !== 'group' || bends)) : rungs;
+    // A feature of one face stands for that face on the ladder. A kind that
+    // takes faces but not the feature takes the face itself.
+    const asFace = (r) => {
+      const single = r.feature.faces?.length === 1 && this.faceOf.get(r.feature.faces[0]);
+      return kind && single && !accepts(this.manifest, kind, r.feature) ? {rung:'oneFace', feature:single} : r;
+    };
+    const taken = kind ? rungs.map(asFace).filter((r) => accepts(this.manifest, kind, r.feature) && (r.rung !== 'group' || bends)) : rungs;
     if (!taken.length) return {rungs:taken, start:-1};
     // Surface toolpaths take the face clicked, as Fusion does; Tab reaches
     // the tangent faces round it.

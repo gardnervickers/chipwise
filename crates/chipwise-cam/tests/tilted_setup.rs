@@ -633,3 +633,23 @@ fn explore(step: &[u8]) {
         }
     }
 }
+
+/// The 30° face of `angled-hole.step`, 8 mm across with a hole in it, is a
+/// face to machine, not a modeled chamfer. The Bracket's 1 mm chamfers
+/// stay chamfers.
+#[test]
+fn a_wide_bevel_is_a_face_and_small_ones_stay_chamfers() {
+    let chamfers = |step: &[u8]| {
+        analyse_step(step).unwrap().analysis["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|feature| feature["family"] == "chamfers")
+            .count()
+    };
+    assert_eq!(chamfers(ANGLED), 0);
+    assert_eq!(
+        chamfers(include_bytes!("../../../cam/samples/bracket.step")),
+        6
+    );
+}
