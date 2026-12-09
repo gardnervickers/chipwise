@@ -614,9 +614,41 @@ pub struct FixtureItem {
     pub corner: Option<Corner>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub depth: Option<Depth>,
+    /// The stock face it stands on, keeping its height as the stock
+    /// changes. A clamp always bears on the stock's top.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seat: Option<Seat>,
+}
+
+/// A stock face an item stands on.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Seat {
+    /// On the stock's top, as a toe clamp bears down on it.
+    StockTop,
+    /// Under the stock's bottom, as a fixture plate holds it up.
+    StockBottom,
 }
 
 impl FixtureItem {
+    /// Stand `bounds` on the stock face the item sits on, keeping its
+    /// height; as given when it sits on none.
+    fn seated(&self, mut bounds: Bounds, stock: Bounds) -> Bounds {
+        let seat = match self.kind {
+            FixtureKind::Clamp => Some(Seat::StockTop),
+            _ => self.seat,
+        };
+        let height = bounds.max[2] - bounds.min[2];
+        match seat {
+            Some(Seat::StockTop) => (bounds.min[2], bounds.max[2]) = (stock.max[2], stock.max[2] + height),
+            Some(Seat::StockBottom) => {
+                (bounds.min[2], bounds.max[2]) = (stock.min[2] - height, stock.min[2]);
+            }
+            None => {}
+        }
+        bounds
+    }
+
     /// Whether the item belongs to the setup with this ID.
     pub fn in_setup(&self, setup: &str) -> bool {
         self.setup
@@ -641,6 +673,7 @@ impl FixtureItem {
             height: None,
             z_min: None,
             z_max: None,
+            seat: None,
         }
     }
 
@@ -821,10 +854,15 @@ fn authored_items(
             &format!("item-{index}"),
             item.name.as_deref().unwrap_or(&item.id),
             item.kind,
-            match item.frame {
-                ItemFrame::Work => item.bounds(stock, part)?,
-                ItemFrame::Model => item.model_bounds(&transform)?,
-            },
+            // Placed in the model or the work frame, it stands on the stock
+            // it holds, wherever the stock's faces now are.
+            item.seated(
+                match item.frame {
+                    ItemFrame::Work => item.bounds(stock, part)?,
+                    ItemFrame::Model => item.model_bounds(&transform)?,
+                },
+                stock,
+            ),
             &item.applies_to,
         );
         resolved["id"] = json!(item.id);
@@ -1260,6 +1298,58 @@ mod tests {
         };
         assert_eq!(resolved(blank), ([0., 15.], [-20., 0.]));
         assert_eq!(resolved(carried), ([-2., 13.], [-20., -2.]));
+    }
+
+    /// A clamp and a seated plate placed in model coordinates keep their
+    /// place over the part but stand on the stock as it changes: a stock
+    /// grown 2 mm higher lifts the clamp onto its new top, and a plate set
+    /// under the stock drops with its bottom. A block on no seat stays put.
+    #[test]
+    fn clamps_and_plates_stand_on_the_stock_as_it_changes() {
+        let fixtures = |stock_top: f64| -> Fixtures {
+            serde_json::from_value(json!({"items":[
+                {"id":"toe","kind":"clamp","frame":"model","center":[-30.0,0.0],"size":[20.0,20.0],
+                 "zMin":stock_top,"zMax":stock_top + 15.0},
+                {"id":"plate","kind":"box","frame":"model","seat":"stockBottom","center":[0.0,0.0],
+                 "size":[90.0,80.0],"zMin":-25.0,"zMax":-10.0},
+                {"id":"block","kind":"box","frame":"model","center":[60.0,0.0],"size":[10.0,10.0],
+                 "zMin":-10.0,"zMax":-3.0},
+            ]}))
+            .unwrap()
+        };
+        let part = Bounds {
+            min: [-18., -13., -10.],
+            max: [18., 13., 0.],
+        };
+        let resolved = |stock: Bounds| {
+            let mut setup = json!({"id":"top","origin_model":[0.0,0.0,0.0],
+                "rotation":[[1.0,0.0,0.0],[0.0,1.0,0.0],[0.0,0.0,1.0]],
+                "stock":stock, "incoming_stock":stock, "gripped_stock":stock});
+            // Placed when the stock's top was at 0 and its bottom at -10.
+            resolve_in(&mut setup, &fixtures(0.), Some(SetupFixture::Clamp), part, &Value::Null)
+                .unwrap();
+            let z = |id: &str| {
+                let item = setup["fixtures"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|item| item["id"] == id)
+                    .unwrap()
+                    .clone();
+                [item["min"][2].as_f64().unwrap(), item["max"][2].as_f64().unwrap()]
+            };
+            (z("toe"), z("plate"), z("block"))
+        };
+        let placed = Bounds {
+            min: [-35., -30., -10.],
+            max: [35., 30., 0.],
+        };
+        assert_eq!(resolved(placed), ([0., 15.], [-25., -10.], [-10., -3.]));
+        let grown = Bounds {
+            min: [-35., -30., -11.],
+            max: [35., 30., 2.],
+        };
+        assert_eq!(resolved(grown), ([2., 17.], [-26., -11.], [-10., -3.]));
     }
 
     /// The default vise stands its jaws on a body under the stock, so it
