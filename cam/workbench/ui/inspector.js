@@ -109,6 +109,9 @@ export class Inspector {
     }
     this.ostep.problem = problem;
     this.ostep.groups = groups;
+    // One tab is always open, so the pane never collapses under the cursor.
+    const ids = groups.map(({step}) => step.id);
+    if (![...this.ostep.open].some((id) => ids.includes(id))) this.ostep.open = new Set(ids.slice(0, 1));
   }
 
   stepOpen(id) { return this.target?.type === 'toolpath' && Boolean(this.ostep?.open.has(id)); }
@@ -130,20 +133,12 @@ export class Inspector {
     return true;
   }
 
-  // A finishing act on a step folds it and opens the next one that still
-  // needs something, or none when the rest are fine as planned.
+  // A finishing act on a step opens the next one that still needs
+  // something; when the rest are fine as planned, the step stays open.
   nextStep(id) {
     if (!this.ostep) return;
     const next = nextNeeding(this.ostep.groups, id, (step) => step === this.ostep.problem);
-    this.ostep.open.delete(id);
-    if (next) this.ostep.open.add(next);
-    this.restep();
-  }
-
-  // Leaves the open step: no tab open.
-  closeSteps() {
-    if (!this.ostep || this.target?.type !== 'toolpath') return;
-    this.ostep.open.clear();
+    if (next) this.ostep.open = new Set([next]);
     this.restep();
   }
 
@@ -502,13 +497,13 @@ export function methodRow(manifest, job, current) {
   const id = manifest.kind(current)?.command;
   const command = (manifest.data?.commands ?? []).find((c) => c.id === id);
   if (!command) return '';
-  const choices = (command.methods ?? []).filter((m) => {
-    const kind = m.available !== false && manifest.kind(m.kind);
-    return kind && (m.kind === current || manifest.availability(m.kind).available && !machineNeed(kind, job.rotaryAxes));
-  });
+  // The row depends only on the command, so it never comes and goes under
+  // the cursor; a method this machine can't plan shows, switched off.
+  const choices = (command.methods ?? []).filter((m) => m.available !== false && manifest.kind(m.kind));
   if (choices.length < 2) return '';
+  const open = (m) => m.kind === current || manifest.availability(m.kind).available && !machineNeed(manifest.kind(m.kind), job.rotaryAxes);
   return `<div class="sec method"><div class="fields"><div class="fld wide"><label for="method-pick">${h(command.label)}</label>
-    <select id="method-pick" data-method="">${choices.map((m) => `<option value="${h(m.kind)}" ${m.kind === current ? 'selected' : ''}>${h(m.label)}</option>`).join('')}</select></div></div></div>`;
+    <select id="method-pick" data-method="">${choices.map((m) => `<option value="${h(m.kind)}" ${m.kind === current ? 'selected' : ''} ${open(m) ? '' : 'disabled'}>${h(m.label)}</option>`).join('')}</select></div></div></div>`;
 }
 
 // Which way the tool points while this toolpath cuts: setup Z, along a face

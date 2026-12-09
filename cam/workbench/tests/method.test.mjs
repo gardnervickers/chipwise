@@ -23,11 +23,12 @@ const manifest = new Manifest({
   ],
 });
 
-test('a command with several methods offers the ones this machine can plan', () => {
+test('a command with several methods lists them all, switching off what this machine cannot plan', () => {
   const html = methodRow(manifest, {rotaryAxes:[]}, 'k2');
   assert.match(html, /<label for="method-pick">Finish faces<\/label>/);
-  assert.deepEqual([...html.matchAll(/<option value="(\w+)"/g)].map((m) => m[1]), ['k1', 'k2']);
+  assert.deepEqual([...html.matchAll(/<option value="(\w+)"/g)].map((m) => m[1]), ['k1', 'k2', 'k3']);
   assert.match(html, /value="k2" selected/);
+  assert.match(html, /value="k3"\s+disabled/);
   const rotary = methodRow(manifest, {rotaryAxes:['A']}, 'k1');
   assert.deepEqual([...rotary.matchAll(/<option value="(\w+)"/g)].map((m) => m[1]), ['k1', 'k2', 'k3']);
 });
