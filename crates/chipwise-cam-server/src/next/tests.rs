@@ -449,22 +449,22 @@ async fn flat_finish_fresh_coupons_require_roughing() {
     for (sample, step, expected_floors) in [
         // The flip coupon's second side finishes its own top face.
         (
-            "pocket",
+            "pocket.step",
             include_bytes!("../../../../cam/fixtures/coupons/pocket.step").as_slice(),
             2,
         ),
         (
-            "profile",
+            "profile.step",
             include_bytes!("../../../../cam/fixtures/coupons/profile.step").as_slice(),
             2,
         ),
         (
-            "flip",
+            "flip.step",
             include_bytes!("../../../../cam/fixtures/coupons/flip.step").as_slice(),
             4,
         ),
     ] {
-        let recognized_job = submit_step(&recognized, &format!("{sample}.step"), step, None).await;
+        let recognized_job = submit_step(&recognized, sample, step, None).await;
         wait_for_plan(&recognized, &recognized_job).await;
         let mut draft = call(
             &recognized,
@@ -488,7 +488,7 @@ async fn flat_finish_fresh_coupons_require_roughing() {
             draft["ops"][id]["enabledEdited"] = json!(true);
         }
         let start = Instant::now();
-        let job = submit_step(&app, &format!("{sample}.step"), step, Some(&draft)).await;
+        let job = submit_step(&app, sample, step, Some(&draft)).await;
         let snapshot = wait_for_plan_with_deadline(&app, &job, Duration::from_secs(150)).await;
         let plan_ms = start.elapsed().as_secs_f64() * 1000.0;
         let session = server.find(job.rsplit('/').next().unwrap()).unwrap();
