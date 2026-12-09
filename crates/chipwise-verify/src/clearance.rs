@@ -29,7 +29,7 @@ use chipwise_contact::{
 };
 use chipwise_cutter::{Assembly, BoundingCylinder, ComponentKind};
 use chipwise_finding::{At, Body, Class, Code, Finding, Frame, Severity, Span, ToolPart};
-use chipwise_geom::{Aabb3, Point3, TriMesh, Unit3, Vec3};
+use chipwise_geom::{Aabb3, Point3, TriMesh, Unit3, Vec3, removal::RemovalVolumes};
 use chipwise_kinematics::{Kinematics, MachineBodyChecker, MachineCollision, Pose};
 use chipwise_sim::motion::{Interpolation, JointMove, MoveKind, MoveSource};
 use chipwise_trig::hypot;
@@ -324,6 +324,36 @@ impl<'a> PartScene<'a> {
         let memo = memo.map(|memo| (memo, self.identity));
         sweep_gouges(&self.scene, assembly, chords, tolerance_mm, memo)
     }
+}
+
+/// Sweep again the chords at `doubtful`, which the sweep against the bare
+/// part could not certify, with an operation's authorized `removal` in the
+/// scene: material the operation is meant to cut away is not part to stay
+/// clear of. A chamfer cuts its bevel into the finished edge, so its cone
+/// runs along the part where the bare sweep cannot settle. Returns what is
+/// left, numbered as in `chords`: gouges outside the removal and chords
+/// still uncertified. Only an operation's own chords may be given.
+pub fn sweep_with_removal(
+    part: &TriMesh,
+    removal: &RemovalVolumes,
+    assembly: &Assembly,
+    chords: &[Chord],
+    doubtful: &[usize],
+    tolerance_mm: f64,
+) -> Result<Vec<Gouge>, ContactError> {
+    if doubtful.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut scene = ClearanceScene::new();
+    scene.add_part("finished part", part, 0.0, 0.0)?;
+    scene.set_authorized_removal(removal.clone());
+    scene.prepare_removal_clearance(assembly, tolerance_mm);
+    let subset: Vec<Chord> = doubtful.iter().map(|&index| chords[index]).collect();
+    let mut found = sweep_gouges(&scene, assembly, &subset, tolerance_mm, None)?;
+    for gouge in &mut found {
+        gouge.chord = doubtful[gouge.chord];
+    }
+    Ok(found)
 }
 
 type Digest = [u8; 16];
@@ -643,7 +673,12 @@ pub fn gouge_findings(chords: &[Chord], gouges: &[Gouge], context: &Context<'_>)
             None => (
                 GOUGE_UNRESOLVED,
                 Class::Inconclusive,
-                Some("The cutter could not be confirmed clear of the part here".to_owned()),
+                // What is in doubt, and that it is a doubt: the place is the
+                // finding's `at`, the tip on the move.
+                Some(
+                    "The cutting edges could not be confirmed clear of the part on this move; no gouge was found"
+                        .to_owned(),
+                ),
             ),
         };
         findings.push(Finding {

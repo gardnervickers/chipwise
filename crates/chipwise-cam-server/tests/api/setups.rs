@@ -1386,6 +1386,47 @@ async fn a_tilted_face_is_a_floor_at_its_own_index() {
     assert_eq!(op["refusal"]["code"], "finish_stock", "{op}");
 }
 
+/// A chamfer cuts its bevel into the finished edges, inside the removal the
+/// planner authorized for it. The replay sweeps the moves it could not
+/// certify against the bare part again with that removal, so on the blind
+/// hole coupon's default job the chamfer is clear and nothing holds the post.
+#[tokio::test]
+async fn an_edge_chamfer_is_confirmed_clear_inside_its_removal() {
+    let job = Job::upload_step(
+        "blind-hole.step",
+        include_bytes!("../../../../cam/fixtures/coupons/blind-hole.step"),
+    )
+    .await;
+    let planned = job.plan(1).await;
+    let setup = planned["setups"][0]["id"].as_str().unwrap().to_owned();
+    let added = job
+        .edit(
+            "POST",
+            "/ops",
+            json!({"kind":"chamfer", "setup":setup}),
+            rev(&planned),
+        )
+        .await;
+    let id = added["op"]["id"].as_str().unwrap().to_owned();
+    let planned = job.plan(rev(&added)).await;
+    assert_eq!(op_by_id(&planned, &id)["status"], "generated");
+    let report = job.verify(rev(&planned)).await;
+    let doubts: Vec<_> = report["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|problem| problem["op"] == id.as_str() && problem["severity"] == "error")
+        .collect();
+    assert_eq!(doubts, Vec::<&Value>::new(), "{report}");
+    let job_now = get(&job.route).await;
+    assert_eq!(
+        job_now["readiness"]["blockers"],
+        json!([]),
+        "{}",
+        job_now["readiness"]
+    );
+}
+
 /// A chamfer whose tool runs down the tilted hole of `angled-hole.step`
 /// takes the hole, or its rim, as found in its own chart. On the uncut blank
 /// the face round the rim is still under stock, so it waits for that.

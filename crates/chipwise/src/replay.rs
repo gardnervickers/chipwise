@@ -894,6 +894,35 @@ fn part_findings(
             removal(chords[gouge.chord].op)
                 .is_none_or(|volumes| volumes.deviation_distance(gouge.point) > context.tolerance)
         });
+        // An uncertified chord has no deepest point to test, only the tip.
+        // Where its operation may cut into the part, sweep it again with
+        // that removal in the scene, one operation at a time; elsewhere it
+        // stays as it is.
+        let mut doubtful = BTreeMap::<usize, Vec<usize>>::new();
+        for gouge in gouges.iter().filter(|gouge| gouge.depth.is_none()) {
+            if let Some(op) = chords[gouge.chord]
+                .op
+                .filter(|op| removal(Some(*op)).is_some())
+            {
+                doubtful.entry(op).or_default().push(gouge.chord);
+            }
+        }
+        for (op, doubtful) in doubtful {
+            let volumes = removal(Some(op)).expect("authorized removal");
+            gouges.retain(|gouge| gouge.depth.is_some() || !doubtful.contains(&gouge.chord));
+            gouges.extend(
+                clearance::sweep_with_removal(
+                    part,
+                    volumes,
+                    assembly,
+                    &chords,
+                    &doubtful,
+                    context.tolerance,
+                )
+                .map_err(|error| error.to_string())?,
+            );
+        }
+        gouges.sort_by_key(|gouge| gouge.chord);
         findings.extend(clearance::gouge_findings(&chords, &gouges, context));
     }
     Ok(findings)
