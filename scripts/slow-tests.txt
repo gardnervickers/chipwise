@@ -9,7 +9,6 @@
 # to coupons, joins its sample's integration test or takes a few seconds.
 chipwise-cam bracket_spot_drill_edits_replan_only_what_cuts_its_holes  # 140 on NixOS at load 50-78
 chipwise-cam default_sample_workholding_adequacy  # 334
-chipwise-cam default_sample_facing_leaves_a_cutting_skin_for_the_flat_finish  # 242
 chipwise-cam-server mold_wavefront_graze_job_plans_and_replays_without_dangers  # 230 (NixOS box, release, 4 jobs)
 chipwise-cam manifold_bottom_facing_plans_after_the_top_contour  # 196
 chipwise-cam a_canceled_plan_stops_without_changing_the_next_one  # 135
