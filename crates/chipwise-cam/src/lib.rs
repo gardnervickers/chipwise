@@ -1598,6 +1598,24 @@ fn plan_with_assemblies(
                             outcome["status"] = json!("skipped");
                             None
                         }
+                        // Roughing that can cut nothing it was aimed at warns
+                        // with where the stock stands; it does not block the
+                        // job's other toolpaths.
+                        Err(
+                            error @ (engine::NextPlanError::NoAdaptiveCuts { .. }
+                            | engine::NextPlanError::Pipeline { .. }
+                            | engine::NextPlanError::Strategy { .. }),
+                        ) if operation.kind == crate::spec::targets::ROUGHING
+                            && error.leaves_stock() =>
+                        {
+                            outcome["status"] = json!("skipped");
+                            outcome["reason"] = json!(error.reason(setup));
+                            outcome["diagnostic"] = error.diagnostic(setup);
+                            if let engine::NextPlanError::NoAdaptiveCuts { gaps, .. } = error {
+                                adaptive_gaps = gaps;
+                            }
+                            None
+                        }
                         Err(engine::NextPlanError::NoRest { readouts, .. }) => {
                             outcome["status"] = json!("skipped");
                             outcome["reason"] = json!("No rest cuts in the selected region.");
