@@ -307,10 +307,10 @@ export function stockHtml(ctx) {
     body += seg([['rel', 'Relative to the part'], ['fixed', 'Fixed size']], mode, 'smode', ' style="width:100%"');
     if (kind === 'round') {
       // On the 4th axis the bar runs along A; otherwise it lies along a setup axis.
-      body += ctx.rotary?.on ? `<p class="sp-hint">The bar runs along the A axis.</p>`
+      body += ctx.rotary?.on ? ''
         : `<div class="sp-row"><span class="sp-lab">Along setup</span>${seg(AX.map((a) => [a.toLowerCase(), a]), setupAxisOf(stock.axis ?? 'z', rot), 'raxis')}</div>`;
       if (mode === 'rel') body += `<div class="sp-row"><span class="sp-lab">Radial</span>${stepper('Radial', 'radial', stock.grow ?? 2, {min: 0})}</div>
-        <div class="sp-row"><span class="sp-lab">${ctx.rotary?.on ? 'Each end' : 'Ends'}</span>${stepper('Ends', 'ends', stock.ends ?? 1, {min: 0})}</div>`;
+        <div class="sp-row"><span class="sp-lab">Ends</span>${stepper('Ends', 'ends', stock.ends ?? 1, {min: 0})}</div>`;
       else body += `<div class="sp-row"><span class="sp-lab">Diameter</span>${stepper('Diameter', 'diameter', stock.diameter ?? 0, {step: 1, min: 1})}</div>
         <div class="sp-row"><span class="sp-lab">Length</span>${stepper('Length', 'length', stock.height ?? 0, {step: 1, min: 1})}</div>`;
     } else if (mode === 'fixed') {
@@ -334,10 +334,11 @@ export function stockHtml(ctx) {
 // A turning setup's chuck, and the tailstock when there is one.
 export function chuckHtml(chuck) {
   const tail = Boolean(chuck?.tailstock);
-  const row = (label, key, value) => `<div class="sp-row"><span class="sp-lab">${label}</span>${stepper(label, `chuck.${key}`, value ?? 0, {step: key === 'grip' ? 1 : 5, min: 0})}</div>`;
+  const row = (label, key, value) => `<div class="sp-row"><span class="sp-lab">${label}</span>${stepper(label, `chuck.${key}`, value ?? 0, {step: key === 'grip' || key === 'stickOut' ? 1 : 5, min: 0})}</div>`;
   return `<div class="sp-sec">${seg([['tail', 'Chuck + tailstock'], ['chuck', 'Chuck only']], tail ? 'tail' : 'chuck', 'hold', ' style="width:100%"')}</div>
   <div class="sp-sec"><span class="label">Chuck</span>
-    ${row('Diameter', 'diameter', chuck?.diameter)}${row('Length', 'length', chuck?.length)}${row('Grip', 'grip', chuck?.grip)}</div>
+    ${row('Diameter', 'diameter', chuck?.diameter)}${row('Length', 'length', chuck?.length)}${row('Grip', 'grip', chuck?.grip)}
+    ${row('Stick-out', 'stickOut', chuck?.stickOut)}</div>
   ${tail ? `<div class="sp-sec"><span class="label">Tailstock</span>
     ${row('Diameter', 'tailstockDiameter', chuck?.tailstockDiameter)}${row('Length', 'tailstockLength', chuck?.tailstockLength)}</div>` : ''}`;
 }
