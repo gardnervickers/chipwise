@@ -840,7 +840,7 @@ function saveAddView() {
 function adderArgs(setup) {
   const switching = S.switching && S.doc.ops.get(S.switching);
   return {manifest:S.manifest, job:S.job, setup, features:S.features.get(setup.id), filter:S.addFilter, view:S.addView, lab:S.addLab,
-    open:S.addOpen ?? new Set(), current:switching ? kindChoice(S.manifest, switching) : null};
+    open:S.addOpen ?? new Set(), current:switching ? kindChoice(S.manifest, switching) : null, suggest:!switching};
 }
 
 // The card beside the pane for the toolpath row under the pointer or focus.
@@ -988,6 +988,13 @@ $('#rbody').addEventListener('click', (e) => {
   const view = e.target.closest('[data-add-view]');
   if (view) { S.addView = view.dataset.addView; saveAddView(); renderAdder(); return; }
   if (e.target.closest('[data-add-lab]')) { S.addLab = !S.addLab; saveAddView(); renderAdder(); return; }
+  // The toolpaths the part's features call for on this setup, added at once.
+  if (e.target.closest('[data-add-suggest]')) {
+    const setup = S.adding, n = S.job.setups.findIndex((x) => x.id === setup) + 1;
+    leaveAdding();
+    enqueue(`Suggested toolpaths for Setup ${n}`, (id) => api.autoToolpaths(id, setup));
+    return;
+  }
   // A command opens to its methods, or closes again.
   const expand = e.target.closest('[data-add-expand]');
   if (expand) {
