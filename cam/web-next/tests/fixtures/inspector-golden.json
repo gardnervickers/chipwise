@@ -6437,12 +6437,25 @@
     },
     {
       "section": "Cutting parameters",
-      "key": "bandStart",
-      "label": "Band start offset",
-      "unit": "mm",
-      "type": "number",
-      "value": "",
-      "placeholder": "Unset"
+      "key": "bandStartFrom",
+      "label": "Band start",
+      "unit": "",
+      "type": "select",
+      "choices": [
+        {
+          "value": "picked",
+          "label": "Picked faces"
+        },
+        {
+          "value": "model",
+          "label": "Part end"
+        },
+        {
+          "value": "stock",
+          "label": "Stock end"
+        }
+      ],
+      "value": "picked"
     },
     {
       "section": "Feeds & speeds",
@@ -6478,6 +6491,37 @@
       "type": "number",
       "value": "",
       "placeholder": "Unset"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "bandStart",
+      "label": "Band start offset",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "bandEndFrom",
+      "label": "Band end",
+      "unit": "",
+      "type": "select",
+      "choices": [
+        {
+          "value": "picked",
+          "label": "Picked faces"
+        },
+        {
+          "value": "model",
+          "label": "Part end"
+        },
+        {
+          "value": "stock",
+          "label": "Stock end"
+        }
+      ],
+      "value": "picked"
     },
     {
       "section": "More parameters / Strategy",
@@ -6615,17 +6659,30 @@
     },
     {
       "section": "Cutting parameters",
-      "key": "bandStart",
-      "label": "Band start offset",
-      "unit": "mm",
-      "type": "number",
-      "value": "",
-      "placeholder": "Unset"
+      "key": "bandStartFrom",
+      "label": "Band start",
+      "unit": "",
+      "type": "select",
+      "choices": [
+        {
+          "value": "picked",
+          "label": "Picked faces"
+        },
+        {
+          "value": "model",
+          "label": "Part end"
+        },
+        {
+          "value": "stock",
+          "label": "Stock end"
+        }
+      ],
+      "value": "picked"
     },
     {
       "section": "Cutting parameters",
-      "key": "bandEnd",
-      "label": "Band end offset",
+      "key": "bandStart",
+      "label": "Band start offset",
       "unit": "mm",
       "type": "number",
       "value": "",
@@ -6656,6 +6713,37 @@
       "unit": "",
       "type": "text",
       "value": "rotary_finish"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "bandEndFrom",
+      "label": "Band end",
+      "unit": "",
+      "type": "select",
+      "choices": [
+        {
+          "value": "picked",
+          "label": "Picked faces"
+        },
+        {
+          "value": "model",
+          "label": "Part end"
+        },
+        {
+          "value": "stock",
+          "label": "Stock end"
+        }
+      ],
+      "value": "picked"
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "bandEnd",
+      "label": "Band end offset",
+      "unit": "mm",
+      "type": "number",
+      "value": "",
+      "placeholder": "Unset"
     },
     {
       "section": "More parameters / Strategy",

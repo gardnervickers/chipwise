@@ -637,7 +637,9 @@
       "stepdown_mm",
       "stepover_mm",
       "leave",
+      "band_start_from",
       "band_start_mm",
+      "band_end_from",
       "band_end_mm",
       "heights"
     ]
@@ -653,7 +655,9 @@
       "plunge_mm_min",
       "rotary_extent",
       "stepover_mm",
+      "band_start_from",
       "band_start_mm",
+      "band_end_from",
       "band_end_mm",
       "heights"
     ]

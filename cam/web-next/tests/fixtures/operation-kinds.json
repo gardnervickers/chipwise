@@ -19538,7 +19538,9 @@
       "stepdown",
       "stepover",
       "leave",
+      "bandStartFrom",
       "bandStart",
+      "bandEndFrom",
       "bandEnd",
       "heights"
     ],
@@ -19732,6 +19734,32 @@
           "family": "allowances"
         },
         {
+          "key": "bandStartFrom",
+          "native": "band_start_from",
+          "label": "Band start",
+          "unit": "",
+          "type": "choice",
+          "valueKind": "Choice",
+          "choices": [
+            {
+              "value": "picked",
+              "label": "Picked faces"
+            },
+            {
+              "value": "model",
+              "label": "Part end"
+            },
+            {
+              "value": "stock",
+              "label": "Stock end"
+            }
+          ],
+          "default": "picked",
+          "tier": "essential",
+          "editable": true,
+          "family": "cut"
+        },
+        {
           "key": "bandStart",
           "native": "band_start_mm",
           "label": "Band start offset",
@@ -19740,6 +19768,32 @@
           "valueKind": "Signed",
           "choices": null,
           "default": null,
+          "tier": "essential",
+          "editable": true,
+          "family": "cut"
+        },
+        {
+          "key": "bandEndFrom",
+          "native": "band_end_from",
+          "label": "Band end",
+          "unit": "",
+          "type": "choice",
+          "valueKind": "Choice",
+          "choices": [
+            {
+              "value": "picked",
+              "label": "Picked faces"
+            },
+            {
+              "value": "model",
+              "label": "Part end"
+            },
+            {
+              "value": "stock",
+              "label": "Stock end"
+            }
+          ],
+          "default": "picked",
           "tier": "essential",
           "editable": true,
           "family": "cut"
@@ -20045,7 +20099,9 @@
       "plunge",
       "rotaryExtent",
       "stepover",
+      "bandStartFrom",
       "bandStart",
+      "bandEndFrom",
       "bandEnd",
       "heights"
     ],
@@ -20213,6 +20269,32 @@
           "family": "cut"
         },
         {
+          "key": "bandStartFrom",
+          "native": "band_start_from",
+          "label": "Band start",
+          "unit": "",
+          "type": "choice",
+          "valueKind": "Choice",
+          "choices": [
+            {
+              "value": "picked",
+              "label": "Picked faces"
+            },
+            {
+              "value": "model",
+              "label": "Part end"
+            },
+            {
+              "value": "stock",
+              "label": "Stock end"
+            }
+          ],
+          "default": "picked",
+          "tier": "essential",
+          "editable": true,
+          "family": "cut"
+        },
+        {
           "key": "bandStart",
           "native": "band_start_mm",
           "label": "Band start offset",
@@ -20221,6 +20303,32 @@
           "valueKind": "Signed",
           "choices": null,
           "default": null,
+          "tier": "essential",
+          "editable": true,
+          "family": "cut"
+        },
+        {
+          "key": "bandEndFrom",
+          "native": "band_end_from",
+          "label": "Band end",
+          "unit": "",
+          "type": "choice",
+          "valueKind": "Choice",
+          "choices": [
+            {
+              "value": "picked",
+              "label": "Picked faces"
+            },
+            {
+              "value": "model",
+              "label": "Part end"
+            },
+            {
+              "value": "stock",
+              "label": "Stock end"
+            }
+          ],
+          "default": "picked",
           "tier": "essential",
           "editable": true,
           "family": "cut"
