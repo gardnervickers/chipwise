@@ -9,7 +9,7 @@ use chipwise_camcore::{
 };
 use chipwise_geom::{FaceId, Unit3, Vec3};
 use chipwise_ops_rotary::{
-    finish::{self, FinishStyle, RotaryFinish, RotaryRough, Stepover},
+    finish::{self, FinishStyle, HelicalFinish, RotaryFinish, Stepover},
     wrapped::WrapFrame,
 };
 use chipwise_toolpath::{OpId, ToolId};
@@ -322,21 +322,21 @@ impl NextPlanner for Planner {
             // Alternating rings keep the rotary from winding up.
             direction: LineDirection::Zigzag,
         };
-        // A full turn starts one level from the bar's surface, or the
-        // envelope without bar stock: a turn of ramp that takes off what a
-        // rough left, then the rings as one continuous pass, so no ring has
-        // to enter through that stock on its own. A sector cuts arcs to and
-        // fro across it.
+        // A full turn starts just above the bar's surface, or the envelope
+        // without bar stock: a turn of ramp that takes off what a rough
+        // left, then one helix the length of the band, turning one way, so
+        // it leaves no seam and never enters that stock again. A sector
+        // cuts arcs to and fro across it.
         let stock = input.stock.bar(input.part.bbox).map_err(invalid)?;
         let top_level = stock.map_or(0.0, |bar| (bar.radius - envelope).max(0.0));
         let turning;
         let pattern: &dyn Pattern = match sector {
             Some(_) => &layout,
+            // One continuous helix with a turn of ramp in: no seam.
             None => {
-                turning = RotaryRough {
+                turning = HelicalFinish {
                     finish: layout,
                     top_level,
-                    stepdown: top_level - level,
                 };
                 &turning
             }
