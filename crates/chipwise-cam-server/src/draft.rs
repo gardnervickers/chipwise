@@ -58,6 +58,10 @@ pub struct Draft {
     /// Enabled operations of the job file this draft was just read from.
     #[serde(skip)]
     opened: BTreeSet<String>,
+    /// The tools kept in the shop, as the server last read them. With the
+    /// `tools.shopOnly` setting the job chooses from these alone.
+    #[serde(skip)]
+    pub shop_tools: Vec<Value>,
 }
 
 /// Why a saved operation is listed without a toolpath.
@@ -157,6 +161,7 @@ impl Draft {
             plastic_finish_edited: false,
             unloaded: BTreeSet::new(),
             opened: BTreeSet::new(),
+            shop_tools: Vec::new(),
         }
     }
 
@@ -176,6 +181,36 @@ impl Draft {
     }
 
     pub fn prepare(&self, part: &Part) -> Result<Job, String> {
+        if self.settings["tools"]["shopOnly"] != true {
+            return self.prepare_job(part);
+        }
+        // Only the shop's tools: each one in the job's library, and the
+        // automatic choice limited to them.
+        if self.shop_tools.is_empty() {
+            return Err("Only shop tools is on and the shop keeps no tools: keep tools in the shop, or turn it off".into());
+        }
+        let mut draft = self.clone();
+        let mut allowed = Vec::new();
+        for record in &self.shop_tools {
+            let id = string(&record["id"], "shop tool ID")?;
+            let mut body = record.clone();
+            let fields = body.as_object_mut().ok_or("shop tool must be an object")?;
+            fields.remove("id");
+            fields.remove("mine");
+            if !draft.has_tool(id)? {
+                draft
+                    .save_tool(id, &body)
+                    .map_err(|error| format!("shop tool {id}: {error}"))?;
+            }
+            allowed.push(id.to_owned());
+        }
+        let mut job = draft.prepare_job(part)?;
+        job.tools.restrict = true;
+        job.tools.allowed = allowed;
+        Ok(job)
+    }
+
+    fn prepare_job(&self, part: &Part) -> Result<Job, String> {
         let mut job = self.engine.clone();
         job.plan_every_face = self.every_face;
         let settings = &self.settings;
@@ -1495,7 +1530,7 @@ fn validate_settings(settings: &Value) -> Result<(), String> {
             "prefs",
             &["autoChamfer", "plasticFinish", "keepOperationOrder"][..],
         ),
-        ("tools", &["restrict", "shortestStickout"][..]),
+        ("tools", &["restrict", "shortestStickout", "shopOnly"][..]),
     ] {
         for field in fields {
             if !settings[group][*field].is_null() && !settings[group][*field].is_boolean() {

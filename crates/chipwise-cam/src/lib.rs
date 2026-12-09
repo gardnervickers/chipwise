@@ -374,7 +374,7 @@ impl Planned {
     pub fn validate_target_edit(&self, mut job: Job, id: &str, part: &Part) -> Result<(), String> {
         let mut geometry = (*self.setup_geometry).clone();
         let library = effective_tool_library(&job)?;
-        let tools = job::Library::new(&library)?;
+        let tools = job::Library::new(&library)?.with_max_shank(max_shank(&job));
         normalize_operations(&mut geometry, &mut job, part, Some(&tools))?;
         let target = geometry["setups"]
             .as_array()
@@ -437,6 +437,13 @@ fn block_unavailable(op: &Operation, unavailable: &mut Vec<(String, Value)>) {
         format!("{}: {text}", op.id),
         json!({"kind":"unavailable","text":text,"target":{"op":op.id}}),
     ));
+}
+
+/// The widest shank the job's machine holds, when its profile says.
+fn max_shank(job: &Job) -> Option<f64> {
+    catalogs::machine_profile(&job.machine)
+        .ok()
+        .and_then(|machine| machine.max_shank_diameter)
 }
 
 pub fn plan(part: &Part, job: Job) -> Result<Planned, String> {
@@ -949,7 +956,7 @@ fn plan_with_assemblies(
         .collect::<Vec<_>>();
     let production_registry = registry.uses_builtin_strategies();
     let library = effective_tool_library(&job)?;
-    let tools = job::Library::new(&library)?;
+    let tools = job::Library::new(&library)?.with_max_shank(max_shank(&job));
     let (mut outcomes, suggestions) = normalize_operations(
         &mut geometry,
         &mut job,
