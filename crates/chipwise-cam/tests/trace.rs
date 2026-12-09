@@ -209,3 +209,36 @@ fn a_tangential_extension_runs_a_trace_past_both_ends() {
     let (plain, extended) = (cut_length(None), cut_length(Some(3.0)));
     assert!(extended - plain > 5.9, "{plain} mm, extended {extended} mm");
 }
+
+/// With the shortest stickout, a shallow chamfer trace still mounts its tool
+/// so the holder stands at least 1 mm above both the flutes and the stock
+/// top over the cut. The cm6 chamfer mill has 3 mm of flute, and the rim
+/// edge lies 1 mm under the stock top, cut 0.5 mm deep.
+#[test]
+fn a_shortest_stickout_trace_keeps_its_holder_above_the_stock() {
+    let part = analyse_step(PROFILE).unwrap();
+    let mut job = quiet_job(&part);
+    job.tools.shortest_stickout = Some(true);
+    let id = job
+        .add_operation(
+            "trace",
+            "top",
+            OperationTargets {
+                edges: vec!["6".into()],
+                ..Default::default()
+            },
+            None,
+            serde_json::from_value(json!({"tool": "cm6", "trace_depth_mm": 0.5})).unwrap(),
+        )
+        .unwrap();
+    let planned = Planner::default().plan_preview(&part, job).unwrap();
+    let op = planned.job.operations.iter().find(|op| op.id == id).unwrap();
+    let calculated = op.calculated.as_ref().unwrap();
+    let stickout = calculated["stickout_mm"].as_f64().unwrap();
+    let flutes: f64 = 3.0;
+    let below_stock_top = 1.0 + 0.5;
+    assert!(
+        stickout >= flutes.max(below_stock_top) + 1.0 - 1e-6,
+        "stickout {stickout} mm: {calculated}"
+    );
+}
