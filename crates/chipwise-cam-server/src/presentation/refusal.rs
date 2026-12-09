@@ -248,7 +248,20 @@ fn plain_title(reason: &str) -> Option<&'static str> {
         }
     }
     let rapid = reason.contains("(Rapid)") || reason.contains("rapid");
-    let stock = reason.contains("stock");
+    // Stock met by the tool, not any sentence naming stock: "The setup's
+    // keep-outs cover all the stock this toolpath would rough" is no move
+    // into stock (ux40 r2 S10).
+    let lower = reason.to_lowercase();
+    let stock = [
+        "into stock",
+        "stock contact",
+        "stock cutter contact",
+        "contacts stock",
+        "touch stock",
+        "incoming stock",
+    ]
+    .iter()
+    .any(|words| lower.contains(words));
     if rapid && stock {
         return Some("A rapid move would touch stock");
     }
@@ -308,6 +321,10 @@ mod tests {
             (
                 "Drill: A hole cycle rapid cannot clear the part, fixture or incoming stock. Raise the R or initial plane, or change the setup at [1.25, 2.5, 3.75].",
                 "A rapid move would touch stock",
+            ),
+            (
+                "Rough stock (Plan): Rough stock (Pattern) \u{2014} The setup's keep-outs cover all the stock this toolpath would rough. Move a keep-out or exclude this toolpath from it.",
+                "This toolpath couldn't be made",
             ),
         ] {
             let info = refusal(&json!({"status":"refused","reason":reason}), "x", &labels);
