@@ -2564,7 +2564,7 @@ mod tests {
             ..Default::default()
         });
         let op = Operation {
-            id: "pocket".into(),
+            id: "cut-1".into(),
             setup: "a".into(),
             ..Default::default()
         };
