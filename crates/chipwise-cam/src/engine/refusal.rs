@@ -15,9 +15,11 @@ impl NextPlanError {
             Self::NoAdaptiveCuts { .. } => true,
             // The roughing levels' refusal reaches here wrapped in the
             // planner's own error, under whichever stage reported it.
-            Self::Pipeline { .. } | Self::Strategy { .. } => self
-                .to_string()
-                .contains("The selected tool cannot reach the picked roughing floor"),
+            Self::Pipeline { .. } | Self::Strategy { .. } => {
+                let text = self.to_string();
+                text.contains("The selected tool cannot reach the picked roughing floor")
+                    || text.contains("keep-outs cover all the stock")
+            }
             _ => false,
         }
     }
@@ -79,6 +81,7 @@ impl NextPlanError {
                         }
                     }
                     PlanErrorKind::CollisionUnresolved
+                    | PlanErrorKind::HoleFixtureCollision { .. }
                         if source
                             .assembly_contact
                             .as_deref()
@@ -255,7 +258,11 @@ impl NextPlanError {
         {
             let [x, y, z] = transform(location.to_array());
             return text.replacen(
-                &format!("({:?}) at {location} mm", source.stage),
+                &format!(
+                    "({:?}) at {} mm",
+                    source.stage,
+                    chipwise_camcore::pipeline::point_text(location.to_array())
+                ),
                 &format!(
                     "({:?}) near setup X{x:.2}, Y{y:.2}, Z{z:.2} mm",
                     source.stage

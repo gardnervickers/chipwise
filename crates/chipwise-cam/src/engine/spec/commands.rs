@@ -45,11 +45,15 @@ pub struct Method {
     /// The canonical workbench kind. `None` while the method has no planner.
     pub kind: Option<&'static str>,
     pub search: &'static [&'static str],
+    /// Kept out of the add-toolpath picker while it plans too slowly to
+    /// offer. Saved and suggested toolpaths of its kind still plan.
+    pub withheld: bool,
 }
 
 impl Method {
+    /// Whether the picker offers this method.
     pub fn available(&self) -> bool {
-        self.kind.is_some()
+        self.kind.is_some() && !self.withheld
     }
 
     /// The strategy that plans this method.
@@ -107,6 +111,16 @@ const fn method(
         label,
         kind: Some(kind),
         search,
+        withheld: false,
+    }
+}
+
+/// A method kept out of the picker until it plans in seconds.
+#[allow(dead_code)]
+const fn withheld(method: Method) -> Method {
+    Method {
+        withheld: true,
+        ..method
     }
 }
 
@@ -540,6 +554,7 @@ mod tests {
                     assert!(!method.available());
                     continue;
                 };
+                assert_eq!(method.available(), !method.withheld, "{kind}");
                 assert!(
                     listed_client_kinds().any(|listed| listed == kind),
                     "{}:{} names unlisted kind {kind}",

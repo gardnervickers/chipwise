@@ -226,6 +226,37 @@ pub(super) fn between_rims(
     straight(op, setup, [from, to], width, [shape(from), shape(to)], floor).map(Some)
 }
 
+/// The first and last straight runs of an open chain round a slot's rim,
+/// when they run parallel: the slot's two walls. `None` for a chain with
+/// fewer than two runs or whose end runs are not parallel.
+pub(super) fn opposing_runs(rim: &DirectedCurve) -> Option<[DirectedCurve; 2]> {
+    const SAME: f64 = 1e-3;
+    let points = &rim.points;
+    let xy = |p: &[f64; 3]| Point2::new(p[0], p[1]);
+    // Split where the chain turns.
+    let mut runs: Vec<Vec<[f64; 3]>> = vec![vec![*points.first()?]];
+    for window in points.windows(3) {
+        let (u, v) = (xy(&window[1]) - xy(&window[0]), xy(&window[2]) - xy(&window[1]));
+        runs.last_mut()?.push(window[1]);
+        if u.length() > SAME && v.length() > SAME && u.perp_dot(v).abs() > SAME * u.length() * v.length() {
+            runs.push(vec![window[1]]);
+        }
+    }
+    runs.last_mut()?.push(*points.last()?);
+    if runs.len() < 2 {
+        return None;
+    }
+    let direction = |run: &[[f64; 3]]| {
+        let (a, b) = (xy(run.first()?), xy(run.last()?));
+        (a.distance(b) > SAME).then(|| (b - a) / a.distance(b))
+    };
+    let (first, last) = (runs.first()?, runs.last()?);
+    if direction(first)?.perp_dot(direction(last)?).abs() > SAME {
+        return None;
+    }
+    Some([first.clone(), last.clone()].map(|points| DirectedCurve { points, closed: false }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -424,5 +455,41 @@ mod rim_tests {
             closed: false,
         };
         assert!(between_rims(&op, [&skew, &far], 8., &setup).unwrap().is_none());
+    }
+
+    /// The slots coupon's 12 mm open slot picked as one chain round its rim:
+    /// a side, the square end inside the part and the other side. Its end
+    /// runs are the walls, and the slot is open where it leaves the part.
+    #[test]
+    fn one_rim_chain_round_an_open_slot_makes_the_slot() {
+        let setup = json!({"stock":{"max":[21,21,16]},"part_bounds":{"min":[-20,-20,0],"max":[20,20,16]}});
+        let op = Operation {
+            kind: crate::spec::targets::SLOT.into(),
+            ..Default::default()
+        };
+        let rim = DirectedCurve {
+            points: vec![
+                [-20., -14., 16.],
+                [-6., -14., 16.],
+                [8., -14., 16.],
+                [8., -8., 16.],
+                [8., -2., 16.],
+                [-20., -2., 16.],
+            ],
+            closed: false,
+        };
+        let [near, far] = opposing_runs(&rim).unwrap();
+        let slot = between_rims(&op, [&near, &far], 5., &setup).unwrap().unwrap();
+        assert_eq!(slot["width"], 12.);
+        assert_eq!(slot["a"], json!([-20., -8.]));
+        assert_eq!(slot["b"], json!([8., -8.]));
+        assert_eq!(slot["ends"], json!(["open", "square"]), "{slot}");
+        assert_eq!(slot["floor_z"], 5.);
+        // An L round a corner has no opposing walls.
+        let corner = DirectedCurve {
+            points: vec![[-20., -14., 16.], [8., -14., 16.], [8., -2., 16.]],
+            closed: false,
+        };
+        assert!(opposing_runs(&corner).is_none());
     }
 }

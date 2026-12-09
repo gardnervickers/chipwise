@@ -107,16 +107,21 @@ export function itemsAfter(jobItems, setup, change) {
     const n = items.filter((item) => forSetup(item, setup.id)).length;
     const stamp = Date.now().toString(36);
     const midY = (b.min[1] + b.max[1])/2;
-    const add = (key, name, kind, work) => items.push({id:`${key}-${setup.id}-${stamp}`, name, kind, ...stored(work), appliesTo:'all', setup:setup.id});
+    const add = (key, name, kind, work, extra = {}) => items.push({id:`${key}-${setup.id}-${stamp}`, name, kind, ...stored(work), ...extra, appliesTo:'all', setup:setup.id});
     if (change.preset === 'toe-clamps') {
-      // A toe clamp bears down on each end of the stock: 20 mm on it, 20 mm
-      // beyond it, 15 mm tall above its top.
+      // A toe clamp bears down on each end of the stock, on the stock left
+      // outside the part: its nose 3 mm short of the part, 40 mm long, 15 mm
+      // tall above the top. The server keeps it on the stock's top.
+      const p = setup.partBounds;
       const clamp = (x0, x1) => ({min:[x0, midY - 10, b.max[2]], max:[x1, midY + 10, b.max[2] + 15]});
-      add('clamp-a', `Toe clamp ${n + 1}`, 'clamp', clamp(b.min[0] - 20, b.min[0] + 20));
-      add('clamp-b', `Toe clamp ${n + 2}`, 'clamp', clamp(b.max[0] - 20, b.max[0] + 20));
+      const left = p ? Math.min(p.min[0] - 3, b.min[0] + 20) : b.min[0] + 20;
+      const right = p ? Math.max(p.max[0] + 3, b.max[0] - 20) : b.max[0] - 20;
+      add('clamp-a', `Toe clamp ${n + 1}`, 'clamp', clamp(left - 40, left));
+      add('clamp-b', `Toe clamp ${n + 2}`, 'clamp', clamp(right, right + 40));
     } else if (change.preset === 'fixture-plate') {
-      // A plate under the stock, 20 mm wider on every side.
-      add('fixture-plate', 'Fixture plate', 'box', {min:[b.min[0] - 20, b.min[1] - 20, b.min[2] - 15], max:[b.max[0] + 20, b.max[1] + 20, b.min[2]]});
+      // A plate under the stock, 20 mm wider on every side; the server keeps
+      // it under the stock's bottom.
+      add('fixture-plate', 'Fixture plate', 'box', {min:[b.min[0] - 20, b.min[1] - 20, b.min[2] - 15], max:[b.max[0] + 20, b.max[1] + 20, b.min[2]]}, {seat:'stockBottom'});
     } else {
       // A new block starts clear of the cut: 30 mm off the stock's left side
       // (wider than a face mill's overhang) and below its top. Then size it.

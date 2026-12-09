@@ -381,7 +381,7 @@ export class Inspector {
       const lead = core.filter(isTool);
       if (lead.length) body += `<div class="sec"><div class="fields">${renderFields(lead, values, fctx)}</div>
         <div class="acts"><button class="btn quiet" data-action="shop-tool" title="Change its size, stickout and holder">Edit this tool in the Shop</button></div></div>`;
-      if (lead.length && tilts) body += directionRow(op, job.rotaryAxes, ctx.orientPick === op.id, ctx.axisAngles);
+      if (lead.length && tilts) body += directionRow(op, job.rotaryAxes, ctx.orientPick === op.id, ctx.axisAngles, ctx.anglesPending === op.id);
       const feeds = [...core, ...more].filter(inFeedTable);
       // The chip it actually cuts, after chip thinning: the feed per tooth it
       // programs reads heavier than it is on a light radial pass.
@@ -503,7 +503,8 @@ export function methodRow(manifest, job, current) {
   const command = (manifest.data?.commands ?? []).find((c) => c.id === id);
   if (!command) return '';
   const choices = (command.methods ?? []).filter((m) => {
-    const kind = m.available !== false && manifest.kind(m.kind);
+    // A method kept out of the picker still shows on its own toolpaths.
+    const kind = (m.available !== false || m.kind === current) && manifest.kind(m.kind);
     return kind && (m.kind === current || manifest.availability(m.kind).available && !machineNeed(kind, job.rotaryAxes));
   });
   if (choices.length < 2) return '';
@@ -514,28 +515,34 @@ export function methodRow(manifest, job, current) {
 // Which way the tool points while this toolpath cuts: setup Z, along a face
 // or edge picked on the part (kept linked to it, and flippable), or typed
 // rotary angles. Under it, the rotary position the plan used.
-export function directionRow(op, rotaryAxes, picking, picked = null) {
+export function directionRow(op, rotaryAxes, picking, picked = null, anglesPending = false) {
   const o = op.orientation;
-  const mode = picking ? 'part' : !o ? 'setup' : o.kind === 'tool_axis' ? 'part' : 'angles';
+  // Angles shows at once; the edit that turns the part follows.
+  const mode = picking ? 'part' : anglesPending || o?.kind === 'rotary' ? 'angles' : !o ? 'setup' : 'part';
   const seg = [['setup', 'Setup Z'], ['part', 'From part'], ['angles', 'Angles']].map(([value, label]) =>
     `<button data-action="direction" data-value="${value}" aria-pressed="${mode === value}">${label}</button>`).join('');
+  // The angles it turns to: the plan's, else those the pick was checked at.
+  const index = op.readouts?.rotaryIndex ?? (picked && Object.keys(picked).length ? picked : null);
+  const angles = index ? Object.entries(index).map(([axis, v]) => `${axis.toUpperCase()} ${num(v, 1)}°`).join(' · ') : '';
   let detail = '';
+  let at = angles;
   if (picking) detail = '<div class="chips"><span class="empty">None picked</span></div>';
   else if (mode === 'part') {
     const [what, id] = Object.entries(o.from ?? {})[0] ?? [];
-    const label = what ? `${sentence(what)} ${id}` : `Along ${o.axis.map((v) => num(v, 3)).join(', ')}`;
+    // A direction with no pick behind it reads as the angles it turns to.
+    const label = what ? `${sentence(what)} ${id}` : angles || `Along ${o.axis.map((v) => num(v, 3)).join(', ')}`;
+    if (!what && angles) at = '';
     // Pointing at the chip lights the face or edge it came from.
     const source = what ? `${what}-${String(id).replace(/^\D+-/, '')}` : '';
     detail = `<div class="chips"><span class="chip"${source ? ` data-ids="${h(source)}"` : ''}><button tabindex="-1"${source ? ` data-feature="${h(source)}"` : ''}>${h(label)}</button><button class="x" data-action="direction-flip" aria-label="Flip" title="Flip">⇅</button></span></div>`;
   } else if (mode === 'angles') {
+    const lower = Object.fromEntries(Object.entries(index ?? {}).map(([axis, v]) => [axis.toLowerCase(), v]));
     detail = `<div class="fields">${rotaryAxes.map((axis) => {
-      const value = o[axis.toLowerCase()] ?? 0;
+      const value = o?.kind === 'rotary' ? o[axis.toLowerCase()] ?? 0 : lower[axis.toLowerCase()] ?? 0;
       return `<div class="fld"><label for="dir-${h(axis)}">${h(axis)}</label><div class="box unit"><input type="text" inputmode="decimal" id="dir-${h(axis)}" data-angle="${h(axis)}" value="${h(num(value, 3))}"><span class="u">°</span></div></div>`;
     }).join('')}</div>`;
+    at = '';
   }
-  // The angles it turns to: the plan's, else those the pick was checked at.
-  const index = op.readouts?.rotaryIndex ?? (picked && Object.keys(picked).length ? picked : null);
-  const at = index ? Object.entries(index).map(([axis, v]) => `${axis} ${num(v, 1)}°`).join(' · ') : '';
   return `<div class="sec dir"><span class="label">Tool direction</span><div class="seg" role="group" aria-label="Tool direction">${seg}</div>${detail}${at ? `<p class="ro">${h(at)}</p>` : ''}</div>`;
 }
 

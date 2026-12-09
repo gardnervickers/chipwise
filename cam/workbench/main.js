@@ -25,7 +25,7 @@ import { edgeSnaps, nearestSnap, partSnapsNear, setupSnaps, snapOrigin } from '.
 import { Scrubber } from './ui/scrubber.js';
 import { selectionHtml, suggestedOption } from './ui/options.js';
 import { axisBody, firstUnzeroed, gateStep, routeOf, setItemsRenderer, stepCard, zeroBody, zeroOf } from './ui/route.js';
-import { downloads, issuesMenu, postMenu, setSheetUrl } from './ui/menus.js';
+import { downloads, issuesMenu, postMenu, programNumberProblem, setSheetUrl } from './ui/menus.js';
 import { Shop } from './ui/shop.js';
 import { ToolDrawer } from './ui/drawer.js';
 import { stateOf, widgetOf } from './ui/fields.js';
@@ -161,6 +161,11 @@ async function boot() {
 
 function showStart(note = '') {
   $('#start').hidden = false;
+  // With a job open, a changed file can come in as a new version of its
+  // model instead of a new job.
+  const version = $('#start-version');
+  version.hidden = !S.job?.file?.name;
+  if (S.job?.file?.name) version.textContent = `New version of ${S.job.file.name}`;
   $('#start-note').textContent = note;
   $('#progress').hidden = true;
   showRecent();
@@ -315,6 +320,9 @@ function tickPlanning() {
 // A toolpath's row while a replan is under way and has not reached it: its
 // last planned tool, time and state under its current name and number.
 function keptRow(op) {
+  // The toolpath a failed plan stopped on carries its error.
+  const failed = S.job?.planError;
+  if (failed?.op === op.id && !S.job.planning) return {...op, status:'refused', refusal:{title:failed.message}};
   const last = op.status === 'planning' && S.planned.get(op.id);
   return last ? {...last, id:op.id, n:op.n, name:op.name, enabled:op.enabled, isNew:op.isNew} : op;
 }
@@ -326,6 +334,8 @@ function planning() {
   // Progress for a newer revision than the snapshot means an edit is being planned.
   const p = S.progress?.rev >= job.rev ? S.progress : null;
   if (!p && job.planRevision === job.rev && !job.planning) return null;
+  // A plan that failed is not still being made: its error is shown instead.
+  if (job.planError && !job.planning && !(p?.rev > job.rev)) return null;
   const order = [...S.doc.ops.keys()];
   // Published but not in hand yet: whatever is not made yet is loading.
   const loading = publishedPlan(S.phase, S.ready, job.rev) && !(p?.rev > job.rev);
@@ -968,6 +978,9 @@ function renderTree() {
     renderErrors();
   }
   tree.render(S.doc, {selected:S.selected, current:S.selected && !S.doc.ops.has(S.selected) ? null : S.current, done, total:S.timeline.total,
+    // Each setup's time as the job's clock lays it out, so the setups add
+    // up to the job's total.
+    setupTimes:new Map(S.timeline.setups.map((x) => [x.id, x.t1 - x.t0])),
     planning:planning(), focus:S.focus, experimental:(op) => opIsExperimental(S.manifest, op),
     shown:(op) => keptRow(op),
     open:S.panel?.kind === 'setup' ? S.panel.id : null, sub:setupSub, canAdd:Boolean(S.job?.settings?.machine?.profileId)});
@@ -1447,9 +1460,12 @@ function renderPane() {
   const ctx = {manifest:S.manifest, job:S.job, items:S.items, features:S.features.get(S.doc.opSetup.get(S.selected) ?? viewport.active),
     focus:S.focus, live:S.live?.op === S.selected ? S.live.key : null, liveSlot:S.live?.op === S.selected ? S.live.slot : null, cutLive:S.cutLive === S.selected,
     pickType:op ? pickMode(op) : null, samePlane:S.samePlane,
-    chainDraft:op && S.chain?.op === op.id ? S.chain : null, sameStart:S.sameStart, orientPick:S.orientPick, axisAngles:op && S.axisAngles?.get(op.id), valuePick:S.valuePick, geo:geoOf(S.doc.opSetup.get(S.selected) ?? viewport.active),
+    chainDraft:op && S.chain?.op === op.id ? S.chain : null, sameStart:S.sameStart, orientPick:S.orientPick, anglesPending:S.anglesPending, axisAngles:op && S.axisAngles?.get(op.id), valuePick:S.valuePick, geo:geoOf(S.doc.opSetup.get(S.selected) ?? viewport.active),
     pointName:(id, slot, point) => { const n = S.pointNames.get(`${id}:${slot}`); return n && n.point.every((v, i) => Math.abs(v - point[i]) < 1e-3) ? n.name : null; }};
-  if (op) return inspector.showOp(ctx, withPending(op));
+  if (op) {
+    lookUpAngles(op);
+    return inspector.showOp(ctx, withPending(op));
+  }
   const entity = findEntity(S.doc, S.selected);
   if (entity) inspector.showEntity(ctx, entity);
   else inspector.close();
@@ -1571,6 +1587,21 @@ function pickValue({op:opId, key, pick}, detail) {
   const field = op && S.manifest.fields(op.kind).find((f) => f.key === key);
   enqueue(`Change ${field?.label ?? key}`, (id) => api.editOp(id, opId, {params:{[key]:value}}));
   renderInspector();
+}
+
+// A direction given as an axis reads as the rotary angles it turns to.
+// Before the plan says, ask the machine once, outside the edit queue.
+function lookUpAngles(op) {
+  if (op.orientation?.kind !== 'tool_axis' || op.readouts?.rotaryIndex || !S.job?.rotaryAxes?.length) return;
+  S.axisAngles ??= new Map();
+  if (S.axisAngles.has(op.id)) return;
+  S.axisAngles.set(op.id, {});
+  const job = S.jobId;
+  api.axisPreview(job, op.id, {orientation:op.orientation}).then((preview) => {
+    if (S.jobId !== job || !preview?.inTravel) return;
+    S.axisAngles.set(op.id, preview.angles ?? {});
+    if (S.selected === op.id) renderPane();
+  }).catch(() => {});
 }
 
 // Checks a tool direction against the machine's reach, then keeps it. A
@@ -1934,7 +1965,7 @@ function disarm() {
 function renderPanel() {
   const panel = S.panel;
   if (panel.kind === 'machine') {
-    inspector.showPanel('Machine', `<p class="sp-hint">One machine for the whole job.</p>${machineHtml(S.manifest.library('machines'), S.job?.settings?.machine?.profileId)}`);
+    inspector.showPanel('Machine', machineHtml(S.manifest.library('machines'), S.job?.settings?.machine?.profileId, panel.asking ?? null));
     return;
   }
   if (panel.kind === 'material') {
@@ -2230,9 +2261,17 @@ function originOf(setup) {
 
 function panelAction(act, v, b) {
   const panel = S.panel;
-  if (act === 'machine') {
-    const first = !S.job.settings?.machine?.profileId;
-    enqueue('Pick the machine', (id) => api.settings(id, {machine:{profileId:v}})).then(() => {
+  if (act === 'machine-no') { S.panel = {...panel, asking:null}; renderInspector(); return; }
+  if (act === 'machine' || act === 'machine-yes') {
+    const was = S.job.settings?.machine?.profileId;
+    const first = !was;
+    if (v === was) { S.panel = {...panel, asking:null}; renderInspector(); return; }
+    // A job that has a machine changes it only on a second, deliberate press.
+    if (!first && act === 'machine') { S.panel = {...panel, asking:v}; renderInspector(); return; }
+    S.panel = {...panel, asking:null};
+    const named = (id) => S.manifest.library('machines').find((m) => m.id === id)?.name ?? id;
+    enqueue(first ? 'Pick the machine' : `Machine: ${named(v)}`, (id) => api.settings(id, {machine:{profileId:v}})).then(() => {
+      if (!first) toast(`Machine changed from ${named(was)} to ${named(v)}. Undo puts it back.`);
       if (!first || S.job?.setups.length) return;
       if ((S.bodies?.bodies?.length ?? 0) > 1) openPanel({kind:'bodies', role:'part'});
       else addSetup();
@@ -2378,7 +2417,12 @@ $('#right').addEventListener('pointerover', (e) => {
   if (hot !== S.bodyHot && (row || !e.target.closest('[data-sp]'))) { S.bodyHot = hot; syncSnaps(); }
 });
 $('#right').addEventListener('change', (e) => {
-  if (e.target.matches?.('[data-sp-file]')) { compareModel(e.target.files?.[0]); return; }
+  if (e.target.matches?.('[data-sp-file]')) {
+    compareModel(e.target.files?.[0]);
+    // Cleared, so choosing the same file again (saved over since) is a change.
+    e.target.value = '';
+    return;
+  }
   const key = e.target.dataset?.spNum;
   if (key && S.panel) panelNumber(key, parseFloat(e.target.value));
 });
@@ -3208,6 +3252,8 @@ function action(target, name, data) {
     // From part comes back to the axis picked before; a second click picks anew.
     if (data.value === 'part' && kept && o?.kind !== 'tool_axis') { S.orientPick = null; orient(op.id, kept, 'Use the picked direction'); renderInspector(); return; }
     S.orientPick = data.value === 'part' && S.orientPick !== op.id ? op.id : null;
+    // Angles opens straight away, before the edit behind it comes back.
+    S.anglesPending = data.value === 'angles' ? op.id : null;
     if (data.value === 'setup' && o) enqueue('Use setup Z', (id) => api.editOp(id, op.id, {orientation:null}));
     // Angles start from where the picked axis or the plan turns the part.
     if (data.value === 'angles' && o?.kind !== 'rotary') {
@@ -3902,9 +3948,20 @@ $('#rbody').addEventListener('pointerover', (e) => {
 function renderLayers() {
   $('#layers').innerHTML = S.manifest.layers.filter((l) => l.id !== 'part').map((l) =>
     `<button data-layer="${h(l.id)}" aria-pressed="${viewport.layers[l.id] !== false}" class="${l.accent === 'amber' ? 'amber' : ''}"><i></i>${h(l.label)}</button>${
-      l.id === 'stock' ? stockScaleHtml() : ''}`).join('');
-  $('#scale')?.toggleAttribute('hidden', viewport.layers.stock === false);
+      l.id === 'stock' ? `<button id="heat" class="sub" aria-pressed="${viewport.heat}" title="Colour the stock by how thick it stands over the part"><i></i>By thickness</button>${stockScaleHtml()}` : ''}`).join('');
+  syncScale();
 }
+
+// The thickness switch and its colours show only with the stock.
+function syncScale() {
+  const stock = viewport.layers.stock !== false;
+  $('#heat')?.toggleAttribute('hidden', !stock);
+  $('#scale')?.toggleAttribute('hidden', !(stock && viewport.heat));
+}
+
+// Stock coloured by thickness is a choice the browser remembers.
+const HEAT_KEY = 'chipwise.workbench.heat';
+try { viewport.setHeat(localStorage.getItem(HEAT_KEY) === '1'); } catch { /* storage unavailable */ }
 
 // The stock-left colours, under their layer switch: how thick the stock
 // stands over the part, in mm.
@@ -3919,10 +3976,17 @@ function stockScaleHtml() {
 $('#layers').addEventListener('click', (e) => {
   const b = e.target.closest('button');
   if (!b) return;
+  if (b.id === 'heat') {
+    viewport.setHeat(!viewport.heat);
+    b.setAttribute('aria-pressed', String(viewport.heat));
+    try { localStorage.setItem(HEAT_KEY, viewport.heat ? '1' : '0'); } catch { /* storage unavailable */ }
+    syncScale();
+    return;
+  }
   const on = b.getAttribute('aria-pressed') !== 'true';
   b.setAttribute('aria-pressed', String(on));
   viewport.setLayer(b.dataset.layer, on);
-  if (b.dataset.layer === 'stock') $('#scale')?.toggleAttribute('hidden', !on);
+  if (b.dataset.layer === 'stock') syncScale();
   if (!on && b.dataset.layer === 'lens') $('#lens').hidden = true;
   if (b.dataset.layer === 'stock') syncSnaps();
 });
@@ -3949,6 +4013,7 @@ window.addEventListener('keydown', (e) => {
   if (shop?.open) return;
   if (e.key === 'Escape' && drawer.open) { closeDrawer(); return; }
   if (e.target.closest('input,select,textarea,#track')) return;
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); saveJob(); return; }
   if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); $(e.shiftKey ? '#redo' : '#undo').click(); return; }
   if (e.key === 'Tab' && !e.ctrlKey && !e.metaKey && !e.altKey && S.lastHover && stepRung(e.shiftKey)) { e.preventDefault(); return; }
   if (e.key === ']') { stepSpeed(1); return; }
@@ -4027,6 +4092,7 @@ function makeShop(manifest) {
     onRemove: async (section, record) => {
       try {
         shop.setStore(await api.shopRemove(section.store.route.replace('{id}', encodeURIComponent(record.id))));
+        rereadShop();
         shop.sel[section.id] = section.store.base ? record[section.store.base] : undefined;
         shop.render();
       } catch (error) { toast(error.message); }
@@ -4036,6 +4102,10 @@ function makeShop(manifest) {
       enqueue(`Edit ${record.name ?? 'the tool'}`, (id) => api.saveTool(id, record.id, patch));
     },
     onCreate: (section, record) => createTool(section, record),
+    onShopOnly: (on) => {
+      if (!S.job) return;
+      enqueue(on ? 'Only my shop tools' : 'Every tool in the catalog', (id) => api.settings(id, {tools:{shopOnly:on}})).then(() => shop.render());
+    },
   });
 }
 
@@ -4062,11 +4132,18 @@ function useRecord(section, record) {
   enqueue(section.use.label ?? 'Use for this job', (id) => api.settings(id, patch));
 }
 
+// A job that takes only shop tools reads the shop again at its next edit;
+// a change to the shop is that edit.
+function rereadShop() {
+  if (S.job?.settings?.tools?.shopOnly) enqueue('Shop tools', (id) => api.settings(id, {tools:{shopOnly:true}}));
+}
+
 async function saveToShop(section, id, body, {select, reapply} = {}) {
   try {
     const store = await api.shopSave(section.store.route.replace('{id}', encodeURIComponent(id)), body);
     if (select) shop.sel[section.id] = id;
     shop.setStore(store);
+    rereadShop();
     const record = shop.records(section).find((r) => r.id === id);
     if (reapply && record) useRecord(section, record);
   } catch (error) { toast(error.message); shop.render(); }
@@ -4160,7 +4237,7 @@ function download(files) {
 function closeMenu() { $('#menu').hidden = true; S.menu = null; }
 
 function renderMenu() {
-  if (S.menu === 'post' && S.job) $('#menu').innerHTML = postMenu({manifest:S.manifest, job:S.job, ...S.post});
+  if (S.menu === 'post' && S.job) $('#menu').innerHTML = postMenu({manifest:S.manifest, job:S.job, ...S.post, program:programNumber(), programError:S.programError ?? '', comment:programComment()});
   if (S.menu === 'issues') {
     $('#menu').innerHTML = issuesMenu({...S.issues ?? {loading:true}, state:S.job?.readiness?.state});
     if (S.issues?.rev !== S.job?.rev && !S.issues?.loading) void loadIssues();
@@ -4185,6 +4262,30 @@ document.addEventListener('pointerdown', (e) => {
   setTimeout(() => removeEventListener('click', swallow, {capture:true}), 600);
 }, true);
 $('#openbtn').addEventListener('click', () => { closeMenu(); showStart(); });
+// The job's program number, kept for the job between posts, so two jobs
+// need not both post as O1001.
+const PROGRAM_KEY = 'chipwise.wb.program.';
+function programNumber() {
+  try { return localStorage.getItem(PROGRAM_KEY + S.jobId) || 'O1001'; } catch { return 'O1001'; }
+}
+const COMMENT_KEY = 'chipwise.wb.comment.';
+function programComment() {
+  try { return localStorage.getItem(COMMENT_KEY + S.jobId) ?? ''; } catch { return ''; }
+}
+$('#menu').addEventListener('input', (e) => {
+  if ('menuComment' in e.target.dataset) {
+    try { localStorage.setItem(COMMENT_KEY + S.jobId, e.target.value); } catch { /* storage unavailable */ }
+    return;
+  }
+  if (!('menuProgram' in e.target.dataset)) return;
+  const text = e.target.value.trim().toUpperCase();
+  S.programError = programNumberProblem(text);
+  if (!S.programError) { try { localStorage.setItem(PROGRAM_KEY + S.jobId, text); } catch { /* storage unavailable */ } }
+  const box = e.target.closest('.fld');
+  box.classList.toggle('invalid', Boolean(S.programError));
+  box.querySelector('.msg')?.remove();
+  if (S.programError) box.insertAdjacentHTML('beforeend', `<div class="msg">${h(S.programError)}</div>`);
+});
 $('#menu').addEventListener('change', (e) => {
   if (e.target.dataset.menu === 'post') enqueue('Change post', (id) => api.settings(id, {post:e.target.value}));
 });
@@ -4193,7 +4294,12 @@ $('#menu').addEventListener('click', async (e) => {
   if (!b) return;
   if (b.dataset.menu === 'to-post') { openMenu('post'); return; }
   if (b.dataset.menu === 'to-issues') { openMenu('issues'); return; }
-  if (b.dataset.menu === 'held') { showIssue(S.post.result.export.heldBy[0]); return; }
+  if (b.dataset.menu === 'held') {
+    const exp = S.post.result.export;
+    const issue = b.dataset.held != null ? exp.held[Number(b.dataset.held)].heldBy : exp.heldBy?.[0];
+    if (issue) showIssue(issue);
+    return;
+  }
   if (b.dataset.menu === 'issue') { showIssue(S.issues.issues[Number(b.dataset.index)]); return; }
   if (b.dataset.menu === 'issue-item') {
     const issue = S.issues.issues[Number(b.dataset.index)];
@@ -4220,6 +4326,7 @@ $('#menu').addEventListener('click', async (e) => {
     return;
   }
   if (b.dataset.menu === 'run-post') {
+    if (S.programError) { $('#post-program')?.focus(); return; }
     const job = S.job;
     const entry = S.manifest.library('posts').find((p) => p.id === job.settings.post);
     const defaults = Object.fromEntries(Object.entries(entry?.optionsSchema?.properties ?? {})
@@ -4227,7 +4334,7 @@ $('#menu').addEventListener('click', async (e) => {
     S.post = {busy:true};
     renderMenu();
     try {
-      const result = await api.post(job.jobId, {programNumber:'O1001', fileName:job.file.name.replace(/\.(step|stp)$/i, ''),
+      const result = await api.post(job.jobId, {programNumber:programNumber(), comment:programComment() || null, fileName:job.file.name.replace(/\.(step|stp)$/i, ''),
         split:'perSetup', post:job.settings.post, options:defaults});
       S.post = {result};
       if (result?.export?.eligible !== false) { download(downloads(job, result)); result.downloaded = true; }
@@ -4236,16 +4343,30 @@ $('#menu').addEventListener('click', async (e) => {
     }
     renderMenu();
   } else if (b.dataset.menu === 'save') {
+    await saveJob();
+  }
+});
+
+// The job as a file in the downloads, to open again later.
+async function saveJob() {
+  if (!S.jobId || !S.job) return;
+  try {
     const text = await api.saveFile(S.jobId);
     const href = URL.createObjectURL(new Blob([text], {type:'application/json'}));
     download([{name:`${S.job.file.name.replace(/\.(step|stp)$/i, '')}.chipwise.json`, url:href}]);
     setTimeout(() => URL.revokeObjectURL(href), 1000);
     toast('Job saved to your downloads.');
-  }
-});
+  } catch (error) { toast(error.message, true); }
+}
+$('#savebtn').addEventListener('click', saveJob);
 
 // ---------- start screen ----------
 
+$('#start-version').addEventListener('click', () => {
+  $('#start').hidden = true;
+  openPanel({kind:'model'});
+  $('[data-sp-file]', $('#rbody'))?.click();
+});
 $('#samples').addEventListener('click', (e) => {
   const b = e.target.closest('[data-sample]');
   if (b) create(b.dataset.sample);
@@ -4257,7 +4378,12 @@ $('#recent').addEventListener('click', (e) => {
   else attach(b.dataset.recent).catch((error) => showStart(error.message));
 });
 $('#pick').addEventListener('click', () => $('#file-input').click());
-$('#file-input').addEventListener('change', (e) => { const f = e.target.files?.[0]; if (f) create(f); });
+$('#file-input').addEventListener('change', (e) => {
+  const f = e.target.files?.[0];
+  // Cleared, so the same file can be chosen again.
+  e.target.value = '';
+  if (f) create(f);
+});
 const drop = $('#drop');
 drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
 drop.addEventListener('dragleave', () => drop.classList.remove('over'));

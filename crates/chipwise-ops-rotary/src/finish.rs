@@ -490,6 +490,97 @@ impl Pattern for RotaryRough {
     }
 }
 
+/// Finish all the way round in one continuous pass that leaves no seam: a
+/// turn of ramp from just above the material down to the level, a ring, a
+/// helix to the far end and a ring. The rotary turns one way throughout,
+/// so no reversal or step along the axis marks the surface.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HelicalFinish {
+    /// The layout: axial range, start arc, level, envelope and stepover.
+    /// Its style and sector are unused.
+    pub finish: RotaryFinish,
+    /// Chart level of the material surface the ramp starts above.
+    pub top_level: f64,
+}
+
+impl Pattern for HelicalFinish {
+    fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+        let invalid =
+            |message: &str| RotaryFinish::error(ctx, PlanErrorKind::InvalidInput, message);
+        let Some(OffsetModel::Cylinder { radius: reference }) = ctx.chart.offset_model() else {
+            return Err(invalid("Rotary finishing needs a cylinder chart."));
+        };
+        let layout = RotaryFinish {
+            style: FinishStyle::Helix,
+            sweep: None,
+            ..self.finish
+        };
+        if !self.top_level.is_finite() {
+            return Err(invalid("The material surface must be finite."));
+        }
+        let Some(Pass::Chart { mut info, path, .. }) = layout.generate(ctx)?.into_iter().next()
+        else {
+            return Err(invalid("The helix did not produce chart geometry."));
+        };
+        let level = layout.level;
+        let helix: Vec<Point2> = path
+            .segments
+            .first()
+            .map(|segment| segment.from())
+            .into_iter()
+            .chain(path.segments.iter().map(|segment| segment.to()))
+            .collect();
+        // One turn down, in two halves, arriving where the first ring starts.
+        let period = std::f64::consts::TAU * reference;
+        let start = helix[0];
+        let from = self.top_level.max(level) + RAMP_START_MM;
+        let mut points = vec![
+            Point2::new(start.x, start.y - period),
+            Point2::new(start.x, start.y - 0.5 * period),
+        ];
+        let mut depths = vec![from, 0.5 * (from + level)];
+        let mut kinds = vec![MoveKind::Ramp, MoveKind::Ramp];
+        for (index, point) in helix.into_iter().enumerate() {
+            points.push(point);
+            depths.push(level);
+            if index > 0 {
+                kinds.push(MoveKind::Cut);
+            }
+        }
+        let segments = points
+            .windows(2)
+            .map(|pair| Seg2::Line {
+                from: pair[0],
+                to: pair[1],
+            })
+            .collect();
+        info.prepared_entry = true;
+        Ok(vec![Pass::Chart {
+            info,
+            path: ChartPath {
+                segments,
+                depths: Some(depths),
+                intent: Some(
+                    kinds
+                        .into_iter()
+                        .map(|kind| SegmentIntent {
+                            kind: Some(kind),
+                            feed: None,
+                        })
+                        .collect(),
+                ),
+            },
+            projection: Some(Projection::ChartNormal),
+        }])
+    }
+
+    fn fingerprint(&self, h: &mut FingerprintHasher) {
+        h.write_str("chipwise/rotary-helical-finish");
+        self.finish.fingerprint(h);
+        h.write_f64(self.top_level);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use chipwise_camcore::chart::CylinderChart;
@@ -617,9 +708,11 @@ mod tests {
         assert_eq!(rings.len(), 10);
         let ys: Vec<f64> = rings.iter().map(|point| point.y).collect();
         assert_eq!(ys[..4], [1.0, 1.0 + quarter, 1.0 + quarter, 1.0]);
-        assert!(rings.windows(2).all(|pair| {
-            (pair[0].x == pair[1].x) != (pair[0].y == pair[1].y)
-        }));
+        assert!(
+            rings
+                .windows(2)
+                .all(|pair| { (pair[0].x == pair[1].x) != (pair[0].y == pair[1].y) })
+        );
         // One-way arcs are separate passes over the same arc.
         let one_way = generate(
             &RotaryFinish {
@@ -630,7 +723,11 @@ mod tests {
         )
         .unwrap();
         assert_eq!(one_way.len(), 5);
-        assert!(one_way.iter().all(|arc| [arc[0].y, arc[1].y] == [1.0, 1.0 + quarter]));
+        assert!(
+            one_way
+                .iter()
+                .all(|arc| [arc[0].y, arc[1].y] == [1.0, 1.0 + quarter])
+        );
         // Axial lines run on both edges of the sector and between them.
         let lines = generate(
             &RotaryFinish {
@@ -661,7 +758,14 @@ mod tests {
         };
         assert_eq!(
             generate(&whole, BALL).unwrap(),
-            generate(&RotaryFinish { sweep: None, ..sector }, BALL).unwrap()
+            generate(
+                &RotaryFinish {
+                    sweep: None,
+                    ..sector
+                },
+                BALL
+            )
+            .unwrap()
         );
         for bad in [0.0, -1.0, f64::NAN] {
             let bad = RotaryFinish {
@@ -697,6 +801,46 @@ mod tests {
         });
         assert_eq!(covered_sector(ring), None);
         assert_eq!(covered_sector([]), None);
+    }
+
+    #[test]
+    fn a_helical_finish_ramps_in_and_turns_one_way_with_no_seam() {
+        let chart = CylinderChart::with_seam(Point3::ZERO, Unit3::X, REFERENCE, Unit3::Y).unwrap();
+        let cutter = Cutter::new(BALL, 6.0).unwrap();
+        let finish = HelicalFinish {
+            finish: finish(FinishStyle::Rings),
+            top_level: -5.0,
+        };
+        let passes = finish
+            .generate(&PatternCtx {
+                op: &OpId("finish".into()),
+                chart: &chart,
+                region: None,
+                cutter: &cutter,
+                tolerance: &ToleranceBudget::finishing(),
+                stock: None,
+                depth: 0.0,
+                cancellation: &Default::default(),
+            })
+            .unwrap();
+        let [Pass::Chart { info, path, .. }] = passes.as_slice() else {
+            panic!("one continuous pass: {passes:?}");
+        };
+        assert!(info.prepared_entry);
+        let depths = path.depths.as_ref().unwrap();
+        // A turn of ramp from above the material, then the level throughout.
+        assert_eq!(depths[0], -5.0 + RAMP_START_MM);
+        assert!(depths[2..].iter().all(|depth| *depth == -6.0));
+        // The arc only ever increases: the rotary never reverses, and the
+        // only steps along the axis are the helix's own pitch.
+        let mut arc = f64::NEG_INFINITY;
+        for segment in &path.segments {
+            assert!(segment.to().y > segment.from().y, "{segment:?}");
+            assert!(segment.from().y >= arc);
+            arc = segment.to().y;
+        }
+        let period = std::f64::consts::TAU * REFERENCE;
+        assert!((path.segments[1].to().y - path.segments[0].from().y - period).abs() < 1e-9);
     }
 
     #[test]

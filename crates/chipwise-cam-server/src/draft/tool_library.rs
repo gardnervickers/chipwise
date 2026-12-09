@@ -12,6 +12,13 @@ impl Draft {
         })
     }
 
+    /// Whether the job's tool library holds a tool with this ID.
+    pub(super) fn has_tool(&self, id: &str) -> Result<bool, String> {
+        Ok(self.tool_catalog()?["tools"]
+            .as_array()
+            .is_some_and(|tools| tools.iter().any(|tool| tool["id"] == id)))
+    }
+
     pub(super) fn save_tool(&mut self, id: &str, body: &Value) -> Result<Value, String> {
         if id.is_empty()
             || id.len() > 128

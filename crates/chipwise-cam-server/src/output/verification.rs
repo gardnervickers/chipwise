@@ -86,11 +86,19 @@ pub(crate) fn simulation_evidence(
                         "xyz":leftover["xyz"], "depth":leftover["remainingMm"], "radiusMm":leftover["radiusMm"],
                         "op":outcome["id"], "contact_body":"stock", "what":"",
                     })
-                })).chain(outcome.adaptive_gaps().iter().map(|gap| {
+                })).chain(chipwise_cam::engine::places(outcome.adaptive_gaps()).into_iter().map(|place| {
+                    // One note for each place, however many levels leave
+                    // stock there.
+                    let gap = place.gap;
+                    let mut message = gap.note();
+                    if place.depths.len() > 1 {
+                        message.push_str(&format!(" (at {} levels)", place.depths.len()));
+                    }
                     json!({
                         "kind":"left", "severity":"note", "source":ADAPTIVE_STOCK_LEFT,
-                        "message":gap.note(), "gapReason":gap.reason, "areaMm2":gap.area_mm2,
-                        "levelDepthMm":gap.level_depth_mm, "xyzPart":gap.location(),
+                        "message":message, "gapReason":gap.reason, "areaMm2":gap.area_mm2,
+                        "levelDepthMm":gap.level_depth_mm, "levelDepthsMm":place.depths,
+                        "xyzPart":gap.location(),
                         "regionRingsPart":gap.rings,
                         "op":outcome["id"], "contact_body":"stock", "what":"",
                     })

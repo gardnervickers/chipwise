@@ -61,3 +61,89 @@ fn a_floor_loop_beside_a_wall_is_entered_by_a_drop_not_a_spiral() {
         "the floor finish ramps {ramped:.1} mm"
     );
 }
+
+/// Roughing that leaves `allowance` mm of `key` stock, more than a finish
+/// takes but within what the cutter can, still lets the coupon's suggested
+/// `kind` finish plan, and the finish says where the extra stock stood.
+fn finishes_through(step: &[u8], key: &str, allowance: f64, kind: &str, name: &str) {
+    let coupon = Coupon::open(step);
+    let ops = &coupon.suggested.operations;
+    let finish = ops
+        .iter()
+        .find(|op| op.kind == kind && op.name.starts_with(name))
+        .unwrap_or_else(|| panic!("no suggested {name}"))
+        .id
+        .clone();
+    let mut job = coupon.job(
+        ops.iter()
+            .filter(|op| ["facing", "roughing"].contains(&op.kind.as_str()) || op.id == finish)
+            .map(|op| suggested(&op.id))
+            .collect(),
+    );
+    for op in job
+        .operations
+        .iter_mut()
+        .filter(|op| op.kind == "roughing" && op.enabled)
+    {
+        op.overrides
+            .insert(key.into(), serde_json::json!(allowance));
+    }
+    let planned = coupon.plan_with(&mut chipwise_cam::Planner::default(), job);
+    let finished = outcome(&planned, &finish);
+    assert_eq!(finished["status"], "planned", "{finished}");
+    let op = planned
+        .job
+        .operations
+        .iter()
+        .find(|op| op.id == finish)
+        .unwrap();
+    let notes = op.readouts["limitNotes"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    assert!(
+        notes.iter().filter_map(|note| note.as_str()).any(|note| {
+            note.starts_with(
+                "Finishing through more stock than a finish takes. Incoming stock stands ",
+            ) && note.contains(" setup X")
+        }),
+        "{}: {notes:?}",
+        op.name
+    );
+}
+
+/// 1 mm left on the floor plans the floor finish with a warning. With no
+/// roughing at all the 5 mm over the floor is past what a finish can take,
+/// and the floor finish is refused.
+#[test]
+fn a_floor_finish_plans_through_extra_stock_and_refuses_an_unroughed_floor() {
+    finishes_through(
+        BOSS_POCKET,
+        "bottom_allowance_mm",
+        1.0,
+        "flat_finish",
+        "Finish floor",
+    );
+    let coupon = Coupon::open(BOSS_POCKET);
+    let ops = &coupon.suggested.operations;
+    let floor = ops
+        .iter()
+        .find(|op| op.kind == "flat_finish" && op.name.starts_with("Finish floor"))
+        .unwrap()
+        .id
+        .clone();
+    let planned = coupon.plan(
+        ops.iter()
+            .filter(|op| op.kind == "facing" || op.id == floor)
+            .map(|op| suggested(&op.id))
+            .collect(),
+    );
+    let refused = outcome(&planned, &floor);
+    assert_eq!(refused["status"], "refused", "{refused}");
+    assert!(
+        refused["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("Incoming stock stands")),
+        "{refused}"
+    );
+}

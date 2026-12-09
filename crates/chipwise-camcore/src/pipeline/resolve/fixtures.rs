@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 use chipwise_contact::{
     ClearanceChecker, ClearanceScene, ObstacleKind, PoseCurve, SweepOptions, SweepStatus,
-    swept_clearance,
+    swept_clearance_status,
 };
 use chipwise_geom::{Curve3, Point3, Unit3, tolerance::ToleranceStage};
 use chipwise_toolpath::PoseSample;
@@ -183,8 +183,12 @@ impl<'a> TrimFixtures<'a> {
                 let mut clear = Vec::new();
                 for interval in intervals.iter().copied() {
                     let motion = clip.motion(interval);
+                    // Motion that only touches the fixture has no witness
+                    // short of its margin and none clear of it, so a sweep
+                    // at the bare margin refines an exact distance at every
+                    // pose. The reserved margin decides it at once.
                     if checker.sweep_bounds_clear(&motion, 0.0)
-                        || clip.sweep(&motion, context.sweep)? == SweepStatus::Clear
+                        || clip.sweep(&motion, options)? == SweepStatus::Clear
                     {
                         clear.push(interval);
                     } else {
@@ -314,11 +318,10 @@ impl ClipChord<'_, '_, '_> {
         options: SweepOptions,
     ) -> Result<SweepStatus<chipwise_contact::ClearanceReport>, PlanError> {
         let ResolveCtx { job, env, .. } = self.context;
-        let report = swept_clearance(&self.fixture.scene, env.assembly, motion, options).map_err(
-            |error| {
+        let report = swept_clearance_status(&self.fixture.scene, env.assembly, motion, options)
+            .map_err(|error| {
                 PlanError::contact(&job.op, Stage::Clearance, Some(motion.pose(0.0).tip), error)
-            },
-        )?;
+            })?;
         stats::sweep_evaluations(report.evaluations);
         Ok(report.status)
     }

@@ -1,11 +1,20 @@
 // Menus that drop from the top strip: posting and file actions.
 import { h } from '../format.js';
 
-export function postMenu({manifest, job, result, busy, error}) {
+// A program number as posts take it: O and up to five digits, or digits.
+export function programNumberProblem(text) {
+  return /^O?\d{1,5}$/i.test(String(text).trim()) && Number(String(text).trim().replace(/^O/i, '')) > 0 ? '' : 'Use a number from 1 to 99999, with or without the O.';
+}
+
+export function postMenu({manifest, job, result, busy, error, program = 'O1001', programError = '', comment = ''}) {
   const posts = manifest.library('posts');
   let out = `<h3>Post G-code</h3>
     <div class="fld"><label for="post-choice">Post</label><select id="post-choice" data-menu="post">${posts.map((p) =>
-      `<option value="${h(p.id)}" ${p.id === job.settings.post ? 'selected' : ''}>${h(p.name)}</option>`).join('')}</select></div>`;
+      `<option value="${h(p.id)}" ${p.id === job.settings.post ? 'selected' : ''}>${h(p.name)}</option>`).join('')}</select></div>
+    <div class="fld${programError ? ' invalid' : ''}"><label for="post-program">Program number</label><div class="box"><input type="text" id="post-program"
+      data-menu-program value="${h(program)}" inputmode="numeric" autocomplete="off"></div>${programError ? `<div class="msg">${h(programError)}</div>` : ''}</div>
+    <div class="fld"><label for="post-comment" title="A line at the top of each program, such as a part number">Comment</label><div class="box"><input type="text"
+      id="post-comment" data-menu-comment value="${h(comment)}" maxlength="80" autocomplete="off"></div></div>`;
   const posted = result?.rev === job.rev ? result : null;
   const eligible = posted && posted.export?.eligible !== false;
   const status = postStatus(job, posted);
@@ -18,7 +27,7 @@ export function postMenu({manifest, job, result, busy, error}) {
   if (status?.held) {
     // What holds the post, in one line that goes to it; the rest are in Issues.
     const more = status.more ? ` <button class="link" data-menu="to-issues">and ${status.more} more</button>` : '';
-    out += `<p class="note ${status.tone}" data-post-status>Posted, but held by <button class="link" data-menu="held" title="Show it">${h(status.held.text)}</button>${more}</p>`;
+    out += `<p class="note ${status.tone}" data-post-status>${h(status.lead)}<button class="link" data-menu="held" title="Show it">${h(status.held.text)}</button>${more}</p>`;
   } else if (status?.warned) {
     // The warnings are one click away in Issues, under "Worth a look".
     const [lead, count, rest] = status.text.match(/^(.*?)(\d+ warnings?)(.*)$/).slice(1);
@@ -26,9 +35,13 @@ export function postMenu({manifest, job, result, busy, error}) {
   } else if (status) out += `<p class="note ${status.tone}" data-post-status>${h(status.text)}</p>`;
   if (error) out += `<p class="note bad">${h(error)}</p>`;
   if (posted) {
-    const files = downloads(job, posted);
+    // A held setup's program is not handed over: its "held" goes to what
+    // holds it. With nothing handed over, the setup sheet is held too.
+    const held = (posted.export?.held ?? []).map((f, i) => `<div class="kv"><span>${h(f.name)}</span>
+      <button class="link" data-menu="held" data-held="${i}" title="Show what holds it">held</button></div>`);
+    const files = eligible ? downloads(job, posted) : [];
     out += `<div class="stack">${files.map((f) => `<div class="kv"><span>${h(f.name)}</span>
-      ${eligible ? `<span>${f.open ? `<a class="link" href="${h(f.open)}" target="_blank" rel="noopener">Open</a> · ` : ''}<a class="link" href="${h(f.url)}" download="${h(f.name)}">Download</a></span>` : '<span class="note">held</span>'}</div>`).join('')}</div>`;
+      <span>${f.open ? `<a class="link" href="${h(f.open)}" target="_blank" rel="noopener">Open</a> · ` : ''}<a class="link" href="${h(f.url)}" download="${h(f.name)}">Download</a></span></div>`).join('')}${held.join('')}</div>`;
     if (eligible && posted.downloaded) out += `<p class="note">Downloaded ${files.length} files.</p>`;
   }
   return out;
@@ -43,8 +56,17 @@ export function postStatus(job, posted) {
   if (posted) {
     if (posted.export?.eligible === false) {
       const [held, ...rest] = posted.export.heldBy ?? [];
-      if (held) return {tone:'warn', text:`Posted, but held by ${held.text}${rest.length ? ` and ${rest.length} more` : ''}`, held, more:rest.length};
+      const lead = 'Posted, but held by ';
+      if (held) return {tone:'warn', text:`${lead}${held.text}${rest.length ? ` and ${rest.length} more` : ''}`, lead, held, more:rest.length};
       return {tone:'warn', text:`Posted, but held. ${posted.export.blockedReasons?.[0] ?? 'Verification has open findings. Review them before downloading.'}`};
+    }
+    // Some setups posted, others held back by what is in them.
+    const kept = posted.export?.held ?? [];
+    if (kept.length) {
+      const total = (posted.files?.length ?? 0) + kept.length;
+      const lead = `Posted ${posted.files?.length ?? 0} of ${total} setups. Held by `;
+      const [held, ...rest] = posted.export.heldBy?.length ? posted.export.heldBy : kept.map((f) => f.heldBy);
+      return {tone:'warn', text:`${lead}${held.text}${rest.length ? ` and ${rest.length} more` : ''}`, lead, held, more:rest.length};
     }
     if (r.state === 'incomplete' && lacks) return {tone:'warn', text:`Posted. The part is not finished: ${lacks}.`};
     // The warnings it was posted past are in Issues under "Worth a look".

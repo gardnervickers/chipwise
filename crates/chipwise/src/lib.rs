@@ -14,8 +14,8 @@
 //! for finding in verification.findings() {
 //!     println!("{}", finding.text());
 //! }
-//! let files = engine.post(&document, &plan, &verification, &Default::default())?;
-//! # drop(files);
+//! let posted = engine.post(&document, &plan, &verification, &Default::default())?;
+//! # drop(posted);
 //! # Ok(())
 //! # }
 //! ```
@@ -46,6 +46,6 @@ pub mod setup_context;
 pub use chipwise_finding::Finding;
 pub use error::Error;
 pub use job::{Document, Job, Part, Rev};
-pub use output::{PostRequest, ProgramFile};
+pub use output::{HeldSetup, PostRequest, Posted, ProgramFile};
 pub use plan::{CancellationToken, Engine, EngineOptions, Plan, PlanControl, Progress};
 pub use verify::{SimControl, Simulation, Verification};

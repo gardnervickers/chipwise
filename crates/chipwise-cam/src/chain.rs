@@ -416,6 +416,10 @@ pub struct LowerInput<'a> {
     pub scene: &'a ClearanceScene<'a>,
     pub stock: &'a dyn StockView,
     pub tools: &'a BTreeMap<String, LowerTool<'a>>,
+    /// Earlier clearance answers, with what `scene` and `stock` were built
+    /// from. With it, a reposition asked about before is not checked again;
+    /// the lowering comes out the same either way.
+    pub remember: Option<(&'a ClearanceMemo, &'a BlendScene<'a>)>,
 }
 
 pub struct LowerOutput {
@@ -484,6 +488,27 @@ fn lower_program(
     let mut by_op = BTreeMap::new();
     let mut levers = BTreeMap::new();
     let mut radius = 0.0_f64;
+    let scene = input
+        .remember
+        .and_then(|(memo, scene)| Some((memo, scene.identity()?)));
+    // An answer depends on the scene, the authored blank or the operation's
+    // incoming material, and the assembly.
+    let remembered = |clearance, assembly: &Assembly, stock: Option<Option<[u8; 32]>>| {
+        let memo = scene.and_then(|(memo, scene)| {
+            let mut hash = Sha256::new();
+            hash.update(scene);
+            hash.update(serde_json::to_vec(assembly).ok()?);
+            match stock {
+                None => hash.update(b"blank"),
+                Some(material) => {
+                    hash.update(b"stock");
+                    hash.update(material?);
+                }
+            }
+            Some((memo, digest(hash)))
+        });
+        Remembered { clearance, memo }
+    };
     let tool_ids: BTreeSet<_> = input.paths.iter().map(|path| &path.tool.0).collect();
     for id in tool_ids {
         let tool = input
@@ -493,7 +518,7 @@ fn lower_program(
         let clearance = lowering_clearance(input.scene, tool.assembly, Some(input.stock))
             .map_err(|e| e.to_string())?;
         radius = radius.max(clearance.clearance_radius_mm());
-        clearances.push((id.as_str(), clearance));
+        clearances.push((id.as_str(), remembered(clearance, tool.assembly, None)));
         levers.insert(
             id.clone(),
             tool.axis_lever_mm.unwrap_or_else(|| tool.assembly.reach()),
@@ -502,12 +527,12 @@ fn lower_program(
     if let Some((_, stocks)) = indexed {
         for path in input.paths {
             let assembly = input.tools[&path.tool.0].assembly;
-            let stock = stocks
-                .get(&path.op.0)
-                .map_or(input.stock, |stock| stock.as_ref());
+            let incoming = stocks.get(&path.op.0);
+            let stock = incoming.map_or(input.stock, |stock| stock.as_ref() as &dyn StockView);
             let clearance = lowering_clearance(input.scene, assembly, Some(stock))
                 .map_err(|e| e.to_string())?;
-            by_op.insert(path.op.0.clone(), clearance);
+            let material = incoming.map(|stock| stock.material_fingerprint());
+            by_op.insert(path.op.0.clone(), remembered(clearance, assembly, material));
         }
     }
     let mut options = LowerOptions {
@@ -632,7 +657,12 @@ pub fn post(lowering: &LowerOutput, input: PostInput<'_>) -> Result<tcp::Posted,
     // program. Post the same motion with that controller's pivot post.
     let pivot = tcp::pivot_for(input.dialect, &lowering.machine);
     let dialect = pivot.as_deref().unwrap_or(input.dialect);
-    Ok(tcp::post(&request, dialect, input.options)?)
+    let options = pivot.as_ref().map(|_| tcp::pivot_options(input.options));
+    Ok(tcp::post(
+        &request,
+        dialect,
+        options.as_ref().unwrap_or(input.options),
+    )?)
 }
 
 /// Jerk-limited seconds for each lowered move as the controller would run
@@ -942,8 +972,94 @@ fn certify<'scene>(
 }
 
 struct AssemblyClearance<'a> {
-    tools: &'a [(&'a str, ContactPoseClearance<'a>)],
-    by_op: BTreeMap<String, ContactPoseClearance<'a>>,
+    tools: &'a [(&'a str, Remembered<'a>)],
+    by_op: BTreeMap<String, Remembered<'a>>,
+}
+
+/// Answers to lowering's reposition clearance questions, kept by what was
+/// asked.
+///
+/// An answer depends only on the clearance scene, the stock it was checked
+/// against, the tool assembly and the poses and travel bounds of the
+/// question. The key is a hash of exactly those, so an answer taken from the
+/// memo is the one checking again would give. Like [BlendMemo] it holds no
+/// reference to a job and can serve every lowering in a process: the motion
+/// summary, the posting for the simulation and later revisions.
+#[derive(Default)]
+pub struct ClearanceMemo {
+    answers: std::sync::Mutex<std::collections::HashMap<Digest, Result<(), usize>>>,
+    reused: std::sync::atomic::AtomicUsize,
+    checked: std::sync::atomic::AtomicUsize,
+}
+
+impl ClearanceMemo {
+    /// Past this many answers the memo starts again from empty.
+    const LIMIT: usize = 1 << 18;
+
+    /// Questions answered from the memo, and questions checked, since it
+    /// was made.
+    pub fn counts(&self) -> (usize, usize) {
+        use std::sync::atomic::Ordering;
+        (
+            self.reused.load(Ordering::Relaxed),
+            self.checked.load(Ordering::Relaxed),
+        )
+    }
+
+    fn answer(&self, key: Digest, check: impl FnOnce() -> Result<(), usize>) -> Result<(), usize> {
+        use std::sync::atomic::Ordering;
+        if let Some(&known) = self.answers.lock().expect("clearance memo").get(&key) {
+            self.reused.fetch_add(1, Ordering::Relaxed);
+            return known;
+        }
+        let answer = check();
+        self.checked.fetch_add(1, Ordering::Relaxed);
+        let mut answers = self.answers.lock().expect("clearance memo");
+        if answers.len() >= Self::LIMIT {
+            answers.clear();
+        }
+        answers.insert(key, answer);
+        answer
+    }
+}
+
+/// A tool's reposition clearance whose path answers go through a memo
+/// under the key that names its scene, stock and assembly.
+struct Remembered<'a> {
+    clearance: ContactPoseClearance<'a>,
+    memo: Option<(&'a ClearanceMemo, Digest)>,
+}
+
+impl PoseClearance for Remembered<'_> {
+    fn machine_geometry(&self, id: &str) -> Option<MachineGeometry<'_>> {
+        self.clearance.machine_geometry(id)
+    }
+
+    fn pose_margin(&self, tip: Point3, axis: Unit3) -> f64 {
+        self.clearance.pose_margin(tip, axis)
+    }
+
+    fn translation_is_clear(&self, from: Point3, to: Point3, axis: Unit3) -> bool {
+        self.clearance.translation_is_clear(from, to, axis)
+    }
+
+    fn path_clear(&self, poses: &[(Point3, Unit3)], bounds: &[f64]) -> Result<(), usize> {
+        let Some((memo, key)) = self.memo else {
+            return self.clearance.path_clear(poses, bounds);
+        };
+        let mut hash = Sha256::new();
+        hash.update(key);
+        hash.update((poses.len() as u64).to_le_bytes());
+        for (tip, axis) in poses {
+            for value in tip.to_array().into_iter().chain(axis.get().to_array()) {
+                hash.update(value.to_bits().to_le_bytes());
+            }
+        }
+        for bound in bounds {
+            hash.update(bound.to_bits().to_le_bytes());
+        }
+        memo.answer(digest(hash), || self.clearance.path_clear(poses, bounds))
+    }
 }
 
 impl PoseClearance for AssemblyClearance<'_> {

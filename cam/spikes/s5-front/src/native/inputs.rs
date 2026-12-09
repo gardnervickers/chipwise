@@ -4,7 +4,7 @@ use chipwise_cam::{
         NextPlanInput, OperationFrame,
         roughing_picks::{
             contained_geometry, extend_open_mouth, keep_out_triangles, min_bore_diameter,
-            picked_levels, picked_scope,
+            picked_levels, picked_scope, vise_triangles,
         },
     },
     fixtures::lowest_side_depth,
@@ -22,7 +22,7 @@ use chipwise_ops_prismatic::{
 use rayon::prelude::*;
 use serde_json::Value;
 
-use super::region::{BelowJaws, KeepOuts, RegionBound};
+use super::region::{BelowJaws, KeepOutShape, KeepOuts, RegionBound};
 use crate::{
     polygon_flow::{standing, standing_removable},
     section::{Level, Polylines, PostedModel, Section},
@@ -57,12 +57,13 @@ pub(super) struct Recipe<'a> {
     centre_limit: Option<Region2>,
     /// Cut narrow straight strips with trochoidal loops.
     trochoid: bool,
-    /// The part's outline along the tool axis, holes filled, where a vise
-    /// limits the depth beside it.
-    silhouette: Option<Region2>,
+    /// The part's outline along the tool axis, holes filled, and the vise
+    /// jaws grown by their clearance, where a vise limits the depth beside
+    /// the part.
+    silhouette: Option<(Region2, Region2)>,
     /// Setup keep-outs in the chart: where tool centres may not go, and the
     /// stock the operation leaves standing under them.
-    keep_outs: Option<(Region2, Region2)>,
+    keep_outs: Option<KeepOutShape>,
 }
 
 pub(super) struct Scheduled {
@@ -214,35 +215,56 @@ impl<'a> Recipe<'a> {
                 .fold(limit, f64::min);
             params.floor = params.floor.max(lowest);
         }
-        let silhouette = side_floor
-            .map(|_| silhouette(&part, frame))
-            .transpose()
-            .map_err(|error| format!("Outlining the part below the vise jaws: {error}"))?;
+        let silhouette = match side_floor {
+            Some(_) => {
+                let invalid = |error: chipwise_geom::Plane2dError| {
+                    format!("Outlining the part below the vise jaws: {error}")
+                };
+                let (jaws, clearance) = vise_triangles(input)?;
+                let footprint = project(&jaws, frame);
+                let options = chipwise_geom::OffsetOptions {
+                    tolerance_mm: 0.005,
+                };
+                let jaws = if footprint.is_empty() {
+                    Region2::default()
+                } else {
+                    Region2::union_triangles(&footprint, options)
+                        .and_then(|jaws| jaws.offset(clearance, options))
+                        .map(|grown| grown.region)
+                        .map_err(invalid)?
+                };
+                Some((silhouette(&part, frame).map_err(invalid)?, jaws))
+            }
+            None => None,
+        };
         // The tool, shank and holder stay off every setup keep-out, at every
         // level: its footprint grown by the widest of them and a clearance
         // is closed to tool centres. The judge still checks every move
         // against the keep-out's real shape.
-        let footprint: Vec<[Point2; 3]> = keep_out_triangles(input)?
+        // Each keep-out triangle in the chart, with its highest point along
+        // the tool axis: a tip above that cannot bring the tool down on it.
+        let triangles: Vec<([Point2; 3], f64)> = keep_out_triangles(input)?
             .iter()
             .map(|triangle| {
-                triangle.map(|point| {
+                let chart = triangle.map(|point| {
                     frame
                         .frame
                         .inverse()
                         .apply_point(PointIn::new(point))
                         .into_inner()
-                        .truncate()
-                })
+                });
+                (
+                    chart.map(|point| point.truncate()),
+                    chart
+                        .iter()
+                        .map(|point| point.z)
+                        .fold(f64::NEG_INFINITY, f64::max),
+                )
             })
             .collect();
-        let keep_outs = if footprint.is_empty() {
+        let keep_outs = if triangles.is_empty() {
             None
         } else {
-            let options = chipwise_geom::OffsetOptions {
-                tolerance_mm: 0.005,
-            };
-            let invalid = |error| format!("Projecting the setup keep-outs: {error}");
-            let shadow = Region2::union_triangles(&footprint, options).map_err(invalid)?;
             let tool = input.tool.ok_or("Adaptive Wavefront needs a tool")?;
             let width = |key: &str| tool[key].as_f64().unwrap_or(0.0);
             let radius = 0.5 * width("diameter");
@@ -251,21 +273,21 @@ impl<'a> Recipe<'a> {
                     .max(width("shank_diameter"))
                     .max(width("holder_diameter"))
                 + KEEP_OUT_CLEARANCE_MM;
-            let grow = |by: f64| {
-                shadow
-                    .offset(by, options)
-                    .map(|grown| grown.region)
-                    .map_err(invalid)
-            };
-            Some((grow(reach)?, grow((reach - radius).max(0.0))?))
+            Some(KeepOutShape {
+                triangles,
+                centres: reach,
+                material: (reach - radius).max(0.0),
+                clearance: KEEP_OUT_CLEARANCE_MM,
+            })
         };
-        // With prior cuts, a picked floor is approached through its open
-        // ends, like any cleared area. On the blank, and for picked bores,
-        // the footprint itself is the clearing region.
+        // A picked floor is approached through its open ends, like any
+        // cleared area, and the stock in front of them goes with it: a
+        // finish of the floor runs out through them. For picked bores the
+        // footprint itself is the clearing region, and a picked boundary
+        // keeps the tool inside it.
         let approach = match &region {
             Some(region)
-                if input.has_prior_cuts()
-                    && input.geometry["chain_bounded_roughing"] != true
+                if input.geometry["chain_bounded_roughing"] != true
                     && input.geometry["generated_rest"] != true
                     && input.geometry["roughing_bores"].is_null() =>
             {
@@ -324,10 +346,11 @@ impl<'a> Recipe<'a> {
         let below_jaws =
             self.side_floor
                 .zip(self.silhouette.as_ref())
-                .map(|(limit, silhouette)| BelowJaws {
+                .map(|(limit, (silhouette, jaws))| BelowJaws {
                     inner: unbounded,
                     limit,
                     silhouette,
+                    jaws,
                 });
         let unbounded: &dyn LevelFamily = match &below_jaws {
             Some(below_jaws) => below_jaws,
@@ -344,10 +367,9 @@ impl<'a> Recipe<'a> {
             Some(bounded) => bounded,
             None => unbounded,
         };
-        let kept_off = self.keep_outs.as_ref().map(|(centres, material)| KeepOuts {
+        let kept_off = self.keep_outs.as_ref().map(|shape| KeepOuts {
             inner: family,
-            centres,
-            material,
+            shape,
         });
         let family: &dyn LevelFamily = match &kept_off {
             Some(kept_off) => kept_off,
@@ -627,16 +649,11 @@ impl<'a> Recipe<'a> {
 
 /// The part's outline seen along `frame`'s tool axis, in its chart, with
 /// every hole filled in.
-fn silhouette(
-    part: &chipwise_geom::TriMesh,
-    frame: OperationFrame,
-) -> Result<Region2, chipwise_geom::Plane2dError> {
-    let options = chipwise_geom::OffsetOptions {
-        tolerance_mm: 0.005,
-    };
+/// Part-frame triangles seen along `frame`'s tool axis, in its chart.
+fn project(triangles: &[[Point3; 3]], frame: OperationFrame) -> Vec<[Point2; 3]> {
     let inverse = frame.frame.inverse();
-    let projected: Vec<[Point2; 3]> = (0..part.triangles().len() as u32)
-        .filter_map(|index| part.triangle(index))
+    triangles
+        .iter()
         .map(|triangle| {
             triangle.map(|point| {
                 inverse
@@ -645,8 +662,20 @@ fn silhouette(
                     .truncate()
             })
         })
+        .collect()
+}
+
+fn silhouette(
+    part: &chipwise_geom::TriMesh,
+    frame: OperationFrame,
+) -> Result<Region2, chipwise_geom::Plane2dError> {
+    let options = chipwise_geom::OffsetOptions {
+        tolerance_mm: 0.005,
+    };
+    let triangles: Vec<_> = (0..part.triangles().len() as u32)
+        .filter_map(|index| part.triangle(index))
         .collect();
-    let shadow = Region2::union_triangles(&projected, options)?;
+    let shadow = Region2::union_triangles(&project(&triangles, frame), options)?;
     let mut filled = Region2::default();
     for component in shadow.components() {
         let outer = Region2::from_contours(vec![component.outer.clone()], options.tolerance_mm)?;

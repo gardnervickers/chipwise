@@ -66,6 +66,7 @@ mod cutter_contact;
 pub use cutter_contact::{CutterColumnAudit, CutterColumnVerdict, FlatCutterSweep};
 mod engagement;
 mod oriented;
+mod reach;
 mod sparse;
 pub use engagement::{CuttingReplay, EngagementReplay};
 pub use oriented::OrientedBox;
@@ -412,6 +413,7 @@ fn sweep_continuation(
             box_blank,
             uncut_box,
             sparse_remaining,
+            column_reach: Default::default(),
         },
         removed_mm3,
         collisions,
@@ -530,6 +532,8 @@ pub struct PlanningStock {
     box_blank: bool,
     uncut_box: bool,
     sparse_remaining: Option<sparse::Remaining>,
+    /// Per axis, where along each column uncut material can be.
+    column_reach: [OnceLock<reach::ColumnReach>; 3],
 }
 
 struct MotionBlock {
@@ -855,6 +859,20 @@ impl PlanningStock {
         sign: f64,
         above_plane: bool,
     ) -> Option<f64> {
+        self.column_height(origin, axis, sign, above_plane, true)
+    }
+
+    /// [Self::cartesian_height]. With `skip_empty`, cells of the column no
+    /// uncut interval reaches are not searched: they hold no material
+    /// wherever in them the point is, so the answer is the same.
+    fn column_height(
+        &self,
+        origin: Point,
+        axis: usize,
+        sign: f64,
+        above_plane: bool,
+        skip_empty: bool,
+    ) -> Option<f64> {
         let sim = &self.stock;
         let grid = sim.grid;
         let (u, v) = axes(axis);
@@ -974,7 +992,18 @@ impl PlanningStock {
             // rays agree that it is not.
             !(votes.0 == votes.1 && votes.0 != Some(true))
         };
-        (first..len).find_map(|i| {
+        let mut searched = first..len;
+        if skip_empty {
+            let reach = self.column_reach[axis].get_or_init(|| reach::ColumnReach::new(sim, axis));
+            let [low, high] = reach.cells(sim, [indices[u], indices[v]])?;
+            let [low, high] = if increasing {
+                [low, high]
+            } else {
+                [len - 1 - high, len - 1 - low]
+            };
+            searched = first.max(low)..(high + 1).max(first);
+        }
+        searched.find_map(|i| {
             let cell = cell_at(i);
             if !above_plane {
                 return height_in_cell(cell);

@@ -419,9 +419,10 @@ fn iso_g84_replays_and_unsupported_tap_or_fine_bore_has_a_typed_item() {
         let post = aligned.post("iso-tcp", &Options::default());
         assert_eq!(post.text.matches("G18 G99 G84").count(), 2);
         assert_eq!(
+            // Retracts, not the rotary positioning at the tool change.
             post.text
                 .lines()
-                .filter(|line| line.starts_with("G0 "))
+                .filter(|line| line.starts_with("G0 ") && line.contains(['X', 'Y', 'Z']))
                 .count(),
             if retract == 0.0 { 0 } else { 2 }
         );

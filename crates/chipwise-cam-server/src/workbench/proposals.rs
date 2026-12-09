@@ -252,7 +252,7 @@ fn timed_option(
         .flatten()
         .find(|machine| machine["id"] == planned.job.machine)
         .unwrap_or(&Value::Null);
-    let summary = crate::presentation::operation_motion_summary(part, &planned, profile);
+    let summary = crate::presentation::operation_motion_summary(part, &planned, profile, None);
     let seconds: Option<f64> = added.iter().map(|id| summary.seconds(id)).sum();
     Ok(seconds.map(|seconds| (seconds * 10.0).round() / 10.0))
 }
@@ -652,7 +652,11 @@ pub(crate) fn stock_left(
             .find(|(s, op)| s["id"] == setup && op["id"] == id)
             .map(|(_, op)| op)
     });
-    let wanted = chipwise_cam::spec::picker::follow_up(source.and_then(|op| op["kind"].as_str()));
+    let Some(wanted) =
+        chipwise_cam::spec::picker::follow_up(source.and_then(|op| op["kind"].as_str()))
+    else {
+        return Vec::new();
+    };
     let Some(kind) = manifest["toolpathKinds"]
         .as_array()
         .into_iter()
@@ -867,12 +871,12 @@ mod tests {
     }
 
     #[test]
-    fn stock_left_adds_a_rest_toolpath_kept_round_the_place_after_its_toolpath() {
-        // Rest roughing follows a toolpath that clears stock (itself one),
-        // pencil anything else.
-        let rough = chipwise_cam::spec::picker::follow_up(None);
-        let pencil = chipwise_cam::spec::picker::follow_up(Some("k2"));
-        assert_ne!(rough, pencil);
+    fn stock_left_adds_a_pencil_after_finishing_and_nothing_after_clearing() {
+        // Pencil follows a finishing toolpath. Rest roughing, which would
+        // follow one that clears stock, is withdrawn for now: nothing is
+        // offered after one.
+        let rough = chipwise_cam::spec::picker::REST_ROUGH;
+        let pencil = chipwise_cam::spec::picker::follow_up(Some("k2")).unwrap();
         let manifest = json!({"toolpathKinds":[
             {"id":rough,"name":"Rest roughing"},
             {"id":pencil,"name":"Pencil"},
@@ -880,17 +884,7 @@ mod tests {
         let mut snap = snapshot();
         snap["setups"][0]["ops"][0]["kind"] = json!(rough);
         let left = json!({"xyz":[33.0, 36.0, -11.0], "op":"a"});
-        let out = stock_left(&snap, "s1", &left, &manifest);
-        assert_eq!(out.len(), 1);
-        assert_eq!(out[0]["provider"], "stock-left");
-        let body = &out[0]["commands"][0]["body"];
-        assert_eq!(body["kind"], rough);
-        assert_eq!(body["after"], "a");
-        assert_eq!(body["name"], "Rest roughing X33 Y36");
-        assert_eq!(
-            body["params"]["containment"],
-            json!({"minX":27.0,"maxX":39.0,"minY":30.0,"maxY":42.0})
-        );
+        assert!(stock_left(&snap, "s1", &left, &manifest).is_empty());
         // What a finishing toolpath leaves is penciled, right after it.
         let finish = stock_left(
             &snap,
@@ -901,10 +895,7 @@ mod tests {
         let body = &finish[0]["commands"][0]["body"];
         assert_eq!(body["kind"], pencil);
         assert_eq!(body["after"], "b");
-        // A toolpath on another setup, or none, adds rest roughing at the end.
-        let elsewhere = stock_left(&snap, "s2", &left, &manifest);
-        assert_eq!(elsewhere[0]["commands"][0]["body"]["kind"], rough);
-        assert!(elsewhere[0]["commands"][0]["body"].get("after").is_none());
+        assert!(stock_left(&snap, "s2", &left, &manifest).is_empty());
         assert!(stock_left(&snap, "s1", &json!({"xyz":[1.0]}), &manifest).is_empty());
         assert!(stock_left(&snap, "s1", &left, &json!({})).is_empty());
     }

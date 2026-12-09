@@ -554,6 +554,15 @@ fn missing_stock_and_vise_dimensions_do_not_produce_incomplete_instructions() {
 fn status_gates_on_readiness_post_and_verification() {
     let mut value = ready();
     assert_eq!(build(value.clone()).status.label, "READY TO RUN");
+    // Warnings standing, even doubts with nothing unfinished, never read a
+    // plain ready.
+    let mut warned = ready();
+    warned["job"]["readiness"]["warnings"] = json!(2);
+    let status = build(warned.clone()).status;
+    assert_eq!(status.label, "READY WITH 2 WARNINGS");
+    assert_eq!(status.class, "partial");
+    warned["job"]["readiness"]["warnings"] = json!(1);
+    assert_eq!(build(warned).status.label, "READY WITH 1 WARNING");
     value["verify"] = json!({"rev":14, "current":true, "summary":"No collisions."});
     assert_eq!(build(value.clone()).status.sentences[0], "No collisions.");
     value["verify"]["current"] = false.into();
