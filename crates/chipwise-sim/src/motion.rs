@@ -380,6 +380,26 @@ pub fn from_interpreted_with_tools_until(
     lines.sort_by_key(|range| range.first);
     let tool_change_seconds = tool_change_seconds.filter(|value| value.is_finite() && *value > 0.0);
     let mut events = program.events.iter().peekable();
+    // Where each length offset comes on, and whether TCP comes on with it.
+    let length_changes: Vec<_> = program
+        .events
+        .iter()
+        .filter(|event| event.kind == EventKind::ToolLengthOffsetChange)
+        .map(|event| {
+            // TCP G words are kept in tenths: G43.4 is 434.
+            let tcp = config.tcp.as_ref().is_some_and(|codes| {
+                codes.on.iter().any(|&on| {
+                    let word = if on % 10 == 0 {
+                        format!("G{}", on / 10)
+                    } else {
+                        format!("G{}.{}", on / 10, on % 10)
+                    };
+                    event.code.as_deref() == Some(word.as_str())
+                })
+            });
+            (event.before_segment, tcp)
+        })
+        .collect();
     let mut blend_mm = 0.0;
     let mut incoming_blend_mm = 0.0_f64;
     let mut naive_mm = 0.0;
@@ -474,10 +494,16 @@ pub fn from_interpreted_with_tools_until(
         };
         // Joints name the tool's tip at zero head angles. With length
         // compensation off, the program's Z is the spindle's gauge line,
-        // and the loaded tool's tip stands its gauge length below it: so
-        // it is through the rotaries' turn a post writes between a tool
-        // change and the length offset (#227).
+        // and the loaded tool's tip stands its gauge length below it: so it
+        // is through the rotaries' turn a post writes between a tool change
+        // and the length offset (#227). Where the length offset comes on
+        // together with TCP (G43.4), the readback carries the point it
+        // finds into TCP as the tip, and the post models the tool change's
+        // arrival that way, so the moves before it are read the same way.
+        let next_length = length_changes.partition_point(|(before, _)| *before <= index);
+        let tcp_follows = length_changes.get(next_length).is_some_and(|(_, tcp)| *tcp);
         if motion.interp == Interpolation::Joint
+            && !tcp_follows
             && segment.tool.is_some()
             && segment.tool_length_offset.is_none()
             && motion.gauge_length > 0.0

@@ -111,6 +111,63 @@ fn decoded(model: &MachineModel, reach: f64, turn: bool) -> (MotionProgram, Box<
     (motion, machine)
 }
 
+/// Where the length offset comes on with TCP in one word (G43.4, the ISO
+/// TCP post), the post models the tool change's arrival with the tip at
+/// the entry point, and the readback carries the point it finds into TCP as
+/// the tip. The turn before it is read the same way: it starts with the tip
+/// `reach` above the A axis and ends where the operation starts.
+#[test]
+fn with_tcp_and_length_in_one_word_the_turn_is_read_as_the_tip() {
+    let model = profiles::named("xyzac-table-table").unwrap();
+    let machine = model.kinematics(&Setup::default()).unwrap();
+    let reach = 41.5;
+    let config = MachineConfig {
+        rotary_a: Some(RotaryAxis::default()),
+        rotary_c: Some(RotaryAxis::default()),
+        tcp: Some(chipwise_gcode::contract::TcpCodes {
+            on: vec![434],
+            off: vec![490],
+        }),
+        tools: [(
+            13,
+            DecoderTool {
+                length_mm: GAUGE,
+                diameter_mm: 6.0,
+            },
+        )]
+        .into(),
+        work_offsets: [("G54".into(), [0.0; 3])].into(),
+        g28: [0.0, 0.0, 300.0],
+        initial_machine_xyz: [0.0, 0.0, 300.0],
+        tool_change_xyz_by_line: [(8, [0.0, 0.0, AXIS_Z + reach])].into(),
+        tool_change_retract_lines: [6].into(),
+        ..MachineConfig::default()
+    };
+    // The same lines, with G43.4 in place of G43 and M428.
+    let text = program(reach)
+        .replace("M429", "G49")
+        .replace("G43 H13", "G43.4 H13")
+        .replace("M428", "(TCP on)");
+    let gauges = BTreeMap::from([(13, GAUGE)]);
+    let motion = decode_with_tools(
+        &text,
+        &config,
+        machine.as_ref(),
+        &lines(true),
+        None,
+        &gauges,
+    );
+    assert!(motion.findings.is_empty(), "{:?}", motion.findings);
+    let turning = motion.move_at_line(TURN).unwrap();
+    assert_eq!((turning.tool, turning.op), (Some(0), Some(0)));
+    let [from, to] = [0.0, 1.0].map(|f| turning.pose(machine.as_ref(), f));
+    let near = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-9);
+    assert!(near(from.tip, [0.0, 0.0, AXIS_Z + reach]), "{from:?}");
+    assert!(near(to.tip, [0.0, reach, AXIS_Z]), "{to:?}");
+    let next = motion.move_at_line(12).unwrap();
+    assert!(near(next.pose(machine.as_ref(), 0.0).tip, to.tip));
+}
+
 /// A 6 mm end mill 20 mm out of a 20 mm holder, as the stock sweep and
 /// the contact sweeps model it.
 fn tool() -> (Tool, Assembly) {
