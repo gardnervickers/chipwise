@@ -141,10 +141,15 @@ pub(super) fn apply_batch(
     Ok(json!({"opId":op_id, "results":results}))
 }
 
+// The workbench is the page, the bundle esbuild makes of its TypeScript
+// (build.rs), three.js (loaded once through the page's import map) and the
+// fonts.
 macro_rules! workbench_assets {
     ($($file:literal),+ $(,)?) => {
         fn bytes(path: &str) -> Option<&'static [u8]> {
             match path {
+                "app.js" => Some(include_bytes!(concat!(env!("OUT_DIR"), "/workbench/app.js"))),
+                "app.css" => Some(include_bytes!(concat!(env!("OUT_DIR"), "/workbench/app.css"))),
                 $($file => Some(include_bytes!(concat!("../../../cam/workbench/", $file))),)+
                 _ => None,
             }
@@ -156,48 +161,7 @@ macro_rules! workbench_assets {
 
 workbench_assets!(
     "index.html",
-    "workbench.css",
-    "main.js",
-    "api.js",
-    "sim.js",
-    "format.js",
-    "contracts/manifest.js",
-    "contracts/document.js",
-    "contracts/timeline.js",
-    "contracts/status.js",
-    "contracts/proposals.js",
-    "contracts/ladder.js",
-    "contracts/chains.js",
-    "contracts/picks.js",
-    "contracts/progress.js",
-    "contracts/replan.js",
-    "ui/route.js",
-    "ui/opsteps.js",
-    "ui/drawer.js",
-    "ui/snaps.js",
-    "ui/setuppanel.js",
-    "view/viewport.js",
-    "view/volume.js",
-    "view/moves.js",
-    "view/paths.js",
-    "ui/tree.js",
-    "ui/inspector.js",
-    "ui/fields.js",
-    "ui/feedtable.js",
-    "ui/jobsum.js",
-    "ui/compound.js",
-    "ui/planes.js",
-    "ui/adder.js",
-    "ui/glyphs.js",
-    "ui/items.js",
-    "contracts/setup.js",
-    "ui/options.js",
-    "ui/scrubber.js",
-    "ui/menus.js",
-    "ui/shop.js",
     "vendor/three.module.min.js",
-    "vendor/GLTFLoader.js",
-    "vendor/BufferGeometryUtils.js",
     "vendor/LICENSE",
     "vendor/fonts/barlow-latin-400-normal.woff2",
     "vendor/fonts/barlow-latin-500-normal.woff2",
@@ -1167,7 +1131,7 @@ mod tests {
     }
 
     #[test]
-    fn every_listed_asset_exists_and_every_module_is_listed() {
+    fn every_listed_asset_exists() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../cam/workbench");
         for asset in ASSETS {
             assert!(
@@ -1175,31 +1139,8 @@ mod tests {
                 "missing workbench asset {asset}"
             );
         }
-        let mut stack = vec![root.clone()];
-        while let Some(dir) = stack.pop() {
-            for entry in std::fs::read_dir(&dir).unwrap() {
-                let path = entry.unwrap().path();
-                let relative = path
-                    .strip_prefix(&root)
-                    .unwrap()
-                    .to_string_lossy()
-                    .replace('\\', "/");
-                if relative.starts_with("tests") || relative.starts_with("node_modules") {
-                    continue;
-                }
-                if path.is_dir() {
-                    stack.push(path);
-                } else if relative.ends_with(".js")
-                    || relative.ends_with(".css")
-                    || relative.ends_with(".html")
-                {
-                    assert!(
-                        ASSETS.contains(&relative.as_str()),
-                        "{relative} is not served"
-                    );
-                }
-            }
-        }
+        assert!(bytes("app.js").is_some_and(|js| !js.is_empty()));
+        assert!(bytes("app.css").is_some_and(|css| !css.is_empty()));
     }
 
     #[test]
