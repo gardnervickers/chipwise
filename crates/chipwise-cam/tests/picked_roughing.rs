@@ -395,16 +395,17 @@ fn underside_pocket_feature_is_roughed_in_the_bottom_setup() {
 }
 
 // The profile coupon's step is a 3 mm wide open shelf, 2 mm down. A tool
-// that cannot reach its floor inside the allowances is refused by name.
+// that cannot reach its floor inside the allowances is skipped, with a
+// warning that names why; it does not block the job.
 #[test]
-fn open_step_roughing_refuses_a_tool_that_cannot_reach_the_floor() {
+fn open_step_roughing_warns_of_a_tool_that_cannot_reach_the_floor() {
     let coupon = Coupon::open(PROFILE);
     let planned = coupon.plan(vec![
         suggested(&coupon.suggestion("top", "facing")),
         picked("top", json!({"faces":[11]}), Some("em12")),
     ]);
     let result = outcome(&planned, PICKED);
-    assert_eq!(result["status"], "refused", "{result}");
+    assert_eq!(result["status"], "skipped", "{result}");
     assert!(
         result["reason"]
             .as_str()
@@ -938,8 +939,9 @@ fn open_slot_loop_is_roughed_to_its_floor_below_the_vise_jaws() {
 
 /// A loop round the obround, whose floor lies above the operation's: the
 /// part fills the loop below it, which is not a floor the tool cannot
-/// reach. An 8 mm tool cannot enter the 6 mm obround at all, and says so
-/// with where, instead of calling it nothing left to rough.
+/// reach. An 8 mm tool cannot enter the 6 mm obround at all: the toolpath
+/// is skipped with a warning that says where the stock stands, instead of
+/// calling it nothing left to rough or blocking the job.
 #[test]
 fn a_loop_the_tool_cannot_enter_is_reported_where_it_is() {
     let coupon = Coupon::open(SLOTS);
@@ -950,7 +952,7 @@ fn a_loop_the_tool_cannot_enter_is_reported_where_it_is() {
         .expect("the obround's rim");
     let planned = coupon.plan(vec![bounded(obround, "em8")]);
     let result = outcome(&planned, PICKED);
-    assert_eq!(result["status"], "refused", "{result}");
+    assert_eq!(result["status"], "skipped", "{result}");
     let reason = result["reason"].as_str().unwrap();
     assert!(
         reason.contains("outside tool reach") && reason.contains("Y 10.00"),

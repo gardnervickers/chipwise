@@ -8,6 +8,20 @@ use super::NextPlanError;
 use crate::plan::setup_transform;
 
 impl NextPlanError {
+    /// Whether the operation could cut none of the stock it was aimed at,
+    /// which leaves that stock standing rather than making the job wrong.
+    pub(crate) fn leaves_stock(&self) -> bool {
+        match self {
+            Self::NoAdaptiveCuts { .. } => true,
+            // The roughing levels' refusal reaches here wrapped in the
+            // planner's own error, under whichever stage reported it.
+            Self::Pipeline { .. } | Self::Strategy { .. } => self
+                .to_string()
+                .contains("The selected tool cannot reach the picked roughing floor"),
+            _ => false,
+        }
+    }
+
     pub(crate) fn diagnostic(&self, setup: &Value) -> Value {
         let (code, stage, detail, point) = match self {
             Self::Pipeline {
