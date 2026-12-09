@@ -205,17 +205,23 @@ fn restrict(
     open_setup: Option<&Value>,
 ) -> Result<(), String> {
     if resolution == Resolution::Roughing {
-        let intersect = |existing: &Value| -> Result<Region2, String> {
+        // What the boundary limits, before it is limited.
+        let within = |existing: &Value| -> Result<Option<Region2>, String> {
             if existing.is_null() {
-                return Ok(area.clone());
+                return Ok(None);
             }
             let old: Region2 =
                 serde_json::from_value(existing.clone()).map_err(|e| e.to_string())?;
-            let old = match open_setup {
+            Ok(Some(match open_setup {
                 Some(setup) => {
                     super::roughing::extend_open_mouth(old, setup).map_err(|e| e.to_string())?
                 }
                 None => old,
+            }))
+        };
+        let intersect = |existing: &Value| -> Result<Region2, String> {
+            let Some(old) = within(existing)? else {
+                return Ok(area.clone());
             };
             Ok(old
                 .boolean(
@@ -226,6 +232,13 @@ fn restrict(
                 .map_err(|e| e.to_string())?
                 .region)
         };
+        // The boundary as picked, for the planner to move by the tool
+        // containment and offset once it has a tool.
+        geometry["machining_boundary"] = json!({
+            "area": area,
+            "roughing_region": within(&geometry["roughing_region"])?,
+            "pocket_region": within(&geometry["roughing_pocket"]["region"])?,
+        });
         let region = intersect(&geometry["roughing_region"])?;
         if region.components().is_empty() {
             return Err(

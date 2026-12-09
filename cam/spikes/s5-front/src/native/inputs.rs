@@ -3,7 +3,8 @@ use chipwise_cam::{
     engine::{
         NextPlanInput, OperationFrame,
         roughing_picks::{
-            extend_open_mouth, keep_out_triangles, min_bore_diameter, picked_levels, picked_scope,
+            contained_geometry, extend_open_mouth, keep_out_triangles, min_bore_diameter,
+            picked_levels, picked_scope,
         },
     },
     fixtures::lowest_side_depth,
@@ -47,7 +48,7 @@ pub(super) struct Recipe<'a> {
     part: &'a chipwise_geom::TriMesh,
     floors: Vec<PlanarFloor>,
     bores: Vec<PlanarBore>,
-    geometry: &'a Value,
+    geometry: std::borrow::Cow<'a, Value>,
     side_floor: Option<f64>,
     /// Picked floor footprint, in chart coordinates.
     region: Option<Region2>,
@@ -69,8 +70,20 @@ pub(super) struct Scheduled {
 
 impl<'a> Recipe<'a> {
     pub(super) fn resolve(input: &'a NextPlanInput<'a>) -> Result<Self, String> {
-        let region: Option<Region2> = input
-            .geometry
+        // A picked machining boundary is moved for the tool before anything
+        // reads the footprint it limits.
+        let diameter = input
+            .tool
+            .and_then(|tool| tool["diameter"].as_f64())
+            .unwrap_or(0.0);
+        let wall_allowance = super::resolved(input.operation, "radial_allowance_mm")
+            .as_f64()
+            .unwrap_or(0.0);
+        let geometry = match contained_geometry(input, diameter, wall_allowance)? {
+            Some(moved) => std::borrow::Cow::Owned(moved),
+            None => std::borrow::Cow::Borrowed(input.geometry),
+        };
+        let region: Option<Region2> = geometry
             .get("roughing_region")
             .filter(|region| !region.is_null())
             .map(|region| serde_json::from_value(region.clone()))
@@ -265,7 +278,7 @@ impl<'a> Recipe<'a> {
             part,
             floors,
             bores,
-            geometry: input.geometry,
+            geometry,
             side_floor,
             trochoid: input
                 .operation
@@ -293,7 +306,7 @@ impl<'a> Recipe<'a> {
             return Err("Native adapter requires a planar chart and a flat end mill".into());
         }
         let planar = PlanarLevels { part: self.part };
-        let picked = picked_levels(&planar, self.geometry, &self.params)?;
+        let picked = picked_levels(&planar, &self.geometry, &self.params)?;
         let picked_floor = self.approach.as_ref().and(self.region.as_ref());
         let reserved = planar.with_features(&self.bores, &self.floors, picked_floor);
         let unbounded: &dyn LevelFamily = match &picked {

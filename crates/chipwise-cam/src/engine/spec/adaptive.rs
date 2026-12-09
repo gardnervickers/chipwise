@@ -51,6 +51,19 @@ pub fn trochoid_width(radius: f64) -> f64 {
 /// to `false`; off, narrow strips are left and reported.
 pub const TROCHOIDAL_SLOTS: &str = "trochoidal_slots";
 
+/// Where the tool keeps to a picked machining boundary: `"inside"` (the
+/// default) keeps the whole tool inside it, `"center"` lets the tool centre
+/// reach it and `"outside"` lets the whole tool pass it, with the wall
+/// allowance and [`min_clearing_width`] of room to run beside a wall the
+/// boundary was picked on. Read from the operation's resolved geometry, or
+/// else from its settings.
+pub const BOUNDARY_CONTAINMENT: &str = "boundary_containment";
+
+/// Millimetres the machining boundary is moved outward (inward when
+/// negative) after the tool containment is applied. Read from the
+/// operation's resolved geometry, or else from its settings.
+pub const BOUNDARY_OFFSET: &str = "boundary_offset_mm";
+
 /// The largest tool diameter Adaptive Wavefront clears a pocket `span`
 /// wide with, leaving `allowance` on each wall: the tool, the allowances
 /// and [`min_clearing_width`] must fit across it.
