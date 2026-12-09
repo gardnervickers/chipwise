@@ -76,7 +76,7 @@ impl NextPlanner for Planner {
         };
         if matches!(kind, HoleKind::Tapping) && !input.job.rigid_tapping() {
             return Err(invalid(
-                "Rigid tapping requires a machine with spindle synchronization enabled.".into(),
+                "This machine has no rigid tapping, so a tap can't run on it.".into(),
             ));
         }
         let selection = selection(operation).map_err(invalid)?;
@@ -744,8 +744,9 @@ fn kind(operation: &Operation, tool: &Value, rigid_tap: bool) -> Result<HoleKind
                     }
                 ));
             }
-            // Unset on a machine that can't tap rigidly: planning chose a thread mill.
-            None if !rigid_tap => HoleKind::ThreadMill,
+            // Unset on a machine that can't tap rigidly: planning chose a
+            // thread mill, unless a tap was picked (a thread mill has teeth).
+            None if !rigid_tap && tool.get("tooth_height").is_some() => HoleKind::ThreadMill,
             _ => HoleKind::Tapping,
         },
         "counterbore" => HoleKind::Counterbore,

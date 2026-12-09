@@ -881,6 +881,36 @@ fn rim_loop_alone_roughs_the_pocket_to_its_floor() {
     );
 }
 
+/// A rest cut sizes its tool's stickout from the stock top down to the
+/// deepest face it may reach, not from the part top: the pencil ball in the
+/// deep pocket hangs out past the pocket depth, with its holder clear.
+#[test]
+fn a_pencil_in_the_deep_pocket_sticks_out_past_the_pocket_floor() {
+    let coupon = Coupon::open(DEEP_POCKET);
+    let pencil = Operation {
+        id: PICKED.into(),
+        setup: "top".into(),
+        kind: "pencil".into(),
+        targets: Some(Default::default()),
+        ..Operation::default()
+    };
+    let planned = coupon.plan(vec![pencil]);
+    let op = planned
+        .job
+        .operations
+        .iter()
+        .find(|op| op.id == PICKED)
+        .unwrap();
+    let calculated = op.calculated.as_ref().expect("pencil cut data");
+    let stickout = calculated["minimum_stickout_mm"].as_f64().unwrap();
+    // The setup's Z0 is the stock top, 1 mm above the 12 mm plate.
+    let depth = 13. - DEEP_FLOOR;
+    assert!(
+        stickout > depth,
+        "stickout {stickout} mm for a {depth} mm reach: {calculated}"
+    );
+}
+
 /// The closed loops of an upward face of a coupon at `z`, in part Z.
 fn face_loops(coupon: &Coupon, z: f64) -> Vec<chipwise_cam::GeometryChain> {
     let face = coupon.part.analysis["faces"]

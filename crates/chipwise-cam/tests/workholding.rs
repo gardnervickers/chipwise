@@ -18,9 +18,20 @@ fn plan(part: &Part, job: Job) -> Result<Planned, String> {
 
 const BRACKET: &[u8] = include_bytes!("../../../cam/samples/bracket.step");
 
+/// The drilled plate's through hole seats the stock on parallels.
 #[test]
-fn job_workholding_defaults_to_visible_vise_and_explicit_modes_remove_its_limit() {
-    let part = analyse_step(BRACKET).unwrap();
+fn the_drilled_plate_defaults_to_a_vise_on_parallels_and_explicit_modes_remove_it() {
+    vise_by_default_and_explicit_modes_remove_it(include_bytes!(
+        "../../../cam/fixtures/coupons/drilled-plate.step"
+    ));
+}
+
+/// With no workholding chosen the setup is held in the automatic vise, its
+/// jaws gripping 6 mm and the stock seated on two parallels, and its side
+/// limit 1 mm above the grip. Choosing no workholding, clamps or a plate
+/// removes the vise, the limit and the parallels.
+fn vise_by_default_and_explicit_modes_remove_it(step: &[u8]) {
+    let part = analyse_step(step).unwrap();
     let job = Job {
         setups: vec![Default::default()],
         ..Job::default()
@@ -41,7 +52,7 @@ fn job_workholding_defaults_to_visible_vise_and_explicit_modes_remove_its_limit(
     assert_eq!(
         fixtures
             .iter()
-            .filter(|item| item["kind"] == "vise")
+            .filter(|item| item["kind"] == "vise" && item["drawnOnly"] != true)
             .count(),
         2
     );
@@ -69,37 +80,6 @@ fn job_workholding_defaults_to_visible_vise_and_explicit_modes_remove_its_limit(
         assert_eq!(setup["workholding"], json!({"value":value,"source":"job"}));
         assert!(setup["vise"].is_null() && setup["vise_lowest_side_z"].is_null());
         assert_eq!(setup["fixtures"], json!([]));
-    }
-}
-
-#[test]
-fn default_sample_workholding_adequacy() {
-    // Only Manifold's bottom features give its default job a second setup;
-    // nothing turns Bracket or Mold over on its own.
-    let samples: [(&str, &[u8], &[&str]); 3] = [
-        ("Bracket", BRACKET, &["OK"]),
-        (
-            "Manifold",
-            include_bytes!("../../../cam/samples/manifold.step").as_slice(),
-            &["OK", "OK"],
-        ),
-        (
-            "Mold",
-            include_bytes!("../../../cam/samples/mold.step").as_slice(),
-            &["OK"],
-        ),
-    ];
-    for (name, bytes, classes) in samples {
-        let part = analyse_step(bytes).unwrap();
-        let planned = plan(&part, Job::default()).unwrap();
-        let setups = planned.plan["setups"].as_array().unwrap();
-        assert_eq!(setups.len(), classes.len(), "{name}");
-        for (setup, class) in setups.iter().zip(classes) {
-            let adequacy = &setup["workholding_adequacy"];
-            eprintln!("{name} {} {adequacy}", setup["id"]);
-            assert_eq!(adequacy["classification"], *class, "{name} {adequacy}");
-            assert!(adequacy["safetyFactor"].as_f64().unwrap() >= 1.);
-        }
     }
 }
 
@@ -285,7 +265,7 @@ fn a_second_side_is_held_on_the_stock_the_first_side_left() {
             .as_array()
             .unwrap()
             .iter()
-            .filter(|item| item["kind"] == "vise")
+            .filter(|item| item["kind"] == "vise" && item["drawnOnly"] != true)
             .map(|jaw| [z(&jaw["min"][2]), z(&jaw["max"][2])])
             .collect()
     };

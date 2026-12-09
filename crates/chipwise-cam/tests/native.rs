@@ -171,10 +171,20 @@ fn operations_without_a_strategy_block_export_until_disabled() {
 }
 
 /// Every operation is a possible place to stop. Each stopped plan must leave the
-/// planner with nothing but results an uninterrupted plan would also reach.
+/// planner with nothing but results an uninterrupted plan would also reach. On
+/// the drilled plate: facing, roughing, a floor finish, a spot drill, a drill
+/// and the outside profile, each a place to stop.
 #[test]
-fn a_canceled_plan_stops_without_changing_the_next_one() {
-    let part = analyse_step(include_bytes!("../../../cam/samples/bracket.step")).unwrap();
+fn a_canceled_plan_of_the_drilled_plate_stops_without_changing_the_next_one() {
+    canceled_plans_leave_the_next_one_alone(include_bytes!(
+        "../../../cam/fixtures/coupons/drilled-plate.step"
+    ));
+}
+
+/// Stop the suggested job's plan at each operation in turn, then plan it
+/// through, and require the same outcomes as a plan that was never stopped.
+fn canceled_plans_leave_the_next_one_alone(step: &[u8]) {
+    let part = analyse_step(step).unwrap();
     let outcomes = |planner: &mut Planner| {
         let planned = planner
             .plan_preview_with_registry(

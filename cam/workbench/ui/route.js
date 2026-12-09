@@ -148,7 +148,10 @@ export function stepCard({manifest, doc, job, setupId, step, items, picking = fa
       const source = f.source ? get(entity.record, f.source) : state.source;
       values[f.key] = {...state, source:source === 'auto' ? 'calc' : source};
       // A value typed but not yet planned shows as typed.
-      if (pending.has(f.key)) values[f.key] = {...values[f.key], value:pending.get(f.key).value, source:'override'};
+      if (pending.has(f.key)) {
+        const {value, invalid, suggested} = pending.get(f.key);
+        values[f.key] = {...values[f.key], value, source:'override', ...(invalid ? {valid:false, message:invalid, suggested} : {})};
+      }
       fields.push({key:f.key, field:f, entity});
     }
     // A field the caller draws its own way is left out here.
