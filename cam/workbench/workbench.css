@@ -823,7 +823,6 @@ summary i.dot{display:inline-block;width:6px;height:6px;border-radius:50%;backgr
 .opmenu button:hover,.opmenu button:focus-visible{background:var(--glass-2)}
 .opmenu button.danger{color:var(--bad)}
 #roff[aria-pressed="true"]{color:var(--amber-ink)}
-#start-version{display:block;margin:10px auto 0}
 
 .sp-card.ask{border-color:var(--amber)}
 .sp-ask{display:flex;gap:6px;margin:-2px 0 4px}
