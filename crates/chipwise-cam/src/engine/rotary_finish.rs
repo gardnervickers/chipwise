@@ -9,7 +9,7 @@ use chipwise_camcore::{
 };
 use chipwise_geom::{FaceId, Unit3, Vec3};
 use chipwise_ops_rotary::{
-    finish::{self, FinishStyle, RotaryFinish, RotaryRough, Stepover},
+    finish::{self, FinishStyle, HelicalFinish, RotaryFinish, Stepover},
     wrapped::WrapFrame,
 };
 use chipwise_toolpath::{OpId, ToolId};
@@ -322,21 +322,21 @@ impl NextPlanner for Planner {
             // Alternating rings keep the rotary from winding up.
             direction: LineDirection::Zigzag,
         };
-        // A full turn starts one level from the bar's surface, or the
-        // envelope without bar stock: a turn of ramp that takes off what a
-        // rough left, then the rings as one continuous pass, so no ring has
-        // to enter through that stock on its own. A sector cuts arcs to and
-        // fro across it.
+        // A full turn starts just above the bar's surface, or the envelope
+        // without bar stock: a turn of ramp that takes off what a rough
+        // left, then one helix the length of the band, turning one way, so
+        // it leaves no seam and never enters that stock again. A sector
+        // cuts arcs to and fro across it.
         let stock = input.stock.bar(input.part.bbox).map_err(invalid)?;
         let top_level = stock.map_or(0.0, |bar| (bar.radius - envelope).max(0.0));
         let turning;
         let pattern: &dyn Pattern = match sector {
             Some(_) => &layout,
+            // One continuous helix with a turn of ramp in: no seam.
             None => {
-                turning = RotaryRough {
+                turning = HelicalFinish {
                     finish: layout,
                     top_level,
-                    stepdown: top_level - level,
                 };
                 &turning
             }
@@ -448,7 +448,10 @@ mod tests {
     /// A block along X, one face per side: bottom, top, front, right,
     /// back, left.
     fn block() -> TriMesh {
-        let (min, max) = (Point3::new(-25.0, -10.0, -10.0), Point3::new(25.0, 10.0, 10.0));
+        let (min, max) = (
+            Point3::new(-25.0, -10.0, -10.0),
+            Point3::new(25.0, 10.0, 10.0),
+        );
         let vertices = vec![
             min,
             Point3::new(max.x, min.y, min.z),
@@ -480,17 +483,28 @@ mod tests {
                 hint: SurfaceHint::Freeform,
             })
             .collect();
-        TriMesh::new(vertices, triangles, face_of, faces, MeshBuildOptions::default()).unwrap()
+        TriMesh::new(
+            vertices,
+            triangles,
+            face_of,
+            faces,
+            MeshBuildOptions::default(),
+        )
+        .unwrap()
     }
 
     #[test]
     fn faces_across_the_axis_are_left_out_and_named() {
         let mesh = block();
         // About X the four long sides run around the axis; the two ends do not.
-        let around: Vec<u32> = (0..6).filter(|&face| runs_around(&mesh, face, Unit3::X)).collect();
+        let around: Vec<u32> = (0..6)
+            .filter(|&face| runs_around(&mesh, face, Unit3::X))
+            .collect();
         assert_eq!(around, [0, 1, 2, 4]);
         // About Y the ends and top and bottom do, the front and back do not.
-        let around: Vec<u32> = (0..6).filter(|&face| runs_around(&mesh, face, Unit3::Y)).collect();
+        let around: Vec<u32> = (0..6)
+            .filter(|&face| runs_around(&mesh, face, Unit3::Y))
+            .collect();
         assert_eq!(around, [0, 1, 3, 5]);
         assert_eq!(face_list(&[3]), "face 3");
         assert_eq!(face_list(&[3, 5, 7]), "face 3, face 5 and face 7");

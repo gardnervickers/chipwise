@@ -5,7 +5,7 @@ use chipwise_camcore::{
     pattern::{Pass, Pattern, PatternCtx},
     pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanError},
 };
-use chipwise_geom::{Point2, Point3, Polyline2, Unit3, Vec3};
+use chipwise_geom::{Point2, Point3, Polyline2, Unit3, Vec3, removal::RemovalVolumes};
 use chipwise_ops_prismatic::trace::{Trace, TracePath, link_options};
 use chipwise_ops_rotary::wrapped::WrapFrame;
 use chipwise_toolpath::{OpId, ToolId};
@@ -18,6 +18,9 @@ use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperati
 const DEFAULT_DEPTH_MM: f64 = 0.2;
 /// Picked edges must lie this close to the bar's surface, in millimetres.
 const EDGE_TOLERANCE_MM: f64 = 0.05;
+/// How far along the axis either side of an edge the part's outside is
+/// looked for, in millimetres.
+const NEARBY_MM: f64 = 1.0;
 
 pub(super) struct Planner;
 
@@ -25,6 +28,15 @@ pub(super) struct Planner;
 struct Engraving(Vec<Trace>);
 
 impl Pattern for Engraving {
+    /// The groove each path cuts into the bar is the operation's to remove.
+    fn authorized_removal(&self, ctx: &PatternCtx<'_>) -> Result<RemovalVolumes, PlanError> {
+        let mut cells = Vec::new();
+        for trace in &self.0 {
+            cells.extend(super::trace::groove(ctx, trace)?);
+        }
+        Ok(RemovalVolumes::new(cells))
+    }
+
     fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
         let mut passes = Vec::new();
         for trace in &self.0 {
@@ -98,6 +110,7 @@ impl NextPlanner for Planner {
         };
         let frame = WrapFrame::about_part_rotary(&machine, &mount, radius, seam)
             .map_err(|error| invalid(error.to_string()))?;
+        let mesh = input.part_mesh().map_err(invalid)?;
         // Authored chart points, or picked edges on the bar's surface unrolled.
         let stepdown = number(&STEPDOWN)?;
         let given = operation
@@ -121,13 +134,16 @@ impl NextPlanner for Planner {
             final_level,
             stepdown,
             cut_feed_mm_min: feed,
-            plunge_entry_mm_min: None,
+            // Each level plunges in at the bar's surface, part of the pass,
+            // rather than spiralling down through air from clearance.
+            plunge_entry_mm_min: Some(plunge),
             ramp_angle_rad: None,
         };
         // Authored chart points are cut to a depth below the bar's surface.
-        // A picked edge is traced where it lies, at its own distance from the
-        // axis, as the floor of an engraving cut into the model would be,
-        // and a given depth goes that much deeper.
+        // A picked edge below the part's outside is traced where it lies, as
+        // the floor of an engraving cut into the model would be, and a given
+        // depth goes that much deeper. An edge on the part's outside is
+        // engraved the given depth into it, or the default depth.
         let traces: Vec<Trace> = if let Some(points) = geometry.get("points") {
             let points: Vec<[f64; 2]> = serde_json::from_value(points.clone())
                 .map_err(|error| invalid(format!("Wrapped engraving points: {error}")))?;
@@ -193,7 +209,23 @@ impl NextPlanner for Planner {
                             .collect(),
                     )
                     .map_err(|error| invalid(error.to_string()))?;
-                    let level = at - radius - given.unwrap_or(0.0);
+                    // The part's outside next to the edge: an edge on it is
+                    // engraved into it, one below it is a groove's floor.
+                    let along: Vec<f64> = points.iter().map(|&p| frame.cylindrical(p).0).collect();
+                    let [first, last] = along.iter().fold([f64::INFINITY, f64::NEG_INFINITY], |[a, b], &x| [a.min(x), b.max(x)]);
+                    let outside = mesh
+                        .vertices()
+                        .iter()
+                        .map(|&vertex| frame.cylindrical(vertex))
+                        .filter(|(x, _)| (first - NEARBY_MM..=last + NEARBY_MM).contains(x))
+                        .map(|(_, distance)| distance)
+                        .fold(at, f64::max);
+                    let below = outside - at;
+                    let level = at - radius - if below < EDGE_TOLERANCE_MM {
+                        given.unwrap_or(DEFAULT_DEPTH_MM)
+                    } else {
+                        given.unwrap_or(0.0)
+                    };
                     if level >= 0.0 {
                         return Err(invalid(format!(
                             "Engraving path {index} is on the bar's surface; give a depth to engrave it"
