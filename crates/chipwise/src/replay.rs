@@ -31,7 +31,9 @@ use chipwise_dexel::{
     tool::Tool,
 };
 use chipwise_finding::{Class, Finding, Severity, code};
-use chipwise_kinematics::{Kinematics, LoweringError, MachineBodyChecker, Pose, Setup};
+use chipwise_kinematics::{
+    Kinematics, LoweredItem, LoweringError, MachineBodyChecker, Pose, Setup,
+};
 use chipwise_sim::{
     lowered,
     motion::{MotionProgram, MoveKind, MoveSource, OperationLines, Timing, decode_with_tools},
@@ -41,6 +43,7 @@ use chipwise_sim::{
         sweep_with_transfer_and_removal_until,
     },
 };
+use chipwise_toolpath::Feed;
 use chipwise_verify::{Context, clearance, mark_consequences, motion_findings, stock_findings};
 
 use crate::{
@@ -181,6 +184,7 @@ impl Replay {
                     .machine
                     .kinematics(&Setup::default())
                     .map_err(|error| error.to_string())?;
+                let items = &lowered.lowering.lowered.items;
                 let lines: Vec<_> = posted
                     .move_lines
                     .iter()
@@ -190,7 +194,9 @@ impl Replay {
                             first: lines.first,
                             last: lines.last,
                             op: entry.operation,
-                            planned_feed: None,
+                            // The decoder compares the tip feed it finds
+                            // with the one that was planned.
+                            planned_feed: items.get(entry.item).and_then(planned_feed),
                         })
                     })
                     .collect();
@@ -238,12 +244,13 @@ impl Replay {
             failure.t = time_of(&motion, &ops, &failure);
             program_findings.push(failure);
         }
-        // The findings carry what blocks the program; the decoder's
-        // warnings stay in the replay's own report.
+        // The findings carry what blocks the program and the few decoder
+        // warnings a machinist can act on; its other warnings stay in the
+        // replay's own report.
         program_findings.extend(
             motion_findings(&motion, &context)
                 .into_iter()
-                .filter(|finding| finding.severity == Severity::Error),
+                .filter(listed),
         );
         // The stock sweep sees stock and the part. Check the posted program
         // against the setup's fixtures and the machine's own bodies too.
@@ -610,6 +617,33 @@ fn lowered_motion(lowered: &LoweredSetup, frame: &Frame) -> MotionProgram {
         max_tip_feed_ratio: 1.0,
         winding_turns: 0.0,
         winding_turns_by_axis: BTreeMap::new(),
+    }
+}
+
+/// Decoder warnings a host lists beside what blocks the program: the ones a
+/// machinist can do something about. The rest describe the program text or
+/// the replay's own estimates, and a command-line report keeps them.
+const LISTED_WARNINGS: [&str; 1] = [
+    // The tip moves faster over the part than the feed that was planned.
+    "controller.tip_feed",
+];
+
+/// Whether a decoder finding belongs in a host's list (#153). An error
+/// always does. This is a choice about noise: a warning never blocks.
+fn listed(finding: &Finding) -> bool {
+    finding.severity == Severity::Error || LISTED_WARNINGS.contains(&finding.code.as_str())
+}
+
+/// The tip feed a lowered item was planned at, in mm/min, when it is one
+/// fed move. A rapid has none; a cycle or reposition is several moves.
+fn planned_feed(item: &LoweredItem) -> Option<f64> {
+    let LoweredItem::Move(movement) = item else {
+        return None;
+    };
+    match movement.feed {
+        Feed::PerMinute(feed) => Some(feed),
+        Feed::PerRevolution(feed) => Some(feed * movement.spindle_rpm?),
+        Feed::Rapid => None,
     }
 }
 
@@ -1001,10 +1035,34 @@ pub fn simulation_tools(lowered: &LoweredSetup) -> Result<BTreeMap<u32, Tool>, S
 
 #[cfg(test)]
 mod tests {
-    use chipwise_finding::{Body, Class, Finding, Severity};
+    use chipwise_finding::{Body, Class, Code, Finding, Severity, code};
     use chipwise_verify::clearance::MACHINE_COLLISION;
 
-    use super::separate_contacts;
+    use super::{listed, separate_contacts};
+
+    /// From #153: a host lists every decoder error, and of its warnings
+    /// only the ones a machinist can act on.
+    #[test]
+    fn only_decoder_warnings_a_machinist_can_act_on_are_listed() {
+        let decoder = |name: &str, severity| {
+            Finding::new(
+                Code::scoped(code::CONTROLLER, name),
+                Class::Unsupported,
+                severity,
+            )
+        };
+        assert!(listed(&decoder("tip_feed", Severity::Warning)));
+        for name in [
+            "tcp_singularity",
+            "feed_per_rev_missing_spindle",
+            "missing_percent_delimiter",
+            "tapping_reversal_overtravel",
+            "cut_before_tool_length_offset",
+        ] {
+            assert!(!listed(&decoder(name, Severity::Warning)), "{name}");
+            assert!(listed(&decoder(name, Severity::Error)), "{name}");
+        }
+    }
 
     /// From #154: a run of colliding moves against one body is one contact,
     /// and a later separate contact in the same operation is listed too.
