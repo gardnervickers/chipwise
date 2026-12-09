@@ -1,0 +1,77 @@
+{
+  "name": "preact",
+  "amdName": "preact",
+  "version": "11.2.0",
+  "private": false,
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "description": "Fast 4kb React-compatible Virtual DOM library.",
+  "main": "dist/preact.mjs",
+  "module": "dist/preact.mjs",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "default": "./dist/preact.mjs"
+    },
+    "./hooks": {
+      "types": "./hooks/src/index.d.ts",
+      "default": "./hooks/dist/hooks.mjs"
+    },
+    "./jsx-runtime": {
+      "types": "./jsx-runtime/src/index.d.ts",
+      "default": "./jsx-runtime/dist/jsxRuntime.mjs"
+    },
+    "./jsx-dev-runtime": {
+      "types": "./jsx-runtime/src/index.d.ts",
+      "default": "./jsx-runtime/dist/jsxRuntime.mjs"
+    },
+    "./package.json": "./package.json",
+    "./hooks/package.json": "./hooks/package.json",
+    "./jsx-runtime/package.json": "./jsx-runtime/package.json"
+  },
+  "license": "MIT",
+  "funding": {
+    "type": "opencollective",
+    "url": "https://opencollective.com/preact"
+  },
+  "types": "src/index.d.ts",
+  "nano-staged": {
+    "**/*.{js,jsx,mjs,cjs,ts,tsx,yml,json,html,md,css,scss}": [
+      "oxfmt --write --no-error-on-unmatched-pattern"
+    ]
+  },
+  "keywords": [
+    "preact",
+    "react",
+    "ui",
+    "user interface",
+    "virtual dom",
+    "vdom",
+    "components",
+    "dom diff",
+    "front-end",
+    "framework"
+  ],
+  "authors": [
+    "The Preact Authors (https://github.com/preactjs/preact/contributors)"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/preactjs/preact.git"
+  },
+  "bugs": "https://github.com/preactjs/preact/issues",
+  "homepage": "https://preactjs.com",
+  "peerDependencies": {
+    "preact-render-to-string": ">=6.7.0"
+  },
+  "peerDependenciesMeta": {
+    "preact-render-to-string": {
+      "optional": true
+    }
+  },
+  "volta": {
+    "node": "22.22.2"
+  }
+}

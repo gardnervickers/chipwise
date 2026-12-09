@@ -1,6 +1,6 @@
 // Document: the job as entities with stable ids. Built from the job snapshot
 // until the server ships uniform entities; the shape is what the UI reads.
-import { get, template } from '../format.js';
+import { get, template } from '../src/lib/format.ts';
 
 function valueOf(raw) {
   return raw && typeof raw === 'object' && !Array.isArray(raw) && 'value' in raw ? raw.value : raw;

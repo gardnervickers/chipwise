@@ -1,0 +1,45 @@
+{
+  "name": "@preact/signals",
+  "version": "2.11.4",
+  "license": "MIT",
+  "description": "Manage state with style in Preact",
+  "keywords": [],
+  "authors": [
+    "The Preact Authors (https://github.com/preactjs/signals/contributors)"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/preactjs/signals",
+    "directory": "packages/preact"
+  },
+  "bugs": "https://github.com/preactjs/signals/issues",
+  "homepage": "https://preactjs.com",
+  "funding": {
+    "type": "opencollective",
+    "url": "https://opencollective.com/preact"
+  },
+  "amdName": "preactSignals",
+  "main": "dist/signals.js",
+  "module": "dist/signals.module.js",
+  "types": "dist/signals.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/signals.d.ts",
+      "import": "./dist/signals.mjs"
+    },
+    "./utils": {
+      "types": "./utils/dist/index.d.ts",
+      "import": "./utils/dist/utils.mjs"
+    }
+  },
+  "dependencies": {
+    "@preact/signals-core": "^1.14.5"
+  },
+  "peerDependencies": {
+    "preact": ">= 10.25.0 || >=11.0.0-0"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  }
+}

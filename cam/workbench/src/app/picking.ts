@@ -1,0 +1,1086 @@
+// The part: one live selection. What a click on the part means depends only
+// on what is open, and the tag at the cursor says it before the click. With
+// a toolpath open, a click adds a feature to what it cuts, or takes a picked
+// one away. With nothing open, clicks build a selection whose toolpath
+// suggestions fill the settings pane. Picking a zero, an axis, a value off
+// the part or a height works the same way, each while its box is on.
+import { api } from '../api.ts';
+import { alongAxis, pickAt, picksOf, withoutEntries } from '../../contracts/picks.js';
+import { accepts, withTarget } from '../../contracts/proposals.js';
+import { chainEnds, chainPreview, chainsFor } from '../../contracts/chains.js';
+import { Ladder, RUNG_WORDS, chamferWidth, edgeAngle, faceSlope, nearestOnEdge } from '../../contracts/ladder.js';
+import { compound } from '../../ui/compound.js';
+import { stateOf, widgetOf } from '../../ui/fields.js';
+import { heightLevels, heightSurface, indexTurn, levelAt, levelText, radial } from '../../ui/planes.js';
+import { edgeSnaps, nearestSnap, partSnapsNear, setupSnaps, snapOrigin } from '../../ui/snaps.js';
+import { toModel, toWork } from '../../ui/items.js';
+import { featureLabel, stepOpen, opPickStep } from './inspect.ts';
+import { S, lensSig, litSig, redraw, tagsSig, toast, viewport } from './state.ts';
+import { enqueue } from './session.ts';
+import { activeChain, chainAction, chainPick, displayedChain, loopName } from './chains.ts';
+import { pickFree, select, setSelection } from './select.ts';
+import { aFromPick, editSetup, panelNumber, pickSetupAxisDone, setupOf, stockHandles, stockNow, axisMapOf } from './setup.ts';
+import { orient, withPending } from './edits.ts';
+import { num } from '../lib/format.ts';
+import { update } from './view.ts';
+
+// ---------- what is open ----------
+
+// The toolpath whose picks a click changes: the open one, on the setup in view.
+export function openOp() {
+  const op = S.doc?.ops.get(S.selected);
+  return op && !S.adding && !S.panel && S.doc.opSetup.get(op.id) === viewport.active ? op : null;
+}
+
+// A toolpath's targets, including picks still on their way to the server.
+export function targetsOf(op: any) { return S.pending.get(op.id)?.targets ?? op.targets ?? {}; }
+
+// Picking runs while a selection box on the Geometry tab is switched on:
+// the Cut box (S.cutLive, on as the tab opens), a chain being drawn in it,
+// or another pick list (S.live). Then the view shows the bare part and the chip.
+export function pickBox(op: any) {
+  if (!op || S.geometryTab !== op.id) return null;
+  if (activeChain(op)?.into === 'stock') return 'stock';
+  if (S.cutLive === op.id || activeChain(op)) return 'cut';
+  return S.live?.op === op.id && !S.live.slot ? S.live.key : null;
+}
+
+// The Select type a click on the part takes for this toolpath: the one
+// chosen on it, else its first (Edges for a chamfer, as in the Cut box).
+export function pickMode(op: any) {
+  if (S.pickType?.op === op.id) return S.pickType.value;
+  const t = S.manifest!.kind(op.kind)?.schema?.targets;
+  if (t?.edges?.length && t.featureKinds?.some((k: string) => /chamfer/.test(k))) return 'edges';
+  if (t?.faces?.length && t.featureKinds?.includes('any')) return 'faces';
+  return t?.featureKinds?.length ? 'pockets' : t?.faces?.length ? 'faces' : null;
+}
+
+export function syncPicking() {
+  const on = Boolean(pickBox(openOp()));
+  if (viewport.picking !== on) {
+    viewport.setPicking(on);
+    viewport.setHighlight(selectionFaces());
+    showChain(displayedChain(openOp()));
+  }
+}
+
+// Opening the Geometry tab switches its Cut box on, as Fusion's first
+// selection box is live when its tab opens; Done or a click elsewhere
+// switches it off, and a click on the box back on.
+export function onPickStep(op: any) {
+  const entering = op && S.geometryTab !== op.id;
+  S.geometryTab = op?.id ?? null;
+  if (entering && !S.cutLive && !S.chain && !S.live) S.cutLive = op.id;
+  // Leaving the Geometry tab ends any picking.
+  if (!op && (S.cutLive || S.chain || S.live && !S.live.slot)) { S.cutLive = null; S.chain = null; if (!S.live?.slot) S.live = null; }
+  syncPicking();
+}
+
+// While a toolpath's picks are being made, a chip over the view says what a
+// click takes and how many picks it has, with the one way out.
+export interface PickChip {what: string, state: string, chain: null | {canJoin: boolean, joined: boolean, valid: boolean, saving: boolean, label: string}}
+export function pickChip(): PickChip | null {
+  const op = viewport.picking && openOp();
+  if (!op) return null;
+  const draft = activeChain(op);
+  const mode = draft?.mode;
+  const box = pickBox(op);
+  const t = targetsOf(op);
+  const field = box !== 'cut' && box !== 'stock' && S.manifest!.fields(op.kind).find((f: any) => f.key === box);
+  const count = field ? 0 : picksFor(op).length + (t.chains?.length ?? 0);
+  const what = box === 'stock' ? 'Picking stock contours' : field ? `Picking for ${compound[widgetOf(field)]?.title ?? field.label}` : mode === 'loop' ? 'Picking loops' : mode ? 'Picking a chain' : 'Picking features';
+  const spec = S.manifest!.kind(op.kind)?.schema?.targets;
+  const path = draft?.path;
+  let state = count ? `${count} picked` : 'Nothing picked';
+  let chain: PickChip['chain'] = null;
+  if (draft && draft.mode !== 'loop' && draft.into !== 'stock') {
+    // The draft's state and its three actions, in fixed places.
+    const edges = path ? `${path.edges.length} edge${path.edges.length === 1 ? '' : 's'}` : 'No edges yet';
+    state = draft.message || (path ? `${path.closed ? 'Closed loop' : draft.join ? 'Closed by a line' : 'Open chain'} · ${edges}` : edges);
+    const canJoin = Boolean(path && !path.closed && spec?.chainClosures?.includes('join'));
+    const valid = Boolean(path && !draft.saving && !draft.invalid && (draft.join || spec?.chainKinds?.includes(path.closed ? 'closed' : 'open')));
+    chain = {canJoin, joined:Boolean(draft.join), valid, saving:Boolean(draft.saving), label:draft.index == null ? 'Add chain' : 'Save chain'};
+  } else if (draft?.message) state = draft.message;
+  return {what, state, chain};
+}
+
+// Done on the pick chip.
+export function pickDone() {
+  S.chain = null;
+  S.cutLive = null;
+  if (!S.live?.slot) S.live = null;
+  viewport.setLines();
+  update();
+}
+
+// ---------- the pick ladder ----------
+
+// The pick ladder for a setup, built once per feature list.
+export function ladderOf(setup: string | null) {
+  const features = setup != null ? S.features.get(setup) : null;
+  if (!features) return null;
+  if (S.ladder?.features !== features) S.ladder = new Ladder(S.manifest, features);
+  return S.ladder;
+}
+
+// What a click at the cursor would take: the current rung of the ladder at
+// that spot, among the rungs the open toolpath takes. Near an edge its chain
+// and the edge join the ladder; Alt goes straight to the smallest rung.
+export function aimAtCursor(detail: any): any {
+  const hit = viewport.pick(detail.x, detail.y);
+  const ladder = ladderOf(viewport.active);
+  if (!ladder) return {hit};
+  const op = openOp();
+  const edgesOnly = op && !S.live && (pickMode(op) === 'edges' || ['features', 'faces'].every((k) => !S.manifest!.kind(op.kind)?.schema?.targets?.[k]?.length));
+  const r = viewport.canvas.getBoundingClientRect();
+  const edge = ladder.nearestEdge((p: any) => viewport.project(p), detail.x - r.left, detail.y - r.top, hit?.face, edgesOnly || activeChain(op) ? 12 : 6, (p: any) => viewport.seen(p));
+  if (activeChain(op)) {
+    // In loop mode the cursor names the whole loop a click would take.
+    // A click takes the edge's tangent chain, as Fusion's does; Alt takes the edge alone.
+    if (S.chain.mode !== 'loop') {
+      const chain = S.chain.mode === 'manual' && edge && !detail.alt ? ladder.chain(edge) : null;
+      return {hit, feature:chain ?? edge, rung:chain ? 'chain' : 'oneEdge', rungs:[]};
+    }
+    const rungs = loopOptions(op, edge, hit?.face, detail);
+    const spot = `loop|${rungs.map((o) => o.face).join()}|${op.id}`;
+    if (S.rung?.spot !== spot) S.rung = {spot, index:0};
+    const index = Math.min(S.rung.index, Math.max(0, rungs.length - 1));
+    const {path:loop, face:rim} = rungs[index] ?? {};
+    return {hit, feature:edge, rung:'oneEdge', rungs, index, loop, rim};
+  }
+  const all = ladder.rungs(hit?.face, edge);
+  if (!all.length) return {hit};
+  let {rungs, start} = op && !S.live ? ladder.options(all, op.kind, targetsOf(op)) : {rungs:all, start:0};
+  // Faces takes the one face; Tab steps out to its smooth region.
+  if (op && !S.live && pickMode(op) === 'faces') { const faces = rungs.filter((r: any) => r.rung === 'oneFace' || r.rung === 'group'); if (faces.length) { rungs = faces; start = Math.max(0, faces.findIndex((r: any) => r.rung === 'oneFace')); } }
+  // Edges takes the tangent chain at the cursor; Tab steps to the one edge.
+  if (op && !S.live && pickMode(op) === 'edges') { rungs = all.filter((r: any) => r.rung === 'chain' || r.rung === 'oneEdge'); start = 0; if (!rungs.length) return {hit}; }
+  const spot = `${hit?.face}|${edge?.id}|${op?.id}`;
+  if (S.rung?.spot !== spot) S.rung = {spot, index:start};
+  if (detail.alt) S.rung.index = rungs.length - 1;
+  const index = rungs.length ? Math.min(S.rung.index, rungs.length - 1) : -1;
+  const at = rungs[index] ?? {rung:all[0].rung, feature:all[0].feature};
+  for (const r of all) if (r.feature.synthetic) S.made.set(r.feature.id, r.feature);
+  return {hit, feature:at.feature, rung:at.rung, rungs, index};
+}
+
+// Tab steps the ladder at the cursor; Shift-Tab steps back.
+export function stepRung(back: boolean) {
+  const aim = S.lastHover && aimAtCursor(S.lastHover);
+  if (!aim?.rungs || aim.rungs.length < 2) return false;
+  S.rung.index = (aim.index + (back ? aim.rungs.length - 1 : 1)) % aim.rungs.length;
+  S.hover = null;
+  hover(S.lastHover);
+  return true;
+}
+
+// The loops a click here could take, nearest first: the one at the cursor,
+// then the outer rim of each level face further along the line of sight.
+// Tab steps through them, so a floor seen past a rim can still be had.
+import { loopPreview } from './chains.ts';
+function loopOptions(op: any, edge: any, face: any, detail: any) {
+  const out: any[] = [];
+  const add = (option: any) => {
+    if (option && !out.some((o) => o.path.edges.length === option.path.edges.length && o.path.edges.every((id: string) => option.path.edges.includes(id)))) out.push(option);
+  };
+  add(loopPreview(op, edge, face));
+  for (const behind of viewport.facesAt(detail.x, detail.y)) if (behind !== face) add(loopPreview(op, null, behind));
+  return out;
+}
+
+// What pick lists need from the part: a pick's outline loop and plan-view
+// box, the region a face belongs to, and names for them.
+export function geoOf(setup: string | null) {
+  const ladder = setup && ladderOf(setup);
+  if (!ladder) return null;
+  return {
+    outline:(f: any) => ladder.outline(f), box:(f: any) => ladder.box(f), loopName:(ids: string[]) => ladder.loopName(ids),
+    region:(face: any) => ladder.group(face), label:(f: any) => pickName(f), chainName:(chain: any) => chain.closed ? loopName(setup, chain) : null,
+  };
+}
+
+// A pick's name as the tag and chips show it.
+export function pickName(feature: any) {
+  const {name, dims} = featureLabel(S.manifest, feature);
+  return feature.count ? `${name} ×${feature.count}` : dims ? `${name} ${dims}` : name;
+}
+
+export function featureById(id: string) {
+  if (S.made.has(id)) return S.made.get(id);
+  for (const list of S.features.values()) {
+    const f = list.find((x) => x.id === id);
+    if (f) return f;
+  }
+  return null;
+}
+
+export function setupOfFeature(feature: any) {
+  return [...S.features].find(([, list]) => list.includes(feature))?.[0] ?? viewport.active;
+}
+
+// The open toolpath's picks, one per thing clicked (contracts/picks.js).
+export function picksFor(op: any) {
+  const setup = S.doc.opSetup.get(op.id);
+  return picksOf(S.manifest, S.features.get(setup), targetsOf(op), geoOf(setup));
+}
+
+// The way the tool points for this toolpath, in the model frame: its picked
+// direction, else its setup's Z.
+function toolDirection(op: any) {
+  if (op.orientation?.kind === 'tool_axis' && op.orientation.axis) return op.orientation.axis;
+  const setup = S.job!.setups.find((s) => s.id === S.doc.opSetup.get(op.id));
+  return setup?.frame?.rotation?.[2] ?? [0, 0, 1];
+}
+
+// Whether a click can add this to what the toolpath cuts: a kind it takes,
+// and for a hole, one the tool runs along.
+function takes(op: any, feature: any) {
+  return accepts(S.manifest, op.kind, feature) && (feature.dia == null || alongAxis(feature, toolDirection(op)));
+}
+
+export function facesOf(setup: string, targets: any) {
+  const byId = new Map((S.features.get(setup) ?? []).map((f) => [f.id, f]));
+  const faces = new Set(targets.faces ?? []);
+  for (const id of [...targets.features ?? [], ...targets.edges ?? [], ...(targets.chains ?? []).flatMap((c: any) => c.edges)]) for (const f of byId.get(id)?.faces ?? []) faces.add(f);
+  return [...faces];
+}
+
+export function targetFaces(op: any) {
+  return facesOf(S.doc.opSetup.get(op.id), op.targets ?? {});
+}
+
+// The faces lit as picked: the free selection, or while a toolpath's picks
+// are being made, what it cuts (its chains are drawn as lines instead).
+export function selectionFaces() {
+  if (S.sel) return S.sel.ids.flatMap((id: string) => featureById(id)?.faces ?? []);
+  const op = viewport.picking && openOp();
+  return op ? facesOf(S.doc.opSetup.get(op.id), {...targetsOf(op), chains:[]}) : [];
+}
+
+// ---------- the tag at the cursor ----------
+
+// The words at the cursor: what a click takes (its name and rung), and
+// whether the open toolpath can take it. State only, no instructions.
+function tagFor(feature: any, rung: string, loop: any) {
+  const op = openOp();
+  if (loop) return {text:loopName(S.doc.opSetup.get(op.id), loop) ?? 'Loop', word:`${loop.edges.length} edge${loop.edges.length === 1 ? '' : 's'}`, light:true};
+  if (activeChain(op)) return {text:pickName(feature), word:rung === 'chain' ? '' : RUNG_WORDS.oneEdge, light:true};
+  const live = op && liveField(op);
+  if (live?.control.pick) return {text:'', light:true};
+  const word = RUNG_WORDS[rung] ?? '';
+  if (op && !live && !takes(op, feature) && !pickAt(picksFor(op), feature)) {
+    const off = accepts(S.manifest, op.kind, feature) ? 'Not along the tool direction' : `Not for ${S.manifest!.kindLabel(op.kind)}`;
+    return {text:pickName(feature), word, no:off, light:false};
+  }
+  const on = op ? (live ? live.control.has(live.state, feature, geoOf(S.doc.opSetup.get(op.id))) : Boolean(pickAt(picksFor(op), feature)))
+    : S.sel?.ids.includes(feature.id);
+  return {text:pickName(feature), word, on, light:true};
+}
+
+function canvasPoint(detail: any) {
+  const r = viewport.canvas.getBoundingClientRect();
+  return {x:detail.x - r.left + 16, y:detail.y - r.top + 14};
+}
+
+function hideLens() { if (lensSig.value) lensSig.value = null; }
+
+function showTag(detail: any, aim: any) {
+  const {feature, hit} = aim;
+  const live = openOp() && liveField(openOp());
+  const tag: any = (feature || aim.loop) && !live?.control.pick ? tagFor(feature, aim.rung, aim.loop) : null;
+  // Where it sits on the ladder, when Tab has somewhere to go.
+  const step = aim.rungs?.length > 1 ? `${aim.index + 1}/${aim.rungs.length}` : '';
+  const left = hit && viewport.layers.lens && viewport.layers.stock && !viewport.picking ? viewport.stockLeft(hit.point, hit.normal) : null;
+  if (!tag && left == null) { hideLens(); return feature ? {light:true} : null; }
+  lensSig.value = {...canvasPoint(detail), kind:'tag', title:tag?.text || undefined, word:tag?.word || undefined, step, no:tag?.no, on:tag?.on, left};
+  return tag;
+}
+
+function lensText(detail: any, text: string | null, kind: 'text' | 'why' = 'text', sub?: string) {
+  if (!text) { hideLens(); return; }
+  lensSig.value = {...canvasPoint(detail), kind, title:text, sub};
+}
+
+// The chip of whatever is under the cursor lights up too, and the other way round.
+function lightChips(ids: string[]) {
+  const now = litSig.value;
+  if (now.length !== ids.length || now.some((id, i) => id !== ids[i])) litSig.value = ids;
+}
+
+// ---------- hover and click ----------
+
+export function hover(detail: any) {
+  S.lastHover = detail;
+  if (!detail) {
+    hideLens();
+    if (S.heightGhost) { S.heightGhost = null; syncPlanes(); }
+    if (S.hover) { S.hover = null; viewport.setHighlight(selectionFaces()); showChain(displayedChain(openOp())); lightChips([]); viewport.canvas.style.cursor = 'grab'; }
+    return;
+  }
+  // Picking a value off the part: the edge or face it would come from
+  // lights up, and the lens reads the value it gives.
+  if (S.valuePick && S.valuePick.op === openOp()?.id) {
+    S.hover = null;
+    const at = valueAt(S.valuePick.pick, detail);
+    viewport.setLines(at?.edge ? [at.edge.points] : []);
+    viewport.setHighlight(selectionFaces(), !at?.edge && at?.face ? at.face.faces : []);
+    lensText(detail, at?.why ?? at?.text ?? null, at?.why ? 'why' : 'text');
+    viewport.canvas.style.cursor = 'crosshair';
+    return;
+  }
+  // Picking a tool direction: any face or edge will do, so no feature tags.
+  if (S.orientPick) { hideLens(); S.hover = null; viewport.canvas.style.cursor = 'crosshair'; return; }
+  if (S.armed && S.panel?.kind === 'setup') { axisHover(detail); return; }
+  if (stockHover(detail)) return;
+  if (zeroPicking()) { zeroHover(detail); return; }
+  const open = S.live?.slot && openOp();
+  if (open && S.live.op === open.id) {
+    const hit = viewport.pick(detail.x, detail.y);
+    const text = heightHover(open, hit, detail);
+    lensText(detail, text);
+    S.hover = null;
+    viewport.canvas.style.cursor = text ? 'crosshair' : 'grab';
+    return;
+  }
+  const idle = openOp();
+  if (idle && !pickBox(idle)) {
+    // Nothing to pick into: no tags, nothing lit.
+    hideLens();
+    if (S.hover) { S.hover = null; viewport.setHighlight(selectionFaces()); showChain(displayedChain(idle)); lightChips([]); }
+    viewport.canvas.style.cursor = 'grab';
+    return;
+  }
+  const aim = aimAtCursor(detail);
+  const {feature} = aim;
+  const tag: any = showTag(detail, aim);
+  const op = openOp();
+  const chain = activeChain(op);
+  const loop = aim.loop;
+  const key = `${feature?.id}:${tag?.light}:${chain?.mode ?? ''}:${loop?.edges.join() ?? ''}`;
+  if (key !== S.hover?.key) {
+    S.hover = feature || loop ? {id:feature?.id, key} : null;
+    const edge = feature && S.manifest!.feature(feature.kind).address === 'edges';
+    viewport.setHighlight(selectionFaces(), loop ? [aim.rim] : tag?.light && !edge && !chain ? feature.faces ?? [] : []);
+    showChain(displayedChain(op), loop ? edgeLines(loop) : tag?.light && edge ? edgeLines(feature) : []);
+    viewport.canvas.style.cursor = tag?.light || loop ? 'pointer' : feature ? 'not-allowed' : 'grab';
+    lightChips(feature ? feature.edges ?? [feature.id] : []);
+  }
+}
+
+export function click(detail: any) {
+  if (S.armed && S.panel?.kind === 'setup') { pickSetupAxis(aimAtCursor(detail)); return; }
+  if (S.valuePick && S.valuePick.op === openOp()?.id) { pickValue(S.valuePick, detail); return; }
+  if (S.orientPick) { pickOrientation(S.orientPick, aimAtCursor(detail)); return; }
+  if (zeroPicking()) { pickZero(detail); return; }
+  // With a toolpath open, the part takes clicks only while one of its
+  // selection boxes is switched on.
+  const open = openOp();
+  if (open && !pickBox(open) && !S.live?.slot) return;
+  if (viewport.markAt(detail.x, detail.y)) return;
+  const at = aimAtCursor(detail);
+  const {hit, feature} = at;
+  const op = openOp();
+  // The arrow on a picked open chain flips the side it cuts, as Fusion's red arrow does.
+  const flip = op && pickBox(op) === 'cut' ? arrowAt(op, detail) : null;
+  if (flip != null) { chainAction(op, 'chain-reverse', {index:flip}); return; }
+  if (activeChain(op)) { chainPick(op, feature, hit?.face, at.loop); return; }
+  const live = op && liveField(op);
+  const info = live?.control.pick && S.live?.slot && heightsOf(op);
+  const aim = info?.readout?.chart ? heightSnapAt(op, info, detail) : null;
+  if (aim) {
+    if (aim.ref) pickFrom(op, live, aim.ref.value);
+    else pickPoint(op, live, aim.snap.point);
+    S.snapHot = null;
+    return;
+  }
+  if (live?.control.pick && hit) {
+    const snap = info?.readout?.chart ? snapHeight(info, hit) : null;
+    const face = faceAt(hit);
+    const name = [face ? pickName(face) : null, snap && snap.what !== 'Point' ? snap.what : null].filter(Boolean).join(' · ') || null;
+    pickPoint(op, live, snap ? snap.point : hit.point.toArray(), name);
+    return;
+  }
+  if (live && feature) { toggleLive(op, live, feature); return; }
+  if (op) {
+    if (!feature) return;
+    // What the open toolpath can't cut closes it and is selected on the
+    // part, unless its picks are being made: then the tag has said why not.
+    if (!takes(op, feature) && !pickAt(picksFor(op), feature)) {
+      if (viewport.picking) return;
+      select(null);
+      pickFree(feature, false);
+      return;
+    }
+    togglePick(op, feature, detail.alt);
+    return;
+  }
+  if (feature) pickFree(feature, detail.shift);
+  else if (S.sel && !detail.shift) setSelection(null);
+  viewport.undive();
+}
+
+// A click on the open toolpath: the feature joins what it cuts, or leaves.
+// Clicks made while an edit is waiting fold into it, so a run of clicks is
+// one plan, not one per click.
+function togglePick(op: any, feature: any, single = false) {
+  const before = targetsOf(op);
+  // A click on what is picked takes that pick off, however it was picked.
+  const picked = pickAt(picksFor(op), feature);
+  if (picked) { setTargets(op, withoutEntries(before, picked.entries)); return; }
+  let next = withTarget(S.manifest, before, feature);
+  // Same diameter: every other hole of its size along the tool, as Fusion's
+  // Select same diameter. Off, a click takes the one hole under it.
+  if (S.sameDia && !single) {
+    const offers = ladderOf(S.doc.opSetup.get(op.id))?.grow(op.kind, before, feature) ?? [];
+    for (const other of (offers[0]?.features ?? []).filter((f: any) => takes(op, f))) next = withTarget(S.manifest, next, other);
+  }
+  // Same plane faces: the pockets whose floors share this one's height come too.
+  if (S.samePlane && pickMode(op) !== 'faces') {
+    const setup = S.doc.opSetup.get(op.id);
+    for (const other of samePlane(op, feature)) {
+      if (!pickAt(picksOf(S.manifest, S.features.get(setup), next, geoOf(setup)), other)) next = withTarget(S.manifest, next, other);
+    }
+  }
+  setTargets(op, next);
+}
+
+// The lowest height a feature reaches: a pocket's floor.
+function floorZ(feature: any) {
+  const zs = (feature.faces ?? []).flatMap((f: any) => viewport.faceVertices(f).map((v: number[]) => v[2]));
+  return zs.length ? Math.min(...zs) : null;
+}
+
+function samePlane(op: any, feature: any) {
+  const z = floorZ(feature);
+  if (z == null) return [];
+  const list = S.features.get(S.doc.opSetup.get(op.id)) ?? [];
+  return list.filter((f) => f !== feature && f.kind === feature.kind && accepts(S.manifest, op.kind, f) && Math.abs((floorZ(f) ?? Infinity) - z) < 1e-2);
+}
+
+export function setTargets(op: any, next: any) {
+  const entry = S.pending.get(op.id);
+  if (entry && !entry.sent) { entry.targets = next; refreshPicks(op); return; }
+  const pending = {targets:next, sent:false};
+  S.pending.set(op.id, pending);
+  refreshPicks(op);
+  void enqueue(`Change what ${op.name} cuts`, (id) => {
+    pending.sent = true;
+    return api.commands(id, [{action:'edit', target:op.id, body:{targets:pending.targets}}]);
+  }).then(() => {
+    if (S.pending.get(op.id) === pending) S.pending.delete(op.id);
+    const now = S.doc.ops.get(op.id);
+    if (now) refreshPicks(now);
+  });
+}
+
+// Taking one pick off the open toolpath (the × on its chip).
+export function untarget(op: any, entries: any) {
+  setTargets(op, withoutEntries(targetsOf(op), entries));
+}
+
+// The camera stays where it is: what was clicked is already in view.
+function refreshPicks(op: any) {
+  viewport.setHighlight(selectionFaces(), viewport.lit?.[1] ?? []);
+  if (S.selected === op.id) update();
+}
+
+// ---------- pick lists other than Cuts ----------
+
+// The open toolpath's live compound field, when it is not Cuts: its control,
+// and its value including clicks not yet planned.
+export function liveField(op: any) {
+  if (S.live?.op !== op.id) return null;
+  const field = S.manifest!.fields(op.kind).find((f: any) => f.key === S.live.key);
+  const control = field && compound[widgetOf(field)];
+  if (!control?.toggle && !control?.pick) return null;
+  const pending = S.pending.get(`${op.id}:${field.key}`);
+  return {field, control, state:pending ? {value:pending.value} : stateOf(op.params?.[field.key])};
+}
+
+// A point picked for the heights set from the selection (work frame array), saved in the model frame.
+function pickPoint(op: any, live: any, point: number[], name: string | null = null) {
+  const setup = S.job!.setups.find((s) => s.id === S.doc.opSetup.get(op.id));
+  const model = toModel(setup?.frame, point).map((v: number) => Math.round(v * 1e4) / 1e4);
+  const draft = `${op.id}:${live.field.key}`;
+  const ctx = {kind:S.manifest!.kind(op.kind), readouts:op.readouts};
+  const parts = S.drafts.get(draft)?.parts ?? live.control.parts(live.state, ctx);
+  const result = live.control.pick(parts, live.state, ctx, model, S.live?.slot);
+  if (!result.value) { if (result.error) toast(result.error, true); return; }
+  if (name) S.pointNames.set(`${op.id}:${S.live?.slot}`, {point:model, name});
+  S.drafts.delete(draft);
+  S.live = null;
+  S.heightGhost = null;
+  viewport.setHighlight(selectionFaces());
+  update();
+  void enqueue(`Change ${live.field.label}`, (id) => api.editOp(id, op.id, {params:{[live.field.key]:result.value}}));
+}
+
+// A height set from a named reference at the picked level, keeping its offset.
+function pickFrom(op: any, live: any, from: string) {
+  const draft = `${op.id}:${live.field.key}`;
+  const ctx = {kind:S.manifest!.kind(op.kind), readouts:op.readouts};
+  const parts = S.drafts.get(draft)?.parts ?? live.control.parts(live.state, ctx);
+  const result = live.control.pickFrom(parts, live.state, ctx, from, S.live?.slot);
+  S.drafts.delete(draft);
+  S.live = null;
+  S.heightGhost = null;
+  update();
+  if (result.same) return;
+  if (!result.value) { if (result.error) toast(result.error, true); return; }
+  void enqueue(`Change ${live.field.label}`, (id) => api.editOp(id, op.id, {params:{[live.field.key]:result.value}}));
+}
+
+function toggleLive(op: any, live: any, feature: any) {
+  const value = live.control.toggle(live.state, feature, pickName(feature), geoOf(S.doc.opSetup.get(op.id)));
+  // A pick the list can't use (a stay-inside pick with no closed outline).
+  if (value === undefined) return;
+  const key = `${op.id}:${live.field.key}`;
+  const entry = S.pending.get(key);
+  if (entry && !entry.sent) { entry.value = value; redraw(); return; }
+  const pending = {value, sent:false};
+  S.pending.set(key, pending);
+  redraw();
+  void enqueue(`Change ${live.field.label}`, (id) => {
+    pending.sent = true;
+    return api.editOp(id, op.id, pending.value == null ? {reset:[live.field.key]} : {params:{[live.field.key]:pending.value}});
+  }).then(() => {
+    if (S.pending.get(key) === pending) S.pending.delete(key);
+    redraw();
+  });
+}
+
+// ---------- chains drawn on the part ----------
+
+// An edge, or each edge of a chain, as a polyline in the setup frame.
+export function showChain(path: any, hoverLines: any[] = [], focus = false) {
+  const op = openOp();
+  const saved = pickedLines(op);
+  if (!path) { viewport.setLines([...saved, ...hoverLines]); return; }
+  const spec = op && S.manifest!.kind(op.kind)?.schema?.targets;
+  // When the operation has its own chart, setup XY alone cannot identify
+  // its physical left side. The planner owns the chart projection.
+  const area = Boolean(spec?.chainClosures?.length);
+  const edges = ladderOf(viewport.active)?.edges ?? [];
+  const joined = !path.closed && (S.chain?.path === path ? S.chain.join : targetsOf(op ?? {}).openClosure === 'join');
+  const {lines, labels} = chainPreview(edges, path, !op?.orientation && area && !joined, !area);
+  const join = joined ? chainEnds(edges, path) : null;
+  // A chain closed by a line bounds an area: no start, end or stock side to name.
+  viewport.setLines([...saved, ...lines, ...(join ? [join] : []), ...hoverLines], joined ? [] : labels);
+  if (focus) viewport.dive([], lines.flat());
+}
+
+// The picked open chain whose direction arrow is under the cursor, by index.
+function arrowAt(op: any, detail: any) {
+  const edges = ladderOf(viewport.active)?.edges ?? [];
+  if (targetsOf(op).openClosure === 'join') return null;
+  const r = viewport.canvas.getBoundingClientRect();
+  const chains = chainsFor(withPending(op));
+  for (let i = 0; i < chains.length; i++) {
+    if (chains[i].closed) continue;
+    const arrow = chainPreview(edges, chains[i], false, false).lines.slice(chains[i].edges.length).find((l: any) => l.length === 3);
+    if (!arrow) continue;
+    const tip = viewport.project(arrow[1]);
+    if (Math.hypot(tip.x - (detail.x - r.left), tip.y - (detail.y - r.top)) < 14) return i;
+  }
+  return null;
+}
+
+// While its picks are being made, a toolpath's saved chains stay drawn.
+function pickedLines(op: any) {
+  if (!op || !viewport.picking) return [];
+  const edges = ladderOf(viewport.active)?.edges ?? [];
+  const joined = targetsOf(op).openClosure === 'join';
+  return [...chainsFor(withPending(op)), ...(targetsOf(op).stockChains ?? [])].flatMap((chain: any) => {
+    const ends = joined && !chain.closed ? chainEnds(edges, chain) : null;
+    return [...chainPreview(edges, chain, false, false).lines, ...(ends ? [ends] : [])];
+  });
+}
+
+export function edgeLines(feature: any) {
+  const edges = new Set(feature.edges ?? [feature.id]);
+  const available = ladderOf(viewport.active)?.edges ?? [];
+  return available.filter((edge: any) => edges.has(edge.id)).map((edge: any) => edge.points);
+}
+
+// ---------- values read off the part ----------
+
+// The part edge nearest the cursor, its points in the setup frame.
+function edgeAtCursor(detail: any) {
+  const ladder = ladderOf(viewport.active);
+  if (!ladder) return null;
+  const r = viewport.canvas.getBoundingClientRect();
+  return ladder.nearestEdge((p: any) => viewport.project(p), detail.x - r.left, detail.y - r.top, null, 12, (p: any) => viewport.seen(p));
+}
+
+// The point of an edge nearest the cursor and how far along the edge it is.
+function pointOnEdge(points: any, detail: any) {
+  const r = viewport.canvas.getBoundingClientRect();
+  return nearestOnEdge(points, viewport.projectAll(points), detail.x - r.left, detail.y - r.top);
+}
+
+// The face feature a pick on the part landed on.
+function faceAt(hit: any) {
+  if (hit?.face == null) return null;
+  const id = String(hit.face);
+  return featureById(id.startsWith('face-') ? id : `face-${id}`);
+}
+
+// What a click would set a field to, read off the part under the cursor as
+// Fusion's selections do: the value, the words the lens shows, and what to
+// light. A pick that can't give one says why.
+function valueAt(pick: string, detail: any): any {
+  if (pick === 'edgeAngle' || pick === 'startPoint') {
+    const edge = edgeAtCursor(detail);
+    if (!edge) return null;
+    if (pick === 'edgeAngle') {
+      const angle = edgeAngle(edge.points);
+      return angle == null ? {edge, why:'That edge runs straight up the part. Pick one that runs across it.'}
+        : {edge, value:angle, text:`${num(angle, 1)}°`};
+    }
+    // The start is kept as a place along the picked edge, so it follows the
+    // part when the model or the setup changes.
+    const place = pointOnEdge(edge.points, detail);
+    return place && {edge, value:{edge:edge.id, at:Math.round(place.at * 1e4) / 1e4}, text:`${Math.round(place.at * 100)}% along`};
+  }
+  // Depth below a traced edge: an edge (a place along it) or a face, kept
+  // linked so the planner reads its height on every plan.
+  if (pick === 'depthBelow') {
+    const edge = edgeAtCursor(detail);
+    const place = edge && pointOnEdge(edge.points, detail);
+    if (place) return {edge, value:{edge:edge.id, at:Math.round(place.at * 1e4) / 1e4}, text:pickName(edge)};
+  }
+  const hit = viewport.pick(detail.x, detail.y);
+  const face = faceAt(hit);
+  if (!hit || !face) return null;
+  const name = pickName(face);
+  if (pick === 'depthBelow') return {face, value:{face:face.id}, text:name};
+  // The deepest place the tool reaches: a face (its lowest point), or with
+  // Alt the point clicked. Kept linked, so the stickout follows the stock.
+  if (pick === 'reachPoint') {
+    if (detail.alt) {
+      const setup = S.job!.setups.find((x) => x.id === S.doc.opSetup.get(openOp()?.id));
+      const point = toModel(setup?.frame, hit.point.toArray()).map((v: number) => Math.round(v * 1e4) / 1e4);
+      return {face, value:{point}, text:`Point on ${name}`};
+    }
+    return {face, value:{face:face.id}, text:name};
+  }
+  if (pick === 'faceRadius' || pick === 'faceDiameter') {
+    if (!(face.radius > 0)) return {face, why:'Not a round face.'};
+    const value = pick === 'faceRadius' ? face.radius : 2 * face.radius;
+    return {face, value, text:pick === 'faceRadius' ? `R ${num(value, 3)} mm` : `Ø ${num(value, 3)} mm`};
+  }
+  if (pick === 'chamferFace') {
+    const width = chamferWidth(hit.normal.toArray(), viewport.faceVertices(hit.face));
+    return width ? {face, value:width, text:`Width ${num(width, 3)} mm`} : {face, why:'Not a chamfer face.'};
+  }
+  const slope = faceSlope(hit.normal.toArray());
+  return {face, value:slope, text:`${num(slope, 1)}°`};
+}
+
+function pickValue({op:opId, key, pick}: any, detail: any) {
+  const at = valueAt(pick, detail);
+  if (!at) return;
+  if (at.why) { toast(at.why, true); return; }
+  S.valuePick = null;
+  viewport.setLines();
+  viewport.setHighlight(selectionFaces());
+  hideLens();
+  const op = S.doc.ops.get(opId);
+  const field = op && S.manifest!.fields(op.kind).find((f: any) => f.key === key);
+  void enqueue(`Change ${field?.label ?? key}`, (id) => api.editOp(id, opId, {params:{[key]:at.value}}));
+  update();
+}
+
+// Points a toolpath's tool the way a clicked face or edge points: an edge
+// near the cursor gives its direction, otherwise the face its normal or, when
+// round, its axis.
+function pickOrientation(opId: string, aim: any) {
+  const edge = aim.feature && S.manifest!.feature(aim.feature.kind).address === 'edges' ? aim.feature.id : null;
+  const face = aim.hit?.face != null ? String(aim.hit.face) : null;
+  const body = edge ? {edge} : face ? {face:face.startsWith('face-') ? face : `face-${face}`} : null;
+  if (!body) return;
+  S.orientPick = null;
+  orient(opId, body, 'Set the tool direction');
+}
+
+// ---------- picking a zero ----------
+
+// Whether a click in the view picks the open setup's zero.
+export function zeroPicking() {
+  return Boolean(S.zeroPick) && S.panel?.kind === 'setup' && viewport.active === S.zeroPick;
+}
+
+// The snaps of the setup being zeroed. Mid-height snaps only when the
+// server's Z zero offers a middle.
+function zeroSnaps() {
+  const setup = S.job?.setups.find((x) => x.id === S.zeroPick);
+  if (!setup) return [];
+  const box = S.snapBox ?? 'stock';
+  if (box === 'point') return S.partNear ?? [];
+  const z = S.manifest!.entity('setup').fields.find((f: any) => f.write?.path === 'origin.z');
+  return setupSnaps(setup, {middle:Boolean(z?.choices?.some((c: any) => c.value === 'center'))}).filter((x: any) => x.ref === box);
+}
+
+// The part's edge snaps for a setup (ends, middles, hole and arc centres),
+// worked out once per set of features.
+const partSnapCache = new WeakMap();
+function partSnaps(setupId: string) {
+  const features = S.features.get(setupId);
+  if (!features) return [];
+  if (!partSnapCache.has(features)) partSnapCache.set(features, edgeSnaps(features.filter((f) => Array.isArray(f.points))));
+  return partSnapCache.get(features);
+}
+
+// The part snaps to offer with the cursor here: hole centres always, and
+// those round the face under it. Kept, so the markers drawn are the ones
+// picked from.
+function nearPart(setupId: string, hit: any) {
+  S.partNear = partSnapsNear(partSnaps(setupId), hit?.face ?? null);
+  return S.partNear;
+}
+
+// While the Bodies panel is open, the body under the pointer or just
+// picked is outlined, and so are the stock and fixture bodies in their
+// colours, in the frame of what is in view.
+function bodyBoxes() {
+  if (S.panel?.kind !== 'bodies' || !S.bodies?.bodies) return [];
+  const setup = S.job?.setups.find((x) => x.id === viewport.active);
+  const inView = (b: any) => {
+    if (!setup) return b;
+    const [p, q] = [toWork(setup.frame, b.min), toWork(setup.frame, b.max)];
+    return {min:p.map((v: number, i: number) => Math.min(v, q[i])), max:p.map((v: number, i: number) => Math.max(v, q[i]))};
+  };
+  const sel = S.bodies.selection ?? {};
+  const of = (id: number) => S.bodies.bodies.find((b: any) => b.id === id)?.bounds;
+  const out: any[] = [];
+  for (const [role, ref] of [['stock', 'stock'], ['fixture', 'fixture']]) if (sel[role] != null && of(sel[role])) out.push({box:inView(of(sel[role])), ref});
+  if (S.bodyHot != null && of(S.bodyHot)) out.push({box:inView(of(S.bodyHot)), ref:'body'});
+  return out;
+}
+
+export function syncSnaps() {
+  const boxes = bodyBoxes();
+  if (boxes.length || S.panel?.kind === 'bodies') { viewport.setSnaps([], null, boxes); return; }
+  const op = heightPicking();
+  if (op) { viewport.setSnaps(heightSnaps(op), S.snapHot); return; }
+  if (!zeroPicking()) { viewport.setSnaps(stockHandles(), S.stockHot ?? null, stockBox()); return; }
+  const setup = S.job!.setups.find((x) => x.id === S.zeroPick)!;
+  const box = S.snapBox ?? 'stock';
+  viewport.setSnaps(zeroSnaps(), S.snapHot, box === 'point' ? [] : [{box:box === 'stock' ? setup.stockBounds : setup.partBounds, ref:box}]);
+}
+
+// While the Stock tab is open, the stock is drawn round the part, as it
+// will be after a handle drag still under way. Otherwise the stock of the
+// setup in view stays outlined while toolpaths are made, unless the stock
+// layer is off.
+function stockBox() {
+  const panel = S.panel?.kind === 'setup' && S.panel.tab === 'stock' ? setupOf() : null;
+  const setup = panel || viewport.layers.stock && S.job?.setups.find((x) => x.id === viewport.active);
+  if (!setup?.stockBounds) return [];
+  const stock = stockNow();
+  const axis = stock.mode === 'cylinder' ? axisMapOf(setup.frame?.rotation).findIndex(({k}: any) => k === 'xyz'.indexOf(stock.axis ?? 'z')) : null;
+  return [{box:S.stockDrag?.box ?? setup.stockBounds, ref:'stock', axis}];
+}
+
+// What is under the cursor while picking a zero: the nearest snap on screen,
+// or else the point on the part.
+function zeroAim(detail: any) {
+  const point = (S.snapBox ?? 'stock') === 'point';
+  const under = point ? viewport.pick(detail.x, detail.y) : null;
+  if (point) nearPart(S.zeroPick, under);
+  const snaps = zeroSnaps();
+  const r = viewport.canvas.getBoundingClientRect();
+  const at = nearestSnap(snaps, viewport.projectAll(snaps.map((s: any) => s.point)), {x:detail.x - r.left, y:detail.y - r.top});
+  if (at != null) return {index:at, snap:snaps[at]};
+  return under ? {hit:under} : {};
+}
+
+function zeroHover(detail: any) {
+  const aim: any = zeroAim(detail);
+  const hot = aim.index ?? null;
+  const shown = (S.snapBox ?? 'stock') === 'point' ? S.partNear : null;
+  if (hot !== S.snapHot || shown !== S.partShown) { S.snapHot = hot; S.partShown = shown; syncSnaps(); }
+  viewport.setMarker(aim.hit && !aim.snap ? aim.hit.point : null);
+  const text = aim.snap ? aim.snap.label : aim.hit ? 'Point on the part' : '';
+  S.hover = null;
+  viewport.canvas.style.cursor = text ? 'crosshair' : 'grab';
+  lensText(detail, text || null, 'text', 'Click to put the zero here');
+}
+
+// Puts the zero where the click aims: a snap writes its box point, so the
+// zero follows the box; a point on the part writes that model point.
+function pickZero(detail: any) {
+  const aim: any = zeroAim(detail);
+  const setup = S.job!.setups.find((x) => x.id === S.zeroPick);
+  if (!setup || !aim.snap && !aim.hit) return;
+  const at = aim.snap?.origin ? null : aim.snap ? aim.snap.point : aim.hit.point.toArray();
+  const origin = at ? {custom:toModel(setup.frame, at).map((v: number) => Math.round(v * 1e4) / 1e4)} : snapOrigin(aim.snap);
+  S.zeroPick = null;
+  S.snapHot = null;
+  viewport.setMarker(null);
+  hideLens();
+  const n = S.job!.setups.indexOf(setup) + 1;
+  void enqueue(`Set Setup ${n}'s zero`, (id) => api.commands(id, [{action:'setupSettings', target:setup.id, body:{origin}}]));
+  update();
+}
+
+// ---------- the setup's axes and stock handles ----------
+
+// Over a stock handle the cursor says it drags, and the handle lights.
+function stockHover(detail: any) {
+  const handles = stockHandles();
+  if (!handles.length) return false;
+  const r = viewport.canvas.getBoundingClientRect();
+  const hot = nearestSnap(handles, viewport.projectAll(handles.map((hnd: any) => hnd.point)), {x:detail.x - r.left, y:detail.y - r.top}) ?? null;
+  if (hot !== S.stockHot) { S.stockHot = hot; syncSnaps(); }
+  if (hot == null) return false;
+  hideLens();
+  viewport.canvas.style.cursor = 'grab';
+  return true;
+}
+
+// A press on a stock handle starts sizing the stock with it.
+export function grabAt(x: number, y: number) {
+  const handles = stockHandles();
+  if (!handles.length) return null;
+  const r = viewport.canvas.getBoundingClientRect();
+  const at = nearestSnap(handles, viewport.projectAll(handles.map((hnd: any) => hnd.point)), {x:x - r.left, y:y - r.top});
+  if (at == null) return null;
+  const hnd = handles[at];
+  const dir = [0, 0, 0];
+  dir[hnd.i] = hnd.sign;
+  const [p0, p1] = viewport.projectAll([hnd.point, hnd.point.map((v: number, k: number) => v + dir[k] * 10)]);
+  return {...hnd, x, y, px:[(p1.x - p0.x) / 10, (p1.y - p0.y) / 10], base:setupOf()!.stockBounds};
+}
+
+export function onGrab({grab, x, y, done}: any) {
+  const [px, py] = grab.px, len = px * px + py * py;
+  if (len < 1e-6) return;
+  const value = Math.max(0, Math.round((grab.value + ((x - grab.x) * px + (y - grab.y) * py) / len) * 2) / 2);
+  const grow = value - grab.value;
+  const box = {min:[...grab.base.min], max:[...grab.base.max]};
+  if (grab.key === 'radial') {
+    // The bar's section grows all round its axis.
+    for (const k of [0, 1, 2].filter((k) => k !== grab.axis)) { box.min[k] -= grow; box.max[k] += grow; }
+  } else {
+    // A centred allowance moves both sides; the ends move together.
+    const both = grab.key === 'ends' || grab.side === 'c';
+    if (grab.sign > 0 || both) box.max[grab.i] += grow;
+    if (grab.sign < 0 || both) box.min[grab.i] -= grow;
+  }
+  S.stockDrag = done ? null : {box, key:grab.key, value};
+  if (done && grow) panelNumber(grab.key, value);
+  syncSnaps();
+  redraw();
+}
+
+// A face or edge clicked while an axis is armed sets that axis. In X + Y
+// the X waits for the Y, since together they make Z.
+const AXIS_NEXT: Record<string, Record<string, string>> = {zx:{z:'x'}, zy:{z:'y'}, xy:{x:'y'}};
+function pickSetupAxis(aim: any) {
+  const edge = aim.feature && S.manifest!.feature(aim.feature.kind).address === 'edges' ? String(aim.feature.id) : null;
+  const face = aim.hit?.face != null ? String(aim.hit.face) : null;
+  const pick = edge ? (edge.startsWith('edge-') ? edge : `edge-${edge}`) : face ? (face.startsWith('face-') ? face : `face-${face}`) : null;
+  const setup = setupOf();
+  if (!pick || !setup) return;
+  if (S.armed === 'a') {
+    pickSetupAxisDone();
+    void aFromPick(setup, pick);
+    return;
+  }
+  const mode = S.orient.get(setup.id) ?? 'zx';
+  const axis = S.armed!;
+  const next = AXIS_NEXT[mode]?.[axis] ?? null;
+  if (mode === 'xy' && axis === 'x') { S.pendingX = pick; S.armed = 'y'; update(); return; }
+  const body = mode === 'xy' && axis === 'y' && S.pendingX ? {x:{pick:S.pendingX}, y:{pick}} : {[axis]:{pick}};
+  pickSetupAxisDone();
+  S.armed = next;
+  void editSetup(`${axis.toUpperCase()} from the part`, body);
+  update();
+}
+
+// While an axis is armed, the edge near the cursor or else the face under
+// it lights up: what a click would aim the axis along.
+function axisHover(detail: any) {
+  hideLens();
+  S.hover = null;
+  const aim = aimAtCursor(detail);
+  const edge = aim.feature && S.manifest!.feature(aim.feature.kind).address === 'edges';
+  viewport.setLines(edge ? edgeLines(aim.feature) : []);
+  viewport.setHighlight(selectionFaces(), !edge && aim.hit?.face != null ? [aim.hit.face] : []);
+  viewport.canvas.style.cursor = aim.hit || edge ? 'crosshair' : 'grab';
+}
+
+// ---------- height planes ----------
+
+// The open toolpath's heights: its control, its value, its readout and the
+// frame of the setup it belongs to. Null when it takes no heights.
+export function heightsOf(op: any) {
+  const field = S.manifest!.fields(op.kind).find((f: any) => compound[widgetOf(f)] === compound.heights);
+  if (!field) return null;
+  const setup = S.job!.setups.find((s) => s.id === S.doc.opSetup.get(op.id));
+  return {field, block:S.manifest!.kind(op.kind)?.schema?.heights, value:stateOf(op.params?.[field.key]).value,
+    readout:op.readouts?.[field.key], frame:setup?.frame};
+}
+
+function rectanglePlane(op: any) {
+  if (!op || op.orientation || S.doc.opSetup.get(op.id) !== viewport.active) return [];
+  const field = S.manifest!.fields(op.kind).find((f: any) => compound[widgetOf(f)]?.editor && f.editable);
+  if (!field || !stepOpen(opPickStep())) return [];
+  const rect = stateOf(withPending(op).params?.[field.key]).value;
+  if (!rect || ![rect.minX, rect.maxX, rect.minY, rect.maxY].every(Number.isFinite)) return [];
+  const setup = S.job!.setups.find((s) => s.id === viewport.active);
+  const z = setup?.partBounds?.max?.[2];
+  if (!Number.isFinite(z)) return [];
+  const corners = [[rect.minX, rect.minY, z], [rect.maxX, rect.minY, z], [rect.maxX, rect.maxY, z], [rect.minX, rect.maxY, z]];
+  return [{corners, triangles:[], color:'#8fd6ff', label:'Cutter-center limits', text:'Setup XY'}];
+}
+
+// While the step holding the open toolpath's heights is open, its planes cross
+// the part: one per height, the hovered or picked one stronger, plus the
+// level under the cursor while picking.
+export function syncPlanes() {
+  const op = S.doc && S.selected && !S.panel && !S.adding && S.doc.ops.get(S.selected);
+  const info = op && S.doc.opSetup.get(op.id) === viewport.active && heightsOf(withPending(op));
+  const limits = rectanglePlane(op);
+  const chart = info && stepOpen(info.field.step) && info.readout?.chart;
+  if (!chart) {
+    viewport.setPlanes(limits);
+    viewport.setTurn(null);
+    S.planeTags = limits;
+    placeTags();
+    return;
+  }
+  // A toolpath at a rotary index shows the part turned the way the rotary
+  // presents it, so its heights sit above the part as they do on the machine.
+  const setup = S.job!.setups.find((x) => x.id === S.doc.opSetup.get(op.id));
+  const line = setup?.rotaryAxis;
+  const angle = line && indexTurn(chart, info.frame?.rotation, line.direction);
+  if (angle) {
+    const point = toWork(info.frame, line.point);
+    const tip = toWork(info.frame, line.point.map((v: number, i: number) => v + line.direction[i]));
+    viewport.setTurn({point, direction:tip.map((v: number, i: number) => v - point[i]), angle});
+  } else viewport.setTurn(null);
+  const live = S.live?.op === op.id ? S.live.slot : null;
+  const work = (points: any[]) => points.map((c) => toWork(info.frame, c));
+  // A surface in the setup's work frame: planes, cylinders about the rotary
+  // or a sphere about the pivot.
+  const surface = (row: any, z: number) => {
+    const s = heightSurface(chart, row, z, info.readout.levels);
+    return {corners:work(s.corners), triangles:work(s.triangles), loops:s.loops.map(work), lines:s.lines.map(work)};
+  };
+  const rows = heightLevels(info.block, info.value, info.readout);
+  const planes = rows.filter((row: any) => row.z != null).map((row: any) => ({
+    ...surface(row, row.z), color:row.color, label:row.label, text:levelText(row),
+    strong:S.heightHover === row.key || live === row.key,
+  }));
+  const ghost = S.heightGhost?.op === op.id && rows.find((row: any) => row.key === S.heightGhost.key);
+  if (ghost) planes.push({...surface({...ghost, surface:null}, S.heightGhost.z), color:ghost.color, ghost:true, strong:true,
+    label:ghost.label, text:levelText({z:S.heightGhost.z, radial:radial(chart)})});
+  planes.push(...limits);
+  viewport.setPlanes(planes);
+  S.planeTags = planes;
+  placeTags();
+}
+
+// Plane labels sit in a column beside the planes, stacked so none covers
+// another, each with a leader to its plane. Measured once a label is drawn,
+// so a long label stays clear of the right pane.
+export function placeTags() {
+  const tags = S.planeTags ?? [];
+  if (!tags.length) { if (tagsSig.value) tagsSig.value = null; return; }
+  const r = viewport.canvas.getBoundingClientRect();
+  const GAP = 28;
+  const anchors = tags.map((tag: any) => viewport.projectAll(tag.corners).filter((p: any) => !p.behind)
+    .reduce((best: any, p: any) => !best || p.x > best.x ? p : best, null));
+  const xs = anchors.filter(Boolean).map((p: any) => p.x);
+  if (!xs.length) { tagsSig.value = null; return; }
+  const order = tags.map((tag: any, i: number) => ({tag, at:anchors[i], y:0})).filter((t: any) => t.at).sort((a: any, b: any) => a.at.y - b.at.y);
+  let y = -Infinity;
+  for (const t of order) { t.y = Math.max(t.at.y, y + GAP); y = t.y; }
+  const over = y - (r.height - 70);
+  if (over > 0) for (const t of order) t.y -= over;
+  const width = S.tagWidth ?? 150;
+  const x = Math.max(12, Math.min(Math.max(...xs) + 28, r.width - 12 - width));
+  const next = {w:r.width, h:r.height, x, rows:order.map((t: any) => ({label:t.tag.label, text:t.tag.text, color:t.tag.color, strong:Boolean(t.tag.strong), ghost:Boolean(t.tag.ghost),
+    ax:Math.min(t.at.x, r.width - 12), ay:t.at.y, y:t.y}))};
+  const before = tagsSig.value;
+  if (JSON.stringify(before) !== JSON.stringify(next)) tagsSig.value = next;
+}
+
+// While a height is being picked, the level under the cursor with the
+// height's offset, and what the lens says about it.
+function heightHover(op: any, hit: any, detail: any) {
+  const info = heightsOf(op);
+  const chart = info?.readout?.chart;
+  const aim = chart && detail ? heightSnapAt(op, info, detail) : null;
+  const hot = aim?.index ?? null;
+  if (hot !== S.snapHot || S.partNear !== S.partShown) { S.snapHot = hot; S.partShown = S.partNear; syncSnaps(); }
+  if (!chart || !hit && !aim) {
+    S.heightGhost = null;
+    syncPlanes();
+    // Before the plan gives levels, the face under the cursor still lights.
+    viewport.setHighlight(selectionFaces(), hit?.face != null ? [hit.face] : []);
+    const face = faceAt(hit);
+    return face ? pickName(face) : null;
+  }
+  const key = S.live.slot;
+  const draft = S.drafts.get(`${op.id}:${info.field.key}`)?.parts?.[`${key}.offset`];
+  const offset = Number(draft ?? info.value?.[key]?.offset ?? 0) || 0;
+  const {at, what} = aim ?? snapHeight(info, hit);
+  viewport.setHighlight(selectionFaces(), !aim && hit?.face != null ? [hit.face] : []);
+  S.heightGhost = {op:op.id, key, z:at + offset};
+  syncPlanes();
+  const row = heightLevels(info.block, info.value, info.readout).find((r: any) => r.key === key);
+  const name = radial(info.readout.chart) ? 'R' : 'Z';
+  return `${row?.label ?? 'Height'} · ${what} · ${name} ${levelText({z:at})}${offset ? ` ${offset > 0 ? '+' : '−'} ${levelText({z:Math.abs(offset)})} → ${levelText({z:at + offset})}` : ''} · Click to use`;
+}
+
+// While a height is being picked, the corners, top and bottom centres and
+// middles of the stock and model boxes snap too.
+function heightPicking() {
+  const op = S.live?.slot && openOp();
+  return op && S.live.op === op.id && heightsOf(op)?.readout?.chart ? op : null;
+}
+
+function heightSnaps(op: any) {
+  const setup = S.job!.setups.find((x) => x.id === S.doc.opSetup.get(op.id));
+  return [...setupSnaps(setup).filter((x: any) => x.kind === 'corner' || x.kind === 'boxCentre' || x.kind === 'faceCentre' && x.origin.z !== 'center'),
+    ...S.partNear ?? []];
+}
+
+// The box snap under the cursor, with the level it gives and the named
+// reference at that level, when the height can come from one (stock top,
+// model bottom...), so the height follows the box.
+function heightSnapAt(op: any, info: any, detail: any) {
+  nearPart(S.doc.opSetup.get(op.id), viewport.pick(detail.x, detail.y));
+  const snaps = heightSnaps(op);
+  const r = viewport.canvas.getBoundingClientRect();
+  const index = nearestSnap(snaps, viewport.projectAll(snaps.map((x: any) => x.point)), {x:detail.x - r.left, y:detail.y - r.top});
+  if (index == null) return null;
+  const snap = snaps[index];
+  const model = toModel(info.frame, snap.point);
+  const at = levelAt(info.readout.chart, model);
+  const slot = info.block?.heights?.find((x: any) => x.key === S.live.slot);
+  const levels = info.readout.levels ?? {};
+  const ref = slot?.references.find((x: any) => levels[x.value] != null && Math.abs(levels[x.value] - at) < 1e-3) ?? null;
+  return {index, snap, model, at, ref, what:ref ? ref.label : `${snap.label} (a fixed point)`};
+}
+
+// The level a click on the part sets. A flat face gives its own level. A
+// sloped or upright face spans many levels, so the pick snaps to its top or
+// bottom edge, whichever the cursor is nearer.
+function snapHeight(info: any, hit: any) {
+  const chart = info.readout.chart;
+  const level = (p: number[]) => levelAt(chart, toModel(info.frame, p));
+  const raw = hit.point.toArray();
+  const at = level(raw);
+  const vertices = hit.face == null ? [] : viewport.faceVertices(hit.face);
+  if (!vertices.length) return {point:raw, at, what:'Point'};
+  const levels = vertices.map(level);
+  const lo = Math.min(...levels), hi = Math.max(...levels);
+  if (hi - lo < 1e-4) return {point:raw, at:lo, what:'Flat face'};
+  const top = hi - at <= at - lo;
+  const z = top ? hi : lo;
+  return {point:vertices[levels.indexOf(z)], at:z, what:top ? 'Top edge of this face' : 'Bottom edge of this face'};
+}

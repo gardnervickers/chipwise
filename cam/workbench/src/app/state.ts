@@ -1,0 +1,124 @@
+// The workbench's state. `S` holds what the controllers work with; the
+// panes are Preact components that read it. A change to S is drawn by
+// calling `redraw()` (or the named helpers that call it): every pane
+// renders again from S and Preact changes only the DOM that differs, so
+// focus, typed text and scroll are never lost.
+//
+// What moves every frame (the clock, the lens at the cursor, the plane
+// tags) has signals of its own, so playback redraws only what shows it.
+import { signal } from '@preact/signals';
+import { Timeline } from '../../contracts/timeline.js';
+import type { Manifest } from '../../contracts/manifest.js';
+import type { Viewport } from '../../view/viewport.js';
+import type { Job } from '../types.ts';
+
+export const SAMPLES: [string, string][] = [['bracket', 'Bracket'], ['manifold', 'Manifold'], ['mold', 'Mold'], ['shaft', 'Shaft (4th axis)'], ['bearing-block', 'Bearing block (4th axis)']];
+export const STORE = 'chipwise.workbench.job';
+
+export interface Panel {kind: 'machine' | 'material' | 'model' | 'bodies' | 'setup'; id?: string; tab?: string; role?: string; asking?: string | null}
+
+export interface State {
+  manifest: Manifest | null;
+  jobId: string | null;
+  job: Job | null;
+  doc: any;
+  features: Map<string, any[]>;
+  sims: Map<string, any>;
+  volumes: Map<string, any>;
+  timeline: any;
+  t: number;
+  playing: boolean;
+  pausedAt: any;
+  selected: string | null;
+  current: string | null;
+  hover: any;
+  sceneKey: string | null;
+  planKey: string | null;
+  controller: AbortController | null;
+  phase: any;
+  offline: string | null;
+  post: any;
+  firstPlan: boolean;
+  gen: any;
+  published: number | null;
+  prints: Map<string, string>;
+  cut: any;
+  planned: Map<string, any>;
+  anchor: any;
+  mark: any;
+  focus: string | null;
+  sel: any;
+  pending: Map<string, any>;
+  pointNames: Map<string, any>;
+  typed: Map<string, any>;
+  typedStock: any;
+  typedSetups: Map<string, any>;
+  live: any;
+  rung: any;
+  made: Map<string, any>;
+  grown: any;
+  items: any;
+  stage: string | null;
+  step: string | null;
+  routeSetup: string | null;
+  panel: Panel | null;
+  orient: Map<string, string>;
+  armed: string | null;
+  pendingX: string | null;
+  bodies: any;
+  [key: string]: any;
+}
+
+export const S: State = {
+  manifest:null, jobId:null, job:null, doc:null,
+  features:new Map(), sims:new Map(), volumes:new Map(),
+  timeline:new Timeline(), t:0, playing:false, pausedAt:null,
+  selected:null, current:null, hover:null,
+  sceneKey:null, planKey:null, controller:null,
+  phase:null, offline:null, post:{}, firstPlan:true,
+  gen:null, published:null, prints:new Map(), cut:null, planned:new Map(),
+  anchor:null, mark:null, focus:null, sel:null,
+  pending:new Map(), pointNames:new Map(), typed:new Map(), typedStock:null, typedSetups:new Map(),
+  live:null, rung:null, made:new Map(), grown:null, items:null,
+  stage:null, step:null, routeSetup:null, panel:null,
+  orient:new Map(), armed:null, pendingX:null, bodies:null,
+  // The open toolpath's tabs, and compound entries not yet complete.
+  ostep:null, drafts:new Map(),
+  menu:null, adding:null,
+};
+
+// Every pane draws from S; this asks them to draw again. Many calls in one
+// task make one render.
+export const version = signal(0);
+export function redraw() { version.value++; }
+
+// The clock, drawn by the timeline 60 times a second while playing.
+export interface ClockState {t: number, playing: boolean, label: string, motion: any}
+export const clockSig = signal<ClockState>({t:0, playing:false, label:'', motion:null});
+
+// The tag at the cursor over the part.
+export interface Lens {x: number, y: number, kind: 'tag' | 'text' | 'why', title?: string, word?: string, step?: string, no?: string, on?: boolean, left?: number | null, finished?: boolean, sub?: string}
+export const lensSig = signal<Lens | null>(null);
+
+// Labels for the height planes crossing the part, placed beside them.
+export const tagsSig = signal<any>(null);
+
+export interface Toast {text: string, bad: boolean, id: number}
+export const toastSig = signal<Toast | null>(null);
+let toastTimer = 0;
+export function toast(text: string, bad = false, ms = 4500) {
+  toastSig.value = {text, bad, id:Date.now()};
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { toastSig.value = null; }, ms) as unknown as number;
+}
+
+// The start screen.
+export interface Start {open: boolean, note: string, progress: boolean, recent: any[]}
+export const startSig = signal<Start>({open:false, note:'', progress:false, recent:[]});
+
+// The viewport, made once the page is drawn.
+export let viewport: Viewport = null as unknown as Viewport;
+export function setViewport(v: Viewport) { viewport = v; }
+
+// Feature ids under the cursor: their chips in the pane light up too.
+export const litSig = signal<string[]>([]);

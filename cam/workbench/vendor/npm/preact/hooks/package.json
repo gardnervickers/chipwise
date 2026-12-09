@@ -1,0 +1,12 @@
+{
+  "name": "preact-hooks",
+  "private": true,
+  "description": "Hook addon for Preact",
+  "main": "dist/hooks.mjs",
+  "module": "dist/hooks.mjs",
+  "types": "src/index.d.ts",
+  "license": "MIT",
+  "peerDependencies": {
+    "preact": "^10.0.0"
+  }
+}

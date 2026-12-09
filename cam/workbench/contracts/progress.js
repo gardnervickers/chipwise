@@ -7,7 +7,7 @@
 // made, how many came before it, and how long it has been at it. A plan
 // that is published but not loaded yet is loading, not planning.
 
-import { clock } from '../format.js';
+import { clock } from '../src/lib/format.ts';
 
 // Words for the steps before any toolpath is made.
 const PHASES = {reading:'Reading the part', features:'Finding features', planning:'Planning toolpaths'};

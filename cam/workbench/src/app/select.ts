@@ -1,0 +1,455 @@
+// What is open: a toolpath, a selection on the part, the add pane, a job
+// panel, one setup to work in, a menu. Opening one closes the others.
+import { api } from '../api.ts';
+import { findEntity } from '../../contracts/document.js';
+import { aimAt, featurePlans, kindChoice, machineFeature, withTarget } from '../../contracts/proposals.js';
+import { indexes } from './inspect.ts';
+import { fitSentence, pickerName } from '../../ui/adder.js';
+import { suggestedOption } from '../../ui/options.js';
+import { S, redraw, startSig, toast, viewport } from './state.ts';
+import { enqueue, refreshSoon } from './session.ts';
+import { rebuildTimeline, seek } from './plan.ts';
+import { featureById, selectionFaces, setupOfFeature, syncSnaps } from './picking.ts';
+import { pauseChain } from './chains.ts';
+import { disarm } from './setup.ts';
+import { switchKind } from './edits.ts';
+import { store, stored } from '../lib/format.ts';
+import { update } from './view.ts';
+import type { Panel } from './state.ts';
+
+// ---------- selection ----------
+
+export function select(id: string | null) {
+  S.adding = null;
+  S.sel?.abort.abort();
+  S.sel = null;
+  if (S.live?.op !== id) S.live = null;
+  // Selecting a toolpath, even the one open, starts on its Tool tab with
+  // nothing armed: picking starts only from a click on a selection box.
+  S.cutLive = null;
+  if (S.live && !S.live.slot) S.live = null;
+  S.ostep = null;
+  if (S.orientPick !== id) S.orientPick = null;
+  if (S.chainFocus?.op !== id) S.chainFocus = null;
+  if (S.chainReview?.draft.op !== id) S.chainReview = null;
+  if (S.chain) { S.chain = null; viewport.setLines(); }
+  if (S.valuePick?.op !== id) S.valuePick = null;
+  S.panel = null;
+  viewport.pinned = null;
+  S.selected = id;
+  const op = id && S.doc.ops.get(id);
+  const home = op ? S.doc.opSetup.get(id) : /^(setup|fixture):/.test(id ?? '') ? id!.split(':')[1] : null;
+  if (S.focus && home && home !== S.focus) setFocus(home);
+  if (op) {
+    S.playing = false;
+    const span = S.timeline.span(id);
+    if (span) seek(span.t0);
+    else {
+      // No time on the clock yet: the playhead goes to it once it has some.
+      S.anchor = {op:id, t:S.t, f:0};
+      const setup = S.doc.opSetup.get(id);
+      if (setup !== viewport.active) viewport.activate(setup, true);
+    }
+    // The camera stays where it was put: only the user moves it.
+    viewport.emphasize();
+  } else {
+    viewport.undive();
+    const entity = id && findEntity(S.doc, id);
+    if (entity?.type === 'fixture' || entity?.type === 'setup') showSetup(id!.split(':')[1]);
+  }
+  update();
+}
+
+// Esc on an open toolpath closes it.
+export function deselect() {
+  S.selected = null;
+  viewport.undive();
+  update();
+}
+
+// Turns the view to a setup: the playhead moves to its first toolpath, so
+// playback does not turn the view straight back.
+export function showSetup(setupId: string) {
+  if (viewport.active === setupId) return;
+  const span = S.timeline.spans.find((s: any) => s.setup === setupId);
+  if (span) seek(span.t0);
+  else viewport.activate(setupId, true);
+}
+
+// ---------- adding a toolpath ----------
+
+export function leaveAdding() {
+  if (!S.adding) return false;
+  S.adding = null;
+  S.suggestion = null;
+  S.kindCard = null;
+  // Switching a toolpath's kind and backing out goes back to that toolpath.
+  S.selected = S.switching && S.doc?.ops.has(S.switching) ? S.switching : null;
+  S.switching = null;
+  viewport.setHighlight([]);
+  update();
+  // The filter it was typed in is closed away; keys go back to the view.
+  if ((document.activeElement as HTMLElement | null)?.closest('#right')) viewport.canvas.focus({preventScroll:true});
+  return true;
+}
+
+// "Add a toolpath" takes over the settings pane for one setup. With a
+// toolpath to switch, the same picker changes that toolpath's kind.
+export function openAdder(setupId: string | null | undefined, switching: string | null = null) {
+  if (!setupId || !S.job) return;
+  S.stage = 'toolpaths';
+  if (S.focus && setupId !== S.focus) setFocus(setupId);
+  S.sel?.abort.abort();
+  S.sel = null;
+  S.panel = null;
+  viewport.pinned = null;
+  pauseChain();
+  S.valuePick = S.live = S.orientPick = null;
+  S.adding = setupId;
+  S.switching = switching;
+  S.addFilter = '';
+  S.addOpen = new Set();
+  S.selected = `add:${setupId}`;
+  showSetup(setupId);
+  S.focusFilter = Date.now();
+  update();
+}
+
+// The pencil by a toolpath's name reopens the picker to change its kind.
+export function changeKindOf(opId: string) {
+  const op = S.doc?.ops.get(opId);
+  if (op) openAdder(S.doc.opSetup.get(op.id), op.id);
+}
+
+export async function loadSuggestion(setup: string) {
+  const job = S.jobId;
+  S.suggestion = {setup, rows:null, off:new Set()};
+  redraw();
+  try {
+    const {suggested} = await api.suggestedToolpaths(job!, setup);
+    if (S.suggestion?.setup !== setup || S.jobId !== job) return;
+    S.suggestion.rows = suggested.map((op: any) => {
+      const features = (op.features ?? []).map(featureById).filter(Boolean);
+      return {id:op.id, label:op.name || S.manifest!.kindLabel(op.kind), why:features.length ? fitSentence(S.manifest, features) : ''};
+    });
+  } catch (error: any) {
+    if (S.suggestion?.setup !== setup) return;
+    S.suggestion.error = error.message;
+  }
+  redraw();
+}
+
+// The picker's view (all or only what fits this part) and whether it lists
+// experimental toolpaths stay as last chosen.
+const ADD_KEY = 'chipwise.wb.adder';
+try { Object.assign(S, {addView:'all', addLab:true}, JSON.parse(stored(ADD_KEY) ?? '{}')); } catch { S.addView = 'all'; S.addLab = true; }
+export function setAddView(view: string | null, lab: boolean | null = null) {
+  if (view) S.addView = view;
+  if (lab != null) S.addLab = lab;
+  store(ADD_KEY, JSON.stringify({addView:S.addView, addLab:S.addLab}));
+  redraw();
+}
+
+export function adderArgs(setup: any) {
+  const switching = S.switching && S.doc.ops.get(S.switching);
+  return {manifest:S.manifest, job:S.job, setup, features:S.features.get(setup.id), filter:S.addFilter ?? '', view:S.addView, lab:S.addLab,
+    open:S.addOpen ?? new Set(), current:switching ? kindChoice(S.manifest, switching) : null, suggest:!switching,
+    suggestion:S.suggestion?.setup === setup.id ? S.suggestion : null};
+}
+
+// A name no toolpath of the job has yet: the label, then "label 2", ...
+function freshName(label: string) {
+  const taken = new Set((S.job?.setups ?? []).flatMap((x) => x.ops.map((op) => op.name)));
+  if (!taken.has(label)) return label;
+  for (let n = 2; ; n++) if (!taken.has(`${label} ${n}`)) return `${label} ${n}`;
+}
+
+// A kind picked in the add pane: a new toolpath, or the switched one's new kind.
+export function pickKind(kind: string, fits: string[] = []) {
+  S.kindCard = null;
+  const switching = S.switching && S.doc.ops.get(S.switching);
+  if (switching) {
+    S.adding = null;
+    S.switching = null;
+    S.selected = switching.id;
+    switchKind(switching, kind);
+    update();
+    return;
+  }
+  addToSetup(S.adding, kind, fits.map(featureById).filter(Boolean));
+}
+
+// Adds a toolpath to the setup: aimed at a feature, or empty, in which case
+// it opens and clicks on the part add what it should cut.
+export function addToSetup(setup: string, kind: string, features: any[] = []) {
+  // One click is one toolpath, however long the queue ahead of it.
+  const key = `${setup}|${kind}`;
+  S.pendingAdds ??= new Set();
+  if (S.pendingAdds.has(key)) return;
+  S.pendingAdds.add(key);
+  S.adding = null;
+  const manifest = S.manifest!;
+  // A preset adds its kind with its settings already chosen.
+  const preset = manifest.kind(kind)?.create;
+  const body: any = {kind:preset?.kind ?? kind, setup};
+  if (preset?.params) body.params = {...preset.params};
+  // It is named for the entry picked, so it reads as that in the list.
+  if (preset) body.name = freshName(pickerName(manifest.kind(kind)));
+  // A preset cuts where toolpaths of its kind cut: ahead of the setup's
+  // first one planned the same way, so it meets the stock they would.
+  if (preset) {
+    const planner = (id: string) => manifest.kind(id)?.nativeKind ?? '';
+    const ops = S.job!.setups.find((x) => x.id === setup)?.ops ?? [];
+    const at = ops.findIndex((op) => planner(op.kind) === planner(preset.kind));
+    if (at > 0) body.after = ops[at - 1].id;
+  }
+  // Features it was added for: it starts out cutting them.
+  if (features.length) body.targets = features.reduce((t, f) => withTarget(manifest, t, f), {});
+  // It points the tool the way the setup's last toolpath does, as the next
+  // op at a tilted face nearly always cuts that face too.
+  const last = (S.job!.setups.find((x) => x.id === setup)?.ops ?? []).at(-1);
+  const along = last && S.doc.ops.get(last.id)?.orientation;
+  if (S.job!.rotaryAxes?.length && along && along.kind !== 'setup' && indexes(manifest.kind(body.kind))) body.orientation = along;
+  toast(`Adding ${manifest.kindLabel(kind)}…`);
+  update();
+  void enqueue(`Add ${manifest.kindLabel(kind)}`, async (id) => {
+    const result = await api.commands(id, [{action:'add', body}]);
+    const added = result?.op?.id;
+    if (added) { S.selected = added; S.fresh = added; }
+    return result;
+  }).finally(() => S.pendingAdds.delete(key));
+}
+
+// The suggested set, ticked, added at once.
+export function addSuggestion(skip: string[]) {
+  const {setup} = S.suggestion;
+  const n = S.job!.setups.findIndex((x) => x.id === setup) + 1;
+  S.suggestion = null;
+  leaveAdding();
+  void enqueue(`Suggested toolpaths for Setup ${n}`, (id) => api.autoToolpaths(id, setup, skip));
+}
+
+// ---------- working in one setup ----------
+
+// Locks the workbench onto one setup: only it plays, the add button and the
+// part add toolpaths to it, and the tree sets the other setups back.
+export function setFocus(id: string | null) {
+  S.focus = id && S.job?.setups.some((s) => s.id === id) ? id : null;
+  if (S.focus) {
+    S.playing = false;
+    if (S.adding && S.adding !== S.focus) S.adding = S.focus;
+    if (S.anchor && S.doc?.opSetup.get(S.anchor.op) !== S.focus) S.anchor = null;
+  }
+  rebuildTimeline();
+  if (S.focus && !S.anchor) {
+    const span = S.timeline.spans[0];
+    if (span) seek(span.t0); else viewport.activate(S.focus, true);
+  }
+  update();
+}
+
+// ---------- job panels ----------
+
+export function openPanel(panel: Panel) {
+  if (!panel || panel.kind === 'setup' && !S.job?.setups.some((s) => s.id === panel.id)) return;
+  leaveAdding();
+  S.sel?.abort.abort();
+  S.sel = null;
+  S.selected = null;
+  S.panel = panel;
+  disarm();
+  S.zeroPick = null;
+  S.snapHot = null;
+  // The setup a panel is open on stays in view whatever the playhead does.
+  viewport.pinned = panel.kind === 'setup' ? panel.id : null;
+  if (panel.kind === 'setup') showSetup(panel.id!);
+  update();
+  syncSnaps();
+}
+
+export function closePanel() {
+  S.panel = null;
+  viewport.pinned = null;
+  if (S.reimport) viewport.setModelGhost(null, null);
+  S.reimport = null;
+  disarm();
+  S.zeroPick = null;
+  S.snapHot = null;
+  syncSnaps();
+  update();
+}
+
+// A job-head button: the same press opens and closes its panel.
+export function togglePanel(kind: Panel['kind']) {
+  if (!S.job) return;
+  if (S.panel?.kind === kind) closePanel();
+  else openPanel({kind, role:'part'});
+}
+
+// ---------- the free selection on the part ----------
+
+// The selection made with nothing open.
+export function pickFree(feature: any, add: boolean) {
+  const setup = setupOfFeature(feature);
+  let ids = add && S.sel?.setup === setup ? [...S.sel.ids] : [];
+  if (add && ids.includes(feature.id)) ids = ids.filter((id) => id !== feature.id);
+  else if (!ids.includes(feature.id)) ids.push(feature.id);
+  if (setup !== viewport.active) viewport.activate(setup, true);
+  setSelection(setup, ids);
+}
+
+export function setSelection(setup: string | null, ids: string[] = []) {
+  S.sel?.abort.abort();
+  if (!ids.length) {
+    S.sel = null;
+    viewport.setHighlight([]);
+    update();
+    return;
+  }
+  const lead = featureById(ids.at(-1)!);
+  const features = S.features.get(setup!) ?? [];
+  const local = machineFeature(S.manifest, S.job, features, lead, setup);
+  const plans = featurePlans(S.manifest, S.job, features, lead, setup);
+  const sel = S.sel = {setup, ids, lead:lead.id, options:[...plans, ...local.suggested, ...local.others], checking:true, abort:new AbortController()} as any;
+  S.selected = null;
+  S.adding = null;
+  S.panel = null;
+  viewport.setHighlight(selectionFaces());
+  update();
+  // The server knows which toolpaths really fit; its answer replaces the local guess.
+  const rev = S.job!.rev;
+  api.proposals(S.job!.jobId, {setup, feature:lead.id, rev}, sel.abort.signal).then(async (result) => {
+    if (S.sel !== sel) return;
+    sel.options = result.proposals;
+    sel.checking = false;
+    sel.timing = true;
+    redraw();
+    // Each suggested option is planned on its own, so its time shows as
+    // soon as it is ready. While the job plans, the option waits its turn.
+    for (const option of sel.options.filter(suggestedOption)) {
+      for (let tries = 0; tries < 60 && S.sel === sel; tries++) {
+        const timed = await api.optionTime(S.job!.jobId, {rev, commands:option.commands}, sel.abort.signal);
+        if (!timed.busy) { option.seconds = timed.seconds; break; }
+        await new Promise((done) => setTimeout(done, 1000));
+      }
+      if (S.sel !== sel) return;
+      redraw();
+    }
+  }).catch(() => {}).finally(() => {
+    if (S.sel !== sel) return;
+    sel.checking = false;
+    sel.timing = false;
+    redraw();
+  });
+}
+
+// A suggestion for the selection taken: the toolpath added aimed at it.
+export function addProposal(id: string) {
+  const proposal = S.sel?.options.find((p: any) => p.id === id);
+  if (!proposal) return;
+  const commands = aimAt(S.manifest, proposal, S.sel.ids.map(featureById).filter(Boolean));
+  setSelection(null);
+  void enqueue(`Add ${proposal.label}`, async (job) => {
+    const result = await api.commands(job, commands);
+    const added = result?.op?.id;
+    if (added) { S.selected = added; S.fresh = added; }
+    return result;
+  });
+}
+
+// Enter takes the selection's first plan or suggested toolpath.
+export function takeFirstProposal() {
+  const options = S.sel?.options ?? [];
+  const first = options.find((o: any) => o.provider === 'plan' && o.available) ?? options.find((o: any) => o.available && o.score > 0);
+  if (first) addProposal(first.id);
+}
+
+// ---------- issues ----------
+
+export async function loadIssues() {
+  if (!S.jobId) return;
+  const rev = S.job?.rev;
+  S.issues = {...S.issues, loading:true};
+  try {
+    const result = await api.issues(S.jobId);
+    if (S.job?.rev !== rev) return;
+    S.issues = {issues:result.issues, rev:result.rev, asked:rev};
+  } catch (error: any) {
+    S.issues = {issues:[], error:error.message, asked:rev};
+  }
+  syncIssues();
+  syncMark();
+  redraw();
+}
+
+// Loads the issues once the check of this revision is done.
+export function syncIssues() {
+  const v = S.job?.verification;
+  if (v?.current && v.pct >= 100 && S.issues?.asked !== S.job!.rev && !S.issues?.loading) void loadIssues();
+}
+
+// The marked place follows the plan on screen: it moves where the new plan
+// puts the same issue, hides while that plan's issues are on their way and
+// while its toolpath is switched off, and goes once the issue is gone.
+export function syncMark() {
+  const m = S.mark;
+  if (!m || !S.doc) return;
+  const op = m.op ? S.doc.ops.get(m.op) : null;
+  if (m.op && !op) { S.mark = null; viewport.setMarker(null); return; }
+  if (op?.enabled === false) { viewport.setMarker(null); return; }
+  if (m.kind === 'refusal') {
+    const xyz = op.refusal?.at?.xyz;
+    if (!xyz) S.mark = null;
+    viewport.setMarker(xyz ?? null);
+    return;
+  }
+  if (S.issues?.asked !== S.job!.rev || S.issues.loading) { viewport.setMarker(null); return; }
+  const issue = S.issues.issues?.find((i: any) => (i.target?.op ?? i.op?.id ?? null) === m.op && i.title === m.title);
+  const at = m.item == null ? issue?.at : issue?.items?.find((x: any) => x.text === m.item)?.at;
+  if (!at?.xyz) S.mark = null;
+  viewport.setMarker(at?.xyz ?? null);
+}
+
+// Selects what an issue is about and marks where it is on the part.
+// `item` names the one place of the issue that was picked.
+export function showIssue(issue: any, item: any = null) {
+  closeMenu();
+  S.mark = {kind:'issue', op:issue.target?.op ?? issue.op?.id ?? null, title:issue.title, item:item?.text ?? null};
+  const t = {...(issue.target ?? {})};
+  if (!t.op && issue.op?.id) t.op = issue.op.id;
+  if (!t.setup && issue.setup?.id) t.setup = issue.setup.id;
+  // An issue a setup step fixes opens that setup's panel.
+  if (t.setup && t.step && S.manifest!.setupRoute.some((s: any) => s.id === t.step)) {
+    S.mark = null;
+    viewport.setMarker(null);
+    openPanel({kind:'setup', id:t.setup, tab:'wcs'});
+    return;
+  }
+  if (t.op && S.doc.ops.has(t.op)) select(t.op);
+  else if (t.entity) select(t.entity);
+  else if (t.setup) select(`setup:${t.setup}`);
+  const at = issue.at;
+  if (at?.xyz) {
+    if (at.setup && at.setup !== viewport.active) viewport.activate(at.setup, true);
+    viewport.setMarker(at.xyz);
+  } else viewport.setMarker(null);
+}
+
+// ---------- menus ----------
+
+export function openMenu(name: 'post' | 'issues' | 'file') {
+  S.menu = name;
+  if (name === 'issues' && S.issues?.rev !== S.job?.rev && !S.issues?.loading) void loadIssues();
+  redraw();
+}
+export function closeMenu() { if (S.menu) { S.menu = null; redraw(); } }
+export function toggleMenu(name: 'post' | 'issues' | 'file') { if (S.menu === name) closeMenu(); else openMenu(name); }
+
+// The status pill: retry a failed check, open the start screen, or the issues.
+export function statusClick() {
+  const p = S.pill;
+  if (!p) return;
+  if (p.retry) { void api.verify(S.jobId!).then(() => refreshSoon()); return; }
+  if (!S.job) { startSig.value = {...startSig.value, open:true}; return; }
+  toggleMenu('issues');
+}

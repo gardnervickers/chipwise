@@ -1,0 +1,22 @@
+{
+  "name": "@preact/signals-utils",
+  "description": "Sub package for @preact/signals that contains some useful utilities",
+  "private": true,
+  "amdName": "preactSignalsutils",
+  "main": "dist/utils.js",
+  "module": "dist/utils.module.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/utils.mjs"
+    }
+  },
+  "dependencies": {
+    "@preact/signals-core": "workspace:^1.14.5"
+  },
+  "peerDependencies": {
+    "@preact/signals": "workspace:*",
+    "preact": ">= 10.25.0"
+  }
+}
