@@ -497,9 +497,10 @@ function apply(job) {
   if (S.gen && placeBuilt()) rebuildTimeline();
   $('#file').textContent = job.file?.name ?? 'Chipwise';
   document.title = `${job.file?.name ?? 'Chipwise'} · Chipwise`;
-  $('#undo').disabled = !job.history?.undo;
+  const back = !job.history?.undo && S.swapBack?.from === job.jobId ? S.swapBack : null;
+  $('#undo').disabled = !job.history?.undo && !back;
   $('#redo').disabled = !job.history?.redo;
-  $('#undo').title = job.history?.undo ? `Undo ${job.history.undo}` : 'Undo';
+  $('#undo').title = job.history?.undo ? `Undo ${job.history.undo}` : back ? `Undo: back to the job on ${back.name}` : 'Undo';
   $('#redo').title = job.history?.redo ? `Redo ${job.history.redo}` : 'Redo';
   if (!S.sims.size) rebuildTimeline();
   renderTree();
@@ -1669,10 +1670,14 @@ async function useModel() {
   S.reimport = {...r, applying:true};
   renderInspector();
   try {
+    const before = {id:S.jobId, name:S.job?.file?.name ?? 'the previous version'};
     const {jobId} = await api.reimport(S.jobId, r.file, true);
     // The toolpaths keep their ids on the new model, so a marked issue is
     // looked for again in its plan.
     const mark = S.mark;
+    // The new version is a new job; undo in it goes back to the old one
+    // until it has edits of its own.
+    S.swapBack = {from:jobId, to:before.id, name:before.name};
     await attach(jobId);
     S.mark = mark;
     syncMark();
@@ -1681,6 +1686,14 @@ async function useModel() {
     S.reimport = {error:error.message};
     renderInspector();
   }
+}
+
+// The features a re-import can name: not edges, and not a bare face,
+// which a count of faces says as well; each with its hover name.
+function movedFeatures() {
+  return [...S.features.values()].flat()
+    .filter((f) => S.manifest.feature(f.kind)?.address !== 'edges' && !/ face$/i.test(f.name ?? ''))
+    .map((f) => ({...f, name:pickName(f)}));
 }
 
 // What a detached setup or toolpath is called in the job list.
@@ -1752,7 +1765,7 @@ function renderPanel() {
     return;
   }
   if (panel.kind === 'model') {
-    inspector.showPanel(S.job?.file?.name ?? 'Model', modelHtml({file:S.job?.file?.name ?? 'the model', reimport:S.reimport,
+    inspector.showPanel(S.job?.file?.name ?? 'Model', modelHtml({features:movedFeatures(), file:S.job?.file?.name ?? 'the model', reimport:S.reimport,
       setups:S.job?.setups.length ?? 0, ops:S.doc?.ops.size ?? 0, names:entityName}));
     return;
   }
@@ -3056,7 +3069,16 @@ function setupAction(setup, name, data) {
   }
 }
 
-$('#undo').addEventListener('click', () => enqueue('Undo', (id) => api.history(id, 'undo')));
+$('#undo').addEventListener('click', async () => {
+  // Undoing a new version of the model opens the job as it was.
+  const back = S.swapBack;
+  if (!S.job?.history?.undo && back?.from === S.jobId) {
+    S.swapBack = null;
+    try { await attach(back.to); toast(`Back on ${back.name}`); } catch (error) { toast(error.message, true); }
+    return;
+  }
+  enqueue('Undo', (id) => api.history(id, 'undo'));
+});
 $('#redo').addEventListener('click', () => enqueue('Redo', (id) => api.history(id, 'redo')));
 $('#rfold').addEventListener('click', () => {
   const folded = $('#right').classList.toggle('fold');
