@@ -953,6 +953,7 @@ impl<'a> Writer<'a> {
             None
         };
         let line = self.block(format!("T{} M6", tool.number))?;
+        self.position_rotaries(index)?;
         let length_line = match self.switch {
             Some(Switch::LengthG { on, .. }) => {
                 self.tool_length(&g_word(on), Some(tool.length_register))?
@@ -982,6 +983,46 @@ impl<'a> Writer<'a> {
         self.current_tool = Some(index);
         self.wear_checked = false;
         self.pending_m6 = Some(line);
+        Ok(())
+    }
+
+    /// Turn every rotary to where the next move of this tool starts, at the
+    /// tool change and before length compensation or TCP is switched on, so
+    /// the part turns with the tool retracted and no move at an index is
+    /// posted without its rotary words. The program never assumes where a
+    /// rotary was left.
+    fn position_rotaries(&mut self, tool: usize) -> Result<(), Error> {
+        let rotaries = self.request.machine.rotaries();
+        if rotaries.is_empty() {
+            return Ok(());
+        }
+        let next = self
+            .at
+            .as_ref()
+            .map(|at| at.motion)
+            .filter(|motion| motion.tool == tool)
+            .or_else(|| {
+                self.plan.moves[self.move_index.min(self.plan.moves.len())..]
+                    .iter()
+                    .map(|(_, motion)| *motion)
+                    .find(|motion| motion.tool == tool)
+            });
+        let Some(next) = next else {
+            return Ok(());
+        };
+        let target = grid(self.rotary, abc(next.from)).map_err(|e| self.bad(e))?;
+        let mut words = vec!["G0".to_string()];
+        for axis in rotaries {
+            let i = axis.name.index() - 3;
+            let letter = axis.name.as_str().as_bytes()[0].to_ascii_uppercase();
+            words.push(
+                self.rotary
+                    .word(letter.into(), target[i])
+                    .map_err(|e| self.bad(e))?,
+            );
+        }
+        self.block(words.join(" "))?;
+        self.angles = target;
         Ok(())
     }
 
