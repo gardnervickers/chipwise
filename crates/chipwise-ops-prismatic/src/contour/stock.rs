@@ -172,7 +172,7 @@ impl Contour {
         } else {
             self.stock_top(ctx)?.unwrap_or(self.top)
         };
-        self.prepare_from_top(ctx, cutting, ramped_entries, lateral_leads, levels_top)
+        Self { top: levels_top, ..self.clone() }.prepare_from_top(ctx, cutting, ramped_entries, lateral_leads, levels_top)
     }
 
     /// The top of the stock that is there, when it is below the top this
@@ -574,7 +574,7 @@ impl Contour {
                         let ring = Contour2::new(path.segments.clone(), true, tol)
                             .map_err(geometry_error)?;
                         if (ramped_entries || path.depths.is_some()) && info.wear.is_none() {
-                            add_ramp(path, info.depth, self.top + air_margin.max(0.5), tol)
+                            add_ramp(path, info.depth, self.top + air_margin.max(1.0), tol)
                                 .map_err(geometry_error)?;
                         } else if path.depths.is_none()
                             && let Some(access) =
@@ -582,7 +582,7 @@ impl Contour {
                                     .map_err(geometry_error)?
                         {
                             if access.is_closed() && info.wear.is_none() {
-                                add_ramp(path, info.depth, self.top + air_margin.max(0.5), tol)
+                                add_ramp(path, info.depth, self.top + air_margin.max(1.0), tol)
                                     .map_err(geometry_error)?;
                             } else {
                                 path.segments = access.segments().to_vec();
@@ -878,7 +878,7 @@ fn rough_pass(
         add_ramp(
             &mut path,
             depth,
-            profile.top + ctx.tolerance.total().max(0.5),
+            profile.top + ctx.tolerance.total().max(1.0),
             tol,
         )
         .map_err(|e| error(e.to_string()))?;
