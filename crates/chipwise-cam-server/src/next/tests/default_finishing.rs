@@ -9,6 +9,12 @@ use super::{
 };
 use crate::draft::{Draft, OpEdit};
 
+const POCKET: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/pocket.step");
+const SLOTS: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/slots.step");
+const DOME: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/dome.step");
+const PROFILE: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/profile.step");
+const FLIP: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/flip.step");
+
 #[test]
 fn smoke_wb1_challenge_restores_enabled_floors_and_walls() {
     assert_smoke_wb1_finishes(
@@ -77,7 +83,6 @@ fn assert_smoke_wb1_finishes(filename: &str, step: &[u8], saved: &str) {
 /// cuts its own pocket, and both programs post and replay clean in a chain.
 #[tokio::test]
 async fn flip_coupon_finishes_after_reduced_allowance_and_posts_both_sides() {
-    const FLIP: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/flip.step");
     let app = App::open_with_registry(None, None).unwrap();
     let router = super::super::super::router_for(app.clone());
     let route = submit_step(&router, "flip.step", FLIP, None).await;
@@ -192,49 +197,20 @@ fn default_finishing_after_roughing() {
     const SPACING_MM: f64 = 0.25;
     let mut failures = Vec::new();
     for (filename, step, min_floors, min_walls, min_slots, saved_floor) in [
-        ("bracket.step", BRACKET, 3, 2, 2, None),
+        // Coupons, one kind of default finish each (make_coupons.py). The
+        // flip coupon's two setups have their own test below.
+        ("pocket.step", POCKET, 2, 1, 0, None::<&str>),
+        ("slots.step", SLOTS, 1, 1, 2, None),
+        ("dome.step", DOME, 1, 0, 0, None),
+        ("profile.step", PROFILE, 2, 1, 0, None),
+        // A saved job that switched the pocket floor finish on again.
         (
-            "manifold.step",
-            include_bytes!("../../../../../cam/samples/manifold.step").as_slice(),
-            6,
-            6,
-            0,
-            None,
-        ),
-        (
-            "mold.step",
-            include_bytes!("../../../../../cam/samples/mold.step").as_slice(),
-            4,
-            0,
-            0,
-            None,
-        ),
-        // The same STEP generated for persona round goal-r2 with seed 20261201.
-        (
-            "challenge-16653068502039449290.step",
-            include_bytes!("../../../../../cam/fixtures/challenge-16653068502039449290.step")
-                .as_slice(),
-            2,
+            "pocket.step",
+            POCKET,
             2,
             1,
-            None,
-        ),
-        (
-            "bracket.step",
-            BRACKET,
-            4,
-            2,
-            1,
-            Some("top-flat_finish-016296e3242698e0"),
-        ),
-        (
-            "challenge-16653068502039449290.step",
-            include_bytes!("../../../../../cam/fixtures/challenge-16653068502039449290.step")
-                .as_slice(),
-            3,
-            2,
             0,
-            Some("top-flat_finish-31e19f39390104f9"),
+            Some("top-flat_finish-0d7061c160b4b32e"),
         ),
     ] {
         let part = analyse_step(step).unwrap();
