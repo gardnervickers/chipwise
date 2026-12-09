@@ -430,14 +430,20 @@ pub struct PlanProgress<'a> {
 
 type PlanProgressFn = Box<dyn Fn(PlanProgress) + Send>;
 
-/// One operation's toolpath has just been planned. A preview only: the plan
-/// that is published can still differ, and a later pass can plan it again.
+/// One operation's toolpath has just been planned, or the operation was
+/// refused. A preview only: the plan that is published can still differ,
+/// and a later pass can plan it again.
 #[derive(Clone, Copy)]
 pub struct PlanBuilt<'a> {
     pub operation: &'a str,
+    pub kind: &'a str,
     /// The plan's setup record, with its `origin_model` and `rotation`.
     pub setup: &'a Value,
-    pub path: &'a Toolpath,
+    /// `None` when the operation was refused.
+    pub path: Option<&'a Toolpath>,
+    /// The operation's outcome so far: its status, and its reason,
+    /// diagnostic and errors when it has them.
+    pub outcome: &'a Value,
     pub pass: usize,
 }
 
@@ -798,6 +804,7 @@ fn plan_with_assemblies(
     // The stock and fixture bodies become the job's; the rest is machined.
     let machined = bodies::apply(part, &mut job)?;
     let part = machined.as_ref().unwrap_or(part);
+    job.stock = rotary_plan::held_stock(&job, part)?;
     tool_axis::relink(part, &mut job);
     job.validate(&part.sha256)?;
     let implicit_primary = job.setups.is_empty();
@@ -842,17 +849,11 @@ fn plan_with_assemblies(
     let primary_frame = plan::setup_coordinates(
         part.bbox,
         &job.stock,
-        &job.setups.first().map_or_else(
-            || Setup {
-                origin: job.origin.unwrap_or_default(),
-                ..Setup::default()
-            },
-            |setup| {
-                let mut setup = setup.clone();
-                settings::configure_setup(&job, true, &mut setup);
-                setup
-            },
-        ),
+        &job.setups.first().map_or_else(Setup::default, |setup| {
+            let mut setup = setup.clone();
+            settings::configure_setup(&job, true, &mut setup);
+            setup
+        }),
     )?;
     let primary_fixture = job.effective_workholding(job.setups.first());
     let second_side_grip = job
@@ -901,7 +902,6 @@ fn plan_with_assemblies(
             && (implicit_primary || job.setups.iter().any(|setup| setup.secondary_roughing)),
         setups: settings::effective_setups(&job),
         every_face: job.plan_every_face,
-        origin: job.origin,
         finish_outer,
         second_side_grip,
         tap_threads: rigid_tap && saved_tapping.unwrap_or(true),
@@ -962,9 +962,8 @@ fn plan_with_assemblies(
         "plasticFinish":{"value":plastic_finish,"source":if job.prefs.plastic_finish.is_some() {"job"} else {"auto"}},
         "stock":{"value":job.stock,"source":"job","result":geometry["stock_result"]},
         "workholding":{"value":workholding,"source":workholding_source},
-        "wcs":{"value":job.post_options.work_offset.or(job.wcs).map(|wcs| wcs.code()),
-            "source":if job.wcs.is_some() || job.post_options.work_offset.is_some() {"job"} else {"auto"}},
-        "origin":{"value":job.origin,"source":if job.origin.is_some() {"job"} else {"auto"}},
+        "wcs":{"value":job.post_options.work_offset.map(|wcs| wcs.code()),
+            "source":if job.post_options.work_offset.is_some() {"job"} else {"auto"}},
         "tools":{"value":job.tools,"source":"job"},
     });
     let mut programs = Vec::with_capacity(job.setups.len());
@@ -1707,13 +1706,30 @@ fn plan_with_assemblies(
                     {
                         built(PlanBuilt {
                             operation: &id,
+                            kind: &operation.kind,
                             setup,
-                            path: &path,
+                            path: Some(&path),
+                            outcome: &outcome,
                             pass,
                         });
                     }
                     toolpaths.push(path);
                 }
+            }
+            // A refusal is shown as soon as it is known, like a toolpath.
+            if operation.enabled
+                && outcome["status"] == "refused"
+                && let PlanScope::Paths { pass, .. } = scope
+                && let Some(built) = &cache.built
+            {
+                built(PlanBuilt {
+                    operation: &id,
+                    kind: &operation.kind,
+                    setup,
+                    path: None,
+                    outcome: &outcome,
+                    pass,
+                });
             }
             if let Some(notes) = outcome
                 .get("readouts")
@@ -2289,7 +2305,6 @@ fn normalize_geometry(
                 // A job with no setups of its own plans one for each part
                 // face it cuts, named by the face.
                 axes: SetupAxes::facing(&id).ok_or("missing setup face")?,
-                origin: job.origin.unwrap_or_default(),
                 secondary_roughing: setup_index > 0
                     && document["operations"].as_array().is_some_and(|ops| {
                         ops.iter()

@@ -683,6 +683,13 @@ summary i.dot{display:inline-block;width:6px;height:6px;border-radius:50%;backgr
 .sp-src:hover{border-color:rgba(143,214,255,.55)}
 .sp-src.on{border-color:var(--cyan);background:rgba(143,214,255,.12);color:var(--cyan)}
 .sp-axis .ico,.sp-slot .ico{border:1px solid var(--hair);height:31px;width:31px;font-size:14px}
+.sp-bars{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.sp-bars button{display:flex;flex-direction:column;align-items:flex-start;gap:1px;padding:6px 9px;border-radius:9px;border:1px solid var(--hair);text-align:left}
+.sp-bars button:hover{border-color:rgba(143,214,255,.55)}
+.sp-bars button[aria-pressed=true]{border-color:var(--cyan);background:rgba(143,214,255,.12)}
+.sp-bars b{font-weight:600;font-size:13px}
+.sp-bars small{font-size:11.5px;color:var(--ink-2);font-family:var(--f-num)}
+.sp-bars small.warn{color:var(--amber-ink)}
 .sp-axis .ico.on{border-color:var(--cyan);color:var(--cyan);background:rgba(143,214,255,.12)}
 .sp-row{display:flex;align-items:center;gap:8px}
 .sp-row .sp-seg{flex:1;width:auto}
@@ -720,6 +727,7 @@ summary i.dot{display:inline-block;width:6px;height:6px;border-radius:50%;backgr
 .sp-busy{height:3px;border-radius:2px;background:var(--hair);overflow:hidden}
 .sp-busy i{display:block;height:100%;width:35%;background:var(--cyan);animation:sp-busy 1.1s ease-in-out infinite alternate}
 @keyframes sp-busy{from{margin-left:0}to{margin-left:65%}}
+#rbusy{height:2px;margin:-4px 12px 4px}
 #jobname{font:inherit;color:inherit;border-radius:7px;padding:2px 6px;margin-left:-6px;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:left}
 #jobname:hover{background:var(--glass-2)}
 #jobname.on{background:rgba(143,214,255,.12);color:var(--cyan)}
@@ -766,3 +774,18 @@ summary i.dot{display:inline-block;width:6px;height:6px;border-radius:50%;backgr
 .picktype label{display:flex;align-items:center;gap:8px;font-size:12.5px;color:var(--ink-2)}
 .picktype select{width:auto;min-width:150px;padding:5px 8px}
 .samestart{font-size:12.5px;color:var(--ink-2);display:flex;gap:8px;align-items:center}
+
+/* keep-out blocks: clamps, plates and blocks a setup's toolpaths keep clear of */
+.items{display:flex;flex-direction:column;gap:8px}
+.items .item{display:flex;flex-direction:column;gap:8px;padding:9px 10px;border:1px solid var(--hair);border-radius:10px}
+.items .item.fixed{flex-direction:row;align-items:baseline;justify-content:space-between;gap:8px}
+.itemhead{display:flex;align-items:center;gap:6px}
+.itemhead input{flex:1;min-width:0;background:none;border:0;border-bottom:1px solid transparent;color:var(--ink);font:600 13.5px var(--f-body);padding:2px 0}
+.itemhead input:hover,.itemhead input:focus{border-bottom-color:var(--hair);outline:none}
+.itemhead .x{width:26px;height:26px;border-radius:7px;color:var(--ink-2);font-size:16px}
+.itemhead .x:hover{background:var(--glass-2);color:var(--ink)}
+.itemplace{margin:0;align-items:center}
+.itemplace span{font-size:12px;color:var(--ink-2);padding:0 6px 0 4px}
+.itemplace button{flex:1;padding:3px 4px}
+.items .presets{display:flex;flex-wrap:wrap;gap:6px;margin-top:2px}
+.items .presets .btn{flex:1 1 auto;justify-content:center}

@@ -8,11 +8,13 @@ use std::{
 
 use chipwise_contact::{
     ClearanceChecker, DistanceSource, LinearMove, PolylineMove, PoseCurve, SweepOptions,
-    SweepStatus, ToolPose, swept_clearance_status,
+    SweepStatus, ToolPose,
 };
 use chipwise_cutter::{BoundingCylinder, CutterShape, SegmentRole};
 use chipwise_geom::{Aabb3, Curve3, Point3, Unit3, Vec3, tolerance::ToleranceStage};
-use chipwise_stockview::{LocalStockClearance, Region, StockScenes, StockView, swept_stock_clear};
+use chipwise_stockview::{
+    LocalStockClearance, Region, StockScenes, StockView, SweptSource, swept_stock_status,
+};
 use chipwise_toolpath::{CompensationSide, CubicSpline, Feed, MoveKind, PoseSample};
 use rayon::prelude::*;
 
@@ -257,6 +259,114 @@ impl StockCertificates {
     }
 }
 
+/// Most straight cuts kept in a [CutTrack]. Older ones are forgotten.
+const CUT_TRACK_CHORDS: usize = 4096;
+/// Distance in mm a pose may stand to the side of an earlier cut and still
+/// count as over it.
+const CUT_TRACK_SIDE_MM: f64 = 0.005;
+
+/// The straight and circular cuts an operation has made so far, in order.
+///
+/// A pose on one of them, or straight above it along the tool axis, is in
+/// space the tool has already been in, provided the tool gets no narrower
+/// upward: every cross-section of the raised tool then lies inside the
+/// cross-section the tool had at that height when it made the cut. No
+/// stock is left there whatever a stock model from before the operation
+/// says, and however close the walls of the tool's own slot stand.
+#[derive(Default)]
+pub(super) struct CutTrack(Mutex<Vec<(u64, Curve3, Unit3)>>);
+
+impl CutTrack {
+    fn cuts(&self) -> std::sync::MutexGuard<'_, Vec<(u64, Curve3, Unit3)>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Add a cut made at one tool axis: a line, or an arc in a plane square
+    /// to the axis. Other cuts are not kept.
+    pub(super) fn record(&self, curve: Curve3, axis: Unit3) {
+        match curve {
+            Curve3::Line { .. } => {}
+            Curve3::Arc { normal, .. } if normal.get().dot(axis.get()).abs() >= 1.0 - 1e-12 => {}
+            _ => return,
+        }
+        let mut cuts = self.cuts();
+        let serial = cuts.last().map_or(0, |last| last.0 + 1);
+        if cuts.len() == 2 * CUT_TRACK_CHORDS {
+            cuts.drain(..CUT_TRACK_CHORDS);
+        }
+        cuts.push((serial, curve, axis));
+    }
+
+    /// A mark to [Self::rewind] to.
+    pub(super) fn mark(&self) -> u64 {
+        self.cuts().last().map_or(0, |last| last.0 + 1)
+    }
+
+    /// Forget the cuts recorded since a mark.
+    pub(super) fn rewind(&self, mark: u64) {
+        self.cuts().retain(|cut| cut.0 < mark);
+    }
+
+    /// Whether a pose is on an earlier cut or straight above it.
+    fn covers(&self, pose: ToolPose) -> bool {
+        let axis = pose.axis.get();
+        // Whether the pose stands over a point of the cut.
+        let over = |point: Point3| {
+            let above = pose.tip - point;
+            let height = above.dot(axis);
+            height >= -CUT_TRACK_SIDE_MM && (above - axis * height).length() <= CUT_TRACK_SIDE_MM
+        };
+        self.cuts().iter().rev().any(|&(_, curve, along)| {
+            if along.get().dot(axis) < 1.0 - 1e-12 {
+                return false;
+            }
+            match curve {
+                Curve3::Line { from, to } => {
+                    let chord = to - from;
+                    let length_squared = chord.length_squared();
+                    let s = if length_squared > 0.0 {
+                        ((pose.tip - from).dot(chord) / length_squared).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    over(from + chord * s)
+                }
+                Curve3::Arc {
+                    from,
+                    to,
+                    center,
+                    normal,
+                } => {
+                    let normal = normal.get();
+                    let flat = |point: Point3| {
+                        let out = point - center;
+                        out - normal * out.dot(normal)
+                    };
+                    let (start, end, out) = (flat(from), flat(to), flat(pose.tip));
+                    let radius = start.length();
+                    if out.length() <= CUT_TRACK_SIDE_MM || radius <= CUT_TRACK_SIDE_MM {
+                        return false;
+                    }
+                    // The pose's direction from the centre lies within the
+                    // sweep from `start` round to `end` about the normal.
+                    let turn = |a: Vec3, b: Vec3| a.cross(b).dot(normal);
+                    let within = if from == to {
+                        true
+                    } else if turn(start, end) >= 0.0 && start.dot(end) > -radius * radius {
+                        turn(start, out) >= 0.0 && turn(out, end) >= 0.0
+                    } else {
+                        // A sweep of a half turn or more: outside the
+                        // short way back from `end` to `start`.
+                        !(turn(end, out) > 0.0 && turn(out, start) > 0.0)
+                    };
+                    within && over(center + out * (radius / out.length()))
+                }
+                Curve3::Helix { .. } => false,
+            }
+        })
+    }
+}
+
 pub(super) struct LinkAvoids<'a> {
     scenes: &'a AvoidScenes<'a>,
     block: Mutex<Option<AvoidHit<'a>>>,
@@ -305,6 +415,8 @@ pub(super) struct Checks<'a, 'job, 'env> {
     pub(super) support_cache: &'a SupportCache,
     pub(super) line_certificates: &'a LineCertificates,
     pub(super) stock_certificates: &'a StockCertificates,
+    /// The cuts this operation has made so far.
+    pub(super) cut_track: &'a CutTrack,
     pub(super) virtual_stock: bool,
     #[cfg(test)]
     pub(super) test_fault: super::TestFault,
@@ -858,6 +970,29 @@ impl<'a> Checks<'a, '_, '_> {
         cutting: bool,
         margin: f64,
     ) -> Result<bool, PlanError> {
+        // A move straight along the tool axis whose lower end is over one
+        // of this operation's own cuts stays in space the tool has been in.
+        // Only a move that may touch stock is granted this way: the walls
+        // of the tool's own slot stand at its rim, and a stock model sees
+        // a rapid or a link between them as a graze.
+        if margin == 0.0
+            && motion.kind.is_cutting()
+            && motion.kind != MoveKind::Cut
+            && let Curve3::Line { from, to } = motion.curve
+        {
+            let axis = motion.axis.get();
+            let travel = to - from;
+            let along = travel.dot(axis);
+            if (travel - axis * along).length() <= CURVE_EPS
+                && self.over_own_cut(if along < 0.0 {
+                    motion.end()
+                } else {
+                    motion.start()
+                })
+            {
+                return Ok(true);
+            }
+        }
         // Candidate connections often retry the same withdrawal, approach,
         // or axial rapid suffix. Preserve the directed sweep and its exact
         // roles and margin. Bulk cutting chords are checked only once here.
@@ -993,34 +1128,26 @@ impl<'a> Checks<'a, '_, '_> {
                     })
             }));
         }
-        if let Some(stock) = self.scoped_stock() {
-            self.count.fetch_add(1, Ordering::Relaxed);
-            return Ok(stock.swept_clear(path, self.env.assembly, cutting, margin));
-        }
-        if let Some(stock) = self.local_sweep_stock() {
-            self.count.fetch_add(1, Ordering::Relaxed);
-            return Ok(swept_stock_clear(
-                stock,
-                path,
-                self.env.assembly,
-                cutting,
-                margin,
-            ));
-        }
-        let fallback = self.fallback_stock(path.pose(0.0).tip)?;
-        let Some(stock) = self.stock.or(fallback) else {
-            return Ok(false);
-        };
-        let scene = if cutting {
-            &stock.cuttable
+        // One source answers each sweep: the scoped box cache, the stock's
+        // own box certificates, or its boundary mesh. A source that cannot
+        // prove the sweep is not followed by another.
+        let source = if let Some(stock) = self.scoped_stock() {
+            SweptSource::Scoped(stock)
+        } else if let Some(stock) = self.local_sweep_stock() {
+            SweptSource::View(stock)
         } else {
-            &stock.solid
+            let fallback = self.fallback_stock(path.pose(0.0).tip)?;
+            let Some(stock) = self.stock.or(fallback) else {
+                return Ok(false);
+            };
+            SweptSource::Scenes(stock)
         };
         self.count.fetch_add(1, Ordering::Relaxed);
-        let result = swept_clearance_status(
-            scene,
-            self.env.assembly,
+        let status = swept_stock_status(
+            source,
             path,
+            self.env.assembly,
+            cutting,
             SweepOptions {
                 // The contact budget is the verifier rather than planner spacing.
                 required_margin: margin,
@@ -1028,8 +1155,10 @@ impl<'a> Checks<'a, '_, '_> {
             },
         )
         .map_err(|err| self.contact(path.pose(0.0).tip, err))?;
-        stats::sweep_evaluations(result.evaluations);
-        Ok(matches!(result.status, SweepStatus::Clear))
+        if let Some(evaluations) = status.evaluations {
+            stats::sweep_evaluations(evaluations);
+        }
+        Ok(status.clear)
     }
 
     fn scoped_stock(&self) -> Option<&LocalStockClearance<'_>> {
@@ -1068,6 +1197,11 @@ impl<'a> Checks<'a, '_, '_> {
 
     pub(super) fn station_air(&self, pose: ToolPose, margin: f64) -> Result<bool, PlanError> {
         if self.station_outside_bound(pose, margin) {
+            return Ok(true);
+        }
+        // The walls of the tool's own slot stand at its rim, so only a
+        // station asked for with no margin can be granted from the track.
+        if margin == 0.0 && self.over_own_cut(pose) {
             return Ok(true);
         }
         if self.virtual_stock
@@ -1521,6 +1655,36 @@ impl<'a> Checks<'a, '_, '_> {
             .transpose()
     }
 
+    /// Whether a pose is in space this operation's own cuts have already
+    /// swept: on an earlier straight cut or straight above it, with a tool
+    /// that gets no narrower upward. See [CutTrack].
+    pub(super) fn over_own_cut(&self, pose: ToolPose) -> bool {
+        self.cut_track.covers(pose) && self.widens_upward()
+    }
+
+    fn widens_upward(&self) -> bool {
+        let assembly = self.env.assembly;
+        let (low, high) = assembly.profile().z_range();
+        let mut heights: Vec<f64> = (0..=256)
+            .map(|step| low + (high - low) * f64::from(step) / 256.0)
+            .collect();
+        // Either side of every joint, where a radius can step.
+        for band in &assembly.bounding_cylinders() {
+            for joint in [band.z_low, band.z_high] {
+                heights.extend([joint - 1e-6, joint + 1e-6]);
+            }
+        }
+        heights.retain(|height| (low..=high).contains(height));
+        heights.sort_by(f64::total_cmp);
+        let mut widest = 0.0_f64;
+        heights.into_iter().all(|height| {
+            let radius = assembly.radius_at(height).unwrap_or(widest);
+            let widens = radius >= widest - 1e-9;
+            widest = widest.max(radius);
+            widens
+        })
+    }
+
     fn motion_execution_margin(&self) -> f64 {
         let reach = self.env.assembly.reach();
         let scale = (self.radius / if reach > 0.0 { reach } else { 1.0 }).max(1.0);
@@ -1607,13 +1771,17 @@ impl<'a> Checks<'a, '_, '_> {
                     match Motion::line(pose.tip, far.tip, near.axis, MoveKind::Rapid) {
                         Some(motion) if motion.curve.validate(CURVE_EPS).is_ok() => {
                             self.stock_enclosure_clear(motion, false, margin)
-                                || swept_stock_clear(
-                                    local.view,
+                                || swept_stock_status(
+                                    SweptSource::View(local.view),
                                     &motion.path(),
                                     self.env.assembly,
                                     false,
-                                    margin,
+                                    SweepOptions {
+                                        required_margin: margin,
+                                        ..self.sweep()
+                                    },
                                 )
+                                .is_ok_and(|status| status.clear)
                         }
                         _ => false,
                     },

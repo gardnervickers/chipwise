@@ -138,8 +138,6 @@ impl Draft {
                 "machine":{"profileId":engine.machine},
                 "post":engine.postprocessor,
                 "coolant":engine.coolant,
-                "wcs":"G54",
-                "origin":{"x":"min","y":"min","z":"stockTop"},
                 "stock":{"mode":"offset","sides":2.,"top":1.,"bottom":1.},
                 "prefs":{"cutDirection":"climb","autoChamfer":false,"plasticFinish":false,"keepOperationOrder":false,
                     "finishAllowance":{"walls":0.3,"floors":0.2}},
@@ -206,30 +204,13 @@ impl Draft {
         // Job settings own the coolant mode. Preserve authored output mappings.
         job.post_options.coolant = None;
 
-        let wcs = string(&settings["wcs"], "wcs")?;
-        if !WorkOffset::CODES.contains(&wcs) {
-            return Err("work offset must be G54 through G59.3".into());
-        }
+        // Each setup owns its zero and work offset (its setup settings).
         job.post_options.work_offset = None;
-        job.wcs = Some(serde_json::from_value(json!(wcs)).map_err(|error| error.to_string())?);
-        let origin =
-            compat::configure_origin(native_origin(&settings["origin"])?, &settings["origin"])?;
-        job.origin = None; // The workbench owns the primary setup origin and preserves each side's frame.
         job.stock = native_stock(&settings["stock"], part.bbox)?;
         let workholding = settings.get("workholding");
         let legacy_job_mode = job.workholding.is_none() && workholding.is_some();
         if let Some(choice) = workholding {
             job.workholding = Some(native_workholding(choice)?);
-        }
-        if let Some(first) = job.setups.first_mut() {
-            first.work_offset = wcs.into();
-            first.origin = origin;
-        } else if wcs != "G54" || !is_default_origin(&settings["origin"]) {
-            job.setups.push(Setup {
-                work_offset: wcs.into(),
-                origin,
-                ..Setup::default()
-            });
         }
         // A setup's rotary line comes from its own setting, resolved on the part.
         for setup in &mut job.setups {
@@ -261,9 +242,9 @@ impl Draft {
                 None => None,
             };
         }
-        // Authored values replace the fallbacks on the other setups.
-        let mut authored = BTreeSet::from([wcs.to_owned()]);
-        for setup in job.setups.iter_mut().skip(1) {
+        // Authored values replace the fallbacks the last plan stored.
+        let mut authored = BTreeSet::new();
+        for setup in &mut job.setups {
             let Some(values) = self.setup_settings.get(&setup.id) else {
                 continue;
             };
@@ -280,11 +261,10 @@ impl Draft {
         // reallocate an assigned offset that a setup's authored offset now uses.
         let mut used_offsets = BTreeSet::new();
         for (index, setup) in job.setups.iter_mut().enumerate() {
-            let own = index == 0
-                || self
-                    .setup_settings
-                    .get(&setup.id)
-                    .is_some_and(|values| values["wcs"].is_string());
+            let own = self
+                .setup_settings
+                .get(&setup.id)
+                .is_some_and(|values| values["wcs"].is_string());
             if !setup.work_offset.is_empty()
                 && (!own && authored.contains(&setup.work_offset)
                     || !used_offsets.insert(setup.work_offset.clone()))
@@ -436,7 +416,7 @@ impl Draft {
                 op
             })
             .collect();
-        for setup in engine.setups.iter_mut().skip(1) {
+        for setup in &mut engine.setups {
             let (Some(values), Some(before)) = (
                 self.setup_settings.get(&setup.id),
                 self.engine
@@ -586,12 +566,10 @@ impl Draft {
         object(body, "request")?;
         let result = match action {
             "settings" => {
-                if let Some(origin) = body.get("origin") {
-                    if origin.get("custom").is_some_and(|value| !value.is_null()) {
-                        self.settings["origin"] = json!({});
-                    } else if self.settings["origin"].get("custom").is_some() {
-                        self.settings["origin"] = json!({"x":"min","y":"min","z":"stockTop"});
-                    }
+                if body.get("origin").is_some() || body.get("wcs").is_some() {
+                    return Err(
+                        "A setup's zero and work offset are set on the setup, not the job".into(),
+                    );
                 }
                 if body["prefs"]["finishAllowance"].is_object()
                     && !self.settings["prefs"]["finishAllowance"].is_object()
@@ -1267,16 +1245,6 @@ impl Draft {
         let settings = &self.settings;
         let rules = [
             (
-                settings["origin"]["custom"].is_array() && !compat::independent_origin(),
-                "origin.custom",
-                "Custom origin coordinates",
-            ),
-            (
-                mixed_origin(&settings["origin"]) && !compat::independent_origin(),
-                "origin.x",
-                "Mixed center and edge origin axes",
-            ),
-            (
                 settings["stock"]["mode"] == "body",
                 "stock.mode",
                 "Stock from STEP body geometry",
@@ -1430,7 +1398,7 @@ fn merge(target: &mut Value, patch: &Value) {
 }
 
 fn validate_settings(settings: &Value) -> Result<(), String> {
-    for group in ["machine", "origin", "stock", "prefs", "tools"] {
+    for group in ["machine", "stock", "prefs", "tools"] {
         object(&settings[group], group)?;
     }
     if !settings["simulation"].is_null() {
@@ -1530,26 +1498,9 @@ fn validate_settings(settings: &Value) -> Result<(), String> {
     Ok(())
 }
 
-fn mixed_origin(origin: &Value) -> bool {
-    matches!(
-        (origin["x"].as_str(), origin["y"].as_str()),
-        (Some("center"), Some("min" | "max")) | (Some("min" | "max"), Some("center"))
-    )
-}
-
-fn is_default_origin(origin: &Value) -> bool {
-    origin["x"] == "min"
-        && origin["y"] == "min"
-        && origin["z"] == "stockTop"
-        && origin["ref"]
-            .as_str()
-            .is_none_or(|reference| reference == "stock")
-        && origin["custom"].is_null()
-}
-
 impl Draft {
     /// Applies one setup's authored settings. A null value restores the
-    /// fallback: the job default for the first setup, the planner's otherwise.
+    /// planner's fallback.
     fn setup_settings(&mut self, id: &str, body: &Value) -> Result<(), String> {
         let index = self
             .engine
@@ -1613,11 +1564,6 @@ impl Draft {
                         self.setup_fixtures.remove(id);
                     }
                 },
-                ("origin", 0) if value.is_null() => {
-                    self.settings["origin"] = json!({"x":"min","y":"min","z":"stockTop"});
-                }
-                ("wcs", 0) if value.is_null() => self.settings["wcs"] = json!("G54"),
-                ("origin" | "wcs", 0) => self.settings[key] = value.clone(),
                 _ if value.is_null() => {
                     values.as_object_mut().expect("setup settings").remove(key);
                 }
@@ -1627,9 +1573,9 @@ impl Draft {
         if values.as_object().is_some_and(|values| !values.is_empty()) {
             self.setup_settings.insert(id.into(), values);
         }
-        let primary = self.engine.setups[0].id.as_str();
-        let mut offsets =
-            BTreeMap::from([(self.settings["wcs"].as_str().unwrap_or("G54"), primary)]);
+        // Two setups cannot both claim an offset; one the planner gave is
+        // given again elsewhere.
+        let mut offsets = BTreeMap::new();
         for (setup, values) in &self.setup_settings {
             if let Some(offset) = values["wcs"].as_str()
                 && let Some(other) = offsets.insert(offset, setup)
@@ -1801,10 +1747,12 @@ fn native_stock(value: &Value, part: Bounds) -> Result<Stock, String> {
                 (None, Some(grow)) => Size::Grow(grow),
                 (None, None) => return Err("stock needs a diameter or a radial grow".into()),
             };
+            // The chuck's setting makes the held end stick out.
             Stock::Round {
                 axis,
                 diameter,
                 length,
+                stick_out: [0.; 2],
             }
         }
         "body" => Stock::Bounds {

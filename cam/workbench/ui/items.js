@@ -8,8 +8,8 @@ const PARTS = [['x','Centre X'],['y','Centre Y'],['w','Width X'],['d','Depth Y']
 // and then adjusted.
 export const PRESETS = [['toe-clamps','Add toe clamps'],['fixture-plate','Add a fixture plate'],['keep-out','Add a keep-out block']];
 // Where a block can be put: beside a side of the stock, or on its middle.
-export const PLACES = [['left','Left of the stock'],['right','Right of the stock'],['front','In front of the stock'],
-  ['back','Behind the stock'],['centre','On the stock']];
+export const PLACES = [['left','Left','Left of the stock'],['right','Right','Right of the stock'],['front','Front','In front of the stock'],
+  ['back','Back','Behind the stock'],['centre','On top','On the stock']];
 
 // Items that apply to this setup: no `setup` means every setup.
 export function forSetup(item, setupId) {
@@ -81,9 +81,9 @@ export function itemsHtml(setup, jobItems, editable) {
       ? `<p class="note warn">Touches neither the stock nor the workholding.</p>` : '';
     return `<div class="item" data-item="${h(item.id)}">
       <div class="itemhead"><input type="text" data-item-part="name" value="${h(item.name ?? '')}" aria-label="Name" ${editable ? '' : 'disabled'}>
-        ${editable ? `<select data-item-place aria-label="Place ${h(item.name)}"><option value="">Place…</option>${PLACES.map(([at, label]) =>
-          `<option value="${at}">${h(label)}</option>`).join('')}</select>
-        <button class="x" data-item-op="remove" aria-label="Remove ${h(item.name)}" title="Remove">×</button>` : ''}</div>
+        ${editable ? `<button class="x" data-item-op="remove" aria-label="Remove ${h(item.name)}" title="Remove">×</button>` : ''}</div>
+      ${editable ? `<div class="seg itemplace" role="group" aria-label="Place ${h(item.name)}"><span>Place</span>${PLACES.map(([at, short, label]) =>
+        `<button data-item-at="${at}" title="${h(label)}">${h(short)}</button>`).join('')}</div>` : ''}
       <div class="fields three">${PARTS.map(([k, l]) => `<div class="fld"><label>${h(l)}</label><div class="box unit"><input type="text" inputmode="decimal"
         data-item-part="${k}" value="${h(p[k] == null ? '' : num(p[k], 3))}" ${editable ? '' : 'disabled'}><span class="u">mm</span></div></div>`).join('')}</div>
       ${clear}${Array.isArray(item.setup) || item.setup ? '' : '<p class="note">Applies to every setup.</p>'}</div>`;

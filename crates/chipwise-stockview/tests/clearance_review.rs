@@ -167,7 +167,7 @@ fn local_stock_clearance_remains_available_above_the_boundary_budget() {
     let enclosure = bounds(p(0.0, -200.5, -200.5), p(401.0, 200.5, 200.5));
     let empty_corner = bounds(p(10.0, 180.0, 180.0), p(11.0, 181.0, 181.0));
     assert!(enclosure.contains_point(empty_corner.center()));
-    assert_eq!(stock.clearance_bounds().unwrap(), Some(enclosure));
+    assert_eq!(stock.material_bounds(), Some(enclosure));
     let clear = |bounds| stock.probe(&Region::Box(bounds), 0.0).is_clear();
     assert!(clear(empty_corner));
     assert!(!clear(bounds(p(10.0, 0.0, 0.0), p(11.0, 1.0, 1.0))));
@@ -335,6 +335,38 @@ fn local_sweeps_use_the_committed_opening_and_distinguish_tool_roles() {
         false,
         0.1
     ));
+}
+
+#[test]
+fn a_stock_with_no_material_left_has_no_box_and_nothing_to_meet() {
+    let blank = bounds(Point3::ZERO, p(2.0, 2.0, 2.0));
+    let stock = DexelStock::new(StockBlank::Box(blank), settings(0.25)).unwrap();
+    assert_eq!(stock.material_bounds(), Some(blank));
+    let tools = table(&[("flat", flat(8.0, 4.0))]);
+    let cut = path(
+        "all of it",
+        "flat",
+        vec![lines(Unit3::Z, &[p(-6.0, 1.0, -0.5), p(8.0, 1.0, -0.5)])],
+    );
+    let gone = commit(&stock, &cut, &tools);
+    assert_eq!(gone.material_bounds(), None);
+    assert!(!gone.boundary_within_bounds());
+    assert!(LocalStockClearance::new(&gone, blank).is_none());
+
+    let tool = flat(0.4, 0.5);
+    let pose = |x| ToolPose {
+        tip: p(x, 1.0, 1.0),
+        axis: Unit3::Z,
+    };
+    let motion = LinearMove::new(pose(0.5), pose(1.5), &tool).unwrap();
+    assert!(swept_stock_clear(&gone, &motion, &tool, false, 0.1));
+    // No enclosure is left to measure a top from.
+    assert_eq!(
+        swept_stock_above(&gone, &motion, 0.1, 0.4),
+        StockAbove::Unresolved
+    );
+    // The blank it was cut from still answers for itself.
+    assert!(!swept_stock_clear(&stock, &motion, &tool, false, 0.1));
 }
 
 #[test]

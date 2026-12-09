@@ -335,7 +335,15 @@ async fn an_acetal_plate_posts_one_full_depth_springless_finish_above_minimum_ch
     assert!(depth > 0.0, "{profile}");
     let finish = &profile["readouts"]["contourPasses"]["finishing"];
     let stepdown = finish["stepdownMm"].as_f64().unwrap();
-    assert!((stepdown - depth).abs() < 1e-6, "{finish}");
+    // One pass takes the whole wall that is there: facing took the stock
+    // down to the model's top, and the stock's own top is within its
+    // tolerance of that face.
+    let faced = profile["readouts"]["heights"]["levels"]["modelTop"]
+        .as_f64()
+        .unwrap();
+    let wall = depth + faced;
+    assert!(wall > 0.0, "{profile}");
+    assert!(stepdown > wall - 1e-6 && stepdown < wall + 0.05, "{finish}");
     let finish_feed = finish["feedMmMin"].as_f64().unwrap();
     let radial_stock = profile["params"]["stepover"]["value"].as_f64().unwrap();
     assert_eq!(radial_stock, 0.3);
@@ -502,14 +510,17 @@ async fn a_cubes_setup_sheet_names_its_work_frame_and_planned_operations() {
     let job = Job::cube().await;
     let snapshot = job.plan(1).await;
     let snapshot = job
-        .settings(
-            json!({
-                "wcs":"G55", "origin":{"x":"min","y":"min","z":"stockTop"},
-                "coolant":"mist"
-            }),
+        .settings(json!({"coolant":"mist"}), rev(&snapshot))
+        .await;
+    let zeroed = job
+        .edit(
+            "PATCH",
+            "/setups/top",
+            json!({"wcs":"G55", "origin":{"x":"min","y":"min","z":"stockTop"}}),
             rev(&snapshot),
         )
         .await;
+    let snapshot = job.plan(rev(&zeroed)).await;
     let face = ops(&snapshot)
         .find(|operation| operation["kind"] == "facing")
         .expect("planned facing operation");

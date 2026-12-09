@@ -232,7 +232,7 @@ pub(crate) fn plan_finishing(
             .chart
             .lift(Point2::ZERO, 0.0)
             .is_ok_and(|point| point.normal == Unit3::Z)
-        && input.stock.entry_probe_bounds().is_some();
+        && input.stock.boundary_within_bounds();
     let mut options = pipeline::PlanOptions {
         trim_setup_fixtures: true,
         ..chipwise_gate::chain::planning_options(&input.link_options)

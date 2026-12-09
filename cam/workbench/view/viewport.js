@@ -739,6 +739,15 @@ export class Viewport extends EventTarget {
     this.showTool(timeline.tools[timeline.tool[index]]);
   }
 
+  // Draws one toolpath whole in place of the playhead's, as for the open
+  // toolpath while it waits behind the fence for its new plan.
+  showPath(id, op) {
+    const s = this.setups.get(id);
+    if (!s) return;
+    s.paths.focus(op, null);
+    this.dirty();
+  }
+
   // t is the setup clock in seconds; op the display op id whose path is in focus.
   setPlayhead(id, t, op) {
     this.playhead = [id,t,op];

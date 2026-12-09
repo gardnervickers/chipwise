@@ -686,8 +686,8 @@ impl StockModel for DexelStock {
         self.state.bounds
     }
 
-    fn entry_probe_bounds(&self) -> Option<Aabb3> {
-        (!self.is_empty() && self.state.sim.boundary_within_grid()).then_some(self.bounds())
+    fn mesh_within_bounds(&self) -> bool {
+        self.state.sim.boundary_within_grid()
     }
     fn pitch(&self) -> f64 {
         self.spacing().into_iter().fold(0.0, f64::max)

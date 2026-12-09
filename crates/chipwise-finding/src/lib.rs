@@ -242,6 +242,11 @@ pub struct Finding {
     /// line for. Shown to people; never matched.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
+    /// [Finding::id] of the finding this one follows from. The check went
+    /// on without something that finding reports missing, so this one may
+    /// not stand once that is put right: resolve that one first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caused_by: Option<String>,
 }
 
 impl Finding {
@@ -267,6 +272,7 @@ impl Finding {
             body: None,
             fingerprint: None,
             detail: None,
+            caused_by: None,
         }
     }
 

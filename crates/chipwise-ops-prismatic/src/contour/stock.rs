@@ -499,6 +499,8 @@ impl Contour {
             }
             report.rough_rings = report.rough_rings.max(rings.len());
             if !rings.is_empty() {
+                // The depth each ring was last cut to all the way round.
+                let mut cut_round: Vec<Option<f64>> = vec![None; rings.len()];
                 for level in 1..=depth_count {
                     ctx.cancellation.check(ctx.op, Stage::Pattern)?;
                     let depth = if level == depth_count {
@@ -544,6 +546,14 @@ impl Contour {
                                 } else {
                                     access
                                 };
+                                // A pass that rides over tabs leaves no
+                                // level floor to start the next one from.
+                                let level_round = access.is_closed()
+                                    && !tabs
+                                        .as_ref()
+                                        .is_some_and(|tabs| tip < self.floor + tabs.height);
+                                let above = cut_round[index];
+                                cut_round[index] = level_round.then_some(tip);
                                 let pass = rough_pass(
                                     self,
                                     boundary,
@@ -556,6 +566,7 @@ impl Contour {
                                     radius,
                                     tabs.as_ref(),
                                     starts,
+                                    above,
                                 )?;
                                 if planned.len() == MAX_PASSES {
                                     return Err(self.error(
@@ -625,7 +636,7 @@ impl Contour {
                         let ring = Contour2::new(path.segments.clone(), true, tol)
                             .map_err(geometry_error)?;
                         if (ramped_entries || path.depths.is_some()) && info.wear.is_none() {
-                            let top = starts.height(ctx, path, info.depth, tol);
+                            let top = starts.height(ctx, path, info.depth, tol, None);
                             add_ramp(path, info.depth, top, tol).map_err(geometry_error)?;
                         } else if path.depths.is_none()
                             && let Some(access) =
@@ -633,7 +644,7 @@ impl Contour {
                                     .map_err(geometry_error)?
                         {
                             if access.is_closed() && info.wear.is_none() {
-                                let top = starts.height(ctx, path, info.depth, tol);
+                                let top = starts.height(ctx, path, info.depth, tol, None);
                                 add_ramp(path, info.depth, top, tol).map_err(geometry_error)?;
                             } else {
                                 path.segments = access.segments().to_vec();
@@ -881,6 +892,7 @@ fn rough_pass(
     radius: f64,
     tabs: Option<&Tabs>,
     starts: RampStarts<'_>,
+    above: Option<f64>,
 ) -> Result<Pass, PlanError> {
     let error =
         |message: String| profile.error(ctx, PlanErrorKind::ToleranceNotAchievable, &message);
@@ -927,7 +939,7 @@ fn rough_pass(
         }
     }
     if closed {
-        let top = starts.height(ctx, &path, depth, tol);
+        let top = starts.height(ctx, &path, depth, tol, above);
         add_ramp(&mut path, depth, top, tol).map_err(|e| error(e.to_string()))?;
     }
     Ok(Pass::Chart {
@@ -1014,7 +1026,25 @@ struct RampStarts<'a> {
 }
 
 impl RampStarts<'_> {
-    fn height(&self, ctx: &PatternCtx<'_>, path: &ChartPath, depth: f64, tol: f64) -> f64 {
+    /// `above` is the depth this same ring was last cut to all the way
+    /// round, if it was. The ramp then starts just above that floor, in
+    /// the slot the cutter left: the tool has been everywhere along the
+    /// ring at that depth, which is all the proof the linker asks for.
+    fn height(
+        &self,
+        ctx: &PatternCtx<'_>,
+        path: &ChartPath,
+        depth: f64,
+        tol: f64,
+        above: Option<f64>,
+    ) -> f64 {
+        if let (Some(above), Some(low_entry)) = (above, self.low_entry) {
+            let height = above + RAMP_START_LIFT_MM;
+            if height < self.open - RAMP_START_STEP_MM {
+                low_entry.store(true, Ordering::Relaxed);
+                return height;
+            }
+        }
         let (Some(stock_top), Some(low_entry), Some(stock)) =
             (self.stock_top, self.low_entry, ctx.stock)
         else {

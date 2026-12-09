@@ -24,7 +24,8 @@ mod views;
 pub use analytic::{AnalyticStock, StockBlank};
 pub use clearance::{
     LocalClearanceStats, LocalStockClearance, SharedStock, SourceLog, SourceRead, StockAbove,
-    StockDistance, StockScenes, swept_stock_above, swept_stock_clear, swept_stock_probe,
+    StockDistance, StockScenes, SweptSource, SweptStatus, swept_stock_above, swept_stock_clear,
+    swept_stock_probe, swept_stock_status,
 };
 pub use commit::{
     CommitOptions, CommitRecord, DexelStock, Lowered, LoweredMove, StockContact,
@@ -223,12 +224,16 @@ pub trait StockView: Send + Sync {
             .collect()
     }
 
-    /// A part-frame enclosure for current material. An empty snapshot has
-    /// no enclosure. Implementations may return the original blank bounds.
-    fn conservative_bounds(&self) -> Result<Option<Aabb3>> {
-        use chipwise_contact::DistanceSource;
-        self.distance_source().map(|source| source.bounds())
-    }
+    /// A part-frame box enclosing all material of this snapshot, or `None`
+    /// when no material is left. It need not be tight: a model may answer
+    /// with the box of its blank. The answer is cheap and never builds the
+    /// boundary the distance source needs.
+    ///
+    /// Heights, sections and certificates read material inside this box
+    /// only. The distance source's own box is this one when
+    /// [Self::boundary_within_bounds] holds; otherwise it can reach past it
+    /// by the rounding of the built boundary.
+    fn material_bounds(&self) -> Option<Aabb3>;
 
     fn distance_source(&self) -> Result<StockDistance<'_>>;
 
@@ -254,23 +259,14 @@ pub trait StockView: Send + Sync {
         StockScenes::new(self.logged_distance_source(log)?, backend).map(Arc::new)
     }
 
-    /// Bounds enclosing the current part-frame material, or `None` if empty.
-    /// Native snapshots can answer this without constructing a boundary mesh.
-    fn clearance_bounds(&self) -> Result<Option<Aabb3>> {
-        use chipwise_contact::DistanceSource;
-        Ok(self.distance_source()?.bounds())
-    }
-
-    /// An enclosing box available without constructing the sampled boundary.
-    /// When unavailable, callers can use the bounds of the distance source.
-    fn local_clearance_bounds(&self) -> Option<Aabb3> {
-        None
-    }
-
-    /// Cheap native occupancy bounds for an entry refusal probe. These must
-    /// equal the distance-source bounds, so generated access paths match.
-    fn entry_probe_bounds(&self) -> Option<Aabb3> {
-        None
+    /// Whether the boundary the distance source would build stays inside
+    /// [Self::material_bounds], answered without building it. When it does,
+    /// the distance source's box is exactly that box, so entries generated
+    /// against the cheap occupancy questions match the ones generated
+    /// against the distance source. False for a snapshot with no material
+    /// and whenever the model cannot say.
+    fn boundary_within_bounds(&self) -> bool {
+        false
     }
 
     /// Project the initial blank onto this part-frame axis to propose entry
@@ -486,10 +482,10 @@ pub trait StockModel: Send + Sync + Sized {
         None
     }
 
-    /// Native occupancy bounds for an entry refusal probe, when they equal
-    /// the bounds of the distance source.
-    fn entry_probe_bounds(&self) -> Option<Aabb3> {
-        None
+    /// Whether the boundary [Self::mesh] would build stays inside
+    /// [Self::bounds], answered without building it.
+    fn mesh_within_bounds(&self) -> bool {
+        false
     }
 
     /// Where derived views of this snapshot are kept. A model that returns a
@@ -532,7 +528,7 @@ pub struct StockCache {
     bitmaps: Cached<Bitmap>,
     engagement: Cached<engagement::Prepared>,
     cutting_history: OnceLock<chipwise_dexel::stock::planning::CuttingReplay>,
-    entry_probe_bounds: OnceLock<Option<Aabb3>>,
+    mesh_within_bounds: OnceLock<bool>,
     clearance: Arc<ClearanceCache>,
 }
 
@@ -739,8 +735,8 @@ impl<M: StockModel> StockView for M {
         })
     }
 
-    fn conservative_bounds(&self) -> Result<Option<Aabb3>> {
-        Ok((!self.is_empty()).then(|| StockModel::bounds(self)))
+    fn material_bounds(&self) -> Option<Aabb3> {
+        (!self.is_empty()).then(|| self.bounds())
     }
 
     fn distance_source(&self) -> Result<StockDistance<'_>> {
@@ -766,10 +762,6 @@ impl<M: StockModel> StockView for M {
             }
         }
         StockScenes::new(clearance::source(self)?, backend).map(Arc::new)
-    }
-
-    fn clearance_bounds(&self) -> Result<Option<Aabb3>> {
-        Ok((!self.is_empty()).then(|| self.bounds()))
     }
 
     fn probe(&self, region: &Region, tolerance: f64) -> Presence {
@@ -834,17 +826,14 @@ impl<M: StockModel> StockView for M {
         }
     }
 
-    fn local_clearance_bounds(&self) -> Option<Aabb3> {
-        Some(self.bounds())
-    }
-
-    fn entry_probe_bounds(&self) -> Option<Aabb3> {
-        match self.cache() {
-            Some(cache) => *cache
-                .entry_probe_bounds
-                .get_or_init(|| StockModel::entry_probe_bounds(self)),
-            None => StockModel::entry_probe_bounds(self),
-        }
+    fn boundary_within_bounds(&self) -> bool {
+        !self.is_empty()
+            && match self.cache() {
+                Some(cache) => *cache
+                    .mesh_within_bounds
+                    .get_or_init(|| self.mesh_within_bounds()),
+                None => self.mesh_within_bounds(),
+            }
     }
 
     fn entry_support_height(&self, axis: Unit3) -> Option<f64> {

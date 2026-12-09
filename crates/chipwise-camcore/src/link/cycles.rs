@@ -112,15 +112,7 @@ impl StandardLinker<'_> {
         let stock = self.stock.or(env.stock).ok_or_else(|| {
             invalid("Supply the incoming stock to certify the hole cycle's rapid planes.")
         })?;
-        let stock_bounds = stock.clearance_bounds().map_err(|error| {
-            PlanError::new(
-                &job.op,
-                Stage::Linking,
-                location,
-                PlanErrorKind::CollisionUnresolved,
-                format!("Could not query incoming stock for hole cycles. {error}"),
-            )
-        })?;
+        let stock_bounds = stock.material_bounds();
         let support = stock_bounds.map(corners);
         let avoids = AvoidMeshes::for_job(job, env.part, Stage::Linking)?;
         let avoid_scenes = avoids
@@ -148,6 +140,7 @@ impl StandardLinker<'_> {
             support_cache: &SupportCache::default(),
             line_certificates: &LineCertificates::default(),
             stock_certificates: &StockCertificates::default(),
+            cut_track: &super::check::CutTrack::default(),
             live: None,
             virtual_stock: false,
             #[cfg(test)]

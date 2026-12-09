@@ -418,7 +418,11 @@ impl<'a> StandardLinker<'a> {
                     .flat_map(|pass| &pass.samples)
                     .all(|s| s.axis == chipwise_geom::Unit3::Z)
         });
-        let probe_bounds = probe_stock.and_then(StockView::entry_probe_bounds);
+        // The probe stands in for the distance source only where the two
+        // have the same box.
+        let probe_bounds = probe_stock
+            .filter(|stock| stock.boundary_within_bounds())
+            .and_then(StockView::material_bounds);
         let probe_stock = probe_stock.filter(|_| probe_bounds.is_some());
         let backend = env.scene.backend();
         let initial = self
@@ -436,15 +440,12 @@ impl<'a> StandardLinker<'a> {
                 .flat_map(corners)
                 .collect(),
             (None, None) if let Some(stock) = self.stock.filter(|_| self.local_stock) => stock
-                .clearance_bounds()
-                .map_err(error)?
+                .material_bounds()
                 .into_iter()
                 .flat_map(corners)
                 .collect(),
             (None, None) if let Some(bounds) = probe_bounds => corners(bounds).into(),
-            (None, None) => env
-                .bound_vertices(env.stock_bounds(&job.op, Stage::Linking)?)
-                .collect(),
+            (None, None) => env.bound_vertices(env.stock_bounds()).collect(),
         };
         let stock_bounds = (!stock_support.is_empty()).then(|| Aabb3::from_points(&stock_support));
         // In the absence of an occupancy source, use a solid enclosing box
@@ -480,6 +481,7 @@ impl<'a> StandardLinker<'a> {
         let count = AtomicUsize::new(0);
         let support_cache = SupportCache::default();
         let line_certificates = LineCertificates::default();
+        let cut_track = check::CutTrack::default();
         let fixed = ClearanceChecker::new(
             env.scene,
             env.assembly,
@@ -605,6 +607,7 @@ impl<'a> StandardLinker<'a> {
                     stock_support: &stock_support,
                     support_cache: &support_cache,
                     line_certificates: &line_certificates,
+                    cut_track: &cut_track,
                     scene_checked: verified_arcs,
                     stock_certificates: &stock_certificates,
                     virtual_stock: self.stock.is_none(),
@@ -683,7 +686,7 @@ impl<'a> StandardLinker<'a> {
                         }
                     }
                     let before = link_profile.as_ref().map(|_| count.load(Ordering::Relaxed));
-                    let mark = self.options.skip_unlinkable.then(|| state.checkpoint());
+                    let mark = self.options.skip_unlinkable.then(|| state.checkpoint(&cut_track));
                     let result =
                         state.piece(&checks, surface, pass.as_ref(), *item, simulate && linked > 0);
                     if result.is_ok() && mark.is_some() {
@@ -754,7 +757,7 @@ impl<'a> StandardLinker<'a> {
                                 if error.stage == Stage::Linking
                                     && let Some(mark) = last_piece.take() =>
                             {
-                                state.restore(mark);
+                                state.restore(mark, &cut_track);
                                 state.left_out.push(error);
                             }
                             Err(error) => return Err(error),
@@ -906,10 +909,6 @@ impl<'a> StandardLinker<'a> {
 }
 
 impl Linker for StandardLinker<'_> {
-    fn uses_local_stock(&self) -> bool {
-        self.local_stock || self.options.local_stock_clearance
-    }
-
     fn fingerprint(
         &self,
         h: &mut crate::pipeline::FingerprintHasher,

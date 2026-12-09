@@ -59,10 +59,16 @@ export async function request(path, { method = 'GET', body, format = 'json', sig
   return response[format]();
 }
 
+// A toolpath made while its plan is still being made also carries what the
+// published toolpath will say of it: its collision notes, and for a refused
+// edit, `refused` and its `refusal` with no path.
+const BUILT = ['playbackTime', 'time', 'errors', 'refused', 'refusal'];
+
 export function decodeToolpaths({ ops }) {
-  return ops.map(({ id, segments, kinds, motions, toolAxis }) => {
-    const bytes = Uint8Array.from(atob(segments), (c) => c.charCodeAt(0));
-    return { id, positions: new Float32Array(bytes.buffer, 0, Math.floor(bytes.length / 4)), kinds, motions, toolAxis };
+  return ops.map(({ id, segments, kinds, motions, toolAxis, ...rest }) => {
+    const bytes = Uint8Array.from(atob(segments ?? ''), (c) => c.charCodeAt(0));
+    const result = Object.fromEntries(BUILT.filter((key) => rest[key] !== undefined).map((key) => [key, rest[key]]));
+    return { id, positions: new Float32Array(bytes.buffer, 0, Math.floor(bytes.length / 4)), kinds, motions, toolAxis, result };
   });
 }
 

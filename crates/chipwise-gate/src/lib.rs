@@ -299,11 +299,9 @@ impl GateRun {
         if let Some(planning) = planning {
             // The posted replay starts from the case blank. A snapshot that
             // reaches outside it cannot be that blank with cuts taken.
-            let bounds = |view: &dyn StockView| {
-                view.conservative_bounds()
-                    .map_err(|e| failure(Stage::Configure, e))
-            };
-            if let (Some(given), Some(blank)) = (bounds(planning)?, bounds(&stock)?) {
+            if let (Some(given), Some(blank)) =
+                (planning.material_bounds(), stock.material_bounds())
+            {
                 let within = blank.expanded(planning.sampling_error() + tolerance.total());
                 if !within.contains_point(given.min) || !within.contains_point(given.max) {
                     return Err(configure(

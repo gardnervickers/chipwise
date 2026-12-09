@@ -6,11 +6,13 @@ use std::{
     },
 };
 
-use chipwise_contact::{PoseCurve, ToolPose};
+use chipwise_contact::{
+    ContactError, PoseCurve, SweepOptions, SweepStatus, ToolPose, swept_clearance_status,
+};
 use chipwise_cutter::{Assembly, BoundingCylinder, ProfileSegment, SegmentRole};
 use chipwise_geom::{Aabb3, Curve3, Point2, Point3, Seg2, Unit3, Vec3};
 
-use crate::{Region, StockView};
+use crate::{Region, StockScenes, StockView};
 
 const MAX_BOXES: usize = 8_192;
 const MIN_CELL: f64 = 0.0125;
@@ -52,11 +54,12 @@ pub struct LocalClearanceStats {
 }
 
 impl<'a> LocalStockClearance<'a> {
-    /// Prepare local queries when the stock supplies a mesh-free enclosure.
+    /// Prepare local queries on a stock that has material. `None` for a
+    /// stock with none left.
     pub fn new(stock: &'a dyn StockView, scope: Aabb3) -> Option<Self> {
         Some(Self {
             stock,
-            bounds: stock.local_clearance_bounds()?,
+            bounds: stock.material_bounds()?,
             scope,
             boxes: Mutex::default(),
             outside_scope: AtomicUsize::new(0),
@@ -158,8 +161,9 @@ pub fn swept_stock_clear(
     cutting: bool,
     margin: f64,
 ) -> bool {
-    let Some(bounds) = stock.local_clearance_bounds() else {
-        return false;
+    // A stock with no material left has nothing to meet.
+    let Some(bounds) = stock.material_bounds() else {
+        return true;
     };
     swept_clear(stock, bounds, path, assembly, cutting, margin, |bounds| {
         box_is_clear(stock, bounds)
@@ -200,6 +204,64 @@ fn swept_clear(
     )
 }
 
+/// Where a swept check reads the stock from. The caller chooses one; the
+/// check does not go on to another when its source cannot prove the sweep.
+#[derive(Clone, Copy)]
+pub enum SweptSource<'a> {
+    /// Box certificates, with this cache of them in front.
+    Scoped(&'a LocalStockClearance<'a>),
+    /// Box certificates asked of the stock itself ([swept_stock_clear]).
+    View(&'a dyn StockView),
+    /// The stock's boundary mesh, swept by the contact checker.
+    Scenes(&'a StockScenes<'a>),
+}
+
+/// The answer of [swept_stock_status].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SweptStatus {
+    /// The swept assembly was proved clear of the stock. False covers both
+    /// a sweep that meets stock and one that could not be proved.
+    pub clear: bool,
+    /// Contact evaluations a mesh sweep spent. `None` for box certificates.
+    pub evaluations: Option<usize>,
+}
+
+/// Whether a swept assembly stays clear of stock, from one source. Every
+/// band is widened by `options.required_margin`, and with `cutting` only the
+/// non-cutting bands have to clear. The other options steer a mesh sweep
+/// only, which is also the only source that can fail.
+pub fn swept_stock_status(
+    source: SweptSource<'_>,
+    path: &dyn PoseCurve,
+    assembly: &Assembly,
+    cutting: bool,
+    options: SweepOptions,
+) -> std::result::Result<SweptStatus, ContactError> {
+    let margin = options.required_margin;
+    let boxes = |clear| SweptStatus {
+        clear,
+        evaluations: None,
+    };
+    Ok(match source {
+        SweptSource::Scoped(stock) => boxes(stock.swept_clear(path, assembly, cutting, margin)),
+        SweptSource::View(stock) => {
+            boxes(swept_stock_clear(stock, path, assembly, cutting, margin))
+        }
+        SweptSource::Scenes(stock) => {
+            let scene = if cutting {
+                &stock.cuttable
+            } else {
+                &stock.solid
+            };
+            let result = swept_clearance_status(scene, assembly, path, options)?;
+            SweptStatus {
+                clear: matches!(result.status, SweepStatus::Clear),
+                evaluations: Some(result.evaluations),
+            }
+        }
+    })
+}
+
 /// A sweep through the stock above a cut, with a witness when stock was found.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum StockAbove {
@@ -224,7 +286,8 @@ pub fn swept_stock_above(
     height: f64,
     radius: f64,
 ) -> StockAbove {
-    let Some(bounds) = stock.local_clearance_bounds() else {
+    // With no material left there is no enclosure to measure a top from.
+    let Some(bounds) = stock.material_bounds() else {
         return StockAbove::Unresolved;
     };
     swept_above(stock, bounds, path, height, radius, |bounds| {

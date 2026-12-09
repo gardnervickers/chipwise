@@ -270,16 +270,13 @@ pub(crate) fn post_options(job: &Job, coolant: PostCoolant) -> Result<PostOption
     Ok(options)
 }
 
-pub(crate) fn setup_offset_override(job: &Job, first: bool) -> Option<chipwise_post::WorkOffset> {
-    job.post_options.work_offset.or(job.wcs.filter(|_| first))
+pub(crate) fn setup_offset_override(job: &Job, _first: bool) -> Option<chipwise_post::WorkOffset> {
+    job.post_options.work_offset
 }
 
 pub(crate) fn configure_setup(job: &Job, first: bool, setup: &mut Setup) {
     if let Some(offset) = setup_offset_override(job, first) {
         setup.work_offset = offset.code().into();
-    }
-    if let Some(origin) = job.origin {
-        setup.origin = origin;
     }
 }
 
@@ -565,7 +562,8 @@ mod tests {
             serde_json::from_value(serde_json::to_value(&relative).unwrap()).unwrap();
         assert_eq!(saved, relative);
         // Too small, or a negative offset, is refused.
-        let small: Stock = serde_json::from_value(json!({"kind":"fixed","size":[8.,14.,10.]})).unwrap();
+        let small: Stock =
+            serde_json::from_value(json!({"kind":"fixed","size":[8.,14.,10.]})).unwrap();
         assert!(small.bounds(part).is_err());
         assert!(Stock::grown([-1., 0., 0.], [0.; 3]).bounds(part).is_err());
         assert!(serde_json::from_value::<Stock>(json!({"mode":"offset","sides":2.})).is_err());

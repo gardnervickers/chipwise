@@ -493,7 +493,7 @@ fn stock_under_region(
     if !matches!(chart.standard(), Some(StandardChart::Plane(_))) {
         return false;
     }
-    let Ok(Some(bounds)) = stock.conservative_bounds() else {
+    let Some(bounds) = stock.material_bounds() else {
         return false;
     };
     let area = region.bounds();

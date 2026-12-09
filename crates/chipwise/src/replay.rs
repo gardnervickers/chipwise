@@ -31,7 +31,9 @@ use chipwise_dexel::{
     tool::Tool,
 };
 use chipwise_finding::{Class, Finding, Severity, code};
-use chipwise_kinematics::{Kinematics, LoweringError, MachineBodyChecker, Pose, Setup};
+use chipwise_kinematics::{
+    Kinematics, LoweredItem, LoweringError, MachineBodyChecker, Pose, Setup,
+};
 use chipwise_sim::{
     lowered,
     motion::{MotionProgram, MoveKind, MoveSource, OperationLines, Timing, decode_with_tools},
@@ -41,7 +43,12 @@ use chipwise_sim::{
         sweep_with_transfer_and_removal_until,
     },
 };
-use chipwise_verify::{Context, clearance, motion_findings, stock_findings};
+use chipwise_toolpath::Feed;
+use chipwise_verify::{
+    Context,
+    clearance::{self, GougeMemo},
+    mark_consequences, motion_findings, stock_findings,
+};
 
 use crate::{
     frame::{Frame, setup_frame},
@@ -122,6 +129,10 @@ pub struct ReplayInput<'a> {
     pub operation_names: &'a BTreeMap<String, String>,
     /// The stock the setup before this one left, in this setup's frame.
     pub transfer: Option<StockTransfer<'a>>,
+    /// Answers of the part sweep that the host keeps between replays. A
+    /// chord it holds an answer for is not swept again; the result is the
+    /// same with or without it.
+    pub gouge_memo: Option<&'a GougeMemo>,
     pub canceled: &'a AtomicBool,
     /// Called as each stage finishes, with its name and when it started.
     pub timing: &'a dyn Fn(&str, Instant),
@@ -135,6 +146,7 @@ impl Replay {
             planned,
             operation_names,
             transfer,
+            gouge_memo,
             canceled,
             timing,
         } = input;
@@ -172,6 +184,7 @@ impl Replay {
         // volumes are in the setup work frame. Transform all geometry once.
         let frame = setup_frame(planned, Some(setup_id))?;
         let mut failures = Vec::new();
+        let mut left_out = Vec::new();
         let (lowered, mut motion, program_identity, lowering) = match replay {
             Ok((posted, lowering)) => {
                 let lowered = Arc::clone(&lowering.setup);
@@ -180,6 +193,7 @@ impl Replay {
                     .machine
                     .kinematics(&Setup::default())
                     .map_err(|error| error.to_string())?;
+                let items = &lowered.lowering.lowered.items;
                 let lines: Vec<_> = posted
                     .move_lines
                     .iter()
@@ -189,7 +203,9 @@ impl Replay {
                             first: lines.first,
                             last: lines.last,
                             op: entry.operation,
-                            planned_feed: None,
+                            // The decoder compares the tip feed it finds
+                            // with the one that was planned.
+                            planned_feed: items.get(entry.item).and_then(planned_feed),
                         })
                     })
                     .collect();
@@ -209,10 +225,10 @@ impl Replay {
                 )
             }
             Err(failure) => {
-                let (lowered, findings) =
-                    lower_for_view(part, planned, program, Some(failure), canceled)?;
-                failures = findings;
-                let lowered = Arc::new(lowered);
+                let viewable = lower_for_view(part, planned, program, Some(failure), canceled)?;
+                failures = viewable.findings;
+                left_out = viewable.left_out;
+                let lowered = Arc::new(viewable.lowered);
                 let motion = lowered_motion(&lowered, &frame);
                 (lowered, motion, None, None)
             }
@@ -237,12 +253,13 @@ impl Replay {
             failure.t = time_of(&motion, &ops, &failure);
             program_findings.push(failure);
         }
-        // The findings carry what blocks the program; the decoder's
-        // warnings stay in the replay's own report.
+        // The findings carry what blocks the program and the few decoder
+        // warnings a machinist can act on; its other warnings stay in the
+        // replay's own report.
         program_findings.extend(
             motion_findings(&motion, &context)
                 .into_iter()
-                .filter(|finding| finding.severity == Severity::Error),
+                .filter(listed),
         );
         // The stock sweep sees stock and the part. Check the posted program
         // against the setup's fixtures and the machine's own bodies too.
@@ -261,6 +278,7 @@ impl Replay {
                 &motion,
                 &frame,
                 &context,
+                gouge_memo,
                 canceled,
             )?);
             timing("simulation fixture and machine clearance", started);
@@ -295,7 +313,17 @@ impl Replay {
         }
         .judge(&mut motion)?;
         timing("simulation stock replay", started);
-        let stock_findings = stock_findings(&stock, &context);
+        let mut stock_findings = stock_findings(&stock, &context);
+        // The stock a left-out toolpath would have removed is still standing
+        // in this replay. What a later toolpath meets of it is true of the
+        // motion shown and follows from the toolpath that is missing.
+        let order: Vec<_> = program
+            .toolpaths
+            .iter()
+            .map(|path| path.op.0.as_str())
+            .collect();
+        mark_consequences(&order, &left_out, &mut program_findings);
+        mark_consequences(&order, &left_out, &mut stock_findings);
         let blank_note = (!transferred
             && planned.plan["setups"]
                 .get(0)
@@ -399,7 +427,7 @@ impl Playback {
             .ok_or(NO_TOOLPATHS)?;
         let started = Instant::now();
         // The replay reports what cannot be lowered; the view leaves it out.
-        let (lowered, _) = lower_for_view(part, planned, program, None, canceled)?;
+        let lowered = lower_for_view(part, planned, program, None, canceled)?.lowered;
         timing("playback lowering", started);
         let simulation_mesh = simulation_mesh(part, planned, setup_id)?;
         let frame = setup_frame(planned, Some(setup_id))?;
@@ -602,6 +630,43 @@ fn lowered_motion(lowered: &LoweredSetup, frame: &Frame) -> MotionProgram {
     }
 }
 
+/// Decoder warnings a host lists beside what blocks the program: the ones a
+/// machinist can do something about. The rest describe the program text or
+/// the replay's own estimates, and a command-line report keeps them.
+const LISTED_WARNINGS: [&str; 1] = [
+    // The tip moves faster over the part than the feed that was planned.
+    "controller.tip_feed",
+];
+
+/// Whether a decoder finding belongs in a host's list (#153). An error
+/// always does. This is a choice about noise: a warning never blocks.
+fn listed(finding: &Finding) -> bool {
+    finding.severity == Severity::Error || LISTED_WARNINGS.contains(&finding.code.as_str())
+}
+
+/// The tip feed a lowered item was planned at, in mm/min, when it is one
+/// fed move. A rapid has none; a cycle or reposition is several moves.
+fn planned_feed(item: &LoweredItem) -> Option<f64> {
+    let LoweredItem::Move(movement) = item else {
+        return None;
+    };
+    match movement.feed {
+        Feed::PerMinute(feed) => Some(feed),
+        Feed::PerRevolution(feed) => Some(feed * movement.spindle_rpm?),
+        Feed::Rapid => None,
+    }
+}
+
+/// A setup lowered so that it can be viewed, and what that took.
+struct Viewable {
+    lowered: LoweredSetup,
+    /// Why the setup cannot run as planned, one finding for each failure.
+    findings: Vec<Finding>,
+    /// The operations left out, each with the id of the finding that says
+    /// why.
+    left_out: Vec<(String, String)>,
+}
+
 /// Lower a setup so that it can be viewed, whatever in it cannot be run.
 ///
 /// `failure` is why posting the setup failed, when that was tried first.
@@ -615,8 +680,9 @@ fn lower_for_view(
     program: &SetupProgram,
     failure: Option<ChainError>,
     canceled: &AtomicBool,
-) -> Result<(LoweredSetup, Vec<Finding>), ReplayError> {
+) -> Result<Viewable, ReplayError> {
     let mut findings = Vec::<Finding>::new();
+    let mut left_out = Vec::new();
     let mut program = std::borrow::Cow::Borrowed(program);
     let mut preview = false;
     let mut posting = failure.is_some();
@@ -642,7 +708,8 @@ fn lower_for_view(
                     .and_then(|index| program.toolpaths.get(index))
                     .map(|path| path.op.0.clone());
             }
-            if !planned_collision && !findings.iter().any(|known| known.id() == finding.id()) {
+            let cause = finding.id();
+            if !planned_collision && !findings.iter().any(|known| known.id() == cause) {
                 findings.push(finding);
             }
             match (&error, failed) {
@@ -656,7 +723,8 @@ fn lower_for_view(
                     _,
                 ) if !preview => preview = true,
                 (ChainError::Lowering(_), Some(index)) if index < program.toolpaths.len() => {
-                    program.to_mut().toolpaths.remove(index);
+                    let path = program.to_mut().toolpaths.remove(index);
+                    left_out.push((path.op.0, cause));
                     if program.toolpaths.is_empty() {
                         return Err(ReplayError::NothingToReplay { findings });
                     }
@@ -671,7 +739,13 @@ fn lower_for_view(
             LoweredSetup::build(part, planned, &program, Some(canceled))
         };
         match lowered {
-            Ok(lowered) => return Ok((lowered, findings)),
+            Ok(lowered) => {
+                return Ok(Viewable {
+                    lowered,
+                    findings,
+                    left_out,
+                });
+            }
             Err(error) => failure = Some(error),
         }
     }
@@ -767,6 +841,7 @@ fn part_findings(
     motion: &MotionProgram,
     frame: &Frame,
     context: &Context<'_>,
+    memo: Option<&GougeMemo>,
     canceled: &AtomicBool,
 ) -> Result<Vec<Finding>, String> {
     let superseded = || "Simulation revision was superseded".to_owned();
@@ -774,10 +849,7 @@ fn part_findings(
         tip: frame.model(pose.tip),
         axis: frame.model_direction(pose.axis),
     };
-    let mut scene = ClearanceScene::new();
-    scene
-        .add_part("finished part", part, 0.0, 0.0)
-        .map_err(|error| error.to_string())?;
+    let scene = clearance::PartScene::new(part).map_err(|error| error.to_string())?;
     let mut findings = Vec::new();
     for (tool, assembly) in tool_assemblies(lowered, motion).into_iter().enumerate() {
         let Some(assembly) = assembly else {
@@ -798,7 +870,8 @@ fn part_findings(
                 .zip(program)
                 .and_then(|(id, program)| program.authorized_removal.get(id))
         };
-        let mut gouges = clearance::sweep_part(&scene, assembly, &chords, context.tolerance)
+        let mut gouges = scene
+            .sweep(assembly, &chords, context.tolerance, memo)
             .map_err(|error| error.to_string())?;
         gouges.retain(|gouge| {
             removal(chords[gouge.chord].op)
@@ -830,7 +903,8 @@ fn tool_assemblies<'a>(
 /// Check the decoded program against the bodies the stock sweep does not
 /// model: the setup's fixtures, with every tool assembly, and the machine's
 /// own bodies against the part, the fixtures and the blank. One machine
-/// finding is reported per separate contact.
+/// finding is reported per separate contact. `memo` spares the part sweep
+/// the chords it has answered before.
 #[allow(clippy::too_many_arguments)]
 pub fn clearance_findings(
     part: &Part,
@@ -840,6 +914,7 @@ pub fn clearance_findings(
     motion: &MotionProgram,
     frame: &Frame,
     context: &Context<'_>,
+    memo: Option<&GougeMemo>,
     canceled: &AtomicBool,
 ) -> Result<Vec<Finding>, String> {
     let superseded = || "Simulation revision was superseded".to_owned();
@@ -861,6 +936,7 @@ pub fn clearance_findings(
         motion,
         frame,
         context,
+        memo,
         canceled,
     )?);
     let model = &lowered.lowering.machine;
@@ -971,10 +1047,34 @@ pub fn simulation_tools(lowered: &LoweredSetup) -> Result<BTreeMap<u32, Tool>, S
 
 #[cfg(test)]
 mod tests {
-    use chipwise_finding::{Body, Class, Finding, Severity};
+    use chipwise_finding::{Body, Class, Code, Finding, Severity, code};
     use chipwise_verify::clearance::MACHINE_COLLISION;
 
-    use super::separate_contacts;
+    use super::{listed, separate_contacts};
+
+    /// From #153: a host lists every decoder error, and of its warnings
+    /// only the ones a machinist can act on.
+    #[test]
+    fn only_decoder_warnings_a_machinist_can_act_on_are_listed() {
+        let decoder = |name: &str, severity| {
+            Finding::new(
+                Code::scoped(code::CONTROLLER, name),
+                Class::Unsupported,
+                severity,
+            )
+        };
+        assert!(listed(&decoder("tip_feed", Severity::Warning)));
+        for name in [
+            "tcp_singularity",
+            "feed_per_rev_missing_spindle",
+            "missing_percent_delimiter",
+            "tapping_reversal_overtravel",
+            "cut_before_tool_length_offset",
+        ] {
+            assert!(!listed(&decoder(name, Severity::Warning)), "{name}");
+            assert!(listed(&decoder(name, Severity::Error)), "{name}");
+        }
+    }
 
     /// From #154: a run of colliding moves against one body is one contact,
     /// and a later separate contact in the same operation is listed too.

@@ -285,8 +285,6 @@ fn entity_kinds() -> Value {
                     // Modes the job's post or machine cannot drive, with why.
                     "unsupported":"coolantStatus.unsupported",
                     "choices":choices(&[("auto","Auto"),("flood","Flood (M8)"),("mist","Mist (M7)"),("air","Air blast"),("off","Off")])})),
-                with(field("wcs","First work offset","choice","wcs",settings("wcs")), json!({"scope":"job",
-                    "choices":choices(&[("G54","G54"),("G55","G55"),("G56","G56"),("G57","G57"),("G58","G58"),("G59","G59")])})),
             ],
         },
         // The job as a whole: how hard its automatic feeds push.
