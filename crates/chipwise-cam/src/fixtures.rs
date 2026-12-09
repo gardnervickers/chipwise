@@ -358,28 +358,34 @@ fn chuck_boxes(
         }
     };
     let all = AppliesTo::default();
-    let mut boxes = vec![resolved_box(
+    // Each box keeps its cylinder, in the work frame, so a view can draw it
+    // round; the collision checks use the box.
+    let item = |id: &str, label: &str, from: f64, to: f64, radius: f64| {
+        let mut item = resolved_box(
+            id,
+            label,
+            FixtureKind::Box,
+            cylinder(from, to, radius),
+            &all,
+        );
+        let end = |t: f64| transform(std::array::from_fn(|i| point[i] + t * direction[i]));
+        item["cylinder"] = json!({"start": end(from), "end": end(to), "radius": radius});
+        item
+    };
+    let mut boxes = vec![item(
         "chuck",
         "Chuck",
-        FixtureKind::Box,
-        cylinder(
-            along[0] - chuck.length,
-            along[0] + chuck.grip,
-            chuck.diameter / 2.,
-        ),
-        &all,
+        along[0] - chuck.length,
+        along[0] + chuck.grip,
+        chuck.diameter / 2.,
     )];
     if chuck.tailstock {
-        boxes.push(resolved_box(
+        boxes.push(item(
             "tailstock",
             "Tailstock",
-            FixtureKind::Box,
-            cylinder(
-                along[1],
-                along[1] + chuck.tailstock_length,
-                chuck.tailstock_diameter / 2.,
-            ),
-            &all,
+            along[1],
+            along[1] + chuck.tailstock_length,
+            chuck.tailstock_diameter / 2.,
         ));
     }
     Ok(boxes)

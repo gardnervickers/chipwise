@@ -1027,6 +1027,8 @@ mod three_axis_tests {
         let chuck_size = size("chuck");
         assert!((chuck_size[0] - 70.).abs() < 1e-9, "{chuck_size:?}");
         assert!((chuck_size[1] - 125.).abs() < 1e-9 && (chuck_size[2] - 125.).abs() < 1e-9);
+        let chuck_item = fixtures.iter().find(|item| item["id"] == "chuck").unwrap();
+        assert_eq!(chuck_item["cylinder"]["radius"], 62.5);
         let tail = size("tailstock");
         assert!(
             (tail[0] - 80.).abs() < 1e-9 && (tail[1] - 40.).abs() < 1e-9,
