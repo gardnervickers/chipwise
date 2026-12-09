@@ -395,3 +395,37 @@ fn a_lobe_with_no_helix_room_is_entered_by_a_racetrack() {
     // strips beside the boss the tool does not fit.
     assert!(out.left_area < 120.0, "{} mm² left", out.left_area);
 }
+
+/// A flat across a round bar, centred on the bar's axis, at the level just
+/// above the flat: a closed pocket whose entry orbit is centred within a
+/// hair of Y zero. Worked out from the angle, the orbit's last point
+/// missed its first by a rounding error there, and the application refused
+/// the whole operation for an entry orbit that was not a closed loop
+/// (#232). Every entry orbit ends exactly where it starts.
+#[test]
+fn an_entry_orbit_near_an_axis_ends_where_it_starts() {
+    let (radius, width_of_cut, domain, material) =
+        level_file(include_str!("fixtures/bar-flat-on-axis.level.txt"));
+    let out = plan(&Input {
+        radius,
+        width_of_cut,
+        domain,
+        material,
+        cell: None,
+        min_clearing_width: Some(3.0),
+        link_clearance: Some(0.05 + 2.5 * radius / 24.0),
+        trochoid_width: Some((1.25 * radius).max(3.0)),
+    });
+    let orbits: Vec<_> = out
+        .motions
+        .iter()
+        .filter(|motion| motion.kind == Kind::Helix)
+        .collect();
+    assert!(!orbits.is_empty());
+    for orbit in orbits {
+        assert_eq!(orbit.points.first(), orbit.points.last());
+        // The orbit of this pocket sits on the bar's axis.
+        let centre = orbit.points.iter().map(|p| p[1]).sum::<f64>() / orbit.points.len() as f64;
+        assert!(centre.abs() < 0.1, "{centre}");
+    }
+}
