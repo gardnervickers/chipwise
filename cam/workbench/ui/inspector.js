@@ -636,19 +636,20 @@ export function chainEditor(kinds, closures, targets, draft, resolvedTargets, so
     const path = draft.path;
     const valid = path && !draft.saving && !draft.invalid && kinds?.includes(path.closed ? 'closed' : 'open');
     if (!inline) rows.push('<div class="acts chain-modes">'+modesHtml+'</div>');
-    if (draft.message) rows.push('<p class="note'+(draft.invalid ? ' warn' : '')+'" role="status">'+h(draft.message)+'</p>');
+    if (draft.message && !inline) rows.push('<p class="note'+(draft.invalid ? ' warn' : '')+'" role="status">'+h(draft.message)+'</p>');
     else if (draft.mode === 'loop' && !path && !inline) rows.push('<p class="note" role="status">'+(draft.saving ? 'Saving loop…' : 'Click a floor or a rim edge.')+'</p>');
-    if (path) rows.push('<div class="chain-draft">'+h(draft.join && !path.closed ? 'Closed by a line · ' + count(path) : describe(path))+'</div>');
+    // Inline, the draft's state and actions live in the picking chip.
+    if (path && !inline) rows.push('<div class="chain-draft">'+h(draft.join && !path.closed ? 'Closed by a line · ' + count(path) : describe(path))+'</div>');
     // An open chain closes by a line between its ends, where the toolpath can take that.
-    if (path && !path.closed && closures?.includes('join')) rows.push('<div class="acts">'+action('join', draft.join ? 'Leave open' : 'Close', 'aria-pressed="'+Boolean(draft.join)+'"')+'</div>');
+    if (path && !path.closed && closures?.includes('join') && !inline) rows.push('<div class="acts">'+action('join', draft.join ? 'Leave open' : 'Close', 'aria-pressed="'+Boolean(draft.join)+'"')+'</div>');
     if (extensions && path && !path.closed) {
       rows.push('<div class="fields">' + [['startExtension','Start extension'],['endExtension','End extension']].map(([key,label]) =>
         '<label>'+label+' (mm)<input type="number" min="0" step="any" data-chain-extension="'+key+'" value="'+h(path[key] ?? 0)+'"></label>').join('')+'</div>');
     }
     if (draft.ranges?.length > 1) rows.push(action('arc','Use other arc'));
-    if (path && !draft.join && !kinds?.includes(path.closed ? 'closed' : 'open')) rows.push('<p class="note warn">'+h(path.closed ? 'Needs an open chain' : 'Needs a closed loop')+'</p>');
+    if (path && !inline && !draft.join && !kinds?.includes(path.closed ? 'closed' : 'open')) rows.push('<p class="note warn">'+h(path.closed ? 'Needs an open chain' : 'Needs a closed loop')+'</p>');
     const add = draft.mode === 'loop' && draft.index == null ? '' : action('apply', draft.index == null ? 'Add chain' : 'Save chain',valid ? '' : 'disabled');
-    if (add) rows.push('<div class="acts">'+add+action('cancel','Cancel')+'</div>');
+    if (add && !inline) rows.push('<div class="acts">'+add+action('cancel','Cancel')+'</div>');
   }
   const controls = '<fieldset class="chain-controls"'+(draft?.saving ? ' disabled' : '')+'>'+rows.join('')+'</fieldset>';
   const fromFeature = saved.length && !link && !targets?.chains?.length && !targets?.edges?.length && hasChainSource(targets);

@@ -9,11 +9,13 @@ export function postMenu({manifest, job, result, busy, error}) {
   const posted = result?.rev === job.rev ? result : null;
   const eligible = posted && posted.export?.eligible !== false;
   const status = postStatus(job, posted);
-  if (status) out += `<p class="note ${status.tone}" data-post-status>${h(status.text)}</p>`;
+  // The button sits right under the post choice and the status follows it,
+  // so a status that comes or goes never moves the button under a click.
   out += `<p class="row"><button class="btn primary" data-menu="run-post" ${busy || job.programEmpty ? 'disabled' : ''}
       title="Posts every setup and downloads the programs and the setup sheet">${busy ? 'Posting…' : posted ? 'Post again' : 'Post and download'}</button>
     ${posted ? '' : `<a class="link" href="${h(sheetUrl(job))}" target="_blank" rel="noopener" title="A draft until you post">Preview setup sheet</a>`}
     <button class="link" data-menu="save" title="Download this job to open again later">Save job</button></p>`;
+  if (status) out += `<p class="note ${status.tone}" data-post-status>${h(status.text)}</p>`;
   if (error) out += `<p class="note bad">${h(error)}</p>`;
   if (posted) {
     const files = downloads(job, posted);

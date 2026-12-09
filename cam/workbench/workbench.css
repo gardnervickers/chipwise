@@ -791,3 +791,7 @@ summary i.dot{display:inline-block;width:6px;height:6px;border-radius:50%;backgr
 .items .presets .btn{flex:1 1 auto;justify-content:center}
 .otabs{margin-bottom:6px}
 .chipline{font-size:12px;color:var(--ink-2);text-align:right;margin:2px 0 0}
+#pickchip button:disabled{opacity:.45;cursor:default}
+#pickchip button.q{background:none;color:var(--ink);border:1px solid var(--hair)}
+#pickchip button.q[aria-pressed=true]{border-color:var(--cyan);color:var(--cyan)}
+#pickchip small{min-width:15em;display:inline-block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:22em}
