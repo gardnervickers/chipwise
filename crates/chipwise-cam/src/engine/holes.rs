@@ -75,9 +75,7 @@ impl NextPlanner for Planner {
             None
         };
         if matches!(kind, HoleKind::Tapping) && !input.job.rigid_tapping() {
-            return Err(invalid(
-                "This machine has no rigid tapping, so a tap can't run on it.".into(),
-            ));
+            return Err(invalid("This machine doesn't tap rigidly.".into()));
         }
         let selection = selection(operation).map_err(invalid)?;
         let number = |param: &Param<f64>| optional_number(operation, param).map_err(invalid);

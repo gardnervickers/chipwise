@@ -48,7 +48,9 @@ export function axisModes(kind) {
 
 // Whether the job's machine can run it: a machine with n rotary axes runs
 // toolpaths the server plans for that many. Null when it can.
-export function machineNeed(kind, rotaryAxes = []) {
+export function machineNeed(kind, rotaryAxes = [], rigidTap = true) {
+  // A Tap taps rigidly; a machine that can't is offered Thread mill instead.
+  if (!rigidTap && kind.schema?.taps) return "This machine doesn't tap rigidly.";
   const cells = cellsOf(kind);
   if (!cells.length) return null;
   const axes = 3 + rotaryAxes.length;
@@ -150,7 +152,7 @@ export function adderModel({manifest, job, setup, features, filter = '', view = 
       if (!kind) continue;
       if (!lab && isExperimental(kind)) { hiddenLab++; continue; }
       const avail = manifest.availability(kind.id);
-      const need = avail.available ? machineNeed(kind, job.rotaryAxes) : null;
+      const need = avail.available ? machineNeed(kind, job.rotaryAxes, job.rigidTap !== false) : null;
       rows.push({method, kind, fit:fits.get(kind.id) ?? [], rank, ...(need ? {available:false, why:need} : avail),
         named:Boolean(words) && hasAll([method.label, ...(method.search ?? [])].join(' ').toLowerCase(), words),
         match:Boolean(words) && hasAll(methodText(command, method, kind), words)});

@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { Manifest } from '../contracts/manifest.js';
-import { adderHtml, adderModel, fitWords, kindCardHtml, opIsExperimental, suggestionHtml, suggestionSkipped } from '../ui/adder.js';
+import { adderHtml, adderModel, fitWords, kindCardHtml, machineNeed, opIsExperimental, suggestionHtml, suggestionSkipped } from '../ui/adder.js';
 
 const targets = (featureKinds) => ({featureKinds, faces:[], edges:[]});
 const manifest = new Manifest({
@@ -122,7 +122,7 @@ test('the experimental setting chosen inside another kind counts too', () => {
 });
 
 test('axis tags come from the cells the app plans, and the machine gates them', async () => {
-  const { axisModes, machineNeed } = await import('../ui/adder.js');
+  const { axisModes } = await import('../ui/adder.js');
   const flat = {schema:{app_supported:[{chart:'plane', axis:'fixed', machine:'xyz'}, {chart:'tilted', axis:'fixed', machine:'xyza-table'}]}};
   const wrap = {schema:{app_supported:[{chart:'cylinder', axis:'fixed', machine:'xyza-table'}, {chart:'cylinder', axis:'fixed', machine:'xyzac-table-table'}]}};
   assert.deepEqual(axisModes(flat).map((m) => m.tag), ['3', '3+2']);
@@ -157,4 +157,11 @@ test('the search narrows the suggested set, and only what it shows is added', ()
   assert.deepEqual(suggestionSkipped(rows, new Set(['c']), 'stock'), ['b', 'c']);
   assert.deepEqual(suggestionSkipped(rows, new Set(), ''), []);
   assert.match(suggestionHtml({rows, off: new Set()}, 'thread'), /No suggested toolpath matches/);
+});
+
+test("a tapping kind is off on a machine that doesn't tap rigidly, with one reason", () => {
+  const tapping = {schema:{taps:true}};
+  assert.equal(machineNeed(tapping, [], false), "This machine doesn't tap rigidly.");
+  assert.equal(machineNeed(tapping, [], true), null);
+  assert.equal(machineNeed({schema:{taps:false}}, [], false), null);
 });

@@ -1186,20 +1186,16 @@ impl CutContext<'_> {
         operation.calculated = (!values.is_null()).then_some(values);
     }
 
-    /// A tap with no mode thread-mills on a machine that cannot tap rigidly,
-    /// unless a tap was chosen: then it stays a tap and says why it can't run.
-    fn default_tap_mode(&self, operation: &Operation, wanted: &Value) -> Option<Value> {
-        let chose_tap = wanted["tool"].as_str().is_some_and(|id| {
-            self.tools
-                .tools
-                .iter()
-                .any(|tool| tool["id"] == id && is_tap(tool))
-        });
-        (!self.rigid_tap
-            && !chose_tap
-            && wanted.get("tap_mode").is_none()
-            && CuttingSpec::for_operation(&operation.kind).model == CutModel::Tapping)
-            .then(|| json!(TAP_THREAD_MILL))
+    /// A Tap always taps rigidly: on a machine that can't, it is refused,
+    /// never turned into a thread mill, which is its own toolpath.
+    fn tap_mode(&self, operation: &Operation) -> Result<Option<Value>, String> {
+        if CuttingSpec::for_operation(&operation.kind).model != CutModel::Tapping {
+            return Ok(None);
+        }
+        if !self.rigid_tap {
+            return Err("This machine doesn't tap rigidly.".into());
+        }
+        Ok(Some(json!("rigid")))
     }
 
     fn calculate(
@@ -1219,8 +1215,7 @@ impl CutContext<'_> {
         let stock_top = self.setup["stock"]["max"][2]
             .as_f64()
             .ok_or("missing setup stock top")?;
-        // A tap on a machine that can't tap rigidly thread-mills unless told otherwise.
-        let machine_tap_mode = self.default_tap_mode(operation, wanted);
+        let machine_tap_mode = self.tap_mode(operation)?;
         let tap_wanted = machine_tap_mode.as_ref().map(|mode| {
             let mut wanted = wanted.clone();
             wanted["tap_mode"] = mode.clone();
@@ -1547,28 +1542,7 @@ impl CutContext<'_> {
             );
         }
         if model == CutModel::Tapping {
-            let job = machine_tap_mode.clone().unwrap_or(Value::Null);
-            settings.resolve("tap_mode", wanted, &job, json!("rigid"));
-            let mut alternative = wanted.as_object().cloned().unwrap_or_default();
-            alternative.remove("tool");
-            alternative.insert("tap_mode".into(), json!(TAP_THREAD_MILL));
-            if self
-                .tools
-                .select(
-                    operation,
-                    target,
-                    &Value::Object(alternative),
-                    stock_top,
-                    self.job_material,
-                    self.machine,
-                    coolant,
-                    0.0,
-                    0.0,
-                )
-                .is_ok()
-            {
-                settings.set("thread_mill_alternative", json!(true), "auto");
-            }
+            settings.set("tap_mode", json!("rigid"), "auto");
         }
         if kind == ThreadMill {
             let hand = if target["left_hand"] == true {
