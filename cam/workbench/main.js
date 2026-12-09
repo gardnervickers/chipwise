@@ -4211,7 +4211,12 @@ $('#menu').addEventListener('click', async (e) => {
   if (!b) return;
   if (b.dataset.menu === 'to-post') { openMenu('post'); return; }
   if (b.dataset.menu === 'to-issues') { openMenu('issues'); return; }
-  if (b.dataset.menu === 'held') { showIssue(S.post.result.export.heldBy[0]); return; }
+  if (b.dataset.menu === 'held') {
+    const exp = S.post.result.export;
+    const issue = b.dataset.held != null ? exp.held[Number(b.dataset.held)].heldBy : exp.heldBy?.[0];
+    if (issue) showIssue(issue);
+    return;
+  }
   if (b.dataset.menu === 'issue') { showIssue(S.issues.issues[Number(b.dataset.index)]); return; }
   if (b.dataset.menu === 'issue-item') {
     const issue = S.issues.issues[Number(b.dataset.index)];
