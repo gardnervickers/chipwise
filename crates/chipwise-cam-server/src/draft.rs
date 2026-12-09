@@ -2264,17 +2264,8 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
         }
         ValueKind::PartPoint => {
             // A point, or a face or a place along an edge kept linked (#83).
-            let linked = value["face"].is_string()
-                || value["face"].is_u64()
-                || (value["edge"].is_string() || value["edge"].is_u64())
-                    && value["at"]
-                        .as_f64()
-                        .is_some_and(|at| (0.0..=1.0).contains(&at))
-                || array_numbers::<3>(&value["point"], "picked point").is_ok();
-            return (!value.is_null()
-                && !linked
-                && array_numbers::<3>(value, "picked point").is_err())
-            .then(|| "Pick a face, an edge or a point on the part.".into());
+            return (!value.is_null() && !spec::is_part_pick(value))
+                .then(|| "Pick a face, an edge or a point on the part.".into());
         }
         ValueKind::Heights => {
             return if value.is_null() {

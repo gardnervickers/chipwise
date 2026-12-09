@@ -119,7 +119,7 @@ settings! {
     FEED = ("feed", "feed_mm_min", "Feed", MmPerMin, Positive, None, Standard, family = SettingFamily::Feeds);
     STICKOUT = ("stickout", "stickout_mm", "Stickout", Mm, Positive, None, Standard, family = SettingFamily::Tool);
     // The deepest point the automatic stickout must reach, picked on the part (#83).
-    REACH_POINT = ("reachPoint", "reach_point", "Reach down to", None, ValueKind::PartPoint, None, Hidden, family = SettingFamily::Tool);
+    REACH_POINT = ("stickoutReach", "reach_point", "Reach down to", None, ValueKind::PartPoint, None, Hidden, family = SettingFamily::Tool);
     TOOL = ("toolId", "tool", "Tool", None, ValueKind::Text, None, Panel, maps = false, family = SettingFamily::Tool, widget = Some(Widget::Tool));
     PLUNGE = ("plunge", "plunge_mm_min", "Plunge / ramp", MmPerMin, Positive, None, Standard, family = SettingFamily::Feeds);
     RAMP = ("ramp", "ramp_mm_min", "Ramp", MmPerMin, Positive, None, Standard, family = SettingFamily::Feeds);

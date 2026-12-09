@@ -1273,7 +1273,7 @@ fn a_picked_stickout_stays_linked_until_a_number_is_typed() {
     draft.engine.setups.push(Setup::default());
     draft.engine.operations.push(Operation {
         id: "generated".into(),
-        kind: "facing".into(),
+        kind: chipwise_cam::spec::targets::FACING.into(),
         setup: "top".into(),
         ..Operation::default()
     });
@@ -1283,7 +1283,7 @@ fn a_picked_stickout_stays_linked_until_a_number_is_typed() {
             .unwrap();
         draft.prepare(&part).unwrap().operations[0].overrides.clone()
     };
-    let overrides = pick(&mut draft, json!({"face":"face-0"}));
+    let overrides = pick(&mut draft, chipwise_cam::spec::face_pick("face-0"));
     // The face's deepest point.
     assert_eq!(overrides["reach_point"][2], json!(2.), "{overrides:?}");
     assert!(!overrides.contains_key("stickout_mm"), "{overrides:?}");

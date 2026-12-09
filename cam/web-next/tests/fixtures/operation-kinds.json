@@ -7,7 +7,7 @@
       "rpm",
       "feed",
       "stickout",
-      "reachPoint",
+      "stickoutReach",
       "toolId",
       "plunge",
       "stepdown",
@@ -409,7 +409,7 @@
           "widget": "tool"
         },
         {
-          "key": "reachPoint",
+          "key": "stickoutReach",
           "native": "reach_point",
           "label": "Reach down to",
           "unit": "",
@@ -753,7 +753,7 @@
       "rpm",
       "feed",
       "stickout",
-      "reachPoint",
+      "stickoutReach",
       "toolId",
       "plunge",
       "ramp",
@@ -1050,7 +1050,7 @@
           "widget": "tool"
         },
         {
-          "key": "reachPoint",
+          "key": "stickoutReach",
           "native": "reach_point",
           "label": "Reach down to",
           "unit": "",
@@ -1433,7 +1433,7 @@
       "rpm",
       "feed",
       "stickout",
-      "reachPoint",
+      "stickoutReach",
       "toolId",
       "plunge",
       "stepover",
@@ -1851,7 +1851,7 @@
           "widget": "height"
         },
         {
-          "key": "reachPoint",
+          "key": "stickoutReach",
           "native": "reach_point",
           "label": "Reach down to",
           "unit": "",
@@ -2250,7 +2250,7 @@
       "rpm",
       "feed",
       "stickout",
-      "reachPoint",
+      "stickoutReach",
       "toolId",
       "plunge",
       "stepdown",
@@ -2812,7 +2812,7 @@
           "widget": "height"
         },
         {
-          "key": "reachPoint",
+          "key": "stickoutReach",
           "native": "reach_point",
           "label": "Reach down to",
           "unit": "",
@@ -3223,7 +3223,7 @@
       "rpm",
       "feed",
       "stickout",
-      "reachPoint",
+      "stickoutReach",
       "toolId",
       "plunge",
       "stepdown",
@@ -3452,7 +3452,7 @@
           "widget": "tool"
         },
         {
-          "key": "reachPoint",
+          "key": "stickoutReach",
           "native": "reach_point",
           "label": "Reach down to",
           "unit": "",
@@ -3855,7 +3855,7 @@
       "rpm",
       "feed",
       "stickout",
-      "reachPoint",
+      "stickoutReach",
       "toolId",
       "plunge",
       "crossoverSlope",
@@ -4295,7 +4295,7 @@
           "widget": "height"
         },
         {
-          "key": "reachPoint",
+          "key": "stickoutReach",
           "native": "reach_point",
           "label": "Reach down to",
           "unit": "",
@@ -4611,7 +4611,7 @@
       "rpm",
       "feed",
       "stickout",
-      "reachPoint",
+      "stickoutReach",
       "toolId",
       "plunge",
       "stepover",
@@ -4975,7 +4975,7 @@
           "widget": "height"
         },
         {
-          "key": "reachPoint",
+          "key": "stickoutReach",
           "native": "reach_point",
           "label": "Reach down to",
           "unit": "",
@@ -5359,7 +5359,7 @@
       "rpm",
       "feed",
       "stickout",
-      "reachPoint",
+      "stickoutReach",
       "toolId",
       "plunge",
       "stepdown",
@@ -5745,7 +5745,7 @@
           "widget": "containment"
         },
         {
-          "key": "reachPoint",
+          "key": "stickoutReach",
           "native": "reach_point",
           "label": "Reach down to",
           "unit": "",
@@ -6138,7 +6138,7 @@
       "rpm",
       "feed",
       "stickout",
-      "reachPoint",
+      "stickoutReach",
       "toolId",
       "plunge",
       "ramp",
@@ -6999,7 +6999,7 @@
           "widget": "tabPositions"
         },
         {
-          "key": "reachPoint",
+          "key": "stickoutReach",
           "native": "reach_point",
           "label": "Reach down to",
           "unit": "",
@@ -7428,7 +7428,7 @@
       "rpm",
       "feed",
       "stickout",
-      "reachPoint",
+      "stickoutReach",
       "toolId",
       "spot_diameter_mm",
       "dwell",
@@ -7778,7 +7778,7 @@
           "widget": "tool"
         },
         {
-          "key": "reachPoint",
+          "key": "stickoutReach",
           "native": "reach_point",
           "label": "Reach down to",
           "unit": "",
@@ -8795,7 +8795,7 @@
       "rpm",
       "feed",
       "stickout",
-      "reachPoint",
+      "stickoutReach",
       "toolId",
       "cycle",
       "peck",
@@ -9026,7 +9026,7 @@
           "widget": "tool"
         },
         {
-          "key": "reachPoint",
+          "key": "stickoutReach",
           "native": "reach_point",
           "label": "Reach down to",
           "unit": "",
@@ -9441,7 +9441,7 @@
       "rpm",
       "feed",
       "stickout",
-      "reachPoint",
+      "stickoutReach",
       "toolId",
       "cycle",
       "dwell",
@@ -9661,7 +9661,7 @@
           "widget": "tool"
         },
         {
-          "key": "reachPoint",
+          "key": "stickoutReach",
           "native": "reach_point",
           "label": "Reach down to",
           "unit": "",
@@ -10037,7 +10037,7 @@
       "rpm",
       "feed",
       "stickout",
-      "reachPoint",
+      "stickoutReach",
       "toolId",
       "cycle",
       "peck",
@@ -10415,7 +10415,7 @@
           "widget": "tool"
         },
         {
-          "key": "reachPoint",
+          "key": "stickoutReach",
           "native": "reach_point",
           "label": "Reach down to",
           "unit": "",
@@ -10890,7 +10890,7 @@
       "rpm",
       "feed",
       "stickout",
-      "reachPoint",
+      "stickoutReach",
       "toolId",
       "cycle",
       "peck",
@@ -11268,7 +11268,7 @@
           "widget": "tool"
         },
         {
-          "key": "reachPoint",
+          "key": "stickoutReach",
           "native": "reach_point",
           "label": "Reach down to",
           "unit": "",
@@ -11743,7 +11743,7 @@
       "rpm",
       "feed",
       "stickout",
-      "reachPoint",
+      "stickoutReach",
       "toolId",
       "cycle",
       "peck",
@@ -12014,7 +12014,7 @@
           "widget": "tool"
         },
         {
-          "key": "reachPoint",
+          "key": "stickoutReach",
           "native": "reach_point",
           "label": "Reach down to",
           "unit": "",
@@ -12462,7 +12462,7 @@
       "rpm",
       "feed",
       "stickout",
-      "reachPoint",
+      "stickoutReach",
       "toolId",
       "plunge",
       "stepdown",
@@ -12718,7 +12718,7 @@
           "widget": "tool"
         },
         {
-          "key": "reachPoint",
+          "key": "stickoutReach",
           "native": "reach_point",
           "label": "Reach down to",
           "unit": "",
@@ -13121,7 +13121,7 @@
       "rpm",
       "feed",
       "stickout",
-      "reachPoint",
+      "stickoutReach",
       "toolId",
       "plunge",
       "ramp",
@@ -13497,7 +13497,7 @@
           "widget": "tool"
         },
         {
-          "key": "reachPoint",
+          "key": "stickoutReach",
           "native": "reach_point",
           "label": "Reach down to",
           "unit": "",
@@ -13814,7 +13814,7 @@
       "rpm",
       "feed",
       "stickout",
-      "reachPoint",
+      "stickoutReach",
       "toolId",
       "plunge",
       "radialPasses",
@@ -14062,7 +14062,7 @@
           "widget": "tool"
         },
         {
-          "key": "reachPoint",
+          "key": "stickoutReach",
           "native": "reach_point",
           "label": "Reach down to",
           "unit": "",
@@ -14452,7 +14452,7 @@
       "rpm",
       "feed",
       "stickout",
-      "reachPoint",
+      "stickoutReach",
       "toolId",
       "plunge",
       "stepdown",
@@ -14945,7 +14945,7 @@
           "widget": "tool"
         },
         {
-          "key": "reachPoint",
+          "key": "stickoutReach",
           "native": "reach_point",
           "label": "Reach down to",
           "unit": "",
@@ -15269,7 +15269,7 @@
       "rpm",
       "feed",
       "stickout",
-      "reachPoint",
+      "stickoutReach",
       "toolId",
       "plunge",
       "chamferWidth",
@@ -15505,7 +15505,7 @@
           "widget": "tool"
         },
         {
-          "key": "reachPoint",
+          "key": "stickoutReach",
           "native": "reach_point",
           "label": "Reach down to",
           "unit": "",
@@ -15846,7 +15846,7 @@
       "rpm",
       "feed",
       "stickout",
-      "reachPoint",
+      "stickoutReach",
       "toolId",
       "plunge",
       "stepover",
@@ -16295,7 +16295,7 @@
           "widget": "height"
         },
         {
-          "key": "reachPoint",
+          "key": "stickoutReach",
           "native": "reach_point",
           "label": "Reach down to",
           "unit": "",
@@ -16654,7 +16654,7 @@
       "rpm",
       "feed",
       "stickout",
-      "reachPoint",
+      "stickoutReach",
       "toolId",
       "plunge",
       "stepover",
@@ -17075,7 +17075,7 @@
           "widget": "height"
         },
         {
-          "key": "reachPoint",
+          "key": "stickoutReach",
           "native": "reach_point",
           "label": "Reach down to",
           "unit": "",
@@ -17409,7 +17409,7 @@
       "rpm",
       "feed",
       "stickout",
-      "reachPoint",
+      "stickoutReach",
       "toolId",
       "plunge",
       "stepover",
@@ -17828,7 +17828,7 @@
           "widget": "height"
         },
         {
-          "key": "reachPoint",
+          "key": "stickoutReach",
           "native": "reach_point",
           "label": "Reach down to",
           "unit": "",
@@ -18156,7 +18156,7 @@
       "rpm",
       "feed",
       "stickout",
-      "reachPoint",
+      "stickoutReach",
       "toolId",
       "plunge",
       "floorZ",
@@ -18596,7 +18596,7 @@
           "widget": "tool"
         },
         {
-          "key": "reachPoint",
+          "key": "stickoutReach",
           "native": "reach_point",
           "label": "Reach down to",
           "unit": "",
@@ -18947,7 +18947,7 @@
       "rpm",
       "feed",
       "stickout",
-      "reachPoint",
+      "stickoutReach",
       "toolId",
       "plunge",
       "stepdown",
@@ -19145,7 +19145,7 @@
           "widget": "tool"
         },
         {
-          "key": "reachPoint",
+          "key": "stickoutReach",
           "native": "reach_point",
           "label": "Reach down to",
           "unit": "",
@@ -19427,7 +19427,7 @@
       "rpm",
       "feed",
       "stickout",
-      "reachPoint",
+      "stickoutReach",
       "toolId",
       "plunge",
       "stepdown",
@@ -19627,7 +19627,7 @@
           "widget": "tool"
         },
         {
-          "key": "reachPoint",
+          "key": "stickoutReach",
           "native": "reach_point",
           "label": "Reach down to",
           "unit": "",
@@ -19911,7 +19911,7 @@
       "rpm",
       "feed",
       "stickout",
-      "reachPoint",
+      "stickoutReach",
       "toolId",
       "plunge",
       "stepdown",
@@ -20205,7 +20205,7 @@
           "widget": "tool"
         },
         {
-          "key": "reachPoint",
+          "key": "stickoutReach",
           "native": "reach_point",
           "label": "Reach down to",
           "unit": "",
@@ -20487,7 +20487,7 @@
       "rpm",
       "feed",
       "stickout",
-      "reachPoint",
+      "stickoutReach",
       "toolId",
       "plunge",
       "rotaryExtent",
@@ -20754,7 +20754,7 @@
           "widget": "tool"
         },
         {
-          "key": "reachPoint",
+          "key": "stickoutReach",
           "native": "reach_point",
           "label": "Reach down to",
           "unit": "",

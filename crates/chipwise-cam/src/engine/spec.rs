@@ -98,6 +98,20 @@ pub fn part_point(value: &serde_json::Value) -> Option<[f64; 3]> {
     point.iter().all(|v| v.is_finite()).then_some(point)
 }
 
+/// Whether a value is a pick on the part that [resolve_part_pick] reads.
+pub fn is_part_pick(value: &serde_json::Value) -> bool {
+    let id = |key: &str| value[key].is_string() || value[key].is_u64();
+    id("face")
+        || id("edge") && value["at"].as_f64().is_some_and(|at| (0.0..=1.0).contains(&at))
+        || part_point(&value["point"]).is_some()
+        || part_point(value).is_some()
+}
+
+/// A pick of the part's face `id`, as the workbench sends one.
+pub fn face_pick(id: &str) -> serde_json::Value {
+    serde_json::json!({ "face": id })
+}
+
 /// A pick on the part as the workbench keeps it linked: `{point: [x, y, z]}`
 /// in the part's frame, `{face}` (its point deepest along `down`), or
 /// `{edge, at}` (the place `at` of the way along the edge). The point, in
