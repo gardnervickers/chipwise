@@ -1905,10 +1905,6 @@
         {
           "value": "ramp",
           "label": "Ramp"
-        },
-        {
-          "value": "helix",
-          "label": "Helix"
         }
       ],
       "value": "auto"
@@ -7453,10 +7449,6 @@
         {
           "value": "ramp",
           "label": "Ramp"
-        },
-        {
-          "value": "helix",
-          "label": "Helix"
         }
       ],
       "value": "auto"

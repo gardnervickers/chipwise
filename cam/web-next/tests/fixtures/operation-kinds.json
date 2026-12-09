@@ -5458,10 +5458,6 @@
             {
               "value": "ramp",
               "label": "Ramp"
-            },
-            {
-              "value": "helix",
-              "label": "Helix"
             }
           ],
           "default": "auto",
