@@ -343,6 +343,102 @@ mod tests {
         assert!(release(&part, &planned, &draft).is_err());
     }
 
+    /// From #152, on the cube with two toolpaths. The first cuts a channel
+    /// through the stock above the part and the second rapids along it,
+    /// which is clear air once the channel is cut. With the first left out,
+    /// that rapid meets the stock it would have removed, and names the first
+    /// toolpath's failure as its cause.
+    #[test]
+    fn contact_with_stock_a_left_out_toolpath_would_have_removed_names_its_cause() {
+        use chipwise_geom::{Curve3, Point3, Unit3};
+        use chipwise_toolpath::{Feed, Move, MoveKind, Span};
+
+        let cube = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
+        let part = analyse_step(cube).unwrap();
+        let draft = Draft::new("cube.step", "");
+        let mut planned = Planner::default()
+            .plan_preview(&part, draft.prepare(&part).unwrap())
+            .unwrap();
+        let (min, max) = (part.bbox.min, part.bbox.max);
+        let station = |x: f64| Point3::new(x, 0.5 * (min[1] + max[1]), max[2] + 0.2);
+        let line = |from: f64, to: f64, kind, feed| Move {
+            curve: Curve3::Line {
+                from: station(from),
+                to: station(to),
+            },
+            kind,
+            feed,
+            tag: Default::default(),
+        };
+        let along = |moves: Vec<Move>| {
+            vec![Span::ConstantAxis {
+                axis: Unit3::Z,
+                moves,
+            }]
+        };
+        let (start, end) = (min[0] - 30., max[0] + 28.);
+        let paths = &mut planned.programs[0].toolpaths;
+        assert!(paths.len() > 1, "the cube has several toolpaths");
+        paths.truncate(2);
+        paths[0].spans = along(vec![line(start, end, MoveKind::Cut, Feed::PerMinute(600.))]);
+        // Each keeps its own tool. The second runs inside the channel only
+        // if its tool is no wider than the first's, which the clean whole
+        // program below shows.
+        paths[1].spans = along(vec![
+            line(start, start + 2., MoveKind::Cut, Feed::PerMinute(600.)),
+            line(start + 2., end, MoveKind::Rapid, Feed::Rapid),
+        ]);
+        let [channel, rapid] = [0, 1].map(|index| paths[index].op.0.clone());
+        let report = |planned: &Planned| {
+            verify(
+                &part,
+                planned,
+                &draft,
+                &Simulations::default(),
+                ONE_SHOT_REV,
+                "",
+                |_| {},
+            )
+            .unwrap()
+        };
+        let contacts = |report: &Value| -> Vec<Value> {
+            report["problems"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|problem| problem["kind"] == "rapid_into_stock" && problem["op"] == *rapid)
+                .cloned()
+                .collect()
+        };
+
+        let whole = report(&planned);
+        assert!(
+            contacts(&whole).is_empty(),
+            "with the channel cut, the rapid is clear: {whole:#}"
+        );
+
+        // Lowering refuses a toolpath with no motion, and the replay goes on
+        // without it.
+        planned.programs[0].toolpaths[0].spans.clear();
+        let partial = report(&planned);
+        let failure = partial["problems"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|problem| {
+                problem["op"] == *channel && problem["code"] == "lower.invalid_toolpath"
+            })
+            .unwrap_or_else(|| panic!("the first toolpath has an error: {partial:#}"));
+        assert!(failure["finding"].is_string());
+        assert!(failure.get("causedByFinding").is_none());
+        let contacts = contacts(&partial);
+        assert!(!contacts.is_empty(), "{partial:#}");
+        for contact in &contacts {
+            assert_eq!(contact["causedByFinding"], failure["finding"], "{contact}");
+            assert!(output::blocks_post(contact), "it still blocks posting");
+        }
+    }
+
     /// Move the finish's motion at the face height to `z` in the planned
     /// program, as a planner or post defect would.
     fn move_face_cuts(mut planned: Planned, op: &str, face: f64, z: f64) -> Planned {

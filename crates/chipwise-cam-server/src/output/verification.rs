@@ -402,6 +402,7 @@ pub(crate) fn format_verification(
                 "code",
                 "class",
                 "finding",
+                "causedByFinding",
                 "machinePart",
                 "predecessor",
                 "source",
