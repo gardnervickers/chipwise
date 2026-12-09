@@ -263,8 +263,19 @@ fn only_rigid_tapping_and_thread_milling_run_a_tap() {
     };
     let tap = |mode| tap_on(mode, true);
     assert_eq!(tap(None), Ok(HoleKind::Tapping));
-    // Without rigid tapping an unset mode thread-mills; a chosen one stays.
-    assert_eq!(tap_on(None, false), Ok(HoleKind::ThreadMill));
+    // Without rigid tapping an unset mode thread-mills a thread mill; a tap stays a tap.
+    assert_eq!(tap_on(None, false), Ok(HoleKind::Tapping));
+    assert_eq!(
+        kind(
+            &Operation {
+                kind: crate::engine::spec::targets::TAP_KIND.into(),
+                ..Default::default()
+            },
+            &json!({"tooth_height": 0.5}),
+            false
+        ),
+        Ok(HoleKind::ThreadMill)
+    );
     assert_eq!(tap_on(Some("rigid"), false), Ok(HoleKind::Tapping));
     assert_eq!(tap(Some("rigid")), Ok(HoleKind::Tapping));
     assert_eq!(tap(Some(thread_mill)), Ok(HoleKind::ThreadMill));
