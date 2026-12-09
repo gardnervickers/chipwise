@@ -280,6 +280,8 @@ pub(crate) fn features(
             "faces":face_numbers.into_iter().map(face_id).collect::<Vec<_>>(),
             "z":z.map(|value| rounded(value, 100.)), "size":size,
             "dia":length("diameter"), "depth":length("depth"), "tags":tags,
+            // A hole's axis in the model frame: picks keep to holes along the tool.
+            "axis":record.get("axis"),
         }));
     }
     let edge_faces = part.edge_faces()?;
