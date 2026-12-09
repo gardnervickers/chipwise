@@ -2675,29 +2675,6 @@
     },
     {
       "section": "Cutting parameters",
-      "key": "mode",
-      "label": "Mode",
-      "unit": "",
-      "type": "select",
-      "choices": [
-        {
-          "value": "floating",
-          "label": "floating"
-        },
-        {
-          "value": "rigid",
-          "label": "Rigid tapping (G33.1)"
-        },
-        {
-          "value": "threadMill",
-          "label": "Thread mill"
-        }
-      ],
-      "value": "floating",
-      "disabled": true
-    },
-    {
-      "section": "Cutting parameters",
       "key": "depth",
       "label": "Depth",
       "unit": "mm",
@@ -2747,6 +2724,15 @@
       "unit": "",
       "type": "text",
       "value": "climb",
+      "disabled": true
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "mode",
+      "label": "Mode",
+      "unit": "",
+      "type": "text",
+      "value": "floating",
       "disabled": true
     },
     {
@@ -5028,28 +5014,6 @@
     },
     {
       "section": "More parameters / Strategy",
-      "key": "finishStrategy",
-      "label": "Finishing pattern",
-      "unit": "",
-      "type": "select",
-      "choices": [
-        {
-          "value": "automatic",
-          "label": "Automatic"
-        },
-        {
-          "value": "parallel",
-          "label": "Parallel"
-        },
-        {
-          "value": "waterline",
-          "label": "Waterline"
-        }
-      ],
-      "value": "automatic"
-    },
-    {
-      "section": "More parameters / Strategy",
       "key": "restSlope",
       "label": "Steep slope threshold",
       "unit": "°",
@@ -7200,24 +7164,6 @@
     },
     {
       "section": "Cutting parameters",
-      "key": "tapMode",
-      "label": "Mode",
-      "unit": "",
-      "type": "select",
-      "choices": [
-        {
-          "value": "rigid",
-          "label": "Rigid tapping (G33.1)"
-        },
-        {
-          "value": "threadMill",
-          "label": "Thread mill"
-        }
-      ],
-      "value": "threadMill"
-    },
-    {
-      "section": "Cutting parameters",
       "key": "depth",
       "label": "Depth",
       "unit": "mm",
@@ -7253,42 +7199,6 @@
     },
     {
       "section": "More parameters / Strategy",
-      "key": "threadDirection",
-      "label": "Milling direction",
-      "unit": "",
-      "type": "select",
-      "choices": [
-        {
-          "value": "bottom_up",
-          "label": "Bottom-up"
-        },
-        {
-          "value": "top_down",
-          "label": "Top-down"
-        }
-      ],
-      "value": "bottom_up"
-    },
-    {
-      "section": "More parameters / Strategy",
-      "key": "radialPasses",
-      "label": "Radial passes",
-      "unit": "passes",
-      "type": "number",
-      "value": "",
-      "placeholder": "1"
-    },
-    {
-      "section": "More parameters / Strategy",
-      "key": "springPasses",
-      "label": "Spring passes",
-      "unit": "passes",
-      "type": "number",
-      "value": "",
-      "placeholder": "0"
-    },
-    {
-      "section": "More parameters / Strategy",
       "key": "stepdown",
       "label": "Stepdown",
       "unit": "",
@@ -7303,6 +7213,15 @@
       "unit": "",
       "type": "text",
       "value": "climb",
+      "disabled": true
+    },
+    {
+      "section": "More parameters / Strategy",
+      "key": "tapMode",
+      "label": "Tap Mode",
+      "unit": "",
+      "type": "text",
+      "value": "threadMill",
       "disabled": true
     },
     {

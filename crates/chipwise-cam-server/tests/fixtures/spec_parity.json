@@ -4241,14 +4241,6 @@
           "feed_mm_min",
           "FFFFFF"
         ],
-        "finishStrategy": [
-          "finish_strategy",
-          "FFFFFF"
-        ],
-        "finish_strategy": [
-          "finish_strategy",
-          "FFFFFF"
-        ],
         "floorZ": [
           "floor_z_mm",
           "FFFFFF"
@@ -5491,28 +5483,12 @@
           "pitch_mm",
           "FFFFFF"
         ],
-        "radialPasses": [
-          "radial_passes",
-          "FFFFFF"
-        ],
-        "radial_passes": [
-          "radial_passes",
-          "FFFFFF"
-        ],
         "rpm": [
           "spindle_rpm",
           "FFFFFF"
         ],
         "spindle_rpm": [
           "spindle_rpm",
-          "FFFFFF"
-        ],
-        "springPasses": [
-          "spring_passes",
-          "FFFFFF"
-        ],
-        "spring_passes": [
-          "spring_passes",
           "FFFFFF"
         ],
         "stickout": [
@@ -5523,24 +5499,8 @@
           "stickout_mm",
           "FFFFFF"
         ],
-        "tapMode": [
-          "tap_mode",
-          "FFFFFF"
-        ],
-        "tap_mode": [
-          "tap_mode",
-          "FFFFFF"
-        ],
-        "threadDirection": [
-          "thread_direction",
-          "FFFFFF"
-        ],
         "threadHand": [
           "thread_hand",
-          "FFFFFF"
-        ],
-        "thread_direction": [
-          "thread_direction",
           "FFFFFF"
         ],
         "thread_hand": [
