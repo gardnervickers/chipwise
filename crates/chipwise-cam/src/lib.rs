@@ -3289,6 +3289,7 @@ fn index_frame_templates(
     // hole templates are placed in the setup's frame and are left out, so a
     // pick of a hole the setup also drills selects it in the chart.
     let holes = plan::holes_along_axis(part, &setup)?;
+    let edges = plan::indexed_edges(part, &setup)?;
     let templates = templates
         .iter()
         .filter(|template| template.get("centers").is_none() && template.get("hole").is_none())
@@ -3311,6 +3312,7 @@ fn index_frame_templates(
         })
         .chain(flats)
         .chain(holes)
+        .chain(edges)
         .collect();
     Ok(IndexTemplates { templates, setup })
 }
