@@ -343,11 +343,30 @@ async fn coupon_rotary_rough_refuses_faces_across_the_axis_at_once() {
 /// rather than spiralling down through air.
 #[tokio::test]
 async fn coupon_wrapped_engraving_on_the_bar_surface_cuts_below_it() {
+    // The circle round the bar at its right-hand end.
+    let deepest = engrave_on_the_bar(|p| (p[0] - 24.0).abs() < 1e-6).await;
+    // 0.2 mm into the 6 mm bar.
+    assert!((deepest - 5.8).abs() < 0.02, "deepest cut at R{deepest}");
+}
+
+#[tokio::test]
+async fn coupon_wrapped_engraving_round_the_cross_bore_rim_cuts_below_it() {
+    // Where the 4 mm cross hole along Y breaks out of the bar.
+    let deepest = engrave_on_the_bar(|p| {
+        (chipwise_trig::hypot(p[0] - 12.0, p[2]) - 2.0).abs() < 0.05 && p[1] > 0.0
+    })
+    .await;
+    assert!(deepest < 5.95, "deepest cut at R{deepest}");
+}
+
+/// Engraves the edge on the bar's surface whose every point passes `pick`,
+/// checks each entry starts at the stock and returns the deepest cut's
+/// distance from the rotary axis.
+async fn engrave_on_the_bar(pick: impl Fn(&[f64]) -> bool) -> f64 {
     let (server, app, job, snapshot, part) = bar_on_the_rotary().await;
     let setup = snapshot["setups"][0]["id"].clone();
     let on_bar = |p: &[f64]| chipwise_trig::hypot(p[1], p[2]);
-    // The circle round the bar at its right-hand end.
-    let ring = part.mesh["edges"]
+    let edge = part.mesh["edges"]
         .as_array()
         .unwrap()
         .iter()
@@ -357,15 +376,15 @@ async fn coupon_wrapped_engraving_on_the_bar_surface_cuts_below_it() {
             !flat.is_empty()
                 && flat
                     .chunks(3)
-                    .all(|p| (on_bar(p) - 6.0).abs() < 0.05 && (p[0] - 24.0).abs() < 1e-6)
+                    .all(|p| (on_bar(p) - 6.0).abs() < 0.05 && pick(p))
         })
         .map(|(id, _)| format!("edge-{id}"))
-        .expect("the ring at the bar's end");
+        .expect("the edge on the bar");
     let added = call(
         &app,
         "POST",
         &format!("{job}/ops"),
-        json!({"kind":targets::WRAPPED_TRACE,"setup":setup,"targets":{"edges":[ring]},
+        json!({"kind":targets::WRAPPED_TRACE,"setup":setup,"targets":{"edges":[edge]},
             "toolId":"em2","rev":snapshot["rev"]}),
         StatusCode::OK,
     )
@@ -414,6 +433,5 @@ async fn coupon_wrapped_engraving_on_the_bar_surface_cuts_below_it() {
             }
         }
     }
-    // 0.2 mm into the 6 mm bar.
-    assert!((deepest - 5.8).abs() < 0.02, "deepest cut at R{deepest}");
+    deepest
 }
