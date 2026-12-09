@@ -6,7 +6,7 @@ use chipwise_camcore::{axis::ChartNormal, chart::CylinderChart};
 use chipwise_dexel::stock::StockShape;
 use chipwise_gate::{GateRun, Slice, Stage};
 use chipwise_geom::{Point3, Unit3};
-use chipwise_ops_rotary::rough::{self, RotaryLevels};
+use chipwise_ops_rotary::rough::{self, Passes, RotaryLevels};
 use chipwise_toolpath::Span;
 use chipwise_tools::ToolKind;
 
@@ -26,6 +26,40 @@ fn rough_lobe(
     stepdown: f64,
     run: fn(&Slice<'_>) -> GateRun,
 ) -> (Case, GateRun) {
+    // Down to the lowest point of the lobe, 7 mm from the axis.
+    rough_lobe_to(bar_radius, RADIUS - ECCENTRICITY, reach, stepdown, &[], run)
+}
+
+/// The same rough down to a radius, after earlier operations.
+fn rough_lobe_to(
+    bar_radius: f64,
+    bottom_radius: f64,
+    reach: f64,
+    stepdown: f64,
+    preparation: &[chipwise_camcheck::Operation],
+    run: fn(&Slice<'_>) -> GateRun,
+) -> (Case, GateRun) {
+    rough_lobe_with(
+        Passes::Along,
+        bar_radius,
+        bottom_radius,
+        reach,
+        stepdown,
+        preparation,
+        run,
+    )
+}
+
+/// The same rough with its cuts running one way or the other.
+fn rough_lobe_with(
+    passes: Passes,
+    bar_radius: f64,
+    bottom_radius: f64,
+    reach: f64,
+    stepdown: f64,
+    preparation: &[chipwise_camcheck::Operation],
+    run: fn(&Slice<'_>) -> GateRun,
+) -> (Case, GateRun) {
     let mut case = part();
     case.stock = StockShape::Cylinder {
         start: [-1.2, 0.0, 0.0],
@@ -38,11 +72,11 @@ fn rough_lobe(
         axial: [-reach, reach],
         start_arc: 0.0,
         top_level: bar_radius - ENVELOPE,
-        // Down to the lowest point of the lobe, 7 mm from the axis.
-        bottom_level: (RADIUS - ECCENTRICITY) - ENVELOPE,
+        bottom_level: bottom_radius - ENVELOPE,
         stepdown,
         stepover: 1.6,
         ramp_angle: 20.0_f64.to_radians(),
+        passes,
     };
     let mut op = operation(&case, "rotary-rough", &chart, &pattern, &ChartNormal);
     op.depth = pattern.bottom_level;
@@ -50,7 +84,7 @@ fn rough_lobe(
     let mut link_options = stock_entry();
     link_options.ordering = rough::link_options().ordering;
     let report = run(&Slice {
-        preparation: &[],
+        preparation,
         case: &case,
         operation: &op,
         machine: "xyza-table",
@@ -120,4 +154,84 @@ fn level_roughing_posts_the_same_bytes_twice() {
     let (_, report) = rough_lobe(11.2, 0.8, 5.0, GateRun::run_twice);
     assert!(report.failure.is_none(), "{:?}", report.failure);
     assert_eq!(report.stages.last(), Some(&Stage::Determinism));
+}
+
+/// A rough to 10 mm from the axis, then the whole rough: the second starts
+/// from the stock the first left, so it cuts nothing above what is left.
+#[test]
+fn a_later_rough_skips_what_an_earlier_one_removed() {
+    // The first stops short of the lobe, so only its leftover gate fails.
+    let (_, first) = rough_lobe_to(13.0, 10.0, 0.8, 1.0, &[], GateRun::run);
+    assert!(first.canonical.is_some(), "{:?}", first.failure);
+    let earlier = [chipwise_camcheck::Operation {
+        path: first.canonical.clone().unwrap(),
+        allowance_mm: 0.3,
+        target_faces: vec!["lobe".into()],
+    }];
+    let (_, second) = rough_lobe_to(
+        13.0,
+        RADIUS - ECCENTRICITY,
+        0.8,
+        1.0,
+        &earlier,
+        GateRun::run,
+    );
+    assert!(second.failure.is_none(), "{:?}", second.failure);
+    // Tips between the bar and what the first rough left, clear of the
+    // heights at which pieces start and end.
+    let between = |report: &GateRun| {
+        cuts(report)
+            .iter()
+            .map(|(tip, _)| tip.y.hypot(tip.z))
+            .filter(|radius| (11.2..13.5).contains(radius))
+            .count()
+    };
+    // The first cuts its upper levels there; the second has nothing to cut
+    // above the 10 mm the first went down to.
+    assert!(between(&first) > 20, "{}", between(&first));
+    assert_eq!(between(&second), 0);
+}
+
+/// The same rough in rings around the axis: the rotary turns through the
+/// cuts, which stay at their levels, every level is cut, and the replayed
+/// program never gouges. Rings stop where the lobe stands above a level,
+/// so they leave its slope in steps of up to a stepdown: only the leftover
+/// gate may fail.
+#[test]
+fn level_rings_rough_the_lobe_without_gouging() {
+    let (_, report) = rough_lobe_with(
+        Passes::Around,
+        13.0,
+        RADIUS - ECCENTRICITY,
+        0.8,
+        1.0,
+        &[],
+        GateRun::run,
+    );
+    assert!(report.posted_text.is_some(), "{:?}", report.failure);
+    for gate in report.gates.iter().filter(|gate| !gate.pass) {
+        assert!(gate.name.starts_with("leftover/"), "{gate:?}");
+        assert!(gate.value.is_some_and(|left| left < 1.0 + 0.45), "{gate:?}");
+    }
+    let samples = cuts(&report);
+    for (tip, axis) in &samples {
+        let radial = Unit3::new(*tip - Point3::new(tip.x, 0.0, 0.0)).unwrap();
+        assert!(axis.get().dot(radial.get()) > 1.0 - 1e-9);
+        assert!(tip.x.abs() <= 0.8 + 1e-6);
+    }
+    let radii = samples.iter().map(|(tip, _)| tip.y.hypot(tip.z));
+    let (low, high) = radii.fold((f64::INFINITY, 0.0_f64), |(low, high), r| {
+        (low.min(r), high.max(r))
+    });
+    assert!(low < 8.5 && high > 11.5, "{low}..{high}");
+    // Most moves turn the rotary.
+    let turning = samples
+        .windows(2)
+        .filter(|pair| pair[0].1 != pair[1].1)
+        .count();
+    assert!(
+        2 * turning > samples.len(),
+        "{turning} of {}",
+        samples.len()
+    );
 }

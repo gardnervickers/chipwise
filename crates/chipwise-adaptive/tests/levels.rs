@@ -347,3 +347,51 @@ fn narrow_slot_is_cut_with_trochoids() {
     let ordinary = slot(None);
     assert!(ordinary.motions.len() > 10 * out.motions.len());
 }
+
+/// Reads a level in the form `adaptive-drv` takes: `RADIUS WIDTH_OF_CUT`,
+/// then `D n x y ...` domain rings and `M n x y ...` material rings.
+fn level_file(text: &str) -> (f64, f64, Vec<Vec<P>>, Vec<Vec<P>>) {
+    let mut lines = text.lines();
+    let head: Vec<f64> = lines
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .map(|v| v.parse().unwrap())
+        .collect();
+    let (mut domain, mut material) = (Vec::new(), Vec::new());
+    for line in lines {
+        let mut words = line.split_whitespace();
+        let Some(tag) = words.next() else { continue };
+        let values: Vec<f64> = words.skip(1).map(|v| v.parse().unwrap()).collect();
+        let ring: Vec<P> = values.chunks_exact(2).map(|c| [c[0], c[1]]).collect();
+        match tag {
+            "D" => domain.push(ring),
+            _ => material.push(ring),
+        }
+    }
+    (head[0], head[1], domain, material)
+}
+
+/// A 10 mm tool in the deep pocket either side of an 8 mm boss: two
+/// banana-shaped lobes with no room anywhere for a round helix. The widest
+/// point of a lobe had no room for a racetrack either, and the level left
+/// that lobe standing while the levels above and below cleared it (#204).
+/// A racetrack where the lobe has room for one enters it at every level.
+#[test]
+fn a_lobe_with_no_helix_room_is_entered_by_a_racetrack() {
+    let (radius, width_of_cut, domain, material) =
+        level_file(include_str!("fixtures/boss-lobes.level.txt"));
+    let out = plan(&Input {
+        radius,
+        width_of_cut,
+        domain,
+        material,
+        cell: None,
+        min_clearing_width: Some(3.0),
+        link_clearance: Some(0.05 + 2.5 * radius / 24.0),
+        trochoid_width: Some((1.25 * radius).max(3.0)),
+    });
+    // The levels above and below leave about 107 mm²: the corners and the
+    // strips beside the boss the tool does not fit.
+    assert!(out.left_area < 120.0, "{} mm² left", out.left_area);
+}

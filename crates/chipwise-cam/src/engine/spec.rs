@@ -1111,6 +1111,7 @@ static SPECS: &[StrategySpec] = &[
                     &SLOT_WIDTH,
                     &SLOT_START_END,
                     &SLOT_FINISH_END,
+                    &TANGENTIAL_EXTENSION,
                     &STEPDOWN,
                     &STEPOVER,
                     &LEAVE_WALLS,
@@ -1285,7 +1286,8 @@ static SPECS: &[StrategySpec] = &[
                     &STEPDOWN,
                     &TRACE_DEPTH_FROM,
                     &TRACE_DEPTH,
-                    &RAMP_ANGLE
+                    &RAMP_ANGLE,
+                    &TANGENTIAL_EXTENSION
                 ],
                 LEADS,
             ),
