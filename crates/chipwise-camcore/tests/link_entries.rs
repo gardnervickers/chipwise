@@ -72,6 +72,27 @@ impl Pattern for Rows {
     }
 }
 
+/// Passes that each carry their own way down: the linker only has to
+/// reach where each one starts.
+struct Levels(Vec<Row>);
+
+impl Pattern for Levels {
+    fn generate(&self, _: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+        Ok(self
+            .0
+            .iter()
+            .zip(1..)
+            .map(|(row, id)| Pass::Poses {
+                info: PassInfo {
+                    prepared_entry: true,
+                    ..PassInfo::cut(id, 0.0)
+                },
+                samples: row.0.clone(),
+            })
+            .collect())
+    }
+}
+
 fn tool(shape: CutterShape) -> Assembly {
     let diameter = match shape {
         CutterShape::Flat { diameter } | CutterShape::Drill { diameter, .. } => diameter,
@@ -265,7 +286,9 @@ fn linked_on_part(
         progress: None,
     };
     let resolved = resolve(&job, &env)?;
-    assert_eq!(resolved.passes[0].samples[0].tip, tilt * START);
+    // Every coupon starts at the origin or straight above it.
+    let start = resolved.passes[0].samples[0].tip - tilt * START;
+    assert!(start.cross(tilt * Vec3::Z).length() < 1e-9);
     let (spans, report) =
         StandardLinker::new(options, stock).link_with_report(&resolved.passes, &job, &env)?;
     let path = Toolpath {
@@ -1100,6 +1123,57 @@ fn a_link_that_would_sit_in_the_part_goes_over_it() {
     // end, so the same step would sit that deep in it.
     let rib = bounds([5.7, 0.45, -0.02], [6.3, 0.55, 0.05]);
     assert!(crossing(&[rib]) >= 0.05, "the link still crosses the rib");
+}
+
+#[test]
+fn a_level_starts_low_in_the_slot_the_level_above_cut() {
+    // Two levels of one slot through solid stock, each with its own ramp.
+    // The first starts above the stock. The second starts 0.3 mm above the
+    // floor the first left, inside a slot exactly as wide as the cutter:
+    // the stock from before the operation is solid there, and no stock
+    // model could prove air between walls that touch the cutter. The tool
+    // was there itself, which is the proof.
+    let stock = blank(-3.0);
+    let tool = tool(CutterShape::Flat { diameter: 0.8 });
+    let at = |x: f64, z: f64| Point3::new(x, 0.0, z);
+    let level = |tips: [Point3; 3]| {
+        let mut row = Row::new(tips, Unit3::Z);
+        row.0[1].kind = MoveKind::Ramp;
+        row
+    };
+    let low_start = at(3.0, 0.3);
+    let levels = |second_start: Point3| {
+        linked_pattern(
+            &tool,
+            Some(&stock),
+            &[],
+            DQuat::IDENTITY,
+            entry_options(Vec::new()),
+            None,
+            &Levels(vec![
+                level([at(0.0, 1.2), at(2.0, 0.0), at(6.0, 0.0)]),
+                level([second_start, at(5.0, -0.5), at(6.0, -0.5)]),
+            ]),
+        )
+    };
+    let (path, _) = levels(low_start).unwrap();
+    let moves: Vec<_> = fixed_moves(&path).collect();
+    // The tool comes straight down the slot to the start at the lead
+    // feed, not as a plunge.
+    let down = moves
+        .iter()
+        .find(|m| m.curve.end() == low_start)
+        .expect("a move ends on the second level's start");
+    assert_eq!(down.kind, MoveKind::Lead);
+    assert_eq!(down.curve.start().truncate(), low_start.truncate());
+    // A start the first level never passed under has no such proof.
+    // The same height 0.2 mm to the side of the slot, and where the first
+    // level was still on its way down.
+    for elsewhere in [low_start + Vec3::Y * 0.2, at(1.0, 0.3)] {
+        let error = levels(elsewhere).unwrap_err();
+        assert_eq!(error.stage, Stage::Linking);
+        assert_eq!(error.kind, PlanErrorKind::NoAdmissibleEntry, "{error}");
+    }
 }
 
 #[test]
