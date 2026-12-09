@@ -954,6 +954,26 @@ mod tests {
         }
     }
 
+    /// A full-turn rotary finish still plans on the slow ring path, so the
+    /// pane does not offer the choice.
+    #[test]
+    fn rotary_finish_does_not_offer_a_full_turn() {
+        let manifest = manifest();
+        let finish = manifest["toolpathKinds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|kind| kind["id"] == chipwise_cam::spec::targets::ROTARY_FINISH)
+            .unwrap();
+        let extent = finish["schema"]["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|field| field["key"] == "rotaryExtent")
+            .unwrap();
+        assert_eq!(extent["tier"], "hidden", "{extent}");
+    }
+
     /// Every listed kind names the command and method it carries out, and
     /// every available method's kind is in the list.
     #[test]
