@@ -81,6 +81,7 @@ impl NextPlanError {
                         }
                     }
                     PlanErrorKind::CollisionUnresolved
+                    | PlanErrorKind::HoleFixtureCollision { .. }
                         if source
                             .assembly_contact
                             .as_deref()
