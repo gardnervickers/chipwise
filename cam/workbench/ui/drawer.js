@@ -5,7 +5,7 @@
 // Choosing one is a finishing act: the drawer closes and the Tool step folds.
 // When the plan says which tools fit the toolpath, the drawer opens on just
 // those, best first; one chip shows the whole library.
-import { h, num, template } from '../format.js';
+import { h, num, scrollStrips, template } from '../format.js';
 import { choicesOf, cutterPath, dims, holderPath } from './shop.js';
 
 // Where a record sits in the drawer: used by a toolpath, in the job, or only
@@ -70,6 +70,7 @@ export function rackHtml(records, current) {
 export class ToolDrawer {
   constructor(el, {onUse, onNew, onShop, onClose}) {
     this.el = el;
+    scrollStrips(el, '.drack');
     this.query = '';
     this.filters = {};
     this.on = {onUse, onNew, onShop, onClose};

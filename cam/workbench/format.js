@@ -48,3 +48,30 @@ export function set(object, path, value) {
 }
 
 export const sentence = (text) => text ? text[0].toUpperCase() + text.slice(1).replace(/_/g,' ') : '';
+
+// A sideways strip (a tool rack) under `root` that matches `selector`
+// scrolls with the mouse wheel and by dragging; a drag is not a click.
+export function scrollStrips(root, selector) {
+  root.addEventListener('wheel', (e) => {
+    const strip = e.target.closest?.(selector);
+    if (!strip || strip.scrollWidth <= strip.clientWidth || Math.abs(e.deltaX) >= Math.abs(e.deltaY)) return;
+    e.preventDefault();
+    strip.scrollLeft += e.deltaY;
+  }, {passive:false});
+  let drag = null;
+  root.addEventListener('pointerdown', (e) => {
+    const strip = e.button === 0 && e.target.closest?.(selector);
+    if (!strip || e.target.closest('input, select, textarea') || strip.scrollWidth <= strip.clientWidth) return;
+    drag = {strip, x:e.clientX, left:strip.scrollLeft, moved:false};
+  });
+  root.addEventListener('pointermove', (e) => {
+    if (!drag) return;
+    const dx = e.clientX - drag.x;
+    if (!drag.moved && Math.abs(dx) < 6) return;
+    drag.moved = true;
+    drag.strip.scrollLeft = drag.left - dx;
+  });
+  const end = () => { if (drag?.moved) { const swallow = (e) => { e.stopPropagation(); e.preventDefault(); }; root.addEventListener('click', swallow, {capture:true, once:true}); setTimeout(() => root.removeEventListener('click', swallow, {capture:true}), 0); } drag = null; };
+  root.addEventListener('pointerup', end);
+  root.addEventListener('pointercancel', () => { drag = null; });
+}

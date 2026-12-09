@@ -2,13 +2,14 @@
 // drawn from the manifest's description of it: where its records come from,
 // which fields to show in which groups, and how a record is chosen for the
 // job or edited.
-import { get, h, num, sentence, template } from '../format.js';
+import { get, h, num, scrollStrips, sentence, template } from '../format.js';
 
 const n1 = (x) => num(x, 1);
 
 export class Shop {
   constructor(el, {manifest, onUse, onSave, onCreate, onClose, onStore, onCopy, onRemove, onAdd}) {
     this.el = el;
+    scrollStrips(el, '.rack, .slist');
     this.manifest = manifest;
     this.sections = manifest.data.shop ?? [];
     this.tab = this.sections.find((s) => s.rack)?.id ?? this.sections[0]?.id;
@@ -147,10 +148,14 @@ export class Shop {
     const detail = `<div class="spane sdet${drawing ? '' : ' plain'}">${drawing ? `<div class="draw">${drawing}</div>` : ''}
       <div class="sform">${cur ? this.form(section, cur, used.has(cur.id)) : '<p class="snote">Nothing here yet.</p>'}</div></div>`;
     const focus = document.activeElement?.dataset?.k;
+    // The strip stays where it was scrolled; the picked tool only comes into view.
+    const left = this.el.querySelector('.rack')?.scrollLeft ?? 0;
     this.el.innerHTML = `<div id="shead"><h1>Shop</h1><div id="stabs" class="seg" role="group" aria-label="Shop section">${tabs}</div>
       <p>What you have on hand. Every job picks from here.</p><button id="shopx" class="chip">Back to the job</button></div>
       <div id="sbody" class="${section.rack ? 'tools' : ''}">${picker}${detail}</div>`;
     if (focus) this.el.querySelector(`[data-k="${focus}"]`)?.focus({preventScroll:true});
+    const rack = this.el.querySelector('.rack');
+    if (rack) rack.scrollLeft = left;
     this.el.querySelector('.rack [aria-pressed=true], .slist [aria-pressed=true]')?.scrollIntoView({block:'nearest', inline:'nearest'});
   }
 
