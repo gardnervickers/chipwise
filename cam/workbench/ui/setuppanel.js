@@ -307,7 +307,7 @@ export function stockHtml(ctx) {
     body += seg([['rel', 'Relative to the part'], ['fixed', 'Fixed size']], mode, 'smode', ' style="width:100%"');
     if (kind === 'round') {
       // On the 4th axis the bar runs along A; otherwise it lies along a setup axis.
-      body += ctx.rotary?.on ? `<p class="sp-hint">The bar runs along the A axis.</p>`
+      body += ctx.rotary?.on ? ''
         : `<div class="sp-row"><span class="sp-lab">Along setup</span>${seg(AX.map((a) => [a.toLowerCase(), a]), setupAxisOf(stock.axis ?? 'z', rot), 'raxis')}</div>`;
       if (mode === 'rel') body += `<div class="sp-row"><span class="sp-lab">Radial</span>${stepper('Radial', 'radial', stock.grow ?? 2, {min: 0})}</div>
         <div class="sp-row"><span class="sp-lab">Ends</span>${stepper('Ends', 'ends', stock.ends ?? 1, {min: 0})}</div>`;
