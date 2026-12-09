@@ -947,9 +947,14 @@ pub(crate) fn snapshot(
             )))
         },
     );
+    // Before a report, the plan's own stock-left notes, counted as the
+    // report counts its rows.
+    let planned_left = notes
+        .iter()
+        .filter(|note| chipwise_cam::verification::leaves_part_unfinished(note))
+        .count() as u64;
     let notes = group_notes(notes);
-    let (mut switched_off, mut material_left, mut vise_stopped, mut features_without_cut) =
-        (0, 0, 0, 0);
+    let (mut switched_off, mut vise_stopped, mut features_without_cut) = (0, 0, 0);
     let mut left_out_count = 0;
     for note in &notes {
         if matches!(note["status"].as_str(), Some("pass" | "fail" | "info")) {
@@ -960,7 +965,7 @@ pub(crate) fn snapshot(
         match kind {
             "switchedOff" => switched_off += count,
             "leftOut" => left_out_count += count,
-            "left" => material_left += count,
+            "left" => {}
             "vise" => vise_stopped += count,
             _ => {
                 if !spec::leaves_edges_for_hand_work(kind)
@@ -974,7 +979,7 @@ pub(crate) fn snapshot(
             }
         }
     }
-    let material_left = leftover_count.as_u64().unwrap_or(material_left);
+    let material_left = leftover_count.as_u64().unwrap_or(planned_left);
     let phrase = |count, one, many| format!("{count} {}", if count == 1 { one } else { many });
     let off_summary = phrase(
         switched_off,

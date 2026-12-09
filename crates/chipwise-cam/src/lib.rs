@@ -2283,6 +2283,7 @@ fn plan_with_assemblies(
         })).chain(outcome.wall_leftovers().map(|leftover| {
             json!({
                 "kind":"left", "severity":"note", "text":leftover["text"],
+                "radiusMm":leftover["radiusMm"],
                 "target":{"op":outcome["id"], "setup":outcome["setup"], "wallLeftover":leftover["name"]},
             })
         }))
