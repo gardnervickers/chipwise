@@ -20230,28 +20230,6 @@
           "family": "coolant"
         },
         {
-          "key": "rotaryExtent",
-          "native": "rotary_extent",
-          "label": "Extent",
-          "unit": "",
-          "type": "choice",
-          "valueKind": "Choice",
-          "choices": [
-            {
-              "value": "picked",
-              "label": "Picked faces"
-            },
-            {
-              "value": "full_turn",
-              "label": "Full turn"
-            }
-          ],
-          "default": "picked",
-          "tier": "essential",
-          "editable": true,
-          "family": "cut"
-        },
-        {
           "key": "stepover",
           "native": "stepover_mm",
           "label": "Stepover",
@@ -20303,6 +20281,19 @@
           "editable": true,
           "family": "tool",
           "widget": "tool"
+        },
+        {
+          "key": "rotaryExtent",
+          "native": "rotary_extent",
+          "label": "Extent",
+          "unit": "",
+          "type": "choice",
+          "valueKind": "Choice",
+          "choices": [],
+          "default": "picked",
+          "tier": "hidden",
+          "editable": true,
+          "family": "cut"
         }
       ],
       "capabilities": {
