@@ -236,6 +236,10 @@ impl NextPlanner for RestPlanner {
                     ramp_angle,
                 },
             ],
+            // A crease under a thin skin left by an earlier finish has no
+            // open air at its start. Drop straight onto it beside that skin,
+            // as floor and surface finishes do.
+            drop_beside_stock_rim: if finishing { 1.0 } else { 0.0 },
             // A finishing crease or region the holder cannot reach is left
             // out and reported, not the whole operation.
             skip_unlinkable: finishing,
