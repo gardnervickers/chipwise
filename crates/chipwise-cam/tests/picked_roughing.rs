@@ -19,6 +19,8 @@ const FLIP: &[u8] = include_bytes!("../../../cam/fixtures/coupons/flip.step");
 const PROFILE: &[u8] = include_bytes!("../../../cam/fixtures/coupons/profile.step");
 const BORES: &[u8] = include_bytes!("../../../cam/fixtures/coupons/bores.step");
 const DEEP_POCKET: &[u8] = include_bytes!("../../../cam/fixtures/coupons/deep-pocket.step");
+const DEEP_BOSS_POCKET: &[u8] =
+    include_bytes!("../../../cam/fixtures/coupons/deep-boss-pocket.step");
 const UNDERSIDE: &[u8] = include_bytes!("../../../cam/fixtures/coupons/underside-pocket.step");
 
 const PICKED: &str = "3c1275d1-1008-407e-ba03-abb216640731";
@@ -702,4 +704,47 @@ fn deep_pocket_is_roughed_below_the_vise_jaws() {
     // Above them it still roughs the stock around the plate.
     let (x_min, x_max) = extent(&above, |point| point.x);
     assert!(x_min < -25. && x_max > 25., "X {x_min:.3}..{x_max:.3}");
+}
+
+/// A boss in the middle of the deep pocket leaves the floor as two lobes
+/// 13 mm wide. A 10 mm rest tool fits them with no room for a round helix:
+/// it looped in at some levels and not at others, and the lobe it missed
+/// stood 4 mm high under the floor finish. The rest tool is sized to have
+/// helix room in each lobe, and the floor finish plans (#204).
+#[test]
+fn deep_pocket_lobes_beside_a_boss_get_a_rest_tool_with_helix_room() {
+    let coupon = Coupon::open(DEEP_BOSS_POCKET);
+    let ops = &coupon.suggested.operations;
+    let rest = ops
+        .iter()
+        .find(|op| op.id.starts_with("top-roughing-rest-"))
+        .expect("generated floor rest")
+        .id
+        .clone();
+    let floor = ops
+        .iter()
+        .find(|op| op.kind == "flat_finish" && op.name.starts_with("Finish floor"))
+        .expect("pocket floor finish")
+        .id
+        .clone();
+    // The wall finishes, which also size the rest tool, stay off.
+    let planned = coupon.plan(
+        ops.iter()
+            .filter(|op| ["facing", "roughing"].contains(&op.kind.as_str()) || op.id == floor)
+            .map(|op| suggested(&op.id))
+            .collect(),
+    );
+    for id in [&rest, &floor] {
+        let result = outcome(&planned, id);
+        assert_eq!(result["status"], "planned", "{result}");
+    }
+    let diameter = tool_diameter(&planned, &rest);
+    assert!(diameter < 10., "Ø{diameter} rest tool");
+    let ends = cut_ends(&planned, &rest);
+    let (deepest, _) = extent(&ends, |point| point.z);
+    let leave = allowance(&planned, &rest, "bottom_allowance_mm");
+    assert!(
+        (deepest - DEEP_FLOOR - leave).abs() < 0.01,
+        "deepest cut at Z{deepest}, floor allowance {leave}"
+    );
 }

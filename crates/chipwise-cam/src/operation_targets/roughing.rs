@@ -96,6 +96,24 @@ pub(crate) fn neck_tool_limit(
         let half_width = 0.5 * crate::spec::adaptive::min_clearing_width(radius);
         let centres = grow(&region, -(radius + allowance))?;
         let entered = grow(&grow(&centres, -half_width)?, half_width)?;
+        // Nor does it enter a piece with no room for its round helix. The
+        // kernel can sometimes loop into one on a racetrack, but not at
+        // every level, and a level it misses leaves the piece standing.
+        let helix_room = chipwise_adaptive::min_helix_room(
+            radius,
+            crate::spec::adaptive::link_clearance(radius),
+        );
+        let mut entered_pieces = Vec::new();
+        for component in entered.components() {
+            let contours: Vec<_> = std::iter::once(component.outer.clone())
+                .chain(component.holes.iter().cloned())
+                .collect();
+            let piece = Region2::from_contours(contours.clone(), options.tolerance_mm).ok()?;
+            if !grow(&piece, -helix_room)?.components().is_empty() {
+                entered_pieces.extend(contours);
+            }
+        }
+        let entered = Region2::from_contours(entered_pieces, options.tolerance_mm).ok()?;
         let cleared = grow(&entered, radius)?;
         let left = swept
             .boolean(&cleared, BooleanOp::Difference, options)

@@ -40,6 +40,9 @@ boss-pocket.step - 50 x 40 x 12 plate with a closed 34 x 24 x 4 pocket, 4 mm
                   corners, and a 6 mm round boss standing to the top of the
                   plate in it, 5 mm and 2 mm off the middle: an island that
                   breaks a floor finish's rows and takes a loop of its own.
+deep-boss-pocket.step - deep-pocket.step with an 8 mm round boss standing to
+                  the top of the plate in the middle of the pocket: the floor
+                  is two 13 mm wide lobes joined by 8 mm necks.
 
 Add a coupon at the end of COUPONS when a test needs a feature these and the
 cube in ../step-units lack, and commit the STEP file it writes. The STEP
@@ -205,12 +208,17 @@ def boss_pocket():
     return unified(fuse(plate, cylinder(5, 2, 0, 3, 12)))
 
 
+def deep_boss_pocket():
+    return unified(fuse(deep_pocket(), cylinder(0, 0, 0, 4, 12)))
+
+
 COUPONS = {"pocket": pocket, "holes": holes, "dome": dome, "flip": flip, "profile": profile,
            "tall-block": tall_block, "drilled-plate": drilled_plate, "bores": bores,
            "blind-hole": blind_hole, "underside-pocket": underside_pocket,
            "slots": slots, "bodies": bodies, "blind-hole-moved": blind_hole_moved,
            "angled-hole": angled_hole, "tilted-plate": tilted_plate,
-           "deep-pocket": deep_pocket, "boss-pocket": boss_pocket}
+           "deep-pocket": deep_pocket, "boss-pocket": boss_pocket,
+           "deep-boss-pocket": deep_boss_pocket}
 
 
 def write(shape, path, name):

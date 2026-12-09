@@ -62,6 +62,21 @@ pub(super) fn plan(level: &Level) -> Result<LevelPlan, String> {
             .trochoid
             .then(|| chipwise_cam::spec::adaptive::trochoid_width(radius)),
     };
+    // Diagnostic: the kernel's input, in the form `adaptive-drv` reads.
+    if let Some(dir) = std::env::var_os("CHIPWISE_CAM_LEVEL_DUMP") {
+        let mut text = format!("{} {}\n", input.radius, input.width_of_cut);
+        for (tag, rings) in [("D", &input.domain), ("M", &input.material)] {
+            for ring in rings {
+                text += &format!("{tag} {}", ring.len());
+                for point in ring {
+                    text += &format!(" {} {}", point[0], point[1]);
+                }
+                text += "\n";
+            }
+        }
+        let name = format!("kernel.{}.{:.3}.txt", level.level, level.depth);
+        let _ = std::fs::write(std::path::Path::new(&dir).join(name), text);
+    }
     let out = planned(input);
     let mut passes = Vec::new();
     let mut links = Vec::new();
