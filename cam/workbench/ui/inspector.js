@@ -254,6 +254,10 @@ export class Inspector {
     const {available, why} = manifest.availability(op.kind);
     if (!available) status += `<div class="sec"><p class="note warn">${h(kind?.name ?? op.kind)} can't be planned here: ${h(why)}</p></div>`;
     if (op.enabled === false) status += `<div class="sec"><p class="note">This toolpath is switched off.</p></div>`;
+    // What stopped the feeds being worked out (a stickout the tool can't
+    // reach to, say) comes first: it is usually why the plan failed.
+    const calcNotes = op.enabled === false || op.status === 'generated' ? [] : op.calculationNotes ?? [];
+    if (calcNotes.length) status += `<div class="sec">${calcNotes.map((n) => `<p class="note warn">${h(n)}</p>`).join('')}</div>`;
     if (op.refusal && op.enabled !== false) {
       const r = op.refusal;
       // One plain line, where it happened on the part, and the planner's own
@@ -362,7 +366,7 @@ export class Inspector {
       const lead = core.filter(isTool);
       if (lead.length) body += `<div class="sec"><div class="fields">${renderFields(lead, values, fctx)}</div>
         <div class="acts"><button class="btn quiet" data-action="shop-tool" title="Change its size, stickout and holder">Edit this tool in the Shop</button></div></div>`;
-      if (lead.length && tilts) body += directionRow(op, job.rotaryAxes, ctx.orientPick === op.id);
+      if (lead.length && tilts) body += directionRow(op, job.rotaryAxes, ctx.orientPick === op.id, ctx.axisAngles);
       const feeds = [...core, ...more].filter(inFeedTable);
       if (feeds.length) body += `<div class="sec">${feedTable(feeds, values, {scope:op.id})}</div>`;
       const rest = [...core.filter((f) => !lead.includes(f)), ...more].filter((f) => !feeds.includes(f));
@@ -497,7 +501,7 @@ export function methodRow(manifest, job, current) {
 // Which way the tool points while this toolpath cuts: setup Z, along a face
 // or edge picked on the part (kept linked to it, and flippable), or typed
 // rotary angles. Under it, the rotary position the plan used.
-export function directionRow(op, rotaryAxes, picking) {
+export function directionRow(op, rotaryAxes, picking, picked = null) {
   const o = op.orientation;
   const mode = picking ? 'part' : !o ? 'setup' : o.kind === 'tool_axis' ? 'part' : 'angles';
   const seg = [['setup', 'Setup Z'], ['part', 'From part'], ['angles', 'Angles']].map(([value, label]) =>
@@ -507,14 +511,17 @@ export function directionRow(op, rotaryAxes, picking) {
   else if (mode === 'part') {
     const [what, id] = Object.entries(o.from ?? {})[0] ?? [];
     const label = what ? `${sentence(what)} ${id}` : `Along ${o.axis.map((v) => num(v, 3)).join(', ')}`;
-    detail = `<div class="chips"><span class="chip"><button tabindex="-1">${h(label)}</button><button class="x" data-action="direction-flip" aria-label="Flip" title="Flip">⇅</button></span></div>`;
+    // Pointing at the chip lights the face or edge it came from.
+    const source = what ? `${what}-${String(id).replace(/^\D+-/, '')}` : '';
+    detail = `<div class="chips"><span class="chip"${source ? ` data-ids="${h(source)}"` : ''}><button tabindex="-1"${source ? ` data-feature="${h(source)}"` : ''}>${h(label)}</button><button class="x" data-action="direction-flip" aria-label="Flip" title="Flip">⇅</button></span></div>`;
   } else if (mode === 'angles') {
     detail = `<div class="fields">${rotaryAxes.map((axis) => {
       const value = o[axis.toLowerCase()] ?? 0;
       return `<div class="fld"><label for="dir-${h(axis)}">${h(axis)}</label><div class="box unit"><input type="text" inputmode="decimal" id="dir-${h(axis)}" data-angle="${h(axis)}" value="${h(num(value, 3))}"><span class="u">°</span></div></div>`;
     }).join('')}</div>`;
   }
-  const index = op.readouts?.rotaryIndex;
+  // The angles it turns to: the plan's, else those the pick was checked at.
+  const index = op.readouts?.rotaryIndex ?? (picked && Object.keys(picked).length ? picked : null);
   const at = index ? Object.entries(index).map(([axis, v]) => `${axis} ${num(v, 1)}°`).join(' · ') : '';
   return `<div class="sec dir"><span class="label">Tool direction</span><div class="seg" role="group" aria-label="Tool direction">${seg}</div>${detail}${at ? `<p class="ro">${h(at)}</p>` : ''}</div>`;
 }

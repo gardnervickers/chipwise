@@ -826,7 +826,12 @@ function select(id) {
   S.sel?.abort.abort();
   S.sel = null;
   if (S.live?.op !== id) S.live = null;
-  if (S.cutLive !== id) S.cutLive = null;
+  // Selecting a toolpath, even the one open, starts on its Tool tab with
+  // nothing armed: picking starts only from a click on a selection box.
+  S.cutLive = null;
+  if (S.live && !S.live.slot) S.live = null;
+  if (S.chain) { S.chain = null; viewport.setLines(); }
+  inspector.ostep = null;
   if (S.orientPick !== id) S.orientPick = null;
   if (S.chainFocus?.op !== id) S.chainFocus = null;
   if (S.chainReview?.draft.op !== id) S.chainReview = null;
@@ -1268,7 +1273,7 @@ function renderPane() {
   const ctx = {manifest:S.manifest, job:S.job, items:S.items, features:S.features.get(S.doc.opSetup.get(S.selected) ?? viewport.active),
     focus:S.focus, live:S.live?.op === S.selected ? S.live.key : null, liveSlot:S.live?.op === S.selected ? S.live.slot : null, cutLive:S.cutLive === S.selected,
     pickType:S.pickType, samePlane:S.samePlane,
-    chainDraft:op && S.chain?.op === op.id ? S.chain : null, sameStart:S.sameStart, orientPick:S.orientPick, valuePick:S.valuePick, geo:geoOf(S.doc.opSetup.get(S.selected) ?? viewport.active)};
+    chainDraft:op && S.chain?.op === op.id ? S.chain : null, sameStart:S.sameStart, orientPick:S.orientPick, axisAngles:op && S.axisAngles?.get(op.id), valuePick:S.valuePick, geo:geoOf(S.doc.opSetup.get(S.selected) ?? viewport.active)};
   if (op) return inspector.showOp(ctx, withPending(op));
   const entity = findEntity(S.doc, S.selected);
   if (entity) inspector.showEntity(ctx, entity);
@@ -1406,6 +1411,11 @@ function orient(opId, request, label) {
       renderInspector();
       return preview;
     }
+    // The angles it turns to show beside the pick, and a picked axis is kept
+    // so From part can come back to it after trying Angles.
+    S.axisAngles ??= new Map();
+    S.axisAngles.set(opId, preview.angles ?? {});
+    if (preview.orientation?.kind === 'tool_axis') { S.lastAxis ??= new Map(); S.lastAxis.set(opId, preview.orientation); }
     return api.editOp(id, opId, {orientation:preview.orientation});
   });
   renderInspector();
@@ -2779,12 +2789,15 @@ function action(target, name, data) {
     pauseChain();
     S.valuePick = S.live = S.heightGhost = null;
     const o = op.orientation;
+    const kept = S.lastAxis?.get(op.id);
+    // From part comes back to the axis picked before; a second click picks anew.
+    if (data.value === 'part' && kept && o?.kind !== 'tool_axis') { S.orientPick = null; orient(op.id, kept, 'Use the picked direction'); renderInspector(); return; }
     S.orientPick = data.value === 'part' && S.orientPick !== op.id ? op.id : null;
     if (data.value === 'setup' && o) enqueue('Use setup Z', (id) => api.editOp(id, op.id, {orientation:null}));
-    // Angles start from where the plan already turns the part.
+    // Angles start from where the picked axis or the plan turns the part.
     if (data.value === 'angles' && o?.kind !== 'rotary') {
-      const index = op.readouts?.rotaryIndex ?? {};
-      const angles = Object.fromEntries((S.job.rotaryAxes ?? []).map((axis) => [axis.toLowerCase(), Number(index[axis] ?? 0)]));
+      const index = {...op.readouts?.rotaryIndex, ...S.axisAngles?.get(op.id)};
+      const angles = Object.fromEntries((S.job.rotaryAxes ?? []).map((axis) => [axis.toLowerCase(), Number(index[axis] ?? index[axis.toLowerCase()] ?? 0)]));
       orient(op.id, {kind:'rotary', ...angles}, 'Set rotary angles');
     }
     renderInspector();
@@ -3180,6 +3193,7 @@ function click(detail) {
   // selection boxes is switched on.
   const open = openOp();
   if (open && !pickBox(open) && !S.live?.slot) return;
+  if (viewport.markAt(detail.x, detail.y)) return;
   const at = aimAtCursor(detail);
   const {hit, feature} = at;
   const op = openOp();

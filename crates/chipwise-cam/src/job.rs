@@ -32,6 +32,9 @@ pub struct Library<'a> {
     /// Whether `preferred` is running for a toolpath's own choice; other
     /// questions about the library (the bulk rougher's size) list nothing.
     choosing: std::cell::Cell<bool>,
+    /// Tools earlier toolpaths of this plan already use. An automatic choice
+    /// takes one of these when it fits, so a job changes tools less.
+    in_job: std::cell::RefCell<Vec<String>>,
 }
 
 impl<'a> Library<'a> {
@@ -127,6 +130,7 @@ impl<'a> Library<'a> {
             breakthrough: data["breakthrough_mm"].as_f64().unwrap_or(1.),
             fits: Default::default(),
             choosing: Default::default(),
+            in_job: Default::default(),
         })
     }
 }
@@ -203,13 +207,20 @@ impl<'a> Library<'a> {
                 .total_cmp(&diameter(b))
                 .then_with(|| b["number"].as_u64().cmp(&a["number"].as_u64()))
         };
+        let in_job = self.in_job.borrow();
         let chosen = kinds.iter().find_map(|kind| {
-            self.tools
-                .iter()
-                .copied()
-                .filter(|tool| tool["type"] == *kind && fits(tool))
+            let fitting = || {
+                self.tools
+                    .iter()
+                    .copied()
+                    .filter(|tool| tool["type"] == *kind && fits(tool))
+            };
+            fitting()
+                .filter(|tool| self.choosing.get() && in_job.iter().any(|used| used == id(tool)))
                 .max_by(order)
+                .or_else(|| fitting().max_by(order))
         });
+        drop(in_job);
         // The rule that chose also names the others it would take: the
         // short list a person picks a different tool from.
         if chosen.is_some() && self.choosing.get() {
@@ -1078,6 +1089,12 @@ impl CutContext<'_> {
         }
         operation.readouts = values["readouts"].clone();
         let fits = self.tools.take_fits();
+        if let Some(tool) = values["tool"].as_str() {
+            let mut in_job = self.tools.in_job.borrow_mut();
+            if !in_job.iter().any(|used| used == tool) {
+                in_job.push(tool.to_string());
+            }
+        }
         if !fits.is_empty() && operation.readouts.is_object() {
             operation.readouts["toolFits"] = json!(fits);
         }
