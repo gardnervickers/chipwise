@@ -391,18 +391,22 @@ impl State {
     ) {
         let last = &pass.samples[pass.samples.len() - 1];
         for (index, pair) in pass.samples.windows(2).enumerate() {
+            if !pair[1].kind.is_cutting() {
+                continue;
+            }
+            let curve = resolved_curve(pass, index, pair);
+            if pair[0].axis == pair[1].axis {
+                checks.cut_track.record(curve, pair[0].axis);
+            }
             // Matching poses certify a straight replay only if the original
             // cut swept the same straight chord.
-            if !pair[1].kind.is_cutting()
-                || !matches!(resolved_curve(pass, index, pair), Curve3::Line { .. })
-            {
+            if !matches!(curve, Curve3::Line { .. }) {
                 continue;
             }
             if self.recent_cuts.len() == RECENT_CHORDS {
                 self.recent_cuts.pop_front();
             }
             self.recent_cuts.push_back((at(&pair[0]), at(&pair[1])));
-            checks.cut_track.record(at(&pair[0]), at(&pair[1]));
         }
         self.end = Some(Endpoint {
             lead: out,
