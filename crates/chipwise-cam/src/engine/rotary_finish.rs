@@ -30,7 +30,11 @@ pub(super) struct Planner;
 
 /// The picked faces measured about the rotary that carries the part.
 pub(super) struct PickedBand {
+    /// The picked faces that run around the rotary axis.
     pub faces: Vec<u32>,
+    /// Picked faces left out because they do not run around the axis, such
+    /// as an end face across it or a bore through it.
+    pub dropped: Vec<u32>,
     /// First and last position along the axis, after the band offsets.
     pub axial: [f64; 2],
     /// Nearest and farthest distance from the axis.
@@ -65,11 +69,23 @@ impl PickedBand {
                 "Pick the faces around the rotary axis for {verb}"
             )));
         }
-        // Measure the picked faces about the rotary: where they lie along
-        // it, how close to and far from it they come, and which way round.
         let mesh = input.part_mesh().map_err(invalid)?;
         let probe = WrapFrame::about_part_rotary(machine, mount, 1.0, seam)
             .map_err(|error| invalid(error.to_string()))?;
+        // A face runs around the axis when its surface faces away from the
+        // axis everywhere: a round, a flat along the bar, an eccentric lobe.
+        // Others are left out with a note, not refused.
+        let (faces, dropped): (Vec<u32>, Vec<u32>) = faces
+            .into_iter()
+            .partition(|&face| runs_around(mesh, face, probe.axis()));
+        if faces.is_empty() {
+            return Err(invalid(format!(
+                "None of the picked faces runs around the rotary axis for {verb}: {}",
+                face_list(&dropped)
+            )));
+        }
+        // Measure the picked faces about the rotary: where they lie along
+        // it, how close to and far from it they come, and which way round.
         let (mut axial, mut radial) = ([f64::INFINITY, f64::NEG_INFINITY], [f64::INFINITY, 0.0]);
         let mut corners = Vec::new();
         for &face in &faces {
@@ -123,10 +139,73 @@ impl PickedBand {
         }
         Ok(Self {
             faces,
+            dropped,
             axial,
             radial,
             sector: finish::covered_sector(corners),
         })
+    }
+}
+
+impl PickedBand {
+    /// The note naming faces left out, for the toolpath's readiness notes.
+    pub fn note(&self) -> Option<String> {
+        (!self.dropped.is_empty()).then(|| {
+            format!(
+                "Left out {}: not around the rotary axis",
+                face_list(&self.dropped)
+            )
+        })
+    }
+
+    /// The planned operation with the note on faces left out, if any.
+    pub fn annotate(&self, mut planned: PlannedOperation) -> PlannedOperation {
+        if let Some(note) = self.note() {
+            let limit_notes = super::next_wall::LIMIT_NOTES;
+            let execution = planned
+                .execution
+                .get_or_insert_with(|| super::OperationExecution {
+                    readouts: serde_json::json!({}),
+                    notes: Vec::new(),
+                });
+            let lines = &mut execution.readouts[limit_notes];
+            match lines.as_array_mut() {
+                Some(lines) => lines.push(note.clone().into()),
+                None => *lines = serde_json::json!([note.clone()]),
+            }
+            execution.notes.push(note);
+        }
+        planned
+    }
+}
+
+/// Largest share of a face's surface normal along the axis for it to count
+/// as running around the axis. Tessellation tilts normals a little.
+const AROUND_AXIS_NORMAL: f64 = 0.3;
+
+/// Whether every triangle of a face faces away from the axis rather than
+/// along it.
+fn runs_around(mesh: &chipwise_geom::TriMesh, face: u32, axis: Unit3) -> bool {
+    let vertices = mesh.vertices();
+    mesh.face_triangle_ranges(FaceId(face))
+        .iter()
+        .cloned()
+        .flatten()
+        .filter_map(|index| mesh.triangles().get(index as usize))
+        .all(|&[a, b, c]| {
+            let [a, b, c] = [a, b, c].map(|vertex| vertices[vertex as usize]);
+            let normal = (b - a).cross(c - a);
+            let length = normal.length();
+            length <= 1e-12 || (normal.dot(axis.get()) / length).abs() <= AROUND_AXIS_NORMAL
+        })
+}
+
+fn face_list(faces: &[u32]) -> String {
+    let names: Vec<String> = faces.iter().map(|face| format!("face {face}")).collect();
+    match names.as_slice() {
+        [] => String::new(),
+        [one] => one.clone(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
     }
 }
 
@@ -296,7 +375,7 @@ impl NextPlanner for Planner {
             },
         )?;
         planned.spindle_rpm = Some(rpm);
-        Ok(planned)
+        Ok(picked.annotate(planned))
     }
 }
 
@@ -358,4 +437,80 @@ pub(super) fn selection(
         ..Selection::default()
     };
     Ok((selection, arc))
+}
+
+#[cfg(test)]
+mod tests {
+    use chipwise_geom::{FaceInfo, MeshBuildOptions, Point3, SurfaceHint, TriMesh};
+
+    use super::*;
+
+    /// A block along X, one face per side: bottom, top, front, right,
+    /// back, left.
+    fn block() -> TriMesh {
+        let (min, max) = (Point3::new(-25.0, -10.0, -10.0), Point3::new(25.0, 10.0, 10.0));
+        let vertices = vec![
+            min,
+            Point3::new(max.x, min.y, min.z),
+            Point3::new(max.x, max.y, min.z),
+            Point3::new(min.x, max.y, min.z),
+            Point3::new(min.x, min.y, max.z),
+            Point3::new(max.x, min.y, max.z),
+            max,
+            Point3::new(min.x, max.y, max.z),
+        ];
+        let triangles = vec![
+            [0, 2, 1],
+            [0, 3, 2],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 1, 5],
+            [0, 5, 4],
+            [1, 2, 6],
+            [1, 6, 5],
+            [2, 3, 7],
+            [2, 7, 6],
+            [3, 0, 4],
+            [3, 4, 7],
+        ];
+        let face_of = (0..12).map(|i| FaceId(i / 2)).collect();
+        let faces = (0..6)
+            .map(|id| FaceInfo {
+                id: FaceId(id),
+                hint: SurfaceHint::Freeform,
+            })
+            .collect();
+        TriMesh::new(vertices, triangles, face_of, faces, MeshBuildOptions::default()).unwrap()
+    }
+
+    #[test]
+    fn faces_across_the_axis_are_left_out_and_named() {
+        let mesh = block();
+        // About X the four long sides run around the axis; the two ends do not.
+        let around: Vec<u32> = (0..6).filter(|&face| runs_around(&mesh, face, Unit3::X)).collect();
+        assert_eq!(around, [0, 1, 2, 4]);
+        // About Y the ends and top and bottom do, the front and back do not.
+        let around: Vec<u32> = (0..6).filter(|&face| runs_around(&mesh, face, Unit3::Y)).collect();
+        assert_eq!(around, [0, 1, 3, 5]);
+        assert_eq!(face_list(&[3]), "face 3");
+        assert_eq!(face_list(&[3, 5, 7]), "face 3, face 5 and face 7");
+        let band = PickedBand {
+            faces: vec![0],
+            dropped: vec![3, 5],
+            axial: [0.0, 1.0],
+            radial: [0.0, 1.0],
+            sector: None,
+        };
+        assert_eq!(
+            band.note().as_deref(),
+            Some("Left out face 3 and face 5: not around the rotary axis")
+        );
+        let planned = band.annotate(PlannedOperation::default());
+        let execution = planned.execution.unwrap();
+        assert_eq!(execution.notes, [band.note().unwrap()]);
+        assert_eq!(
+            execution.readouts[super::super::next_wall::LIMIT_NOTES],
+            serde_json::json!([band.note().unwrap()])
+        );
+    }
 }

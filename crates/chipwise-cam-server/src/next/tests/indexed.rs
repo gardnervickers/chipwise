@@ -619,13 +619,20 @@ fn faces_at(
         .collect()
 }
 
-/// Automatic indexing: plan visits for two bracket faces and split one
-/// facing operation into one operation per visit.
+/// Automatic indexing: plan visits for two of the cube's faces and split one
+/// operation into one operation per visit.
 #[tokio::test]
-async fn automatic_indexing_splits_an_operation_into_visits() {
+async fn automatic_indexing_splits_a_cube_operation_into_visits() {
+    indexing_splits_an_operation_into_visits("cube.step", CUBE).await;
+}
+
+/// Plan visits for the part's top and back faces on the PM728, a quarter
+/// turn apart, and split one Parallel finish over the top into an operation
+/// for each visit, each turned to its face and cutting on it.
+async fn indexing_splits_an_operation_into_visits(filename: &str, step: &[u8]) {
     let recognized = App::open_with_registry(None, Some(NextRegistry::default())).unwrap();
     let app = super::super::super::router_for(recognized.clone());
-    let (job, _) = create_job(&app, "bracket.step", BRACKET).await;
+    let (job, _) = create_job(&app, filename, step).await;
     let session = recognized.find(job.rsplit('/').next().unwrap()).unwrap();
     let part = session.lock().unwrap().part.clone().unwrap();
     let mut draft = indexed_bracket_draft(&app, &format!("{job}/file"), &part, "pm728vt").await;
@@ -639,7 +646,7 @@ async fn automatic_indexing_splits_an_operation_into_visits() {
         .retain(|op| OPERATIONS.iter().all(|(id, ..)| op["id"] != *id));
     let server = App::open_with_registry(None, None).unwrap();
     let app = super::super::super::router_for(server.clone());
-    let (job, _) = upload(&app, "bracket.step", BRACKET, Some(&draft)).await;
+    let (job, _) = upload(&app, filename, step, Some(&draft)).await;
     let face = |direction: Vec3| {
         part.analysis["faces"]
             .as_array()

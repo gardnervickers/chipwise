@@ -632,7 +632,12 @@ pub fn post(lowering: &LowerOutput, input: PostInput<'_>) -> Result<tcp::Posted,
     // program. Post the same motion with that controller's pivot post.
     let pivot = tcp::pivot_for(input.dialect, &lowering.machine);
     let dialect = pivot.as_deref().unwrap_or(input.dialect);
-    Ok(tcp::post(&request, dialect, input.options)?)
+    let options = pivot.as_ref().map(|_| tcp::pivot_options(input.options));
+    Ok(tcp::post(
+        &request,
+        dialect,
+        options.as_ref().unwrap_or(input.options),
+    )?)
 }
 
 /// Jerk-limited seconds for each lowered move as the controller would run

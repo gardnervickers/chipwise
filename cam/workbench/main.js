@@ -315,6 +315,9 @@ function tickPlanning() {
 // A toolpath's row while a replan is under way and has not reached it: its
 // last planned tool, time and state under its current name and number.
 function keptRow(op) {
+  // The toolpath a failed plan stopped on carries its error.
+  const failed = S.job?.planError;
+  if (failed?.op === op.id && !S.job.planning) return {...op, status:'refused', refusal:{title:failed.message}};
   const last = op.status === 'planning' && S.planned.get(op.id);
   return last ? {...last, id:op.id, n:op.n, name:op.name, enabled:op.enabled, isNew:op.isNew} : op;
 }
@@ -326,6 +329,8 @@ function planning() {
   // Progress for a newer revision than the snapshot means an edit is being planned.
   const p = S.progress?.rev >= job.rev ? S.progress : null;
   if (!p && job.planRevision === job.rev && !job.planning) return null;
+  // A plan that failed is not still being made: its error is shown instead.
+  if (job.planError && !job.planning && !(p?.rev > job.rev)) return null;
   const order = [...S.doc.ops.keys()];
   // Published but not in hand yet: whatever is not made yet is loading.
   const loading = publishedPlan(S.phase, S.ready, job.rev) && !(p?.rev > job.rev);
@@ -1447,9 +1452,12 @@ function renderPane() {
   const ctx = {manifest:S.manifest, job:S.job, items:S.items, features:S.features.get(S.doc.opSetup.get(S.selected) ?? viewport.active),
     focus:S.focus, live:S.live?.op === S.selected ? S.live.key : null, liveSlot:S.live?.op === S.selected ? S.live.slot : null, cutLive:S.cutLive === S.selected,
     pickType:op ? pickMode(op) : null, samePlane:S.samePlane,
-    chainDraft:op && S.chain?.op === op.id ? S.chain : null, sameStart:S.sameStart, orientPick:S.orientPick, axisAngles:op && S.axisAngles?.get(op.id), valuePick:S.valuePick, geo:geoOf(S.doc.opSetup.get(S.selected) ?? viewport.active),
+    chainDraft:op && S.chain?.op === op.id ? S.chain : null, sameStart:S.sameStart, orientPick:S.orientPick, anglesPending:S.anglesPending, axisAngles:op && S.axisAngles?.get(op.id), valuePick:S.valuePick, geo:geoOf(S.doc.opSetup.get(S.selected) ?? viewport.active),
     pointName:(id, slot, point) => { const n = S.pointNames.get(`${id}:${slot}`); return n && n.point.every((v, i) => Math.abs(v - point[i]) < 1e-3) ? n.name : null; }};
-  if (op) return inspector.showOp(ctx, withPending(op));
+  if (op) {
+    lookUpAngles(op);
+    return inspector.showOp(ctx, withPending(op));
+  }
   const entity = findEntity(S.doc, S.selected);
   if (entity) inspector.showEntity(ctx, entity);
   else inspector.close();
@@ -1571,6 +1579,21 @@ function pickValue({op:opId, key, pick}, detail) {
   const field = op && S.manifest.fields(op.kind).find((f) => f.key === key);
   enqueue(`Change ${field?.label ?? key}`, (id) => api.editOp(id, opId, {params:{[key]:value}}));
   renderInspector();
+}
+
+// A direction given as an axis reads as the rotary angles it turns to.
+// Before the plan says, ask the machine once, outside the edit queue.
+function lookUpAngles(op) {
+  if (op.orientation?.kind !== 'tool_axis' || op.readouts?.rotaryIndex || !S.job?.rotaryAxes?.length) return;
+  S.axisAngles ??= new Map();
+  if (S.axisAngles.has(op.id)) return;
+  S.axisAngles.set(op.id, {});
+  const job = S.jobId;
+  api.axisPreview(job, op.id, {orientation:op.orientation}).then((preview) => {
+    if (S.jobId !== job || !preview?.inTravel) return;
+    S.axisAngles.set(op.id, preview.angles ?? {});
+    if (S.selected === op.id) renderPane();
+  }).catch(() => {});
 }
 
 // Checks a tool direction against the machine's reach, then keeps it. A
@@ -2378,7 +2401,12 @@ $('#right').addEventListener('pointerover', (e) => {
   if (hot !== S.bodyHot && (row || !e.target.closest('[data-sp]'))) { S.bodyHot = hot; syncSnaps(); }
 });
 $('#right').addEventListener('change', (e) => {
-  if (e.target.matches?.('[data-sp-file]')) { compareModel(e.target.files?.[0]); return; }
+  if (e.target.matches?.('[data-sp-file]')) {
+    compareModel(e.target.files?.[0]);
+    // Cleared, so choosing the same file again (saved over since) is a change.
+    e.target.value = '';
+    return;
+  }
   const key = e.target.dataset?.spNum;
   if (key && S.panel) panelNumber(key, parseFloat(e.target.value));
 });
@@ -3208,6 +3236,8 @@ function action(target, name, data) {
     // From part comes back to the axis picked before; a second click picks anew.
     if (data.value === 'part' && kept && o?.kind !== 'tool_axis') { S.orientPick = null; orient(op.id, kept, 'Use the picked direction'); renderInspector(); return; }
     S.orientPick = data.value === 'part' && S.orientPick !== op.id ? op.id : null;
+    // Angles opens straight away, before the edit behind it comes back.
+    S.anglesPending = data.value === 'angles' ? op.id : null;
     if (data.value === 'setup' && o) enqueue('Use setup Z', (id) => api.editOp(id, op.id, {orientation:null}));
     // Angles start from where the picked axis or the plan turns the part.
     if (data.value === 'angles' && o?.kind !== 'rotary') {
@@ -3902,9 +3932,20 @@ $('#rbody').addEventListener('pointerover', (e) => {
 function renderLayers() {
   $('#layers').innerHTML = S.manifest.layers.filter((l) => l.id !== 'part').map((l) =>
     `<button data-layer="${h(l.id)}" aria-pressed="${viewport.layers[l.id] !== false}" class="${l.accent === 'amber' ? 'amber' : ''}"><i></i>${h(l.label)}</button>${
-      l.id === 'stock' ? stockScaleHtml() : ''}`).join('');
-  $('#scale')?.toggleAttribute('hidden', viewport.layers.stock === false);
+      l.id === 'stock' ? `<button id="heat" class="sub" aria-pressed="${viewport.heat}" title="Colour the stock by how thick it stands over the part"><i></i>By thickness</button>${stockScaleHtml()}` : ''}`).join('');
+  syncScale();
 }
+
+// The thickness switch and its colours show only with the stock.
+function syncScale() {
+  const stock = viewport.layers.stock !== false;
+  $('#heat')?.toggleAttribute('hidden', !stock);
+  $('#scale')?.toggleAttribute('hidden', !(stock && viewport.heat));
+}
+
+// Stock coloured by thickness is a choice the browser remembers.
+const HEAT_KEY = 'chipwise.workbench.heat';
+try { viewport.setHeat(localStorage.getItem(HEAT_KEY) === '1'); } catch { /* storage unavailable */ }
 
 // The stock-left colours, under their layer switch: how thick the stock
 // stands over the part, in mm.
@@ -3919,10 +3960,17 @@ function stockScaleHtml() {
 $('#layers').addEventListener('click', (e) => {
   const b = e.target.closest('button');
   if (!b) return;
+  if (b.id === 'heat') {
+    viewport.setHeat(!viewport.heat);
+    b.setAttribute('aria-pressed', String(viewport.heat));
+    try { localStorage.setItem(HEAT_KEY, viewport.heat ? '1' : '0'); } catch { /* storage unavailable */ }
+    syncScale();
+    return;
+  }
   const on = b.getAttribute('aria-pressed') !== 'true';
   b.setAttribute('aria-pressed', String(on));
   viewport.setLayer(b.dataset.layer, on);
-  if (b.dataset.layer === 'stock') $('#scale')?.toggleAttribute('hidden', !on);
+  if (b.dataset.layer === 'stock') syncScale();
   if (!on && b.dataset.layer === 'lens') $('#lens').hidden = true;
   if (b.dataset.layer === 'stock') syncSnaps();
 });
@@ -4193,7 +4241,12 @@ $('#menu').addEventListener('click', async (e) => {
   if (!b) return;
   if (b.dataset.menu === 'to-post') { openMenu('post'); return; }
   if (b.dataset.menu === 'to-issues') { openMenu('issues'); return; }
-  if (b.dataset.menu === 'held') { showIssue(S.post.result.export.heldBy[0]); return; }
+  if (b.dataset.menu === 'held') {
+    const exp = S.post.result.export;
+    const issue = b.dataset.held != null ? exp.held[Number(b.dataset.held)].heldBy : exp.heldBy?.[0];
+    if (issue) showIssue(issue);
+    return;
+  }
   if (b.dataset.menu === 'issue') { showIssue(S.issues.issues[Number(b.dataset.index)]); return; }
   if (b.dataset.menu === 'issue-item') {
     const issue = S.issues.issues[Number(b.dataset.index)];
@@ -4257,7 +4310,12 @@ $('#recent').addEventListener('click', (e) => {
   else attach(b.dataset.recent).catch((error) => showStart(error.message));
 });
 $('#pick').addEventListener('click', () => $('#file-input').click());
-$('#file-input').addEventListener('change', (e) => { const f = e.target.files?.[0]; if (f) create(f); });
+$('#file-input').addEventListener('change', (e) => {
+  const f = e.target.files?.[0];
+  // Cleared, so the same file can be chosen again.
+  e.target.value = '';
+  if (f) create(f);
+});
 const drop = $('#drop');
 drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
 drop.addEventListener('dragleave', () => drop.classList.remove('over'));

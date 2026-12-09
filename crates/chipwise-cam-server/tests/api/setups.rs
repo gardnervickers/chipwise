@@ -144,17 +144,29 @@ async fn fixture_put_preserves_operation_scope_and_geometry() {
     assert_eq!(restored["fixtures"]["items"], json!([]));
 }
 
+/// The table fit warnings. A fit is a warning (Gardner, 2026-12-09: "in
+/// general i think we should prefer warning"), never a hold.
 fn machine_fit(snapshot: &Value) -> Vec<&Value> {
-    snapshot["readiness"]["blockers"]
+    let readiness = &snapshot["readiness"];
+    let of_fit = |row: &&Value| row["kind"] == "machine_fit";
+    assert!(
+        !readiness["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| of_fit(&row)),
+        "{readiness}"
+    );
+    readiness["notes"]
         .as_array()
         .unwrap()
         .iter()
-        .filter(|blocker| blocker["kind"] == "machine_fit")
+        .filter(of_fit)
         .collect()
 }
 
 /// The cube in the default 150 mm vise on the trunnion: the vise, not the
-/// part, is too wide for the cradle, and the blocker says so and offers the
+/// part, is too wide for the cradle, and the warning says so and offers the
 /// three-axis mill.
 #[tokio::test]
 async fn a_vise_on_the_trunnion_reports_that_it_does_not_fit_the_cradle() {
@@ -1193,7 +1205,10 @@ async fn a_changed_model_keeps_the_zero_on_its_moved_hole() {
     // How far the hole moved, and the new model's mesh to show over the
     // old part before the change is applied.
     let moved_by = &checked["report"]["faces"]["movedBy"][wall.to_string()];
-    assert!((moved_by[0].as_f64().unwrap() - 6.).abs() < 1e-6, "{checked}");
+    assert!(
+        (moved_by[0].as_f64().unwrap() - 6.).abs() < 1e-6,
+        "{checked}"
+    );
     let model = checked["preview"]["model"].as_str().unwrap();
     let mesh = |model: &str| {
         let path = job.path(&format!("/mesh?what=part&model={model}"));
@@ -1399,11 +1414,39 @@ async fn a_tilted_hole_is_picked_along_the_operations_own_axis() {
     // The hole's axis runs from its mouth into the part along (0, 1/2, -√3/2).
     let (sin, cos) = 30f64.to_radians().sin_cos();
     let ids = drill_along(&job, &setup, &mut at, [0.0, -sin, cos], "holes:7").await;
-    let planned = job.plan(rev(&at)).await;
+    let mut planned = job.plan(rev(&at)).await;
     for id in &ids {
         let op = op_by_id(&planned, id);
         assert_eq!(op["status"], "generated", "{op}");
         assert_eq!(op["targets"], json!({"features":["holes:7"]}), "{op}");
+    }
+    // Both posts turn the trunnion to the hole before they drill it: A-30,
+    // with C at 0, and no move at the index is posted without them.
+    for post in ["linuxcnc", "iso-tcp"] {
+        planned = job.settings(json!({"post":post}), rev(&planned)).await;
+        job.verify(rev(&planned)).await;
+        let posted =
+            json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
+        let url = posted["files"][0]["url"].as_str().unwrap();
+        let response = request("GET", url, "", Body::empty(), None).await;
+        let program = String::from_utf8(response_bytes(response, StatusCode::OK).await).unwrap();
+        let rotary = |word: char| {
+            program.lines().find_map(|line| {
+                line.split_whitespace()
+                    .find_map(|token| token.strip_prefix(word)?.parse::<f64>().ok())
+            })
+        };
+        let (a, c) = (rotary('A'), rotary('C'));
+        assert!(
+            a.is_some_and(|a| (a + 30.0).abs() < 1e-3) && c.is_some_and(|c| c.abs() < 1e-3),
+            "{post}: A {a:?} C {c:?}\n{program}"
+        );
+        // The first move of the spot drill comes after the rotaries.
+        let first_rotary = program
+            .lines()
+            .position(|line| line.contains(" A") || line.starts_with('A'));
+        let first_cut = program.lines().position(|line| line.starts_with("G1"));
+        assert!(first_rotary < first_cut, "{post}\n{program}");
     }
 }
 

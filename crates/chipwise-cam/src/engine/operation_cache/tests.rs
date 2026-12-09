@@ -240,6 +240,21 @@ fn assert_unchanged_plan(name: &str, part: &Part, inputs: &Job, planner: &mut Pl
     cold
 }
 
+/// A post writes the planned toolpaths and plans nothing: choosing another
+/// one reuses every operation.
+#[test]
+fn a_post_change_reuses_every_operation() {
+    let test = Coupon::new();
+    let mut cache = Planner::default();
+    let cold = test.plan(&mut cache, &test.job);
+    test.assert_calls(&test.ids.each_ref().map(String::as_str));
+    let mut iso = cold.job.clone();
+    iso.postprocessor = "iso-tcp".into();
+    let reposted = test.plan(&mut cache, &iso);
+    test.assert_calls(&[]);
+    assert_eq!(cold.programs[0].toolpaths, reposted.programs[0].toolpaths);
+}
+
 #[test]
 fn operation_edits_reuse_the_prefix_and_stop_when_path_bytes_match() {
     let test = Coupon::new();

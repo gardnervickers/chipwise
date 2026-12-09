@@ -110,11 +110,13 @@ fn drop_wide_bevels(analysis: &mut Value) {
     if let Some(features) = analysis["features"].as_array_mut() {
         features.retain(|feature| {
             let record = &feature["record"];
-            !matches!(feature["family"].as_str(), Some("chamfers" | "oriented_chamfers"))
-                || ["leg1", "leg2"]
-                    .iter()
-                    .filter_map(|leg| record[leg].as_f64())
-                    .all(|leg| leg <= MAX_CHAMFER_LEG_MM)
+            !matches!(
+                feature["family"].as_str(),
+                Some("chamfers" | "oriented_chamfers")
+            ) || ["leg1", "leg2"]
+                .iter()
+                .filter_map(|leg| record[leg].as_f64())
+                .all(|leg| leg <= MAX_CHAMFER_LEG_MM)
         });
     }
 }
@@ -782,7 +784,7 @@ fn machine_fit_blocker(
         target["fix"] = json!({"settings":{"machine.profileId":profile}});
     }
     Ok(Some(json!({
-        "kind":"machine_fit", "severity":"error",
+        "kind":"machine_fit", "severity":"warning",
         "text":format!(
             "Setup {setup_id}: {held} don't fit on the {machine} table: {room}. Choose a larger machine or a smaller fixture."
         ),
@@ -1018,6 +1020,13 @@ fn plan_with_assemblies(
         &machine_profile,
         registry.revision,
         stock_builder.identity(),
+        // What the cut calculations read of the coolant setting; which
+        // modes the post cannot command names the post and is left out.
+        (
+            &coolant_details["value"],
+            &coolant_details["source"],
+            &coolant_details["reason"],
+        ),
     );
     let mut job_stock =
         engine::stock::JobStock::shaped(stock, job.finish_tolerance_mm, bar, stock_builder);
@@ -1042,7 +1051,6 @@ fn plan_with_assemblies(
             .any(|blocker: &Value| blocker["kind"] == "machine_fit")
             && let Some(blocker) = machine_fit_blocker(&kinematics, &job.machine, &setup_id, setup)?
         {
-            blocking_reasons.push(blocker["text"].as_str().expect("fit text").to_owned());
             blockers.push(blocker);
         }
         let own_vise = job
@@ -1829,6 +1837,16 @@ fn plan_with_assemblies(
                 blocking_reasons.push(format!("{id}: {reason}"));
                 blockers.push(json!({"kind":"refused","text":reason,"target":{"op":id}}));
             }
+            // The stock an adaptive leaves is one plain line on its row,
+            // besides the located issues verification reports.
+            if let Some(warning) = engine::stock_left_warning(
+                &adaptive_gaps,
+                operation.calculated.as_ref().and_then(|cut| {
+                    cut["readouts"]["cuttingLoad"]["effectiveDiameterMm"].as_f64()
+                }),
+            ) {
+                outcome["stockLeft"] = warning;
+            }
             operation_outcomes.push(OperationOutcome {
                 value: outcome,
                 adaptive_gaps,
@@ -2054,32 +2072,40 @@ fn plan_with_assemblies(
         .iter()
         .map(|op| (op.id.as_str(), op))
         .collect();
+    // A coolant the machine or the post cannot give is a warning (Gardner,
+    // 2026-12-09): the toolpath is posted with the coolant off instead, and
+    // the line says so.
     let mut coolant_blocked = HashSet::new();
-    for program in &programs {
-        for path in &program.toolpaths {
-            let id = path.op.0.as_str();
-            if coolant_blocked.contains(id) {
-                continue;
-            }
+    for program in &mut programs {
+        for path in &mut program.toolpaths {
+            let id = path.op.0.clone();
             let setting = operations
-                .get(id)
+                .get(id.as_str())
                 .and_then(|op| {
                     serde_json::from_value::<CoolantMode>(op.params["coolant"]["value"].clone())
                         .ok()
                 })
                 .unwrap_or_else(|| settings::toolpath_coolant(effective_coolant));
+            let unavailable =
+                |mode| settings::coolant_unavailable(mode, machine, dialect.as_ref(), &tcp_options);
             let events = path.spans.iter().filter_map(|span| match span {
                 Span::Event(MachineEvent::Coolant(mode)) => Some(*mode),
                 _ => None,
             });
-            if let Some(reason) = std::iter::once(setting).chain(events).find_map(|mode| {
-                settings::coolant_unavailable(mode, machine, dialect.as_ref(), &tcp_options)
-            }) {
-                coolant_blocked.insert(id);
-                let message = format!("{reason}. Select a supported coolant mode.");
-                blocking_reasons.push(format!("{id}: {message}"));
+            let Some(reason) = std::iter::once(setting).chain(events).find_map(unavailable) else {
+                continue;
+            };
+            for span in &mut path.spans {
+                if let Span::Event(MachineEvent::Coolant(mode)) = span
+                    && unavailable(*mode).is_some()
+                {
+                    *mode = CoolantMode::Off;
+                }
+            }
+            if coolant_blocked.insert(id.clone()) {
                 blockers.push(json!({
-                    "kind":"unsupported_coolant", "severity":"error", "text":message,
+                    "kind":"unsupported_coolant", "severity":"warning",
+                    "text":format!("{reason}, so it is posted with the coolant off."),
                     "target":{"op":id, "setup":program.setup},
                 }));
             }
@@ -3871,8 +3897,7 @@ mod avoidance_tests {
             ],
             tolerance: Default::default(),
         };
-        let leftovers =
-            super::left_out_leftovers(&path, &|[x, y, z]: [f64; 3]| [x, y, z - 26.0]);
+        let leftovers = super::left_out_leftovers(&path, &|[x, y, z]: [f64; 3]| [x, y, z - 26.0]);
         assert_eq!(leftovers.len(), 2, "{leftovers:?}");
         assert_eq!(leftovers[0]["code"], "left_out");
         assert_eq!(leftovers[0]["name"], "Left-out cut 1");

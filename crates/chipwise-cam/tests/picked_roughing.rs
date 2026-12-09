@@ -965,6 +965,50 @@ fn open_slot_loop_is_roughed_to_its_floor_below_the_vise_jaws() {
         .unwrap()
         + 17.;
     assert!(jaws > OPEN_SLOT_FLOOR + 0.5, "jaws reach Z{jaws}");
+    // The loop is the slot floor's own outline, so it picks that floor,
+    // which opens through the slot's mouth: the stock in front of it,
+    // beyond the part's face at X-20, goes too.
+    assert!(
+        ends.iter()
+            .any(|point| point.z < jaws && point.x < -21. && (-14. ..-2.).contains(&point.y)),
+        "nothing cut in front of the mouth below the jaws"
+    );
+}
+
+/// Roughing the open slot's floor face, or the whole part, clears the
+/// stock in front of the slot's mouth too, down to the floor and below the
+/// top of the jaws: the jaws hold the plate's sides along Y, not X.
+#[test]
+fn open_slot_mouth_is_roughed_below_the_vise_jaws() {
+    let coupon = Coupon::open(SLOTS);
+    let floor = coupon.part.analysis["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|face| {
+            face["centroid"][2].as_f64().is_some_and(|z| (z - OPEN_SLOT_FLOOR).abs() < 1e-6)
+                && face["direction"][2].as_f64().is_some_and(|n| n > 0.99)
+        })
+        .expect("the slot floor")["id"]
+        .as_u64()
+        .unwrap();
+    for targets in [json!({ "faces": [floor] }), json!({})] {
+        let planned = coupon.plan(vec![picked("top", targets.clone(), Some("em8"))]);
+        let result = outcome(&planned, PICKED);
+        assert_eq!(result["status"], "planned", "{targets}: {result}");
+        let jaws = planned.plan["setups"][0]["vise_lowest_side_z"]["value"]
+            .as_f64()
+            .unwrap()
+            + 17.;
+        let ends = cut_ends(&planned, PICKED);
+        let mouth = ends
+            .iter()
+            .filter(|point| point.z < jaws && point.x < -21. && (-14. ..-2.).contains(&point.y))
+            .count();
+        assert!(mouth > 0, "{targets}: nothing cut in front of the mouth below the jaws");
+        let (deepest, _) = extent(&ends, |point| point.z);
+        assert!(deepest < OPEN_SLOT_FLOOR + 0.25, "{targets}: deepest cut at Z{deepest}");
+    }
 }
 
 /// A loop round the obround, whose floor lies above the operation's: the
@@ -989,4 +1033,41 @@ fn a_loop_the_tool_cannot_enter_is_reported_where_it_is() {
         "{reason}"
     );
     assert!(!reason.contains("picked roughing floor"), "{reason}");
+}
+
+/// Roughing that leaves stock it cannot reach says so in one line on its
+/// row, with where. An 8 mm tool on the deep pocket's floor clears the two
+/// 13 mm lobes either side of the 8 mm boss, but cannot enter the 8 mm gaps
+/// between the boss and the long walls with its wall allowance.
+#[test]
+fn roughing_names_the_gaps_too_narrow_for_its_tool() {
+    let coupon = Coupon::open(DEEP_BOSS_POCKET);
+    let floor = coupon.part.analysis["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|face| {
+            face["centroid"][2]
+                .as_f64()
+                .is_some_and(|z| (z - DEEP_FLOOR).abs() < 1e-6)
+                && face["direction"][2].as_f64().is_some_and(|n| n > 0.99)
+        })
+        .expect("the pocket floor")["id"]
+        .as_u64()
+        .unwrap();
+    let planned = coupon.plan(vec![picked(
+        "top",
+        json!({ "faces": [floor] }),
+        Some("em8"),
+    )]);
+    let result = outcome(&planned, PICKED);
+    assert_eq!(result["status"], "planned", "{result}");
+    let warning = &result["stockLeft"];
+    let text = warning["text"].as_str().unwrap_or_default();
+    assert!(
+        text.ends_with("gaps too narrow for the 8 mm tool"),
+        "{warning}"
+    );
+    let [x, y] = [0, 1].map(|axis| warning["xyzPart"][axis].as_f64().unwrap());
+    assert!(x.abs() < 4. && (4. ..12.).contains(&y.abs()), "{warning}");
 }

@@ -1294,3 +1294,55 @@ fn save_job(directory: &Path, name: &str, thread_mill: bool, part: &Part, plan: 
     )
     .unwrap();
 }
+
+/// A tilted drill whose breakthrough would hit the vise base under the
+/// stock says how far to raise the stock on parallels, and raised that far
+/// it drills (the angled-hole coupon's hole leans 30 degrees).
+#[test]
+fn a_tilted_drill_into_the_vise_base_says_how_far_to_raise_the_stock() {
+    let part = analyse_step(include_bytes!(
+        "../../../../../cam/fixtures/coupons/angled-hole.step"
+    ))
+    .unwrap();
+    let job = Job {
+        machine: "pm728vt".into(),
+        plan_every_face: true,
+        workholding: Some(Workholding::Vise),
+        setups: vec![crate::Setup::default()],
+        ..Job::default()
+    };
+    let mut job = JobPlanner::default()
+        .outline(&part, job, &NextRegistry::default())
+        .unwrap()
+        .job;
+    let id = job
+        .operations
+        .iter()
+        .find(|op| matches!(op.orientation, Some(crate::Orientation::ToolAxis { .. })))
+        .unwrap()
+        .id
+        .clone();
+    for op in &mut job.operations {
+        op.enabled = op.id == id;
+    }
+    let mut drill = NextRegistry::default();
+    drill.register(crate::spec::targets::HOLES, Planner);
+    let outcome = |job: Job| {
+        JobPlanner::default()
+            .plan_preview_with_registry(&part, job, &drill)
+            .unwrap()
+            .operation_outcomes
+            .into_iter()
+            .find(|row| row["id"] == id.as_str())
+            .unwrap()
+    };
+    let refused = outcome(job.clone());
+    assert_eq!(refused["diagnostic"]["code"], "breakthrough_fixture", "{refused:?}");
+    let raise = refused["diagnostic"]["raiseMm"].as_f64().unwrap();
+    assert!(raise > 0., "{refused:?}");
+    job.setups[0].vise = Some(
+        serde_json::from_value(json!({"underStockClearance": (raise * 2.).ceil() / 2.})).unwrap(),
+    );
+    let raised = outcome(job);
+    assert_eq!(raised["status"], "planned", "{raised:?}");
+}

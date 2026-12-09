@@ -41,6 +41,13 @@ test('toe clamps go on both ends of this setup\'s stock, a plate under it', () =
   assert.deepEqual(clamps.map((item) => [item.zMin, item.zMax]), [[0, 15], [0, 15]]);
   const [plate] = itemsAfter([], square, {op:'add', preset:'fixture-plate'}).items;
   assert.deepEqual([plate.center, plate.size, plate.zMin, plate.zMax], [[50, 30], [140, 100], -35, -20]);
+  assert.equal(plate.seat, 'stockBottom');
+  // On a plate with little stock round the part, each clamp's nose stops
+  // 3 mm short of the part instead of reaching over it.
+  const tight = {...square, partBounds:{min:[10, 5, -20], max:[90, 55, -2]}};
+  const noses = itemsAfter([], tight, {op:'add', preset:'toe-clamps'}).items
+    .map((item) => [item.center[0] - item.size[0]/2, item.center[0] + item.size[0]/2]);
+  assert.deepEqual(noses, [[-33, 7], [93, 133]]);
   assert.match(itemsHtml(square, clamps, true), /Add toe clamps[\s\S]*Add a fixture plate[\s\S]*Add a keep-out block/);
 });
 

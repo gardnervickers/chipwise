@@ -114,6 +114,25 @@ pub fn contained_geometry(
     Ok(Some(geometry))
 }
 
+/// The triangles, in the part frame, of the setup's vise jaws, and the
+/// clearance every part of the tool keeps from them.
+pub fn vise_triangles(
+    input: &NextPlanInput<'_>,
+) -> Result<(Vec<[chipwise_geom::Point3; 3]>, f64), String> {
+    let jaws = super::environment::collect_fixture_meshes(input.resolved_setup, |item| {
+        item["kind"] == "vise"
+    })?;
+    let clearance = jaws.iter().map(|jaw| jaw.clearance_mm).fold(0.0, f64::max);
+    Ok((
+        jaws.iter()
+            .flat_map(|jaw| {
+                (0..jaw.mesh.triangles().len() as u32).filter_map(|index| jaw.mesh.triangle(index))
+            })
+            .collect(),
+        clearance,
+    ))
+}
+
 /// Refuse picks that did not resolve to a footprint the roughing can
 /// bound itself to, so it never falls back to the whole blank.
 pub fn picked_scope(input: &NextPlanInput<'_>, region: Option<&Region2>) -> Result<(), String> {
