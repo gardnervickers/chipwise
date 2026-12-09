@@ -26,8 +26,18 @@ async fn on_the_rotary(app: &Router, name: &str, step: &[u8], saved: Option<&Val
             "PATCH",
             &format!("{job}/settings"),
             json!({"stock":{"mode":"cylinder","axis":"x","diameter":24.,"ends":1.},
-                "origin":{"custom":[0.,0.,0.]},"machine":{"profileId":"pm728vt"},
+                "machine":{"profileId":"pm728vt"},
                 "workholding":"none"}),
+            StatusCode::OK,
+        )
+        .await;
+        // The zero on the bar's axis at the model's origin.
+        wait_for_plan(app, &job).await;
+        call(
+            app,
+            "PATCH",
+            &format!("{job}/setups/top"),
+            json!({"origin":{"custom":[0., 0., 0.]}}),
             StatusCode::OK,
         )
         .await;
@@ -110,9 +120,10 @@ fn widest_untouched(cuts: &[(Vec3, Vec3)]) -> f64 {
 }
 
 fn axial_range(cuts: &[(Vec3, Vec3)]) -> [f64; 2] {
-    cuts.iter().fold([f64::INFINITY, f64::NEG_INFINITY], |[low, high], (_, tip)| {
-        [low.min(tip.x), high.max(tip.x)]
-    })
+    cuts.iter().fold(
+        [f64::INFINITY, f64::NEG_INFINITY],
+        |[low, high], (_, tip)| [low.min(tip.x), high.max(tip.x)],
+    )
 }
 
 fn status(snapshot: &Value, op: &str) -> Value {
@@ -132,8 +143,8 @@ async fn rotary_finish_keeps_to_its_sector_unless_a_full_turn_is_chosen() {
     let app = super::super::super::router_for(server.clone());
     let job = shaft_on_the_rotary(&app, None).await;
     let floor = cylinder_face(&server, &job, 10.);
-    let setup = call(&app, "GET", &job, Value::Null, StatusCode::OK).await["setups"][0]["id"]
-        .clone();
+    let setup =
+        call(&app, "GET", &job, Value::Null, StatusCode::OK).await["setups"][0]["id"].clone();
     let added = call(
         &app,
         "POST",
@@ -146,7 +157,14 @@ async fn rotary_finish_keeps_to_its_sector_unless_a_full_turn_is_chosen() {
     let patch = |body: Value| {
         let (app, job, op) = (&app, &job, &op);
         async move {
-            call(app, "PATCH", &format!("{job}/ops/{op}"), body, StatusCode::OK).await;
+            call(
+                app,
+                "PATCH",
+                &format!("{job}/ops/{op}"),
+                body,
+                StatusCode::OK,
+            )
+            .await;
             let snapshot = wait_for_plan(app, job).await;
             assert_eq!(status(&snapshot, op), "generated", "{snapshot}");
         }
@@ -159,7 +177,10 @@ async fn rotary_finish_keeps_to_its_sector_unless_a_full_turn_is_chosen() {
     assert!(!sector.is_empty());
     assert!(sector.iter().all(|(axis, _)| axis.x.abs() < 1e-9));
     let untouched = widest_untouched(&sector);
-    assert!(untouched > 1.0, "the sector finish left only {untouched} rad");
+    assert!(
+        untouched > 1.0,
+        "the sector finish left only {untouched} rad"
+    );
 
     // A full turn is chosen explicitly and rings the bar.
     patch(json!({"params":{"rotaryExtent":"full_turn"}})).await;
@@ -172,7 +193,10 @@ async fn rotary_finish_keeps_to_its_sector_unless_a_full_turn_is_chosen() {
     let band = cuts(&server, &job, &op);
     let ([low, high], [was_low, was_high]) = (axial_range(&band), axial_range(&sector));
     assert!((low - (was_low + 1.)).abs() < 1e-6, "{low} from {was_low}");
-    assert!((high - (was_high - 1.)).abs() < 1e-6, "{high} from {was_high}");
+    assert!(
+        (high - (was_high - 1.)).abs() < 1e-6,
+        "{high} from {was_high}"
+    );
     assert!(widest_untouched(&band) > 1.0);
 
     // An offset that crosses the band is refused at that operation.
@@ -197,8 +221,8 @@ async fn rotary_rough_band_offsets_move_its_ends() {
     let app = super::super::super::router_for(server.clone());
     let job = on_the_rotary(&app, "lobe.step", LOBE, None).await;
     let lobe = cylinder_face(&server, &job, 9.);
-    let setup = call(&app, "GET", &job, Value::Null, StatusCode::OK).await["setups"][0]["id"]
-        .clone();
+    let setup =
+        call(&app, "GET", &job, Value::Null, StatusCode::OK).await["setups"][0]["id"].clone();
     let added = call(
         &app,
         "POST",
@@ -212,7 +236,14 @@ async fn rotary_rough_band_offsets_move_its_ends() {
         json!({"toolId":"em6"}),
         json!({"params":{"bandStart":0.5,"bandEnd":-0.5}}),
     ] {
-        call(&app, "PATCH", &format!("{job}/ops/{op}"), body, StatusCode::OK).await;
+        call(
+            &app,
+            "PATCH",
+            &format!("{job}/ops/{op}"),
+            body,
+            StatusCode::OK,
+        )
+        .await;
         let snapshot = wait_for_plan(&app, &job).await;
         assert_eq!(status(&snapshot, &op), "generated", "{snapshot}");
     }
@@ -230,10 +261,20 @@ async fn rotary_rough_band_offsets_move_its_ends() {
     let whole = cuts(&server, &job, &op);
     let ([low, high], [was_low, was_high]) = (axial_range(&narrowed), axial_range(&whole));
     assert!((low - (was_low + 0.5)).abs() < 1e-6, "{low} from {was_low}");
-    assert!((high - (was_high - 0.5)).abs() < 1e-6, "{high} from {was_high}");
+    assert!(
+        (high - (was_high - 0.5)).abs() < 1e-6,
+        "{high} from {was_high}"
+    );
     // Whole turns either way.
     assert!(widest_untouched(&narrowed) < 0.2);
-    let file = call(&app, "GET", &format!("{job}/file"), Value::Null, StatusCode::OK).await;
+    let file = call(
+        &app,
+        "GET",
+        &format!("{job}/file"),
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
     let saved = file["engine"]["operations"]
         .as_array()
         .unwrap()
@@ -264,8 +305,8 @@ async fn rotary_methods_reopen_and_post_their_state() {
     .await;
     wait_for_plan(&app, &job).await;
     let floor = cylinder_face(&server, &job, 10.);
-    let setup = call(&app, "GET", &job, Value::Null, StatusCode::OK).await["setups"][0]["id"]
-        .clone();
+    let setup =
+        call(&app, "GET", &job, Value::Null, StatusCode::OK).await["setups"][0]["id"].clone();
     let mut ops = Vec::new();
     for (kind, tool, params) in [
         (WRAPPED_POCKET, "em3", json!({})),
@@ -295,7 +336,14 @@ async fn rotary_methods_reopen_and_post_their_state() {
     for (_, op, _) in &ops {
         assert_eq!(status(&snapshot, op), "generated", "{snapshot}");
     }
-    let file = call(&app, "GET", &format!("{job}/file"), Value::Null, StatusCode::OK).await;
+    let file = call(
+        &app,
+        "GET",
+        &format!("{job}/file"),
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
     // Each method is named for its workbench kind.
     let methods = [
         ("clear_material", WRAPPED_POCKET),
@@ -384,13 +432,20 @@ fn first_cut_states(program: &str, operations: usize) {
             .unwrap_or_else(|| panic!("T{tool} cuts without an H word"));
         assert_eq!(h.parse::<u32>().unwrap(), tool, "T{tool} cuts on H{h}");
         assert!(
-            before_cut
-                .iter()
-                .any(|word| word.strip_prefix('S').and_then(|s| s.parse::<f64>().ok()).is_some_and(|s| s > 0.)),
+            before_cut.iter().any(|word| word
+                .strip_prefix('S')
+                .and_then(|s| s.parse::<f64>().ok())
+                .is_some_and(|s| s > 0.)),
             "T{tool} cuts without a spindle speed"
         );
-        assert!(has("M3") || has("M03"), "T{tool} cuts without the spindle on");
-        assert!(has("M8") || has("M08"), "T{tool} cuts without flood coolant");
+        assert!(
+            has("M3") || has("M03"),
+            "T{tool} cuts without the spindle on"
+        );
+        assert!(
+            has("M8") || has("M08"),
+            "T{tool} cuts without flood coolant"
+        );
     }
     assert!(changes >= operations, "{changes} tool changes:\n{program}");
 }

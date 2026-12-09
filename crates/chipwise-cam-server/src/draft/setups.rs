@@ -317,7 +317,6 @@ impl Draft {
         setup.axes = edited_axes(part, setup.axes, fields)?;
         let origin = match fields.get("origin").filter(|value| !value.is_null()) {
             Some(value) => Some(value),
-            None if index == 0 => Some(&self.settings["origin"]),
             None => self
                 .setup_settings
                 .get(id)
