@@ -173,6 +173,31 @@ fn a_trial_commit_is_replayed_with_what_was_asked_of_its_result() {
 }
 
 #[test]
+fn a_trial_commit_answers_whether_it_removed_material_not_how_much() {
+    let blank = block();
+    let log = log(&blank, |stock| {
+        let after = stock
+            .commit(&slot(7.0), &tools(), CommitOptions::default())
+            .unwrap();
+        assert!(after.last_commit().unwrap().removed_mm3 > 0.0);
+    })
+    .unwrap();
+    // A slot at X 10 takes part of what the trial at X 7 would remove.
+    let overlapped = cut(&blank, 10.0);
+    let removed = |stock: &DexelStock| {
+        stock
+            .commit(&slot(7.0), &tools(), CommitOptions::default())
+            .unwrap()
+            .last_commit()
+            .unwrap()
+            .removed_mm3
+    };
+    assert!(removed(&overlapped) > 0.0);
+    assert!(removed(&overlapped) < removed(&blank));
+    assert!(log.holds(&overlapped));
+}
+
+#[test]
 fn a_read_that_cannot_be_asked_again_keeps_no_log() {
     let blank = block();
     let part = TriMesh::new(
