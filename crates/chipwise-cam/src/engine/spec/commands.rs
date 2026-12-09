@@ -116,6 +116,7 @@ const fn method(
 }
 
 /// A method kept out of the picker until it plans in seconds.
+#[allow(dead_code)]
 const fn withheld(method: Method) -> Method {
     Method {
         withheld: true,
@@ -148,14 +149,12 @@ static COMMANDS: &[Command] = &[
                 super::targets::WRAPPED_POCKET,
                 &["wrapped", "rotary", "4th axis"],
             ),
-            // It held the planner for minutes on the bearing block (UX
-            // round two); back once it plans in seconds.
-            withheld(method(
+            method(
                 "rotary_rough",
                 "Rotary rough",
                 super::targets::ROTARY_ROUGH,
                 &["rotary", "4th axis", "turn"],
-            )),
+            ),
         ],
     },
     Command {
