@@ -29,7 +29,7 @@ import { Shop } from './ui/shop.js';
 import { ToolDrawer } from './ui/drawer.js';
 import { stateOf, widgetOf } from './ui/fields.js';
 import { compound } from './ui/compound.js';
-import { axisMap, bodiesHtml, machineHtml, modelAxisOf, modelHtml, panelHtml, relativeRows, relativeStock, roundDiameter, roundStock, stockKind, toModel as setupToModel, toSetup } from './ui/setuppanel.js';
+import { axisMap, bodiesHtml, machineHtml, materialHtml, modelAxisOf, modelHtml, panelHtml, relativeRows, relativeStock, roundDiameter, roundStock, stockKind, toModel as setupToModel, toSetup } from './ui/setuppanel.js';
 
 const SAMPLES = [['bracket','Bracket'],['manifold','Manifold'],['mold','Mold'],['shaft','Shaft (4th axis)'],['bearing-block','Bearing block (4th axis)']];
 const STORE = 'chipwise.workbench.job';
@@ -1542,8 +1542,23 @@ function renderJobHead() {
   const machine = S.manifest.library('machines').find((m) => m.id === id);
   const many = (S.bodies?.bodies?.length ?? 0) > 1;
   const on = (kind) => S.panel?.kind === kind ? ' on' : '';
+  const material = materialRecords().find((r) => r.id === materialChosen());
   $('#jobhead').innerHTML = `<button class="jh${on('machine')}${machine ? '' : ' need'}" data-jp="machine"><small>Machine</small><b>${h(machine?.name ?? 'Pick a machine')}</b></button>
+    ${machine ? `<button class="jh${on('material')}" data-jp="material"><small>Material</small><b>${h(material?.name ?? job?.settings?.material ?? '')}</b></button>` : ''}
     ${many ? `<button class="jh${on('bodies')}" data-jp="bodies"><small>Bodies</small><b>${S.bodies.bodies.length}</b></button>` : ''}`;
+}
+
+// The job's material, as the Shop's Materials section has it: saved
+// materials first, then the library's.
+const materialSection = () => S.manifest.data.shop?.find((s) => s.id === 'materials');
+function materialRecords() {
+  const section = materialSection();
+  return section && shop ? shop.records(section) : S.manifest.library('materials');
+}
+function materialChosen() {
+  const section = materialSection();
+  if (section && shop && S.job) { shop.job = S.job; return shop.chosen(section)[0]; }
+  return S.job?.settings?.material;
 }
 
 // A setup row's second line: its work offset and which way is up.
@@ -1672,6 +1687,10 @@ function renderPanel() {
   const panel = S.panel;
   if (panel.kind === 'machine') {
     inspector.showPanel('Machine', `<p class="sp-hint">One machine for the whole job.</p>${machineHtml(S.manifest.library('machines'), S.job?.settings?.machine?.profileId)}`);
+    return;
+  }
+  if (panel.kind === 'material') {
+    inspector.showPanel('Material', materialHtml(materialRecords(), materialChosen()));
     return;
   }
   if (panel.kind === 'model') {
@@ -1863,6 +1882,11 @@ function panelAction(act, v, b) {
       if ((S.bodies?.bodies?.length ?? 0) > 1) openPanel({kind:'bodies', role:'part'});
       else addSetup();
     });
+    return;
+  }
+  if (act === 'material') {
+    const record = materialRecords().find((r) => r.id === v);
+    if (record && materialSection()) useRecord(materialSection(), record);
     return;
   }
   if (act === 'pickmodel') { $('[data-sp-file]', $('#rbody'))?.click(); return; }
