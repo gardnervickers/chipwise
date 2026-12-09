@@ -269,8 +269,13 @@ pub struct Posted {
     pub move_lines: Vec<MoveLines>,
     /// Physical tool-change lines.
     pub tool_changes: Vec<ToolChange>,
-    /// One entry per decoded non-dwell segment.
+    /// One entry per decoded non-dwell segment of the planned motion.
     pub decoded_moves: Vec<DecodedMove>,
+    /// Lines that turn the rotaries to a tool's first move at its tool
+    /// change, with the tool retracted. They decode to motion only where
+    /// the rotaries do not already stand there, and that motion is not
+    /// part of the planned motion.
+    pub rotary_position_lines: Vec<usize>,
     /// Distinct spindle speeds during decoded feed motion, indexed by operation.
     pub spindle_speeds_rpm: Vec<Vec<f64>>,
     /// Programmed XYZ heights indexed by operation.
