@@ -529,11 +529,16 @@ fn explain(
         let support = number_after(text, "Support ");
         let overhang = number_after(text, "Cut overhang ");
         let mut why = Vec::new();
+        // What would hold it better: each reason has its own remedy.
+        let mut remedies = Vec::new();
         // Only what is short of full support says why the grip is weak.
         if let Some(support) =
             support.filter(|support| support.parse::<f64>().is_ok_and(|v| v < 99.95))
         {
             why.push(format!("only {support}% of the part rests on supports"));
+            remedies.push(
+                "put parallels or supports under more of the part (a deeper vise grip does not change this)",
+            );
         }
         if let Some(overhang) =
             overhang.filter(|overhang| overhang.parse::<f64>().is_ok_and(|v| v > 0.005))
@@ -542,7 +547,9 @@ fn explain(
                 "cuts reach {} mm past the supports",
                 trim_number(overhang)
             ));
+            remedies.push("support it nearer the cuts");
         }
+        remedies.push("take a lighter cut");
         let heaviest = text
             .split_once("Heaviest op ")
             .and_then(|(_, rest)| rest.split_once(" at "))
@@ -550,7 +557,7 @@ fn explain(
         return (
             "The part is lightly held".into(),
             format!(
-                "In this setup {}, so it could shift{}.",
+                "In this setup {}, so it could shift{}. To hold it better, {}.",
                 if why.is_empty() {
                     "the grip is weak".to_owned()
                 } else {
@@ -559,6 +566,11 @@ fn explain(
                 heaviest
                     .map(|n| format!(" during \u{201c}{n}\u{201d}"))
                     .unwrap_or_default(),
+                match remedies.as_slice() {
+                    [only] => (*only).to_owned(),
+                    [rest @ .., last] => format!("{}, or {last}", rest.join(", ")),
+                    [] => unreachable!("a lighter cut always helps"),
+                },
             ),
         );
     }
@@ -1185,6 +1197,14 @@ mod tests {
                 .as_str()
                 .unwrap()
                 .contains("50.16 mm past the supports")
+        );
+        // It names what would hold it better; more grip is not one of them.
+        assert!(
+            issues[1]["detail"].as_str().unwrap().ends_with(
+                "To hold it better, put parallels or supports under more of the part (a deeper vise grip does not change this), support it nearer the cuts, or take a lighter cut."
+            ),
+            "{}",
+            issues[1]["detail"]
         );
         let corners = &issues[2];
         assert_eq!(corners["items"].as_array().unwrap().len(), 2);
