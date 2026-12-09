@@ -344,14 +344,9 @@ async fn indexed_bracket_workbench_job() {
         StatusCode::OK,
     )
     .await;
-    assert_eq!(simulation["source"], "posted", "{simulation}");
+    assert_eq!(simulation["source"], "planned", "{simulation}");
     assert_eq!(simulation["joints"], json!(["x", "y", "z", "a"]));
     assert_eq!(simulation["ops"].as_array().unwrap().len(), 2);
-    assert_eq!(
-        simulation["summary"]["collisions"].as_u64(),
-        Some(0),
-        "{simulation}"
-    );
     call(
         &app,
         "POST",

@@ -169,7 +169,7 @@ async fn two_contacts_on_a_prepared_path_keep_all_motion_for_playback_and_block_
         StatusCode::OK,
     )
     .await;
-    assert_eq!(sim["source"], "lowered");
+    assert_eq!(sim["source"], "planned");
     let playback = sim["ops"]
         .as_array()
         .unwrap()
@@ -294,6 +294,29 @@ async fn final_operation_stock_replay_blocks_posting_its_colliding_rapid() {
             .any(|b| b["kind"] == "collision" && b["target"]["op"] == *id)
     );
     wait_for_current_verification(&app, &job).await;
+    // The playback now carries what the check found, on its own clock.
+    let sim = call(
+        &app,
+        "GET",
+        &format!("{job}/sim"),
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(sim["verified"], true);
+    let played = &sim["ops"][0];
+    assert_eq!(played["id"], *id);
+    let found = sim["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|problem| problem["kind"] == "rapid_into_stock" && problem["t"].is_number())
+        .unwrap_or_else(|| panic!("the rapid the check found is on the playback: {sim}"));
+    let t = found["t"].as_f64().unwrap();
+    assert!(
+        played["t0"].as_f64().unwrap() < t && t <= played["t1"].as_f64().unwrap(),
+        "{found} {played}"
+    );
     let post = call(
         &app,
         "POST",

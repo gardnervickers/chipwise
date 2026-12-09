@@ -6,7 +6,7 @@ import { Manifest } from './contracts/manifest.js';
 import { buildDocument, findEntity, valueOf } from './contracts/document.js';
 import { Timeline, loadSimulations } from './contracts/timeline.js';
 import { loadSimulationManifest, loadSimulationVolume } from './sim.js';
-import { firstChanged, pathPrint, planningIsNews, unchangedPrefix } from './contracts/replan.js';
+import { awaitingChecks, firstChanged, pathPrint, planningIsNews, unchangedPrefix } from './contracts/replan.js';
 import { collisions, pill, rechecking, stopBetween, subscribe } from './contracts/status.js';
 import { jobControlsHtml, jobSummary, summaryHtml } from './ui/jobsum.js';
 import { accepts, aimAt, changeKind, kindChoice, withoutCarriedTargets, cutsFeature, featurePlans, machineFeature, machinedBy, withTarget, withoutTarget } from './contracts/proposals.js';
@@ -432,6 +432,7 @@ function apply(job) {
   if (S.job?.jobId === job.jobId && S.published >= job.rev && !(job.planRevision === job.rev && !job.planning)) return;
   S.job = job;
   syncIssues();
+  void syncChecks();
   if (job.planRevision === job.rev && !job.planning && !(S.progress?.rev > job.rev)) S.progress = null;
   api.setRevision(job.jobId, job.rev);
   S.doc = buildDocument(S.manifest, job);
@@ -574,6 +575,38 @@ async function loadPlan(job) {
   }
   rebuildTimeline();
   restartAtChange(prints, gen?.playing);
+  void syncChecks();
+}
+
+// The simulation plays before its plan is checked. Once the check of this
+// revision is done, what it found is added to the simulations playing: the
+// same motion and stock, now with the check's findings on the clock.
+let checking = false;
+async function syncChecks() {
+  const job = S.job, v = job?.verification;
+  if (checking || !(v?.current && v.pct >= 100) || S.planKey !== `${job.jobId}:${job.rev}`) return;
+  const signal = S.controller?.signal;
+  const waiting = awaitingChecks(S.sims, job.rev);
+  if (!signal || !waiting.length) return;
+  checking = true;
+  try {
+    for (const id of waiting) {
+      const sim = S.sims.get(id);
+      if (!sim) continue;
+      sim.asked = true;
+      const result = await loadSimulationManifest(api.simUrl(job.jobId, job.rev, id, 192), {rev:job.rev, setup:id, timeline:true}, signal);
+      if (signal.aborted) return;
+      if (result.empty || !result.timeline.verified || S.sims.get(id) !== sim) continue;
+      sim.timeline.problems = result.timeline.problems;
+      sim.timeline.verified = true;
+      rebuildTimeline();
+    }
+  } catch (error) {
+    if (!signal.aborted && error.status !== 409) console.warn('simulation checks', error);
+  } finally {
+    checking = false;
+  }
+  void syncChecks();
 }
 
 // The sim starts again at the first toolpath the new plan changed, so what

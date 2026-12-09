@@ -335,19 +335,9 @@ mod tests {
         let simulation = simulations
             .completed(&setup)
             .expect("the setup still simulates");
-        let labels = presentation::DiagnosticLabels::new(Some(&draft), Some(&planned));
-        let manifest = simulation.manifest(
-            ONE_SHOT_REV,
-            &setup,
-            String::new(),
-            crate::simulation::DEFAULT_RESOLUTION,
-            &[],
-            &labels,
-        );
-        assert_eq!(manifest["source"], "lowered");
-        for op in manifest["ops"].as_array().unwrap() {
-            let spans_time = op["t1"].as_f64().unwrap() > op["t0"].as_f64().unwrap();
-            assert_eq!(spans_time, op["id"] != broken.as_str(), "{op}");
+        assert!(simulation.program.is_none(), "it was not posted");
+        for op in simulation.operations() {
+            assert_eq!(op.t1 > op.t0, op.id != broken, "{}", op.id);
         }
 
         assert!(release(&part, &planned, &draft).is_err());

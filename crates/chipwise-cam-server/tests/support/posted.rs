@@ -230,11 +230,12 @@ fn sheet_heights(nc: &str, setup: &Value, text: &str, label: &str) -> (bool, boo
     (checked_facing, checked_cycle)
 }
 
-/// Each operation's planned playback and cycle time against the playback of
-/// the posted program, and each setup's totals against their sum. `snapshot`
-/// is the job planned and verified.
+/// Each operation's planned playback and cycle time against the simulation's
+/// playback, and each setup's totals against their sum. `snapshot` is the
+/// job planned; the machine's own times come with its verification.
 pub(crate) async fn check_playback_times(job: &Job, snapshot: &Value) {
     let revision = rev(snapshot);
+    job.verify(revision).await;
     for setup in snapshot["setups"].as_array().unwrap() {
         let manifest = get(&job.path(&format!(
             "/sim?rev={revision}&setup={}&resolution=32",
@@ -247,8 +248,7 @@ pub(crate) async fn check_playback_times(job: &Job, snapshot: &Value) {
         for path in operations {
             let op = op_by_id(snapshot, path["id"].as_str().unwrap());
             let playback = path["t1"].as_f64().unwrap() - path["t0"].as_f64().unwrap();
-            // Playback replays the posted NC, whose coordinates and arcs are
-            // rounded to the controller's precision: within 0.01% of the plan.
+            // Playback runs the toolpaths as planned, on the plan's clock.
             assert!(
                 (op["playbackTime"].as_f64().unwrap() - playback).abs() < 1e-4 * playback.max(1.),
                 "{} {} {playback}",

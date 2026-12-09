@@ -1,8 +1,15 @@
-//! Replay of a setup's posted program.
+//! Replay of a setup's posted program, and playback of its toolpaths.
 //!
-//! The setup is posted with the default export options and its NC decoded
-//! as the controller reads it, in the zero-angle setup work frame. A setup
-//! the post refuses replays its lowered motion and reports the refusal.
+//! [Replay] is the validator. The setup is posted with the default export
+//! options and its NC decoded as the controller reads it, in the zero-angle
+//! setup work frame, then checked against stock, part, fixtures and machine.
+//! A setup the post refuses replays its lowered motion and reports the
+//! refusal.
+//!
+//! [Playback] is the view. It plays the toolpaths as they were emitted,
+//! through the same stock sweep, without posting or checking anything, so
+//! it is ready as soon as the toolpaths are. It makes no claim about the
+//! program; the replay's findings are shown on it when they arrive.
 
 use std::{
     collections::BTreeMap,
@@ -200,7 +207,7 @@ impl Replay {
             }
             Err(failure) => {
                 let (lowered, findings) =
-                    lower_for_view(part, planned, program, failure, canceled)?;
+                    lower_for_view(part, planned, program, Some(failure), canceled)?;
                 failures = findings;
                 let lowered = Arc::new(lowered);
                 let motion = lowered_motion(&lowered, &frame);
@@ -268,51 +275,23 @@ impl Replay {
                 canceled,
             )?);
         }
-        let tools = playback::bind_tools(&mut motion, simulation_tools(&lowered)?)?;
         let transferred = transfer.is_some();
-        let removal: Option<RemovalAuthorization> = if program.authorized_removal.is_empty() {
-            None
-        } else {
-            let volumes: Vec<_> = lowered
-                .lowering
-                .lowered
-                .ops
-                .iter()
-                .map(|op| program.authorized_removal.get(&op.0).cloned())
-                .collect();
-            Some(RemovalAuthorization::distance(move |op, point| {
-                volumes
-                    .get(op)
-                    .and_then(Option::as_ref)
-                    .map_or(f64::INFINITY, |volumes| {
-                        volumes.deviation_distance(frame.model(point).into())
-                    })
-            }))
-        };
-        // A bar is round in the part frame, so express its axis in the work
-        // frame rather than taking the work-frame box around it.
-        let stock_shape = match planned.job.stock.bar(part.bbox)? {
-            Some(bar) => StockShape::Cylinder {
-                start: frame.work(bar.start),
-                end: frame.work(bar.end),
-                radius: bar.radius,
-            },
-            None => StockShape::Box { min, max },
-        };
         let started = Instant::now();
-        let stock = simulate_with_transfer_and_removal_until(
-            machine.as_ref(),
-            &motion.moves,
-            stock_shape,
-            &tools,
-            Some(&simulation_mesh),
-            Settings {
-                finish_tolerance: tolerance,
-                ..Settings::default()
+        let (tools, stock) = sweep_stock(
+            StockSweep {
+                part,
+                planned,
+                program,
+                lowered: &lowered,
+                frame,
+                machine: machine.as_ref(),
+                stock_box: (min, max),
+                simulation_mesh: &simulation_mesh,
+                tolerance,
+                transfer,
+                canceled,
             },
-            transfer,
-            removal,
-            canceled,
+            &mut motion,
         )?;
         timing("simulation stock replay", started);
         let stock_findings = stock_findings(&stock, &context);
@@ -365,6 +344,191 @@ impl Replay {
     }
 }
 
+/// One setup's toolpaths, played through its stock as they were emitted.
+///
+/// This is what a simulation view needs and no more: the lowered motion on
+/// its own clock and the stock it leaves. Nothing is posted and nothing is
+/// checked, so it depends only on the toolpaths, their tools, the machine's
+/// kinematics, the setup and the stock the setup starts from. A toolpath
+/// that cannot be lowered is left out, as in [Replay].
+pub struct Playback {
+    /// The stock as the toolpaths leave it, in the setup work frame.
+    pub stock: Simulation,
+    pub motion: MotionProgram,
+    pub machine: Box<dyn Kinematics>,
+    pub tools: Vec<Tool>,
+    /// The operation behind each playback index.
+    pub ops: Vec<String>,
+    pub transferred: bool,
+}
+
+/// What a host supplies to one playback.
+pub struct PlaybackInput<'a> {
+    pub setup: &'a str,
+    pub part: &'a Part,
+    pub planned: &'a Planned,
+    /// The stock the setup before this one left, in this setup's frame.
+    pub transfer: Option<StockTransfer<'a>>,
+    pub canceled: &'a AtomicBool,
+    /// Called as each stage finishes, with its name and when it started.
+    pub timing: &'a dyn Fn(&str, Instant),
+}
+
+impl Playback {
+    pub fn build(input: PlaybackInput<'_>) -> Result<Self, ReplayError> {
+        let PlaybackInput {
+            setup: setup_id,
+            part,
+            planned,
+            transfer,
+            canceled,
+            timing,
+        } = input;
+        let setup = plan_setup(planned, Some(setup_id))?;
+        let Bounds { min, max } = serde_json::from_value(setup["stock"].clone())
+            .map_err(|err| format!("Stock bounds for {setup_id}: {err}"))?;
+        if canceled.load(Ordering::Relaxed) {
+            return Err(SUPERSEDED.into());
+        }
+        let program = planned
+            .programs
+            .iter()
+            .find(|entry| entry.setup == setup_id && !entry.toolpaths.is_empty())
+            .ok_or(NO_TOOLPATHS)?;
+        let started = Instant::now();
+        // The replay reports what cannot be lowered; the view leaves it out.
+        let (lowered, _) = lower_for_view(part, planned, program, None, canceled)?;
+        timing("playback lowering", started);
+        let simulation_mesh = simulation_mesh(part, planned, setup_id)?;
+        let frame = setup_frame(planned, Some(setup_id))?;
+        let mut motion = lowered_motion(&lowered, &frame);
+        let ops = lowered
+            .lowering
+            .lowered
+            .ops
+            .iter()
+            .map(|op| op.0.clone())
+            .collect();
+        let machine = lowered
+            .lowering
+            .machine
+            .kinematics(&Setup::default())
+            .map_err(|error| error.to_string())?;
+        let transferred = transfer.is_some();
+        let started = Instant::now();
+        let (tools, stock) = sweep_stock(
+            StockSweep {
+                part,
+                planned,
+                program,
+                lowered: &lowered,
+                frame,
+                machine: machine.as_ref(),
+                stock_box: (min, max),
+                simulation_mesh: &simulation_mesh,
+                tolerance: planned.job.finish_tolerance_mm,
+                transfer,
+                canceled,
+            },
+            &mut motion,
+        )?;
+        timing("playback stock replay", started);
+        Ok(Self {
+            stock,
+            motion,
+            machine,
+            tools,
+            ops,
+            transferred,
+        })
+    }
+}
+
+/// What one sweep of a setup's motion through its stock needs.
+struct StockSweep<'a> {
+    part: &'a Part,
+    planned: &'a Planned,
+    program: &'a SetupProgram,
+    lowered: &'a LoweredSetup,
+    frame: Frame,
+    machine: &'a dyn Kinematics,
+    /// The setup's stock box in its work frame.
+    stock_box: ([f64; 3], [f64; 3]),
+    /// The part in the setup's work frame.
+    simulation_mesh: &'a chipwise_dexel::part::PartMesh,
+    tolerance: f64,
+    /// The stock the setup before this one left, in this setup's frame.
+    transfer: Option<StockTransfer<'a>>,
+    canceled: &'a AtomicBool,
+}
+
+/// Sweep a setup's motion through its stock: from the blank or from the
+/// stock handed over, with the tools bound to the motion and with the cuts
+/// into the part that the planner authorized.
+fn sweep_stock(
+    sweep: StockSweep<'_>,
+    motion: &mut MotionProgram,
+) -> Result<(Vec<Tool>, Simulation), ReplayError> {
+    let StockSweep {
+        part,
+        planned,
+        program,
+        lowered,
+        frame,
+        machine,
+        stock_box: (min, max),
+        simulation_mesh,
+        tolerance,
+        transfer,
+        canceled,
+    } = sweep;
+    let tools = playback::bind_tools(motion, simulation_tools(lowered)?)?;
+    let removal: Option<RemovalAuthorization> = if program.authorized_removal.is_empty() {
+        None
+    } else {
+        let volumes: Vec<_> = lowered
+            .lowering
+            .lowered
+            .ops
+            .iter()
+            .map(|op| program.authorized_removal.get(&op.0).cloned())
+            .collect();
+        Some(RemovalAuthorization::distance(move |op, point| {
+            volumes
+                .get(op)
+                .and_then(Option::as_ref)
+                .map_or(f64::INFINITY, |volumes| {
+                    volumes.deviation_distance(frame.model(point).into())
+                })
+        }))
+    };
+    // A bar is round in the part frame, so express its axis in the work
+    // frame rather than taking the work-frame box around it.
+    let stock_shape = match planned.job.stock.bar(part.bbox)? {
+        Some(bar) => StockShape::Cylinder {
+            start: frame.work(bar.start),
+            end: frame.work(bar.end),
+            radius: bar.radius,
+        },
+        None => StockShape::Box { min, max },
+    };
+    let stock = simulate_with_transfer_and_removal_until(
+        machine,
+        &motion.moves,
+        stock_shape,
+        &tools,
+        Some(simulation_mesh),
+        Settings {
+            finish_tolerance: tolerance,
+            ..Settings::default()
+        },
+        transfer,
+        removal,
+        canceled,
+    )?;
+    Ok((tools, stock))
+}
+
 /// The planned motion in the setup work frame, for a setup the post refused.
 fn lowered_motion(lowered: &LoweredSetup, frame: &Frame) -> MotionProgram {
     let moves = lowered::joint_moves(&lowered.lowering.lowered)
@@ -413,24 +577,25 @@ fn lowered_motion(lowered: &LoweredSetup, frame: &Frame) -> MotionProgram {
     }
 }
 
-/// Lower a setup the post refused, so that it can still be viewed.
+/// Lower a setup so that it can be viewed, whatever in it cannot be run.
 ///
-/// `failure` is why posting it failed. Each failure becomes a finding on its
-/// own toolpath. A move that hits a machine body or cannot reposition keeps
-/// its nominal motion; a toolpath that cannot be lowered at all is left out
-/// and the rest of the setup is lowered without it.
+/// `failure` is why posting the setup failed, when that was tried first.
+/// Each failure becomes a finding on its own toolpath. A move that hits a
+/// machine body or cannot reposition keeps its nominal motion; a toolpath
+/// that cannot be lowered at all is left out and the rest of the setup is
+/// lowered without it.
 fn lower_for_view(
     part: &Part,
     planned: &Planned,
     program: &SetupProgram,
-    failure: ChainError,
+    failure: Option<ChainError>,
     canceled: &AtomicBool,
 ) -> Result<(LoweredSetup, Vec<Finding>), ReplayError> {
     let mut findings = Vec::<Finding>::new();
     let mut program = std::borrow::Cow::Borrowed(program);
     let mut preview = false;
-    let mut posting = true;
-    let mut failure = Some(failure);
+    let mut posting = failure.is_some();
+    let mut failure = failure;
     loop {
         if let Some(error) = failure.take() {
             if canceled.load(Ordering::Relaxed) {
