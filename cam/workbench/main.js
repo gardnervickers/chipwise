@@ -2401,7 +2401,12 @@ $('#right').addEventListener('pointerover', (e) => {
   if (hot !== S.bodyHot && (row || !e.target.closest('[data-sp]'))) { S.bodyHot = hot; syncSnaps(); }
 });
 $('#right').addEventListener('change', (e) => {
-  if (e.target.matches?.('[data-sp-file]')) { compareModel(e.target.files?.[0]); return; }
+  if (e.target.matches?.('[data-sp-file]')) {
+    compareModel(e.target.files?.[0]);
+    // Cleared, so choosing the same file again (saved over since) is a change.
+    e.target.value = '';
+    return;
+  }
   const key = e.target.dataset?.spNum;
   if (key && S.panel) panelNumber(key, parseFloat(e.target.value));
 });
@@ -4305,7 +4310,12 @@ $('#recent').addEventListener('click', (e) => {
   else attach(b.dataset.recent).catch((error) => showStart(error.message));
 });
 $('#pick').addEventListener('click', () => $('#file-input').click());
-$('#file-input').addEventListener('change', (e) => { const f = e.target.files?.[0]; if (f) create(f); });
+$('#file-input').addEventListener('change', (e) => {
+  const f = e.target.files?.[0];
+  // Cleared, so the same file can be chosen again.
+  e.target.value = '';
+  if (f) create(f);
+});
 const drop = $('#drop');
 drop.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
 drop.addEventListener('dragleave', () => drop.classList.remove('over'));
