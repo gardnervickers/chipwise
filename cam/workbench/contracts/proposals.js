@@ -41,19 +41,19 @@ export function declares(manifest, kind, feature) {
   return Boolean(t.featureKinds?.includes(feature.kind));
 }
 
-// Whether a kind's face targets take this face, by which way it looks
-// (the features list's facing and shape). Floors and tops take only
+// Whether a kind's face targets take this face, by which way it looks in
+// the setup (the features list's looks and shape). Floors and tops take only
 // up-facing flat faces, a bore wall a cylinder, walls upright or curved
-// faces, an upward surface anything not facing down; the rest take any face. A face without a facing is
-// taken, as before the list carried one.
+// faces, an upward surface anything not facing down; the rest take any face.
+// A face listed without its looks is taken.
 const FLOORS = new Set(['planarUp', 'floor']);
 export function facesTake(targets, face) {
-  if (!face.facing) return true;
+  if (!face.looks) return true;
   if (targets.every((t) => FLOORS.has(t) || t === 'boreWall')) {
-    return face.facing === 'up' || targets.includes('boreWall') && face.shape === 'cylinder';
+    return face.looks === 'up' || targets.includes('boreWall') && face.shape === 'cylinder';
   }
-  if (targets.every((t) => t === 'upwardSurface')) return face.facing !== 'down';
-  if (targets.every((t) => t === 'wall' || t === 'outerContourWall')) return face.facing === 'upright' || face.facing === 'curved';
+  if (targets.every((t) => t === 'upwardSurface')) return face.looks !== 'down';
+  if (targets.every((t) => t === 'wall' || t === 'outerContourWall')) return face.looks === 'upright' || face.looks === 'curved';
   return true;
 }
 

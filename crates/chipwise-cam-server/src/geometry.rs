@@ -261,7 +261,7 @@ pub(crate) fn features(
         };
         let mut row = json!({
             "id":id, "kind":FACE, "name":name, "faces":[id], "z":rounded(centroid[2], 100.),
-            "facing":facing, "shape":face["kind"],
+            "looks":facing, "shape":face["kind"],
             "adjacent":values(&part.mesh["face_adjacency"][index]),
             "tags":tags,
         });
