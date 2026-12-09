@@ -314,6 +314,14 @@ Resolved setup (what the viewport draws):
   checks; a chuck on a setup that does not turn is refused at planning, and
   a vise and a chuck together are refused.
 
+- A+ sense is a machine setting: the profile's rotary `sign` (1 = right
+  hand about its axis), reported as `settings.rotarySignStatus {value,
+  source: machine|job, verified}`; profiles are unverified until measured
+  on the machine. `PATCH /settings {"machine":{"rotarySign":-1}}` states
+  it for the job. Per setup, `{"rotaryReversed":true}` turns the part end
+  for end (the rotary line or bar axis runs the other way, so the chuck
+  end swaps).
+
 Not yet: the client stock/origin settings still use the workbench's
 existing keys, and the first setup's zero and work offset still live in
 the job settings (#194, waits for the new setup panel).

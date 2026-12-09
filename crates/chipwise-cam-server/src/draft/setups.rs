@@ -8,7 +8,7 @@ use super::{Draft, compat, native_origin, native_stock, object, string};
 
 /// Edit keys that turn the part or set its heights. The rest are the
 /// setup's settings.
-const SETUP_KEYS: [&str; 10] = [
+const SETUP_KEYS: [&str; 11] = [
     "faceUp",
     "axes",
     "x",
@@ -19,6 +19,7 @@ const SETUP_KEYS: [&str; 10] = [
     "heights",
     "threeAxis",
     "chuck",
+    "rotaryReversed",
 ];
 
 /// The setup's heights after an edit: each of clearance and retract is
@@ -191,36 +192,37 @@ impl Draft {
     ) -> Result<Value, String> {
         let fields = object(body, "setup")?;
         let index = self.setup_index(id)?;
-        let before = self.engine.setups[index].axes;
-        let heights_before = self.engine.setups[index].heights.clone();
-        let axes = edited_axes(part, before, fields)?;
-        let heights = edited_heights(&heights_before, fields)?;
-        let three_axis_before = self.engine.setups[index].three_axis;
-        let three_axis = match fields.get("threeAxis") {
-            Some(value) => value.as_bool().ok_or("threeAxis must be true or false")?,
-            None => three_axis_before,
-        };
-        let mut settings: Map<String, Value> = fields
-            .iter()
-            .filter(|(key, _)| !SETUP_KEYS.contains(&key.as_str()))
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect();
-        // A setup that holds the part still turns it about no line.
-        if three_axis && !three_axis_before {
-            settings.insert("rotaryAxis".into(), Value::Null);
+        // The setup as edited, read whole before anything changes.
+        let before = self.engine.setups[index].clone();
+        let mut setup = before.clone();
+        setup.axes = edited_axes(part, before.axes, fields)?;
+        setup.heights = edited_heights(&before.heights, fields)?;
+        if let Some(value) = fields.get("threeAxis") {
+            setup.three_axis = value.as_bool().ok_or("threeAxis must be true or false")?;
         }
-        self.engine.setups[index].axes = axes;
-        self.engine.setups[index].heights = heights;
-        self.engine.setups[index].three_axis = three_axis;
-        let chuck_before = self.engine.setups[index].chuck.clone();
+        if let Some(value) = fields.get("rotaryReversed") {
+            setup.rotary_reversed = value
+                .as_bool()
+                .ok_or("rotaryReversed must be true or false")?;
+        }
         if let Some(value) = fields.get("chuck") {
             let chuck: Option<chipwise_cam::fixtures::Chuck> =
                 serde_json::from_value(value.clone()).map_err(|error| format!("chuck: {error}"))?;
             if let Some(chuck) = &chuck {
                 chuck.validate()?;
             }
-            self.engine.setups[index].chuck = chuck;
+            setup.chuck = chuck;
         }
+        let mut settings: Map<String, Value> = fields
+            .iter()
+            .filter(|(key, _)| !SETUP_KEYS.contains(&key.as_str()))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        // A setup that holds the part still turns it about no line.
+        if setup.three_axis && !before.three_axis {
+            settings.insert("rotaryAxis".into(), Value::Null);
+        }
+        self.engine.setups[index] = setup;
         let applied = if settings.is_empty() {
             self.prepare(part).map(drop)
         } else {
@@ -234,10 +236,7 @@ impl Draft {
             .map(drop)
         };
         if let Err(reason) = applied {
-            self.engine.setups[index].axes = before;
-            self.engine.setups[index].heights = heights_before;
-            self.engine.setups[index].three_axis = three_axis_before;
-            self.engine.setups[index].chuck = chuck_before;
+            self.engine.setups[index] = before;
             return Err(reason);
         }
         Ok(json!({"setupId":id}))

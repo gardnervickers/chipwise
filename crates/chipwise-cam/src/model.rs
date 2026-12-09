@@ -410,6 +410,10 @@ pub struct Setup {
     /// zero is placed on it; only its position along the line is chosen.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rotary_axis: Option<RotaryLine>,
+    /// Turn the part end for end on the rotary: the setup's rotary line, or
+    /// the bar's axis, runs the other way, so its chuck end swaps.
+    #[serde(skip_serializing_if = "is_false")]
+    pub rotary_reversed: bool,
     /// The rotary chuck (and tailstock) holding this setup's part, for
     /// collision checks. Only a setup that turns on the rotary has one.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -670,6 +674,7 @@ impl Default for Setup {
             vise: None,
             fixture_clearance: None,
             rotary_axis: None,
+            rotary_reversed: false,
             chuck: None,
             three_axis: false,
             suggest: true,

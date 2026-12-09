@@ -1191,9 +1191,28 @@ async fn a_setup_switches_to_three_axes_and_takes_a_chuck() {
     .await;
     assert!(bad.to_string().contains("chuck diameter"), "{bad}");
     let turned = job
-        .edit("PATCH", "/setups/top", json!({"chuck":null}), rev(&chucked))
+        .edit(
+            "PATCH",
+            "/setups/top",
+            json!({"chuck":null,"rotaryReversed":true}),
+            rev(&chucked),
+        )
         .await;
     assert!(turned["setup"]["chuck"].is_null());
+    assert_eq!(turned["setup"]["rotaryReversed"], true);
+    // A bad value changes nothing.
+    json_request(
+        "PATCH",
+        &job.path("/setups/top"),
+        json!({"rotaryReversed":false,"chuck":{"grip":-1}}),
+        Some(rev(&turned)),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    assert_eq!(
+        get(&job.path("/file")).await["engine"]["setups"][0]["rotary_reversed"],
+        true
+    );
     let refused = json_request(
         "PATCH",
         &job.path("/setups/top"),
