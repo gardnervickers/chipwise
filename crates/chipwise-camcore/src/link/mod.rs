@@ -480,6 +480,7 @@ impl<'a> StandardLinker<'a> {
         let count = AtomicUsize::new(0);
         let support_cache = SupportCache::default();
         let line_certificates = LineCertificates::default();
+        let cut_track = check::CutTrack::default();
         let fixed = ClearanceChecker::new(
             env.scene,
             env.assembly,
@@ -605,6 +606,7 @@ impl<'a> StandardLinker<'a> {
                     stock_support: &stock_support,
                     support_cache: &support_cache,
                     line_certificates: &line_certificates,
+                    cut_track: &cut_track,
                     scene_checked: verified_arcs,
                     stock_certificates: &stock_certificates,
                     virtual_stock: self.stock.is_none(),
@@ -683,7 +685,7 @@ impl<'a> StandardLinker<'a> {
                         }
                     }
                     let before = link_profile.as_ref().map(|_| count.load(Ordering::Relaxed));
-                    let mark = self.options.skip_unlinkable.then(|| state.checkpoint());
+                    let mark = self.options.skip_unlinkable.then(|| state.checkpoint(&cut_track));
                     let result =
                         state.piece(&checks, surface, pass.as_ref(), *item, simulate && linked > 0);
                     if result.is_ok() && mark.is_some() {
@@ -754,7 +756,7 @@ impl<'a> StandardLinker<'a> {
                                 if error.stage == Stage::Linking
                                     && let Some(mark) = last_piece.take() =>
                             {
-                                state.restore(mark);
+                                state.restore(mark, &cut_track);
                                 state.left_out.push(error);
                             }
                             Err(error) => return Err(error),

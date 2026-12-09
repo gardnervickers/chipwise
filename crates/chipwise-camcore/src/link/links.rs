@@ -42,12 +42,14 @@ pub(super) struct Checkpoint {
     reports: usize,
     end: Option<Endpoint>,
     recent_cuts: VecDeque<(ToolPose, ToolPose)>,
+    cut_track: u64,
     section: Option<PassSection>,
 }
 
 impl State {
-    pub(super) fn checkpoint(&self) -> Checkpoint {
+    pub(super) fn checkpoint(&self, cut_track: &super::check::CutTrack) -> Checkpoint {
         Checkpoint {
+            cut_track: cut_track.mark(),
             spans: self.spans.len(),
             reports: self.reports.len(),
             end: self.end,
@@ -57,7 +59,8 @@ impl State {
     }
 
     /// Drop everything linked since the checkpoint.
-    pub(super) fn restore(&mut self, checkpoint: Checkpoint) {
+    pub(super) fn restore(&mut self, checkpoint: Checkpoint, cut_track: &super::check::CutTrack) {
+        cut_track.rewind(checkpoint.cut_track);
         self.spans.truncate(checkpoint.spans);
         self.reports.truncate(checkpoint.reports);
         self.end = checkpoint.end;
@@ -318,6 +321,7 @@ impl State {
                 .extend(out.motions(false).map(|m| motion_span(m, checks.job, &tag)));
         }
         self.record_tail(
+            checks,
             pass,
             out,
             cutting_exit,
@@ -371,13 +375,14 @@ impl State {
             let Some(&exit) = exits.first() else {
                 break;
             };
-            state.record_tail(pass, exit, false, false, item.reversed);
+            state.record_tail(checks, pass, exit, false, false, item.reversed);
         }
         Ok(None)
     }
 
     fn record_tail(
         &mut self,
+        checks: &Checks<'_, '_, '_>,
         pass: &ResolvedPass,
         out: Lead,
         cutting_exit: bool,
@@ -397,6 +402,7 @@ impl State {
                 self.recent_cuts.pop_front();
             }
             self.recent_cuts.push_back((at(&pair[0]), at(&pair[1])));
+            checks.cut_track.record(at(&pair[0]), at(&pair[1]));
         }
         self.end = Some(Endpoint {
             lead: out,

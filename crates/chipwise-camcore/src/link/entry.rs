@@ -347,7 +347,14 @@ pub(super) fn axial_approach(
     to: ToolPose,
     has_previous_motion: bool,
 ) -> Result<Option<Vec<Motion>>, PlanError> {
-    let Some(motion) = Motion::line(from.tip, to.tip, to.axis, MoveKind::Plunge) else {
+    // Down a column this operation has already cut there is nothing to
+    // plunge into: the descent is fed as a lead, as a withdrawal up it is.
+    let fed = if checks.over_own_cut(to) {
+        MoveKind::Lead
+    } else {
+        MoveKind::Plunge
+    };
+    let Some(motion) = Motion::line(from.tip, to.tip, to.axis, fed) else {
         return Ok(Some(Vec::new()));
     };
     // The first approach of a path splits like any other. Its rapid part
@@ -359,7 +366,7 @@ pub(super) fn axial_approach(
         // rapid part, with the rapid margin.
         let split = |clear: ToolPose| {
             Motion::line(from.tip, clear.tip, to.axis, MoveKind::Rapid)
-                .zip(Motion::line(clear.tip, to.tip, to.axis, MoveKind::Plunge))
+                .zip(Motion::line(clear.tip, to.tip, to.axis, fed))
         };
         let proposed = checks.axial_breakpoint(to, from, false)?;
         if proposed.tip != from.tip
