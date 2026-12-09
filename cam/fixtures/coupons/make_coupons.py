@@ -45,6 +45,11 @@ boss-pocket.step - 50 x 40 x 12 plate with a closed 34 x 24 x 4 pocket, 4 mm
 deep-boss-pocket.step - deep-pocket.step with an 8 mm round boss standing to
                   the top of the plate in the middle of the pocket: the floor
                   is two 13 mm wide lobes joined by 8 mm necks.
+bar-flat.step   - a 12 mm round bar 24 long along +X from the origin with a
+                  flat 1.5 deep along its whole -Z side: shaft.step's flat on
+                  a bar half its diameter, for rotary work on bar stock.
+pocket-hole.step - pocket.step with a 6 mm through hole in the middle of the
+                  pocket floor: a bore that opens into a recessed floor.
 
 Add a coupon at the end of COUPONS when a test needs a feature these and the
 cube in ../step-units lack, and commit the STEP file it writes. The STEP
@@ -218,13 +223,25 @@ def deep_boss_pocket():
     return unified(fuse(deep_pocket(), cylinder(0, 0, 0, 4, 12)))
 
 
+def bar_flat():
+    # Put the cylinder's seam on top, away from the flat.
+    axes = gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(1, 0, 0), gp_Dir(0, 0, 1))
+    bar = BRepPrimAPI_MakeCylinder(axes, 6, 24).Shape()
+    return cut(bar, box(12, 0, -10, 26, 14, 10 - 6 + 1.5))
+
+
+def pocket_hole():
+    return cut(pocket(), cylinder(0, 0, -1, 3, 12))
+
+
 COUPONS = {"pocket": pocket, "holes": holes, "dome": dome, "flip": flip, "profile": profile,
            "tall-block": tall_block, "drilled-plate": drilled_plate, "bores": bores,
            "blind-hole": blind_hole, "underside-pocket": underside_pocket,
            "slots": slots, "bodies": bodies, "blind-hole-moved": blind_hole_moved,
            "angled-hole": angled_hole, "tilted-plate": tilted_plate,
            "deep-pocket": deep_pocket, "boss-pocket": boss_pocket,
-           "deep-boss-pocket": deep_boss_pocket, "split-slot": split_slot}
+           "deep-boss-pocket": deep_boss_pocket, "split-slot": split_slot,
+           "bar-flat": bar_flat, "pocket-hole": pocket_hole}
 
 
 def write(shape, path, name):

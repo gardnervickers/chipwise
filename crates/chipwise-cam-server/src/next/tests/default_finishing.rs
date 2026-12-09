@@ -14,6 +14,7 @@ const SLOTS: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/slots.s
 const DOME: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/dome.step");
 const PROFILE: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/profile.step");
 const FLIP: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/flip.step");
+const POCKET_HOLE: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/pocket-hole.step");
 
 #[test]
 fn smoke_wb1_challenge_restores_enabled_floors_and_walls() {
@@ -189,6 +190,109 @@ async fn flip_coupon_finishes_after_reduced_allowance_and_posts_both_sides() {
         assert_eq!(stock.summary.gouge_max_mm, 0.0, "{wcs}");
         eprintln!("Flip coupon {wcs}: clean posted replay");
         previous_stock = Some(stock);
+    }
+}
+
+/// A job saved in an older automatic order, every finish ahead of the slot
+/// that prepares the shoulder wall (the Smoke WB1 saved jobs): restored, the
+/// 12 mm slot moves ahead of the wall and every operation plans.
+#[test]
+fn a_restored_job_mills_the_slot_before_the_wall_finish_it_prepares() {
+    restores_preparation_before_finishes(
+        "slots.step",
+        SLOTS,
+        "Mill 12 mm slot",
+        &[targets::WALL_FINISH],
+    );
+}
+
+/// The same for a bore that opens into a pocket floor: restored, the hole is
+/// machined ahead of the pocket's floor and wall finishes.
+#[test]
+fn a_restored_job_machines_the_floor_hole_before_the_pocket_finishes() {
+    restores_preparation_before_finishes(
+        "pocket-hole.step",
+        POCKET_HOLE,
+        "Machine 1 × Ø6 mm",
+        &[targets::FLAT_FINISH, targets::WALL_FINISH],
+    );
+}
+
+/// Plan the coupon's suggested job in an older automatic order, every floor
+/// and wall finish moved ahead of every slot and hole operation. Restored,
+/// every operation plans and the `prepare` operation, given by its name,
+/// comes before the recessed `finished` ones. Kept in that order, those finishes are refused
+/// for the stock the preparation would have removed.
+fn restores_preparation_before_finishes(
+    filename: &str,
+    step: &[u8],
+    prepare: &str,
+    finished: &[&str],
+) {
+    let part = analyse_step(step).unwrap();
+    let job = Draft::new(filename, &part.sha256).prepare(&part).unwrap();
+    let mut job = Planner::default()
+        .outline(&part, job, NextRegistry::production())
+        .unwrap()
+        .job;
+    let finish = |kind: &str| matches!(kind, targets::FLAT_FINISH | targets::WALL_FINISH);
+    let late = |kind: &str| !finish(kind) && !matches!(kind, targets::ROUGHING | targets::FACING);
+    let mut order: Vec<_> = job
+        .operations
+        .iter()
+        .map(|op| (late(&op.kind), op.order, op.id.clone()))
+        .collect();
+    order.sort();
+    for (index, (_, _, id)) in order.into_iter().enumerate() {
+        let op = job.operations.iter_mut().find(|op| op.id == id).unwrap();
+        op.order = Some(index as u32);
+    }
+    // A recessed finish: one that a preparing operation came after.
+    let preparing: Vec<_> = job
+        .operations
+        .iter()
+        .filter(|op| op.name == prepare)
+        .map(|op| op.id.clone())
+        .collect();
+    assert_eq!(preparing.len(), 1, "{filename}: {prepare}");
+    let recessed: Vec<_> = job
+        .operations
+        .iter()
+        .filter(|op| finished.contains(&op.kind.as_str()) && !op.name.contains("top face"))
+        .map(|op| op.id.clone())
+        .collect();
+    assert!(!recessed.is_empty(), "{filename}: no {finished:?}");
+
+    job.prefs.keep_operation_order = false;
+    let restored = crate::plan_for_part(&part, filename, job.clone()).unwrap();
+    for outcome in &restored.operation_outcomes {
+        assert_eq!(outcome["status"], "planned", "{filename}: {outcome:?}");
+    }
+    let program = &restored.programs[0];
+    let position = |id: &String| {
+        program
+            .toolpaths
+            .iter()
+            .position(|path| &path.op.0 == id)
+            .unwrap_or_else(|| panic!("{filename}: {id} has no path"))
+    };
+    let last_preparation = preparing.iter().map(position).max().unwrap();
+    let first_finish = recessed.iter().map(position).min().unwrap();
+    assert!(last_preparation < first_finish, "{filename}");
+
+    job.prefs.keep_operation_order = true;
+    let kept = crate::plan_for_part(&part, filename, job).unwrap();
+    for id in &recessed {
+        let outcome = kept
+            .operation_outcomes
+            .iter()
+            .find(|outcome| outcome["id"] == id.as_str())
+            .unwrap();
+        let reason = outcome["reason"].as_str().unwrap_or_default();
+        assert!(
+            outcome["status"] == "refused" && reason.contains("Incoming stock stands"),
+            "{filename}: {outcome:?}"
+        );
     }
 }
 
