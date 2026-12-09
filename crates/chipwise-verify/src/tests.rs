@@ -332,7 +332,7 @@ fn decoder_findings_keep_their_code_line_and_words_under_the_controller_scope() 
             (
                 "controller.unbounded_blend",
                 Class::Inconclusive,
-                Severity::Error
+                Severity::Warning
             ),
             (
                 "controller.feed_per_rev_missing_spindle",
@@ -348,8 +348,16 @@ fn decoder_findings_keep_their_code_line_and_words_under_the_controller_scope() 
     assert_eq!(limit.source, Some(Span { span: 3, index: 9 }));
     assert_eq!(limit.t, Some(12.5));
     assert_eq!(limit.at.unwrap().xyz, [1.0, 2.0, 3.0]);
+    // A joint limit is something wrong and holds the program. A blend the
+    // replay cannot bound is a doubt: it is a warning, and it says the rest
+    // of the setup went unchecked.
     assert!(limit.blocks_post() && !limit.dangerous());
-    assert!(findings[1].blocks_post());
+    assert!(!findings[1].blocks_post());
+    assert!(crate::stops_decoding(&findings[1]) && !crate::stops_decoding(limit));
+    assert_eq!(
+        findings[1].text(),
+        "unbounded_blend happened. The rest of this setup's program was not checked."
+    );
     assert!(!findings[2].blocks_post());
 }
 

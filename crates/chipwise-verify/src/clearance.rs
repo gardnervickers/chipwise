@@ -584,6 +584,9 @@ pub fn machine_collision(
 ///
 /// A run of consecutive chords that meet the same fixture with the same
 /// part of the tool in one operation is one finding, at its first witness.
+/// A contact is an error. A chord whose clearance could not be confirmed is
+/// an inconclusive warning: nothing was found, so it is listed and does not
+/// block.
 pub fn fixture_findings(
     chords: &[Chord],
     contacts: &[Contact],
@@ -600,20 +603,24 @@ pub fn fixture_findings(
         if continues {
             continue;
         }
-        let (code, class, tool_part, body, detail) = match &contact.witness {
+        let (code, class, severity, tool_part, body, detail) = match &contact.witness {
             Some((fixture, component)) => {
                 let part = tool_part(*component);
                 (
                     FIXTURE_CONTACT,
                     Class::Collision,
+                    Severity::Error,
                     Some(part),
                     Some(Body::Fixture(fixture.clone())),
                     format!("{} contacts fixture '{fixture}'", part_name(part)),
                 )
             }
+            // A doubt with no contact found is worth a look and does not
+            // hold the program (Gardner, 2026-12-09).
             None => (
                 FIXTURE_CLEARANCE_UNRESOLVED,
                 Class::Inconclusive,
+                Severity::Warning,
                 None,
                 None,
                 "Clearance from the fixtures could not be confirmed here".into(),
@@ -635,7 +642,7 @@ pub fn fixture_findings(
             tool_part,
             body,
             detail: Some(detail),
-            ..Finding::new(code, class, Severity::Error)
+            ..Finding::new(code, class, severity)
         });
     }
     findings
@@ -710,23 +717,26 @@ pub fn gouge_findings(chords: &[Chord], gouges: &[Gouge], context: &Context<'_>)
 }
 
 /// A machine-body collision on a decoded move as a finding, located at the
-/// programmed tip in the part frame.
+/// programmed tip in the part frame. A collision is an error; a clearance
+/// that could not be confirmed is an inconclusive warning.
 pub fn machine_finding(
     collision: &MachineCollision,
     movement: &JointMove,
     context: &Context<'_>,
 ) -> Finding {
     let (first, second) = (&collision.first, &collision.second);
-    let (code, class, detail) = if collision.unresolved {
+    let (code, class, severity, detail) = if collision.unresolved {
         (
             MACHINE_CLEARANCE_UNRESOLVED,
             Class::Inconclusive,
+            Severity::Warning,
             format!("Clearance between {first} and {second} could not be confirmed"),
         )
     } else {
         (
             MACHINE_COLLISION,
             Class::Collision,
+            Severity::Error,
             format!("{first} hits {second}"),
         )
     };
@@ -745,7 +755,7 @@ pub fn machine_finding(
         t: Some(movement.time_at(collision.fraction)),
         machine_part: Some(first.clone()),
         detail: Some(detail),
-        ..Finding::new(code, class, Severity::Error)
+        ..Finding::new(code, class, severity)
     }
 }
 
