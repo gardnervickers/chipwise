@@ -41,7 +41,18 @@ export function shownFields(fields, values, ctx) {
 
 export const CROSSHAIR = '<svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="5"/><path d="M8 0v4M8 12v4M0 8h4M12 8h4"/></svg>';
 
-const PICKS = {edgeAngle:'Pick an edge on the part', faceSlope:'Pick a face on the part', startPoint:'Pick the start point on an edge of the part'};
+const PICKS = {edgeAngle:'Pick an edge on the part', faceSlope:'Pick a face on the part', startPoint:'Pick the start point on an edge of the part',
+  faceRadius:'Pick a round face on the part', faceDiameter:'Pick a round face on the part', chamferFace:'Pick a chamfer face on the part',
+  depthBelow:'Pick an edge or face as deep as the cut', reachPoint:'Pick the deepest face the tool reaches (Alt: the point)'};
+
+// A value kept linked to a pick reads as what was picked.
+function linkedText(value) {
+  if (!value || typeof value !== 'object') return null;
+  if (value.edge != null && value.at != null) return `${String(value.edge).replace('edge-', 'Edge ')}, ${Math.round(value.at * 100)}% along`;
+  if (value.face != null) return String(value.face).replace('face-', 'Face ');
+  if (Array.isArray(value.point)) return `Point ${value.point.map((v) => num(v, 2)).join(', ')}`;
+  return null;
+}
 
 // The button that reads a field's value off the part.
 function pickButton(field, ctx) {
@@ -85,7 +96,8 @@ export function renderField(field, state, ctx) {
       `<option value="${h(o.value)}" ${o.value === value ? 'selected' : ''} ${off[o.value] && o.value !== value ? 'disabled' : ''}
         ${off[o.value] ? `title="${h(off[o.value])}"` : ''}>${h(o.label)}${off[o.value] ? ' · not supported' : ''}</option>`).join('')}</select>`;
   } else if (field.type === 'number') {
-    const shown = value == null ? '' : num(value, 3);
+    // A length linked to a pick (a depth or reach) reads as the pick.
+    const shown = value == null ? '' : linkedText(value) ?? num(value, 3);
     const placeholder = state.calc != null ? num(state.calc, 3) : field.default != null ? num(field.default, 3) : '';
     // The plan's own value reads "auto" in the box; one you set carries ↺ to hand it back.
     const back = override && editable ? `<button class="ureset" data-reset="${h(field.key)}" title="Back to ${h(state.calc != null ? num(state.calc, 3) : 'the plan')}" aria-label="Hand back to the plan">↺</button>` : '';
@@ -99,9 +111,7 @@ export function renderField(field, state, ctx) {
     control = `<p class="ro" id="${id}">${h(value ?? '')}</p>`;
   } else {
     // A place picked along an edge reads as words; typing over it gives a new value.
-    const picked = value && typeof value === 'object' && value.edge != null && value.at != null;
-    const text = value == null ? '' : picked ? `${String(value.edge).replace('edge-', 'Edge ')}, ${Math.round(value.at * 100)}% along`
-      : typeof value === 'object' ? JSON.stringify(value) : String(value);
+    const text = value == null ? '' : linkedText(value) ?? (typeof value === 'object' ? JSON.stringify(value) : String(value));
     control = `<input type="text" id="${id}" data-field="${h(field.key)}" data-kind="${field.type === 'compound' ? 'json' : 'text'}"
       value="${h(text)}" ${editable ? '' : 'disabled'}>`;
     // A start point can be picked on an edge of the part.
