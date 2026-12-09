@@ -80,6 +80,21 @@ pub(crate) enum EntrySource {
 /// How much coarser than the tolerance asks the planning stock may be.
 /// Past this a blank is refused, with the tolerance at which it would fit.
 const MAX_COARSENING: f64 = 2.0;
+/// Measured extents of carried stock are rounded to this grid, in
+/// millimetres. Cut faces usually lie on round dimensions, and an edit
+/// elsewhere moves the ray ends on them by a micrometre or two. Rounding
+/// leaves the next setup's fixtures, and every plan made from them, as they
+/// were. A fixture needs no finer placement.
+const EXTENT_GRID: f64 = 0.01;
+
+/// `extents` rounded to [EXTENT_GRID].
+fn rounded(extents: Aabb3) -> ([f64; 3], [f64; 3]) {
+    let round = |value: f64| (value / EXTENT_GRID).round() * EXTENT_GRID;
+    (
+        extents.min.to_array().map(round),
+        extents.max.to_array().map(round),
+    )
+}
 
 /// A snapshot, and the report its builder made of the blank it was cut
 /// from when the model settled on a coarser resolution than the tolerance
@@ -352,15 +367,18 @@ impl JobStock {
         // A model that cannot measure its extents leaves the setup on the
         // blank, as a job with nothing cut does.
         let carried = self.committed.as_ref().and_then(|stock| {
-            let extents = stock.stock.extents(None)?;
-            let (min, max) = (extents.min.to_array(), extents.max.to_array());
-            // Extents are exact along each ray axis. Material between rays
-            // is within the sampling error, and none lies outside the blank.
+            let (min, max) = rounded(stock.stock.extents(None)?);
+            // Extents are exact along each ray axis before rounding. Material
+            // between rays is within the sampling error, and none lies outside
+            // the blank. The enclosure also covers the rounding.
             let grown = |grow: f64| Bounds {
                 min: std::array::from_fn(|axis| (min[axis] - grow).max(blank.min[axis])),
                 max: std::array::from_fn(|axis| (max[axis] + grow).min(blank.max[axis])),
             };
-            Some((grown(0.0), grown(stock.stock.sampling_error())))
+            Some((
+                grown(0.0),
+                grown(stock.stock.sampling_error() + EXTENT_GRID / 2.0),
+            ))
         });
         let source = if carried.is_some() {
             EntrySource::Carried
@@ -389,10 +407,8 @@ impl JobStock {
             min: Point3::from_array(band.min),
             max: Point3::from_array(band.max),
         }))?;
-        let found = Bounds {
-            min: found.min.to_array(),
-            max: found.max.to_array(),
-        };
+        let (min, max) = rounded(found);
+        let found = Bounds { min, max };
         let found = crate::plan::stock_bounds(found, setup, false)?;
         // Material is never outside the faces, and the height is theirs.
         Some(Bounds {
@@ -721,6 +737,11 @@ mod entry_tests {
     /// The block with 2 mm faced off its top, and its +X side milled back
     /// 4 mm over the top half.
     fn first_side_cut() -> DexelStock {
+        first_side_cut_to(18.0, 36.0)
+    }
+
+    /// The block faced to `top` and its +X side milled back to `side`.
+    fn first_side_cut_to(top: f64, side: f64) -> DexelStock {
         let tool = ToolId("flat".into());
         let mut tools = ToolTable::new();
         tools.insert(
@@ -750,15 +771,15 @@ mod entry_tests {
             spans: vec![Span::ConstantAxis {
                 axis: Unit3::Z,
                 moves: vec![
-                    // Face: three passes of a 20 mm cutter at Z18.
-                    cut([-12.0, 5.0, 18.0], [52.0, 5.0, 18.0]),
-                    cut([52.0, 5.0, 18.0], [52.0, 15.0, 18.0]),
-                    cut([52.0, 15.0, 18.0], [-12.0, 15.0, 18.0]),
-                    cut([-12.0, 15.0, 18.0], [-12.0, 25.0, 18.0]),
-                    cut([-12.0, 25.0, 18.0], [52.0, 25.0, 18.0]),
-                    // Side: the cutter's edge at X36, down to Z10.
-                    cut([52.0, 25.0, 18.0], [46.0, 42.0, 10.0]),
-                    cut([46.0, 42.0, 10.0], [46.0, -12.0, 10.0]),
+                    // Face: three passes of a 20 mm cutter at the top.
+                    cut([-12.0, 5.0, top], [52.0, 5.0, top]),
+                    cut([52.0, 5.0, top], [52.0, 15.0, top]),
+                    cut([52.0, 15.0, top], [-12.0, 15.0, top]),
+                    cut([-12.0, 15.0, top], [-12.0, 25.0, top]),
+                    cut([-12.0, 25.0, top], [52.0, 25.0, top]),
+                    // Side: the cutter's edge at `side`, down to Z10.
+                    cut([52.0, 25.0, top], [side + 10.0, 42.0, 10.0]),
+                    cut([side + 10.0, 42.0, 10.0], [side + 10.0, -12.0, 10.0]),
                 ],
             }],
             tolerance: Default::default(),
@@ -810,7 +831,8 @@ mod entry_tests {
         // The enclosure allows for what the rays could miss.
         assert!((entry.faces.max[2] - 18.0).abs() < 1e-6, "{entry:?}");
         assert!(
-            entry.enclosure.max[2] >= 18.0 && entry.enclosure.max[2] <= 18.0 + error + 1e-6,
+            entry.enclosure.max[2] >= 18.0
+                && entry.enclosure.max[2] <= 18.0 + error + EXTENT_GRID / 2.0 + 1e-6,
             "{entry:?}"
         );
         // The side cut does not reach the bottom half, so X is still full.
@@ -826,7 +848,8 @@ mod entry_tests {
         assert_eq!(flipped.faces.max[2], 0.0);
         assert!((flipped.faces.min[2] + 18.0).abs() < 1e-6, "{flipped:?}");
         assert!(
-            flipped.enclosure.min[2] <= -18.0 && flipped.enclosure.min[2] >= -18.0 - error - 1e-6,
+            flipped.enclosure.min[2] <= -18.0
+                && flipped.enclosure.min[2] >= -18.0 - error - EXTENT_GRID / 2.0 - 1e-6,
             "{flipped:?}"
         );
     }
@@ -858,6 +881,22 @@ mod entry_tests {
         // Nothing is known of a blank that has not been cut.
         let uncut = JobStock::new(BLANK, 0.01);
         assert_eq!(uncut.gripped(&top(), BLANK, 6.0), None);
+    }
+
+    #[test]
+    fn a_micrometre_on_the_first_side_leaves_the_next_setup_as_it_was() {
+        let exact = JobStock::with_test_stock(BLANK, 0.01, first_side_cut());
+        let near = JobStock::with_test_stock(BLANK, 0.01, first_side_cut_to(18.002, 36.0015));
+        let setup = turned_over();
+        let entry = exact.entry(&setup).unwrap();
+        assert_eq!(near.entry(&setup).unwrap(), entry);
+        assert_eq!(
+            near.gripped(&setup, entry.faces, 6.0),
+            exact.gripped(&setup, entry.faces, 6.0)
+        );
+        // A real change still moves it.
+        let deeper = JobStock::with_test_stock(BLANK, 0.01, first_side_cut_to(17.5, 36.0));
+        assert_ne!(deeper.entry(&setup).unwrap().faces, entry.faces);
     }
 
     #[test]
