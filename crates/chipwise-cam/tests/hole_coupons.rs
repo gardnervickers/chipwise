@@ -180,8 +180,9 @@ fn a_drill_in_a_vise_on_tall_stock_clears_the_machine_bed() {
 
 // The step-holes coupon's 6 mm hole starts on a step 16 mm below the part's
 // top, 17 below the stock's, past the 15 mm stickout of the short spot drill,
-// so only the long one reaches it; the job spots every hole with that one
-// tool. Each drilled size takes the drill of its diameter, and the 4.2 mm
+// so only the long one reaches it. The holes on the top take the short one,
+// since each automatic tool depends only on its own toolpath. Each drilled
+// size takes the drill of its diameter, and the 4.2 mm
 // blind hole is drilled to its modelled point: 1 mm of top stock, 8 mm of
 // wall, then 2.1 / tan 59° of 118° cone. Outlined only: tool choice and
 // depths are settled before any path is planned.
@@ -209,13 +210,14 @@ fn a_hole_below_a_deep_step_takes_the_long_spot_drill_and_each_size_its_drill() 
         .collect();
     assert_eq!(spots.len(), 3, "{operations:?}");
     for spot in &spots {
-        assert_eq!(tool(spot), "spot-long", "{spot}");
         let fits = &spot["readouts"]["toolFits"];
         if spot["top_z"] == -17.0 {
             assert_eq!(*fits, json!(["spot-long"]), "{spot}");
+            assert_eq!(tool(spot), "spot-long", "{spot}");
         } else {
             assert_eq!(spot["top_z"], -1.0, "{spot}");
             assert_eq!(*fits, json!(["spot1", "spot-long"]), "{spot}");
+            assert_eq!(tool(spot), "spot1", "{spot}");
         }
     }
     let holes: std::collections::BTreeMap<_, _> = operations
