@@ -211,7 +211,17 @@ impl NextPlanner for Planner {
                 ])
                 .ok_or_else(|| invalid(format!("Trace requires a finite {}", param.key())))
         };
-        let feed = number(&FEED)?;
+        // A missing feed usually means the cut data could not be calculated;
+        // its note says why.
+        let feed = number(&FEED).map_err(|_| {
+            invalid(match calculated["notes"][0].as_str() {
+                Some(note) => format!("No cut data for this tool: {note}"),
+                None => {
+                    "No feed is set for this toolpath. Set a feed or choose a tool with cut data."
+                        .into()
+                }
+            })
+        })?;
         let plunge = number(&PLUNGE)?;
         let rpm = number(&SPINDLE_RPM)?;
         if feed <= 0.0 || plunge <= 0.0 || rpm <= 0.0 {

@@ -1580,6 +1580,9 @@ impl<'a> Checks<'a, '_, '_> {
                 | CutterShape::Ball { .. }
                 | CutterShape::Bull { .. }
                 | CutterShape::Drill { .. }
+                | CutterShape::Chamfer { .. }
+                | CutterShape::TaperedFlat { .. }
+                | CutterShape::TaperedBall { .. }
         );
         let d = to.tip - from.tip;
         let axial = d.dot(from.axis.get());

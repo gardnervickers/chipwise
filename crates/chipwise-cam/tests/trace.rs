@@ -56,6 +56,14 @@ fn a_chamfer_mill_trace_gets_its_cut_data() {
             "{key}: {calculated}"
         );
     }
+    let outcomes = serde_json::to_value(&planned.operation_outcomes).unwrap();
+    let outcome = outcomes
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|outcome| outcome["id"] == id.as_str())
+        .unwrap();
+    assert_eq!(outcome["status"], "planned", "{outcome}");
 }
 
 #[test]
