@@ -38,6 +38,16 @@ async fn fixed_index_suggestions_use_the_current_job_without_editing_it() {
         StatusCode::UNPROCESSABLE_ENTITY,
     )
     .await;
+    // A toolpath with no tool yet is asked for one.
+    let refused = json_request(
+        "POST",
+        &route,
+        json!({"setup": setup, "tool": null}),
+        Some(1),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    assert!(refused.to_string().contains("Pick a tool"), "{refused}");
 }
 
 #[tokio::test]

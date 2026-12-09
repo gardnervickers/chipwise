@@ -214,6 +214,7 @@ mod tests {
             // 1.5 × the wider side exceeds the diagonal of the square section.
             diameter: chipwise_cam::Size::Fixed(1.5 * size[0].max(size[1])),
             length: chipwise_cam::Size::Grow(1.),
+            stick_out: [0.; 2],
         };
         let warm_bar = checked(&part, &mut warm, bar.clone());
         let fresh_bar = checked(&part, &mut Planner::default(), bar);

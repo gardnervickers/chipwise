@@ -1747,10 +1747,12 @@ fn native_stock(value: &Value, part: Bounds) -> Result<Stock, String> {
                 (None, Some(grow)) => Size::Grow(grow),
                 (None, None) => return Err("stock needs a diameter or a radial grow".into()),
             };
+            // The chuck's setting makes the held end stick out.
             Stock::Round {
                 axis,
                 diameter,
                 length,
+                stick_out: [0.; 2],
             }
         }
         "body" => Stock::Bounds {
