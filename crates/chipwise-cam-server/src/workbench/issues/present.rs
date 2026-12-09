@@ -819,7 +819,8 @@ pub(crate) fn plain(text: &str, op: Option<&str>, setup: Option<&str>) -> String
 }
 
 /// Drops one "Name (Stage): ", "Name (Stage) — " or
-/// "Name (Stage) at [x, y, z] mm — " prefix.
+/// "Name (Stage) at [x, y, z] mm — " or
+/// "Name (Stage) near setup Xx, Yy, Zz mm — " prefix.
 fn strip_stage(text: &str) -> &str {
     let Some(open) = text.find(" (") else {
         return text;
@@ -844,8 +845,13 @@ fn strip_stage(text: &str) -> &str {
     {
         return rest;
     }
-    if let Some(rest) = rest.strip_prefix(" at [")
-        && let Some((_, rest)) = rest.split_once(']')
+    if let Some((_, rest)) = rest
+        .strip_prefix(" at [")
+        .and_then(|rest| rest.split_once(']'))
+        .or_else(|| {
+            rest.strip_prefix(" near setup X")
+                .and_then(|rest| rest.split_once(" mm"))
+        })
     {
         let rest = rest.trim_start_matches(" mm");
         if let Some(rest) = rest
@@ -942,10 +948,10 @@ mod tests {
 
     #[test]
     fn drops_stacked_toolpath_and_stage_prefixes() {
-        let raw = "Mill outside profile (Link): Mill outside profile (Linking) at [33.10793869029726, -46.3, 16] mm \u{2014} No admissible entry, lead-in or link reaches this piece. Check the stock opening.";
+        let raw = "Mill outside profile (Link): Mill outside profile (Linking) near setup X9.00, Y9.00, Z-1.60 mm \u{2014} No admissible entry, lead-in or link reaches this piece. Rough this area first.";
         assert_eq!(
             plain(raw, Some("Mill outside profile"), None),
-            "No admissible entry, lead-in or link reaches this piece. Check the stock opening."
+            "No admissible entry, lead-in or link reaches this piece. Rough this area first."
         );
         assert_eq!(
             plain("Setup bottom: Face 10 needs a wall.", None, Some("bottom")),
@@ -976,7 +982,7 @@ mod tests {
     }
 
     fn raw() -> Vec<Value> {
-        let link = "Mill outside profile (Link): Mill outside profile (Linking) at [33.10793869029726, -46.3, 16] mm \u{2014} No admissible entry, lead-in or link reaches this piece. Check the stock opening, change the entry styles or increase clearance.";
+        let link = "Mill outside profile (Link): Mill outside profile (Linking) at [33.10793869029726, -46.3, 16] mm \u{2014} No admissible entry, lead-in or link reaches this piece. The cutter cannot come down to where the piece starts clear of the stock and the part, as where a piece starts in a corner or beside a wall that still carries stock. Rough this area first, use a smaller tool, or select fewer faces.";
         vec![
             json!({"id":"blocker:0","severity":"blocks-post","source":"readiness","text":link,"target":{"op":"op3"}}),
             json!({"id":"blocker:2","severity":"blocks-post","source":"readiness","code":"lower.machine_collision","machinePart":"Right bearing stand","text":"Right bearing stand would hit target","target":{"op":"op1","problem":7}}),
