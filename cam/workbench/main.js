@@ -50,6 +50,8 @@ const S = {
   sel:null,     // features picked on the part with nothing open: {setup, ids, options}
   pending:new Map(), // op (or op:field) → value clicked on the part, not yet planned
   typed:new Map(),   // job or setup field key → {value, done}: typed, not yet in a snapshot
+  typedStock:null,   // {stock, done}: the stock set from the setup panel, not yet in a snapshot
+  typedSetups:new Map(), // setup → {body, done}: panel edits not yet in a snapshot
   live:null,    // {op, key}: the open toolpath's field that clicks on the part feed, when not Cuts
   rung:null,    // {spot, index}: the pick ladder rung chosen with Tab at the spot under the cursor
   made:new Map(), // id → tangent group or chain made by the ladder, so picks of them resolve
@@ -171,6 +173,8 @@ async function attach(id) {
   S.cut = null;
   S.pending.clear();
   S.typed.clear();
+  S.typedStock = null;
+  S.typedSetups.clear();
   S.chainReview = null;
   S.chainFocus = null;
   S.chain = null;
@@ -465,7 +469,11 @@ function apply(job) {
   S.job = job;
   // Typed values show as the job has them once the server has answered and
   // a plan with them is in: snapshots taken while planning lag behind.
-  if (!job.planning) for (const [key, entry] of S.typed) if (entry.done) S.typed.delete(key);
+  if (!job.planning) {
+    for (const [key, entry] of S.typed) if (entry.done) S.typed.delete(key);
+    for (const [key, entry] of S.typedSetups) if (entry.done) S.typedSetups.delete(key);
+    if (S.typedStock?.done) S.typedStock = null;
+  }
   syncIssues();
   void syncChecks();
   if (job.planRevision === job.rev && !job.planning && !(S.progress?.rev > job.rev)) S.progress = null;
@@ -1731,7 +1739,7 @@ function renderPanel() {
     fields = card.fields;
     extra = card.html;
   }
-  const html = panelHtml({tab:panel.tab, job:S.job, setup, index, bodies:S.bodies, fixtureBody:S.bodies?.selection?.fixture ?? null, fields:extra,
+  const html = panelHtml({tab:panel.tab, job:{...S.job, settings:{...S.job.settings, stock:stockNow()}}, setup:setupNow(setup), index, bodies:S.bodies, fixtureBody:S.bodies?.selection?.fixture ?? null, fields:extra,
     orient:S.orient.get(setup.id) ?? 'zx', armed:S.armed, pendingX:S.pendingX, zeroPick:zeroPicking(), snapBox:S.snapBox ?? 'stock', rotary:rotaryOf(setup)});
   syncAxis();
   inspector.showPanel(`Setup ${index + 1}`, html, fields);
@@ -1742,7 +1750,7 @@ function renderPanel() {
 function stockBox() {
   const setup = S.panel?.kind === 'setup' && S.panel.tab === 'stock' && setupOf();
   if (!setup?.stockBounds) return [];
-  const stock = S.job.settings.stock ?? {};
+  const stock = stockNow();
   const axis = stock.mode === 'cylinder' ? axisMap(setup.frame?.rotation).findIndex(({k}) => k === 'xyz'.indexOf(stock.axis ?? 'z')) : null;
   return [{box:S.stockDrag?.box ?? setup.stockBounds, ref:'stock', axis}];
 }
@@ -1752,7 +1760,7 @@ function stockBox() {
 function stockHandles() {
   const setup = S.panel?.kind === 'setup' && S.panel.tab === 'stock' && S.job.setups.indexOf(setupOf()) === 0 && setupOf();
   if (!setup?.stockBounds || zeroPicking()) return [];
-  const stock = S.job.settings.stock ?? {};
+  const stock = stockNow();
   const {kind, mode} = stockKind(stock, S.bodies);
   if (mode !== 'rel') return [];
   const box = S.stockDrag?.box ?? setup.stockBounds, rot = setup.frame?.rotation;
@@ -1831,7 +1839,9 @@ function editSetup(label, body) {
   const id = S.panel?.id;
   if (!id) return;
   const turns = TURNS.some((k) => k in body);
-  return enqueue(label, (job) => api.editSetup(job, id, body)).then(() => { if (turns && viewport.active === id) viewport.home(); });
+  const entry = {body:{...S.typedSetups.get(id)?.body, ...body}, done:false};
+  S.typedSetups.set(id, entry);
+  return enqueue(label, (job) => api.editSetup(job, id, body)).then(() => { entry.done = true; if (turns && viewport.active === id) viewport.home(); });
 }
 
 // The job's stock: every key written, so one kind's values never linger
@@ -1839,7 +1849,24 @@ function editSetup(label, body) {
 const STOCK_KEYS = ['sides', 'perSide', 'top', 'bottom', 'size', 'min', 'max', 'axis', 'diameter', 'ends', 'height', 'grow'];
 function setStock(label, stock) {
   const body = Object.fromEntries(STOCK_KEYS.map((k) => [k, null]));
-  enqueue(label, (id) => api.settings(id, {stock:{...body, ...stock}}));
+  const entry = {stock:{...body, ...stock}, done:false};
+  S.typedStock = entry;
+  enqueue(label, (id) => api.settings(id, {stock:entry.stock})).then(() => { entry.done = true; });
+}
+
+// The job's stock and a setup as the panel shows them: with the panel's
+// edits that wait behind a plan, since snapshots taken meanwhile lag.
+const stockNow = () => S.typedStock?.stock ?? S.job?.settings?.stock ?? {};
+function setupNow(setup) {
+  const body = setup && S.typedSetups.get(setup.id)?.body;
+  if (!body) return setup;
+  const out = {...setup};
+  for (const k of ['wcs', 'chuck', 'rotaryReversed']) if (k in body) out[k] = body[k];
+  if (body.origin) {
+    const {offset, x} = body.origin;
+    out.origin = {...setup.origin, ...(offset ? {offset} : {}), ...(x ? {x} : {})};
+  }
+  return out;
 }
 
 // The setting for a rotary line as the server shows it: its pick, or the
@@ -1861,9 +1888,9 @@ const modelBounds = () => S.job?.file?.modelBounds ?? S.job?.file?.bounds;
 
 // A numeric control in the panel moved to `value`.
 function panelNumber(key, value) {
-  const setup = setupOf();
+  const setup = setupNow(setupOf());
   if (!setup || !Number.isFinite(value)) return;
-  const stock = S.job.settings.stock ?? {};
+  const stock = stockNow();
   const rot = setup.frame?.rotation;
   const [name, at] = key.split('.');
   if (name === 'shift') {
@@ -1916,14 +1943,14 @@ function panelAction(act, v, b) {
     enqueue(act === 'body' ? `Body ${+v + 1} is the ${role}` : `No ${role} body`, (id) => api.pickBodies(id, selection)).then(loadBodies);
     return;
   }
-  const setup = setupOf();
+  const setup = setupNow(setupOf());
   if (!setup) return;
   const rot = setup.frame?.rotation;
-  const stock = S.job.settings.stock ?? {};
+  const stock = stockNow();
   if (act === 'tab') { S.panel = {...panel, tab:v}; disarm(); S.zeroPick = null; renderInspector(); return; }
   if (act === 'done') { closePanel(); return; }
   if (act === 'delete') {
-    const n = S.job.setups.indexOf(setup) + 1;
+    const n = S.job.setups.findIndex((x) => x.id === setup.id) + 1;
     enqueue(`Delete Setup ${n}`, (id) => api.deleteSetup(id, setup.id, {withOps:true})).then(() => closePanel());
     return;
   }
