@@ -3284,6 +3284,9 @@ fn index_frame_templates(
     setup["origin_model"] = json!(origin_model);
     setup["stock"] = json!({"min":min, "max":max});
     let flats = plan::indexed_flats(part, &setup)?;
+    // Holes down the index axis are found in its chart; the setup's own
+    // holes stay in the setup's frame and are not drilled at the index.
+    let holes = plan::holes_along_axis(part, &setup)?;
     let templates = templates
         .iter()
         .map(|template| {
@@ -3304,6 +3307,7 @@ fn index_frame_templates(
             turned
         })
         .chain(flats)
+        .chain(holes)
         .collect();
     Ok(IndexTemplates { templates, setup })
 }
