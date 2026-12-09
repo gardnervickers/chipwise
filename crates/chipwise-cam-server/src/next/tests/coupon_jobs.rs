@@ -19,6 +19,8 @@ const CUBE: &[u8] = include_bytes!("../../../../../cam/fixtures/step-units/cube-
 const POCKET: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/pocket.step");
 const BLIND_HOLE: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/blind-hole.step");
 const BORES: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/bores.step");
+const BAR_CROSS_BORE: &[u8] =
+    include_bytes!("../../../../../cam/fixtures/coupons/bar-cross-bore.step");
 
 /// The coupon's suggested job as a saved draft that runs only the
 /// operations `keep` accepts, in their suggested order.
@@ -228,4 +230,190 @@ async fn coupon_through_drills_need_the_gap_under_the_stock() {
     assert_eq!(listed.len(), 1, "{issues}");
     assert_eq!(listed[0]["target"]["op"], through[0], "{issues}");
     assert_eq!(listed[0]["accepted"], false, "{issues}");
+}
+
+/// bar-cross-bore.step on round stock on the PM-728VT with nothing
+/// suggested: the server, its router, the job path, the snapshot and the
+/// part.
+async fn bar_on_the_rotary() -> (
+    std::sync::Arc<App>,
+    Router,
+    String,
+    Value,
+    std::sync::Arc<chipwise_cam::Part>,
+) {
+    let recognized =
+        router_for(App::open_with_registry(None, Some(NextRegistry::default())).unwrap());
+    let (draft_job, _) = create_job(&recognized, "bar-cross-bore.step", BAR_CROSS_BORE).await;
+    call(
+        &recognized,
+        "PATCH",
+        &format!("{draft_job}/settings"),
+        json!({"stock":{"mode":"cylinder","axis":"x","diameter":12.4,"ends":0.5},
+            "machine":{"profileId":"pm728vt"},"workholding":"none"}),
+        StatusCode::OK,
+    )
+    .await;
+    // The zero on the bar's axis at its left end.
+    call(
+        &recognized,
+        "PATCH",
+        &format!("{draft_job}/setups/top"),
+        json!({"origin":{"custom":[0., 0., 0.]}}),
+        StatusCode::OK,
+    )
+    .await;
+    let mut draft = call(
+        &recognized,
+        "GET",
+        &format!("{draft_job}/file"),
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    for op in draft["engine"]["operations"].as_array_mut().unwrap() {
+        op["enabled"] = json!(false);
+    }
+    let server = App::open_with_registry(None, None).unwrap();
+    let app = router_for(server.clone());
+    let (job, snapshot) = upload(&app, "bar-cross-bore.step", BAR_CROSS_BORE, Some(&draft)).await;
+    let part = server
+        .find(job.rsplit('/').next().unwrap())
+        .unwrap()
+        .lock()
+        .unwrap()
+        .part
+        .clone()
+        .unwrap();
+    (server, app, job, snapshot, part)
+}
+
+/// A rotary rough given only faces that do not run around the A axis (an
+/// end face across the bar and a bore through it) refuses at once, naming
+/// none it could turn, instead of planning a deep full turn. Which faces
+/// are left out when some do run around it is in the planner's own test.
+#[tokio::test]
+async fn coupon_rotary_rough_refuses_faces_across_the_axis_at_once() {
+    let (_server, app, job, snapshot, part) = bar_on_the_rotary().await;
+    let setup = snapshot["setups"][0]["id"].clone();
+    let faces = part.analysis["faces"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let face = |test: &dyn Fn(&Value) -> bool| {
+        faces
+            .iter()
+            .find(|face| test(face))
+            .and_then(|face| face["id"].as_u64())
+            .map(|id| format!("face-{id}"))
+            .expect("coupon face")
+    };
+    let bore = face(&|face: &Value| {
+        face["kind"] == "cylinder"
+            && face["radius"]
+                .as_f64()
+                .is_some_and(|r| (r - 2.).abs() < 1e-6)
+    });
+    let end = face(&|face: &Value| {
+        face["kind"] == "plane" && face["centroid"][0].as_f64().is_some_and(|x| x.abs() < 1e-6)
+    });
+    let added = call(
+        &app,
+        "POST",
+        &format!("{job}/ops"),
+        json!({"kind":targets::ROTARY_ROUGH,"setup":setup,"targets":{"faces":[end, bore]},
+            "toolId":"em6","rev":snapshot["rev"]}),
+        StatusCode::OK,
+    )
+    .await;
+    let id = added["op"]["id"].as_str().unwrap().to_owned();
+    let snapshot = settled(&app, &job, added["rev"].as_u64().unwrap()).await;
+    let refused = op(&snapshot, &id);
+    assert_eq!(refused["status"], "refused", "{refused}");
+    assert!(
+        refused["reason"].as_str().is_some_and(|reason| {
+            reason.contains("None of the picked faces runs around the rotary axis")
+        }),
+        "{refused}"
+    );
+}
+
+/// A wrapped engraving round the bar at its end, on the bar's surface,
+/// cuts the default depth into the bar and plunges straight in there
+/// rather than spiralling down through air.
+#[tokio::test]
+async fn coupon_wrapped_engraving_on_the_bar_surface_cuts_below_it() {
+    let (server, app, job, snapshot, part) = bar_on_the_rotary().await;
+    let setup = snapshot["setups"][0]["id"].clone();
+    let on_bar = |p: &[f64]| p[1].hypot(p[2]);
+    // The circle round the bar at its right-hand end.
+    let ring = part.mesh["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .find(|(_, edge)| {
+            let flat: Vec<f64> = serde_json::from_value((*edge).clone()).unwrap_or_default();
+            !flat.is_empty()
+                && flat
+                    .chunks(3)
+                    .all(|p| (on_bar(p) - 6.0).abs() < 0.05 && (p[0] - 24.0).abs() < 1e-6)
+        })
+        .map(|(id, _)| format!("edge-{id}"))
+        .expect("the ring at the bar's end");
+    let added = call(
+        &app,
+        "POST",
+        &format!("{job}/ops"),
+        json!({"kind":targets::WRAPPED_TRACE,"setup":setup,"targets":{"edges":[ring]},
+            "toolId":"em2","rev":snapshot["rev"]}),
+        StatusCode::OK,
+    )
+    .await;
+    let id = added["op"]["id"].as_str().unwrap().to_owned();
+    let planned = settled(&app, &job, added["rev"].as_u64().unwrap()).await;
+    assert_eq!(
+        op(&planned, &id)["status"],
+        "generated",
+        "{}",
+        op(&planned, &id)
+    );
+    let session = server.find(job.rsplit('/').next().unwrap()).unwrap();
+    let plan = session.lock().unwrap().require_plan().unwrap();
+    let path = plan.programs[0]
+        .toolpaths
+        .iter()
+        .find(|path| path.op.0 == id)
+        .unwrap();
+    // Each level plunges straight in from the stock's surface: no entry
+    // spirals down from the air above it.
+    let off_axis = |tip: chipwise_geom::Point3| tip.y.hypot(tip.z);
+    let mut deepest = f64::INFINITY;
+    for span in &path.spans {
+        let samples: Vec<(chipwise_toolpath::MoveKind, f64)> = match span {
+            chipwise_toolpath::Span::Simultaneous { samples, .. } => samples
+                .iter()
+                .map(|sample| (sample.kind, off_axis(sample.tip)))
+                .collect(),
+            chipwise_toolpath::Span::ConstantAxis { moves, .. } => moves
+                .iter()
+                .flat_map(|motion| {
+                    [motion.curve.start(), motion.curve.end()]
+                        .map(|tip| (motion.kind, off_axis(tip)))
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        for (kind, radius) in samples {
+            // The 12.4 mm bar stands 0.2 mm proud of the part.
+            if kind == chipwise_toolpath::MoveKind::Ramp {
+                assert!(radius < 6.35, "an entry starts in the air at R{radius}");
+            }
+            if kind == chipwise_toolpath::MoveKind::Cut {
+                deepest = deepest.min(radius);
+            }
+        }
+    }
+    // 0.2 mm into the 6 mm bar.
+    assert!((deepest - 5.8).abs() < 0.02, "deepest cut at R{deepest}");
 }
