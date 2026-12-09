@@ -345,7 +345,7 @@ async fn coupon_rotary_rough_refuses_faces_across_the_axis_at_once() {
 async fn coupon_wrapped_engraving_on_the_bar_surface_cuts_below_it() {
     let (server, app, job, snapshot, part) = bar_on_the_rotary().await;
     let setup = snapshot["setups"][0]["id"].clone();
-    let on_bar = |p: &[f64]| p[1].hypot(p[2]);
+    let on_bar = |p: &[f64]| chipwise_trig::hypot(p[1], p[2]);
     // The circle round the bar at its right-hand end.
     let ring = part.mesh["edges"]
         .as_array()
@@ -387,7 +387,7 @@ async fn coupon_wrapped_engraving_on_the_bar_surface_cuts_below_it() {
         .unwrap();
     // Each level plunges straight in from the stock's surface: no entry
     // spirals down from the air above it.
-    let off_axis = |tip: chipwise_geom::Point3| tip.y.hypot(tip.z);
+    let off_axis = |tip: chipwise_geom::Point3| chipwise_trig::hypot(tip.y, tip.z);
     let mut deepest = f64::INFINITY;
     for span in &path.spans {
         let samples: Vec<(chipwise_toolpath::MoveKind, f64)> = match span {
