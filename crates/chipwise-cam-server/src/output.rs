@@ -110,6 +110,12 @@ pub fn post(
         _ => return Err("split must be perSetup or single".into()),
     };
     let options = tcp_options(planned, request.get("options"))?;
+    // A line for each program's header, such as a part number.
+    let comment = match &request["comment"] {
+        Value::Null => None,
+        Value::String(text) => Some(text.as_str()),
+        _ => return Err("comment must be text".into()),
+    };
     let base_number = match request.get("programNumber") {
         None => planned.effective_post_options.program_number,
         Some(value) if value == "" => None,
@@ -192,6 +198,7 @@ pub fn post(
             &options,
             PostHeader {
                 number,
+                comment,
                 operation_names: &operation_names(&labels, setup),
             },
             reuse.as_ref(),
@@ -422,6 +429,7 @@ pub(crate) fn post_setup(
         options,
         PostHeader {
             number,
+            comment: None,
             operation_names: &operation_names(labels, program),
         },
         None,
