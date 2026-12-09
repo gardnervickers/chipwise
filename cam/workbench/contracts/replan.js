@@ -52,3 +52,13 @@ export function unchangedPrefix(before, after) {
 export function planningIsNews(rev, published) {
   return !(published >= rev);
 }
+
+// A simulation plays as soon as its toolpaths are made, before the plan is
+// checked. These are the setups whose simulation of plan `rev` still plays
+// without what the check found and has not been asked for it: the ones to
+// fetch again once that check is done. `sims` maps a setup to {rev,
+// timeline, partial, asked}.
+export function awaitingChecks(sims, rev) {
+  return [...sims].filter(([, sim]) => sim.rev === rev && !sim.partial && !sim.asked && sim.timeline?.verified === false)
+    .map(([id]) => id);
+}

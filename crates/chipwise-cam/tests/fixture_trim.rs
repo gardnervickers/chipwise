@@ -39,7 +39,13 @@ fn bracket_operation(kind: &str) -> (Part, Planner, Job, String) {
         ..Job::default()
     };
     let mut job = planner
-        .plan_preview_with_registry(&part, job, &NextRegistry::default())
+        .plan_preview_with_registry(
+            &part,
+            chipwise_cam::Planner::default()
+                .with_suggested_setups(&part, job)
+                .unwrap(),
+            &NextRegistry::default(),
+        )
         .unwrap()
         .job;
     let mut id = None;
@@ -425,11 +431,16 @@ fn check_finishing_fixture_trim(kind: &str) {
     let mut job = planner
         .plan_preview_with_registry(
             &part,
-            Job {
-                workholding: Some(Workholding::None),
-                stock: Stock::grown([0.; 3], [0., 0., 0.15]),
-                ..Job::default()
-            },
+            chipwise_cam::Planner::default()
+                .with_suggested_setups(
+                    &part,
+                    Job {
+                        workholding: Some(Workholding::None),
+                        stock: Stock::grown([0.; 3], [0., 0., 0.15]),
+                        ..Job::default()
+                    },
+                )
+                .unwrap(),
             &NextRegistry::default(),
         )
         .unwrap()

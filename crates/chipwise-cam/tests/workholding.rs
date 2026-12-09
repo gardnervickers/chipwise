@@ -7,7 +7,13 @@ mod coupon;
 mod wavefront;
 
 fn plan(part: &Part, job: Job) -> Result<Planned, String> {
-    Planner::default().plan_preview_with_registry(part, job, wavefront::registry())
+    Planner::default().plan_preview_with_registry(
+        part,
+        chipwise_cam::Planner::default()
+            .with_suggested_setups(part, job)
+            .unwrap(),
+        wavefront::registry(),
+    )
 }
 
 const BRACKET: &[u8] = include_bytes!("../../../cam/samples/bracket.step");
@@ -159,7 +165,13 @@ fn tiny_vise_workholding_refuses_facing() {
     };
     let mut planner = Planner::default();
     let mut job = planner
-        .outline(&part, job, chipwise_cam::engine::NextRegistry::production())
+        .outline(
+            &part,
+            chipwise_cam::Planner::default()
+                .with_suggested_setups(&part, job)
+                .unwrap(),
+            chipwise_cam::engine::NextRegistry::production(),
+        )
         .unwrap()
         .job;
     for op in &mut job.operations {

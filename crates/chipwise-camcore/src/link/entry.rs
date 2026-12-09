@@ -18,6 +18,8 @@ const MAX_RAMP_MOVES: usize = 4096;
 /// Height above the skin over a start where a drop beside stock slows from
 /// its fast feed to a plunge, in mm.
 const AXIAL_SKIN_RESERVE_MM: f64 = 0.2;
+/// Halvings in the search for the stock's height under a cutter's core.
+const CORE_HALVINGS: usize = 6;
 
 #[derive(Clone, Copy)]
 pub(super) struct Lead {
@@ -408,28 +410,49 @@ pub(super) fn drop_beside_stock(
     checks: &Checks<'_, '_, '_>,
     target: ToolPose,
 ) -> Result<Option<Access>, PlanError> {
-    let rim = checks.options.drop_beside_stock_rim;
     let radius = checks.env.assembly.cutter().profile().max_radius();
-    let Some(live) = checks.live.filter(|_| rim > 0.0 && radius > 2.0 * rim) else {
+    // A small cutter gives up two fifths of its radius at the most.
+    let rim = checks.options.drop_beside_stock_rim.min(0.4 * radius);
+    let Some(live) = checks.live.filter(|_| rim > 0.0) else {
         return Ok(None);
     };
-    let (Some(over_cutter), Some(over_core)) = (
-        checks.live_top(target, radius),
-        live.top_inside_disc(target.tip, target.axis, radius - rim),
-    ) else {
+    let Some(over_cutter) = checks.live_top(target, radius) else {
         return Ok(None);
     };
+    let core = radius - rim;
     let tolerance = checks.env.tolerance.total();
     let start = over_cutter.max(0.0) + checks.live_reserve();
-    let skin = over_core.max(0.0) + tolerance + AXIAL_SKIN_RESERVE_MM;
+    let axis = target.axis.get();
+    let top = target.tip + axis * start;
+    let over_core = match live.top_inside_disc(target.tip, target.axis, core) {
+        Some(height) => height.max(0.0),
+        // The height field is too coarse to have samples wholly inside
+        // this core. Ask the stock itself for the lowest height it proves
+        // the core clear down to.
+        None => {
+            let proved = |height: f64| {
+                live.excludes_axial_cylinder(target.tip + axis * height, top, core)
+            };
+            let (mut clear, mut blocked) = (start, 0.0);
+            for _ in 0..CORE_HALVINGS {
+                let middle = 0.5 * (clear + blocked);
+                if proved(middle) {
+                    clear = middle;
+                } else {
+                    blocked = middle;
+                }
+            }
+            clear
+        }
+    };
+    let skin = over_core + tolerance + AXIAL_SKIN_RESERVE_MM;
     // Nothing to gain where the stock beside the start is no higher than
     // the skin over it: the ordinary entries start that low already.
     if start - skin <= checks.live_reserve() {
         return Ok(None);
     }
-    let axis = target.axis.get();
-    let (top, above_skin) = (target.tip + axis * start, target.tip + axis * skin);
-    if !live.excludes_axial_cylinder(above_skin, top, radius - rim) {
+    let above_skin = target.tip + axis * skin;
+    if !live.excludes_axial_cylinder(above_skin, top, core) {
         return Ok(None);
     }
     let moves: Vec<_> = [

@@ -1,9 +1,15 @@
-//! Replay of the posted setup programs and their playback artifacts.
+//! Playback of each setup's toolpaths, and replay of its posted program.
 //!
-//! Each setup is posted with the default export options and its NC decoded
-//! as the controller reads it, in the zero-angle setup work frame. Export
-//! releases only a program whose identity matches the replayed one. A setup
-//! the post refuses replays its lowered motion and reports the refusal.
+//! [SetupPlayback] is what the simulation view plays: the toolpaths as they
+//! were emitted, through their stock. It needs no posting and no checks, so
+//! it is served as soon as the toolpaths exist.
+//!
+//! [SetupSimulation] is the verification replay. Each setup is posted with
+//! the default export options and its NC decoded as the controller reads
+//! it, in the zero-angle setup work frame. Export releases only a program
+//! whose identity matches the replayed one. A setup the post refuses
+//! replays its lowered motion and reports the refusal. Its findings are
+//! shown on the playback once they exist.
 
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
@@ -16,7 +22,7 @@ use std::{
 
 use axum::body::Bytes;
 pub(crate) use chipwise::replay::simulation_tools;
-use chipwise::replay::{Replay, ReplayError, ReplayInput};
+use chipwise::replay::{Playback, PlaybackInput, Replay, ReplayError, ReplayInput};
 use chipwise_cam::{NO_TOOLPATHS, Part, Planned, SetupProgram};
 use chipwise_dexel::{stock::StockTransfer, tool::Tool};
 use chipwise_finding::{Body, Class, Finding, Frame, code};
@@ -32,6 +38,8 @@ pub(crate) const DEFAULT_RESOLUTION: usize = 192;
 
 type SetupResult = Result<Arc<SetupSimulation>, SimulationError>;
 type SetupCell = Arc<OnceLock<SetupResult>>;
+type PlaybackResult = Result<Arc<SetupPlayback>, SimulationError>;
+type PlaybackCell = Arc<OnceLock<PlaybackResult>>;
 
 #[derive(Clone, Debug)]
 pub(crate) enum SimulationError {
@@ -80,6 +88,7 @@ impl std::fmt::Display for SimulationError {
 #[derive(Default)]
 pub(crate) struct Simulations {
     setups: Mutex<HashMap<String, SetupCell>>,
+    playbacks: Mutex<HashMap<String, PlaybackCell>>,
     canceled: Arc<AtomicBool>,
 }
 
@@ -87,6 +96,7 @@ impl Simulations {
     pub(crate) fn new(canceled: Arc<AtomicBool>) -> Self {
         Self {
             setups: Mutex::default(),
+            playbacks: Mutex::default(),
             canceled,
         }
     }
@@ -103,8 +113,24 @@ impl Simulations {
     /// Stop at the first missing result or error so a later result built with
     /// fallback stock cannot outlive an earlier setup that needs to retry.
     pub(crate) fn reuse_completed(&mut self, previous: &Self, planned: &Planned) {
-        let previous = previous.setups.lock().expect("previous simulations");
+        let replays = previous.setups.lock().expect("previous simulations");
         let setups = self.setups.get_mut().expect("new simulations");
+        for setup in planned.plan["setups"].as_array().into_iter().flatten() {
+            let Some(id) = setup["id"].as_str() else {
+                break;
+            };
+            let Some(cell) = replays
+                .get(id)
+                .filter(|cell| matches!(cell.get(), Some(Ok(_))))
+            else {
+                break;
+            };
+            setups.insert(id.into(), Arc::clone(cell));
+        }
+        // Playbacks chain the same way and are reused on their own: one may
+        // be ready long before the replay of its setup.
+        let previous = previous.playbacks.lock().expect("previous playbacks");
+        let playbacks = self.playbacks.get_mut().expect("new playbacks");
         for setup in planned.plan["setups"].as_array().into_iter().flatten() {
             let Some(id) = setup["id"].as_str() else {
                 break;
@@ -115,8 +141,66 @@ impl Simulations {
             else {
                 break;
             };
-            setups.insert(id.into(), Arc::clone(cell));
+            playbacks.insert(id.into(), Arc::clone(cell));
         }
+    }
+
+    /// The playback of a setup's toolpaths: made once, from the blank or
+    /// from the stock the playback of the setup before it left.
+    pub(crate) fn playback(
+        &self,
+        rev: u64,
+        setup_id: &str,
+        part: &Part,
+        planned: &Planned,
+    ) -> PlaybackResult {
+        if !self.is_current() {
+            return Err(SimulationError::Unavailable(
+                "Simulation revision was superseded".into(),
+            ));
+        }
+        let entry = self
+            .playbacks
+            .lock()
+            .map_err(|err| err.to_string())?
+            .entry(setup_id.into())
+            .or_default()
+            .clone();
+        entry
+            .get_or_init(|| {
+                let started = Instant::now();
+                let previous_id = planned.plan["setups"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .take_while(|setup| setup["id"] != setup_id)
+                    .last()
+                    .and_then(|setup| setup["id"].as_str());
+                let previous = previous_id.and_then(|id| {
+                    // Stock removed during a collision preview cannot establish
+                    // the incoming material for a subsequent setup.
+                    if crate::program::has_collision(planned, id) {
+                        return None;
+                    }
+                    let result = self.playback(rev, id, part, planned).ok()?;
+                    let this = geometry::display_frame(planned, Some(setup_id)).ok()?;
+                    let other = geometry::display_frame(planned, Some(id)).ok()?;
+                    Some((result, this.transform_into(other)))
+                });
+                let transfer = previous
+                    .as_ref()
+                    .and_then(|(result, transform)| StockTransfer::new(&result.stock, *transform));
+                if !self.is_current() {
+                    return Err(SimulationError::Unavailable(
+                        "Simulation revision was superseded".into(),
+                    ));
+                }
+                let result =
+                    SetupPlayback::build(setup_id, part, planned, transfer, rev, self.canceled());
+                log_timing(rev, &format!("{setup_id} playback"), started);
+                Ok(Arc::new(result?))
+            })
+            .clone()
     }
 
     /// The replay of a setup, if it has finished without error.
@@ -205,19 +289,38 @@ pub(crate) struct SetupSimulation {
     /// operation's motion. Only a posted replay has the certified blends.
     machine_total: Option<f64>,
     machine_ops: BTreeMap<String, f64>,
+    /// The machine the program was replayed on, which tests sweep again.
+    #[cfg(test)]
+    pub(crate) machine: Box<dyn Kinematics>,
+    /// When each toolpath runs on the replay's own clock.
+    ops: Vec<Operation>,
+}
+
+pub(crate) struct Operation {
+    pub(crate) id: String,
+    color_index: usize,
+    pub(crate) t0: f64,
+    pub(crate) t1: f64,
+    tool: Option<String>,
+}
+
+/// What the verification replay adds to a playback once it has finished:
+/// this setup's problems, timed on the playback's clock, and the machine's
+/// own estimate of how long each toolpath takes.
+pub(crate) struct Checked<'a> {
+    pub(crate) problems: &'a [Value],
+    pub(crate) replay: Option<&'a SetupSimulation>,
+}
+
+/// One setup's toolpaths as the simulation view plays them.
+pub(crate) struct SetupPlayback {
+    pub(crate) stock: Simulation,
+    transferred: bool,
     motion: MotionProgram,
     machine: Box<dyn Kinematics>,
     tools: Vec<Tool>,
     ops: Vec<Operation>,
     volume: Mutex<VecDeque<(usize, Bytes)>>,
-}
-
-struct Operation {
-    id: String,
-    color_index: usize,
-    t0: f64,
-    t1: f64,
-    tool: Option<String>,
 }
 
 impl SetupSimulation {
@@ -229,7 +332,6 @@ impl SetupSimulation {
         rev: u64,
         canceled: &AtomicBool,
     ) -> Result<Self, SimulationError> {
-        let setup = geometry::display_setup(planned, Some(setup_id))?;
         let program = planned
             .programs
             .iter()
@@ -248,9 +350,10 @@ impl SetupSimulation {
             machine_total,
             machine_ops,
             motion,
+            #[cfg(test)]
             machine,
-            tools,
             ops: op_ids,
+            ..
         } = Replay::build(ReplayInput {
             setup: setup_id,
             part,
@@ -276,6 +379,81 @@ impl SetupSimulation {
             machine_total,
             machine_ops,
             transferred,
+            #[cfg(test)]
+            machine,
+            ops,
+        })
+    }
+
+    /// When each toolpath runs on the replay's own clock, in program order.
+    pub(crate) fn operations(&self) -> &[Operation] {
+        &self.ops
+    }
+}
+
+/// Move each problem's time from the replay's clock to the playback's: the
+/// same fraction of the way through its toolpath. The two clocks time the
+/// same toolpaths differently (the replay decodes the posted program; the
+/// playback runs the planned feeds), so a time is carried over by where it
+/// falls in its toolpath. A problem whose toolpath one of them lacks keeps
+/// no time, except the setup-wide ones at the very start.
+pub(crate) fn retime(problems: &mut [Value], replayed: &[Operation], played: &[Operation]) {
+    let span = |ops: &[Operation], id: &str| {
+        ops.iter()
+            .find(|op| op.id == id && op.t1 > op.t0)
+            .map(|op| (op.t0, op.t1))
+    };
+    for problem in problems {
+        let Some(t) = problem["t"].as_f64() else {
+            continue;
+        };
+        let spans = problem["op"]
+            .as_str()
+            .and_then(|id| Some((span(replayed, id)?, span(played, id)?)));
+        problem["t"] = match spans {
+            Some(((r0, r1), (p0, p1))) => {
+                let fraction = ((t - r0) / (r1 - r0)).clamp(0., 1.);
+                json!(p0 + fraction * (p1 - p0))
+            }
+            None if t == 0. => json!(0.),
+            None => Value::Null,
+        };
+    }
+}
+
+impl SetupPlayback {
+    fn build(
+        setup_id: &str,
+        part: &Part,
+        planned: &Planned,
+        transfer: Option<StockTransfer<'_>>,
+        rev: u64,
+        canceled: &AtomicBool,
+    ) -> Result<Self, SimulationError> {
+        let program = planned
+            .programs
+            .iter()
+            .find(|entry| entry.setup == setup_id && !entry.toolpaths.is_empty())
+            .ok_or(NO_TOOLPATHS)?;
+        let Playback {
+            stock,
+            motion,
+            machine,
+            tools,
+            ops: op_ids,
+            transferred,
+        } = Playback::build(PlaybackInput {
+            setup: setup_id,
+            part,
+            planned,
+            transfer,
+            canceled,
+            timing: &|stage, started| log_timing(rev, stage, started),
+        })?;
+        let ops = operations(program, &op_ids, &motion);
+        Ok(Self {
+            stock,
+            transferred,
             motion,
             machine,
             tools,
@@ -284,17 +462,30 @@ impl SetupSimulation {
         })
     }
 
+    /// When each toolpath plays, in program order.
+    pub(crate) fn operations(&self) -> &[Operation] {
+        &self.ops
+    }
+
+    /// What the view loads to play this setup. `checked` is what the
+    /// verification replay has to add, once it has finished; until then the
+    /// manifest says it is unverified and lists no problems.
     pub(crate) fn manifest(
         &self,
         rev: u64,
         setup: &str,
         url: String,
         resolution: usize,
-        problems: &[Value],
+        checked: Option<&Checked<'_>>,
         labels: &DiagnosticLabels,
     ) -> Value {
+        let replay = checked.and_then(|checked| checked.replay);
+        let problems = checked.map_or(&[][..], |checked| checked.problems);
         let volume = self.stock.volume_spec(resolution, self.motion.total);
         let spec = &self.stock.summary;
+        // What is left is the stock on screen. Whether the part was cut into
+        // or hit is the verification replay's to say, and only its.
+        let verdict = replay.map(|replay| &replay.stock.summary);
         let joints = playback::joint_names(self.machine.as_ref());
         let ops: Vec<_> = self
             .ops
@@ -303,22 +494,21 @@ impl SetupSimulation {
                 json!({
                     "id":op.id, "name":labels.operation(&op.id).unwrap_or("Machining pass"),
                     "colorIndex":op.color_index, "t0":op.t0, "t1":op.t1, "tool":op.tool,
-                    "machineTime":self.machine_ops.get(&op.id),
+                    "machineTime":replay.and_then(|replay| replay.machine_ops.get(&op.id)),
                 })
             })
             .collect();
         json!({
-            "rev":rev,"setup":setup,"source":if self.program.is_some() { "posted" } else { "lowered" },"joints":joints.iter().map(|joint| joint.as_str()).collect::<Vec<_>>(),
+            "rev":rev,"setup":setup,"source":"planned","verified":checked.is_some(),"joints":joints.iter().map(|joint| joint.as_str()).collect::<Vec<_>>(),
             "kinematics":playback::kinematics(self.machine.as_ref()),
             "tools":self.tools, "ops":ops,
-            "segments":playback::segments(&self.motion.moves, &joints), "total":self.motion.total, "machineTotal":self.machine_total, "timing":self.motion.timing,
+            "segments":playback::segments(&self.motion.moves, &joints), "total":self.motion.total, "machineTotal":replay.and_then(|replay| replay.machine_total), "timing":self.motion.timing,
             "volume":{"url":url,"dims":volume.dims,"min":volume.min,"max":volume.max,"timeScale":volume.time_scale},
             "summary":{
                 "remainingMm3":spec.remaining_mm3, "leftoverMaxMm":spec.leftover_max_mm,
-                "gougeMaxMm":spec.gouge_max_mm, "collisions":spec.collisions,
+                "gougeMaxMm":verdict.map(|stock| stock.gouge_max_mm),
+                "collisions":verdict.map(|stock| stock.collisions),
                 "stockTransferred":self.transferred,
-                "maxTipFeedRatio":self.motion.max_tip_feed_ratio, "windingTurns":self.motion.winding_turns,
-                "windingTurnsByAxis":self.motion.winding_turns_by_axis,
             },
             "problems":problems,
         })
@@ -461,6 +651,60 @@ mod tests {
     use chipwise_verify::{Context, clearance};
 
     use super::*;
+
+    /// From #209: the view plays the planned feeds while the replay times
+    /// the posted program, so a finding moves to the same way through its
+    /// toolpath on the view's clock.
+    #[test]
+    fn a_finding_keeps_its_place_in_its_toolpath_on_the_playback_clock() {
+        let operation = |id: &str, t0, t1| Operation {
+            id: id.into(),
+            color_index: 0,
+            t0,
+            t1,
+            tool: None,
+        };
+        // The replay runs the first toolpath slower and so starts the
+        // second later. It left the third out; the playback has no fourth.
+        let replayed = [
+            operation("op-1", 0., 20.),
+            operation("op-2", 20., 30.),
+            operation("op-3", 30., 30.),
+            operation("op-4", 30., 40.),
+        ];
+        let played = [
+            operation("op-1", 0., 10.),
+            operation("op-2", 10., 20.),
+            operation("op-3", 20., 25.),
+        ];
+        let mut problems = vec![
+            json!({"op":"op-1", "t":5.}),
+            json!({"op":"op-2", "t":27.5}),
+            // On the clock, with a toolpath only one of them timed.
+            json!({"op":"op-3", "t":30.}),
+            json!({"op":"op-4", "t":35.}),
+            // About the whole setup, at its start.
+            json!({"t":0.}),
+            // Not on the clock at all.
+            json!({"op":"op-1"}),
+        ];
+        retime(&mut problems, &replayed, &played);
+        let times: Vec<_> = problems
+            .iter()
+            .map(|problem| problem["t"].clone())
+            .collect();
+        assert_eq!(
+            times,
+            [
+                json!(2.5),
+                json!(17.5),
+                Value::Null,
+                Value::Null,
+                json!(0.),
+                Value::Null
+            ]
+        );
+    }
 
     /// From #116: the product replay checks the posted program against the
     /// setup's fixtures. The Bracket's own program stays clear of its vise,

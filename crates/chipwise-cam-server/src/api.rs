@@ -34,7 +34,7 @@ use crate::{
     event_log::{ClientBatch, MAX_CLIENT_BODY},
     geometry, output, presentation,
     sessions::{App, JobState, Session, log_timing, problem_key},
-    simulation::{DEFAULT_RESOLUTION, SetupSimulation},
+    simulation::{self, Checked, DEFAULT_RESOLUTION, SetupPlayback, SetupSimulation},
 };
 
 #[path = "auto_index.rs"]
@@ -1386,33 +1386,20 @@ fn setup_has_toolpaths(planned: &Planned, setup: &str) -> bool {
         .any(|program| program.setup == setup && !program.toolpaths.is_empty())
 }
 
-struct SimulationPresentation {
-    problems: Vec<Value>,
-    labels: presentation::DiagnosticLabels,
-}
-
+/// Run `response` on the verification replay of a setup. This waits its
+/// turn behind the verifier; playback does not go through here.
 async fn with_simulation<T: Send + 'static>(
     app: &Arc<App>,
     job: Arc<Session>,
     query: SimulationQuery,
-    response: impl FnOnce(
-        u64,
-        &str,
-        &SetupSimulation,
-        Option<SimulationPresentation>,
-        &AtomicBool,
-    ) -> Result<T, String>
+    response: impl FnOnce(u64, &str, &SetupSimulation, &AtomicBool) -> Result<T, String>
     + Send
     + 'static,
-    include_problems: bool,
 ) -> Result<T, ApiError> {
-    let (rev, setup, planned, part, draft, run, cache) = {
+    let (rev, setup, planned, part, run, cache) = {
         let state = job.lock()?;
         check_rev(&state, query.rev)?;
         let plan = state.require_plan()?;
-        if include_problems && let Some(error) = &state.verification_error {
-            return Err(ApiError::invalid(error));
-        }
         let setup = simulation_setup(&plan, &query)?.to_owned();
         if !setup_has_toolpaths(&plan, &setup) {
             return Err(ApiError::invalid(NO_TOOLPATHS));
@@ -1424,55 +1411,125 @@ async fn with_simulation<T: Send + 'static>(
             setup,
             plan,
             state.part.clone().expect("planned part"),
-            include_problems.then(|| state.draft.clone()),
             run,
             cache,
         )
     };
-    if include_problems && app.start_verification(&job, rev) {
-        run.wait_for_report().await;
-    }
     let still_current = || check_rev(&*job.lock()?, Some(rev));
-    still_current()?;
     let work_job = job.clone();
     let result = app
         .run_simulation_work(&run, move || {
+            {
+                let state = work_job.lock()?;
+                check_rev(&state, Some(rev))?;
+                state.require_plan()?;
+            }
+            let simulation = cache
+                .get(rev, &setup, &part, &planned)
+                .map_err(|error| ApiError::invalid(error.to_string()))?;
+            response(rev, &setup, &simulation, cache.canceled()).map_err(ApiError::invalid)
+        })
+        .await;
+    still_current()?;
+    result
+        .map_err(ApiError::internal)?
+        .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "Simulation revision was superseded"))?
+}
+
+/// What the verification of this revision has to add to a setup's playback.
+struct PlaybackChecks {
+    problems: Vec<Value>,
+    replay: Option<Arc<SetupSimulation>>,
+}
+
+/// Run `response` on the playback of a published plan's setup.
+///
+/// Playback needs only the toolpaths, so it neither waits for verification
+/// nor queues behind it. With `with_checks`, verification is started if it
+/// has not been, and whatever it has already reported for this revision is
+/// handed over with the playback: nothing while it is still running.
+async fn with_playback<T: Send + 'static>(
+    app: &Arc<App>,
+    job: Arc<Session>,
+    query: SimulationQuery,
+    response: impl FnOnce(
+        u64,
+        &str,
+        &SetupPlayback,
+        Option<Checked<'_>>,
+        &presentation::DiagnosticLabels,
+        &AtomicBool,
+    ) -> Result<T, String>
+    + Send
+    + 'static,
+    with_checks: bool,
+) -> Result<T, ApiError> {
+    let (rev, setup, planned, part, draft, run, cache) = {
+        let state = job.lock()?;
+        check_rev(&state, query.rev)?;
+        let plan = state.require_plan()?;
+        let setup = simulation_setup(&plan, &query)?.to_owned();
+        if !setup_has_toolpaths(&plan, &setup) {
+            return Err(ApiError::invalid(NO_TOOLPATHS));
+        }
+        let run = state.verification_run();
+        let cache = app.simulation_cache(&job.id, state.rev, &run, &plan);
+        (
+            state.rev,
+            setup,
+            plan,
+            state.part.clone().expect("planned part"),
+            state.draft.clone(),
+            run,
+            cache,
+        )
+    };
+    if with_checks {
+        app.start_verification(&job, rev);
+    }
+    let still_current = || check_rev(&*job.lock()?, Some(rev));
+    let work_job = job.clone();
+    let result = app
+        .run_playback_work(&run, move || {
+            let playback = cache
+                .playback(rev, &setup, &part, &planned)
+                .map_err(|error| ApiError::invalid(error.to_string()))?;
+            // Read the report after the playback is made, so a verification
+            // that finished meanwhile is not missed.
             let report = {
                 let state = work_job.lock()?;
                 check_rev(&state, Some(rev))?;
                 state.require_plan()?;
-                if include_problems {
-                    Some(state.verification.clone().ok_or_else(|| {
-                        ApiError::internal(
-                            "Playback started without a completed verification report",
-                        )
-                    })?)
-                } else {
-                    None
-                }
+                with_checks.then(|| state.verification.clone()).flatten()
             };
-            let simulation = cache
-                .get(rev, &setup, &part, &planned)
-                .map_err(|error| ApiError::invalid(error.to_string()))?;
-            let presentation = if let Some(report) = report {
-                let response = output::verification_response(&report);
-                let mut problems: Vec<_> = response["problems"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter(|problem| problem["setup"] == setup)
-                    .cloned()
-                    .collect();
-                geometry::reframe_problems(&planned, &setup, &mut problems)
-                    .map_err(ApiError::invalid)?;
-                Some(SimulationPresentation {
-                    problems,
-                    labels: presentation::DiagnosticLabels::new(draft.as_ref(), Some(&planned)),
+            let checks = report
+                .map(|report| {
+                    let response = output::verification_response(&report);
+                    let mut problems: Vec<_> = response["problems"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|problem| problem["setup"] == setup)
+                        .cloned()
+                        .collect();
+                    geometry::reframe_problems(&planned, &setup, &mut problems)
+                        .map_err(ApiError::invalid)?;
+                    let replay = cache.completed(&setup);
+                    // The replay times its findings on the posted program's
+                    // clock; the view plays the planned feeds.
+                    let replayed = replay
+                        .as_ref()
+                        .map_or(&[][..], |replay| replay.operations());
+                    simulation::retime(&mut problems, replayed, playback.operations());
+                    Ok::<_, ApiError>(PlaybackChecks { problems, replay })
                 })
-            } else {
-                None
-            };
-            response(rev, &setup, &simulation, presentation, cache.canceled())
+                .transpose()?;
+            let labels = presentation::DiagnosticLabels::new(Some(&draft), Some(&planned));
+            let checked = checks.as_ref().map(|checks| Checked {
+                problems: &checks.problems,
+                replay: checks.replay.as_deref(),
+            });
+            response(rev, &setup, &playback, checked, &labels, cache.canceled())
                 .map_err(ApiError::invalid)
         })
         .await;
@@ -1495,7 +1552,7 @@ async fn with_partial_simulation<T: Send + 'static>(
     app: &Arc<App>,
     job: Arc<Session>,
     query: SimulationQuery,
-    response: impl FnOnce(u64, &str, u64, &SetupSimulation, &Planned, &AtomicBool) -> Result<T, String>
+    response: impl FnOnce(u64, &str, u64, &SetupPlayback, &Planned, &AtomicBool) -> Result<T, String>
     + Send
     + 'static,
 ) -> Result<Option<T>, ApiError> {
@@ -1533,9 +1590,9 @@ async fn with_partial_simulation<T: Send + 'static>(
         )
     };
     let result = app
-        .run_simulation_work(&run, move || {
+        .run_playback_work(&run, move || {
             let simulation = simulations
-                .get(rev, &setup, &part, &planned)
+                .playback(rev, &setup, &part, &planned)
                 .map_err(|error| ApiError::invalid(error.to_string()))?;
             response(
                 rev,
@@ -1569,7 +1626,7 @@ async fn partial_simulation(
             "/api/jobs/{id}/sim/volume?rev={rev}&setup={setup}&resolution={resolution}&built={version}"
         );
         let labels = presentation::DiagnosticLabels::new(Some(&draft), Some(planned));
-        let mut manifest = simulation.manifest(rev, setup, url, resolution, &[], &labels);
+        let mut manifest = simulation.manifest(rev, setup, url, resolution, None, &labels);
         manifest["partial"] = json!(true);
         manifest["built"] = json!(version);
         serde_json::to_vec(&manifest).map_err(|error| error.to_string())
@@ -1604,20 +1661,23 @@ async fn simulation(
         }
     }
     let resolution = query.resolution();
-    let bytes = with_simulation(
+    let bytes = with_playback(
         &app,
         job,
         query,
-        move |rev, setup, simulation, presentation, _| {
+        move |rev, setup, playback, checked, labels, _| {
             let started = Instant::now();
-            let SimulationPresentation { problems, labels } =
-                presentation.expect("requested simulation presentation");
             let url = format!(
                 "/api/jobs/{id}/sim/volume?rev={rev}&setup={setup}&resolution={resolution}"
             );
-            let bytes = serde_json::to_vec(
-                &simulation.manifest(rev, setup, url, resolution, &problems, &labels),
-            );
+            let bytes = serde_json::to_vec(&playback.manifest(
+                rev,
+                setup,
+                url,
+                resolution,
+                checked.as_ref(),
+                labels,
+            ));
             log_timing(rev, "simulation manifest serialization", started);
             bytes.map_err(|error| error.to_string())
         },
@@ -1644,11 +1704,11 @@ async fn simulation_volume(
         .await?
         .ok_or_else(|| ApiError::invalid(NO_TOOLPATHS))?
     } else {
-        with_simulation(
+        with_playback(
             &app,
             job,
             query,
-            move |rev, _, simulation, _, canceled| simulation.volume(rev, resolution, canceled),
+            move |rev, _, playback, _, _, canceled| playback.volume(rev, resolution, canceled),
             false,
         )
         .await?
@@ -1662,18 +1722,12 @@ async fn deviation(
     Query(query): Query<SimulationQuery>,
 ) -> Result<Response, ApiError> {
     let job = app.find(&id)?;
-    let bytes = with_simulation(
-        &app,
-        job,
-        query,
-        |rev, _, simulation, _, canceled| {
-            let started = Instant::now();
-            let bytes = geometry::deviation(&simulation.stock, canceled);
-            log_timing(rev, "simulation deviation mesh export", started);
-            bytes
-        },
-        false,
-    )
+    let bytes = with_simulation(&app, job, query, |rev, _, simulation, canceled| {
+        let started = Instant::now();
+        let bytes = geometry::deviation(&simulation.stock, canceled);
+        log_timing(rev, "simulation deviation mesh export", started);
+        bytes
+    })
     .await?;
     Ok(glb(bytes))
 }

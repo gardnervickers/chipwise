@@ -19,7 +19,15 @@ fn generated_rest_keeps_its_order_and_accepts_picked_targets() {
         kind: targets::FLAT_FINISH.into(),
         ..Operation::default()
     });
-    let baseline = planner.outline(&part, job, registry).unwrap();
+    let baseline = planner
+        .outline(
+            &part,
+            chipwise_cam::Planner::default()
+                .with_suggested_setups(&part, job)
+                .unwrap(),
+            registry,
+        )
+        .unwrap();
     let geometry = baseline.plan["setups"][0]["operations"].as_array().unwrap();
     let at_pocket = |op: &&serde_json::Value| op["target_faces"] == json!([6]);
     let rest = geometry
@@ -58,7 +66,15 @@ fn generated_rest_keeps_its_order_and_accepts_picked_targets() {
     baseline
         .validate_target_edit(job.clone(), rest_id, &part)
         .unwrap();
-    let edited = planner.outline(&part, job, registry).unwrap();
+    let edited = planner
+        .outline(
+            &part,
+            chipwise_cam::Planner::default()
+                .with_suggested_setups(&part, job)
+                .unwrap(),
+            registry,
+        )
+        .unwrap();
     let target = edited.plan["setups"][0]["operations"]
         .as_array()
         .unwrap()
@@ -75,7 +91,15 @@ fn generated_rest_keeps_its_order_and_accepts_picked_targets() {
 fn planning_returns_only_the_pins_it_was_given() {
     let part = analyse_step(BRACKET).unwrap();
     let mut planner = Planner::default();
-    let suggested = planner.plan_preview(&part, Job::default()).unwrap().job;
+    let suggested = planner
+        .plan_preview(
+            &part,
+            chipwise_cam::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+        )
+        .unwrap()
+        .job;
     assert!(
         suggested
             .operations
@@ -123,7 +147,13 @@ fn cube_chamfer_edge_and_cutting_edits_survive_replanning() {
     }))
     .unwrap();
     let baseline = planner
-        .plan_preview_with_registry(&part, job, &NextRegistry::default())
+        .plan_preview_with_registry(
+            &part,
+            chipwise_cam::Planner::default()
+                .with_suggested_setups(&part, job)
+                .unwrap(),
+            &NextRegistry::default(),
+        )
         .unwrap();
     let geometries = baseline.plan["setups"][0]["operations"].as_array().unwrap();
     let deburr = geometries
@@ -150,7 +180,13 @@ fn cube_chamfer_edge_and_cutting_edits_survive_replanning() {
         ..Default::default()
     });
     let selected = planner
-        .plan_preview_with_registry(&part, job, NextRegistry::production())
+        .plan_preview_with_registry(
+            &part,
+            chipwise_cam::Planner::default()
+                .with_suggested_setups(&part, job)
+                .unwrap(),
+            NextRegistry::production(),
+        )
         .unwrap();
     let outcome = selected
         .operation_outcomes
@@ -178,11 +214,23 @@ fn cube_chamfer_edge_and_cutting_edits_survive_replanning() {
             ..Default::default()
         });
     let edited = planner
-        .plan_preview_with_registry(&part, job, NextRegistry::production())
+        .plan_preview_with_registry(
+            &part,
+            chipwise_cam::Planner::default()
+                .with_suggested_setups(&part, job)
+                .unwrap(),
+            NextRegistry::production(),
+        )
         .unwrap();
     let reopened_job = serde_json::from_value(serde_json::to_value(&edited.job).unwrap()).unwrap();
     let reopened = planner
-        .plan_preview_with_registry(&part, reopened_job, NextRegistry::production())
+        .plan_preview_with_registry(
+            &part,
+            chipwise_cam::Planner::default()
+                .with_suggested_setups(&part, reopened_job)
+                .unwrap(),
+            NextRegistry::production(),
+        )
         .unwrap();
     for planned in [&edited, &reopened] {
         let op = planned
@@ -238,7 +286,15 @@ fn parked_picks_refuse_rather_than_widen_to_every_candidate() {
         }),
         ..Operation::default()
     });
-    let outlined = planner.outline(&part, job, registry).unwrap();
+    let outlined = planner
+        .outline(
+            &part,
+            chipwise_cam::Planner::default()
+                .with_suggested_setups(&part, job)
+                .unwrap(),
+            registry,
+        )
+        .unwrap();
     let geometry = outlined.plan["setups"][0]["operations"]
         .as_array()
         .unwrap()

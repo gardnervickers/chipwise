@@ -35,7 +35,13 @@ fn default_bracket_plan_budget() {
         let (plan, elapsed) = pool.install(|| {
             let start = Instant::now();
             let plan = Planner::default()
-                .plan_preview_with_registry(&part, Job::default(), wavefront::registry())
+                .plan_preview_with_registry(
+                    &part,
+                    chipwise_cam::Planner::default()
+                        .with_suggested_setups(&part, Job::default())
+                        .unwrap(),
+                    wavefront::registry(),
+                )
                 .unwrap();
             (plan, start.elapsed())
         });

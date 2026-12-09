@@ -76,9 +76,10 @@ fn cli_post_refuses_operations_without_a_strategy() {
     let program = directory.path().join("cube.ngc");
     fs::write(&step, CUBE).unwrap();
     let part = chipwise_cam::analyse_step(CUBE).unwrap();
-    let mut job = chipwise_cam::plan(&part, chipwise_cam::Job::default())
-        .unwrap()
-        .job;
+    let job = chipwise_cam::Planner::default()
+        .with_suggested_setups(&part, chipwise_cam::Job::default())
+        .unwrap();
+    let mut job = chipwise_cam::plan(&part, job).unwrap().job;
     job.operations.push(chipwise_cam::Operation {
         id: "3c1275d1-1008-407e-ba03-abb216640731".into(),
         setup: job.setups[0].id.clone(),

@@ -86,30 +86,16 @@ async fn workbench_preview(sample: &str, expected: Digests) {
         .find(|s| !s.toolpaths.is_empty())
         .unwrap();
 
+    let sim = format!("{job}/sim?rev={rev}&setup={}", setup.setup);
     let started = Instant::now();
-    let manifest: Value = serde_json::from_slice(
-        &response(
-            &app,
-            "GET",
-            &format!("{job}/sim?rev={rev}&setup={}", setup.setup),
-        )
-        .await,
-    )
-    .unwrap();
-    timing(
-        sample,
-        "background verification + playback manifest",
-        started,
-    );
-    let verification = call(
-        &app,
-        "GET",
-        &format!("{job}/verify"),
-        Value::Null,
-        StatusCode::OK,
-    )
-    .await;
-    assert_eq!(verification["current"], true);
+    let playing: Value = serde_json::from_slice(&response(&app, "GET", &sim).await).unwrap();
+    timing(sample, "playback manifest", started);
+    let verification = wait_for_current_verification(&app, &job).await;
+    timing(sample, "background verification", started);
+    // The same playback, now with what the check found.
+    let manifest: Value = serde_json::from_slice(&response(&app, "GET", &sim).await).unwrap();
+    assert_eq!(manifest["verified"], true);
+    assert_eq!(manifest["segments"], playing["segments"]);
     check_bytes(
         sample,
         "verification metrics",

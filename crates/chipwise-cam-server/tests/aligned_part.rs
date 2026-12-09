@@ -26,7 +26,13 @@ struct Setup {
 /// so a test can enable only the cuts it needs before it plans.
 fn outlined(part: &chipwise_cam::Part, job: Job) -> Job {
     chipwise_cam::Planner::default()
-        .outline(part, job, chipwise_cam::engine::NextRegistry::production())
+        .outline(
+            part,
+            chipwise_cam::Planner::default()
+                .with_suggested_setups(part, job)
+                .unwrap(),
+            chipwise_cam::engine::NextRegistry::production(),
+        )
         .unwrap()
         .job
 }

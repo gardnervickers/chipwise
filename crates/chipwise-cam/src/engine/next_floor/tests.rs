@@ -38,7 +38,13 @@ fn flat_finish_default_sample_operations_on_precleared_stock() {
         // Resolve the default job's exact operations and feeds without
         // cutting its rectangular blank or changing its fixtures.
         let default_job = crate::Planner::default()
-            .plan_preview_with_registry(&part, Job::default(), &engine::NextRegistry::default())
+            .plan_preview_with_registry(
+                &part,
+                crate::Planner::default()
+                    .with_suggested_setups(&part, Job::default())
+                    .unwrap(),
+                &engine::NextRegistry::default(),
+            )
             .unwrap();
         let job = &default_job.job;
         let stock_bounds = job.stock.bounds(part.bbox).unwrap();

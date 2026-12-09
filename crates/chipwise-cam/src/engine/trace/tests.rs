@@ -87,7 +87,13 @@ fn trace_edges(
     let part = analyse_step(SAMPLE).unwrap();
     let mut planner = AppPlanner::default();
     let mut job = planner
-        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            &NextRegistry::default(),
+        )
         .unwrap()
         .job;
     let setup = job.setups[0].id.clone();
@@ -175,7 +181,13 @@ fn a_negative_trace_depth_is_refused() {
     let part = analyse_step(SAMPLE).unwrap();
     let mut planner = AppPlanner::default();
     let mut job = planner
-        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            &NextRegistry::default(),
+        )
         .unwrap()
         .job;
     let setup = job.setups[0].id.clone();
@@ -219,7 +231,13 @@ fn guide_chains_trace_opposite_cube_edges_without_cutting_across() {
     let expected = picks.each_ref().map(|c| part.resolve_chain(c).unwrap());
     let mut planner = AppPlanner::default();
     let mut job = planner
-        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            &NextRegistry::default(),
+        )
         .unwrap()
         .job;
     let setup = job.setups[0].id.clone();
@@ -290,7 +308,13 @@ fn picked_edges_ramp_into_each_level_along_the_stroke() {
     let ramps = |angle: f64| {
         let mut planner = AppPlanner::default();
         let mut job = planner
-            .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+            .plan_preview_with_registry(
+                &part,
+                crate::Planner::default()
+                    .with_suggested_setups(&part, Job::default())
+                    .unwrap(),
+                &NextRegistry::default(),
+            )
             .unwrap()
             .job;
         let setup = job.setups[0].id.clone();
@@ -355,7 +379,13 @@ fn a_trace_lead_that_cannot_start_in_air_refuses_the_toolpath() {
     let plan = |overrides: &[(&str, serde_json::Value)]| {
         let mut planner = AppPlanner::default();
         let mut job = planner
-            .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+            .plan_preview_with_registry(
+                &part,
+                crate::Planner::default()
+                    .with_suggested_setups(&part, Job::default())
+                    .unwrap(),
+                &NextRegistry::default(),
+            )
             .unwrap()
             .job;
         let setup = job.setups[0].id.clone();

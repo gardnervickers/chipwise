@@ -90,7 +90,13 @@ impl Coupon {
     fn new() -> Self {
         let part = analyse_step(SAMPLE).unwrap();
         let mut job = Planner::default()
-            .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+            .plan_preview_with_registry(
+                &part,
+                crate::Planner::default()
+                    .with_suggested_setups(&part, Job::default())
+                    .unwrap(),
+                &NextRegistry::default(),
+            )
             .unwrap()
             .job;
         let first = job
@@ -116,7 +122,13 @@ impl Coupon {
 
     fn plan(&self, cache: &mut Planner, job: &Job) -> Planned {
         cache
-            .plan_preview_with_registry(&self.part, job.clone(), &self.registry)
+            .plan_preview_with_registry(
+                &self.part,
+                crate::Planner::default()
+                    .with_suggested_setups(&self.part, job.clone())
+                    .unwrap(),
+                &self.registry,
+            )
             .unwrap()
     }
 
@@ -165,6 +177,9 @@ fn unchanged_manifold_reuses_every_operation() {
 }
 
 fn assert_unchanged_plan(name: &str, part: &Part, inputs: &Job, planner: &mut Planner) -> Planned {
+    let inputs = &Planner::default()
+        .with_suggested_setups(part, inputs.clone())
+        .unwrap();
     let start = Instant::now();
     let cold = planner.plan_preview(part, inputs.clone()).unwrap();
     let cold_elapsed = start.elapsed();
@@ -589,7 +604,9 @@ fn unchanged_bracket_reuses_every_operation_and_late_edit_reuses_prefix() {
     let part = analyse_step(include_bytes!("../../../../../cam/samples/bracket.step")).unwrap();
     let mut planner = Planner::default();
     planner.operations.commits.max_bytes = stock_cache_limit::FLOOR_BYTES;
-    let job = Job::default();
+    let job = Planner::default()
+        .with_suggested_setups(&part, Job::default())
+        .unwrap();
     let cold = assert_unchanged_plan("bracket", &part, &job, &mut planner);
 
     let mut paths = cold.programs.iter().flat_map(|setup| &setup.toolpaths);
@@ -653,14 +670,29 @@ fn a_two_setup_preview_does_not_commit_stock_when_the_second_side_cuts_nothing()
             .into(),
         ..Job::default()
     };
-    let mut job = cache.outline(&part, sides, &registry).unwrap().job;
+    let mut job = cache
+        .outline(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, sides)
+                .unwrap(),
+            &registry,
+        )
+        .unwrap()
+        .job;
     assert_eq!(job.setups.len(), 2);
     for op in &mut job.operations {
         op.enabled = op.setup == "top" && op.kind == "facing";
     }
 
     let preview = cache
-        .plan_preview_with_registry(&part, job, &registry)
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, job)
+                .unwrap(),
+            &registry,
+        )
         .unwrap();
     assert_eq!(preview.programs[0].toolpaths.len(), 1);
     assert!(preview.programs[1].toolpaths.is_empty());

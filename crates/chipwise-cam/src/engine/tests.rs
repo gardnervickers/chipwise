@@ -27,7 +27,13 @@ fn mold_chart_containment_outside_stock_is_refused() {
     let part = analyse_step(MOLD).unwrap();
     let mut planner = Planner::default();
     let suggested = planner
-        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            &NextRegistry::default(),
+        )
         .unwrap();
     let job = suggested.job.clone();
     let coordinates =
@@ -63,7 +69,13 @@ fn planning_fixtures_carry_the_setups_fixture_clearance() {
     // setup's fixtures, so planning must keep it too (#154).
     let part = analyse_step(SAMPLE).unwrap();
     let mut job = Planner::default()
-        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            &NextRegistry::default(),
+        )
         .unwrap()
         .job;
     let margins = |job: Job| -> Vec<f64> {
@@ -91,7 +103,13 @@ fn mold_partial_chart_containment_cuts_only_where_the_cutter_finds_surface() {
     let part = analyse_step(MOLD).unwrap();
     let mut planner = Planner::default();
     let suggested = planner
-        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            &NextRegistry::default(),
+        )
         .unwrap();
     let mut job = suggested.job.clone();
     let coordinates =
@@ -287,7 +305,13 @@ fn production_registry_plans_the_mold_waterline_finish() {
     let part = analyse_step(MOLD).unwrap();
     let mut planner = Planner::default();
     let suggested = planner
-        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            &NextRegistry::default(),
+        )
         .unwrap();
     let mut job = suggested.job.clone();
     let id = add_mold_finish(&mut job, &part, "waterline_finish");
@@ -481,7 +505,13 @@ fn parallel_finish_replays_only_the_authored_mold_dome_faces() {
     assert!(dome_faces.len() >= 2, "{dome_faces:?}");
     let mut planner = Planner::default();
     let mut job = planner
-        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            &NextRegistry::default(),
+        )
         .unwrap()
         .job;
     for op in &mut job.operations {
@@ -642,7 +672,13 @@ fn workbench_finishing_targets_resolve_edges_and_features_to_faces() {
     let registry = NextRegistry::default();
     let mut planner = Planner::default();
     let base = planner
-        .plan_preview_with_registry(&part, Job::default(), &registry)
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            &registry,
+        )
         .unwrap();
     let id = &base
         .job
@@ -728,7 +764,13 @@ fn saved_engine_fields_are_ignored_in_an_empty_program() {
     let mut planner = Planner::default();
     let registry = NextRegistry::default();
     let baseline = planner
-        .plan_preview_with_registry(&part, Job::default(), &registry)
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            &registry,
+        )
         .unwrap();
     assert_eq!(baseline.job.setups.len(), 1);
     let mut old = serde_json::to_value(&baseline.job).unwrap();
@@ -820,7 +862,13 @@ fn registered_operations_contribute_canonical_toolpaths_in_job_order() {
     let part = analyse_step(SAMPLE).unwrap();
     let mut planner = Planner::default();
     let mut baseline = planner
-        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            &NextRegistry::default(),
+        )
         .unwrap();
     let facing = baseline
         .job
@@ -914,7 +962,13 @@ fn pocket_alias_preserves_programmed_cutting_parameters() {
     let registry = NextRegistry::default();
     let mut planner = Planner::default();
     let mut job = planner
-        .plan_preview_with_registry(&part, Job::default(), &registry)
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            &registry,
+        )
         .unwrap()
         .job;
     let setup = job.setups[0].id.clone();

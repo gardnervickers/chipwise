@@ -123,7 +123,12 @@ mod tests {
         ))
         .unwrap();
         let workspace = tempfile::tempdir().unwrap();
-        let saved_inputs = serde_json::to_vec(&Job::default()).unwrap();
+        let saved_inputs = serde_json::to_vec(
+            &Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+        )
+        .unwrap();
         let store = || {
             Arc::new(CountWrites {
                 files: OperationPaths::new(workspace.path()),
