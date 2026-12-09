@@ -352,8 +352,10 @@ export function stockHtml(ctx) {
       body += ['Width X', 'Depth Y', 'Height Z'].map((label, i) =>
         `<div class="sp-row"><span class="sp-lab">${label}</span>${stepper(label, `size.${i}`, size[i], {step: 1, min: 1})}</div>`).join('');
     } else {
-      body += `<div class="sp-rel">${relativeRows(stock, rot).map((row, i) => `<div class="sp-row"><span class="an a-${row.axis.toLowerCase()}">${row.axis}</span>
-        ${seg([['n', '−'], ['c', 'Centre'], ['p', '+']], row.side, `side.${i}`, ` aria-label="${row.axis} allowance side"`)}
+      // Which side of the part gets the allowance, and how much on each.
+      body += `<div class="sp-rel"><div class="sp-row sp-relhead"><span class="an"></span><span class="label">Sides</span><span class="label">Allowance</span></div>
+        ${relativeRows(stock, rot).map((row, i) => `<div class="sp-row"><span class="an a-${row.axis.toLowerCase()}">${row.axis}</span>
+        ${seg([['n', '−', false, `${row.axis}− side only`], ['c', 'Both', false, `Both ${row.axis} sides`], ['p', '+', false, `${row.axis}+ side only`]], row.side, `side.${i}`, ` aria-label="${row.axis} allowance side"`)}
         ${stepper(`${row.axis} allowance`, `rel.${i}`, row.amt, {min: 0})}</div>`).join('')}</div>`;
     }
   }

@@ -193,6 +193,7 @@ async function attach(id) {
     gen:null, published:null, anchor:null, mark:null, focus:null, progress:null, phase:null, ready:0, sel:null, items:null, stage:null, step:null, routeSetup:null,
     panel:null, armed:null, pendingX:null, bodies:null, reimport:null});
   S.orient.clear();
+  viewport.pinned = null;
   S.prints.clear();
   S.cut = null;
   S.pending.clear();
@@ -1833,6 +1834,8 @@ function openPanel(panel) {
   disarm();
   S.zeroPick = null;
   S.snapHot = null;
+  // The setup a panel is open on stays in view whatever the playhead does.
+  viewport.pinned = panel.kind === 'setup' ? panel.id : null;
   if (panel.kind === 'setup') showSetup(panel.id);
   renderTree();
   renderInspector();
@@ -1841,6 +1844,7 @@ function openPanel(panel) {
 
 function closePanel() {
   S.panel = null;
+  viewport.pinned = null;
   if (S.reimport) viewport.setModelGhost(null, null);
   S.reimport = null;
   disarm();

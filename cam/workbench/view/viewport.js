@@ -353,7 +353,9 @@ export class Viewport extends EventTarget {
     s.frame = frame;
     this.placeOrigin(s, wcs);
     // The setup in view sits again on its new stock (a new size moves its centre).
-    if (!this.active || this.active === id && !this.transition) this.activate(id,false);
+    // A pinned setup (an open setup panel) stays in view.
+    if (this.pinned ? this.pinned === id && this.active !== id : !this.active || this.active === id && !this.transition) this.activate(id,false);
+    else if (this.active === id && !this.transition) this.activate(id,false);
     this.layoutMachine();
   }
 
@@ -779,6 +781,9 @@ export class Viewport extends EventTarget {
     this.motion = null;
     const s = this.setups.get(id);
     if (!s) return;
+    // The playhead turns the view to its setup, unless another is pinned:
+    // then its tool is not shown over the pinned setup's part.
+    if (this.pinned && this.pinned !== id) { this.showTool(null); return; }
     if (id !== this.active) this.activate(id,true);
     s.volume?.setTime(t);
     s.paths.focus(op,t);
