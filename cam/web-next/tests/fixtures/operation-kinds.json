@@ -6036,6 +6036,9 @@
       "compensation",
       "profileStart",
       "rampAngle",
+      "tangentialExtension",
+      "tangentialEndDifferent",
+      "tangentialEndExtension",
       "leadInRadius",
       "leadInSweep",
       "leadInLine",
@@ -6238,6 +6241,65 @@
           "tier": "essential",
           "editable": true,
           "family": "geometry"
+        },
+        {
+          "key": "tangentialExtension",
+          "native": "tangential_extension_mm",
+          "label": "Tangential extension",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": 0.0,
+          "tier": "standard",
+          "editable": true,
+          "family": "geometry",
+          "visibleWhen": {
+            "key": "openChain",
+            "truthy": true
+          }
+        },
+        {
+          "key": "tangentialEndDifferent",
+          "native": "tangential_end_different",
+          "label": "Separate end extension",
+          "unit": "",
+          "type": "bool",
+          "valueKind": "Bool",
+          "choices": null,
+          "default": false,
+          "tier": "standard",
+          "editable": true,
+          "family": "geometry",
+          "visibleWhen": {
+            "key": "openChain",
+            "truthy": true
+          }
+        },
+        {
+          "key": "tangentialEndExtension",
+          "native": "tangential_end_extension_mm",
+          "label": "End extension",
+          "unit": "mm",
+          "type": "number",
+          "valueKind": "NonNegative",
+          "choices": null,
+          "default": 0.0,
+          "tier": "standard",
+          "editable": true,
+          "family": "geometry",
+          "visibleWhen": {
+            "all": [
+              {
+                "key": "openChain",
+                "truthy": true
+              },
+              {
+                "key": "tangentialEndDifferent",
+                "truthy": true
+              }
+            ]
+          }
         },
         {
           "key": "cutDirection",

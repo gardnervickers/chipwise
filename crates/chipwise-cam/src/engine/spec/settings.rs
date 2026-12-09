@@ -88,6 +88,13 @@ const BOUNDARY_CLEANUP_VISIBLE: VisibleWhen = VisibleWhen::All(&[
 ]);
 // Centerline slot settings apply only to an open centerline pick.
 const OPEN_CHAIN_VISIBLE: VisibleWhen = VisibleWhen::Truthy { key: "openChain" };
+// An open chain's end takes its own extension once that is asked for.
+const TANGENT_END_VISIBLE: VisibleWhen = VisibleWhen::All(&[
+    OPEN_CHAIN_VISIBLE,
+    VisibleWhen::Truthy {
+        key: "tangentialEndDifferent",
+    },
+]);
 // A machining boundary's containment applies once a closed loop is picked.
 const CLOSED_CHAIN_VISIBLE: VisibleWhen = VisibleWhen::Truthy { key: "closedChain" };
 // Tabs spaced by distance show their spacing; counted ones their count.
@@ -142,6 +149,11 @@ settings! {
     BOUNDARY_CONTAINMENT = ("boundaryContainment", "boundary_containment", "Tool containment", None, Choice(&["inside", "center", "outside"]), Some(Text("inside")), Standard, choices = options!("inside" => "Tool inside boundary", "center" => "Tool center on boundary", "outside" => "Tool outside boundary"), family = SettingFamily::Geometry, visible_when = Some(CLOSED_CHAIN_VISIBLE));
     BOUNDARY_OFFSET = ("boundaryOffset", "boundary_offset_mm", "Additional offset", Mm, Signed, Some(Number(0.0)), Standard, family = SettingFamily::Geometry, visible_when = Some(CLOSED_CHAIN_VISIBLE));
     SIDE = ("side", "side", "Cutter side", None, Choice(&["outside", "inside", "on"]), None, Essential, choices = options!("outside" => "Outside / right of open guide", "inside" => "Inside / left of open guide", "on" => "On the guide"), family = SettingFamily::Geometry);
+    // Fusion's Tangential Extension Distance on 2D Contour: an open chain's
+    // passes run on past its ends, along the tangent there.
+    TANGENT_EXTENSION = ("tangentialExtension", "tangential_extension_mm", "Tangential extension", Mm, NonNegative, Some(Number(0.0)), Standard, family = SettingFamily::Geometry, visible_when = Some(OPEN_CHAIN_VISIBLE));
+    TANGENT_END_DIFFERENT = ("tangentialEndDifferent", "tangential_end_different", "Separate end extension", None, ValueKind::Bool("Choose whether the end of the chain is extended by its own distance."), Some(Bool(false)), Standard, family = SettingFamily::Geometry, visible_when = Some(OPEN_CHAIN_VISIBLE));
+    TANGENT_END_EXTENSION = ("tangentialEndExtension", "tangential_end_extension_mm", "End extension", Mm, NonNegative, Some(Number(0.0)), Standard, family = SettingFamily::Geometry, visible_when = Some(TANGENT_END_VISIBLE));
     TRACE_DEPTH_FROM = ("depthFrom", "depth_from", "Depth from", None, Choice(&["edge", "stock_top"]), Some(Text("edge")), Essential, choices = options!("edge" => "Picked edge", "stock_top" => "Stock top"), family = SettingFamily::Heights);
     TRACE_DEPTH = ("traceDepth", "trace_depth_mm", "Depth", Mm, NonNegative, None, Essential, family = SettingFamily::Heights);
     ROTARY_EXTENT = ("rotaryExtent", "rotary_extent", "Extent", None, Choice(&["picked", "full_turn"]), Some(Text("picked")), Essential, choices = options!("picked" => "Picked faces", "full_turn" => "Full turn"));

@@ -135,6 +135,9 @@ pub const LEAD_OUT_PERPENDICULAR: Param<bool> = Param::new(&settings::LEAD_OUT_P
 pub const LEAD_OUT_VERTICAL: Param<f64> = Param::new(&settings::LEAD_OUT_VERTICAL);
 pub const LEAD_OVERLAP: Param<f64> = Param::new(&settings::LEAD_OVERLAP);
 pub const START_POINT: Param<Value> = Param::new(&settings::START_POINT);
+pub const TANGENT_EXTENSION: Param<f64> = Param::new(&settings::TANGENT_EXTENSION);
+pub const TANGENT_END_DIFFERENT: Param<bool> = Param::new(&settings::TANGENT_END_DIFFERENT);
+pub const TANGENT_END_EXTENSION: Param<f64> = Param::new(&settings::TANGENT_END_EXTENSION);
 pub const PROFILE_ENTRY: Param<Value> = Param::new(&settings::PROFILE_ENTRY);
 pub const PROFILE_ENTRY_START: Param<Value> = Param::new(&settings::PROFILE_ENTRY_START);
 

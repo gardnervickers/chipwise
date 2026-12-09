@@ -86,8 +86,7 @@ pub(super) const ROTARY_ROUGH_FIELDS: &[&Setting] =
     &[&STEPDOWN, &STEPOVER, &LEAVE, &BAND_START, &BAND_END, &TOOL];
 // Extent stays out of the pane until a full turn plans in seconds: it still
 // runs the slow ring path.
-pub(super) const ROTARY_FINISH_FIELDS: &[&Setting] =
-    &[&STEPOVER, &BAND_START, &BAND_END, &TOOL];
+pub(super) const ROTARY_FINISH_FIELDS: &[&Setting] = &[&STEPOVER, &BAND_START, &BAND_END, &TOOL];
 // Adaptive Wavefront's settings. Its strategy is fixed, and it reads no ramp
 // angle, entry or rest source, so those are not offered.
 pub(super) const ROUGHING_FIELDS: &[&Setting] = &[
@@ -215,6 +214,9 @@ pub(super) const PROFILE_FIELDS: &[&Setting] = &[
     &RAMP,
     &STAY_DOWN,
     &SIDE,
+    &TANGENT_EXTENSION,
+    &TANGENT_END_DIFFERENT,
+    &TANGENT_END_EXTENSION,
     &CUT_DIRECTION,
     &STEPDOWN,
     &FINISH_PASSES,
