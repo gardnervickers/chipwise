@@ -251,7 +251,8 @@ impl OperationOutcome {
     }
 
     /// Named leftovers from the published cutting path: wall and slot
-    /// corners it could not reach, and through holes a drill left short.
+    /// corners it could not reach, through holes a drill left short, and
+    /// pieces left out of a path that keeps no collision.
     pub fn wall_leftovers(&self) -> impl Iterator<Item = &Value> {
         self.value["wall_leftovers"]
             .as_array()
@@ -1553,6 +1554,18 @@ fn plan_with_assemblies(
                                     {
                                         outcome["errors"] =
                                             collision_errors(&errors, path, &to_setup);
+                                    }
+                                }
+                                // Pieces left out of a path that keeps no
+                                // collision, such as a pencil crease the
+                                // holder cannot reach, are named leftovers.
+                                if outcome["errors"].is_null()
+                                    && let Some(path) = result.path.as_ref()
+                                    && let Ok(to_setup) = plan::setup_transform(setup)
+                                {
+                                    let left_out = left_out_leftovers(path, &to_setup);
+                                    if !left_out.is_empty() {
+                                        outcome["wall_leftovers"] = json!(left_out);
                                     }
                                 }
                                 if !result.collisions.is_empty() {
@@ -3559,16 +3572,12 @@ fn collision_errors(
                 "code":"no_entry",
                 "text":format!("Cuts left out:{}", rest.trim_start_matches('.')),
             }));
-        } else if let Some(rest) = note.strip_prefix(chipwise_camcore::link::LEFT_OUT_NOTE)
-            && let Some((place, reason)) = rest.trim_start_matches(" at ").split_once(": ")
-        {
-            let xyz: Vec<f64> = place.split(' ').filter_map(|v| v.parse().ok()).collect();
+        } else if let Some((at, reason)) = left_out_note(note) {
             let mut error = json!({
                 "code":"left_out",
                 "text":format!("A cut was left out: {reason}"),
             });
-            if let [x, y, z] = xyz[..] {
-                let at = chipwise_geom::Point3::new(x, y, z);
+            if let Some(at) = at {
                 let [x, y, z] = to_setup(at.to_array()).map(plan::r);
                 error["at"] = json!({"frame":"setup", "xyz":[x, y, z]});
                 error["fraction"] = json!(path_fraction(path, at));
@@ -3577,6 +3586,49 @@ fn collision_errors(
         }
     }
     Value::Array(errors)
+}
+
+/// Pieces the linker left out of a path that keeps no collision, as named
+/// leftovers: the rest of the path is safe, so they inform without blocking.
+fn left_out_leftovers(
+    path: &chipwise_toolpath::Toolpath,
+    to_setup: &dyn Fn([f64; 3]) -> [f64; 3],
+) -> Vec<Value> {
+    path.spans
+        .iter()
+        .filter_map(|span| match span {
+            chipwise_toolpath::Span::Event(chipwise_toolpath::MachineEvent::Comment(note)) => {
+                left_out_note(note)
+            }
+            _ => None,
+        })
+        .enumerate()
+        .map(|(index, (at, reason))| {
+            let name = format!("Left-out cut {}", index + 1);
+            let mut leftover = json!({"code":"left_out", "name":name});
+            let place = at.map_or_else(String::new, |at| {
+                let xyz = to_setup(at.to_array()).map(plan::r);
+                leftover["xyz"] = json!(xyz);
+                let [x, y, z] = xyz;
+                format!(" at setup X{x:.3}, Y{y:.3}, Z{z:.3} mm")
+            });
+            leftover["text"] = json!(format!("{name}{place} was left uncut: {reason}"));
+            leftover
+        })
+        .collect()
+}
+
+/// The part-frame start and reason of one
+/// [`LEFT_OUT_NOTE`](chipwise_camcore::link::LEFT_OUT_NOTE) comment.
+fn left_out_note(note: &str) -> Option<(Option<chipwise_geom::Point3>, &str)> {
+    let rest = note.strip_prefix(chipwise_camcore::link::LEFT_OUT_NOTE)?;
+    let (place, reason) = rest.trim_start_matches(" at ").split_once(": ")?;
+    let xyz: Vec<f64> = place.split(' ').filter_map(|v| v.parse().ok()).collect();
+    let at = match xyz[..] {
+        [x, y, z] => Some(chipwise_geom::Point3::new(x, y, z)),
+        _ => None,
+    };
+    Some((at, reason))
 }
 
 /// The share of a path's feed time spent before the point nearest `at`.
@@ -3742,6 +3794,48 @@ mod avoidance_tests {
         );
         assert!((errors[2]["fraction"].as_f64().unwrap() - 1.0).abs() < 1e-9);
         assert_eq!(outcome.collision_errors().count(), 3);
+    }
+
+    /// A pencil or rest finish that keeps no collision names the pieces it
+    /// left out as leftovers, which inform without blocking the post.
+    #[test]
+    fn pieces_left_out_of_a_clear_path_become_named_leftovers() {
+        use chipwise_toolpath::{MachineEvent, OpId, Span, ToolId, Toolpath};
+        let note = |at: &str| {
+            Span::Event(MachineEvent::Comment(format!(
+                "{} at {at}: No admissible entry, lead-in or link reaches this piece.",
+                chipwise_camcore::link::LEFT_OUT_NOTE
+            )))
+        };
+        let path = Toolpath {
+            op: OpId("op".into()),
+            tool: ToolId("t".into()),
+            spans: vec![
+                note("41.5 -17.25 25"),
+                note("1 2 3"),
+                Span::Event(MachineEvent::Comment("Other".into())),
+            ],
+            tolerance: Default::default(),
+        };
+        let leftovers =
+            super::left_out_leftovers(&path, &|[x, y, z]: [f64; 3]| [x, y, z - 26.0]);
+        assert_eq!(leftovers.len(), 2, "{leftovers:?}");
+        assert_eq!(leftovers[0]["code"], "left_out");
+        assert_eq!(leftovers[0]["name"], "Left-out cut 1");
+        assert_eq!(leftovers[0]["xyz"], json!([41.5, -17.25, -1.0]));
+        assert_eq!(
+            leftovers[0]["text"],
+            "Left-out cut 1 at setup X41.500, Y-17.250, Z-1.000 mm was left uncut: \
+             No admissible entry, lead-in or link reaches this piece."
+        );
+        assert_eq!(leftovers[1]["name"], "Left-out cut 2");
+        let outcome: OperationOutcome = serde_json::from_value(json!({
+            "id":"op", "setup":"top", "status":"planned", "wall_leftovers": leftovers,
+        }))
+        .unwrap();
+        assert_eq!(outcome.collision_errors().count(), 0);
+        assert_eq!(outcome.wall_leftovers().count(), 2);
+        assert!(outcome.declares_cuts_left_out());
     }
 }
 
