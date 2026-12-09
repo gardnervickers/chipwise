@@ -64,6 +64,8 @@ pub(super) const FLOOR_PATTERNS: &[SettingChoice] = options!(
 );
 // Only implemented processes are offered. Saved floating or manual modes
 // still read, and planning refuses them.
+const BAND_ENDS: &[SettingChoice] =
+    options!("picked" => "Picked faces", "model" => "Part end", "stock" => "Stock end");
 const TAP_MODES: &[SettingChoice] =
     options!("rigid" => "Rigid tapping (G33.1)", "threadMill" => "Thread mill");
 pub(super) const REST_PATTERNS: &[SettingChoice] =
@@ -159,6 +161,9 @@ settings! {
     TRACE_DEPTH_FROM = ("depthFrom", "depth_from", "Depth from", None, Choice(&["edge", "stock_top"]), Some(Text("edge")), Essential, choices = options!("edge" => "Picked edge", "stock_top" => "Stock top"), family = SettingFamily::Heights);
     TRACE_DEPTH = ("traceDepth", "trace_depth_mm", "Depth", Mm, NonNegative, None, Essential, family = SettingFamily::Heights);
     ROTARY_EXTENT = ("rotaryExtent", "rotary_extent", "Extent", None, Choice(&["picked", "full_turn"]), Some(Text("picked")), Essential, choices = options!("picked" => "Picked faces", "full_turn" => "Full turn"));
+    // Fusion's Front mode and Back mode for rotary toolpaths.
+    BAND_START_FROM = ("bandStartFrom", "band_start_from", "Band start", None, Choice(&["picked", "model", "stock"]), Some(Text("picked")), Essential, choices = BAND_ENDS);
+    BAND_END_FROM = ("bandEndFrom", "band_end_from", "Band end", None, Choice(&["picked", "model", "stock"]), Some(Text("picked")), Essential, choices = BAND_ENDS);
     BAND_START = ("bandStart", "band_start_mm", "Band start offset", Mm, Signed, None, Essential);
     BAND_END = ("bandEnd", "band_end_mm", "Band end offset", Mm, Signed, None, Essential);
     FACE_SKIM = ("finishSkim", "finish_skim_mm", "Final skim", Mm, NonNegative, None, Advanced);
