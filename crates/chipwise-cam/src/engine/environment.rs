@@ -103,12 +103,18 @@ pub fn setup_mount(setup: &Value) -> Result<Setup, String> {
 }
 
 /// Stock and workholding bounds of a resolved setup, in work coordinates.
+/// A vise's base below the stock is part of it: the vise stands on the
+/// table, not the stock.
 pub fn work_envelope(setup: &Value) -> Result<Aabb3, String> {
     let Bounds { min, max } = read::<Bounds>(&setup["stock"], "setup stock")?;
     let mut envelope = Aabb3 {
         min: Point3::from_array(min),
         max: Point3::from_array(max),
     };
+    if let Some(base) = vise_base(setup)? {
+        envelope.min = envelope.min.min(base.min);
+        envelope.max = envelope.max.max(base.max);
+    }
     for item in setup["fixtures"]
         .as_array()
         .into_iter()
@@ -228,23 +234,31 @@ impl ResolvedFixture {
     }
 }
 
-/// Bound the vise base below the verified gap, across the stock footprint.
-pub(super) fn vise_support(setup: &Value) -> Result<Option<ResolvedFixture>, String> {
+/// The vise base below the verified gap, across the stock footprint and as
+/// deep as the stock is thick, in work coordinates. `None` without a vise.
+fn vise_base(setup: &Value) -> Result<Option<Aabb3>, String> {
     let Some(gap) = setup["vise"]["underStockClearance"].as_f64() else {
         return Ok(None);
     };
     let stock = crate::fixtures::held_stock(setup)?;
-    let (frame, _) = operation_frame(setup)?;
     let floor = stock.min[2] - gap;
-    let [xmin, ymin, _] = stock.min;
+    let [xmin, ymin, bottom] = stock.min;
     let [xmax, ymax, top] = stock.max;
-    let to_part = |x, y, z| {
-        frame
-            .apply_point(PointIn::new(Point3::new(x, y, z)))
-            .into_inner()
+    Ok(Some(Aabb3 {
+        min: Point3::new(xmin, ymin, floor - (top - bottom).max(1.0)),
+        max: Point3::new(xmax, ymax, floor),
+    }))
+}
+
+/// Bound the vise base below the verified gap, across the stock footprint.
+pub(super) fn vise_support(setup: &Value) -> Result<Option<ResolvedFixture>, String> {
+    let Some(base) = vise_base(setup)? else {
+        return Ok(None);
     };
-    let a = to_part(xmin, ymin, floor - (top - stock.min[2]).max(1.0));
-    let b = to_part(xmax, ymax, floor);
+    let (frame, _) = operation_frame(setup)?;
+    let to_part = |point: Point3| frame.apply_point(PointIn::new(point)).into_inner();
+    let a = to_part(base.min);
+    let b = to_part(base.max);
     Ok(Some(ResolvedFixture {
         name: "Vise base below stock".into(),
         mesh: box_mesh(a.min(b), a.max(b))?,

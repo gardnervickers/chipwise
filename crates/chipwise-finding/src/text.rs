@@ -19,6 +19,14 @@ pub(crate) fn line(finding: &Finding) -> String {
             Some(ToolPart::Cutter) | None => "Tool contacts remaining stock",
         },
         known if *known == code::EXCESS => "Excess stock remains",
+        known if *known == code::AXIS_MISMATCH => {
+            return match finding.observed {
+                Some(degrees) => {
+                    format!("The program holds the tool {degrees:.1}° from the planned axis")
+                }
+                None => "The program holds the tool off the planned axis".into(),
+            };
+        }
         known if *known == code::STOCK_FROM_BLANK => {
             "This setup starts from its stock box because previous setup stock transfer is unavailable."
         }
@@ -61,6 +69,15 @@ mod tests {
         assert_eq!(
             refused.text(),
             "The setup program could not be posted: no TCP"
+        );
+
+        let axis = Finding {
+            observed: Some(30.0),
+            ..Finding::new(code::AXIS_MISMATCH, Class::Collision, Severity::Error)
+        };
+        assert_eq!(
+            axis.text(),
+            "The program holds the tool 30.0° from the planned axis"
         );
 
         let limit = Finding::new(

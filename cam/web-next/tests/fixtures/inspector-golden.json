@@ -237,7 +237,7 @@
     {
       "section": "More parameters / Strategy",
       "key": "runPast",
-      "label": "Run past stock",
+      "label": "Pass extension",
       "unit": "mm",
       "type": "number",
       "value": "",
@@ -246,7 +246,7 @@
     {
       "section": "More parameters / Strategy",
       "key": "edgeOverlap",
-      "label": "Overlap past edge",
+      "label": "Stock offset",
       "unit": "mm",
       "type": "number",
       "value": "",

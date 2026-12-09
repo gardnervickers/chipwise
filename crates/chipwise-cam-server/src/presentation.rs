@@ -1101,6 +1101,31 @@ fn group_notes(notes: Vec<Value>) -> Vec<Value> {
 /// bar further out of them: a setup edit that adds the overlap, the setup's
 /// fixture clearance and a millimetre to the chuck's stick-out, at least
 /// 5 mm. A later plan asks again if that is not enough.
+/// A drill whose breakthrough would hit the vise base under the stock is
+/// cleared by raising the stock on parallels: a setup edit that sets the
+/// vise's clearance under the stock to the raise, rounded up to 0.5 mm.
+fn vise_raise(draft: &Draft, op: &Operation, diagnostic: &Value) -> Option<Value> {
+    if diagnostic["code"] != "breakthrough_fixture" {
+        return None;
+    }
+    let raise = diagnostic["raiseMm"].as_f64().filter(|raise| *raise > 0.)?;
+    let setup = draft
+        .engine
+        .setups
+        .iter()
+        .find(|candidate| candidate.id == op.setup)?;
+    let mut vise = match &setup.vise {
+        Some(vise) => serde_json::to_value(vise).ok()?,
+        None => json!({}),
+    };
+    let gap = (raise * 2.).ceil() / 2. + vise["underStockClearance"].as_f64().unwrap_or(0.);
+    vise["underStockClearance"] = json!(gap);
+    Some(json!({
+        "label": format!("Raise on parallels, {gap} mm under the stock"),
+        "setup": {"id": op.setup, "patch": {"vise": vise}},
+    }))
+}
+
 fn chuck_clear(draft: &Draft, op: &Operation, setup: &Value, diagnostic: &Value) -> Option<Value> {
     if diagnostic["code"] != "fixture_clearance"
         || !diagnostic["fixture"]
@@ -1584,7 +1609,10 @@ fn operation_view(
         && matches!(outcome["status"].as_str(), Some("refused" | "unavailable"))
     {
         view["refusal"] = refusal::refusal(outcome, kind, labels);
-        if let Some(action) = chuck_clear(draft, op, setup, &outcome["diagnostic"]) {
+        let diagnostic = &outcome["diagnostic"];
+        if let Some(action) = chuck_clear(draft, op, setup, diagnostic)
+            .or_else(|| vise_raise(draft, op, diagnostic))
+        {
             if let Some(actions) = view["refusal"]["actions"].as_array_mut() {
                 actions.insert(0, action);
             }
@@ -2630,6 +2658,27 @@ mod tests {
             ),
             json!({})
         );
+    }
+
+    /// A drill into the vise base is offered a setup edit that raises the
+    /// stock on parallels by the raise, rounded up to 0.5 mm.
+    #[test]
+    fn a_drill_into_the_vise_base_offers_to_raise_the_stock() {
+        let mut draft = Draft::new("part.step", "");
+        draft.engine.setups.push(chipwise_cam::Setup {
+            id: "a".into(),
+            ..Default::default()
+        });
+        let op = Operation {
+            id: "drill-1".into(),
+            setup: "a".into(),
+            ..Default::default()
+        };
+        let diagnostic = json!({"code":"breakthrough_fixture","raiseMm":2.7038});
+        let action = vise_raise(&draft, &op, &diagnostic).unwrap();
+        assert_eq!(action["label"], "Raise on parallels, 3 mm under the stock");
+        assert_eq!(action["setup"]["patch"]["vise"]["underStockClearance"], 3.0);
+        assert!(vise_raise(&draft, &op, &json!({"code":"breakthrough_fixture"})).is_none());
     }
 
     /// A tool that would hit the chuck's jaws is offered a setup edit that

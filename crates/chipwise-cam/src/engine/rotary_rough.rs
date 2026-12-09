@@ -137,6 +137,6 @@ impl NextPlanner for Planner {
             },
         )?;
         planned.spindle_rpm = Some(rpm);
-        Ok(planned)
+        Ok(picked.annotate(planned))
     }
 }

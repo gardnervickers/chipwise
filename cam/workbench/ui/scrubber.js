@@ -66,7 +66,9 @@ export class Scrubber {
     this.layout = spans.map((s, k) => { x += gaps[k]; const x0 = x; x += weights[k]/sum*room; return [x0, x]; });
     const L = this.layout;
     // Toolpaths still being made are hatched, and the playhead stops before them.
-    $('#segs', this.bar).innerHTML = spans.map((s, k) => `<rect class="${s.pending ? 'pend' : 'seg'}" x="${L[k][0].toFixed(1)}" y="0" width="${(L[k][1]-L[k][0]).toFixed(1)}" height="36" rx="2"/>
+    // Each segment names its toolpath on hover.
+    const named = (s, k) => { const op = names.get(s.op); return op ? `${op.n ?? k+1} · ${op.name}` : `${k+1}`; };
+    $('#segs', this.bar).innerHTML = spans.map((s, k) => `<rect class="${s.pending ? 'pend' : 'seg'}" x="${L[k][0].toFixed(1)}" y="0" width="${(L[k][1]-L[k][0]).toFixed(1)}" height="36" rx="2"><title>${h(named(s, k))}</title></rect>
       <rect class="pf" x="${L[k][0].toFixed(1)}" y="34" width="0" height="2" fill="#dff0ff"/>`).join('');
     this.track.classList.toggle('fenced', timeline.fence != null);
     if (timeline.measured && timeline.toRemove > 0) {
@@ -78,14 +80,19 @@ export class Scrubber {
       d += ` L${L.at(-1)[1]} 36 Z`;
       $('#burn', this.bar).setAttribute('d', d);
     }
-    // Label an op only where its number clears the last label drawn.
+    // Label an op only where its number clears the last label drawn, and
+    // with its name too where its segment has room for it.
     const MIN = 26;
+    const px = (this.track.clientWidth || W)/W;
     let last = -Infinity;
     $('#ticks', this.bar).innerHTML = spans.map((s, k) => {
       const mid = (L[k][0]+L[k][1])/2;
       if (mid - last < MIN) return '';
       last = mid;
-      return `<span style="left:${(mid/W*100).toFixed(2)}%">${h(names.get(s.op)?.n ?? k+1)}</span>`;
+      const op = names.get(s.op), n = op?.n ?? k+1;
+      const room = (L[k][1]-L[k][0])*px - 8;
+      const label = op?.name && room >= 70 ? `${n} ${op.name}` : String(n);
+      return `<span style="left:${(mid/W*100).toFixed(2)}%;max-width:${Math.max(24, room).toFixed(0)}px" title="${h(named(s, k))}">${h(label)}</span>`;
     }).join('');
   }
 

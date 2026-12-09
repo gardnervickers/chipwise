@@ -369,7 +369,7 @@
         {
           "key": "runPast",
           "native": "run_past_mm",
-          "label": "Run past stock",
+          "label": "Pass extension",
           "unit": "mm",
           "type": "number",
           "valueKind": "NonNegative",
@@ -382,7 +382,7 @@
         {
           "key": "edgeOverlap",
           "native": "edge_overlap_mm",
-          "label": "Overlap past edge",
+          "label": "Stock offset",
           "unit": "mm",
           "type": "number",
           "valueKind": "NonNegative",
