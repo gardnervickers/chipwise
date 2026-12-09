@@ -26,7 +26,7 @@ use crate::{ApiError, JsonInput, draft::Draft, presentation, sessions::App};
 
 #[path = "workbench/issues.rs"]
 mod issues;
-pub(crate) use issues::round_numbers;
+pub(crate) use issues::{collect as collect_issues, round_numbers};
 #[path = "workbench/proposals.rs"]
 mod proposals;
 #[path = "workbench/shop.rs"]

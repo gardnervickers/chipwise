@@ -1390,8 +1390,12 @@ fn operation_view(
     };
     let reason = reason
         .or_else(|| (status == "blocked").then_some("This operation has no current toolpath"));
+    // A skip names the edges it could not cut when it found some to cut:
+    // no toolpath was made and they stay sharp. Only a skip with nothing
+    // left to cut is done.
+    let left_uncut = status == "skipped" && rows(&outcome["chamfer_notes"]).next().is_some();
     if op.enabled
-        && matches!(status, "noTool" | "refused" | "uncertain" | "blocked")
+        && (matches!(status, "noTool" | "refused" | "uncertain" | "blocked") || left_uncut)
         && (!invalid || !selection_issues.is_empty())
     {
         let mut blocker = issue(
@@ -2713,6 +2717,56 @@ mod tests {
         assert_eq!(blockers.len(), 2, "{blockers:?}");
         assert_eq!(blockers[0]["text"], format!("{said} Rough an entry first."));
         assert_eq!(blockers[1]["target"], json!({"op":"other"}));
+    }
+
+    /// A chamfer that found edges but could cut none of them made no
+    /// toolpath, so it blocks posting. A skip with nothing left to cut does
+    /// not.
+    #[test]
+    fn a_chamfer_that_cut_none_of_its_edges_blocks() {
+        let draft = Draft::new("part.step", "");
+        let op = Operation {
+            id: "op-4".into(),
+            kind: spec::targets::EDGE_CHAMFER.into(),
+            enabled: true,
+            ..Default::default()
+        };
+        let reason = "Cut clearance: Cutter could not be certified clear of Part on pass 1 (21 affected samples).";
+        let uncut = json!({"status":"skipped", "reason":reason, "chamfer_notes":[
+            {"edge":"edge-7", "location":[0.0, 0.0, 0.0], "reason":"clearance", "message":reason}]});
+        let nothing = json!({"status":"skipped", "reason":"No eligible chamfer edges"});
+        let cleared = json!({"status":"skipped", "reason":"No material remaining.",
+            "diagnostic":{"code":"no_material_remaining"}});
+        for (outcome, blocks) in [(uncut, true), (nothing, false), (cleared, false)] {
+            let mut blockers = Vec::new();
+            let view = operation_view(
+                &draft,
+                &Value::Null,
+                &op,
+                &Value::Null,
+                &Value::Null,
+                &outcome,
+                1,
+                0.,
+                false,
+                &DiagnosticLabels::new(Some(&draft), None),
+                &mut blockers,
+            );
+            assert_eq!(view["status"], "skipped", "{view}");
+            if blocks {
+                assert_eq!(blockers.len(), 1, "{blockers:?}");
+                assert_eq!(blockers[0]["kind"], "operation");
+                assert_eq!(blockers[0]["target"], json!({"op":"op-4"}));
+                assert!(
+                    blockers[0]["text"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Cut clearance")
+                );
+            } else {
+                assert_eq!(blockers, Vec::<Value>::new(), "{outcome}");
+            }
+        }
     }
 
     /// Parallel finishing owns its pass angle: an edited angle on a picked

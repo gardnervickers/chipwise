@@ -4075,6 +4075,8 @@ $('#menu').addEventListener('click', async (e) => {
   const b = e.target.closest('[data-menu]');
   if (!b) return;
   if (b.dataset.menu === 'to-post') { openMenu('post'); return; }
+  if (b.dataset.menu === 'to-issues') { openMenu('issues'); return; }
+  if (b.dataset.menu === 'held') { showIssue(S.post.result.export.heldBy[0]); return; }
   if (b.dataset.menu === 'issue') { showIssue(S.issues.issues[Number(b.dataset.index)]); return; }
   if (b.dataset.menu === 'issue-item') {
     const issue = S.issues.issues[Number(b.dataset.index)];

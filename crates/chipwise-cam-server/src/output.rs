@@ -277,6 +277,9 @@ pub fn post(
             "blockedReasons":blocked_reasons, "mustResolveReasons": blockers,
             "criticalReviewReasons":critical_reasons, "limitations":limitations},
     });
+    if !blocked_reasons.is_empty() {
+        response["export"]["heldBy"] = json!(held_by(snapshot, verification));
+    }
     if !wear_registers.is_empty() {
         response["cutterWear"] = json!({
             "registers":wear_registers,
@@ -284,6 +287,34 @@ pub fn post(
         });
     }
     Ok(Posted { response, files })
+}
+
+/// What holds a post, as the Issues list words it: each open issue that
+/// blocks posting and follows from no other, first the toolpath or setup it
+/// is about, then why, in one line. Each keeps the issue's target and place
+/// so the workbench can go there.
+fn held_by(snapshot: &Value, verification: Option<&Value>) -> Vec<Value> {
+    let verification = verification.map(verification_response);
+    crate::api::collect_issues(snapshot, verification.as_ref())
+        .into_iter()
+        .filter(|issue| {
+            issue["severity"] == "blocks-post"
+                && issue["accepted"] != true
+                && issue["causedBy"].is_null()
+        })
+        .map(|issue| {
+            let title = issue["title"].as_str().unwrap_or_default();
+            let line = match issue["op"]["name"]
+                .as_str()
+                .or_else(|| issue["setup"]["name"].as_str())
+            {
+                Some(name) if !title.starts_with(name) => format!("{name}: {title}"),
+                _ => title.to_owned(),
+            };
+            json!({"text":line, "title":issue["title"], "target":issue["target"],
+                "op":issue["op"], "setup":issue["setup"], "at":issue["at"]})
+        })
+        .collect()
 }
 
 fn tool_record(tools: &Value, number: u32) -> Option<&Value> {
@@ -544,6 +575,43 @@ mod tests {
             let failed = json!({"kind":"collision","code":code});
             assert!(!post_override_allowed(&failed), "{code}");
         }
+    }
+
+    /// A held post names each toolpath or setup that holds it and why, with
+    /// the target the Issues list gives it. What only follows from another
+    /// is not named.
+    #[test]
+    fn a_held_post_names_what_holds_it() {
+        let snapshot = json!({
+            "readiness": {"blockers": [
+                {"kind":"operation","text":"Chamfer: The edge could not be cut","target":{"op":"op-4"}},
+                {"kind":"limit","text":"The toolpath cannot run","target":{"problem":1,"setup":"top","op":"op-1"}},
+            ]},
+            "setups": [{"id":"top","name":"Top","ops":[{"id":"op-1","name":"Face"},{"id":"op-4","name":"Chamfer"}]}],
+        });
+        let verification = json!({"problems": [
+            {"id":1,"severity":"error","kind":"limit","code":"lower.invalid_toolpath",
+             "text":"The toolpath cannot run","setup":"top","op":"op-1","finding":"why-1"},
+            {"id":2,"severity":"error","kind":"rapid_into_stock","code":"replay.rapid_into_stock",
+             "text":"Cutter contacts stock during a rapid","setup":"top","op":"op-4",
+             "xyz":[1.0,2.0,3.0],"finding":"rapid-4","causedByFinding":"why-1"},
+        ]});
+        let held = held_by(&snapshot, Some(&verification));
+        let lines: Vec<_> = held
+            .iter()
+            .map(|entry| entry["text"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "Face: The toolpath cannot run",
+                "Chamfer: The edge could not be cut"
+            ],
+            "{held:#?}"
+        );
+        assert_eq!(held[1]["target"]["op"], "op-4");
+        assert_eq!(held[1]["op"]["id"], "op-4");
+        assert_eq!(held[0]["setup"]["id"], "top");
     }
 
     #[test]
