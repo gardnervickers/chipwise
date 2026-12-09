@@ -33,6 +33,7 @@ export class Inspector {
       if (e.target.hasAttribute('data-chain-closure')) return this.onAction(this.target, 'chain-closure', {value:e.target.value});
       if (e.target.hasAttribute('data-pick-type')) return this.onAction(this.target, 'pick-type', {value:e.target.value});
       if (e.target.hasAttribute('data-same-plane')) return this.onAction(this.target, 'same-plane', {value:e.target.checked});
+      if (e.target.hasAttribute('data-same-start')) return this.onAction(this.target, 'same-start', {value:e.target.checked});
       if (e.target.dataset.part != null) return this.compound(e.target.closest('[data-compound]'));
       if (e.target.dataset.method != null && this.target?.type === 'toolpath') return this.onAction(this.target, 'change-kind', {kind:e.target.value});
       if (e.target.dataset.angle && this.target) return this.onAction(this.target, 'direction-angle', {axis:e.target.dataset.angle, value:e.target.value});
@@ -279,7 +280,9 @@ export class Inspector {
     const needs = !cuts && !chains.length && t && op.status !== 'generated' && (t.minCount > 0 || t.picksTargetFaces || Boolean(op.refusal) && pickable);
     const what = t?.faces?.length && !t?.featureKinds?.length ? 'faces' : t?.edges?.length && !t?.featureKinds?.length ? 'edges' : 'features';
     // Holes only: the other holes of the same size, or those at the same start height.
-    const grow = !ctx.live && ctx.grow?.length ? `<div class="acts">${ctx.grow.map((g, i) => `<button class="btn quiet" data-action="grow" data-index="${i}">${h(g.text)}</button>`).join('')}</div>` : '';
+    // Holes come with every hole of their size; this narrows that to one start height.
+    const holes = t?.featureKinds?.length && t.featureKinds.every((k) => manifest.feature(k).dimensions?.includes('{dia}'));
+    const grow = holes ? `<label class="check samestart"><input type="checkbox" data-same-start${ctx.sameStart ? ' checked' : ''}> Same start height only</label>` : '';
     // The pick lists: what it cuts, and where it stays off or inside. The
     // active one takes clicks on the part; a click on a list makes it active.
     const hasBoundary = fields.some((f) => widgetOf(f) === 'boundary' && f.editable) || Boolean(t?.chainKinds?.includes('closed'));
@@ -294,15 +297,16 @@ export class Inspector {
     const drafting = ctx.chainDraft && !ctx.chainDraft.paused ? ctx.chainDraft.mode : null;
     // What a click on the part takes, named as Fusion names its selection types.
     const closedOk = t?.chainKinds?.includes('closed');
+    const holeOnly = t?.featureKinds?.length && t.featureKinds.every((k) => manifest.feature(k).dimensions?.includes('{dia}'));
     const modes = [
-      ...(t?.featureKinds?.length ? [['pockets', 'Pockets']] : []),
+      ...(t?.featureKinds?.length ? [['pockets', holeOnly ? 'Holes' : 'Pockets']] : []),
       ...(t?.faces?.length ? [['faces', 'Faces']] : []),
       ...(closedOk ? [['loop', 'Chain · closed']] : []),
       ...(t?.chainKinds?.includes('open') ? [['manual', 'Chain · open']] : []),
     ];
     const current = drafting ?? ctx.pickType ?? modes[0]?.[0];
     const modeSwitch = modes.length > 1 ? `<div class="picktype"><label>Select<select data-pick-type>${modes.map(([key, label]) =>
-      `<option value="${key}"${key === current ? ' selected' : ''}>${label}</option>`).join('')}</select></label>${current === 'pockets'
+      `<option value="${key}"${key === current ? ' selected' : ''}>${label}</option>`).join('')}</select></label>${current === 'pockets' && !holeOnly
       ? `<label class="check"><input type="checkbox" data-same-plane${ctx.samePlane ? ' checked' : ''}> Same plane faces</label>` : ''}</div>` : '';
     const chainRows = chainEditor(t?.chainKinds, t?.chainClosures, op.targets, ctx.chainDraft, op.resolvedTargets, t?.chainKinds?.length ? chainSources(job, op, t.chainKinds) : [], t?.chainExtensions, op.id, edgeIds, ctx.geo?.chainName, true);
     // The box lit is the one clicks on the part go to; none is lit until clicked.
@@ -576,10 +580,9 @@ export function chainEditor(kinds, closures, targets, draft, resolvedTargets, so
     // A saved chain whose edges the model no longer has needs a repair.
     const lost = missingEdges(chain, known);
     const state = lost ? ' · <span class="warn">' + (lost === 1 ? '1 edge' : lost + ' edges') + ' no longer in the model</span>' : '';
-    // The chip shows the chain on the part; its × takes it away, and the
-    // last one away means automatic again.
+    // The chip shows the chain on the part; its × takes just that chain away.
     const label = describe(chain) + (chain.reversed && directed(chain) ? ' · reversed' : '');
-    const x = '<button class="x" data-action="chain-' + (saved.length > 1 ? 'remove' : 'clear') + '" ' + index + ' aria-label="Remove ' + h(label) + '" title="Remove ' + h(label) + '">×</button>';
+    const x = '<button class="x" data-action="chain-remove" ' + index + ' aria-label="Remove ' + h(label) + '" title="Remove ' + h(label) + '">×</button>';
     return '<div class="chain-saved' + (lost ? ' broken' : '') + '"><span class="chip"><button data-action="chain-show" ' + index + '>' + h(label) + '</button>' + x + '</span>' + state +
       '<div class="acts">' + action('edit', lost ? 'Re-pick' : 'Edit',index) + (directed(chain) && !lost ? action('reverse','Reverse',index) : '') + '</div></div>';
   });
