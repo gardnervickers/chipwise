@@ -335,6 +335,7 @@ impl NextPlanner for Planner {
         let plan = super::finish_excess::plan(
             links,
             safe,
+            input.resolved_setup,
             |links| match chain(&job, links.clone()) {
                 Err(NextPlanError::Pipeline { source, .. })
                     if source.kind == PlanErrorKind::ExcessFinishStock =>

@@ -6,6 +6,8 @@ use chipwise_camcore::{
     pipeline::PlanErrorKind,
 };
 
+use serde_json::Value;
+
 use super::{NextPlanError, OperationExecution, PlannedOperation};
 
 /// Axial stock over the programmed tip a finishing cutter may meet, as a
@@ -50,11 +52,12 @@ pub(super) fn safe_limits(
 pub(super) fn plan<T>(
     links: LinkOptions,
     safe: FinishStockLimits,
+    setup: &Value,
     plan: impl Fn(LinkOptions) -> Result<T, NextPlanError>,
     describe: impl Fn(NextPlanError) -> NextPlanError,
 ) -> Result<(T, Option<String>), NextPlanError> {
     let excess = match plan(links.clone()) {
-        Err(error) if is_excess(&error) => describe(error),
+        Err(error) if is_excess(&error) => name_the_fix(describe(error), setup),
         result => return result.map(|planned| (planned, None)).map_err(describe),
     };
     let mut links = links;
@@ -98,6 +101,103 @@ pub(super) fn warn(planned: &mut PlannedOperation, warning: Option<String>) {
     execution.notes.push(warning);
 }
 
+/// Advice the finishes end a stock refusal with.
+const ROUGH_FIRST: [&str; 2] = [
+    "Rough this area first by adding or enabling a roughing operation.",
+    "Rough this first.",
+];
+
+/// Stock beside the part, in the blank's side allowance, is outside what
+/// roughing aimed at the part cuts: say so, rather than to rough first.
+fn name_the_fix(mut error: NextPlanError, setup: &Value) -> NextPlanError {
+    let NextPlanError::Pipeline {
+        source, message, ..
+    } = &mut error
+    else {
+        return error;
+    };
+    let bounds = &setup["part_bounds"];
+    let (Some(point), Ok(to_setup)) = (source.location, crate::plan::setup_transform(setup)) else {
+        return error;
+    };
+    let [x, y, _] = to_setup(point.to_array());
+    let outside = |value: f64, axis: usize| {
+        let min = bounds["min"][axis].as_f64();
+        let max = bounds["max"][axis].as_f64();
+        min.zip(max).is_some_and(|(min, max)| {
+            value < min - OUTSIDE_PART_MM || value > max + OUTSIDE_PART_MM
+        })
+    };
+    if !(outside(x, 0) || outside(y, 1)) {
+        return error;
+    }
+    let advice = "This stock is outside the part, in the blank's side allowance, where roughing \
+        aimed at the part does not cut. Rough the whole blank, or set the stock's side \
+        allowance to 0 if the blank is already to size.";
+    match ROUGH_FIRST.iter().find(|rough| message.contains(*rough)) {
+        Some(rough) => *message = message.replacen(rough, advice, 1),
+        None => {
+            message.push(' ');
+            message.push_str(advice);
+        }
+    }
+    error
+}
+
+/// How far past the part's box a point must lie to be in the side allowance.
+const OUTSIDE_PART_MM: f64 = 0.05;
+
 fn is_excess(error: &NextPlanError) -> bool {
     matches!(error, NextPlanError::Pipeline { source, .. } if source.kind == PlanErrorKind::ExcessFinishStock)
+}
+
+#[cfg(test)]
+mod tests {
+    use chipwise_camcore::pipeline::{PlanError, Stage};
+    use chipwise_geom::Point3;
+    use chipwise_toolpath::OpId;
+    use serde_json::json;
+
+    use super::*;
+
+    /// A refusal beside the part names the blank's side allowance; one over
+    /// the part keeps its advice to rough first.
+    #[test]
+    fn stock_beside_the_part_names_the_side_allowance() {
+        let setup = json!({
+            "origin_model": [0, 0, 0],
+            "rotation": [[1, 0, 0], [0, 1, 0], [0, 0, 1]],
+            "part_bounds": {"min": [0, 0, -10], "max": [10, 10, 0]},
+        });
+        let refusal = |x: f64| {
+            let message = "Incoming stock stands 1.17 mm above the floor. Rough this area first by adding or enabling a roughing operation.";
+            let source = PlanError::new(
+                &OpId("floor".into()),
+                Stage::Linking,
+                Some(Point3::new(x, 5.0, -10.0)),
+                PlanErrorKind::ExcessFinishStock,
+                message,
+            );
+            let NextPlanError::Pipeline { message, .. } = name_the_fix(
+                NextPlanError::Pipeline {
+                    linear_lead_proven: false,
+                    source: Box::new(source),
+                    stage: "Linking".into(),
+                    message: message.into(),
+                },
+                &setup,
+            ) else {
+                unreachable!()
+            };
+            message
+        };
+        let beside = refusal(11.0);
+        assert!(beside.contains("in the blank's side allowance"), "{beside}");
+        assert!(!beside.contains("Rough this area first"), "{beside}");
+        let over = refusal(5.0);
+        assert!(
+            over.ends_with("Rough this area first by adding or enabling a roughing operation."),
+            "{over}"
+        );
+    }
 }

@@ -237,6 +237,7 @@ impl NextPlanner for Planner {
         let (mut planned, warning) = super::finish_excess::plan(
             links,
             safe,
+            input.resolved_setup,
             |links| chain(&selected.as_input(), links),
             |error| floor_link_error(error, input.resolved_setup, one_way),
         )?;
