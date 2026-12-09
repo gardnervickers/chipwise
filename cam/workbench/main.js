@@ -3507,7 +3507,8 @@ function openDrawer(op) {
   shop.update(S.job);
   S.drawerOp = op.id;
   $('#left').classList.add('under');
-  drawer.show(() => ({section, records:shop.records(section), used:new Set(shop.inJob(section))}),
+  const fits = () => S.doc?.ops.get(op.id)?.readouts?.toolFits ?? [];
+  drawer.show(() => ({section, records:shop.records(section), used:new Set(shop.inJob(section)), fits:fits()}),
     {current:op.toolId, label:`${op.n ?? ''} ${op.name}`.trim()});
   loadShop();
 }

@@ -27,6 +27,11 @@ pub struct Library<'a> {
     tools: Vec<&'a Value>,
     drill_tolerance: f64,
     breakthrough: f64,
+    /// Every tool the automatic choice found fitting since `take_fits`, best first.
+    fits: std::cell::RefCell<Vec<String>>,
+    /// Whether `preferred` is running for a toolpath's own choice; other
+    /// questions about the library (the bulk rougher's size) list nothing.
+    choosing: std::cell::Cell<bool>,
 }
 
 impl<'a> Library<'a> {
@@ -120,6 +125,8 @@ impl<'a> Library<'a> {
                 .and_then(Value::as_f64)
                 .unwrap_or(0.05),
             breakthrough: data["breakthrough_mm"].as_f64().unwrap_or(1.),
+            fits: Default::default(),
+            choosing: Default::default(),
         })
     }
 }
@@ -191,17 +198,43 @@ impl<'a> Library<'a> {
     }
 
     fn preferred(&self, kinds: &[&str], fits: impl Fn(&Value) -> bool) -> Option<&'a Value> {
-        kinds.iter().find_map(|kind| {
+        let order = |a: &&Value, b: &&Value| {
+            diameter(a)
+                .total_cmp(&diameter(b))
+                .then_with(|| b["number"].as_u64().cmp(&a["number"].as_u64()))
+        };
+        let chosen = kinds.iter().find_map(|kind| {
             self.tools
                 .iter()
                 .copied()
                 .filter(|tool| tool["type"] == *kind && fits(tool))
-                .max_by(|a, b| {
-                    diameter(a)
-                        .total_cmp(&diameter(b))
-                        .then_with(|| b["number"].as_u64().cmp(&a["number"].as_u64()))
-                })
-        })
+                .max_by(order)
+        });
+        // The rule that chose also names the others it would take: the
+        // short list a person picks a different tool from.
+        if chosen.is_some() && self.choosing.get() {
+            let mut listed = self.fits.borrow_mut();
+            for kind in kinds {
+                let mut same: Vec<_> = self
+                    .tools
+                    .iter()
+                    .copied()
+                    .filter(|tool| tool["type"] == *kind && fits(tool))
+                    .collect();
+                same.sort_by(|a, b| order(b, a));
+                for tool in same {
+                    if !listed.iter().any(|other| other == id(tool)) {
+                        listed.push(id(tool).to_string());
+                    }
+                }
+            }
+        }
+        chosen
+    }
+
+    /// The tools the automatic choices since the last call found fitting.
+    pub(crate) fn take_fits(&self) -> Vec<String> {
+        std::mem::take(&mut self.fits.borrow_mut())
     }
 
     pub(crate) fn bulk_rougher_diameter(&self, operation: &Operation) -> Option<f64> {
@@ -445,17 +478,11 @@ impl<'a> Library<'a> {
                     <= crate::spec::adaptive::largest_tool_for_bore(bore, roughing_allowance)
             })
         };
-        let selected = if let Some(wanted) = wanted.get("tool") {
-            let id = wanted.as_str().ok_or("tool must be a library ID")?;
-            Some(
-                self.tools
-                    .iter()
-                    .copied()
-                    .find(|tool| tool["id"] == id)
-                    .ok_or_else(|| format!("Tool {id} is outside the effective catalog"))?,
-            )
-        } else {
-            match model {
+        // The automatic choice runs even when a tool was picked, so the list
+        // of tools that fit is there to pick a different one from.
+        self.choosing.set(true);
+        let auto = (|| -> Result<Option<&'a Value>, String> {
+            Ok(match model {
                 CutModel::Facing => self.preferred(shapes, |tool| {
                     tool["type"] != "face_mill" || face_mill(tool)
                 }),
@@ -661,7 +688,21 @@ impl<'a> Library<'a> {
                     .or_else(|| self.preferred(shapes, thread))
                 }
                 CutModel::Unsupported => None,
-            }
+            })
+        })();
+        self.choosing.set(false);
+        let auto = auto?;
+        let selected = if let Some(wanted) = wanted.get("tool") {
+            let id = wanted.as_str().ok_or("tool must be a library ID")?;
+            Some(
+                self.tools
+                    .iter()
+                    .copied()
+                    .find(|tool| tool["id"] == id)
+                    .ok_or_else(|| format!("Tool {id} is outside the effective catalog"))?,
+            )
+        } else {
+            auto
         };
         let tool = selected
             .ok_or_else(|| format!("No compatible tool in the effective catalog for {kind}"))?;
@@ -939,6 +980,8 @@ pub(crate) struct CutContext<'a> {
 
 impl CutContext<'_> {
     pub fn update_operation(&self, operation: &mut Operation, target: &Value) {
+        // Fits other planning noted belong to no toolpath here.
+        self.tools.take_fits();
         let wanted = Value::Object(operation.overrides.clone());
         let mut notes = Vec::new();
         let mut calculate = |target: &Value| {
@@ -1034,6 +1077,10 @@ impl CutContext<'_> {
                 .extend(tags.clone());
         }
         operation.readouts = values["readouts"].clone();
+        let fits = self.tools.take_fits();
+        if !fits.is_empty() && operation.readouts.is_object() {
+            operation.readouts["toolFits"] = json!(fits);
+        }
         if !notes.is_empty() {
             operation.readouts["calculationNote"] = json!(notes.join(". "));
         }

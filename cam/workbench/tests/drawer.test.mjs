@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { chipFields, matches, rackHtml, rankTools } from '../ui/drawer.js';
+import { chipFields, fitting, matches, rackHtml, rankTools } from '../ui/drawer.js';
 
 const section = {title:'T{number} · {name}', summary:'{description}', groups:[{label:'Cutter', fields:[
   {key:'name', label:'Name'}, {key:'type', label:'Type', type:'choice', choices:{from:'records'}}, {key:'diameter', label:'Diameter'}]}]};
@@ -43,4 +43,10 @@ test('the rack draws every tool at one scale', () => {
   const cutters = [...html.matchAll(/class="d-tool" d="M(-[\d.]+) /g)].map((m) => -Number(m[1]));
   assert.ok(cutters[0] > cutters[cutters.length - 1], `12 mm cutter wider than 6 mm: ${cutters}`);
   assert.equal(rackHtml([], null), '');
+});
+
+test('the tools that fit come in the plan order, with the tool in use kept last', () => {
+  const tools = [{id:'a'}, {id:'b'}, {id:'c'}, {id:'d'}];
+  assert.deepEqual(fitting(tools, ['c', 'a'], 'd').map((t) => t.id), ['c', 'a', 'd']);
+  assert.deepEqual(fitting(tools, ['c', 'a'], 'a').map((t) => t.id), ['c', 'a']);
 });
