@@ -16,7 +16,7 @@ import { Viewport } from './view/viewport.js';
 import { Tree } from './ui/tree.js';
 import { Inspector, featureLabel } from './ui/inspector.js';
 import { adderHtml, adderModel, fitSentence, kindCardHtml, suggestionSkipped, openWork, opIsExperimental, pickerName } from './ui/adder.js';
-import { itemsAfter, itemsHtml, toModel, toWork } from './ui/items.js';
+import { forSetup, itemsAfter, itemsHtml, toModel, toWork } from './ui/items.js';
 import { heightLevels, heightSurface, indexTurn, levelAt, levelText, radial } from './ui/planes.js';
 import { setupSettingsBody } from './contracts/setup.js';
 import { elapsed, planText, publishedPlan, rowText } from './contracts/progress.js';
@@ -475,6 +475,7 @@ function apply(job) {
     if (S.typedStock?.done) S.typedStock = null;
   }
   syncIssues();
+  if (S.manifest) syncSnaps();
   void syncChecks();
   if (job.planRevision === job.rev && !job.planning && !(S.progress?.rev > job.rev)) S.progress = null;
   api.setRevision(job.jobId, job.rev);
@@ -732,6 +733,7 @@ function seek(t, keep = false, follow = true) {
     // toolpaths yet has no time of its own for the playhead to go to.
     const pinned = S.panel?.kind === 'setup' && S.panel.id !== at.setup && S.job?.setups.some((x) => x.id === S.panel.id);
     if (!pinned) viewport.setPlayhead(at.setup, at.local, at.span.op);
+    if (viewport.active !== S.outlined) { S.outlined = viewport.active; syncSnaps(); }
     if (!keep) S.anchor = {op:at.span.op, t:S.t, f:Math.max(0, Math.min(1, (S.t-at.span.t0)/Math.max(1e-9, at.span.t1-at.span.t0)))};
   }
   // The open toolpath stays in sight while it is made again, though the
@@ -1044,10 +1046,14 @@ function addToSetup(setup, kind, features = []) {
   });
 }
 
+// The workholding type field the manifest describes.
+const fixtureKindField = () => S.manifest.entity('fixture').fields.find((f) => f.write?.path === 'fixture');
+
 // A setup's keep-out items: each change rewrites the job's fixture items.
 function changeItems(el, change) {
   const target = inspector.target;
-  const setup = target?.type === 'setup' ? target.entity.record : target?.type === 'step' ? S.job.setups.find((x) => x.id === target.setup) : null;
+  const setup = target?.type === 'setup' ? target.entity.record : target?.type === 'step' ? S.job.setups.find((x) => x.id === target.setup)
+    : target?.type === 'panel' && S.panel?.kind === 'setup' ? setupOf() : null;
   if (!setup) return;
   // Quick edits build on the ones still on their way, not on the last
   // snapshot, so a second edit never puts the first one back (#50).
@@ -1063,12 +1069,12 @@ function changeItems(el, change) {
 $('#rbody').addEventListener('change', (e) => {
   const part = e.target.dataset.itemPart;
   if (part) changeItems(e.target, {id:e.target.closest('[data-item]').dataset.item, part, value:e.target.value});
-  if ('itemPlace' in e.target.dataset && e.target.value)
-    changeItems(e.target, {op:'place', id:e.target.closest('[data-item]').dataset.item, at:e.target.value});
 });
 $('#rbody').addEventListener('click', (e) => {
   const b = e.target.closest('[data-item-op]');
   if (b) changeItems(null, {op:b.dataset.itemOp, preset:b.dataset.itemPreset, id:b.closest('[data-item]')?.dataset.item});
+  const at = e.target.closest('[data-item-at]');
+  if (at) changeItems(at, {op:'place', id:at.closest('[data-item]').dataset.item, at:at.dataset.itemAt});
 });
 
 // The pencil by a toolpath's name reopens the picker to change its kind.
@@ -1736,11 +1742,12 @@ function renderPanel() {
   const index = S.job.setups.indexOf(setup);
   let fields = [], extra = '';
   if (panel.tab === 'hold' && !rotaryOf(setup).on) {
-    const card = stepCard({manifest:S.manifest, doc:S.doc, job:S.job, setupId:setup.id, step:'fixture', items:S.items, nav:false, pending:S.typed});
+    const card = stepCard({manifest:S.manifest, doc:S.doc, job:S.job, setupId:setup.id, step:'fixture', items:S.items, nav:false, pending:S.typed, omit:['fixture']});
     fields = card.fields;
     extra = card.html;
   }
-  const html = panelHtml({tab:panel.tab, job:{...S.job, settings:{...S.job.settings, stock:stockNow()}}, setup:setupNow(setup), index, bodies:S.bodies, fixtureBody:S.bodies?.selection?.fixture ?? null, fields:extra,
+  const holdKinds = fixtureKindField()?.choices ?? [];
+  const html = panelHtml({holdKinds, tab:panel.tab, job:{...S.job, settings:{...S.job.settings, stock:stockNow()}}, setup:setupNow(setup), index, bodies:S.bodies, fixtureBody:S.bodies?.selection?.fixture ?? null, fields:extra,
     orient:S.orient.get(setup.id) ?? 'zx', armed:S.armed, pendingX:S.pendingX, zeroPick:zeroPicking(), snapBox:S.snapBox ?? 'stock', rotary:rotaryOf(setup)});
   syncAxis();
   inspector.showPanel(`Setup ${index + 1}`, html, fields);
@@ -1748,8 +1755,11 @@ function renderPanel() {
 
 // While the Stock tab is open, the stock is drawn round the part, as it
 // will be after a handle drag still under way.
+// Otherwise the stock of the setup in view stays outlined while
+// toolpaths are made, unless the stock layer is off.
 function stockBox() {
-  const setup = S.panel?.kind === 'setup' && S.panel.tab === 'stock' && setupOf();
+  const panel = S.panel?.kind === 'setup' && S.panel.tab === 'stock' && setupOf();
+  const setup = panel || viewport.layers.stock && S.job?.setups.find((x) => x.id === viewport.active);
   if (!setup?.stockBounds) return [];
   const stock = stockNow();
   const axis = stock.mode === 'cylinder' ? axisMap(setup.frame?.rotation).findIndex(({k}) => k === 'xyz'.indexOf(stock.axis ?? 'z')) : null;
@@ -1829,9 +1839,34 @@ function addSetup() {
     const result = await api.addSetup(id, n ? {faceUp:'bottom'} : {});
     const added = result?.setup?.id ?? result?.setupId;
     if (result?.job) apply(result.job);
-    if (added) openPanel({kind:'setup', id:added, tab:'wcs'});
+    if (added) {
+      openPanel({kind:'setup', id:added, tab:'wcs'});
+      // A turned part on a machine with a rotary starts on the 4th axis: its
+      // own round faces (not its bores) give the axis, and its section
+      // across that axis is about as wide as it is deep.
+      const setup = S.job.setups.find((x) => x.id === added);
+      const line = setup?.rotaryAxis, axis = lineAxis(line?.direction);
+      if (axis && rotaryOf(setup).machine && ['cylinder', 'bar'].includes(line.suggestedFrom) && roundSection(modelBounds(), axis)) {
+        turnOnBar(setup, axis, '4th-axis setup');
+      }
+    }
     return result;
   });
+}
+
+// A round bar's diameter as the server sizes it (the box that holds the
+// bar in the setup's axes), else as the panel works it out.
+function barDiameterNow(setup, stock, bounds) {
+  const along = axisMap(setup.frame?.rotation).findIndex(({k}) => k === 'xyz'.indexOf(stock.axis ?? 'z'));
+  return setup.stockSize?.[(along + 1) % 3] ?? roundDiameter(stock, bounds);
+}
+
+// Whether a part's section across a model axis is near square, as a part
+// turned from bar is.
+function roundSection(bounds, axis) {
+  if (!bounds) return false;
+  const [a, b] = [0, 1, 2].filter((i) => i !== 'xyz'.indexOf(axis)).map((i) => bounds.max[i] - bounds.min[i]);
+  return Math.min(a, b) > 0 && Math.max(a, b) / Math.min(a, b) < 1.25;
 }
 
 // An edit to the open setup. One that turns the part frames it again.
@@ -1884,11 +1919,9 @@ function alongX(setup, direction) {
 // tailstock instead of the vise, and stock a round bar along it that
 // sticks out of the chuck by the grip and a little more.
 function turnOnBar(setup, axis, label) {
-  const b = modelBounds();
-  if (!b) return;
-  const k = 'xyz'.indexOf(axis);
-  const direction = [0, 1, 2].map((i) => (i === k ? 1 : 0));
-  const point = [0, 1, 2].map((i) => (b.min[i] + b.max[i]) / 2);
+  const candidate = setup.rotaryAxis?.candidates?.find((c) => c.axis === axis);
+  if (!candidate) return;
+  const {point, direction} = candidate;
   const chuck = {...setup.chuck, tailstock:setup.chuck?.tailstock ?? true};
   editSetup(label, {threeAxis:false, ...alongX(setup, direction), rotaryAxis:{point, direction}, fixture:'none', chuck});
   barStock(axis, chuck);
@@ -1906,15 +1939,12 @@ function barStock(axis, chuck) {
     : {mode:'cylinder', axis, grow:stock.mode === 'cylinder' ? stock.grow ?? 2 : 2, ends});
 }
 
-// The A axis from a picked round face or edge. The server says which way
-// the pick runs; a pick along the setup's Z lays the part down first.
+// The A axis from a picked round face or edge, with the setup's X along
+// it (the server lays the part down for a pick along the setup's Z).
 async function aFromPick(setup, pick) {
   const rotaryAxis = pick.startsWith('edge-') ? {edge:pick} : {face:pick};
-  const rows = setup.frame?.rotation ?? [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
-  let lay = {};
-  try { await api.previewSetup(S.jobId, setup.id, {x:{pick}}); } catch { lay = {z:{direction:rows[1]}}; }
   const chuck = {...setup.chuck, tailstock:setup.chuck?.tailstock ?? true};
-  await editSetup('A axis from the part', {threeAxis:false, ...lay, x:{pick}, rotaryAxis, fixture:'none', chuck});
+  await editSetup('A axis from the part', {threeAxis:false, x:{pick}, rotaryAxis, fixture:'none', chuck});
   // A bar follows its axis when that runs along one of the part's.
   const axis = lineAxis(setupOf()?.rotaryAxis?.direction);
   if (axis) barStock(axis, chuck);
@@ -2031,17 +2061,27 @@ function panelAction(act, v, b) {
     // Back in the first workholding the manifest offers, zeroed on the
     // stock's top front-left corner.
     if (v === '3') {
-      const fixture = S.manifest.entity('fixture').fields.find((f) => f.write?.path === 'fixture')?.choices?.[0]?.value ?? null;
+      const fixture = fixtureKindField()?.choices?.[0]?.value ?? null;
       editSetup('3-axis setup', {threeAxis:true, chuck:null, fixture, origin:{x:'min', y:'min', z:'stockTop', ref:'stock'}});
       return;
     }
-    turnOnBar(setup, defaultBarAxis(modelBounds(), stock), '4th-axis setup');
+    turnOnBar(setup, defaultBarAxis(setup.rotaryAxis?.candidates, stock), '4th-axis setup');
     return;
   }
   if (act === 'abar') { disarm(); turnOnBar(setup, v, `A along the part's ${v.toUpperCase()}`); return; }
   if (act === 'arev') { editSetup('Turn the part end for end', {rotaryReversed:!setup.rotaryReversed}); return; }
   if (act === 'asign') {
     enqueue(`A+ turns ${v === '1' ? 'counter-clockwise' : 'clockwise'}`, (id) => api.settings(id, {machine:{...S.job.settings.machine, rotarySign:+v}}));
+    return;
+  }
+  if (act === 'hkind') {
+    // Clamps or a plate come with blocks to size and place, unless the
+    // setup has some already.
+    const label = fixtureKindField()?.choices?.find((c) => c.value === v)?.label ?? v;
+    editSetup(`Workholding: ${label}`, {fixture:v});
+    const preset = {clamps:'toe-clamps', plate:'fixture-plate'}[v];
+    const own = (S.items ?? S.job.fixtures?.items ?? []).filter((item) => forSetup(item, setup.id));
+    if (preset && !own.length) changeItems(null, {op:'add', preset});
     return;
   }
   if (act === 'hold') { editSetup(v === 'tail' ? 'Chuck and tailstock' : 'Chuck only', {chuck:{...setup.chuck, tailstock:v === 'tail'}}); return; }
@@ -2067,7 +2107,7 @@ function panelAction(act, v, b) {
       const k = 'xyz'.indexOf(axis), extent = b.max[k] - b.min[k];
       const grip = on ? (setup.chuck?.grip ?? CHUCK_GRIP) + CHUCK_CLEAR : 1;
       const round = stock.mode !== 'cylinder' ? {axis, mode, ends:grip, length:extent + 2 * grip}
-        : mode === 'fixed' ? {axis, mode, diameter:Math.ceil(roundDiameter(stock, b) * 10) / 10, length:Math.max(stock.height ?? 0, extent + 2 * (stock.ends ?? 1))}
+        : mode === 'fixed' ? {axis, mode, diameter:Math.ceil(barDiameterNow(setup, stock, b) * 10) / 10, length:Math.max(stock.height ?? 0, extent + 2 * (stock.ends ?? 1))}
         : {axis, mode, ends:Math.max(grip, ((stock.height ?? extent) - extent) / 2), radial:Math.max(0, ((stock.diameter ?? 0) - (roundDiameter({axis, grow:0}, b) ?? 0)) / 2) || 2};
       setStock('Round stock', roundStock(round, b));
       // A 3-axis setup stays 3-axis: the bar is held still, not turned.
@@ -3514,6 +3554,7 @@ $('#layers').addEventListener('click', (e) => {
   b.setAttribute('aria-pressed', String(on));
   viewport.setLayer(b.dataset.layer, on);
   if (!on && b.dataset.layer === 'lens') $('#lens').hidden = true;
+  if (b.dataset.layer === 'stock') syncSnaps();
 });
 
 $('#viewsw').addEventListener('click', (e) => {
