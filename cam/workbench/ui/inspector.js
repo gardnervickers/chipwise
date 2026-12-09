@@ -71,7 +71,7 @@ export class Inspector {
       else if (b.dataset.ostepNext) this.nextStep(b.dataset.ostepNext);
       else if (b.dataset.cmpOp) this.compound(b.closest('[data-compound]'), b.dataset.cmpOp);
       else if (b.dataset.reset) this.onEdit(this.targetOf(b.dataset.reset), this.fields.get(b.dataset.reset), {source:'calc'}, true);
-      else if (b.dataset.suggest) this.onEdit(this.target, this.fields.get(b.dataset.suggest), Number(b.dataset.value));
+      else if (b.dataset.suggest) this.onEdit(this.targetOf(b.dataset.suggest), this.fields.get(b.dataset.suggest), Number(b.dataset.value));
       else if (b.dataset.feature) this.onFeature(b.dataset.feature);
       else if (b.dataset.action) this.onAction(this.target, b.dataset.action, b.dataset);
     });
