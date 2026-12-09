@@ -184,6 +184,37 @@ async fn bracket_in_a_vise_reports_that_it_does_not_fit_the_trunnion() {
     assert_simulation_available(&report);
 }
 
+/// The cube in the default 150 mm vise on the trunnion: the vise, not the
+/// part, is too wide for the cradle, and the blocker says so and offers the
+/// three-axis mill.
+#[tokio::test]
+async fn a_vise_on_the_trunnion_reports_that_it_does_not_fit_the_cradle() {
+    let (job, snapshot) = empty_two_sided_cube().await;
+    assert!(machine_fit(&snapshot).is_empty());
+    let snapshot = job
+        .settings(
+            json!({"machine":{"profileId":"xyzac-table-table"}}),
+            rev(&snapshot),
+        )
+        .await;
+    let fits = machine_fit(&snapshot);
+    let top = fits
+        .iter()
+        .find(|blocker| blocker["target"]["setup"] == "top")
+        .unwrap_or_else(|| panic!("top setup fit blocker: {}", snapshot["readiness"]));
+    let text = top["text"].as_str().unwrap();
+    assert!(
+        text.contains("29.4 × 29.4 mm, 150 mm vise")
+            && text.contains("xyzac-table-table")
+            && text.contains("92 mm clear across X at the Left cradle cheek"),
+        "{text}"
+    );
+    assert_eq!(
+        top["target"]["fix"],
+        json!({"settings":{"machine.profileId":"generic-mill"}})
+    );
+}
+
 #[tokio::test]
 async fn a_small_unclamped_part_seats_on_the_trunnion_platter() {
     let job = Job::cube().await;
@@ -221,6 +252,32 @@ async fn refused_setup_settings(job: &Job, setup: &str, body: Value, prior: u64)
 }
 
 /// A cube with a manual bottom setup, planned.
+/// The cube opened as the workbench opens it, on the three-axis mill, with a
+/// setup from the top and one from the bottom and no toolpaths.
+async fn empty_two_sided_cube() -> (Job, Value) {
+    let job = Job::upload_empty("test-cube.step", CUBE).await;
+    let opened = job.plan(1).await;
+    let mut planned = job
+        .settings(
+            json!({"machine":{"profileId":"generic-mill"}}),
+            rev(&opened),
+        )
+        .await;
+    for side in ["top", "bottom"] {
+        let added = job
+            .edit("POST", "/setups", json!({"side": side}), rev(&planned))
+            .await;
+        planned = job.plan(rev(&added)).await;
+    }
+    assert_eq!(
+        planned["setups"].as_array().unwrap().len(),
+        2,
+        "{}",
+        planned["setups"]
+    );
+    (job, planned)
+}
+
 async fn two_setup_cube() -> (Job, Value) {
     let job = Job::cube().await;
     job.plan(1).await;
@@ -475,7 +532,21 @@ async fn fixture_items_scoped_to_one_setup_leave_the_others_alone() {
 async fn setup_settings_round_trip_the_snapshot_origin() {
     let job = Job::sample("bracket").await;
     let initial = job.plan(1).await;
-    let mut prior = 1;
+    check_snapshot_origin_round_trip(job, initial).await;
+}
+
+/// [setup_settings_round_trip_the_snapshot_origin] on the cube set up from
+/// the top and the bottom, with no toolpaths.
+#[tokio::test]
+async fn setup_settings_round_trip_the_cubes_snapshot_origins() {
+    let (job, initial) = empty_two_sided_cube().await;
+    check_snapshot_origin_round_trip(job, initial).await;
+}
+
+/// Send each of the job's two setups its own snapshot origin and work
+/// offset, and require its frame, offset and bounds to stay as they were.
+async fn check_snapshot_origin_round_trip(job: Job, initial: Value) {
+    let mut prior = rev(&initial);
     let mut expected = initial["setups"].clone();
     for index in 0..2 {
         let setup = &initial["setups"][index];
@@ -581,6 +652,21 @@ async fn centered_origin_keeps_the_second_side_and_names_an_overlapping_fixture(
 async fn model_frame_fixtures_round_trip_and_stay_with_the_part() {
     let job = Job::sample("bracket").await;
     let initial = job.plan(1).await;
+    check_model_frame_fixtures(job, initial).await;
+}
+
+/// [model_frame_fixtures_round_trip_and_stay_with_the_part] on the cube
+/// set up from the top and the bottom, with no toolpaths.
+#[tokio::test]
+async fn model_frame_fixtures_round_trip_and_stay_with_the_cube() {
+    let (job, initial) = empty_two_sided_cube().await;
+    check_model_frame_fixtures(job, initial).await;
+}
+
+/// Put a keep-out beside the stock in each of the job's two setups, given
+/// in model coordinates, and check each resolves to the work box it was
+/// made from and stays with the part when the first setup's origin moves.
+async fn check_model_frame_fixtures(job: Job, initial: Value) {
     let to_model = |setup: &Value, work: [f64; 3]| -> [f64; 3] {
         let rotation = &setup["frame"]["rotation"];
         let origin = &setup["frame"]["originModel"];
@@ -644,7 +730,7 @@ async fn model_frame_fixtures_round_trip_and_stay_with_the_part() {
         expected.push(json!({"center":[x + 3.0, y + 2.0],"size":[6.0,4.0],"zMin":-5.0,"zMax":3.0}));
     }
     let edit = job
-        .edit("PUT", "/fixtures", json!({"items": items}), 1)
+        .edit("PUT", "/fixtures", json!({"items": items}), rev(&initial))
         .await;
     let planned = job.plan(rev(&edit)).await;
     for (index, id) in [(0, "a"), (1, "b")] {
