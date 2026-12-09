@@ -161,6 +161,71 @@ pub(super) fn open_floor(
     .map(Some)
 }
 
+/// A slot from the top edges of its two walls, each picked as an open
+/// chain: two parallel straight lines at one height. Its width is their
+/// spacing, its length where both run, each end open on the part's outline
+/// and square inside it, and its floor at `floor` unless set. `None` when
+/// the two are not such a pair.
+pub(super) fn between_rims(
+    op: &Operation,
+    rims: [&DirectedCurve; 2],
+    floor: f64,
+    setup: &Value,
+) -> Result<Option<Value>, String> {
+    const SAME: f64 = 1e-3;
+    let xy = |p: &[f64; 3]| Point2::new(p[0], p[1]);
+    let line = |rim: &DirectedCurve| {
+        let (a, b) = (xy(&rim.points[0]), xy(rim.points.last()?));
+        let length = a.distance(b);
+        let straight = !rim.closed
+            && length > SAME
+            && rim.points.iter().all(|p| {
+                ((xy(p) - a).perp_dot(b - a) / length).abs() < SAME
+                    && (p[2] - rim.points[0][2]).abs() < SAME
+            });
+        straight.then_some((a, (b - a) / length))
+    };
+    let (Some((a, axis)), Some((other, other_axis))) = (line(rims[0]), line(rims[1])) else {
+        return Ok(None);
+    };
+    if axis.perp_dot(other_axis).abs() > SAME || (rims[0].points[0][2] - rims[1].points[0][2]).abs() > SAME {
+        return Ok(None);
+    }
+    let width = (other - a).dot(axis.perp()).abs();
+    if width < SAME {
+        return Ok(None);
+    }
+    let span = |rim: &DirectedCurve| {
+        let ends = [&rim.points[0], rim.points.last().unwrap()].map(|p| (xy(p) - a).dot(axis));
+        [ends[0].min(ends[1]), ends[0].max(ends[1])]
+    };
+    let (first, second) = (span(rims[0]), span(rims[1]));
+    let (start, end) = (first[0].max(second[0]), first[1].min(second[1]));
+    if end - start < SAME {
+        return Ok(None);
+    }
+    // The centreline runs midway between the two walls.
+    let across = axis.perp() * ((other - a).dot(axis.perp()) / 2.);
+    let at = |t: f64| a + axis * t + across;
+    let bounds = if setup["part_bounds"].is_object() {
+        &setup["part_bounds"]
+    } else {
+        &setup["stock"]
+    };
+    let shape = |point: Point2| {
+        let on_outline = (0..2).any(|i| {
+            ["min", "max"].iter().any(|key| {
+                bounds[key][i]
+                    .as_f64()
+                    .is_some_and(|edge| (point.to_array()[i] - edge).abs() < SAME)
+            })
+        });
+        if on_outline { "open" } else { "square" }.to_owned()
+    };
+    let (from, to) = (at(start), at(end));
+    straight(op, setup, [from, to], width, [shape(from), shape(to)], floor).map(Some)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -259,6 +324,44 @@ mod open_floor_tests {
             .map(|key| serde_json::from_value(slot[key].clone()).unwrap())
             .collect();
         assert!(ends.iter().all(|end| end[1].abs() < 1e-6 && (end[0].abs() - 20.).abs() < 1e-6));
+        // Picked instead by the top edges of its two walls: the same slot,
+        // its floor where the walls end.
+        let rims: Vec<crate::GeometryChain> = part.mesh["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+            .filter(|(_, edge)| {
+                let points: Vec<f64> = serde_json::from_value((*edge).clone()).unwrap();
+                points.chunks_exact(3).all(|p| {
+                    (p[2] - 20.).abs() < 1e-6 && (p[1].abs() - 5.).abs() < 1e-6
+                })
+            })
+            .map(|(id, _)| crate::GeometryChain {
+                edges: vec![format!("edge-{id}")],
+                closed: false,
+                reversed: false,
+                start_extension: 0.,
+                end_extension: 0.,
+            })
+            .collect();
+        assert_eq!(rims.len(), 2);
+        let operation = Operation {
+            targets: Some(OperationTargets {
+                chains: rims,
+                ..Default::default()
+            }),
+            ..operation
+        };
+        let picked = crate::operation_targets::geometry(
+            &operation,
+            &[],
+            &SurfaceTargets::new(&part, &setup),
+        )
+        .unwrap();
+        assert_eq!(picked["ends"], json!(["open", "open"]), "{picked}");
+        assert!((picked["width"].as_f64().unwrap() - 10.).abs() < 1e-6, "{picked}");
+        assert!((picked["floor_z"].as_f64().unwrap() - 8.).abs() < 1e-6, "{picked}");
     }
 
     /// A rectangle with neither end on the part's outline is a pocket, not
@@ -283,5 +386,43 @@ mod open_floor_tests {
         let slot = open_floor(&op, &guide, &setup).unwrap().unwrap();
         assert_eq!(slot["ends"], json!(["square", "open"]), "{slot}");
         assert_eq!(slot["width"], 4.);
+    }
+}
+
+#[cfg(test)]
+mod rim_tests {
+    use super::*;
+
+    /// The top edges of the split slot's two walls make a slot 10 wide and
+    /// 40 long, open at both ends, down to the floor the walls reach.
+    #[test]
+    fn two_rim_edges_make_a_slot_between_them() {
+        let setup = json!({"stock":{"max":[20,12,20]},"part_bounds":{"min":[-20,-12,0],"max":[20,12,20]}});
+        let op = Operation {
+            kind: crate::spec::targets::SLOT.into(),
+            ..Default::default()
+        };
+        let rim = |y: f64, reversed: bool| {
+            let mut points = vec![[-20., y, 20.], [0., y, 20.], [20., y, 20.]];
+            if reversed {
+                points.reverse();
+            }
+            DirectedCurve { points, closed: false }
+        };
+        let (near, far) = (rim(-5., false), rim(5., true));
+        let slot = between_rims(&op, [&near, &far], 8., &setup).unwrap().unwrap();
+        assert_eq!(slot["ends"], json!(["open", "open"]), "{slot}");
+        assert_eq!(slot["width"], 10.);
+        assert_eq!(slot["length"], 40.);
+        assert_eq!(slot["a"], json!([-20., 0.]));
+        assert_eq!(slot["b"], json!([20., 0.]));
+        assert_eq!(slot["floor_z"], 8.);
+        assert_eq!(slot["top_z"], 20.);
+        // Not parallel: no slot.
+        let skew = DirectedCurve {
+            points: vec![[-20., -5., 20.], [20., 0., 20.]],
+            closed: false,
+        };
+        assert!(between_rims(&op, [&skew, &far], 8., &setup).unwrap().is_none());
     }
 }
