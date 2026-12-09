@@ -44,7 +44,11 @@ use chipwise_sim::{
     },
 };
 use chipwise_toolpath::Feed;
-use chipwise_verify::{Context, clearance, mark_consequences, motion_findings, stock_findings};
+use chipwise_verify::{
+    Context,
+    clearance::{self, GougeMemo},
+    mark_consequences, motion_findings, stock_findings,
+};
 
 use crate::{
     frame::{Frame, setup_frame},
@@ -125,6 +129,10 @@ pub struct ReplayInput<'a> {
     pub operation_names: &'a BTreeMap<String, String>,
     /// The stock the setup before this one left, in this setup's frame.
     pub transfer: Option<StockTransfer<'a>>,
+    /// Answers of the part sweep that the host keeps between replays. A
+    /// chord it holds an answer for is not swept again; the result is the
+    /// same with or without it.
+    pub gouge_memo: Option<&'a GougeMemo>,
     pub canceled: &'a AtomicBool,
     /// Called as each stage finishes, with its name and when it started.
     pub timing: &'a dyn Fn(&str, Instant),
@@ -138,6 +146,7 @@ impl Replay {
             planned,
             operation_names,
             transfer,
+            gouge_memo,
             canceled,
             timing,
         } = input;
@@ -269,6 +278,7 @@ impl Replay {
                 &motion,
                 &frame,
                 &context,
+                gouge_memo,
                 canceled,
             )?);
             timing("simulation fixture and machine clearance", started);
@@ -831,6 +841,7 @@ fn part_findings(
     motion: &MotionProgram,
     frame: &Frame,
     context: &Context<'_>,
+    memo: Option<&GougeMemo>,
     canceled: &AtomicBool,
 ) -> Result<Vec<Finding>, String> {
     let superseded = || "Simulation revision was superseded".to_owned();
@@ -838,10 +849,7 @@ fn part_findings(
         tip: frame.model(pose.tip),
         axis: frame.model_direction(pose.axis),
     };
-    let mut scene = ClearanceScene::new();
-    scene
-        .add_part("finished part", part, 0.0, 0.0)
-        .map_err(|error| error.to_string())?;
+    let scene = clearance::PartScene::new(part).map_err(|error| error.to_string())?;
     let mut findings = Vec::new();
     for (tool, assembly) in tool_assemblies(lowered, motion).into_iter().enumerate() {
         let Some(assembly) = assembly else {
@@ -862,7 +870,8 @@ fn part_findings(
                 .zip(program)
                 .and_then(|(id, program)| program.authorized_removal.get(id))
         };
-        let mut gouges = clearance::sweep_part(&scene, assembly, &chords, context.tolerance)
+        let mut gouges = scene
+            .sweep(assembly, &chords, context.tolerance, memo)
             .map_err(|error| error.to_string())?;
         gouges.retain(|gouge| {
             removal(chords[gouge.chord].op)
@@ -894,7 +903,8 @@ fn tool_assemblies<'a>(
 /// Check the decoded program against the bodies the stock sweep does not
 /// model: the setup's fixtures, with every tool assembly, and the machine's
 /// own bodies against the part, the fixtures and the blank. One machine
-/// finding is reported per separate contact.
+/// finding is reported per separate contact. `memo` spares the part sweep
+/// the chords it has answered before.
 #[allow(clippy::too_many_arguments)]
 pub fn clearance_findings(
     part: &Part,
@@ -904,6 +914,7 @@ pub fn clearance_findings(
     motion: &MotionProgram,
     frame: &Frame,
     context: &Context<'_>,
+    memo: Option<&GougeMemo>,
     canceled: &AtomicBool,
 ) -> Result<Vec<Finding>, String> {
     let superseded = || "Simulation revision was superseded".to_owned();
@@ -925,6 +936,7 @@ pub fn clearance_findings(
         motion,
         frame,
         context,
+        memo,
         canceled,
     )?);
     let model = &lowered.lowering.machine;

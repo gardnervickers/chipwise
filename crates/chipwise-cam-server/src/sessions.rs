@@ -64,6 +64,9 @@ pub(crate) struct App {
     analyzers: Arc<Semaphore>,
     planners: Arc<PlanQueue>,
     verifiers: Arc<Semaphore>,
+    /// Answers of the replay's part sweep, kept for the life of the process
+    /// and shared by every job: they are keyed by what was asked.
+    gouge_memo: Arc<chipwise_verify::clearance::GougeMemo>,
     /// Playback work has its own lane, so the view never queues behind a
     /// verification that holds the verifier.
     players: Arc<Semaphore>,
@@ -213,7 +216,8 @@ impl App {
             .get(&key)
             .and_then(Weak::upgrade)
             .unwrap_or_else(|| {
-                let mut simulations = Simulations::new(run.canceled.clone());
+                let mut simulations =
+                    Simulations::new(run.canceled.clone(), self.gouge_memo.clone());
                 if let Some((_, _, previous)) = cache
                     .retained
                     .iter()
@@ -287,6 +291,7 @@ impl App {
             analyzers: Arc::new(Semaphore::new(1)),
             planners: Arc::default(),
             verifiers: Arc::new(Semaphore::new(1)),
+            gouge_memo: Arc::default(),
             players: Arc::new(Semaphore::new(1)),
             simulations: Mutex::default(),
             event_log,
@@ -2443,6 +2448,91 @@ mod tests {
                 assert!((0. ..=total).contains(&t), "{problem}");
             }
         }
+    }
+
+    /// The replay's sweep of the cutter against the part is asked again only
+    /// about motion it has not seen. A feed edit changes when the tool is
+    /// where, not where it goes, so the verification after it takes its
+    /// answers from the one before and finds the same.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn verification_after_an_edit_sweeps_only_new_motion_against_the_part() {
+        use axum::{
+            body::{Body, to_bytes},
+            http::{Request, header},
+        };
+        use tower::ServiceExt;
+
+        let app = App::open(None, None, None).unwrap();
+        let cube = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
+        let job = app.create("cube.step", cube.to_vec()).unwrap();
+        let (past, mut live) = job.subscribe().unwrap();
+        let mut ready = past
+            .iter()
+            .any(|event| event["type"] == "rev" && event["state"] == "ready");
+        while !ready {
+            let event = live.recv().await.unwrap();
+            ready = event["type"] == "rev" && event["state"] == "ready";
+        }
+        let verified = || async {
+            let run = job.lock().unwrap().verification_run();
+            run.wait_for_report().await;
+            let state = job.lock().unwrap();
+            let report = state.verification.clone().expect("a report");
+            (state.rev, report)
+        };
+        let part_rows = |report: &Value| -> Vec<Value> {
+            report["problems"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|problem| problem["kind"] == "gouge")
+                .map(|problem| json!([problem["code"], problem["op"], problem["xyz"]]))
+                .collect()
+        };
+        let (rev, first) = verified().await;
+        let (reused, swept) = app.gouge_memo.counts();
+        assert_eq!(reused, 0, "nothing to reuse the first time");
+        assert!(swept > 0, "every cutting chord was swept");
+
+        let snapshot = job.lock().unwrap().snapshot(&job.id);
+        let facing = snapshot["setups"][0]["ops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|op| op["kind"] == chipwise_cam::spec::targets::FACING)
+            .expect("the cube is faced");
+        let feed = facing["params"]["feed"]["value"].as_f64().unwrap() * 0.9;
+        let request = Request::builder()
+            .method("PATCH")
+            .uri(format!(
+                "/api/jobs/{}/ops/{}",
+                job.id,
+                facing["id"].as_str().unwrap()
+            ))
+            .header(header::HOST, "127.0.0.1:8737")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::IF_MATCH, format!("\"{rev}\""))
+            .body(Body::from(json!({"params":{"feed":feed}}).to_string()))
+            .unwrap();
+        let response = crate::api::router_for(app.clone())
+            .oneshot(request)
+            .await
+            .unwrap();
+        let status = response.status();
+        let body = to_bytes(response.into_body(), 16 * 1024 * 1024)
+            .await
+            .unwrap();
+        assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&body));
+
+        let (edited, second) = verified().await;
+        assert_eq!(edited, rev + 1);
+        let (now_reused, now_swept) = app.gouge_memo.counts();
+        assert_eq!(
+            (now_reused, now_swept),
+            (swept, swept),
+            "every chord was answered from the first verification"
+        );
+        assert_eq!(part_rows(&second), part_rows(&first));
     }
 
     /// After a restart every open tab resumes its saved job the same way. The
