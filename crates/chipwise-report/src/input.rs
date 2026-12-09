@@ -275,6 +275,8 @@ pub struct Readiness {
     pub notes: Vec<Note>,
     pub unfinished: Option<Vec<String>>,
     pub blocked_coverage: Vec<String>,
+    /// How many warnings stand: the workbench's "Worth a look" rows.
+    pub warnings: u64,
 }
 
 #[derive(Debug, Deserialize)]

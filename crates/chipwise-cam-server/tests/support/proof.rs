@@ -24,6 +24,8 @@ use crate::common::{
 
 const Z_TOLERANCE_MM: f64 = 0.01;
 const SHEET_READY: &str = "READY TO RUN";
+/// A ready sheet with warnings standing: "READY WITH 2 WARNINGS".
+const SHEET_READY_WITH: &str = "READY WITH ";
 const SHEET_INCOMPLETE: &str = "POSTED — PART INCOMPLETE";
 pub(crate) const SHEET_BLOCKED: &str = "NOT READY — DO NOT RUN";
 const UNFINISHED_PREFIX: &str = "The program leaves part of the job undone: ";
@@ -199,6 +201,7 @@ pub(crate) fn snapshot_is_checking(job: &Value) -> bool {
 fn sheet_unfinished<'a>(sheet: &'a Value, label: &str) -> Option<&'a str> {
     match label {
         SHEET_READY => Some(""),
+        label if label.starts_with(SHEET_READY_WITH) => Some(""),
         SHEET_INCOMPLETE => Some(
             rows(&sheet["status"]["sentences"])
                 .find_map(|sentence| {
@@ -250,6 +253,7 @@ fn compare_readiness<'a>(
     let label = sheet["status"]["label"].as_str().unwrap();
     let sheet_state = match label {
         SHEET_READY => "ready",
+        label if label.starts_with(SHEET_READY_WITH) => "ready",
         SHEET_INCOMPLETE => "incomplete",
         SHEET_BLOCKED => "blocked",
         _ => panic!("unexpected setup-sheet status {label:?}"),
