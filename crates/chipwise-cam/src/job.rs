@@ -2077,5 +2077,16 @@ mod shank_tests {
             .map(|calculated| calculated["notes"].to_string())
             .unwrap_or_default();
         assert!(reason.contains("holds up to 7 mm"), "{reason}");
+        // The toolpath is refused with that reason, not with the first
+        // value its planner would find missing (#231).
+        let outcome = picked
+            .operation_outcomes
+            .iter()
+            .find(|row| row["id"] == id)
+            .unwrap();
+        let said = format!("{} {}", outcome["status"], outcome["reason"]);
+        assert_eq!(outcome["status"], "refused", "{said}");
+        assert!(said.contains("holds up to 7 mm"), "{said}");
+        assert_eq!(outcome["diagnostic"]["code"], "cutting_data", "{said}");
     }
 }
