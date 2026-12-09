@@ -37,21 +37,10 @@ pub(super) fn geometry(
     } else {
         Vec::new()
     };
+    // Closed chains that name no floor bound the automatic roughing: it
+    // clears the stock inside them down to the part, as a machining boundary.
     if floor_strategy && standalone {
         base.faces.clone_from(&floors);
-        let bottom_set = op
-            .overrides
-            .get("floor_z_mm")
-            .and_then(Value::as_f64)
-            .is_some_and(f64::is_finite)
-            || op
-                .overrides
-                .get("heights")
-                .and_then(|h| h["bottom"]["from"].as_str())
-                .is_some_and(|from| !from.is_empty());
-        if resolution == Resolution::Roughing && base.faces.is_empty() && !bottom_set {
-            return Err("Pick the pocket floor or set Bottom height. These roughing chains do not identify a floor.".into());
-        }
     }
     base.chains.clear();
     let mut geometry = geometry_without_chains(&original, templates, surface)?;
@@ -466,7 +455,7 @@ mod tests {
     }
 
     #[test]
-    fn closed_roughing_chain_without_floor_cannot_use_automatic_template_depth() {
+    fn closed_roughing_chain_without_floor_bounds_automatic_roughing() {
         let sample = include_bytes!("../../../../cam/fixtures/step-units/cube-mm.step");
         let part = analyse_step(sample).unwrap();
         // The cube's underside is a closed loop projected in XY. None of its
@@ -487,7 +476,7 @@ mod tests {
         let setup = json!({"rotation":[[1,0,0],[0,1,0],[0,0,1]], "origin_model":[0,0,0], "stock":part.bbox});
         let surface = SurfaceTargets::new(&part, &setup);
         let templates = [json!({"kind":crate::spec::targets::ROUGHING,"floor_z":-500.})];
-        let mut op = Operation {
+        let op = Operation {
             kind: crate::spec::targets::ROUGHING.into(),
             targets: Some(OperationTargets {
                 chains,
@@ -495,23 +484,15 @@ mod tests {
             }),
             ..Default::default()
         };
-        for heights in [
-            Value::Null,
-            json!({"bottom":{}}),
-            json!({"bottom":{"offset":-10.}}),
-        ] {
-            op.overrides.insert("heights".into(), heights);
-            assert!(
-                geometry(&op, &templates, &surface, Resolution::Roughing)
-                    .unwrap_err()
-                    .contains("set Bottom height")
-            );
-        }
-        op.overrides.insert(
-            "heights".into(),
-            json!({"bottom":{"from":"modelBottom","offset":1.}}),
-        );
-        assert!(geometry(&op, &templates, &surface, Resolution::Roughing).is_ok());
+        let geometry = geometry(&op, &templates, &surface, Resolution::Roughing).unwrap();
+        assert_eq!(geometry["floor_z"], -500.);
+        assert_eq!(geometry["chain_bounded_roughing"], true);
+        let region: Region2 = serde_json::from_value(geometry["roughing_region"].clone()).unwrap();
+        let [x0, y0, _] = part.bbox.min;
+        let [x1, y1, _] = part.bbox.max;
+        let middle = Point2::new((x0 + x1) / 2., (y0 + y1) / 2.);
+        assert!(region.signed_clearance(middle) > 0.);
+        assert!(region.signed_clearance(Point2::new(x1 + 1., middle.y)) < 0.);
     }
 
     #[test]

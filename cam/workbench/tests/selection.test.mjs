@@ -78,6 +78,16 @@ test('edges snap within the radius and only on the face under the cursor', () =>
   assert.equal(ladder.nearestEdge(project, 50, 4, undefined, 6)?.id, 'edge-1');
 });
 
+test('with a sight test the nearest edge in view wins, on any face', () => {
+  const ladder = new Ladder(manifest, features);
+  const project = ([x, y]) => ({x:x*10, y:y*10, behind:false});
+  // edge-1 is nearer the cursor but hidden; edge-3 runs 5 px off, in view.
+  const seen = ([x]) => x > 14;
+  assert.equal(ladder.nearestEdge(project, 147, 4, 'face-5', 6, seen)?.id, 'edge-3');
+  assert.equal(ladder.nearestEdge(project, 50, 4, 'face-5', 6, seen), null);
+  assert.equal(ladder.nearestEdge(project, 50, 4, 'face-5', 6, () => true)?.id, 'edge-1');
+});
+
 test('a tangent chain runs on through edges in line and stops at a corner', () => {
   const ladder = new Ladder(manifest, features);
   const edge = features.find((f) => f.id === 'edge-1');

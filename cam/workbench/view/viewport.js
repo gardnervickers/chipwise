@@ -107,6 +107,43 @@ function toolModel(tool) {
 
 // Snap marker colours: the stock box orange, the model box blue, points
 // on the part's own edges green.
+// A polyline as a band 2 × `width` pixels wide: each segment is a
+// quad whose corners the vertex shader pushes apart across the segment on
+// screen. WebGL draws plain lines one pixel wide.
+function bandMaterial(color, width) {
+  return new THREE.ShaderMaterial({
+    uniforms:{color:{value:new THREE.Color(color)}, width:{value:width}, size:{value:new THREE.Vector2(400,300)}},
+    vertexShader:`attribute vec3 other; attribute float across; uniform float width; uniform vec2 size;
+      void main() {
+        vec4 a = projectionMatrix*modelViewMatrix*vec4(position,1.), b = projectionMatrix*modelViewMatrix*vec4(other,1.);
+        vec2 d = normalize((b.xy/b.w - a.xy/a.w)*size + 1e-9);
+        gl_Position = a + vec4(vec2(-d.y,d.x)*across*width/size*a.w, 0., 0.);
+      }`,
+    fragmentShader:`uniform vec3 color; void main() { gl_FragColor = vec4(color, 1.); }`,
+    depthTest:false, transparent:true,
+  });
+}
+
+function band(points, material) {
+  const pos = [], other = [], across = [], index = [];
+  for (let i = 1; i < points.length; i++) {
+    const a = points[i-1], b = points[i], n = pos.length/3;
+    // Each end's offset is taken across the segment, toward the other end.
+    pos.push(...a,...a,...b,...b);
+    other.push(...b,...b,...a,...a);
+    across.push(1,-1,1,-1);
+    index.push(n,n+1,n+2,n,n+2,n+3);
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position',new THREE.Float32BufferAttribute(pos,3));
+  geometry.setAttribute('other',new THREE.Float32BufferAttribute(other,3));
+  geometry.setAttribute('across',new THREE.Float32BufferAttribute(across,1));
+  geometry.setIndex(index);
+  const mesh = new THREE.Mesh(geometry,material);
+  mesh.frustumCulled = false;
+  return mesh;
+}
+
 const SNAP_COLORS = {stock:0xf5a524, part:0x6cc4ff, model:0x7ee081};
 const snapTextures = new Map();
 // One marker picture per kind, box and state: a square corner, a diamond
@@ -211,7 +248,7 @@ export class Viewport extends EventTarget {
     // Edges a click would take, drawn over the part.
     this.lines = new THREE.Group();
     this.lines.renderOrder = 11;
-    this.lineMaterial = new THREE.LineBasicMaterial({color:0x8fd6ff,depthTest:false,transparent:true});
+    this.lineMaterial = bandMaterial(0x8fd6ff, 1.5);
     this.work.add(this.lines);
     // The line a setup's part turns about on a rotary table, when shown.
     this.axis = null;
@@ -267,6 +304,7 @@ export class Viewport extends EventTarget {
     this.renderer.setSize(w,h,false);
     this.camera.aspect = w/h;
     this.camera.updateProjectionMatrix();
+    this.lineMaterial?.uniforms.size.value.set(w/2,h/2);
     this.dirty();
   }
 
@@ -450,14 +488,15 @@ export class Viewport extends EventTarget {
     this.dirty();
   }
 
-  // Polylines in the setup frame to light as edges; none clears them.
+  // Polylines in the setup frame to light as edges, a few pixels wide so
+  // they read against the part; none clears them.
   setLines(polylines = [], labels = []) {
     for (const child of [...this.lines.children]) {
       this.lines.remove(child);
-      if (child.isLine) child.geometry.dispose();
+      if (child.isMesh) child.geometry.dispose();
     }
     for (const points of polylines) {
-      const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(points.map((p) => new V3(...p))),this.lineMaterial);
+      const line = band(points,this.lineMaterial);
       line.renderOrder = 11;
       this.lines.add(line);
     }
@@ -733,7 +772,7 @@ export class Viewport extends EventTarget {
     } else this.stage.position.set(0,0,0);
     this.tool.position.copy(tip);
     this.tool.quaternion.setFromUnitVectors(new V3(0,0,1),axis.normalize());
-    this.tool.visible = this.layers.paths && this.toolKey !== undefined && this.toolKey !== '';
+    this.tool.visible = this.layers.paths && !this.picking && this.toolKey !== undefined && this.toolKey !== '';
     this.head.position.set(0,90,tip.z+120);
   }
 
@@ -792,17 +831,26 @@ export class Viewport extends EventTarget {
     }
   }
 
+  // While a toolpath's picks are being made, the part stands clear: no
+  // stock left over it and no tool in front of it, and its path is faint.
+  setPicking(on) {
+    if (this.picking === Boolean(on)) return;
+    this.picking = Boolean(on);
+    this.syncVisibility();
+  }
+
   syncVisibility() {
-    const moving = this.transition;
+    const moving = this.transition, picking = Boolean(this.picking);
     for (const [id, s] of this.setups) {
       const shown = id === this.active || (moving && s === moving.from);
       const own = moving ? s === moving.from : id === this.active;
       s.group.visible = Boolean(own || (!moving && shown));
-      if (s.volume) s.volume.mesh.visible = this.layers.stock;
+      if (s.volume) s.volume.mesh.visible = this.layers.stock && !picking;
       s.paths.group.visible = this.layers.paths && !moving;
+      s.paths.quiet(picking);
       if (!moving) s.fixtures.visible = id === this.active && this.layers.fixtures;
     }
-    this.tool.visible = this.layers.paths && !moving && Boolean(this.toolKey);
+    this.tool.visible = this.layers.paths && !moving && !picking && Boolean(this.toolKey);
     this.dirty();
   }
 
@@ -960,6 +1008,20 @@ export class Viewport extends EventTarget {
     if (normal.dot(this.raycaster.ray.direction.clone().transformDirection(inverse)) > 0) normal.negate();
     const face = hit.object.userData.faceIds?.[hit.faceIndex];
     return {face, point, normal};
+  }
+
+  // Whether a setup-frame point on the part is in sight: no part surface
+  // stands between it and the camera. Points on an edge sit on its faces,
+  // so a small allowance keeps the faces it lies on from hiding it.
+  seen(point) {
+    const s = this.setups.get(this.active);
+    if (!s?.part) return true;
+    const at = new V3(...point).applyMatrix4(this.work.matrixWorld);
+    const from = this.camera.getWorldPosition(new V3());
+    const far = from.distanceTo(at);
+    this.raycaster.set(from, at.clone().sub(from).normalize());
+    const hit = this.raycaster.intersectObjects(s.part.children,false)[0];
+    return !hit || hit.distance >= far - Math.max(.3, far*1e-3);
   }
 
   // Screen positions of setup-frame points given as arrays.

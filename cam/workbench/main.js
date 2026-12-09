@@ -1,7 +1,7 @@
 // The viewport workbench. Wires the six contracts (manifest, document,
 // proposals, scene, timeline, status) to the panes around one 3D viewport.
 import { api, ApiError } from './api.js';
-import { $, $$, get, h, set, template } from './format.js';
+import { $, $$, get, h, num, set, template } from './format.js';
 import { Manifest } from './contracts/manifest.js';
 import { buildDocument, findEntity, valueOf } from './contracts/document.js';
 import { Timeline, loadSimulations } from './contracts/timeline.js';
@@ -76,6 +76,12 @@ const inspector = new Inspector($('#right'), {onEdit:edit, onAction:action, onFe
   onToolStep:(op) => {
     const setup = op && S.job?.setups.find((s) => s.ops.some((o) => o.id === op.id));
     viewport.previewTool(setup ? {setup:setup.id, op:op.id} : null);
+  },
+  onPickStep:(op) => {
+    if (viewport.picking === Boolean(op)) return;
+    viewport.setPicking(Boolean(op));
+    viewport.setHighlight(selectionFaces());
+    showChain(displayedChain(openOp()));
   }});
 const scrubber = new Scrubber($('#bar'), {onSeek:(t) => { S.playing = false; S.firstPlan = false; viewport.undive(); seek(t); }, onPlay:togglePlay,
   onMark:(key) => { const stop = collisionStops().find((c) => c.key === key); if (stop) { S.playing = false; S.firstPlan = false; showCollision(stop); } }});
@@ -1283,7 +1289,7 @@ function edgeAtCursor(detail) {
   const ladder = ladderOf(viewport.active);
   if (!ladder) return null;
   const r = viewport.canvas.getBoundingClientRect();
-  return ladder.nearestEdge((p) => viewport.project(p), detail.x - r.left, detail.y - r.top, null, 12);
+  return ladder.nearestEdge((p) => viewport.project(p), detail.x - r.left, detail.y - r.top, null, 12, (p) => viewport.seen(p));
 }
 
 // The point of an edge nearest the cursor and how far along the edge it is.
@@ -2384,6 +2390,8 @@ function checkChainReview(job) {
 
 function pauseChain() {
   S.chainFocus = null;
+  // Loop picking with nothing in hand just stops; a draft waits to resume.
+  if (S.chain?.mode === 'loop' && !S.chain.path && !S.chain.saving) S.chain = null;
   if (S.chain) S.chain.paused = true;
   viewport.setLines();
 }
@@ -2458,7 +2466,8 @@ function chainAction(op, name, data) {
     S.valuePick = S.live = S.orientPick = null;
     const editIndex = name === 'chain-edit' ? index : name === 'chain-pick-style' ? S.chain?.index : undefined;
     const path = name === 'chain-edit' ? chains[editIndex] : null;
-    S.chain = {op:op.id, index:editIndex, mode:data.value ?? 'manual', path, message:'',
+    const mode = data.value ?? (spec?.chainKinds?.includes('closed') ? 'loop' : 'manual');
+    S.chain = {op:op.id, index:editIndex, mode, path, message:'',
       original:editIndex == null ? null : JSON.stringify(chains[editIndex])};
   } else if (name === 'chain-resume' && S.chain?.op === op.id) {
     S.chain.paused = false;
@@ -2493,8 +2502,9 @@ function chainAction(op, name, data) {
       if (S.chain !== draft) return;
       draft.saving = false;
       if (result) {
-        S.chain = null;
-        viewport.setLines();
+        // In loop mode the next click takes another loop.
+        S.chain = draft.mode === 'loop' && draft.index == null ? {op:op.id, mode:'loop', path:null, message:''} : null;
+        showChain(null);
         S.chainReview = {rev:result.rev, index:draft.index ?? chains.length-1, draft};
         checkChainReview(S.job);
       }
@@ -2515,6 +2525,43 @@ function setRange(op) {
   draft.message = '';
 }
 
+// The loop a click takes, and the face it is the rim of. Over a face, an edge of that face gives the rim
+// through it; an edge of another face, or none, gives the face's outer rim.
+// A rim seen edge-on belongs to whichever of its faces has area in plan:
+// a wall's own rim would bound nothing.
+function loopAt(ladder, edge, face) {
+  const flat = (f) => ladder.box({faces:[f]}) != null;
+  const sides = (edge?.faces ?? []).filter((f) => ladder.faceOf.get(f)?.wires && flat(f));
+  const level = face != null && flat(face);
+  const on = !level ? sides[0] : sides.includes(face) ? face : null;
+  if (edge && on != null) return {path:rimAt(ladder.edges, on, edge, ladder.faceOf.get(on).wires), face:on};
+  if (face == null) throw Error('Point at a face or an edge of the part.');
+  if (!level) throw Error('A wall bounds no area. Point at a floor or a rim edge.');
+  const ids = ladder.outline({faces:[face]});
+  if (!ids) throw Error('This face has no closed rim.');
+  return {path:chainPath(ladder.edges, ids), face};
+}
+
+// What a click in loop mode would take here, or null.
+function loopPreview(op, edge, face) {
+  const ladder = ladderOf(S.doc.opSetup.get(op.id));
+  try { return ladder && loopAt(ladder, edge, face); } catch { return null; }
+}
+
+// A loop's name: the recognized feature it outlines, else its size in
+// plan and, when it lies level, its height.
+function loopName(setup, chain) {
+  const ladder = ladderOf(setup);
+  if (!ladder) return null;
+  const named = ladder.loopName(chain.edges);
+  if (named && !S.manifest.feature(named.kind).generic) return pickName(named);
+  const box = ladder.box({edges:chain.edges});
+  if (!box) return null;
+  const zs = chain.edges.flatMap((id) => ladder.edges.find((e) => e.id === id)?.points.map((p) => p[2]) ?? []);
+  const level = zs.length && Math.max(...zs) - Math.min(...zs) < 1e-3 ? ` at Z ${num(zs[0], 2)}` : '';
+  return `Loop ${num(box.maxX - box.minX, 1)} × ${num(box.maxY - box.minY, 1)} mm${level}`;
+}
+
 function withChainExtensions(path, previous) {
   if (path.closed || !previous) return path;
   for (const key of ['startExtension','endExtension']) if (previous[key]) path[key] = previous[key];
@@ -2527,7 +2574,7 @@ function chainPick(op, edge, face) {
   const ladder = ladderOf(S.doc.opSetup.get(op.id));
   const edges = ladder?.edges ?? [];
   const wires = ladder?.faceOf.get(face)?.wires;
-  if (!edge) { draft.invalid = true; draft.message = 'Pick a visible edge.'; renderInspector(); return; }
+  if (!edge && draft.mode !== 'loop') { draft.invalid = true; draft.message = 'Pick a visible edge.'; renderInspector(); return; }
   try {
     draft.invalid = false;
     if (draft.mode === 'range') {
@@ -2541,8 +2588,13 @@ function chainPick(op, edge, face) {
         setRange(op);
       }
     } else if (draft.mode === 'loop') {
-      draft.path = rimAt(edges, face, edge, wires);
+      const {path} = loopAt(ladder, edge, face);
+      const saved = chainsFor(withPending(op)).some((c) => c.edges.length === path.edges.length && c.edges.every((id) => path.edges.includes(id)));
+      if (saved) { draft.message = 'This loop is already picked.'; renderInspector(); return; }
+      draft.path = path;
       draft.message = '';
+      // A loop is whole as clicked: it joins the toolpath straight away.
+      if (draft.index == null) { chainAction(op, 'chain-apply', {}); return; }
     } else {
       const ids = draft.path?.edges ?? [];
       const next = ids.includes(edge.id) ? ids.filter(id => id !== edge.id) : [...ids, edge.id];
@@ -2715,8 +2767,12 @@ function aimAtCursor(detail) {
   const op = openOp();
   const edgesOnly = op && !S.live && ['features', 'faces'].every((k) => !S.manifest.kind(op.kind)?.schema?.targets?.[k]?.length);
   const r = viewport.canvas.getBoundingClientRect();
-  const edge = ladder.nearestEdge((p) => viewport.project(p), detail.x - r.left, detail.y - r.top, hit?.face, edgesOnly || activeChain(op) ? 12 : 6);
-  if (activeChain(op)) return {hit, feature:edge, rung:'oneEdge', rungs:[]};
+  const edge = ladder.nearestEdge((p) => viewport.project(p), detail.x - r.left, detail.y - r.top, hit?.face, edgesOnly || activeChain(op) ? 12 : 6, (p) => viewport.seen(p));
+  if (activeChain(op)) {
+    // In loop mode the cursor names the whole loop a click would take.
+    const {path:loop, face:rim} = S.chain.mode === 'loop' ? loopPreview(op, edge, hit?.face) ?? {} : {};
+    return {hit, feature:edge, rung:'oneEdge', rungs:[], loop, rim};
+  }
   const all = ladder.rungs(hit?.face, edge);
   if (!all.length) return {hit};
   const {rungs, start} = op && !S.live ? ladder.options(all, op.kind, targetsOf(op)) : {rungs:all, start:0};
@@ -2747,7 +2803,7 @@ function geoOf(setup) {
   // Feature points are already in the setup's frame.
   return {
     outline:(f) => ladder.outline(f), box:(f) => ladder.box(f), loopName:(ids) => ladder.loopName(ids),
-    region:(face) => ladder.group(face), label:(f) => pickName(f),
+    region:(face) => ladder.group(face), label:(f) => pickName(f), chainName:(chain) => chain.closed ? loopName(setup, chain) : null,
   };
 }
 
@@ -2786,14 +2842,19 @@ function facesOf(setup, targets) {
   return [...faces];
 }
 
+// The faces lit as picked: the free selection, or while a toolpath's picks
+// are being made, what it cuts (its chains are drawn as lines instead).
 function selectionFaces() {
-  return S.sel ? S.sel.ids.flatMap((id) => featureById(id)?.faces ?? []) : [];
+  if (S.sel) return S.sel.ids.flatMap((id) => featureById(id)?.faces ?? []);
+  const op = viewport.picking && openOp();
+  return op ? facesOf(S.doc.opSetup.get(op.id), {...targetsOf(op), chains:[]}) : [];
 }
 
 // The words at the cursor: what a click takes (its name and rung), and
 // whether the open toolpath can take it. State only, no instructions.
-function tagFor(feature, rung) {
+function tagFor(feature, rung, loop) {
   const op = openOp();
+  if (loop) return {text:loopName(S.doc.opSetup.get(op.id), loop) ?? 'Loop', word:`${loop.edges.length} edge${loop.edges.length === 1 ? '' : 's'}`, light:true};
   if (activeChain(op)) return {text:pickName(feature), word:RUNG_WORDS.oneEdge, light:true};
   const live = op && liveField(op);
   if (live?.control.pick) return {text:'', light:true};
@@ -2810,10 +2871,10 @@ function showTag(detail, aim) {
   const {feature, hit} = aim;
   const lens = $('#lens');
   const live = openOp() && liveField(openOp());
-  const tag = feature && !live?.control.pick ? tagFor(feature, aim.rung) : null;
+  const tag = (feature || aim.loop) && !live?.control.pick ? tagFor(feature, aim.rung, aim.loop) : null;
   // Where it sits on the ladder, when Tab has somewhere to go.
   const step = aim.rungs?.length > 1 ? `${aim.index + 1}/${aim.rungs.length}` : '';
-  const left = hit && viewport.layers.lens && viewport.layers.stock ? viewport.stockLeft(hit.point, hit.normal) : null;
+  const left = hit && viewport.layers.lens && viewport.layers.stock && !viewport.picking ? viewport.stockLeft(hit.point, hit.normal) : null;
   if (!tag && left == null) { lens.hidden = true; return feature ? {light:true} : null; }
   const r = viewport.canvas.getBoundingClientRect();
   lens.hidden = false;
@@ -2882,28 +2943,37 @@ function hover(detail) {
   const tag = showTag(detail, aim);
   const op = openOp();
   const chain = activeChain(op);
-  const key = `${feature?.id}:${tag?.light}:${chain?.mode ?? ''}`;
+  const loop = aim.loop;
+  const key = `${feature?.id}:${tag?.light}:${chain?.mode ?? ''}:${loop?.edges.join() ?? ''}`;
   if (key !== S.hover?.key) {
-    S.hover = feature ? {id:feature.id, key} : null;
+    S.hover = feature || loop ? {id:feature?.id, key} : null;
     const edge = feature && S.manifest.feature(feature.kind).address === 'edges';
-    viewport.setHighlight(selectionFaces(), tag?.light && !edge ? feature.faces ?? [] : []);
-    showChain(displayedChain(op), tag?.light && edge ? edgeLines(feature) : []);
-    viewport.canvas.style.cursor = tag?.light ? 'pointer' : feature ? 'not-allowed' : 'grab';
+    viewport.setHighlight(selectionFaces(), loop ? [aim.rim] : tag?.light && !edge && !chain ? feature.faces ?? [] : []);
+    showChain(displayedChain(op), loop ? edgeLines(loop) : tag?.light && edge ? edgeLines(feature) : []);
+    viewport.canvas.style.cursor = tag?.light || loop ? 'pointer' : feature ? 'not-allowed' : 'grab';
     lightChips(feature ? feature.edges ?? [feature.id] : []);
   }
 }
 
 // An edge, or each edge of a chain, as a polyline in the setup frame.
 function showChain(path, hoverLines = [], focus = false) {
-  if (!path) { viewport.setLines(hoverLines); return; }
   const op = openOp();
+  const saved = pickedLines(op);
+  if (!path) { viewport.setLines([...saved, ...hoverLines]); return; }
   const spec = op && S.manifest.kind(op.kind)?.schema?.targets;
   // When the operation has its own chart, setup XY alone cannot identify
   // its physical left side. The planner owns the chart projection.
   const area = Boolean(spec?.chainClosures?.length);
   const {lines, labels} = chainPreview(ladderOf(viewport.active)?.edges ?? [], path, !op?.orientation && area, !area);
-  viewport.setLines([...lines,...hoverLines], labels);
+  viewport.setLines([...saved,...lines,...hoverLines], labels);
   if (focus) viewport.dive([],lines.flat());
+}
+
+// While its picks are being made, a toolpath's saved chains stay drawn.
+function pickedLines(op) {
+  if (!op || !viewport.picking) return [];
+  const edges = ladderOf(viewport.active)?.edges ?? [];
+  return chainsFor(withPending(op)).flatMap((chain) => chainPreview(edges, chain, false, false).lines);
 }
 
 function edgeLines(feature) {
@@ -2944,8 +3014,10 @@ function click(detail) {
   if (live && feature) { toggleLive(op, live, feature); return; }
   if (op) {
     if (!feature) return;
-    // What the open toolpath can't cut closes it and is selected on the part.
+    // What the open toolpath can't cut closes it and is selected on the
+    // part, unless its picks are being made: then the tag has said why not.
     if (!accepts(S.manifest, op.kind, feature) && !cutsFeature(targetsOf(op), feature)) {
+      if (viewport.picking) return;
       select(null);
       pickFree(feature, false);
       return;
@@ -3058,8 +3130,9 @@ function toggleLive(op, live, feature) {
   });
 }
 
+// The camera stays where it is: what was clicked is already in view.
 function refreshPicks(op) {
-  viewport.dive(facesOf(S.doc.opSetup.get(op.id), targetsOf(op)));
+  viewport.setHighlight(selectionFaces(), viewport.lit?.[1] ?? []);
   if (S.selected === op.id) renderInspector();
 }
 
