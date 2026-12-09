@@ -472,6 +472,16 @@ pub fn pivot_for(dialect: &dyn Dialect, machine: &MachineModel) -> Option<Box<dy
     dialect.without_tcp().and_then(lookup)
 }
 
+/// `options` as a pivot post run in place of a TCP post takes them: the
+/// TCP switch and the controller's own options belong to the TCP post.
+pub fn pivot_options(options: &Options) -> Options {
+    let mut options = options.clone();
+    options.tcp_on_m = None;
+    options.tcp_off_m = None;
+    options.controller.clear();
+    options
+}
+
 /// Resolve a TCP post by stable dialect ID.
 pub fn lookup(id: &str) -> Option<Box<dyn Dialect>> {
     let id = if id == "linuxcnc" { "linuxcnc-tcp" } else { id };
