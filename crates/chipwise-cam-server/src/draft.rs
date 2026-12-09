@@ -890,12 +890,22 @@ impl Draft {
             "setupDelete" => self.delete_setup(op_id.ok_or("missing setup ID")?, body)?,
             "autoToolpaths" => {
                 let id = op_id.ok_or("missing setup ID")?;
+                // Suggestions the operator unticked in the dry run stay out.
+                let skip: Vec<String> = match body.get("skip") {
+                    Some(value) => serde_json::from_value(value.clone())
+                        .map_err(|_| "skip must list operation IDs")?,
+                    None => Vec::new(),
+                };
                 let mut request = body.clone();
+                if let Some(fields) = request.as_object_mut() {
+                    fields.remove("skip");
+                }
                 request["setup"] = json!(id);
                 let result = self.suggest(&request)?;
                 if let Some(setup) = self.engine.setups.iter_mut().find(|setup| setup.id == id) {
                     setup.suggest = true;
                 }
+                self.deleted.extend(skip);
                 result
             }
             "setupSettings" => {
