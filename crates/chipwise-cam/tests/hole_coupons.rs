@@ -107,6 +107,49 @@ fn drill_under_a_counterbore_authorizes_its_wall() {
     );
 }
 
+// The step-holes coupon's 4.2 mm blind hole is drilled to its modelled 118
+// degree point. The drill authorizes the whole modelled opening: the 8 mm
+// bore from the top at part Z20 and the cone below it to the apex,
+// 2.1 / tan 59 degrees further down. Without the cone its point was proven
+// cell by cell against the faceted cone and planning took 7 s (#76).
+#[test]
+fn a_blind_drill_authorizes_its_modelled_point() {
+    let coupon = Coupon::open(STEP_HOLES);
+    let drill = coupon
+        .suggested
+        .operations
+        .iter()
+        .find(|op| op.kind == "holes" && op.name.contains("Ø4.2 mm"))
+        .expect("suggested 4.2 mm hole")
+        .id
+        .clone();
+    let planned = coupon.plan(vec![
+        suggested(&coupon.suggestion("top", "facing")),
+        suggested(&drill),
+    ]);
+    let result = outcome(&planned, &drill);
+    assert_eq!(result["status"], "planned", "{result}");
+    let program = planned
+        .programs
+        .iter()
+        .find(|program| program.setup == "top")
+        .unwrap();
+    let removal = serde_json::to_value(&program.authorized_removal[&drill]).unwrap();
+    let [cylinder] = removal.as_array().unwrap().as_slice() else {
+        panic!("{removal}");
+    };
+    assert_eq!(cylinder["mouth"], json!([-10., 7., 20.]), "{removal}");
+    assert_eq!(cylinder["axis_out"], json!([0., 0., 1.]), "{removal}");
+    for (key, expected) in [
+        ("depth_mm", 8.0),
+        ("radius_mm", 2.1),
+        ("point_mm", 2.1 / 59.0_f64.to_radians().tan()),
+    ] {
+        let value = cylinder[key].as_f64().unwrap();
+        assert!((value - expected).abs() < 1e-3, "{key} {value}: {removal}");
+    }
+}
+
 // A vise sits on the table, so its base below a tall stock never meets the
 // machine's bed or saddle. The holes coupon on 32 mm of extra stock below
 // it (42 mm in all) in the default vise on the generic three-axis mill:

@@ -1258,7 +1258,68 @@ fn modeled_bore(
         {
             return None;
         }
-        RemovalCylinder::new(mouth, axis, hi - lo, radius)
+        let bore = RemovalCylinder::new(mouth, axis, hi - lo, radius)?;
+        // A drill whose point the model keeps cuts that cone too: authorize
+        // the whole modelled opening, which is air in the model just as the
+        // bore is, so the drill's point is proven against it and not cell by
+        // cell against the faceted cone (#76).
+        Some(
+            drill_point(part, mesh, feature, origin, axis, lo, radius)
+                .and_then(|point| bore.with_point(point))
+                .unwrap_or(bore),
+        )
+    })
+}
+
+/// The axial length of the hole's modelled drill point below the bore's
+/// floor at `floor` along `axis` from `origin`: a cone face of the feature
+/// whose rim meets that floor, whose apex lies on the axis, and whose every
+/// vertex lies within the cone from that rim to that apex.
+fn drill_point(
+    part: &crate::Part,
+    mesh: &TriMesh,
+    feature: &Value,
+    origin: Point3,
+    axis: Unit3,
+    floor: f64,
+    radius: f64,
+) -> Option<f64> {
+    const EPS: f64 = 0.01;
+    feature["faces"].as_array()?.iter().find_map(|member| {
+        let id = u32::try_from(member.as_u64()?).ok()?;
+        let face = part.analysis["faces"].get(id as usize)?;
+        if face["kind"] != "cone" || face["id"].as_u64() != Some(u64::from(id)) {
+            return None;
+        }
+        let vertices: Vec<_> = mesh
+            .face_triangle_ranges(FaceId(id))
+            .iter()
+            .cloned()
+            .flatten()
+            .filter_map(|index| mesh.triangle(index))
+            .flatten()
+            .map(|vertex| {
+                let delta = vertex - origin;
+                let axial = delta.dot(axis.get());
+                (axial, (delta - axis.get() * axial).length())
+            })
+            .collect();
+        let (apex, apex_radial) = vertices
+            .iter()
+            .copied()
+            .min_by(|a, b| a.0.total_cmp(&b.0))?;
+        let rim = vertices
+            .iter()
+            .map(|v| v.0)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let point = floor - apex;
+        (apex_radial <= EPS
+            && (rim - floor).abs() <= EPS
+            && point > EPS
+            && vertices
+                .iter()
+                .all(|&(axial, radial)| radial <= radius * (axial - apex) / point + EPS))
+        .then_some(point)
     })
 }
 
