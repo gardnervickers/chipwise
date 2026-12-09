@@ -26,7 +26,7 @@
   "crates/chipwise-cam/src/engine/contour.rs": 3,
   "crates/chipwise-cam/src/engine/contour/tests.rs": 5,
   "crates/chipwise-cam/src/engine/facing.rs": 1,
-  "crates/chipwise-cam/src/engine/facing/tests.rs": 5,
+  "crates/chipwise-cam/src/engine/facing/tests.rs": 4,
   "crates/chipwise-cam/src/engine/facing/tests/stock.rs": 4,
   "crates/chipwise-cam/src/engine/frame.rs": 14,
   "crates/chipwise-cam/src/engine/holes.rs": 19,
