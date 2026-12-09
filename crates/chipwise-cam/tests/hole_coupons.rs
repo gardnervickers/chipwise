@@ -1,5 +1,5 @@
-//! Hole operations planned on the holes and bores coupons with only the operations
-//! each test names. Dimensions come from `cam/fixtures/coupons/make_coupons.py`.
+//! Hole operations planned on the holes, bores and step-holes coupons with only the
+//! operations each test names. Dimensions come from `cam/fixtures/coupons/make_coupons.py`.
 
 #[path = "support/coupon.rs"]
 mod coupon;
@@ -12,6 +12,7 @@ use serde_json::json;
 
 const HOLES: &[u8] = include_bytes!("../../../cam/fixtures/coupons/holes.step");
 const BORES: &[u8] = include_bytes!("../../../cam/fixtures/coupons/bores.step");
+const STEP_HOLES: &[u8] = include_bytes!("../../../cam/fixtures/coupons/step-holes.step");
 const TAP: &str = "5b0c7a52-6f1e-4c2d-9d3a-2e7f1a9c4b61";
 
 // The coupon's 4.2 x 8 blind hole at the plate centre is an M5x0.8 tap
@@ -106,6 +107,49 @@ fn drill_under_a_counterbore_authorizes_its_wall() {
     );
 }
 
+// The step-holes coupon's 4.2 mm blind hole is drilled to its modelled 118
+// degree point. The drill authorizes the whole modelled opening: the 8 mm
+// bore from the top at part Z20 and the cone below it to the apex,
+// 2.1 / tan 59 degrees further down. Without the cone its point was proven
+// cell by cell against the faceted cone and planning took 7 s (#76).
+#[test]
+fn a_blind_drill_authorizes_its_modelled_point() {
+    let coupon = Coupon::open(STEP_HOLES);
+    let drill = coupon
+        .suggested
+        .operations
+        .iter()
+        .find(|op| op.kind == "holes" && op.name.contains("Ø4.2 mm"))
+        .expect("suggested 4.2 mm hole")
+        .id
+        .clone();
+    let planned = coupon.plan(vec![
+        suggested(&coupon.suggestion("top", "facing")),
+        suggested(&drill),
+    ]);
+    let result = outcome(&planned, &drill);
+    assert_eq!(result["status"], "planned", "{result}");
+    let program = planned
+        .programs
+        .iter()
+        .find(|program| program.setup == "top")
+        .unwrap();
+    let removal = serde_json::to_value(&program.authorized_removal[&drill]).unwrap();
+    let [cylinder] = removal.as_array().unwrap().as_slice() else {
+        panic!("{removal}");
+    };
+    assert_eq!(cylinder["mouth"], json!([-10., 7., 20.]), "{removal}");
+    assert_eq!(cylinder["axis_out"], json!([0., 0., 1.]), "{removal}");
+    for (key, expected) in [
+        ("depth_mm", 8.0),
+        ("radius_mm", 2.1),
+        ("point_mm", 2.1 / 59.0_f64.to_radians().tan()),
+    ] {
+        let value = cylinder[key].as_f64().unwrap();
+        assert!((value - expected).abs() < 1e-3, "{key} {value}: {removal}");
+    }
+}
+
 // A vise sits on the table, so its base below a tall stock never meets the
 // machine's bed or saddle. The holes coupon on 32 mm of extra stock below
 // it (42 mm in all) in the default vise on the generic three-axis mill:
@@ -132,4 +176,70 @@ fn a_drill_in_a_vise_on_tall_stock_clears_the_machine_bed() {
     );
     let result = outcome(&planned, &drill);
     assert_eq!(result["status"], "planned", "{result}");
+}
+
+// The step-holes coupon's 6 mm hole starts on a step 16 mm below the part's
+// top, 17 below the stock's, past the 15 mm stickout of the short spot drill,
+// so only the long one reaches it. The holes on the top take the short one,
+// since each automatic tool depends only on its own toolpath. Each drilled
+// size takes the drill of its diameter, and the 4.2 mm
+// blind hole is drilled to its modelled point: 1 mm of top stock, 8 mm of
+// wall, then 2.1 / tan 59° of 118° cone. Outlined only: tool choice and
+// depths are settled before any path is planned.
+#[test]
+fn a_hole_below_a_deep_step_takes_the_long_spot_drill_and_each_size_its_drill() {
+    let coupon = Coupon::open(STEP_HOLES);
+    let ids = coupon
+        .suggested
+        .operations
+        .iter()
+        .filter(|op| matches!(op.kind.as_str(), "spot" | "holes"))
+        .map(|op| suggested(&op.id))
+        .collect();
+    let outlined = coupon.outline(ids);
+    let operations: Vec<_> = outlined.plan["setups"][0]["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|op| op["enabled"] == true)
+        .collect();
+    let tool = |op: &serde_json::Value| op["params"]["tool"]["value"].as_str().unwrap().to_owned();
+    let spots: Vec<_> = operations
+        .iter()
+        .filter(|op| op["kind"] == "spot")
+        .collect();
+    assert_eq!(spots.len(), 3, "{operations:?}");
+    for spot in &spots {
+        let fits = &spot["readouts"]["toolFits"];
+        if spot["top_z"] == -17.0 {
+            assert_eq!(*fits, json!(["spot-long"]), "{spot}");
+            assert_eq!(tool(spot), "spot-long", "{spot}");
+        } else {
+            assert_eq!(spot["top_z"], -1.0, "{spot}");
+            assert_eq!(*fits, json!(["spot1", "spot-long"]), "{spot}");
+            assert_eq!(tool(spot), "spot1", "{spot}");
+        }
+    }
+    let holes: std::collections::BTreeMap<_, _> = operations
+        .iter()
+        .filter(|op| op["kind"] == "holes")
+        .map(|op| (tool(op), *op))
+        .collect();
+    assert_eq!(
+        holes.keys().collect::<Vec<_>>(),
+        ["drill4.2", "drill6", "drill9"],
+        "{operations:?}"
+    );
+    let blind = holes["drill4.2"];
+    assert_eq!(blind["bottom"], "drill_point", "{blind}");
+    assert_eq!(blind["bottom_z"], -9.0, "{blind}");
+    let tip = -9.0 - 2.1 / 59.0_f64.to_radians().tan();
+    assert!(
+        (blind["tip_limit_z"].as_f64().unwrap() - tip).abs() < 1e-3,
+        "{tip}: {blind}"
+    );
+    for (drill, top) in [("drill6", -17.0), ("drill9", -1.0)] {
+        assert_eq!(holes[drill]["bottom"], "through", "{}", holes[drill]);
+        assert_eq!(holes[drill]["top_z"], top, "{}", holes[drill]);
+    }
 }

@@ -915,15 +915,15 @@ async fn a_dishs_surface_finish_splits_at_45_degrees_and_stays_off_the_top_land(
         &MachineConfig::default(),
     );
     // The blank stands 1 mm over the plate, so the land is at Z-1: the
-    // 40 mm square less the dish's rim, of radius² 16² - 10² = 156. The
-    // shallow band alone, the dish within 16 sin 45° = 11.3 mm of its middle,
-    // is about 400 mm², which rows at any stepover under 4 mm cover with
-    // more than 100 mm of feed.
+    // 30 mm square less the dish's rim, of radius² 12² - 7.5² = 87.75. The
+    // shallow band alone, the dish within 12 sin 45° = 8.5 mm of its middle,
+    // is about 226 mm², which rows at any stepover under 4 mm cover with
+    // more than 50 mm of feed.
     const TOL: f64 = 0.005;
     let land = land_at(DISH, top, -1.0, TOL);
-    let area = 40.0 * 40.0 - std::f64::consts::PI * 156.0;
+    let area = 30.0 * 30.0 - std::f64::consts::PI * 87.75;
     assert!((land.area() - area).abs() < 0.01 * area, "{}", land.area());
     let feeds = posted_feed_moves(&posted, &program, surface["id"].as_str().unwrap());
     let below = distance_fed_below_a_land(feeds, &land, -1.0, TOL);
-    assert!(below > 100.0, "{below} mm");
+    assert!(below > 50.0, "{below} mm");
 }

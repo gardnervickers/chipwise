@@ -457,6 +457,12 @@ impl Solid {
         })
     }
 
+    /// The widest the solid is between two local heights, when it keeps
+    /// its profile.
+    pub fn max_radius_between(&self, low: f64, high: f64) -> Option<f64> {
+        Some(self.profile.as_ref()?.bounding_cylinder(low, high)?.r_max)
+    }
+
     pub fn feature_at(&self, point: Point3) -> Feature {
         let query = DVec2::new(point.x.hypot(point.y), point.z);
         let mut result = self.edges[0].feature;
