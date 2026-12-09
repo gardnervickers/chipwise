@@ -23,6 +23,9 @@ fn id(t: &Value) -> &str {
 }
 
 /// The tool library: which tool cuts what.
+/// The tap mode that thread-mills instead of tapping.
+const TAP_THREAD_MILL: &str = "threadMill";
+
 pub struct Library<'a> {
     tools: Vec<&'a Value>,
     drill_tolerance: f64,
@@ -453,13 +456,13 @@ impl<'a> Library<'a> {
                 CutModel::Tapping
                     if shape == "tap"
                         && tap_diameter(tool)
-                        && wanted["tap_mode"] != "threadMill" =>
+                        && wanted["tap_mode"] != TAP_THREAD_MILL =>
                 {
                     Some(CutKind::Tapping)
                 }
                 CutModel::Tapping
                     if shape == "thread_mill"
-                        && wanted["tap_mode"] == "threadMill"
+                        && wanted["tap_mode"] == TAP_THREAD_MILL
                         && thread_diameter(tool) =>
                 {
                     Some(CutKind::ThreadMill)
@@ -668,7 +671,7 @@ impl<'a> Library<'a> {
                 CutModel::Chamfer => {
                     self.preferred(shapes, |tool| cutting::chamfer_slope(tool).is_ok())
                 }
-                CutModel::Tapping if wanted["tap_mode"] != "threadMill" => {
+                CutModel::Tapping if wanted["tap_mode"] != TAP_THREAD_MILL => {
                     let tap = |tool: &Value| tool["type"] == "tap" && tap(tool);
                     self.preferred(shapes, |tool| {
                         let floor = target["bottom_z"].as_f64().unwrap_or(stock_top);
@@ -1093,7 +1096,7 @@ impl CutContext<'_> {
         (!self.rigid_tap
             && wanted.get("tap_mode").is_none()
             && CuttingSpec::for_operation(&operation.kind).model == CutModel::Tapping)
-            .then(|| json!("threadMill"))
+            .then(|| json!(TAP_THREAD_MILL))
     }
 
     fn calculate(
@@ -1445,7 +1448,7 @@ impl CutContext<'_> {
             settings.resolve("tap_mode", wanted, &job, json!("rigid"));
             let mut alternative = wanted.as_object().cloned().unwrap_or_default();
             alternative.remove("tool");
-            alternative.insert("tap_mode".into(), json!("threadMill"));
+            alternative.insert("tap_mode".into(), json!(TAP_THREAD_MILL));
             if self
                 .tools
                 .select(
