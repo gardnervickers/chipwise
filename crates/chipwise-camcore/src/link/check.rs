@@ -449,7 +449,7 @@ impl<'a> Checks<'a, '_, '_> {
         let mut error = self.error(
             pose.tip,
             PlanErrorKind::NoAdmissibleEntry,
-            "No admissible entry, lead-in or link reaches this piece. Check the stock opening, change the entry styles or increase clearance.",
+            "No admissible entry, lead-in or link reaches this piece. The cutter cannot come down to where the piece starts clear of the stock and the part, as where a piece starts in a corner or beside a wall that still carries stock. Rough this area first, use a smaller tool, or select fewer faces.",
         );
         if let Some(height) = self
             .incoming_stock

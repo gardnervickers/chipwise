@@ -1606,7 +1606,7 @@ fn plan_with_assemblies(
                         }
                         Err(error) => {
                             outcome["status"] = json!("refused");
-                            outcome["reason"] = json!(error.to_string());
+                            outcome["reason"] = json!(error.reason(setup));
                             outcome["diagnostic"] = error.diagnostic(setup);
                             if let engine::NextPlanError::NoAdaptiveCuts { gaps, .. } = error {
                                 adaptive_gaps = gaps;
