@@ -2219,6 +2219,7 @@ pub(crate) fn display_kind_id(kind: &str) -> &str {
 
 fn is_speed_limit(note: &str) -> bool {
     note.starts_with("Spindle maximum ") && note.contains(" rpm limits cutting speed to ")
+        || note.starts_with("No cut fits in the spindle-limited speed range")
 }
 
 /// The spindle-speed limit out of a toolpath's calculation notes, and the rest.

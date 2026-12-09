@@ -3,7 +3,7 @@
 use crate::calculator::{
     CalculationOptions, CalculationOutcome, DefaultOptions, RangeAdjustment,
     machine_limited_surface_speed, resolve_adjusted_surface_speed, resolve_defaults,
-    resolve_surface_speed,
+    resolve_surface_speed, slowed_speed_warning,
 };
 use crate::coolant::{CoolantMode, coolant_for_cut, is_plastics};
 use crate::cutting_speed::{AutomaticSpeedOptions, resolve_adjusted_automatic_surface_speed};
@@ -798,6 +798,40 @@ fn solve_profiled(
             if feasible_profile_cut(&fallback_attempt) {
                 request = fallback;
                 attempt = fallback_attempt;
+            }
+        }
+    }
+    // A spindle too slow for the material's speed range leaves only its top
+    // speed, where the feed can outrun the machine. Then the speed may drop
+    // to where the spindle has more torque, as the plain calculator does.
+    // A feel first falls back to Normal, which comes here in its turn.
+    if !feasible_profile_cut(&attempt)
+        && options.surface_speed.is_none()
+        && options.intent == CutIntent::Normal
+    {
+        let machine = &request.profiles.machine;
+        let tool = &request.profiles.tool;
+        let top = std::f64::consts::PI * tool.diameter_mm * machine.max_rpm / 1000.0;
+        let peak = machine
+            .speed_ranges
+            .iter()
+            .map(|r| r.peak_torque_rpm)
+            .reduce(f64::min)
+            .unwrap_or(machine.peak_torque_rpm);
+        let floor = std::f64::consts::PI * tool.diameter_mm * machine.min_rpm.max(peak) / 1000.0;
+        let current = request.constraints.surface_speed_m_min;
+        if current.maximum >= top - 1e-6 && floor < current.minimum {
+            let mut slower = request.clone();
+            slower.constraints.surface_speed_m_min.minimum = floor;
+            let slowed = solve(&mut slower);
+            if feasible_profile_cut(&slowed) {
+                warnings.push(slowed_speed_warning(
+                    slower.constraints.surface_speed_m_min,
+                    tool,
+                    machine,
+                ));
+                request = slower;
+                attempt = slowed;
             }
         }
     }

@@ -1958,3 +1958,7 @@ mod cutting_capture;
 #[cfg(test)]
 #[path = "../tests/support/plastic_finish.rs"]
 mod plastic_finish;
+
+#[cfg(test)]
+#[path = "../tests/support/slow_spindle.rs"]
+mod slow_spindle;
