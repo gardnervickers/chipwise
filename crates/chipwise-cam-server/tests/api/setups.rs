@@ -619,6 +619,43 @@ async fn centered_origin_keeps_the_second_side_and_names_an_overlapping_fixture(
     );
 }
 
+/// ux40 r2 S7: a clamp that keeps the tool off part of a toolpath's cut
+/// is one warning for that toolpath, naming the clamp as the job names it,
+/// not a note with its internal id.
+#[tokio::test]
+async fn a_clamp_that_trims_a_cut_is_a_warning_for_the_toolpath() {
+    let job = Job::cube().await;
+    let initial = job.plan(1).await;
+    let setup = initial["setups"][0]["id"].clone();
+    let stock = &initial["setups"][0]["stockBounds"];
+    let (x, y, top) = (
+        stock["max"][0].as_f64().unwrap(),
+        stock["max"][1].as_f64().unwrap(),
+        stock["max"][2].as_f64().unwrap(),
+    );
+    // Over the stock's back right corner, clear of its top.
+    let clamp = json!({"items":[{"id":"k1","name":"Toe clamp","kind":"box","center":[x, y],
+        "size":[12,12],"zMin":top + 0.5,"zMax":top + 15.,"appliesTo":"all","setup":setup}]});
+    let edit = job.edit("PUT", "/fixtures", clamp, rev(&initial)).await;
+    let planned = job.plan(rev(&edit)).await;
+    job.verify(rev(&planned)).await;
+    let issues = get(&job.path("/issues")).await;
+    let trims: Vec<_> = issues["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|issue| {
+            issue["kind"] == "left" && issue["text"].as_str().unwrap().contains("Toe clamp")
+        })
+        .collect();
+    assert!(!trims.is_empty(), "{issues}");
+    for trim in &trims {
+        assert_eq!(trim["severity"], "warn", "{trim}");
+        assert!(trim["op"]["id"].is_string(), "{trim}");
+    }
+    assert!(!issues.to_string().contains("'k1'"), "{issues}");
+}
+
 /// A work-frame box converted to model coordinates with the snapshot frame
 /// (model = Rᵀ·work + originModel) resolves back to the same work box, and
 /// stays fixed to the part when the setup origin moves: on the cube set up

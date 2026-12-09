@@ -2,8 +2,8 @@
 //!
 //! Planning leftovers explain intentional residual stock alongside replay findings.
 
+use chipwise_cam::verification::leftover_count;
 pub(crate) use chipwise_cam::verification::stock_review;
-use chipwise_cam::verification::{fixture_leftover_message, leftover_count};
 use chipwise_cam::{Bounds, NO_TOOLPATHS, Part, Planned};
 use chipwise_finding::{Class, Finding, Severity, code};
 use serde::Deserialize;
@@ -74,11 +74,9 @@ pub(crate) fn simulation_evidence(
             .filter(|outcome| outcome["setup"] == setup.setup)
             .flat_map(|outcome| {
                 outcome.fixture_leftovers().map(|fixture| {
-                    json!({
-                        "kind":"left", "severity":"note", "source":"fixtureTrim",
-                        "message":fixture_leftover_message(fixture),
-                        "op":outcome["id"], "fixture":fixture, "contact_body":"stock", "what":"",
-                    })
+                    let mut row = fixture_trim(planned, &setup.setup, outcome, fixture);
+                    row["op"] = outcome["id"].clone();
+                    row
                 }).chain(outcome.wall_leftovers().map(|leftover| {
                     json!({
                         "kind":"left", "severity":leftover["severity"].as_str().unwrap_or("note"),
@@ -156,6 +154,73 @@ pub(crate) fn simulation_evidence(
     simulations
         .is_current()
         .then_some(json!({"setups": setups}))
+}
+
+/// A fixture that kept a toolpath off part of its cut, as one warning for
+/// the toolpath and that fixture (ux40 r2 S7): the toolpath cannot finish
+/// with that tool and that fixture where it is. It names the fixture as
+/// the setup labels it, says how much was left and how low when the
+/// planner measured the trimmed stretches, and is placed at the lowest.
+fn fixture_trim(
+    planned: &Planned,
+    setup: &str,
+    outcome: &chipwise_cam::OperationOutcome,
+    fixture: &str,
+) -> Value {
+    let label = planned.plan["setups"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|item| item["id"] == setup)
+        .flat_map(|item| item["fixtures"].as_array().into_iter().flatten())
+        .find(|item| item["id"] == fixture)
+        .and_then(|item| item["label"].as_str())
+        .filter(|label| !label.is_empty())
+        .unwrap_or("A fixture");
+    let trimmed: Vec<&Value> = outcome
+        .avoidance_leftovers()
+        .filter(|entry| entry["action"] == "trimmed" && entry["obstacle_name"] == fixture)
+        .collect();
+    let length: f64 = trimmed
+        .iter()
+        .filter_map(|entry| entry["length_mm"].as_f64())
+        .sum();
+    let lowest = trimmed
+        .iter()
+        .filter_map(|entry| entry["at"]["xyz"].as_array())
+        .min_by(|a, b| {
+            a[2].as_f64()
+                .unwrap_or(0.)
+                .total_cmp(&b[2].as_f64().unwrap_or(0.))
+        });
+    let subject = match trimmed
+        .first()
+        .and_then(|entry| entry["component"].as_str())
+    {
+        Some("holder") => "the tool holder",
+        Some("shank") => "the tool shank",
+        Some("cutter") => "the cutter",
+        _ => "the tool",
+    };
+    let message = match lowest.and_then(|xyz| xyz[2].as_f64()) {
+        Some(z) if length > 0.0 => format!(
+            "{label} keeps the tool off {length:.1} mm of this cut, down to Z{}. \
+             Where {subject} would hit it the cut is left undone: move the fixture, or use a tool that reaches past it.",
+            rounded(z, 100.)
+        ),
+        _ => format!(
+            "{label} keeps the tool off part of this cut. \
+             Where {subject} would hit it the cut is left undone: move the fixture, or use a tool that reaches past it."
+        ),
+    };
+    let mut row = json!({
+        "kind":"left", "severity":"warning", "source":"fixtureTrim",
+        "message":message, "fixture":fixture, "contact_body":"stock", "what":"",
+    });
+    if let Some(xyz) = lowest {
+        row["xyz"] = json!(xyz);
+    }
+    row
 }
 
 /// Identity of one setup's replay evidence: the part, the resolved setup

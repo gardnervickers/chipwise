@@ -2271,7 +2271,7 @@ fn plan_with_assemblies(
     notes.extend(operation_outcomes.iter().flat_map(|outcome| {
         outcome.fixture_leftovers().map(|fixture| {
             json!({
-                "kind":"left", "severity":"note",
+                "kind":"left", "severity":"warning",
                 "text":verification::fixture_leftover_message(fixture),
                 "target":{"op":outcome["id"], "setup":outcome["setup"], "fixture":fixture},
             })
