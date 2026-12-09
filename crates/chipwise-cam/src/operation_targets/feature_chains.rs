@@ -981,7 +981,10 @@ pub(super) fn axial_geometry(
                 .filter(|s| s.id == id && s.enlargement == enlargement)
             {
                 let rims = segment.rim_chains(surface, incidence, &transform)?;
-                if rims.is_empty() {
+                // A hole picked by itself is selected whole. Its rims only
+                // show where it is, and a cross hole's rim on a curved face
+                // is no flat circle to show.
+                if rims.is_empty() && original.is_none() {
                     return Err(format!("Hole {id} has no selectable cylindrical rim."));
                 }
                 chains.extend(rims);
