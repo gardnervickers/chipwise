@@ -2249,8 +2249,9 @@ let queue = Promise.resolve();
 function enqueue(label, run) {
   queue = queue.then(async () => {
     try {
-      // An edit that aims at features needs the last plan; while one is being
-      // made the server says "too early", so wait for it and send again.
+      // An edit that aims at features is checked against the last plan with
+      // the same setups; while a change to the setups is being planned the
+      // server says "too early", so wait for it and send again.
       let result;
       for (let attempt = 0; ; attempt++) {
         try { result = await run(S.jobId); break; } catch (error) {

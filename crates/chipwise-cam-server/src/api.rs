@@ -867,15 +867,7 @@ async fn mutate(
     let (rev, previous, extra, replanning) = {
         let mut state = job.lock()?;
         check_rev(&state, expected_rev)?;
-        // These refer to geometry or findings of a finished plan. Any other
-        // edit replaces the plan in progress.
-        let needs_plan = match edit.action {
-            "accept" => true,
-            "add" | "edit" => crate::draft::has_explicit_targets(&edit.body["targets"]),
-            "batch" => workbench::batch_needs_plan(&edit.body),
-            _ => false,
-        };
-        if state.working && (needs_plan || state.part.is_none()) {
+        if state.working && state.part.is_none() {
             return Err(ApiError::new(
                 StatusCode::TOO_EARLY,
                 "Wait for the current plan before editing",
@@ -885,6 +877,26 @@ async fn mutate(
             .part
             .clone()
             .ok_or_else(|| ApiError::invalid("No analyzed STEP"))?;
+        // A geometry pick is checked against the features of the last plan
+        // with the same setups, so picking goes on while a plan is made.
+        // Accepting a finding needs that finding's own plan. Any other edit
+        // replaces the plan in progress.
+        let picks = match edit.action {
+            "add" | "edit" => crate::draft::has_explicit_targets(&edit.body["targets"]),
+            "batch" => workbench::batch_needs_plan(&edit.body),
+            _ => false,
+        };
+        let prior = if picks {
+            state.pick_plan(&part)
+        } else {
+            state.current_plan()
+        };
+        if state.working && (edit.action == "accept" || picks && prior.is_none()) {
+            return Err(ApiError::new(
+                StatusCode::TOO_EARLY,
+                "Wait for the current plan before editing",
+            ));
+        }
         let rev = state.rev + 1;
         let before = state.snapshot(&id);
         let mut draft = state.editable_draft().clone();
@@ -952,27 +964,20 @@ async fn mutate(
             "method" => draft
                 .change_method(edit.target.as_deref().unwrap_or(""), &edit.body)
                 .map_err(ApiError::invalid)?,
-            "batch" => workbench::apply_batch(&mut draft, &edit.body, state.current_plan(), &part)
-                .map_err(|error| {
-                    let labels =
-                        presentation::DiagnosticLabels::new(Some(&draft), state.current_plan());
+            "batch" => {
+                workbench::apply_batch(&mut draft, &edit.body, prior, &part).map_err(|error| {
+                    let labels = presentation::DiagnosticLabels::new(Some(&draft), prior);
                     ApiError::invalid(labels.text(&error))
-                })?,
+                })?
+            }
             action => {
                 draft
                     .check_options(action, edit.target.as_deref(), &edit.body)
                     .map_err(ApiError::options)?;
                 draft
-                    .edit(
-                        action,
-                        edit.target.as_deref(),
-                        &edit.body,
-                        state.current_plan(),
-                        &part,
-                    )
+                    .edit(action, edit.target.as_deref(), &edit.body, prior, &part)
                     .map_err(|error| {
-                        let labels =
-                            presentation::DiagnosticLabels::new(Some(&draft), state.current_plan());
+                        let labels = presentation::DiagnosticLabels::new(Some(&draft), prior);
                         ApiError::invalid(labels.text(&error))
                     })?
             }
