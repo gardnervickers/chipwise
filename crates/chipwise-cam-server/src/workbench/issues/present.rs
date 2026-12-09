@@ -435,7 +435,7 @@ fn explain(
             "No safe way into the cut".into(),
             format!(
                 "Every ramp, lead-in and link the tool tried hits the stock, the vise or the machine.{stock} \
-                 Give it more room: raise the clearance height, try another entry style, or rough an opening first."
+                 Rough this area first, use a smaller tool, or select fewer faces."
             ),
         );
     }
@@ -754,7 +754,7 @@ fn explain_detail(detail: &str) -> String {
             .unwrap_or_default();
         return format!(
             "Every ramp, lead-in and link the tool tried hits the stock, the vise or the machine.{stock} \
-             Give it more room: raise the clearance height, try another entry style, or rough an opening first."
+             Rough this area first, use a smaller tool, or select fewer faces."
         );
     }
     if detail.is_empty() {
