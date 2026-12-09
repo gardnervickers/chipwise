@@ -472,6 +472,29 @@ pub fn from_interpreted_with_tools_until(
             t1: output.total,
             profile: Profile::Linear { duration: 0.0 },
         };
+        // Joints name the tool's tip at zero head angles. With length
+        // compensation off, the program's Z is the spindle's gauge line,
+        // and the loaded tool's tip stands its gauge length below it: so
+        // it is through the rotaries' turn a post writes between a tool
+        // change and the length offset (#227).
+        if motion.interp == Interpolation::Joint
+            && segment.tool.is_some()
+            && segment.tool_length_offset.is_none()
+            && motion.gauge_length > 0.0
+        {
+            let gauge = motion.gauge_length;
+            motion.from[2] -= gauge;
+            motion.to[2] -= gauge;
+            match &mut motion.kind {
+                MoveKind::Arc { center, .. } => center[2] -= gauge,
+                MoveKind::Spline(curve) => {
+                    for control in &mut curve.controls_work {
+                        control[2] -= gauge;
+                    }
+                }
+                MoveKind::Rapid | MoveKind::Linear => {}
+            }
+        }
         if bound > 0.0
             && (!bound.is_finite()
                 || motion.interp == Interpolation::Tcp
