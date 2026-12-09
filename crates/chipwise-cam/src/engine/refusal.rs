@@ -180,7 +180,7 @@ impl NextPlanError {
                 "adaptive_stock_left",
                 "Pattern".into(),
                 self.to_string(),
-                gaps.first().and_then(|gap| gap.location()),
+                super::adaptive_gap::largest(gaps).and_then(|gap| gap.location()),
             ),
             Self::Strategy {
                 stage, location, ..
