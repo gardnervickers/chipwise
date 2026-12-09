@@ -16,6 +16,7 @@ pub mod commands;
 mod cutting;
 mod display;
 pub mod heights;
+pub mod hints;
 pub(crate) mod naming;
 pub mod params;
 pub mod picker;

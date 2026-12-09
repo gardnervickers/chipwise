@@ -309,6 +309,9 @@ fn operation_schema(choice: &Value) -> Value {
             if let Some(widget) = field.widget {
                 schema_field["widget"] = json!(widget.as_str());
             }
+            if let Some(hint) = spec::hints::operation(field.client) {
+                schema_field["hint"] = json!(hint);
+            }
             if let Some(predicate) = visible.or_else(|| strategy.visibility(field)) {
                 schema_field["visibleWhen"] = schema_visibility(predicate);
             }

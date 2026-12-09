@@ -553,6 +553,17 @@ fn with_steps(mut kinds: Value) -> Value {
             .unwrap_or_else(|| panic!("{entity}.{key} names no entity field"));
         field["step"] = json!(step);
     }
+    // Each setting's one-line hover hint.
+    if let Some(kinds) = kinds.as_object_mut() {
+        for (entity, kind) in kinds {
+            for field in kind["fields"].as_array_mut().into_iter().flatten() {
+                let key = field["key"].as_str().unwrap_or_default().to_owned();
+                if let Some(hint) = chipwise_cam::spec::hints::entity(entity, &key) {
+                    field["hint"] = json!(hint);
+                }
+            }
+        }
+    }
     kinds
 }
 
@@ -974,6 +985,29 @@ mod tests {
                 .iter()
                 .any(|kind| kind["id"] == rough["kind"])
         );
+    }
+
+    /// Every setting a person can see carries a one-line hover hint.
+    #[test]
+    fn every_visible_setting_has_a_hover_hint() {
+        let manifest = manifest();
+        let mut missing = Vec::new();
+        for kind in manifest["toolpathKinds"].as_array().unwrap() {
+            for field in kind["schema"]["fields"].as_array().unwrap() {
+                if field["tier"] != "hidden" && !field["hint"].is_string() {
+                    missing.push(format!("{} {}", kind["id"], field["key"]));
+                }
+            }
+        }
+        for (entity, kind) in manifest["entityKinds"].as_object().unwrap() {
+            for field in kind["fields"].as_array().into_iter().flatten() {
+                if !field["hint"].is_string() {
+                    missing.push(format!("{entity} {}", field["key"]));
+                }
+            }
+        }
+        missing.dedup();
+        assert!(missing.is_empty(), "settings without a hint: {missing:?}");
     }
 
     /// Every listed kind names the command and method it carries out, and
