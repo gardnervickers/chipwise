@@ -486,6 +486,69 @@ fn tcp_length_and_work_frame_mutations_report_physical_lines() {
     }
 }
 
+/// A program lowered at A-30 from its first move commands no rotary word.
+/// Read back from the machine as it finds the program, every rotary at
+/// zero, it holds the tool vertical where the plan tilts it 30°.
+#[test]
+fn readback_measures_the_axis_a_program_commands_from_home() {
+    let tilted = |y: f64, z: f64| [0., y, z, -30., 0., 0.];
+    let items = vec![
+        line(tilted(0., 5.), tilted(0., 1.)),
+        line(tilted(0., 1.), tilted(4., -6.)),
+    ];
+    let mut job = Job::new("xyzac-table-table", items);
+    for dialect in ["iso-tcp", "linuxcnc-tcp"] {
+        // Whether the post turns the table to the index before the first
+        // move is the post's business; its own readback must agree with
+        // what it wrote.
+        let post = job.post(dialect, &Options::default());
+        let rotary = |line: &str| {
+            line.split_ascii_whitespace()
+                .any(|word| word.starts_with(['A', 'C']))
+        };
+        assert_eq!(
+            post.checks.holds_planned_axis(),
+            post.text.lines().any(rotary),
+            "{}",
+            post.text
+        );
+        // The same program with every rotary word taken out, line for
+        // line: the tips still match, and read from home the tool is 30°
+        // from the planned axis at the first cutting move.
+        let untilted = post
+            .text
+            .lines()
+            .map(|line| if rotary(line) { "" } else { line })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(untilted.lines().count(), post.text.lines().count());
+        let checks = tcp::verify_text(
+            &job.request(),
+            tcp::lookup(dialect).unwrap().as_ref(),
+            &Options::default(),
+            &untilted,
+        )
+        .unwrap();
+        let departure = checks.axis_departure.expect("read from home");
+        assert!((departure.degrees - 30.0).abs() < 1e-6, "{departure:?}");
+        assert_eq!(departure.line, post.move_lines[0].lines.unwrap().first);
+        assert!(!checks.holds_planned_axis());
+    }
+    // The same program declared to start at its index assumes nothing.
+    job.setup.start_joints = Some(tilted(0., 5.));
+    let post = job.post("linuxcnc-tcp", &Options::default());
+    assert_eq!(post.checks.axis_departure, None);
+    assert!(post.checks.holds_planned_axis());
+    // A program that starts at home and turns to its index commands it.
+    job.setup.start_joints = None;
+    job.lowered
+        .items
+        .insert(0, line([0., 0., 5., 0., 0., 0.], tilted(0., 5.)));
+    let post = job.post("linuxcnc-tcp", &Options::default());
+    assert!(post.text.contains("A-30"), "{}", post.text);
+    assert_eq!(post.checks.axis_departure, None);
+}
+
 #[test]
 fn vector_winding_and_solution_flip_are_rejected() {
     let options = Options {
