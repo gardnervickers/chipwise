@@ -140,10 +140,10 @@ export function reimportLines(report, names) {
   if (size?.before && size?.after && size.before.some((v, i) => Math.abs(v - size.after[i]) > 0.005)) {
     changed.push(`Size ${size.before.map(mm).join(' × ')} → ${size.after.map(mm).join(' × ')} mm`);
   }
-  if (faces.moved) changed.push(`${plural(faces.moved, 'face')} moved`);
-  if (faces.lost) changed.push(`${plural(faces.lost, 'face')} changed shape or gone`);
+  if (faces.moved) changed.push(plural(faces.moved, 'face moved', 'faces moved'));
+  if (faces.lost) changed.push(plural(faces.lost, 'face changed shape or gone', 'faces changed shape or gone'));
   // Edges follow their faces; they only say something when no face did.
-  if (!faces.moved && !faces.lost && (edges.moved || edges.lost)) changed.push(`${plural(edges.moved + edges.lost, 'edge')} changed`);
+  if (!faces.moved && !faces.lost && (edges.moved || edges.lost)) changed.push(plural(edges.moved + edges.lost, 'edge changed', 'edges changed'));
   const detached = (report?.detached ?? []).map(({kind, id, picks}) =>
     `${names(kind, id)}: ${plural(picks.length, 'pick')} to make again`);
   return {changed, detached};
