@@ -1554,7 +1554,7 @@ function renderPanel() {
   if (!setup) { closePanel(); return; }
   const index = S.job.setups.indexOf(setup);
   let fields = [], extra = '';
-  if (panel.tab === 'hold') {
+  if (panel.tab === 'hold' && !rotaryOf(setup).on) {
     const card = stepCard({manifest:S.manifest, doc:S.doc, job:S.job, setupId:setup.id, step:'fixture', items:S.items, nav:false});
     fields = card.fields;
     extra = card.html;
@@ -1698,6 +1698,8 @@ function panelNumber(key, value) {
     const offset = [...(setup.origin?.offset ?? [0, 0, 0])];
     offset[+at] = value;
     editSetup('Shift the zero', {origin:{...originOf(setup), offset}});
+  } else if (name === 'chuck') {
+    editSetup('Chuck size', {chuck:{...setup.chuck, [at]:Math.max(0, value)}});
   } else if (name === 'rel') {
     const rows = relativeRows(stock, rot);
     rows[+at].amt = Math.max(0, value);
@@ -1781,7 +1783,7 @@ function panelAction(act, v, b) {
     // stock's top front-left corner.
     if (v === '3') {
       const fixture = S.manifest.entity('fixture').fields.find((f) => f.write?.path === 'fixture')?.choices?.[0]?.value ?? null;
-      editSetup('3-axis setup', {threeAxis:true, fixture, origin:{x:'min', y:'min', z:'stockTop', ref:'stock'}});
+      editSetup('3-axis setup', {threeAxis:true, chuck:null, fixture, origin:{x:'min', y:'min', z:'stockTop', ref:'stock'}});
       return;
     }
     // The suggested line, laid along the setup's X, which runs along the
@@ -1792,7 +1794,7 @@ function panelAction(act, v, b) {
       const rows = setup.frame?.rotation ?? [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
       const upright = Math.abs(axis.direction.reduce((sum, v, i) => sum + v * rows[2][i], 0)) > 0.999;
       editSetup('4th-axis setup', {threeAxis:false, ...(upright ? {z:{direction:rows[1]}} : {}), x:{direction:axis.direction},
-        rotaryAxis:axisSetting(axis), fixture:'none'});
+        rotaryAxis:axisSetting(axis), fixture:'none', chuck:{...setup.chuck, tailstock:setup.chuck?.tailstock ?? true}});
     }
     return;
   }
@@ -1802,6 +1804,7 @@ function panelAction(act, v, b) {
     editSetup('A axis as suggested', rotaryOf(setup).bar || !axis ? {rotaryAxis:null} : {rotaryAxis:{point:axis.point, direction:axis.direction}});
     return;
   }
+  if (act === 'hold') { editSetup(v === 'tail' ? 'Chuck and tailstock' : 'Chuck only', {chuck:{...setup.chuck, tailstock:v === 'tail'}}); return; }
   if (act === 'ax0') { editSetup(`X0 at the ${v === 'center' ? 'middle' : v === 'min' ? 'left end' : 'right end'}`, {origin:{x:v, y:'center', z:'center', ref:'stock', offset:setup.origin?.offset}}); return; }
   if (act === 'step') {
     const input = $(`[data-sp-num="${CSS.escape(b.dataset.key)}"]`, $('#rbody'));

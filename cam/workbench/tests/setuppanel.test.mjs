@@ -2,7 +2,7 @@
 // on the model's sides.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { barSize, reimportLines, relativeRows, rotaryWords, relativeStock, roundDiameter, roundStock, stockKind, toModel, toSetup } from '../ui/setuppanel.js';
+import { barSize, chuckHtml, reimportLines, relativeRows, rotaryWords, relativeStock, roundDiameter, roundStock, stockKind, toModel, toSetup } from '../ui/setuppanel.js';
 
 const I = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
 // Flipped over X: setup Y is model -Y, setup Z is model -Z.
@@ -63,4 +63,12 @@ test('the A axis says where it comes from and which way it runs', () => {
   assert.equal(rotaryWords({direction: [1, 0, 0], source: 'suggested', suggestedFrom: 'bar'}), 'The bar · along Model X');
   assert.equal(rotaryWords({direction: [0, -1, 0], source: 'set', edge: 'edge-4'}), 'Edge · along Model Y');
   assert.equal(rotaryWords({direction: [0.6, 0.8, 0], source: 'set', face: 'face-2'}), 'Face · at an angle');
+});
+
+test('a turning setup is held in a chuck, with or without the tailstock', () => {
+  const chuck = {diameter: 125, length: 60, grip: 10, tailstock: true, tailstockDiameter: 40, tailstockLength: 80};
+  const html = chuckHtml(chuck);
+  assert.match(html, /data-v="tail" aria-pressed="true"/);
+  assert.match(html, /data-sp-num="chuck.tailstockLength" value="80"/);
+  assert.doesNotMatch(chuckHtml({...chuck, tailstock: false}), /tailstockLength/);
 });
