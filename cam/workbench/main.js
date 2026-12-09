@@ -29,7 +29,7 @@ import { Shop } from './ui/shop.js';
 import { ToolDrawer } from './ui/drawer.js';
 import { stateOf, widgetOf } from './ui/fields.js';
 import { compound } from './ui/compound.js';
-import { axisMap, bodiesHtml, machineHtml, modelAxisOf, panelHtml, relativeRows, relativeStock, roundDiameter, roundStock, stockKind, toModel as setupToModel, toSetup } from './ui/setuppanel.js';
+import { axisMap, bodiesHtml, machineHtml, modelAxisOf, modelHtml, panelHtml, relativeRows, relativeStock, roundDiameter, roundStock, stockKind, toModel as setupToModel, toSetup } from './ui/setuppanel.js';
 
 const SAMPLES = [['bracket','Bracket'],['manifold','Manifold'],['mold','Mold'],['shaft','Shaft (4th axis)'],['bearing-block','Bearing block (4th axis)']];
 const STORE = 'chipwise.workbench.job';
@@ -138,7 +138,7 @@ async function attach(id) {
   S.unsubscribe?.();
   Object.assign(S, {jobId:id, job:null, sceneKey:null, planKey:null, firstPlan:true, selected:null, current:null, t:0, post:{},
     gen:null, published:null, anchor:null, focus:null, progress:null, phase:null, ready:0, sel:null, items:null, stage:null, step:null, routeSetup:null,
-    panel:null, armed:null, pendingX:null, bodies:null});
+    panel:null, armed:null, pendingX:null, bodies:null, reimport:null});
   S.orient.clear();
   S.prints.clear();
   S.pending.clear();
@@ -1359,7 +1359,10 @@ document.addEventListener('click', (e) => {
 // The left pane's head: the file, then the job's machine and its bodies.
 function renderJobHead() {
   const job = S.job;
-  $('#jobname').textContent = job?.file?.name ?? 'Job';
+  const name = $('#jobname');
+  name.textContent = job?.file?.name ?? 'Job';
+  name.classList.toggle('on', S.panel?.kind === 'model');
+  name.title = 'The model this job is on';
   const id = job?.settings?.machine?.profileId;
   const machine = S.manifest.library('machines').find((m) => m.id === id);
   const many = (S.bodies?.bodies?.length ?? 0) > 1;
@@ -1385,6 +1388,57 @@ $('#jobhead').addEventListener('click', (e) => {
   if (S.panel?.kind === kind) closePanel();
   else openPanel({kind, role:'part'});
 });
+
+$('#jobname').addEventListener('click', () => {
+  if (!S.job) return;
+  if (S.panel?.kind === 'model') closePanel();
+  else openPanel({kind:'model'});
+});
+
+// A newer version of the model: compared first, then the job moves onto it
+// as a new job when the operator says so. The old job stays as it was.
+async function compareModel(file) {
+  const id = S.jobId;
+  if (!id || !file) return;
+  if (S.panel?.kind !== 'model') openPanel({kind:'model'});
+  S.reimport = {file, name:file.name};
+  renderInspector();
+  try {
+    const {report} = await api.reimport(id, file, false);
+    if (S.jobId !== id || S.reimport?.file !== file) return;
+    S.reimport = {file, name:file.name, report};
+    // The faces the new version changes, lit on the part as it is now.
+    viewport.setHighlight(selectionFaces(), [...(report?.faces?.movedIds ?? []), ...(report?.faces?.lostIds ?? [])]);
+  } catch (error) {
+    if (S.jobId !== id) return;
+    S.reimport = {error:error.message};
+  }
+  renderInspector();
+}
+
+async function useModel() {
+  const r = S.reimport;
+  if (!r?.report || r.applying) return;
+  S.reimport = {...r, applying:true};
+  renderInspector();
+  try {
+    const {jobId} = await api.reimport(S.jobId, r.file, true);
+    await attach(jobId);
+    toast(`The job is on ${r.name} now`);
+  } catch (error) {
+    S.reimport = {error:error.message};
+    renderInspector();
+  }
+}
+
+// What a detached setup or toolpath is called in the job list.
+function entityName(kind, id) {
+  if (kind === 'setup') {
+    const i = S.job?.setups.findIndex((s) => s.id === id) ?? -1;
+    return i >= 0 ? `Setup ${i + 1}` : 'A setup';
+  }
+  return S.doc?.ops.get(id)?.name ?? 'A toolpath';
+}
 
 async function loadBodies() {
   const id = S.jobId;
@@ -1422,6 +1476,7 @@ function openPanel(panel) {
 
 function closePanel() {
   S.panel = null;
+  S.reimport = null;
   disarm();
   S.zeroPick = null;
   S.snapHot = null;
@@ -1442,6 +1497,11 @@ function renderPanel() {
   const panel = S.panel;
   if (panel.kind === 'machine') {
     inspector.showPanel('Machine', `<p class="sp-hint">One machine for the whole job.</p>${machineHtml(S.manifest.library('machines'), S.job?.settings?.machine?.profileId)}`);
+    return;
+  }
+  if (panel.kind === 'model') {
+    inspector.showPanel(S.job?.file?.name ?? 'Model', modelHtml({file:S.job?.file?.name ?? 'the model', reimport:S.reimport,
+      setups:S.job?.setups.length ?? 0, ops:S.doc?.ops.size ?? 0, names:entityName}));
     return;
   }
   if (panel.kind === 'bodies') {
@@ -1613,6 +1673,9 @@ function panelAction(act, v, b) {
     });
     return;
   }
+  if (act === 'pickmodel') { $('[data-sp-file]', $('#rbody'))?.click(); return; }
+  if (act === 'notnow') { S.reimport = null; viewport.setHighlight(selectionFaces()); renderInspector(); return; }
+  if (act === 'usemodel') { useModel(); return; }
   if (act === 'role') { S.panel = {...panel, role:v}; renderInspector(); return; }
   if (act === 'body' || act === 'unbody') {
     const role = act === 'body' ? panel.role : v;
@@ -1691,6 +1754,7 @@ $('#right').addEventListener('click', (e) => {
   panelAction(b.dataset.sp, b.dataset.v, b);
 });
 $('#right').addEventListener('change', (e) => {
+  if (e.target.matches?.('[data-sp-file]')) { compareModel(e.target.files?.[0]); return; }
   const key = e.target.dataset?.spNum;
   if (key && S.panel) panelNumber(key, parseFloat(e.target.value));
 });
@@ -3238,6 +3302,23 @@ drop.addEventListener('drop', (e) => {
   drop.classList.remove('over');
   const f = e.dataTransfer.files?.[0];
   if (f) create(f);
+});
+// A STEP dropped on an open job is a newer version of its model.
+const app = $('#app');
+const isStep = (f) => /\.(step|stp)$/i.test(f?.name ?? '');
+app.addEventListener('dragover', (e) => {
+  if (!S.job || !$('#start').hidden || !e.dataTransfer?.types.includes('Files')) return;
+  e.preventDefault();
+  app.classList.add('dropping');
+});
+app.addEventListener('dragleave', (e) => { if (!e.relatedTarget || !app.contains(e.relatedTarget)) app.classList.remove('dropping'); });
+app.addEventListener('drop', (e) => {
+  app.classList.remove('dropping');
+  if (!S.job || !$('#start').hidden) return;
+  e.preventDefault();
+  const f = e.dataTransfer.files?.[0];
+  if (isStep(f)) compareModel(f);
+  else if (f) toast('Drop a .step file to bring in a new version of the model');
 });
 $('#start').addEventListener('click', (e) => { if (e.target.id === 'start' && S.job) $('#start').hidden = true; });
 
