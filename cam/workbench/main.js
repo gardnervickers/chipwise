@@ -883,7 +883,8 @@ function select(id) {
       const setup = S.doc.opSetup.get(id);
       if (setup !== viewport.active) viewport.activate(setup, true);
     }
-    viewport.dive(facesOf(S.doc.opSetup.get(op.id), targetsOf(op)));
+    // The camera stays where it was put: only the user moves it.
+    viewport.emphasize();
   } else {
     viewport.undive();
     const entity = findEntity(S.doc, id);
@@ -1935,15 +1936,14 @@ function roundSection(bounds, axis) {
   return Math.min(a, b) > 0 && Math.max(a, b) / Math.min(a, b) < 1.25;
 }
 
-// An edit to the open setup. One that turns the part frames it again.
-const TURNS = ['faceUp', 'axes', 'x', 'y', 'z', 'flip', 'turn'];
+// An edit to the open setup.
 function editSetup(label, body) {
   const id = S.panel?.id;
   if (!id) return;
-  const turns = TURNS.some((k) => k in body);
   const entry = {body:{...S.typedSetups.get(id)?.body, ...body}, done:false};
   S.typedSetups.set(id, entry);
-  return enqueue(label, (job) => api.editSetup(job, id, body)).then(() => { entry.done = true; if (turns && viewport.active === id) viewport.home(); });
+  // Turning the setup re-poses the part; the camera stays put (Home fits it).
+  return enqueue(label, (job) => api.editSetup(job, id, body)).then(() => { entry.done = true; });
 }
 
 // The job's stock: every key written, so one kind's values never linger
