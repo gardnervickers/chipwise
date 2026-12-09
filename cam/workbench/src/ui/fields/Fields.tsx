@@ -1,0 +1,197 @@
+// One control per field, drawn from its schema. A field with a widget uses
+// that widget; every other field renders from its type. A value the plan
+// chose reads "auto"; one you set carries ↺ to hand it back to the plan.
+import type { ComponentChildren, VNode } from 'preact';
+import { shownFields, stateOf, widgetOf } from '../../../ui/fields.js';
+import { num } from '../../lib/format.ts';
+import { Input, NumberBox, cx } from '../kit.tsx';
+
+export interface FieldCtx {
+  scope: string;
+  manifest: any;
+  // Fields drawn by a widget: (field, state, {id, editable}) → control.
+  widgets?: Record<string, (field: any, state: any, opts: {id: string, editable: boolean}) => ComponentChildren>;
+  // Sibling values the visibility rules read.
+  context?: Record<string, unknown>;
+  // The field whose value is being read off the part.
+  valuePick?: string | null;
+  // Fields of a setup or its workholding: job-wide ones say so.
+  setupScoped?: boolean;
+  readOnly?: boolean;
+  onEdit: (field: any, value: any, reset?: boolean) => void;
+  onValuePick?: (field: any, on: boolean) => void;
+}
+
+export const PICKS: Record<string, string> = {edgeAngle:'Pick an edge on the part', faceSlope:'Pick a face on the part', startPoint:'Pick the start point on an edge of the part',
+  faceRadius:'Pick a round face on the part', faceDiameter:'Pick a round face on the part', chamferFace:'Pick a chamfer face on the part',
+  depthBelow:'Pick an edge or face as deep as the cut', reachPoint:'Pick the deepest face the tool reaches (Alt: the point)'};
+
+export const Crosshair = () => <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="8" cy="8" r="5" /><path d="M8 0v4M8 12v4M0 8h4M12 8h4" /></svg>;
+
+// A value kept linked to a pick reads as what was picked.
+export function linkedText(value: any): string | null {
+  if (!value || typeof value !== 'object') return null;
+  if (value.edge != null && value.at != null) return `${String(value.edge).replace('edge-', 'Edge ')}, ${Math.round(value.at * 100)}% along`;
+  if (value.face != null) return String(value.face).replace('face-', 'Face ');
+  if (Array.isArray(value.point)) return `Point ${value.point.map((v: number) => num(v, 2)).join(', ')}`;
+  return null;
+}
+
+// Typed text back into a value for its field. An empty number hands it
+// back to the plan.
+export function readText(field: any, raw: string): any {
+  const text = raw.trim();
+  if (field.type === 'number') {
+    if (text === '') return {source:'calc'};
+    const n = Number(text.replace(',', '.'));
+    return Number.isFinite(n) ? n : text;
+  }
+  if (field.type === 'compound') {
+    if (text === '') return null;
+    try { return JSON.parse(text); } catch { return text; }
+  }
+  return text;
+}
+
+function options(field: any, manifest: any, current: any) {
+  // A copy: the current value added below must not stay in the manifest's own list.
+  const list = field.library ? manifest.library(field.library).map((r: any) => ({value:r.id, label:r.name})) : [...(field.choices ?? [])];
+  if (current != null && current !== '' && !list.some((o: any) => o.value === current)) list.unshift({value:current, label:String(current)});
+  return list;
+}
+
+export function PickButton({field, ctx}: {field: any, ctx: FieldCtx}) {
+  const on = ctx.valuePick === field.key;
+  return <button type="button" class={cx('ico small', on && 'on')} aria-pressed={on} title={PICKS[field.pick]} aria-label={PICKS[field.pick]}
+    onClick={() => ctx.onValuePick?.(field, !on)}><Crosshair /></button>;
+}
+
+export function ResetButton({field, state, unit, onEdit}: {field: any, state: any, unit: string, onEdit: FieldCtx['onEdit']}) {
+  const back = state.calc != null ? `Back to ${num(state.calc, 3)}${unit ? ' ' + unit : ''}` : 'Back to the plan';
+  return <button type="button" class="reset" title={back} aria-label={back} onClick={() => onEdit(field, {source:'calc'}, true)}>↺</button>;
+}
+
+function Extras({field, state, ctx}: {field: any, state: any, ctx: FieldCtx}) {
+  const off = state.unsupported?.[state.value];
+  return <>
+    {off && <div class="msg">{off}. Choose a supported option.</div>}
+    {state.valid === false && <div class="msg">{state.message || 'This value is not valid.'}{state.suggested != null &&
+      <> <button class="link" onClick={() => ctx.onEdit(field, Number(state.suggested))}>Use {num(state.suggested, 3)}</button></>}</div>}
+  </>;
+}
+
+export function Field({field, state, ctx}: {field: any, state: any, ctx: FieldCtx}): VNode {
+  const id = `f-${ctx.scope}-${field.key}`;
+  const value = state.value;
+  const editable = field.editable !== false && !ctx.readOnly;
+  const unit = field.unit || state.unit || '';
+  const override = state.source === 'override';
+  const widget = widgetOf(field);
+  const label = <label for={id} title={field.hint ?? field.label}>{field.label}{field.scope === 'job' && ctx.setupScoped ? <span class="faint"> · all setups</span> : null}</label>;
+  const longChoice = field.type === 'choice' && (field.choices ?? []).some((o: any) => (o.label?.length ?? 0) > 16);
+  const wide = Boolean(field.wide || widget || longChoice || field.type === 'compound' || field.type === 'text' && (value?.length ?? 0) > 18);
+  const cls = cx('fld', wide && 'wide', override && 'override', state.valid === false && 'invalid');
+  const reset = override && editable && <ResetButton field={field} state={state} unit={unit} onEdit={ctx.onEdit} />;
+  if (widget && ctx.widgets?.[widget]) {
+    return <div class={cls}>{label}<div class="ctl">{ctx.widgets[widget](field, state, {id, editable})}{reset}</div><Extras field={field} state={state} ctx={ctx} /></div>;
+  }
+  if (field.type === 'bool') {
+    return <div class={cx(cls, 'wide')}>
+      <div class="ctl"><label class="check" title={field.hint ?? field.label}><input type="checkbox" id={id} checked={Boolean(value)} disabled={!editable}
+        onChange={(e) => ctx.onEdit(field, (e.currentTarget as HTMLInputElement).checked)} />{field.label}</label>{reset}</div>
+      <Extras field={field} state={state} ctx={ctx} />
+    </div>;
+  }
+  if (field.type === 'choice' || field.library) {
+    const list = options(field, ctx.manifest, value);
+    // Choices the server says the job cannot use stay visible, marked and off.
+    const off = state.unsupported ?? {};
+    // With nothing else this job can use, the choice is a fact, not a menu.
+    const others = list.filter((o: any) => o.value !== value);
+    if (others.length && others.every((o: any) => off[o.value])) {
+      const shown = list.find((o: any) => o.value === value)?.label ?? String(value ?? '');
+      return <div class={cls}>{label}<p class="ro" id={id} title={off[others[0].value]}>{shown}</p></div>;
+    }
+    return <div class={cls}>{label}<div class="ctl">
+      <select class="input" id={id} disabled={!editable} value={value ?? ''} onChange={(e) => {
+        const raw = (e.currentTarget as HTMLSelectElement).value;
+        const picked = list.find((o: any) => String(o.value) === raw);
+        ctx.onEdit(field, picked ? picked.value : raw);
+      }}>
+        {list.map((o: any) => <option key={String(o.value)} value={o.value} disabled={Boolean(off[o.value]) && o.value !== value} title={off[o.value]}>
+          {o.label}{off[o.value] ? ' · not supported' : ''}</option>)}
+      </select>{reset}</div>
+      <Extras field={field} state={state} ctx={ctx} />
+    </div>;
+  }
+  if (field.type === 'number') {
+    // A length linked to a pick (a depth or reach) reads as the pick.
+    const shown = value == null ? '' : linkedText(value) ?? num(value, 3);
+    const placeholder = state.calc != null ? num(state.calc, 3) : field.default != null ? num(field.default, 3) : '';
+    const tail = [unit, !override && state.calc != null ? 'auto' : ''].filter(Boolean).join(' · ');
+    return <div class={cls}>{label}<div class="ctl">
+      <NumberBox id={id} value={shown} unit={tail} placeholder={placeholder} disabled={!editable} invalid={state.valid === false}
+        onCommit={(text) => { if (text !== shown) ctx.onEdit(field, readText(field, text)); }} />
+      {PICKS[field.pick] && editable && <PickButton field={field} ctx={ctx} />}{reset}</div>
+      <Extras field={field} state={state} ctx={ctx} />
+    </div>;
+  }
+  if (!editable && field.type === 'text') {
+    // Read-only words read as words, not as a greyed-out box.
+    return <div class={cls}>{label}<p class="ro" id={id}>{value ?? ''}</p></div>;
+  }
+  // A place picked along an edge reads as words; typing over it gives a new value.
+  const text = value == null ? '' : linkedText(value) ?? (typeof value === 'object' ? JSON.stringify(value) : String(value));
+  return <div class={cls}>{label}<div class="ctl">
+    <Input id={id} value={text} disabled={!editable} onCommit={(t) => { if (t !== text) ctx.onEdit(field, readText(field, t)); }} />
+    {PICKS[field.pick] && editable && <PickButton field={field} ctx={ctx} />}{reset}</div>
+    <Extras field={field} state={state} ctx={ctx} />
+  </div>;
+}
+
+// The fields whose visibility rules hold, each as its control.
+export function Fields({fields, values, ctx}: {fields: any[], values: Record<string, any>, ctx: FieldCtx}) {
+  const shown = shownFields(fields, values, ctx);
+  if (!shown.length) return null;
+  return <div class="fields">{shown.map((f: any) => <Field key={f.key} field={f} state={stateOf(values[f.key])} ctx={ctx} />)}</div>;
+}
+
+// Whether any of these fields would show.
+export const anyShown = (fields: any[], values: Record<string, any>, ctx: {context?: Record<string, unknown>}) => shownFields(fields, values, ctx).length > 0;
+
+// A toolpath's feeds as one aligned table: the label, the number in a
+// right-aligned box, the unit, and whether the plan chose it ("auto") or you
+// did (↺ hands it back). A typed share such as "50%" becomes mm/min: a share
+// of the row the server names in shareOf, or else of the row's own
+// automatic value.
+export function FeedTable({fields, values, scope, onEdit, readOnly = false}: {fields: any[], values: Record<string, any>, scope: string, onEdit: FieldCtx['onEdit'], readOnly?: boolean}) {
+  if (!fields.length) return null;
+  const share = (field: any, raw: string) => {
+    const m = /^(\d+(?:[.,]\d+)?)\s*%$/.exec(raw.trim());
+    if (!m) return readText(field, raw);
+    const pct = Number(m[1].replace(',', '.')) / 100;
+    const own = stateOf(values[field.key]);
+    const base = field.shareOf ? stateOf(values[field.shareOf]).value : own.calc ?? (own.source === 'override' ? null : own.value);
+    if (!(base > 0) || !(pct > 0)) return raw;
+    return Math.round(base * pct * 10) / 10;
+  };
+  return <div class="ftable" role="group" aria-label="Feeds">
+    {fields.map((field) => {
+      const state = stateOf(values[field.key]);
+      const set = state.source === 'override';
+      const editable = field.editable !== false && !readOnly;
+      const id = `f-${scope}-${field.key}`;
+      const unit = field.unit || state.unit || '';
+      const shown = num(state.value, 1);
+      return <div key={field.key} style={{display:'contents'}} class={cx(set && 'set', state.valid === false && 'invalid')}>
+        <label for={id} title={field.hint ?? field.label}>{field.label}</label>
+        <Input id={id} class="num" value={shown} inputMode="decimal" placeholder={num(state.calc, 1)} disabled={!editable}
+          onCommit={(t) => { if (t !== shown) onEdit(field, share(field, t)); }} />
+        <span class="u">{unit}</span>
+        {set && editable ? <button type="button" class="reset" title={`Back to ${num(state.calc, 1)}${unit ? ` ${unit}` : ''}`} aria-label="Hand back to the plan"
+          onClick={() => onEdit(field, {source:'calc'}, true)}>↺</button> : <span class="auto">auto</span>}
+        {state.valid === false && <div class="msg">{state.message || 'This value is not valid.'}</div>}
+      </div>;
+    })}
+  </div>;
+}
