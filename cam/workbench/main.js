@@ -697,7 +697,10 @@ function seek(t, keep = false, follow = true) {
   const previous = S.current;
   if (at) {
     S.current = at.span.op;
-    viewport.setPlayhead(at.setup, at.local, at.span.op);
+    // An open setup panel keeps its setup in view: a setup with no
+    // toolpaths yet has no time of its own for the playhead to go to.
+    const pinned = S.panel?.kind === 'setup' && S.panel.id !== at.setup && S.job?.setups.some((x) => x.id === S.panel.id);
+    if (!pinned) viewport.setPlayhead(at.setup, at.local, at.span.op);
     if (!keep) S.anchor = {op:at.span.op, t:S.t, f:Math.max(0, Math.min(1, (S.t-at.span.t0)/Math.max(1e-9, at.span.t1-at.span.t0)))};
   }
   // The open toolpath stays in sight while it is made again, though the
