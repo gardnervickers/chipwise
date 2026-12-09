@@ -144,17 +144,29 @@ async fn fixture_put_preserves_operation_scope_and_geometry() {
     assert_eq!(restored["fixtures"]["items"], json!([]));
 }
 
+/// The table fit warnings. A fit is a warning (Gardner, 2026-12-09: "in
+/// general i think we should prefer warning"), never a hold.
 fn machine_fit(snapshot: &Value) -> Vec<&Value> {
-    snapshot["readiness"]["blockers"]
+    let readiness = &snapshot["readiness"];
+    let of_fit = |row: &&Value| row["kind"] == "machine_fit";
+    assert!(
+        !readiness["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| of_fit(&row)),
+        "{readiness}"
+    );
+    readiness["notes"]
         .as_array()
         .unwrap()
         .iter()
-        .filter(|blocker| blocker["kind"] == "machine_fit")
+        .filter(of_fit)
         .collect()
 }
 
 /// The cube in the default 150 mm vise on the trunnion: the vise, not the
-/// part, is too wide for the cradle, and the blocker says so and offers the
+/// part, is too wide for the cradle, and the warning says so and offers the
 /// three-axis mill.
 #[tokio::test]
 async fn a_vise_on_the_trunnion_reports_that_it_does_not_fit_the_cradle() {
@@ -1193,7 +1205,10 @@ async fn a_changed_model_keeps_the_zero_on_its_moved_hole() {
     // How far the hole moved, and the new model's mesh to show over the
     // old part before the change is applied.
     let moved_by = &checked["report"]["faces"]["movedBy"][wall.to_string()];
-    assert!((moved_by[0].as_f64().unwrap() - 6.).abs() < 1e-6, "{checked}");
+    assert!(
+        (moved_by[0].as_f64().unwrap() - 6.).abs() < 1e-6,
+        "{checked}"
+    );
     let model = checked["preview"]["model"].as_str().unwrap();
     let mesh = |model: &str| {
         let path = job.path(&format!("/mesh?what=part&model={model}"));

@@ -5,14 +5,17 @@
 //!
 //! 1. a gouge that was found;
 //! 2. a collision that was found: the tool or holder in stock on a rapid,
-//!    in a fixture, a machine body in the work, or a collision the planner
-//!    kept on a toolpath;
+//!    in a fixture, a machine body in the work, a collision the planner
+//!    kept on a toolpath, or a fixture overlapping the stock;
 //! 3. motion that cannot be turned into a program at all (lowering or the
 //!    post refuses it, or the setup cannot be replayed), or no program.
 //!
 //! Everything else is a warning: listed with its line and its place, never
 //! holding the post. That covers every doubt where nothing was found, a
-//! switched-on toolpath the planner left out of the program, and stock left.
+//! switched-on toolpath the planner left out of the program, stock left,
+//! stock or workholding that does not fit the machine's table (Gardner,
+//! 2026-12-09: "in general i think we should prefer warning"), and a
+//! coolant the machine or post cannot give, which is posted off.
 //! The checks give their findings that weight where they make them (only
 //! the three above are errors), so [blocks_post] reads the severity, and
 //! [plan_holds] reads the planner's own blockers by kind.
@@ -78,18 +81,15 @@ pub fn region_review_key(problem: &Problem<'_>) -> Option<String> {
 }
 
 /// Whether a blocker the planner reports, by its `kind`, holds the program:
-/// the stock or a fixture meets the machine (`machine_fit`), a fixture
-/// overlaps the stock (`fixture`), a toolpath keeps a collision
-/// (`collision`), or the post cannot express a toolpath's coolant
-/// (`unsupported_coolant`). A toolpath the planner refused or has no
-/// strategy for (`refused`, `unavailable`) is left out of the program, and
-/// a workholding estimate (`workholding_adequacy_refused`) found nothing:
-/// those, and any other kind, are warnings.
+/// a fixture overlaps the stock (`fixture`) or a toolpath keeps a collision
+/// (`collision`). The stock or workholding not fitting the machine's table
+/// (`machine_fit`) and a coolant the machine or post cannot give
+/// (`unsupported_coolant`, posted off) are warnings, as are a toolpath the
+/// planner refused or has no strategy for (`refused`, `unavailable`), which
+/// is left out of the program, a workholding estimate
+/// (`workholding_adequacy_refused`) and any other kind.
 pub fn plan_blocker_holds(kind: &str) -> bool {
-    matches!(
-        kind,
-        "machine_fit" | "fixture" | "collision" | "unsupported_coolant"
-    )
+    matches!(kind, "fixture" | "collision")
 }
 
 /// One thing that holds posting, as one line, and the setup whose program
@@ -182,10 +182,16 @@ mod tests {
     /// of it, or an estimate, is a warning.
     #[test]
     fn a_planner_blocker_holds_only_for_something_found_in_the_way() {
-        for kind in ["machine_fit", "fixture", "collision", "unsupported_coolant"] {
+        for kind in ["fixture", "collision"] {
             assert!(plan_blocker_holds(kind), "{kind}");
         }
-        for kind in ["refused", "unavailable", "workholding_adequacy_refused"] {
+        for kind in [
+            "machine_fit",
+            "unsupported_coolant",
+            "refused",
+            "unavailable",
+            "workholding_adequacy_refused",
+        ] {
             assert!(!plan_blocker_holds(kind), "{kind}");
         }
     }
