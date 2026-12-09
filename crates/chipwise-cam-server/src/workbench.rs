@@ -964,7 +964,7 @@ mod tests {
             .unwrap()
             .iter()
             .flat_map(|command| command["methods"].as_array().unwrap())
-            .find(|method| method["id"] == "rotary_rough")
+            .find(|method| method["kind"] == chipwise_cam::spec::targets::ROTARY_ROUGH)
             .unwrap();
         assert_eq!(rough["available"], false, "{rough}");
         assert!(
