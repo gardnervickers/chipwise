@@ -309,7 +309,13 @@ fn bracket_peck_drill_checks_the_vise_base_and_parallels() {
     job.stock = Stock::grown([2., 2., 1.], [2., 2., 1.]);
     let mut planner = JobPlanner::default();
     let mut job = planner
-        .plan_preview_with_registry(&part, job, &NextRegistry::default())
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, job)
+                .unwrap(),
+            &NextRegistry::default(),
+        )
         .unwrap()
         .job;
     let id = "top-holes-33937eacb67c3637";
@@ -322,7 +328,13 @@ fn bracket_peck_drill_checks_the_vise_base_and_parallels() {
     drill.register("holes", Planner);
     let mut plan = |job: Job| {
         planner
-            .plan_preview_with_registry(&part, job, &drill)
+            .plan_preview_with_registry(
+                &part,
+                crate::Planner::default()
+                    .with_suggested_setups(&part, job)
+                    .unwrap(),
+                &drill,
+            )
             .unwrap()
     };
     let close = plan(job.clone());
@@ -440,7 +452,13 @@ fn saved_automatic_tap_switches_to_thread_milling_without_spindle_sync() {
         ..Job::default()
     };
     let mut job = planner
-        .plan_preview_with_registry(&part, rigid, &registry)
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, rigid)
+                .unwrap(),
+            &registry,
+        )
         .unwrap()
         .job;
     assert!(
@@ -451,7 +469,13 @@ fn saved_automatic_tap_switches_to_thread_milling_without_spindle_sync() {
     job.rigid_tap = false;
 
     let fallback = planner
-        .plan_preview_with_registry(&part, job, &registry)
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, job)
+                .unwrap(),
+            &registry,
+        )
         .unwrap();
     assert!(
         fallback
@@ -636,7 +660,13 @@ fn production_samples(thread_mill: bool) {
         requested.rigid_tap = !thread_mill;
         let thread_kind = if thread_mill { "thread" } else { "tap" };
         let recognised = JobPlanner::default()
-            .plan_preview_with_registry(&part, requested, &NextRegistry::default())
+            .plan_preview_with_registry(
+                &part,
+                crate::Planner::default()
+                    .with_suggested_setups(&part, requested)
+                    .unwrap(),
+                &NextRegistry::default(),
+            )
             .unwrap();
         let targets = recognised.plan["setups"][0]["operations"]
             .as_array()

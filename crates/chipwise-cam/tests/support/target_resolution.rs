@@ -438,7 +438,13 @@ fn api_cube_picks(capture: &mut Capture) {
     ))
     .unwrap();
     let outline = Planner::default()
-        .outline(&part, Job::default(), NextRegistry::production())
+        .outline(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            NextRegistry::production(),
+        )
         .unwrap();
     let top = SetupCases::new("cube", &part, setup_on_side(&outline.setup_geometry, "top"));
     let flat = top
@@ -495,7 +501,13 @@ fn target_resolution_matches_the_golden() {
     for (sample, bytes) in SAMPLES {
         let part = analyse_step(bytes).unwrap();
         let outline = Planner::default()
-            .outline(&part, Job::default(), registry)
+            .outline(
+                &part,
+                crate::Planner::default()
+                    .with_suggested_setups(&part, Job::default())
+                    .unwrap(),
+                registry,
+            )
             .unwrap();
         let protection: Vec<_> = outline.plan["setups"]
             .as_array()

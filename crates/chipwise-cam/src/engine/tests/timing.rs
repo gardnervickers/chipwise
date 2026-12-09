@@ -41,7 +41,13 @@ fn mold_preview(kind: &str, floor: Option<f64>, vise: bool) {
     let part = analyse_step(MOLD).unwrap();
     let mut planner = Planner::default();
     let suggested = planner
-        .plan_preview_with_registry(&part, Job::default(), &NextRegistry::default())
+        .plan_preview_with_registry(
+            &part,
+            crate::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            &NextRegistry::default(),
+        )
         .unwrap();
     let mut job = suggested.job.clone();
     let id = add_mold_finish(&mut job, &part, kind);

@@ -415,7 +415,13 @@ fn operation_metadata_matches_the_golden() {
     for (sample, bytes) in SAMPLES {
         let part = analyse_step(bytes).unwrap();
         let outline = Planner::default()
-            .outline(&part, Job::default(), registry)
+            .outline(
+                &part,
+                crate::Planner::default()
+                    .with_suggested_setups(&part, Job::default())
+                    .unwrap(),
+                registry,
+            )
             .unwrap();
         assert!(!outline.job.operations.is_empty(), "{sample}");
         for operation in outline.job.operations {

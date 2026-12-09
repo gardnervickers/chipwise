@@ -1,9 +1,14 @@
 use std::sync::{Arc, Mutex};
 
 use chipwise_cam::{
-    CancellationToken, Job, Operation, PLAN_CANCELED, Planner, analyse_step, engine::NextRegistry,
-    plan,
+    CancellationToken, Job, Operation, PLAN_CANCELED, Part, Planned, Planner, analyse_step,
+    engine::NextRegistry,
 };
+
+/// Plan a job on the setups the part calls for.
+fn plan(part: &Part, job: Job) -> Result<Planned, String> {
+    chipwise_cam::plan(part, Planner::default().with_suggested_setups(part, job)?)
+}
 use chipwise_toolpath::{CoolantMode, MachineEvent, Span};
 use serde_json::json;
 
@@ -172,7 +177,13 @@ fn a_canceled_plan_stops_without_changing_the_next_one() {
     let part = analyse_step(include_bytes!("../../../cam/samples/bracket.step")).unwrap();
     let outcomes = |planner: &mut Planner| {
         let planned = planner
-            .plan_preview_with_registry(&part, Job::default(), wavefront::registry())
+            .plan_preview_with_registry(
+                &part,
+                chipwise_cam::Planner::default()
+                    .with_suggested_setups(&part, Job::default())
+                    .unwrap(),
+                wavefront::registry(),
+            )
             .unwrap();
         planned
             .operation_outcomes
@@ -202,8 +213,13 @@ fn a_canceled_plan_stops_without_changing_the_next_one() {
                 }
             }
         })));
-        let result =
-            planner.plan_preview_with_registry(&part, Job::default(), wavefront::registry());
+        let result = planner.plan_preview_with_registry(
+            &part,
+            chipwise_cam::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            wavefront::registry(),
+        );
         let Err(error) = result else { break };
         assert_eq!(error, PLAN_CANCELED);
         stops += 1;

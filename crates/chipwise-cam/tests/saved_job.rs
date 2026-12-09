@@ -34,7 +34,13 @@ fn a_switched_off_wall_finish_still_shapes_the_floor_rest_and_order() {
     let mut planner = Planner::default();
     let registry = NextRegistry::production();
     let initial = planner
-        .outline(&part, Job::default(), registry)
+        .outline(
+            &part,
+            chipwise_cam::Planner::default()
+                .with_suggested_setups(&part, Job::default())
+                .unwrap(),
+            registry,
+        )
         .unwrap()
         .job;
     assert_eq!(rest_tool(&initial), "em6");

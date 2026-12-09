@@ -24,7 +24,15 @@ fn slot_strategy_plans_default_step_slots_on_default_stock() {
     for (sample, step, expected_widths) in cases {
         let part = analyse_step(step).unwrap();
         let mut planner = Planner::default();
-        let outlined = planner.outline(&part, Job::default(), registry).unwrap();
+        let outlined = planner
+            .outline(
+                &part,
+                chipwise_cam::Planner::default()
+                    .with_suggested_setups(&part, Job::default())
+                    .unwrap(),
+                registry,
+            )
+            .unwrap();
         let mut targets: Vec<_> = outlined.plan["setups"]
             .as_array()
             .unwrap()
@@ -44,7 +52,13 @@ fn slot_strategy_plans_default_step_slots_on_default_stock() {
             continue;
         }
         let planned = planner
-            .plan_preview_with_registry(&part, Job::default(), registry)
+            .plan_preview_with_registry(
+                &part,
+                chipwise_cam::Planner::default()
+                    .with_suggested_setups(&part, Job::default())
+                    .unwrap(),
+                registry,
+            )
             .unwrap();
         for (target, width) in targets.into_iter().zip(expected_widths) {
             assert_eq!(target["width"].as_f64(), Some(*width as f64));
@@ -104,7 +118,13 @@ fn slot_strategy_keeps_the_open_pocket_floor_in_saved_jobs() {
         ..Operation::default()
     });
     let outlined = Planner::default()
-        .outline(&part, job, NextRegistry::production())
+        .outline(
+            &part,
+            chipwise_cam::Planner::default()
+                .with_suggested_setups(&part, job)
+                .unwrap(),
+            NextRegistry::production(),
+        )
         .unwrap();
     let targets = outlined.plan["setups"][0]["operations"].as_array().unwrap();
     let floor = targets.iter().find(|target| target["id"] == id).unwrap();

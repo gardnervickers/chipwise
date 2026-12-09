@@ -912,9 +912,9 @@ pub struct Job {
     #[serde(skip_serializing_if = "crate::bodies::BodySelection::is_empty")]
     pub bodies: crate::bodies::BodySelection,
     /// Plan a job with no setups of its own from every part face it cuts,
-    /// with suggested operations, rather than plan nothing. The workbench
-    /// opens a part with no setups and this off (#190 retires it).
-    #[serde(default = "every_face", skip_serializing_if = "is_true")]
+    /// with suggested operations, rather than plan nothing. Off by default:
+    /// a job's setups are its own, or [`crate::Planner::suggest_setups`]'s.
+    #[serde(skip_serializing_if = "is_false")]
     pub plan_every_face: bool,
     /// Deserialization compatibility for job files that saved an engine choice.
     #[doc(hidden)]
@@ -959,7 +959,7 @@ impl Default for Job {
             tool_library: ToolLibrary::default(),
             operations: Vec::new(),
             bodies: Default::default(),
-            plan_every_face: true,
+            plan_every_face: false,
             legacy_engine: (),
             accepted_problems: Vec::new(),
             coolant: Coolant::default(),
@@ -969,10 +969,6 @@ impl Default for Job {
 }
 
 pub const DEFAULT_FINISH_TOLERANCE_MM: f64 = 0.1;
-
-const fn every_face() -> bool {
-    true
-}
 
 fn ignore_engine<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<(), D::Error> {
     serde::de::IgnoredAny::deserialize(deserializer).map(|_| ())
