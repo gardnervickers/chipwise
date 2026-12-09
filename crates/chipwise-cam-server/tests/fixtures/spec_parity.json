@@ -50,8 +50,9 @@
     "Choose one of round, square, open.",
     "Choose a supported strategy.",
     "Enter a tab count up to 256.",
-    "Choose one of auto, positions, pick, typed.",
+    "Choose one of auto, spacing, positions, pick, typed.",
     "Each tab position must contain X and Y.",
+    "Choose one of rectangle, trapezoid.",
     "Choose one of rigid, floating, floating_holder, threadMill, manual.",
     "Choose one of bottom_up, top_down.",
     "Choose one of right, left."
@@ -1533,6 +1534,18 @@
       "finish": false,
       "errors": "51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51"
     },
+    "tabShape": {
+      "client": "tabShape",
+      "unit": "",
+      "finish": false,
+      "errors": "52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52"
+    },
+    "tabSpacing": {
+      "client": "tabSpacing",
+      "unit": "mm",
+      "finish": false,
+      "errors": "1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 0 0 0 0 0 0 0 1 1 1 1"
+    },
     "tabWidth": {
       "client": "tabWidth",
       "unit": "mm",
@@ -1549,7 +1562,7 @@
       "client": "tapMode",
       "unit": "",
       "finish": false,
-      "errors": "52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52"
+      "errors": "53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53"
     },
     "tap_drill_mm": {
       "client": "tap_drill_mm",
@@ -1567,19 +1580,19 @@
       "client": "tapMode",
       "unit": "",
       "finish": false,
-      "errors": "52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52 52"
+      "errors": "53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53"
     },
     "threadDirection": {
       "client": "threadDirection",
       "unit": "",
       "finish": false,
-      "errors": "53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53"
+      "errors": "54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54"
     },
     "threadHand": {
       "client": "threadHand",
       "unit": "",
       "finish": false,
-      "errors": "54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54"
+      "errors": "55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55"
     },
     "threadMill": {
       "client": "threadMill",
@@ -1591,13 +1604,13 @@
       "client": "threadDirection",
       "unit": "",
       "finish": false,
-      "errors": "53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53"
+      "errors": "54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54"
     },
     "thread_hand": {
       "client": "threadHand",
       "unit": "",
       "finish": false,
-      "errors": "54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54"
+      "errors": "55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55"
     },
     "tipOffset": {
       "client": "tipOffset",
@@ -2662,6 +2675,14 @@
           null,
           "FTFTFT"
         ],
+        "tabShape": [
+          null,
+          "FTFTFT"
+        ],
+        "tabSpacing": [
+          null,
+          "FTFTFT"
+        ],
         "tabWidth": [
           null,
           "FTFTFT"
@@ -3257,6 +3278,10 @@
           "floor_entry",
           "FFFFFF"
         ],
+        "height": [
+          "height",
+          "FFFFFF"
+        ],
         "heights": [
           "heights",
           "FFFFFF"
@@ -3750,6 +3775,14 @@
           "FFFFFF"
         ],
         "tabPositions": [
+          null,
+          "FFFFFF"
+        ],
+        "tabShape": [
+          null,
+          "FFFFFF"
+        ],
+        "tabSpacing": [
           null,
           "FFFFFF"
         ],

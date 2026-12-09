@@ -868,6 +868,8 @@ static SPECS: &[StrategySpec] = &[
                     &FLOOR_ENTRY,
                     &CUT_DIRECTION,
                     &CONTAINMENT,
+                    // Heights' Top and Bottom set this band: floors outside it are left.
+                    &HEIGHT,
                 ],
                 CLEARANCE_LAST,
             ),

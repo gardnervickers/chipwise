@@ -499,7 +499,7 @@ fn explicit_tab_positions_reach_native_contour_and_can_be_reset() {
     assert_eq!(
         native.operations[0].overrides["tabs"],
         json!({
-            "placement":"positions","width":3,"height":1,"positions":[[-20.,-40.],[20.,-40.]]
+            "placement":"positions","width":3,"height":1,"shape":"rectangle","positions":[[-20.,-40.],[20.,-40.]]
         })
     );
     assert!(draft.limitations_details().is_empty());

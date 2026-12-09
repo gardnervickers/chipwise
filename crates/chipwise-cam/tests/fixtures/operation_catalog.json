@@ -217,6 +217,7 @@
       "floor_entry",
       "cut_direction",
       "containment",
+      "height",
       "clearance_z_mm",
       "heights"
     ]

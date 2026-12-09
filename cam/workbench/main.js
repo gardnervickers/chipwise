@@ -1295,7 +1295,7 @@ function renderPane() {
   const ctx = {manifest:S.manifest, job:S.job, items:S.items, features:S.features.get(S.doc.opSetup.get(S.selected) ?? viewport.active),
     focus:S.focus, live:S.live?.op === S.selected ? S.live.key : null, liveSlot:S.live?.op === S.selected ? S.live.slot : null, cutLive:S.cutLive === S.selected,
     pickType:S.pickType, samePlane:S.samePlane,
-    chainDraft:op && S.chain?.op === op.id ? S.chain : null, grow:op && growOffer(op), orientPick:S.orientPick, valuePick:S.valuePick, geo:geoOf(S.doc.opSetup.get(S.selected) ?? viewport.active)};
+    chainDraft:op && S.chain?.op === op.id ? S.chain : null, sameStart:S.sameStart, orientPick:S.orientPick, valuePick:S.valuePick, geo:geoOf(S.doc.opSetup.get(S.selected) ?? viewport.active)};
   if (op) return inspector.showOp(ctx, withPending(op));
   const entity = findEntity(S.doc, S.selected);
   if (entity) inspector.showEntity(ctx, entity);
@@ -2539,10 +2539,6 @@ function chainAction(op, name, data) {
   }
   if (name === 'chain-remove' || name === 'chain-reverse') {
     if (!chains[index]) return;
-    if (name === 'chain-remove' && chains.length === 1) {
-      toast('Clear all targets or use the feature geometry to replace the last loop.', true);
-      return;
-    }
     if (name === 'chain-remove') chains.splice(index, 1);
     else {
       chains[index] = {...chains[index], reversed:!chains[index].reversed};
@@ -2772,9 +2768,9 @@ function action(target, name, data) {
     return;
   }
   if (name === 'same-plane') { S.samePlane = Boolean(data.value); renderInspector(); return; }
+  if (name === 'same-start') { S.sameStart = Boolean(data.value); renderInspector(); return; }
   if (name === 'section') { syncPlanes(); return; }
   if (name === 'height-hover') { S.heightHover = data.key || null; syncPlanes(); return; }
-  if (name === 'grow') { grow(op, Number(data.index ?? 0)); return; }
   if (name === 'change-kind') { switchKind(op, data.kind); return; }
   if (name === 'toggle') enqueue('Switch', (id) => api.editOp(id, op.id, {enabled:op.enabled === false}));
   else if (name === 'duplicate') enqueue('Duplicate', async (id) => {
@@ -3215,7 +3211,7 @@ function click(detail) {
       pickFree(feature, false);
       return;
     }
-    togglePick(op, feature);
+    togglePick(op, feature, detail.alt);
     return;
   }
   if (feature) pickFree(feature, detail.shift);
@@ -3226,11 +3222,18 @@ function click(detail) {
 // A click on the open toolpath: the feature joins what it cuts, or leaves.
 // Clicks made while an edit is waiting fold into it, so a run of clicks is
 // one plan, not one per click.
-function togglePick(op, feature) {
+function togglePick(op, feature, single = false) {
   const before = targetsOf(op);
   const removing = cutsFeature(before, feature);
-  S.grown = removing ? null : {op:op.id, feature};
   let next = (removing ? withoutTarget : withTarget)(S.manifest, before, feature);
+  // A hole brings every hole of its size, as Fusion selects same-diameter
+  // holes; Same start height narrows that to its level, Alt takes it alone.
+  if (!removing && !single) {
+    const offers = ladderOf(S.doc.opSetup.get(op.id))?.grow(op.kind, before, feature) ?? [];
+    const level = (f) => f.z != null && feature.z != null && Math.abs(f.z - feature.z) < 1e-3;
+    const like = (offers[0]?.features ?? []).filter((f) => !S.sameStart || level(f));
+    for (const other of like) next = withTarget(S.manifest, next, other);
+  }
   // Same plane faces: the pockets whose floors share this one's height come too.
   if (!removing && S.samePlane && S.pickType !== 'faces') {
     for (const other of samePlane(op, feature)) if (!cutsFeature(next, other)) next = withTarget(S.manifest, next, other);
@@ -3251,21 +3254,6 @@ function samePlane(op, feature) {
   return list.filter((f) => f !== feature && f.kind === feature.kind && accepts(S.manifest, op.kind, f) && Math.abs((floorZ(f) ?? Infinity) - z) < 1e-2);
 }
 
-
-// Accept a grow offer: everything it offers joins what the toolpath cuts.
-function grow(op, index = 0) {
-  const offer = growOffer(op)[index];
-  if (!offer) return;
-  let next = targetsOf(op);
-  for (const f of offer.features) next = withTarget(S.manifest, next, f);
-  S.grown = null;
-  setTargets(op, next);
-}
-
-function growOffer(op) {
-  if (S.grown?.op !== op.id) return [];
-  return ladderOf(S.doc.opSetup.get(op.id))?.grow(op.kind, targetsOf(op), S.grown.feature) ?? [];
-}
 
 function setTargets(op, next) {
   const entry = S.pending.get(op.id);

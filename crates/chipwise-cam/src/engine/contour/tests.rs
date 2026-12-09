@@ -1366,3 +1366,15 @@ fn tabs_and_wear_change_the_profile_motion() {
     assert!(worn.uses_wear_compensation());
     assert!(worn != plain);
 }
+
+#[test]
+fn tabs_by_distance_and_ramped_shape_reach_the_profile() {
+    let tabs = super::tabs(&json!({
+        "placement": "spacing", "spacing_mm": 40., "width": 3., "height": 1., "shape": "trapezoid"
+    }))
+    .unwrap()
+    .unwrap();
+    assert!(matches!(tabs.placement, chipwise_geom::plane2d::TabPlacement::Spacing(s) if s == 40.));
+    assert!(matches!(tabs.shape, chipwise_geom::plane2d::TabShape::Trapezoid { rise_per_mm } if rise_per_mm == 1.));
+    assert!(super::tabs(&json!({"placement": "spacing", "width": 3., "height": 1.})).is_err());
+}
