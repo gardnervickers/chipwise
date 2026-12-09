@@ -177,20 +177,18 @@ impl NextPlanner for Planner {
         let skin = FLOOR_SKIN
             .decode(FLOOR_SKIN.get(calculated))
             .unwrap_or(nominal_skin);
-        let links = pattern.link_options(max_depth, skin.min(max_depth));
-        // How the cutter reaches the floor is the pattern's choice until the
-        // linker offers the entries of #177. A choice that cannot be
-        // honoured yet refuses the toolpath; it is not ignored.
+        let mut links = pattern.link_options(max_depth, skin.min(max_depth));
+        // The pattern comes in from an open side where a row starts at one.
+        // Elsewhere it drops straight down beside the wall's allowance and
+        // plunges through the floor skin. Asked to ramp, it ramps along the
+        // row through the skin instead (#177).
         match parameter(op, &FLOOR_ENTRY).map(|value| FLOOR_ENTRY.decode(Some(value))) {
             None | Some(Some("auto")) => {}
-            Some(Some("ramp" | "helix" | "vertical_arc")) => {
-                return Err(error(
-                    "This floor entry is not available yet. Leave the entry on automatic.".into(),
-                ));
-            }
+            // The straight drop would be taken before any entry in the list.
+            Some(Some("ramp")) => links.drop_beside_stock_rim = 0.0,
             Some(_) => {
                 return Err(error(
-                    "Choose automatic, ramp, helix or vertical arc for the floor entry.".into(),
+                    "Choose automatic or ramp for the floor entry.".into(),
                 ));
             }
         }

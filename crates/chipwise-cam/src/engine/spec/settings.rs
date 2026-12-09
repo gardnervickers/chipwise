@@ -54,7 +54,7 @@ macro_rules! options {
 // How the cutter reaches a floor. Only automatic plans until the linker
 // offers the others (#177).
 const FLOOR_ENTRIES: &[SettingChoice] = options!(
-    "auto" => "Automatic", "ramp" => "Ramp", "helix" => "Helix", "vertical_arc" => "Vertical arc",
+    "auto" => "Automatic", "ramp" => "Ramp",
 );
 const PATTERNS: &[SettingChoice] =
     options!("parallel" => "Parallel", "zigzag" => "Zig-zag", "offset" => "Offset");
@@ -140,7 +140,7 @@ settings! {
     STRATEGY = ("strategy", "strategy", "Strategy", None, Choice(&["adaptive", "adaptive_experimental", "adaptive_classic", "pocket", "offset", "zigzag", "raster", "automatic", "rest"]), None, Hidden, choice_error = Some("Choose a supported strategy."), choices = options!("adaptive" => "Adaptive", "adaptive_experimental" => "Adaptive", "adaptive_classic" => "Adaptive", "pocket" => "Pocket", "offset" => "Offset", "zigzag" => "Zig-zag", "raster" => "Raster", "automatic" => "Automatic", "rest" => "Rest"));
     CHIP_CLEARANCE = ("chipClearance", "chip_clearance", "Clear chips in deep closed cavities", None, ValueKind::Bool("Choose whether to retract for chip clearance."), Some(Bool(true)), Hidden, family = SettingFamily::Links, visible_when = Some(CHIP_CLEARANCE_VISIBLE));
     CUT_OVER_HOLES = ("cutOverHoles", "cut_over_holes_mm", "Cut over holes up to", Mm, NonNegative, Some(Number(50.0)), Hidden, family = SettingFamily::Links);
-    FLOOR_ENTRY = ("floorEntry", "floor_entry", "Entry", None, Choice(&["auto", "ramp", "helix", "vertical_arc"]), Some(Text("auto")), Hidden, choices = FLOOR_ENTRIES, family = SettingFamily::Leads);
+    FLOOR_ENTRY = ("floorEntry", "floor_entry", "Entry", None, Choice(&["auto", "ramp"]), Some(Text("auto")), Standard, choices = FLOOR_ENTRIES, family = SettingFamily::Leads);
     SLOT_WIDTH = ("slotWidth", "slot_width_mm", "Centerline slot width", Mm, Positive, None, Standard, family = SettingFamily::Geometry, visible_when = Some(OPEN_CHAIN_VISIBLE));
     SLOT_START_END = ("slotStartEnd", "slot_start_end", "Centerline start end shape", None, Choice(&["round", "square", "open"]), None, Standard, choices = options!("round" => "Round (cap center)", "square" => "Square wall", "open" => "Open to stock"), family = SettingFamily::Geometry, visible_when = Some(OPEN_CHAIN_VISIBLE));
     // Fusion's Tangential fragment extension distance on Slot and Trace.
