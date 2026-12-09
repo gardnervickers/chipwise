@@ -25,6 +25,10 @@ use super::{
     Tabs, positive,
 };
 
+/// Stock beyond the wall, in cutter diameters, past which an outside profile
+/// cuts one slot round the part instead of clearing the blank to its edge.
+const CUT_OUT_WIDTHS: f64 = 2.0;
+
 /// Cutting limits and feeds for an exterior profile that may encounter uncut stock.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StockCutting {
@@ -375,6 +379,7 @@ impl Contour {
             let width =
                 stock_width(&incoming, &wall, air_margin / 4.0, options).map_err(geometry_error)?;
             let mut rings = Vec::new();
+            let mut slotted = false;
             let finish_reaches_stock = || {
                 let offset = boundary.offset(
                     MetricFrame::IDENTITY,
@@ -399,7 +404,14 @@ impl Contour {
                 // Reserve stock for the finish passes. If the authored reserve
                 // exceeds the incoming band, the original finishing paths suffice.
                 let excess = (width - finishing_allowance).max(0.0);
-                let outer_span = if convex_enclosure.is_some() {
+                // Holding tabs need stock to hold on to, and a blank that
+                // runs well past the part is a plate the part is cut out
+                // of: one slot round the part, with the rest left standing.
+                let cut_out = self.tabs.is_some() || excess > CUT_OUT_WIDTHS * 2.0 * radius;
+                slotted = cut_out && excess > spacing;
+                let outer_span = if cut_out {
+                    0.0
+                } else if convex_enclosure.is_some() {
                     (excess - cap * 0.75).max(0.0)
                 } else {
                     (excess - spacing).max(0.0)
@@ -448,9 +460,9 @@ impl Contour {
                     }
                 }
             }
-            layouts.push(rings);
+            layouts.push((rings, slotted));
         }
-        if layouts.iter().all(Vec::is_empty) {
+        if layouts.iter().all(|(rings, _)| rings.is_empty()) {
             return finishing_only();
         }
         let height = levels_top - self.floor;
@@ -466,7 +478,7 @@ impl Contour {
 
         let mut report = StockReport::default();
         let mut planned = Vec::new();
-        for (boundary, rings) in self.boundaries.iter().zip(layouts) {
+        for (boundary, (rings, slotted)) in self.boundaries.iter().zip(layouts) {
             let geometry_error = |error| boundary.geometry_error(ctx, self.floor, error);
             let tabs = if rings.is_empty() {
                 self.tabs.clone()
@@ -634,10 +646,12 @@ impl Contour {
                                 .flatten()
                                 .all(|depth| (depth - info.depth).abs() <= tol)
                         });
-                        if lateral_leads && info.wear.is_none() && ends_at_depth {
+                        if lateral_leads && info.wear.is_none() && ends_at_depth && !slotted {
                             // The roughing rings have cleared the band outside
                             // the finishing skin, so the linker can place the
-                            // requested leads and enter beyond the wall.
+                            // requested leads and enter beyond the wall. A
+                            // slot a cutter wide has no room for them, and
+                            // the pass ramps down inside it instead.
                             continue;
                         }
                         info.prepared_entry = true;
