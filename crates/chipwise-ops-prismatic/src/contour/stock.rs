@@ -501,6 +501,10 @@ impl Contour {
             if !rings.is_empty() {
                 // The depth each ring was last cut to all the way round.
                 let mut cut_round: Vec<Option<f64>> = vec![None; rings.len()];
+                // The depth above which each ring had no stock within its
+                // reach: a level it was left out of, since a level's
+                // section is all the stock standing above it.
+                let mut clear_above: Vec<Option<f64>> = vec![None; rings.len()];
                 for level in 1..=depth_count {
                     ctx.cancellation.check(ctx.op, Stage::Pattern)?;
                     let depth = if level == depth_count {
@@ -540,6 +544,9 @@ impl Contour {
                                 clip_ring(&ring.path, &layer.region, entry_clearance, tol)
                                     .map_err(geometry_error)?
                             };
+                            if access.is_none() {
+                                clear_above[index] = Some(tip);
+                            }
                             if let Some(access) = access {
                                 let access = if ramped_entries {
                                     ring.path.clone()
@@ -567,6 +574,7 @@ impl Contour {
                                     tabs.as_ref(),
                                     starts,
                                     above,
+                                    clear_above[index],
                                 )?;
                                 if planned.len() == MAX_PASSES {
                                     return Err(self.error(
@@ -636,7 +644,7 @@ impl Contour {
                         let ring = Contour2::new(path.segments.clone(), true, tol)
                             .map_err(geometry_error)?;
                         if (ramped_entries || path.depths.is_some()) && info.wear.is_none() {
-                            let top = starts.height(ctx, path, info.depth, tol, None);
+                            let top = starts.height(ctx, path, info.depth, tol, None, None);
                             add_ramp(path, info.depth, top, tol).map_err(geometry_error)?;
                         } else if path.depths.is_none()
                             && let Some(access) =
@@ -644,7 +652,7 @@ impl Contour {
                                     .map_err(geometry_error)?
                         {
                             if access.is_closed() && info.wear.is_none() {
-                                let top = starts.height(ctx, path, info.depth, tol, None);
+                                let top = starts.height(ctx, path, info.depth, tol, None, None);
                                 add_ramp(path, info.depth, top, tol).map_err(geometry_error)?;
                             } else {
                                 path.segments = access.segments().to_vec();
@@ -893,6 +901,7 @@ fn rough_pass(
     tabs: Option<&Tabs>,
     starts: RampStarts<'_>,
     above: Option<f64>,
+    clear_above: Option<f64>,
 ) -> Result<Pass, PlanError> {
     let error =
         |message: String| profile.error(ctx, PlanErrorKind::ToleranceNotAchievable, &message);
@@ -939,7 +948,7 @@ fn rough_pass(
         }
     }
     if closed {
-        let top = starts.height(ctx, &path, depth, tol, above);
+        let top = starts.height(ctx, &path, depth, tol, above, clear_above);
         add_ramp(&mut path, depth, top, tol).map_err(|e| error(e.to_string()))?;
     }
     Ok(Pass::Chart {
@@ -1037,6 +1046,7 @@ impl RampStarts<'_> {
         depth: f64,
         tol: f64,
         above: Option<f64>,
+        clear_above: Option<f64>,
     ) -> f64 {
         if let (Some(above), Some(low_entry)) = (above, self.low_entry) {
             let height = above + RAMP_START_LIFT_MM;
@@ -1045,13 +1055,19 @@ impl RampStarts<'_> {
                 return height;
             }
         }
-        let (Some(stock_top), Some(low_entry), Some(stock)) =
-            (self.stock_top, self.low_entry, ctx.stock)
+        // `clear_above` is a depth above which this ring had no stock
+        // within its reach, which can be well below the stock's top
+        // elsewhere. The stock is still asked about the start itself.
+        let lowest = match (self.stock_top, clear_above) {
+            (Some(top), Some(clear)) => Some(top.min(clear)),
+            (top, clear) => top.or(clear),
+        };
+        let (Some(lowest), Some(low_entry), Some(stock)) = (lowest, self.low_entry, ctx.stock)
         else {
             return self.open;
         };
         let radius = ctx.cutter.profile().max_radius() + RAMP_START_ROOM_MM;
-        let mut height = stock_top + RAMP_START_LIFT_MM;
+        let mut height = lowest + RAMP_START_LIFT_MM;
         // A start within a step of the open one gains nothing.
         while height < self.open - RAMP_START_STEP_MM {
             let clear = ramp_start(path, depth, height, tol).is_some_and(|at| {

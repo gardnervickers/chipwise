@@ -270,6 +270,9 @@ impl Contour {
             // so its cutting edge may touch stock. Its outer end stays in air.
             // Wear leads keep their own fallback to cutting leads.
             cutting_leads: self.compensation != Compensation::Wear,
+            // A ring that runs along the side of the stock starts with the
+            // cutter's rim on it: come down there by a straight fed drop.
+            drop_beside_stock_rim: 1.0,
             ..LinkOptions::default()
         }
     }
