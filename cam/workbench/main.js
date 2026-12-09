@@ -315,6 +315,9 @@ function tickPlanning() {
 // A toolpath's row while a replan is under way and has not reached it: its
 // last planned tool, time and state under its current name and number.
 function keptRow(op) {
+  // The toolpath a failed plan stopped on carries its error.
+  const failed = S.job?.planError;
+  if (failed?.op === op.id && !S.job.planning) return {...op, status:'refused', refusal:{title:failed.message}};
   const last = op.status === 'planning' && S.planned.get(op.id);
   return last ? {...last, id:op.id, n:op.n, name:op.name, enabled:op.enabled, isNew:op.isNew} : op;
 }
@@ -326,6 +329,8 @@ function planning() {
   // Progress for a newer revision than the snapshot means an edit is being planned.
   const p = S.progress?.rev >= job.rev ? S.progress : null;
   if (!p && job.planRevision === job.rev && !job.planning) return null;
+  // A plan that failed is not still being made: its error is shown instead.
+  if (job.planError && !job.planning && !(p?.rev > job.rev)) return null;
   const order = [...S.doc.ops.keys()];
   // Published but not in hand yet: whatever is not made yet is loading.
   const loading = publishedPlan(S.phase, S.ready, job.rev) && !(p?.rev > job.rev);

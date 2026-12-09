@@ -1018,6 +1018,13 @@ fn plan_with_assemblies(
         &machine_profile,
         registry.revision,
         stock_builder.identity(),
+        // What the cut calculations read of the coolant setting; which
+        // modes the post cannot command names the post and is left out.
+        (
+            &coolant_details["value"],
+            &coolant_details["source"],
+            &coolant_details["reason"],
+        ),
     );
     let mut job_stock =
         engine::stock::JobStock::shaped(stock, job.finish_tolerance_mm, bar, stock_builder);
