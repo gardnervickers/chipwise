@@ -49,6 +49,7 @@ const S = {
   focus:null,   // the one setup being worked in, or null for the whole job
   sel:null,     // features picked on the part with nothing open: {setup, ids, options}
   pending:new Map(), // op (or op:field) → value clicked on the part, not yet planned
+  typed:new Map(),   // job or setup field key → {value, done}: typed, not yet in a snapshot
   live:null,    // {op, key}: the open toolpath's field that clicks on the part feed, when not Cuts
   rung:null,    // {spot, index}: the pick ladder rung chosen with Tab at the spot under the cursor
   made:new Map(), // id → tangent group or chain made by the ladder, so picks of them resolve
@@ -169,6 +170,7 @@ async function attach(id) {
   S.prints.clear();
   S.cut = null;
   S.pending.clear();
+  S.typed.clear();
   S.chainReview = null;
   S.chainFocus = null;
   S.chain = null;
@@ -461,6 +463,9 @@ function apply(job) {
   // plan itself: it would start the sim waiting for a plan that is done.
   if (S.job?.jobId === job.jobId && S.published >= job.rev && !(job.planRevision === job.rev && !job.planning)) return;
   S.job = job;
+  // Typed values show as the job has them once the server has answered and
+  // a plan with them is in: snapshots taken while planning lag behind.
+  if (!job.planning) for (const [key, entry] of S.typed) if (entry.done) S.typed.delete(key);
   syncIssues();
   void syncChecks();
   if (job.planRevision === job.rev && !job.planning && !(S.progress?.rev > job.rev)) S.progress = null;
@@ -1328,7 +1333,7 @@ setItemsRenderer((entity, items, editable) => itemsHtml(entity.record, items ?? 
 function renderStep() {
   syncAxis();
   if (!S.step) { inspector.close(); return; }
-  const card = stepCard({manifest:S.manifest, doc:S.doc, job:S.job, setupId:S.routeSetup, step:S.step, items:S.items,
+  const card = stepCard({manifest:S.manifest, doc:S.doc, job:S.job, setupId:S.routeSetup, step:S.step, items:S.items, pending:S.typed,
     picking:S.axisPick === S.routeSetup, zeroPicking:S.zeroPick === S.routeSetup, snapBox:S.snapBox ?? 'stock'});
   inspector.showStep(card, S.routeSetup, S.step);
 }
@@ -1722,7 +1727,7 @@ function renderPanel() {
   const index = S.job.setups.indexOf(setup);
   let fields = [], extra = '';
   if (panel.tab === 'hold' && !rotaryOf(setup).on) {
-    const card = stepCard({manifest:S.manifest, doc:S.doc, job:S.job, setupId:setup.id, step:'fixture', items:S.items, nav:false});
+    const card = stepCard({manifest:S.manifest, doc:S.doc, job:S.job, setupId:setup.id, step:'fixture', items:S.items, nav:false, pending:S.typed});
     fields = card.fields;
     extra = card.html;
   }
@@ -2369,6 +2374,15 @@ async function planSettled(limit = 180000) {
   }
 }
 
+// A value typed into a job or setup field shows as typed while the edit
+// waits its turn behind a plan, until a settled snapshot after the answer.
+function typed(field, clear, value, sent) {
+  if (clear) { S.typed.delete(field.key); return; }
+  const entry = {value, done:false};
+  S.typed.set(field.key, entry);
+  sent.then(() => { entry.done = true; });
+}
+
 function edit(target, field, value, reset) {
   if (!field) return;
   if (target.type === 'toolpath') {
@@ -2388,12 +2402,12 @@ function edit(target, field, value, reset) {
     // A setup's workholding writes that setup's own settings.
     const id = target.type === 'fixture' ? target.entity.id.split(':')[1] : target.entity.record.id;
     const setup = S.job.setups.find((x) => x.id === id) ?? target.entity.record;
-    enqueue(`Change ${field.label}`, (id) => api.commands(id, [{action:write.action, target:setup.id,
-      body:setupSettingsBody(setup, write.path, clear ? null : value)}]));
+    typed(field, clear, value, enqueue(`Change ${field.label}`, (id) => api.commands(id, [{action:write.action, target:setup.id,
+      body:setupSettingsBody(setup, write.path, clear ? null : value)}])));
     return;
   }
   if (write.route === 'settings') {
-    enqueue(`Change ${field.label}`, (id) => api.settings(id, set({}, write.path, clear ? null : value)));
+    typed(field, clear, value, enqueue(`Change ${field.label}`, (id) => api.settings(id, set({}, write.path, clear ? null : value))));
   } else if (write.route === 'fixtures') {
     const body = structuredClone(S.job.fixtures ?? {items:[]});
     if (clear) {
