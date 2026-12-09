@@ -249,6 +249,11 @@ pub struct Chuck {
     /// round the bar over this length and keep the tool off it.
     #[serde(default = "chuck_grip")]
     pub grip: f64,
+    /// Bar between the jaws and the part, in mm, so a tool can reach the
+    /// part's end beside them. The stock's held end sticks out at least the
+    /// grip and this past the part.
+    #[serde(default = "chuck_stick_out")]
+    pub stick_out: f64,
     /// A tailstock supports the other end.
     #[serde(default)]
     pub tailstock: bool,
@@ -268,6 +273,10 @@ fn chuck_length() -> f64 {
 }
 
 fn chuck_grip() -> f64 {
+    10.
+}
+
+fn chuck_stick_out() -> f64 {
     10.
 }
 
@@ -293,6 +302,9 @@ impl Chuck {
         }
         if !(self.grip.is_finite() && (0. ..=1e4).contains(&self.grip)) {
             return Err("The chuck grip must be nonnegative millimetres".into());
+        }
+        if !(self.stick_out.is_finite() && (0. ..=1e4).contains(&self.stick_out)) {
+            return Err("The chuck stick-out must be nonnegative millimetres".into());
         }
         Ok(())
     }
@@ -443,6 +455,12 @@ fn chuck_boxes(
             chuck.tailstock_diameter / 2.,
         );
         boxes.push(tail);
+    }
+    // Workholding, not an authored keep-out: transfers clear it through the
+    // collision checks rather than by rising over it (a wrapped cut's
+    // clearance is a cylinder round the axis, not a plane above the chuck).
+    for item in &mut boxes {
+        item["source"] = json!("chuck");
     }
     Ok(boxes)
 }

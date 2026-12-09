@@ -335,7 +335,12 @@ impl Draft {
         if let Some(pick) = setup.origin.pick {
             setup.origin.picked = Some(tool_axis::pick_point(part, pick)?);
         }
-        let stock = native_stock(&self.settings["stock"], part.bbox)?;
+        // The stock as the plan will hold it: measured round the part, and
+        // sticking out of the chuck.
+        let mut job = self.engine.clone();
+        job.stock = native_stock(&self.settings["stock"], part.bbox)?;
+        job.setups[index] = setup.clone();
+        let stock = chipwise_cam::rotary_plan::held_stock(&job, part)?;
         let frame = chipwise_cam::plan::setup_coordinates(part.bbox, &stock, &setup)?;
         let rows = frame.rotation;
         let o = frame.origin_model;
