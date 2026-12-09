@@ -30,7 +30,7 @@ impl Planned {
         operation: &Operation,
         orientation: Option<Orientation>,
     ) -> Result<Value, String> {
-        let machine = crate::catalogs::rotary_machine_model(&self.job.machine)?;
+        let machine = crate::catalogs::job_rotary_model(&self.job)?;
         let setup = self.plan["setups"]
             .as_array()
             .and_then(|setups| setups.iter().find(|setup| setup["id"] == operation.setup))
