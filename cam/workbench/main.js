@@ -2548,6 +2548,19 @@ function loopPreview(op, edge, face) {
   try { return ladder && loopAt(ladder, edge, face); } catch { return null; }
 }
 
+// The loops a click here could take, nearest first: the one at the cursor,
+// then the outer rim of each level face further along the line of sight.
+// Tab steps through them, so a floor seen past a rim can still be had.
+function loopOptions(op, edge, face, detail) {
+  const out = [];
+  const add = (option) => {
+    if (option && !out.some((o) => o.path.edges.length === option.path.edges.length && o.path.edges.every((id) => option.path.edges.includes(id)))) out.push(option);
+  };
+  add(loopPreview(op, edge, face));
+  for (const behind of viewport.facesAt(detail.x, detail.y)) if (behind !== face) add(loopPreview(op, null, behind));
+  return out;
+}
+
 // A loop's name: the recognized feature it outlines, else its size in
 // plan and, when it lies level, its height.
 function loopName(setup, chain) {
@@ -2568,7 +2581,7 @@ function withChainExtensions(path, previous) {
   return path;
 }
 
-function chainPick(op, edge, face) {
+function chainPick(op, edge, face, chosen = null) {
   const draft = S.chain;
   if (draft.saving) return;
   const ladder = ladderOf(S.doc.opSetup.get(op.id));
@@ -2588,7 +2601,7 @@ function chainPick(op, edge, face) {
         setRange(op);
       }
     } else if (draft.mode === 'loop') {
-      const {path} = loopAt(ladder, edge, face);
+      const path = chosen ?? loopAt(ladder, edge, face).path;
       const saved = chainsFor(withPending(op)).some((c) => c.edges.length === path.edges.length && c.edges.every((id) => path.edges.includes(id)));
       if (saved) { draft.message = 'This loop is already picked.'; renderInspector(); return; }
       draft.path = path;
@@ -2770,8 +2783,13 @@ function aimAtCursor(detail) {
   const edge = ladder.nearestEdge((p) => viewport.project(p), detail.x - r.left, detail.y - r.top, hit?.face, edgesOnly || activeChain(op) ? 12 : 6, (p) => viewport.seen(p));
   if (activeChain(op)) {
     // In loop mode the cursor names the whole loop a click would take.
-    const {path:loop, face:rim} = S.chain.mode === 'loop' ? loopPreview(op, edge, hit?.face) ?? {} : {};
-    return {hit, feature:edge, rung:'oneEdge', rungs:[], loop, rim};
+    if (S.chain.mode !== 'loop') return {hit, feature:edge, rung:'oneEdge', rungs:[]};
+    const rungs = loopOptions(op, edge, hit?.face, detail);
+    const spot = `loop|${rungs.map((o) => o.face).join()}|${op.id}`;
+    if (S.rung?.spot !== spot) S.rung = {spot, index:0};
+    const index = Math.min(S.rung.index, Math.max(0, rungs.length - 1));
+    const {path:loop, face:rim} = rungs[index] ?? {};
+    return {hit, feature:edge, rung:'oneEdge', rungs, index, loop, rim};
   }
   const all = ladder.rungs(hit?.face, edge);
   if (!all.length) return {hit};
@@ -2995,9 +3013,10 @@ function click(detail) {
   if (S.axisPick && S.stage === 'setup') { pickAxis(S.axisPick, aimAtCursor(detail)); return; }
   if (S.orientPick && S.stage !== 'setup') { pickOrientation(S.orientPick, aimAtCursor(detail)); return; }
   if (zeroPicking()) { pickZero(detail); return; }
-  const {hit, feature} = aimAtCursor(detail);
+  const at = aimAtCursor(detail);
+  const {hit, feature} = at;
   const op = openOp();
-  if (activeChain(op)) { chainPick(op, feature, hit?.face); return; }
+  if (activeChain(op)) { chainPick(op, feature, hit?.face, at.loop); return; }
   const live = op && liveField(op);
   const info = live?.control.pick && S.live?.slot && heightsOf(op);
   const aim = info?.readout?.chart ? heightSnapAt(op, info, detail) : null;

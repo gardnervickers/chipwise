@@ -1010,6 +1010,20 @@ export class Viewport extends EventTarget {
     return {face, point, normal};
   }
 
+  // Every face of the part along the line of sight at the cursor, nearest
+  // first, each once.
+  facesAt(x, y) {
+    const s = this.setups.get(this.active);
+    if (!s?.part || this.transition) return [];
+    this.raycaster.setFromCamera(this.ndc(x,y),this.camera);
+    const out = [];
+    for (const hit of this.raycaster.intersectObjects(s.part.children,false)) {
+      const face = hit.object.userData.faceIds?.[hit.faceIndex];
+      if (face != null && !out.includes(face)) out.push(face);
+    }
+    return out;
+  }
+
   // Whether a setup-frame point on the part is in sight: no part surface
   // stands between it and the camera. Points on an edge sit on its faces,
   // so a small allowance keeps the faces it lies on from hiding it.
