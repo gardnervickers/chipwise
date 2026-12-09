@@ -27,7 +27,11 @@ use chipwise_cam::{NO_TOOLPATHS, Part, Planned, SetupProgram};
 use chipwise_dexel::{stock::StockTransfer, tool::Tool};
 use chipwise_finding::{Body, Class, Finding, Frame, code};
 use chipwise_kinematics::Kinematics;
-use chipwise_sim::{motion::MotionProgram, playback, verdict::Simulation};
+use chipwise_sim::{
+    motion::MotionProgram,
+    playback,
+    verdict::{Simulation, Unjudged},
+};
 use serde_json::{Value, json};
 
 use crate::{geometry, output, presentation::DiagnosticLabels, sessions::log_timing};
@@ -314,7 +318,7 @@ pub(crate) struct Checked<'a> {
 
 /// One setup's toolpaths as the simulation view plays them.
 pub(crate) struct SetupPlayback {
-    pub(crate) stock: Simulation,
+    pub(crate) stock: Unjudged,
     transferred: bool,
     motion: MotionProgram,
     machine: Box<dyn Kinematics>,
@@ -482,9 +486,9 @@ impl SetupPlayback {
         let replay = checked.and_then(|checked| checked.replay);
         let problems = checked.map_or(&[][..], |checked| checked.problems);
         let volume = self.stock.volume_spec(resolution, self.motion.total);
-        let spec = &self.stock.summary;
-        // What is left is the stock on screen. Whether the part was cut into
-        // or hit is the verification replay's to say, and only its.
+        // How much is left is the stock on screen. Whether it should be
+        // there, and whether the part was cut into or hit, is the
+        // verification replay's to say, and only its.
         let verdict = replay.map(|replay| &replay.stock.summary);
         let joints = playback::joint_names(self.machine.as_ref());
         let ops: Vec<_> = self
@@ -505,7 +509,8 @@ impl SetupPlayback {
             "segments":playback::segments(&self.motion.moves, &joints), "total":self.motion.total, "machineTotal":replay.and_then(|replay| replay.machine_total), "timing":self.motion.timing,
             "volume":{"url":url,"dims":volume.dims,"min":volume.min,"max":volume.max,"timeScale":volume.time_scale},
             "summary":{
-                "remainingMm3":spec.remaining_mm3, "leftoverMaxMm":spec.leftover_max_mm,
+                "remainingMm3":self.stock.remaining_mm3(),
+                "leftoverMaxMm":verdict.map(|stock| stock.leftover_max_mm),
                 "gougeMaxMm":verdict.map(|stock| stock.gouge_max_mm),
                 "collisions":verdict.map(|stock| stock.collisions),
                 "stockTransferred":self.transferred,

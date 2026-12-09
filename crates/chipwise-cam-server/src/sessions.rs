@@ -2403,6 +2403,7 @@ mod tests {
         assert_eq!(playing["problems"], json!([]));
         assert!(playing["summary"]["collisions"].is_null());
         assert!(playing["summary"]["gougeMaxMm"].is_null());
+        assert!(playing["summary"]["leftoverMaxMm"].is_null());
         assert!(playing["machineTotal"].is_null());
         let volume = get(playing["volume"]["url"].as_str().unwrap().to_owned()).await;
         assert!(!volume.is_empty(), "the stock plays too");
