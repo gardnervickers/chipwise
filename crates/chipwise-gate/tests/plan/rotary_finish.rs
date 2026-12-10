@@ -57,6 +57,7 @@ fn finish_lobe_runs(
         envelope_radius: ENVELOPE,
         stepover,
         direction: LineDirection::Zigzag,
+        run_off: [0.0, 0.0],
     };
     let mut op = operation(&case, "rotary-finish", &chart, &pattern, &ChartNormal);
     op.depth = pattern.level;
@@ -318,6 +319,7 @@ fn rough_lobe(
             envelope_radius: bar_radius,
             stepover: Stepover::Distance(1.6),
             direction: LineDirection::Zigzag,
+            run_off: [0.0, 0.0],
         },
         top_level: bar_radius - ENVELOPE,
         stepdown,

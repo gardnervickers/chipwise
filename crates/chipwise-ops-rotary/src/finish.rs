@@ -67,6 +67,10 @@ pub struct RotaryFinish {
     /// Whether rings and axial lines alternate direction. Alternating keeps
     /// the rotary from winding up over many rings.
     pub direction: LineDirection,
+    /// Chart arc a sector's rings run on past its start and its end edge
+    /// before turning back, in millimetres: the cutter's radius past an open
+    /// edge, as Fusion's passes run off, and zero at a wall.
+    pub run_off: [f64; 2],
 }
 
 /// Uncovered arcs narrower than this, in radians, count as covered.
@@ -250,7 +254,8 @@ impl Pattern for RotaryFinish {
             // Zigzag arcs across a sector join end to end, stepping along
             // the axis at its edges, so the tool stays down throughout.
             FinishStyle::Rings if self.direction == LineDirection::Zigzag && sweep.is_some() => {
-                let end = start + sweep.unwrap_or(period);
+                let [before, after] = self.run_off;
+                let (start, end) = (start - before, start + sweep.unwrap_or(period) + after);
                 let mut points = Vec::new();
                 for row in 0..=rows {
                     let u = first + length * f64::from(row) / f64::from(rows);
@@ -643,6 +648,7 @@ mod tests {
             envelope_radius: 10.0,
             stepover: Stepover::Cusp(0.01),
             direction: LineDirection::OneWay,
+            run_off: [0.0, 0.0],
         }
     }
 
