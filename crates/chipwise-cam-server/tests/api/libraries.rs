@@ -4,8 +4,7 @@ use tower::ServiceExt;
 use crate::common::*;
 
 // The one golden for /api/operation-kinds: names, editable params and every
-// setting schema. The workbench JS tests read the same file, and spec_parity
-// no longer repeats it.
+// setting schema. The workbench JS tests read the same file.
 #[tokio::test]
 async fn operation_kinds_match_the_workbench_fixture() {
     let response = get("/api/operation-kinds").await;

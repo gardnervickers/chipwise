@@ -26,11 +26,11 @@ def test_contract_tests_cover_the_known_goldens_and_ratchets():
     tests = set(contract_tests())
     for expected in [
         ("chipwise-cam", "cutting_matches_the_golden"),
-        ("chipwise-cam", "operation_catalog_matches_the_golden"),
         ("chipwise-cam", "kind_literals_outside_strategy_specs_stay_within_their_file_allowance"),
         ("chipwise-cam-server", "display_capture_matches_the_golden"),
         ("chipwise-cam-server", "operation_kinds_match_the_workbench_fixture"),
-        ("chipwise-cam-server", "server_kind_and_parameter_tables_match_the_golden"),
+        ("chipwise-cam-server", "every_client_kind_resolves_to_its_strategy_and_display_id"),
+        ("chipwise-cam-server", "every_strategy_setting_maps_to_its_native_key_and_accepts_its_default"),
         ("chipwise-cam-server", "draft_setting_literals_stay_within_their_documented_allowances"),
         ("chipwise-trig", "standard_transcendental_calls_only_shrink"),
     ]:
