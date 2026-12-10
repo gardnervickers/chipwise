@@ -116,15 +116,18 @@ fn compile_with(
         let tool_layers = match pure_turn(from, to, angle, turn_slack) {
             Some(Ring { reach, sag, offset }) => {
                 // A turn that carries on the last one, the same way about
-                // the same line, makes one arc with it. An arc covers the
+                // the same centre, makes one arc with it. An arc covers the
                 // tool at every pose along it but its two ends, so the pose
-                // between the two moves is not recorded.
+                // between the two moves is not recorded. Turns about centres
+                // shifted by their offsets meet at a pose neither covers.
                 tally[1] += 1;
+                let centre = ring_centre(from, reach, offset);
                 match last {
                     Some(last)
                         if joins_turn
                             && dot(last.line, rotation_axis) > 1.0 - 1e-12
-                            && (last.reach - reach).abs() <= 1e-9 * (1.0 + reach) =>
+                            && (last.reach - reach).abs() <= 1e-9 * (1.0 + reach)
+                            && norm(sub(last.centre, centre)) <= 1e-9 * (1.0 + reach) =>
                     {
                         tally[4] += 1;
                     }
@@ -171,6 +174,7 @@ fn compile_with(
                     tool,
                     to,
                     line: rotation_axis,
+                    centre,
                     reach,
                     at_last,
                 });
@@ -243,6 +247,7 @@ struct LastTurn {
     tool: u32,
     to: Pose,
     line: [f64; 3],
+    centre: [f64; 3],
     reach: f64,
     at_last: Vec<RecordedSweep>,
 }
@@ -352,6 +357,12 @@ fn pure_turn(from: Pose, to: Pose, angle: f64, slack: f64) -> Option<Ring> {
         .then_some(Ring { reach, sag, offset })
 }
 
+/// The point on the line a ring turns about, shifted halfway along what the
+/// move adds to a turn at its reach.
+fn ring_centre(from: Pose, reach: f64, offset: [f64; 3]) -> [f64; 3] {
+    add(sub(from.tip, scale(from.axis, reach)), scale(offset, 0.5))
+}
+
 /// Record a cylindrical layer of a tool turning about a line: the layer at
 /// the first pose if asked for, and the two halves of the wedge it sweeps.
 /// The layer at the last pose goes to `at_last`, to be recorded if the turn
@@ -371,8 +382,7 @@ fn append_turn(
     reach: f64,
     offset: [f64; 3],
 ) -> Result<(), String> {
-    // Halfway along what the move adds to the turn.
-    let centre = add(sub(from.tip, scale(from.axis, reach)), scale(offset, 0.5));
+    let centre = ring_centre(from, reach, offset);
     let radius = cylindrical(&layer).expect("a cylindrical layer");
     let halves = Turn::halves(
         centre,
@@ -547,8 +557,9 @@ mod tests {
 
     /// A helix, the tool turning about a line while its tip advances a little
     /// along it, is swept as rings about the line through each move's middle.
-    /// It removes what straight pieces remove to within half an advance, and
-    /// carries on from move to move. So is a tool dropped onto a flat as it
+    /// It removes what straight pieces remove to within half an advance. Its
+    /// moves turn about centres an advance apart, so none carries on the
+    /// last, whose end pose is swept. So is a tool dropped onto a flat as it
     /// turns, whose reach changes from move to move. A move that adds more
     /// than the slack allows is cut into pieces.
     #[test]
@@ -594,8 +605,8 @@ mod tests {
         let moves = helix(0.05, 0.0);
         let ring = compile_with(&moves, &layers, grid, &canceled, 1.0).unwrap();
         let pieces = compile_with(&moves, &layers, grid, &canceled, 0.0).unwrap();
-        // Two halves per move, carried on, and the helix's two ends.
-        assert_eq!(ring.len(), 2 * 60 + 2);
+        // Two halves and the last pose per move, and the helix's first pose.
+        assert_eq!(ring.len(), 3 * 60 + 1);
         assert!(pieces.len() > 4 * ring.len(), "{} pieces", pieces.len());
         let (ring, pieces) = (removed(&ring, grid), removed(&pieces, grid));
         let length = |runs: &[[f64; 2]]| runs.iter().map(|run| run[1] - run[0]).sum::<f64>();
@@ -650,9 +661,9 @@ mod tests {
         let slack = 0.25 * 0.5;
         let ring = compile_with(&moves, &layers, grid, &canceled, slack).unwrap();
         let pieces = compile_with(&moves, &layers, grid, &canceled, 0.0).unwrap();
-        // For each layer, two halves per move and its last pose, but where
-        // the two moves either side of 0° turn at one reach and carry on.
-        assert_eq!(ring.len(), 2 * (3 * 16 + 1) - 2, "{} sweeps", ring.len());
+        // For each layer, two halves and the last pose per move, and the
+        // first pose: each move turns about its own centre.
+        assert_eq!(ring.len(), 2 * (3 * 16 + 1), "{} sweeps", ring.len());
         assert!(pieces.len() > 2 * ring.len(), "{} pieces", pieces.len());
         let (ring, pieces) = (removed(&ring, grid), removed(&pieces, grid));
         let (mut total, mut apart) = (0.0, 0.0);
