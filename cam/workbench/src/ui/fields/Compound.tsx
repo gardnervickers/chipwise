@@ -194,7 +194,7 @@ function Heights({c}: {c: CompoundCtx}) {
           {CHAMFER.has(from) && <Part c={c} control={control} part={`${slot.key}.value`} label="Size" />}
           {from === SELECTION && <div class="fld"><label>Picked</label><p class="ro">{point ? name ?? 'A point on the part' : 'Nothing yet'}</p></div>}
           {c.editable && <div class="acts"><button class={cx('btn small', picking && 'primary')} aria-pressed={picking}
-            onClick={() => opAction(c.op, 'live-field', {key:picking ? '' : c.field.key, slot:slot.key})}>
+            onClick={() => opAction(c.op, 'live-field', {key:c.field.key, slot:slot.key, stop:picking})}>
             <Crosshair />{picking ? 'Picking on the part…' : 'Pick on the part'}</button></div>}
         </div>
       </details>;
