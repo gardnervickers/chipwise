@@ -147,7 +147,6 @@ async fn wait_for_current_verification(app: &Router, job: &str) -> Value {
     .expect("verification settled before posting")
 }
 
-
 /// Switch a saved job's operation off as the operator does. A suggestion the
 /// last plan switched off keeps that plan's status and reason, and the next
 /// plan offers it again (#291); one switched off by hand does not.
