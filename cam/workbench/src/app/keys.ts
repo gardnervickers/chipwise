@@ -5,7 +5,7 @@ import { S, redraw, viewport } from './state.ts';
 import { redo, saveJob, undo } from './session.ts';
 import { stepSpeed, togglePlay } from './plan.ts';
 import { closeMenu, closePanel, deselect, leaveAdding, openAdder, setFocus, setSelection, takeFirstProposal } from './select.ts';
-import { selectionFaces, stepRung } from './picking.ts';
+import { openOp, pickBox, removeLastPick, selectionFaces, stepRung } from './picking.ts';
 import { disarm } from './setup.ts';
 import { opAct } from './edits.ts';
 import { openTabAt } from './inspect.ts';
@@ -40,7 +40,9 @@ export function onKey(e: KeyboardEvent) {
     else if (S.focus) setFocus(null);
     return;
   }
-  if ((e.key === 'Delete' || e.key === 'Backspace') && S.doc?.ops.has(S.selected) && !S.sel && !S.panel) { e.preventDefault(); opAct('delete'); return; }
+  // While picking, Backspace takes the last pick off rather than deleting the toolpath.
+  if ((e.key === 'Delete' || e.key === 'Backspace') && removeLastPick()) { e.preventDefault(); return; }
+  if ((e.key === 'Delete' || e.key === 'Backspace') && S.doc?.ops.has(S.selected) && !pickBox(openOp()) && !S.sel && !S.panel) { e.preventDefault(); opAct('delete'); return; }
   if (e.key === 'a' && !e.ctrlKey && !e.metaKey && S.job) { e.preventDefault(); openAdder(S.focus ?? viewport.active ?? S.job.setups[0]?.id); return; }
   if (target.closest?.('button')) return;
   if (e.key === 'Enter' && S.sel && !S.selected) { takeFirstProposal(); return; }

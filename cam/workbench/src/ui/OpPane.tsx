@@ -5,14 +5,14 @@
 // cursor. Every edit applies at once and undoes.
 import { chainSources, chainsFor, hasChainSource, missingEdges } from '../../contracts/chains.js';
 import { kindChoice } from '../../contracts/proposals.js';
-import { entryWords, picksOf } from '../../contracts/picks.js';
+import { cutChips } from '../lib/cuts.ts';
 import { compound } from '../../contracts/compound.js';
 import { stateOf, widgetOf } from '../../contracts/fields.js';
 import { changedFrom, problemStep, stepLine } from '../../contracts/opsteps.js';
 import { depthLine } from '../../contracts/planes.js';
 import { S, litSig, version, viewport } from '../app/state.ts';
 import { updating } from '../app/plan.ts';
-import { cutData, featureLabel, indexes, needsTargets, openStep, openTab, targetSpec, opGroups } from '../app/inspect.ts';
+import { cutData, indexes, needsTargets, openStep, openTab, targetSpec, opGroups } from '../app/inspect.ts';
 import { edit, lookUpAngles, opAction, withPending } from '../app/edits.ts';
 import { changeKindOf, deselect } from '../app/select.ts';
 import { featureById, geoOf, pickMode, selectionFaces, untarget } from '../app/picking.ts';
@@ -37,25 +37,6 @@ function Chip({label, ids, onShow, onRemove, removeLabel}: {label: string, ids?:
     <button type="button" tabIndex={onShow ? 0 : -1} onClick={onShow}>{label}</button>
     {onRemove && <button type="button" class="x" onClick={(e) => { e.stopPropagation(); onRemove(); }} aria-label={removeLabel ?? `Remove ${label}`} title={removeLabel ?? `Remove ${label}`}>×</button>}
   </span>;
-}
-
-// What the toolpath cuts, one chip per pick. Picks of one kind and size
-// share a chip: two Ø6 holes, not a Ø6 and a Ø20 as "Hole ×2".
-function cutChips(op: any, features: any[] | undefined, geo: any) {
-  if (!features) return [];
-  const seen = new Map<string, any[]>();
-  for (const pick of picksOf(S.manifest, features, op.targets, geo)) {
-    let name = pick.label;
-    if (!name && pick.feature) {
-      const {name:base, dims} = featureLabel(S.manifest, pick.feature);
-      name = dims ? `${base} ${dims}` : base;
-    }
-    name ??= 'Picked face';
-    if (!seen.has(name)) seen.set(name, []);
-    seen.get(name)!.push(pick);
-  }
-  return [...seen].slice(0, 12).map(([name, picks]) => ({name:picks.length > 1 ? `${name} ×${picks.length}` : name, base:name,
-    entries:entryWords(picks.flatMap((p: any) => p.entries)), ids:picks.map((p: any) => p.first)}));
 }
 
 // The edge chains a toolpath cuts along, in its Cut list: each saved chain
@@ -124,7 +105,7 @@ function Targets({op}: {op: any}) {
   const setup = S.doc.opSetup.get(op.id);
   const features = S.features.get(setup ?? viewport.active);
   const geo = geoOf(setup ?? viewport.active);
-  const cuts = cutChips(op, features, geo);
+  const cuts = cutChips(S.manifest, op.targets, features, geo);
   const chains = chainsFor(op);
   const needs = needsTargets(op, cuts.length > 0);
   const what = t?.faces?.length && !t?.featureKinds?.length ? 'faces' : t?.edges?.length && !t?.featureKinds?.length ? 'edges' : 'features';

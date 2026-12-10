@@ -16,10 +16,7 @@ const isTool = (f: any) => widgetOf(f) === 'tool';
 // Whether the app plans this kind at a fixed rotary index away from the setup's axis.
 export const indexes = (kind: any) => kind?.schema?.app_supported?.some((c: any) => c.chart === 'tilted' && c.axis === 'fixed');
 
-export function featureLabel(manifest: any, feature: any) {
-  const kind = manifest.feature(feature.kind);
-  return {name:feature.name || kind.label, dims:template(kind.dimensions, feature)};
-}
+export { featureLabel } from '../lib/cuts.ts';
 
 // What a toolpath's targets need: the kinds it picks, whether it must have
 // picks, and which pick lists (other than Cuts) it shows.
