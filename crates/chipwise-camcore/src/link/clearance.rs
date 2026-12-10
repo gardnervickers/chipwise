@@ -171,6 +171,69 @@ impl PoseClearance for ContactPoseClearance<'_> {
             })
     }
 
+    /// Every obstacle's box lies within some radius of the line, and the
+    /// assembly's bounding cylinders stay farther from it than that, by the
+    /// required margin and the turn's travel. A rotation about the line keeps
+    /// each point's distance to it, so the one pose decides the whole turn.
+    fn rotation_is_clear(
+        &self,
+        center: Point3,
+        direction: Unit3,
+        tip: Point3,
+        axis: Unit3,
+        travel: f64,
+    ) -> bool {
+        let d = direction.get();
+        let off_line = |point: Point3| {
+            let v = point - center;
+            v - d * v.dot(d)
+        };
+        let mut enclosing = 0.0_f64;
+        for scene in std::iter::once(self.scene).chain(self.stock.as_ref()) {
+            for obstacle in scene.obstacles() {
+                let Some(bounds) = obstacle.source.bounds() else {
+                    continue;
+                };
+                let reach = (0..8)
+                    .map(|i| {
+                        let pick = |bit: usize, low: f64, high: f64| {
+                            if i & bit == 0 { low } else { high }
+                        };
+                        let corner = Point3::new(
+                            pick(1, bounds.min.x, bounds.max.x),
+                            pick(2, bounds.min.y, bounds.max.y),
+                            pick(4, bounds.min.z, bounds.max.z),
+                        );
+                        off_line(corner).length()
+                    })
+                    .fold(0.0, f64::max);
+                enclosing = enclosing
+                    .max(reach + obstacle.required_clearance + obstacle.allowance.max(0.0));
+            }
+        }
+        // The nearest point of each band's axis segment to the line, less
+        // the band's radius.
+        let base = off_line(tip);
+        let along = off_line(tip + axis.get()) - base;
+        let nearest = self
+            .assembly
+            .bounding_cylinders()
+            .iter()
+            .map(|band| {
+                let span = along.length_squared();
+                let s = if span > 0.0 {
+                    (-base.dot(along) / span).clamp(band.z_low, band.z_high)
+                } else {
+                    band.z_low
+                };
+                (base + along * s).length() - band.r_max
+            })
+            .fold(f64::INFINITY, f64::min);
+        nearest.is_finite()
+            && enclosing.is_finite()
+            && nearest - travel >= enclosing + self.options.required_margin
+    }
+
     fn path_clear(&self, poses: &[(Point3, Unit3)], bounds: &[f64]) -> Result<(), usize> {
         let fixed = self.fixed.path_clear(poses, bounds);
         let stock = self.stock.as_ref().map_or(Ok(()), |scene| {
