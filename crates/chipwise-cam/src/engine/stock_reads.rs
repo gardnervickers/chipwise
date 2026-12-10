@@ -304,6 +304,10 @@ impl StockView for Recorder<'_> {
         self.ask(|stock| stock.material_bounds())
     }
 
+    fn material_extent(&self, direction: Unit3) -> Answer<Option<[f64; 2]>> {
+        self.ask(move |stock| stock.material_extent(direction))
+    }
+
     fn distance_source(&self) -> Answer<StockDistance<'_>> {
         self.inner().logged_distance_source(self.source_log())
     }

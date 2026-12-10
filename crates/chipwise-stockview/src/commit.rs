@@ -691,6 +691,10 @@ impl StockModel for DexelStock {
     fn mesh_within_bounds(&self) -> bool {
         self.state.sim.boundary_within_grid()
     }
+
+    fn extent_along(&self, direction: Unit3) -> Option<[f64; 2]> {
+        self.state.sim.material_extent(direction.get().to_array())
+    }
     fn pitch(&self) -> f64 {
         self.spacing().into_iter().fold(0.0, f64::max)
     }

@@ -50,7 +50,8 @@ pub use chipwise_toolpath::{Pose, ToolId, Toolpath};
 
 use chipwise_contact::ContactBackend;
 use chipwise_geom::{
-    Aabb2, Aabb3, Chart, ChartGeometry, Part, Point2, Point3, Rigid, TriMesh, Unit3,
+    Aabb2, Aabb3, Chart, ChartGeometry, Part, Point2, Point3, PointIn, Rigid, TriMesh, Unit3,
+    UnitIn,
 };
 use serde::Serialize;
 use std::{
@@ -262,6 +263,28 @@ pub trait StockView: Send + Sync {
     /// [Self::boundary_within_bounds] holds; otherwise it can reach past it
     /// by the rounding of the built boundary.
     fn material_bounds(&self) -> Option<Aabb3>;
+
+    /// The least and greatest `direction · p` over this snapshot's material,
+    /// or `None` when none is left. It is never narrower than the material
+    /// and stays close to the distance source's boundary, so a schedule of
+    /// levels can start from it where [Self::material_bounds] may still
+    /// reach the blank's faces. A model that can read it without building
+    /// the boundary does.
+    fn material_extent(&self, direction: Unit3) -> Result<Option<[f64; 2]>> {
+        clearance::boundary_extent(&self.distance_source()?, direction)
+    }
+
+    /// [Self::material_extent] in chart coordinates: the least and greatest
+    /// `direction · q` over the material, where `q` is a point's position in
+    /// the chart frame and `direction` a chart-frame direction.
+    fn material_extent_in(&self, frame: &PlaneFrame, direction: Unit3) -> Result<Option<[f64; 2]>> {
+        let axis = frame.apply_unit(UnitIn::new(direction)).into_inner();
+        let origin = frame.apply_point(PointIn::new(Point3::ZERO)).into_inner();
+        let offset = axis.get().dot(origin);
+        Ok(self
+            .material_extent(axis)?
+            .map(|[low, high]| [low - offset, high - offset]))
+    }
 
     fn distance_source(&self) -> Result<StockDistance<'_>>;
 
@@ -481,6 +504,13 @@ pub trait StockModel: Send + Sync + Sized {
     /// `None` when the snapshot is empty.
     fn mesh(&self) -> Result<Option<TriMesh>>;
 
+    /// [StockView::material_extent] of a snapshot with material, when the
+    /// model can read it without building [Self::mesh]. `None` reads it
+    /// from the mesh.
+    fn extent_along(&self, _direction: Unit3) -> Option<[f64; 2]> {
+        None
+    }
+
     /// Remove what the toolpath cuts and return the successor. Report a
     /// non-cutting part of the tool meeting material as a collision in the
     /// successor's [Self::last_commit]. [lowered] turns the toolpath into
@@ -561,8 +591,8 @@ pub struct StockCache {
 }
 
 #[derive(Default)]
-struct ClearanceCache {
-    mesh: OnceLock<Result<Option<Arc<TriMesh>>>>,
+pub(crate) struct ClearanceCache {
+    pub(crate) mesh: OnceLock<Result<Option<Arc<TriMesh>>>>,
     scalar_clearance: OnceLock<Result<Arc<StockScenes<'static>>>>,
     simd_clearance: OnceLock<Result<Arc<StockScenes<'static>>>>,
 }
@@ -779,6 +809,16 @@ impl<M: StockModel> StockView for M {
 
     fn material_bounds(&self) -> Option<Aabb3> {
         (!self.is_empty()).then(|| self.bounds())
+    }
+
+    fn material_extent(&self, direction: Unit3) -> Result<Option<[f64; 2]>> {
+        if self.is_empty() {
+            return Ok(None);
+        }
+        match self.extent_along(direction) {
+            Some(extent) => Ok(Some(extent)),
+            None => clearance::boundary_extent(&self.distance_source()?, direction),
+        }
     }
 
     fn distance_source(&self) -> Result<StockDistance<'_>> {
