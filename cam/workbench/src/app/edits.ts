@@ -195,10 +195,11 @@ export function opAction(op: any, name: string, data: any = {}) {
   }
   if (name === 'live-field' && data.key === '__stock') {
     // The Stock contours box picks closed loops.
-    const was = S.chain?.op === op.id && S.chain.into === 'stock';
+    const was = S.chain?.op === op.id && S.chain.into === 'stock' && !S.chain.paused;
+    if (was) return;
     S.valuePick = S.orientPick = S.live = null;
     S.cutLive = null;
-    S.chain = was ? null : {op:op.id, mode:'loop', into:'stock', path:null, message:''};
+    S.chain = {op:op.id, mode:'loop', into:'stock', path:null, message:''};
     viewport.setLines();
     update();
     return;
@@ -212,13 +213,16 @@ export function opAction(op: any, name: string, data: any = {}) {
     return;
   }
   if (name === 'live-field') {
-    // A click on a selection box switches its picking on, or off again.
-    const was = data.key ? S.live?.op === op.id && S.live.key === data.key && (S.live.slot ?? '') === (data.slot ?? '') : S.cutLive === op.id;
+    // A click on a selection box switches its picking on. As in Fusion, a
+    // click on the box already live leaves it live: Esc, Done or another
+    // box ends it. `stop` ends it from a button that started it.
+    const was = data.key ? S.live?.op === op.id && S.live.key === data.key && (S.live.slot ?? '') === (data.slot ?? '') : S.cutLive === op.id && !S.chain;
+    if (was && !data.stop) return;
     pauseChain();
     S.chain = null;
     S.valuePick = S.orientPick = null;
-    S.cutLive = !data.key && !was ? op.id : null;
-    S.live = data.key && !was ? {op:op.id, key:data.key, ...(data.slot ? {slot:data.slot} : {})} : null;
+    S.cutLive = !data.key && !data.stop ? op.id : null;
+    S.live = data.key && !data.stop ? {op:op.id, key:data.key, ...(data.slot ? {slot:data.slot} : {})} : null;
     S.heightGhost = null;
     update();
     return;
