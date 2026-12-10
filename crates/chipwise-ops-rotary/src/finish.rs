@@ -648,6 +648,17 @@ mod tests {
 
     const BALL: CutterShape = CutterShape::Ball { diameter: 4.0 };
 
+    /// Links are judged against the stock the finish starts from, through
+    /// the local box cache. Rolling the stock batch by batch and sweeping
+    /// each turning piece against the whole stock mesh took minutes on the
+    /// bearing block.
+    #[test]
+    fn links_are_judged_against_the_incoming_stock_through_the_box_cache() {
+        let options = link_options();
+        assert_eq!(options.stock_linking, StockLinking::Incoming);
+        assert!(options.local_stock_clearance);
+    }
+
     #[test]
     fn cusp_sets_the_spacing_along_and_around_the_axis() {
         let period = std::f64::consts::TAU * REFERENCE;
