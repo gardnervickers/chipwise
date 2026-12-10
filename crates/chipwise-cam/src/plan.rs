@@ -40,7 +40,8 @@ pub struct Options {
     pub stock: Option<Bounds>,
     pub origin: Option<Origin>,
     pub finish_outer: bool,
-    /// Depth of the primary gripping band, for an opposite-side profile.
+    /// Height above the stock bottom where the first side's side cuts stop
+    /// (the vise grip and its side clearance), for an opposite-side profile.
     pub second_side_grip: Option<f64>,
     pub setups: Vec<Setup>,
     /// With no setups, plan from every part face rather than plan nothing.

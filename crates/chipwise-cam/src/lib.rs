@@ -957,14 +957,19 @@ fn plan_job(
         }),
     )?;
     let primary_fixture = job.effective_workholding(job.setups.first());
-    let second_side_grip = job
+    let primary_fixtures = job
         .fixtures
-        .for_setup(job.setups.first().and_then(|setup| setup.vise.as_ref()))
+        .for_setup(job.setups.first().and_then(|setup| setup.vise.as_ref()));
+    // The first side's side cuts stop a clearance above the jaws
+    // (`vise_lowest_side_z`), so the second side takes the grip and that
+    // clearance.
+    let second_side_grip = primary_fixtures
         .effective_grip(
             Some(primary_fixture.into()),
             primary_frame.stock.max[2] - primary_frame.stock.min[2],
         )
-        .filter(|depth| *depth > 0.);
+        .filter(|depth| *depth > 0.)
+        .map(|depth| depth + primary_fixtures.vise_side_clearance());
     let saved_tapping = job
         .operations
         .iter()
