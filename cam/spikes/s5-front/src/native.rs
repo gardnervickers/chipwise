@@ -296,6 +296,8 @@ impl LivePattern<'_> {
         let mut pass_count = 0;
         // Depths that accepted cuts have been made at.
         let mut cut_depths: Vec<u64> = Vec::new();
+        // The stock outline of the last level that cut.
+        let mut cut_above = Vec::new();
         // Stock that a level left because no pass could arrive at it, with
         // that level's depth.
         let mut shadows: Vec<(f64, Vec<crate::Point>)> = Vec::new();
@@ -319,7 +321,7 @@ impl LivePattern<'_> {
             if !(self.recipe.rest() && level.section.removable_polylines.is_empty()) {
                 clock.time(1, || {
                     self.recipe
-                        .roll(ctx, judge, &mut level, cut_here, cut_below)
+                        .roll(ctx, judge, &mut level, cut_here, cut_below, &cut_above)
                 })?;
             }
             // Diagnostic: write each level's section for inspection.
@@ -419,6 +421,7 @@ impl LivePattern<'_> {
                 prepared.add_gaps(&self.recipe.frame, gaps.chain(uncut));
                 if driven.passes > 0 {
                     cut_depths.push(level.depth.to_bits());
+                    cut_above = level.section.stock_polylines.clone();
                 }
                 pass_count += driven.passes;
             }
