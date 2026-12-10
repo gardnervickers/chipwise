@@ -581,13 +581,17 @@ impl<'a> Recipe<'a> {
     /// Stock whose top lies within `level`'s slab, from its floor up to its
     /// top: what this level is to remove even where the stock at its floor
     /// was already cut away, such as a layer one direction left beside a
-    /// round bar that another direction's floor passes under. Stock that
-    /// also stands above the slab is an earlier level's.
+    /// round bar that another direction's floor passes under. Only stock
+    /// beside `protected` and beyond `floor`, the stock standing at the
+    /// floor, is returned. Stock that also stands above the slab is an
+    /// earlier level's.
     fn slab_stock(
         &self,
         ctx: &PatternCtx<'_>,
         judge: &dyn PreparedJudge,
         level: &Level,
+        floor: &Polylines,
+        protected: &Polylines,
     ) -> Result<Polylines, String> {
         let stock = judge.stock();
         // Read wherever the tool centre may go, not only within the stock
@@ -628,20 +632,19 @@ impl<'a> Recipe<'a> {
                 .region
                 .clone())
         };
-        let options = chipwise_geom::OffsetOptions {
-            tolerance_mm: 0.005,
-        };
+        // Only stock beside the part that the floor does not already hold
+        // can be new; most levels have none, and need no second read.
+        let over = beside(&beside(&polylines(&above(level.depth)?)?, protected), floor);
+        let over = standing_removable(&over, &over, 1.5 * pitch);
+        if over.is_empty() {
+            return Ok(over);
+        }
         // A level's floor leaves the stock's surface a hair proud of the
         // plane it cut; that is still this level's top.
-        let within = above(level.depth)?
-            .boolean(
-                &above(level.top + SLAB_TOP_SLACK_MM)?,
-                chipwise_geom::BooleanOp::Difference,
-                options,
-            )
-            .map_err(|err| err.to_string())?
-            .region;
-        polylines(&within)
+        Ok(beside(
+            &over,
+            &polylines(&above(level.top + SLAB_TOP_SLACK_MM)?)?,
+        ))
     }
 
     /// Limits `level`, sectioned when the operation was scheduled, to the
@@ -661,10 +664,7 @@ impl<'a> Recipe<'a> {
         let slab = if cut_here || self.centre_limit.is_some() {
             Vec::new()
         } else {
-            beside(
-                &self.slab_stock(ctx, judge, level)?,
-                &level.section.protected_polylines,
-            )
+            self.slab_stock(ctx, judge, level, &now, &level.section.protected_polylines)?
         };
         let section = &mut level.section;
         section.stock_polylines = standing(&section.stock_polylines, &now);
