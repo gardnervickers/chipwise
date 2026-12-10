@@ -25,7 +25,7 @@ use crate::pipeline::{
 use crate::select::obstacles::{AvoidHit, AvoidScenes};
 
 use super::{
-    ClearedPlane, LinkOptions,
+    ClearedPlane, LeadObstacle, LinkOptions,
     live::LiveStock,
     stock::{LocalStock, corners, stock_height},
 };
@@ -45,6 +45,13 @@ const AXIAL_PROBE_GAP_MM: f64 = 0.5;
 /// Depth an entry may sit in the part beyond what the first pose of its
 /// cut does, in mm. It is also the finest the entry's gouge sweep resolves.
 const ENTRY_GOUGE_MM: f64 = 0.02;
+
+/// The farthest a point of the tool moves between two poses, when no point
+/// of it is farther than `farthest` from the tip: the tip's travel plus the
+/// turn of the axis times that distance.
+pub(super) fn joint_shift(from: ToolPose, to: ToolPose, farthest: f64) -> f64 {
+    from.tip.distance(to.tip) + from.axis.angle_to(&to.axis) * farthest
+}
 /// Times the split of an axial move is halved towards the lowest height its
 /// rapid part is proved from, after the height read under the tool failed.
 const AXIAL_PROOF_HALVINGS: usize = 4;
@@ -1315,6 +1322,76 @@ impl<'a> Checks<'a, '_, '_> {
         }
     }
 
+    /// What stops a `motion` that [Self::checked] rejected: the first of its
+    /// checks that fails, run again in the same order, with the scene swept
+    /// in full so its witness names the obstacle and the tool component.
+    /// Only for a motion already rejected; it repeats sweeps that motion
+    /// has already spent, so a plan that accepts its moves never runs it.
+    pub(super) fn obstacle(
+        &self,
+        motion: Motion,
+        cutting: bool,
+        margin: f64,
+    ) -> Result<LeadObstacle, PlanError> {
+        use chipwise_contact::ObstacleKind;
+        use chipwise_cutter::ComponentKind;
+
+        if motion.curve.validate(CURVE_EPS).is_err() {
+            return Ok(LeadObstacle::Unknown);
+        }
+        if !self.stock_clear(motion, cutting, margin)? {
+            // Only the non-cutting surfaces have to clear stock on a
+            // cutting motion. On another, the flutes are what meet it
+            // unless the motion still fails with them allowed in.
+            return Ok(if cutting || !self.stock_clear(motion, true, margin)? {
+                LeadObstacle::Holder
+            } else {
+                LeadObstacle::Stock
+            });
+        }
+        let path = motion.path();
+        let map = |err| self.contact(motion.start().tip, err);
+        if let Some(avoid) = &self.avoid
+            && let Some(hit) = avoid
+                .scenes
+                .sweep_hit(self.env.assembly, &path, self.sweep())
+                .map_err(map)?
+        {
+            return Ok(if hit.trim_pass {
+                LeadObstacle::Part
+            } else {
+                LeadObstacle::AvoidZone
+            });
+        }
+        let report = self
+            .fixed
+            .swept_clearance(&path, self.sweep())
+            .map_err(map)?;
+        if let SweepStatus::Violation { report, .. } = report.status {
+            let Some(contact) = report.worst else {
+                return Ok(LeadObstacle::Unknown);
+            };
+            let tool = contact.tool_component == ComponentKind::Cutter;
+            return Ok(match contact.obstacle_kind {
+                ObstacleKind::Fixture => LeadObstacle::Workholding,
+                ObstacleKind::Machine => LeadObstacle::Machine,
+                ObstacleKind::Part if tool => LeadObstacle::Part,
+                ObstacleKind::Stock if tool => LeadObstacle::Stock,
+                ObstacleKind::Part | ObstacleKind::Stock => LeadObstacle::Holder,
+            });
+        }
+        let gouge = SweepOptions {
+            tolerance: self.gouge_credit(),
+            ..self.sweep()
+        };
+        let report = self.fixed.swept_gouge(&path, gouge).map_err(map)?;
+        Ok(if matches!(report.status, SweepStatus::Violation { .. }) {
+            LeadObstacle::Part
+        } else {
+            LeadObstacle::Unknown
+        })
+    }
+
     fn sampled_scene_clear(&self, path: &dyn PoseCurve, turns: u32) -> bool {
         if self
             .fixed
@@ -2456,6 +2533,17 @@ impl<'a> Checks<'a, '_, '_> {
         if from.axis.angle_to(&to.axis) >= std::f64::consts::PI - ANGULAR_EPS {
             return Ok(false);
         }
+        // Both ends are cut poses that were checked. No point of the tool
+        // moves farther than the tip's travel plus the axis turn times its
+        // distance from the tip (here bounded by length plus radius), so a join that moves the tool less
+        // than an entry may sit beyond its cut pose stays where the two
+        // cuts already are.
+        let profile = self.env.assembly.profile();
+        let farthest = profile.z_range().1 + profile.max_radius();
+        let shift = joint_shift(from, to, farthest);
+        if shift <= ENTRY_GOUGE_MM.min(self.env.tolerance.total()) {
+            return Ok(true);
+        }
         let motion =
             LinearMove::new(from, to, self.env.assembly).map_err(|e| self.contact(from.tip, e))?;
         self.scene_clear(&motion)
@@ -2559,6 +2647,32 @@ fn blocked_at<R>(path: &dyn PoseCurve, status: SweepStatus<R>) -> Option<Point3>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_joint_shift_counts_the_turn_at_the_far_end_of_the_tool() {
+        let from = ToolPose {
+            tip: Point3::ZERO,
+            axis: Unit3::Z,
+        };
+        // 1.9 micrometres of travel and a 5e-5 radian turn, as between the
+        // pieces of a bearing block's rotary finish, on a tool whose far
+        // point is 100 mm from its tip.
+        let turned = Unit3::new(Vec3::new(5e-5, 0.0, 1.0)).unwrap();
+        let to = ToolPose {
+            tip: Point3::new(0.0019, 0.0, 0.0),
+            axis: turned,
+        };
+        let shift = joint_shift(from, to, 100.0);
+        assert!((shift - (0.0019 + 0.005)).abs() < 1e-8, "{shift}");
+        assert!(shift <= ENTRY_GOUGE_MM);
+        // A turn of a milliradian moves the same tool's far end 0.1 mm,
+        // which is no longer a join that can skip its sweep.
+        let far = ToolPose {
+            axis: Unit3::new(Vec3::new(1e-3, 0.0, 1.0)).unwrap(),
+            ..to
+        };
+        assert!(joint_shift(from, far, 100.0) > ENTRY_GOUGE_MM);
+    }
 
     #[test]
     fn stock_certificate_keeps_direction_roles_and_margin() {

@@ -1838,7 +1838,13 @@ fn plan_job(
                         .as_array()
                         .cloned()
                         .unwrap_or_default();
-                    lines.extend(planned.record.notes().into_iter().map(Value::from));
+                    // Places are given in the setup frame, as the avoidance
+                    // notes give theirs.
+                    let to_setup = plan::setup_transform(setup).ok();
+                    let to_setup = to_setup
+                        .as_ref()
+                        .map(|to_setup| to_setup as &dyn Fn([f64; 3]) -> [f64; 3]);
+                    lines.extend(planned.record.notes(to_setup).into_iter().map(Value::from));
                     operation.readouts[limit_notes] = json!(lines);
                 }
                 if let Some(path) = planned.path {

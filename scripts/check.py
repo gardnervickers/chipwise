@@ -50,8 +50,8 @@ def check_distributions():
                 "fusion_addins/MymillCuttingData/dashboard.js",
                 "scripts/install_fusion_addins.py",
                 "cam/scripts/fetch_camlib.py", "cam/upstream-sources.json",
-                "cam/web-next/index.html", "cam/web-next/vendor/three.module.min.js",
-                "cam/web-next/vendor/LICENSE",
+                "cam/lab/index.html", "cam/lab/vendor/three.module.min.js",
+                "cam/lab/vendor/LICENSE",
                 "cam/workbench/index.html", "cam/workbench/vendor/three.module.min.js",
                 "cam/workbench/vendor/LICENSE",
                 "cam/tools/default-library.json",
@@ -79,7 +79,7 @@ def dashboard_command():
     return ("node", "--test", *dashboards)
 
 
-WORKBENCH_DIRS = ("cam/web-next/", "cam/workbench/")
+WORKBENCH_DIRS = ("cam/lab/", "cam/workbench/")
 WORKBENCH_TESTS = tuple(f"{d}tests/*.test.mjs" for d in WORKBENCH_DIRS)
 
 
@@ -198,7 +198,7 @@ RUST_ASSETS = (
     ("cam/acceptance/challenges.json", ("chipwise-cam", CAM_SERVER)),
     ("cam/gcode-fixtures/", ("chipwise-gcode", "chipwise-gcode-cli")),
     ("cam/report/", ("chipwise-report",)),
-    ("cam/web-next/", (CAM_SERVER,)),
+    ("cam/lab/", (CAM_SERVER,)),
     ("cam/workbench/", (CAM_SERVER,)),
 )
 

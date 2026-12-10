@@ -7,8 +7,9 @@ This is the only way onto `main`. Three rules keep it fast (AGENTS.md
 "Tests"):
 
 - one shared build tree: every build and test on the NixOS box goes through
-  `~/src/github.com/gardnervickers/chipwise-wt/bin/chipwise-build`, with the
-  `ci` profile, so there is one warm cache instead of one per worktree;
+  `~/src/github.com/gardnervickers/chipwise-wt/bin/chipwise-build`, workers
+  with the incremental `quick` profile and the lane with `ci`, so there is one
+  warm cache per profile instead of one per worktree;
 - a handoff names its tests: the exact `cargo nextest run` command that covers
   the change, matching no test on the slow list;
 - batches: the integrator gates every branch that is ready together and
@@ -20,13 +21,15 @@ to memory.
 ## Workers
 
 1. Review your own change and run focused tests for what you changed, through
-   `chipwise-build`. Do not run preflight or the full suite: the lane runs
+   `chipwise-build`, with `--cargo-profile quick` (incremental; seconds per
+   rebuild where `ci` takes minutes). Do not run preflight or the full suite: the lane runs
    preflight with your targeted tests when it lands the branch. If a golden
    moved on purpose, `scripts/preflight.sh --bless` regenerates every golden in
    one go (Rust first, then the Node fixtures that read them) and lists what
    changed; review that diff before committing. Ratchet allowlists are never
    blessed.
-2. Run `scripts/ratchets.sh` through `chipwise-build`. It builds only the
+2. Run `scripts/ratchets.sh` through `chipwise-build` (it builds with `quick`;
+   the lane sets `CHIPWISE_CARGO_PROFILE=ci`). It builds only the
    allowance ratchets (kind and setting literals, trig calls, stock names,
    private stock types) and the Node ones, and takes seconds once your
    focused tests have built the crates. Most red landings were these.

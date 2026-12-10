@@ -50,13 +50,13 @@ def node_ratchets(root=ROOT):
             if NODE_MARKER.search(path.read_text(errors="replace"))]
 
 
-def rust_command(ratchets, nextest):
+def rust_command(ratchets, nextest, profile="quick"):
     packages = [arg for package in sorted({package for package, _ in ratchets}) for arg in ("-p", package)]
     binaries = [arg for _, binary in ratchets for arg in ("--test", binary)]
     if nextest:
-        return ["cargo", "nextest", "run", "--locked", "--cargo-profile", "ci", "--profile", "ci",
+        return ["cargo", "nextest", "run", "--locked", "--cargo-profile", profile, "--profile", "ci",
                 *packages, *binaries]
-    return ["cargo", "test", "--locked", "--profile", "ci", *packages, *binaries]
+    return ["cargo", "test", "--locked", "--profile", profile, *packages, *binaries]
 
 
 def main(argv):
@@ -72,7 +72,9 @@ def main(argv):
         return 0
     env = {**os.environ, "RAYON_NUM_THREADS": os.environ.get("RAYON_NUM_THREADS", "2")}
     failed = []
-    for name, command in (("Rust ratchets", rust_command(rust, rust_tests.has_nextest())),
+    # Workers build with the quick profile; the lane sets CHIPWISE_CARGO_PROFILE=ci.
+    profile = os.environ.get("CHIPWISE_CARGO_PROFILE", "quick")
+    for name, command in (("Rust ratchets", rust_command(rust, rust_tests.has_nextest(), profile)),
                           ("Node ratchets", ["node", "--test", *node])):
         print(f"== {name}", flush=True)
         if subprocess.run(command, cwd=ROOT, env=env).returncode:

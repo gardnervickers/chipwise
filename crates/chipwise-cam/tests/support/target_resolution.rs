@@ -53,7 +53,7 @@ impl Capture {
 
     fn check(self) {
         let path =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/target_resolution.json");
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/target_resolution.jsonl");
         stable_json::check_golden(
             &path,
             "target resolution",
@@ -540,11 +540,11 @@ fn target_resolution_matches_the_golden() {
                 .iter()
                 .find(|(case, _)| case.starts_with("feature/hole-"))
             {
-                for pilot in [1.0, -1.0] {
+                for (case, pilot) in [("nominal-tap", 1.0), ("nominal-tap-negative-pilot", -1.0)] {
                     cases.resolve_with(
                         &mut capture,
                         "tap",
-                        "nominal-tap",
+                        case,
                         hole.clone(),
                         Map::from_iter([("tap_drill_mm".into(), json!(pilot))]),
                     );

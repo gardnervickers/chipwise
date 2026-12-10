@@ -123,13 +123,19 @@ async fn coupon_outside_profile_says_when_its_lead_was_replaced() {
     let [lead_in, lead_out] = notes.as_slice() else {
         panic!("{notes:?}");
     };
+    // Each line says where the first such pass is, in the setup frame,
+    // and what was in the way of its lead: the outer end of the long lead
+    // stands in the stock outside the finishing skin.
     assert!(
         lead_in.starts_with("Lead-in did not fit as set on ")
-            && lead_in.contains("a different lead"),
+            && lead_in.contains("near setup X")
+            && lead_in.contains("a different lead")
+            && lead_in.ends_with("The outer end of the lead would start in stock."),
         "{lead_in}"
     );
     assert!(
-        lead_out.starts_with("Lead-out did not fit as set on "),
+        lead_out.starts_with("Lead-out did not fit as set on ")
+            && lead_out.contains("near setup X"),
         "{lead_out}"
     );
     let record = &op["readouts"]["planningRecord"]["leads"];
@@ -137,4 +143,6 @@ async fn coupon_outside_profile_says_when_its_lead_was_replaced() {
         record.as_array().is_some_and(|leads| !leads.is_empty()),
         "{op}"
     );
+    assert_eq!(record[0]["obstacle"], "stock", "{record}");
+    assert!(record[0]["at"].is_array(), "{record}");
 }

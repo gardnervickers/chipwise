@@ -242,59 +242,32 @@ async fn asset(uri: Uri) -> Response {
     macro_rules! assets {
         ($($file:literal),+ $(,)?) => {
             match uri.path() {
-                "/" => ("index.html", &include_bytes!("../../../cam/web-next/index.html")[..]),
-                "/lab/" => ("lab/index.html", &include_bytes!("../../../cam/web-next/lab/index.html")[..]), // WP-07 Lab
-                $(concat!("/", $file) =>
-                    ($file, &include_bytes!(concat!("../../../cam/web-next/", $file))[..]),)+
+                "/lab/" => ("index.html", &include_bytes!("../../../cam/lab/index.html")[..]),
+                $(concat!("/lab/", $file) =>
+                    ($file, &include_bytes!(concat!("../../../cam/lab/", $file))[..]),)+
                 _ => return StatusCode::NOT_FOUND.into_response(),
             }
         };
     }
     let (path, contents) = assets!(
         "index.html",
-        "app.js",
-        "api.js",
-        "event-log.js",
-        "workbench.js",
-        "setup.js",
-        "ui.js",
-        "views.js",
-        "ready-claim.js",
-        "operations.js",
-        "placement.js",
-        "geometry-panels.js",
-        "axis-panel.js",
-        "surface-panels.js",
-        "selection-preview.js",
-        "target-panel.js",
-        "wear.js",
-        "strategies/contour.js",
-        "strategies/facing.js",
-        "strategies/finish3d.js",
-        "strategies/flatFinish.js",
-        "strategies/index.js",
-        "strategies/nativeReadouts.js",
-        "strategies/roughing.js",
-        "strategies/tap.js",
-        "strategies/wallFinish.js",
-        "viewport.js",
-        "simulation.js",
-        "chipwise.css",
-        "workbench.css",
-        "inspector.css",
-        "setup.css",
-        "simulate.css",
-        "post.css",
+        "main.js",
+        "logic.js",
+        "scene.js",
+        "machine.js",
+        "lab.css",
+        "lib/api.js",
+        "lib/event-log.js",
+        "lib/selection-preview.js",
+        "lib/simulation.js",
+        "lib/ui.js",
+        "lib/viewport.js",
+        "lib/chipwise.css",
+        "lib/workbench.css",
         "vendor/three.module.min.js",
         "vendor/GLTFLoader.js",
         "vendor/BufferGeometryUtils.js",
         "vendor/LICENSE",
-        "lab/index.html", // WP-07 Lab
-        "lab/main.js",    // WP-07 Lab
-        "lab/logic.js",   // WP-07 Lab
-        "lab/scene.js",   // WP-07 Lab
-        "lab/machine.js",
-        "lab/lab.css", // WP-07 Lab
     );
     (
         [(
