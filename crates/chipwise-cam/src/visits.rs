@@ -471,7 +471,8 @@ fn automatic(
         .find(|row| row["id"] == tool)
         .and_then(|row| row["diameter"].as_f64())
         .ok_or_else(|| format!("Tool {tool} has no diameter"))?;
-    // Adaptive Wavefront roughs along the part's X, Y or Z only for now.
+    // Wavefront plans tilted axes (#202), but their arrivals still leave
+    // stock behind, so automatic angles keep to the part's X, Y and Z.
     let plannable = |axis: [f64; 3]| axis.iter().any(|c| (c.abs() - 1.0).abs() < 1e-9);
     let candidates = auto::candidates(&machine, &mount, plannable);
     if candidates.is_empty() {
