@@ -166,7 +166,7 @@ async fn shaft_wrapped(
     assert_eq!(draft["settings"]["machine"]["profileId"], "pm728vt");
     let setup = draft["engine"]["setups"][0]["id"].clone();
     for op in draft["engine"]["operations"].as_array_mut().unwrap() {
-        op["enabled"] = json!(false);
+        disable_by_hand(op);
     }
     call(&app, "PUT", &file, draft, StatusCode::OK).await;
     // Added the way the workbench adds it: the kind, then a click on the

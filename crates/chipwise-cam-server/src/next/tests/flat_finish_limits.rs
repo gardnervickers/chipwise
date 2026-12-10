@@ -19,7 +19,7 @@ async fn flat_finish_edits_share_depth_and_engagement_limits_with_planning() {
         if id.is_none() && op["setup"] == "top" && op["kind"] == "flat_finish" {
             id = op["id"].as_str().map(str::to_owned);
         }
-        op["enabled"] = json!(false);
+        disable_by_hand(op);
     }
     let id = id.unwrap();
     let app = super::super::super::router(None).unwrap();
