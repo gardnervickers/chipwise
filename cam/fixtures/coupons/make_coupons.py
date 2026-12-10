@@ -48,6 +48,8 @@ deep-boss-pocket.step - deep-pocket.step with an 8 mm round boss standing to
 bar-flat.step   - a 12 mm round bar 24 long along +X from the origin with a
                   flat 1.5 deep along its whole -Z side: shaft.step's flat on
                   a bar half its diameter, for rotary work on bar stock.
+bar-flat-short.step - bar-flat.step only 8 long, for whole-part rotary
+                  roughing that stays quick.
 bar-flat-walled.step - bar-flat.step's bar with its flat only from x 8 to
                   x 18, between two end walls: shaft.step's walled flat (#222).
 pocket-hole.step - pocket.step with a 6 mm through hole in the middle of the
@@ -262,6 +264,12 @@ def bar_flat_walled():
     return cut(bar, box(13, 0, -10, 10, 14, 10 - 6 + 1.5))
 
 
+def bar_flat_short():
+    axes = gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(1, 0, 0), gp_Dir(0, 0, 1))
+    bar = BRepPrimAPI_MakeCylinder(axes, 6, 8).Shape()
+    return cut(bar, box(4, 0, -10, 10, 14, 10 - 6 + 1.5))
+
+
 def bar_cross_bore():
     axes = gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(1, 0, 0), gp_Dir(0, 0, 1))
     bar = BRepPrimAPI_MakeCylinder(axes, 6, 24).Shape()
@@ -331,7 +339,8 @@ COUPONS = {"pocket": pocket, "holes": holes, "dome": dome, "flip": flip, "profil
            "angled-hole": angled_hole, "tilted-plate": tilted_plate,
            "deep-pocket": deep_pocket, "boss-pocket": boss_pocket,
            "deep-boss-pocket": deep_boss_pocket, "split-slot": split_slot,
-           "bar-flat": bar_flat, "bar-flat-walled": bar_flat_walled, "pocket-hole": pocket_hole,
+           "bar-flat": bar_flat, "bar-flat-walled": bar_flat_walled,
+           "bar-flat-short": bar_flat_short, "pocket-hole": pocket_hole,
            "filleted-slot": filleted_slot, "chamfered-plate": chamfered_plate,
            "bar-cross-bore": bar_cross_bore, "dish": dish,
            "step-holes": step_holes, "split-bore": split_bore}
