@@ -24,7 +24,7 @@ use serde_json::Value;
 
 use super::region::{BelowJaws, KeepOutShape, KeepOuts, RegionBound};
 use crate::{
-    polygon_flow::{standing, standing_removable},
+    polygon_flow::{approached, beside, joined, standing, standing_removable},
     section::{Level, Polylines, PostedModel, Section},
 };
 
@@ -71,6 +71,11 @@ pub(super) struct Scheduled {
     pub section: AdaptiveSection,
     pub source: &'static str,
 }
+
+/// How far above a level's top the stock may stand and still be the
+/// level's own, mm: the surface an earlier level's floor leaves is a hair
+/// proud of the plane it cut.
+const SLAB_TOP_SLACK_MM: f64 = 0.1;
 
 impl<'a> Recipe<'a> {
     pub(super) fn resolve(input: &'a NextPlanInput<'a>) -> Result<Self, String> {
@@ -573,6 +578,72 @@ impl<'a> Recipe<'a> {
         polylines(&above.region)
     }
 
+    /// Stock whose top lies within `level`'s slab, from its floor up to its
+    /// top: what this level is to remove even where the stock at its floor
+    /// was already cut away, such as a layer one direction left beside a
+    /// round bar that another direction's floor passes under. Stock that
+    /// also stands above the slab is an earlier level's.
+    fn slab_stock(
+        &self,
+        ctx: &PatternCtx<'_>,
+        judge: &dyn PreparedJudge,
+        level: &Level,
+    ) -> Result<Polylines, String> {
+        let stock = judge.stock();
+        // Read wherever the tool centre may go, not only within the stock
+        // outline at the floor: the slab's stock can stand beyond it.
+        let mut outline = level
+            .section
+            .stock_polylines
+            .iter()
+            .chain(&level.section.centre_domain_polylines)
+            .flatten();
+        let Some(&first) = outline.next() else {
+            return Ok(Vec::new());
+        };
+        let (low, high) = outline.fold((first, first), |(low, high), p| {
+            (
+                [low[0].min(p[0]), low[1].min(p[1])],
+                [high[0].max(p[0]), high[1].max(p[1])],
+            )
+        });
+        let pitch = standing_pitch(ctx, stock.sampling_error());
+        let clip = chipwise_geom::Aabb2 {
+            min: Point2::new(low[0], low[1]),
+            max: Point2::new(high[0], high[1]),
+        }
+        .expanded(pitch);
+        let above = |height: f64| -> Result<Region2, String> {
+            let lift = |at| ctx.chart.lift(at, height).map_err(|err| err.to_string());
+            let centre = lift(Point2::ZERO)?;
+            let x =
+                Unit3::new(lift(Point2::X)?.point - centre.point).ok_or("Invalid chart X axis")?;
+            let y =
+                Unit3::new(lift(Point2::Y)?.point - centre.point).ok_or("Invalid chart Y axis")?;
+            let frame =
+                Rigid::from_axes(centre.point, x, y, 1e-8).map_err(|err| err.to_string())?;
+            Ok(stock
+                .section_above(&frame, Some(clip), pitch)
+                .map_err(|err| err.to_string())?
+                .region
+                .clone())
+        };
+        let options = chipwise_geom::OffsetOptions {
+            tolerance_mm: 0.005,
+        };
+        // A level's floor leaves the stock's surface a hair proud of the
+        // plane it cut; that is still this level's top.
+        let within = above(level.depth)?
+            .boolean(
+                &above(level.top + SLAB_TOP_SLACK_MM)?,
+                chipwise_geom::BooleanOp::Difference,
+                options,
+            )
+            .map_err(|err| err.to_string())?
+            .region;
+        polylines(&within)
+    }
+
     /// Limits `level`, sectioned when the operation was scheduled, to the
     /// stock as it stands now: what the levels and passes before it have
     /// cut is neither stock nor material to remove. `cut_here` says a level
@@ -585,6 +656,16 @@ impl<'a> Recipe<'a> {
         cut_here: bool,
     ) -> Result<(), String> {
         let now = self.standing(ctx, judge, level, cut_here)?;
+        // Read before the section is limited, over the scheduled stock. A
+        // limit on the tool centres is the slab's limit too; it is left out.
+        let slab = if cut_here || self.centre_limit.is_some() {
+            Vec::new()
+        } else {
+            beside(
+                &self.slab_stock(ctx, judge, level)?,
+                &level.section.protected_polylines,
+            )
+        };
         let section = &mut level.section;
         section.stock_polylines = standing(&section.stock_polylines, &now);
         // The stock is sampled at this pitch; see `stock_section`.
@@ -593,8 +674,23 @@ impl<'a> Recipe<'a> {
         } else {
             ctx.tolerance.total().min(0.1)
         };
-        section.removable_polylines =
-            standing_removable(&section.removable_polylines, &now, 1.5 * pitch);
+        let (removable, now) = if slab.is_empty() {
+            (section.removable_polylines.clone(), now)
+        } else {
+            section.stock_polylines = joined(&section.stock_polylines, &slab);
+            // The centres that reach it, as the section's own air margin.
+            let radius = level.tool_radius;
+            let margin = radius + (0.5 * radius).max(4.0 * pitch);
+            section.centre_domain_polylines = joined(
+                &section.centre_domain_polylines,
+                &approached(&slab, margin, &section.wall_offset_polylines),
+            );
+            (
+                joined(&section.removable_polylines, &slab),
+                joined(&now, &slab),
+            )
+        };
+        section.removable_polylines = standing_removable(&removable, &now, 1.5 * pitch);
         Ok(())
     }
 
