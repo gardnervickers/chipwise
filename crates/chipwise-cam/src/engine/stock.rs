@@ -13,14 +13,14 @@
 
 use std::{cell::OnceCell, sync::Arc};
 
-use chipwise_cutter::Assembly;
+use chipwise_cutter::{Assembly, CutterShape};
 use chipwise_finding::{Class, Code, Finding, Severity};
-use chipwise_geom::{Aabb3, Point3, tolerance::ToleranceBudget};
+use chipwise_geom::{Aabb3, Curve3, Point3, tolerance::ToleranceBudget};
 use chipwise_stockview::{
-    AnalyticStock, Built, CommitOptions, DexelSettings, DexelStock, StockBlank, StockBuilder,
-    StockContact, StockModel, StockSnapshot, ToolTable,
+    AnalyticStock, Built, CommitOptions, Component, CutterColumnVerdict, DexelSettings, DexelStock,
+    FlatCutterSweep, StockBlank, StockBuilder, StockContact, StockModel, StockSnapshot, ToolTable,
 };
-use chipwise_toolpath::{Toolpath, ValidateOptions};
+use chipwise_toolpath::{Span, Toolpath, ValidateOptions};
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -475,11 +475,71 @@ impl JobStock {
                 },
             )
             .map_err(|error| SweepFailure::Invalid(error.to_string()))?;
+        let tolerance = sweep.budget.total();
+        let contacts: Vec<_> = contacts
+            .into_iter()
+            .filter(|contact| {
+                !within_allowance(incoming.as_ref(), path, &sweep.assembly, contact, tolerance)
+            })
+            .collect();
         if !contacts.is_empty() {
             return Err(SweepFailure::Contacts(contacts));
         }
         Ok((next, coarse))
     }
+}
+
+/// Whether the replay's cutter contact on a non-cutting move is within the
+/// penetration the planner allows such a move (#271). The planner clears a
+/// fixed-axis move's flat cutter against stock with the column audit, which
+/// lets it sit `tolerance` into material, as a link along a floor skims the
+/// skin a level left; the replay counts any touch. The contact is within
+/// that allowance when the same audit clears the move against the stock
+/// before the toolpath, which holds at least the material the move met.
+fn within_allowance(
+    incoming: &dyn StockSnapshot,
+    path: &Toolpath,
+    assembly: &Assembly,
+    contact: &StockContact,
+    tolerance: f64,
+) -> bool {
+    if contact.kind.is_cutting() || contact.component != Component::Cutter {
+        return false;
+    }
+    let Some(Span::ConstantAxis { axis, moves }) = path.spans.get(contact.span) else {
+        return false;
+    };
+    let Some(Curve3::Line { from, to }) = moves.get(contact.item).map(|motion| motion.curve) else {
+        return false;
+    };
+    let cutter = assembly.cutter();
+    let CutterShape::Flat { diameter } = cutter.shape() else {
+        return false;
+    };
+    // The audit takes an axis along a machine axis or a tilted one; an axis
+    // a rotated setup leaves a rounding off one is taken as that axis.
+    let axis = axis.get().to_array().map(|v| {
+        if v.abs() < 1e-9 {
+            0.0
+        } else if (v.abs() - 1.0).abs() < 1e-9 {
+            v.signum()
+        } else {
+            v
+        }
+    });
+    matches!(
+        incoming
+            .audit_flat_cutter(FlatCutterSweep {
+                from: from.to_array(),
+                to: to.to_array(),
+                axis,
+                radius_mm: diameter / 2.0,
+                flute_mm: cutter.flute_length(),
+                tolerance_mm: tolerance,
+            })
+            .verdict,
+        CutterColumnVerdict::Clear
+    )
 }
 
 /// The pitch the job tolerance asks for. The farthest transverse projection
@@ -935,3 +995,7 @@ mod entry_tests {
         assert!(!cut.occupied(Point3::new(20.0, 15.0, 19.0)).unwrap().inside);
     }
 }
+
+#[cfg(test)]
+#[path = "stock_allowance_tests.rs"]
+mod allowance_tests;
