@@ -259,6 +259,10 @@ impl LineCertificates {
 /// Most chords a curved link motion is split into for the machine.
 const MAX_MACHINE_CHORDS: f64 = 1024.0;
 
+/// How far in mm below the machine's safe height a retract to it stops,
+/// so the top of the link is not judged right at the end of travel.
+const MACHINE_SAFE_MARGIN: f64 = 1.0;
+
 /// What the machine met on the link motions tried for one piece.
 #[derive(Default)]
 pub(super) struct LinkMachine {
@@ -777,6 +781,36 @@ impl<'a> Checks<'a, '_, '_> {
         self.env.pose_obstacles.filter(|_| {
             self.entry_screen.is_none() && !self.machine.ignored.load(Ordering::Relaxed)
         })
+    }
+
+    /// How far above `surface` a full retract can climb so that every one of
+    /// `poses`, withdrawn or approached along its own axis, stays below the
+    /// machine's safe height by `MACHINE_SAFE_MARGIN`. Asked only once the
+    /// machine has met a link motion tried for this piece, and `None` while
+    /// the machine is not being asked, or when it does not know a safe
+    /// height for every pose.
+    pub(super) fn machine_safe_raise(
+        &self,
+        surface: chipwise_toolpath::Clearance,
+        poses: impl IntoIterator<Item = ToolPose>,
+    ) -> Option<f64> {
+        if self
+            .machine
+            .hit
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_none()
+        {
+            return None;
+        }
+        let obstacles = self.machine_provider()?;
+        let mut raise = f64::INFINITY;
+        for pose in poses {
+            let height = obstacles.safe_height(pose.tip, pose.axis)? - MACHINE_SAFE_MARGIN;
+            let top = pose.tip + pose.axis.get() * height;
+            raise = raise.min(super::clearance::height_above(surface, top));
+        }
+        raise.is_finite().then_some(raise)
     }
 
     fn machine_found(&self, hit: Option<PoseHit>) -> Option<PoseHit> {

@@ -307,3 +307,79 @@ fn a_seeded_chord_is_judged_on_the_branch_continued_from_the_seed() {
         exact(default)
     );
 }
+
+/// A profile with travel on every linear axis and no bodies.
+fn limited(family: &str) -> MachineModel {
+    let mut profile = serde_json::to_value(profiles::named(family).unwrap().machine()).unwrap();
+    profile["bodies"] = json!([]);
+    profile["body_collision_exclusions"] = json!([]);
+    for axis in ["x", "y", "z"] {
+        profile["linear_motion"][axis]["min"] = json!(-300.0);
+        profile["linear_motion"][axis]["max"] = json!(300.0);
+    }
+    MachineModel::from_json(&profile.to_string()).unwrap()
+}
+
+#[test]
+fn the_safe_height_is_where_a_retract_along_the_tool_reaches_travel() {
+    let tool = tool();
+    let scene = ClearanceScene::new();
+    let unknown = setup();
+    let setup = Setup {
+        work_offset: Some([0.0, 0.0, -100.0]),
+        ..unknown.clone()
+    };
+    let tip = Point3::new(10.0, -5.0, 2.0);
+    // Straight up on a three-axis machine, and along a leaning tool on a
+    // head-head machine, where X and Z move together on the retract.
+    for (family, axis) in [
+        ("xyz", Unit3::Z),
+        (
+            "xyzbc-head-head",
+            Unit3::new(Vec3::new(0.5, 0.0, 1.0)).unwrap(),
+        ),
+    ] {
+        let model = limited(family);
+        let oracle =
+            MachinePoseClearance::new(&model, &setup, "flat", &tool, &scene, None, [0.0; 6])
+                .unwrap()
+                .unwrap();
+        let height = oracle.safe_height(tip, axis).expect("travel is known");
+        assert!(height > 10.0, "{family}: {height}");
+        let at = |distance: f64| oracle.pose_hit(tip + axis.get() * distance, axis);
+        assert!(at(height - 0.01).is_none(), "{family}: {height}");
+        assert!(
+            matches!(at(height + 0.01), Some(MachineHit::Travel { .. })),
+            "{family}: {height}"
+        );
+        // Without a work offset travel is unknown, so there is no height.
+        let free =
+            MachinePoseClearance::new(&model, &unknown, "flat", &tool, &scene, None, [0.0; 6])
+                .unwrap();
+        assert!(free.is_none_or(|free| free.safe_height(tip, axis).is_none()));
+    }
+
+    // A body met on the way up leaves no safe height.
+    let mut profile = serde_json::to_value(limited("xyz").machine()).unwrap();
+    profile["bodies"] = json!([
+        {"name": "head housing", "mount": "Z", "shape": "box",
+         "center": [0, 0, 10], "size": [30, 30, 20]}
+    ]);
+    let model = MachineModel::from_json(&profile.to_string()).unwrap();
+    let post = machine(
+        "xyz",
+        json!([
+            {"name": "bridge", "mount": "fixed", "shape": "box",
+             "center": [10, -5, 120], "size": [60, 60, 5]}
+        ]),
+    );
+    let mut scene = ClearanceScene::new();
+    scene
+        .add_mesh("bridge", ObstacleKind::Fixture, &post.bodies()[0].mesh, 0.0)
+        .unwrap();
+    let oracle = MachinePoseClearance::new(&model, &setup, "flat", &tool, &scene, None, [0.0; 6])
+        .unwrap()
+        .unwrap();
+    assert!(oracle.pose_hit(tip, Unit3::Z).is_none());
+    assert_eq!(oracle.safe_height(tip, Unit3::Z), None);
+}
