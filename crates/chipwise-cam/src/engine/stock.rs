@@ -111,7 +111,7 @@ pub(crate) struct JobStock {
     recorded_blank: OnceCell<Result<Reported, String>>,
     clearance: OnceCell<Arc<dyn StockSnapshot>>,
     bounds: Bounds,
-    pending: Option<(Toolpath, Arc<Sweep>)>,
+    pending: Option<(Toolpath, Arc<Sweep>, Option<PathDigests>)>,
     blank_key: Option<StockKey>,
     committed: Option<Committed>,
 }
@@ -245,19 +245,22 @@ impl JobStock {
         digest((self.material_key()?, cutting))
     }
 
-    pub(super) fn stage(&mut self, path: Toolpath, sweep: Arc<Sweep>) {
+    /// Stage a path to commit before the next operation reads the stock,
+    /// with its digests when the caller already has them.
+    pub(super) fn stage(&mut self, path: Toolpath, sweep: Arc<Sweep>, digests: Option<PathDigests>) {
         debug_assert!(self.pending.is_none());
-        self.pending = Some((path, sweep));
+        self.pending = Some((path, sweep, digests));
     }
 
     pub(crate) fn settle(&mut self, cache: &mut CommitCache) -> Result<(), (String, SweepFailure)> {
-        let Some((path, sweep)) = self.pending.take() else {
+        let Some((path, sweep, digests)) = self.pending.take() else {
             return Ok(());
         };
         let key = self.key().and_then(|before| {
+            let digests = digests.or_else(|| PathDigests::of(&path))?;
             Some(StockKey {
-                paths: combine(before.paths, digest(&path)?),
-                geometry: combine(before.geometry, digest(&without_feeds(&path))?),
+                paths: combine(before.paths, digests.path),
+                geometry: combine(before.geometry, digests.geometry),
                 assemblies: combine(before.assemblies, sweep.assembly_key?),
             })
         });
@@ -494,6 +497,23 @@ impl JobStock {
 
 /// `path` with each fed move at a feed of one, for [StockKey::geometry].
 /// Cycles and machine events keep theirs.
+/// A path's digest and the digest of its geometry without its feeds: what
+/// the stock it leaves is keyed by.
+#[derive(Clone, Copy)]
+pub(super) struct PathDigests {
+    path: Key,
+    geometry: Key,
+}
+
+impl PathDigests {
+    pub(super) fn of(path: &Toolpath) -> Option<Self> {
+        Some(Self {
+            path: digest(path)?,
+            geometry: digest(&without_feeds(path))?,
+        })
+    }
+}
+
 fn without_feeds(path: &Toolpath) -> Toolpath {
     let unit = |feed: &mut Feed| {
         *feed = match feed {
