@@ -50,16 +50,6 @@ async fn default_roughing_is_adaptive_wavefront_and_posts() {
         "{}",
         plan["readiness"]
     );
-    if !cfg!(feature = "prepared-native") {
-        assert_eq!(rough["status"], "refused", "{rough}");
-        assert!(
-            rough["reason"]
-                .as_str()
-                .is_some_and(|reason| reason.contains(adaptive::UNAVAILABLE)),
-            "{rough}"
-        );
-        return;
-    }
     assert_eq!(rough["status"], "generated", "{rough}");
     // Posted like any other toolpath.
     let posted = json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
@@ -95,19 +85,16 @@ async fn an_old_3d_roughing_pocket_job_loads_plans_and_posts_as_adaptive_wavefro
     let saved = get(&job.path("/file")).await;
     assert_eq!(saved["ops"][&id]["kind"], adaptive::KIND);
     assert!(saved["ops"][&id]["params"].get("strategy").is_none());
-    if cfg!(feature = "prepared-native") {
-        assert_eq!(rough["status"], "generated", "{rough}");
-        let posted =
-            json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
-        assert!(
-            posted["sections"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|section| section["op"] == id),
-            "{posted}"
-        );
-    }
+    assert_eq!(rough["status"], "generated", "{rough}");
+    let posted = json_request("POST", &job.path("/post"), json!({}), None, StatusCode::OK).await;
+    assert!(
+        posted["sections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|section| section["op"] == id),
+        "{posted}"
+    );
 }
 
 #[tokio::test]

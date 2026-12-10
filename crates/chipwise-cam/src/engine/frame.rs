@@ -6,7 +6,7 @@ use chipwise_geom::{Chart, Part as PartFrame, Point3, Rigid, Unit3, Vec3};
 use serde_json::Value;
 
 use super::environment;
-use crate::{Bounds, Job, Setup, Stock};
+use crate::{Bounds, Setup, Stock};
 
 /// Chart origin and axes in the part frame, and the fixed tool axis.
 #[derive(Clone, Copy, Debug)]
@@ -31,7 +31,6 @@ pub(crate) struct FrameSources<'a> {
     pub operation_setup: &'a Value,
     pub resolved_setup: &'a Value,
     pub setup: &'a Setup,
-    pub job: &'a Job,
     pub part: Bounds,
     pub stock: &'a Stock,
 }
@@ -115,6 +114,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::Job;
 
     const IDENTITY: [[f64; 3]; 3] = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
 
@@ -129,7 +129,6 @@ mod tests {
             operation_setup,
             resolved_setup,
             setup: &Setup::default(),
-            job: &job,
             part: Bounds {
                 min: [-10., -5., -4.],
                 max: [10., 5., 0.],

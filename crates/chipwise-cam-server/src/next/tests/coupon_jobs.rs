@@ -2,12 +2,7 @@
 //! operations each test names. Coupon dimensions are in
 //! `cam/fixtures/coupons/make_coupons.py`.
 
-use std::collections::BTreeSet;
-
-use chipwise_cam::{
-    engine::NextRegistry,
-    spec::{adaptive, targets},
-};
+use chipwise_cam::{engine::NextRegistry, spec::targets};
 use serde_json::{Value, json};
 
 use super::{Duration, call, create_job, sleep, timeout, upload};
@@ -15,10 +10,7 @@ use crate::{api::router_for, sessions::App};
 use axum::{Router, http::StatusCode};
 
 const HOLES: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/holes.step");
-const CUBE: &[u8] = include_bytes!("../../../../../cam/fixtures/step-units/cube-mm.step");
-const POCKET: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/pocket.step");
 const BLIND_HOLE: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/blind-hole.step");
-const BORES: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/bores.step");
 const BAR_CROSS_BORE: &[u8] =
     include_bytes!("../../../../../cam/fixtures/coupons/bar-cross-bore.step");
 

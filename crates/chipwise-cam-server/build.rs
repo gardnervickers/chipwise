@@ -8,8 +8,7 @@ use std::{env, io, path::PathBuf, process::Command};
 fn main() -> io::Result<()> {
     let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap());
     let root = manifest_dir.parent().unwrap().parent().unwrap();
-    let prepared_native = env::var_os("CARGO_FEATURE_PREPARED_NATIVE").is_some();
-    let mut hash = source_fingerprint(root, prepared_native, |path| {
+    let mut hash = source_fingerprint(root, |path| {
         println!("cargo:rerun-if-changed={}", path.display());
     })?;
 
@@ -24,7 +23,6 @@ fn main() -> io::Result<()> {
     }
     field(&mut hash, &rustc.stdout);
     for key in [
-        "CARGO_FEATURE_PREPARED_NATIVE",
         "HOST",
         "TARGET",
         "CARGO_CFG_TARGET_FEATURE",

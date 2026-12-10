@@ -1,5 +1,4 @@
 //! Adaptive Wavefront: the prepared native roughing planner.
-#![cfg(feature = "prepared-native")]
 
 mod native;
 mod polygon_flow;

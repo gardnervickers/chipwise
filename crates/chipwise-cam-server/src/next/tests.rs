@@ -33,12 +33,10 @@ mod bottom_roughing;
 mod collision_preview;
 #[path = "tests/contour_leads.rs"]
 mod contour_leads;
-#[cfg(feature = "prepared-native")]
 #[path = "tests/coupon_jobs.rs"]
 mod coupon_jobs;
 #[path = "tests/default_finishing.rs"]
 mod default_finishing;
-#[cfg(feature = "prepared-native")]
 #[path = "tests/edit_history.rs"]
 mod edit_history;
 #[path = "tests/flat_finish_limits.rs"]
@@ -53,8 +51,6 @@ mod indexed;
 mod option_time;
 #[path = "tests/picked_facing.rs"]
 mod picked_facing;
-// Roughing plans only with Adaptive Wavefront.
-#[cfg(feature = "prepared-native")]
 #[path = "tests/picked_roughing.rs"]
 mod picked_roughing;
 #[path = "tests/rotary_commands.rs"]
