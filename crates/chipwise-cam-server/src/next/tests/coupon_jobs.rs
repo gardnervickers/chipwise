@@ -10,6 +10,7 @@ use crate::{api::router_for, sessions::App};
 use axum::{Router, http::StatusCode};
 
 const HOLES: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/holes.step");
+const POCKET: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/pocket.step");
 const BLIND_HOLE: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/blind-hole.step");
 const BAR_CROSS_BORE: &[u8] =
     include_bytes!("../../../../../cam/fixtures/coupons/bar-cross-bore.step");
@@ -199,6 +200,53 @@ async fn coupon_outside_profile_held_up_by_the_vise_says_what_is_left() {
         .expect("the vise row");
     assert_eq!(vise["severity"], "info", "{vise}");
     assert_eq!(vise["op"]["id"], profile["id"], "{vise}");
+}
+
+// From #258: a pocket whose floor finish is switched off keeps the stock
+// roughing leaves on its floor. With every suggested toolpath on, the pocket
+// is clean; without the floor finish the job names the pocket and does not
+// read ready.
+#[tokio::test]
+async fn coupon_pocket_without_its_floor_finish_keeps_stock_on_the_floor() {
+    let pocket_rows = |issues: &Value| -> Vec<Value> {
+        issues["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|issue| {
+                issue["severity"] == "warn"
+                    && issue["title"]
+                        .as_str()
+                        .is_some_and(|title| title.starts_with("Pocket"))
+            })
+            .cloned()
+            .collect()
+    };
+    for (floor_finish, expected) in [(true, 0), (false, 1)] {
+        let draft = draft_running("pocket.step", POCKET, |op| {
+            floor_finish || op["name"] != "Finish floor Z-5"
+        })
+        .await;
+        let app = router_for(App::open_with_registry(None, None).unwrap());
+        let (job, snapshot) = upload(&app, "pocket.step", POCKET, Some(&draft)).await;
+        verified(&app, &job, snapshot["rev"].as_u64().unwrap()).await;
+        let issues = call(
+            &app,
+            "GET",
+            &format!("{job}/issues"),
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await;
+        let rows = pocket_rows(&issues);
+        assert_eq!(rows.len(), expected, "{floor_finish}: {issues:#}");
+        if let [row] = rows.as_slice() {
+            assert!(row["title"].as_str().unwrap().contains("of stock"), "{row}");
+            assert!(!row["target"]["faces"].as_array().unwrap().is_empty(), "{row}");
+            let snapshot = call(&app, "GET", &job, Value::Null, StatusCode::OK).await;
+            assert_eq!(snapshot["readiness"]["state"], "incomplete");
+        }
+    }
 }
 
 // From #260: a counterbore cuts only its own recess. With the drill for the

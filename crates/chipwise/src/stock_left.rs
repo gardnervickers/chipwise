@@ -23,12 +23,14 @@ use chipwise_cam::{
 use chipwise_finding::Finding;
 use chipwise_sim::verdict::Simulation;
 use chipwise_tools::ToolKind;
-use chipwise_verify::{Context, DrillPoint, Excused, Finish, inside_corners, stock_on_faces};
+use chipwise_verify::{
+    Context, DrillPoint, Excused, Finish, inside_corners, stock_on_faces, unresolved_faces,
+};
 use serde_json::Value;
 
 use crate::{
     frame::{Frame, Vec3, setup_frame},
-    mesh::position,
+    mesh::{face_triangles, part_indices, part_positions, position},
 };
 
 /// A drill's point angle when its tool does not say.
@@ -218,7 +220,7 @@ fn finished_edges(
 }
 
 /// One finding for each face of the part that keeps stock when `setup`, the
-/// job's last, has run. `stock` is that setup's replayed stock, carried
+/// job's last, has run, and one note for each face too small to judge. `stock` is that setup's replayed stock, carried
 /// through every setup before it, and `context` the replay's.
 pub(crate) fn findings(
     part: &Part,
@@ -257,7 +259,7 @@ pub(crate) fn findings(
             allowance: owner.allowance,
         })
     };
-    stock_on_faces(
+    let mut findings = stock_on_faces(
         stock,
         context,
         &finish,
@@ -266,5 +268,46 @@ pub(crate) fn findings(
             drill_points: &drill_points,
         },
         canceled,
-    )
+    )?;
+    // A face too small to judge is said to be, not passed as finished.
+    let unresolved = unresolved_faces(stock, context, face_areas(part), &findings);
+    findings.extend(unresolved);
+    Ok(findings)
+}
+
+/// The area of each face of the part, in mm², from its mesh.
+fn face_areas(part: &Part) -> Vec<(usize, f64)> {
+    let (Ok(positions), Ok(indices), Ok(faces)) = (
+        part_positions(part),
+        part_indices(part),
+        face_triangles(part),
+    ) else {
+        return Vec::new();
+    };
+    faces
+        .into_iter()
+        .enumerate()
+        .map(|(face, [start, count])| {
+            let area = indices
+                .chunks_exact(3)
+                .skip(start)
+                .take(count)
+                .filter_map(|triangle| {
+                    let [a, b, c] = [0, 1, 2].map(|i| positions.get(triangle[i] as usize).copied());
+                    let (a, b, c) = (a?, b?, c?);
+                    let (u, v): (Vec3, Vec3) = (
+                        std::array::from_fn(|i| b[i] - a[i]),
+                        std::array::from_fn(|i| c[i] - a[i]),
+                    );
+                    let cross = [
+                        u[1] * v[2] - u[2] * v[1],
+                        u[2] * v[0] - u[0] * v[2],
+                        u[0] * v[1] - u[1] * v[0],
+                    ];
+                    Some(crate::frame::dot(cross, cross).sqrt() / 2.0)
+                })
+                .sum();
+            (face, area)
+        })
+        .collect()
 }
