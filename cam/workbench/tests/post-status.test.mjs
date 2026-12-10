@@ -24,3 +24,9 @@ test('before posting it says what stands in the way, or nothing', () => {
   assert.match(postStatus(job({state:'checking'}), null).text, /^Still checking/);
 });
 
+
+test('a post made while the plan is still being checked says so, not held', () => {
+  const s = postStatus({readiness:{state:'checking'}}, {export:{state:'checking', eligible:false, heldBy:[]}});
+  assert.equal(s.tone, '');
+  assert.match(s.text, /still being checked/);
+});
