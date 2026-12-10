@@ -404,7 +404,7 @@ fn parallel_finish_keeps_picked_faces_and_authored_options() {
         client(spec::targets::FLAT_FINISH.as_str()),
         client(spec::targets::PARALLEL_FINISH.as_str()),
     );
-    let catalog = presentation::operation_kinds();
+    let catalog = chipwise::config::catalog::operation_kinds();
     let parallel = catalog
         .iter()
         .find(|kind| kind["id"] == parallel_kind)

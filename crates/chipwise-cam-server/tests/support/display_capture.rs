@@ -1,7 +1,8 @@
 //! Capture the names, calculated parameters, and readouts presented by the workbench.
 
-use chipwise_cam::spec::OpKind;
-use std::path::Path;
+use chipwise::config::catalog::{display_kind_id, operation_name};
+use chipwise_cam::{cutting, engine::NextRegistry, spec::OpKind};
+use std::{collections::BTreeSet, path::Path};
 
 use super::*;
 

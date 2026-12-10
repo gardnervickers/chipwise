@@ -1,6 +1,6 @@
-use chipwise_cam::spec::OpKind;
+use super::catalog::tool_entry;
 use super::{Draft, Operation, Value, native_param, param_error};
-use crate::presentation::tool_entry;
+use chipwise_cam::spec::OpKind;
 use serde::Deserialize;
 use serde_json::{Map, json};
 use std::collections::BTreeSet;
