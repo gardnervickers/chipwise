@@ -18,5 +18,6 @@
   {"file": "src/ui/drawings.tsx", "literal": "tool", "count": 2, "reason": "The spec's `tool` widget, the Shop's `tool` write route and drawing from the manifest, the word in the job line, or the viewport's camera lock on the tool; not a toolpath setting."},
   {"file": "src/ui/fields/Compound.tsx", "literal": "chamferWidth", "count": 1, "reason": "A heights reference value from the operation-heights contract (bottom \"To chamfer width\" takes a size in mm), not the chamfer width setting."},
   {"file": "src/ui/panels/JobPanel.tsx", "literal": "tabs", "count": 1, "reason": "The CSS class of the tab bar; not a toolpath setting."},
-  {"file": "src/ui/panes/SelectionPane.tsx", "literal": "count", "count": 2, "reason": "A CSS class for a count badge; not a toolpath setting."}
+  {"file": "src/ui/panes/SelectionPane.tsx", "literal": "count", "count": 2, "reason": "A CSS class for a count badge; not a toolpath setting."},
+  {"file": "src/app/inspect.ts", "literal": "orientations", "count": 1, "reason": "The spec's orientations widget name, hidden on machines without a rotary"}
 ]
