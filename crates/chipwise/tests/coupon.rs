@@ -26,6 +26,12 @@ const POCKET_MM3: f64 = (20. * 14. - (4. - std::f64::consts::PI) * 9.) * 4.;
 #[test]
 fn the_coupon_host_faces_and_roughs_the_pocket_and_posts_what_it_verified() {
     let run = coupon::run(POCKET, "pocket.step").unwrap();
+    // The stock setting the host made through the configuration layer
+    // reached the planned job.
+    let chipwise::job::Stock::Relative { z_max, .. } = run.document.job().stock else {
+        panic!("offset stock");
+    };
+    assert_eq!(z_max, coupon::STOCK_TOP_MM);
     let blocking: Vec<_> = run
         .verification
         .findings()
