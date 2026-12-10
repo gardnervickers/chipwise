@@ -545,8 +545,15 @@ fn lower_program(
         ..LowerOptions::default()
     };
     if input.machine.rotaries().is_empty() && input.setup.start_joints.is_none() {
-        let stock = input.stock.distance_source().map_err(|e| e.to_string())?;
-        let stock = stock.bounds().ok_or("Missing stock clearance bounds")?;
+        // The distance source's box is the material box when its boundary
+        // stays inside it, so only a boundary that may reach past it is built.
+        let stock = if input.stock.boundary_within_bounds() {
+            input.stock.material_bounds()
+        } else {
+            let source = input.stock.distance_source().map_err(|e| e.to_string())?;
+            source.bounds()
+        }
+        .ok_or("Missing stock clearance bounds")?;
         let obstacles = input
             .scene
             .obstacles()
