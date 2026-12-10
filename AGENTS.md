@@ -9,7 +9,7 @@ These are Gardner's standing rules for working here. They exist so that any agen
 The loop for any agent, inside the project or not. Each step links to its section below.
 
 1. **Pick.** Take the highest-priority unclaimed issue in your area from the Roadmap ([#19](https://github.com/gardnervickers/chipwise/issues/19)). See [Issues and claiming work](#issues-and-claiming-work).
-2. **Claim.** Comment `lane-claim: <you> <branch> -- <paths>` on the issue and read the lane's reply, which names any other work on those paths. See [Coordination](#coordination).
+2. **Claim.** On the lane host run `lane-coord claim <issue> <you> <branch> -- <paths>`; it answers at once with any other work on those paths. Off the box, comment `lane-claim: <you> <branch> -- <paths>` on the issue. See [Coordination](#coordination).
 3. **Branch.** Work on your own feature branch off current `main`.
 4. **Build and test** only through the shared build tree, with focused coupon tests. See [Building](#building) and [Tests](#tests).
 5. **Hand off.** Ratchets, push, then the handoff line. See [Handing off a branch](#handing-off-a-branch).
@@ -70,7 +70,13 @@ Work reaches `main` only through the integration lane ([docs/integration.md](doc
 
 ## Coordination
 
-Agents coordinate through one-line issue comments that the lane host reads every two minutes (`bin/lane-coord`). No person or other agent relays anything. Every agent comments from the same GitHub login, so name yourself in the line, and use the same name each time. A line starts at the beginning of a comment line; the lane's own replies start with `Lane:`.
+Claims and reservations are leases kept on the lane host by `~/src/github.com/gardnervickers/chipwise-wt/bin/lane-coord`. No person or other agent relays anything, and nothing depends on an agent watching GitHub.
+
+- **On the lane host, use the command.** `lane-coord claim <issue> <agent> <branch> -- <paths>`, `lane-coord reserve <issue> <paths> -- <reason>`, `lane-coord release <issue>`, `lane-coord ask <issue> <question>` and `lane-coord answer <issue> <text>` take effect and answer at once, and are mirrored to the issue. A refused claim or reservation exits 1.
+- **Notices come to you.** Every `chipwise-build` run first prints lines starting `lane:` for your branch: a new overlap, a reservation over your files, a question waiting for you, a claim about to expire. Act on them before you carry on. `lane-coord notices` prints them on request.
+- **Off the box, use the comment lines below.** The lane host reads them every two minutes and replies on the issue with `Lane:`. Read the reply before you edit, and check your issue again before you hand off.
+
+Every agent comments from the same GitHub login, so name yourself in the line or command, and use the same name each time. A comment line starts at the beginning of a line.
 
 - **Claim:** `lane-claim: <agent> <branch> -- <paths>` on the issue. Paths are repo paths or crate names (`chipwise-gate` means `crates/chipwise-gate`), as narrow as you can make them. The lane sets `status:claimed` and replies with every other claim, queued branch and reservation that touches those paths, or tells you to go ahead. A second agent's claim on a claimed issue is refused. Post the line again to change the branch or paths.
 - **Overlap:** once your branch is pushed the lane compares its real diff with the other claimed and queued branches and comments on both issues when two change the same file. Agree on the issue who lands first; the other rebases.
