@@ -20,7 +20,9 @@ use rayon::prelude::*;
 
 use crate::pipeline::{
     FixedAxisCurve, OpInput, PlanEnv, PlanError, PlanErrorKind, PlanWork, PoseHit, PoseObstacles,
-    ResolvedPass, Stage, resolved_curve, stats, sweeps::scene_sweeps, validation_options,
+    ResolvedPass, Stage, resolved_curve, stats,
+    sweeps::{Piece, piece_count, scene_sweeps},
+    validation_options,
 };
 use crate::select::obstacles::{AvoidHit, AvoidScenes};
 
@@ -725,6 +727,38 @@ impl<'a> Checks<'a, '_, '_> {
             required_margin: margin,
             ..self.sweep()
         };
+        let gouge = SweepOptions {
+            tolerance: credit,
+            // Gouge verification credits the allowed cut penetration. A
+            // non-cutting rapid must keep its full gap after that debit.
+            required_margin: if margin > 0.0 { margin + credit } else { 0.0 },
+            ..clearance
+        };
+        // Most link motions clear. A long one is swept in pieces in
+        // parallel, and is clear when every piece is; anything else is
+        // swept whole below, so a refusal and its location are unchanged.
+        let count = piece_count(path);
+        if count > 1 {
+            let pieces: Vec<_> = Piece::split(path, count).collect();
+            let clear = pieces
+                .par_iter()
+                .map(|piece| {
+                    let swept = self.fixed.swept_clearance(piece, clearance).ok()?;
+                    if blocked_at(piece, swept.status).is_some() {
+                        return None;
+                    }
+                    let cut = self.fixed.swept_gouge(piece, gouge).ok()?;
+                    blocked_at(piece, cut.status)
+                        .is_none()
+                        .then_some(swept.evaluations + cut.evaluations)
+                })
+                .collect::<Option<Vec<_>>>();
+            if let Some(evaluations) = clear {
+                self.count.fetch_add(2 * count, Ordering::Relaxed);
+                stats::sweep_evaluations(evaluations.into_iter().sum());
+                return Ok(None);
+            }
+        }
         self.count.fetch_add(1, Ordering::Relaxed);
         let report = self.fixed.swept_clearance(path, clearance).map_err(map)?;
         stats::sweep_evaluations(report.evaluations);
@@ -735,13 +769,6 @@ impl<'a> Checks<'a, '_, '_> {
         // assembly collision. Keep the sweeps independent to avoid repeating
         // the tilted assembly query at all of the gouge subdivision points.
         self.count.fetch_add(1, Ordering::Relaxed);
-        let gouge = SweepOptions {
-            tolerance: credit,
-            // Gouge verification credits the allowed cut penetration. A
-            // non-cutting rapid must keep its full gap after that debit.
-            required_margin: if margin > 0.0 { margin + credit } else { 0.0 },
-            ..clearance
-        };
         let report = self.fixed.swept_gouge(path, gouge).map_err(map)?;
         stats::sweep_evaluations(report.evaluations);
         let blocked = blocked_at(path, report.status);
