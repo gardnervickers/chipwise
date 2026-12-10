@@ -12,6 +12,9 @@ export function postStatus(job, posted) {
   const r = job.readiness ?? {};
   const lacks = (r.unfinished ?? []).join(', ');
   if (posted) {
+    // Posted while the check of this plan is still running: not held, only
+    // not checked yet.
+    if (posted.export?.state === 'checking') return {tone:'', text:'Posted. The toolpaths are still being checked; the setup sheet says what was checked.'};
     if (posted.export?.eligible === false) {
       const [held, ...rest] = posted.export.heldBy ?? [];
       const lead = 'Posted, but held by ';

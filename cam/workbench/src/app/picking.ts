@@ -473,6 +473,18 @@ export function setTargets(op: any, next: any) {
   });
 }
 
+// Backspace while picking takes the last pick off, so a wrong pick never
+// leaves the toolpath stuck: its chip's × does the same for any pick.
+export function removeLastPick() {
+  const op = openOp();
+  if (!op || pickBox(op) !== 'cut') return false;
+  const setup = S.doc.opSetup.get(op.id);
+  const last = picksOf(S.manifest, S.features.get(setup), targetsOf(op), geoOf(setup)).at(-1);
+  if (!last) return false;
+  setTargets(op, withoutEntries(targetsOf(op), last.entries));
+  return true;
+}
+
 // Taking one pick off the open toolpath (the × on its chip).
 export function untarget(op: any, entries: any) {
   setTargets(op, withoutEntries(targetsOf(op), entries));
