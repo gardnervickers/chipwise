@@ -240,12 +240,16 @@ fn finish_options(max_depth_mm: f64) -> LinkOptions {
 }
 
 fn box_part() -> TriMesh {
+    block(Point3::new(-2.5, -1.3, -1.2), Point3::new(2.5, 1.3, -0.55))
+}
+
+fn block(min: Point3, max: Point3) -> TriMesh {
     let verts = (0..8)
         .map(|i| {
             Point3::new(
-                if i & 1 == 0 { -2.5 } else { 2.5 },
-                if i & 2 == 0 { -1.3 } else { 1.3 },
-                if i & 4 == 0 { -1.2 } else { -0.55 },
+                if i & 1 == 0 { min.x } else { max.x },
+                if i & 2 == 0 { min.y } else { max.y },
+                if i & 4 == 0 { min.z } else { max.z },
             )
         })
         .collect::<Vec<_>>();
@@ -891,4 +895,54 @@ fn full_linked_output_and_report_are_byte_identical_across_thread_counts() {
         .install(plan);
     let default = ThreadPoolBuilder::new().build().unwrap().install(plan);
     assert_eq!(single, default);
+}
+
+#[test]
+fn links_clear_a_finished_top_that_is_the_stock_top() {
+    // #53: no top allowance and no facing, so the stock top is the finished
+    // top. Slots run either side of the part, joined across it and diagonally
+    // over it; every move over the part must clear its top by the stock
+    // margin, near or far.
+    for (length, depth) in [(4.0, -0.3), (4.0, -2.0), (40.0, -2.0)] {
+        let half = length / 2.0;
+        let p = |x, y| Point3::new(x, y, depth);
+        let mut coupon = Coupon::new(
+            Aabb3 {
+                min: Point3::new(-half - 0.5, -2.0, -3.0),
+                max: Point3::new(half + 0.5, 2.0, 0.0),
+            },
+            vec![
+                row(1, p(-half, -1.6), p(half, -1.6)),
+                row(2, p(half, 1.6), p(-half, 1.6)),
+                row(3, p(half, -1.6), p(-half, -1.6)),
+            ],
+        );
+        coupon.part = block(Point3::new(-half, -1.3, -3.0), Point3::new(half, 1.3, 0.0));
+        let stock = coupon.stock();
+        let options = LinkOptions::default();
+        let (path, _) = coupon.plan(&stock, options.clone(), None);
+        audit::audit(&path, &coupon.scene(), &coupon.assembly, &stock).unwrap();
+        let reach = 0.25;
+        let over = |point: Point3| point.x.abs() < half + reach && point.y.abs() < 1.3 + reach;
+        for motion in path
+            .spans
+            .iter()
+            .filter_map(|span| match span {
+                chipwise_toolpath::Span::ConstantAxis { moves, .. } => Some(moves),
+                _ => None,
+            })
+            .flatten()
+            .filter(|motion| motion.kind != MoveKind::Cut)
+        {
+            let (a, b) = (motion.curve.start(), motion.curve.end());
+            for i in 0..=32 {
+                let point = a.lerp(b, f64::from(i) / 32.0);
+                assert!(
+                    !over(point) || point.z >= options.stock_margin - 1e-6,
+                    "{length} {depth}: {:?} {a} -> {b}",
+                    motion.kind
+                );
+            }
+        }
+    }
 }
