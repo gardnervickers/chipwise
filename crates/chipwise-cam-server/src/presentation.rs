@@ -633,9 +633,8 @@ pub(crate) fn snapshot(
         "toolpaths not in the program",
     );
     // What keeps the job from reading ready: a toolpath that is switched
-    // off or not in the program. Material left does not (Gardner,
-    // 2026-12-10: the stock may be meant). It is shown beside the status,
-    // in `stockLeft` and as notes in the Issues list.
+    // off or not in the program. Material left does not, and is not
+    // reported (Gardner, 2026-12-10): the stock view shows it.
     let unfinished: Vec<_> = [
         (left_out_count, &left_out_summary),
         (switched_off, &off_summary),

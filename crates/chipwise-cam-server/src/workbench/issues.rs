@@ -293,7 +293,7 @@ mod tests {
             "setups": [{"id":"top","name":"Top","ops":[]}],
         });
         let verification = json!({"problems":[
-            {"id":1,"severity":"note","kind":"left","code":"replay.thread_not_cut","source":"stockLeft",
+            {"id":1,"severity":"note","kind":"left","code":"replay.thread_not_cut","source":"threads",
              "text":"M5×0.8 hole is not threaded","setup":"top","op":null,"xyz":[10.0, 10.0, -1.0],
              "faces":["face-7"],"count":1},
         ]});

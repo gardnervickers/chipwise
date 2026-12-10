@@ -580,8 +580,9 @@ fn slot_named<'a>(snapshot: &'a Value, name: &str) -> &'a Value {
         })
 }
 
-/// A slot that ends square reports the two corners its cutter cannot
-/// reach, as readouts and as notes, and takes allowance edits.
+/// A slot that ends square shows the two corners its cutter cannot reach
+/// as readouts on the toolpath, and takes allowance edits. They are not
+/// reported as notes: stock left is seen in the stock view.
 #[tokio::test]
 async fn a_square_ended_slot_reports_its_corners_and_accepts_allowance_edits() {
     let (job, snapshot) = slots_coupon().await;
@@ -597,15 +598,11 @@ async fn a_square_ended_slot_reports_its_corners_and_accepts_allowance_edits() {
         let unreached = radius * (std::f64::consts::SQRT_2 - 1.0);
         assert!((remaining - unreached).abs() < 1e-9, "{corner}");
         assert!(
-            snapshot["readiness"]["notes"]
+            !snapshot["readiness"]["notes"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|note| {
-                    note["kind"] == "left"
-                        && note["target"]["op"] == id
-                        && note["target"]["wallLeftover"] == corner["name"]
-                }),
+                .any(|note| note["kind"] == "left" && note["target"]["op"] == id),
             "{corner}"
         );
     }

@@ -59,7 +59,7 @@ use crate::{
     mesh::simulation_mesh,
     post::{self, Lowering},
     program::{LoweredSetup, has_collision, plan_setup},
-    stock_left,
+    threads,
 };
 
 /// Why a setup has no replay.
@@ -147,7 +147,6 @@ pub struct ReplayInput<'a> {
 /// tool table and judges the swept stock against its current part.
 #[derive(Default)]
 pub struct ReplayMemo {
-    face_reviews: stock_left::Reviews,
     decoded: decoded::DecodedPrograms,
     checkpoints: checkpoints::Checkpoints,
     findings: checks::Findings,
@@ -185,7 +184,6 @@ impl ReplayMemo {
             ("decoded", self.decoded.stats()),
             ("clearance_findings", self.findings.stats()),
             ("stock_checkpoint", self.checkpoints.stats()),
-            ("stock_on_faces", self.face_reviews.stats()),
         ])
     }
 }
@@ -366,9 +364,8 @@ impl Replay {
             .get(0)
             .and_then(|first| first["id"].as_str())
             == Some(setup_id);
-        // Whether the part is finished is judged once: on the stock the
-        // job's last program leaves, when every setup before it handed its
-        // stock on.
+        // Threads are judged once: on the stock the job's last program
+        // leaves, when every setup before it handed its stock on.
         let last = planned
             .programs
             .iter()
@@ -377,16 +374,10 @@ impl Replay {
             .is_some_and(|entry| entry.setup == setup_id);
         if last && (transferred || first) {
             let started = Instant::now();
-            stock_findings.extend(stock_left::findings(
-                part,
-                planned,
-                setup_id,
-                &stock,
-                &context,
-                memo.map(|memo| &memo.face_reviews),
-                canceled,
+            stock_findings.extend(threads::findings(
+                part, planned, setup_id, &stock, &context,
             )?);
-            timing("simulation stock left on faces", started);
+            timing("simulation threads", started);
         }
         // The stock a left-out toolpath would have removed is still standing
         // in this replay. What a later toolpath meets of it is true of the

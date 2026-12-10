@@ -79,14 +79,6 @@ fn check_facing() {
         );
         assert!(!fresh.motion.moves.is_empty());
         assert!(
-            fresh.stock_findings.iter().any(|finding| {
-                finding.code == chipwise_finding::code::STOCK_ON_FACE
-                    && finding.area_mm2.is_some()
-                    && finding.at.is_some()
-            }),
-            "cube must report a measured face with its witness"
-        );
-        assert!(
             evidence(&fresh) == evidence(&warm),
             "fresh and traced replay differ"
         );
@@ -281,18 +273,6 @@ fn check_roughing_edit(quarter_mm_grid: bool) -> [String; 2] {
         hash.update(&replay.stock.volume(16, replay.motion.total).bytes);
         let hash = format!("{:x}", hash.finalize());
         if trace {
-            if label == "initial_fresh" || label == "edited_fresh" {
-                let faces = replay
-                    .stock_findings
-                    .iter()
-                    .filter(|finding| finding.code == chipwise_finding::code::STOCK_ON_FACE)
-                    .map(|finding| (finding.face, finding.area_mm2, &finding.at))
-                    .collect::<Vec<_>>();
-                eprintln!(
-                    "coupon_faces {label} {}",
-                    serde_json::to_string(&faces).unwrap()
-                );
-            }
             eprintln!(
                 "coupon_run {label} {:.3} {hash} {:?} blocks={} {:?}",
                 elapsed.as_secs_f64() * 1000.,
@@ -325,7 +305,6 @@ fn check_roughing_edit(quarter_mm_grid: bool) -> [String; 2] {
     if memo.is_enabled() {
         assert_eq!(memo.lowering_counts(), (reused + 1, computed + 1));
         assert!(memo.verified_post_blocks() > verified_blocks);
-        assert!(before["stock_on_faces"].hits > 0, "{before:?}");
         assert!(
             after["stock_checkpoint"].hits > before["stock_checkpoint"].hits,
             "{before:?} -> {after:?}"
