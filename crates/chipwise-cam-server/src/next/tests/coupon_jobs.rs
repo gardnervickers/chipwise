@@ -826,3 +826,87 @@ async fn coupon_rotary_finish_band_ends_follow_the_stock_and_the_part() {
     // 20 mm short of the part's right end at x=24.
     assert!((along[1] - 4.0).abs() < 0.3, "cuts end at x={}", along[1]);
 }
+
+// #287: a through drill added to a fresh job on the automatic vise seats
+// the stock on parallels deep enough for its tip. The Ø5 drill's full
+// diameter exits at the stock bottom (Z-12) and its 118° tip 1.50 mm
+// lower, so the parallels leave a 2 mm gap and the tip stops above the
+// vise bed at Z-14.
+#[tokio::test]
+async fn coupon_drill_added_to_a_fresh_job_seats_the_stock_on_parallels() {
+    let app = router_for(App::open_with_registry(None, None).unwrap());
+    let mut body =
+        b"--test\r\nContent-Disposition: form-data; name=\"file\"; filename=\"holes.step\"\r\n\r\n"
+            .to_vec();
+    body.extend_from_slice(HOLES);
+    body.extend_from_slice(b"\r\n--test--\r\n");
+    let created = super::request(
+        &app,
+        "POST",
+        "/api/jobs",
+        "multipart/form-data; boundary=test",
+        body,
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    let created: Value = serde_json::from_slice(&created).unwrap();
+    let job = format!("/api/jobs/{}", created["jobId"].as_str().unwrap());
+    let opened = super::wait_for_plan(&app, &job).await;
+    let edit = |method: &'static str, path: &'static str, body: Value| {
+        let (app, job) = (&app, &job);
+        async move {
+            let edited = call(app, method, &format!("{job}{path}"), body, StatusCode::OK).await;
+            let revision = edited["rev"].as_u64().unwrap();
+            timeout(Duration::from_secs(60), async {
+                loop {
+                    let snapshot = call(app, "GET", job, Value::Null, StatusCode::OK).await;
+                    if snapshot["rev"].as_u64().unwrap() >= revision
+                        && snapshot["planning"] == false
+                        // A job without setups has no plan to wait for.
+                        && (snapshot["planRevision"] == snapshot["rev"]
+                            || snapshot["setups"] == json!([]))
+                    {
+                        return snapshot;
+                    }
+                    sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await
+            .expect("plan settled")
+        }
+    };
+    let picked = edit(
+        "PATCH",
+        "/settings",
+        json!({"rev":opened["rev"], "machine":{"profileId":"generic-mill"}}),
+    )
+    .await;
+    let added = edit("POST", "/setups", json!({"rev":picked["rev"]})).await;
+    let setup = &added["setups"][0];
+    assert_eq!(
+        setup["fixtures"]["vise"]["underStockClearance"], 0.0,
+        "{setup}"
+    );
+    let drilled = edit(
+        "POST",
+        "/ops",
+        json!({"rev":added["rev"], "kind":"drilling", "setup":setup["id"], "toolId":"drill5",
+               "targets":{"features":["holes:6","holes:8","holes:9.10"]}}),
+    )
+    .await;
+    let setup = &drilled["setups"][0];
+    let fixtures = &setup["fixtures"];
+    assert_eq!(setup["stockBounds"]["min"][2], -12.0, "{setup}");
+    assert_eq!(fixtures["vise"]["underStockClearance"], 2.0, "{fixtures}");
+    assert_eq!(
+        fixtures["vise"]["underStockClearanceSource"], "auto",
+        "{fixtures}"
+    );
+    assert_eq!(fixtures["items"].as_array().unwrap().len(), 2, "{fixtures}");
+    let [drill] = ops(&drilled).collect::<Vec<_>>()[..] else {
+        panic!("{drilled}");
+    };
+    assert_eq!(drill["status"], "generated", "{drill}");
+    let tip = drill["zMin"].as_f64().unwrap();
+    assert!((-14.0..-13.4).contains(&tip), "{drill}");
+}
