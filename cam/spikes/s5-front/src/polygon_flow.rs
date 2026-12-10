@@ -43,6 +43,39 @@ pub(crate) fn standing(region: &[Vec<Point>], stock: &[Vec<Point>]) -> Vec<Vec<P
         .collect()
 }
 
+/// `region` without what lies in `protected`.
+pub(crate) fn beside(region: &[Vec<Point>], protected: &[Vec<Point>]) -> Vec<Vec<Point>> {
+    difference_64(&rings(region), &rings(protected), FillRule::NonZero)
+        .iter()
+        .map(|path| path.iter().copied().map(mm).collect())
+        .collect()
+}
+
+/// The union of two regions given as rings.
+pub(crate) fn joined(a: &[Vec<Point>], b: &[Vec<Point>]) -> Vec<Vec<Point>> {
+    union_64(&rings(a), &rings(b), FillRule::NonZero)
+        .iter()
+        .map(|path| path.iter().copied().map(mm).collect())
+        .collect()
+}
+
+/// Where a tool centre may travel to reach `region`: within `margin` of
+/// it, outside `wall`.
+pub(crate) fn approached(
+    region: &[Vec<Point>],
+    margin: f64,
+    wall: &[Vec<Point>],
+) -> Vec<Vec<Point>> {
+    difference_64(
+        &offset(&rings(region), margin, EndType::Polygon),
+        &rings(wall),
+        FillRule::NonZero,
+    )
+    .iter()
+    .map(|path| path.iter().copied().map(mm).collect())
+    .collect()
+}
+
 /// [standing] for the region a level is to remove, without the pieces
 /// nowhere wider than twice `rim`. The stock's footprint is sampled, good
 /// sideways to a cell, so beside a finished cut it can reach a little into
