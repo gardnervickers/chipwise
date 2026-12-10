@@ -7,9 +7,15 @@ import { programNumberProblem, postStatus } from '../contracts/menus.js';
 const job = (readiness, extra = {}) => ({rev:4, readiness, ...extra});
 
 test('a post of an unfinished part says it posted and what is missing', () => {
-  const status = postStatus(job({state:'incomplete', blockers:[], unfinished:['1 place with material left']}), {rev:4});
-  assert.equal(status.text, 'Posted. The part is not finished: 1 place with material left.');
+  const status = postStatus(job({state:'incomplete', blockers:[], unfinished:['1 operation switched off']}), {rev:4});
+  assert.equal(status.text, 'Posted. The part is not finished: 1 operation switched off.');
   assert.doesNotMatch(status.text, /not ready/i);
+});
+
+test('material left is said before and after posting and holds nothing', () => {
+  const left = job({state:'ready', blockers:[], unfinished:[], warnings:0, stockLeft:{count:1, faces:['face-3'], text:'1 place with material left'}});
+  assert.deepEqual(postStatus(left, null), {tone:'', text:'Ready to post. 1 place with material left.'});
+  assert.deepEqual(postStatus(left, {rev:4}), {tone:'', text:'Posted. 1 place with material left.'});
 });
 
 test('a finished post just says posted', () => {

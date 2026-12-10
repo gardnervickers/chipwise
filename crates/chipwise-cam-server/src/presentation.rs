@@ -632,10 +632,13 @@ pub(crate) fn snapshot(
         "toolpath not in the program",
         "toolpaths not in the program",
     );
+    // What keeps the job from reading ready: a toolpath that is switched
+    // off or not in the program. Material left does not (Gardner,
+    // 2026-12-10: the stock may be meant). It is shown beside the status,
+    // in `stockLeft` and as notes in the Issues list.
     let unfinished: Vec<_> = [
         (left_out_count, &left_out_summary),
         (switched_off, &off_summary),
-        (material_left, &left_summary),
     ]
     .into_iter()
     .filter_map(|(count, text)| (count > 0).then_some(text))
@@ -663,7 +666,7 @@ pub(crate) fn snapshot(
             .collect();
         // One count everywhere: the places with material left that the
         // unfinished line, the Post dialog and the Issues list also go by.
-        json!({"count":material_left, "faces":faces})
+        json!({"count":material_left, "faces":faces, "text":left_summary})
     });
     let blocked_coverage: Vec<_> = [
         (left_out_count > 0).then(|| format!("{left_out_summary}.")),

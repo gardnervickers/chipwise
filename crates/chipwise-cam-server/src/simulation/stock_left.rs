@@ -1,6 +1,7 @@
 //! The faces the job leaves with stock, as rows of the problem list: one
-//! warning for each kind of feature, naming it, with its faces so the
-//! workbench can show them on the part.
+//! note for each kind of feature, naming it, with its faces so the
+//! workbench can show them on the part. A note, not a warning: the stock
+//! may be meant, so it is shown and the job still reads ready.
 //!
 //! The replay judges this once, on the stock the job's last program leaves
 //! ([chipwise_finding::code::STOCK_ON_FACE]). Nothing else decides whether
@@ -251,7 +252,7 @@ mod tests {
             observed: Some(thickness),
             face: Some(face),
             fingerprint: Some(format!("face:{face}")),
-            ..Finding::new(code::STOCK_ON_FACE, Class::Excess, Severity::Warning)
+            ..Finding::new(code::STOCK_ON_FACE, Class::Excess, Severity::Note)
         }
     }
 
@@ -288,7 +289,7 @@ mod tests {
         );
         let holes = &rows[0];
         assert_eq!(holes["kind"], "left");
-        assert_eq!(holes["severity"], "warning");
+        assert_eq!(holes["severity"], "note");
         assert_eq!(holes["code"], "replay.stock_on_face");
         assert_eq!(holes["faces"], json!(["face-1", "face-2", "face-4"]));
         assert_eq!(holes["features"], json!(["holes:1", "holes:2"]));
@@ -321,7 +322,7 @@ mod tests {
         let thread = |face| Finding {
             face: Some(face),
             detail: Some("M5×0.8".into()),
-            ..Finding::new(code::THREAD_NOT_CUT, Class::Skipped, Severity::Warning)
+            ..Finding::new(code::THREAD_NOT_CUT, Class::Skipped, Severity::Note)
         };
         let (a, b) = (thread(1), thread(2));
         let threads = super::rows(&part(), [0.0, 0.0, 1.0], &[&a, &b]);
