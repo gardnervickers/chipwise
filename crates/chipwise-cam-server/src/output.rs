@@ -14,6 +14,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::presentation::{self, DiagnosticLabels};
 use chipwise::release::Hold;
 
+/// What holds every setup while the current revision's verification has
+/// not finished. It is a wait, not a finding: the export reads "checking"
+/// while it is the only hold.
+const VERIFICATION_PENDING: &str = "Run verification for the current job revision";
+
 /// The posts to choose from, one per controller. A controller's post
 /// without TCP is left out: posting swaps it in by itself on a machine
 /// with one rotary and no TCP (`tcp::pivot_for`).
@@ -145,10 +150,7 @@ pub fn post(
             }),
     );
     if !verified {
-        holds.push(Hold::new(
-            None,
-            "Run verification for the current job revision",
-        ));
+        holds.push(Hold::new(None, VERIFICATION_PENDING));
     }
     let tools = chipwise_cam::effective_tool_library(&planned.job)?;
     let mut files = Vec::new();
@@ -278,7 +280,9 @@ pub fn post(
         }
     }
     let blockers: BTreeSet<_> = holds.into_iter().map(|hold| hold.text).collect();
-    let state = if !blockers.is_empty() {
+    // Only something found holds the export as blocked; a verification
+    // still to run holds the files but reads as checking.
+    let state = if blockers.iter().any(|text| text != VERIFICATION_PENDING) {
         "blocked"
     } else if !verified {
         "checking"
