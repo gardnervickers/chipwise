@@ -6,10 +6,12 @@
 //!   every float removed, plus the float count, sum, absolute sum, extremes
 //!   and first values, compared within a looser geometric tolerance.
 //!
-//! Rows keep the order the capture generates them in, which does not depend on
-//! floats; each row is matched to the golden by its case name.
+//! The golden holds one row per line, sorted by case name, with no header, and
+//! rows are matched to it by case name. Branches that add or change different
+//! cases then merge line by line (the files use git's union merge driver),
+//! and the merged file is the golden either branch would regenerate.
 
-use std::{fs, path::Path};
+use std::{collections::BTreeMap, fs, path::Path};
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -342,34 +344,36 @@ pub fn check_golden(path: &Path, what: &str, rows: &[Value], known_cross_platfor
             "known cross-platform case {name} no longer exists; remove it from the list"
         );
     }
-    // One record per line lets a diff identify each affected case.
-    let text = format!(
-        "{{\n  \"caseCount\": {},\n  \"cases\": [\n    {}\n  ]\n}}\n",
-        rows.len(),
-        rows.iter()
-            .map(Value::to_string)
-            .collect::<Vec<_>>()
-            .join(",\n    "),
-    );
+    let mut actual = BTreeMap::new();
+    for row in rows {
+        let case = row["case"].as_str().expect("every row names its case");
+        assert!(
+            actual.insert(case, row).is_none(),
+            "{what} case {case} is captured twice"
+        );
+    }
+    let text: String = actual.values().map(|row| format!("{row}\n")).collect();
     println!("Captured {} {what} cases", rows.len());
     if std::env::var("UPDATE_GOLDEN").as_deref() == Ok("1") {
         fs::write(path, &text).unwrap();
     }
-    let golden: Value = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
-    let expected = golden["cases"].as_array().unwrap();
     let mut out = Vec::new();
-    if expected.len() != rows.len() {
-        out.push(format!(
-            "case count: expected {}, actual {}",
-            expected.len(),
-            rows.len()
-        ));
+    let mut expected = BTreeMap::new();
+    for line in fs::read_to_string(path).unwrap().lines() {
+        let row: Value = serde_json::from_str(line).unwrap();
+        let case = row["case"].as_str().unwrap_or("?").to_owned();
+        if expected.insert(case.clone(), row).is_some() {
+            out.push(format!("{case}: in the golden twice"));
+        }
     }
-    for (expected, actual) in expected.iter().zip(rows) {
-        let case = expected["case"].as_str().unwrap_or("?");
+    for (case, expected) in &expected {
+        let Some(actual) = actual.get(case.as_str()) else {
+            out.push(format!("{case}: no longer captured"));
+            continue;
+        };
         let mut found = Vec::new();
         differences(case, expected, actual, VALUE_TOLERANCE, &mut found);
-        if known_cross_platform.contains(&case) {
+        if known_cross_platform.contains(&case.as_str()) {
             found.retain(|line| {
                 let field = line.split(": expected").next().unwrap_or_default();
                 !(field.ends_with(".summary.sum") || field.ends_with(".summary.absSum"))
@@ -377,6 +381,12 @@ pub fn check_golden(path: &Path, what: &str, rows: &[Value], known_cross_platfor
         }
         out.extend(found);
     }
+    out.extend(
+        actual
+            .keys()
+            .filter(|case| !expected.contains_key(**case))
+            .map(|case| format!("{case}: new case")),
+    );
     assert!(
         out.is_empty(),
         "{what} differs from {} in {} places (regenerate with UPDATE_GOLDEN=1 to inspect):\n{}",

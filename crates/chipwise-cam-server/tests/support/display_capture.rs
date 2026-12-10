@@ -305,6 +305,6 @@ fn display_capture_matches_the_golden() {
     samples(&mut capture);
     registry(&mut capture);
     calculated_cases(&mut capture);
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/display_capture.json");
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/display_capture.jsonl");
     stable_json::check_golden(&path, "display", &capture.0, &[]);
 }

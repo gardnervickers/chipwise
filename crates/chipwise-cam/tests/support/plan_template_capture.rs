@@ -146,6 +146,6 @@ fn plan_template_capture_matches_the_golden() {
         record_job(&mut rows, sample, "explicit-setups", &part, explicit);
     }
     let path =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plan_template_capture.json");
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/plan_template_capture.jsonl");
     stable_json::check_golden(&path, "plan template", &rows, KNOWN_CROSS_PLATFORM);
 }
