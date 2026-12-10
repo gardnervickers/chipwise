@@ -295,6 +295,9 @@ impl LivePattern<'_> {
         let mut pass_count = 0;
         // Depths that accepted cuts have been made at.
         let mut cut_depths: Vec<u64> = Vec::new();
+        // Stock that a level left because no pass could arrive at it, with
+        // that level's depth.
+        let mut shadows: Vec<(f64, Vec<crate::Point>)> = Vec::new();
         let model = self.recipe.stock_model(ctx)?;
         let rapid_floor = self
             .rapid_floor
@@ -314,6 +317,15 @@ impl LivePattern<'_> {
                 if let Ok(json) = serde_json::to_vec(&level) {
                     let _ = std::fs::write(std::path::Path::new(&dir).join(name), json);
                 }
+            }
+            let shadow: Vec<_> = shadows
+                .iter()
+                .filter(|(depth, _)| level.depth < *depth)
+                .map(|(_, ring)| ring.clone())
+                .collect();
+            if !shadow.is_empty() {
+                level.section =
+                    crate::polygon_flow::shadowed(&level.section, &shadow, level.tool_radius);
             }
             let plan = clock.time(3, || self.planner.plan(&level))?;
             let LevelPlan {
@@ -387,6 +399,12 @@ impl LivePattern<'_> {
                     let standing = self.recipe.standing(ctx, judge, &level, true)?;
                     crate::polygon_flow::uncut_gaps(&level, &standing, &driven.missed)
                 };
+                // The levels below cannot arrive through it either.
+                shadows.extend(
+                    uncut
+                        .iter()
+                        .flat_map(|gap| gap.rings.iter().map(|ring| (level.depth, ring.clone()))),
+                );
                 prepared.add_gaps(&self.recipe.frame, gaps.chain(uncut));
                 if driven.passes > 0 {
                     cut_depths.push(level.depth.to_bits());
