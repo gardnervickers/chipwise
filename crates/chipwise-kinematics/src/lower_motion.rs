@@ -100,8 +100,12 @@ impl Context<'_> {
             self.result.items.push(super::LoweredItem::Move(cmd));
             return Ok(());
         }
-        let share = self.options.tolerance.share(ToleranceStage::Tessellation);
-        let count = curve.segments_for_chord_error(share);
+        let share = self.tessellation_left;
+        let count = if share > 0.0 {
+            curve.segments_for_chord_error(share)
+        } else {
+            0
+        };
         if count == 0 || count > MAX_TESSELLATION {
             return Err(LoweringError::Tessellation { at: at.clone() });
         }
@@ -146,7 +150,10 @@ impl Context<'_> {
         tag: &MoveTag,
         at: &Location,
     ) -> Result<(), LoweringError> {
-        let share = self.options.tolerance.share(ToleranceStage::Tessellation);
+        let share = self.tessellation_left;
+        if share <= 0.0 {
+            return Err(LoweringError::Tessellation { at: at.clone() });
+        }
         let polyline = curve
             .linearize(share)
             .map_err(|_| LoweringError::Tessellation { at: at.clone() })?;
