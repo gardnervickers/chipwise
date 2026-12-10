@@ -4,7 +4,7 @@ use chipwise_cam::{
         NextPlanInput, OperationFrame,
         roughing_picks::{
             contained_geometry, extend_open_mouth, keep_out_triangles, min_bore_diameter,
-            PickedLevels, picked_levels, picked_scope, vise_triangles,
+            picked_levels, picked_scope, vise_triangles,
         },
     },
     fixtures::lowest_side_depth,
@@ -72,18 +72,6 @@ pub(super) struct Scheduled {
     pub level: RoughingLevel,
     pub section: AdaptiveSection,
     pub source: &'static str,
-    /// For a rest level whose removable region is the one of the base
-    /// level above it, that level's depth. Its section is then only the
-    /// region's, until [Recipe::section] completes it.
-    pub repeats: Option<f64>,
-}
-
-/// The level families a recipe's levels come from, outermost first.
-struct Chain<'a> {
-    family: &'a dyn LevelFamily,
-    bounded: Option<&'a RegionBound<'a>>,
-    kept_off: Option<&'a KeepOuts<'a>>,
-    picked: Option<&'a PickedLevels<'a>>,
 }
 
 /// How far above a level's top the stock may stand and still be the
@@ -343,11 +331,13 @@ impl<'a> Recipe<'a> {
         self.approach.as_ref().or(self.region.as_ref())
     }
 
-    /// Run `f` on the level families this recipe plans with.
-    fn with_chain<R>(
-        &self,
-        f: impl FnOnce(Chain<'_>) -> Result<R, String>,
-    ) -> Result<R, String> {
+    pub(super) fn schedule(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Scheduled>, String> {
+        if !matches!(ctx.cutter.shape(), CutterShape::Flat { .. })
+            || !ctx.chart.uniform_metric()
+            || ctx.chart.period().is_some()
+        {
+            return Err("Native adapter requires a planar chart and a flat end mill".into());
+        }
         let planar = PlanarLevels { part: self.part };
         let picked = picked_levels(&planar, &self.geometry, &self.params)?;
         let picked_floor = self.approach.as_ref().and(self.region.as_ref());
@@ -389,49 +379,6 @@ impl<'a> Recipe<'a> {
             Some(kept_off) => kept_off,
             None => family,
         };
-        f(Chain {
-            family,
-            bounded: bounded.as_ref(),
-            kept_off: kept_off.as_ref(),
-            picked: picked.as_ref(),
-        })
-    }
-
-    /// The whole section of a level scheduled as a repeat.
-    pub(super) fn section(
-        &self,
-        ctx: &PatternCtx<'_>,
-        level: RoughingLevel,
-    ) -> Result<AdaptiveSection, String> {
-        self.with_chain(|chain| {
-            chain
-                .family
-                .section(ctx, level, &self.params)
-                .map_err(|e| e.to_string())
-        })
-    }
-
-    pub(super) fn schedule(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Scheduled>, String> {
-        if !matches!(ctx.cutter.shape(), CutterShape::Flat { .. })
-            || !ctx.chart.uniform_metric()
-            || ctx.chart.period().is_some()
-        {
-            return Err("Native adapter requires a planar chart and a flat end mill".into());
-        }
-        self.with_chain(|chain| self.schedule_with(ctx, chain))
-    }
-
-    fn schedule_with(
-        &self,
-        ctx: &PatternCtx<'_>,
-        chain: Chain<'_>,
-    ) -> Result<Vec<Scheduled>, String> {
-        let Chain {
-            family,
-            bounded,
-            kept_off,
-            picked,
-        } = chain;
         let stepped = family.levels(ctx, &self.params).map_err(|error| {
             // Nothing above the floor is nothing left to rough, not a fault.
             if error.kind == chipwise_camcore::pipeline::PlanErrorKind::NoMaterialRemaining {
@@ -441,7 +388,7 @@ impl<'a> Recipe<'a> {
             }
         })?;
         // Every floor the part or a pick ends on is a level of its own.
-        let mut stops: Vec<f64> = match picked {
+        let mut stops: Vec<f64> = match &picked {
             Some(picked) => picked.floors().collect(),
             None => self
                 .floors
@@ -456,36 +403,22 @@ impl<'a> Recipe<'a> {
         );
         let base = self.levels_through_floors(ctx, &stepped, &stops);
         // Each level's section is independent of the others.
-        let mut schedule = match (bounded, kept_off) {
-            (Some(bounded), None) if self.rest => bounded
-                .rest_sections(ctx, &base, &self.params)
-                .map_err(|e| e.to_string())?
-                .into_iter()
-                .map(|(level, section, repeats)| Scheduled {
-                    level,
-                    section,
-                    source: "base",
-                    repeats,
-                })
-                .collect(),
-            _ => base
-                .par_iter()
-                .map(|&level| {
-                    family
-                        .section(ctx, level, &self.params)
-                        .map(|section| Scheduled {
-                            level,
-                            section,
-                            source: "base",
-                            repeats: None,
-                        })
-                        .map_err(|e| e.to_string())
-                })
-                .collect::<Result<Vec<_>, _>>()?,
-        };
+        let mut schedule = base
+            .par_iter()
+            .map(|&level| {
+                family
+                    .section(ctx, level, &self.params)
+                    .map(|section| Scheduled {
+                        level,
+                        section,
+                        source: "base",
+                    })
+                    .map_err(|e| e.to_string())
+            })
+            .collect::<Result<Vec<_>, _>>()?;
         // Keep-outs that cover everything the toolpath would cut are the
         // reason it cuts nothing, and are named as that.
-        if let Some(kept_off) = kept_off
+        if let Some(kept_off) = &kept_off
             && schedule
                 .iter()
                 .all(|scheduled| scheduled.section.removable.components().is_empty())
@@ -510,7 +443,6 @@ impl<'a> Recipe<'a> {
             level,
             section,
             source: "additional",
-            repeats: None,
         }));
         schedule.sort_by(|a, b| {
             b.level

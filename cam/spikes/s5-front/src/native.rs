@@ -302,27 +302,10 @@ impl LivePattern<'_> {
         let rapid_floor = self
             .rapid_floor
             .unwrap_or(model.blank_max[2] + self.clearance_margin);
-        // The depth and gaps of the last level, when it made no pass and
-        // left nothing uncut: a rest level repeating its removable region
-        // does the same.
-        let mut idle: Option<(f64, Vec<crate::section::LevelGap>)> = None;
-        for (index, mut scheduled) in schedule.into_iter().enumerate() {
+        for (index, scheduled) in schedule.into_iter().enumerate() {
             ctx.cancellation
                 .check(ctx.op, Stage::Pattern)
                 .map_err(|err| err.to_string())?;
-            if let Some(above) = scheduled.repeats {
-                if let Some((_, gaps)) = idle.take().filter(|(depth, _)| *depth == above) {
-                    let depth = scheduled.level.depth;
-                    let gaps: Vec<_> = gaps
-                        .into_iter()
-                        .map(|gap| crate::section::LevelGap { depth, ..gap })
-                        .collect();
-                    prepared.add_gaps(&self.recipe.frame, gaps.iter().cloned());
-                    idle = Some((depth, gaps));
-                    continue;
-                }
-                scheduled.section = clock.time(0, || self.recipe.section(ctx, scheduled.level))?;
-            }
             let mut level = clock.time(1, || self.recipe.level(ctx, index, &scheduled))?;
             // The judge carries the one stock model: the incoming stock
             // after every accepted move.
@@ -432,10 +415,7 @@ impl LivePattern<'_> {
                         .iter()
                         .flat_map(|gap| gap.rings.iter().map(|ring| (level.depth, ring.clone()))),
                 );
-                let gaps: Vec<_> = gaps.collect();
-                idle =
-                    (driven.passes == 0 && uncut.is_empty()).then(|| (level.depth, gaps.clone()));
-                prepared.add_gaps(&self.recipe.frame, gaps.into_iter().chain(uncut));
+                prepared.add_gaps(&self.recipe.frame, gaps.chain(uncut));
                 if driven.passes > 0 {
                     cut_depths.push(level.depth.to_bits());
                 }

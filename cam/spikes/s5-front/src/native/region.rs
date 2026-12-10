@@ -9,7 +9,6 @@ use chipwise_geom::{BooleanOp, ChartPoint, OffsetOptions, Plane2dError, Point2, 
 use chipwise_ops_prismatic::adaptive::{
     AdaptiveSection, LevelFamily, RoughingLevel, RoughingParams,
 };
-use rayon::prelude::*;
 
 /// Levels and removable stock come from the picked region. Arrivals and
 /// links keep the whole level: air beyond the region and every earlier
@@ -333,90 +332,7 @@ impl LevelFamily for RegionBound<'_> {
         level: RoughingLevel,
         params: &RoughingParams,
     ) -> Result<AdaptiveSection, PlanError> {
-        let bounded = self.bounded_section(ctx, level, params)?;
-        self.complete(ctx, level, params, bounded)
-    }
-
-    fn refines_sloping_pockets(&self) -> bool {
-        self.inner.refines_sloping_pockets()
-    }
-
-    fn uses_chart_lift(&self) -> bool {
-        self.inner.uses_chart_lift()
-    }
-
-    fn deep_cavity_depth(
-        &self,
-        ctx: &PatternCtx<'_>,
-        at: Point2,
-        depth: f64,
-    ) -> Result<Option<f64>, PlanError> {
-        self.inner.deep_cavity_depth(ctx, at, depth)
-    }
-
-    fn lift(&self, ctx: &PatternCtx<'_>, at: Point2, depth: f64) -> Result<ChartPoint, PlanError> {
-        self.inner.lift(ctx, at, depth)
-    }
-}
-
-impl RegionBound<'_> {
-    /// The level's section inside the region alone: what it could remove.
-    pub(super) fn bounded_section(
-        &self,
-        ctx: &PatternCtx<'_>,
-        level: RoughingLevel,
-        params: &RoughingParams,
-    ) -> Result<AdaptiveSection, PlanError> {
-        self.inner.section(&self.bounded(ctx), level, params)
-    }
-
-    /// A rest roughing's base sections, each with the depth of the level
-    /// above when it repeats that level's removable region. Each level's
-    /// region is sectioned first. A repeat keeps only that, since it cannot
-    /// do other than the level above unless that level cuts; the others are
-    /// completed.
-    pub(super) fn rest_sections(
-        &self,
-        ctx: &PatternCtx<'_>,
-        base: &[RoughingLevel],
-        params: &RoughingParams,
-    ) -> Result<Vec<(RoughingLevel, AdaptiveSection, Option<f64>)>, PlanError> {
-        let sections = base
-            .par_iter()
-            .map(|&level| self.bounded_section(ctx, level, params))
-            .collect::<Result<Vec<_>, _>>()?;
-        let tolerance = ctx.tolerance.total();
-        let repeats: Vec<Option<f64>> = (0..base.len())
-            .map(|at| {
-                let repeats = at > 0
-                    && same_region(&sections[at - 1].removable, &sections[at].removable, tolerance);
-                repeats.then(|| base[at - 1].depth)
-            })
-            .collect();
-        base.iter()
-            .copied()
-            .zip(sections)
-            .zip(repeats)
-            .collect::<Vec<_>>()
-            .into_par_iter()
-            .map(|((level, section), repeats)| {
-                let section = match repeats {
-                    Some(_) => section,
-                    None => self.complete(ctx, level, params, section)?,
-                };
-                Ok((level, section, repeats))
-            })
-            .collect()
-    }
-
-    /// The level's whole section from its [Self::bounded_section].
-    pub(super) fn complete(
-        &self,
-        ctx: &PatternCtx<'_>,
-        level: RoughingLevel,
-        params: &RoughingParams,
-        bounded: AdaptiveSection,
-    ) -> Result<AdaptiveSection, PlanError> {
+        let bounded = self.inner.section(&self.bounded(ctx), level, params)?;
         // A rest level with nothing to remove in its region, or only
         // fragments no pass needs to remove, cuts nothing, so it does not
         // need the whole part's section, the costly half: most of a rest
@@ -476,25 +392,27 @@ impl RegionBound<'_> {
             wall_offset: combine(&open.wall_offset, &keep_out, BooleanOp::Union)?,
         })
     }
-}
 
-/// Whether two removable regions are the same within the tolerance: each
-/// lies in the other grown by it. Empty regions are not repeats, since an
-/// empty level is already cheap.
-fn same_region(a: &Region2, b: &Region2, tolerance: f64) -> bool {
-    if a.components().is_empty() || b.components().is_empty() {
-        return false;
+    fn refines_sloping_pockets(&self) -> bool {
+        self.inner.refines_sloping_pockets()
     }
-    let options = OffsetOptions {
-        tolerance_mm: (tolerance / 20.0).min(0.005),
-    };
-    let inside = |inner: &Region2, outer: &Region2| {
-        outer
-            .offset(tolerance, options)
-            .and_then(|grown| inner.boolean(&grown.region, BooleanOp::Difference, options))
-            .is_ok_and(|left| left.region.components().is_empty())
-    };
-    inside(a, b) && inside(b, a)
+
+    fn uses_chart_lift(&self) -> bool {
+        self.inner.uses_chart_lift()
+    }
+
+    fn deep_cavity_depth(
+        &self,
+        ctx: &PatternCtx<'_>,
+        at: Point2,
+        depth: f64,
+    ) -> Result<Option<f64>, PlanError> {
+        self.inner.deep_cavity_depth(ctx, at, depth)
+    }
+
+    fn lift(&self, ctx: &PatternCtx<'_>, at: Point2, depth: f64) -> Result<ChartPoint, PlanError> {
+        self.inner.lift(ctx, at, depth)
+    }
 }
 
 /// The roughing pocket limits the cutter footprint at real walls. The
@@ -572,54 +490,6 @@ mod tests {
                 wall_offset: Region2::default(),
             })
         }
-    }
-
-    /// Rest levels that repeat the removable region of the level above are
-    /// marked as repeats and left at their region's section; only the
-    /// first level of the run takes the whole part's section.
-    #[test]
-    fn rest_levels_repeating_the_level_above_are_left_for_its_verdict() {
-        let chart =
-            PlaneChart::new(Rigid::from_axes(Point3::ZERO, Unit3::X, Unit3::Y, 0.0).unwrap());
-        let cutter = Cutter::new(CutterShape::Flat { diameter: 2. }, 6.).unwrap();
-        let tolerance = ToleranceBudget::roughing();
-        let (op, cancellation) = (OpId("rest".into()), CancellationToken::default());
-        let ctx = PatternCtx {
-            op: &op,
-            chart: &chart,
-            region: None,
-            cutter: &cutter,
-            tolerance: &tolerance,
-            stock: None,
-            depth: 0.,
-            cancellation: &cancellation,
-        };
-        let params = RoughingParams {
-            floor: 0.,
-            stepdown: 1.,
-            stepover: 0.5,
-            radial_allowance: 0.,
-            bottom_allowance: 0.,
-            max_engagement: std::f64::consts::FRAC_PI_4,
-            cut_direction: CutDirection::Climb,
-        };
-        let region = Region2::rectangle(Point2::new(2., 2.), Point2::new(8., 8.)).unwrap();
-        let pocket = Pocket {
-            open: AtomicUsize::new(0),
-        };
-        let bound = RegionBound {
-            inner: &pocket,
-            region: &region,
-            centre_limit: None,
-            rest: true,
-        };
-        let base: Vec<_> = [-2., -6., -7., -8.]
-            .map(|depth| RoughingLevel { top: depth + 1., depth })
-            .to_vec();
-        let sections = bound.rest_sections(&ctx, &base, &params).unwrap();
-        let repeats: Vec<_> = sections.iter().map(|(_, _, repeats)| *repeats).collect();
-        assert_eq!(repeats, [None, None, Some(-6.), Some(-7.)]);
-        assert_eq!(pocket.open.load(Ordering::Relaxed), 1);
     }
 
     /// A rest roughing's level with nothing to remove in its region, or
