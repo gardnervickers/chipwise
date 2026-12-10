@@ -22,6 +22,7 @@ const DEEP_POCKET: &[u8] = include_bytes!("../../../cam/fixtures/coupons/deep-po
 const DEEP_BOSS_POCKET: &[u8] =
     include_bytes!("../../../cam/fixtures/coupons/deep-boss-pocket.step");
 const SLOTS: &[u8] = include_bytes!("../../../cam/fixtures/coupons/slots.step");
+const STEP_HOLES: &[u8] = include_bytes!("../../../cam/fixtures/coupons/step-holes.step");
 const UNDERSIDE: &[u8] = include_bytes!("../../../cam/fixtures/coupons/underside-pocket.step");
 
 const PICKED: &str = "3c1275d1-1008-407e-ba03-abb216640731";
@@ -438,6 +439,52 @@ fn open_step_is_roughed_with_a_tool_the_planner_chooses() {
     // The shelf runs along the +Y edge; nothing is cut on the far side.
     let (nearest, _) = extent(&ends, |point| point.y);
     assert!(nearest > 0., "cut at Y{nearest}");
+}
+
+// A shoulder picked as a feature roughs it down to its floor, out past the
+// part's open sides: step-holes' +X half steps down to part Z4, 16 below
+// the top.
+#[test]
+fn a_picked_shoulder_is_roughed_down_to_its_floor() {
+    let coupon = Coupon::open(STEP_HOLES);
+    let planned = coupon.plan(vec![picked(
+        "top",
+        json!({"features":["through_steps:6.7"]}),
+        Some("em8"),
+    )]);
+    let result = outcome(&planned, PICKED);
+    assert_eq!(result["status"], "planned", "{result}");
+    let ends = cut_ends(&planned, PICKED);
+    let (deepest, _) = extent(&ends, |point| point.z);
+    let leave = allowance(&planned, PICKED, "bottom_allowance_mm");
+    assert!(
+        (deepest - 4. - leave).abs() < 0.01,
+        "deepest cut at Z{deepest}, floor allowance {leave}"
+    );
+    // Only the stepped half is cut.
+    let (nearest, _) = extent(&ends, |point| point.x);
+    assert!(nearest > 0., "cut at X{nearest}");
+}
+
+// A step level picked as a feature roughs to that level: the slots
+// coupon's 12 mm wide slot, 11 deep in the 16 mm plate, under a 1 mm
+// skin of stock above the part.
+#[test]
+fn a_picked_step_level_is_roughed_down_to_it() {
+    let coupon = Coupon::open(SLOTS);
+    let planned = coupon.plan(vec![picked(
+        "top",
+        json!({"features":["step_levels:9"]}),
+        Some("em8"),
+    )]);
+    assert_eq!(outcome(&planned, PICKED)["status"], "planned");
+    let resolved = geometry(&planned, PICKED);
+    let depth =
+        resolved["top_z"].as_f64().unwrap() - resolved["selected_floor_z"].as_f64().unwrap();
+    assert!(
+        (depth - 12.0).abs() < 0.01,
+        "roughed {depth} deep: {resolved}"
+    );
 }
 
 // A through hole narrower than the tool is left, with the reason.
@@ -1133,7 +1180,10 @@ fn a_picked_reach_point_sets_how_far_the_tool_reaches() {
         Some([1.0, 2.0, 3.0])
     );
     let edge = resolve_part_pick(part, &json!({"edge": "edge-0", "at": 0.5}), down);
-    assert!(edge.is_some_and(|p| p.iter().all(|v| v.is_finite())), "{edge:?}");
+    assert!(
+        edge.is_some_and(|p| p.iter().all(|v| v.is_finite())),
+        "{edge:?}"
+    );
     assert_eq!(resolve_part_pick(part, &json!({"face": 9999}), down), None);
 
     // Reach Z-1 from a stock top 1 mm over the 12 mm plate, past the
@@ -1147,9 +1197,15 @@ fn a_picked_reach_point_sets_how_far_the_tool_reaches() {
     };
     let stickout = |pencil: Operation| {
         let planned = coupon.plan(vec![pencil]);
-        let op = planned.job.operations.iter().find(|op| op.id == PICKED).unwrap();
-        op.calculated.as_ref().unwrap_or_else(|| panic!("{}", outcome(&planned, PICKED)))
-            ["minimum_stickout_mm"]
+        let op = planned
+            .job
+            .operations
+            .iter()
+            .find(|op| op.id == PICKED)
+            .unwrap();
+        op.calculated
+            .as_ref()
+            .unwrap_or_else(|| panic!("{}", outcome(&planned, PICKED)))["minimum_stickout_mm"]
             .as_f64()
             .unwrap_or_else(|| panic!("{:?}", op.calculated))
     };

@@ -235,7 +235,7 @@ pub(super) fn geometry(
 ) -> Result<Value, String> {
     if !targets.edges.is_empty() || targets.filter.is_some() {
         return Err(
-            "Select pocket or bore features, bore walls, or floor faces for roughing.".into(),
+            "Select pockets, slots, steps, shoulders, bores or floor faces for roughing.".into(),
         );
     }
     let template = templates
@@ -298,24 +298,27 @@ pub(super) fn geometry(
         let feature = features
             .iter()
             .find(|feature| feature["id"] == *id)
-            .ok_or_else(|| format!("Feature {id} has no recognized pocket or bore geometry."))?;
-        match feature["family"].as_str() {
+            .ok_or_else(|| format!("Feature {id} is not on this part."))?;
+        let adjacency = &surface.part.mesh["face_adjacency"];
+        let candidates = match feature["family"].as_str() {
             Some("holes") => continue,
-            Some("pockets" | "open_pockets" | "closed_pockets") => {}
+            Some("pockets" | "open_pockets" | "closed_pockets" | "slots") => {
+                pocket_floors(feature, rotation[2], &horizontal, adjacency)
+                    .filter(|faces| !faces.is_empty())
+                    .or_else(|| foot_floors(feature, rotation[2], &horizontal, adjacency))
+            }
+            // A step or shoulder is roughed down to its own floor; a riser
+            // down to the floor at its foot.
+            Some("step_levels" | "through_steps" | "risers") => {
+                foot_floors(feature, rotation[2], &horizontal, adjacency)
+            }
             _ => {
                 return Err(format!(
-                    "Feature {id} has no recognized pocket or bore geometry."
+                    "Feature {id} is not something roughing cuts down to."
                 ));
             }
         }
-        let candidates = pocket_floors(
-            feature,
-            rotation[2],
-            &horizontal,
-            &surface.part.mesh["face_adjacency"],
-        )
-        .filter(|faces| !faces.is_empty())
-        .ok_or_else(|| format!("Pocket {id} has no upward-facing floor in this setup."))?;
+        .ok_or_else(|| format!("Feature {id} has no upward-facing floor in this setup."))?;
         floors.extend(candidates);
     }
     let floors: Vec<_> = floors.into_iter().collect();
@@ -582,6 +585,58 @@ mod tests {
         let region: Region2 = serde_json::from_value(resolved["roughing_region"].clone()).unwrap();
         assert!(region.signed_clearance(Point2::new(x, y)) > 0.);
     }
+}
+
+/// The floor a feature is roughed down to: its own faces that face up in
+/// this setup, or else the up-facing faces next to it at its foot, the
+/// lowest of them. `None` when it has neither.
+fn foot_floors(
+    feature: &Value,
+    setup_axis: [f64; 3],
+    horizontal: &BTreeMap<u64, [f64; 3]>,
+    adjacency: &Value,
+) -> Option<BTreeSet<u64>> {
+    let members: Vec<u64> = feature["faces"]
+        .as_array()?
+        .iter()
+        .filter_map(Value::as_u64)
+        .collect();
+    let own: BTreeSet<u64> = members
+        .iter()
+        .copied()
+        .filter(|id| horizontal.contains_key(id))
+        .collect();
+    if !own.is_empty() {
+        return Some(own);
+    }
+    let height = |id: &u64| -> f64 {
+        let centroid = horizontal[id];
+        (0..3).map(|i| centroid[i] * setup_axis[i]).sum()
+    };
+    let neighbours: Vec<u64> = members
+        .iter()
+        .flat_map(|&id| {
+            adjacency[id as usize]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|neighbor| {
+                    neighbor["face"]
+                        .as_str()?
+                        .strip_prefix("face-")?
+                        .parse()
+                        .ok()
+                })
+        })
+        .filter(|id| horizontal.contains_key(id))
+        .collect();
+    let lowest = neighbours.iter().map(height).reduce(f64::min)?;
+    Some(
+        neighbours
+            .into_iter()
+            .filter(|id| (height(id) - lowest).abs() <= 0.025)
+            .collect(),
+    )
 }
 
 pub(super) fn pocket_floors(
