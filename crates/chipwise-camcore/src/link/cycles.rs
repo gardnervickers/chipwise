@@ -147,6 +147,7 @@ impl StandardLinker<'_> {
             test_fault: self.test_fault,
             fixed: &fixed,
             avoid: avoid_scenes.as_ref().map(LinkAvoids::new),
+            machine: Default::default(),
             stock_bounds,
             stock: None,
             local_stock: Some(LocalStock::new(stock, true, env.scene.backend())),
