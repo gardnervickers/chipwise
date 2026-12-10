@@ -509,6 +509,8 @@ fn an_index_after_many_turns_takes_the_nearest_equivalent_angle() {
 struct Ball {
     sweeps: std::sync::atomic::AtomicUsize,
     turns: std::sync::atomic::AtomicUsize,
+    /// The bits of the travel the last turn was asked with.
+    travel: std::sync::atomic::AtomicU64,
 }
 
 const BALL: f64 = 5.0;
@@ -540,6 +542,8 @@ impl PoseClearance for Ball {
     ) -> bool {
         self.turns
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.travel
+            .store(travel.to_bits(), std::sync::atomic::Ordering::Relaxed);
         let off = |point: Point3| {
             let v = point - center;
             (v - direction.get() * v.dot(direction.get())).length()
@@ -549,7 +553,9 @@ impl PoseClearance for Ball {
 }
 
 /// An index turn of 160 degrees is cleared with one certificate above the
-/// stock instead of one sweep per 2.5 degree step.
+/// stock instead of one sweep per 2.5 degree step. The certificate is asked
+/// for the gap between each step's chord and its arc, not for the step's
+/// whole travel.
 #[test]
 fn an_index_turn_is_cleared_once_above_the_stock() {
     let machine = profiles::named("xyzac-table-table").unwrap();
@@ -563,6 +569,8 @@ fn an_index_turn_is_cleared_once_above_the_stock() {
     let sweeps = ball.sweeps.load(std::sync::atomic::Ordering::Relaxed);
     assert_eq!(ball.turns.load(std::sync::atomic::Ordering::Relaxed), 1);
     assert!(sweeps < 20, "{sweeps} sweeps");
+    let travel = f64::from_bits(ball.travel.load(std::sync::atomic::Ordering::Relaxed));
+    assert!(travel > 0.0 && travel < 0.1, "{travel} mm");
 }
 
 /// Half a turn either way is as far, so the index keeps its given angle:

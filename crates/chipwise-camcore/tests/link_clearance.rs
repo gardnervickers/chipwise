@@ -19,7 +19,7 @@ use chipwise_kinematics::{
     Joints, Kinematics, LowerOptions, Lowered, LoweredItem, LoweringError, MachineModel,
     PoseClearance, Setup, TcpMove, lower, profiles,
 };
-use chipwise_stockview::{AnalyticStock, StockBlank, StockView};
+use chipwise_stockview::{AnalyticStock, DexelSettings, DexelStock, StockBlank, StockView};
 use chipwise_toolpath::{
     Clearance, CycleKind, Feed, HoleCycle, HoleTarget, MoveKind, OpId, Pose, PoseSample,
     RepositionReason, Span, ToolId, Toolpath,
@@ -433,6 +433,48 @@ fn contact_provider_clears_a_turn_outside_the_obstacles_cylinder() {
     assert!(!turn(Point3::new(0.0, 0.0, 10.0), down, 0.5));
     assert!(!turn(Point3::new(0.0, 0.0, 2.0), Unit3::Z, 0.5));
     assert!(!turn(Point3::new(0.0, 0.0, 20.0), Unit3::Z, 18.0));
+}
+
+/// A round bar holds its stock within its radius of its axis, closer than
+/// the corners of its box. A tool turning about the bar just outside it is
+/// cleared, over the uncut blank and over sampled stock alike.
+#[test]
+fn contact_provider_clears_a_turn_just_outside_a_round_bar() {
+    let scene = ClearanceScene::new();
+    let assembly = tool();
+    let blank = StockBlank::Cylinder {
+        start: Point3::ZERO,
+        end: Point3::new(40.0, 0.0, 0.0),
+        radius: 10.0,
+    };
+    let analytic = AnalyticStock::new(blank, 0.005).unwrap();
+    let sampled = DexelStock::new(
+        blank,
+        DexelSettings {
+            spacing: Some(0.25),
+            finish_tolerance: 0.01,
+        },
+    )
+    .unwrap();
+    let stocks: [&dyn StockView; 2] = [&analytic, &sampled];
+    for stock in stocks {
+        let certificate =
+            ContactPoseClearance::new(&scene, &assembly, Some(stock), SweepOptions::default())
+                .unwrap();
+        let turn = |center: Point3, height: f64| {
+            let tip = center + Point3::new(20.0, 0.0, height);
+            certificate.rotation_is_clear(center, Unit3::X, tip, Unit3::Z, 0.1)
+        };
+        // The box's corners reach 14.1 mm from the axis; the bar 10 mm,
+        // and what a sampled model may hold beyond it under 0.4 mm more.
+        // The tool is 1 mm in radius.
+        assert!(turn(Point3::ZERO, 12.0));
+        assert!(!turn(Point3::ZERO, 11.05));
+        // About a line beside the axis the bar reaches 15 mm.
+        let beside = Point3::new(0.0, 5.0, 0.0);
+        assert!(turn(beside, 17.0));
+        assert!(!turn(beside, 16.05));
+    }
 }
 
 struct Poses(Vec<Vec<PoseSample>>);
