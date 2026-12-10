@@ -233,60 +233,31 @@ async fn empty_program_is_explicit_in_every_workbench_view() {
     }
 }
 
+/// A saved job whose operation names no strategy is refused when it is
+/// restored, with the kinds there are.
 #[tokio::test]
-async fn readiness_names_operations_without_a_strategy_until_disabled() {
+async fn restoring_an_operation_of_an_unknown_kind_is_refused() {
     let job = Job::cube().await;
     let initial = job.plan(1).await;
-    let id = "3c1275d1-1008-407e-ba03-abb216640731";
     let mut saved = get(&job.path("/file")).await;
     saved["engine"]["operations"]
         .as_array_mut()
         .unwrap()
         .push(json!({
-            "id": id,
+            "id": "3c1275d1-1008-407e-ba03-abb216640731",
             "setup": initial["setups"][0]["id"],
             "kind": "test_unknown_operation",
-            "targets": {},
-            "enabled": false,
         }));
-    let restored = job.edit("PUT", "/file", saved, rev(&initial)).await;
-    let route = format!("/ops/{id}");
-    let initial = job.plan(rev(&restored)).await;
-    assert_eq!(op_by_id(&initial, id)["status"], "disabled");
-    let enabled = job
-        .edit("PATCH", &route, json!({"enabled": true}), rev(&initial))
-        .await;
-    let snapshot = job.plan(rev(&enabled)).await;
-    assert_eq!(op_by_id(&snapshot, id)["status"], "unavailable");
-    let saved = get(&job.path("/file")).await;
-    let restored = job.edit("PUT", "/file", saved, rev(&snapshot)).await;
-    let snapshot = job.plan(rev(&restored)).await;
-    let finish = op_by_id(&snapshot, id);
-    assert_eq!(finish["enabled"], true);
-    assert_eq!(finish["status"], "unavailable");
-    assert_eq!(finish["refusal"]["code"], "no_strategy");
-    // The program is posted without it: a warning that says so, never a
-    // hold (Gardner, 2026-12-09).
-    assert_ne!(snapshot["readiness"]["state"], "blocked");
-    assert_ne!(snapshot["readiness"]["state"], "ready");
-    let left_out: Vec<_> = snapshot["readiness"]["notes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|note| note["kind"] == "leftOut" && note["severity"] == "warning")
-        .map(|note| note["target"]["op"].as_str().unwrap())
-        .collect();
-    assert_eq!(left_out, [id]);
-
-    let disabled = job
-        .edit("PATCH", &route, json!({"enabled": false}), rev(&snapshot))
-        .await;
-    let snapshot = job.plan(rev(&disabled)).await;
-    assert!(
-        !snapshot["readiness"]["notes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|note| note["kind"] == "leftOut")
-    );
+    let refused = json_request(
+        "PUT",
+        &job.path("/file"),
+        saved,
+        Some(rev(&initial)),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    assert_eq!(refused["details"]["code"], "malformed_job");
+    let error = refused["error"].as_str().unwrap();
+    assert!(error.contains("test_unknown_operation"), "{refused}");
+    assert!(error.contains("expected one of facing,"), "{refused}");
 }

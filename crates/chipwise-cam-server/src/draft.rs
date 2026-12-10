@@ -713,9 +713,12 @@ impl Draft {
                         id: id.clone(),
                         name,
                         setup,
-                        kind: native_kind.into(),
                         targets: Some(targets),
-                        ..Operation::default()
+                        ..Operation::new(
+                            native_kind
+                                .parse()
+                                .map_err(|error: spec::UnknownOpKind| error.to_string())?,
+                        )
                     },
                     edit,
                     after,

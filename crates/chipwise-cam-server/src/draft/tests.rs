@@ -1,3 +1,4 @@
+use chipwise_cam::spec::OpKind;
 use super::*;
 
 fn example_part() -> Part {
@@ -19,9 +20,8 @@ fn rotary_orientation_can_be_authored_restored_and_cleared() {
     let mut draft = Draft::new("bracket.step", &part.sha256);
     draft.engine.operations.push(Operation {
         id: "generated".into(),
-        kind: "facing".into(),
         setup: "top".into(),
-        ..Operation::default()
+        ..Operation::new(OpKind::Facing)
     });
     let rotary = json!({"kind":"rotary","a":90.0});
     draft
@@ -238,8 +238,7 @@ fn invalid_overrides_are_preserved_without_reaching_native_cutting() {
     let mut draft = Draft::new("bracket.step", &part.sha256);
     draft.engine.operations.push(Operation {
         id: "facing".into(),
-        kind: "facing".into(),
-        ..Operation::default()
+        ..Operation::new(OpKind::Facing)
     });
     draft
         .edit(
@@ -426,8 +425,7 @@ fn legacy_contour_containment_reaches_the_planner_until_cleared() {
     let boundary = json!({"minX":0,"maxX":10,"minY":0,"maxY":10});
     draft.engine.operations.push(Operation {
         id: "profile".into(),
-        kind: "outside_profile".into(),
-        ..Operation::default()
+        ..Operation::new(OpKind::OutsideProfile)
     });
     draft
         .ops
@@ -457,8 +455,7 @@ fn flat_finish_containment_reaches_the_planner_until_cleared() {
     let mut draft = Draft::new("bracket.step", &part.sha256);
     draft.engine.operations.push(Operation {
         id: "floor".into(),
-        kind: "flat_finish".into(),
-        ..Operation::default()
+        ..Operation::new(OpKind::FlatFinish)
     });
     let rectangle = json!({"minX":0,"maxX":10,"minY":0,"maxY":10});
     draft
@@ -482,8 +479,7 @@ fn roughing_angles_reach_the_planner_even_when_unreadable() {
     let mut draft = Draft::new("bracket.step", &part.sha256);
     draft.engine.operations.push(Operation {
         id: "rough".into(),
-        kind: chipwise_cam::spec::targets::ROUGHING.into(),
-        ..Operation::default()
+        ..Operation::new(OpKind::Roughing)
     });
     let angles = json!([{"kind":"rotary","a":0.0},{"kind":"rotary","a":90.0}]);
     draft
@@ -515,8 +511,7 @@ fn explicit_tab_positions_reach_native_contour_and_can_be_reset() {
     let mut draft = Draft::new("bracket.step", &part.sha256);
     draft.engine.operations.push(Operation {
         id: "profile".into(),
-        kind: "outside_profile".into(),
-        ..Operation::default()
+        ..Operation::new(OpKind::OutsideProfile)
     });
     draft
         .edit(
@@ -563,9 +558,8 @@ fn finishing_parameters_require_one_supported_boundary_and_ordered_limits() {
     for kind in finish_kinds.into_iter().chain(rest_kinds).chain(["facing"]) {
         draft.engine.operations.push(Operation {
             id: kind.into(),
-            kind: kind.into(),
             setup: "top".into(),
-            ..Operation::default()
+            ..Operation::new(kind.parse().unwrap())
         });
     }
     let sources = [
@@ -661,8 +655,7 @@ fn conflicting_saved_slope_spellings_survive_projection_and_reset_together() {
         let fields = json!({"slopeMax":"steep","slope_to_deg":null});
         let mut op = Operation {
             id: "finish".into(),
-            kind: "parallel_finish".into(),
-            ..Operation::default()
+            ..Operation::new(OpKind::ParallelFinish)
         };
         if native_only {
             op.overrides = fields.as_object().unwrap().clone();
@@ -732,9 +725,8 @@ fn invalid_saved_selections_reach_the_planner_and_reset_from_either_layer() {
             let mut saved = Draft::new("part.step", &part.sha256);
             let mut op = Operation {
                 id: ID.into(),
-                kind: kind.into(),
                 setup: "top".into(),
-                ..Operation::default()
+                ..Operation::new(kind.parse().unwrap())
             };
             let case = format!("{kind} {fields} native_only={native_only}");
             let fields = fields.as_object().unwrap().clone();
@@ -837,7 +829,6 @@ fn switched_off_suggestions_keep_their_status_for_the_planner() {
     for id in ["switched-off", "operator-off", "deleted", "off-by-hand"] {
         draft.engine.operations.push(Operation {
             id: id.into(),
-            kind: spec::targets::FLAT_FINISH.into(),
             setup: "top".into(),
             enabled: id == "operator-off",
             status: Some(
@@ -849,7 +840,7 @@ fn switched_off_suggestions_keep_their_status_for_the_planner() {
                 .into(),
             ),
             reason: Some("Incoming stock stands 2.95 mm above the floor.".into()),
-            ..Operation::default()
+            ..Operation::new(OpKind::FlatFinish)
         });
     }
     draft
@@ -889,11 +880,10 @@ fn a_saved_operation_that_does_not_plan_stays_listed_as_refused() {
     let missing = "top-roughing-rest-0000000000000000";
     saved.engine.operations.push(Operation {
         id: missing.into(),
-        kind: spec::targets::ROUGHING.into(),
         setup: "top".into(),
         name: "Rough floor rest Z-11".into(),
         status: Some("planned".into()),
-        ..Operation::default()
+        ..Operation::new(OpKind::Roughing)
     });
     let mut draft = read_draft(serde_json::to_value(&saved).unwrap()).unwrap();
     let plan = |draft: &Draft| {
@@ -939,12 +929,11 @@ fn unordered_suggestions_take_their_recognition_order_again() {
     for (index, id) in ["suggested", "ordered", "authored"].into_iter().enumerate() {
         draft.engine.operations.push(Operation {
             id: id.into(),
-            kind: spec::targets::FLAT_FINISH.into(),
             setup: "top".into(),
             enabled: false,
             order: Some(7 + index as u32),
             targets: (id == "authored").then(OperationTargets::default),
-            ..Operation::default()
+            ..Operation::new(OpKind::FlatFinish)
         });
     }
     draft.ops.entry("ordered".into()).or_default().ordered = true;
@@ -975,13 +964,12 @@ fn bulk_cutting_edits_apply_by_tool_selection_and_material_or_not_at_all() {
     let milled = |id: &str, kind: &str, tool: &str| Operation {
         id: id.into(),
         name: id.into(),
-        kind: kind.into(),
         calculated: Some(json!({"tool": tool})),
         params: json!({
             "rpm": {"value": 6000.0}, "feed": {"value": 1200.0}, "plunge": {"value": 300.0},
         }),
         readouts: json!({"surfaceSpeed": 240.0, "chipLoad": 0.05}),
-        ..Operation::default()
+        ..Operation::new(kind.parse().unwrap())
     };
     let hole = |id: &str, tool: &str, cycle: &str| {
         let mut op = milled(id, "holes", tool);
@@ -1310,9 +1298,8 @@ fn a_picked_stickout_stays_linked_until_a_number_is_typed() {
     draft.engine.setups.push(Setup::default());
     draft.engine.operations.push(Operation {
         id: "generated".into(),
-        kind: chipwise_cam::spec::targets::FACING.into(),
         setup: "top".into(),
-        ..Operation::default()
+        ..Operation::new(OpKind::Facing)
     });
     let pick = |draft: &mut Draft, value: Value| {
         draft

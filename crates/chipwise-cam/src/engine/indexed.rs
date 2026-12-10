@@ -273,7 +273,7 @@ mod tests {
             machine: "pm728vt".into(),
             ..crate::Job::default()
         };
-        job.operations.push(crate::Operation::default());
+        job.operations.push(crate::Operation::new(crate::spec::OpKind::Roughing));
         let plain = crate::catalogs::job_machine_model(&job).unwrap();
         assert!(plain.rotaries().is_empty());
         job.operations[0].orientation = Some(crate::Orientation::Rotary {

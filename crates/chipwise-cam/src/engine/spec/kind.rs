@@ -123,6 +123,16 @@ impl fmt::Display for OpKind {
     }
 }
 
+// Lets helpers that still take a kind's spelling accept an operation's
+// kind while they move to OpKind (#242).
+impl std::ops::Deref for OpKind {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
 impl AsRef<str> for OpKind {
     fn as_ref(&self) -> &str {
         self.as_str()

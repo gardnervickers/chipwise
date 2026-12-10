@@ -69,8 +69,10 @@ async fn facing_one_way_climb_preserves_material_side_and_retracts_between_rows(
     assert!(rows >= 3);
 }
 
+/// A job file whose operation names no strategy is refused when read,
+/// with the kinds there are.
 #[test]
-fn cli_post_names_operations_without_a_strategy_and_posts_the_rest() {
+fn cli_post_refuses_an_operation_of_an_unknown_kind() {
     let directory = tempfile::tempdir().unwrap();
     let step = directory.path().join("cube.step");
     let job_file = directory.path().join("cube.json");
@@ -80,14 +82,13 @@ fn cli_post_names_operations_without_a_strategy_and_posts_the_rest() {
     let job = chipwise_cam::Planner::default()
         .with_suggested_setups(&part, chipwise_cam::Job::default())
         .unwrap();
-    let mut job = chipwise_cam::plan(&part, job).unwrap().job;
-    job.operations.push(chipwise_cam::Operation {
-        id: "3c1275d1-1008-407e-ba03-abb216640731".into(),
-        setup: job.setups[0].id.clone(),
-        kind: "test_unknown_operation".into(),
-        targets: Some(Default::default()),
-        ..Default::default()
-    });
+    let mut job = serde_json::to_value(chipwise_cam::plan(&part, job).unwrap().job).unwrap();
+    let setup = job["setups"][0]["id"].clone();
+    job["operations"].as_array_mut().unwrap().push(json!({
+        "id": "3c1275d1-1008-407e-ba03-abb216640731",
+        "setup": setup,
+        "kind": "test_unknown_operation",
+    }));
     fs::write(&job_file, serde_json::to_vec(&job).unwrap()).unwrap();
     let result = Command::new(env!("CARGO_BIN_EXE_chipwise-cam"))
         .arg("post")
@@ -98,17 +99,11 @@ fn cli_post_names_operations_without_a_strategy_and_posts_the_rest() {
         .arg(&program)
         .output()
         .unwrap();
-    // The program is posted without it, and the command says so (Gardner,
-    // 2026-12-09: surface warnings rather than block).
     let stderr = String::from_utf8_lossy(&result.stderr);
-    assert!(result.status.success(), "{stderr}");
-    assert!(
-        stderr
-            .lines()
-            .any(|line| line.starts_with("warning: ") && line.contains("not in the program")),
-        "{stderr}"
-    );
-    assert!(program.exists());
+    assert!(!result.status.success(), "{stderr}");
+    assert!(stderr.contains("test_unknown_operation"), "{stderr}");
+    assert!(stderr.contains("expected one of facing,"), "{stderr}");
+    assert!(!program.exists());
 }
 
 /// Post the saved job through the web workbench and the CLI library entry

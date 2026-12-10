@@ -2478,11 +2478,8 @@ fn normalize_geometry(
                     .is_some_and(|kind| operation_targets::rest_kind(kind.as_str()))
         {
             if let Some(kind) = operation_targets::canonical_kind(&operation.kind) {
-                operation.kind = kind.into();
+                operation.kind = kind;
             }
-        }
-        if operation.kind == spec::SWARF_CLIENT && operation.geometry.is_some() {
-            operation.kind = strategy_targets::SWARF_FINISH.into();
         }
         if operation.geometry.is_some() || operation.targets.is_some() {
             if operation.id.is_empty() {
@@ -2752,10 +2749,11 @@ fn normalize_geometry(
                 };
                 geometry = json!({"kind":strategy_targets::EDGE_CHAMFER,"target_key":"job-deburr","regions":regions});
             }
-            let kind = geometry["kind"]
+            let kind: spec::OpKind = geometry["kind"]
                 .as_str()
                 .ok_or("missing operation kind")?
-                .to_owned();
+                .parse()
+                .map_err(|error: spec::UnknownOpKind| error.to_string())?;
             let template_id = operation_id(&id, &kind, &geometry);
             if geometry["optional_thread"] == true && !authored.contains_key(&template_id) {
                 continue;
@@ -2797,7 +2795,7 @@ fn normalize_geometry(
                 enabled: !(standalone_bottom
                     && kind == strategy_targets::FLAT_FINISH
                     && facing.is_some_and(|target| job::facing_covers_finish(target, &geometry))),
-                ..Operation::default()
+                ..Operation::new(kind)
             });
             operation.id = template_id;
             operation.setup = id.clone();
@@ -2960,10 +2958,11 @@ fn normalize_geometry(
                 if saved.is_none() {
                     suggestions.insert(target_id.clone());
                 }
-                let mut operation = saved.unwrap_or_default();
+                let mut operation =
+                    saved.unwrap_or_else(|| Operation::new(spec::OpKind::Roughing));
                 operation.id = target_id;
                 operation.setup.clone_from(&id);
-                operation.kind = strategy_targets::ROUGHING.into();
+                operation.kind = spec::OpKind::Roughing;
                 operation.order = operation.order.or(order);
                 apply_workbench_targets(&mut geometry, &operation, &templates, &surface);
                 rotary_plan::fit_wrapped_tool(&operation.kind, &mut geometry, part);

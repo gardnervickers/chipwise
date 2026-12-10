@@ -1108,9 +1108,8 @@ mod tests {
         let resolve = |targets| {
             super::super::geometry(
                 &Operation {
-                    kind: kinds::FLAT_FINISH.into(),
                     targets: Some(targets),
-                    ..Default::default()
+                    ..Operation::new(OpKind::FlatFinish)
                 },
                 templates,
                 &surface,
@@ -1159,9 +1158,8 @@ mod tests {
         let resolve = |targets| {
             super::super::geometry(
                 &Operation {
-                    kind: kinds::SLOT.into(),
                     targets: Some(targets),
-                    ..Default::default()
+                    ..Operation::new(OpKind::Slot)
                 },
                 templates,
                 &surface,
@@ -1209,9 +1207,8 @@ mod tests {
         let resolve = |kind: &str, targets: OperationTargets| {
             axial_geometry(
                 &Operation {
-                    kind: kind.to_owned(),
                     targets: Some(targets),
-                    ..Default::default()
+                    ..Operation::new(kind.parse().unwrap())
                 },
                 templates,
                 &surface,
@@ -1289,12 +1286,11 @@ mod tests {
         assert_eq!(pilot_spot["depth_z"], -1.8);
 
         let arc_operation = Operation {
-            kind: kinds::SPOT.into(),
             targets: Some(OperationTargets {
                 chains: arcs.clone(),
                 ..Default::default()
             }),
-            ..Default::default()
+            ..Operation::new(OpKind::Spot)
         };
         let mut duplicated = templates.to_vec();
         duplicated.push(
@@ -1442,12 +1438,11 @@ mod tests {
                     "arc":[[0,0],-std::f64::consts::TAU]}]}),
         ];
         let mut operation = Operation {
-            kind: kinds::EDGE_CHAMFER.into(),
             targets: Some(OperationTargets {
                 features: vec!["rim".into()],
                 ..Default::default()
             }),
-            ..Default::default()
+            ..Operation::new(OpKind::EdgeChamfer)
         };
         let result = super::super::geometry(&operation, &templates, &surface).unwrap();
         let chains: Vec<GeometryChain> =

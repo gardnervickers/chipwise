@@ -305,7 +305,7 @@ async fn wear_contour_reports_posted_lines_and_spindle_speed() {
 }
 
 #[tokio::test]
-async fn unsupported_kind_is_named_and_engine_routes_are_gone() {
+async fn next_kinds_are_listed_and_engine_routes_are_gone() {
     let app = super::super::router(None).unwrap();
     assert_eq!(
         call(&app, "GET", "/api/next/kinds", Value::Null, StatusCode::OK).await,
@@ -343,40 +343,8 @@ async fn unsupported_kind_is_named_and_engine_routes_are_gone() {
             chipwise_cam::spec::targets::WRAPPED_TRACE
         ])
     );
-    let recognized = App::open_with_registry(None, Some(NextRegistry::default())).unwrap();
-    let recognized = super::super::router_for(recognized);
-    let (job, _) = create_job(&recognized, "cube.step", CUBE).await;
-    let mut draft = call(
-        &recognized,
-        "GET",
-        &format!("{job}/file"),
-        Value::Null,
-        StatusCode::OK,
-    )
-    .await;
+    let (job, _) = create_job(&app, "cube.step", CUBE).await;
     let id = "3c1275d1-1008-407e-ba03-abb216640731";
-    let setup = draft["engine"]["setups"][0]["id"].clone();
-    let operations = draft["engine"]["operations"].as_array_mut().unwrap();
-    for operation in operations.iter_mut() {
-        operation["enabled"] = json!(false);
-    }
-    operations.push(json!({
-        "id": id, "kind": "test_unknown_operation", "setup": setup, "targets": {}, "enabled": false
-    }));
-    let (job, _) = upload(&app, "cube.step", CUBE, Some(&draft)).await;
-    let result = call(
-        &app,
-        "POST",
-        &format!("{job}/ops/{id}/next/plan"),
-        Value::Null,
-        StatusCode::UNPROCESSABLE_ENTITY,
-    )
-    .await;
-    let kind = result["details"]["kind"].as_str().unwrap();
-    assert_eq!(
-        result["error"],
-        format!("no strategy available yet for {kind}")
-    );
     for path in [format!("{job}/engine"), format!("{job}/ops/{id}/engine")] {
         let result = app
             .clone()

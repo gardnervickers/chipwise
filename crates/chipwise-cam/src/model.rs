@@ -824,69 +824,83 @@ pub struct GeometryFrame {
     pub origin_model: [f64; 3],
 }
 
+/// Every field but `kind` may be left out; a missing or unknown kind is
+/// refused, naming the valid kinds. A job file read through
+/// [`crate::authoring::read_job`] may leave the kind to its command and method.
 #[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
 pub struct Operation {
+    #[serde(default)]
     pub id: String,
+    #[serde(default)]
     pub setup: String,
-    /// In-memory dispatch name. Job files from schema version 2 also carry
-    /// the authored command and method, from which it can be derived.
-    pub kind: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// In-memory dispatch kind: the strategy that plans this operation.
+    pub kind: crate::spec::OpKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub command: Option<crate::authoring::CommandId>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub method: Option<String>,
+    #[serde(default)]
     pub name: String,
+    #[serde(default = "enabled")]
     pub enabled: bool,
+    #[serde(default)]
     pub order: Option<u32>,
     /// Sequence after dependency-preserving tool grouping within this setup.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub planned_order: Option<u32>,
     /// Optional fixed tool direction for this operation in a rotary setup.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orientation: Option<crate::Orientation>,
+    #[serde(default)]
     pub overrides: Map<String, Value>,
     /// Deserialization compatibility for job files that saved an engine choice.
     #[doc(hidden)]
     #[serde(
+        default,
         rename = "engine",
         skip_serializing,
         deserialize_with = "ignore_engine"
     )]
     pub legacy_engine: (),
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub targets: Option<crate::OperationTargets>,
     /// Picks kept from a method change that the new method cannot use. They
     /// wait to be picked again and are never widened to automatic targets.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unresolved_targets: Option<crate::OperationTargets>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub calculated: Option<Value>,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub params: Value,
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub readouts: Value,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub regions: Vec<OperationRegion>,
     /// Cutters in order of first use by this operation's checked motions.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tool_ids: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub geometry: Option<Value>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub geometry_frame: Option<GeometryFrame>,
 }
 
-impl Default for Operation {
-    fn default() -> Self {
+fn enabled() -> bool {
+    true
+}
+
+impl Operation {
+    /// An enabled operation of `kind` with nothing else set.
+    pub fn new(kind: crate::spec::OpKind) -> Self {
         Self {
             id: String::new(),
             setup: String::new(),
-            kind: String::new(),
+            kind,
             command: None,
             method: None,
             name: String::new(),

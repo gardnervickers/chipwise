@@ -6,7 +6,7 @@ mod coupon;
 #[path = "support/wavefront.rs"]
 mod wavefront;
 
-use chipwise_cam::{Job, Operation, spec::targets::ROUGHING};
+use chipwise_cam::{Job, Operation, spec::OpKind};
 use coupon::{Coupon, outcome};
 use serde_json::json;
 
@@ -27,12 +27,11 @@ fn wavefront_roughs_along_a_tilted_tool_axis() {
     let mut op = Operation {
         id: ROUGH.into(),
         setup: "top".into(),
-        kind: ROUGHING.into(),
         targets: Some(Default::default()),
         orientation: Some(
             serde_json::from_value(json!({"kind": "tool_axis", "axis": [0.0, -sin, cos]})).unwrap(),
         ),
-        ..Default::default()
+        ..Operation::new(OpKind::Roughing)
     };
     op.overrides.insert("tool".into(), json!("em8"));
     // Few levels keep the test quick; the tilt is what it checks.

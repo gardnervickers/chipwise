@@ -6,6 +6,7 @@ mod coupon;
 #[path = "support/wavefront.rs"]
 mod wavefront;
 
+use chipwise_cam::spec::OpKind;
 use chipwise_cam::{Operation, Planner};
 use coupon::{Coupon, outcome, suggested};
 use serde_json::json;
@@ -33,9 +34,8 @@ fn tap_authorizes_its_thread_cylinder() {
     let tap = Operation {
         id: TAP.into(),
         setup: "top".into(),
-        kind: "tap".into(),
         targets: Some(serde_json::from_value(json!({"faces":[7]})).unwrap()),
-        ..Operation::default()
+        ..Operation::new(OpKind::Tap)
     };
     let mut job = coupon.job(vec![
         suggested(&coupon.suggestion("top", "facing")),

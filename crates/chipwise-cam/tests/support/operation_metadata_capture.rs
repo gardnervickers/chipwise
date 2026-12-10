@@ -1,5 +1,6 @@
 //! Capture operation display metadata for synthetic inputs and default jobs.
 
+use crate::spec::OpKind;
 use std::{collections::BTreeSet, fs, path::Path};
 
 use super::*;
@@ -220,17 +221,17 @@ fn operation_cases(capture: &mut Capture, kinds: &BTreeSet<&str>) {
         "centers":[[0,0]],"designation":"M6x1","diameter":5,
         "slope_to_deg":35,"slope_from_deg":35,
     });
-    for kind in kinds {
+    // Only native kinds are stored on an operation.
+    for kind in kinds.iter().filter_map(|kind| kind.parse::<OpKind>().ok()) {
         record_operation(
             capture,
             &format!("name_operation/{kind}/override-dispatch"),
             Operation {
-                kind: (*kind).into(),
                 overrides: serde_json::from_value(json!({
                     "tap_mode":"threadMill","finish_strategy":"waterline",
                 }))
                 .unwrap(),
-                ..Operation::default()
+                ..Operation::new(kind)
             },
             &geometry,
         );
@@ -246,9 +247,8 @@ fn operation_cases(capture: &mut Capture, kinds: &BTreeSet<&str>) {
             capture,
             &format!("name_operation/parallel_finish/{case}"),
             Operation {
-                kind: "parallel_finish".into(),
                 overrides: serde_json::from_value(overrides).unwrap(),
-                ..Operation::default()
+                ..Operation::new(OpKind::ParallelFinish)
             },
             &geometry,
         );
@@ -270,12 +270,11 @@ fn operation_cases(capture: &mut Capture, kinds: &BTreeSet<&str>) {
             capture,
             &format!("name_operation/tap/{case}"),
             Operation {
-                kind: "tap".into(),
                 name: existing.into(),
                 targets: targets.then(crate::OperationTargets::default),
                 geometry: authored.then(|| json!({})),
                 overrides: serde_json::from_value(json!({"tap_mode":tap_mode})).unwrap(),
-                ..Operation::default()
+                ..Operation::new(OpKind::Tap)
             },
             &geometry,
         );
@@ -369,7 +368,7 @@ fn calculation_cases(capture: &mut Capture) {
         let operation = Operation {
             calculated,
             regions: regions.to_vec(),
-            ..Operation::default()
+            ..Operation::new(OpKind::Roughing)
         };
         capture.record(
             format!("rubbing_notes/{case}"),

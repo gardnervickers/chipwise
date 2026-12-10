@@ -1,3 +1,4 @@
+use chipwise_cam::spec::OpKind;
 use chipwise_cam::{Job, Part, Planned, Planner, Stock, Workholding, analyse_step};
 use serde_json::json;
 
@@ -252,9 +253,8 @@ fn a_second_side_is_held_on_the_stock_the_first_side_left() {
         let mut rough = chipwise_cam::Operation {
             id: pocket.into(),
             setup: "bottom".into(),
-            kind: "roughing".into(),
             targets: Some(serde_json::from_value(json!({"faces":[23]})).unwrap()),
-            ..chipwise_cam::Operation::default()
+            ..chipwise_cam::Operation::new(OpKind::Roughing)
         };
         rough.overrides.insert("tool".into(), json!("em4"));
         vec![coupon::suggested(&facing), rough]
