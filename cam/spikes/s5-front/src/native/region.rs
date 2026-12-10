@@ -333,11 +333,13 @@ impl LevelFamily for RegionBound<'_> {
         params: &RoughingParams,
     ) -> Result<AdaptiveSection, PlanError> {
         let bounded = self.inner.section(&self.bounded(ctx), level, params)?;
-        // A rest level with nothing to remove in its region cuts nothing,
-        // so it does not need the whole part's section, the costly half:
-        // most of a rest roughing's levels are such levels.
-        if self.rest && bounded.removable.components().is_empty() {
+        // A rest level with nothing to remove in its region, or only
+        // fragments no pass needs to remove, cuts nothing, so it does not
+        // need the whole part's section, the costly half: most of a rest
+        // roughing's levels are such levels.
+        if self.rest && bounded.removable.area() < super::FRAGMENT_REMOVAL_MM2 {
             return Ok(AdaptiveSection {
+                removable: Region2::default(),
                 centre_domain: Region2::default(),
                 ..bounded
             });
@@ -470,8 +472,11 @@ mod tests {
                 self.open.fetch_add(1, Ordering::Relaxed);
             }
             let square = Region2::rectangle(Point2::ZERO, Point2::new(10., 10.)).unwrap();
+            // A sliver of a quarter square millimetre between 3 and 5 mm.
             let removable = if level.depth < -5. {
                 square.clone()
+            } else if level.depth < -3. {
+                Region2::rectangle(Point2::ZERO, Point2::new(0.5, 0.5)).unwrap()
             } else {
                 Region2::default()
             };
@@ -487,9 +492,10 @@ mod tests {
         }
     }
 
-    /// A rest roughing's level with nothing to remove in its region skips
-    /// the whole part's section; one with stock to remove, or any level of
-    /// another bounded roughing, still takes it.
+    /// A rest roughing's level with nothing to remove in its region, or
+    /// only a fragment, skips the whole part's section and removes nothing;
+    /// one with stock to remove, or any level of another bounded roughing,
+    /// still takes it.
     #[test]
     fn a_rest_level_with_nothing_to_remove_skips_the_whole_part_section() {
         let chart =
@@ -518,9 +524,12 @@ mod tests {
         };
         let region = Region2::rectangle(Point2::new(2., 2.), Point2::new(8., 8.)).unwrap();
         let level = |depth: f64| RoughingLevel { top: 0., depth };
-        for (rest, depth, whole_part) in
-            [(true, -2., 0), (true, -6., 1), (false, -2., 1)]
-        {
+        for (rest, depth, whole_part) in [
+            (true, -2., 0),
+            (true, -4., 0),
+            (true, -6., 1),
+            (false, -2., 1),
+        ] {
             let pocket = Pocket {
                 open: AtomicUsize::new(0),
             };
@@ -532,7 +541,8 @@ mod tests {
             };
             let section = bound.section(&ctx, level(depth), &params).unwrap();
             assert_eq!(pocket.open.load(Ordering::Relaxed), whole_part, "{rest} {depth}");
-            assert_eq!(section.removable.components().is_empty(), depth > -5.);
+            let removes = depth < -5. || !rest && depth < -3.;
+            assert_eq!(!section.removable.components().is_empty(), removes);
         }
     }
 

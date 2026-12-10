@@ -276,9 +276,8 @@ fn a_suggested_roughing_operation_takes_angles_without_a_second_copy() {
 
 /// One operation on automatic angles roughs the whole bar: what stands
 /// after it is the skin round the part, nowhere much more than the
-/// roughing allowance off it. A layer up to 2.1 mm off stays at the seam
-/// between two opposite angles near the bar's equator (#247); tighten the
-/// check to 1.5 mm when that is fixed.
+/// roughing allowance off it, even at the seam between two opposite angles
+/// near the bar's equator (#247).
 #[test]
 fn automatic_angles_rough_the_whole_bar_to_a_skin() {
     let part = analyse_step(BAR_FLAT_SHORT).unwrap();
@@ -330,7 +329,7 @@ fn automatic_angles_rough_the_whole_bar_to_a_skin() {
                     && stock
                         .occupied(point)
                         .is_ok_and(|occupancy| occupancy.inside)
-                    && bvh.signed_distance(point, 10.0).unwrap_or(10.0) > 2.1
+                    && bvh.signed_distance(point, 10.0).unwrap_or(10.0) > 1.5
                 {
                     left.push([x, y, z]);
                 }
@@ -348,7 +347,7 @@ fn automatic_angles_rough_the_whole_bar_to_a_skin() {
         .collect();
     assert!(
         left.is_empty(),
-        "at angles {angles:?} ({}), {} samples left more than 2.1 mm off the part, first {:?}",
+        "at angles {angles:?} ({}), {} samples left more than 1.5 mm off the part, first {:?}",
         outcome(&planned, &id)["automaticAngles"],
         left.len(),
         &left[..left.len().min(8)]
