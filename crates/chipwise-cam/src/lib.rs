@@ -518,6 +518,10 @@ pub struct Planner {
     operations: engine::operation_cache::OperationCache,
     stock_builder: Option<Arc<dyn chipwise_stockview::StockBuilder>>,
     record_stock: bool,
+    /// Operations whose stock after them planning keeps, in
+    /// `recorded_after`: the last visit of each multi-orientation operation.
+    record_after: HashSet<String>,
+    recorded_after: HashMap<String, Arc<dyn chipwise_stockview::StockSnapshot>>,
 }
 
 impl Planner {
@@ -852,12 +856,30 @@ fn plan_with_assemblies(
     };
     let mut expanded = job.clone();
     let visits = visits::expand(&mut expanded, part, outline.as_ref());
-    let mut planned = plan_job(part, expanded, cache, registry, scope, assemblies)?;
+    cache.record_after = visits.last_visits();
+    cache.recorded_after.clear();
+    let planned = plan_job(part, expanded, cache, registry, scope, assemblies);
+    cache.record_after.clear();
+    let mut planned = planned?;
     if !visits.is_empty() {
-        visits::fold(&mut planned, &job, &visits);
+        let after = std::mem::take(&mut cache.recorded_after);
+        visits::fold(&mut planned, &job, &visits, &after);
         planned.visit_of = visits.parents();
     }
     Ok(planned)
+}
+
+/// Keep the settled stock after the operation `pending` names.
+fn record_after(
+    cache: &mut Planner,
+    stock: &engine::stock::JobStock,
+    pending: &mut Option<String>,
+) {
+    if let Some(id) = pending.take()
+        && let Some(view) = stock.query_view()
+    {
+        cache.recorded_after.insert(id, view);
+    }
 }
 
 fn plan_job(
@@ -1051,6 +1073,8 @@ fn plan_job(
     let mut blockers = Vec::new();
     let mut unavailable = Vec::new();
     let mut failed_sweeps = Vec::new();
+    // The operation whose stock after it is kept once its cut is settled.
+    let mut pending_after: Option<String> = None;
     let mut carried_centers = HashMap::new();
     let mut predecessor_setup: Option<&Value> = None;
     let chain_geometry = engine::ChainGeometry::default();
@@ -1127,6 +1151,9 @@ fn plan_job(
             });
         if plans_paths && let Err(error) = job_stock.settle(&mut cache.operations.commits) {
             failed_sweeps.push(error);
+        }
+        if plans_paths {
+            record_after(cache, &job_stock, &mut pending_after);
         }
         if plans_paths && let Some(entry) = job_stock.entry(setup) {
             setup["incoming_stock"] = json!(entry.faces);
@@ -1498,6 +1525,7 @@ fn plan_job(
                     if let Err(error) = job_stock.settle(&mut cache.operations.commits) {
                         failed_sweeps.push(error);
                     }
+                    record_after(cache, &job_stock, &mut pending_after);
                     if std::mem::take(&mut measure_carried_center)
                         && let Some(stock) = job_stock.query_view()
                         && let Some(center) = workholding::carried_center(setup, stock.as_ref())
@@ -1531,6 +1559,9 @@ fn plan_job(
                         job_inputs(),
                         &mut job_stock,
                     );
+                    if cache.record_after.contains(&id) {
+                        pending_after = Some(id.clone());
+                    }
                     // A holder or spindle nose that hits something can often be
                     // lifted over it with a longer automatically sized tool.
                     let mut lengthened: Option<Operation> = None;
@@ -1972,9 +2003,12 @@ fn plan_job(
             ..
         }
     );
-    if final_stock && let Err(error) = job_stock.settle(&mut cache.operations.commits) {
+    if (final_stock || pending_after.is_some())
+        && let Err(error) = job_stock.settle(&mut cache.operations.commits)
+    {
         failed_sweeps.push(error);
     }
+    record_after(cache, &job_stock, &mut pending_after);
     for (id, failure) in failed_sweeps {
         let operation = job
             .operations
