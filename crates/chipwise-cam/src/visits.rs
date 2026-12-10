@@ -7,13 +7,18 @@
 //! operations are joined. The returned plan shows the one operation again:
 //! its outcome sums its visits, and the program keeps each visit's
 //! toolpath, which posts at that visit's rotary index.
+//!
+//! An operation that lists `"auto"` has its orientations chosen from the
+//! stock they reach (see [`auto`]).
+
+mod auto;
 
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::{Job, Operation, OperationOutcome, Orientation, Planned, spec};
+use crate::{Job, Operation, OperationOutcome, Orientation, Part, Planned, catalogs, engine, spec};
 
 /// The most orientations one operation lists; each visit's id ends in
 /// its place in the list.
@@ -25,6 +30,9 @@ pub(crate) struct Visits {
     groups: Vec<(String, Vec<String>)>,
     /// Operations whose orientation list could not be read, with why.
     unreadable: Vec<(String, String)>,
+    /// Operations whose orientations were chosen automatically, with the
+    /// share of the stock the chosen ones reach.
+    automatic: BTreeMap<String, f64>,
 }
 
 impl Visits {
@@ -45,26 +53,35 @@ impl Visits {
     }
 }
 
+/// The orientations an operation asks for.
+enum Listing {
+    Listed(Vec<Orientation>),
+    /// Chosen by planning from the stock each one reaches.
+    Automatic,
+}
+
 /// The orientations a roughing operation cuts from, when it lists more
 /// than none, or why the list cannot be read.
-fn orientations(operation: &Operation) -> Option<Result<Vec<Orientation>, String>> {
+fn orientations(operation: &Operation) -> Option<Result<Listing, String>> {
     if operation.kind != spec::targets::ROUGHING {
         return None;
     }
-    let listed = read(operation.overrides.get(spec::adaptive::ORIENTATIONS)?);
-    match listed {
-        Ok(listed) => (!listed.is_empty()).then_some(Ok(listed)),
-        Err(reason) => Some(Err(reason)),
+    match read(operation.overrides.get(spec::adaptive::ORIENTATIONS)?) {
+        Ok(Listing::Listed(listed)) if listed.is_empty() => None,
+        listing => Some(listing),
     }
 }
 
-fn read(value: &Value) -> Result<Vec<Orientation>, String> {
+fn read(value: &Value) -> Result<Listing, String> {
+    if value == spec::adaptive::AUTOMATIC_ORIENTATIONS {
+        return Ok(Listing::Automatic);
+    }
     match serde_json::from_value::<Vec<Orientation>>(value.clone()) {
         Ok(listed) if listed.len() > MAX_ORIENTATIONS => Err(format!(
             "At most {MAX_ORIENTATIONS} orientations; {} are listed",
             listed.len()
         )),
-        Ok(listed) => Ok(listed),
+        Ok(listed) => Ok(Listing::Listed(listed)),
         Err(error) => Err(format!("Orientations cannot be read: {error}")),
     }
 }
@@ -101,14 +118,54 @@ fn label(orientation: &Orientation) -> String {
     }
 }
 
+/// Whether any operation asks for its orientations to be chosen.
+pub(crate) fn wants_automatic(job: &Job) -> bool {
+    job.operations
+        .iter()
+        .any(|op| matches!(orientations(op), Some(Ok(Listing::Automatic))))
+}
+
+/// The job with automatic orientation lists left out, to outline it.
+pub(crate) fn without_automatic(job: &Job) -> Job {
+    let mut job = job.clone();
+    for op in &mut job.operations {
+        if matches!(orientations(op), Some(Ok(Listing::Automatic))) {
+            op.overrides.remove(spec::adaptive::ORIENTATIONS);
+        }
+    }
+    job
+}
+
 /// Replace each multi-orientation operation with one visit per
-/// orientation, in its place and in its order.
-pub(crate) fn expand(job: &mut Job) -> Visits {
+/// orientation, in its place and in its order. `outline` is the job
+/// outlined without its automatic lists, when one asks for them.
+pub(crate) fn expand(job: &mut Job, part: &Part, outline: Option<&Planned>) -> Visits {
     let mut visits = Visits::default();
     let mut operations = Vec::with_capacity(job.operations.len());
     for operation in job.operations.drain(..) {
-        let listed = match orientations(&operation) {
-            Some(Ok(listed)) => listed,
+        let listing = orientations(&operation).map(|listing| match listing {
+            Ok(Listing::Listed(listed)) => Ok(listed),
+            Ok(Listing::Automatic) => {
+                let chosen = outline
+                    .ok_or_else(|| "The job was not outlined".to_owned())
+                    .and_then(|outline| automatic(part, outline, &operation));
+                chosen.map(|(listed, reach)| {
+                    visits.automatic.insert(operation.id.clone(), reach);
+                    listed
+                })
+            }
+            Err(reason) => Err(reason),
+        });
+        let listed = match listing {
+            Some(Ok(listed)) if !listed.is_empty() => listed,
+            Some(Ok(_)) => {
+                visits.unreadable.push((
+                    operation.id.clone(),
+                    "No angle reaches stock this operation can remove".into(),
+                ));
+                operations.push(operation);
+                continue;
+            }
             Some(Err(reason)) => {
                 visits.unreadable.push((operation.id.clone(), reason));
                 operations.push(operation);
@@ -150,6 +207,13 @@ pub(crate) fn fold(planned: &mut Planned, original: &Job, visits: &Visits) {
     }
     for (id, reason) in &visits.unreadable {
         refuse(planned, id, reason);
+    }
+    for (id, reach) in &visits.automatic {
+        for outcome in &mut planned.operation_outcomes {
+            if outcome.value["id"] == id.as_str() {
+                outcome.value["automaticAngles"] = json!({"stockReached": reach});
+            }
+        }
     }
     let parents = visits.parents();
     // Blockers and notes name the operation the user can see.
@@ -311,4 +375,80 @@ fn rename_ops(value: &mut Value, parents: &BTreeMap<String, String>) {
         Value::Array(items) => items.iter_mut().for_each(|item| rename_ops(item, parents)),
         _ => {}
     }
+}
+
+/// The orientations chosen for an operation that asks for them, in cutting
+/// order, with the share of its stock they reach.
+fn automatic(
+    part: &Part,
+    outline: &Planned,
+    operation: &Operation,
+) -> Result<(Vec<Orientation>, f64), String> {
+    let job = &outline.job;
+    let no_rotary = "Automatic angles need a machine with a rotary axis";
+    let machine = catalogs::job_rotary_model(job)
+        .ok()
+        .filter(|machine| !machine.rotaries().is_empty())
+        .ok_or(no_rotary)?;
+    let setup = outline.plan["setups"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|setup| setup["id"] == operation.setup.as_str())
+        .ok_or("The operation's setup was not outlined")?;
+    let mount = engine::environment::setup_mount(setup)?;
+    let tool = job
+        .operations
+        .iter()
+        .find(|op| op.id == operation.id)
+        .and_then(|op| op.calculated.as_ref())
+        .and_then(|cut| cut["tool"].as_str())
+        .ok_or("Pick a tool to choose angles for")?;
+    let library = catalogs::job_library(job)?;
+    let diameter = library["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|row| row["id"] == tool)
+        .and_then(|row| row["diameter"].as_f64())
+        .ok_or_else(|| format!("Tool {tool} has no diameter"))?;
+    // Adaptive Wavefront roughs along the part's X, Y or Z only for now.
+    let plannable = |axis: [f64; 3]| axis.iter().any(|c| (c.abs() - 1.0).abs() < 1e-9);
+    let candidates = auto::candidates(&machine, &mount, plannable);
+    if candidates.is_empty() {
+        return Err(
+            "No angle the machine reaches points the tool along the part's X, Y or Z".into(),
+        );
+    }
+    let stock = crate::rotary_plan::held_stock(job, part)?;
+    let bounds = stock.bounds(part.bbox)?;
+    let bar = stock.bar(part.bbox)?;
+    let inside = move |p: [f64; 3]| match &bar {
+        Some(bar) => {
+            let d: [f64; 3] = std::array::from_fn(|i| bar.end[i] - bar.start[i]);
+            let w: [f64; 3] = std::array::from_fn(|i| p[i] - bar.start[i]);
+            let length2 = d.iter().map(|v| v * v).sum::<f64>();
+            let t = (0..3).map(|i| d[i] * w[i]).sum::<f64>() / length2;
+            let off = (0..3).map(|i| (w[i] - t * d[i]).powi(2)).sum::<f64>();
+            (0.0..=1.0).contains(&t) && off <= bar.radius * bar.radius
+        }
+        None => (0..3).all(|i| (bounds.min[i]..=bounds.max[i]).contains(&p[i])),
+    };
+    let positions: Vec<f64> = serde_json::from_value(part.mesh["positions"].clone())
+        .map_err(|_| "The part has no mesh")?;
+    let indices: Vec<u32> =
+        serde_json::from_value(part.mesh["indices"].clone()).map_err(|_| "The part has no mesh")?;
+    let (positions, _) = positions.as_chunks::<3>();
+    let (triangles, _) = indices.as_chunks::<3>();
+    let scene = auto::Scene {
+        positions,
+        triangles,
+        stock: &inside,
+        stock_min: bounds.min,
+        stock_max: bounds.max,
+        tool_radius: diameter / 2.0,
+    };
+    let _timing = crate::timing::stage("3+2 angles");
+    let (chosen, reach) = auto::choose(&scene, candidates);
+    Ok((chosen.into_iter().map(|c| c.orientation).collect(), reach))
 }

@@ -8,7 +8,10 @@ mod wavefront;
 
 use chipwise_cam::{
     Job, OperationOutcome, OperationTargets, Planned, Planner, analyse_step,
-    spec::{adaptive::ORIENTATIONS, targets::ROUGHING},
+    spec::{
+        adaptive::{AUTOMATIC_ORIENTATIONS, ORIENTATIONS},
+        targets::ROUGHING,
+    },
 };
 use serde_json::{Value, json};
 
@@ -17,11 +20,15 @@ const BAR_FLAT: &[u8] = include_bytes!("../../../cam/fixtures/coupons/bar-flat.s
 const BAR_R: f64 = 6.0;
 
 fn plan(orientations: Value) -> (Planned, String, chipwise_cam::Bounds) {
+    plan_on("pm728vt", orientations)
+}
+
+fn plan_on(machine: &str, orientations: Value) -> (Planned, String, chipwise_cam::Bounds) {
     let part = analyse_step(BAR_FLAT).unwrap();
     let mut job: Job = serde_json::from_value(json!({
         "schema_version": 2,
         "material": "aluminum",
-        "machine": "pm728vt",
+        "machine": machine,
         "stock": {"kind": "round", "axis": "x", "diameter": {"fixed": 16.0}, "length": {"grow": 0.0}},
         "setups": [{
             "id": "top",
@@ -145,6 +152,49 @@ fn an_unreadable_orientation_list_refuses_and_says_why() {
         refused["reason"]
             .as_str()
             .is_some_and(|reason| reason.starts_with("Orientations cannot be read")),
+        "{refused:?}"
+    );
+}
+
+/// Asked to choose, the operation picks the angles that reach the stock,
+/// at least the top and the bottom of the bar, and cuts them in
+/// ascending rotation.
+#[test]
+fn automatic_angles_reach_the_stock_in_ascending_rotation() {
+    let (planned, id, _) = plan(json!(AUTOMATIC_ORIENTATIONS));
+    let folded = outcome(&planned, &id);
+    assert_eq!(folded["status"], "planned", "{folded:?}");
+    let reached = folded["automaticAngles"]["stockReached"].as_f64().unwrap();
+    assert!(reached > 0.5 && reached <= 1.0, "{folded:?}");
+    let program = &planned.programs[0];
+    let angles: Vec<f64> = program
+        .toolpaths
+        .iter()
+        .map(|path| program.rotary_indexes[&path.op.0][3].rem_euclid(360.0))
+        .collect();
+    assert!(angles.len() >= 2, "{angles:?}");
+    assert!(
+        angles.windows(2).all(|pair| pair[0] < pair[1]),
+        "{angles:?}"
+    );
+    for wanted in [0.0, 180.0] {
+        assert!(
+            angles.iter().any(|a| (a - wanted).abs() < 1e-6),
+            "{angles:?}"
+        );
+    }
+}
+
+/// A machine without a rotary axis has no angles to choose from.
+#[test]
+fn automatic_angles_need_a_rotary_axis() {
+    let (planned, id, _) = plan_on("generic-mill", json!(AUTOMATIC_ORIENTATIONS));
+    let refused = outcome(&planned, &id);
+    assert_eq!(refused["status"], "refused", "{refused:?}");
+    assert!(
+        refused["reason"]
+            .as_str()
+            .is_some_and(|r| r.contains("rotary axis")),
         "{refused:?}"
     );
 }
