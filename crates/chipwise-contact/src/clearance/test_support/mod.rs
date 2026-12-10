@@ -107,7 +107,7 @@ impl Mesh {
     fn ring(&mut self, radius: f64, z: f64, count: usize) -> Vec<u32> {
         (0..count)
             .map(|i| {
-                let (sin, cos) = (TAU * i as f64 / count as f64).sin_cos();
+                let (sin, cos) = chipwise_trig::sin_cos(TAU * i as f64 / count as f64);
                 self.vertex(Point3::new(radius * cos, radius * sin, z))
             })
             .collect()
@@ -396,9 +396,9 @@ pub fn stepped_tool(scale: f64) -> Assembly {
 
 pub fn tilted_axis(tilt: f64, azimuth: f64) -> Unit3 {
     Unit3::new(Vec3::new(
-        tilt.sin() * azimuth.cos(),
-        tilt.sin() * azimuth.sin(),
-        tilt.cos(),
+        chipwise_trig::sin(tilt) * chipwise_trig::cos(azimuth),
+        chipwise_trig::sin(tilt) * chipwise_trig::sin(azimuth),
+        chipwise_trig::cos(tilt),
     ))
     .unwrap()
 }

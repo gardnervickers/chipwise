@@ -302,7 +302,7 @@ impl Refine<'_, '_> {
         let mut initial_queries = Vec::new();
         for (i, pair) in points.windows(2).enumerate() {
             let delta = pair[1] - pair[0];
-            let length = delta.x.hypot(delta.y).hypot(delta.z);
+            let length = chipwise_trig::hypot(chipwise_trig::hypot(delta.x, delta.y), delta.z);
             let end = start.s + length;
             if end <= start.s || !end.is_finite() {
                 return Err(ContactError::Precision { location: pair[0] });
@@ -434,7 +434,7 @@ impl SphericalArc {
         let u = from.get().normalize();
         let v = to.get().normalize();
         let cross = u.cross(v);
-        let angle = cross.length().atan2(u.dot(v));
+        let angle = chipwise_trig::atan2(cross.length(), u.dot(v));
         let tangent = cross.cross(u).try_normalize().unwrap_or(Vec3::ZERO);
         Self {
             from,
@@ -452,7 +452,7 @@ impl SphericalArc {
             return self.from;
         }
         let angle = self.angle * fraction;
-        let (sin, cos) = angle.sin_cos();
+        let (sin, cos) = chipwise_trig::sin_cos(angle);
         Unit3::new(cos * self.from.get().normalize() + sin * self.tangent).unwrap_or(self.from)
     }
 
@@ -660,12 +660,11 @@ impl Refine<'_, '_> {
         let locator = self.locator;
         let stage = self.budget.share(ToleranceStage::Contact);
         let cutter = locator.swept_bound;
-        let radius = cutter
-            .r_max
-            .hypot(cutter.z_low.abs().max(cutter.z_high.abs()));
+        let radius =
+            chipwise_trig::hypot(cutter.r_max, cutter.z_low.abs().max(cutter.z_high.abs()));
         let span = (b.s - a.s) / (segment.end - segment.start);
         let angle = segment.axes.angle * span;
-        let motion = 2.0 * (angle * 0.25).sin();
+        let motion = 2.0 * chipwise_trig::sin(angle * 0.25);
         let orientation = radius * angle * angle / 8.0;
         if orientation > self.budget.share(ToleranceStage::Orientation) {
             return Ok(None);
@@ -690,7 +689,7 @@ impl Refine<'_, '_> {
             }
         };
         let projection_error = approach_error(t0.abs().max(t1.abs()));
-        let rotation = 2.0 * (direction_angle * 0.25).sin();
+        let rotation = 2.0 * chipwise_trig::sin(direction_angle * 0.25);
         let remaining = stage - projection_error;
         if remaining < 0.0 {
             return Ok(None);
@@ -1095,7 +1094,8 @@ impl WitnessPath {
                 let f = lo + span * fraction;
                 let (tip, rotation) = self.pose_at(f, lower);
                 let witness = rotation.conjugate() * (p.lerp(q, fraction) - tip);
-                let Ok(distance) = profile.signed_distance(witness.x.hypot(witness.y), witness.z)
+                let Ok(distance) =
+                    profile.signed_distance(chipwise_trig::hypot(witness.x, witness.y), witness.z)
                 else {
                     continue;
                 };

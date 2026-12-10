@@ -803,7 +803,7 @@ fn actual_arc(segment: &Segment, arc: &Arc) -> (Curve, f64) {
         normal,
         sweep: arc.sweep_radians.abs(),
     };
-    let radius = (curve.to[u] - curve.center[u]).hypot(curve.to[v] - curve.center[v]);
+    let radius = chipwise_trig::hypot(curve.to[u] - curve.center[u], curve.to[v] - curve.center[v]);
     (curve, radius)
 }
 

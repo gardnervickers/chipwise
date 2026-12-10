@@ -74,7 +74,7 @@ impl Meridian {
 
     fn check(self, q: Point3, eps: f64) -> bool {
         let [a, b] = self.rims();
-        let radial = q.x.hypot(q.y);
+        let radial = chipwise_trig::hypot(q.x, q.y);
         q.z >= a.z - eps
             && q.z <= b.z + eps
             && match self {
@@ -85,13 +85,13 @@ impl Meridian {
                 } => {
                     let dr = radial - cr;
                     (if outer { dr >= -eps } else { dr <= eps })
-                        && (dr.hypot(q.z - cz) - r).abs() <= eps
+                        && (chipwise_trig::hypot(dr, q.z - cz) - r).abs() <= eps
                 }
             }
     }
 
     fn support(self, n: Vec3) -> f64 {
-        let rho = n.x.hypot(n.y);
+        let rho = chipwise_trig::hypot(n.x, n.y);
         let [a, b] = self.rims();
         let score = |p: ProfilePoint| n.z * p.z + rho * p.r;
         let mut best = score(a).max(score(b));
@@ -99,7 +99,7 @@ impl Meridian {
             cz, r, outer: true, ..
         } = self
         {
-            let z = cz + r * n.z / rho.hypot(n.z);
+            let z = cz + r * n.z / chipwise_trig::hypot(rho, n.z);
             if z >= a.z && z <= b.z {
                 best = best.max(score(ProfilePoint::new(self.radius(z), z)));
             }
@@ -425,7 +425,7 @@ impl Locator<'_> {
         // few ulps at exact axial and transverse orientations.
         let d = if d.z.abs() <= 4.0 * f64::EPSILON {
             d.with_z(0.0).normalize()
-        } else if d.x.hypot(d.y) <= 4.0 * f64::EPSILON {
+        } else if chipwise_trig::hypot(d.x, d.y) <= 4.0 * f64::EPSILON {
             Vec3::Z * d.z.signum()
         } else {
             d.normalize()
@@ -541,7 +541,7 @@ impl Locator<'_> {
                     .map_err(|_| invalid())?;
             }
             let cylinder_projection = |n: Vec3| {
-                let radial = n.x.hypot(n.y) * bound.r_max;
+                let radial = chipwise_trig::hypot(n.x, n.y) * bound.r_max;
                 let a = n.z * bound.z_low;
                 let b = n.z * bound.z_high;
                 [a.min(b) - radial, a.max(b) + radial]
@@ -706,7 +706,9 @@ impl Locator<'_> {
         let t = (origin_t + event.t).clamp(query.t_min, query.t_max);
         let tip = query.guide + t * direction;
         let q = frame.apply_vec(VecIn::new(cc_point - tip)).into_inner();
-        let distance = self.offset.signed_distance(q.x.hypot(q.y), q.z);
+        let distance = self
+            .offset
+            .signed_distance(chipwise_trig::hypot(q.x, q.y), q.z);
         if !distance
             .as_ref()
             .is_ok_and(|sd| sd.abs() <= self.tolerance + search.eps)
@@ -716,7 +718,8 @@ impl Locator<'_> {
             });
         }
         let band = if event.band.index.is_none()
-            && (q.x.hypot(q.y) - event.band.meridian.radius_max()).abs() <= 8.0 * search.eps
+            && (chipwise_trig::hypot(q.x, q.y) - event.band.meridian.radius_max()).abs()
+                <= 8.0 * search.eps
         {
             self.directional_bands
                 .iter()
@@ -841,7 +844,7 @@ impl Triangle {
         }
         let d = search.d;
         let radius = meridian.radius_max();
-        let extent = radius.hypot(first.z.abs().max(last.z.abs()));
+        let extent = chipwise_trig::hypot(radius, first.z.abs().max(last.z.abs()));
         let limit =
             self.p.iter().map(|p| p.dot(d).abs()).fold(0.0, f64::max) + 2.0 * extent + search.eps;
         // Frustum radii are computed in the local frame. Their rounding
@@ -1013,7 +1016,7 @@ impl Triangle {
         }
         let m = band.meridian;
         let [a, b] = m.rims();
-        let rho = n.x.hypot(n.y);
+        let rho = chipwise_trig::hypot(n.x, n.y);
         let side = if rho > 0.0 {
             radial(n) / rho
         } else {
@@ -1056,9 +1059,11 @@ impl Triangle {
             } = m
             {
                 let axial_sign = sign * if outer { 1.0 } else { -1.0 };
-                let z = cz + axial_sign * r * n.z / rho.hypot(n.z);
+                let z = cz + axial_sign * r * n.z / chipwise_trig::hypot(rho, n.z);
                 if z > a.z && z < b.z {
-                    let radial = cr + (if outer { 1.0 } else { -1.0 }) * r * rho / rho.hypot(n.z);
+                    let radial = cr
+                        + (if outer { 1.0 } else { -1.0 }) * r * rho
+                            / chipwise_trig::hypot(rho, n.z);
                     submit(radial, z, sign);
                 }
             }
@@ -1167,7 +1172,7 @@ fn vertex(
             let gap = |t: f64| {
                 let x = (-d.x).mul_add(t, p.x);
                 let y = (-d.y).mul_add(t, p.y);
-                x.hypot(y) - slope.mul_add(height(t) - a.z, a.r)
+                chipwise_trig::hypot(x, y) - slope.mul_add(height(t) - a.z, a.r)
             };
             let [lo, hi] = range;
             let minimum = if speed > 0.0 {
@@ -1288,7 +1293,7 @@ impl Edge {
     fn test(&self, m: Meridian, d: Vec3, eps: f64, mut submit: impl FnMut(f64, f64, f64)) {
         let [a, b] = m.rims();
         let h = self.n.dot(self.p);
-        let rho = self.n.x.hypot(self.n.y);
+        let rho = chipwise_trig::hypot(self.n.x, self.n.y);
         let mut visit = |q: Point3, width: f64| {
             let displacement = q - self.p;
             let s = self.fraction.dot(displacement);
@@ -1626,7 +1631,7 @@ fn eroded_interval(
             .map(|p| p.abs().max_element())
             .fold(b.r.max(b.z.abs()), f64::max),
     ) * 4.0;
-    let extent = meridian.radius_max().hypot(a.z.abs().max(b.z.abs()));
+    let extent = chipwise_trig::hypot(meridian.radius_max(), a.z.abs().max(b.z.abs()));
     let bound = points
         .iter()
         .map(|p| p.dot(direction).abs())
@@ -1718,7 +1723,7 @@ mod tests {
         let witness = refined.point - refined.t * d;
         let distance = cutter
             .profile()
-            .signed_distance(witness.x.hypot(witness.y), witness.z)
+            .signed_distance(chipwise_trig::hypot(witness.x, witness.y), witness.z)
             .unwrap();
         assert!(distance.abs() <= search.tolerance);
     }

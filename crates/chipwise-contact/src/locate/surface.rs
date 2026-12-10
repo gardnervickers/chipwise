@@ -343,7 +343,7 @@ pub(super) fn radial(point: Point3) -> Vec2 {
 }
 
 pub(super) fn length(v: Vec2) -> f64 {
-    v.x.hypot(v.y)
+    chipwise_trig::hypot(v.x, v.y)
 }
 
 // More accurate than sqrt(radius² - distance²) near tangency. Factoring the

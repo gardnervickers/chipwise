@@ -543,7 +543,7 @@ impl Kinematics for XyzA {
                 axis: self.frame.part_vector(SPINDLE_AXIS),
             };
         }
-        let (sin, cos) = undo.sin_cos();
+        let (sin, cos) = chipwise_trig::sin_cos(undo);
         let unrotate = |p| math::rotate_with(p, rotary.axis, sin, cos);
         let tip = add(rotary.center, unrotate(sub(work, rotary.center)));
         Pose {
@@ -594,8 +594,10 @@ impl Kinematics for XyzA {
             self.parallel_axis_ranges(tip)
         } else {
             let requested = sub(axis, scale(rotary.axis, dot(rotary.axis, axis)));
-            let angle = dot(rotary.axis, cross(spindle_perpendicular, requested))
-                .atan2(dot(spindle_perpendicular, requested));
+            let angle = chipwise_trig::atan2(
+                dot(rotary.axis, cross(spindle_perpendicular, requested)),
+                dot(spindle_perpendicular, requested),
+            );
             if norm(sub(rotate(SPINDLE_AXIS, rotary.axis, angle), axis)) > AXIS_EPS {
                 return Err(Error::UnreachableOrientation);
             }
@@ -733,15 +735,15 @@ fn linear_travel_intervals(
     // Position on each joint is sinusoidal in the angle. The feasible set only
     // changes where one of those sinusoids reaches a travel limit.
     for (i, joint) in linear.iter().enumerate() {
-        let radius = cosine[i].hypot(sine[i]);
+        let radius = chipwise_trig::hypot(cosine[i], sine[i]);
         if radius == 0.0 {
             continue;
         }
-        let shift = sine[i].atan2(cosine[i]);
+        let shift = chipwise_trig::atan2(sine[i], cosine[i]);
         for bound in joint.min.into_iter().chain(joint.max) {
             let ratio = (bound - center[i]) / radius;
             if ratio.abs() <= 1.0 {
-                let angle = ratio.acos();
+                let angle = chipwise_trig::acos(ratio);
                 for root in [shift - angle, shift + angle] {
                     breaks.push(root.to_degrees().rem_euclid(TURN));
                 }

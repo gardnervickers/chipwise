@@ -84,7 +84,7 @@ impl<const N: usize> WithSimd for Project<'_, N> {
                     let distance = if sq.is_normal() {
                         sq.sqrt()
                     } else {
-                        lanes::<S>(&dr)[lane].hypot(lanes::<S>(&dz)[lane])
+                        chipwise_trig::hypot(lanes::<S>(&dr)[lane], lanes::<S>(&dz)[lane])
                     };
                     if distance < best[lane] {
                         best[lane] = distance;
@@ -116,7 +116,7 @@ impl<const N: usize> WithSimd for Project<'_, N> {
                         }
                         length
                     } else {
-                        direction.x.hypot(direction.y)
+                        chipwise_trig::hypot(direction.x, direction.y)
                     };
                     let candidate = edge.closest_arc(query, arc, direction, length);
                     let distance = norm2(candidate - query);
@@ -166,7 +166,7 @@ mod tests {
                 for (x, y) in [(zero, value), (value, zero)] {
                     assert_eq!(
                         super::super::axis_hypot(x, y).to_bits(),
-                        x.hypot(y).to_bits()
+                        chipwise_trig::hypot(x, y).to_bits()
                     );
                 }
             }

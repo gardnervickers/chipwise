@@ -666,13 +666,13 @@ fn radial_transfer(
     };
     let intervals = (angle / FRAC_PI_4).ceil().max(1.0) as usize;
     let radial = |fraction: f64| {
-        let (sin, cos) = (angle * fraction).sin_cos();
+        let (sin, cos) = chipwise_trig::sin_cos(angle * fraction);
         x * cos + y * sin
     };
     // Equal-radius adjacent surface points are joined through the intersection
     // of their tangents. Both straight moves stay outside even across a diameter.
     let outer = radial_a.length().max(radial_b.length()).max(radius);
-    let extension = outer / (angle / (2.0 * intervals as f64)).cos();
+    let extension = outer / chipwise_trig::cos(angle / (2.0 * intervals as f64));
     let mut waypoints = Vec::with_capacity(intervals * 2 + 2);
     waypoints.push(a + x * outer);
     for index in 0..intervals {
@@ -848,6 +848,6 @@ fn fine_bore_shift(axis: Vec3, cycle: HoleCycle) -> Vec3 {
         Vec3::X
     };
     let x = (reference - axis * axis.dot(reference)).normalize();
-    let (sin, cos) = cycle.shift_angle.unwrap_or_default().sin_cos();
+    let (sin, cos) = chipwise_trig::sin_cos(cycle.shift_angle.unwrap_or_default());
     -(x * cos + axis.cross(x) * sin) * cycle.shift.unwrap_or_default()
 }

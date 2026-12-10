@@ -103,7 +103,7 @@ pub(super) fn visit(
                 band_bounds.max = band_bounds.max.min(mesh_a.max(mesh_b) + extent);
                 if gap > 0.0 {
                     let endpoint = if mesh_lo > hi { b } else { a };
-                    let reach = capsule_radius.min(transverse.hypot(gap) + guard);
+                    let reach = capsule_radius.min(chipwise_trig::hypot(transverse, gap) + guard);
                     band_bounds.min = band_bounds.min.max(endpoint - reach);
                     band_bounds.max = band_bounds.max.min(endpoint + reach);
                     box_only = true;

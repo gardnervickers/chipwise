@@ -67,9 +67,9 @@ pub(super) fn radial_scale(axis: Vec3) -> Vec3 {
     // Project each world coordinate axis into the radial plane. Cross
     // products avoid cancellation near a world-aligned tool axis.
     Vec3::new(
-        axis.y.hypot(axis.z),
-        axis.x.hypot(axis.z),
-        axis.x.hypot(axis.y),
+        chipwise_trig::hypot(axis.y, axis.z),
+        chipwise_trig::hypot(axis.x, axis.z),
+        chipwise_trig::hypot(axis.x, axis.y),
     )
 }
 
@@ -159,11 +159,15 @@ impl Edge {
                 shape: EdgeShape::Arc({
                     let center = meridian(center);
                     let offset = start - center;
-                    let start_angle = offset.y.atan2(offset.x);
+                    let start_angle = chipwise_trig::atan2(offset.y, offset.x);
                     let direction = if ccw { 1.0 } else { -1.0 };
                     let unit = |v: DVec2| {
                         let length = norm2(v);
-                        if length == 0.0 { DVec2::ZERO } else { v / length }
+                        if length == 0.0 {
+                            DVec2::ZERO
+                        } else {
+                            v / length
+                        }
                     };
                     Arc {
                         center,
@@ -293,7 +297,7 @@ fn norm2(point: DVec2) -> f64 {
     if squared.is_normal() {
         squared.sqrt()
     } else {
-        point.x.hypot(point.y)
+        chipwise_trig::hypot(point.x, point.y)
     }
 }
 
@@ -306,12 +310,12 @@ pub(super) fn axis_hypot(x: f64, y: f64) -> f64 {
     } else if y == 0.0 && !x.is_nan() {
         x.abs()
     } else {
-        x.hypot(y)
+        chipwise_trig::hypot(x, y)
     }
 }
 
 fn delta(start_angle: f64, to: DVec2, direction: f64) -> f64 {
-    ((to.y.atan2(to.x) - start_angle) * direction).rem_euclid(TAU)
+    ((chipwise_trig::atan2(to.y, to.x) - start_angle) * direction).rem_euclid(TAU)
 }
 
 impl Solid {
@@ -512,7 +516,7 @@ impl Solid {
     }
 
     pub fn feature_at(&self, point: Point3) -> Feature {
-        let query = DVec2::new(point.x.hypot(point.y), point.z);
+        let query = DVec2::new(chipwise_trig::hypot(point.x, point.y), point.z);
         let mut result = self.edges[0].feature;
         let mut nearest = f64::INFINITY;
         for edge in &self.edges {
@@ -529,7 +533,7 @@ impl Solid {
     pub(super) fn profile_label(&self, point: Option<Point3>) -> String {
         let edge = point
             .and_then(|point| {
-                let query = DVec2::new(point.x.hypot(point.y), point.z);
+                let query = DVec2::new(chipwise_trig::hypot(point.x, point.y), point.z);
                 self.edges.iter().min_by(|a, b| {
                     norm2(a.closest(query) - query).total_cmp(&norm2(b.closest(query) - query))
                 })
@@ -605,7 +609,7 @@ impl Solid {
     pub(super) fn radius_from_tip(&self) -> f64 {
         self.cylinders
             .iter()
-            .map(|band| band.r_max.hypot(band.z_low.abs().max(band.z_high.abs())))
+            .map(|band| chipwise_trig::hypot(band.r_max, band.z_low.abs().max(band.z_high.abs())))
             .fold(0.0, f64::max)
     }
 
@@ -615,7 +619,7 @@ impl Solid {
     // interior angle. The latter contributes its radius from the tip.
     pub(super) fn support_over_angles(&self, lo: f64, hi: f64) -> f64 {
         let support = |angle: f64| {
-            let (sin, cos) = angle.sin_cos();
+            let (sin, cos) = chipwise_trig::sin_cos(angle);
             self.support(Vec3::new(sin, 0.0, cos)).0
         };
         self.edges
@@ -628,7 +632,7 @@ impl Solid {
                 ]
                 .into_iter()
                 .flatten()
-                .filter(|point| (lo..=hi).contains(&point.x.abs().atan2(point.y)))
+                .filter(|point| (lo..=hi).contains(&chipwise_trig::atan2(point.x.abs(), point.y)))
                 .map(norm2)
                 .fold(max, f64::max)
             })
@@ -731,7 +735,7 @@ impl Solid {
             return vec![self.probe];
         };
         let center = exclusion.center;
-        let radial = center.x.hypot(center.y);
+        let radial = chipwise_trig::hypot(center.x, center.y);
         // At every height the retained part of a filled disc is connected.
         // Its farthest meridian is opposite the exclusion center. Every
         // retained axial interval contains a maximum of distance on that

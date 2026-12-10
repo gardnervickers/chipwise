@@ -83,7 +83,7 @@ impl Arc {
         eps: f64,
         mut visit: impl FnMut(Vec3, f64),
     ) {
-        let rho = n.x.hypot(n.y);
+        let rho = chipwise_trig::hypot(n.x, n.y);
         if rho == 0.0 {
             // The caller handles horizontal planes and radial end caps.
             return;
@@ -140,7 +140,8 @@ impl Arc {
                 // only has to witness the sublevel set. Uncertain misses use
                 // the full derivative bracket below.
                 let [a, b] = range;
-                let angle_scale = self.radius * chart.dz.signum() / chart.dz.hypot(chart.dw);
+                let angle_scale =
+                    self.radius * chart.dz.signum() / chipwise_trig::hypot(chart.dz, chart.dw);
                 let stationary = |sign: f64| {
                     let axial = -sign * chart.dw * angle_scale;
                     (((self.center_z - chart.z0) + axial) / chart.dz).clamp(a, b)

@@ -42,7 +42,7 @@ impl Edge {
     }
 
     fn radius(&self, x: f64) -> f64 {
-        x.hypot(self.offset)
+        chipwise_trig::hypot(x, self.offset)
     }
 
     fn point(&self, x: f64) -> Point3 {
@@ -127,7 +127,8 @@ impl Edge {
                     // The stationary point follows from the slope of
                     // the edge in that plane.
                     if let Some(chord) = circle_limits(radius, self.offset) {
-                        let x = chord * (self.delta.z / self.span.hypot(self.delta.z));
+                        let x =
+                            chord * (self.delta.z / chipwise_trig::hypot(self.span, self.delta.z));
                         if x > lo && x < hi {
                             self.submit(x, patch, self.radius_in(x, patch), best);
                         }

@@ -439,12 +439,12 @@ fn cross(a: Xy, b: Xy) -> f64 {
     a[0] * b[1] - a[1] * b[0]
 }
 fn length(a: Xy) -> f64 {
-    a[0].hypot(a[1])
+    chipwise_trig::hypot(a[0], a[1])
 }
 fn unit(a: Xy) -> Xy {
     let norm = length(a);
     [a[0] / norm, a[1] / norm]
 }
 fn angle(a: Xy, b: Xy) -> f64 {
-    cross(a, b).atan2(dot(a, b))
+    chipwise_trig::atan2(cross(a, b), dot(a, b))
 }

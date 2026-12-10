@@ -766,8 +766,10 @@ impl Pair<'_> {
         let start_error = check_start(self.actual.start_work, self.planned_start, tolerance)?;
         let end_error = distance(self.actual.end_work, self.expected.end);
         let [u, v, w] = plane_axes(actual_spec.plane);
-        let center_error =
-            (actual.center[u] - expected.center[u]).hypot(actual.center[v] - expected.center[v]);
+        let center_error = chipwise_trig::hypot(
+            actual.center[u] - expected.center[u],
+            actual.center[v] - expected.center[v],
+        );
         let radius_error = (actual.start_radius - expected.start_radius)
             .abs()
             .max((actual.end_radius - expected.end_radius).abs());
@@ -781,23 +783,25 @@ impl Pair<'_> {
             .start_radius
             .max(actual.end_radius)
             .min(expected.start_radius.max(expected.end_radius))
-            * (2.0 * (angle_error / 2.0).sin());
+            * (2.0 * chipwise_trig::sin(angle_error / 2.0));
         // For a short arc, endpoint rounding can shift the recovered center
         // without appreciably moving the interpolated path. Use a second
         // bound anchored at the starts, where the center difference cancels.
         // For every fraction t, separate rotation of the start-vector
         // difference, difference of rotation angles and radial drift.
-        let start_delta = (self.actual.start_work[u] - self.planned_start[u])
-            .hypot(self.actual.start_work[v] - self.planned_start[v]);
-        let vector_delta = (self.actual.start_work[u]
-            - actual.center[u]
-            - (self.planned_start[u] - expected.center[u]))
-            .hypot(
-                self.actual.start_work[v]
-                    - actual.center[v]
-                    - (self.planned_start[v] - expected.center[v]),
-            );
-        let rotation_bound = |angle: f64| 2.0 * (angle.abs().min(PI) / 2.0).sin();
+        let start_delta = chipwise_trig::hypot(
+            self.actual.start_work[u] - self.planned_start[u],
+            self.actual.start_work[v] - self.planned_start[v],
+        );
+        let vector_delta = chipwise_trig::hypot(
+            self.actual.start_work[u]
+                - actual.center[u]
+                - (self.planned_start[u] - expected.center[u]),
+            self.actual.start_work[v]
+                - actual.center[v]
+                - (self.planned_start[v] - expected.center[v]),
+        );
+        let rotation_bound = |angle: f64| 2.0 * chipwise_trig::sin(angle.abs().min(PI) / 2.0);
         let anchored_bound = start_delta
             + rotation_bound(expected.sweep) * vector_delta
             + rotation_bound(actual.sweep - expected.sweep) * actual.start_radius
@@ -806,11 +810,12 @@ impl Pair<'_> {
         let height_error = (self.actual.start_work[w] - self.planned_start[w])
             .abs()
             .max((self.actual.end_work[w] - self.expected.end[w]).abs());
-        let deviation = (center_error + radius_error + angle_displacement)
-            .min(anchored_bound)
-            .hypot(height_error)
-            .max(start_error)
-            .max(end_error);
+        let deviation = chipwise_trig::hypot(
+            (center_error + radius_error + angle_displacement).min(anchored_bound),
+            height_error,
+        )
+        .max(start_error)
+        .max(end_error);
         if deviation > tolerance {
             return Err(Mismatch::position(
                 "arc_mismatch",
@@ -993,7 +998,8 @@ fn match_chord(
         (1.0, Advance::Finish)
     } else {
         let [u, v, _] = plane_axes(plane);
-        let end_angle = (line_end[v] - arc.center[v]).atan2(line_end[u] - arc.center[u]);
+        let end_angle =
+            chipwise_trig::atan2(line_end[v] - arc.center[v], line_end[u] - arc.center[u]);
         let current_angle = arc.start_angle + start * arc.sweep;
         let delta = ((end_angle - current_angle) * arc.sweep.signum()).rem_euclid(TAU);
         let end = start + delta / arc.sweep.abs();
@@ -1014,11 +1020,12 @@ fn match_chord(
     };
     let angle = arc.sweep.abs() * (end - start);
     let radius = arc.start_radius.max(arc.end_radius);
-    let sagitta = radius * (2.0 * (angle / 4.0).sin().powi(2));
+    let sagitta = radius * (2.0 * chipwise_trig::sin(angle / 4.0).powi(2));
     // The arc radius and helical coordinate interpolate with sweep angle.
     // A varying radius adds a bounded term to the circular sagitta.
     let radius_slope_error =
-        (arc.end_radius - arc.start_radius).abs() * (end - start) * (angle / 2.0).sin() / 2.0;
+        (arc.end_radius - arc.start_radius).abs() * (end - start) * chipwise_trig::sin(angle / 2.0)
+            / 2.0;
     let deviation =
         sagitta + radius_slope_error + start_error.max(distance(arc.point(end), line_end));
     if deviation > tol.chord_mm {
@@ -1036,10 +1043,7 @@ fn finite_point(point: Xyz) -> bool {
 }
 
 fn distance(a: Xyz, b: Xyz) -> f64 {
-    (a[0] - b[0])
-        .hypot(a[1] - b[1])
-        .hypot(a[2] - b[2])
-        .min(f64::MAX)
+    chipwise_trig::hypot(chipwise_trig::hypot(a[0] - b[0], a[1] - b[1]), a[2] - b[2]).min(f64::MAX)
 }
 
 fn projection_fraction(point: Xyz, start: Xyz, end: Xyz) -> f64 {

@@ -92,7 +92,7 @@ impl Sweep {
                 let normal = |p: ProfilePoint| ((p.r - cr) / r, (p.z - cz) / r);
                 let (ax, ay) = normal(a);
                 let (bx, by) = normal(b);
-                let theta = (ax * by - ay * bx).atan2(ax * bx + ay * by);
+                let theta = chipwise_trig::atan2(ax * by - ay * bx, ax * bx + ay * by);
                 r * theta * theta / 8.0
             }
             _ => 0.0,
@@ -201,12 +201,12 @@ fn support_point(band: Meridian, direction: Vec3, sector: Option<[f64; 2]>) -> P
     let radial = direction.truncate();
     let rdir = radial.try_normalize().unwrap_or(Vec2::X);
     let rdir = if let Some([lo, hi]) = sector {
-        let bearing = radial.y.atan2(radial.x).rem_euclid(TAU);
+        let bearing = chipwise_trig::atan2(radial.y, radial.x).rem_euclid(TAU);
         if bearing >= lo && bearing <= hi {
             rdir
         } else {
             let at = |a: f64| {
-                let (sin, cos) = a.sin_cos();
+                let (sin, cos) = chipwise_trig::sin_cos(a);
                 Vec2::new(cos, sin)
             };
             let low = at(lo);
@@ -227,7 +227,7 @@ fn support_point(band: Meridian, direction: Vec3, sector: Option<[f64; 2]>) -> P
     if let Meridian::Circle { cz, r, outer, .. } = band
         && ((rho > 0.0 && outer) || (rho < 0.0 && !outer))
     {
-        let length = rho.hypot(direction.z);
+        let length = chipwise_trig::hypot(rho, direction.z);
         let z = cz + r * direction.z / length;
         if z >= a.z && z <= b.z {
             let candidate = ProfilePoint::new(band.radius(z), z);

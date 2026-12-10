@@ -84,13 +84,13 @@ impl Meridian {
     }
 
     fn support(self, normal: Vec3, [a, b]: [f64; 2]) -> f64 {
-        let radial = normal.x.hypot(normal.y);
+        let radial = chipwise_trig::hypot(normal.x, normal.y);
         let value = |z| normal.z * z + radial * self.radius(z);
         let mut upper = value(a).max(value(b));
         if let Form::Arc { cr, cz, r, sign } = self.form
             && sign > 0.0
         {
-            let length = radial.hypot(normal.z);
+            let length = chipwise_trig::hypot(radial, normal.z);
             let stationary = r.mul_add(normal.z / length, cz);
             if (a..=b).contains(&stationary) {
                 upper = upper.max(normal.z * cz + radial * cr + r * length);
@@ -114,7 +114,7 @@ impl Meridian {
                 } else {
                     let x = (mid - cz).abs().min(r);
                     let leg = ((r - x) * (r + x)).sqrt();
-                    let length = (mid - cz).hypot(leg);
+                    let length = chipwise_trig::hypot(mid - cz, leg);
                     let nr = leg / length;
                     let nz = (mid - cz) / length;
                     if nr > 32.0 * f64::EPSILON {
@@ -296,14 +296,19 @@ impl RotarySweep {
         if bands.is_empty() {
             return None;
         }
-        let max_orbit = points.iter().map(|q| q.y.hypot(q.z)).fold(0.0, f64::max);
+        let max_orbit = points
+            .iter()
+            .map(|q| chipwise_trig::hypot(q.y, q.z))
+            .fold(0.0, f64::max);
         let mut triangles: Vec<_> = bvh
             .mesh()
             .triangles()
             .iter()
             .filter_map(|ids| {
                 let p = ids.map(|id| points[id as usize]);
-                (p.iter().any(|q| q.y.hypot(q.z) >= minimum_orbit)).then(|| Triangle {
+                (p.iter()
+                    .any(|q| chipwise_trig::hypot(q.y, q.z) >= minimum_orbit))
+                .then(|| Triangle {
                     axial: [
                         p[0].x.min(p[1].x).min(p[2].x),
                         p[0].x.max(p[1].x).max(p[2].x),
@@ -364,11 +369,11 @@ impl RotaryFibre<'_> {
         if half > std::f64::consts::FRAC_PI_2 {
             return None;
         }
-        let (sin, cos) = center.sin_cos();
+        let (sin, cos) = chipwise_trig::sin_cos(center);
         let mut span = Span {
             radius: sweep.radius,
-            sin: half.sin(),
-            sag: 2.0 * (half * 0.5).sin().powi(2),
+            sin: chipwise_trig::sin(half),
+            sag: 2.0 * chipwise_trig::sin(half * 0.5).powi(2),
             pad: sweep.pad,
         };
         // Guard trigonometric and affine transforms, including large axial
@@ -406,7 +411,7 @@ impl RotaryFibre<'_> {
                     continue;
                 }
                 let lateral = (lo.y.max(-hi.y) - dy).max(0.0);
-                let required = axial_distance.max(0.0).hypot(lateral);
+                let required = chipwise_trig::hypot(axial_distance.max(0.0), lateral);
                 let Some([a, b]) = band.with_radius([a, b], required, span.pad) else {
                     continue;
                 };
@@ -473,7 +478,10 @@ impl Span {
             .into_iter()
             .map(|z| (self.radius + z).abs())
             .fold(0.0, f64::max);
-        support + radial.hypot(cutter_radius) * normal.y.hypot(normal.z) * self.sag
+        support
+            + chipwise_trig::hypot(radial, cutter_radius)
+                * chipwise_trig::hypot(normal.y, normal.z)
+                * self.sag
     }
 }
 
@@ -483,7 +491,7 @@ impl RotarySweep {
         // displacement; using |Y cos| <= |Y| drops an unnecessary sag term.
         let orbit = (point.z + span.radius).abs();
         let dz = point.y.abs() * span.sin + orbit * span.sag + span.pad;
-        let radial = point.x.hypot(point.y.abs() + orbit * span.sin) + span.pad;
+        let radial = chipwise_trig::hypot(point.x, point.y.abs() + orbit * span.sin) + span.pad;
         let [low, high] = [point.z - dz, point.z + dz];
         if low <= self.z[0] + span.pad || high >= self.z[1] - span.pad {
             return false;
@@ -503,7 +511,7 @@ impl RotarySweep {
             return false;
         }
         let axial = point.z + span.radius;
-        let sag = axial.hypot(point.y) * span.sag + span.pad;
+        let sag = chipwise_trig::hypot(axial, point.y) * span.sag + span.pad;
         let cos = 1.0 - span.sag;
         // The endpoint balls of radius sag are inside the same convex
         // filled band. Their convex hull contains the complete witness arc.
@@ -513,7 +521,8 @@ impl RotarySweep {
             let [low, high] = [z - sag, z + sag];
             low > band.limits[0] + span.pad
                 && high < band.limits[1] - span.pad
-                && point.x.hypot(y.abs() + sag) < band.extrema(low, high)[0] - span.pad
+                && chipwise_trig::hypot(point.x, y.abs() + sag)
+                    < band.extrema(low, high)[0] - span.pad
         })
     }
 
