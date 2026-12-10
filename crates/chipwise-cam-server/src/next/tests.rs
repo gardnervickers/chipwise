@@ -147,6 +147,18 @@ async fn wait_for_current_verification(app: &Router, job: &str) -> Value {
     .expect("verification settled before posting")
 }
 
+
+/// Switch a saved job's operation off as the operator does. A suggestion the
+/// last plan switched off keeps that plan's status and reason, and the next
+/// plan offers it again (#291); one switched off by hand does not.
+pub(super) fn disable_by_hand(op: &mut Value) {
+    op["enabled"] = json!(false);
+    if let Some(op) = op.as_object_mut() {
+        op.remove("status");
+        op.remove("reason");
+    }
+}
+
 async fn create_job(app: &Router, filename: &str, step: &[u8]) -> (String, Value) {
     upload(app, filename, step, None).await
 }

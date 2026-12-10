@@ -26,7 +26,7 @@ async fn manual_cube_facing_leaves_an_editable_top_skin() {
     )
     .await;
     for op in draft["engine"]["operations"].as_array_mut().unwrap() {
-        op["enabled"] = json!(false);
+        disable_by_hand(op);
     }
 
     let server = App::open_with_registry(None, None).unwrap();

@@ -45,7 +45,7 @@ async fn on_the_rotary(app: &Router, name: &str, step: &[u8], saved: Option<&Val
         let file = format!("{job}/file");
         let mut draft = call(app, "GET", &file, Value::Null, StatusCode::OK).await;
         for op in draft["engine"]["operations"].as_array_mut().unwrap() {
-            op["enabled"] = json!(false);
+            disable_by_hand(op);
         }
         call(app, "PUT", &file, draft, StatusCode::OK).await;
     }

@@ -96,7 +96,7 @@ async fn draft_without_cutting(pocket: &Pocket) -> Value {
     .await;
     draft["settings"]["prefs"]["keepOperationOrder"] = json!(true);
     for op in draft["engine"]["operations"].as_array_mut().unwrap() {
-        op["enabled"] = json!(false);
+        super::disable_by_hand(op);
     }
 
     draft

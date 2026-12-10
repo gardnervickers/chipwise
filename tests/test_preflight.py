@@ -31,7 +31,7 @@ def test_contract_tests_cover_the_known_goldens_and_ratchets():
         ("chipwise-cam-server", "operation_kinds_match_the_workbench_fixture"),
         ("chipwise-cam-server", "every_client_kind_resolves_to_its_strategy_and_display_id"),
         ("chipwise-cam-server", "every_strategy_setting_maps_to_its_native_key_and_accepts_its_default"),
-        ("chipwise-cam-server", "draft_setting_literals_stay_within_their_documented_allowances"),
+        ("chipwise", "config_setting_literals_stay_within_their_documented_allowances"),
         ("chipwise-trig", "standard_transcendental_calls_only_shrink"),
     ]:
         assert expected in tests

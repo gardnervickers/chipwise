@@ -52,7 +52,7 @@ async fn indexed_bracket_draft(app: &Router, file: &str, part: &Part, machine: &
     draft["engine"]["operations"] = json!(recognized.job.operations);
     let ops = draft["engine"]["operations"].as_array_mut().unwrap();
     for op in ops.iter_mut() {
-        op["enabled"] = json!(false);
+        disable_by_hand(op);
     }
     let first_index = ops.len();
     for (order, (id, name, a, floor, _)) in OPERATIONS.into_iter().enumerate() {

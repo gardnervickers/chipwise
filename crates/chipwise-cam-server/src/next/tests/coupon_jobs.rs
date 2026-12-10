@@ -592,7 +592,7 @@ async fn bar_on_the_rotary() -> (
     )
     .await;
     for op in draft["engine"]["operations"].as_array_mut().unwrap() {
-        op["enabled"] = json!(false);
+        super::disable_by_hand(op);
     }
     let server = App::open_with_registry(None, None).unwrap();
     let app = router_for(server.clone());
