@@ -136,6 +136,18 @@ pub trait PoseObstacles: Send + Sync {
             .find_map(|pair| self.motion_hit(pair[0], pair[1]))
     }
 
+    /// The machine's own safe height for a retract from `tip` along `axis`:
+    /// the distance along the axis at which the retract reaches the top of
+    /// travel, as a retract to home Z or to the limit does, with the way up
+    /// clear of machine bodies. `None` when it cannot be determined, as the
+    /// default says. The linker climbs there only after every lower route
+    /// between two pieces has been refused, and checks that route as any
+    /// other.
+    fn safe_height(&self, tip: Point3, axis: Unit3) -> Option<f64> {
+        let _ = (tip, axis);
+        None
+    }
+
     /// Append stable content for every input that affects a verdict. The
     /// default opts the operation out of caching.
     fn fingerprint(&self, h: &mut FingerprintHasher) {

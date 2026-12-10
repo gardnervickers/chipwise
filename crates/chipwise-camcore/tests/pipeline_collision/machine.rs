@@ -16,6 +16,8 @@ use super::{Coupon, DEPTH, MAX_TILT, TraceCurve, normal_policy, tilt_away};
 struct Body<F: Fn(Point3, Unit3) -> bool + Send + Sync> {
     kind: PoseHitKind,
     blocks: F,
+    /// Part-frame z at the top of travel, where the machine knows it.
+    top: Option<f64>,
 }
 
 impl<F: Fn(Point3, Unit3) -> bool + Send + Sync> PoseObstacles for Body<F> {
@@ -35,12 +37,19 @@ impl<F: Fn(Point3, Unit3) -> bool + Send + Sync> PoseObstacles for Body<F> {
             self.pose_hit(from.tip.lerp(to.tip, t), axis)
         })
     }
+
+    fn safe_height(&self, tip: Point3, axis: Unit3) -> Option<f64> {
+        let top = self.top?;
+        let rise = axis.get().z;
+        (rise > 0.0).then(|| (top - tip.z) / rise)
+    }
 }
 
 fn body<F: Fn(Point3, Unit3) -> bool + Send + Sync>(blocks: F) -> Body<F> {
     Body {
         kind: PoseHitKind::Body,
         blocks,
+        top: None,
     }
 }
 
@@ -86,6 +95,7 @@ fn travel_is_reported_as_travel() {
     let limit = Body {
         kind: PoseHitKind::Travel,
         blocks: |tip: Point3, _: Unit3| tip.x > 0.2,
+        top: None,
     };
     env.pose_obstacles = Some(&limit);
     let fixed = Fixed(Unit3::Z);
@@ -495,6 +505,79 @@ fn a_piece_only_the_machine_keeps_from_linking_names_both_bodies() {
             .contains("Spindle housing cannot clear A chuck"),
         "{}",
         error.message
+    );
+}
+
+/// Height in mm of a body between the rows that no rung of the retract
+/// ladder clears (the highest tops out near z 83 on this coupon), and the
+/// top of z travel above it.
+const TOWER_TOP: f64 = 100.0;
+const TRAVEL_TOP: f64 = 150.0;
+
+/// A tall body between the rows, under a machine that stops at
+/// `TRAVEL_TOP` and knows that as its safe height when `top` says so.
+fn tower(top: Option<f64>) -> Body<impl Fn(Point3, Unit3) -> bool + Send + Sync> {
+    Body {
+        kind: PoseHitKind::Body,
+        blocks: |tip: Point3, _: Unit3| {
+            (tip.x.abs() < 0.5 && tip.z < TOWER_TOP) || tip.z > TRAVEL_TOP
+        },
+        top,
+    }
+}
+
+#[test]
+fn a_link_boxed_in_by_the_machine_climbs_to_its_safe_height() {
+    let (path, _) = rows_plan(Some(&tower(Some(TRAVEL_TOP)))).unwrap();
+    let points = link_points(&path);
+    let crossing: Vec<_> = points.iter().filter(|point| point.x.abs() < 0.5).collect();
+    assert!(!crossing.is_empty());
+    let lowest = crossing.iter().map(|p| p.z).fold(f64::INFINITY, f64::min);
+    assert!(lowest >= TOWER_TOP, "the link dips to z {lowest}");
+    // The top of the link is the safe height, less the linker's margin.
+    let highest = points.iter().map(|p| p.z).fold(f64::NEG_INFINITY, f64::max);
+    assert!(
+        (highest - (TRAVEL_TOP - 1.0)).abs() < 1e-6,
+        "the link tops out at z {highest}"
+    );
+    let cut: f64 = path
+        .spans
+        .iter()
+        .filter_map(|span| match span {
+            chipwise_toolpath::Span::ConstantAxis { moves, .. } => Some(
+                moves
+                    .iter()
+                    .filter(|item| item.kind == chipwise_toolpath::MoveKind::Cut)
+                    .map(|item| item.curve.length())
+                    .sum::<f64>(),
+            ),
+            _ => None,
+        })
+        .sum();
+    assert!((cut - 4.0).abs() < 1e-9, "{cut}");
+
+    // A link the ladder already gets over never climbs that far.
+    let low = Body {
+        kind: PoseHitKind::Body,
+        blocks: |tip: Point3, _: Unit3| tip.x.abs() < 0.5 && tip.z < BODY_TOP,
+        top: Some(TRAVEL_TOP),
+    };
+    let over = body(|tip, _| tip.x.abs() < 0.5 && tip.z < BODY_TOP);
+    assert_eq!(
+        rows_plan(Some(&low)).unwrap().0,
+        rows_plan(Some(&over)).unwrap().0
+    );
+}
+
+#[test]
+fn without_a_safe_height_the_boxed_in_link_is_still_refused() {
+    let error = rows_plan(Some(&tower(None))).unwrap_err();
+    assert_eq!(error.stage, Stage::Linking);
+    assert_eq!(error.kind, PlanErrorKind::CollisionUnresolved);
+    let hit = error.pose_hit.as_deref().expect("machine finding");
+    assert_eq!(
+        (hit.first.as_str(), hit.second.as_str()),
+        ("Spindle housing", "A chuck")
     );
 }
 
