@@ -8,7 +8,7 @@
 
 use chipwise_camcore::{
     chart::OffsetModel,
-    link::{LinkOptions, OrderingMode},
+    link::{LinkOptions, OrderingMode, StockLinking},
     pattern::{
         ChartPath, DirectionHint, LineDirection, Pass, PassInfo, Pattern, PatternCtx, SegmentIntent,
     },
@@ -116,9 +116,15 @@ pub fn covered_sector(triangles: impl IntoIterator<Item = [f64; 3]>) -> Option<[
 }
 
 /// Cut in the generated order, which is already the shortest way through.
+/// A finish takes off only its allowance, so its links are judged against
+/// the stock it starts from, through the local box cache: rolling the stock
+/// batch by batch and sweeping each turning piece against the whole stock
+/// mesh took minutes on the bearing block.
 pub fn link_options() -> LinkOptions {
     LinkOptions {
         ordering: OrderingMode::AsGiven,
+        stock_linking: StockLinking::Incoming,
+        local_stock_clearance: true,
         ..LinkOptions::default()
     }
 }
@@ -641,6 +647,17 @@ mod tests {
     }
 
     const BALL: CutterShape = CutterShape::Ball { diameter: 4.0 };
+
+    /// Links are judged against the stock the finish starts from, through
+    /// the local box cache. Rolling the stock batch by batch and sweeping
+    /// each turning piece against the whole stock mesh took minutes on the
+    /// bearing block.
+    #[test]
+    fn links_are_judged_against_the_incoming_stock_through_the_box_cache() {
+        let options = link_options();
+        assert_eq!(options.stock_linking, StockLinking::Incoming);
+        assert!(options.local_stock_clearance);
+    }
 
     #[test]
     fn cusp_sets_the_spacing_along_and_around_the_axis() {
