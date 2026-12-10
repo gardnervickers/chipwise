@@ -96,3 +96,8 @@ def test_the_full_check_builds_the_rust_tests_before_its_lanes():
     assert not plan[build].lane
     assert build < names.index("Rust tests")
     assert "--no-run" in plan[build].action
+
+
+def test_both_timed_checks_stay_switched_on():
+    assert suite_rules.SUITE_CAP_ENFORCED
+    assert suite_rules.TEST_LIMIT_ENFORCED

@@ -28,9 +28,10 @@ being emptied. Three checks keep it that way:
    fails once SUITE_CAP_ENFORCED is set below, or with
    CHIPWISE_ENFORCE_SUITE_CAP=1. scripts/check.py does this.
 
-The two timed failures start switched off, because a check the suite does not
-meet yet would stop every landing. Each is switched on in the change that
-first shows a quiet-host run meeting it, and stays on. Wall time on a shared
+The two timed failures started switched off, because a check the suite did
+not meet yet would have stopped every landing. Both were switched on in the
+change that landed with the first quiet-host full run meeting them, and stay
+on. Wall time on a shared
 host rises with its load, so even when on they are reported but not enforced
 while the one-minute load is above CHIPWISE_TIME_MAX_LOAD (the CPU count
 unless set).
@@ -49,16 +50,16 @@ SLOW_ALLOWANCES = ROOT / "scripts" / "slow-tests.allow.json"
 
 # The whole suite, on the gate host.
 SUITE_CAP = 300.0
-# Set to True in the change that first brings the full check under the cap on
-# a quiet host. Never set it back.
-SUITE_CAP_ENFORCED = False
+# On since the full check first ran under the cap on a quiet host. Never set
+# it back.
+SUITE_CAP_ENFORCED = True
 # "A few seconds at most": tests over this are named after every gate run.
 TEST_BUDGET = float(os.environ.get("CHIPWISE_TEST_BUDGET", "5"))
 # No gate test may take longer than this.
 TEST_LIMIT = float(os.environ.get("CHIPWISE_GATE_TEST_LIMIT", "60"))
-# Set to True in the change that first shows a gate run on a quiet host with no
-# test over the limit. Never set it back.
-TEST_LIMIT_ENFORCED = False
+# On since a gate run on a quiet host first had no test over the limit. Never
+# set it back.
+TEST_LIMIT_ENFORCED = True
 
 
 def parse_slow_list(text):

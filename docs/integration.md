@@ -106,9 +106,9 @@ The numbers and checks are in `scripts/suite_rules.py`.
   with every batch. Over the cap the check fails once `SUITE_CAP_ENFORCED`
   is set in `scripts/suite_rules.py` (or with `CHIPWISE_ENFORCE_SUITE_CAP=1`).
 
-The two timed checks start as reports, because a check the suite does not yet
-meet would stop every landing. Set each switch in the change that first shows
-a quiet-host run meeting it, and do not unset it. Wall time rises with load on
+Both timed checks are on: they started as reports, because a check the suite
+did not yet meet would have stopped every landing, and were switched on with
+the first quiet-host full run meeting them. Do not unset them. Wall time rises with load on
 a shared host, so even when on they are reported but not enforced while the
 one-minute load is above the CPU count (`CHIPWISE_TIME_MAX_LOAD`). Rerun on
 a quieter host before reading anything into a time taken under load.
