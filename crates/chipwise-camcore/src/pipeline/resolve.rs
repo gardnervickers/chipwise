@@ -386,7 +386,7 @@ pub(super) fn resolve_passes(
         measure_stage(
             &mut stats,
             |times| &mut times.selection_ms,
-            || AvoidMeshes::for_job(job, env.part, Stage::Clearance),
+            || AvoidMeshes::for_job(job, env.part, Stage::Clearance, env.tolerance.total()),
         )?
     };
     let avoids = avoid_meshes
