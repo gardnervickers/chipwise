@@ -103,6 +103,16 @@ impl StockContour<'_> {
         }
     }
 
+    /// Whether some finishing pass below the first level takes the
+    /// linker's lateral leads. Such a lead starts in the space the levels
+    /// above it cut, which the stock from before the operation does not
+    /// show.
+    pub fn leads_below_first_level(&self) -> bool {
+        self.lateral_leads
+            && !self.ramped_entries
+            && self.profile.top - self.profile.floor > self.profile.stepdown
+    }
+
     /// Read the settings used by the first generation of this pattern.
     pub fn report(&self) -> StockReport {
         self.report.get().copied().unwrap_or_default()
