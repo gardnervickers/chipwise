@@ -756,6 +756,10 @@ impl State {
             return Ok(None);
         }
         let margin = checks.options.stock_margin;
+        // Travel between the pieces keeps clear of stock the model may not
+        // see. The drop onto the next piece's start keeps the margin an
+        // approach to a cut has.
+        let travel = checks.travel_margin(margin);
         // A pattern that starts a loop where its last pass ended can be off
         // by roundoff. That is the same station, not a move to link.
         if d <= CURVE_EPS {
@@ -840,7 +844,7 @@ impl State {
             if if retrace {
                 checks.line_clear(motion)?
             } else {
-                checks.checked(motion, false, margin)?
+                checks.checked(motion, false, travel)?
             } {
                 let mut connection = Connection::new(LinkKind::Direct);
                 connection.add([motion], checks, tag);
@@ -893,7 +897,7 @@ impl State {
                         curve,
                         kind: MoveKind::Link,
                     };
-                    if checks.checked(motion, false, margin)? {
+                    if checks.checked(motion, false, travel)? {
                         connection.add([motion], checks, tag);
                         return Ok(Some(connection));
                     }
@@ -908,7 +912,7 @@ impl State {
                 let Some(down) = Motion::line(b.tip, to.tip, b.axis, MoveKind::Link) else {
                     return Ok(None);
                 };
-                if checks.checked(shift, false, margin)?
+                if checks.checked(shift, false, travel)?
                     && checks.checked(down, false, margin)?
                     && let Some(lift) =
                         checks.release(from, a, previous.cut_here, MoveKind::Link)?
@@ -1079,7 +1083,7 @@ impl State {
         let lifted = raised(from, rise);
         let shift = Motion::line(lifted.tip, to.tip, from.axis, MoveKind::Link);
         if let Some(shift) = shift
-            && !checks.checked(shift, false, checks.options.stock_margin)?
+            && !checks.checked(shift, false, checks.travel_margin(checks.options.stock_margin))?
         {
             return Ok(None);
         }
@@ -1104,8 +1108,9 @@ impl State {
     ) -> Result<Option<Connection>, PlanError> {
         let from = previous.pose();
         let to = access.start;
-        let margin =
-            checks.options.stock_margin + checks.options.min_lift_stock_gap + 4.0 * CURVE_EPS;
+        let margin = checks.travel_margin(checks.options.stock_margin)
+            + checks.options.min_lift_stock_gap
+            + 4.0 * CURVE_EPS;
         // A transfer that may be a rapid is lifted far enough for the rapid
         // margin, so it is not held at feed for want of a fraction of a mm.
         let margin = if checks.options.rapid_air_links {
