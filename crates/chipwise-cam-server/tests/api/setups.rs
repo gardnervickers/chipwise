@@ -1685,7 +1685,7 @@ async fn an_edge_chamfer_is_confirmed_clear_inside_its_removal() {
         include_bytes!("../../../../cam/fixtures/coupons/blind-hole.step"),
     )
     .await;
-    let planned = job.plan(1).await;
+    let planned = job.planned(1).await;
     let setup = planned["setups"][0]["id"].as_str().unwrap().to_owned();
     let added = job
         .edit(
@@ -1702,19 +1702,12 @@ async fn an_edge_chamfer_is_confirmed_clear_inside_its_removal() {
         .edit(
             "POST",
             "/ops",
-            json!({"kind":"chamfer", "setup":setup}),
+            json!({"kind":"chamfer", "setup":setup,
+                   "targets":{"features":["holes:6"]}, "toolId":"cm10"}),
             rev(&added),
         )
         .await;
     let rim = hole["op"]["id"].as_str().unwrap().to_owned();
-    let hole = job
-        .edit(
-            "PATCH",
-            &format!("/ops/{rim}"),
-            json!({"targets":{"features":["holes:6"]}, "toolId":"cm10"}),
-            rev(&hole),
-        )
-        .await;
     let planned = job.plan(rev(&hole)).await;
     for id in [&id, &rim] {
         assert_eq!(op_by_id(&planned, id)["status"], "generated", "{id}");
