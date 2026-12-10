@@ -172,12 +172,21 @@ impl<'a> Recipe<'a> {
         if cut_feed <= 0.0 || entry_feed <= 0.0 {
             return Err("Cut and entry feed must be positive".into());
         }
-        // A ramp feed set on the toolpath; without one it ramps at the
-        // plunge feed, as before.
+        // A ramp feed set on the toolpath; without one, the entry ramp
+        // feed every strategy takes from the cutting data's slot feed.
         let ramp_feed = parameter("ramp_mm_min")
             .as_f64()
             .filter(|feed| feed.is_finite() && *feed > 0.0)
-            .unwrap_or(entry_feed);
+            .unwrap_or_else(|| {
+                chipwise_cam::engine::ramp_feed::entry_ramp_feed(
+                    input.operation.calculated.as_ref().unwrap_or(&Value::Null),
+                    None,
+                    entry_feed,
+                    cut_feed,
+                    input.machine.max_feed_mm_min,
+                    chipwise_ops_prismatic::adaptive::DEFAULT_RAMP_ANGLE.to_degrees(),
+                )
+            });
         // A picked floor bounds the levels itself, so feature floors and
         // reserved bores apply to whole-blank roughing only. The floors are
         // resolved along the setup's axis, so an indexed operation, which
@@ -542,6 +551,7 @@ impl<'a> Recipe<'a> {
             blank_max,
             cut_feed_mm_min: self.cut_feed,
             entry_feed_mm_min: self.entry_feed,
+            ramp_feed_mm_min: self.ramp_feed,
             flute_length_mm: ctx.cutter.flute_length(),
         })
     }

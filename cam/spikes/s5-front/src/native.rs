@@ -261,6 +261,7 @@ impl LivePattern<'_> {
             travel: feed.max(model.cut_feed_mm_min),
             cut: model.cut_feed_mm_min,
             entry: model.entry_feed_mm_min,
+            ramp: model.ramp_feed_mm_min,
         }
     }
 

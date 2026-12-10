@@ -113,6 +113,8 @@ impl Level {
 pub struct PostedModel {
     pub cut_feed_mm_min: f64,
     pub entry_feed_mm_min: f64,
+    /// Feed for helical and ramped descents.
+    pub ramp_feed_mm_min: f64,
     pub flute_length_mm: f64,
     pub blank_min: [f64; 3],
     pub blank_max: [f64; 3],
