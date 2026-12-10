@@ -11,9 +11,9 @@ import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const repo = join(root, '../..');
-// The server's operation catalog, captured as a test fixture.
-const catalogPath = join(repo, 'crates/chipwise-cam-server/tests/fixtures/operation-kinds.json');
-const catalog = JSON.parse(readFileSync(catalogPath, 'utf8'));
+// The kind ids and setting keys the server serves, one "<what> <name>" line each.
+const names = (what) => readFileSync(join(repo, 'crates/chipwise-cam-server/tests/fixtures/operation-kind-names.txt'), 'utf8')
+  .split('\n').filter((line) => line.startsWith(what + ' ')).map((line) => line.slice(what.length + 1));
 
 const modules = [];
 (function walk(dir) {
@@ -58,12 +58,12 @@ const count = (wanted) => {
 };
 
 test('workbench sources name no toolpath kind', () => {
-  const kinds = new Set(catalog.flatMap(({id, nativeKind}) => [id, nativeKind]).filter(Boolean));
+  const kinds = new Set([...names('kind'), ...names('native')]);
   assert.deepEqual([...count(kinds).keys()], []);
 });
 
 test('toolpath setting keys appear only where an allowance says why', () => {
-  const keys = new Set(catalog.flatMap(({schema}) => schema.fields.flatMap(({key, native}) => native ? [key, native] : [key])));
+  const keys = new Set(names('setting'));
   const actual = count(keys);
   const allowed = new Map();
   for (const {file, literal, count: n, reason} of JSON.parse(readFileSync(join(root, 'tests/fixtures/setting-literals.allow.json'), 'utf8'))) {

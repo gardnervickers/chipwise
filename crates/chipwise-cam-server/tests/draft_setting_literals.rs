@@ -15,17 +15,10 @@ struct Allowance<'a> {
 
 #[test]
 fn draft_setting_literals_stay_within_their_documented_allowances() {
-    let catalog: serde_json::Value = serde_json::from_str(include_str!(
-        "fixtures/operation-kinds.json"
-    ))
-    .unwrap();
-    let mut settings = BTreeSet::new();
-    for kind in catalog.as_array().unwrap() {
-        for field in kind["schema"]["fields"].as_array().unwrap() {
-            settings.insert(field["key"].as_str().unwrap());
-            settings.extend(field["native"].as_str());
-        }
-    }
+    let settings: BTreeSet<&str> = include_str!("fixtures/operation-kind-names.txt")
+        .lines()
+        .filter_map(|line| line.strip_prefix("setting "))
+        .collect();
     let found = literal_counts::literal_counts(include_str!("../src/draft.rs"), &settings);
     let entries: Vec<Allowance<'_>> =
         serde_json::from_str(include_str!("fixtures/draft-setting-literals.allow.json")).unwrap();

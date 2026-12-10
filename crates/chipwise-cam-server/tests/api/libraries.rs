@@ -3,22 +3,36 @@ use tower::ServiceExt;
 
 use crate::common::*;
 
-// The one golden for /api/operation-kinds: names, editable params and every
-// setting schema. The workbench JS tests read the same file, and spec_parity
-// no longer repeats it.
+// The kind ids and setting keys /api/operation-kinds serves, one sorted
+// line each, for the workbench literal tests and the draft.rs ratchet. A
+// label, default or schema change leaves it alone, and branches that add
+// different settings merge into the regenerated file.
 #[tokio::test]
 async fn operation_kinds_match_the_workbench_fixture() {
     let response = get("/api/operation-kinds").await;
+    let mut lines = std::collections::BTreeSet::new();
+    for kind in response.as_array().unwrap() {
+        lines.insert(format!("kind {}", kind["id"].as_str().unwrap()));
+        if let Some(native) = kind["nativeKind"].as_str() {
+            lines.insert(format!("native {native}"));
+        }
+        for field in kind["schema"]["fields"].as_array().unwrap() {
+            lines.insert(format!("setting {}", field["key"].as_str().unwrap()));
+            if let Some(native) = field["native"].as_str() {
+                lines.insert(format!("setting {native}"));
+            }
+        }
+    }
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/operation-kinds.json");
-    let actual = serde_json::to_string_pretty(&response).unwrap() + "\n";
+        .join("tests/fixtures/operation-kind-names.txt");
+    let actual: String = lines.iter().map(|line| format!("{line}\n")).collect();
     if std::env::var("UPDATE_GOLDEN").as_deref() == Ok("1") {
         std::fs::write(&path, &actual).unwrap();
     }
     let expected = std::fs::read_to_string(&path).unwrap();
     assert!(
         actual == expected,
-        "operation kinds changed; diff against {}",
+        "operation kind names changed; diff against {}",
         path.display()
     );
 }
