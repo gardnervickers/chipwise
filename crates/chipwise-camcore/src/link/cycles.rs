@@ -114,7 +114,7 @@ impl StandardLinker<'_> {
         })?;
         let stock_bounds = stock.material_bounds();
         let support = stock_bounds.map(corners);
-        let avoids = AvoidMeshes::for_job(job, env.part, Stage::Linking)?;
+        let avoids = AvoidMeshes::for_job(job, env.part, Stage::Linking, env.tolerance.total())?;
         let avoid_scenes = avoids
             .as_ref()
             .map(|meshes| meshes.scenes(job, Stage::Linking, env.scene.backend()))
