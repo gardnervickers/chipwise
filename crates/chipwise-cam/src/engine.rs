@@ -718,7 +718,6 @@ pub(crate) fn run(
         operation_setup,
         resolved_setup,
         setup,
-        job,
         part: part.bbox,
         stock: &job.stock,
     });
