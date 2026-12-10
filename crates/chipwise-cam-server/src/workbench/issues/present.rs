@@ -493,17 +493,7 @@ fn explain(
     }
     if text.contains("No admissible entry, lead-in or link reaches this piece") {
         issue["mergeOp"] = json!(op.is_some());
-        let stock = text
-            .split_once("Incoming stock stands ")
-            .map(|(_, rest)| format!(" Leftover stock stands {rest}"))
-            .unwrap_or_default();
-        return (
-            "No safe way into the cut".into(),
-            format!(
-                "Every ramp, lead-in and link the tool tried hits the stock, the vise or the machine.{stock} \
-                 Rough this area first, use a smaller tool, or select fewer faces."
-            ),
-        );
+        return ("No safe way into the cut".into(), no_entry_detail(text));
     }
     // Findings name their condition by code; the wording is free to change.
     if row["code"] == "lower.machine_collision" || row["code"] == "replay.machine_collision" {
@@ -968,20 +958,29 @@ fn switched_off(row: &Value, op: Option<Op>, issue: &mut Value) -> (String, Stri
 /// Refusal details read as advice; keep them but drop generic noise.
 fn explain_detail(detail: &str) -> String {
     if detail.contains("No admissible entry, lead-in or link reaches this piece") {
-        let stock = detail
-            .split_once("Incoming stock stands ")
-            .map(|(_, rest)| format!(" Leftover stock stands {rest}"))
-            .unwrap_or_default();
-        return format!(
-            "Every ramp, lead-in and link the tool tried hits the stock, the vise or the machine.{stock} \
-             Rough this area first, use a smaller tool, or select fewer faces."
-        );
+        return no_entry_detail(detail);
     }
     if detail.is_empty() {
         String::new()
     } else {
         sentence(detail)
     }
+}
+
+/// Why no entry reaches a piece: what blocks it where the planner names
+/// that, else the general advice, with any leftover stock it measured.
+fn no_entry_detail(text: &str) -> String {
+    let (text, stock) = match text.split_once("Incoming stock stands ") {
+        Some((text, rest)) => (text, format!(" Leftover stock stands {rest}")),
+        None => (text, String::new()),
+    };
+    if let Some((_, blocker)) = text.split_once("What blocks it is ") {
+        return format!("What blocks it is {}{stock}", blocker.trim_end());
+    }
+    format!(
+        "Every ramp, lead-in and link the tool tried hits the stock, the vise or the machine.{stock} \
+         Rough this area first, use a smaller tool, or select fewer faces."
+    )
 }
 
 fn capitalise(text: &str) -> String {
@@ -1180,6 +1179,27 @@ mod tests {
         assert_eq!(
             plain("Riser: General roughing.", None, None),
             "Riser: General roughing."
+        );
+    }
+
+    #[test]
+    fn a_refused_entry_says_what_blocks_it_when_the_planner_knows() {
+        let no_entry = "No admissible entry, lead-in or link reaches this piece.";
+        let holder = "What blocks it is the tool's shank or holder, which would meet stock standing above the part here. Use a longer stickout, or face or rough the top first.";
+        let lift = "What blocks it is lifting the tool out of the end of the previous piece, where stock stands above the cutter's flutes. Use a tool with longer flutes or reach, or rough that area first.";
+        assert_eq!(explain_detail(&format!("{no_entry} {lift}")), lift);
+        assert_eq!(
+            explain_detail(&format!(
+                "{no_entry} {holder} Incoming stock stands 1.0 mm above the tool tip at this entry point."
+            )),
+            format!(
+                "{holder} Leftover stock stands 1.0 mm above the tool tip at this entry point."
+            )
+        );
+        assert_eq!(
+            explain_detail(&format!("{no_entry} The cutter cannot come down.")),
+            "Every ramp, lead-in and link the tool tried hits the stock, the vise or the machine. \
+             Rough this area first, use a smaller tool, or select fewer faces."
         );
     }
 

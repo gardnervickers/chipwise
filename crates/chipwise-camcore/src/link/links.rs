@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::{cell::Cell, collections::VecDeque};
 
 use chipwise_contact::ToolPose;
 use chipwise_geom::{Curve3, Unit3};
@@ -12,7 +12,7 @@ use crate::pipeline::{PlanError, PlanErrorKind, ResolvedPass, SplitReason, resol
 
 use super::{
     EntrySelection, EntryStyle, LeadBlock, LiftProfile, LinkKind, PieceLinkReport, canonical,
-    check::{ANGULAR_EPS, CURVE_EPS, Checks, Motion, at, raised},
+    check::{ANGULAR_EPS, CURVE_EPS, Checks, EntryBlock, Motion, at, raised},
     clearance::{chord_outside, exit, raise, transfer},
     cut_spans,
     entry::{self, Access, Lead},
@@ -34,6 +34,10 @@ pub(super) struct State {
     end: Option<Endpoint>,
     recent_cuts: VecDeque<(ToolPose, ToolPose)>,
     section: Option<PassSection>,
+    /// Set while linking a piece when an entry that passed its own checks
+    /// was turned down only because the tool could not be withdrawn from
+    /// the end of the previous piece.
+    withdrawal_blocked: Cell<bool>,
 }
 
 /// Linker state before a piece, so `skip_unlinkable` can take it back.
@@ -126,6 +130,7 @@ impl State {
             .cancellation
             .check(&checks.job.op, crate::pipeline::Stage::Linking)?;
         checks.reset_avoid();
+        self.withdrawal_blocked.set(false);
         let tag = tag(pass.info.id);
         let wear = match pass.info.wear {
             Some(CompensationSide::Left) => Some(CompensationChange::Left),
@@ -195,23 +200,23 @@ impl State {
         let Some((lead, connection)) = selected else {
             if checks.options.allow_partial_coverage && wear.is_none() {
                 self.skipped_entries += 1;
-                self.first_entry_refusal
-                    .get_or_insert_with(|| checks.no_entry(at(&pass.samples[0])));
+                if self.first_entry_refusal.is_none() {
+                    self.first_entry_refusal = Some(self.refusal(checks, pass)?);
+                }
                 return Ok(false);
             }
-            return Err(checks
-                .entry_avoid_error(pass.info.id)
-                .unwrap_or_else(|| {
-                    if wear.is_some() {
-                        checks.error(
-                            pass.samples[0].tip,
-                            PlanErrorKind::NoAdmissibleEntry,
-                            "Wear compensation needs a checked linear lead-in, at least as long as the maximum wear radius. Choose a line or an arc with a line.",
-                        )
-                    } else {
-                        checks.no_entry(at(&pass.samples[0]))
-                    }
-                }));
+            if let Some(error) = checks.entry_avoid_error(pass.info.id) {
+                return Err(error);
+            }
+            return Err(if wear.is_some() {
+                checks.error(
+                    pass.samples[0].tip,
+                    PlanErrorKind::NoAdmissibleEntry,
+                    "Wear compensation needs a checked linear lead-in, at least as long as the maximum wear radius. Choose a line or an arc with a line.",
+                )
+            } else {
+                self.refusal(checks, pass)?
+            });
         };
 
         checks.reset_avoid();
@@ -340,6 +345,30 @@ impl State {
             lead_out_blocked,
         });
         Ok(true)
+    }
+
+    /// The refusal for a piece no entry reaches. It names what blocks the
+    /// piece where the linker can tell: the shank or holder meeting stock
+    /// at the piece's start, which no entry can avoid, or stock above the
+    /// flutes at the end of the previous piece, where every entry that
+    /// passed its own checks failed to withdraw the tool. Both are read
+    /// only now, when the piece is refused.
+    fn refusal(
+        &self,
+        checks: &Checks<'_, '_, '_>,
+        pass: &ResolvedPass,
+    ) -> Result<PlanError, PlanError> {
+        let start = at(&pass.samples[0]);
+        if checks.holder_meets_stock(start)? {
+            return Ok(checks.blocked_entry(start, Some(EntryBlock::Holder)));
+        }
+        if self.withdrawal_blocked.get()
+            && let Some(previous) = self.end
+            && checks.stock_above_flutes(previous.pose())
+        {
+            return Ok(checks.blocked_entry(previous.pose(), Some(EntryBlock::Withdrawal)));
+        }
+        Ok(checks.no_entry(start))
     }
 
     // Endpoints and recent cut chords in this restricted prefix depend on the
@@ -846,6 +875,10 @@ impl State {
         let changes_axis = pre.is_some_and(|pose| pose.axis != target.axis);
         let distance = checks.options.retract_distance;
         let clearance_step = 2.0 * checks.radius + checks.options.safe_distance.max(1.0);
+        // Whether some height failed only to withdraw the tool from the
+        // previous piece, and whether any failed later than that.
+        let mut withdrawal_failed = false;
+        let mut failed_after_withdrawal = false;
         for step in [0.0, 1.0, 2.0, 4.0] {
             stats::link_candidate();
             let via = raise(surface, distance + step * clearance_step);
@@ -882,12 +915,15 @@ impl State {
                 let Some((from_top, withdrawal)) =
                     self.withdraw(checks, via, from, previous.cut_here)?
                 else {
+                    withdrawal_failed = true;
                     continue;
                 };
                 if changes_axis && !checks.park(from_top)? {
+                    failed_after_withdrawal = true;
                     continue;
                 }
                 let Some(route) = transfer(via, from_top.tip, top.tip) else {
+                    failed_after_withdrawal = true;
                     continue;
                 };
                 let motions = std::iter::once(from_top.tip)
@@ -895,6 +931,7 @@ impl State {
                     .collect::<Vec<_>>();
                 let cross = entry::lines(&motions, target.axis, MoveKind::Rapid);
                 if !checks.exterior_transfer(&cross)? {
+                    failed_after_withdrawal = true;
                     continue;
                 }
                 connection.add(withdrawal, checks, tag);
@@ -940,6 +977,9 @@ impl State {
             connection.add(access.moves.iter().copied(), checks, tag);
             connection.entry = Some(access.selection);
             return Ok(Some(connection));
+        }
+        if withdrawal_failed && !failed_after_withdrawal {
+            self.withdrawal_blocked.set(true);
         }
         Ok(None)
     }
@@ -1162,7 +1202,9 @@ fn lead_block(
         lead.motions(false).next().map(Motion::start)
     };
     match joined {
-        Some(cut) => checks.joining(&[cut], || lead_block_checked(checks, lead, incoming, cutting)),
+        Some(cut) => checks.joining(&[cut], || {
+            lead_block_checked(checks, lead, incoming, cutting)
+        }),
         None => lead_block_checked(checks, lead, incoming, cutting),
     }
 }
