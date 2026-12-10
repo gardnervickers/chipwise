@@ -6,7 +6,7 @@ from scripts.ratchets import node_ratchets, rust_command, rust_ratchets
 def test_ratchets_cover_every_allowance_file():
     assert set(rust_ratchets()) >= {
         ("chipwise-cam", "stock_model_names"),
-        ("chipwise-cam-server", "draft_setting_literals"),
+        ("chipwise", "config_setting_literals"),
         ("chipwise-camcore", "private_stock_models"),
         ("chipwise-trig", "std_trig_calls"),
     }
