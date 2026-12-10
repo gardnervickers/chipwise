@@ -31,13 +31,26 @@ const MIN_PIECE_MM: f64 = 8.0;
 const MAX_PIECES: usize = 64;
 
 /// One parameter interval of a motion, as a motion of its own.
-struct Piece<'a, C> {
+pub(crate) struct Piece<'a, C: ?Sized> {
     curve: &'a C,
     from: f64,
     to: f64,
 }
 
-impl<C: PoseCurve> Piece<'_, C> {
+impl<'a, C: PoseCurve + ?Sized> Piece<'a, C> {
+    /// `curve` cut into `count` pieces of equal parameter span.
+    pub(crate) fn split(curve: &'a C, count: usize) -> impl Iterator<Item = Self> {
+        (0..count).map(move |i| Self {
+            curve,
+            from: if i == 0 { 0.0 } else { i as f64 / count as f64 },
+            to: if i + 1 == count {
+                1.0
+            } else {
+                (i + 1) as f64 / count as f64
+            },
+        })
+    }
+
     fn whole(&self) -> bool {
         self.from == 0.0 && self.to == 1.0
     }
@@ -51,7 +64,7 @@ impl<C: PoseCurve> Piece<'_, C> {
     }
 }
 
-impl<C: PoseCurve> PoseCurve for Piece<'_, C> {
+impl<C: PoseCurve + ?Sized> PoseCurve for Piece<'_, C> {
     fn pose(&self, s: f64) -> ToolPose {
         self.curve.pose(self.at(s))
     }
@@ -84,6 +97,25 @@ impl<C: PoseCurve> PoseCurve for Piece<'_, C> {
     }
 }
 
+/// Whether `curve` may be swept in pieces: a straight or free-axis motion.
+fn splits<C: PoseCurve + ?Sized>(curve: &C) -> bool {
+    curve
+        .fixed_curve()
+        .is_none_or(|(curve, _)| matches!(curve, Curve3::Line { .. }))
+}
+
+/// How many pieces of about [MIN_PIECE_MM] one motion swept alone is split
+/// into, so its sweep runs in parallel; at most 16, and 1 for a motion
+/// shorter than two pieces or one that does not split.
+pub(crate) fn piece_count<C: PoseCurve + ?Sized>(curve: &C) -> usize {
+    let length = curve.displacement_bound(0.0, 1.0);
+    if splits(curve) && length.is_finite() && length > 2.0 * MIN_PIECE_MM {
+        ((length / MIN_PIECE_MM).ceil() as usize).min(16)
+    } else {
+        1
+    }
+}
+
 /// How many pieces each motion is swept in. A motion far longer than the
 /// batch's median is split into pieces of about the median's length, but
 /// no shorter than [MIN_PIECE_MM], so one long motion does not hold up a
@@ -102,10 +134,7 @@ fn piece_counts<C: PoseCurve>(curves: &[C]) -> Vec<usize> {
         .iter()
         .zip(lengths)
         .map(|(curve, length)| {
-            let straight = curve
-                .fixed_curve()
-                .is_none_or(|(curve, _)| matches!(curve, Curve3::Line { .. }));
-            if straight && length.is_finite() && length > 4.0 * target {
+            if splits(curve) && length.is_finite() && length > 4.0 * target {
                 ((length / target).ceil() as usize).min(MAX_PIECES)
             } else {
                 1
@@ -134,17 +163,7 @@ pub(crate) fn scene_sweeps<C: PoseCurve>(
     let pieces: Vec<_> = curves
         .iter()
         .zip(&counts)
-        .flat_map(|(curve, &count)| {
-            (0..count).map(move |i| Piece {
-                curve,
-                from: if i == 0 { 0.0 } else { i as f64 / count as f64 },
-                to: if i + 1 == count {
-                    1.0
-                } else {
-                    (i + 1) as f64 / count as f64
-                },
-            })
-        })
+        .flat_map(|(curve, &count)| Piece::split(curve, count))
         .collect();
     let mut checked = whole_sweeps(scene, assembly, &pieces, options, gouge_tolerance).into_iter();
     curves
