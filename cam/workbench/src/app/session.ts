@@ -7,7 +7,7 @@ import { subscribe } from '../../contracts/status.js';
 import { firstUnzeroed, gateStep } from '../../contracts/route.js';
 import { openWork } from '../../contracts/adder.js';
 import { S, STORE, redraw, startSig, toast, viewport } from './state.ts';
-import { beginGen, built, finished, loadPlan, placeBuilt, rebuildTimeline, showWorking, syncChecks, track } from './plan.ts';
+import { beginGen, built, finished, loadPlan, pauseForEdit, placeBuilt, rebuildTimeline, showWorking, syncChecks, track } from './plan.ts';
 import { checkChainReview } from './chains.ts';
 import { openPanel, syncIssues, syncMark } from './select.ts';
 import { selectionFaces, syncSnaps } from './picking.ts';
@@ -266,6 +266,7 @@ export async function loadBodies() {
 
 let queue: Promise<any> = Promise.resolve();
 export function enqueue(label: string, run: (id: string) => Promise<any>): Promise<any> {
+  pauseForEdit();
   queue = queue.then(async () => {
     try {
       // An edit that aims at features is checked against the last plan with
