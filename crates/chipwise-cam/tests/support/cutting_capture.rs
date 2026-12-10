@@ -75,7 +75,7 @@ impl Capture {
 
     fn check(self) {
         let path =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cutting_capture.json");
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/cutting_capture.jsonl");
         stable_json::check_golden(&path, "cutting", &self.0, KNOWN_CROSS_PLATFORM);
     }
 }

@@ -113,8 +113,12 @@ fn compile_with(
         // ring cut: its cylindrical layers sweep wedges of rings, which
         // need no subdivision. Other layers are cut into straight pieces.
         let turned;
-        let tool_layers = match pure_turn(from, to, angle, turn_slack) {
-            Some((reach, sag)) => {
+        let tool_layers = match pure_turn(from, to, rotation_axis, angle, turn_slack) {
+            Some(Ring {
+                reach,
+                sag,
+                advance,
+            }) => {
                 // A turn that carries on the last one, the same way about
                 // the same line, makes one arc with it. An arc covers the
                 // tool at every pose along it but its two ends, so the pose
@@ -135,7 +139,12 @@ fn compile_with(
                     .map(|layer| {
                         (
                             *layer,
-                            ring_reach(layer, tool_layers, reach, turn_slack - sag),
+                            ring_reach(
+                                layer,
+                                tool_layers,
+                                reach,
+                                turn_slack - sag - 0.5 * advance.abs(),
+                            ),
                         )
                     })
                     .partition(|(_, outer)| outer.is_some());
@@ -159,6 +168,7 @@ fn compile_with(
                         rotation_axis,
                         angle,
                         reach,
+                        advance,
                     )?;
                 }
                 last_turn = Some(LastTurn {
@@ -315,18 +325,44 @@ fn ring_reach(layer: &Layer, layers: &[Layer], reach: f64, slack: f64) -> Option
     (covered || sliver <= slack).then_some(Outer::Top)
 }
 
-/// The distance of the tip from the line a move turns the tool about, and
-/// how far its arc stands off the chord between the tips, when the move is
-/// a turn about a line the tool points through and that stand-off is within
-/// `slack`.
-fn pure_turn(from: Pose, to: Pose, angle: f64, slack: f64) -> Option<(f64, f64)> {
+/// A move swept as a ring about the line it turns the tool about.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Ring {
+    /// The distance of the tip from the line.
+    reach: f64,
+    /// How far the arc stands off the chord between the tips.
+    sag: f64,
+    /// How far the tip advances along the line, as on a helix.
+    advance: f64,
+}
+
+/// The ring of a move that turns the tool about a `line` the tool points
+/// through, while the tip advances along that line by no more than twice
+/// what the slack leaves after the arc's stand-off.
+///
+/// The ring is swept at the move's middle along the line, so at any pose of
+/// the move it stands off the tool by at most half the advance along the
+/// line and by the arc's stand-off across it. Within `slack`, that is the
+/// difference a move swept as a turn may make. Each end pose is still
+/// swept where it is.
+fn pure_turn(from: Pose, to: Pose, line: [f64; 3], angle: f64, slack: f64) -> Option<Ring> {
     let delta = sub(to.tip, from.tip);
     let spin = sub(to.axis, from.axis);
     let reach = dot(delta, spin) / dot(spin, spin);
-    let off = norm(sub(delta, scale(spin, reach)));
+    let off = sub(delta, scale(spin, reach));
+    let advance = dot(off, line);
+    let across = norm(sub(off, scale(line, advance)));
     let sag = reach * (1.0 - chipwise_trig::cos(0.5 * angle));
-    (reach.is_finite() && reach > 0.0 && off <= 1e-9 * (1.0 + reach) && slack > 0.0 && sag <= slack)
-        .then_some((reach, sag))
+    (reach.is_finite()
+        && reach > 0.0
+        && across <= 1e-9 * (1.0 + reach)
+        && slack > 0.0
+        && sag + 0.5 * advance.abs() <= slack)
+        .then_some(Ring {
+            reach,
+            sag,
+            advance,
+        })
 }
 
 /// Record a cylindrical layer of a tool turning about a line: the layer at
@@ -346,8 +382,13 @@ fn append_turn(
     line: [f64; 3],
     angle: f64,
     reach: f64,
+    advance: f64,
 ) -> Result<(), String> {
-    let centre = sub(from.tip, scale(from.axis, reach));
+    // On the line, halfway along the tip's advance.
+    let centre = add(
+        sub(from.tip, scale(from.axis, reach)),
+        scale(line, 0.5 * advance),
+    );
     let radius = cylindrical(&layer).expect("a cylindrical layer");
     let halves = Turn::halves(
         centre,
@@ -518,6 +559,78 @@ mod tests {
             // and the sliver above the top rim, all thin against the cut.
             assert!(apart < 0.03 * total, "{apart} of {total} mm apart");
         }
+    }
+
+    /// A helix, the tool turning about a line while its tip advances a little
+    /// along it, is swept as rings about the line through each move's middle.
+    /// It removes what straight pieces remove to within half an advance, and
+    /// carries on from move to move. An advance past the slack, or a step
+    /// across the line, is cut into pieces.
+    #[test]
+    fn a_helix_swept_as_rings_matches_its_straight_pieces() {
+        let grid = Grid::new([-34.0; 3], [34.0; 3], 0.5).unwrap();
+        let cutter = Layer {
+            low: 0.0,
+            high: 20.0,
+            radius: Radius::Linear {
+                at_low: 4.0,
+                slope: 0.0,
+            },
+            max_radius: 4.0,
+            component: Component::Cutter,
+        };
+        let layers = BTreeMap::from([(1, vec![cutter])]);
+        let line = [1.0, 0.0, 0.0];
+        let first = normalize(cross(line, [0.3, 0.5, 0.8])).unwrap();
+        // One turn in 6° moves, advancing 0.05 mm along X per move.
+        let helix = |advance: f64, across: f64| -> Vec<PoseMove> {
+            let pose = |index: usize| {
+                let axis = rotate(first, line, (6.0 * index as f64).to_radians());
+                let along = [-1.5 + advance * index as f64, across * index as f64, 0.0];
+                Pose {
+                    tip: add(along, scale(axis, 12.0)),
+                    axis,
+                }
+            };
+            (0..60)
+                .map(|index| PoseMove {
+                    from: pose(index),
+                    to: pose(index + 1),
+                    rapid: false,
+                    tool: Some(1),
+                    op: None,
+                    line: index,
+                    t0: index as f64,
+                    t1: index as f64 + 1.0,
+                })
+                .collect()
+        };
+        let canceled = AtomicBool::new(false);
+        let moves = helix(0.05, 0.0);
+        let ring = compile_with(&moves, &layers, grid, &canceled, 1.0).unwrap();
+        let pieces = compile_with(&moves, &layers, grid, &canceled, 0.0).unwrap();
+        // Two halves per move, carried on, and the helix's two ends.
+        assert_eq!(ring.len(), 2 * 60 + 2);
+        assert!(pieces.len() > 4 * ring.len(), "{} pieces", pieces.len());
+        let (ring, pieces) = (removed(&ring, grid), removed(&pieces, grid));
+        let length = |runs: &[[f64; 2]]| runs.iter().map(|run| run[1] - run[0]).sum::<f64>();
+        let (mut total, mut apart) = (0.0, 0.0);
+        for (ring, pieces) in ring.iter().zip(&pieces) {
+            total += length(pieces);
+            apart += length(ring) + length(pieces) - 2.0 * shared(ring, pieces);
+        }
+        assert!(total > 500.0, "{total}");
+        assert!(apart < 0.03 * total, "{apart} of {total} mm apart");
+        // The arc of a 6° move 12 mm out stands 0.016 mm off its chord.
+        let turn = |moves: &[PoseMove], slack| {
+            let [from, to] = [moves[0].from, moves[0].to];
+            let rotation = normalize(cross(from.axis, to.axis)).unwrap();
+            pure_turn(from, to, rotation, 6f64.to_radians(), slack)
+        };
+        let ring = turn(&helix(0.05, 0.0), 0.05).expect("a helix within the slack");
+        assert!((ring.advance.abs() - 0.05).abs() < 1e-12 && (ring.reach - 12.0).abs() < 1e-9);
+        assert_eq!(turn(&helix(0.08, 0.0), 0.05), None);
+        assert_eq!(turn(&helix(0.0, 0.01), 1.0), None);
     }
 
     /// A bare cutter is swept as a wedge only while the sliver above its
