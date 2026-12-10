@@ -26,7 +26,7 @@ def test_contract_tests_cover_the_known_goldens_and_ratchets():
     tests = set(contract_tests())
     for expected in [
         ("chipwise-cam", "cutting_matches_the_golden"),
-        ("chipwise-cam", "kind_literals_outside_strategy_specs_stay_within_their_file_allowance"),
+        ("chipwise-cam", "the_built_in_stock_model_is_named_only_where_it_is_built"),
         ("chipwise-cam-server", "display_capture_matches_the_golden"),
         ("chipwise-cam-server", "operation_kinds_match_the_workbench_fixture"),
         ("chipwise-cam-server", "every_client_kind_resolves_to_its_strategy_and_display_id"),
@@ -65,7 +65,7 @@ def test_contract_tests_cover_the_tests_that_list_the_toolpath_kinds():
         ("chipwise-cam", "production_registry_preserves_kind_order_and_planner_families"),
         ("chipwise-cam", "specs_match_their_library_rows"),
         ("chipwise-cam-server", "every_toolpath_kind_has_picker_info"),
-        ("chipwise-cam-server", "unsupported_kind_is_named_and_engine_routes_are_gone"),
+        ("chipwise-cam-server", "next_kinds_are_listed_and_engine_routes_are_gone"),
     ]:
         assert expected in tests
 
