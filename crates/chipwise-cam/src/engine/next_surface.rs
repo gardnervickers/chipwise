@@ -496,6 +496,8 @@ impl NextPlanner for FinishingPlanner {
                     LinkOptions {
                         ordering: OrderingMode::AsGiven,
                         stock_linking: StockLinking::Incoming,
+                        local_stock_clearance: true,
+                        drop_beside_stock_rim: 1.0,
                         ..LinkOptions::default()
                     },
                     &selection,

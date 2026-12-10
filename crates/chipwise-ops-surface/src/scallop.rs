@@ -190,8 +190,9 @@ impl<'a> Scallop<'a> {
         }
         let selected = selection::select(self.surface, ctx, selection)?;
         let selected = selection::height(selected, ctx, selection.height)?;
-        let seams =
-            mesh::unresolved_seams(&selected, ctx.tolerance.share(ToleranceStage::Tessellation));
+        let tessellation = ctx.tolerance.share(ToleranceStage::Tessellation);
+        let selected = mesh::stitch_seams(&selected, tessellation)?;
+        let seams = mesh::unresolved_seams(&selected, tessellation);
         let working = if refine {
             subdivide(&selected, nominal, MAX_WORKING_TRIANGLES).map_err(|error| {
                 format!(
@@ -250,6 +251,9 @@ impl<'a> Scallop<'a> {
         }
 
         let mut guides = levels.guides;
+        for guide in &mut guides {
+            start_on_a_straight(guide);
+        }
         if self.spiral {
             guides = vec![spiral(
                 guides,
@@ -479,6 +483,69 @@ fn simplify(points: Vec<Point3>, tolerance: f64) -> Vec<Point3> {
         .zip(keep)
         .filter_map(|(point, keep)| keep.then_some(point))
         .collect()
+}
+
+/// Turning at one vertex, in radians, below which a closed guide still runs
+/// straight.
+const STRAIGHT_TURN: f64 = 0.26;
+
+/// Start a closed guide in the middle of its longest straight run. A level
+/// starts wherever the march met it, often in a corner, where the cutter
+/// has no room to come down beside a wall that still carries its
+/// allowance. Midway along a wall it can drop onto the guide as rows and
+/// levels do.
+fn start_on_a_straight(guide: &mut Guide) {
+    let points = &mut guide.points;
+    if !guide.closed || points.len() < 4 || points.first() != points.last() {
+        return;
+    }
+    points.pop();
+    let count = points.len();
+    let turn = |i: usize| {
+        let before = points[i] - points[(i + count - 1) % count];
+        let after = points[(i + 1) % count] - points[i];
+        match (before.try_normalize(), after.try_normalize()) {
+            (Some(a), Some(b)) => a.dot(b).clamp(-1.0, 1.0).acos(),
+            _ => 0.0,
+        }
+    };
+    let bends: Vec<usize> = (0..count).filter(|&i| turn(i) > STRAIGHT_TURN).collect();
+    let start = match bends.as_slice() {
+        // Smooth all round, such as a level around a dome.
+        [] => 0,
+        _ => {
+            // The straight runs lie between consecutive bends; with one
+            // bend, the run goes all the way round.
+            let steps = |from: usize, to: usize| match (to + count - from) % count {
+                0 => count,
+                steps => steps,
+            };
+            let length = |from: usize, to: usize| {
+                (0..steps(from, to))
+                    .map(|k| points[(from + k) % count].distance(points[(from + k + 1) % count]))
+                    .sum::<f64>()
+            };
+            let (from, to, run) = bends
+                .iter()
+                .zip(bends.iter().cycle().skip(1))
+                .map(|(&from, &to)| (from, to, length(from, to)))
+                .max_by(|a, b| a.2.total_cmp(&b.2))
+                .expect("a bend");
+            // Walk to the run's middle.
+            let mut walked = 0.0;
+            let mut middle = from;
+            for k in 0..steps(from, to) {
+                if walked >= run / 2.0 {
+                    break;
+                }
+                walked += points[(from + k) % count].distance(points[(from + k + 1) % count]);
+                middle = (from + k + 1) % count;
+            }
+            middle
+        }
+    };
+    points.rotate_left(start);
+    points.push(points[0]);
 }
 
 fn spiral(guides: Vec<Guide>, max_gap: f64) -> Result<Guide, String> {
