@@ -9,8 +9,8 @@
     "gouge_volume_mm3": 0.0,
     "gouge_location": null,
     "leftover_max_mm": 0.00349,
-    "leftover_p95_mm": 0.070102,
-    "leftover_volume_mm3": 2.031746,
+    "leftover_p95_mm": 0.070079,
+    "leftover_volume_mm3": 1.896296,
     "faces": {
       "end-caps": {
         "gouge_max_mm": 0.0,
@@ -24,8 +24,8 @@
         "gouge_max_mm": 0.0,
         "gouge_volume_mm3": 0.0,
         "leftover_max_mm": 0.003439,
-        "leftover_p95_mm": 0.063651,
-        "leftover_volume_mm3": 0.474074,
+        "leftover_p95_mm": 0.062983,
+        "leftover_volume_mm3": 0.338624,
         "leftover_location": {
           "op_id": null,
           "span": null,
@@ -41,8 +41,8 @@
         "gouge_max_mm": 0.0,
         "gouge_volume_mm3": 0.0,
         "leftover_max_mm": 0.003439,
-        "leftover_p95_mm": 0.062986,
-        "leftover_volume_mm3": 0.406349,
+        "leftover_p95_mm": 0.062796,
+        "leftover_volume_mm3": 0.270899,
         "leftover_location": {
           "op_id": null,
           "span": null,
@@ -58,7 +58,7 @@
         "gouge_max_mm": 0.0,
         "gouge_volume_mm3": 0.0,
         "leftover_max_mm": 0.000114,
-        "leftover_p95_mm": 0.056501,
+        "leftover_p95_mm": 0.056425,
         "leftover_volume_mm3": 0.067725,
         "leftover_location": {
           "op_id": null,
@@ -96,8 +96,8 @@
           "gouge_max_mm": 0.0,
           "gouge_volume_mm3": 0.0,
           "leftover_max_mm": 0.00349,
-          "leftover_p95_mm": 0.070102,
-          "leftover_volume_mm3": 2.031746,
+          "leftover_p95_mm": 0.070079,
+          "leftover_volume_mm3": 1.896296,
           "leftover_location": {
             "op_id": "mill-helix",
             "span": null,
@@ -114,8 +114,8 @@
             "gouge_max_mm": 0.0,
             "gouge_volume_mm3": 0.0,
             "leftover_max_mm": 0.003439,
-            "leftover_p95_mm": 0.063651,
-            "leftover_volume_mm3": 0.474074,
+            "leftover_p95_mm": 0.062983,
+            "leftover_volume_mm3": 0.338624,
             "leftover_location": {
               "op_id": "mill-helix",
               "span": null,
@@ -136,16 +136,16 @@
     "collisions": [],
     "regions": [],
     "region_summary": {
-      "count": 326,
+      "count": 302,
       "gouge_count": 0,
       "max_mm": 0.00349,
-      "volume_mm3": 2.031806
+      "volume_mm3": 1.89635
     },
     "engagement_max_deg": null,
     "engagement_p95_deg": null,
     "axial_engagement_max_mm": null,
     "air_cut_fraction": null,
-    "removed_volume_mm3": 111.53984,
+    "removed_volume_mm3": 111.643797,
     "cycle_time_s": 4.451914,
     "rotary_rate_max": 160.110927,
     "joint_limit_margin": null,
@@ -166,15 +166,15 @@
     "validation": [],
     "expectations": {
       "groove_centre_position_mm": {
-        "value": 0.158186,
+        "value": 0.15744,
         "location": {
           "op_id": "mill-helix",
           "span": null,
           "item": null,
           "point_mm": [
             2.5,
-            -0.110702,
-            2.797811
+            -0.11018,
+            2.797831
           ]
         }
       },
@@ -199,8 +199,8 @@
           "item": null,
           "point_mm": [
             12.5,
-            -0.110702,
-            2.797811
+            -0.11018,
+            2.797831
           ]
         }
       }
@@ -259,7 +259,7 @@
     {
       "name": "groove_centre_position_mm",
       "metric": "absolute_error",
-      "value": 0.158186,
+      "value": 0.15744,
       "limit": 0.41,
       "pass": true,
       "location": null
@@ -441,7 +441,7 @@
         {
           "name": "groove_centre_position_mm",
           "metric": "absolute_error",
-          "value": 12.436725,
+          "value": 12.434849,
           "limit": 0.41,
           "pass": false,
           "location": {
@@ -450,8 +450,8 @@
             "item": null,
             "point_mm": [
               2.5,
-              0.090736,
-              -2.798529
+              0.092049,
+              -2.798487
             ]
           }
         }
