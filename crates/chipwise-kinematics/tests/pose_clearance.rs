@@ -4,7 +4,8 @@ use chipwise_contact::clearance::{BodyAssembly, ClearanceScene, ObstacleKind};
 use chipwise_cutter::{Assembly, AssemblyGeometry, AxialCylinder, Cutter, CutterShape};
 use chipwise_geom::{Point3, Unit3, Vec3};
 use chipwise_kinematics::{
-    JointName, MachineBodyChecker, MachineHit, MachineModel, MachinePoseClearance, Setup, profiles,
+    JointName, Joints, MachineBodyChecker, MachineHit, MachineModel, MachinePoseClearance, Pose,
+    Setup, profiles,
 };
 use serde_json::{Value, json};
 
@@ -221,4 +222,88 @@ fn linear_travel_names_the_joint_and_needs_a_work_offset() {
     let chord = |x| (Point3::new(x, 0.0, 0.0), Unit3::Z);
     assert!(oracle.motion_hit(chord(0.0), chord(39.0)).is_none());
     assert!(oracle.motion_hit(chord(0.0), chord(41.0)).is_some());
+}
+
+#[test]
+fn a_seeded_chord_is_judged_on_the_branch_continued_from_the_seed() {
+    // A lug on the tilting cradle meets the spindle nose with the cradle
+    // tilted one way and not the other. The opposite tilt with the platter
+    // turned half a turn gives the tool the same axis.
+    let model = machine(
+        "xyzac-table-table",
+        json!([
+            {"name": "cradle lug", "mount": "A", "shape": "box",
+             "center": [6, 28, 0], "size": [3, 3, 3], "clearance_mm": 0.1}
+        ]),
+    );
+    let setup = setup();
+    let tool = tool();
+    let scene = ClearanceScene::new();
+    let oracle = MachinePoseClearance::new(&model, &setup, "flat", &tool, &scene, None, [0.0; 6])
+        .unwrap()
+        .unwrap();
+    let checker = MachineBodyChecker::new(&model, &setup).unwrap();
+    let assembly = BodyAssembly::new(&tool).unwrap();
+    let kin = model.kinematics(&setup).unwrap();
+    let tip = 2.0 * Vec3::Z;
+    let axis_at =
+        |a: f64, c: f64| Unit3::new(kin.forward([0.0, 0.0, 0.0, a, 0.0, c]).axis.into()).unwrap();
+    // The inverse solution nearest `near`, the rule lowering continues by.
+    let branch = |axis: Unit3, near: Joints| {
+        let pose = Pose {
+            tip: tip.to_array(),
+            axis: axis.get().to_array(),
+        };
+        let mut joints = kin.inverse_with_gauge(pose, near, 15.0).unwrap().best;
+        joints[..3].fill(0.0);
+        joints
+    };
+    let exact = |joints: Joints| {
+        checker
+            .check_motion(
+                Some(&assembly),
+                &[],
+                15.0,
+                joints,
+                joints,
+                |_| tip,
+                0.0,
+                true,
+            )
+            .is_some()
+    };
+    let target = axis_at(90.0, -60.0);
+    let default = branch(target, [0.0; 6]);
+    // A seed pose, itself on the setup's branch, from which the machine
+    // continues to the other tilt.
+    let (seed, seeded) = [-60.0, -30.0, 30.0, 60.0]
+        .into_iter()
+        .flat_map(|a| (-4..=4).map(move |i| (a, 20.0 * f64::from(i))))
+        .find_map(|(a, c)| {
+            let seed = axis_at(a, c);
+            let seeded = branch(target, branch(seed, [0.0; 6]));
+            (seeded[3].signum() != default[3].signum()).then_some((seed, seeded))
+        })
+        .expect("a seed that continues to the other tilt");
+    assert_ne!(
+        exact(default),
+        exact(seeded),
+        "the lug meets the nose on one tilt only: {default:?} {seeded:?}"
+    );
+    let chord = [(tip, target), (tip + 0.5 * Vec3::X, target)];
+    // Unseeded, the chord is judged on the setup's branch.
+    assert_eq!(
+        oracle.motion_hit(chord[0], chord[1]).is_some(),
+        exact(default)
+    );
+    // Seeded, on the branch lowering continues on from the seed.
+    assert_eq!(
+        oracle.path_hit_from((tip, seed), chord).is_some(),
+        exact(seeded)
+    );
+    // Seeded from its own start, the chord is judged as unseeded.
+    assert_eq!(
+        oracle.path_hit_from(chord[0], chord).is_some(),
+        exact(default)
+    );
 }

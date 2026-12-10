@@ -497,3 +497,49 @@ fn a_piece_only_the_machine_keeps_from_linking_names_both_bodies() {
         error.message
     );
 }
+
+/// Records where every chained machine query is seeded from, and answers
+/// as the body it wraps.
+struct Seeds<'a> {
+    body: &'a dyn PoseObstacles,
+    seen: std::sync::Mutex<Vec<(ToolPose, ToolPose)>>,
+}
+
+impl PoseObstacles for Seeds<'_> {
+    fn pose_hit(&self, tip: Point3, axis: Unit3) -> Option<PoseHit> {
+        self.body.pose_hit(tip, axis)
+    }
+
+    fn motion_hit(&self, from: ToolPose, to: ToolPose) -> Option<PoseHit> {
+        self.body.motion_hit(from, to)
+    }
+
+    fn path_hit_from(&self, near: ToolPose, poses: &[ToolPose]) -> Option<PoseHit> {
+        self.seen.lock().unwrap().push((near, poses[0]));
+        self.body.path_hit_from(near, poses)
+    }
+}
+
+#[test]
+fn a_link_is_judged_from_the_end_of_the_previous_piece() {
+    let between = body(|tip, _| tip.x.abs() < 0.5 && tip.z < BODY_TOP);
+    let (reference, _) = rows_plan(Some(&between)).unwrap();
+    let seeds = Seeds {
+        body: &between,
+        seen: Default::default(),
+    };
+    let (path, _) = rows_plan(Some(&seeds)).unwrap();
+    assert_eq!(path, reference);
+    let seen = seeds.seen.into_inner().unwrap();
+    // The link over the body leaves the first row in more than one move.
+    // Each move after the first is judged from where the link began.
+    let seeded: Vec<_> = seen
+        .iter()
+        .filter(|(near, start)| near != start)
+        .map(|(near, _)| *near)
+        .collect();
+    assert!(!seeded.is_empty(), "{seen:?}");
+    assert!(seeded.iter().all(|near| *near == seeded[0]), "{seeded:?}");
+    // The first row ends at x = -1.
+    assert!(seeded[0].tip.x < -0.5, "{:?}", seeded[0]);
+}
