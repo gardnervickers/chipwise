@@ -1,10 +1,12 @@
 # S2 adaptive clearing experiment
 
-From the repository root, materialize the pinned camlib sources and enter the
-project shell. The spike is a standalone Cargo workspace.
+This spike is archived: it builds against upstream camlib, whose pin and patches
+were removed from the repository on 2026-12-10. To run it, check out a commit
+before that removal (for example 457a7ed1) and materialize camlib there with
+`python3 cam/scripts/fetch_camlib.py --port-source`. The spike is a standalone
+Cargo workspace.
 
 ```sh
-python3 cam/scripts/fetch_camlib.py --port-source
 nix develop
 cd cam/spikes/s2-adaptive
 cargo test --release --locked
