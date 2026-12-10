@@ -49,6 +49,18 @@ fn plan_once(
     // Preserve ring order and check exterior links against incoming stock
     // first. A link may need material removed by an earlier pass.
     links.ordering = OrderingMode::AsPrepared;
+    // A lead at depth starts in the space the levels above it cut, and the
+    // stock from before the operation does not show that space. When the
+    // profile has such leads, plan against stock replayed inside the
+    // operation first; the incoming-stock plan would pass those leads over
+    // and be planned again this way.
+    if contour.leads_below_first_level() {
+        let mut replayed = links.clone();
+        replayed.local_stock_clearance = true;
+        if let Ok(planned) = chain(&op, replayed) {
+            return Ok((planned, contour.report()));
+        }
+    }
     let mut incoming = links.clone();
     incoming.stock_linking = StockLinking::Incoming;
     incoming.local_stock_clearance = true;
