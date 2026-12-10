@@ -380,7 +380,7 @@ impl<'a> StandardLinker<'a> {
     ) -> Result<(Vec<Span>, LinkReport), PlanError> {
         let verified_arcs = arc_audit == CutArcAudit::AlreadyChecked;
         job_check(passes, job, env, &self.options)?;
-        let avoid_meshes = AvoidMeshes::for_job(job, env.part, Stage::Linking)?;
+        let avoid_meshes = AvoidMeshes::for_job(job, env.part, Stage::Linking, env.tolerance.total())?;
         let avoids = avoid_meshes
             .as_ref()
             .map(|meshes| meshes.scenes(job, Stage::Linking, env.scene.backend()))
