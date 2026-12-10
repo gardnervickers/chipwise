@@ -484,24 +484,18 @@ async fn an_acetal_plate_posts_one_full_depth_springless_finish_above_minimum_ch
         .iter()
         .find(|note| note["kind"] == "rubbing")
         .unwrap_or_else(|| panic!("no rubbing group: {}", edited["job"]["readiness"]));
-    let notes: Vec<_> = rubbing["targets"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|target| target["op"] == id)
-        .filter_map(|target| target["text"].as_str())
-        .collect();
+    // The feed too light to cut is a problem; that spring passes may rub is
+    // advice, not listed (Gardner, 2026-12-09).
+    assert_eq!(rubbing["count"], 1, "{rubbing}");
+    assert_eq!(rubbing["target"]["op"], id, "{rubbing}");
+    let text = rubbing["text"].as_str().unwrap();
     assert!(
-        notes
-            .iter()
-            .any(|note| note.starts_with("Actual maximum chip thickness ")),
-        "{notes:?}"
+        text.starts_with("Actual maximum chip thickness "),
+        "{rubbing}"
     );
     assert!(
-        notes
-            .iter()
-            .any(|note| note.contains("0.0000 mm nominal chip thickness")),
-        "{notes:?}"
+        !text.contains("0.0000 mm nominal chip thickness"),
+        "{rubbing}"
     );
 }
 
