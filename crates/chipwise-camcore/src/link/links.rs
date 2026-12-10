@@ -27,8 +27,8 @@ const RECENT_CHORDS: usize = 128;
 pub(super) struct State {
     pub(super) spans: Vec<Span>,
     pub(super) reports: Vec<PieceLinkReport>,
-    pub(super) skipped_entries: usize,
-    pub(super) first_entry_refusal: Option<PlanError>,
+    /// Pieces partial coverage passed over, with the refusal for each.
+    pub(super) entry_refusals: Vec<PlanError>,
     /// Pieces left out by `skip_unlinkable`, with the refusal for each.
     pub(super) left_out: Vec<PlanError>,
     end: Option<Endpoint>,
@@ -199,10 +199,8 @@ impl State {
         }
         let Some((lead, connection)) = selected else {
             if checks.options.allow_partial_coverage && wear.is_none() {
-                self.skipped_entries += 1;
-                if self.first_entry_refusal.is_none() {
-                    self.first_entry_refusal = Some(self.refusal(checks, pass)?);
-                }
+                let refusal = self.refusal(checks, pass)?;
+                self.entry_refusals.push(refusal);
                 return Ok(false);
             }
             if let Some(error) = checks.entry_avoid_error(pass.info.id) {

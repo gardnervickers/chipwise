@@ -61,7 +61,10 @@ use self::{
     stock::{LocalStock, corners},
 };
 
-/// Prefix of the path note emitted when an operation retains partial coverage.
+/// Start of the one path note of an operation that keeps partial coverage,
+/// followed by ` M of N at X Y Z: ` and a reason: M of the N scheduled
+/// pieces were passed over or left out, and the reason is the commonest
+/// refusal among them, placed at its first piece in part-frame mm.
 pub const PARTIAL_COVERAGE_NOTE: &str = "Partial surface coverage";
 /// Start of the comment for each piece `skip_unlinkable` leaves out,
 /// followed by ` at X Y Z: ` with its part-frame start in mm and the reason.
@@ -874,17 +877,39 @@ impl<'a> StandardLinker<'a> {
                 .collect();
             state.spans.splice(0..0, notes);
         }
-        if state.skipped_entries > 0 {
-            if state.reports.is_empty() {
-                return Err(state.first_entry_refusal.expect("entry refusal"));
+        if !state.entry_refusals.is_empty() && state.reports.is_empty() {
+            return Err(state.entry_refusals.swap_remove(0));
+        }
+        let refusals: Vec<_> = state.entry_refusals.iter().chain(&state.left_out).collect();
+        if self.options.allow_partial_coverage && !refusals.is_empty() {
+            // Stock heights differ from piece to piece without changing
+            // the reason.
+            fn reason(error: &PlanError) -> (Option<&str>, bool) {
+                let mut parts = error.message.splitn(2, check::INCOMING_STOCK);
+                (parts.next(), parts.next().is_some())
             }
-            state.spans.insert(
-                0,
-                Span::Event(MachineEvent::Comment(format!(
-                    "{PARTIAL_COVERAGE_NOTE}. No clear entry for {} cutting pieces.",
-                    state.skipped_entries,
-                ))),
+            let common = refusals
+                .iter()
+                .enumerate()
+                .max_by_key(|&(index, error)| {
+                    let count = refusals
+                        .iter()
+                        .filter(|other| reason(other) == reason(error))
+                        .count();
+                    (count, std::cmp::Reverse(index))
+                })
+                .map(|(_, error)| *error)
+                .expect("a refusal");
+            let [x, y, z] = common.location.unwrap_or_default().to_array();
+            let note = format!(
+                "{PARTIAL_COVERAGE_NOTE} {} of {} at {x} {y} {z}: {}",
+                refusals.len(),
+                schedule.len(),
+                common.message
             );
+            state
+                .spans
+                .insert(0, Span::Event(MachineEvent::Comment(note)));
         }
         if let Some(mut work) = local_profile {
             if let Some(stock) = &local_incoming {
