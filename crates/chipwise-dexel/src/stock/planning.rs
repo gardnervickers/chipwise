@@ -581,39 +581,25 @@ impl PlanningStock {
             u8::from(self.uncut_box),
             u8::from(self.is_empty()),
         ]);
-        for ray in sim.rays.iter().flat_map(ReplayVec::iter) {
-            if let Some(material) = ray.material {
-                hash.update([1]);
-                hash.update(material.low.to_le_bytes());
-                hash.update(material.high.to_le_bytes());
-            } else {
-                hash.update([0]);
-            }
-            let write_run = |hash: &mut Sha256, (range, live): (Range, bool)| {
-                hash.update([if live { 1 } else { 2 }]);
-                hash.update(range.low.to_le_bytes());
-                hash.update(range.high.to_le_bytes());
-            };
-            let mut run: Option<(Range, bool)> = None;
-            for interval in ray.intervals.iter() {
-                let live = interval.source == UNCUT;
-                match &mut run {
-                    Some((range, was_live))
-                        if *was_live == live && range.high == interval.range.low =>
-                    {
-                        range.high = interval.range.high;
-                    }
-                    _ => {
-                        if let Some(previous) = run.replace((interval.range, live)) {
-                            write_run(&mut hash, previous);
-                        }
-                    }
+        // Rays are hashed in fixed chunks in parallel, and the chunks'
+        // digests in order: the same value whatever the thread count.
+        const CHUNK: usize = 4096;
+        let chunks: Vec<(usize, usize)> = (0..3)
+            .flat_map(|axis| (0..sim.rays[axis].len().div_ceil(CHUNK)).map(move |c| (axis, c)))
+            .collect();
+        let digests: Vec<[u8; 32]> = chunks
+            .par_iter()
+            .map(|&(axis, chunk)| {
+                let rays = &sim.rays[axis];
+                let mut hash = Sha256::new();
+                for index in chunk * CHUNK..((chunk + 1) * CHUNK).min(rays.len()) {
+                    hash_ray(&mut hash, &rays[index]);
                 }
-            }
-            if let Some(last) = run {
-                write_run(&mut hash, last);
-            }
-            hash.update([0]);
+                hash.finalize().into()
+            })
+            .collect();
+        for digest in digests {
+            hash.update(digest);
         }
         hash.finalize().into()
     }
@@ -1140,6 +1126,41 @@ impl PlanningStock {
     }
 }
 
+/// One ray's current material for [PlanningStock::material_fingerprint]:
+/// its cached envelope, then its live and removed runs.
+fn hash_ray(hash: &mut Sha256, ray: &Ray) {
+    if let Some(material) = ray.material {
+        hash.update([1]);
+        hash.update(material.low.to_le_bytes());
+        hash.update(material.high.to_le_bytes());
+    } else {
+        hash.update([0]);
+    }
+    let write_run = |hash: &mut Sha256, (range, live): (Range, bool)| {
+        hash.update([if live { 1 } else { 2 }]);
+        hash.update(range.low.to_le_bytes());
+        hash.update(range.high.to_le_bytes());
+    };
+    let mut run: Option<(Range, bool)> = None;
+    for interval in ray.intervals.iter() {
+        let live = interval.source == UNCUT;
+        match &mut run {
+            Some((range, was_live)) if *was_live == live && range.high == interval.range.low => {
+                range.high = interval.range.high;
+            }
+            _ => {
+                if let Some(previous) = run.replace((interval.range, live)) {
+                    write_run(hash, previous);
+                }
+            }
+        }
+    }
+    if let Some(last) = run {
+        write_run(hash, last);
+    }
+    hash.update([0]);
+}
+
 /// The grid axis a unit direction runs along, when it does to within
 /// rounding. A chart turned a quarter turn about a grid axis carries its
 /// normal on another grid axis only up to the rounding of the turn, about
@@ -1201,6 +1222,21 @@ mod fitted_spacing_tests {
 #[cfg(test)]
 mod extent_tests {
     use super::*;
+
+    /// The material fingerprint hashes rays in parallel chunks, and does not
+    /// depend on the thread count.
+    #[test]
+    fn the_material_fingerprint_does_not_depend_on_the_thread_count() {
+        let stock = reach::tests::cut_box();
+        let fingerprint = |threads: usize| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| stock.material_fingerprint())
+        };
+        assert_eq!(fingerprint(1), fingerprint(5));
+    }
 
     /// A direction a quarter turn leaves within rounding of a grid axis is
     /// read along that axis: the same heights as the exact axis.
