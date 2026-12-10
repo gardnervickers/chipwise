@@ -1,5 +1,4 @@
 {
-  "crates/chipwise-cam-server/src/draft/tool_library.rs": 1,
   "crates/chipwise-cam-server/src/geometry.rs": 1,
   "crates/chipwise-cam-server/src/next/tests/picked_roughing.rs": 2,
   "crates/chipwise-cam-server/src/workbench/issues/present.rs": 1,
@@ -139,5 +138,6 @@
   "crates/chipwise-toolpath/src/spline.rs": 2,
   "crates/chipwise-toolpath/src/validation.rs": 9,
   "crates/chipwise-tools/src/barrel.rs": 5,
-  "crates/chipwise-tools/src/query.rs": 4
+  "crates/chipwise-tools/src/query.rs": 4,
+  "crates/chipwise/src/config/tool_library.rs": 1
 }

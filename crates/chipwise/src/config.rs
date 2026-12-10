@@ -1,4 +1,6 @@
-//! Editable section 8 job state and its adapter to the native CAM planner.
+//! The configuration layer: the editable job a host or the workbench changes
+//! through settings, and its adapter to the native CAM planner. No HTTP; the
+//! server is one client of it.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -6,6 +8,7 @@ use std::{
 };
 
 mod bulk_feeds;
+pub mod catalog;
 mod compat;
 mod setups;
 
@@ -66,7 +69,7 @@ pub struct Draft {
 }
 
 /// Why a saved operation is listed without a toolpath.
-pub(crate) const UNLOADED_REASON: &str = "This saved operation did not load: the part, setup or \
+pub const UNLOADED_REASON: &str = "This saved operation did not load: the part, setup or \
     preceding operations no longer produce it. Delete it, or add the operation again.";
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -81,9 +84,8 @@ pub struct OpEdit {
     pub duplicate_of: Option<String>,
     ordered: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub(crate) enabled_edited: bool,
+    pub enabled_edited: bool,
 }
-
 
 /// Saved settings without the roughing strategy of earlier builds, which no
 /// longer chooses anything.
@@ -221,7 +223,7 @@ impl Draft {
             profile => cutting::machine_profile(string(profile, "machine.profileId")?)?.name,
         };
         job.postprocessor = string(&settings["post"], "post")?.into();
-        crate::output::lookup(&job.postprocessor)?;
+        crate::post::lookup(&job.postprocessor)?;
         job.coolant = if settings["coolant"].is_null() {
             Coolant::default()
         } else {
@@ -513,7 +515,7 @@ impl Draft {
     /// Whether the last plan, rather than the operator, switched this
     /// suggested operation off. An operation disabled by hand in a job file
     /// still carries the status of the plan that last ran it.
-    pub(crate) fn switched_off(&self, op: &Operation) -> bool {
+    pub fn switched_off(&self, op: &Operation) -> bool {
         chipwise_cam::switched_off(op)
             && !self.is_deleted(&op.id)
             && !self.ops.get(&op.id).is_some_and(|edit| edit.enabled_edited)
@@ -673,15 +675,13 @@ impl Draft {
                 let setup = self.setup(string(&body["setup"], "setup")?)?.id.clone();
                 let after = optional_text(body, "after")?;
                 let id = Uuid::new_v4().to_string();
-                let base = crate::presentation::operation_name(kind, &Value::Null);
+                let base = catalog::operation_name(kind, &Value::Null);
                 let existing: BTreeSet<_> = self
                     .engine
                     .operations
                     .iter()
                     .filter(|op| !self.is_deleted(&op.id))
-                    .map(|op| {
-                        crate::presentation::operation_display_name(Some(self), op, &Value::Null)
-                    })
+                    .map(|op| catalog::operation_display_name(Some(self), op, &Value::Null))
                     .collect();
                 let name = if existing.contains(&base) {
                     (2..)
@@ -772,7 +772,11 @@ impl Draft {
                 }
                 op.id = Uuid::new_v4().to_string();
                 op.calculated = None;
-                if let Some(targets) = edit.targets.as_ref().filter(|_| supports_kind(op.kind.as_str())) {
+                if let Some(targets) = edit
+                    .targets
+                    .as_ref()
+                    .filter(|_| supports_kind(op.kind.as_str()))
+                {
                     op.targets = Some(decode_targets(targets)?);
                     op.geometry = None;
                     op.geometry_frame = None;
@@ -954,11 +958,7 @@ impl Draft {
 
     /// Adds a setup with a part face toward the tool. Returns the setup's
     /// ID: the face's name, numbered when another setup already has it.
-    pub(crate) fn add_setup(
-        &mut self,
-        face: &str,
-        fixture: Option<&str>,
-    ) -> Result<String, String> {
+    pub fn add_setup(&mut self, face: &str, fixture: Option<&str>) -> Result<String, String> {
         let axes = chipwise_cam::SetupAxes::facing(face).ok_or("unknown setup side")?;
         let fixture = fixture.map(setup_fixture).transpose()?;
         let id = (1..)
@@ -1076,7 +1076,12 @@ impl Draft {
     }
 
     fn edit_op(&mut self, part: Option<&Part>, id: &str, body: &Value) -> Result<(), String> {
-        for limit in [&fields::BOUNDARY, &fields::AVOID, &fields::HEIGHT, &fields::CONTAINMENT] {
+        for limit in [
+            &fields::BOUNDARY,
+            &fields::AVOID,
+            &fields::HEIGHT,
+            &fields::CONTAINMENT,
+        ] {
             let key = limit.client;
             if body.get(key).is_some() {
                 return Err(format!("Operation {key} belongs in params."));
@@ -1232,14 +1237,17 @@ impl Draft {
             None if reset_tool => None,
             None => edit
                 .and_then(|edit| edit.tool_id.as_deref())
-                .or_else(|| op.overrides.get(fields::TOOL.native).and_then(Value::as_str))
+                .or_else(|| {
+                    op.overrides
+                        .get(fields::TOOL.native)
+                        .and_then(Value::as_str)
+                })
                 .or_else(|| op.calculated.as_ref()?.get(fields::TOOL.native)?.as_str()),
         };
         for (stored, value) in body["params"].as_object().into_iter().flatten() {
             let key = client_param(stored);
             let limited = key == fields::STEPDOWN.client || key == fields::STEPOVER.client;
-            if !limited || value["source"] == "calc" && value.get("value").is_none()
-            {
+            if !limited || value["source"] == "calc" && value.get("value").is_none() {
                 continue;
             }
             let value = value.get("value").unwrap_or(value);
@@ -1656,7 +1664,7 @@ impl Draft {
 
 /// The setupSettings fields a setup accepts, and the reason for each field it
 /// refuses. The command and the snapshot both use this.
-pub(crate) fn settable(_setup: &Setup) -> (Vec<&'static str>, Map<String, Value>) {
+pub fn settable(_setup: &Setup) -> (Vec<&'static str>, Map<String, Value>) {
     (
         vec![
             "origin",
@@ -1920,7 +1928,7 @@ fn validate_targets(value: &Value) -> Result<Value, String> {
     Ok(value.clone())
 }
 
-pub(crate) fn has_targets(targets: &Value) -> bool {
+pub fn has_targets(targets: &Value) -> bool {
     targets["filter"].is_string()
         || targets["filter"]
             .as_array()
@@ -1928,7 +1936,7 @@ pub(crate) fn has_targets(targets: &Value) -> bool {
         || has_explicit_targets(targets)
 }
 
-pub(crate) fn has_explicit_targets(targets: &Value) -> bool {
+pub fn has_explicit_targets(targets: &Value) -> bool {
     targets["chainSource"].is_string()
         || ["faces", "edges", "features", "chains"]
             .iter()
@@ -1955,11 +1963,11 @@ fn is_authored(op: &Operation) -> bool {
     op.geometry.is_some() || op.targets.is_some()
 }
 
-pub(crate) fn native_kind(kind: &str) -> &str {
+pub fn native_kind(kind: &str) -> &str {
     spec::spec_for_client(kind).map_or(kind, |strategy| strategy.native_kind.as_str())
 }
 
-pub(crate) fn is_finish_setting(key: &str) -> bool {
+pub fn is_finish_setting(key: &str) -> bool {
     fields::FINISH_LIMITS
         .iter()
         .any(|setting| setting.client == key)
@@ -1978,7 +1986,7 @@ fn selection_layer<'a>(
         .unwrap_or(&op.overrides)
 }
 
-pub(crate) fn saved_selection<'a>(
+pub fn saved_selection<'a>(
     op: &'a Operation,
     edit: Option<&'a OpEdit>,
     native: &str,
@@ -1989,7 +1997,7 @@ pub(crate) fn saved_selection<'a>(
         .or_else(|| layer.get(native))
 }
 
-pub(crate) fn selection_issues(
+pub fn selection_issues(
     op: &Operation,
     edit: Option<&OpEdit>,
     part: Option<&Part>,
@@ -2156,12 +2164,7 @@ fn carry_refused_options(op: &mut Operation, edit: &OpEdit) {
     }
 }
 
-pub(crate) fn awaiting_param(
-    kind: &str,
-    key: &str,
-    value: &Value,
-    all: &Map<String, Value>,
-) -> bool {
+pub fn awaiting_param(kind: &str, key: &str, value: &Value, all: &Map<String, Value>) -> bool {
     if is_finish_setting(client_param(key))
         || value.is_null()
         || key == fields::DWELL.client && value.as_f64() == Some(0.)
@@ -2189,7 +2192,7 @@ fn supports_parameter(kind: &str, parameter: &str) -> bool {
     })
 }
 
-pub(crate) fn supports_kind(kind: &str) -> bool {
+pub fn supports_kind(kind: &str) -> bool {
     engine_kind(kind).is_some()
 }
 
@@ -2219,7 +2222,7 @@ pub fn native_param(kind: &str, key: &str) -> Option<&'static str> {
     supports_parameter(kind, setting.native).then_some(setting.native)
 }
 
-pub(crate) fn flat_finish_param_max(key: &str, tool: Option<&Value>) -> Option<f64> {
+pub fn flat_finish_param_max(key: &str, tool: Option<&Value>) -> Option<f64> {
     if key == fields::STEPDOWN.client {
         Some(cutting::FLAT_FINISH_MAX_STEPDOWN_MM)
     } else if key == fields::STEPOVER.client {
@@ -2229,11 +2232,7 @@ pub(crate) fn flat_finish_param_max(key: &str, tool: Option<&Value>) -> Option<f
     }
 }
 
-pub(crate) fn flat_finish_range_error(
-    key: &str,
-    value: &Value,
-    tool: Option<&Value>,
-) -> Option<String> {
+pub fn flat_finish_range_error(key: &str, value: &Value, tool: Option<&Value>) -> Option<String> {
     let max = flat_finish_param_max(key, tool)?;
     let amount = value.as_f64()?;
     (!(0.0 < amount && amount <= max)).then(|| {

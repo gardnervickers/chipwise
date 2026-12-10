@@ -4,7 +4,7 @@ use tower::ServiceExt;
 use crate::common::*;
 
 // The kind ids and setting keys /api/operation-kinds serves, one sorted
-// line each, for the workbench literal tests and the draft.rs ratchet. A
+// line each, for the workbench literal tests and the config.rs ratchet. A
 // label, default or schema change leaves it alone, and branches that add
 // different settings merge into the regenerated file.
 #[tokio::test]

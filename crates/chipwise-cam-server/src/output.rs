@@ -19,32 +19,6 @@ use chipwise::release::Hold;
 /// while it is the only hold.
 const VERIFICATION_PENDING: &str = "Run verification for the current job revision";
 
-/// The posts to choose from, one per controller. A controller's post
-/// without TCP is left out: posting swaps it in by itself on a machine
-/// with one rotary and no TCP (`tcp::pivot_for`).
-pub fn posts() -> Value {
-    let registry = tcp::registry();
-    let pivots: BTreeSet<&str> = registry
-        .iter()
-        .filter_map(|post| post.without_tcp())
-        .collect();
-    json!(registry
-        .iter()
-        .filter(|post| !pivots.contains(post.id()))
-        .map(|post| {
-            let id = match post.id() {
-                "linuxcnc-tcp" => "linuxcnc",
-                id => id,
-            };
-            json!({
-                "id":id, "name":post.display_name(), "source":"built-in",
-                "version":env!("CARGO_PKG_VERSION"), "ext":format!(".{}", post.file_extension()),
-                "optionsSchema":post.options_schema(),
-            })
-        })
-        .collect::<Vec<_>>())
-}
-
 use chipwise::post::post_setup_reusing;
 pub(crate) use chipwise::post::{
     Lowering, PostHeader, clean_stem, lookup, post_setup_with_lowering, post_work_offset,

@@ -21,7 +21,7 @@ mod aligned_part;
 mod api;
 #[cfg(test)]
 mod coupon_selection;
-mod draft;
+use chipwise::config as draft;
 mod event_log;
 mod geometry;
 mod lab; // WP-07 Lab

@@ -16,6 +16,7 @@ chipwise-finding = { path = "../chipwise-finding" }
 chipwise-geom = { path = "../chipwise-geom" }
 chipwise-kinematics = { path = "../chipwise-kinematics" }
 chipwise-post = { path = "../chipwise-post" }
+uuid = { version = "1", features = ["v4"] }
 chipwise-sim = { path = "../chipwise-sim" }
 chipwise-stockview = { path = "../chipwise-stockview" }
 chipwise-toolpath = { path = "../chipwise-toolpath" }

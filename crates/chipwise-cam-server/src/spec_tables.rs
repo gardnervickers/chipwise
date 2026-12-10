@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use chipwise_cam::spec::{self, DefaultValue};
 use serde_json::{Value, json};
 
-use crate::{draft, presentation};
+use crate::draft;
 
 fn default_value(default: DefaultValue) -> Value {
     match default {
@@ -53,7 +53,7 @@ fn every_client_kind_resolves_to_its_strategy_and_display_id() {
             .client_kinds
             .first()
             .map_or(native, |client| client.id);
-        assert_eq!(presentation::display_kind_id(native), display, "{native}");
+        assert_eq!(chipwise::config::catalog::display_kind_id(native), display, "{native}");
         for client in strategy.client_kinds {
             assert_eq!(draft::native_kind(client.id), native, "{}", client.id);
         }
@@ -68,7 +68,7 @@ fn every_operation_kind_choice_is_a_strategy_client_kind() {
         .iter()
         .flat_map(|strategy| strategy.client_kinds.iter().map(|client| client.id))
         .collect();
-    for choice in presentation::operation_kinds() {
+    for choice in chipwise::config::catalog::operation_kinds() {
         let id = choice["id"].as_str().unwrap();
         assert!(clients.contains(id), "{id}");
     }

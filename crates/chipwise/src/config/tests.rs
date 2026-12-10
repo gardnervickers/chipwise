@@ -1,5 +1,9 @@
-use chipwise_cam::spec::OpKind;
 use super::*;
+use chipwise_cam::spec::OpKind;
+
+fn plan_for_part(part: &Part, job: Job) -> Result<Planned, String> {
+    chipwise_cam::Planner::default().plan_with_stock_checks(part, job, crate::plan::registry())
+}
 
 fn example_part() -> Part {
     Part {
@@ -222,7 +226,7 @@ fn legacy_workholding_stays_migrated_after_planning() {
     draft.setup_fixtures.insert("top".into(), "vise".into());
 
     let prepared = draft.prepare(&part).unwrap();
-    let planned = crate::plan_for_part(&part, "cube.step", prepared).unwrap();
+    let planned = plan_for_part(&part, prepared).unwrap();
     draft.reconcile(&planned);
     let restored = read_draft(serde_json::to_value(draft).unwrap()).unwrap();
     let prepared = restored.prepare(&part).unwrap();
@@ -886,9 +890,7 @@ fn a_saved_operation_that_does_not_plan_stays_listed_as_refused() {
         ..Operation::new(OpKind::Roughing)
     });
     let mut draft = read_draft(serde_json::to_value(&saved).unwrap()).unwrap();
-    let plan = |draft: &Draft| {
-        crate::plan_for_part(&part, "cube.step", draft.prepare(&part).unwrap()).unwrap()
-    };
+    let plan = |draft: &Draft| plan_for_part(&part, draft.prepare(&part).unwrap()).unwrap();
     for _ in 0..2 {
         let planned = plan(&draft);
         assert!(planned.job.operations.iter().all(|op| op.id != missing));
@@ -977,7 +979,11 @@ fn bulk_cutting_edits_apply_by_tool_selection_and_material_or_not_at_all() {
         op
     };
     draft.engine.operations = vec![
-        milled("face-1", chipwise_cam::spec::targets::FACING.as_str(), "em12"),
+        milled(
+            "face-1",
+            chipwise_cam::spec::targets::FACING.as_str(),
+            "em12",
+        ),
         hole("bore-1", "em6", "bore"),
         milled(
             "profile-1",
@@ -1303,16 +1309,26 @@ fn a_picked_stickout_stays_linked_until_a_number_is_typed() {
     });
     let pick = |draft: &mut Draft, value: Value| {
         draft
-            .edit_op(Some(&part), "generated", &json!({"params":{"stickout":value}}))
+            .edit_op(
+                Some(&part),
+                "generated",
+                &json!({"params":{"stickout":value}}),
+            )
             .unwrap();
-        draft.prepare(&part).unwrap().operations[0].overrides.clone()
+        draft.prepare(&part).unwrap().operations[0]
+            .overrides
+            .clone()
     };
     let overrides = pick(&mut draft, chipwise_cam::spec::face_pick("face-0"));
     // The face's deepest point.
     assert_eq!(overrides["reach_point"][2], json!(2.), "{overrides:?}");
     assert!(!overrides.contains_key("stickout_mm"), "{overrides:?}");
     let overrides = pick(&mut draft, json!({"edge":"edge-0","at":0.25}));
-    assert_eq!(overrides["reach_point"], json!([2.5, 0., 5.]), "{overrides:?}");
+    assert_eq!(
+        overrides["reach_point"],
+        json!([2.5, 0., 5.]),
+        "{overrides:?}"
+    );
     let overrides = pick(&mut draft, json!(30.0));
     assert_eq!(overrides["stickout_mm"], json!(30.0), "{overrides:?}");
     assert!(!overrides.contains_key("reach_point"), "{overrides:?}");

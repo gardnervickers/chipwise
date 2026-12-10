@@ -14,17 +14,18 @@ struct Allowance<'a> {
 }
 
 #[test]
-fn draft_setting_literals_stay_within_their_documented_allowances() {
-    let settings: BTreeSet<&str> = include_str!("fixtures/operation-kind-names.txt")
-        .lines()
-        .filter_map(|line| line.strip_prefix("setting "))
-        .collect();
-    let found = literal_counts::literal_counts(include_str!("../src/draft.rs"), &settings);
+fn config_setting_literals_stay_within_their_documented_allowances() {
+    let settings: BTreeSet<&str> =
+        include_str!("../../chipwise-cam-server/tests/fixtures/operation-kind-names.txt")
+            .lines()
+            .filter_map(|line| line.strip_prefix("setting "))
+            .collect();
+    let found = literal_counts::literal_counts(include_str!("../src/config.rs"), &settings);
     let entries: Vec<Allowance<'_>> =
-        serde_json::from_str(include_str!("fixtures/draft-setting-literals.allow.json")).unwrap();
+        serde_json::from_str(include_str!("fixtures/config-setting-literals.allow.json")).unwrap();
     let mut allowed = BTreeMap::new();
     for entry in entries {
-        assert_eq!(entry.file, "crates/chipwise-cam-server/src/draft.rs");
+        assert_eq!(entry.file, "crates/chipwise/src/config.rs");
         assert!(!entry.reason.trim().is_empty() && entry.count > 0);
         assert!(
             allowed
