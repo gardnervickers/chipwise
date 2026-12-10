@@ -1216,3 +1216,46 @@ fn spline_lowering_retains_controls_and_checks_fallback_travel() {
         assert!(moves.windows(2).all(|pair| pair[0].to == pair[1].from));
     }
 }
+
+/// Chords share the tessellation stage with whatever made the path: a path
+/// that used half the share is chorded to the other half, and one that used
+/// all of it cannot be chorded at all.
+#[test]
+fn spline_chords_use_only_the_tessellation_share_the_path_left() {
+    use chipwise_toolpath::CubicSpline;
+
+    let setup = Setup {
+        work_offset: Some([0.0; 3]),
+        gauge_lengths: [("ball".into(), 10.0)].into(),
+        ..Setup::default()
+    };
+    let machine = profiles::named("xyz").unwrap();
+    let options = LowerOptions::default();
+    let share = options.tolerance.share(ToleranceStage::Tessellation);
+    let curve = CubicSpline::new([
+        Vec3::ZERO,
+        Vec3::new(3.0, 4.0, 0.0),
+        Vec3::new(7.0, 0.0, 0.0),
+        Vec3::new(10.0, 0.0, 0.0),
+    ])
+    .unwrap();
+    let spline = |used: f64| {
+        let mut path = path(vec![Span::Spline {
+            axis: Unit3::Z,
+            curve,
+            kind: MoveKind::Cut,
+            feed: FEED,
+            tag: MoveTag::default(),
+        }]);
+        path.tolerance
+            .record(ToleranceStage::Tessellation, used)
+            .unwrap();
+        lower(&[path], &machine, &setup, &options, None)
+    };
+    let half = spline(share / 2.0).unwrap();
+    assert!(half.max_tessellation_deviation_mm <= share / 2.0);
+    assert!(matches!(
+        spline(share),
+        Err(LoweringError::Tessellation { .. })
+    ));
+}

@@ -690,6 +690,9 @@ pub fn lower_with_control(
             gauge: gauge.unwrap_or(0.0),
             offset,
             spindle,
+            // Chords share the tessellation stage with what made the path.
+            tessellation_left: options.tolerance.share(ToleranceStage::Tessellation)
+                - path.tolerance.used(ToleranceStage::Tessellation),
             control,
             lever: options
                 .tool_axis_levers
@@ -825,6 +828,9 @@ pub fn lower_with_control(
 
 struct Context<'a> {
     result: &'a mut Lowered,
+    /// The tessellation share in millimetres this path has not used, for
+    /// chording arcs and splines the controller cannot run as they are.
+    tessellation_left: f64,
     control: &'a LowerControl<'a>,
     machine: &'a MachineModel,
     setup: &'a Setup,
