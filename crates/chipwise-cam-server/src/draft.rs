@@ -1,6 +1,5 @@
 //! Editable section 8 job state and its adapter to the native CAM planner.
 
-use chipwise_cam::spec::OpKind;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::OnceLock,
@@ -18,7 +17,7 @@ use chipwise_cam::{
     BarAxis, Bounds, Coolant, Fixtures, Job, Operation, OperationTargets, Origin, OriginXY,
     OriginZ, Part, Planned, Reference, Setup, SetupFixture, Size, Stock, TargetFilter, authoring,
     cutting,
-    spec::{self, Unit, ValueKind, settings as fields},
+    spec::{self, OpKind, Unit, ValueKind, settings as fields},
 };
 use chipwise_post::WorkOffset;
 use serde::{Deserialize, Serialize};
@@ -1077,7 +1076,8 @@ impl Draft {
     }
 
     fn edit_op(&mut self, part: Option<&Part>, id: &str, body: &Value) -> Result<(), String> {
-        for key in ["boundary", "avoid", "height", "containment"] {
+        for limit in [&fields::BOUNDARY, &fields::AVOID, &fields::HEIGHT, &fields::CONTAINMENT] {
+            let key = limit.client;
             if body.get(key).is_some() {
                 return Err(format!("Operation {key} belongs in params."));
             }
@@ -1108,7 +1108,9 @@ impl Draft {
         }
         if let Some(params) = body.get("params") {
             let params = object(params, "params")?;
-            if params.contains_key("boundary") && params.contains_key("containment") {
+            if params.contains_key(fields::BOUNDARY.client)
+                && params.contains_key(fields::CONTAINMENT.client)
+            {
                 return Err(
                     "Supply only one boundary. Use reset to clear a previous setting.".into(),
                 );
@@ -1139,10 +1141,10 @@ impl Draft {
                 } else {
                     // Both spellings address the same boundary. Replacing either
                     // must also remove the native copy saved by the last plan.
-                    match key {
-                        "boundary" => reset_op_param(op, edit, "containment"),
-                        "containment" => reset_op_param(op, edit, "boundary"),
-                        _ => {}
+                    if key == fields::BOUNDARY.client {
+                        reset_op_param(op, edit, fields::CONTAINMENT.client);
+                    } else if key == fields::CONTAINMENT.client {
+                        reset_op_param(op, edit, fields::BOUNDARY.client);
                     }
                     // A depth or stickout picked on the part stays linked in
                     // its own setting; a typed number replaces the pick (#83).
@@ -1173,10 +1175,10 @@ impl Draft {
             }
             edit.name = Some(name.into());
         }
-        if let Some(tool) = body.get("toolId") {
-            edit.tool_id = optional_text(body, "toolId")?.map(str::to_owned);
+        if let Some(tool) = body.get(fields::TOOL.client) {
+            edit.tool_id = optional_text(body, fields::TOOL.client)?.map(str::to_owned);
             if tool.is_null() {
-                op.overrides.remove("tool");
+                op.overrides.remove(fields::TOOL.native);
             }
         }
         if let Some(targets) = body.get("targets") {
@@ -1220,26 +1222,28 @@ impl Draft {
         let edit = self.ops.get(&op.id);
         let reset_tool = body["reset"] == "all"
             || body["reset"].as_array().is_some_and(|keys| {
-                keys.iter()
-                    .any(|key| matches!(key.as_str(), Some("tool" | "toolId")))
+                keys.iter().any(|key| {
+                    key.as_str()
+                        .is_some_and(|key| key == fields::TOOL.native || key == fields::TOOL.client)
+                })
             });
-        let tool_id = match body.get("toolId") {
+        let tool_id = match body.get(fields::TOOL.client) {
             Some(tool) => tool.as_str(),
             None if reset_tool => None,
             None => edit
                 .and_then(|edit| edit.tool_id.as_deref())
-                .or_else(|| op.overrides.get("tool").and_then(Value::as_str))
-                .or_else(|| op.calculated.as_ref()?.get("tool")?.as_str()),
+                .or_else(|| op.overrides.get(fields::TOOL.native).and_then(Value::as_str))
+                .or_else(|| op.calculated.as_ref()?.get(fields::TOOL.native)?.as_str()),
         };
         for (stored, value) in body["params"].as_object().into_iter().flatten() {
             let key = client_param(stored);
-            if !matches!(key, "stepdown" | "stepover")
-                || value["source"] == "calc" && value.get("value").is_none()
+            let limited = key == fields::STEPDOWN.client || key == fields::STEPOVER.client;
+            if !limited || value["source"] == "calc" && value.get("value").is_none()
             {
                 continue;
             }
             let value = value.get("value").unwrap_or(value);
-            let message = if key == "stepover"
+            let message = if key == fields::STEPOVER.client
                 && let Some(id) = tool_id
             {
                 let number = id
@@ -2008,9 +2012,9 @@ fn validate_op_selections(
 
 fn reset_op_param(op: &mut Operation, edit: &mut OpEdit, key: &str) {
     edit.params.retain(|stored, _| client_param(stored) != key);
-    if matches!(key, "toolId" | "tool") {
+    if key == fields::TOOL.client || key == fields::TOOL.native {
         edit.tool_id = None;
-        op.overrides.remove("tool");
+        op.overrides.remove(fields::TOOL.native);
     }
     if fields::HOLDING_TABS
         .iter()
@@ -2052,10 +2056,12 @@ fn apply_op_edit(op: &mut Operation, edit: &OpEdit, settings: &Value) -> Result<
         if param_error(key, value, settings).is_none()
             && !awaiting_param(op.kind.as_str(), key, value, &edit.params)
         {
-            let value = match (property, value.as_str()) {
-                ("strategy", Some("zigzag")) => json!("raster"),
-                ("linking", Some("oneWay")) => json!("one-way"),
-                ("start_point", Some(point)) if point != "auto" => json!(profile_start_xy(point)),
+            let value = match value.as_str() {
+                Some("zigzag") if property == fields::STRATEGY.native => json!("raster"),
+                Some("oneWay") if property == fields::LINKING.native => json!("one-way"),
+                Some(point) if property == fields::START_POINT.native && point != "auto" => {
+                    json!(profile_start_xy(point))
+                }
                 _ => value.clone(),
             };
             op.overrides.insert(property.into(), value);
@@ -2121,8 +2127,10 @@ fn apply_op_edit(op: &mut Operation, edit: &OpEdit, settings: &Value) -> Result<
                     .as_str()
                     .map(str::to_owned)
             });
-        op.overrides
-            .insert("tool".into(), json!(native_id.as_ref().unwrap_or(tool_id)));
+        op.overrides.insert(
+            fields::TOOL.native.into(),
+            json!(native_id.as_ref().unwrap_or(tool_id)),
+        );
     }
     if let Some(targets) = &edit.targets {
         if supports_kind(op.kind.as_str()) || !is_authored(op) {
@@ -2212,10 +2220,12 @@ pub fn native_param(kind: &str, key: &str) -> Option<&'static str> {
 }
 
 pub(crate) fn flat_finish_param_max(key: &str, tool: Option<&Value>) -> Option<f64> {
-    match key {
-        "stepdown" => Some(cutting::FLAT_FINISH_MAX_STEPDOWN_MM),
-        "stepover" => cutting::flat_finish_max_stepover_mm(tool?),
-        _ => None,
+    if key == fields::STEPDOWN.client {
+        Some(cutting::FLAT_FINISH_MAX_STEPDOWN_MM)
+    } else if key == fields::STEPOVER.client {
+        cutting::flat_finish_max_stepover_mm(tool?)
+    } else {
+        None
     }
 }
 
@@ -2227,7 +2237,7 @@ pub(crate) fn flat_finish_range_error(
     let max = flat_finish_param_max(key, tool)?;
     let amount = value.as_f64()?;
     (!(0.0 < amount && amount <= max)).then(|| {
-        if key == "stepdown" {
+        if key == fields::STEPDOWN.client {
             format!("Finishing stepdown limit must be greater than zero and at most {max:.2} mm.")
         } else {
             format!("Finishing stepover must be greater than zero and at most {max} mm.")

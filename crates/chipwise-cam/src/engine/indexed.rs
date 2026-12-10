@@ -119,7 +119,7 @@ pub(crate) fn prepare(
     }
     if operation
         .overrides
-        .get("compensation")
+        .get(crate::spec::params::COMPENSATION.key())
         .is_some_and(|value| value == "wear")
     {
         return Err(invalid(
@@ -197,7 +197,7 @@ pub(crate) fn prepare(
                 }
                 let floor = operation
                     .overrides
-                    .get("floor_z_mm")
+                    .get(crate::spec::params::FLOOR_Z.key())
                     .and_then(Value::as_f64)
                     .unwrap_or_else(|| (bottom + 0.5).min(top));
                 let profile = plan::indexed_profile(part, &setup, floor)
