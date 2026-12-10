@@ -610,3 +610,105 @@ async fn coupon_rotary_finish_band_ends_follow_the_stock_and_the_part() {
     assert!((along[1] - 4.0).abs() < 0.3, "cuts end at x={}", along[1]);
 }
 
+
+/// When the next toolpath turns the part to a new orientation, its spindle
+/// speed is set before the tool travels there: a rotary finish at 3000 rpm,
+/// then an engraving at 1700 rpm, posts S1700 before the engraving's first
+/// linear move.
+#[tokio::test]
+async fn coupon_next_toolpath_sets_its_speed_before_it_travels() {
+    let (_server, app, job, snapshot, part) = bar_on_the_rotary().await;
+    let setup = snapshot["setups"][0]["id"].clone();
+    let bar = part.analysis["faces"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|face| {
+            face["kind"] == "cylinder"
+                && face["radius"]
+                    .as_f64()
+                    .is_some_and(|r| (r - 6.).abs() < 1e-6)
+        })
+        .and_then(|face| face["id"].as_u64())
+        .map(|id| format!("face-{id}"))
+        .expect("the bar's round face");
+    let on_bar = |p: &[f64]| chipwise_trig::hypot(p[1], p[2]);
+    // The circle round the bar at its right-hand end.
+    let ring = part.mesh["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .find(|(_, edge)| {
+            let flat: Vec<f64> = serde_json::from_value((*edge).clone()).unwrap_or_default();
+            !flat.is_empty()
+                && flat
+                    .chunks(3)
+                    .all(|p| (on_bar(p) - 6.0).abs() < 0.05 && (p[0] - 24.0).abs() < 1e-6)
+        })
+        .map(|(id, _)| format!("edge-{id}"))
+        .expect("the ring at the bar's end");
+    let finish = call(
+        &app,
+        "POST",
+        &format!("{job}/ops"),
+        json!({"kind":targets::ROTARY_FINISH,"setup":setup,"targets":{"faces":[bar]},
+            "toolId":"bm3","rev":snapshot["rev"],
+            "params":{"bandEndFrom":"model","bandEnd":-20.0,
+                "feed":600.0,"plunge":200.0,"rpm":3000.0,"stepover":1.5}}),
+        StatusCode::OK,
+    )
+    .await;
+    let engraving = call(
+        &app,
+        "POST",
+        &format!("{job}/ops"),
+        json!({"kind":targets::WRAPPED_TRACE,"setup":setup,"targets":{"edges":[ring]},
+            "toolId":"em2","rev":finish["rev"],"params":{"rpm":1700.0}}),
+        StatusCode::OK,
+    )
+    .await;
+    let planned = settled(&app, &job, engraving["rev"].as_u64().unwrap()).await;
+    for id in [&finish, &engraving].map(|added| added["op"]["id"].as_str().unwrap()) {
+        assert_eq!(
+            op(&planned, id)["status"],
+            "generated",
+            "{}",
+            op(&planned, id)
+        );
+    }
+    super::wait_for_current_verification(&app, &job).await;
+    let posted = call(
+        &app,
+        "POST",
+        &format!("{job}/post"),
+        json!({"split":"single"}),
+        StatusCode::OK,
+    )
+    .await;
+    let text = super::request(
+        &app,
+        "GET",
+        posted["files"][0]["url"].as_str().expect("a posted file"),
+        "",
+        axum::body::Body::empty(),
+        StatusCode::OK,
+    )
+    .await;
+    let text = String::from_utf8(text.to_vec()).unwrap();
+    let lines: Vec<&str> = text
+        .lines()
+        .skip_while(|line| !line.starts_with("(OP 2"))
+        .take_while(|line| !line.starts_with("S1700"))
+        .collect();
+    assert!(text.contains("S1700 M3"), "{text}");
+    // Turning the part at the tool change is fine; no X, Y or Z travel
+    // before the speed is set.
+    let travel = |line: &&str| {
+        (line.starts_with("G0") || line.starts_with("G1"))
+            && line
+                .split_whitespace()
+                .any(|word| word.starts_with(['X', 'Y', 'Z']))
+    };
+    assert!(!lines.iter().any(travel), "{lines:#?}");
+}

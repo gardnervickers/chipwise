@@ -2073,6 +2073,12 @@ fn plan_job(
                 )
                 .map_err(|error| error.to_string())?;
                 let prepended = suffix[0].spans.len() - before;
+                // The boundary goes in after the toolpath's leading events.
+                let boundary = suffix[0]
+                    .spans
+                    .iter()
+                    .position(|span| !matches!(span, Span::Event(_)))
+                    .unwrap_or(0);
                 if prepended != 0
                     && let Some(outcome) = operation_outcomes
                         .iter_mut()
@@ -2085,13 +2091,15 @@ fn plan_job(
                         .into_iter()
                         .flatten()
                     {
-                        if let Some(span) = error["span"].as_u64() {
+                        if let Some(span) = error["span"].as_u64()
+                            && span >= boundary as u64
+                        {
                             error["span"] = json!(span + prepended as u64);
                         }
                     }
                 }
                 // Show where the part turns to this toolpath's orientation.
-                if let Some(Span::Reposition { via, .. }) = suffix[0].spans.first()
+                if let Some(Span::Reposition { via, .. }) = suffix[0].spans.get(boundary)
                     && let Some(between) = engine::heights::between_orientations(via)
                     && let Some(operation) = job
                         .operations
