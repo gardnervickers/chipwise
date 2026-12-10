@@ -1,3 +1,4 @@
+use crate::spec::OpKind;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -36,13 +37,12 @@ const COLD_PLAN_BUDGET_MS: f64 = 1_000.0;
 #[test]
 fn nominal_tap_uses_the_selected_wall_and_the_authored_pilot() {
     let operation = Operation {
-        kind: "tap".into(),
         overrides: serde_json::from_value(json!({"tap_drill_mm":5.0,"pitch_mm":1.0})).unwrap(),
         targets: Some(OperationTargets {
             faces: vec![3],
             ..Default::default()
         }),
-        ..Default::default()
+        ..Operation::new(OpKind::Tap)
     };
     let targets = [json!({"kind":"holes", "diameter":6.0, "top_z":0.0,
         "bore_top_z":-2.0, "bottom_z":-12.0, "bottom":"through",
@@ -61,7 +61,7 @@ fn nominal_tap_uses_the_selected_wall_and_the_authored_pilot() {
 
 #[test]
 fn a_pointed_drill_honors_the_detected_cone_and_usable_exit() {
-    let parameters = Operation::default();
+    let parameters = Operation::new(OpKind::Holes);
     let drill = |geometry: Value| {
         Dimensions::read(
             &geometry,
@@ -95,10 +95,7 @@ fn blind_drill_depth_measures_full_diameter_or_tip_without_a_breakthrough() {
     });
     let kind = crate::engine::spec::targets::HOLES;
     let tip_travel = |full_diameter_at_bottom: bool| {
-        let mut operation = Operation {
-            kind: kind.into(),
-            ..Default::default()
-        };
+        let mut operation = Operation::new(kind.parse().unwrap());
         operation.overrides.insert(
             heights::KEY.into(),
             json!({"bottom": {"from": "holeTop", "offset": -12},
@@ -212,7 +209,7 @@ fn a_drill_tip_through_the_bottom_adds_its_point_and_the_break_through() {
         group["exit_clear_mm"] = exit_clear;
         let read = Dimensions::read(
             &group,
-            &Operation::default(),
+            &Operation::new(OpKind::Holes),
             HoleKind::Drilling,
             -30.,
             Some(-10.),
@@ -250,10 +247,7 @@ fn only_rigid_tapping_and_thread_milling_run_a_tap() {
         .unwrap()
         .value;
     let tap_on = |mode: Option<&str>, rigid: bool| {
-        let mut operation = Operation {
-            kind: crate::engine::spec::targets::TAP_KIND.into(),
-            ..Default::default()
-        };
+        let mut operation = Operation::new(OpKind::Tap);
         if let Some(mode) = mode {
             operation
                 .overrides
@@ -267,10 +261,7 @@ fn only_rigid_tapping_and_thread_milling_run_a_tap() {
     assert_eq!(tap_on(None, false), Ok(HoleKind::Tapping));
     assert_eq!(
         kind(
-            &Operation {
-                kind: crate::engine::spec::targets::TAP_KIND.into(),
-                ..Default::default()
-            },
+            &Operation::new(OpKind::Tap),
             &json!({"tooth_height": 0.5}),
             false
         ),
@@ -297,7 +288,7 @@ fn through_drill_extends_from_the_exit_instead_of_the_stock_floor() {
     let drill = |exit| {
         Dimensions::read(
             &json!({"diameter": 9., "top_z": -1., "bottom_z": exit, "bottom": "through"}),
-            &Operation::default(),
+            &Operation::new(OpKind::Holes),
             HoleKind::Drilling,
             -27.,
             Some(-26.),

@@ -2,6 +2,7 @@
 //! only the operations each test names. The expected positions come from the
 //! coupon dimensions in `cam/fixtures/coupons/make_coupons.py`.
 
+use chipwise_cam::spec::OpKind;
 use chipwise_cam::{Job, Operation, Planned};
 use chipwise_geom::Point3;
 use chipwise_toolpath::{MoveKind, Span};
@@ -36,9 +37,8 @@ fn picked(setup: &str, targets: Value, tool: Option<&str>) -> Operation {
     let mut op = Operation {
         id: PICKED.into(),
         setup: setup.into(),
-        kind: "roughing".into(),
         targets: Some(serde_json::from_value(targets).unwrap()),
-        ..Operation::default()
+        ..Operation::new(OpKind::Roughing)
     };
     if let Some(tool) = tool {
         op.overrides.insert("tool".into(), json!(tool));
@@ -940,9 +940,8 @@ fn a_pencil_in_the_deep_pocket_sticks_out_past_the_pocket_floor() {
     let pencil = Operation {
         id: PICKED.into(),
         setup: "top".into(),
-        kind: "pencil".into(),
         targets: Some(Default::default()),
-        ..Operation::default()
+        ..Operation::new(OpKind::Pencil)
     };
     let planned = coupon.plan(vec![pencil]);
     let op = planned
@@ -1194,9 +1193,8 @@ fn a_picked_reach_point_sets_how_far_the_tool_reaches() {
     let mut pencil = Operation {
         id: PICKED.into(),
         setup: "top".into(),
-        kind: "pencil".into(),
         targets: Some(Default::default()),
-        ..Operation::default()
+        ..Operation::new(OpKind::Pencil)
     };
     let stickout = |pencil: Operation| {
         let planned = coupon.plan(vec![pencil]);

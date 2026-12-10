@@ -219,6 +219,20 @@ pub(in crate::engine) fn assert_parameter_errors(
     }
 }
 
+/// A kind the planner plans, for authored test operations that leave it out.
+pub(in crate::engine) fn with_planner_kind(planner: &dyn NextPlanner, authored: &Value) -> Value {
+    let mut authored = authored.clone();
+    if authored.get("kind").is_none() {
+        let kind = engine::spec::specs()
+            .iter()
+            .find(|spec| (spec.planner)().planner_type() == planner.planner_type())
+            // A stand-in planner takes any kind.
+            .map_or(engine::spec::OpKind::Roughing, |spec| spec.native_kind);
+        authored["kind"] = json!(kind);
+    }
+    authored
+}
+
 pub(in crate::engine) fn plan_with_stub(
     planner: &dyn NextPlanner,
     geometry: &Value,
@@ -256,7 +270,7 @@ pub(in crate::engine) fn plan_with_stub(
     };
     let operation = Operation {
         id: "test-op".into(),
-        ..serde_json::from_value(authored.clone()).unwrap()
+        ..serde_json::from_value(with_planner_kind(planner, authored)).unwrap()
     };
     let machine = crate::cutting::machine_profile(&job.machine).unwrap();
     let machine_definition = crate::catalogs::machine_profile(&job.machine).unwrap();

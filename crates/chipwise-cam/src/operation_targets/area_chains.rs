@@ -432,6 +432,7 @@ fn close_to_stock(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::spec::OpKind;
     use crate::{Bounds, Job, OperationTargets, Planner, Workholding, analyse_step};
     use chipwise_toolpath::{MoveKind, Span};
 
@@ -536,12 +537,11 @@ mod tests {
         let surface = SurfaceTargets::new(&part, &setup);
         let templates = [json!({"kind":crate::spec::targets::ROUGHING,"floor_z":-500.})];
         let op = Operation {
-            kind: crate::spec::targets::ROUGHING.into(),
             targets: Some(OperationTargets {
                 chains,
                 ..Default::default()
             }),
-            ..Default::default()
+            ..Operation::new(OpKind::Roughing)
         };
         let geometry = geometry(&op, &templates, &surface, Resolution::Roughing).unwrap();
         assert_eq!(geometry["floor_z"], -500.);

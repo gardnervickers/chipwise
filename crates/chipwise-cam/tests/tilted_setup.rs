@@ -428,9 +428,8 @@ fn explore_a_tilted_setup() {
             job.operations.push(Operation {
                 id: format!("added-{kind}"),
                 setup: "tilted".into(),
-                kind: kind.into(),
                 enabled: true,
-                ..Operation::default()
+                ..Operation::new(kind.parse().unwrap())
             });
         }
     }

@@ -1883,10 +1883,7 @@ mod bore_tools {
         let library = Library::new(&library).unwrap();
         let machine = cutting::machine_profile(cutting::DEFAULT_MACHINE).unwrap();
         let tool = |operation_kind: &str, diameter: f64, depth: f64, wanted: Value| {
-            let operation = Operation {
-                kind: operation_kind.into(),
-                ..Default::default()
-            };
+            let operation = Operation::new(operation_kind.parse().unwrap());
             let geometry = json!({
                 "diameter": diameter,
                 "top_z": 0.0,
@@ -1923,15 +1920,13 @@ mod bore_tools {
 #[cfg(test)]
 mod trace_tools {
     use super::*;
+    use crate::spec::OpKind;
 
     fn trace_tool(geometry: Value) -> String {
         let library = cutting::default_library();
         let library = Library::new(&library).unwrap();
         let machine = cutting::machine_profile(cutting::DEFAULT_MACHINE).unwrap();
-        let operation = Operation {
-            kind: crate::engine::spec::targets::TRACE.into(),
-            ..Default::default()
-        };
+        let operation = Operation::new(OpKind::Trace);
         let (selected, _, _) = library
             .select(
                 &operation,

@@ -87,11 +87,11 @@ impl Coupon {
     }
 }
 
-/// A suggested operation, by ID.
+/// A suggested operation, by ID. Planning gives it the suggestion's kind.
 pub fn suggested(id: &str) -> Operation {
     Operation {
         id: id.into(),
-        ..Operation::default()
+        ..Operation::new(chipwise_cam::spec::OpKind::Facing)
     }
 }
 

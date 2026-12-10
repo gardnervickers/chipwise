@@ -105,11 +105,10 @@ impl Job {
             overrides.entry("hole_method").or_insert(json!(method));
         }
         let operation = Operation {
-            kind: canonical.into(),
             setup: setup.into(),
             targets: Some(targets),
             overrides,
-            ..Operation::default()
+            ..Operation::new(canonical)
         };
         self.insert_operation(operation, after)
     }
@@ -205,11 +204,11 @@ impl Job {
         let mut slots = Vec::new();
         for (index, entry) in self
             .operations
-            .iter_mut()
+            .iter()
             .enumerate()
             .filter(|(_, op)| op.setup == setup)
         {
-            let mut op = std::mem::take(entry);
+            let mut op = entry.clone();
             op.order = Some(ranks[op.id.as_str()] as u32);
             op.planned_order = None;
             entries.push(op);
@@ -1036,11 +1035,10 @@ pub(crate) fn retarget(
     surface: &SurfaceTargets<'_>,
 ) -> Result<Value, String> {
     let mut scoped = Operation {
-        kind: operation.kind.clone(),
         setup: operation.setup.clone(),
         overrides: operation.overrides.clone(),
         targets: Some(selection),
-        ..Default::default()
+        ..Operation::new(operation.kind)
     };
     let mut templates = template["regions"]
         .as_array()
@@ -1050,7 +1048,7 @@ pub(crate) fn retarget(
         .filter(|rules| rules.resolution == Resolution::Surface)
         .and_then(|rules| rules.template_kind);
     if let Some(kind) = surface_template {
-        scoped.kind = kind.into();
+        scoped.kind = OpKind::named(kind);
         for candidate in &mut templates {
             candidate["kind"] = json!(kind);
         }
@@ -1204,9 +1202,8 @@ mod tests {
         let setup = json!({});
         let surface = SurfaceTargets::new(&part, &setup);
         let operation = Operation {
-            kind: spec::targets::ROTARY_ROUGH.into(),
             targets: Some(OperationTargets::default()),
-            ..Default::default()
+            ..Operation::new(OpKind::RotaryRough)
         };
         let template = json!({
             "kind": spec::targets::ROTARY_ROUGH,
@@ -1241,12 +1238,11 @@ mod tests {
             .as_u64()
             .unwrap();
         let operation = Operation {
-            kind: spec::targets::TRACE.into(),
             targets: Some(OperationTargets {
                 faces: vec![face],
                 ..Default::default()
             }),
-            ..Default::default()
+            ..Operation::new(OpKind::Trace)
         };
         let exact = geometry(&operation, &[], &SurfaceTargets::new(&part, &setup)).unwrap();
         assert_eq!(exact["target_faces"], json!([face]));
@@ -1279,12 +1275,11 @@ mod tests {
             ]
         });
         let mut operation = Operation {
-            kind: spec::targets::EDGE_CHAMFER.into(),
             targets: Some(OperationTargets {
                 faces: vec![1],
                 ..OperationTargets::default()
             }),
-            ..Operation::default()
+            ..Operation::new(OpKind::EdgeChamfer)
         };
         let selected = geometry(&operation, std::slice::from_ref(&template), &surface).unwrap();
         assert_eq!(selected["target_faces"], json!([1]));

@@ -161,10 +161,37 @@ pub fn read_job_value(value: Value) -> Result<Job, JobFileError> {
         ));
     }
     check_version(&value)?;
+    let mut value = value;
+    derive_kinds(&mut value)?;
     let mut job: Job = serde_json::from_value(value)
         .map_err(|error| JobFileError::Malformed(error.to_string()))?;
     upgrade(&mut job)?;
     Ok(job)
+}
+
+/// Fill in each operation kind a job file leaves to its command and method.
+fn derive_kinds(value: &mut Value) -> Result<(), JobFileError> {
+    let operations = value.get_mut("operations").and_then(Value::as_array_mut);
+    for op in operations.into_iter().flatten() {
+        if op.get("kind").is_some() {
+            continue;
+        }
+        let (Some(command), Some(method)) = (op.get("command"), op["method"].as_str()) else {
+            continue;
+        };
+        let Ok(command) = CommandId::deserialize(command) else {
+            continue;
+        };
+        let id = op["id"].as_str().unwrap_or("");
+        let invalid = |reason: String| JobFileError::Malformed(format!("operation {id}: {reason}"));
+        if find_method(command, method).is_none() {
+            return Err(invalid(format!("{} has no method {method}", command.as_str())));
+        }
+        let kind = kind_for(command, method)
+            .ok_or_else(|| invalid(format!("method {method} cannot be planned yet")))?;
+        op["kind"] = serde_json::json!(kind);
+    }
+    Ok(())
 }
 
 /// Bring a job read from any supported version to the current one: derive
@@ -214,12 +241,6 @@ fn resolve_kind(op: &mut Operation) -> Result<(), JobFileError> {
                     command.as_str()
                 )));
             }
-            if op.kind.is_empty() {
-                let kind = kind_for(command, method)
-                    .ok_or_else(|| invalid(format!("method {method} cannot be planned yet")))?;
-                op.kind = kind.into();
-                return Ok(());
-            }
             if fits(&op.kind, command, method) {
                 Ok(())
             } else {
@@ -251,7 +272,7 @@ pub fn owned_settings(command: CommandId, method: &str) -> Vec<&'static Setting>
     };
     let strategy = found
         .strategy()
-        .or_else(|| kind_for(command, method).and_then(spec::spec));
+        .or_else(|| kind_for(command, method).and_then(|kind| spec::native_spec(&kind)));
     let Some(strategy) = strategy else {
         return Vec::new();
     };
@@ -514,7 +535,7 @@ pub fn change_method(op: &mut Operation, command: CommandId, new_method: &str) -
         keep
     });
     if let Some(kind) = kind_for(command, new_method) {
-        op.kind = kind.into();
+        op.kind = kind;
     }
     // A name that only said the old method follows the new one.
     let named_for_method = op

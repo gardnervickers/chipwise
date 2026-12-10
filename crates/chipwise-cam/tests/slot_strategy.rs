@@ -1,3 +1,4 @@
+use chipwise_cam::spec::OpKind;
 use chipwise_cam::{
     Job, Operation, OperationPlanningSource, Planner, analyse_step, engine::NextRegistry,
 };
@@ -106,9 +107,8 @@ fn slot_strategy_keeps_the_open_pocket_floor_in_saved_jobs() {
     job.operations.push(Operation {
         id: id.into(),
         setup: "top".into(),
-        kind: "flat_finish".into(),
         enabled: false,
-        ..Operation::default()
+        ..Operation::new(OpKind::FlatFinish)
     });
     let outlined = Planner::default()
         .outline(

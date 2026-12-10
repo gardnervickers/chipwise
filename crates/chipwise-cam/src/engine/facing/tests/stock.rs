@@ -1,3 +1,4 @@
+use crate::spec::OpKind;
 use chipwise_geom::Point3;
 
 use super::*;
@@ -216,9 +217,8 @@ fn facing_carries_part_frame_stock_across_setup_without_cuts() {
     job.operations.push(Operation {
         id: bottom_id.into(),
         setup: "bottom".into(),
-        kind: "facing".into(),
         geometry: Some(json!({"floor_z": 0.0})),
-        ..Operation::default()
+        ..Operation::new(OpKind::Facing)
     });
     let planned = planner.plan_with_final_stock(&part, job).unwrap();
     let [top, empty, bottom] = planned.programs.as_slice() else {

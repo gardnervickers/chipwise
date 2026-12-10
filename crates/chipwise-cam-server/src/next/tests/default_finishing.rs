@@ -1,3 +1,4 @@
+use chipwise_cam::spec::OpKind;
 use std::{collections::BTreeSet, time::Duration};
 
 use chipwise_cam::{Operation, Planner, analyse_step, engine::NextRegistry, spec::targets};
@@ -288,8 +289,7 @@ fn finishes_after_roughing(
             draft.engine.operations.push(Operation {
                 id: id.into(),
                 setup: "top".into(),
-                kind: targets::FLAT_FINISH.into(),
-                ..Operation::default()
+                ..Operation::new(OpKind::FlatFinish)
             });
             let mut edit = OpEdit::default();
             edit.enabled_edited = true;

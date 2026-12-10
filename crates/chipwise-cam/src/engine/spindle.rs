@@ -68,11 +68,10 @@ mod tests {
 
     fn operation(kind: &str, params: Value, overrides: Value, job: Option<&str>) -> Operation {
         Operation {
-            kind: kind.into(),
             params,
             overrides: overrides.as_object().cloned().unwrap_or_else(Map::new),
             calculated: job.map(|coolant| json!({"coolant": coolant})),
-            ..Operation::default()
+            ..Operation::new(kind.parse().unwrap())
         }
     }
 

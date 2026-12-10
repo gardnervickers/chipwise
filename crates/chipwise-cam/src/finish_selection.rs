@@ -469,20 +469,16 @@ mod tests {
         let floor = |id, orientation, enabled| {
             (
                 Operation {
-                    kind: owner.native_kind.into(),
                     orientation,
                     enabled,
-                    ..Operation::default()
+                    ..Operation::new(owner.native_kind)
                 },
                 json!({"flat_levels":[{"z": -1.0, "faces":[id]}]}),
             )
         };
         let finish = |kind: &str| {
             (
-                Operation {
-                    kind: kind.into(),
-                    ..Operation::default()
-                },
+                Operation::new(kind.parse().unwrap()),
                 json!({"target_faces":[1, 2, 3, 4]}),
             )
         };

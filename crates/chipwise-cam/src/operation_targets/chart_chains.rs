@@ -177,9 +177,8 @@ mod tests {
         let resolve = |kind: OpKind, targets: OperationTargets| {
             super::super::geometry(
                 &Operation {
-                    kind: kind.into(),
                     targets: Some(targets),
-                    ..Default::default()
+                    ..Operation::new(kind)
                 },
                 &[],
                 &surface,
@@ -253,12 +252,11 @@ mod tests {
         // A native cylinder can have an unpickable trim. Its complete face
         // remains usable, while edited scopes require a resolved trim.
         let pick = Operation {
-            kind: OpKind::WrappedPocket.into(),
             targets: Some(OperationTargets {
                 faces: vec![face],
                 ..Default::default()
             }),
-            ..Default::default()
+            ..Operation::new(OpKind::WrappedPocket)
         };
         part.mesh["face_wires"][face as usize] = Value::Null;
         let native =
