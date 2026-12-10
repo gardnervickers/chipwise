@@ -464,3 +464,9 @@ details > summary:hover { color: var(--text); }
 .jobhead .jh:last-child:nth-child(odd) { grid-column: 1 / -1; }
 /* The tool drawer takes the browser's column, widened, so nothing under it is hidden. */
 #app.drawing { --left: 420px; }
+.angles { display: grid; gap: 8px; min-width: 0; }
+.angles .chip.warn { border-color: var(--amber); color: var(--amber-ink); }
+.angles .chip.dragging { opacity: .4; }
+.angles .chip[draggable="true"] { cursor: grab; }
+.angles-add { display: flex; align-items: center; gap: 4px; }
+.angles-add .box { width: 110px; flex: none; }

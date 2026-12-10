@@ -20,6 +20,7 @@ import { clock, num, sentence } from '../lib/format.ts';
 import { Check, IconButton, Input, cx } from './kit.tsx';
 import { FeedTable, Fields, type FieldCtx } from './fields/Fields.tsx';
 import { CompoundControl, chipAction, compoundChips, type CompoundCtx } from './fields/Compound.tsx';
+import { Orientations } from './fields/Orientations.tsx';
 
 const isTool = (f: any) => widgetOf(f) === 'tool';
 const isHeights = (f: any) => compound[widgetOf(f)] === compound.heights;
@@ -273,6 +274,13 @@ function Status({op, kind}: {op: any, kind: any}) {
   } else if (op.reason && !off && op.status !== 'generated') items.push(<div class="callout">{op.reason}</div>);
   // Collisions on a path it still made: one line each, which puts the
   // playhead on that move and lights its mark.
+  // Each angle of a 3+2 roughing that cut nothing or could not plan.
+  const visits = new Map((op.readouts?.visits ?? []).map((v: any) => [v.id, v]));
+  for (const n of off ? [] : op.visitNotes ?? []) {
+    const v: any = visits.get(n.visit);
+    const at = v?.rotaryIndex ? Object.entries(v.rotaryIndex).map(([k, a]) => `${k.toUpperCase()}${num(a, 1)}`).join(' ') : n.visit;
+    items.push(<div class="callout">{at}: {n.reason ?? n.status}</div>);
+  }
   if (op.errors?.length && !off) items.push(<div class="stack">{op.errors.map((e: any, i: number) =>
     <button key={i} class="opt err" onClick={() => opAction(op, 'collision', {index:i})}><span class="n">!</span><span><b>{e.text}</b></span></button>)}</div>);
   if (!items.length) return null;
@@ -305,6 +313,8 @@ export function OpPane({op: raw}: {op: any}) {
     widgets[name] = (field, state, {editable}) => <CompoundControl widget={name}
       c={{op, field, state, editable, bounds:boundsOf(op), kind, onEdit}} />;
   }
+  // The angles a 3+2 roughing cuts from, on a machine that can turn the part.
+  widgets.orientations = (field, state, {editable}) => <Orientations op={op} field={field} state={state} editable={editable} onEdit={onEdit} />;
   const fctx: FieldCtx = {scope:op.id, manifest, widgets, onEdit,
     context:{kind:op.kind, openChain:chains.some((c: any) => !c.closed), closedChain:chains.some((c: any) => c.closed)},
     valuePick:S.valuePick?.op === op.id ? S.valuePick.key : null,

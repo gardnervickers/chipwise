@@ -45,7 +45,9 @@ export function opGroups(op: any) {
     const linked = f.pickKey && stateOf(op.params?.[f.pickKey]).value;
     if (linked != null) values[f.key] = {...stateOf(values[f.key]), value:linked, source:'override'};
   }
-  const visible = fields.filter((f: any) => (f.editable || stateOf(values[f.key]).value != null) &&
+  // The angles of a 3+2 roughing need a machine that turns the part.
+  const turns = Boolean(S.job?.rotaryAxes?.length);
+  const visible = fields.filter((f: any) => (turns || widgetOf(f) !== 'orientations') && (f.editable || stateOf(values[f.key]).value != null) &&
     !(yields(f) && stateOf(values[f.key]).value == null) && !lists.includes(f));
   return {groups:groupSteps(S.manifest!.operationRoute, visible), values};
 }
