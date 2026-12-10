@@ -555,7 +555,7 @@ mod tests {
             .job;
         job.prefs.keep_operation_order = true;
         for op in &mut job.operations {
-            op.enabled = matches!(op.kind.as_str(), targets::FACING | targets::FLAT_FINISH);
+            op.enabled = matches!(op.kind, targets::FACING | targets::FLAT_FINISH);
         }
         // The job's readiness lists the draft's toolpaths.
         draft.engine = job.clone();
@@ -563,7 +563,7 @@ mod tests {
         // A warm planner gives each variant below its own plan quickly.
         let mut planner = Planner::default();
         let planned = planner.plan_preview(&part, job.clone()).unwrap();
-        let ids = |kind: &str| -> Vec<String> {
+        let ids = |kind: chipwise_cam::spec::OpKind| -> Vec<String> {
             planned
                 .job
                 .operations

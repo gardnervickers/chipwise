@@ -892,7 +892,7 @@ pub(crate) fn assess(
             path,
             &op.readouts,
             radius,
-            crate::spec::targets::face_mills(&op.kind),
+            crate::spec::targets::face_mills(op.kind),
             holding,
         );
         if demand.has_cut {

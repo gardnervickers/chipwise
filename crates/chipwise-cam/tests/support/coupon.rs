@@ -36,7 +36,7 @@ impl Coupon {
             .suggested
             .operations
             .iter()
-            .filter(|op| op.setup == setup && op.kind == kind);
+            .filter(|op| op.setup == setup && op.kind.as_str() == kind);
         let op = found
             .next()
             .unwrap_or_else(|| panic!("{setup} has no {kind}"));

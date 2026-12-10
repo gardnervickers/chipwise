@@ -61,7 +61,7 @@ fn straight(
     ends: [String; 2],
     z: f64,
 ) -> Result<Value, String> {
-    let heights = heights::resolve_for(&op.kind, &op.overrides, setup)?;
+    let heights = heights::resolve_for(op.kind, &op.overrides, setup)?;
     let floor = heights
         .as_ref()
         .and_then(|h| h.at(heights::Slot::Bottom))

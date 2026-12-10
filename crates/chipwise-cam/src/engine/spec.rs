@@ -489,12 +489,9 @@ pub(crate) enum FinishClass {
 }
 
 impl FinishClass {
-    /// Classify the exact native kind used by the operation.
-    pub(crate) fn for_native_kind(kind: &str) -> Self {
-        specs()
-            .iter()
-            .find(|strategy| strategy.native_kind == kind)
-            .map_or(Self::None, |strategy| strategy.finishing)
+    /// Classify the native kind used by the operation.
+    pub(crate) fn for_native_kind(kind: OpKind) -> Self {
+        kind.spec().finishing
     }
 }
 
@@ -604,7 +601,7 @@ impl StrategySpec {
 
 /// Whether an operation turns the rotary while it cuts rather than cutting
 /// at one fixed index.
-pub(crate) fn turns_during_cut(kind: &str) -> bool {
+pub(crate) fn turns_during_cut(kind: OpKind) -> bool {
     kind == targets::WRAPPED_POCKET
         || kind == targets::ROTARY_FINISH
         || kind == targets::WRAPPED_TRACE
@@ -694,7 +691,7 @@ static SPECS: &[StrategySpec] = &[
         display: DisplaySpec::params(CalculatedParams::Facing),
         template: Some(TemplateSpec::FLOOR),
         ..StrategySpec::new(
-            ui_kinds!("Face stock", Facing, targets::FACING),
+            ui_kinds!("Face stock", Facing, targets::FACING.as_str()),
             fields!(
                 COMMON_CUT,
                 TOOL_PLUNGE,
@@ -746,7 +743,7 @@ static SPECS: &[StrategySpec] = &[
         naming: naming::ROUGHING,
         template: Some(TemplateSpec::ROUGHING_FLOOR),
         ..StrategySpec::new(
-            ui_kinds!("Adaptive Wavefront", Roughing, targets::ROUGHING),
+            ui_kinds!("Adaptive Wavefront", Roughing, targets::ROUGHING.as_str()),
             fields!(
                 COMMON_CUT,
                 TOOL_PLUNGE,
@@ -786,7 +783,7 @@ static SPECS: &[StrategySpec] = &[
         finishing: FinishClass::Surface,
         template: Some(TemplateSpec::ROUGHING_FLOOR),
         ..StrategySpec::new(
-            ui_kinds!("3D parallel finishing", Finishing, targets::PARALLEL_FINISH),
+            ui_kinds!("3D parallel finishing", Finishing, targets::PARALLEL_FINISH.as_str()),
             fields!(
                 &[&STAY_DOWN],
                 COMMON_CUT,
@@ -813,7 +810,7 @@ static SPECS: &[StrategySpec] = &[
             ui_kinds!(
                 "3D waterline finishing",
                 Finishing,
-                targets::WATERLINE_FINISH
+                targets::WATERLINE_FINISH.as_str()
             ),
             fields!(
                 &[&STAY_DOWN],
@@ -839,7 +836,7 @@ static SPECS: &[StrategySpec] = &[
         finishing: FinishClass::LimitedSelection,
         template: Some(TemplateSpec::new(&["lower_guide", "upper_guide"])),
         ..StrategySpec::new(
-            ui_kinds!("Swarf flank finishing", Finishing, targets::SWARF_FINISH),
+            ui_kinds!("Swarf flank finishing", Finishing, targets::SWARF_FINISH.as_str()),
             fields!(
                 COMMON_CUT,
                 TOOL_PLUNGE,
@@ -876,7 +873,7 @@ static SPECS: &[StrategySpec] = &[
             ui_kinds!(
                 "3D steep and shallow finishing",
                 Finishing,
-                targets::STEEP_SHALLOW_FINISH
+                targets::STEEP_SHALLOW_FINISH.as_str()
             ),
             fields!(
                 &[&STAY_DOWN],
@@ -940,7 +937,7 @@ static SPECS: &[StrategySpec] = &[
         },
         template: Some(TemplateSpec::FLOOR),
         ..StrategySpec::new(
-            ui_kinds!("Finish flat faces", Finishing, targets::FLAT_FINISH),
+            ui_kinds!("Finish flat faces", Finishing, targets::FLAT_FINISH.as_str()),
             fields!(
                 &[&STAY_DOWN],
                 COMMON_CUT,
@@ -985,7 +982,7 @@ static SPECS: &[StrategySpec] = &[
             "profile_entry",
         ])),
         ..StrategySpec::new(
-            ui_kinds!("Outside profile", Profile, targets::OUTSIDE_PROFILE),
+            ui_kinds!("Outside profile", Profile, targets::OUTSIDE_PROFILE.as_str()),
             fields!(
                 &[&STAY_DOWN],
                 COMMON_CUT,
@@ -1033,7 +1030,7 @@ static SPECS: &[StrategySpec] = &[
         cutting: cutting::SPOT,
         naming: naming::SPOT,
         ..StrategySpec::hole(
-            ui_kinds!("Spot drill", Holes, targets::SPOT, "spot_drill"),
+            ui_kinds!("Spot drill", Holes, targets::SPOT.as_str(), "spot_drill"),
             fields!(
                 COMMON_CUT,
                 &[&TOOL, &SPOT_DIAMETER, &DWELL, &DEPTH_Z],
@@ -1055,7 +1052,7 @@ static SPECS: &[StrategySpec] = &[
         naming: naming::TAP,
         display: DisplaySpec::params(CalculatedParams::Thread),
         ..StrategySpec::hole(
-            ui_kinds!("Tap", Holes, targets::TAP_KIND, "tapping"),
+            ui_kinds!("Tap", Holes, targets::TAP_KIND.as_str(), "tapping"),
             fields!(
                 &[
                     &SPINDLE_RPM,
@@ -1072,27 +1069,27 @@ static SPECS: &[StrategySpec] = &[
     },
     StrategySpec {
         client_kinds: client_aliases!(
-            targets::DRILLING_KIND => ClientDisplay::DEFAULT.with_hole_cycle(HoleCycle::Drill, false)
+            targets::DRILLING_KIND.as_str() => ClientDisplay::DEFAULT.with_hole_cycle(HoleCycle::Drill, false)
         ),
         inspector_fields: client::DRILLING_FIELDS,
         overrides: client::DRILLING,
         targets: targets::DRILLING,
         cutting: cutting::DRILLING,
         ..StrategySpec::hole(
-            ui_kinds!("Drill", Holes, targets::DRILLING_KIND),
+            ui_kinds!("Drill", Holes, targets::DRILLING_KIND.as_str()),
             fields!(COMMON_CUT, DRILL_CYCLE, &[&PILOT_DIAMETER], CLEARANCE_LAST),
         )
     },
     StrategySpec {
         client_kinds: client_aliases!(
-            targets::REAMING_KIND => ClientDisplay::DEFAULT.with_hole_cycle(HoleCycle::Ream, false)
+            targets::REAMING_KIND.as_str() => ClientDisplay::DEFAULT.with_hole_cycle(HoleCycle::Ream, false)
         ),
         inspector_fields: client::REAMING_FIELDS,
         overrides: client::REAMING,
         targets: targets::DRILLING,
         cutting: cutting::REAMING,
         ..StrategySpec::hole(
-            ui_kinds!("Ream", Holes, targets::REAMING_KIND),
+            ui_kinds!("Ream", Holes, targets::REAMING_KIND.as_str()),
             fields!(
                 COMMON_CUT,
                 &[&TOOL, &CYCLE, &DWELL, &FLOOR_Z],
@@ -1143,7 +1140,7 @@ static SPECS: &[StrategySpec] = &[
             "exit_clear_mm",
         ])),
         ..StrategySpec::hole(
-            ui_kinds!("Drill or bore holes", Holes, targets::HOLES),
+            ui_kinds!("Drill or bore holes", Holes, targets::HOLES.as_str()),
             fields!(COMMON_CUT, DRILL_CYCLE, BORE_CUT, CLEARANCE_LAST),
         )
     },
@@ -1165,7 +1162,7 @@ static SPECS: &[StrategySpec] = &[
             "centers", "diameter", "top_z", "floor_z",
         ])),
         ..StrategySpec::hole(
-            ui_kinds!("Counterbore", Holes, targets::COUNTERBORE_KIND),
+            ui_kinds!("Counterbore", Holes, targets::COUNTERBORE_KIND.as_str()),
             fields!(
                 COMMON_CUT,
                 &[&TOOL],
@@ -1189,7 +1186,7 @@ static SPECS: &[StrategySpec] = &[
             "a", "b", "width", "top_z", "rim_z", "floor_z", "bottom", "ends",
         ])),
         ..StrategySpec::new(
-            ui_kinds!("Mill slot", Roughing, targets::SLOT),
+            ui_kinds!("Mill slot", Roughing, targets::SLOT.as_str()),
             fields!(
                 &[&STAY_DOWN],
                 COMMON_CUT,
@@ -1229,7 +1226,7 @@ static SPECS: &[StrategySpec] = &[
         naming: naming::THREAD,
         display: DisplaySpec::params(CalculatedParams::Thread),
         ..StrategySpec::hole(
-            ui_kinds!("Thread mill", Holes, targets::THREAD, "thread_mill"),
+            ui_kinds!("Thread mill", Holes, targets::THREAD.as_str(), "thread_mill"),
             fields!(COMMON_CUT, TOOL_PLUNGE, THREAD_PASSES, CLEARANCE_LAST),
         )
     },
@@ -1241,7 +1238,7 @@ static SPECS: &[StrategySpec] = &[
         cutting: cutting::WALL,
         naming: naming::WALL,
         ..StrategySpec::new(
-            ui_kinds!("Finish walls", Finishing, targets::WALL_FINISH),
+            ui_kinds!("Finish walls", Finishing, targets::WALL_FINISH.as_str()),
             fields!(
                 &[&STAY_DOWN],
                 COMMON_CUT,
@@ -1273,7 +1270,7 @@ static SPECS: &[StrategySpec] = &[
         naming: naming::CHAMFER,
         display: DisplaySpec::params(CalculatedParams::Chamfer),
         ..StrategySpec::new(
-            ui_kinds!("Chamfer edges", Edges, targets::EDGE_CHAMFER),
+            ui_kinds!("Chamfer edges", Edges, targets::EDGE_CHAMFER.as_str()),
             fields!(
                 COMMON_CUT,
                 TOOL_PLUNGE,
@@ -1360,12 +1357,12 @@ static SPECS: &[StrategySpec] = &[
         targets: targets::WRAPPED_LINES,
         cutting: cutting::TRACE,
         naming: naming::NamingSpec::Fixed("Trace"),
-        client_kinds: client_aliases!(targets::TRACE => ClientDisplay::named("Trace")),
+        client_kinds: client_aliases!(targets::TRACE.as_str() => ClientDisplay::named("Trace")),
         inspector_fields: client::TRACE_FIELDS,
         chain: Chain::Custom(trace::engraved_path),
         template: Some(TemplateSpec::new(&["points", "top_z", "floor_z"])),
         ..StrategySpec::new(
-            ui_kinds!("Trace", Other, targets::TRACE),
+            ui_kinds!("Trace", Other, targets::TRACE.as_str()),
             fields!(
                 COMMON_CUT,
                 TOOL_PLUNGE,
@@ -1388,7 +1385,7 @@ static SPECS: &[StrategySpec] = &[
         targets: targets::WRAPPED_FLOOR,
         cutting: cutting::WRAPPED_POCKET,
         naming: naming::NamingSpec::Fixed("Wrapped pocket"),
-        client_kinds: client_aliases!(targets::WRAPPED_POCKET => ClientDisplay::named("Wrapped pocket")),
+        client_kinds: client_aliases!(targets::WRAPPED_POCKET.as_str() => ClientDisplay::named("Wrapped pocket")),
         inspector_fields: client::WRAPPED_POCKET_FIELDS,
         // Heights are radii about the rotary axis.
         heights: heights::HeightSupport::TURNING,
@@ -1403,7 +1400,7 @@ static SPECS: &[StrategySpec] = &[
             "around",
         ])),
         ..StrategySpec::new(
-            ui_kinds!("Wrapped pocket", Other, targets::WRAPPED_POCKET),
+            ui_kinds!("Wrapped pocket", Other, targets::WRAPPED_POCKET.as_str()),
             fields!(COMMON_CUT, TOOL_PLUNGE, &[&STEPDOWN, &STEPOVER, &HEIGHTS]),
             capabilities::UNMAPPED,
             || Box::new(wrapped_pocket::Planner),
@@ -1413,7 +1410,7 @@ static SPECS: &[StrategySpec] = &[
         targets: targets::WRAPPED_LINES,
         cutting: cutting::TRACE,
         naming: naming::NamingSpec::Fixed("Wrapped engraving"),
-        client_kinds: client_aliases!(targets::WRAPPED_TRACE => ClientDisplay::named("Wrapped engraving")),
+        client_kinds: client_aliases!(targets::WRAPPED_TRACE.as_str() => ClientDisplay::named("Wrapped engraving")),
         inspector_fields: client::WRAPPED_TRACE_FIELDS,
         // The groove cut into the bar is authorized, as for a planar trace.
         chain: Chain::Custom(trace::engraved_path),
@@ -1427,7 +1424,7 @@ static SPECS: &[StrategySpec] = &[
             "wrap_radius_mm",
         ])),
         ..StrategySpec::new(
-            ui_kinds!("Wrapped engraving", Other, targets::WRAPPED_TRACE),
+            ui_kinds!("Wrapped engraving", Other, targets::WRAPPED_TRACE.as_str()),
             fields!(
                 COMMON_CUT,
                 TOOL_PLUNGE,
@@ -1441,14 +1438,14 @@ static SPECS: &[StrategySpec] = &[
         targets: targets::ROTARY_SURFACE,
         cutting: cutting::ROTARY_ROUGH,
         naming: naming::NamingSpec::Fixed("Rotary rough"),
-        client_kinds: client_aliases!(targets::ROTARY_ROUGH => ClientDisplay::named("Rotary rough")),
+        client_kinds: client_aliases!(targets::ROTARY_ROUGH.as_str() => ClientDisplay::named("Rotary rough")),
         inspector_fields: client::ROTARY_ROUGH_FIELDS,
         chain: Chain::Custom(crate::chain::plan_rotary_rough),
         // Heights are radii about the rotary axis.
         heights: heights::HeightSupport::TURNING,
         app_supported: capabilities::WRAPPED_APP,
         ..StrategySpec::new(
-            ui_kinds!("Rotary rough", Other, targets::ROTARY_ROUGH),
+            ui_kinds!("Rotary rough", Other, targets::ROTARY_ROUGH.as_str()),
             fields!(
                 COMMON_CUT,
                 TOOL_PLUNGE,
@@ -1471,13 +1468,13 @@ static SPECS: &[StrategySpec] = &[
         targets: targets::ROTARY_SURFACE,
         cutting: cutting::ROTARY_FINISH,
         naming: naming::NamingSpec::Fixed("Rotary finish"),
-        client_kinds: client_aliases!(targets::ROTARY_FINISH => ClientDisplay::named("Rotary finish")),
+        client_kinds: client_aliases!(targets::ROTARY_FINISH.as_str() => ClientDisplay::named("Rotary finish")),
         inspector_fields: client::ROTARY_FINISH_FIELDS,
         // Heights are radii about the rotary axis.
         heights: heights::HeightSupport::TURNING,
         app_supported: capabilities::WRAPPED_APP,
         ..StrategySpec::new(
-            ui_kinds!("Rotary finish", Other, targets::ROTARY_FINISH),
+            ui_kinds!("Rotary finish", Other, targets::ROTARY_FINISH.as_str()),
             fields!(
                 COMMON_CUT,
                 TOOL_PLUNGE,
@@ -1516,9 +1513,9 @@ pub fn spec(kind: &str) -> Option<&'static StrategySpec> {
         .find(|strategy| strategy.ui_kinds.iter().any(|ui| ui.kind == kind))
 }
 
-/// Find the strategy declared for an exact native kind.
+/// Find the strategy declared for an exact native kind spelling.
 pub fn native_spec(kind: &str) -> Option<&'static StrategySpec> {
-    specs().iter().find(|strategy| strategy.native_kind == kind)
+    kind.parse::<OpKind>().ok().map(OpKind::spec)
 }
 
 pub fn client_display(kind: &str) -> ClientDisplay {
@@ -1527,11 +1524,8 @@ pub fn client_display(kind: &str) -> ClientDisplay {
 
 /// Rules for exact native template kinds. Stored and client aliases can have
 /// different behavior in the create and edit paths.
-pub(crate) fn native_targets(kind: &str) -> Option<&'static TargetSpec> {
-    specs()
-        .iter()
-        .find(|strategy| strategy.native_kind == kind)
-        .map(|strategy| &strategy.targets)
+pub(crate) fn native_targets(kind: OpKind) -> &'static TargetSpec {
+    &kind.spec().targets
 }
 
 pub fn spec_for_client(kind: &str) -> Option<&'static StrategySpec> {
@@ -1560,7 +1554,7 @@ pub struct OperationReport {
 /// beyond it there is a skipped finish. None for a kind that does not
 /// finish its faces. Rows laid down the tool axis cannot finish an upright
 /// wall; waterline levels and swarf flanks can.
-pub fn finished_slope_reach_deg(native_kind: &str) -> Option<f64> {
+pub fn finished_slope_reach_deg(native_kind: OpKind) -> Option<f64> {
     match FinishClass::for_native_kind(native_kind) {
         FinishClass::Surface | FinishClass::LimitedSelection => Some(
             if [targets::WATERLINE_FINISH, targets::SWARF_FINISH].contains(&native_kind) {
@@ -1607,7 +1601,7 @@ pub fn leaves_edges_for_hand_work(kind: &str) -> bool {
 
 pub fn spec_for_display(kind: &str) -> Option<&'static StrategySpec> {
     specs().iter().find(|strategy| {
-        strategy.native_kind == kind || strategy.native_display_aliases.contains(&kind)
+        strategy.native_kind.as_str() == kind || strategy.native_display_aliases.contains(&kind)
     })
 }
 
@@ -1706,10 +1700,10 @@ mod tests {
         ] {
             let strategy = spec(alias).unwrap();
             assert!(std::ptr::eq(strategy, spec(primary).unwrap()));
-            assert_eq!(strategy.native_kind, primary);
+            assert_eq!(strategy.native_kind.as_str(), primary);
         }
         for kind in ["bore", "holes", "drilling"] {
-            assert_eq!(spec(kind).unwrap().native_kind, kind);
+            assert_eq!(spec(kind).unwrap().native_kind.as_str(), kind);
         }
     }
 

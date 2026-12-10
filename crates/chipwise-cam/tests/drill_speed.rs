@@ -1,6 +1,7 @@
 //! A twist drill's automatic speed in work-hardening stainless (#219), and
 //! the drill a chosen Drill cycle takes on a flat-bottomed hole.
 
+use chipwise_cam::spec::OpKind;
 use chipwise_cam::{Job, OperationTargets, Planner, analyse_step, engine::NextRegistry};
 
 #[test]
@@ -24,7 +25,7 @@ fn a_dry_hss_drill_in_stainless_keeps_the_tables_low_speed() {
         .job
         .operations
         .iter()
-        .find(|op| op.kind == "holes")
+        .find(|op| op.kind == OpKind::Holes)
         .and_then(|op| op.calculated.clone())
         .unwrap();
     assert_eq!(drill["tool"], "drill5", "{drill}");

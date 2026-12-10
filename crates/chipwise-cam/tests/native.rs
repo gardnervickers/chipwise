@@ -1,3 +1,4 @@
+use chipwise_cam::spec::OpKind;
 use std::sync::{Arc, Mutex};
 
 use chipwise_cam::{
@@ -43,7 +44,7 @@ fn saved_machine_alias_migrates_and_rigid_tap_reaches_operation_params() {
             .job
             .operations
             .iter()
-            .find(|op| op.kind == "facing")
+            .find(|op| op.kind == OpKind::Facing)
             .unwrap();
         let expected = json!({"value":rigid_tap,"source":"job","valid":true});
         assert_eq!(facing.params["rigidTap"], expected);
@@ -64,7 +65,7 @@ fn automatic_coolant_uses_the_material_and_machine_and_preserves_explicit_off() 
     );
     let mut job = initial.job;
     for op in &mut job.operations {
-        op.enabled = op.kind == "facing";
+        op.enabled = op.kind == OpKind::Facing;
     }
     for (settings, expected_mode, coolant, source) in [
         (json!({}), "flood", CoolantMode::Flood, "auto"),
@@ -101,7 +102,7 @@ fn automatic_coolant_uses_the_material_and_machine_and_preserves_explicit_off() 
             .job
             .operations
             .iter()
-            .find(|op| op.kind == "facing")
+            .find(|op| op.kind == OpKind::Facing)
             .unwrap();
         assert_eq!(
             facing.params["coolant"]["value"], expected_mode,

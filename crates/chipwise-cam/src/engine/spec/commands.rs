@@ -146,13 +146,13 @@ static COMMANDS: &[Command] = &[
             method(
                 "wrapped_pocket",
                 "Wrapped pocket",
-                super::targets::WRAPPED_POCKET,
+                super::targets::WRAPPED_POCKET.as_str(),
                 &["wrapped", "rotary", "4th axis"],
             ),
             method(
                 "rotary_rough",
                 "Rotary rough",
-                super::targets::ROTARY_ROUGH,
+                super::targets::ROTARY_ROUGH.as_str(),
                 &["rotary", "4th axis", "turn"],
             ),
         ],
@@ -204,7 +204,7 @@ static COMMANDS: &[Command] = &[
             method(
                 "rotary_finish",
                 "Rotary finish",
-                super::targets::ROTARY_FINISH,
+                super::targets::ROTARY_FINISH.as_str(),
                 &["rotary", "4th axis"],
             ),
         ],
@@ -277,13 +277,13 @@ static COMMANDS: &[Command] = &[
             method(
                 "planar",
                 "Trace",
-                super::targets::TRACE,
+                super::targets::TRACE.as_str(),
                 &["planar", "engrave", "line"],
             ),
             method(
                 "wrapped",
                 "Wrapped engraving",
-                super::targets::WRAPPED_TRACE,
+                super::targets::WRAPPED_TRACE.as_str(),
                 &["wrapped", "engrave", "rotary"],
             ),
         ],
@@ -449,7 +449,7 @@ pub fn method_for_client(kind: &str) -> Option<(CommandId, &'static Method)> {
 
 /// Every method a stored dispatch kind can carry out.
 pub fn methods_for_kind(kind: &str) -> Vec<(CommandId, &'static Method)> {
-    if let Some(&(_, command, id)) = UNLISTED.iter().find(|(native, ..)| *native == kind) {
+    if let Some(&(_, command, id)) = UNLISTED.iter().find(|(native, ..)| native.as_str() == kind) {
         return find_method(command, id)
             .map(|method| vec![(command, method)])
             .unwrap_or_default();
@@ -491,7 +491,7 @@ pub(crate) fn chosen_client(op: &Operation) -> Option<&'static str> {
                 .then_some("bore")
         })
         .or_else(|| {
-            let cycles = super::native_spec(&op.kind)?.display.hole_cycles?;
+            let cycles = super::native_spec(op.kind.as_str())?.display.hole_cycles?;
             let calculated = op.calculated.as_ref()?;
             Some(cycles.kind(
                 calculated["operation_kind"].as_str(),
@@ -500,7 +500,7 @@ pub(crate) fn chosen_client(op: &Operation) -> Option<&'static str> {
         })
         .or_else(|| {
             let peck = op.overrides.get(settings::PECK.native)?.as_f64()?;
-            (peck > 0. && super::native_spec(&op.kind)?.display.hole_cycles.is_some())
+            (peck > 0. && super::native_spec(op.kind.as_str())?.display.hole_cycles.is_some())
                 .then_some("peck")
         })
 }
@@ -732,7 +732,7 @@ mod tests {
             "id": "a", "setup": "s1", "command": "machine_holes", "method": "peck",
         })))
         .unwrap();
-        assert_eq!(job.operations[0].kind, "holes");
+        assert_eq!(job.operations[0].kind, OpKind::Holes);
 
         let error = read_job(&job_file(json!({
             "id": "b", "setup": "s1", "kind": "facing", "command": "machine_holes", "method": "drill",
@@ -823,7 +823,7 @@ mod tests {
         };
         let removed = change_method(&mut op, CommandId::FaceStock, "face");
         assert_eq!(removed, ["peck_mm"]);
-        assert_eq!(op.kind, "facing");
+        assert_eq!(op.kind, OpKind::Facing);
         assert_eq!(op.method.as_deref(), Some("face"));
         assert!(op.overrides.contains_key("spindle_rpm"));
         assert!(op.overrides.contains_key("tool"));

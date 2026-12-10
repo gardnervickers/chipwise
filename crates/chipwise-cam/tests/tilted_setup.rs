@@ -2,6 +2,7 @@
 //! real blank, which is a box in the model frame and not the box round it
 //! in the setup's frame.
 
+use chipwise_cam::spec::OpKind;
 use chipwise_cam::{
     Job, Operation, Planned, Planner, Setup, SetupAxes, SetupAxis, Stock, Workholding, analyse_step,
 };
@@ -156,7 +157,7 @@ fn face(step: &[u8], tool: Option<&str>, part_top: f64) -> (Planned, String, Aab
     let mut job = outline.job.clone();
     let mut facing = None;
     for op in &mut job.operations {
-        op.enabled = op.kind == "facing";
+        op.enabled = op.kind == OpKind::Facing;
         if op.enabled {
             assert!(!op.overrides.contains_key("tool"), "the default tool");
             if let Some(tool) = tool {
@@ -301,12 +302,12 @@ fn a_profile_starts_at_the_stock_that_is_there() {
     let mut profile = None;
     for op in &mut job.operations {
         op.enabled = ["facing", "outside_profile"].contains(&op.kind.as_str());
-        if op.kind == "facing" {
+        if op.kind == OpKind::Facing {
             // 14 mm stands over the plate, which roughing would take first
             // and cannot on a tilted axis yet (#202).
             op.overrides.insert("tool".into(), serde_json::json!("em8"));
         }
-        if op.kind == "outside_profile" {
+        if op.kind == OpKind::OutsideProfile {
             profile = Some(op.id.clone());
         }
     }
@@ -424,7 +425,7 @@ fn explore_a_tilted_setup() {
     }
     let mut job = outline.job.clone();
     for kind in ["facing", "roughing"] {
-        if !job.operations.iter().any(|op| op.kind == kind) {
+        if !job.operations.iter().any(|op| op.kind.as_str() == kind) {
             job.operations.push(Operation {
                 id: format!("added-{kind}"),
                 setup: "tilted".into(),
@@ -514,7 +515,7 @@ fn explore(step: &[u8]) {
     let mut job = outline.job.clone();
     for op in &mut job.operations {
         op.enabled = true;
-        if op.kind == "facing" {
+        if op.kind == OpKind::Facing {
             // 5.4 mm of stock stands over the angled face, more than the
             // face mill's cutting height. Roughing would take it first, and
             // does not plan on a tilted axis yet (#202).

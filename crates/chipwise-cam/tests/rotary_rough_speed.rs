@@ -38,7 +38,7 @@ fn the_shaft_rotary_rough_plans_in_seconds() {
     };
     let tool = [("tool".to_owned(), json!("em8"))].into_iter().collect();
     let id = job
-        .add_operation(ROTARY_ROUGH, "top", picks, None, tool)
+        .add_operation(ROTARY_ROUGH.as_str(), "top", picks, None, tool)
         .unwrap();
     let started = Instant::now();
     let planned = Planner::default()

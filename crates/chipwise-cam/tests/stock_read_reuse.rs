@@ -1,6 +1,7 @@
 //! An edit replans only the edited operation and those whose incoming stock
 //! answers a question they asked differently (#74).
 
+use chipwise_cam::spec::OpKind;
 use chipwise_cam::{
     Job, OperationPlanningSource, Planned, Planner, analyse_step,
     engine::verify_read_reuse_for_test,
@@ -56,7 +57,7 @@ fn drilled_plate_spot_drill_edits_replan_only_what_cuts_its_hole() {
         .job
         .operations
         .iter()
-        .find(|op| op.kind == "spot" && op.enabled)
+        .find(|op| op.kind == OpKind::Spot && op.enabled)
         .unwrap();
     let id = spot.id.clone();
     let feed = spot.calculated.as_ref().unwrap()["feed_mm_min"]

@@ -20,7 +20,7 @@ fn facing_one_way_returns_above_oversize_stock() {
         .unwrap()
         .job;
     for op in &mut job.operations {
-        op.enabled = op.kind == "facing";
+        op.enabled = op.kind == OpKind::Facing;
         if op.enabled {
             op.overrides.insert("linking".into(), json!("one-way"));
             op.overrides.insert("stepover_mm".into(), json!(5.0));
@@ -84,7 +84,7 @@ fn facing_committed_stock_matches_posted_replay() {
     let first = job
         .operations
         .iter()
-        .position(|op| op.kind == "facing")
+        .position(|op| op.kind == OpKind::Facing)
         .unwrap();
     let floor = job.operations[first].params["floor_z_mm"]["value"]
         .as_f64()
@@ -211,7 +211,7 @@ fn facing_carries_part_frame_stock_across_setup_without_cuts() {
         .unwrap()
         .job;
     for op in &mut job.operations {
-        op.enabled = op.kind == "facing" && op.setup == "top";
+        op.enabled = op.kind == OpKind::Facing && op.setup == "top";
     }
     let bottom_id = "6a53bb85-ae9b-411b-af56-1f56006ba9c4";
     job.operations.push(Operation {

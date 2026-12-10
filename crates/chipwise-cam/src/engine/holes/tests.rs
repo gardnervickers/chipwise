@@ -95,7 +95,7 @@ fn blind_drill_depth_measures_full_diameter_or_tip_without_a_breakthrough() {
     });
     let kind = crate::engine::spec::targets::HOLES;
     let tip_travel = |full_diameter_at_bottom: bool| {
-        let mut operation = Operation::new(kind.parse().unwrap());
+        let mut operation = Operation::new(kind);
         operation.overrides.insert(
             heights::KEY.into(),
             json!({"bottom": {"from": "holeTop", "offset": -12},
@@ -470,7 +470,7 @@ fn saved_automatic_tap_switches_to_thread_milling_without_spindle_sync() {
     assert!(
         job.operations
             .iter()
-            .any(|operation| operation.kind == "tap")
+            .any(|operation| operation.kind == OpKind::Tap)
     );
     job.rigid_tap = false;
 
@@ -488,14 +488,14 @@ fn saved_automatic_tap_switches_to_thread_milling_without_spindle_sync() {
             .job
             .operations
             .iter()
-            .all(|operation| operation.kind != "tap")
+            .all(|operation| operation.kind != OpKind::Tap)
     );
     assert!(
         fallback
             .job
             .operations
             .iter()
-            .any(|operation| { operation.kind == "thread" && operation.name.contains("M5×0.8") })
+            .any(|operation| { operation.kind == OpKind::Thread && operation.name.contains("M5×0.8") })
     );
 }
 
@@ -707,7 +707,7 @@ fn production_samples(thread_mill: bool) {
             if thread_mill {
                 operation.enabled &= on_thread;
             }
-            if operation.kind == "spot" {
+            if operation.kind == OpKind::Spot {
                 if !on_thread {
                     operation
                         .overrides
@@ -1041,7 +1041,7 @@ fn replay(
         let text: Vec<_> = posted.program.text.lines().collect();
         for (index, path) in program.toolpaths.iter().enumerate() {
             if !plan.job.operations.iter().any(|operation| {
-                operation.id == path.op.0 && crate::spec::targets::is_thread(&operation.kind)
+                operation.id == path.op.0 && crate::spec::targets::is_thread(operation.kind)
             }) {
                 continue;
             }
@@ -1107,7 +1107,7 @@ fn replay(
                 let q = Point2::new(x, y);
                 let is_thread = matches!(operation.kind.as_str(), "tap" | "thread");
                 let thread = &group["thread"];
-                let pilot_level = if operation.kind == "holes" && thread["optional_thread"] == false
+                let pilot_level = if operation.kind == OpKind::Holes && thread["optional_thread"] == false
                 {
                     // The finished thread and the tap's one-pitch lead have
                     // replaced the pilot wall above the tap tip. Measure the

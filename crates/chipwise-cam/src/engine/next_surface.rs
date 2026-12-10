@@ -833,7 +833,7 @@ pub(super) fn selection(input: &NextPlanInput<'_>) -> Result<Selection, NextPlan
     // Steep and shallow always keeps to its faces: unbounded, its levels
     // would follow every wall of the part.
     let target = if input.geometry["selected_floor_z"].is_number()
-        || (crate::operation_targets::rest_kind(&input.operation.kind)
+        || (crate::operation_targets::rest_kind(input.operation.kind.as_str())
             || input.operation.kind == super::spec::targets::STEEP_SHALLOW_FINISH)
             && input.geometry["target_faces"].is_array()
     {
@@ -923,7 +923,7 @@ pub(super) fn selection_for_target(
         .collect::<Result<_, _>>()
         .map_err(error)?;
     let height = value(&HEIGHT)
-        .map(|height| height_range(&input.operation.kind, height))
+        .map(|height| height_range(input.operation.kind.as_str(), height))
         .transpose()
         .map_err(error)?;
     Ok(Selection {
@@ -1192,7 +1192,7 @@ mod tests {
             .job;
         let surface = super::super::spec::targets::STEEP_SHALLOW_FINISH;
         for operation in &mut job.operations {
-            operation.enabled &= ["facing", surface].contains(&operation.kind.as_str());
+            operation.enabled &= [super::super::spec::OpKind::Facing, surface].contains(&operation.kind);
         }
         let mut planner = Planner::default();
         let cold = planner.plan_preview(&part, job.clone()).unwrap();
@@ -1204,7 +1204,7 @@ mod tests {
             .iter()
             .flat_map(|setup| &setup.toolpaths)
             .map(|path| path.op.0.as_str())
-            .filter(|id| id.contains(surface))
+            .filter(|id| id.contains(surface.as_str()))
             .collect();
         assert_eq!(published.len(), 1, "{published:?}");
 

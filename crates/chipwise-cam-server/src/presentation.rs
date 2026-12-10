@@ -321,8 +321,8 @@ fn operation_schema(choice: &Value) -> Value {
     targets["chainExtensions"] = json!(spec::targets::chain_extensions(strategy.native_kind));
     targets["chainClosures"] = json!(spec::targets::chain_closures(strategy.native_kind));
     json!({
-        "toolTypes":spec::targets::tool_types(strategy.native_kind.as_str()),
-        "taps":spec::targets::taps(strategy.native_kind.as_str()),
+        "toolTypes":spec::targets::tool_types(strategy.native_kind),
+        "taps":spec::targets::taps(strategy.native_kind),
         "fields":fields,
         "capabilities":schema_capabilities(&strategy.capabilities),
         "app_supported":schema_cells(strategy.app_supported),
@@ -1235,7 +1235,7 @@ fn operation_view(
         .and_then(|edit| edit.kind.as_deref())
         .unwrap_or_else(|| display_kind(op, calculated));
     let client_display = spec::client_display(kind);
-    let strategy = spec::native_spec(&op.kind);
+    let strategy = spec::native_spec(op.kind.as_str());
     let flat_finish_stock_limits =
         strategy.is_some_and(|strategy| strategy.display.flat_finish_stock_limits);
     let name = operation_display_name(Some(draft), op, geometry);
@@ -1295,7 +1295,7 @@ fn operation_view(
     let reason = outcome["reason"].as_str();
     for (key, value) in edit.into_iter().flat_map(|edit| &edit.params) {
         let key = client_param(key);
-        let engine_key = native_param(&op.kind, key);
+        let engine_key = native_param(op.kind.as_str(), key);
         let prior = params.get(key);
         let default = prior
             .and_then(|param| {
@@ -1673,7 +1673,7 @@ fn operation_view(
         "holeCycle":report.hole_cycle, "depthIsLength":report.depth_is_length,
         "profilesContour":report.profiles_contour});
     let rest = strategy.is_some_and(spec::StrategySpec::displays_rest_contact_faces);
-    if (rest || chipwise_cam::finish_selection::supports_kind(&op.kind))
+    if (rest || chipwise_cam::finish_selection::supports_kind(op.kind.as_str()))
         && geometry.is_object()
         && geometry.get("refusal").is_none()
     {
@@ -1799,7 +1799,7 @@ fn calculated_params(
     // The Ramp row shows the feed the planned entry ramps run at. Before a
     // plan reports one, and for toolpaths that ramp at their plunge feed
     // until a ramp feed is set, it shows the plunge feed.
-    if spec::native_spec(&op.kind).is_some_and(|strategy| {
+    if spec::native_spec(op.kind.as_str()).is_some_and(|strategy| {
         strategy
             .settings
             .iter()
@@ -1815,7 +1815,7 @@ fn calculated_params(
     if calculated["stickout_mm"].is_null() {
         add("stickout", &tool["stickout"], "auto");
     }
-    match spec::native_spec(&op.kind).map_or(CalculatedParams::None, |strategy| {
+    match spec::native_spec(op.kind.as_str()).map_or(CalculatedParams::None, |strategy| {
         strategy.display.calculated_params
     }) {
         CalculatedParams::None => {}
@@ -1858,7 +1858,7 @@ fn calculated_params(
     if let Some(engine_params) = op.params.as_object() {
         params.extend(client_params(engine_params));
     }
-    if chipwise_cam::finish_selection::supports_kind(&op.kind) && geometry.is_object() {
+    if chipwise_cam::finish_selection::supports_kind(op.kind.as_str()) && geometry.is_object() {
         use chipwise_cam::spec::settings::{CROSSOVER_SLOPE, SLOPE_OVERLAP};
         // Steep and shallow also splits its bands at a slope it chooses.
         let bands = if op.kind == chipwise_cam::spec::targets::STEEP_SHALLOW_FINISH {
@@ -1912,7 +1912,7 @@ fn calculated_params(
             continue;
         }
         if param["source"] != "override"
-            && let Some(raw) = native_param(&op.kind, key).and_then(|key| op.overrides.get(key))
+            && let Some(raw) = native_param(op.kind.as_str(), key).and_then(|key| op.overrides.get(key))
         {
             param["calc"] = param["value"].clone();
             param["value"] = client_param_value(key, raw);
@@ -2295,9 +2295,9 @@ fn geometry_targets(geometry: &Value) -> Value {
 }
 
 fn display_kind<'a>(op: &'a Operation, calculated: &Value) -> &'a str {
-    let cycles = spec::native_spec(&op.kind).and_then(|strategy| strategy.display.hole_cycles);
+    let cycles = spec::native_spec(op.kind.as_str()).and_then(|strategy| strategy.display.hole_cycles);
     cycles.map_or_else(
-        || display_kind_id(&op.kind),
+        || display_kind_id(op.kind.as_str()),
         |cycles| {
             cycles.kind(
                 calculated["operation_kind"].as_str(),
@@ -2820,7 +2820,7 @@ mod tests {
         let draft = Draft::new("part.step", "");
         let refused = built_result(
             &draft,
-            spec::targets::FLAT_FINISH,
+            spec::targets::FLAT_FINISH.as_str(),
             &json!({"status":"refused","reason":"Rough: No pass reaches material.",
                 "diagnostic":{"code":"no_material_remaining","stage":"Stock"}}),
         );
@@ -2829,7 +2829,7 @@ mod tests {
         assert_eq!(refused["errors"][0]["text"], refused["refusal"]["title"]);
         let made = built_result(
             &draft,
-            spec::targets::FLAT_FINISH,
+            spec::targets::FLAT_FINISH.as_str(),
             &json!({"status":"planned","errors":[{"text":"Holder hits stock at 1.23456 mm"}]}),
         );
         assert!(made.get("refused").is_none());
@@ -2840,7 +2840,7 @@ mod tests {
         assert_eq!(
             built_result(
                 &draft,
-                spec::targets::FLAT_FINISH,
+                spec::targets::FLAT_FINISH.as_str(),
                 &json!({"status":"planned"})
             ),
             json!({})

@@ -13,6 +13,7 @@ pub use engine::spec;
 pub use visits::orientations_problem;
 mod feature_coverage;
 mod linked_chains;
+use crate::spec::OpKind;
 use linked_chains::normalize_operations;
 pub mod finish_selection;
 pub mod fixtures;
@@ -823,7 +824,7 @@ fn machine_fit_blocker(
 /// Resolve an operation's Fusion-style heights in its own frame and write
 /// the plane levels its planner reads. Returns the resolved readout.
 fn apply_heights(operation: &mut Operation, setup: &Value) -> Result<Option<Value>, String> {
-    engine::spec::heights::apply(&operation.kind, &mut operation.overrides, setup)
+    engine::spec::heights::apply(operation.kind, &mut operation.overrides, setup)
 }
 
 fn cutting_setup(setup: &Value) -> Value {
@@ -969,7 +970,7 @@ fn plan_job(
         .iter()
         .filter(|operation| {
             matches!(
-                operation.kind.as_str(),
+                operation.kind,
                 strategy_targets::TAP_KIND | strategy_targets::THREAD
             ) && operation.targets.is_none()
                 && operation.geometry.is_none()
@@ -1218,7 +1219,7 @@ fn plan_job(
             },
             |kind| registry.supports(kind),
         );
-        let last_finish = |kind: &str| {
+        let last_finish = |kind: OpKind| {
             targets.iter().rposition(|target| {
                 target["enabled"] == true
                     && target["kind"] == kind
@@ -1248,9 +1249,9 @@ fn plan_job(
                 let mut operation =
                     job.operations[*operation_indices.get(target["id"].as_str()?)?].clone();
                 if !operation.enabled
-                    || !registry.supports(&operation.kind)
+                    || !registry.supports(operation.kind.as_str())
                     || target["refusal"].is_string()
-                    || !finish_selection::issues(&operation.kind, Some(part), |key| {
+                    || !finish_selection::issues(operation.kind.as_str(), Some(part), |key| {
                         operation.overrides.get(key)
                     })
                     .is_empty()
@@ -1259,7 +1260,7 @@ fn plan_job(
                 }
                 let mut indexed_target;
                 let (target, operation_setup) = if let Some(mount) = &mount
-                    && !engine::spec::turns_during_cut(&operation.kind)
+                    && !engine::spec::turns_during_cut(operation.kind)
                 {
                     // The requested axis determines the cutting chart. Nearby
                     // joints only select the winding used by the final path.
@@ -1314,8 +1315,8 @@ fn plan_job(
                 let operation = &job.operations[operation_indices[id]];
                 if !operation.enabled
                     || operation.orientation.is_some()
-                    || !matches!(operation.kind.as_str(), "holes" | "drilling")
-                    || !registry.supports(&operation.kind)
+                    || !matches!(operation.kind, OpKind::Holes | OpKind::Drilling)
+                    || !registry.supports(operation.kind.as_str())
                 {
                     continue;
                 }
@@ -1361,7 +1362,7 @@ fn plan_job(
             let mut outcome = outcomes.remove(&id).ok_or("missing operation outcome")?;
             let suggested = production_registry && suggestions.contains(&id);
             let operation = &job.operations[operation_index];
-            let selection_issues = finish_selection::issues(&operation.kind, Some(part), |key| {
+            let selection_issues = finish_selection::issues(operation.kind.as_str(), Some(part), |key| {
                 operation.overrides.get(key)
             });
             if let Some((_, reason)) = selection_issues.first() {
@@ -1384,9 +1385,9 @@ fn plan_job(
             }
             let refused_inputs = !selection_issues.is_empty() || option_problem.is_some();
             let operation_index_result =
-                if !operation.enabled || !registry.supports(&operation.kind) || refused_inputs {
+                if !operation.enabled || !registry.supports(operation.kind.as_str()) || refused_inputs {
                     Ok(None)
-                } else if engine::spec::turns_during_cut(&operation.kind) {
+                } else if engine::spec::turns_during_cut(operation.kind) {
                     // The rotary turns while it cuts, so lowering chooses its
                     // angles along the path instead of holding one index.
                     Ok(None)
@@ -1695,7 +1696,7 @@ fn plan_job(
                                             chipwise_ops_prismatic::holes::HoleNote::AlreadyCleared { .. }
                                         )
                                     });
-                                outcome["reason"] = if operation.kind == "edge_chamfer" {
+                                outcome["reason"] = if operation.kind == OpKind::EdgeChamfer {
                                     outcome["chamfer_notes"][0]["message"].as_str().map_or_else(
                                         || json!("No eligible chamfer edges"),
                                         |message| json!(message),
@@ -1709,7 +1710,7 @@ fn plan_job(
                         Err(engine::NextPlanError::Pipeline { source, .. })
                             if source.kind
                                 == chipwise_camcore::pipeline::PlanErrorKind::NoMaterialRemaining
-                                && (operation.kind != "facing"
+                                && (operation.kind != OpKind::Facing
                                     || job_stock.query_view().is_some()) =>
                         {
                             no_material = true;
@@ -1850,7 +1851,7 @@ fn plan_job(
                 if let Some(path) = planned.path {
                     // What the plan used for each height, beside any heights the user set.
                     if let Some(report) = engine::heights::report(
-                        &operation.kind,
+                        operation.kind,
                         operation_setup.as_ref().unwrap_or(setup),
                         &path,
                     ) {
@@ -1884,7 +1885,7 @@ fn plan_job(
                     {
                         built(PlanBuilt {
                             operation: &id,
-                            kind: &operation.kind,
+                            kind: operation.kind.as_str(),
                             setup,
                             path: Some(&path),
                             outcome: &outcome,
@@ -1902,7 +1903,7 @@ fn plan_job(
             {
                 built(PlanBuilt {
                     operation: &id,
-                    kind: &operation.kind,
+                    kind: operation.kind.as_str(),
                     setup,
                     path: None,
                     outcome: &outcome,
@@ -1919,7 +1920,7 @@ fn plan_job(
             if let Some(notes) = outcome.get("chamfer_notes") {
                 operation.readouts["chamferNotes"] = notes.clone();
             }
-            if !registry.supports(&operation.kind) {
+            if !registry.supports(operation.kind.as_str()) {
                 operation.readouts["strategyNote"] = outcome["reason"].clone();
             }
             if let Some(notes) = outcome.get("hole_notes") {
@@ -1971,7 +1972,7 @@ fn plan_job(
     }
     for op in &mut job.operations {
         if let Some(mut outcome) = outcomes.remove(&op.id) {
-            if !registry.supports(&op.kind) {
+            if !registry.supports(op.kind.as_str()) {
                 outcome["status"] = json!(if op.enabled {
                     "unavailable"
                 } else {
@@ -2474,10 +2475,10 @@ fn normalize_geometry(
     for mut operation in std::mem::take(&mut job.operations) {
         if operation.targets.is_some()
             || operation.geometry.is_some()
-                && operation_targets::canonical_kind(&operation.kind)
+                && operation_targets::canonical_kind(operation.kind.as_str())
                     .is_some_and(|kind| operation_targets::rest_kind(kind.as_str()))
         {
-            if let Some(kind) = operation_targets::canonical_kind(&operation.kind) {
+            if let Some(kind) = operation_targets::canonical_kind(operation.kind.as_str()) {
                 operation.kind = kind;
             }
         }
@@ -2733,7 +2734,7 @@ fn normalize_geometry(
         // A single stable preference-driven operation can cover several Z levels.
         let old_deburr_id = operation_id(
             &id,
-            strategy_targets::EDGE_CHAMFER,
+            strategy_targets::EDGE_CHAMFER.as_str(),
             &json!({"target_key":"job-deburr"}),
         );
         if auto_deburr.is_none() {
@@ -2754,21 +2755,21 @@ fn normalize_geometry(
                 .ok_or("missing operation kind")?
                 .parse()
                 .map_err(|error: spec::UnknownOpKind| error.to_string())?;
-            let template_id = operation_id(&id, &kind, &geometry);
+            let template_id = operation_id(&id, kind.as_str(), &geometry);
             if geometry["optional_thread"] == true && !authored.contains_key(&template_id) {
                 continue;
             }
             // An existing pocket floor keeps its saved identity and
             // settings. New jobs mill the same geometry as a slot.
             if geometry.get("replaces_slot_floor").is_some_and(|floor| {
-                authored.contains_key(&operation_id(&id, strategy_targets::FLAT_FINISH, floor))
+                authored.contains_key(&operation_id(&id, strategy_targets::FLAT_FINISH.as_str(), floor))
             }) || geometry["slot_floor_fallback"] == true && !authored.contains_key(&template_id)
             {
                 continue;
             }
             let mut saved = authored.remove(&template_id);
             if saved.is_none() && kind == strategy_targets::THREAD && !rigid_tap {
-                let tap_id = operation_id(&id, strategy_targets::TAP_KIND, &geometry);
+                let tap_id = operation_id(&id, strategy_targets::TAP_KIND.as_str(), &geometry);
                 if authored.get(&tap_id).is_some_and(|op| {
                     op.geometry.is_none()
                         && op.targets.is_none()
@@ -2868,7 +2869,7 @@ fn normalize_geometry(
                 Some(Err(refusal)) => geometry = json!({"refusal": refusal}),
                 None => apply_workbench_targets(&mut geometry, &operation, &templates, &surface),
             }
-            rotary_plan::fit_wrapped_tool(&operation.kind, &mut geometry, part);
+            rotary_plan::fit_wrapped_tool(operation.kind, &mut geometry, part);
             operation_metadata::name_operation(&mut operation, &geometry);
             bind_operation(&mut geometry, &operation);
             entries.push((operation, geometry));
@@ -2907,10 +2908,10 @@ fn normalize_geometry(
                     .geometry
                     .as_ref()
                     .ok_or_else(|| "Missing swarf guides".into())
-                    .and_then(|source| user_geometry(&operation.kind, source, roughing))
+                    .and_then(|source| user_geometry(operation.kind.as_str(), source, roughing))
             } else if operation.orientation.is_some() {
                 user_geometry(
-                    &operation.kind,
+                    operation.kind.as_str(),
                     operation
                         .geometry
                         .as_ref()
@@ -2919,7 +2920,7 @@ fn normalize_geometry(
                 )
             } else {
                 settings::reframe_geometry(&operation, &frame, &transform)
-                    .and_then(|source| user_geometry(&operation.kind, &source, roughing))
+                    .and_then(|source| user_geometry(operation.kind.as_str(), &source, roughing))
             } {
                 Ok(geometry) => {
                     if !selected
@@ -2935,7 +2936,7 @@ fn normalize_geometry(
                 Err(error) => json!({"refusal": error}),
             };
             apply_workbench_targets(&mut geometry, &operation, resolve_in, &surface);
-            rotary_plan::fit_wrapped_tool(&operation.kind, &mut geometry, part);
+            rotary_plan::fit_wrapped_tool(operation.kind, &mut geometry, part);
             operation_metadata::name_operation(&mut operation, &geometry);
             bind_operation(&mut geometry, &operation);
             entries.push((operation, geometry));
@@ -2965,7 +2966,7 @@ fn normalize_geometry(
                 operation.kind = spec::OpKind::Roughing;
                 operation.order = operation.order.or(order);
                 apply_workbench_targets(&mut geometry, &operation, &templates, &surface);
-                rotary_plan::fit_wrapped_tool(&operation.kind, &mut geometry, part);
+                rotary_plan::fit_wrapped_tool(operation.kind, &mut geometry, part);
                 operation_metadata::name_operation(&mut operation, &geometry);
                 bind_operation(&mut geometry, &operation);
                 entries.push((operation, geometry));
@@ -3021,7 +3022,7 @@ fn normalize_geometry(
             continue;
         }
         if matches!(
-            operation.kind.as_str(),
+            operation.kind,
             strategy_targets::FACING | strategy_targets::WALL_FINISH
         ) && operation.geometry.is_none()
             && operation.targets.is_none()
@@ -3088,7 +3089,7 @@ fn adjoining_walls<'a>(
         .collect();
     entries
         .iter()
-        .filter(|(wall, _)| requested(wall) && strategy_targets::is_wall_finish(&wall.kind))
+        .filter(|(wall, _)| requested(wall) && strategy_targets::is_wall_finish(wall.kind))
         .flat_map(|(wall, geometry)| {
             geometry["wall_bands"]
                 .as_array()
@@ -3114,8 +3115,8 @@ fn order_finish_preparation(entries: &mut [(Operation, Value)], part: &Part) {
         .iter()
         .filter(|(op, target)| {
             requested(op)
-                && (strategy_targets::is_wall_finish(&op.kind)
-                    || strategy_targets::owns_flat_faces(&op.kind) && target["top_face"] != true)
+                && (strategy_targets::is_wall_finish(op.kind)
+                    || strategy_targets::owns_flat_faces(op.kind) && target["top_face"] != true)
         })
         .filter_map(|(op, _)| op.order)
         .min();
@@ -3166,7 +3167,7 @@ fn automatic_floor_rest(
     let Some((rougher, _)) = entries.iter().find(|(operation, target)| {
         operation.enabled
             && operation.orientation.is_none()
-            && strategy_targets::is_roughing(&operation.kind)
+            && strategy_targets::is_roughing(operation.kind)
             && target["roughing_region"].is_null()
             && target["refusal"].is_null()
     }) else {
@@ -3188,7 +3189,7 @@ fn automatic_floor_rest(
                 && op.targets.is_none()
                 && op.geometry.is_none()
                 && op.orientation.is_none()
-                && strategy_targets::owns_flat_faces(&op.kind)
+                && strategy_targets::owns_flat_faces(op.kind)
                 && op.order > rougher.order
                 && target["top_face"] != true
                 && target["refusal"].is_null()
@@ -3202,7 +3203,7 @@ fn automatic_floor_rest(
                 .iter()
                 .filter(|(op, geometry)| {
                     op.enabled
-                        && strategy_targets::is_roughing(&op.kind)
+                        && strategy_targets::is_roughing(op.kind)
                         && op.order < operation.order
                         && op.orientation.is_none()
                         && !geometry["roughing_region"].is_null()
@@ -3262,7 +3263,7 @@ fn automatic_floor_rest(
                 .filter(|(hole, geometry)| {
                     hole.enabled
                         && hole.order < operation.order
-                        && strategy_targets::is_holes(&hole.kind)
+                        && strategy_targets::is_holes(hole.kind)
                         && geometry["bore_top_z"].as_f64() == Some(floor)
                 })
                 .filter_map(|(_, geometry)| {
@@ -3384,7 +3385,7 @@ fn operation_id(setup: &str, kind: &str, geometry: &Value) -> String {
         .or_else(|| geometry.get("identity_faces"))
         .or_else(|| geometry.get("faces"))
         .or_else(|| {
-            if kind == strategy_targets::SPOT {
+            if kind == strategy_targets::SPOT.as_str() {
                 None
             } else {
                 geometry.get("target_key")
@@ -3457,7 +3458,7 @@ fn user_geometry(kind: &str, source: &Value, roughing: Option<&Value>) -> Result
         }
         geometry[key] = value.clone();
     }
-    if kind == strategy_targets::HOLES && geometry["bore_top_z"].is_null() {
+    if kind == strategy_targets::HOLES.as_str() && geometry["bore_top_z"].is_null() {
         geometry["bore_top_z"] = geometry["top_z"].clone();
     }
     Ok(geometry)
@@ -3590,7 +3591,7 @@ fn apply_workbench_targets(
     }
     let legacy_features = targets["features"].as_array().filter(|ids| !ids.is_empty());
     let legacy_selection = legacy_features
-        .filter(|_| finish_selection::supports_kind(&operation.kind))
+        .filter(|_| finish_selection::supports_kind(operation.kind.as_str()))
         .map(|features| json!({"features":features}));
     if let Some(selection) = targets.get("selection").or(legacy_selection.as_ref()) {
         let resolved = serde_json::from_value(selection.clone())

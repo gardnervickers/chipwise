@@ -3,6 +3,7 @@
 //! `cam/fixtures/coupons/make_coupons.py`: a 34 x 24 mm pocket 4 mm deep
 //! with a 6 mm boss standing in it.
 
+use chipwise_cam::spec::OpKind;
 use chipwise_toolpath::{MoveKind, Span};
 
 #[path = "support/coupon.rs"]
@@ -28,7 +29,7 @@ fn a_floor_loop_beside_a_wall_is_entered_by_a_drop_not_a_spiral() {
     let ops = &coupon.suggested.operations;
     let floor = ops
         .iter()
-        .find(|op| op.kind == "flat_finish" && op.name.starts_with("Finish floor"))
+        .find(|op| op.kind == OpKind::FlatFinish && op.name.starts_with("Finish floor"))
         .expect("the pocket floor is suggested a finish")
         .id
         .clone();
@@ -70,7 +71,7 @@ fn finishes_through(step: &[u8], key: &str, allowance: f64, kind: &str, name: &s
     let ops = &coupon.suggested.operations;
     let finish = ops
         .iter()
-        .find(|op| op.kind == kind && op.name.starts_with(name))
+        .find(|op| op.kind.as_str() == kind && op.name.starts_with(name))
         .unwrap_or_else(|| panic!("no suggested {name}"))
         .id
         .clone();
@@ -83,7 +84,7 @@ fn finishes_through(step: &[u8], key: &str, allowance: f64, kind: &str, name: &s
     for op in job
         .operations
         .iter_mut()
-        .filter(|op| op.kind == "roughing" && op.enabled)
+        .filter(|op| op.kind == OpKind::Roughing && op.enabled)
     {
         op.overrides
             .insert(key.into(), serde_json::json!(allowance));
@@ -128,13 +129,13 @@ fn a_floor_finish_plans_through_extra_stock_and_refuses_an_unroughed_floor() {
     let ops = &coupon.suggested.operations;
     let floor = ops
         .iter()
-        .find(|op| op.kind == "flat_finish" && op.name.starts_with("Finish floor"))
+        .find(|op| op.kind == OpKind::FlatFinish && op.name.starts_with("Finish floor"))
         .unwrap()
         .id
         .clone();
     let planned = coupon.plan(
         ops.iter()
-            .filter(|op| op.kind == "facing" || op.id == floor)
+            .filter(|op| op.kind == OpKind::Facing || op.id == floor)
             .map(|op| suggested(&op.id))
             .collect(),
     );

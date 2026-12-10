@@ -575,9 +575,7 @@ fn flat_finish(roughing: &Value, section: &Section<'_>, z: f64, top: f64, faces:
 }
 
 pub(super) fn is_recessed_floor(op: &Value) -> bool {
-    op["kind"]
-        .as_str()
-        .is_some_and(strategy_targets::owns_flat_faces)
+    crate::spec::OpKind::of(&op["kind"]).is_some_and(strategy_targets::owns_flat_faces)
         && op["top_face"] != true
 }
 

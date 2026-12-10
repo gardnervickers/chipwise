@@ -1,6 +1,7 @@
 //! Operations that share a tool share its stickout, so moving one operation
 //! onto a tool replans the operations on that tool and nothing else.
 
+use chipwise_cam::spec::OpKind;
 use chipwise_cam::{OperationPlanningSource, Planned, Planner};
 use serde_json::json;
 
@@ -49,7 +50,7 @@ fn moving_a_spot_drill_onto_a_shared_tool_replans_only_that_tools_spots() {
         .suggested
         .operations
         .iter()
-        .filter(|op| op.kind == "spot")
+        .filter(|op| op.kind == OpKind::Spot)
         .map(|op| op.id.clone())
         .collect();
     assert_eq!(spots.len(), 3, "{spots:?}");

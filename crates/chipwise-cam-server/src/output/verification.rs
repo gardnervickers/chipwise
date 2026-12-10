@@ -277,7 +277,7 @@ fn shallow_dome_parallel_has_clear_withdrawals() {
     let id = draft
         .engine
         .add_operation(
-            chipwise_cam::spec::targets::PARALLEL_FINISH,
+            chipwise_cam::spec::targets::PARALLEL_FINISH.as_str(),
             "top",
             chipwise_cam::OperationTargets {
                 faces,

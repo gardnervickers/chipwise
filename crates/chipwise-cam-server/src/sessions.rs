@@ -2450,7 +2450,7 @@ mod tests {
         std::sync::mpsc::Sender<()>,
     ) {
         let mut registry = NextRegistry::default();
-        let (running, finish) = hold(&mut registry, chipwise_cam::spec::targets::FACING);
+        let (running, finish) = hold(&mut registry, chipwise_cam::spec::targets::FACING.as_str());
         (registry, running, finish)
     }
 
@@ -2513,7 +2513,7 @@ mod tests {
         // Facing is planned for real. The floor finish after it is held, so
         // the plan is known to be unfinished with one toolpath made.
         let mut registry = NextRegistry::with_builtin_strategies();
-        let (started, finish) = hold(&mut registry, chipwise_cam::spec::targets::FLAT_FINISH);
+        let (started, finish) = hold(&mut registry, chipwise_cam::spec::targets::FLAT_FINISH.as_str());
         let app = App::open(None, Some(registry), None).unwrap();
         let cube = include_bytes!("../../../cam/fixtures/step-units/cube-mm.step");
         let job = app.create("cube.step", cube.to_vec()).unwrap();

@@ -102,7 +102,7 @@ impl Coupon {
         let first = job
             .operations
             .iter()
-            .find(|op| op.kind == "facing")
+            .find(|op| op.kind == OpKind::Facing)
             .unwrap()
             .id
             .clone();
@@ -356,7 +356,7 @@ fn operation_edits_reuse_the_prefix_and_stop_when_path_bytes_match() {
         edited
             .operations
             .iter()
-            .filter(|op| op.setup == *setup && op.kind != "facing")
+            .filter(|op| op.setup == *setup && op.kind != OpKind::Facing)
             .map(|op| op.id.clone()),
     );
     edited.reorder_operations(setup, &order).unwrap();
@@ -751,7 +751,7 @@ fn a_two_setup_preview_does_not_commit_stock_when_the_second_side_cuts_nothing()
         .job;
     assert_eq!(job.setups.len(), 2);
     for op in &mut job.operations {
-        op.enabled = op.setup == "top" && op.kind == "facing";
+        op.enabled = op.setup == "top" && op.kind == OpKind::Facing;
     }
 
     let preview = cache

@@ -120,14 +120,14 @@ fn plan_template_capture_matches_the_golden() {
         rigid_off.operations = tapped
             .operations
             .into_iter()
-            .filter(|op| op.kind == "tap")
+            .filter(|op| op.kind == OpKind::Tap)
             .collect();
         let had_tap = !rigid_off.operations.is_empty();
         let milled = record_job(&mut rows, sample, "rigid-tap-off", &part, rigid_off);
         if sample != "mold" {
             assert!(had_tap, "{sample} must exercise automatic tapping");
-            assert!(milled.operations.iter().any(|op| op.kind == "thread"));
-            assert!(milled.operations.iter().all(|op| op.kind != "tap"));
+            assert!(milled.operations.iter().any(|op| op.kind == OpKind::Thread));
+            assert!(milled.operations.iter().all(|op| op.kind != OpKind::Tap));
         }
 
         let explicit = Job {

@@ -57,6 +57,19 @@ op_kinds! {
 }
 
 impl OpKind {
+    /// The strategy that plans this kind.
+    pub fn spec(self) -> &'static super::StrategySpec {
+        super::specs()
+            .iter()
+            .find(|strategy| strategy.native_kind == self)
+            .expect("every kind has a strategy")
+    }
+
+    /// The kind a JSON value spells, if it spells one.
+    pub fn of(value: &serde_json::Value) -> Option<Self> {
+        value.as_str()?.parse().ok()
+    }
+
     /// The kind spelled `name`, for the spec table: an unknown name fails
     /// the build there.
     pub(crate) const fn named(name: &str) -> Self {
@@ -123,16 +136,6 @@ impl fmt::Display for OpKind {
     }
 }
 
-// Lets helpers that still take a kind's spelling accept an operation's
-// kind while they move to OpKind (#242).
-impl std::ops::Deref for OpKind {
-    type Target = str;
-
-    fn deref(&self) -> &str {
-        self.as_str()
-    }
-}
-
 impl AsRef<str> for OpKind {
     fn as_ref(&self) -> &str {
         self.as_str()
@@ -158,44 +161,6 @@ impl<'de> Deserialize<'de> for OpKind {
     }
 }
 
-// Comparisons with spelled kinds, while operations still carry their kind
-// as a string.
-impl PartialEq<str> for OpKind {
-    fn eq(&self, other: &str) -> bool {
-        self.as_str() == other
-    }
-}
-
-impl PartialEq<&str> for OpKind {
-    fn eq(&self, other: &&str) -> bool {
-        self.as_str() == *other
-    }
-}
-
-impl PartialEq<String> for OpKind {
-    fn eq(&self, other: &String) -> bool {
-        self.as_str() == other
-    }
-}
-
-impl PartialEq<OpKind> for str {
-    fn eq(&self, other: &OpKind) -> bool {
-        self == other.as_str()
-    }
-}
-
-impl PartialEq<OpKind> for &str {
-    fn eq(&self, other: &OpKind) -> bool {
-        *self == other.as_str()
-    }
-}
-
-impl PartialEq<OpKind> for String {
-    fn eq(&self, other: &OpKind) -> bool {
-        self == other.as_str()
-    }
-}
-
 impl PartialEq<OpKind> for serde_json::Value {
     fn eq(&self, other: &OpKind) -> bool {
         self.as_str() == Some(other.as_str())
@@ -214,6 +179,14 @@ mod tests {
             let json = serde_json::to_value(kind).unwrap();
             assert_eq!(json, kind.as_str());
             assert_eq!(serde_json::from_value::<OpKind>(json).unwrap(), kind);
+        }
+    }
+
+    #[test]
+    fn every_kind_has_one_strategy() {
+        for &kind in OpKind::ALL {
+            let planning = super::super::specs().iter().filter(|spec| spec.native_kind == kind);
+            assert_eq!(planning.count(), 1, "{kind}");
         }
     }
 

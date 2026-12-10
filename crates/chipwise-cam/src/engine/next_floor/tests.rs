@@ -66,7 +66,7 @@ fn flat_finish_default_sample_operations_on_precleared_stock() {
                 let stock = precleared_stock(stock_bounds, setup, depth, job.finish_tolerance_mm);
                 let plan = |stock: &engine::stock::JobStock| {
                     engine::run(
-                        registry.planner(&operation.kind).unwrap(),
+                        registry.planner(operation.kind.as_str()).unwrap(),
                         operation,
                         target,
                         engine::JobInputs {

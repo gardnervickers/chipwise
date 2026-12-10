@@ -38,7 +38,7 @@ pub fn derive_method_with(
     op: &Operation,
     chosen: Option<&str>,
 ) -> Option<(CommandId, &'static Method)> {
-    let candidates = methods_for_kind(&op.kind);
+    let candidates = methods_for_kind(op.kind.as_str());
     let belongs = |found: (CommandId, &'static Method)| {
         candidates
             .iter()
@@ -65,7 +65,7 @@ pub fn stamp(op: &mut Operation, chosen: Option<&str>) {
         && op
             .command
             .zip(op.method.as_deref())
-            .is_some_and(|(command, method)| fits(&op.kind, command, method));
+            .is_some_and(|(command, method)| fits(op.kind.as_str(), command, method));
     if kept {
         return;
     }
@@ -210,7 +210,7 @@ pub fn upgrade(job: &mut Job) -> Result<(), JobFileError> {
 /// refuses, or `None` when its options are valid.
 pub fn option_problem(op: &Operation) -> Option<String> {
     let (command, method) = match (op.command, op.method.as_deref()) {
-        (Some(command), Some(method)) if fits(&op.kind, command, method) => (command, method),
+        (Some(command), Some(method)) if fits(op.kind.as_str(), command, method) => (command, method),
         _ => derive_method(op).map(|(command, method)| (command, method.id))?,
     };
     let error = value_problems(command, method, &op.overrides)
@@ -241,7 +241,7 @@ fn resolve_kind(op: &mut Operation) -> Result<(), JobFileError> {
                     command.as_str()
                 )));
             }
-            if fits(&op.kind, command, method) {
+            if fits(op.kind.as_str(), command, method) {
                 Ok(())
             } else {
                 Err(invalid(format!(
@@ -272,7 +272,7 @@ pub fn owned_settings(command: CommandId, method: &str) -> Vec<&'static Setting>
     };
     let strategy = found
         .strategy()
-        .or_else(|| kind_for(command, method).and_then(|kind| spec::native_spec(&kind)));
+        .or_else(|| kind_for(command, method).and_then(|kind| spec::native_spec(kind.as_str())));
     let Some(strategy) = strategy else {
         return Vec::new();
     };
@@ -549,10 +549,10 @@ pub fn change_method(op: &mut Operation, command: CommandId, new_method: &str) -
     op.method = Some(method.id.into());
     let accepts = method
         .strategy()
-        .or_else(|| spec::spec(&op.kind))
+        .or_else(|| spec::spec(op.kind.as_str()))
         .map(|strategy| &strategy.targets);
     if let Some(targets) = op.targets.take() {
-        let (kept, unresolved) = split_targets(targets, accepts, &op.kind);
+        let (kept, unresolved) = split_targets(targets, accepts, op.kind.as_str());
         op.targets = Some(kept);
         if let Some(unresolved) = unresolved {
             let entry = op

@@ -3,6 +3,7 @@
 //! the successor stock key, so edits that generate identical paths and tool
 //! assemblies reuse the same sweep.
 
+use crate::spec::OpKind;
 use std::{
     collections::{HashMap, VecDeque, hash_map::Entry},
     sync::Arc,
@@ -396,7 +397,7 @@ impl OperationCache {
             .path_store
             .as_deref()
             // Chamfer skip notes are kept only in the in-memory result.
-            .filter(|_| inputs.production && operation.kind != "edge_chamfer")
+            .filter(|_| inputs.production && operation.kind != OpKind::EdgeChamfer)
             .zip(key);
         let persisted = store.and_then(|(store, key)| {
             let planned = store.load(key)?;
@@ -626,7 +627,7 @@ fn operation_key(
     target: &Value,
     stock: &JobStock,
 ) -> Option<Key> {
-    let finish_stock = targets::checks_finish_stock(&operation.kind);
+    let finish_stock = targets::checks_finish_stock(operation.kind);
     let stock_key = if !inputs.production {
         // Custom planners can inspect the full replay history.
         digest(stock.key()?)?

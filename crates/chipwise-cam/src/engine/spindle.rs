@@ -40,7 +40,7 @@ fn coolant(operation: &Operation) -> Option<CoolantMode> {
         .calculated
         .as_ref()
         .and_then(|calculated| calculated.get("coolant"));
-    let authored = match spec::spec(&operation.kind)?.coolant {
+    let authored = match spec::spec(operation.kind.as_str())?.coolant {
         // Overrides win; an explicit null reads as no coolant.
         CoolantLookup::OverridesFirst => [overrides, params],
         CoolantLookup::ParamsFirst => [params, overrides],

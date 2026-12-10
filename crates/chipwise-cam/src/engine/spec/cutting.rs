@@ -19,10 +19,8 @@ impl CuttingSpec {
 
     pub(super) const UNSUPPORTED: Self = Self::new(CutModel::Unsupported, &[]);
 
-    pub(crate) fn for_operation(kind: &str) -> Self {
-        // Match registry kinds, including their native aliases. Client
-        // aliases have already been translated for operations that use them.
-        super::spec(kind).map_or(Self::UNSUPPORTED, |strategy| strategy.cutting)
+    pub(crate) fn for_operation(kind: super::OpKind) -> Self {
+        kind.spec().cutting
     }
 }
 

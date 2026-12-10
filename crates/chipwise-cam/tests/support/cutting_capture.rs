@@ -140,7 +140,7 @@ fn registry_cases(
             .find(|target| !target["refusal"].is_string())
             .unwrap_or(&fallback);
         // Only native kinds are stored on an operation.
-        for spelling in strategy.ui_kinds.iter().filter(|ui| ui.kind == strategy.native_kind) {
+        for spelling in strategy.ui_kinds.iter().filter(|ui| ui.kind == strategy.native_kind.as_str()) {
             let kind = spelling.kind;
             let name = format!("{prefix}/registry/{kind}");
             capture.job_case(
