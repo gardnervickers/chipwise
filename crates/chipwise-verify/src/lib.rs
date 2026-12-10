@@ -29,7 +29,7 @@ use chipwise_finding::{
 };
 use chipwise_gcode::contract::Severity as DecoderSeverity;
 use chipwise_sim::{
-    motion::{MotionFinding, MotionProgram, MoveSource},
+    motion::{MotionFinding, MotionProgram, MoveSource, OperationLines},
     verdict::{Region, RegionKind, Simulation},
 };
 
@@ -303,5 +303,33 @@ fn tool_part(component: Component) -> ToolPart {
     }
 }
 
+/// The operation each rotary positioning line belongs to, as decoder line
+/// ranges to add to `lines`: the operation of the first range after it.
+///
+/// A post turns the rotaries to a tool's first move after its tool change
+/// (`Posted::rotary_position_lines`). That line is in no planned move's
+/// range, so without this the decoded turn has no operation and a finding
+/// on it is listed against the setup instead of on the toolpath it turns
+/// the part for. A line after every range belongs to none.
+pub fn positioning_lines(lines: &[OperationLines], positioning: &[usize]) -> Vec<OperationLines> {
+    positioning
+        .iter()
+        .filter_map(|&line| {
+            let next = lines
+                .iter()
+                .filter(|range| range.first > line)
+                .min_by_key(|range| range.first)?;
+            Some(OperationLines {
+                first: line,
+                last: line,
+                op: next.op,
+                planned_feed: None,
+            })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod positioning;
 #[cfg(test)]
 mod tests;

@@ -1255,3 +1255,41 @@ fn only_shop_tools_limits_the_library_to_the_shop() {
         .len()
         > 1);
 }
+
+/// A stickout or trace depth picked on the part is kept as the pick in its
+/// own setting, read again from the part on every plan; a typed number
+/// replaces it (#83).
+#[test]
+fn a_picked_stickout_stays_linked_until_a_number_is_typed() {
+    let mut part = example_part();
+    // One face of two triangles: a square at Z5 and Z2.
+    part.mesh = json!({
+        "positions": [0., 0., 5., 1., 0., 5., 1., 1., 2., 0., 1., 2.],
+        "indices": [0, 1, 2, 0, 2, 3],
+        "faces": [[0, 2]],
+        "edges": [[0., 0., 5., 10., 0., 5.]],
+    });
+    let mut draft = Draft::new("bracket.step", &part.sha256);
+    draft.engine.setups.push(Setup::default());
+    draft.engine.operations.push(Operation {
+        id: "generated".into(),
+        kind: chipwise_cam::spec::targets::FACING.into(),
+        setup: "top".into(),
+        ..Operation::default()
+    });
+    let pick = |draft: &mut Draft, value: Value| {
+        draft
+            .edit_op(Some(&part), "generated", &json!({"params":{"stickout":value}}))
+            .unwrap();
+        draft.prepare(&part).unwrap().operations[0].overrides.clone()
+    };
+    let overrides = pick(&mut draft, chipwise_cam::spec::face_pick("face-0"));
+    // The face's deepest point.
+    assert_eq!(overrides["reach_point"][2], json!(2.), "{overrides:?}");
+    assert!(!overrides.contains_key("stickout_mm"), "{overrides:?}");
+    let overrides = pick(&mut draft, json!({"edge":"edge-0","at":0.25}));
+    assert_eq!(overrides["reach_point"], json!([2.5, 0., 5.]), "{overrides:?}");
+    let overrides = pick(&mut draft, json!(30.0));
+    assert_eq!(overrides["stickout_mm"], json!(30.0), "{overrides:?}");
+    assert!(!overrides.contains_key("reach_point"), "{overrides:?}");
+}

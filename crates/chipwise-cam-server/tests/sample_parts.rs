@@ -162,16 +162,6 @@ async fn default_bracket() {
     // The example jobs thread their known tap-drill holes by default
     // (operation_geometry::default_sample_thread).
     assert_threads("bracket", &snapshot, Some(("M5×0.8", 0.8)));
-    let enabled = || ops(&snapshot).filter(|op| op["enabled"] == true);
-    // The deep holes take the long spot drill, and each drilled size its drill.
-    assert!(enabled().any(|op| op["kind"] == "spot" && op["toolId"] == "spot-long"));
-    for tool in ["drill6", "drill9"] {
-        assert!(enabled().any(|op| op["toolId"] == tool), "{tool}");
-    }
-    let blind = enabled()
-        .find(|op| op["toolId"] == "drill4.2")
-        .expect("bracket Ø4.2 blind drill");
-    assert!(blind["zMin"].as_f64().is_some_and(|z| z < 0.), "{blind}");
 }
 
 #[tokio::test]

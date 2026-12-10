@@ -64,6 +64,7 @@ pub(super) const FACING_FIELDS: &[&Setting] = &[
 pub(super) const TRACE_FIELDS: &[&Setting] = &[
     &TRACE_DEPTH_FROM,
     &TRACE_DEPTH,
+    &TRACE_DEPTH_TO,
     &STEPDOWN,
     &RAMP_ANGLE,
     &LEAD_IN_RADIUS,

@@ -250,3 +250,37 @@ fn a_shortest_stickout_trace_keeps_its_holder_above_the_stock() {
         "stickout {stickout} mm: {calculated}"
     );
 }
+
+/// A trace depth picked as a point on the part cuts down to that point's
+/// height, as the same depth typed below the edge does (#83).
+#[test]
+fn a_trace_depth_picked_as_a_point_cuts_to_its_height() {
+    let part = analyse_step(PROFILE).unwrap();
+    let top = part.bbox.max[2];
+    let deepest = |settings: Value| {
+        let mut job = quiet_job(&part);
+        let id = job
+            .add_operation(
+                "trace",
+                "top",
+                OperationTargets {
+                    edges: vec!["6".into()],
+                    ..Default::default()
+                },
+                None,
+                serde_json::from_value(settings).unwrap(),
+            )
+            .unwrap();
+        let planned = Planner::default().plan_preview(&part, job).unwrap();
+        let path = planned
+            .programs
+            .iter()
+            .flat_map(|program| &program.toolpaths)
+            .find(|path| path.op.0 == id)
+            .unwrap_or_else(|| panic!("{:?}", planned.operation_outcomes));
+        path.bounds().min.z
+    };
+    let typed = deepest(json!({"tool": "em2", "trace_depth_mm": 0.4}));
+    let picked = deepest(json!({"tool": "em2", "trace_depth_to": [0.0, 0.0, top - 0.4]}));
+    assert!((typed - picked).abs() < 1e-6, "typed Z{typed}, picked Z{picked}");
+}

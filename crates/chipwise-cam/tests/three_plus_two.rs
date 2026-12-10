@@ -1,0 +1,150 @@
+//! 3+2 roughing: one roughing operation that cuts from several locked
+//! orientations in turn (3+1 on the PM728, whose one rotary turns about X).
+//! The coupon is a 12 mm bar with a flat along one side, roughed from
+//! 16 mm bar: each orientation takes what the ones before it left.
+
+#[path = "support/wavefront.rs"]
+mod wavefront;
+
+use chipwise_cam::{
+    Job, OperationOutcome, OperationTargets, Planned, Planner, analyse_step,
+    spec::{adaptive::ORIENTATIONS, targets::ROUGHING},
+};
+use serde_json::{Value, json};
+
+const BAR_FLAT: &[u8] = include_bytes!("../../../cam/fixtures/coupons/bar-flat.step");
+/// The bar's radius.
+const BAR_R: f64 = 6.0;
+
+fn plan(orientations: Value) -> (Planned, String, chipwise_cam::Bounds) {
+    let part = analyse_step(BAR_FLAT).unwrap();
+    let mut job: Job = serde_json::from_value(json!({
+        "schema_version": 2,
+        "material": "aluminum",
+        "machine": "pm728vt",
+        "stock": {"kind": "round", "axis": "x", "diameter": {"fixed": 16.0}, "length": {"grow": 0.0}},
+        "setups": [{
+            "id": "top",
+            "axes": {"z": {"direction": [0.0, 0.0, 1.0]}, "x": {"direction": [1.0, 0.0, 0.0]}},
+            "work_offset": "G54",
+            "origin": {"custom": [0.0, 0.0, 0.0]},
+            "suggest": false
+        }],
+        "workholding": "none"
+    }))
+    .unwrap();
+    let overrides = [
+        ("tool".to_owned(), json!("em4")),
+        (ORIENTATIONS.to_owned(), orientations),
+    ]
+    .into_iter()
+    .collect();
+    let id = job
+        .add_operation(
+            ROUGHING,
+            "top",
+            OperationTargets::default(),
+            None,
+            overrides,
+        )
+        .unwrap();
+    let planned = Planner::default()
+        .plan_preview_with_registry(&part, job, wavefront::registry())
+        .unwrap();
+    (planned, id, part.bbox)
+}
+
+fn outcome<'a>(planned: &'a Planned, id: &str) -> &'a OperationOutcome {
+    planned
+        .operation_outcomes
+        .iter()
+        .find(|outcome| outcome["id"] == id)
+        .unwrap_or_else(|| panic!("{id} has no outcome"))
+}
+
+/// The plan shows the one operation, and the program holds each visit at
+/// its own index, in the listed order, with the tool turned to it. No cut
+/// enters the part.
+#[test]
+fn one_roughing_operation_cuts_from_each_listed_orientation() {
+    let (planned, id, part) = plan(json!([
+        {"kind": "rotary", "a": 0.0},
+        {"kind": "rotary", "a": 180.0},
+    ]));
+
+    let ops: Vec<&str> = planned
+        .job
+        .operations
+        .iter()
+        .map(|op| op.id.as_str())
+        .collect();
+    assert_eq!(ops, [id.as_str()], "the job shows the one operation");
+    let folded = outcome(&planned, &id);
+    assert_eq!(folded["status"], "planned", "{folded:?}");
+    let visits: Vec<&str> = folded["visits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|visit| visit.as_str().unwrap())
+        .collect();
+    assert_eq!(visits.len(), 2, "{folded:?}");
+    for visit in &visits {
+        assert_eq!(planned.visit_of.get(*visit), Some(&id));
+        assert_eq!(outcome(&planned, visit)["visitOf"], id.as_str());
+    }
+
+    let program = &planned.programs[0];
+    let paths: Vec<&str> = program
+        .toolpaths
+        .iter()
+        .map(|path| path.op.0.as_str())
+        .collect();
+    assert_eq!(paths, visits, "each visit cuts, in the listed order");
+    // The flat side is the side the part does not reach to the bar's radius.
+    let flat_low = part.min[2] > -BAR_R + 0.1;
+    for (path, (a, up)) in program.toolpaths.iter().zip([(0.0, 1.0), (180.0, -1.0)]) {
+        let joints = program.rotary_indexes[&path.op.0];
+        assert!(((joints[3] - a) / 360.0).fract().abs() < 1e-9, "{joints:?}");
+        let spans = serde_json::to_value(&path.spans).unwrap();
+        let mut cuts = 0;
+        for span in spans.as_array().unwrap() {
+            let Some(body) = span.get("constant_axis") else {
+                continue;
+            };
+            assert_eq!(body["axis"][2].as_f64().map(f64::round), Some(up), "{body}");
+            for step in body["moves"].as_array().unwrap() {
+                if step["kind"] != "cut" {
+                    continue;
+                }
+                cuts += 1;
+                let tip: Vec<f64> =
+                    serde_json::from_value(step["curve"]["line"]["to"].clone()).unwrap();
+                let radius = tip[1].hypot(tip[2]);
+                let beside_flat = if flat_low {
+                    tip[2] < part.min[2]
+                } else {
+                    tip[2] > part.max[2]
+                };
+                let inside =
+                    (0.0..=24.0).contains(&tip[0]) && radius < BAR_R - 1e-6 && !beside_flat;
+                assert!(!inside, "a cut ends inside the part at {tip:?}");
+            }
+        }
+        assert!(cuts > 0, "the visit at A{a} cuts");
+    }
+}
+
+/// An orientation list that cannot be read refuses the operation and says
+/// why, instead of planning it as an ordinary roughing operation.
+#[test]
+fn an_unreadable_orientation_list_refuses_and_says_why() {
+    let (planned, id, _) = plan(json!([{"rotary": {"a": 0.0}}]));
+    let refused = outcome(&planned, &id);
+    assert_eq!(refused["status"], "refused", "{refused:?}");
+    assert!(
+        refused["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.starts_with("Orientations cannot be read")),
+        "{refused:?}"
+    );
+}

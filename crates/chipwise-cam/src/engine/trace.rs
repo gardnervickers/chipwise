@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use super::spec::params::{
     FEED, FLOOR_Z, PLUNGE, Param, RAMP_ANGLE, SPINDLE_RPM, STEPDOWN, TRACE_DEPTH, TRACE_DEPTH_FROM,
-    ramp_angle_deg,
+    TRACE_DEPTH_TO, ramp_angle_deg,
 };
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, leads::Leads};
 use crate::chain::PlanInput;
@@ -300,6 +300,14 @@ impl NextPlanner for Planner {
             let stock_top = input.operation_setup["stock"]["max"][2]
                 .as_f64()
                 .ok_or_else(|| invalid("The setup stock has no top height".into()))?;
+            let depth_to = match parameter(operation, &TRACE_DEPTH_TO) {
+                None => None,
+                Some(value) => Some(
+                    super::spec::part_point(value)
+                        .map(Point3::from_array)
+                        .ok_or_else(|| invalid("The picked trace depth needs X, Y and Z".into()))?,
+                ),
+            };
             let to_chart = resolved.frame.inverse();
             let chains = edge_chains(input.geometry, input.part, |point| {
                 to_chart.apply_point(PointIn::new(point)).into_inner()
@@ -326,7 +334,11 @@ impl NextPlanner for Planner {
                         ));
                     }
                 };
-                let final_level = reference - depth;
+                // A depth picked as a point on the part reaches its height.
+                let final_level = match depth_to {
+                    Some(point) => to_chart.apply_point(PointIn::new(point)).into_inner().z,
+                    None => reference - depth,
+                };
                 let guide = Polyline2::new(points.iter().map(|p| p.truncate()).collect())
                     .map_err(|error| invalid(format!("Edge {edges}: {error}")))?;
                 // Picked edges start inside the part's authorized groove.

@@ -47,7 +47,7 @@ use chipwise_toolpath::Feed;
 use chipwise_verify::{
     Context, PlannedAxis, axis_findings,
     clearance::{self, GougeMemo},
-    mark_consequences, motion_findings, stock_findings,
+    mark_consequences, motion_findings, positioning_lines, stock_findings,
 };
 
 use crate::{
@@ -214,7 +214,7 @@ impl Replay {
                     .kinematics(&Setup::default())
                     .map_err(|error| error.to_string())?;
                 let items = &lowered.lowering.lowered.items;
-                let lines: Vec<_> = posted
+                let mut lines: Vec<_> = posted
                     .move_lines
                     .iter()
                     .filter_map(|entry| {
@@ -229,6 +229,9 @@ impl Replay {
                         })
                     })
                     .collect();
+                // The rotaries' turn at a tool change belongs to the
+                // operation it turns the part for (#227).
+                lines.extend(positioning_lines(&lines, &posted.rotary_position_lines));
                 // Decode from the machine as the program finds it, not from
                 // the rotaries its first move assumes: a program that never
                 // commands them leaves the tool where the machine has it.
