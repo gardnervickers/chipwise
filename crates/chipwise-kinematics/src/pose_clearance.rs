@@ -163,8 +163,47 @@ impl<'a> MachinePoseClearance<'a> {
     /// The first finding on the chord between two poses. The tip moves on
     /// the line and physical angles interpolate linearly.
     pub fn motion_hit(&self, from: (Point3, Unit3), to: (Point3, Unit3)) -> Option<MachineHit> {
-        let start = self.joints(from.0, from.1, self.near)?;
-        let end = self.joints(to.0, to.1, start)?;
+        self.path_hit_from(from, [from, to])
+    }
+
+    /// The first finding on the chords through `poses`, in order, on the
+    /// rotary branch the machine continues on from `near`, the pose the
+    /// motion starts from in the program. Each pose takes the inverse
+    /// solution nearest the joints before it, as lowering keeps the joints
+    /// continuous. With `near` at the first pose the first chord is judged
+    /// as [`Self::motion_hit`] judges it. A pose the machine cannot reach
+    /// has no finding.
+    pub fn path_hit_from(
+        &self,
+        near: (Point3, Unit3),
+        poses: impl IntoIterator<Item = (Point3, Unit3)>,
+    ) -> Option<MachineHit> {
+        let mut poses = poses.into_iter();
+        let mut from = poses.next()?;
+        let reference = if from == near {
+            self.near
+        } else {
+            // An unreachable seed leaves the setup's branch reference.
+            self.joints(near.0, near.1, self.near).unwrap_or(self.near)
+        };
+        let mut joints = self.joints(from.0, from.1, reference)?;
+        for to in poses {
+            let end = self.joints(to.0, to.1, joints)?;
+            if let Some(hit) = self.chord_hit(from, to, joints, end) {
+                return Some(hit);
+            }
+            (from, joints) = (to, end);
+        }
+        None
+    }
+
+    fn chord_hit(
+        &self,
+        from: (Point3, Unit3),
+        to: (Point3, Unit3),
+        start: Joints,
+        end: Joints,
+    ) -> Option<MachineHit> {
         let turning = start[3..] != end[3..];
         let at = |fraction: f64| -> (Point3, Joints) {
             let joints = std::array::from_fn(|i| start[i] + (end[i] - start[i]) * fraction);
