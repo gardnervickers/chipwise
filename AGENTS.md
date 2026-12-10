@@ -49,8 +49,10 @@ The full suite runs in under 5 minutes ([#140](https://github.com/gardnervickers
 1. Run your focused tests through `chipwise-build` with `quick`.
 2. Run `scripts/ratchets.sh` through `chipwise-build`. A count over its allowance is yours to fix; one under it the lane lowers.
 3. Push your feature branch with `robo-git push origin HEAD:<branch>`. Never push `main`.
-4. Report the handoff as one line in the lane's intake format, `<branch>|<sha>|<command>`, and say ratchets passed. The SHA comes from `git rev-parse` of the pushed head. The command is the exact one covering the change, `cargo nextest run --cargo-profile ci -p <crate> -E 'test(<name>) | test(<name>)'`, and must match no test in `scripts/slow-tests.txt` (a module filter given to plain `cargo test` pulls slow tests in). Name any golden that must move.
-5. Set the issue to `status:review` and post the handoff line there; the lane's operator queues it from the issue. Agents cannot yet queue their own branch ([#256](https://github.com/gardnervickers/chipwise/issues/256)); do not append to the lane's queue file by hand.
+4. Queue it. The command is the exact focused check covering the change: `cargo nextest run --cargo-profile ci -p <crate> -E '<filter>'`, `node --test <files>`, `tsc -p <dir>`, `python -m pytest -q <files>` or `scripts/ratchets.sh`, joined by `&&`. The lane subtracts the slow list from every nextest filter and refuses anything else. The SHA is `git rev-parse` of the pushed head. Name any golden that must move.
+   - On the lane host: `~/src/github.com/gardnervickers/chipwise-wt/bin/lane-enqueue <branch> <sha> "<command>"`. It checks the SHA is the branch head and the command's form, then queues it and prints its name.
+   - From anywhere: comment `lane-handoff: <branch> <sha> -- <command>` on the issue and add the label `lane:ready`. Within two minutes the lane queues it (label `lane:queued`) and later comments the landing commit or the failing tests. Only comments from lane authors are read.
+5. Set the issue to `status:review`. Never edit the lane's queue file by hand.
 
 ## Landing
 

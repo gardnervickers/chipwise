@@ -32,10 +32,17 @@ to memory.
    private stock types) and the Node ones, and takes seconds once your
    focused tests have built the crates. Most red landings were these.
 3. Push to a side branch: `robo-git push origin HEAD:<branch>`. Never push `main`.
-4. Report the branch name as ready, say `scripts/ratchets.sh` passed, and give
-   the exact nextest command that covers the change: `cargo nextest run
-   --cargo-profile ci -p <crate> -E 'test(<name>) | test(<name>)'`. It must match no test in `scripts/slow-tests.txt`; a module
-   filter given to plain `cargo test` pulls slow tests in and stalls the lane.
+4. Queue it with the exact focused command that covers the change, for
+   example `cargo nextest run --cargo-profile ci -p <crate> -E
+   'test(<name>) | test(<name>)'`. On the lane host run
+   `~/src/github.com/gardnervickers/chipwise-wt/bin/lane-enqueue <branch> <sha>
+   "<command>"`; from anywhere else comment `lane-handoff: <branch> <sha> --
+   <command>` on the issue and add the label `lane:ready`
+   (`bin/lane-github` polls every two minutes and answers on the issue).
+   Both check that the SHA is the branch head and that the command is one of
+   the allowed focused forms (ci nextest with `-p`, `cargo test --no-run`,
+   `node --test`, `tsc -p`, `python -m pytest -q`, `scripts/ratchets.sh`), and
+   the lane subtracts the slow list from every nextest filter.
    Keep the branch mergeable onto current `main`; a branch that conflicts is
    returned unless the conflict is a trivial union (see Integrator).
 
@@ -51,8 +58,10 @@ tests). Branches land through `integration-logs/land-batch.sh`, run as the
 `chipwise-land` systemd user unit:
 
 - the queue is `integration-logs/land-queue.txt`, one branch per line:
-  `name|sha|targeted command`, where the command is the handoff's nextest
-  command. Test-speed branches go at the top;
+  `name|sha|targeted command`. Every edit holds `land-queue.lock`; entries
+  arrive through `bin/lane-enqueue`, which pins each as `lane/<name>` on
+  origin and records any issue in `lane-issues.tsv` so `bin/lane-github` can
+  report the result there. Test-speed branches go at the top;
 - each round takes the queued branches in order, skipping any that shares a
   file with one already picked, and merges them onto the latest `main` with
   `--no-ff`. A branch that does not merge cleanly moves to
