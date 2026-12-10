@@ -180,6 +180,9 @@ pub enum EntrySelection {
     FixtureRamp,
     /// A fed drop beside stock that only the cutter's rim touches.
     DropBesideStock,
+    /// A fed drop down a column the operation has already cut, then a
+    /// plunge through the rest.
+    DropDownOwnColumn,
 }
 
 /// Accepted choices in execution order, attributed to the original piece.

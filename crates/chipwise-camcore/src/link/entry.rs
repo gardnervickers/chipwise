@@ -20,6 +20,9 @@ const MAX_RAMP_MOVES: usize = 4096;
 const AXIAL_SKIN_RESERVE_MM: f64 = 0.2;
 /// Halvings in the search for the stock's height under a cutter's core.
 const CORE_HALVINGS: usize = 6;
+/// Halvings in the search for the lowest height over a start that is over
+/// the operation's own cut.
+const OWN_COLUMN_HALVINGS: usize = 12;
 
 #[derive(Clone, Copy)]
 pub(super) struct Lead {
@@ -474,6 +477,61 @@ pub(super) fn drop_beside_stock(
         moves: moves.clone(),
         selection: EntrySelection::DropBesideStock,
     }))
+}
+
+/// A drop down a column this operation has already cut over the start of a
+/// pass, with a plunge through only the uncut material below that column.
+/// The access starts at the lowest height over the start that is over one
+/// of the operation's own cuts, so the approach to it feeds down cut space.
+pub(super) fn drop_down_own_column(
+    checks: &Checks<'_, '_, '_>,
+    target: ToolPose,
+) -> Option<Access> {
+    let cutter = checks.env.assembly.cutter();
+    if checks.options.drop_beside_stock_rim <= 0.0
+        || !matches!(
+            cutter.shape(),
+            CutterShape::Flat { .. }
+                | CutterShape::Ball { .. }
+                | CutterShape::Bull { .. }
+                | CutterShape::Drill { .. }
+        )
+    {
+        return None;
+    }
+    let axis = target.axis.get();
+    let over = |height: f64| {
+        checks.over_own_cut(ToolPose {
+            tip: target.tip + axis * height,
+            axis: target.axis,
+        })
+    };
+    // An unsupported plunge deeper than the cutter is wide loads its end
+    // like a drill's; one diameter is a conservative bound.
+    let deepest = 2.0 * cutter.profile().max_radius();
+    if over(0.0) || !over(deepest) {
+        return None;
+    }
+    // Over a cut at one height is over it at every height above.
+    let (mut covered, mut uncovered) = (deepest, 0.0);
+    for _ in 0..OWN_COLUMN_HALVINGS {
+        let middle = 0.5 * (covered + uncovered);
+        if over(middle) {
+            covered = middle;
+        } else {
+            uncovered = middle;
+        }
+    }
+    let start = target.tip + axis * covered;
+    let plunge = Motion::line(start, target.tip, target.axis, MoveKind::Plunge)?;
+    Some(Access {
+        start: ToolPose {
+            tip: start,
+            axis: target.axis,
+        },
+        moves: vec![plunge],
+        selection: EntrySelection::DropDownOwnColumn,
+    })
 }
 
 pub(super) fn candidates(

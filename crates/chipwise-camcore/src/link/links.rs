@@ -559,6 +559,23 @@ impl State {
                 }
             }
         }
+        // Where no other entry is clear, a start under this operation's own
+        // cut can still be reached down that cut column.
+        if !cutting_lead
+            && lead.motion.is_none()
+            && let Some(access) = entry::drop_down_own_column(checks, target)
+        {
+            stats::link_candidate();
+            if checks.station_air(access.start, 0.0)?
+                && let Some(out_of_part) = checks.entry_fit(at(&pass.samples[0]), &access.moves)?
+            {
+                if !out_of_part {
+                    within_tolerance.get_or_insert(access);
+                } else if let Some(connection) = self.access(checks, surface, &access, tag, None)? {
+                    return Ok(Some(connection));
+                }
+            }
+        }
         if let Some(access) = within_tolerance {
             return self.access(checks, surface, &access, tag, None);
         }

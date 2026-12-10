@@ -3,7 +3,7 @@ use chipwise_camcore::{
     chart::PlaneChart,
     link::{
         ClearanceChoice, EntrySelection, EntryStyle, LeadBlock, LeadLog, LeadSelection, LeadShape,
-        LeadSide, LeadStyle, LinkOptions, LinkReport, StandardLinker,
+        LeadSide, LeadStyle, LinkOptions, LinkReport, StandardLinker, StockLinking,
     },
     pattern::{Pass, PassInfo, Pattern, PatternCtx},
     pipeline::{
@@ -1176,6 +1176,77 @@ fn a_level_starts_low_in_the_slot_the_level_above_cut() {
         assert_eq!(error.stage, Stage::Linking);
         assert_eq!(error.kind, PlanErrorKind::NoAdmissibleEntry, "{error}");
     }
+}
+
+#[test]
+fn a_start_under_the_operations_own_slot_is_entered_down_that_column() {
+    // A slot 1.5 mm up through solid stock, then a piece too short to ramp
+    // on, straight under the slot's path, linked against the stock from
+    // before the operation. That opens nothing at the start and is solid
+    // beside it, so a drop beside stock finds nothing. The column down to
+    // the slot's floor is the tool's own, so it comes down that and plunges
+    // the rest.
+    let stock = DexelStock::new(
+        StockBlank::Box(bounds([-3.0, -3.0, -1.5], [8.0, 3.0, 2.0])),
+        DexelSettings {
+            spacing: Some(0.15),
+            ..DexelSettings::default()
+        },
+    )
+    .unwrap();
+    let tool = tool(CutterShape::Flat { diameter: 2.0 });
+    let at = |x: f64, z: f64| Point3::new(x, 0.0, z);
+    let floor = 1.5;
+    let mut slot = Row::new([at(0.0, 2.3), at(3.0, floor), at(6.0, floor)], Unit3::Z);
+    slot.0[1].kind = MoveKind::Ramp;
+    let start = at(4.0, 0.0);
+    let piece = Row::new([start, at(4.2, 0.0)], Unit3::Z);
+    let levels = Levels(vec![slot, piece]);
+    let plan = |drop_beside_stock_rim: f64| {
+        linked_pattern(
+            &tool,
+            Some(&stock),
+            &[],
+            DQuat::IDENTITY,
+            LinkOptions {
+                drop_beside_stock_rim,
+                stock_linking: StockLinking::Incoming,
+                ..entry_options(Vec::new())
+            },
+            None,
+            &levels,
+        )
+    };
+    let error = plan(0.0).unwrap_err();
+    assert_eq!(error.stage, Stage::Linking);
+    assert_eq!(error.kind, PlanErrorKind::NoAdmissibleEntry, "{error}");
+
+    let (path, report) = plan(1.0).unwrap();
+    assert_eq!(
+        report.pieces[1].entry,
+        Some(EntrySelection::DropDownOwnColumn)
+    );
+    let moves: Vec<_> = fixed_moves(&path).collect();
+    let plunge = moves
+        .iter()
+        .position(|m| m.curve.end() == start)
+        .expect("a move ends on the piece's start");
+    let (down, plunge) = (moves[plunge - 1], moves[plunge]);
+    assert_eq!(plunge.kind, MoveKind::Plunge);
+    assert!(
+        (plunge.curve.length() - floor).abs() < 0.01,
+        "{}",
+        plunge.curve.length()
+    );
+    // Fed straight down the slot onto the top of the plunge.
+    assert!(
+        !matches!(down.kind, MoveKind::Rapid | MoveKind::Cut),
+        "{down:?}"
+    );
+    assert_eq!(down.curve.end(), plunge.curve.start());
+    assert_eq!(down.curve.start().truncate(), start.truncate());
+    assert!(down.curve.start().z > down.curve.end().z);
+    replay(&path, &tool, &stock);
 }
 
 #[test]
