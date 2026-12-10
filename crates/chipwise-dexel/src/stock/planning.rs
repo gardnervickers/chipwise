@@ -878,7 +878,7 @@ impl PlanningStock {
             return Err("Invalid stock query origin".into());
         }
         if let Some(axis) = cartesian_axis(direction) {
-            return Ok(self.cartesian_height(origin, axis, direction[axis], false));
+            return Ok(self.cartesian_height(origin, axis, direction[axis].signum(), false));
         }
         self.stock.ray_top(origin, direction)
     }
@@ -896,7 +896,7 @@ impl PlanningStock {
         }
         if let Some(axis) = cartesian_axis(direction) {
             return Ok(self
-                .cartesian_height(origin, axis, direction[axis], true)
+                .cartesian_height(origin, axis, direction[axis].signum(), true)
                 .is_some());
         }
         Ok(self
@@ -1140,10 +1140,18 @@ impl PlanningStock {
     }
 }
 
+/// The grid axis a unit direction runs along, when it does to within
+/// rounding. A chart turned a quarter turn about a grid axis carries its
+/// normal on another grid axis only up to the rounding of the turn, about
+/// 1e-16 off; reading along the grid axis there differs by no more than
+/// that times the distance read.
 fn cartesian_axis(direction: Point) -> Option<usize> {
+    const ROUNDING: f64 = 1e-12;
     (0..3).find(|&axis| {
         let (u, v) = axes(axis);
-        direction[axis].abs() == 1.0 && direction[u] == 0.0 && direction[v] == 0.0
+        (direction[axis].abs() - 1.0).abs() <= ROUNDING
+            && direction[u].abs() <= ROUNDING
+            && direction[v].abs() <= ROUNDING
     })
 }
 
@@ -1193,6 +1201,43 @@ mod fitted_spacing_tests {
 #[cfg(test)]
 mod extent_tests {
     use super::*;
+
+    /// A direction a quarter turn leaves within rounding of a grid axis is
+    /// read along that axis: the same heights as the exact axis.
+    #[test]
+    fn a_direction_within_rounding_of_a_grid_axis_reads_along_it() {
+        let stock = reach::tests::cut_box();
+        let turned = |axis: usize, sign: f64| {
+            let mut direction = [6.123233995736766e-17; 3];
+            direction[axis] = sign;
+            direction
+        };
+        let mut seed = 0x0dd_ba11_u64;
+        let mut random = |low: f64, high: f64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            low + (high - low) * ((seed >> 11) as f64 / (1u64 << 53) as f64)
+        };
+        for _ in 0..2000 {
+            let origin = [random(-4.5, 4.5), random(-3.5, 3.5), random(-2.5, 2.5)];
+            for axis in 0..3 {
+                for sign in [1.0, -1.0] {
+                    let mut exact = [0.0; 3];
+                    exact[axis] = sign;
+                    let near = turned(axis, sign);
+                    assert_eq!(
+                        stock.height(origin, near).unwrap().map(f64::to_bits),
+                        stock.height(origin, exact).unwrap().map(f64::to_bits)
+                    );
+                    assert_eq!(
+                        stock.has_material_above(origin, near).unwrap(),
+                        stock.has_material_above(origin, exact).unwrap()
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn the_material_extent_covers_the_material_and_stays_near_its_boundary() {
