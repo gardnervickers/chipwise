@@ -161,6 +161,9 @@ macro_rules! workbench_assets {
 
 workbench_assets!(
     "index.html",
+    // The simulation worker: sim.js starts itself in a Worker from its own
+    // URL, so it is served as well as bundled.
+    "sim.js",
     "vendor/three.module.min.js",
     "vendor/LICENSE",
     "vendor/fonts/barlow-latin-400-normal.woff2",
