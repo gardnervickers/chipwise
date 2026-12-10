@@ -43,6 +43,8 @@ mod default_finishing;
 mod edit_history;
 #[path = "tests/flat_finish_limits.rs"]
 mod flat_finish_limits;
+#[path = "tests/floor_entry.rs"]
+mod floor_entry;
 #[path = "tests/heights.rs"]
 mod heights;
 #[path = "tests/indexed.rs"]
@@ -834,6 +836,8 @@ async fn registered_strategy_flows_through_workbench_endpoints() {
     .await;
     assert!(!volume.is_empty());
 
+    // A post before the automatic verification settles is held, with no files.
+    wait_for_current_verification(&app, &job).await;
     let posted = call(
         &app,
         "POST",

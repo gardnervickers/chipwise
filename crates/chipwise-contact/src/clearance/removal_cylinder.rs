@@ -339,7 +339,14 @@ pub(super) fn distance(
         // boundary sweep instead of subdividing correlated permissions.
         return query_distance(source, placed, solid, None, precision, separation);
     }
-    let layers = layers(placed, solid, removal, headroom, axis_slab);
+    let layers = layers(
+        placed,
+        solid,
+        removal,
+        headroom,
+        axis_slab,
+        precision.tolerance,
+    );
     let mut cells = MAX_CELLS;
     let mut todo = Vec::new();
     for local in layers {
@@ -474,7 +481,13 @@ fn layers(
     removal: &[RemovalCylinder],
     headroom: &[ClearColumn],
     axis_slab: Option<[f64; 2]>,
+    tolerance: f64,
 ) -> Vec<Cell> {
+    // Layers across a removal's point keep a cutter of the point's own shape
+    // within it by a quarter of the tolerance: over a layer of height h its
+    // radius grows by h tan a, and the cone's side lies at cos a to the
+    // horizontal, a being the half-angle, so h sin a is the overshoot.
+    const MAX_POINT_LAYERS: f64 = 512.0;
     let mut levels = Vec::new();
     // Avoid repeatedly subdividing a layer that straddles a cap. The cuts
     // are just partitions for the proof and leave the underlying tool intact.
@@ -483,7 +496,19 @@ fn layers(
         let dot = axis.dot(placed.axis());
         if dot.abs() > 0.95 {
             let mouth = (cylinder.mouth() - placed.tip()).dot(axis) / dot;
-            levels.extend([mouth, mouth - cylinder.depth_mm() / dot]);
+            let floor = mouth - cylinder.depth_mm() / dot;
+            levels.extend([mouth, floor]);
+            let point = cylinder.point_mm() / dot.abs();
+            if point > 0.0 && tolerance > 0.0 {
+                let (radius, length) = (cylinder.radius_mm(), cylinder.point_mm());
+                let sin = radius / (radius * radius + length * length).sqrt();
+                let step = tolerance / (4.0 * sin);
+                let count = (point / step).ceil().clamp(1.0, MAX_POINT_LAYERS);
+                let apex = floor - point * dot.signum();
+                levels
+                    .extend((1..count as usize).map(|k| floor + (apex - floor) * k as f64 / count));
+                levels.push(apex);
+            }
         }
     }
     for column in headroom {
@@ -503,7 +528,10 @@ fn layers(
             .filter(|z| band.z_low < *z && *z < band.z_high);
         let mut lo = band.z_low;
         for hi in cuts.chain(std::iter::once(band.z_high)) {
-            let r = band.r_max;
+            // A layer of a tapered band is no wider than the profile there.
+            let r = solid
+                .max_radius_between(lo, hi)
+                .map_or(band.r_max, |r| r.min(band.r_max));
             result.push(Cell {
                 min: Point3::new(-r, -r, lo),
                 max: Point3::new(r, r, hi),
@@ -546,14 +574,27 @@ fn cell_bound(
             let axis = cylinder.axis_out().get();
             let from = disk_center_min - cylinder.mouth();
             let to = disk_center_max - cylinder.mouth();
-            let radial = from.cross(axis).length().max(to.cross(axis).length()) + cell.radius
-                - cylinder.radius_mm();
-            let axial = from
-                .dot(axis)
-                .max(to.dot(axis))
-                .max(-cylinder.depth_mm() - from.dot(axis).min(to.dot(axis)))
-                + placed.axis().cross(axis).length() * cell.radius;
-            let enclosure = radial.max(0.0).hypot(axial.max(0.0)) + radial.max(axial).min(0.0);
+            let rho = from.cross(axis).length().max(to.cross(axis).length()) + cell.radius;
+            let tilt = placed.axis().cross(axis).length() * cell.radius;
+            let enclosure = if cylinder.point_mm() > 0.0 {
+                // The disc lies within rho of the axis between these levels.
+                // The pointed volume's distance is convex there, so the
+                // largest at a corner bounds it over the disc.
+                let high = from.dot(axis).max(to.dot(axis)) + tilt;
+                let low = from.dot(axis).min(to.dot(axis)) - tilt;
+                [(0.0, low), (0.0, high), (rho, low), (rho, high)]
+                    .into_iter()
+                    .map(|(rho, z)| cylinder.meridian_signed_distance(rho, z))
+                    .fold(f64::NEG_INFINITY, f64::max)
+            } else {
+                let radial = rho - cylinder.radius_mm();
+                let axial = from
+                    .dot(axis)
+                    .max(to.dot(axis))
+                    .max(-cylinder.depth_mm() - from.dot(axis).min(to.dot(axis)))
+                    + tilt;
+                radial.max(0.0).hypot(axial.max(0.0)) + radial.max(axial).min(0.0)
+            };
             // The cylinder's signed distance is 1-Lipschitz. The box ball
             // can tighten the concentric disc bound after transverse splitting.
             -enclosure.min(cylinder.signed_distance(center_world) + radius)

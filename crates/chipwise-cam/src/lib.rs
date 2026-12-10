@@ -827,6 +827,9 @@ fn cutting_setup(setup: &Value) -> Value {
         "stock":setup["stock"],
         "work_offset":setup["work_offset"],
         "vise_lowest_side_z":setup["vise_lowest_side_z"],
+        // A depth picked on the part is placed in the setup's frame.
+        "origin_model":setup["origin_model"],
+        "rotation":setup["rotation"],
     })
 }
 
@@ -1416,6 +1419,19 @@ fn plan_job(
             inputs.update_operation(operation, target);
             if let Some(heights) = heights {
                 operation.readouts["heights"] = heights;
+            }
+            // Cutting data that was declined before a tool was chosen, as
+            // for a tool the spindle cannot hold, leaves the planner
+            // nothing to plan with. Its reason is the operation's refusal,
+            // not the first value the planner then finds missing (#231).
+            if operation.enabled
+                && !target["refusal"].is_string()
+                && let Some(reason) = declined_cutting_data(operation)
+            {
+                outcome["diagnostic"] = json!({
+                    "code":"cutting_data", "stage":"Selection", "detail":reason,
+                });
+                target["refusal"] = json!(reason);
             }
             if let Some(error) = job_policy::SetupAssemblies::refusal(&setup_stickouts, operation) {
                 outcome["diagnostic"] = error.diagnostic(setup);
@@ -2058,6 +2074,12 @@ fn plan_job(
                 )
                 .map_err(|error| error.to_string())?;
                 let prepended = suffix[0].spans.len() - before;
+                // The boundary goes in after the toolpath's leading events.
+                let boundary = suffix[0]
+                    .spans
+                    .iter()
+                    .position(|span| !matches!(span, Span::Event(_)))
+                    .unwrap_or(0);
                 if prepended != 0
                     && let Some(outcome) = operation_outcomes
                         .iter_mut()
@@ -2070,13 +2092,15 @@ fn plan_job(
                         .into_iter()
                         .flatten()
                     {
-                        if let Some(span) = error["span"].as_u64() {
+                        if let Some(span) = error["span"].as_u64()
+                            && span >= boundary as u64
+                        {
                             error["span"] = json!(span + prepended as u64);
                         }
                     }
                 }
                 // Show where the part turns to this toolpath's orientation.
-                if let Some(Span::Reposition { via, .. }) = suffix[0].spans.first()
+                if let Some(Span::Reposition { via, .. }) = suffix[0].spans.get(boundary)
                     && let Some(between) = engine::heights::between_orientations(via)
                     && let Some(operation) = job
                         .operations
@@ -2306,7 +2330,7 @@ fn plan_job(
     notes.extend(operation_outcomes.iter().flat_map(|outcome| {
         outcome.fixture_leftovers().map(|fixture| {
             json!({
-                "kind":"left", "severity":"note",
+                "kind":"left", "severity":"warning",
                 "text":verification::fixture_leftover_message(fixture),
                 "target":{"op":outcome["id"], "setup":outcome["setup"], "fixture":fixture},
             })
@@ -2317,7 +2341,8 @@ fn plan_job(
             })
         })).chain(outcome.wall_leftovers().map(|leftover| {
             json!({
-                "kind":"left", "severity":"note", "text":leftover["text"],
+                "kind":"left", "severity":leftover["severity"].as_str().unwrap_or("note"),
+                "text":leftover["text"], "radiusMm":leftover["radiusMm"],
                 "target":{"op":outcome["id"], "setup":outcome["setup"], "wallLeftover":leftover["name"]},
             })
         }))
@@ -2362,6 +2387,23 @@ fn publish_operation(operation: &mut Operation, outcome: &Value) {
         region.status = operation.status.clone().unwrap_or_default();
         region.reason = operation.reason.clone();
     }
+}
+
+/// Why an operation has no cutting data at all: the note its calculation
+/// was declined with, when it chose no tool for the operation or for any of
+/// its regions.
+fn declined_cutting_data(operation: &Operation) -> Option<String> {
+    let calculated = operation.calculated.as_ref()?;
+    if calculated["tool"].is_string() || operation.regions.iter().any(|region| region.tool.is_some())
+    {
+        return None;
+    }
+    calculated["notes"]
+        .as_array()?
+        .iter()
+        .find_map(Value::as_str)
+        .or_else(|| operation.readouts["calculationNote"].as_str())
+        .map(str::to_owned)
 }
 
 fn remove_internal_mesh(target: &mut Value) {

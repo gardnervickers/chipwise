@@ -109,12 +109,8 @@ fn floor_parameter_errors() {
                 "test-op: stepdown_mm must be a finite number.",
             ),
             (
-                json!({"overrides": {"floor_entry": "helix"}}),
-                "test-op: This floor entry is not available yet. Leave the entry on automatic.",
-            ),
-            (
                 json!({"overrides": {"floor_entry": "sideways"}}),
-                "test-op: Choose automatic, ramp, helix or vertical arc for the floor entry.",
+                "test-op: Choose automatic or ramp for the floor entry.",
             ),
             (
                 json!({"overrides": {"stepdown_mm": 0.}}),

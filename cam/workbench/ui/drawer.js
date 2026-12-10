@@ -5,7 +5,7 @@
 // Choosing one is a finishing act: the drawer closes and the Tool step folds.
 // When the plan says which tools fit the toolpath, the drawer opens on just
 // those, best first; one chip shows the whole library.
-import { h, num, scrollStrips, template } from '../format.js';
+import { h, num, scrollStrips, swap, template } from '../format.js';
 import { choicesOf, cutterPath, dims, holderPath } from './shop.js';
 
 // Where a record sits in the drawer: used by a toolpath, in the job, or only
@@ -179,8 +179,7 @@ export class ToolDrawer {
     };
     const verb = cur?.id === this.chosen ? 'Keep' : cur?.mine ? 'Add and use' : 'Use';
     const name = cur ? (cur.mine ? cur.name : `T${cur.number}`) : '';
-    const focus = document.activeElement?.id;
-    this.el.innerHTML = `<div class="dhead"><h2>Tool library</h2><span>${h(this.label ?? '')}</span>
+    swap(this.el, `<div class="dhead"><h2>Tool library</h2><span>${h(this.label ?? '')}</span>
         <button class="btn quiet" data-dnew>+ New tool</button><button class="ico" id="dclose" aria-label="Close the tool library" title="Close (Esc)"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3 3l6 6M9 3 3 9"/></svg></button></div>
       <div class="dsearch"><input id="dsearch" type="search" placeholder="Search by size, type or name" aria-label="Search tools" value="${h(this.query)}"><span class="num">${list.length} of ${records.length}</span></div>
       ${chips ? `<div class="dchips">${chips}</div>` : ''}
@@ -188,12 +187,7 @@ export class ToolDrawer {
       <div class="dlist" role="listbox" aria-label="Tools">${list.length ? `<div class="dcols"><span></span><span></span><span>Stickout mm</span></div>${list.map(row).join('')}` : '<p class="snote">No tool matches. Clear the search or a filter, or make a new tool.</p>'}</div>
       <div class="dfoot">${cur ? `<small>${h(template(section.summary, cur) || cur.name || '')}</small>
         <button class="btn quiet" data-dshop title="Change its size, stickout and holder">Edit in the Shop</button>
-        <button class="btn primary" data-duse>${h(`${verb} ${name}`)}</button>` : ''}</div>`;
-    if (focus === 'dsearch') {
-      const input = this.el.querySelector('#dsearch');
-      input.focus({preventScroll:true});
-      input.setSelectionRange(input.value.length, input.value.length);
-    }
+        <button class="btn primary" data-duse>${h(`${verb} ${name}`)}</button>` : ''}</div>`);
     this.el.querySelectorAll('[aria-pressed=true][data-dpick]').forEach((b) => b.scrollIntoView({block:'nearest', inline:'nearest'}));
   }
 }

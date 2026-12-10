@@ -64,6 +64,7 @@ pub(super) const FACING_FIELDS: &[&Setting] = &[
 pub(super) const TRACE_FIELDS: &[&Setting] = &[
     &TRACE_DEPTH_FROM,
     &TRACE_DEPTH,
+    &TRACE_DEPTH_TO,
     &STEPDOWN,
     &RAMP_ANGLE,
     &LEAD_IN_RADIUS,
@@ -83,12 +84,26 @@ pub(super) const TRACE_FIELDS: &[&Setting] = &[
 // The rotary methods: radial steps, the picked band and its offsets.
 pub(super) const WRAPPED_POCKET_FIELDS: &[&Setting] = &[&STEPDOWN, &STEPOVER, &TOOL];
 pub(super) const WRAPPED_TRACE_FIELDS: &[&Setting] = &[&TRACE_DEPTH, &STEPDOWN, &TOOL];
-pub(super) const ROTARY_ROUGH_FIELDS: &[&Setting] =
-    &[&STEPDOWN, &STEPOVER, &LEAVE, &BAND_START, &BAND_END, &TOOL];
+pub(super) const ROTARY_ROUGH_FIELDS: &[&Setting] = &[
+    &STEPDOWN,
+    &STEPOVER,
+    &LEAVE,
+    &BAND_START_FROM,
+    &BAND_START,
+    &BAND_END_FROM,
+    &BAND_END,
+    &TOOL,
+];
 // Extent stays out of the pane until a full turn plans in seconds: it still
 // runs the slow ring path.
-pub(super) const ROTARY_FINISH_FIELDS: &[&Setting] =
-    &[&STEPOVER, &BAND_START, &BAND_END, &TOOL];
+pub(super) const ROTARY_FINISH_FIELDS: &[&Setting] = &[
+    &STEPOVER,
+    &BAND_START_FROM,
+    &BAND_START,
+    &BAND_END_FROM,
+    &BAND_END,
+    &TOOL,
+];
 // Adaptive Wavefront's settings. Its strategy is fixed, and it reads no ramp
 // angle, entry or rest source, so those are not offered.
 pub(super) const ROUGHING_FIELDS: &[&Setting] = &[
@@ -202,6 +217,7 @@ pub(super) const STEEP_SHALLOW_FIELDS: &[&Setting] = &[
 ];
 pub(super) const FLAT_FINISH_FIELDS: &[&Setting] = &[
     &STAY_DOWN,
+    &FLOOR_ENTRY,
     &RA,
     &STEPOVER,
     &STEPDOWN,
@@ -299,20 +315,10 @@ pub(super) const DRILL_FIELDS: &[&Setting] = &[
     &FULL_DIAMETER_DEPTH,
     &TOOL,
 ];
-// Tap can switch to the thread-mill inspector without changing client kind.
-pub(super) const TAP_FIELDS: &[&Setting] = &[
-    &THREAD,
-    &TAP_MODE,
-    &DEPTH,
-    &THREAD_DIRECTION,
-    &RADIAL_PASSES,
-    &SPRING_PASSES,
-    &MODE,
-    &TOOL,
-];
+// Tap taps; thread milling is its own entry in the picker.
+pub(super) const TAP_FIELDS: &[&Setting] = &[&THREAD, &DEPTH, &TOOL];
 pub(super) const THREAD_FIELDS: &[&Setting] = &[
     &THREAD,
-    &TAP_MODE,
     &DEPTH,
     &THREAD_DIRECTION,
     &RADIAL_PASSES,
@@ -355,13 +361,7 @@ const REST_INSPECTOR_FIELDS: &[&Setting] = &[
     &HEIGHT,
 ];
 pub(super) const REST_FIELDS: &[&Setting] = fields!(
-    &[
-        &STEPOVER,
-        &STEPDOWN,
-        &PASS_ANGLE,
-        &FINISH_STRATEGY,
-        &REST_SLOPE
-    ],
+    &[&STEPOVER, &STEPDOWN, &PASS_ANGLE, &REST_SLOPE],
     REST_INSPECTOR_FIELDS
 );
 pub(super) const REST_ROUGH_FIELDS: &[&Setting] =
@@ -615,13 +615,7 @@ const THREAD_MILLING: SettingOverride = SettingOverride {
     }),
     ..STANDARD
 };
-pub(super) const TAP: &[(&str, SettingOverride)] = &[
-    ("thread", ESSENTIAL),
-    ("depth", ESSENTIAL),
-    ("threadDirection", THREAD_MILLING),
-    ("radialPasses", THREAD_MILLING),
-    ("springPasses", THREAD_MILLING),
-];
+pub(super) const TAP: &[(&str, SettingOverride)] = &[("thread", ESSENTIAL), ("depth", ESSENTIAL)];
 
 pub(super) const THREAD_MILL: &[(&str, SettingOverride)] = &[
     ("thread", ESSENTIAL),

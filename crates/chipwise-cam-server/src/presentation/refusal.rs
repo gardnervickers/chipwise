@@ -231,8 +231,37 @@ pub(super) fn refusal(outcome: &Value, kind: &str, labels: &DiagnosticLabels) ->
 /// A plain title for a planner message too technical to show as it is, or
 /// `None` when the message is short and plain enough to be the title.
 fn plain_title(reason: &str) -> Option<&'static str> {
+    // "Mill bed cannot clear Vise base below stock": two machine or fixture
+    // bodies, named. A body's name can hold the word "stock"; that is not
+    // the cutter meeting stock (ux40 r2 S2).
+    // The planner's own sentences ("The tool assembly cannot clear ...", "A
+    // hole cycle rapid cannot clear ...") start with an article; a body hit
+    // starts with the body's name.
+    if let Some((before, _)) = reason.split_once(" cannot clear ") {
+        let subject = before
+            .rsplit([':', '\u{2014}'])
+            .next()
+            .unwrap_or(before)
+            .trim();
+        if !subject.is_empty() && !subject.starts_with("The ") && !subject.starts_with("A ") {
+            return Some("Machine would collide");
+        }
+    }
     let rapid = reason.contains("(Rapid)") || reason.contains("rapid");
-    let stock = reason.contains("stock");
+    // Stock met by the tool, not any sentence naming stock: "The setup's
+    // keep-outs cover all the stock this toolpath would rough" is no move
+    // into stock (ux40 r2 S10).
+    let lower = reason.to_lowercase();
+    let stock = [
+        "into stock",
+        "stock contact",
+        "stock cutter contact",
+        "contacts stock",
+        "touch stock",
+        "incoming stock",
+    ]
+    .iter()
+    .any(|words| lower.contains(words));
     if rapid && stock {
         return Some("A rapid move would touch stock");
     }
@@ -273,6 +302,34 @@ mod tests {
         );
         assert_eq!(info["title"], "not available in this build");
         assert!(info.get("technical").is_none());
+    }
+
+    /// A machine body that hits a fixture is a machine collision, even when
+    /// a body's name holds the word "stock" (ux40 r2 S2).
+    #[test]
+    fn a_body_hit_is_not_read_as_stock() {
+        let labels = DiagnosticLabels::new(None, None);
+        let reason = "Drill: Drill (Linking) at [12.000001, -4.5, 30.25] mm \u{2014} Mill bed cannot clear Vise base below stock";
+        let info = refusal(&json!({"status":"refused","reason":reason}), "x", &labels);
+        assert_eq!(info["title"], "Machine would collide");
+        // The planner's own clearance sentences keep their titles.
+        for (reason, title) in [
+            (
+                "Drill: The tool assembly cannot clear target. Choose a longer-reach assembly and recalculate the cutting data for this deep hole at [1.25, 2.5, 3.75] mm.",
+                "This toolpath couldn't be made",
+            ),
+            (
+                "Drill: A hole cycle rapid cannot clear the part, fixture or incoming stock. Raise the R or initial plane, or change the setup at [1.25, 2.5, 3.75].",
+                "A rapid move would touch stock",
+            ),
+            (
+                "Rough stock (Plan): Rough stock (Pattern) \u{2014} The setup's keep-outs cover all the stock this toolpath would rough. Move a keep-out or exclude this toolpath from it.",
+                "This toolpath couldn't be made",
+            ),
+        ] {
+            let info = refusal(&json!({"status":"refused","reason":reason}), "x", &labels);
+            assert_eq!(info["title"], title, "{reason}");
+        }
     }
 
     #[test]

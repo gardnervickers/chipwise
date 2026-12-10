@@ -91,6 +91,83 @@ pub enum ValueKind {
     /// A list of locked tool orientations, as `Operation::orientation`
     /// takes each.
     Orientations,
+    /// A point picked on the part: X, Y and Z in the part's frame.
+    PartPoint,
+}
+
+/// A [ValueKind::PartPoint] value: X, Y and Z in the part's frame.
+pub fn part_point(value: &serde_json::Value) -> Option<[f64; 3]> {
+    let point: [f64; 3] = serde_json::from_value(value.clone()).ok()?;
+    point.iter().all(|v| v.is_finite()).then_some(point)
+}
+
+/// Whether a value is a pick on the part that [resolve_part_pick] reads.
+pub fn is_part_pick(value: &serde_json::Value) -> bool {
+    let id = |key: &str| value[key].is_string() || value[key].is_u64();
+    id("face")
+        || id("edge") && value["at"].as_f64().is_some_and(|at| (0.0..=1.0).contains(&at))
+        || part_point(&value["point"]).is_some()
+        || part_point(value).is_some()
+}
+
+/// A pick of the part's face `id`, as the workbench sends one.
+pub fn face_pick(id: &str) -> serde_json::Value {
+    serde_json::json!({ "face": id })
+}
+
+/// A pick on the part as the workbench keeps it linked: `{point: [x, y, z]}`
+/// in the part's frame, `{face}` (its point deepest along `down`), or
+/// `{edge, at}` (the place `at` of the way along the edge). The point, in
+/// the part's frame, or `None` when the pick names nothing on this part.
+pub fn resolve_part_pick(
+    part: &crate::Part,
+    pick: &serde_json::Value,
+    down: [f64; 3],
+) -> Option<[f64; 3]> {
+    let id = |value: &serde_json::Value, prefix: &str| match value {
+        serde_json::Value::String(id) => {
+            id.strip_prefix(prefix).unwrap_or(id).parse::<usize>().ok()
+        }
+        other => other.as_u64().and_then(|id| usize::try_from(id).ok()),
+    };
+    let coords = |values: &serde_json::Value| -> Option<Vec<[f64; 3]>> {
+        let flat = values.as_array()?;
+        flat.chunks_exact(3)
+            .map(|p| Some([p[0].as_f64()?, p[1].as_f64()?, p[2].as_f64()?]))
+            .collect()
+    };
+    if let Some(point) = part_point(pick).or_else(|| part_point(&pick["point"])) {
+        return Some(point);
+    }
+    if let Some(face) = pick.get("face").and_then(|face| id(face, "face-")) {
+        let range = part.mesh["faces"].get(face)?;
+        let (first, count) = (range[0].as_u64()? as usize, range[1].as_u64()? as usize);
+        let positions = coords(&part.mesh["positions"])?;
+        let indices = part.mesh["indices"].as_array()?;
+        let depth = |p: &[f64; 3]| p[0] * down[0] + p[1] * down[1] + p[2] * down[2];
+        return indices
+            .get(3 * first..3 * (first + count))?
+            .iter()
+            .filter_map(|index| positions.get(index.as_u64()? as usize).copied())
+            .max_by(|a, b| depth(a).total_cmp(&depth(b)));
+    }
+    let edge = pick.get("edge").and_then(|edge| id(edge, "edge-"))?;
+    let at = pick["at"].as_f64().filter(|at| (0.0..=1.0).contains(at))?;
+    let points = coords(part.mesh["edges"].get(edge)?)?;
+    let length = |a: &[f64; 3], b: &[f64; 3]| {
+        ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
+    };
+    let total: f64 = points.windows(2).map(|w| length(&w[0], &w[1])).sum();
+    let mut left = at * total;
+    for w in points.windows(2) {
+        let step = length(&w[0], &w[1]);
+        if left <= step && step > 0.0 {
+            let t = left / step;
+            return Some(std::array::from_fn(|i| w[0][i] + (w[1][i] - w[0][i]) * t));
+        }
+        left -= step;
+    }
+    points.last().copied()
 }
 
 /// Spellings for which the server supplies the setting's unit as a fallback.
@@ -978,12 +1055,11 @@ static SPECS: &[StrategySpec] = &[
                     &SPINDLE_RPM,
                     &STICKOUT,
                     &TOOL,
-                    &TAP_MODE,
                     &TAP_DRILL,
                     &PITCH,
-                    &TAP_LEAD
+                    &TAP_LEAD,
+                    &THREAD_HAND
                 ],
-                THREAD_PASSES,
                 CLEARANCE_LAST,
             ),
         )
@@ -1220,7 +1296,7 @@ static SPECS: &[StrategySpec] = &[
                 COMMON_CUT,
                 REST_COMMON,
                 REST_FIELDS,
-                &[&FINISH_STRATEGY, &REST_SLOPE, &PASS_ANGLE, &STEPDOWN]
+                &[&REST_SLOPE, &PASS_ANGLE, &STEPDOWN]
             ),
             capabilities::REST,
             || Box::new(rest::RestPlanner),
@@ -1292,6 +1368,7 @@ static SPECS: &[StrategySpec] = &[
                     &STEPDOWN,
                     &TRACE_DEPTH_FROM,
                     &TRACE_DEPTH,
+                    &TRACE_DEPTH_TO,
                     &RAMP_ANGLE,
                     &TANGENTIAL_EXTENSION
                 ],
@@ -1373,7 +1450,9 @@ static SPECS: &[StrategySpec] = &[
                     &STEPDOWN,
                     &STEPOVER,
                     &LEAVE,
+                    &BAND_START_FROM,
                     &BAND_START,
+                    &BAND_END_FROM,
                     &BAND_END,
                     &HEIGHTS
                 ]
@@ -1396,7 +1475,15 @@ static SPECS: &[StrategySpec] = &[
             fields!(
                 COMMON_CUT,
                 TOOL_PLUNGE,
-                &[&ROTARY_EXTENT, &STEPOVER, &BAND_START, &BAND_END, &HEIGHTS]
+                &[
+                    &ROTARY_EXTENT,
+                    &STEPOVER,
+                    &BAND_START_FROM,
+                    &BAND_START,
+                    &BAND_END_FROM,
+                    &BAND_END,
+                    &HEIGHTS
+                ]
             ),
             capabilities::UNMAPPED,
             || Box::new(rotary_finish::Planner),

@@ -168,6 +168,7 @@ workbench_assets!(
     "contracts/proposals.js",
     "contracts/ladder.js",
     "contracts/chains.js",
+    "contracts/picks.js",
     "contracts/progress.js",
     "contracts/replan.js",
     "ui/route.js",
@@ -648,22 +649,46 @@ fn with_operation_steps(mut kinds: Value) -> Value {
             let core = matches!(field["tier"].as_str(), Some("essential" | "panel"));
             field["step"] = json!(step);
             field["core"] = json!(core);
-            // Rows can be laid along an edge picked on the part, and a
-            // slope read off a picked face.
+            // Geometric values read off the part (#83): rows laid along a
+            // picked edge, a slope or radius read off a picked face, and
+            // depths kept linked to a picked point, written to `pickKey`.
             {
                 use chipwise_cam::spec::settings::{
-                    CROSSOVER_SLOPE, PASS_ANGLE, REST_SLOPE, SLOPE_MAX, SLOPE_MIN, START_POINT,
+                    CHAMFER_ANGLE, CHAMFER_WIDTH, CROSSOVER_SLOPE, CUT_OVER_HOLES, PASS_ANGLE,
+                    REACH_POINT, REFERENCE_CORNER_RADIUS, REFERENCE_DIAMETER, REST_SLOPE,
+                    SLOPE_MAX, SLOPE_MIN, START_POINT, STICKOUT, TRACE_DEPTH, TRACE_DEPTH_TO,
                 };
                 if key == PASS_ANGLE.client {
                     field["pick"] = json!("edgeAngle");
                 } else if key == START_POINT.client {
                     // A closed pass can start at a point picked on an edge.
                     field["pick"] = json!("startPoint");
-                } else if [&SLOPE_MIN, &SLOPE_MAX, &REST_SLOPE, &CROSSOVER_SLOPE]
+                } else if [
+                    &SLOPE_MIN,
+                    &SLOPE_MAX,
+                    &REST_SLOPE,
+                    &CROSSOVER_SLOPE,
+                    &CHAMFER_ANGLE,
+                ]
+                .iter()
+                .any(|s| key == s.client)
+                {
+                    field["pick"] = json!("faceSlope");
+                } else if key == REFERENCE_CORNER_RADIUS.client {
+                    field["pick"] = json!("faceRadius");
+                } else if [&REFERENCE_DIAMETER, &CUT_OVER_HOLES]
                     .iter()
                     .any(|s| key == s.client)
                 {
-                    field["pick"] = json!("faceSlope");
+                    field["pick"] = json!("faceDiameter");
+                } else if key == CHAMFER_WIDTH.client {
+                    field["pick"] = json!("chamferFace");
+                } else if key == TRACE_DEPTH.client {
+                    field["pick"] = json!("depthBelow");
+                    field["pickKey"] = json!(TRACE_DEPTH_TO.client);
+                } else if key == STICKOUT.client {
+                    field["pick"] = json!("reachPoint");
+                    field["pickKey"] = json!(REACH_POINT.client);
                 }
             }
             // Feeds read as one table under the cutter, always shown; next
@@ -733,7 +758,8 @@ fn automatic_rows(fields: &mut Vec<Value>) {
 /// its links are automatic, so they are left out rather than tucked away.
 fn linking_rows(fields: &mut Vec<Value>) {
     use chipwise_cam::spec::settings::{
-        ENTRY, LEADS, LINK_ORDER, LINKING, PATTERN, RAMP_ANGLE, START_POINT, STAY_DOWN,
+        ENTRY, FLOOR_ENTRY, LEADS, LINK_ORDER, LINKING, PATTERN, RAMP_ANGLE, START_POINT,
+        STAY_DOWN,
     };
     let linking = [SettingFamily::Leads.as_str(), SettingFamily::Links.as_str()];
     // Rows run one way or zig-zag; where a pattern holds zig-zag, that is
@@ -741,7 +767,14 @@ fn linking_rows(fields: &mut Vec<Value>) {
     let rows = !fields.iter().any(|field| field["key"] == PATTERN.client);
     fields.retain(|field| {
         !linking.contains(&field["family"].as_str().unwrap_or_default())
-            || [&STAY_DOWN, &ENTRY, &RAMP_ANGLE, &LINK_ORDER, &START_POINT]
+            || [
+                &STAY_DOWN,
+                &ENTRY,
+                &FLOOR_ENTRY,
+                &RAMP_ANGLE,
+                &LINK_ORDER,
+                &START_POINT,
+            ]
                 .iter()
                 .chain(LEADS)
                 .any(|setting| field["key"] == setting.client)
@@ -1103,7 +1136,7 @@ mod tests {
     #[test]
     fn linking_shows_stay_down_entry_ramp_angle_order_and_the_lead_block() {
         use chipwise_cam::spec::settings::{
-            ENTRY, LEADS, LINK_ORDER, RAMP_ANGLE, START_POINT, STAY_DOWN,
+            ENTRY, FLOOR_ENTRY, LEADS, LINK_ORDER, RAMP_ANGLE, START_POINT, STAY_DOWN,
         };
         let manifest = manifest();
         let mut seen = 0;
@@ -1119,6 +1152,7 @@ mod tests {
                     lead || [
                         STAY_DOWN.client,
                         ENTRY.client,
+                        FLOOR_ENTRY.client,
                         RAMP_ANGLE.client,
                         LINK_ORDER.client,
                         START_POINT.client

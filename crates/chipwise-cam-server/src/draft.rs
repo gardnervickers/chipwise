@@ -8,6 +8,7 @@ use std::{
 mod bulk_feeds;
 mod compat;
 mod setups;
+
 #[cfg(test)]
 mod tests;
 mod tool_library;
@@ -396,6 +397,7 @@ impl Draft {
                 apply_op_edit(op, edit, settings)?;
                 carry_refused_options(op, edit);
             }
+            resolve_linked_picks(op, &job.setups, part)?;
             chipwise_cam::finish_selection::normalize_slopes(&mut op.overrides);
         }
         // A name or a saved, unsupported display parameter does not change the CAM inputs.
@@ -1148,6 +1150,21 @@ impl Draft {
                         "boundary" => reset_op_param(op, edit, "containment"),
                         "containment" => reset_op_param(op, edit, "boundary"),
                         _ => {}
+                    }
+                    // A depth or stickout picked on the part stays linked in
+                    // its own setting; a typed number replaces the pick (#83).
+                    let linked = [
+                        (fields::TRACE_DEPTH.client, fields::TRACE_DEPTH_TO.client),
+                        (fields::STICKOUT.client, fields::REACH_POINT.client),
+                    ];
+                    if let Some(&(number, pick)) = linked.iter().find(|(number, _)| key == *number)
+                    {
+                        if setting.is_object() {
+                            reset_op_param(op, edit, number);
+                            edit.params.insert(pick.into(), setting.clone());
+                            continue;
+                        }
+                        reset_op_param(op, edit, pick);
                     }
                     edit.params.insert(key.into(), setting.clone());
                 }
@@ -2245,6 +2262,11 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
                 )
             });
         }
+        ValueKind::PartPoint => {
+            // A point, or a face or a place along an edge kept linked (#83).
+            return (!value.is_null() && !spec::is_part_pick(value))
+                .then(|| "Pick a face, an edge or a point on the part.".into());
+        }
         ValueKind::Heights => {
             return if value.is_null() {
                 None
@@ -2354,4 +2376,22 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
         .unwrap_or(f64::MAX);
     (value < min || value > max)
         .then(|| format!("Enter a spindle speed between {min} and {max} RPM."))
+}
+
+/// A depth or stickout picked on the part becomes a point in the part's
+/// frame for this plan, read again from the face or edge every time (#83).
+fn resolve_linked_picks(op: &mut Operation, setups: &[Setup], part: &Part) -> Result<(), String> {
+    let down = setups
+        .iter()
+        .find(|setup| setup.id == op.setup)
+        .map_or([0.0, 0.0, -1.0], |setup| setup.axes.z.direction.map(|v| -v));
+    for key in [fields::REACH_POINT.native, fields::TRACE_DEPTH_TO.native] {
+        if let Some(pick) = op.overrides.get(key).filter(|pick| pick.is_object()) {
+            let point = chipwise_cam::spec::resolve_part_pick(part, pick, down).ok_or(
+                "The face or edge picked for a depth is no longer on the part. Pick it again.",
+            )?;
+            op.overrides.insert(key.into(), json!(point));
+        }
+    }
+    Ok(())
 }

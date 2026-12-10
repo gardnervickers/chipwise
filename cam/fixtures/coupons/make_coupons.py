@@ -48,6 +48,8 @@ deep-boss-pocket.step - deep-pocket.step with an 8 mm round boss standing to
 bar-flat.step   - a 12 mm round bar 24 long along +X from the origin with a
                   flat 1.5 deep along its whole -Z side: shaft.step's flat on
                   a bar half its diameter, for rotary work on bar stock.
+bar-flat-walled.step - bar-flat.step's bar with its flat only from x 8 to
+                  x 18, between two end walls: shaft.step's walled flat (#222).
 pocket-hole.step - pocket.step with a 6 mm through hole in the middle of the
                   pocket floor: a bore that opens into a recessed floor.
 filleted-slot.step - 50 x 30 x 10 plate with one closed slot 10 wide, 33 long
@@ -58,9 +60,13 @@ bar-cross-bore.step - a 12 mm round bar 24 long along +X from the origin with a
                   4 mm hole through it along Y at its middle: a turned face, two
                   end faces across the bar and a bore through it, for rotary
                   picks.
-dish.step       - 40 x 40 x 10 plate with a spherical dish 6 deep (16 mm
+dish.step       - 30 x 30 x 8 plate with a spherical dish 4.5 deep (12 mm
                   radius) in its top: a top land around a cavity whose wall
                   is 51 degrees steep at the rim and level at the bottom.
+step-holes.step - 40 x 30 x 20 block whose +X half steps down to Z4, 16 below
+                  the top: a 6 mm through hole on the step, and on the top a
+                  9 mm through hole and a 4.2 x 8 blind hole with a 118
+                  degree drill point below its 8 mm.
 
 Add a coupon at the end of COUPONS when a test needs a feature these and the
 cube in ../step-units lack, and commit the STEP file it writes. The STEP
@@ -81,7 +87,7 @@ import tempfile
 
 from OCC.Core.BRepAlgoAPI import BRepAlgoAPI_Common, BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
 from OCC.Core.BRepBuilderAPI import BRepBuilderAPI_Transform
-from OCC.Core.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder, BRepPrimAPI_MakeSphere
+from OCC.Core.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCone, BRepPrimAPI_MakeCylinder, BRepPrimAPI_MakeSphere
 from OCC.Core.gp import gp_Ax1, gp_Ax2, gp_Dir, gp_Pnt, gp_Trsf
 from OCC.Core.IFSelect import IFSelect_RetDone
 from OCC.Core.Interface import Interface_Static
@@ -246,6 +252,12 @@ def bar_flat():
     return cut(bar, box(12, 0, -10, 26, 14, 10 - 6 + 1.5))
 
 
+def bar_flat_walled():
+    axes = gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(1, 0, 0), gp_Dir(0, 0, 1))
+    bar = BRepPrimAPI_MakeCylinder(axes, 6, 24).Shape()
+    return cut(bar, box(13, 0, -10, 10, 14, 10 - 6 + 1.5))
+
+
 def bar_cross_bore():
     axes = gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(1, 0, 0), gp_Dir(0, 0, 1))
     bar = BRepPrimAPI_MakeCylinder(axes, 6, 24).Shape()
@@ -276,9 +288,17 @@ def chamfered_plate():
 
 
 def dish():
-    radius, depth, top = 16.0, 6.0, 10.0
+    radius, depth, top = 12.0, 4.5, 8.0
     sphere = BRepPrimAPI_MakeSphere(gp_Pnt(0, 0, top - depth + radius), radius).Shape()
-    return cut(box(0, 0, 0, 40, 40, top), sphere)
+    return cut(box(0, 0, 0, 30, 30, top), sphere)
+
+
+def step_holes():
+    part = cut(box(0, 0, 0, 40, 30, 20), box(10, 0, 4, 22, 32, 20))
+    part = cut(part, cylinder(10, 0, -1, 3, 6), cylinder(-10, -7, -1, 4.5, 22))
+    point = 2.1 / math.tan(math.radians(59))
+    tip = BRepPrimAPI_MakeCone(gp_Ax2(gp_Pnt(-10, 7, 12 - point), gp_Dir(0, 0, 1)), 0, 2.1, point).Shape()
+    return cut(part, unified(fuse(cylinder(-10, 7, 12, 2.1, 9), tip)))
 
 
 COUPONS = {"pocket": pocket, "holes": holes, "dome": dome, "flip": flip, "profile": profile,
@@ -288,9 +308,10 @@ COUPONS = {"pocket": pocket, "holes": holes, "dome": dome, "flip": flip, "profil
            "angled-hole": angled_hole, "tilted-plate": tilted_plate,
            "deep-pocket": deep_pocket, "boss-pocket": boss_pocket,
            "deep-boss-pocket": deep_boss_pocket, "split-slot": split_slot,
-           "bar-flat": bar_flat, "pocket-hole": pocket_hole,
+           "bar-flat": bar_flat, "bar-flat-walled": bar_flat_walled, "pocket-hole": pocket_hole,
            "filleted-slot": filleted_slot, "chamfered-plate": chamfered_plate,
-           "bar-cross-bore": bar_cross_bore, "dish": dish}
+           "bar-cross-bore": bar_cross_bore, "dish": dish,
+           "step-holes": step_holes}
 
 
 def write(shape, path, name):

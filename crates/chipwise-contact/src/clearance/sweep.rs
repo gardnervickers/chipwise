@@ -411,7 +411,7 @@ pub(super) fn sweep_collision(
     )
 }
 
-fn sweep_collision_with(
+pub(super) fn sweep_collision_with(
     scene: &ClearanceScene<'_>,
     solids: &Prepared,
     radius: f64,

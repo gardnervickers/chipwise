@@ -7,6 +7,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "plunge",
       "stepdown",
@@ -31,6 +32,7 @@
         "face_mill",
         "end_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -407,6 +409,19 @@
           "widget": "tool"
         },
         {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
+        },
+        {
           "key": "ra",
           "native": "surface_finish_ra",
           "label": "Surface finish Ra",
@@ -738,6 +753,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "plunge",
       "ramp",
@@ -760,6 +776,7 @@
       "toolTypes": [
         "end_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -1031,6 +1048,19 @@
           "editable": true,
           "family": "tool",
           "widget": "tool"
+        },
+        {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
         },
         {
           "key": "floorZ",
@@ -1403,6 +1433,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "plunge",
       "stepover",
@@ -1427,6 +1458,7 @@
         "ball_mill",
         "bull_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -1817,6 +1849,19 @@
           "editable": true,
           "family": "finish-limits",
           "widget": "height"
+        },
+        {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
         }
       ],
       "capabilities": {
@@ -2205,6 +2250,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "plunge",
       "stepdown",
@@ -2239,6 +2285,7 @@
         "ball_mill",
         "bull_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -2765,6 +2812,19 @@
           "widget": "height"
         },
         {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
+        },
+        {
           "key": "leadOverlap",
           "native": "lead_overlap_mm",
           "label": "Finishing overlap",
@@ -3163,6 +3223,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "plunge",
       "stepdown",
@@ -3183,6 +3244,7 @@
         "bull_mill",
         "ball_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -3388,6 +3450,19 @@
           "editable": true,
           "family": "tool",
           "widget": "tool"
+        },
+        {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
         },
         {
           "key": "containment",
@@ -3780,6 +3855,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "plunge",
       "crossoverSlope",
@@ -3807,6 +3883,7 @@
         "ball_mill",
         "bull_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -4218,6 +4295,19 @@
           "widget": "height"
         },
         {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
+        },
+        {
           "key": "rampAngle",
           "native": "ramp_angle_deg",
           "label": "Ramp angle",
@@ -4521,6 +4611,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "plunge",
       "stepover",
@@ -4542,6 +4633,7 @@
         "ball_mill",
         "bull_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -4881,6 +4973,19 @@
           "editable": true,
           "family": "finish-limits",
           "widget": "height"
+        },
+        {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
         }
       ],
       "capabilities": {
@@ -5254,6 +5359,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "plunge",
       "stepdown",
@@ -5278,6 +5384,7 @@
         "end_mill",
         "bull_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -5434,6 +5541,28 @@
           "tier": "standard",
           "editable": true,
           "family": "links"
+        },
+        {
+          "key": "floorEntry",
+          "native": "floor_entry",
+          "label": "Entry",
+          "unit": "",
+          "type": "choice",
+          "valueKind": "Choice",
+          "choices": [
+            {
+              "value": "auto",
+              "label": "Automatic"
+            },
+            {
+              "value": "ramp",
+              "label": "Ramp"
+            }
+          ],
+          "default": "auto",
+          "tier": "standard",
+          "editable": true,
+          "family": "leads"
         },
         {
           "key": "ra",
@@ -5616,6 +5745,19 @@
           "widget": "containment"
         },
         {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
+        },
+        {
           "key": "boundaryCleanup",
           "native": "boundary_cleanup",
           "label": "Boundary cleanup pass",
@@ -5658,19 +5800,6 @@
           "tier": "standard",
           "editable": true,
           "family": "links"
-        },
-        {
-          "key": "floorEntry",
-          "native": "floor_entry",
-          "label": "Entry",
-          "unit": "",
-          "type": "choice",
-          "valueKind": "Choice",
-          "choices": [],
-          "default": "auto",
-          "tier": "hidden",
-          "editable": true,
-          "family": "leads"
         },
         {
           "key": "height",
@@ -6009,6 +6138,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "plunge",
       "ramp",
@@ -6059,6 +6189,7 @@
         "end_mill",
         "bull_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -6868,6 +6999,19 @@
           "widget": "tabPositions"
         },
         {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
+        },
+        {
           "key": "stepover",
           "native": "stepover_mm",
           "label": "Stepover",
@@ -7284,6 +7428,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "spot_diameter_mm",
       "dwell",
@@ -7295,6 +7440,7 @@
       "toolTypes": [
         "spot_drill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -7630,6 +7776,19 @@
           "editable": true,
           "family": "tool",
           "widget": "tool"
+        },
+        {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
         },
         {
           "key": "spot_diameter_mm",
@@ -8021,22 +8180,18 @@
       "rpm",
       "stickout",
       "toolId",
-      "tapMode",
       "tap_drill_mm",
       "pitch",
       "tap_lead_mm",
-      "radialPasses",
-      "springPasses",
-      "threadDirection",
       "threadHand",
       "clearance",
       "heights"
     ],
     "schema": {
       "toolTypes": [
-        "tap",
-        "thread_mill"
+        "tap"
       ],
+      "taps": true,
       "fields": [
         {
           "key": "rpm",
@@ -8195,28 +8350,6 @@
           "family": "threads"
         },
         {
-          "key": "tapMode",
-          "native": "tap_mode",
-          "label": "Mode",
-          "unit": "",
-          "type": "choice",
-          "valueKind": "Choice",
-          "choices": [
-            {
-              "value": "rigid",
-              "label": "Rigid tapping (G33.1)"
-            },
-            {
-              "value": "threadMill",
-              "label": "Thread mill"
-            }
-          ],
-          "default": "rigid",
-          "tier": "essential",
-          "editable": true,
-          "family": "threads"
-        },
-        {
           "key": "depth",
           "native": null,
           "label": "Depth",
@@ -8228,88 +8361,6 @@
           "tier": "essential",
           "editable": false,
           "family": "heights"
-        },
-        {
-          "key": "threadDirection",
-          "native": "thread_direction",
-          "label": "Milling direction",
-          "unit": "",
-          "type": "choice",
-          "valueKind": "Choice",
-          "choices": [
-            {
-              "value": "bottom_up",
-              "label": "Bottom-up"
-            },
-            {
-              "value": "top_down",
-              "label": "Top-down"
-            }
-          ],
-          "default": "bottom_up",
-          "tier": "standard",
-          "editable": true,
-          "family": "threads",
-          "visibleWhen": {
-            "key": "tapMode",
-            "equals": "threadMill"
-          }
-        },
-        {
-          "key": "radialPasses",
-          "native": "radial_passes",
-          "label": "Radial passes",
-          "unit": "passes",
-          "type": "number",
-          "valueKind": "Whole",
-          "choices": null,
-          "default": 1.0,
-          "tier": "standard",
-          "editable": true,
-          "family": "threads",
-          "visibleWhen": {
-            "key": "tapMode",
-            "equals": "threadMill"
-          }
-        },
-        {
-          "key": "springPasses",
-          "native": "spring_passes",
-          "label": "Spring passes",
-          "unit": "passes",
-          "type": "number",
-          "valueKind": "Whole",
-          "choices": null,
-          "default": 0.0,
-          "tier": "standard",
-          "editable": true,
-          "family": "threads",
-          "visibleWhen": {
-            "key": "tapMode",
-            "equals": "threadMill"
-          }
-        },
-        {
-          "key": "mode",
-          "native": null,
-          "label": "Mode",
-          "unit": "",
-          "type": "choice",
-          "valueKind": "Text",
-          "choices": [
-            {
-              "value": "rigid",
-              "label": "Rigid tapping (G33.1)"
-            },
-            {
-              "value": "threadMill",
-              "label": "Thread mill"
-            }
-          ],
-          "default": "rigid",
-          "tier": "essential",
-          "editable": false,
-          "family": "threads"
         },
         {
           "key": "toolId",
@@ -8744,6 +8795,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "cycle",
       "peck",
@@ -8758,6 +8810,7 @@
       "toolTypes": [
         "drill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -8971,6 +9024,19 @@
           "editable": true,
           "family": "tool",
           "widget": "tool"
+        },
+        {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
         },
         {
           "key": "chip_break_mm",
@@ -9375,6 +9441,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "cycle",
       "dwell",
@@ -9386,6 +9453,7 @@
       "toolTypes": [
         "reamer"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -9591,6 +9659,19 @@
           "editable": true,
           "family": "tool",
           "widget": "tool"
+        },
+        {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
         }
       ],
       "capabilities": {
@@ -9956,6 +10037,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "cycle",
       "peck",
@@ -9976,6 +10058,7 @@
         "drill",
         "end_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -10330,6 +10413,19 @@
           "editable": true,
           "family": "tool",
           "widget": "tool"
+        },
+        {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
         },
         {
           "key": "chip_break_mm",
@@ -10794,6 +10890,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "cycle",
       "peck",
@@ -10814,6 +10911,7 @@
         "drill",
         "end_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -11168,6 +11266,19 @@
           "editable": true,
           "family": "tool",
           "widget": "tool"
+        },
+        {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
         },
         {
           "key": "chip_break_mm",
@@ -11632,6 +11743,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "cycle",
       "peck",
@@ -11652,6 +11764,7 @@
         "drill",
         "end_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -11899,6 +12012,19 @@
           "editable": true,
           "family": "tool",
           "widget": "tool"
+        },
+        {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
         },
         {
           "key": "cycle",
@@ -12336,6 +12462,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "plunge",
       "stepdown",
@@ -12353,6 +12480,7 @@
         "counterbore",
         "end_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -12588,6 +12716,19 @@
           "editable": true,
           "family": "tool",
           "widget": "tool"
+        },
+        {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
         },
         {
           "key": "dwell",
@@ -12980,6 +13121,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "plunge",
       "ramp",
@@ -13001,6 +13143,7 @@
       "toolTypes": [
         "end_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -13354,6 +13497,19 @@
           "widget": "tool"
         },
         {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
+        },
+        {
           "key": "chipClearance",
           "native": "chip_clearance",
           "label": "Clear chips in deep closed cavities",
@@ -13658,6 +13814,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "plunge",
       "radialPasses",
@@ -13671,6 +13828,7 @@
       "toolTypes": [
         "thread_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -13829,28 +13987,6 @@
           "family": "threads"
         },
         {
-          "key": "tapMode",
-          "native": "tap_mode",
-          "label": "Mode",
-          "unit": "",
-          "type": "choice",
-          "valueKind": "Choice",
-          "choices": [
-            {
-              "value": "rigid",
-              "label": "Rigid tapping (G33.1)"
-            },
-            {
-              "value": "threadMill",
-              "label": "Thread mill"
-            }
-          ],
-          "default": "rigid",
-          "tier": "standard",
-          "editable": false,
-          "family": "threads"
-        },
-        {
           "key": "depth",
           "native": null,
           "label": "Depth",
@@ -13924,6 +14060,19 @@
           "editable": true,
           "family": "tool",
           "widget": "tool"
+        },
+        {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
         },
         {
           "key": "threadHand",
@@ -14303,6 +14452,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "plunge",
       "stepdown",
@@ -14332,6 +14482,7 @@
       "toolTypes": [
         "end_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -14792,6 +14943,19 @@
           "editable": true,
           "family": "tool",
           "widget": "tool"
+        },
+        {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
         }
       ],
       "capabilities": {
@@ -15105,6 +15269,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "plunge",
       "chamferWidth",
@@ -15119,6 +15284,7 @@
         "spot_drill",
         "drill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -15337,6 +15503,19 @@
           "editable": true,
           "family": "tool",
           "widget": "tool"
+        },
+        {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
         }
       ],
       "capabilities": {
@@ -15667,6 +15846,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "plunge",
       "stepover",
@@ -15686,7 +15866,6 @@
       "containment",
       "avoid",
       "height",
-      "finishStrategy",
       "restSlope",
       "passAngle",
       "stepdown"
@@ -15697,6 +15876,7 @@
         "bull_mill",
         "end_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -15879,32 +16059,6 @@
           "tier": "standard",
           "editable": true,
           "family": "orientation"
-        },
-        {
-          "key": "finishStrategy",
-          "native": "finish_strategy",
-          "label": "Finishing pattern",
-          "unit": "",
-          "type": "choice",
-          "valueKind": "Choice",
-          "choices": [
-            {
-              "value": "automatic",
-              "label": "Automatic"
-            },
-            {
-              "value": "parallel",
-              "label": "Parallel"
-            },
-            {
-              "value": "waterline",
-              "label": "Waterline"
-            }
-          ],
-          "default": "automatic",
-          "tier": "standard",
-          "editable": true,
-          "family": "rest"
         },
         {
           "key": "restSlope",
@@ -16139,6 +16293,19 @@
           "editable": true,
           "family": "finish-limits",
           "widget": "height"
+        },
+        {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
         }
       ],
       "capabilities": {
@@ -16487,6 +16654,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "plunge",
       "stepover",
@@ -16514,6 +16682,7 @@
         "bull_mill",
         "ball_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -16904,6 +17073,19 @@
           "editable": true,
           "family": "finish-limits",
           "widget": "height"
+        },
+        {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
         }
       ],
       "capabilities": {
@@ -17227,6 +17409,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "plunge",
       "stepover",
@@ -17252,6 +17435,7 @@
       "toolTypes": [
         "ball_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -17642,6 +17826,19 @@
           "editable": true,
           "family": "finish-limits",
           "widget": "height"
+        },
+        {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
         }
       ],
       "capabilities": {
@@ -17959,12 +18156,14 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "plunge",
       "floorZ",
       "stepdown",
       "depthFrom",
       "traceDepth",
+      "traceDepthTo",
       "rampAngle",
       "tangentialExtension",
       "leadInRadius",
@@ -17987,6 +18186,7 @@
         "ball_mill",
         "chamfer_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -18163,6 +18363,19 @@
           "choices": null,
           "default": null,
           "tier": "essential",
+          "editable": true,
+          "family": "heights"
+        },
+        {
+          "key": "traceDepthTo",
+          "native": "trace_depth_to",
+          "label": "Depth down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
           "editable": true,
           "family": "heights"
         },
@@ -18381,6 +18594,19 @@
           "editable": true,
           "family": "tool",
           "widget": "tool"
+        },
+        {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
         },
         {
           "key": "floorZ",
@@ -18721,6 +18947,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "plunge",
       "stepdown",
@@ -18732,6 +18959,7 @@
         "end_mill",
         "bull_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -18915,6 +19143,19 @@
           "editable": true,
           "family": "tool",
           "widget": "tool"
+        },
+        {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
         }
       ],
       "capabilities": {
@@ -19186,6 +19427,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "plunge",
       "stepdown",
@@ -19199,6 +19441,7 @@
         "ball_mill",
         "chamfer_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -19382,6 +19625,19 @@
           "editable": true,
           "family": "tool",
           "widget": "tool"
+        },
+        {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
         }
       ],
       "capabilities": {
@@ -19655,12 +19911,15 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "plunge",
       "stepdown",
       "stepover",
       "leave",
+      "bandStartFrom",
       "bandStart",
+      "bandEndFrom",
       "bandEnd",
       "heights"
     ],
@@ -19669,6 +19928,7 @@
         "end_mill",
         "bull_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -19853,6 +20113,32 @@
           "family": "allowances"
         },
         {
+          "key": "bandStartFrom",
+          "native": "band_start_from",
+          "label": "Band start",
+          "unit": "",
+          "type": "choice",
+          "valueKind": "Choice",
+          "choices": [
+            {
+              "value": "picked",
+              "label": "Picked faces"
+            },
+            {
+              "value": "model",
+              "label": "Part end"
+            },
+            {
+              "value": "stock",
+              "label": "Stock end"
+            }
+          ],
+          "default": "picked",
+          "tier": "essential",
+          "editable": true,
+          "family": "cut"
+        },
+        {
           "key": "bandStart",
           "native": "band_start_mm",
           "label": "Band start offset",
@@ -19861,6 +20147,32 @@
           "valueKind": "Signed",
           "choices": null,
           "default": null,
+          "tier": "essential",
+          "editable": true,
+          "family": "cut"
+        },
+        {
+          "key": "bandEndFrom",
+          "native": "band_end_from",
+          "label": "Band end",
+          "unit": "",
+          "type": "choice",
+          "valueKind": "Choice",
+          "choices": [
+            {
+              "value": "picked",
+              "label": "Picked faces"
+            },
+            {
+              "value": "model",
+              "label": "Part end"
+            },
+            {
+              "value": "stock",
+              "label": "Stock end"
+            }
+          ],
+          "default": "picked",
           "tier": "essential",
           "editable": true,
           "family": "cut"
@@ -19891,6 +20203,19 @@
           "editable": true,
           "family": "tool",
           "widget": "tool"
+        },
+        {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
         }
       ],
       "capabilities": {
@@ -20162,11 +20487,14 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "plunge",
       "rotaryExtent",
       "stepover",
+      "bandStartFrom",
       "bandStart",
+      "bandEndFrom",
       "bandEnd",
       "heights"
     ],
@@ -20175,6 +20503,7 @@
         "ball_mill",
         "bull_mill"
       ],
+      "taps": false,
       "fields": [
         {
           "key": "rpm",
@@ -20333,6 +20662,32 @@
           "family": "cut"
         },
         {
+          "key": "bandStartFrom",
+          "native": "band_start_from",
+          "label": "Band start",
+          "unit": "",
+          "type": "choice",
+          "valueKind": "Choice",
+          "choices": [
+            {
+              "value": "picked",
+              "label": "Picked faces"
+            },
+            {
+              "value": "model",
+              "label": "Part end"
+            },
+            {
+              "value": "stock",
+              "label": "Stock end"
+            }
+          ],
+          "default": "picked",
+          "tier": "essential",
+          "editable": true,
+          "family": "cut"
+        },
+        {
           "key": "bandStart",
           "native": "band_start_mm",
           "label": "Band start offset",
@@ -20341,6 +20696,32 @@
           "valueKind": "Signed",
           "choices": null,
           "default": null,
+          "tier": "essential",
+          "editable": true,
+          "family": "cut"
+        },
+        {
+          "key": "bandEndFrom",
+          "native": "band_end_from",
+          "label": "Band end",
+          "unit": "",
+          "type": "choice",
+          "valueKind": "Choice",
+          "choices": [
+            {
+              "value": "picked",
+              "label": "Picked faces"
+            },
+            {
+              "value": "model",
+              "label": "Part end"
+            },
+            {
+              "value": "stock",
+              "label": "Stock end"
+            }
+          ],
+          "default": "picked",
           "tier": "essential",
           "editable": true,
           "family": "cut"
@@ -20371,6 +20752,19 @@
           "editable": true,
           "family": "tool",
           "widget": "tool"
+        },
+        {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
         },
         {
           "key": "rotaryExtent",

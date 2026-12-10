@@ -690,12 +690,12 @@ fn geometry_without_chains(
         }
     }
     if !missing_edges.is_empty() {
-        let mut ids: Vec<_> = missing_edges.into_iter().collect();
-        ids.sort_unstable();
-        return Err(format!(
-            "Edge IDs {} have no reachable geometry for this operation in this setup.",
-            ids.join(", ")
-        ));
+        // The workbench shows which edges were picked; their internal ids
+        // mean nothing to a machinist.
+        return Err(match missing_edges.len() {
+            1 => "This toolpath can't reach the picked edge in this setup.".to_owned(),
+            n => format!("This toolpath can't reach {n} picked edges in this setup."),
+        });
     }
     if !missing_faces.is_empty() || !missing_features.is_empty() {
         return Err("one or more selected face, edge, or feature IDs have no reachable geometry for this operation".into());

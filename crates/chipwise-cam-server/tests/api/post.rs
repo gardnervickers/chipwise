@@ -115,27 +115,15 @@ fn cli_post_names_operations_without_a_strategy_and_posts_the_rest() {
 /// and require one decision: the same blocked reasons, or the same NC.
 async fn assert_web_and_cli_release_agree(job: &Job, revision: u64) -> Value {
     let report = job.verify(revision).await;
-    // Post as the workbench does: its program number, file name and the
-    // post's option defaults.
+    // Post as the workbench does: its program number and file name, and no
+    // post options, so the job's own are the ones posted and replayed.
     let snapshot = get(&job.route).await;
     let post = snapshot["settings"]["post"].as_str().unwrap_or("linuxcnc");
-    let posts = get("/api/posts").await;
-    let defaults: serde_json::Map<String, Value> = posts
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|entry| entry["id"] == post)
-        .and_then(|entry| entry["optionsSchema"]["properties"].as_object())
-        .into_iter()
-        .flatten()
-        .filter(|(_, property)| !property["default"].is_null())
-        .map(|(key, property)| (key.clone(), property["default"].clone()))
-        .collect();
     let web = json_request(
         "POST",
         &job.path("/post"),
         json!({"programNumber":"O1001", "fileName":"test-cube", "split":"perSetup",
-            "post":post, "options":defaults}),
+            "post":post}),
         Some(revision),
         StatusCode::OK,
     )
@@ -424,11 +412,22 @@ async fn an_acetal_plate_posts_one_full_depth_springless_finish_above_minimum_ch
     let end = section["endLine"].as_u64().unwrap() as usize;
     let mut finish_moves = 0;
     let factor = (1.0 - (1.0 - 2.0 * radial_stock / diameter).powi(2)).sqrt();
+    // Where each move of the section ends, and where the finishing pass runs.
+    let mut ends = Vec::new();
+    let mut finished = Vec::new();
     for line in program.lines().skip(start - 1).take(end - start + 1) {
         let word = |prefix| {
             line.split_whitespace()
                 .find_map(|word| word.strip_prefix(prefix)?.parse::<f64>().ok())
         };
+        if let (Some(x), Some(y), Some(z)) = (word('X'), word('Y'), word('Z')) {
+            ends.push([x, y, z]);
+            if word('F').is_some_and(|feed| (feed - finish_feed).abs() < 1e-5)
+                && (z + depth).abs() <= 1e-6
+            {
+                finished.push([x, y]);
+            }
+        }
         // Links and entries run at the same feed above the cut, some of them
         // below the stock top where earlier passes cleared it. The finishing
         // pass is the moves at that feed that end at its depth, and nothing
@@ -446,8 +445,28 @@ async fn an_acetal_plate_posts_one_full_depth_springless_finish_above_minimum_ch
         }
     }
     // The plate has four straight sides and four corner arcs, and the loop
-    // starts and ends half-way along one side, which makes that side two moves.
-    assert_eq!(finish_moves, 9, "expected one finish loop");
+    // starts and ends half-way along one side, which makes that side two
+    // moves. Three lead moves end at its depth too: the vertical arc and the
+    // arc it leads in on, and the arc it leads out on.
+    assert_eq!(
+        finish_moves,
+        9 + 3,
+        "expected one finish loop and its leads"
+    );
+    // The loop is entered and left on its leads, off the wall (#46, #162):
+    // nothing comes straight down onto a point of the finishing pass or
+    // lifts straight up from one.
+    for pair in ends.windows(2) {
+        let [[x0, y0, z0], [x1, y1, z1]] = [pair[0], pair[1]];
+        let vertical = (x1 - x0).abs() < 1e-6 && (y1 - y0).abs() < 1e-6 && (z1 - z0).abs() > 1e-6;
+        let on_the_pass = finished
+            .iter()
+            .any(|[x, y]| (x - x1).abs() < 1e-6 && (y - y1).abs() < 1e-6);
+        assert!(
+            !(vertical && on_the_pass && z0.min(z1) < -depth + 1e-6),
+            "a vertical move at X{x1} Y{y1} from Z{z0} to Z{z1} is on the finishing pass"
+        );
+    }
 
     let id = profile["id"].as_str().unwrap();
     let edited = job
@@ -896,15 +915,15 @@ async fn a_dishs_surface_finish_splits_at_45_degrees_and_stays_off_the_top_land(
         &MachineConfig::default(),
     );
     // The blank stands 1 mm over the plate, so the land is at Z-1: the
-    // 40 mm square less the dish's rim, of radius² 16² - 10² = 156. The
-    // shallow band alone, the dish within 16 sin 45° = 11.3 mm of its middle,
-    // is about 400 mm², which rows at any stepover under 4 mm cover with
-    // more than 100 mm of feed.
+    // 30 mm square less the dish's rim, of radius² 12² - 7.5² = 87.75. The
+    // shallow band alone, the dish within 12 sin 45° = 8.5 mm of its middle,
+    // is about 226 mm², which rows at any stepover under 4 mm cover with
+    // more than 50 mm of feed.
     const TOL: f64 = 0.005;
     let land = land_at(DISH, top, -1.0, TOL);
-    let area = 40.0 * 40.0 - std::f64::consts::PI * 156.0;
+    let area = 30.0 * 30.0 - std::f64::consts::PI * 87.75;
     assert!((land.area() - area).abs() < 0.01 * area, "{}", land.area());
     let feeds = posted_feed_moves(&posted, &program, surface["id"].as_str().unwrap());
     let below = distance_fed_below_a_land(feeds, &land, -1.0, TOL);
-    assert!(below > 100.0, "{below} mm");
+    assert!(below > 50.0, "{below} mm");
 }

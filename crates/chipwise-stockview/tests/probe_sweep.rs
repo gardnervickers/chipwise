@@ -119,7 +119,10 @@ fn stock_found_in_a_sweep_says_where_along_the_move() {
     assert!(depth_mm > 0.0);
     let tip = from.lerp(to, fraction);
     let offset = witness - tip;
-    assert!(offset.truncate().length() <= 1.0 + 1e-9, "{witness:?} at {tip:?}");
+    assert!(
+        offset.truncate().length() <= 1.0 + 1e-9,
+        "{witness:?} at {tip:?}"
+    );
     assert!((0.0..=5.0).contains(&offset.z), "{witness:?} at {tip:?}");
     assert!(witness.x <= 4.0 + 0.14, "{witness:?} is in the wall");
 }
@@ -148,8 +151,11 @@ fn a_cutting_move_only_has_to_clear_what_cannot_cut() {
     ));
 }
 
+/// A tilted tool is tested on the stock's rays too. The rim of its end
+/// dips 0.6 mm below its tip: 0.62 mm over the floor it is clear, which the
+/// boxes round the sweep cannot prove, and resting on the floor it is in it.
 #[test]
-fn moves_the_exact_test_does_not_cover_fall_back_to_the_boxes() {
+fn a_tilted_tool_is_tested_exactly() {
     let stock = faced();
     let tool = flat(1.0, 5.0);
     let tilted = Unit3::new(Vec3::new(0.0, 0.6, 0.8)).unwrap();
@@ -160,18 +166,29 @@ fn moves_the_exact_test_does_not_cover_fall_back_to_the_boxes() {
         };
         LinearMove::new(pose(7.0), pose(13.0), &tool).unwrap()
     };
-    // Well above everything the boxes prove it; resting on the floor
-    // nothing does, and that is unknown, not clear and not stock.
     assert_eq!(
         swept_stock_probe(stock.as_ref(), &motion(14.0), &tool, false, 0.0),
         Presence::Clear
     );
     assert_eq!(
-        swept_stock_probe(stock.as_ref(), &motion(FLOOR), &tool, false, 0.0),
-        Presence::Unknown
+        swept_stock_probe(stock.as_ref(), &motion(FLOOR + 0.62), &tool, false, 0.0),
+        Presence::Clear
     );
+    assert!(!boxes_tilted(stock.as_ref(), &motion(FLOOR + 0.62), &tool));
+    assert!(matches!(
+        swept_stock_probe(stock.as_ref(), &motion(FLOOR), &tool, false, 0.0),
+        Presence::Material { .. }
+    ));
+}
 
-    // A stock with no exact test answers the same way.
+fn boxes_tilted(stock: &dyn StockView, motion: &LinearMove, tool: &Assembly) -> bool {
+    swept_stock_clear(stock, motion, tool, false, 0.0)
+}
+
+#[test]
+fn moves_the_exact_test_does_not_cover_fall_back_to_the_boxes() {
+    let tool = flat(1.0, 5.0);
+    // A stock with no exact test answers with the boxes.
     let analytic = AnalyticStock::new(blank(), 0.01).unwrap();
     let [high, inside] = [14.0, 5.0].map(|z| {
         probe(

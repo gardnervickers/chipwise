@@ -5,7 +5,9 @@ use chipwise_geom::{Point3, Unit3};
 use rayon::prelude::*;
 
 use super::{
-    pose_query::{Certificate, PoseReport, Query, evaluate, query, validate_pose},
+    pose_query::{
+        Certificate, ClearanceOptions, PoseReport, Query, evaluate, query, validate_pose,
+    },
     scene::{ClearanceScene, DistanceSource},
     solid::{
         MAX_COORDINATE, PlacedTool, Prepared, prepare_assembly, prepare_cutting, radial_scale,
@@ -13,7 +15,8 @@ use super::{
     support::{ContactError, ToolPose},
     sweep::{
         PoseCurve, SweepOptions, SweepStatus, SweptClearance, SweptGouge, interval_legacy_range,
-        interval_lower, radius, sweep, sweep_collision, sweep_cutting, two_sided,
+        interval_lower, radius, sweep, sweep_collision, sweep_collision_with, sweep_cutting,
+        two_sided,
     },
     threshold,
 };
@@ -63,6 +66,29 @@ impl<'scene> ClearanceChecker<'scene> {
         options: SweepOptions,
     ) -> Result<SweptClearance, ContactError> {
         sweep_collision(self.scene, &self.solids, self.radius, curve, options)
+    }
+
+    /// [Self::swept_clearance] for callers that use only
+    /// [super::SweptReport::status], as [super::swept_clearance_status]: a
+    /// pose stops scanning an obstacle once a witness violates the required
+    /// margin. The status is the same; the margins, witness and lower bound
+    /// reported for a violation can be less refined.
+    pub fn swept_clearance_status(
+        &self,
+        curve: &dyn PoseCurve,
+        options: SweepOptions,
+    ) -> Result<SweptClearance, ContactError> {
+        sweep_collision_with(
+            self.scene,
+            &self.solids,
+            self.radius,
+            curve,
+            options,
+            ClearanceOptions {
+                stop_at_margin_witness: true,
+                ..ClearanceOptions::default()
+            },
+        )
     }
 
     /// Runs the swept gouge report, preparing the cutting profile on first use.

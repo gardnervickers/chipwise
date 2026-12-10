@@ -243,9 +243,28 @@ pub(crate) fn features(
         {
             tags.push("outer-wall");
         }
-        let name = face_name(face);
+        // Which way a flat face looks in this setup, so a pick list can
+        // refuse a wall where it takes floors, and a wall never reads as a
+        // level at its middle height.
+        let plane = face["kind"] == "plane";
+        let facing = match normal[2] {
+            _ if !plane => "curved",
+            z if z > 0.999 => "up",
+            z if z < -0.999 => "down",
+            z if z.abs() < 0.001 => "upright",
+            _ => "sloped",
+        };
+        let name = if facing == "upright" {
+            "Wall face"
+        } else {
+            face_name(face)
+        };
         let mut row = json!({
             "id":id, "kind":FACE, "name":name, "faces":[id], "z":rounded(centroid[2], 100.),
+            "looks":facing, "shape":face["kind"],
+            // A cylinder's radius, or a fillet's (a torus's minor radius):
+            // a corner radius or diameter can be read off it.
+            "radius":face["radius"].as_f64().filter(|radius| *radius > 0.0).map(|radius| rounded(radius, 1000.)),
             "adjacent":values(&part.mesh["face_adjacency"][index]),
             "tags":tags,
         });
@@ -280,6 +299,8 @@ pub(crate) fn features(
             "faces":face_numbers.into_iter().map(face_id).collect::<Vec<_>>(),
             "z":z.map(|value| rounded(value, 100.)), "size":size,
             "dia":length("diameter"), "depth":length("depth"), "tags":tags,
+            // A hole's axis in the model frame: picks keep to holes along the tool.
+            "axis":record.get("axis"),
         }));
     }
     let edge_faces = part.edge_faces()?;
