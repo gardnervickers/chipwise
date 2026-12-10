@@ -113,12 +113,8 @@ fn compile_with(
         // ring cut: its cylindrical layers sweep wedges of rings, which
         // need no subdivision. Other layers are cut into straight pieces.
         let turned;
-        let tool_layers = match pure_turn(from, to, rotation_axis, angle, turn_slack) {
-            Some(Ring {
-                reach,
-                sag,
-                advance,
-            }) => {
+        let tool_layers = match pure_turn(from, to, angle, turn_slack) {
+            Some(Ring { reach, sag, offset }) => {
                 // A turn that carries on the last one, the same way about
                 // the same line, makes one arc with it. An arc covers the
                 // tool at every pose along it but its two ends, so the pose
@@ -143,7 +139,7 @@ fn compile_with(
                                 layer,
                                 tool_layers,
                                 reach,
-                                turn_slack - sag - 0.5 * advance.abs(),
+                                turn_slack - sag - 0.5 * norm(offset),
                             ),
                         )
                     })
@@ -168,7 +164,7 @@ fn compile_with(
                         rotation_axis,
                         angle,
                         reach,
-                        advance,
+                        offset,
                     )?;
                 }
                 last_turn = Some(LastTurn {
@@ -332,37 +328,28 @@ struct Ring {
     reach: f64,
     /// How far the arc stands off the chord between the tips.
     sag: f64,
-    /// How far the tip advances along the line, as on a helix.
-    advance: f64,
+    /// What the tip's move adds to a turn at that reach: an advance along
+    /// the line, as on a helix, or a change of reach, as where the tool
+    /// drops onto a surface that is not round.
+    offset: [f64; 3],
 }
 
-/// The ring of a move that turns the tool about a `line` the tool points
-/// through, while the tip advances along that line by no more than twice
-/// what the slack leaves after the arc's stand-off.
+/// The ring of a move that turns the tool about a `line` it points
+/// through, when the move differs from a turn at one reach by little.
 ///
-/// The ring is swept at the move's middle along the line, so at any pose of
-/// the move it stands off the tool by at most half the advance along the
-/// line and by the arc's stand-off across it. Within `slack`, that is the
-/// difference a move swept as a turn may make. Each end pose is still
-/// swept where it is.
-fn pure_turn(from: Pose, to: Pose, line: [f64; 3], angle: f64, slack: f64) -> Option<Ring> {
+/// The ring is swept about the line shifted by half the move's `offset`, so
+/// it meets each end pose half the offset away, and in between stands off
+/// the move by at most that and the arc's stand-off from its chord. Within
+/// `slack`, that is the difference a move swept as a turn may make. Each
+/// end pose is still swept where it is.
+fn pure_turn(from: Pose, to: Pose, angle: f64, slack: f64) -> Option<Ring> {
     let delta = sub(to.tip, from.tip);
     let spin = sub(to.axis, from.axis);
     let reach = dot(delta, spin) / dot(spin, spin);
-    let off = sub(delta, scale(spin, reach));
-    let advance = dot(off, line);
-    let across = norm(sub(off, scale(line, advance)));
+    let offset = sub(delta, scale(spin, reach));
     let sag = reach * (1.0 - chipwise_trig::cos(0.5 * angle));
-    (reach.is_finite()
-        && reach > 0.0
-        && across <= 1e-9 * (1.0 + reach)
-        && slack > 0.0
-        && sag + 0.5 * advance.abs() <= slack)
-        .then_some(Ring {
-            reach,
-            sag,
-            advance,
-        })
+    (reach.is_finite() && reach > 0.0 && slack > 0.0 && sag + 0.5 * norm(offset) <= slack)
+        .then_some(Ring { reach, sag, offset })
 }
 
 /// Record a cylindrical layer of a tool turning about a line: the layer at
@@ -382,13 +369,10 @@ fn append_turn(
     line: [f64; 3],
     angle: f64,
     reach: f64,
-    advance: f64,
+    offset: [f64; 3],
 ) -> Result<(), String> {
-    // On the line, halfway along the tip's advance.
-    let centre = add(
-        sub(from.tip, scale(from.axis, reach)),
-        scale(line, 0.5 * advance),
-    );
+    // Halfway along what the move adds to the turn.
+    let centre = add(sub(from.tip, scale(from.axis, reach)), scale(offset, 0.5));
     let radius = cylindrical(&layer).expect("a cylindrical layer");
     let halves = Turn::halves(
         centre,
@@ -564,8 +548,9 @@ mod tests {
     /// A helix, the tool turning about a line while its tip advances a little
     /// along it, is swept as rings about the line through each move's middle.
     /// It removes what straight pieces remove to within half an advance, and
-    /// carries on from move to move. An advance past the slack, or a step
-    /// across the line, is cut into pieces.
+    /// carries on from move to move. So is a tool dropped onto a flat as it
+    /// turns, whose reach changes from move to move. A move that adds more
+    /// than the slack allows is cut into pieces.
     #[test]
     fn a_helix_swept_as_rings_matches_its_straight_pieces() {
         let grid = Grid::new([-34.0; 3], [34.0; 3], 0.5).unwrap();
@@ -623,14 +608,60 @@ mod tests {
         assert!(apart < 0.03 * total, "{apart} of {total} mm apart");
         // The arc of a 6° move 12 mm out stands 0.016 mm off its chord.
         let turn = |moves: &[PoseMove], slack| {
-            let [from, to] = [moves[0].from, moves[0].to];
-            let rotation = normalize(cross(from.axis, to.axis)).unwrap();
-            pure_turn(from, to, rotation, 6f64.to_radians(), slack)
+            pure_turn(moves[0].from, moves[0].to, 6f64.to_radians(), slack)
         };
         let ring = turn(&helix(0.05, 0.0), 0.05).expect("a helix within the slack");
-        assert!((ring.advance.abs() - 0.05).abs() < 1e-12 && (ring.reach - 12.0).abs() < 1e-9);
+        assert!((norm(ring.offset) - 0.05).abs() < 1e-12 && (ring.reach - 12.0).abs() < 1e-9);
         assert_eq!(turn(&helix(0.08, 0.0), 0.05), None);
-        assert_eq!(turn(&helix(0.0, 0.01), 1.0), None);
+        assert!(turn(&helix(0.0, 0.01), 0.05).is_some());
+        assert_eq!(turn(&helix(0.0, 0.08), 0.05), None);
+
+        // A ball dropped radially onto a flat 10 mm from the line, as a
+        // rotary finish rings a face that is not round: the reach changes
+        // with the angle, a few hundredths of a millimetre per 2° move.
+        let flat = |index: usize| {
+            let degrees = -16.0 + 2.0 * index as f64;
+            let axis = rotate([0.0, 0.0, 1.0], line, degrees.to_radians());
+            Pose {
+                tip: scale(axis, 10.0 / chipwise_trig::cos(degrees.to_radians())),
+                axis,
+            }
+        };
+        let moves: Vec<PoseMove> = (0..16)
+            .map(|index| PoseMove {
+                from: flat(index),
+                to: flat(index + 1),
+                rapid: false,
+                tool: Some(1),
+                op: None,
+                line: index,
+                t0: index as f64,
+                t1: index as f64 + 1.0,
+            })
+            .collect();
+        // A shank as wide as the cutter covers the sliver above its rim.
+        let shank = Layer {
+            low: 20.0,
+            high: 40.0,
+            component: Component::Holder,
+            ..cutter
+        };
+        let layers = BTreeMap::from([(1, vec![cutter, shank])]);
+        let slack = 0.25 * 0.5;
+        let ring = compile_with(&moves, &layers, grid, &canceled, slack).unwrap();
+        let pieces = compile_with(&moves, &layers, grid, &canceled, 0.0).unwrap();
+        // For each layer, two halves per move and its last pose, but where
+        // the two moves either side of 0° turn at one reach and carry on.
+        assert_eq!(ring.len(), 2 * (3 * 16 + 1) - 2, "{} sweeps", ring.len());
+        assert!(pieces.len() > 2 * ring.len(), "{} pieces", pieces.len());
+        let (ring, pieces) = (removed(&ring, grid), removed(&pieces, grid));
+        let (mut total, mut apart) = (0.0, 0.0);
+        for (ring, pieces) in ring.iter().zip(&pieces) {
+            total += length(pieces);
+            apart += length(ring) + length(pieces) - 2.0 * shared(ring, pieces);
+        }
+        assert!(total > 100.0, "{total}");
+        assert!(apart < 0.03 * total, "{apart} of {total} mm apart");
     }
 
     /// A bare cutter is swept as a wedge only while the sliver above its
