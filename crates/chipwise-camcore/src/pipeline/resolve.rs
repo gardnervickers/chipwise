@@ -668,6 +668,12 @@ pub(super) fn resolve_passes(
     );
     let mut passes = Vec::new();
     let min_length = context.selection_min_length();
+    // A piece a fixture trim cut shorter than the relief that trim leaves
+    // uncut removes less than the stock already left beside the fixture, yet
+    // needs its own entry and retract. It is left out with the trimmed cut,
+    // which the fixture's leftover already names, unless nothing else is cut.
+    let sliver_mm = fixtures::relief_mm(context.context);
+    let mut slivers = Vec::new();
     let mut fixture_leftovers = BTreeSet::new();
     let mut trimmed = SelectionTrim::default();
     for item in checked {
@@ -685,7 +691,10 @@ pub(super) fn resolve_passes(
             .max(work.max_projection_rad)
             .max(checked.explicit_projection_rad);
         let mut keep = |piece: ResolvedPass| {
-            if min_length == 0.0 || piece_length(&piece.samples, &piece.curves) >= min_length {
+            let length = piece_length(&piece.samples, &piece.curves);
+            if piece.has_fixture_split() && length < sliver_mm {
+                slivers.push(piece);
+            } else if min_length == 0.0 || length >= min_length {
                 passes.push(piece);
             }
         };
@@ -707,6 +716,9 @@ pub(super) fn resolve_passes(
                 keep(piece);
             }
         }
+    }
+    if passes.is_empty() {
+        passes = slivers;
     }
     if passes.is_empty() {
         if !fixture_leftovers.is_empty() {
