@@ -253,20 +253,23 @@ impl Pattern for RotaryFinish {
         match self.style {
             // Zigzag arcs across a sector join end to end, stepping along
             // the axis at its edges, so the tool stays down throughout.
+            // Each arc is its own pass, starting with the step onto it where
+            // the arc before ended, so the arcs are located and checked in
+            // parallel and the linker joins them where they meet.
             FinishStyle::Rings if self.direction == LineDirection::Zigzag && sweep.is_some() => {
                 let [before, after] = self.run_off;
                 let (start, end) = (start - before, start + sweep.unwrap_or(period) + after);
-                let mut points = Vec::new();
+                let mut previous: Option<Point2> = None;
                 for row in 0..=rows {
                     let u = first + length * f64::from(row) / f64::from(rows);
-                    let arc = [Point2::new(u, start), Point2::new(u, end)];
+                    let mut arc = [Point2::new(u, start), Point2::new(u, end)];
                     if reverse(row) {
-                        points.extend(arc.into_iter().rev());
-                    } else {
-                        points.extend(arc);
+                        arc.reverse();
                     }
+                    let points = previous.into_iter().chain(arc).collect();
+                    previous = Some(arc[1]);
+                    push(points, false)?;
                 }
-                push(points, false)?;
             }
             FinishStyle::Rings => {
                 for row in 0..=rows {
@@ -501,7 +504,7 @@ impl Pattern for RotaryRough {
     }
 }
 
-/// Finish all the way round in one continuous pass that leaves no seam: a
+/// Finish all the way round in one continuous cut that leaves no seam: a
 /// turn of ramp from just above the material down to the level, a ring, a
 /// helix to the far end and a ring. The rotary turns one way throughout,
 /// so no reversal or step along the axis marks the surface.
@@ -551,38 +554,52 @@ impl Pattern for HelicalFinish {
         ];
         let mut depths = vec![from, 0.5 * (from + level)];
         let mut kinds = vec![MoveKind::Ramp, MoveKind::Ramp];
-        for (index, point) in helix.into_iter().enumerate() {
+        for (index, point) in helix.iter().copied().enumerate() {
+            // The helix turn by turn, on the same line in the chart.
+            if index == 2 {
+                let from = helix[1];
+                let turns = ((point.y - from.y) / period).round().max(1.0);
+                for turn in 1..turns as u32 {
+                    let t = f64::from(turn) / turns;
+                    points.push(from + (point - from) * t);
+                    depths.push(level);
+                    kinds.push(MoveKind::Cut);
+                }
+            }
             points.push(point);
             depths.push(level);
             if index > 0 {
                 kinds.push(MoveKind::Cut);
             }
         }
-        let segments = points
-            .windows(2)
-            .map(|pair| Seg2::Line {
-                from: pair[0],
-                to: pair[1],
-            })
-            .collect();
         info.prepared_entry = true;
-        Ok(vec![Pass::Chart {
-            info,
-            path: ChartPath {
-                segments,
-                depths: Some(depths),
-                intent: Some(
-                    kinds
-                        .into_iter()
-                        .map(|kind| SegmentIntent {
-                            kind: Some(kind),
-                            feed: None,
-                        })
-                        .collect(),
-                ),
-            },
-            projection: Some(Projection::ChartNormal),
-        }])
+        // Each segment is its own pass, starting where the one before ended,
+        // so the turns are located and checked in parallel and the linker
+        // joins them where they meet.
+        Ok(points
+            .windows(2)
+            .zip(depths.windows(2))
+            .zip(kinds)
+            .enumerate()
+            .map(|(index, ((pair, depths), kind))| Pass::Chart {
+                info: PassInfo {
+                    id: index as u32,
+                    ..info
+                },
+                path: ChartPath {
+                    segments: vec![Seg2::Line {
+                        from: pair[0],
+                        to: pair[1],
+                    }],
+                    depths: Some(depths.to_vec()),
+                    intent: Some(vec![SegmentIntent {
+                        kind: Some(kind),
+                        feed: None,
+                    }]),
+                },
+                projection: Some(Projection::ChartNormal),
+            })
+            .collect())
     }
 
     fn fingerprint(&self, h: &mut FingerprintHasher) {
@@ -726,8 +743,20 @@ mod tests {
             stepover: Stepover::Distance(2.5),
             ..finish(FinishStyle::Rings)
         };
-        // Zigzag arcs make one pass that steps along the axis at the edges.
-        let [rings] = generate(&sector, BALL).unwrap().try_into().unwrap();
+        // Zigzag arcs are passes that each start where the arc before
+        // ended, stepping along the axis at the edges.
+        let arcs = generate(&sector, BALL).unwrap();
+        assert_eq!(arcs.len(), 5);
+        assert_eq!(arcs[0].len(), 2);
+        assert!(
+            arcs.windows(2)
+                .all(|pair| pair[1].len() == 3 && pair[1][0] == pair[0][pair[0].len() - 1])
+        );
+        let rings: Vec<Point2> = arcs
+            .iter()
+            .enumerate()
+            .flat_map(|(index, arc)| arc[usize::from(index > 0)..].to_vec())
+            .collect();
         assert_eq!(rings.len(), 10);
         let ys: Vec<f64> = rings.iter().map(|point| point.y).collect();
         assert_eq!(ys[..4], [1.0, 1.0 + quarter, 1.0 + quarter, 1.0]);
@@ -846,24 +875,45 @@ mod tests {
                 cancellation: &Default::default(),
             })
             .unwrap();
-        let [Pass::Chart { info, path, .. }] = passes.as_slice() else {
-            panic!("one continuous pass: {passes:?}");
-        };
-        assert!(info.prepared_entry);
-        let depths = path.depths.as_ref().unwrap();
+        // One segment per pass, each starting where the one before ended.
+        let mut segments = Vec::new();
+        let mut depths = Vec::new();
+        for pass in &passes {
+            let Pass::Chart { info, path, .. } = pass else {
+                panic!("chart passes: {passes:?}");
+            };
+            assert!(info.prepared_entry);
+            assert_eq!(info.id as usize, segments.len());
+            let [segment] = path.segments[..] else {
+                panic!("one segment: {path:?}");
+            };
+            if let Some(previous) = segments.last().map(|segment: &Seg2| segment.to()) {
+                assert_eq!(segment.from(), previous);
+            }
+            segments.push(segment);
+            depths.extend(path.depths.as_ref().unwrap().iter().copied());
+        }
         // A turn of ramp from above the material, then the level throughout.
         assert_eq!(depths[0], -5.0 + RAMP_START_MM);
-        assert!(depths[2..].iter().all(|depth| *depth == -6.0));
+        assert!(depths[3..].iter().all(|depth| *depth == -6.0));
         // The arc only ever increases: the rotary never reverses, and the
         // only steps along the axis are the helix's own pitch.
         let mut arc = f64::NEG_INFINITY;
-        for segment in &path.segments {
+        for segment in &segments {
             assert!(segment.to().y > segment.from().y, "{segment:?}");
             assert!(segment.from().y >= arc);
             arc = segment.to().y;
         }
         let period = std::f64::consts::TAU * REFERENCE;
-        assert!((path.segments[1].to().y - path.segments[0].from().y - period).abs() < 1e-9);
+        assert!((segments[1].to().y - segments[0].from().y - period).abs() < 1e-9);
+        // The helix comes turn by turn.
+        let turns = &segments[3..segments.len() - 1];
+        assert!(turns.len() > 1);
+        assert!(
+            turns
+                .iter()
+                .all(|turn| (turn.to().y - turn.from().y - period).abs() < 1e-9)
+        );
     }
 
     #[test]
