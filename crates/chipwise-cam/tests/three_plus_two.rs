@@ -167,6 +167,17 @@ fn automatic_angles_reach_the_stock_in_ascending_rotation() {
     let reached = folded["automaticAngles"]["stockReached"].as_f64().unwrap();
     assert!(reached > 0.5 && reached <= 1.0, "{folded:?}");
     let program = &planned.programs[0];
+    for path in &program.toolpaths {
+        let visit = outcome(&planned, &path.op.0);
+        eprintln!(
+            "VISIT A{} spans {} status {} stockLeft {} reason {}",
+            program.rotary_indexes[&path.op.0][3],
+            path.spans.len(),
+            visit["status"],
+            visit["stockLeft"],
+            visit["reason"]
+        );
+    }
     let angles: Vec<f64> = program
         .toolpaths
         .iter()
@@ -259,4 +270,83 @@ fn a_suggested_roughing_operation_takes_angles_without_a_second_copy() {
     );
     let folded = outcome(&planned, &id);
     assert_eq!(folded["status"], "planned", "{folded:?}");
+}
+
+/// One operation on automatic angles roughs the whole bar: what stands
+/// after it is the skin round the part, nowhere much more than the
+/// roughing allowance off it.
+#[test]
+fn automatic_angles_rough_the_whole_bar_to_a_skin() {
+    let part = analyse_step(BAR_FLAT).unwrap();
+    let job: Job = serde_json::from_value(json!({
+        "schema_version": 2,
+        "material": "aluminum",
+        "machine": "pm728vt",
+        "stock": {"kind": "round", "axis": "x", "diameter": {"fixed": 16.0}, "length": {"grow": 0.0}},
+        "setups": [{"id": "top", "origin": {"custom": [0.0, 0.0, 0.0]}, "suggest": false}],
+        "workholding": "none"
+    }))
+    .unwrap();
+    let mut job = job;
+    let overrides = [
+        ("tool".to_owned(), json!("em4")),
+        (ORIENTATIONS.to_owned(), json!(AUTOMATIC_ORIENTATIONS)),
+    ]
+    .into_iter()
+    .collect();
+    let id = job
+        .add_operation(
+            ROUGHING,
+            "top",
+            OperationTargets::default(),
+            None,
+            overrides,
+        )
+        .unwrap();
+    let planned = Planner::default()
+        .plan_with_final_stock_with_registry(&part, job, wavefront::registry())
+        .unwrap();
+    assert_eq!(outcome(&planned, &id)["status"], "planned");
+    let stock = planned
+        .committed_stock()
+        .expect("the stock after the operation");
+    let mesh = chipwise_cam::engine::environment::part_mesh(&part).unwrap();
+    let bvh = chipwise_geom::Bvh::new(&mesh);
+    // Sample the bar every half millimetre.
+    let step = 0.5;
+    let mut left = Vec::new();
+    let mut x = step / 2.0;
+    while x < 24.0 {
+        let mut y = -8.0;
+        while y <= 8.0 {
+            let mut z = -8.0;
+            while z <= 8.0 {
+                let point = chipwise_geom::Point3::new(x, y, z);
+                if y * y + z * z <= 64.0
+                    && stock
+                        .occupied(point)
+                        .is_ok_and(|occupancy| occupancy.inside)
+                    && bvh.signed_distance(point, 10.0).unwrap_or(10.0) > 1.5
+                {
+                    left.push([x, y, z]);
+                }
+                z += step;
+            }
+            y += step;
+        }
+        x += step;
+    }
+    let program = &planned.programs[0];
+    let angles: Vec<f64> = program
+        .toolpaths
+        .iter()
+        .map(|path| program.rotary_indexes[&path.op.0][3])
+        .collect();
+    assert!(
+        left.is_empty(),
+        "at angles {angles:?} ({}), {} samples left more than 1.5 mm off the part, first {:?}",
+        outcome(&planned, &id)["automaticAngles"],
+        left.len(),
+        &left[..left.len().min(8)]
+    );
 }
