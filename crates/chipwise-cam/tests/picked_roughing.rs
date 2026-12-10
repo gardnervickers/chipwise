@@ -24,6 +24,9 @@ const DEEP_BOSS_POCKET: &[u8] =
 const SLOTS: &[u8] = include_bytes!("../../../cam/fixtures/coupons/slots.step");
 const STEP_HOLES: &[u8] = include_bytes!("../../../cam/fixtures/coupons/step-holes.step");
 const UNDERSIDE: &[u8] = include_bytes!("../../../cam/fixtures/coupons/underside-pocket.step");
+const CHAMFERED: &[u8] = include_bytes!("../../../cam/fixtures/coupons/chamfered-plate.step");
+/// The chamfered plate's top face.
+const CHAMFERED_TOP: u64 = 7;
 
 const PICKED: &str = "3c1275d1-1008-407e-ba03-abb216640731";
 const WHOLE: &str = "8f0e0f6f-5f0b-4c3a-9a43-0f6f3e1f7a10";
@@ -1218,4 +1221,28 @@ fn a_picked_reach_point_sets_how_far_the_tool_reaches() {
         picked >= 14.0 + 1.0 - 1e-6 && picked > unpicked,
         "{unpicked} -> {picked}"
     );
+}
+
+// The chamfered plate's top face (40 x 30, centred on the setup) ends at
+// 1 mm chamfers, not at open edges. Roughing picked on it overhangs the
+// chamfers out to the part's outline, so a finish of the face that follows
+// meets no band of stock along its edges (#59).
+#[test]
+fn picked_floor_roughing_overhangs_a_chamfered_edge() {
+    let coupon = Coupon::open(CHAMFERED);
+    let finish = coupon.suggestion("top", "flat_finish");
+    let planned = coupon.plan(vec![
+        picked("top", json!({"faces":[CHAMFERED_TOP]}), Some("em8")),
+        suggested(&finish),
+    ]);
+    assert_eq!(outcome(&planned, PICKED)["status"], "planned");
+    let ends = cut_ends(&planned, PICKED);
+    let (x_min, x_max) = extent(&ends, |point| point.x);
+    let (y_min, y_max) = extent(&ends, |point| point.y);
+    assert!(
+        x_min <= -16. && x_max >= 16. && y_min <= -11. && y_max >= 11.,
+        "centres span X {x_min:.3}..{x_max:.3}, Y {y_min:.3}..{y_max:.3}"
+    );
+    let result = outcome(&planned, &finish);
+    assert_eq!(result["status"], "planned", "{result}");
 }
