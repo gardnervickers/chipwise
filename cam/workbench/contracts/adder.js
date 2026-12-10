@@ -4,9 +4,7 @@
 // features of this setup, not cut yet, it fits; clicking the chip adds the
 // toolpath already cutting them. Experimental methods carry their own mark
 // and can be hidden. Pointing at a row shows its card.
-import { h } from '../format.js';
-import { machinedBy, machineFeature } from '../contracts/proposals.js';
-import { FLASK, glyphSvg } from './glyphs.js';
+import { machinedBy, machineFeature } from './proposals.js';
 
 const EXPERIMENTAL = 'experimental';
 
@@ -59,11 +57,6 @@ export function machineNeed(kind, rotaryAxes = [], rigidTap = true) {
   const more = counts.filter((n) => n > axes);
   return `Needs a ${more.length ? Math.min(...more) : Math.max(...counts)}-axis machine.`;
 }
-
-const axesHtml = (kind) => {
-  const modes = axisModes(kind);
-  return modes.length ? `<span class="axes" title="${h(modes.map((m) => m.words).join(', '))}">${modes.map((m) => `<i>${m.tag}</i>`).join('')}</span>` : '';
-};
 
 // A toolpath cuts what it targets only while it is in the program: switched
 // on and made. One that failed or is switched off cuts nothing. One being
@@ -178,39 +171,6 @@ export function adderModel({manifest, job, setup, features, filter = '', view = 
   return {commands, fits, rank, hiddenLab};
 }
 
-export const badgeHtml = () => `<span class="labmark">${FLASK}Experimental</span>`;
-
-function methodHtml(manifest, {kind, method, fit, rank, available, why}, current) {
-  const exp = isExperimental(kind);
-  // Switching a toolpath: no fit chips, and the method it is now is marked.
-  const words = fit.length && current == null ? fitWords(manifest, fit, rank) : '';
-  const names = fitSentence(manifest, fit, rank);
-  const now = kind.id === current;
-  return `<div class="kindrow method${exp ? ' exp' : ''}${now ? ' current' : ''}" data-kind-card="${h(kind.id)}">
-    <button class="kindpick" data-add-kind="${h(kind.id)}" ${now ? 'aria-current="true"' : ''} ${available ? '' : `disabled title="${h(why)}"`}>
-      ${glyphSvg(kind.picker?.glyph)}
-      <span><b>${h(method.label)}</b>${axesHtml(kind)}${exp ? badgeHtml() : ''}<small>${h(available ? kind.picker?.summary ?? '' : why)}</small></span>
-    </button>
-    ${words && available ? `<button class="fitchip" data-add-kind="${h(kind.id)}" data-add-fits="${h(fit.map((f) => f.id).join(' '))}" title="${h(`Add it cutting ${names}`)}">${h(words)}</button>` : ''}
-  </div>`;
-}
-
-function commandHtml(manifest, {command, best, rows, shown, expanded}, current) {
-  const words = best.available && best.fit.length && current == null ? fitWords(manifest, best.fit, best.rank) : '';
-  const names = fitSentence(manifest, best.fit, best.rank);
-  const methods = rows.filter((r) => r.available).map((r) => r.method.label).join(' · ');
-  const more = rows.length > 1;
-  return `<div class="sec addgroup cmd${expanded ? ' open' : ''}" data-command="${h(command.id)}">
-    <div class="kindrow cmdrow" data-kind-card="${h(best.kind.id)}">
-      <button class="kindpick" data-add-kind="${h(best.kind.id)}" ${best.available ? '' : `disabled title="${h(best.why)}"`}>${glyphSvg(best.kind.picker?.glyph)}
-        <span><b>${h(command.label)}</b><small>${h(best.available ? methods : best.why)}</small></span></button>
-      ${words ? `<button class="fitchip" data-add-kind="${h(best.kind.id)}" data-add-fits="${h(best.fit.map((f) => f.id).join(' '))}" title="${h(`Add it cutting ${names}`)}">${h(words)}</button>` : ''}
-      ${more ? `<button class="expand" data-add-expand="${h(command.id)}" aria-expanded="${expanded}" aria-label="Methods" title="Methods">${expanded ? '▴' : '▾'}</button>` : ''}
-    </div>
-    ${shown.length ? `<div class="methods">${shown.map((row) => methodHtml(manifest, row, current)).join('')}</div>` : ''}
-  </div>`;
-}
-
 // The suggested set for a setup, ticked by default: what each toolpath
 // is and what it cuts, and one button that adds the ticked ones.
 // The suggested toolpaths the search words name; with no words, all.
@@ -224,46 +184,4 @@ export function suggestionShown(rows, filter = '') {
 export function suggestionSkipped(rows, off, filter = '') {
   const shown = new Set(suggestionShown(rows, filter).map((r) => r.id));
   return rows.filter((r) => off.has(r.id) || !shown.has(r.id)).map((r) => r.id);
-}
-
-export function suggestionHtml(suggestion, filter = '') {
-  const {rows: all, off = new Set(), error} = suggestion;
-  if (error) return `<div class="sugset"><p class="note warn">${h(error)}</p></div>`;
-  if (!all) return `<div class="sugset"><p class="note">Finding what this setup can cut…</p></div>`;
-  if (!all.length) return `<div class="sugset"><p class="note">Nothing left on this setup to suggest.</p></div>`;
-  const rows = suggestionShown(all, filter);
-  if (!rows.length) return `<div class="sugset"><p class="note">No suggested toolpath matches.</p></div>`;
-  const n = rows.filter((r) => !off.has(r.id)).length;
-  return `<div class="sugset">${rows.map((r) => `<label class="sugrow"><input type="checkbox" data-sug-id="${h(r.id)}"${off.has(r.id) ? '' : ' checked'}>
-      <span><b>${h(r.label)}</b>${r.why ? `<small>${h(r.why)}</small>` : ''}</span></label>`).join('')}
-    <button class="btn primary addsuggest" data-sug-add${n ? '' : ' disabled'}>${n === 1 ? 'Add 1 toolpath' : `Add ${n} toolpaths`}</button></div>`;
-}
-
-export function adderHtml({manifest, job, setup, features, filter = '', view = 'all', lab = true, current = null, open = new Set(), suggest = false, suggestion = null}) {
-  const {commands, hiddenLab} = adderModel({manifest, job, setup, features, filter, view, lab, open, current});
-  const chip = (attr, on, label, cls = '') => `<button class="addchip${on ? ' on' : ''}${cls}" ${attr} aria-pressed="${on}">${label}</button>`;
-  let out = `<div class="sec addhead">
-    <div class="fld wide"><div class="box"><input type="search" id="kindfilter" placeholder="Search" value="${h(filter)}" autocomplete="off"></div></div>
-    <div class="addchips">${chip('data-add-view="all"', view !== 'fits', 'All')}${chip('data-add-view="fits"', view === 'fits', 'Fits this part')}${chip('data-add-lab', lab, `${FLASK}Experimental`, ' lab')}</div>
-    ${suggest ? `<button class="btn addsuggest${suggestion ? ' on' : ''}" data-add-suggest aria-expanded="${Boolean(suggestion)}">Suggest a set for this setup</button>` : ''}</div>`;
-  if (suggest && suggestion) out += suggestionHtml(suggestion, filter);
-  out += commands.map((row) => commandHtml(manifest, row, current)).join('');
-  if (!commands.length) out += `<div class="sec"><p class="note">${view === 'fits' ? 'Nothing left on this setup fits a toolpath.' : 'No match.'}</p></div>`;
-  if (hiddenLab) out += `<div class="sec"><p class="note">${hiddenLab} experimental hidden.</p></div>`;
-  return out;
-}
-
-// The card beside the pane for the row under the pointer or focus.
-export function kindCardHtml(manifest, kind, fit = [], rank) {
-  const p = kind.picker ?? {};
-  const exp = isExperimental(kind);
-  const here = fit.length ? `${fitSentence(manifest, fit, rank)} not cut yet` : '';
-  const axes = axisModes(kind).map((m) => m.words).join(', ');
-  const rows = [['Good for', p.goodFor], ['Avoid', p.avoid], ['Axes', axes], ['Here', here]]
-    .filter(([, v]) => v).map(([k, v]) => `<dt>${k}</dt><dd>${h(v)}</dd>`).join('');
-  return `<h3>${h(pickerName(kind))}${exp ? badgeHtml() : ''}</h3>
-    <div class="big">${glyphSvg(p.glyph)}</div>
-    ${p.summary ? `<p>${h(p.summary)}</p>` : ''}
-    ${rows ? `<dl>${rows}</dl>` : ''}
-    ${exp ? '<div class="labnote">Experimental: it may change between builds.</div>' : ''}`;
 }

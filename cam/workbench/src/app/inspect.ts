@@ -2,9 +2,9 @@
 // operationRoute (Tool, Geometry, Heights, Passes, Linking). One tab is open
 // at a time. Opening a toolpath opens its first tab; a problem marks its tab
 // but never moves you.
-import { compound } from '../../ui/compound.js';
-import { stateOf, widgetOf } from '../../ui/fields.js';
-import { groupSteps, nextNeeding, problemStep } from '../../ui/opsteps.js';
+import { compound } from '../../contracts/compound.js';
+import { stateOf, widgetOf } from '../../contracts/fields.js';
+import { groupSteps, nextNeeding, problemStep } from '../../contracts/opsteps.js';
 import { chainsFor } from '../../contracts/chains.js';
 import { S, viewport } from './state.ts';
 import { onPickStep } from './picking.ts';
@@ -121,23 +121,4 @@ export function syncToolStep() {
   onPickStep(picks ? shown : null);
 }
 
-// Chip load, surface speed and spindle load: the numbers a machinist checks
-// a cut by. [label, value with unit] for those the plan reported.
-import { num } from '../lib/format.ts';
-const CUT_DATA: [string, string, (r: any) => string][] = [
-  ['chipLoad', 'Chip load', (r) => `${num(r.chipLoad, 3)} ${r.chipLoadUnit ?? 'mm/tooth'}`],
-  ['surfaceSpeed', 'Surface speed', (r) => `${num(r.surfaceSpeed, 0)} m/min`],
-  ['powerPct', 'Spindle load', (r) => `${num(r.powerPct, 0)}%`],
-  ['peakPowerPct', 'Peak spindle load', (r) => `${num(r.peakPowerPct, 0)}%`],
-  ['swarfMaxTiltDeg', 'Tool tilt', (r) => `up to ${num(r.swarfMaxTiltDeg, 1)}°`],
-  ['swarfFlankFaces', 'Flank contact', (r) => `${num(r.swarfFlankFaces, 0)} face${r.swarfFlankFaces === 1 ? '' : 's'}`],
-];
-export function cutData(readouts: any = {}): [string, string][] {
-  const out = CUT_DATA.filter(([key]) => Number.isFinite(readouts?.[key])).map(([, label, text]) => [label, text(readouts)] as [string, string]);
-  // A drill's tip travels past the depth its full diameter reaches.
-  const drill = readouts?.drillDepths;
-  if (Number.isFinite(drill?.tipTravelMm) && Number.isFinite(drill?.fullDiameterMm)) {
-    out.push(['Tip travel · full diameter', `${num(drill.tipTravelMm, 2)} · ${num(drill.fullDiameterMm, 2)} mm`]);
-  }
-  return out;
-}
+export { cutData } from '../lib/values.ts';

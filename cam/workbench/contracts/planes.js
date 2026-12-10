@@ -9,7 +9,7 @@
 // its heights are cylinders about it. A fixed-axis operation on a rotary also
 // says where the part turns to its orientation: a safe cylinder about the
 // rotary, or a sphere about the pivot, outside which the tool waits.
-import { num } from '../format.js';
+import { num } from '../src/lib/format.ts';
 
 // One colour per height, in the order the schema lists them.
 export const HEIGHT_COLORS = ['#8fd6ff', '#b9a7ff', '#f5a524', '#7ee0b5', '#ff9d7a'];

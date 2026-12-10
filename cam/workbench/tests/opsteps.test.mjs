@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { groupSteps, nextNeeding, problemStep, stepLine } from '../ui/opsteps.js';
+import { groupSteps, nextNeeding, problemStep, stepLine } from '../contracts/opsteps.js';
 
 const route = [
   {id:'tool', label:'Tool'}, {id:'geometry', label:'Geometry', targets:true},

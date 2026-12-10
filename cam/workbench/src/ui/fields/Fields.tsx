@@ -2,9 +2,10 @@
 // that widget; every other field renders from its type. A value the plan
 // chose reads "auto"; one you set carries ↺ to hand it back to the plan.
 import type { ComponentChildren, VNode } from 'preact';
-import { shownFields, stateOf, widgetOf } from '../../../ui/fields.js';
-import { compound } from '../../../ui/compound.js';
+import { shownFields, stateOf, widgetOf } from '../../../contracts/fields.js';
+import { compound } from '../../../contracts/compound.js';
 import { num } from '../../lib/format.ts';
+import { readFeed, readText } from '../../lib/values.ts';
 import { Input, NumberBox, cx } from '../kit.tsx';
 
 export interface FieldCtx {
@@ -36,22 +37,6 @@ export function linkedText(value: any): string | null {
   if (value.face != null) return String(value.face).replace('face-', 'Face ');
   if (Array.isArray(value.point)) return `Point ${value.point.map((v: number) => num(v, 2)).join(', ')}`;
   return null;
-}
-
-// Typed text back into a value for its field. An empty number hands it
-// back to the plan.
-export function readText(field: any, raw: string): any {
-  const text = raw.trim();
-  if (field.type === 'number') {
-    if (text === '') return {source:'calc'};
-    const n = Number(text.replace(',', '.'));
-    return Number.isFinite(n) ? n : text;
-  }
-  if (field.type === 'compound') {
-    if (text === '') return null;
-    try { return JSON.parse(text); } catch { return text; }
-  }
-  return text;
 }
 
 function options(field: any, manifest: any, current: any) {
@@ -168,15 +153,7 @@ export const anyShown = (fields: any[], values: Record<string, any>, ctx: {conte
 // automatic value.
 export function FeedTable({fields, values, scope, onEdit, readOnly = false}: {fields: any[], values: Record<string, any>, scope: string, onEdit: FieldCtx['onEdit'], readOnly?: boolean}) {
   if (!fields.length) return null;
-  const share = (field: any, raw: string) => {
-    const m = /^(\d+(?:[.,]\d+)?)\s*%$/.exec(raw.trim());
-    if (!m) return readText(field, raw);
-    const pct = Number(m[1].replace(',', '.')) / 100;
-    const own = stateOf(values[field.key]);
-    const base = field.shareOf ? stateOf(values[field.shareOf]).value : own.calc ?? (own.source === 'override' ? null : own.value);
-    if (!(base > 0) || !(pct > 0)) return raw;
-    return Math.round(base * pct * 10) / 10;
-  };
+  const share = (field: any, raw: string) => readFeed(field, raw, values);
   return <div class="ftable" role="group" aria-label="Feeds">
     {fields.map((field) => {
       const state = stateOf(values[field.key]);

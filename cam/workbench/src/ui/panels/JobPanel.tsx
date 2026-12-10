@@ -5,10 +5,10 @@
 import '../../styles/jobpanel.css';
 import type { ComponentChildren } from 'preact';
 import { useEffect, useRef } from 'preact/hooks';
-import { axisMap, barSize, lineAxis, relativeRows, reimportLines, rotaryWords, stockKind, toSetup } from '../../../ui/setuppanel.js';
-import { PLACES, PRESETS, clearOfEverything, forSetup, inWork } from '../../../ui/items.js';
-import { originWords } from '../../../ui/snaps.js';
-import { stateOf, widgetOf } from '../../../ui/fields.js';
+import { axisMap, barSize, lineAxis, relativeRows, reimportLines, rotaryWords, stockKind, toSetup } from '../../../contracts/setuppanel.js';
+import { PLACES, PRESETS, clearOfEverything, forSetup, inWork } from '../../../contracts/items.js';
+import { originWords } from '../../../contracts/snaps.js';
+import { stateOf, widgetOf } from '../../../contracts/fields.js';
 import { S, version } from '../../app/state.ts';
 import { compareModel, useModel } from '../../app/session.ts';
 import { closePanel } from '../../app/select.ts';
@@ -293,7 +293,7 @@ function Rotary({setup, rotary}: {setup: any, rotary: any}) {
   const picking = S.armed === 'a';
   const along = rotary.axis?.source === 'set' && rotary.axis.face == null && rotary.axis.edge == null ? lineAxis(rotary.axis.direction) : null;
   const bars = rotary.axis?.candidates ?? [];
-  const reach = (b: any) => b.holes ? `${b.holesReached} of ${b.holes} ${b.holes === 1 ? 'hole' : 'holes'} in reach` : '';
+  const reach = (b: any) => b.holes ? `${b.holesReached} of ${b.holes} hole${b.holes === 1 ? '' : 's'} in reach` : '';
   return <>
     <Sec label="A axis along">
       {bars.length > 0 && <div class="jp-bars" role="group" aria-label="Bar along">

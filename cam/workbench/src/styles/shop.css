@@ -57,17 +57,17 @@
 .srack { display: flex; align-items: flex-start; gap: 2px; padding: 10px 16px 8px; overflow-x: auto; position: relative; background: var(--bg-1); border-bottom: 1px solid var(--line);
   scrollbar-width: thin; scrollbar-color: var(--line-2) transparent; user-select: none; }
 .srack::before { content: ""; position: absolute; left: 0; right: 0; top: 34px; border-top: 1px dashed var(--line-2); pointer-events: none; }
-.srack .slot { flex: none; width: 88px; padding: 4px 4px 6px; border-radius: 8px; border: 1px solid transparent; text-align: center; position: relative; display: grid; justify-items: center; gap: 2px; }
-.srack .slot:hover { background: var(--hover); }
-.srack .slot[aria-pressed="true"] { background: var(--accent-bg); border-color: rgba(116, 198, 255, .35); }
-.srack .slot > b { font-size: 11.5px; font-weight: 500; color: var(--text-2); height: 16px; }
-.srack .slot[aria-pressed="true"] > b { color: var(--accent); }
-.srack .slot svg { display: block; width: 84px; height: 120px; }
-.srack .slot small { display: block; max-width: 100%; color: var(--text-2); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.srack .rslot { flex: none; width: 88px; padding: 4px 4px 6px; border-radius: 8px; border: 1px solid transparent; text-align: center; position: relative; display: grid; justify-items: center; gap: 2px; }
+.srack .rslot:hover { background: var(--hover); }
+.srack .rslot[aria-pressed="true"] { background: var(--accent-bg); border-color: rgba(116, 198, 255, .35); }
+.srack .rslot > b { font-size: 11.5px; font-weight: 500; color: var(--text-2); height: 16px; }
+.srack .rslot[aria-pressed="true"] > b { color: var(--accent); }
+.srack .rslot svg { display: block; width: 84px; height: 120px; }
+.srack .rslot small { display: block; max-width: 100%; color: var(--text-2); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .srack .dot { position: absolute; right: 8px; top: 8px; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
-.srack .slot.new { align-self: stretch; align-content: center; gap: 8px; margin-left: 6px; border: 1px dashed var(--line-2); color: var(--text-2); font-size: 12px; }
-.srack .slot.new:hover { border-color: var(--accent); color: var(--accent); background: none; }
-.srack .slot.new svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
+.srack .rslot.new { align-self: stretch; align-content: center; gap: 8px; margin-left: 6px; border: 1px dashed var(--line-2); color: var(--text-2); font-size: 12px; }
+.srack .rslot.new:hover { border-color: var(--accent); color: var(--accent); background: none; }
+.srack .rslot.new svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
 .srack .rackhead { flex: none; align-self: stretch; writing-mode: vertical-rl; transform: rotate(180deg); margin: 0 4px 0 14px; padding: 10px 0 0 6px; border-right: 1px solid var(--line-2); color: var(--good); }
 
 /* The record picked: its drawing beside its form. */

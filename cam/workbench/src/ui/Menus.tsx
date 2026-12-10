@@ -2,7 +2,7 @@
 // right-click menu. Each menu is a popover under the button that opened it.
 import '../styles/menus.css';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { postStatus } from '../../ui/menus.js';
+import { postStatus } from '../../contracts/menus.js';
 import { S, startSig, version } from '../app/state.ts';
 import { attach, compareModel, saveJob, showStart } from '../app/session.ts';
 import { closeMenu, showIssue } from '../app/select.ts';

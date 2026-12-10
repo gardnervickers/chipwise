@@ -1,6 +1,6 @@
 // Drawings for the Shop and the tool drawer, to scale: a tool in its
 // holder from the gauge line down, and a machine's travel envelope.
-import { dims } from '../../ui/shop.js';
+import { dims } from '../../contracts/shop.js';
 import { num } from '../lib/format.ts';
 
 const n1 = (x: number) => num(x, 1);

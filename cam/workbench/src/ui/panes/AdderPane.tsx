@@ -8,7 +8,7 @@
 import '../../styles/adder.css';
 import { Fragment } from 'preact';
 import { useEffect, useLayoutEffect, useRef, useState } from 'preact/hooks';
-import { adderModel, axisModes, fitSentence, fitWords, isExperimental, pickerName, suggestionShown, suggestionSkipped } from '../../../ui/adder.js';
+import { adderModel, axisModes, fitSentence, fitWords, isExperimental, pickerName, suggestionShown, suggestionSkipped } from '../../../contracts/adder.js';
 import { S, version, viewport } from '../../app/state.ts';
 import { addSuggestion, adderArgs, leaveAdding, pickKind, setAddFilter, setAddView, setKindCard, tickSuggestion, toggleCommand, toggleSuggestion } from '../../app/select.ts';
 import type { KindCardAt } from '../../app/select.ts';

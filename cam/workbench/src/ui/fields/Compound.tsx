@@ -5,8 +5,8 @@
 // ui/compound.js; these draw it. A change gathers the control's parts and
 // asks `read` for the new value: a value, a reset, nothing new, or a draft
 // with a note while the entry is incomplete.
-import { compound } from '../../../ui/compound.js';
-import { heightLevels, levelText, radial } from '../../../ui/planes.js';
+import { compound } from '../../../contracts/compound.js';
+import { heightLevels, levelText, radial } from '../../../contracts/planes.js';
 import { S, redraw } from '../../app/state.ts';
 import { opAction } from '../../app/edits.ts';
 import { num } from '../../lib/format.ts';

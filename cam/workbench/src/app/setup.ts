@@ -2,8 +2,8 @@
 // a time in its tabs (WCS, Stock, Workholding). Edits made here wait their
 // turn behind a plan and show as typed until a snapshot has them.
 import { api } from '../api.ts';
-import { forSetup, itemsAfter, toWork } from '../../ui/items.js';
-import { axisMap, defaultBarAxis, lineAxis, modelAxisOf, relativeRows, relativeStock, roundDiameter, roundStock, stockKind, toModel as setupToModel, toSetup } from '../../ui/setuppanel.js';
+import { forSetup, itemsAfter, toWork } from '../../contracts/items.js';
+import { axisMap, defaultBarAxis, lineAxis, modelAxisOf, relativeRows, relativeStock, roundDiameter, roundStock, stockKind, toModel as setupToModel, toSetup } from '../../contracts/setuppanel.js';
 import { S, redraw, toast, viewport } from './state.ts';
 import { apply, enqueue, loadBodies } from './session.ts';
 import { closePanel, openPanel } from './select.ts';

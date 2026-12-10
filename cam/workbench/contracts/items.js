@@ -1,7 +1,6 @@
 // Things a setup's toolpaths keep clear of: blocks such as clamps or a
 // fixture, in the setup's work coordinates. Items the workholding adds itself
 // (vise parallels) are listed but not editable; the operator's own items are.
-import { h, num } from '../format.js';
 
 const PARTS = [['x','Centre X'],['y','Centre Y'],['w','Width X'],['d','Depth Y'],['z0','Z from'],['z1','Z to']];
 // What the operator can add to a setup, each placed where it usually goes
@@ -67,32 +66,6 @@ export function clearOfEverything(item, setup, auto = []) {
   const stock = setup.stockBounds;
   if (stock && overlaps(box, stock)) return false;
   return !auto.some((other) => other.center && other.size && overlaps(box, boxOf({...other, zMin:other.zMin ?? -Infinity, zMax:other.zMax ?? Infinity})));
-}
-
-export function itemsHtml(setup, jobItems, editable) {
-  const mine = (jobItems ?? []).filter((item) => forSetup(item, setup.id));
-  const ids = new Set(mine.map((item) => item.id));
-  const auto = (setup.fixtures?.items ?? []).filter((item) => !ids.has(item.id));
-  const wcs = setup.wcs ?? 'work';
-  const frame = `<p class="note">${h(wcs)} work coordinates</p>`;
-  const rows = mine.map((item) => {
-    const p = parts(inWork(item, setup));
-    const clear = clearOfEverything(item, setup, auto)
-      ? `<p class="note warn">Touches neither the stock nor the workholding.</p>` : '';
-    return `<div class="item" data-item="${h(item.id)}">
-      <div class="itemhead"><input type="text" data-item-part="name" value="${h(item.name ?? '')}" aria-label="Name" ${editable ? '' : 'disabled'}>
-        ${editable ? `<button class="x" data-item-op="remove" aria-label="Remove ${h(item.name)}" title="Remove">×</button>` : ''}</div>
-      ${editable ? `<div class="seg itemplace" role="group" aria-label="Place ${h(item.name)}"><span>Place</span>${PLACES.map(([at, short, label]) =>
-        `<button data-item-at="${at}" title="${h(label)}">${h(short)}</button>`).join('')}</div>` : ''}
-      <div class="fields three">${PARTS.map(([k, l]) => `<div class="fld"><label>${h(l)}</label><div class="box unit"><input type="text" inputmode="decimal"
-        data-item-part="${k}" value="${h(p[k] == null ? '' : num(p[k], 3))}" ${editable ? '' : 'disabled'}><span class="u">mm</span></div></div>`).join('')}</div>
-      ${clear}${Array.isArray(item.setup) || item.setup ? '' : '<p class="note">Applies to every setup.</p>'}</div>`;
-  }).join('');
-  const fixed = auto.map((item) => `<div class="item fixed"><b>${h(item.name ?? 'Workholding')}</b>
-    <span class="note">${h(num(item.size?.[0] ?? 0, 1))} × ${h(num(item.size?.[1] ?? 0, 1))} mm · from the workholding</span></div>`).join('');
-  return `<div class="items">${rows ? frame : ''}${fixed}${rows}${!fixed && !rows ? '<p class="note">Nothing besides the part and the workholding.</p>' : ''}
-    ${editable ? `<div class="presets">${PRESETS.map(([preset, label]) =>
-      `<button class="btn" data-item-op="add" data-item-preset="${preset}">${h(label)}</button>`).join('')}</div>` : ''}</div>`;
 }
 
 // The job's item list after one change in this setup's control, or an error.

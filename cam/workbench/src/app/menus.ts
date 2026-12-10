@@ -1,7 +1,7 @@
 // What the top bar's menus do: posting (the program number and comment
 // kept per job), the issue actions, and the toolpath right-click menu.
 import { api } from '../api.ts';
-import { downloads as sheetDownloads, programNumberProblem, setSheetUrl } from '../../ui/menus.js';
+import { downloads as sheetDownloads, programNumberProblem, setSheetUrl } from '../../contracts/menus.js';
 import { S, redraw } from './state.ts';
 import { download, enqueue } from './session.ts';
 import { closeMenu, openMenu, showIssue } from './select.ts';

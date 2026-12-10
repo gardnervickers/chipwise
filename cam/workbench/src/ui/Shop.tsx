@@ -12,8 +12,8 @@ import {
   drawerToggle, drawerUse, editRecord, hideShop, inJob, pickShopRecord, pickShopTab, rack, recordTitle, records,
   removeRecord, section, sections, setShopOnly, showShop, useRecord, usedBy,
 } from '../app/shop.ts';
-import { choicesOf } from '../../ui/shop.js';
-import { chipFields } from '../../ui/drawer.js';
+import { choicesOf } from '../../contracts/shop.js';
+import { chipFields } from '../../contracts/drawer.js';
 import { num, sentence, template } from '../lib/format.ts';
 import { useStrips } from '../lib/strips.ts';
 import { Check, Icon, IconButton, Input, NumberBox, Select, cx } from './kit.tsx';
@@ -77,7 +77,7 @@ function ShopRack({sec, list, cur, used}: {sec: any, list: any[], cur: any, used
   useReveal(ref, '[aria-pressed="true"]', `${sec.id}:${cur?.id}`);
   const k = rackScale(list, 112, 64, 2.2);
   const job = list.filter((r) => !r.mine), kept = list.filter((r) => r.mine);
-  const slot = (r: any) => <button key={r.id} class="slot" aria-pressed={r === cur} aria-label={recordTitle(sec, r)} title={recordTitle(sec, r)}
+  const slot = (r: any) => <button key={r.id} class="rslot" aria-pressed={r === cur} aria-label={recordTitle(sec, r)} title={recordTitle(sec, r)}
     onClick={() => pickShopRecord(r.id)}>
     {used.has(r.id) && <i class="dot" title="In this job" />}
     <b class="num">{r.mine ? ' ' : `T${r.number ?? ''}`}</b>

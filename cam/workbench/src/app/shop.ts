@@ -3,7 +3,7 @@
 // manifest's description of it: where its records come from, which fields
 // to show in which groups, and how a record is chosen for the job.
 import { api } from '../api.ts';
-import { fitting, matches, rankTools } from '../../ui/drawer.js';
+import { fitting, matches, rankTools } from '../../contracts/drawer.js';
 import { S, redraw, toast, viewport } from './state.ts';
 import { enqueue } from './session.ts';
 import { edit } from './edits.ts';

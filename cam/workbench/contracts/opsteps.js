@@ -3,7 +3,7 @@
 // each field with its step and marks as core the few that sum up a folded
 // step. Only one step is open at a time; an open step shows all of its
 // fields, and a folded step reads as one line.
-import { num } from '../format.js';
+import { num } from '../src/lib/format.ts';
 import { stateOf, widgetOf } from './fields.js';
 
 // The steps a toolpath of these fields shows, each with the core fields that

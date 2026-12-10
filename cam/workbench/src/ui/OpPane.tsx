@@ -6,10 +6,10 @@
 import { chainSources, chainsFor, hasChainSource, missingEdges } from '../../contracts/chains.js';
 import { kindChoice } from '../../contracts/proposals.js';
 import { entryWords, picksOf } from '../../contracts/picks.js';
-import { compound } from '../../ui/compound.js';
-import { stateOf, widgetOf } from '../../ui/fields.js';
-import { changedFrom, problemStep, stepLine } from '../../ui/opsteps.js';
-import { depthLine } from '../../ui/planes.js';
+import { compound } from '../../contracts/compound.js';
+import { stateOf, widgetOf } from '../../contracts/fields.js';
+import { changedFrom, problemStep, stepLine } from '../../contracts/opsteps.js';
+import { depthLine } from '../../contracts/planes.js';
 import { S, litSig, version, viewport } from '../app/state.ts';
 import { updating } from '../app/plan.ts';
 import { cutData, featureLabel, indexes, needsTargets, openStep, openTab, targetSpec, opGroups } from '../app/inspect.ts';

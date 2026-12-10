@@ -9,11 +9,11 @@ import { alongAxis, pickAt, picksOf, withoutEntries } from '../../contracts/pick
 import { accepts, withTarget } from '../../contracts/proposals.js';
 import { chainEnds, chainPreview, chainsFor } from '../../contracts/chains.js';
 import { Ladder, RUNG_WORDS, chamferWidth, edgeAngle, faceSlope, nearestOnEdge } from '../../contracts/ladder.js';
-import { compound } from '../../ui/compound.js';
-import { stateOf, widgetOf } from '../../ui/fields.js';
-import { heightLevels, heightSurface, indexTurn, levelAt, levelText, radial } from '../../ui/planes.js';
-import { edgeSnaps, nearestSnap, partSnapsNear, setupSnaps, snapOrigin } from '../../ui/snaps.js';
-import { toModel, toWork } from '../../ui/items.js';
+import { compound } from '../../contracts/compound.js';
+import { stateOf, widgetOf } from '../../contracts/fields.js';
+import { heightLevels, heightSurface, indexTurn, levelAt, levelText, radial } from '../../contracts/planes.js';
+import { edgeSnaps, nearestSnap, partSnapsNear, setupSnaps, snapOrigin } from '../../contracts/snaps.js';
+import { toModel, toWork } from '../../contracts/items.js';
 import { featureLabel, stepOpen, opPickStep } from './inspect.ts';
 import { S, lensSig, litSig, redraw, tagsSig, toast, viewport } from './state.ts';
 import { enqueue } from './session.ts';
