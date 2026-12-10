@@ -407,20 +407,18 @@ impl SetupSimulation {
         // findings, the faces left with stock, then the stock's other findings.
         let mut issues: Vec<_> = program_findings.iter().map(issue).collect();
         let ops = operations(planned, program, &op_ids, &motion);
-        // The faces the job leaves with stock are named, one row for each
-        // kind of feature.
-        let (left, others): (Vec<_>, Vec<_>) = stock_findings
+        // Stock left on the part's faces is not reported (Gardner,
+        // 2026-12-10): the stock view shows it, and it may be meant. A
+        // thread that was not cut cannot be seen there, so it is one note.
+        let (threads, others): (Vec<_>, Vec<_>) = stock_findings
             .iter()
-            .partition(|finding| {
-                [code::STOCK_ON_FACE, code::THREAD_NOT_CUT].contains(&finding.code)
-            });
+            .filter(|finding| {
+                ![code::STOCK_ON_FACE, code::FACE_UNRESOLVED].contains(&finding.code)
+            })
+            .partition(|finding| finding.code == code::THREAD_NOT_CUT);
         let up = geometry::display_frame(planned, None)
             .map_or([0.0, 0.0, 1.0], |frame| frame.model_direction([0.0, 0.0, 1.0]));
-        issues.extend(stock_left::rows(part, up, &left));
-        let (unresolved, others): (Vec<_>, Vec<_>) = others
-            .into_iter()
-            .partition(|finding| finding.code == code::FACE_UNRESOLVED);
-        issues.extend(stock_left::unresolved(&unresolved));
+        issues.extend(stock_left::rows(part, up, &threads));
         issues.extend(others.into_iter().map(issue));
         issues.extend(blank_note.as_ref().map(issue));
         Ok(Self {

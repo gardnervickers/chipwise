@@ -613,14 +613,13 @@ mod tests {
         let (clean, export) = post(&planned, &report, &simulations);
         assert_eq!(export["eligible"], true, "{export}");
         // Only the top is faced: the sides and the bottom are still in the
-        // stock. The job shows that and counts it, and still reads ready:
-        // material left may be meant.
+        // stock. That is not reported and takes nothing from ready; the
+        // stock view shows it.
         assert_eq!(
             clean["readiness"]["state"], "ready",
             "{}",
             clean["readiness"]
         );
-        assert_eq!(clean["readiness"]["stockLeft"]["count"], 2);
         assert_eq!(clean["readiness"]["warnings"], 0);
 
         // One finding added to the replay's report, as the replay words it.

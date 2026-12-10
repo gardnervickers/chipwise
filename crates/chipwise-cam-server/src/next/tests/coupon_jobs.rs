@@ -10,8 +10,6 @@ use crate::{api::router_for, sessions::App};
 use axum::{Router, http::StatusCode};
 
 const HOLES: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/holes.step");
-const SLOTS: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/slots.step");
-const POCKET: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/pocket.step");
 const BLIND_HOLE: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/blind-hole.step");
 const BAR_CROSS_BORE: &[u8] =
     include_bytes!("../../../../../cam/fixtures/coupons/bar-cross-bore.step");
@@ -138,9 +136,8 @@ async fn coupon_outside_profile_held_up_by_the_vise_says_what_is_left() {
     let snapshot = call(&app, "GET", &job, Value::Null, StatusCode::OK).await;
     let readiness = &snapshot["readiness"];
     // The vise hold-up is a note. Only the switched-off suggestions leave
-    // the job unfinished. The stock the one profile leaves (the walls below
-    // the vise limit, the bottom, the top no toolpath faced and the hole no
-    // toolpath drilled) is shown and counted, and holds nothing.
+    // the job unfinished. The stock the one profile leaves is not reported:
+    // the stock view shows it.
     assert_eq!(readiness["state"], "incomplete", "{readiness}");
     assert_eq!(
         readiness["unfinished"],
@@ -152,20 +149,6 @@ async fn coupon_outside_profile_held_up_by_the_vise_says_what_is_left() {
         json!(["1 operation stopped above the vise"]),
         "{readiness}"
     );
-    let left: Vec<_> = readiness["notes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|note| note["kind"] == "left")
-        .filter_map(|note| note["text"].as_str())
-        .collect();
-    assert!(left.contains(&"Ø5 hole is not machined"), "{left:?}");
-    // The workbench's count is the same four places, in the same words.
-    assert_eq!(readiness["stockLeft"]["count"], 4, "{readiness}");
-    assert_eq!(
-        readiness["stockLeft"]["text"], "4 places with material left",
-        "{readiness}"
-    );
     let issues = call(
         &app,
         "GET",
@@ -174,29 +157,18 @@ async fn coupon_outside_profile_held_up_by_the_vise_says_what_is_left() {
         StatusCode::OK,
     )
     .await;
-    let warnings: Vec<_> = issues["issues"]
-        .as_array()
-        .unwrap()
+    let rows = issues["issues"].as_array().unwrap();
+    let warnings: Vec<_> = rows
         .iter()
         .filter(|issue| issue["severity"] == "warn")
-        .collect();
-    // One warning, for the switched-off toolpaths. Each kind of face left
-    // with stock is a note that carries its faces.
-    let kinds: Vec<_> = warnings
-        .iter()
         .filter_map(|issue| issue["kind"].as_str())
         .collect();
-    assert_eq!(kinds, ["switchedOff"], "{issues:#}");
-    let left: Vec<_> = issues["issues"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|issue| issue["kind"] == "left" && issue["target"]["faces"].is_array())
-        .collect();
-    assert_eq!(left.len(), 4, "{issues:#}");
+    assert_eq!(warnings, ["switchedOff"], "{issues:#}");
     assert!(
-        left.iter().all(|issue| issue["severity"] == "info"
-            && !issue["target"]["faces"].as_array().unwrap().is_empty()),
+        rows.iter().all(|issue| {
+            let title = issue["title"].as_str().unwrap_or_default();
+            !title.contains("of stock") && !title.contains("not machined")
+        }),
         "{issues:#}"
     );
     assert_eq!(readiness["warnings"], 1, "{readiness}");
@@ -210,105 +182,12 @@ async fn coupon_outside_profile_held_up_by_the_vise_says_what_is_left() {
     assert_eq!(vise["op"]["id"], profile["id"], "{vise}");
 }
 
-// From #258: a pocket whose floor finish is switched off keeps the stock
-// roughing leaves on its floor. With every suggested toolpath on, the pocket
-// is clean; without the floor finish the job names the pocket and does not
-// read ready.
-#[tokio::test]
-async fn coupon_pocket_without_its_floor_finish_keeps_stock_on_the_floor() {
-    let pocket_rows = |issues: &Value| -> Vec<Value> {
-        issues["issues"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|issue| {
-                issue["kind"] == "left"
-                    && issue["title"]
-                        .as_str()
-                        .is_some_and(|title| title.starts_with("Pocket"))
-            })
-            .cloned()
-            .collect()
-    };
-    for (floor_finish, expected) in [(true, 0), (false, 1)] {
-        let draft = draft_running("pocket.step", POCKET, |op| {
-            floor_finish || op["name"] != "Finish floor Z-5"
-        })
-        .await;
-        let app = router_for(App::open_with_registry(None, None).unwrap());
-        let (job, snapshot) = upload(&app, "pocket.step", POCKET, Some(&draft)).await;
-        verified(&app, &job, snapshot["rev"].as_u64().unwrap()).await;
-        let issues = call(
-            &app,
-            "GET",
-            &format!("{job}/issues"),
-            Value::Null,
-            StatusCode::OK,
-        )
-        .await;
-        let rows = pocket_rows(&issues);
-        assert_eq!(rows.len(), expected, "{floor_finish}: {issues:#}");
-        if let [row] = rows.as_slice() {
-            assert!(row["title"].as_str().unwrap().contains("of stock"), "{row}");
-            assert!(!row["target"]["faces"].as_array().unwrap().is_empty(), "{row}");
-            let snapshot = call(&app, "GET", &job, Value::Null, StatusCode::OK).await;
-            // Shown and counted. The job reads incomplete for the toolpath
-            // that is switched off, not for the stock.
-            let readiness = &snapshot["readiness"];
-            assert!(readiness["stockLeft"]["count"].as_u64().unwrap() > 0);
-            let unfinished = readiness["unfinished"].as_array().unwrap();
-            assert!(
-                unfinished.len() == 1
-                    && unfinished[0]
-                        .as_str()
-                        .is_some_and(|line| line.ends_with("switched off")),
-                "{readiness}"
-            );
-        }
-    }
-}
-
-// A 12 mm slot that ends square is milled with a 10 mm cutter, which leaves
-// its 5 mm radius in the two end corners. The slot toolpath says so in a
-// note; the stock in those rounds is the cutter's own shape and is not
-// reported again as stock left on the slot's walls.
-#[tokio::test]
-async fn coupon_slot_corner_rounds_are_not_stock_left() {
-    let draft = draft_running("slots.step", SLOTS, |_| true).await;
-    let app = router_for(App::open_with_registry(None, None).unwrap());
-    let (job, snapshot) = upload(&app, "slots.step", SLOTS, Some(&draft)).await;
-    let report = verified(&app, &job, snapshot["rev"].as_u64().unwrap()).await;
-    let problems = report["problems"].as_array().unwrap();
-    let xy = |problem: &Value| {
-        let [x, y, _]: [f64; 3] = serde_json::from_value(problem["xyz"].clone()).unwrap();
-        (x, y)
-    };
-    let rounds: Vec<_> = problems
-        .iter()
-        .filter(|problem| problem["radiusMm"].is_number())
-        .collect();
-    assert!(!rounds.is_empty(), "{problems:#?}");
-    for left in problems
-        .iter()
-        .filter(|problem| problem["source"] == "stockLeft")
-    {
-        for round in &rounds {
-            let (a, b) = (xy(left), xy(round));
-            let reach = round["radiusMm"].as_f64().unwrap() + 1.0;
-            assert!(
-                f64::hypot(a.0 - b.0, a.1 - b.1) > reach,
-                "{left} within {round}"
-            );
-        }
-    }
-}
-
 // From #286: the plate's Ø4.2 blind hole is a tap drill's size, so the part
 // means it to be threaded M5. Bored to size and never threaded, it is not
 // finished: the job names the thread and shows the hole. Nothing about which
-// toolpaths the job has decides this, only the stock around the hole. The
-// job still reads ready: material left may be meant, so it is shown and
-// holds nothing.
+// toolpaths the job has decides this, only the stock around the hole. It is
+// a note and the job still reads ready: the hole may be meant plain. Stock
+// left on the part's faces is not listed at all; the stock view shows it.
 #[tokio::test]
 async fn coupon_tap_drill_hole_bored_but_not_threaded_is_not_finished() {
     let draft = draft_running("holes.step", HOLES, |_| true).await;
@@ -340,70 +219,17 @@ async fn coupon_tap_drill_hole_bored_but_not_threaded_is_not_finished() {
     assert_eq!(thread["severity"], "info", "{thread}");
     assert!(thread["at"]["xyz"].is_array(), "{thread}");
     assert!(!thread["target"]["faces"].as_array().unwrap().is_empty());
-    // One count: the places the Issues list shows are the count and the
-    // words the workbench shows beside the status (#289).
-    let places = issues["issues"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|issue| issue["kind"] == "left" && issue["target"]["faces"].is_array())
-        .count();
-    assert_eq!(readiness["stockLeft"]["count"], places, "{readiness}");
-    assert_eq!(
-        readiness["stockLeft"]["text"],
-        format!("{places} places with material left"),
-        "{readiness}"
+    // The plate's sides and bottom, still in the stock after one setup,
+    // are not listed.
+    assert!(
+        issues["issues"].as_array().unwrap().iter().all(|issue| {
+            let title = issue["title"].as_str().unwrap_or_default();
+            !title.contains("of stock") && !title.contains("not machined")
+        }),
+        "{issues:#}"
     );
+    assert!(readiness.get("stockLeft").is_none(), "{readiness}");
     assert_eq!(readiness["unfinished"], json!([]), "{readiness}");
-}
-
-// From #260: a counterbore cuts only its own recess. With the drill for the
-// hole under it switched off, that hole is still full of stock: the job says
-// so by name and shows its faces, whatever toolpath names the hole.
-#[tokio::test]
-async fn coupon_counterbore_alone_leaves_its_through_hole_not_machined() {
-    let draft = draft_running("holes.step", HOLES, |op| op["name"] != "Machine 1 × Ø5 mm").await;
-    let app = router_for(App::open_with_registry(None, None).unwrap());
-    let (job, snapshot) = upload(&app, "holes.step", HOLES, Some(&draft)).await;
-    let counterbore = ops(&snapshot)
-        .find(|op| op["kind"] == "counterbore")
-        .expect("the counterbore");
-    assert_eq!(counterbore["status"], "generated", "{counterbore}");
-    let revision = snapshot["rev"].as_u64().unwrap();
-    verified(&app, &job, revision).await;
-    let snapshot = call(&app, "GET", &job, Value::Null, StatusCode::OK).await;
-    let readiness = &snapshot["readiness"];
-    assert_eq!(readiness["state"], "incomplete", "{readiness}");
-    let issues = call(
-        &app,
-        "GET",
-        &format!("{job}/issues"),
-        Value::Null,
-        StatusCode::OK,
-    )
-    .await;
-    let holes: Vec<_> = issues["issues"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|issue| {
-            issue["title"]
-                .as_str()
-                .is_some_and(|title| title.contains("not machined"))
-        })
-        .collect();
-    // The two drilled through holes and the bored blind hole are clean.
-    let [hole] = holes.as_slice() else {
-        panic!("{issues:#}");
-    };
-    assert_eq!(hole["title"], "Ø5 hole is not machined", "{hole}");
-    assert_eq!(hole["severity"], "info", "{hole}");
-    assert!(hole["at"]["xyz"].is_array(), "{hole}");
-    let faces = hole["target"]["faces"].as_array().unwrap();
-    assert!(!faces.is_empty(), "{hole}");
-    // The same faces are the ones the workbench outlines as not machined.
-    let outlined = readiness["stockLeft"]["faces"].as_array().unwrap();
-    assert!(faces.iter().all(|face| outlined.contains(face)), "{readiness}");
 }
 
 // A through drill breaks out under the stock, into the gap the parallels

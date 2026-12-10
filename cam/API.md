@@ -32,17 +32,12 @@ With no blockers, it is `checking` while planning or verification is pending,
 `incomplete` when both have settled and machining coverage remains unfinished,
 and `ready` when both have settled and the nonempty program has full coverage.
 
-What the job leaves not machined is read from the stock its last program
-leaves on each face of the part, and around each hole the part means to be
-threaded. `readiness.stockLeft` is `null` until verification of the revision
-has settled, then `{count, faces, text}`: the number of places with material
-left, their face ids, and the line to show. Each place is also a note in
-`/issues` (`kind: "left"`, `target.faces`). Material left may be meant, so it
-is shown and never changes `readiness.state` or counts as a warning: a job
-with `stockLeft.count > 0` can be `ready`. `incomplete` means a toolpath is
-switched off or not in the program. The round a finishing cutter leaves in a
-sharp inside corner along the tool, and the cone a drill's point leaves at the
-bottom of a blind hole, are not counted.
+Stock left on the part is not reported: the stock view shows it, and it may
+be meant. It never changes `readiness.state`, and it is in neither `/issues`
+nor the setup sheet. `incomplete` means a toolpath is switched off or not in
+the program. A hole the part means to be threaded (an authored thread, or a
+tap drill's diameter) whose thread the final stock shows was not cut is one
+note in `/issues` (`kind: "left"`, `target.faces`).
 
 ## Revisions and failures
 

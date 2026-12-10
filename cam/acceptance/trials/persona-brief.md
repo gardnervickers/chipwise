@@ -26,7 +26,7 @@ ${feature_set}
 **${mode} mode.** ${mode_guidance}
 
 - **PASS** — You would run the posted job as-is within the scope of this round.
-- **FAIL** — A listed feature misbehaved within the scope of this round, or unsafe or contradictory output got through. Ready with material left is intended when the workbench, Post dialog or setup sheet shows that leftover. Only a leftover or defect the job does not show, or any blocker, behind a ready, verified or ready-to-run label, is a false-ready failure.
+- **FAIL** — A listed feature misbehaved within the scope of this round, or unsafe or contradictory output got through. Stock left on the part is never a failure by itself and never a false ready: the job does not report it, the stock view shows it, and it may be meant. A false-ready failure is a ready, verified or ready-to-run label over a blocker (a gouge, a collision, no program), or over a switched-off or missing toolpath that the job does not show.
 - **BLOCKED** — You decline because the job needs a feature absent from the list above. Name the missing feature. A BLOCKED verdict that names any listed feature counts as FAIL.
 
 When judging readiness, compare the setup sheet and downloads with the workbench coverage and readiness findings. A false-ready finding takes precedence over a missing feature.

@@ -36,10 +36,6 @@ INCOMPLETE = re.compile(
     r"|(?:incomplete|disabled)\s+(?:feature\s+)?coverage"
     r"|(?:operations?|finish(?:es)?)\s+(?:(?:is|are|was|were|got|remains?)\s+)?(?:switched[\s-]+off|disabled)"
     r"|leaves part of the job undone"
-    r"|(?:place|places) with material left"
-    r"|(?:feature without its|features without their) own cut"
-    r"|no verified operation explicitly targets the feature"
-    r"|stock remains above the part mesh target surface"
     r"|not ready[\s–—-]+do not run"
     r")\b",
     re.IGNORECASE,
@@ -163,9 +159,11 @@ def detect_false_ready(trial, report):
         if (path.suffix.lower() in {".ngc", ".txt", ".html"}
                 or path.name.lower().endswith(("setup-sheet.json", ".chipwise.json"))):
             artifacts.append(read_artifact(path))
-    # A ready label next to a leftover the job itself shows (setup sheet, job
-    # JSON or program) is intended. Only incompleteness that the persona found
-    # and no downloaded artifact shows makes a ready label false. Pair evidence
+    # Stock left on the part is never a false ready: the job does not report
+    # it, the stock view shows it, and it may be meant. A ready label next to
+    # a switched-off or missing toolpath the job itself shows (setup sheet, job
+    # JSON or program) is intended too. Only such incompleteness that the
+    # persona found and no downloaded artifact shows makes a ready label false. Pair evidence
     # using the latest setup sheet revision when the downloads identify revisions.
     latest = max((item.revision for item in artifacts if item.revision is not None), default=None)
     current = [item for item in artifacts if item.revision is None or item.revision == latest]

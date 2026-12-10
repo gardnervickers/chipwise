@@ -1,11 +1,11 @@
-//! The faces the job leaves with stock, as rows of the problem list: one
-//! note for each kind of feature, naming it, with its faces so the
-//! workbench can show them on the part. A note, not a warning: the stock
-//! may be meant, so it is shown and the job still reads ready.
+//! Rows of the problem list for what the replay finds left in a feature,
+//! named as a machinist names the feature and carrying its faces.
 //!
-//! The replay judges this once, on the stock the job's last program leaves
-//! ([chipwise_finding::code::STOCK_ON_FACE]). Nothing else decides whether
-//! the part is finished.
+//! Only a thread that was not cut is listed
+//! ([chipwise_finding::code::THREAD_NOT_CUT]): nothing else shows it. Stock
+//! left on the part's faces is not reported (Gardner, 2026-12-10): the stock
+//! view shows it, and it may be meant. The replay still measures it
+//! ([chipwise_finding::code::STOCK_ON_FACE]) for a host that wants it.
 
 use std::collections::BTreeMap;
 
@@ -193,29 +193,6 @@ pub(super) fn rows(part: &Part, up: [f64; 3], findings: &[&Finding]) -> Vec<Valu
         .collect()
 }
 
-/// One note for the faces too small for the replay to judge
-/// ([chipwise_finding::code::FACE_UNRESOLVED]), with those faces.
-pub(super) fn unresolved(findings: &[&Finding]) -> Option<Value> {
-    let first = findings.first()?;
-    let mut faces: Vec<_> = findings.iter().filter_map(|finding| finding.face).collect();
-    faces.sort_unstable();
-    let least = millimetres(first.limit.unwrap_or(0.0));
-    let mut row = super::issue(first);
-    row["message"] = json!(match faces.len() {
-        1 => format!("1 face is too small to check for stock left (under {least} mm²)"),
-        count => format!("{count} faces are too small to check for stock left (under {least} mm²)"),
-    });
-    row["source"] = json!("stockUnresolved");
-    row["faces"] = json!(
-        faces
-            .iter()
-            .map(|face| geometry::face_id(*face))
-            .collect::<Vec<_>>()
-    );
-    row["count"] = json!(faces.len());
-    Some(row)
-}
-
 #[cfg(test)]
 mod tests {
     use chipwise_finding::{At, Class, Frame, Severity, code};
@@ -301,23 +278,6 @@ mod tests {
         assert_eq!(holes["op"], Value::Null);
         assert_eq!(rows[2]["op"], "blend");
         assert_eq!(rows[4]["op"], "floor");
-        // Faces too small to judge are one note, not a warning, and are
-        // not counted as left unfinished.
-        let small = |face| Finding {
-            face: Some(face),
-            limit: Some(1.0),
-            ..Finding::new(code::FACE_UNRESOLVED, Class::Inconclusive, Severity::Note)
-        };
-        let (a, b) = (small(8), small(9));
-        let note = unresolved(&[&a, &b]).unwrap();
-        assert_eq!(
-            note["message"],
-            "2 faces are too small to check for stock left (under 1 mm²)"
-        );
-        assert_eq!(note["severity"], "note");
-        assert_eq!(note["faces"], json!(["face-8", "face-9"]));
-        assert!(!chipwise_cam::verification::leaves_part_unfinished(&note));
-        assert_eq!(unresolved(&[]), None);
         // Threads that were not cut are one row named by the thread.
         let thread = |face| Finding {
             face: Some(face),

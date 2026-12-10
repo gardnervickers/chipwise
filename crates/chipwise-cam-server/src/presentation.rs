@@ -646,28 +646,13 @@ pub(crate) fn snapshot(
     // Coverage that is worth knowing but does not leave the job unfinished:
     // a note, which neither makes the job incomplete nor counts as a
     // warning. A vise holding a cut above the part's bottom is the ordinary
-    // one-setup job. A feature no toolpath names is not said at all: whether
-    // it is cut is read from the stock the program leaves on its faces
-    // (`stockLeft`), which roughing may well have cleared.
+    // one-setup job. A feature no toolpath names is not said at all:
+    // roughing may well have cleared it, and stock left shows in the stock
+    // view.
     let coverage_notes: Vec<_> = [(vise_stopped, &vise_summary)]
         .into_iter()
         .filter_map(|(count, text)| (count > 0).then_some(text))
         .collect();
-    // What the last program leaves not machined, once the replay has judged
-    // its stock: the faces the workbench outlines on the part, and the count
-    // it shows. Null until then.
-    let stock_left = verification.map(|report| {
-        let left: Vec<_> = rows(&report["problems"])
-            .filter(|problem| problem["source"] == "stockLeft" && problem["accepted"] != true)
-            .collect();
-        let faces: Vec<_> = left
-            .iter()
-            .flat_map(|problem| rows(&problem["faces"]))
-            .collect();
-        // One count everywhere: the places with material left that the
-        // unfinished line, the Post dialog and the Issues list also go by.
-        json!({"count":material_left, "faces":faces, "text":left_summary})
-    });
     let blocked_coverage: Vec<_> = [
         (left_out_count > 0).then(|| format!("{left_out_summary}.")),
         (switched_off > 0).then(|| format!("{off_summary}.")),
@@ -694,7 +679,6 @@ pub(crate) fn snapshot(
         "toolLibrary":draft.tool_catalog().ok().map(|library| tool_views(&library["tools"])),
         "readiness":{"state":state, "blockers":blockers, "notes":notes,
             "leftoverCount":leftover_count, "unfinished":unfinished, "coverageNotes":coverage_notes, "blockedCoverage":blocked_coverage,
-            "stockLeft":stock_left,
             "coverage":{"leftOut":left_out_count, "switchedOff":switched_off, "materialLeft":material_left,
                 "viseStopped":vise_stopped, "featuresWithoutCut":features_without_cut}}});
     // A Tap is offered only on a machine that taps rigidly.
