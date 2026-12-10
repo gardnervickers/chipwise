@@ -29,18 +29,20 @@ use chipwise_stockview::{AnalyticStock, StockBlank};
 use chipwise_toolpath::{MoveKind, OpId, Span, ToolId, Toolpath};
 use serde_json::json;
 
-const BRACKET: &[u8] = include_bytes!("../../../cam/samples/bracket.step");
+const DRILLED_PLATE: &[u8] = include_bytes!("../../../cam/fixtures/coupons/drilled-plate.step");
+const SLOTS: &[u8] = include_bytes!("../../../cam/fixtures/coupons/slots.step");
 
-fn bracket_operation(kind: &str) -> (Part, Planner, Job, String) {
-    let part = analyse_step(BRACKET).unwrap();
+fn coupon_operation(step: &[u8], kind: &str) -> (Part, Planner, Job, String) {
+    let part = analyse_step(step).unwrap();
     let mut planner = Planner::default();
     let job = Job {
         workholding: Some(Workholding::Plate),
         stock: Stock::grown([22., 22., 0.], [22., 22., 1.]),
         ..Job::default()
     };
+    // The outline names the suggested operations without planning them.
     let mut job = planner
-        .plan_preview_with_registry(
+        .outline(
             &part,
             chipwise_cam::Planner::default()
                 .with_suggested_setups(&part, job)
@@ -55,9 +57,11 @@ fn bracket_operation(kind: &str) -> (Part, Planner, Job, String) {
         if operation.enabled {
             id = Some(operation.id.clone());
             if kind == "outside_profile" {
+                // 0.5 mm above the bottom of the 10 mm plate under 1 mm of
+                // top stock.
                 operation
                     .overrides
-                    .insert("floor_z_mm".into(), json!(-25.5));
+                    .insert("floor_z_mm".into(), json!(-10.5));
             }
         }
     }
@@ -65,7 +69,7 @@ fn bracket_operation(kind: &str) -> (Part, Planner, Job, String) {
         part,
         planner,
         job,
-        id.expect("the bracket has this operation"),
+        id.expect("the coupon has this operation"),
     )
 }
 
@@ -205,9 +209,9 @@ fn check_fixture_leftover(part: &Part, planned: &Planned, id: &str, fixture: &st
 }
 
 #[test]
-fn bracket_facing_and_outside_profile_trim_the_corner_keepout() {
+fn facing_and_outside_profile_trim_the_corner_keepout() {
     for kind in ["facing", "outside_profile"] {
-        let (part, mut planner, mut job, id) = bracket_operation(kind);
+        let (part, mut planner, mut job, id) = coupon_operation(DRILLED_PLATE, kind);
         job.fixtures = serde_json::from_value(json!({"items":[{
             "kind":"keepout", "id":"K1", "corner":"-X-Y", "size":[18.,16.], "depth":"all"
         }]}))
@@ -219,7 +223,7 @@ fn bracket_facing_and_outside_profile_trim_the_corner_keepout() {
 
 #[test]
 fn facing_trims_a_clamp_touching_the_part() {
-    let (part, mut planner, mut job, id) = bracket_operation("facing");
+    let (part, mut planner, mut job, id) = coupon_operation(DRILLED_PLATE, "facing");
     assert_eq!(job.setups[0].axes.face(), Some("top"));
     let [ox, oy, oz] = chipwise_cam::plan::setup_coordinates(part.bbox, &job.stock, &job.setups[0])
         .unwrap()
@@ -239,7 +243,7 @@ fn facing_trims_a_clamp_touching_the_part() {
 
 #[test]
 fn a_fixture_covering_the_operation_refuses_with_its_id() {
-    let (part, mut planner, mut job, id) = bracket_operation("facing");
+    let (part, mut planner, mut job, id) = coupon_operation(DRILLED_PLATE, "facing");
     job.fixtures = serde_json::from_value(json!({"items":[{
         "kind":"keepout", "id":"K-cover",
         "min":[-1000.,-1000.,-100.], "max":[1000.,1000.,100.]
@@ -371,7 +375,7 @@ fn flat_finish_trims_a_clamp_and_reports_fixture_leftovers() {
 
 #[test]
 fn slot_strategy_trims_a_keepout_and_replays_the_named_leftover() {
-    let (part, mut planner, mut job, _) = bracket_operation("slot");
+    let (part, mut planner, mut job, _) = coupon_operation(SLOTS, "slot");
     let mut id = None;
     for op in &mut job.operations {
         op.enabled = op.kind == OpKind::Slot && op.name == "Mill 6 mm slot";
@@ -387,7 +391,7 @@ fn slot_strategy_trims_a_keepout_and_replays_the_named_leftover() {
         path.spans.iter().any(|span| match span {
             Span::ConstantAxis { moves, .. } => moves.iter().any(|motion| {
                 let end = motion.curve.end();
-                motion.kind == MoveKind::Cut && end.x >= 17.0 - 1e-6 && (end.z - floor).abs() < 1e-6
+                motion.kind == MoveKind::Cut && end.x >= 9.0 - 1e-6 && (end.z - floor).abs() < 1e-6
             }),
             _ => false,
         })
@@ -399,7 +403,8 @@ fn slot_strategy_trims_a_keepout_and_replays_the_named_leftover() {
     let [ox, oy, oz] = chipwise_cam::plan::setup_coordinates(part.bbox, &job.stock, &job.setups[0])
         .unwrap()
         .origin_model;
-    let [x, y] = [17.0 - ox, 25.0 - oy];
+    // The slot's +X cap centre on the slots coupon.
+    let [x, y] = [9.0 - ox, 10.0 - oy];
     let rim = part.bbox.max[2] - oz;
     job.fixtures = serde_json::from_value(json!({"items":[{
         "kind":"keepout", "id":"slot-end-keepout",
