@@ -38,6 +38,8 @@ const CELLS: [f64; 4] = [64.0, 16.0, 4.0, 1.0];
 const MAX_CELLS: usize = 1 << 16;
 // Interior stations for travel on a chord with rotary motion.
 const TRAVEL_STATIONS: u32 = 8;
+// Joint motion in mm per mm of retract below which a joint does not move.
+const RATE_EPS: f64 = 1e-9;
 
 /// Why a pose or chord is unavailable on the machine.
 #[derive(Debug, Clone, PartialEq)]
@@ -195,6 +197,63 @@ impl<'a> MachinePoseClearance<'a> {
             (from, joints) = (to, end);
         }
         None
+    }
+
+    /// How far along `axis` a straight retract from `tip` can go before a
+    /// linear joint reaches the end of its travel: the machine's own safe
+    /// height, such as home Z, for this pose. `None` when travel is not
+    /// known for the setup, when no limited joint moves along the retract,
+    /// when the pose is already outside travel, or when a machine body is
+    /// met on the way up. The angles are those of the setup's branch.
+    pub fn safe_height(&self, tip: Point3, axis: Unit3) -> Option<f64> {
+        let offset = self.carriage_offset?;
+        let joints = self.joints(tip, axis, self.near)?;
+        let carriage = |tip: Point3| {
+            let solved = self.kin.joints_for_tip(tip.to_array(), joints, self.gauge);
+            Vec3::new(solved[0], solved[1], solved[2]) + offset
+        };
+        // At fixed angles the carriage is affine in the tip.
+        let base = carriage(tip);
+        let rate = carriage(tip + axis.get()) - base;
+        let mut height = f64::INFINITY;
+        for joint in self.model.linear() {
+            let index = joint.name.index();
+            let (position, rate) = (base[index], rate[index]);
+            if !joint.contains(position) {
+                return None;
+            }
+            let limit = if rate > RATE_EPS {
+                joint.max
+            } else if rate < -RATE_EPS {
+                joint.min
+            } else {
+                None
+            };
+            if let Some(limit) = limit {
+                height = height.min(((limit - position) / rate).max(0.0));
+            }
+        }
+        if !height.is_finite() || height <= 0.0 {
+            return None;
+        }
+        let top = tip + axis.get() * height;
+        if self
+            .checker
+            .check_motion(
+                Some(&self.assembly),
+                &self.obstacles,
+                self.gauge,
+                joints,
+                joints,
+                |fraction| tip.lerp(top, fraction),
+                height,
+                true,
+            )
+            .is_some()
+        {
+            return None;
+        }
+        Some(height)
     }
 
     fn chord_hit(

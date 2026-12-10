@@ -73,6 +73,10 @@ impl PoseObstacles for MachineObstacles<'_> {
             .map(hit)
     }
 
+    fn safe_height(&self, tip: Point3, axis: Unit3) -> Option<f64> {
+        self.clearance.safe_height(tip, axis)
+    }
+
     fn fingerprint(&self, h: &mut FingerprintHasher) {
         // The scene, stock and assembly are part of the operation's own key.
         h.write_str("chipwise/machine-obstacles/1");

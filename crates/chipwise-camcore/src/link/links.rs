@@ -960,9 +960,23 @@ impl State {
         // previous piece, and whether any failed later than that.
         let mut withdrawal_failed = false;
         let mut failed_after_withdrawal = false;
-        for step in [0.0, 1.0, 2.0, 4.0] {
+        let highest = distance + 4.0 * clearance_step;
+        let ladder = [0.0, 1.0, 2.0, 4.0].map(|step| (distance + step * clearance_step, true));
+        // When the machine met the routes tried so far, one more goes over
+        // whatever of it is in the way: up to the machine's own safe height,
+        // where it knows one, if that is above the highest rung. It is asked
+        // for only once every rung below has failed. Its failure is not one
+        // the refusal explains, so it leaves the withdrawal record alone.
+        let machine_rung = std::iter::once_with(|| {
+            checks
+                .machine_safe_raise(surface, pre.into_iter().chain([target]))
+                .filter(|&height| height > highest)
+                .map(|height| (height, false))
+        })
+        .flatten();
+        for (height, on_ladder) in ladder.into_iter().chain(machine_rung) {
             stats::link_candidate();
-            let via = raise(surface, distance + step * clearance_step);
+            let via = raise(surface, height);
             let Some(top) = exit(via, target) else {
                 continue;
             };
@@ -996,15 +1010,15 @@ impl State {
                 let Some((from_top, withdrawal)) =
                     self.withdraw(checks, via, from, previous.cut_here)?
                 else {
-                    withdrawal_failed = true;
+                    withdrawal_failed |= on_ladder;
                     continue;
                 };
                 if changes_axis && !checks.park(from_top)? {
-                    failed_after_withdrawal = true;
+                    failed_after_withdrawal |= on_ladder;
                     continue;
                 }
                 let Some(route) = transfer(via, from_top.tip, top.tip) else {
-                    failed_after_withdrawal = true;
+                    failed_after_withdrawal |= on_ladder;
                     continue;
                 };
                 let motions = std::iter::once(from_top.tip)
@@ -1012,7 +1026,7 @@ impl State {
                     .collect::<Vec<_>>();
                 let cross = entry::lines(&motions, target.axis, MoveKind::Rapid);
                 if !checks.exterior_transfer(&cross)? {
-                    failed_after_withdrawal = true;
+                    failed_after_withdrawal |= on_ladder;
                     continue;
                 }
                 connection.add(withdrawal, checks, tag);
