@@ -2,30 +2,94 @@
 
 Chipwise provides a native Rust feeds-and-speeds backend, Fusion CAM add-ins and the native STEP-to-CAM app under `cam/`. The STEP app serves a local web workbench and uses pluggable posts. GPU simulation and browser/WASM CAM remain outside the active scope unless explicitly requested. Historical source is preserved in the main checkpoints named in README.md.
 
-## Development
+These are Gardner's standing rules for working here. They exist so that any agent can pick up work and carry it through on its own, and so that no change waits hours on a build, a test or a landing. Where a rule and a habit disagree, follow the rule.
 
-- Use the project Nix flake/development shell for dependencies. Run the complete source suite with `nix develop -c scripts/check.sh`; individual Python checks use `nix develop -c python -m pytest -q`.
-- The integration lane runs the full suite, and runs `scripts/preflight.sh` (every golden, ratchet and toolpath-kind-list test, a build of all test binaries, the Node tests) when it lands a branch. Preflight narrows itself to the crates a branch can reach when only test sources under `crates/*/tests/` changed, and skips its Rust step for documentation; any other change takes the whole workspace. Workers run only focused tests for what they changed before reporting a branch ready, through the shared build tree described under Tests. When a golden moves on purpose, `scripts/preflight.sh --bless` regenerates all of them at once; review the diff. See [CAM acceptance metrics](cam/acceptance/metrics/README.md).
-- Work lands on `main` only through the [integration lane](docs/integration.md): push a side branch and report it ready with the command that tests it; the integrator merges ready branches in batches with `scripts/integrate.sh`. Nobody else pushes `main`.
-- The native calculator lives in `crates/chipwise-feeds/`. Python profile/catalog interfaces and compatible calculation APIs live in `mymill_feeds/`; Fusion adapters live in `fusion_addins/`. Keep calculation code free of Fusion APIs.
-- Python import names, public command aliases and Fusion add-in IDs remain stable for compatibility. Configured Fusion calculations must fail visibly if the selected native backend is missing or incompatible.
-- Strategies and adapters read stock only through the stock query interface, `chipwise_stockview::StockView`. They keep no record of stock or of cleared material of their own; `chipwise-camcore/tests/private_stock_models.rs` is the ratchet.
-- The application keeps a job's stock as `chipwise_stockview::StockSnapshot` and makes it through a `StockBuilder`, so a host can supply another stock model. It names the built-in `DexelStock` only where the default builder is, in `chipwise-cam/src/engine/stock.rs`, and in tests; `chipwise-cam/tests/stock_model_names.rs` is the ratchet.
-- For gardnervickers repositories use `robo-git` for commits/network operations and `robo-gh` for GitHub APIs. If provisioning is unavailable, report `robo-github-setup` / `sync-robo-github-token`; do not use human credentials, read credential files or change managed authentication.
-- For a local Git worktree use `nix develop` or an explicit `git+file://` reference; avoid `path:.` copies of ignored build output.
+## Working independently
+
+The loop for any agent, inside the project or not. Each step links to its section below.
+
+1. **Pick.** Take the highest-priority unclaimed issue in your area from the Roadmap ([#19](https://github.com/gardnervickers/chipwise/issues/19)). See [Issues and claiming work](#issues-and-claiming-work).
+2. **Claim.** Add `status:claimed` and comment `Claimed by <you>`. Check [Ownership and overlaps](#ownership-and-overlaps) before touching shared core files.
+3. **Branch.** Work on your own `claude/<topic>` branch off current `main`.
+4. **Build and test** only through the shared build tree, with focused coupon tests. See [Building](#building) and [Tests](#tests).
+5. **Hand off.** Ratchets, push, then the handoff line. See [Handing off a branch](#handing-off-a-branch).
+6. **Land.** The lane merges it; you fix only real failures it sends back. See [Landing](#landing).
+7. **Close.** Close the issue naming the landing commit, tick it in the Roadmap, and file an issue for anything you deferred.
+
+## Code layout
+
+- The native calculator lives in `crates/chipwise-feeds/`. Python profile/catalog interfaces and calculation APIs live in `mymill_feeds/`; Fusion adapters live in `fusion_addins/`. Keep calculation code free of Fusion APIs. Configured Fusion calculations fail visibly if the selected native backend is missing or incompatible.
+- Strategies and adapters read stock only through `chipwise_stockview::StockView` and keep no stock or cleared-material record of their own (ratchet: `chipwise-camcore/tests/private_stock_models.rs`).
+- The application keeps a job's stock as `chipwise_stockview::StockSnapshot`, made through a `StockBuilder`, so a host can supply another stock model. It names the built-in `DexelStock` only in `chipwise-cam/src/engine/stock.rs` and in tests (ratchet: `chipwise-cam/tests/stock_model_names.rs`).
+- No backwards compatibility: saved jobs, formats and APIs may change without migrations or shims. The one exception is Fusion add-in IDs, which Fusion's registration depends on.
+
+## Building
+
+All builds and tests on the NixOS box go through the shared cached build tree. Never build in your own worktree, and never compile the workspace cold per worktree.
+
+- From your worktree run `~/src/github.com/gardnervickers/chipwise-wt/bin/chipwise-build <command>`. It copies your files (uncommitted too, ignored not) into a shared slot with a warm cache, queues behind other callers, and runs the command niced in the dev shell. `chipwise-status` shows who holds each slot.
+- Your own runs use `--cargo-profile quick` (incremental, seconds per rebuild). Handoff commands and the lane use `--cargo-profile ci`.
+- Run only focused nextest filters for what you changed. In a worker slot, never run `scripts/preflight.sh`, whole-package `scripts/rust_tests.py`, `--profile slow`, `--run-ignored`, or `UPDATE_GOLDEN`/`--bless` over a whole package. Never run `git stash` inside a slot (the stash stack is shared), and rustfmt only your own files.
+- Off the box, run the same focused commands in the project Nix shell: `nix develop -c <command>`. For a worktree use `nix develop` or a `git+file://` reference, never `path:.`.
 
 ## Tests
 
-The whole suite, with no after-merge tier left over, must run in under 5 minutes on the gate host ([#140](https://github.com/gardnervickers/chipwise/issues/140)).
+The full suite runs in under 5 minutes ([#140](https://github.com/gardnervickers/chipwise/issues/140)).
 
-- **Small coupons with known answers.** A test uses the smallest geometry that shows the behaviour: built in the test, or the cube in `cam/fixtures/step-units/`. When a test needs a feature the cube lacks, add a coupon a few centimetres across with that one feature under `cam/fixtures/coupons/`, together with the script that writes it. It asserts an answer known independently of the code under test: a closed-form value, a containment or conservation property, a count, an explicit refusal. Pin a golden only for a format.
-- **A few seconds at most, measured.** A small part is not enough by itself: a default job on a coupon still plans every operation and replays the posted program (about 1 s for the cube, 2 s for a pocket plate, 11 s for a plate with four holes and 47 s for a 30 mm dome on a quiet box when this was written; see the [test speed note](docs/research/2026-12-07-test-speed.md)). Test at the lowest level that shows the behaviour: a planner called on a coupon with only the operation under test, a post fed hand-built moves, and the server only for what the server does. A server test adds only the operations it checks. Do not plan a part to check something downstream of planning.
-- **Whole parts are a short, capped list.** The sample parts in `cam/samples/` are inputs only to the integration tests: one per sample, planning its part once and holding every assertion that needs that part. There are no material or settings variants of a whole sample: a check that needs another material or other settings goes on a coupon. Adding to that list means removing or speeding up something else, so the suite stays under its 5 minutes. A test that is still slow on a coupon counts against the same cap; report the operation's plan time under [#76](https://github.com/gardnervickers/chipwise/issues/76).
-- **No new slow tests.** `scripts/slow-tests.txt` is being emptied and only shrinks. Do not add to it: preflight refuses a change that does. When you touch a test that plans a sample part, move its checks to a coupon or into that sample's integration test. Existing tests are converted under #140, each with its owner's review of what moved where.
-- **An oracle runs its small version in the suite.** A fuzz or oracle test runs a smaller version of itself in the suite, in a few seconds, with its counts and coverage assertions kept: a spread of its seeded cases or dense queries, one machine of several, or a coupon in place of a whole part. The full version stays beside it as `#[ignore = "release oracle: ..."]` and is listed in `scripts/release-oracles.txt`, which the after-merge tier runs after each landing. Only the full twin of a suite test goes on that list; it is not a place to park a slow test.
-- **One shared build tree on the NixOS box.** Do not build or test in your own worktree there. From your worktree, run every build and test as `~/src/github.com/gardnervickers/chipwise-wt/bin/chipwise-build <command>`. It copies your files (uncommitted ones too, ignored ones not) into one shared build tree with a warm cache, waits its turn behind other callers and runs the command in the dev shell. Build your focused tests with the `quick` profile (`cargo nextest run --cargo-profile quick`): it is incremental, so a one-line edit rebuilds a crate's tests in seconds rather than minutes, and every caller shares its cache. The lane builds with `ci`. Run only the tests for what you changed. `chipwise-status` in the same directory shows who holds the lane and who waits.
-- **A handoff names its tests.** When you report a branch ready, give the exact nextest command that covers the change, with its packages and a filter: `cargo nextest run --cargo-profile ci -p <crate> -E 'test(<name>) | test(<name>)'`. The command must not match any test in `scripts/slow-tests.txt`. A module filter given to plain `cargo test` pulls slow tests in and stalls the lane. For all of a crate's gate tests use `scripts/rust_tests.py -p <crate>`, which leaves the slow tier out. Before reporting, run `scripts/ratchets.sh` through `chipwise-build` and say it passed: it runs every allowance ratchet (kind and setting literals, trig calls, stock names) in seconds, and these were most of the reds at landing. A count over its allowance is yours to fix; a count under it only needs the allowance lowered, which the lane also does on landing.
-- **These rules are checked, not only written** (Gardner, 2026-12-07, so that tests never bottleneck the work again). The numbers and checks are in `scripts/suite_rules.py`. Preflight fails a change that adds a line to the slow list. Every gate run names the tests over the 5 s budget and those over the 60 s limit; a test over the limit cannot move to the slow list, so its check moves to a coupon or a lower level. Every full check prints `SUITE TIME` against the 300 s cap with the number of tests still on the slow list, and the lane reports that line for each batch. The limit and the cap each start as a report and become a failure in the change that first shows a quiet-host run meeting them; once on they stay on. Timed failures are not enforced while the host is overloaded, and say so. Raising a number, switching a check off or adding an entry to `scripts/slow-tests.allow.json` is Gardner's decision alone.
+- **Small coupons with known answers.** Each test uses the smallest geometry that shows the behaviour: built in the test, the cube in `cam/fixtures/step-units/`, or a coupon a few centimetres across with one feature under `cam/fixtures/coupons/` (with the script that writes it). It asserts an answer known independently of the code: a closed-form value, a containment or conservation property, a count, an explicit refusal. Pin a golden only for a format.
+- **A few seconds at most.** Test at the lowest level that decides the behaviour: the calculator, a planner called with only the operation under test, a post fed hand-built moves. Server tests check only what the server adds. Do not plan a part to check something downstream of planning.
+- **Whole parts are a short, capped list.** One integration test per sample in `cam/samples/`, planning its default job once and holding every assertion that needs that part. No material or settings variants; those go on coupons. Adding to the list means removing or speeding up something else.
+- **No whole-sample byte-identical proofs.** Toolpaths may change between versions; coupon tests carry the guarantees.
+- **The slow list only shrinks.** `scripts/slow-tests.txt` is being emptied. A new slow test, or a suite over its cap, is a bug to fix right away. When you touch a test that plans a sample part, move its checks to a coupon or into that sample's integration test.
+- **Oracles run small in the suite.** A fuzz or oracle test runs a reduced version in the suite in a few seconds, keeping its count and coverage assertions. The full twin is `#[ignore = "release oracle: ..."]`, listed in `scripts/release-oracles.txt`, and runs after merge. That list is not a place to park slow tests.
+- **Enforced by scripts.** `scripts/suite_rules.py` holds the numbers. Preflight refuses a change that adds to the slow list. Every gate run names tests over 5 s and over the 60 s limit, and every full check prints `SUITE TIME` against the 300 s cap. Each timed check becomes a failure once a quiet-host run meets it, and stays on; neither is enforced while the host is overloaded. Raising a number, switching a check off or adding to `scripts/slow-tests.allow.json` is Gardner's decision alone.
+
+## Handing off a branch
+
+1. Run your focused tests through `chipwise-build` with `quick`.
+2. Run `scripts/ratchets.sh` through `chipwise-build`. A count over its allowance is yours to fix; one under it the lane lowers.
+3. Push your own `claude/` branch with `robo-git push origin HEAD:<branch>`. Never push `main`.
+4. Report the handoff as one line in the lane's intake format, `<branch>|<sha>|<command>`, and say ratchets passed. The SHA comes from `git rev-parse` of the pushed head. The command is the exact one covering the change, `cargo nextest run --cargo-profile ci -p <crate> -E 'test(<name>) | test(<name>)'`, and must match no test in `scripts/slow-tests.txt` (a module filter given to plain `cargo test` pulls slow tests in). Name any golden that must move.
+5. Set the issue to `status:review` and post the handoff line there. Project threads also send it to the coordinator, who queues it. Agents cannot yet queue their own branch ([#256](https://github.com/gardnervickers/chipwise/issues/256)); do not append to the lane's queue file by hand.
+
+## Landing
+
+Work reaches `main` only through the integration lane ([docs/integration.md](docs/integration.md)).
+
+- The lane lands in batches of branches that share no files, merged onto the latest `main`, with one scoped preflight plus each branch's handoff command. A red batch is split in halves until the failing branch is alone.
+- The lane fixes golden moves and allowance shrinks itself; only real failures go back to the owner. A landing takes minutes, and no change waits in the queue for hours.
+- Slow-tier and whole-part tests run after merge on the shop Mac, never during landing.
+
+## Ownership and overlaps
+
+- Respect file and area owners named on the issue or in the project notes. Coordinate before editing a file another thread owns.
+- Branches that touch the same core files (camcore `link/*`, sim stock, the gate chain, `pipeline/resolve`) are serialized: land one, then rebase the next.
+- Keep your branch mergeable onto current `main`. A conflicting branch is returned unless the conflict is a trivial union.
+
+## Issues and claiming work
+
+GitHub issues are the source of truth for planned and in-progress work. The pinned **Roadmap** issue ([#19](https://github.com/gardnervickers/chipwise/issues/19), label `roadmap`) lists every open issue by priority; keep it current.
+
+- **Labels.** Each issue has one or more `area:*` labels and exactly one priority (`P0` gets compute first, then `P1`, `P2`, `P3`). `needs-decision` means it waits on the owner; `speculative` means an idea to confirm with the owner before big work.
+- **Status.** At most one status label. None means open and unclaimed. `status:claimed` (owned, not started), `status:in-progress`, `status:blocked` (say on what in a comment), `status:review` (worker done; waiting for review or the owner's look).
+- **Claim before working.** Only claim an issue with no status label: add `status:claimed` and comment `Claimed by <thread or agent>`. Never take over someone else's claim; ask in a comment. Switch to `status:in-progress` when work starts.
+- **Split freely.** Issues start large. The owner of an issue may split it: open each piece with the same area and priority labels, attach it as a sub-issue of the parent (or list it as `- [ ] #N` in the parent body), and keep the parent open until all pieces close.
+- **File what you defer.** Anything left for later gets its own issue, linked from the Roadmap.
+- **Keep it current.** Change the status label when the state changes and comment with what a newcomer needs (branch, commit, result). Close with a comment naming the landing commit on `main`, and tick it in the Roadmap.
+- **Research** that informs upcoming work goes in `docs/research/` and is linked from the issues it informs.
+
+## Product and UX
+
+- When in doubt, copy Fusion's UX.
+- No hint or guide text in the UI. Warnings are rare and real.
+- Toolpath type is chosen only in the add-toolpath picker.
+- Every geometric value can be set from a selection.
+
+## Speed work
+
+- Measure before building, on a quiet host.
+- Park an idea that does not pay, with its numbers and notes on the issue.
+- Stop when the next step gives under about 10%.
 
 ## External state and validation
 
@@ -35,13 +99,6 @@ Preserve ignored runtime.json, native caches, local build output and unrelated d
 
 Coordinate edits between engine and Fusion owners. Source/headless checks do not establish live Fusion Apply/Cancel behavior, generated toolpath acceptance or physical machining validation.
 
-## Issues and claiming work
+## Git and GitHub
 
-GitHub issues are the source of truth for planned and in-progress work. The pinned **Roadmap** issue (label `roadmap`) lists every open issue by priority; keep it current.
-
-- **Labels.** Each issue has one or more `area:*` labels and exactly one priority (`P0` gets compute first, then `P1`, `P2`, `P3`). `needs-decision` means it waits on the owner; `speculative` means an idea to confirm with the owner before big work.
-- **Status.** At most one status label. None means open and unclaimed. `status:claimed` (owned, not started), `status:in-progress`, `status:blocked` (say on what in a comment), `status:review` (worker done; waiting for review or the owner's look).
-- **Claim before working.** Only claim an issue with no status label: add `status:claimed` and comment `Claimed by <thread or agent>`. Never take over someone else's claim; ask in a comment. Switch to `status:in-progress` when work starts.
-- **Split freely.** Issues start large. The owner of an issue may split it: open each piece with the same area and priority labels, attach it as a sub-issue of the parent (or list it as `- [ ] #N` in the parent body), and keep the parent open until all pieces close.
-- **Keep it current.** Change the status label when the state changes and comment with what a newcomer needs (branch, commit, result). Close with a comment naming the commit on `main`, and tick it in the Roadmap. New work gets a new issue linked from the Roadmap.
-- **Research** that informs upcoming work goes in `docs/research/` and is linked from the issues it informs.
+For gardnervickers repositories use `robo-git` for commits and network operations and `robo-gh` for GitHub APIs. If provisioning is unavailable, report `robo-github-setup` / `sync-robo-github-token`; do not use human credentials, read credential files or change managed authentication.

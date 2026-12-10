@@ -24,10 +24,8 @@ to memory.
    `chipwise-build`, with `--cargo-profile quick` (incremental; seconds per
    rebuild where `ci` takes minutes). Do not run preflight or the full suite: the lane runs
    preflight with your targeted tests when it lands the branch. If a golden
-   moved on purpose, `scripts/preflight.sh --bless` regenerates every golden in
-   one go (Rust first, then the Node fixtures that read them) and lists what
-   changed; review that diff before committing. Ratchet allowlists are never
-   blessed.
+   moves on purpose, name it in the handoff; the lane re-blesses goldens on
+   every landing. Ratchet allowlists are never blessed.
 2. Run `scripts/ratchets.sh` through `chipwise-build` (it builds with `quick`;
    the lane sets `CHIPWISE_CARGO_PROFILE=ci`). It builds only the
    allowance ratchets (kind and setting literals, trig calls, stock names,
