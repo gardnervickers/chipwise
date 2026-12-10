@@ -58,6 +58,10 @@ filleted-slot.step - 50 x 30 x 10 plate with one closed slot 10 wide, 33 long
                   and 5 deep whose square ends have 4 mm corner fillets.
 chamfered-plate.step - 40 x 30 x 10 plate whose four top edges have a 1 mm
                   45 degree chamfer.
+bar-flat-keyway.step - a 12 mm round bar 24 long along +X from the origin with
+                  a flat 1 deep on top from X2 to X10 that runs out onto the
+                  round each side, and a keyway 3 wide and 1 deep underneath
+                  from X14 to X22.
 bar-cross-bore.step - a 12 mm round bar 24 long along +X from the origin with a
                   4 mm hole through it along Y at its middle: a turned face, two
                   end faces across the bar and a bore through it, for rotary
@@ -270,6 +274,14 @@ def bar_flat_short():
     return cut(bar, box(4, 0, -10, 10, 14, 10 - 6 + 1.5))
 
 
+def bar_flat_keyway():
+    # A flat 1 deep on top that runs out onto the round each side, and a
+    # keyway 3 wide and 1 deep underneath.
+    axes = gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(1, 0, 0), gp_Dir(0, 0, 1))
+    bar = BRepPrimAPI_MakeCylinder(axes, 6, 24).Shape()
+    return cut(cut(bar, box(6, 0, 5, 8, 14, 2)), box(18, 0, -7, 8, 3, 2))
+
+
 def bar_cross_bore():
     axes = gp_Ax2(gp_Pnt(0, 0, 0), gp_Dir(1, 0, 0), gp_Dir(0, 0, 1))
     bar = BRepPrimAPI_MakeCylinder(axes, 6, 24).Shape()
@@ -342,7 +354,7 @@ COUPONS = {"pocket": pocket, "holes": holes, "dome": dome, "flip": flip, "profil
            "bar-flat": bar_flat, "bar-flat-walled": bar_flat_walled,
            "bar-flat-short": bar_flat_short, "pocket-hole": pocket_hole,
            "filleted-slot": filleted_slot, "chamfered-plate": chamfered_plate,
-           "bar-cross-bore": bar_cross_bore, "dish": dish,
+           "bar-cross-bore": bar_cross_bore, "bar-flat-keyway": bar_flat_keyway, "dish": dish,
            "step-holes": step_holes, "split-bore": split_bore}
 
 

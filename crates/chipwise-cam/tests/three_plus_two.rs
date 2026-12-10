@@ -18,6 +18,9 @@ use serde_json::{Value, json};
 const BAR_FLAT: &[u8] = include_bytes!("../../../cam/fixtures/coupons/bar-flat.step");
 /// The same bar 8 mm long, for checks on the whole part that stay quick.
 const BAR_FLAT_SHORT: &[u8] = include_bytes!("../../../cam/fixtures/coupons/bar-flat-short.step");
+/// A 12 mm bar 24 long with a flat 1 mm deep on top from X2 to X10 and a
+/// keyway 3 wide and 1 deep underneath from X14 to X22 (#232).
+const BAR_FLAT_KEYWAY: &[u8] = include_bytes!("../../../cam/fixtures/coupons/bar-flat-keyway.step");
 /// The bar's radius.
 const BAR_R: f64 = 6.0;
 
@@ -352,4 +355,65 @@ fn automatic_angles_rough_the_whole_bar_to_a_skin() {
         left.len(),
         &left[..left.len().min(8)]
     );
+}
+
+/// A 2 mm end mill on automatic angles roughs a short flat that runs out
+/// onto the round (#232: its helix orbit was refused), and reports the
+/// keyway underneath, whose 3 mm less the wall allowance is too narrow for
+/// adaptive clearing, as stock left rather than refusing.
+#[test]
+fn a_short_flat_roughs_and_a_narrow_keyway_is_reported() {
+    let part = analyse_step(BAR_FLAT_KEYWAY).unwrap();
+    let mut job: Job = serde_json::from_value(json!({
+        "schema_version": 2,
+        "material": "aluminum",
+        "machine": "pm728vt",
+        "stock": {"kind": "round", "axis": "x", "diameter": {"fixed": 12.4}, "length": {"grow": 0.0}},
+        "setups": [{"id": "top", "origin": {"custom": [0.0, 0.0, 0.0]}, "suggest": false}],
+        "workholding": "none"
+    }))
+    .unwrap();
+    let overrides = [
+        ("tool".to_owned(), json!("em2")),
+        (ORIENTATIONS.to_owned(), json!(AUTOMATIC_ORIENTATIONS)),
+    ]
+    .into_iter()
+    .collect();
+    let id = job
+        .add_operation(
+            ROUGHING,
+            "top",
+            OperationTargets::default(),
+            None,
+            overrides,
+        )
+        .unwrap();
+    let planned = Planner::default()
+        .plan_with_final_stock_with_registry(&part, job, wavefront::registry())
+        .unwrap();
+    let folded = outcome(&planned, &id);
+    assert_eq!(folded["status"], "planned", "{folded:?}");
+    let stock = planned
+        .committed_stock()
+        .expect("the stock after the operation");
+    // Above the flat, more than the floor allowance up, nothing stands.
+    let mut standing = Vec::new();
+    for i in 0..=12 {
+        for j in -4..=4 {
+            let point =
+                chipwise_geom::Point3::new(2.5 + 0.5 * f64::from(i), 0.5 * f64::from(j), 5.7);
+            if stock
+                .occupied(point)
+                .is_ok_and(|occupancy| occupancy.inside)
+            {
+                standing.push(point);
+            }
+        }
+    }
+    assert!(
+        standing.is_empty(),
+        "stock stands over the flat at {standing:?}"
+    );
+    let left = folded["stockLeft"]["text"].as_str().unwrap_or_default();
+    assert!(left.contains("too narrow"), "{folded:?}");
 }
