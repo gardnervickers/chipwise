@@ -280,9 +280,12 @@ def test_score_round_verdicts_and_goal(scored_round, reports, totals, required, 
 
 
 @pytest.mark.parametrize(("artifact", "status", "finding", "false_ready"), [
-    ("setup-sheet.html", "<b>READY <span>TO RUN</span></b>", "<p>Coverage is disabled.</p>", True),
-    ("setup-sheet.txt", "STATUS: READY TO RUN", "PART INCOMPLETE", True),
+    # Ready next to a leftover the job shows is intended; a hidden leftover or any blocker is false ready.
+    ("setup-sheet.html", "<b>READY <span>TO RUN</span></b>", "<p>Coverage is disabled.</p>", False),
+    ("setup-sheet.txt", "STATUS: READY TO RUN", "PART INCOMPLETE", False),
+    ("setup-sheet.txt", "STATUS: READY TO RUN", "Ready to post, but 2 places with material left", False),
     ("program.ngc", "(STATUS: VERIFIED)", "report:Coverage is incomplete.", True),
+    ("setup-sheet.txt", "STATUS: READY TO RUN", "report:The part is incomplete: a hole is not drilled.", True),
     ("setup-sheet.txt", "STATUS: READY", "Readiness: 1 blocker", True),
     ("setup-sheet.txt", "STATUS: POSTED - PART INCOMPLETE", "report:Coverage is disabled.", False),
     ("setup-sheet.txt", "STATUS: READY TO RUN", "report:No disabled coverage.", False),
