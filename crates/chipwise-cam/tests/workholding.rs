@@ -373,3 +373,57 @@ fn a_later_setup_clears_the_stock_it_starts_from() {
         }
     }
 }
+
+/// The two sides' outside profiles overlap. The first side's walls stop a
+/// side clearance above the jaws, so the second side reaches past its grip
+/// by that clearance too, and no ring of stock stays round the part.
+#[test]
+fn the_second_side_profile_reaches_past_where_the_first_side_stopped() {
+    const TALL: &[u8] = include_bytes!("../../../cam/fixtures/coupons/tall-block.step");
+    let coupon = coupon::Coupon::open_with(
+        TALL,
+        Job {
+            setups: ["top", "bottom"]
+                .map(|side| chipwise_cam::Setup {
+                    id: side.into(),
+                    axes: chipwise_cam::SetupAxes::facing(side).unwrap(),
+                    secondary_roughing: side == "bottom",
+                    ..chipwise_cam::Setup::default()
+                })
+                .into(),
+            ..Job::default()
+        },
+    );
+    let [top, bottom] = ["top", "bottom"].map(|side| coupon.suggestion(side, "outside_profile"));
+    let planned = coupon.plan(vec![
+        coupon::suggested(&coupon.suggestion("top", "facing")),
+        coupon::suggested(&top),
+        coupon::suggested(&coupon.suggestion("bottom", "facing")),
+        coupon::suggested(&bottom),
+    ]);
+    // Cut tips in model coordinates: the top profile cuts down to its lowest,
+    // the bottom one up to its highest.
+    let cut_z = |id: &str| -> Vec<f64> {
+        let result = coupon::outcome(&planned, id);
+        assert_eq!(result["status"], "planned", "{result}");
+        planned
+            .programs
+            .iter()
+            .flat_map(|program| &program.toolpaths)
+            .filter(|path| path.op.0 == id)
+            .flat_map(|path| &path.spans)
+            .flat_map(|span| match span {
+                chipwise_toolpath::Span::ConstantAxis { moves, .. } => moves.as_slice(),
+                _ => &[],
+            })
+            .filter(|cut| cut.kind == chipwise_toolpath::MoveKind::Cut)
+            .flat_map(|cut| [cut.curve.start().z, cut.curve.end().z])
+            .collect()
+    };
+    let top_low = cut_z(&top).into_iter().fold(f64::INFINITY, f64::min);
+    let bottom_high = cut_z(&bottom).into_iter().fold(f64::NEG_INFINITY, f64::max);
+    assert!(
+        bottom_high >= top_low + 0.1,
+        "first side stops at {top_low}, second side reaches {bottom_high}"
+    );
+}
