@@ -668,6 +668,7 @@ impl<'a> StandardLinker<'a> {
                     test_fault: self.test_fault,
                     fixed: &fixed,
                     avoid: avoids.as_ref().map(LinkAvoids::new),
+                    machine: Default::default(),
                     stock_bounds,
                     stock,
                     local_stock: local,
@@ -760,12 +761,14 @@ impl<'a> StandardLinker<'a> {
                                 );
                             }
                         }
-                        // An accepted prefix may already have opened this entry.
-                        // Commit just that prefix and retry the unchanged piece.
+                        // An accepted prefix may already have opened this entry,
+                        // or another way round the machine. Commit just that
+                        // prefix and retry the unchanged piece.
                         Err(error)
                             if simulate
                                 && linked > 0
-                                && error.kind == PlanErrorKind::NoAdmissibleEntry =>
+                                && (error.kind == PlanErrorKind::NoAdmissibleEntry
+                                    || error.pose_hit.is_some()) =>
                         {
                             if let Some((profile, queries)) = profile {
                                 profile.retry_queries += queries;

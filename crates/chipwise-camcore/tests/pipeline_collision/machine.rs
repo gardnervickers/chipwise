@@ -325,3 +325,175 @@ fn linked_preview_keeps_the_complete_cut_and_reports_the_machine_contacts() {
         8.0
     );
 }
+
+/// Two rows on the floor, 2 mm apart end to start along x, at a level
+/// just above the part so a link can stay down between them.
+struct Rows;
+
+const ROW_LEVEL: f64 = 0.05;
+
+impl chipwise_camcore::pattern::Pattern for Rows {
+    fn generate(
+        &self,
+        _: &chipwise_camcore::pattern::PatternCtx<'_>,
+    ) -> Result<Vec<chipwise_camcore::pattern::Pass>, chipwise_camcore::pipeline::PlanError> {
+        use chipwise_camcore::pattern::{Pass, PassInfo};
+        Ok([(-3.0, -1.0), (1.0, 3.0)]
+            .into_iter()
+            .enumerate()
+            .map(|(id, (from, to))| {
+                Pass::chart_polyline(
+                    PassInfo::cut(u32::try_from(id).unwrap(), ROW_LEVEL),
+                    Polyline2::new(vec![Point2::new(from, 0.0), Point2::new(to, 0.0)]).unwrap(),
+                )
+            })
+            .collect())
+    }
+}
+
+/// Plans the two rows with a stay-down linker, against `machine` if given.
+fn rows_plan(
+    machine: Option<&dyn PoseObstacles>,
+) -> Result<
+    (
+        chipwise_toolpath::Toolpath,
+        chipwise_camcore::pipeline::PlanStats,
+    ),
+    chipwise_camcore::pipeline::PlanError,
+> {
+    use chipwise_camcore::{
+        link::{EntryStyle, LeadStyle, LinkOptions, StandardLinker},
+        pipeline::{PlanOptions, Projection, plan_with_stats},
+    };
+    let coupon = Coupon::new(DQuat::IDENTITY);
+    let bvh = Bvh::new(&coupon.floor);
+    let scene = coupon.scene(&[]);
+    let mut env = coupon.env(&bvh, &scene, &Admissible::All);
+    env.pose_obstacles = machine;
+    let fixed = Fixed(Unit3::Z);
+    let mut job = coupon.job(&fixed, CollisionResponse::Fail);
+    job.pattern = &Rows;
+    job.projection = Projection::CheckOnly;
+    job.depth = ROW_LEVEL;
+    let linker = StandardLinker::new(
+        LinkOptions {
+            entry: vec![EntryStyle::Plunge],
+            lead_in: vec![LeadStyle::None],
+            stock_margin: 0.0,
+            ..LinkOptions::default()
+        },
+        None,
+    );
+    plan_with_stats(&job, &mut env, &linker, &PlanOptions::default())
+}
+
+/// Tip points along every non-cutting move, no more than 0.05 mm apart.
+fn link_points(path: &chipwise_toolpath::Toolpath) -> Vec<Point3> {
+    use chipwise_toolpath::{MoveKind, Span};
+    let mut points = Vec::new();
+    for span in &path.spans {
+        match span {
+            Span::ConstantAxis { moves, .. } => {
+                for item in moves.iter().filter(|item| item.kind != MoveKind::Cut) {
+                    let length = item.curve.length();
+                    let steps = (length / 0.05).ceil().max(1.0) as u32;
+                    points.extend((0..=steps).map(|i| {
+                        item.curve
+                            .point_at(length * f64::from(i) / f64::from(steps))
+                    }));
+                }
+            }
+            Span::Simultaneous { samples, .. } => {
+                points.extend(samples.iter().map(|sample| sample.tip));
+            }
+            Span::Spline { curve, .. } => {
+                points.extend((0..=64).map(|i| curve.point(f64::from(i) / 64.0)));
+            }
+            Span::Reposition { from, to, .. } => points.extend([from.tip, to.tip]),
+            _ => {}
+        }
+    }
+    points
+}
+
+#[test]
+fn a_machine_that_meets_no_link_leaves_the_rows_unchanged() {
+    let (reference, _) = rows_plan(None).unwrap();
+    let nothing = body(|_, _| false);
+    let (path, stats) = rows_plan(Some(&nothing)).unwrap();
+    assert_eq!(path, reference);
+    assert!(stats.work.machine_chord_checks > 0);
+}
+
+/// Height in mm of the body between the rows above the part.
+const BODY_TOP: f64 = 2.0;
+
+#[test]
+fn a_link_that_would_meet_the_machine_goes_over_it() {
+    let (reference, _) = rows_plan(None).unwrap();
+    // The low route between the rows passes through the body.
+    assert!(
+        link_points(&reference)
+            .iter()
+            .any(|point| point.x.abs() < 0.5 && point.z < BODY_TOP)
+    );
+    let between = body(|tip, _| tip.x.abs() < 0.5 && tip.z < BODY_TOP);
+    let (path, stats) = rows_plan(Some(&between)).unwrap();
+    assert_ne!(path, reference);
+    let crossing: Vec<_> = link_points(&path)
+        .into_iter()
+        .filter(|point| point.x.abs() < 0.5)
+        .collect();
+    assert!(!crossing.is_empty());
+    let lowest = crossing.iter().map(|p| p.z).fold(f64::INFINITY, f64::min);
+    assert!(lowest >= BODY_TOP, "the link dips to z {lowest}");
+    // Both rows are still cut in full.
+    let cut: f64 = path
+        .spans
+        .iter()
+        .filter_map(|span| match span {
+            chipwise_toolpath::Span::ConstantAxis { moves, .. } => Some(
+                moves
+                    .iter()
+                    .filter(|item| item.kind == chipwise_toolpath::MoveKind::Cut)
+                    .map(|item| item.curve.length())
+                    .sum::<f64>(),
+            ),
+            _ => None,
+        })
+        .sum();
+    assert!((cut - 4.0).abs() < 1e-9, "{cut}");
+    // A deterministic budget, a little above the 9 machine chords and 12
+    // link candidates measured when this was written.
+    assert!(
+        stats.work.machine_chord_checks <= 12,
+        "{}",
+        stats.work.machine_chord_checks
+    );
+    assert!(
+        stats.work.link_candidates_tried <= 16,
+        "{}",
+        stats.work.link_candidates_tried
+    );
+}
+
+#[test]
+fn a_piece_only_the_machine_keeps_from_linking_names_both_bodies() {
+    let wall = body(|tip, _| tip.x.abs() < 0.5);
+    let error = rows_plan(Some(&wall)).unwrap_err();
+    assert_eq!(error.stage, Stage::Linking);
+    assert_eq!(error.kind, PlanErrorKind::CollisionUnresolved);
+    let hit = error.pose_hit.as_deref().expect("machine finding");
+    assert_eq!(
+        (hit.first.as_str(), hit.second.as_str()),
+        ("Spindle housing", "A chuck")
+    );
+    assert!(hit.location.x.abs() < 0.5, "{hit:?}");
+    assert!(
+        error
+            .message
+            .contains("Spindle housing cannot clear A chuck"),
+        "{}",
+        error.message
+    );
+}

@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     sync::{
         Mutex,
-        atomic::{AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
 };
 
@@ -19,8 +19,9 @@ use chipwise_toolpath::{CompensationSide, CubicSpline, Feed, MoveKind, PoseSampl
 use rayon::prelude::*;
 
 use crate::pipeline::{
-    FixedAxisCurve, OpInput, PlanEnv, PlanError, PlanErrorKind, PlanWork, ResolvedPass, Stage,
-    resolved_curve, stats, sweeps::scene_sweeps, validation_options,
+    FixedAxisCurve, OpInput, PlanEnv, PlanError, PlanErrorKind, PlanWork, PoseHit,
+    PoseObstacles, ResolvedPass, Stage, resolved_curve, stats, sweeps::scene_sweeps,
+    validation_options,
 };
 use crate::select::obstacles::{AvoidHit, AvoidScenes};
 
@@ -200,9 +201,14 @@ fn line_key(from: Point3, to: Point3, axis: Unit3) -> LineKey {
 
 // Geometry on env.scene is fixed for this operation. This cache contains
 // only exact, certified chords. It survives stock commits because stock is
-// checked independently.
+// checked independently. With a machine provider a certified chord is also
+// clear of the machine, and the machine's own verdicts, clear or not, are
+// kept apart under the same keys.
 #[derive(Default)]
-pub(super) struct LineCertificates(Mutex<BTreeSet<LineKey>>);
+pub(super) struct LineCertificates {
+    clear: Mutex<BTreeSet<LineKey>>,
+    machine: Mutex<HashMap<LineKey, Option<PoseHit>>>,
+}
 
 impl LineCertificates {
     fn key(motion: Motion) -> Option<LineKey> {
@@ -213,14 +219,58 @@ impl LineCertificates {
     }
 
     fn contains(&self, key: LineKey) -> bool {
-        self.0
+        self.clear
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .contains(&key)
     }
 
     fn insert(&self, key: LineKey) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(key);
+        self.clear
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key);
+    }
+
+    /// The machine's verdict on a straight chord at one axis, asked once.
+    /// A translation at a fixed axis sweeps the same machine either way.
+    fn machine(&self, key: LineKey, ask: impl FnOnce() -> Option<PoseHit>) -> Option<PoseHit> {
+        let cache = || self.machine.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(verdict) = cache().get(&key) {
+            return verdict.clone();
+        }
+        let verdict = ask();
+        cache().insert(key, verdict.clone());
+        verdict
+    }
+}
+
+/// Most chords a curved link motion is split into for the machine.
+const MAX_MACHINE_CHORDS: f64 = 1024.0;
+
+/// What the machine met on the link motions tried for one piece.
+#[derive(Default)]
+pub(super) struct LinkMachine {
+    hit: Mutex<Option<PoseHit>>,
+    /// Set while a refusal asks whether the same links pass without the
+    /// machine. No verdict is asked for or recorded then.
+    ignored: AtomicBool,
+}
+
+impl LinkMachine {
+    fn record(&self, hit: &PoseHit) {
+        let key = |hit: &PoseHit| {
+            (
+                hit.first.clone(),
+                hit.second.clone(),
+                hit.location.to_array().map(f64::to_bits),
+            )
+        };
+        let mut kept = self.hit.lock().unwrap_or_else(|e| e.into_inner());
+        // Candidates can be checked in parallel. Keep a stable witness.
+        if kept.as_ref().is_none_or(|previous| key(hit) < key(previous)) {
+            *kept = Some(hit.clone());
+        }
     }
 }
 
@@ -440,6 +490,8 @@ pub(super) struct Checks<'a, 'job, 'env> {
     pub(super) test_fault: super::TestFault,
     pub(super) fixed: &'a ClearanceChecker<'a>,
     pub(super) avoid: Option<LinkAvoids<'a>>,
+    /// Machine bodies and travel met by link motions.
+    pub(super) machine: LinkMachine,
     pub(super) stock_bounds: Option<Aabb3>,
     pub(super) stock: Option<&'a StockScenes<'a>>,
     pub(super) local_stock: Option<LocalStock<'a>>,
@@ -678,9 +730,114 @@ impl<'a> Checks<'a, '_, '_> {
         }))
     }
 
+    /// Forget the avoid zones and machine bodies met so far.
     pub(super) fn reset_avoid(&self) {
         if let Some(avoid) = &self.avoid {
             *avoid.block.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+        *self.machine.hit.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    /// The machine provider while link motions are checked against it. The
+    /// entry screen leaves it out: the screen only refuses what fails with
+    /// its checks relaxed, and the machine has its own refusal.
+    fn machine_provider(&self) -> Option<&dyn PoseObstacles> {
+        self.env.pose_obstacles.filter(|_| {
+            self.entry_screen.is_none() && !self.machine.ignored.load(Ordering::Relaxed)
+        })
+    }
+
+    fn machine_found(&self, hit: Option<PoseHit>) -> Option<PoseHit> {
+        // A finding that could not be resolved blocks the move as well.
+        if let Some(hit) = &hit {
+            self.machine.record(hit);
+        }
+        hit
+    }
+
+    /// The machine's finding on a link motion at one tool axis. A straight
+    /// line is asked once and the verdict kept with the line certificates.
+    /// An arc or helix is asked chord by chord, each no longer than the
+    /// tool radius, from its start pose to its end pose.
+    pub(super) fn machine_blocked(&self, motion: Motion) -> Option<PoseHit> {
+        let obstacles = self.machine_provider()?;
+        let hit = match motion.curve {
+            Curve3::Line { from, to } => self
+                .line_certificates
+                .machine(line_key(from, to, motion.axis), || {
+                    stats::record(|work| work.machine_chord_checks += 1);
+                    obstacles.motion_hit(motion.start(), motion.end())
+                }),
+            curve => {
+                let length = curve.length();
+                self.machine_chords(obstacles, length, |s| ToolPose {
+                    tip: curve.point_at(length * s),
+                    axis: motion.axis,
+                })
+            }
+        };
+        self.machine_found(hit)
+    }
+
+    /// The machine's finding on a move whose tip follows a straight line
+    /// while the axis turns, as the provider interpolates it.
+    fn machine_pose_change(&self, from: ToolPose, to: ToolPose) -> Option<PoseHit> {
+        let obstacles = self.machine_provider()?;
+        stats::record(|work| work.machine_chord_checks += 1);
+        self.machine_found(obstacles.motion_hit(from, to))
+    }
+
+    fn machine_spline(&self, path: &SplinePoseCurve) -> Option<PoseHit> {
+        let obstacles = self.machine_provider()?;
+        // The control polygon bounds the spline's length.
+        let hit = self.machine_chords(obstacles, path.max_speed, |s| path.pose(s));
+        self.machine_found(hit)
+    }
+
+    fn machine_chords(
+        &self,
+        obstacles: &dyn PoseObstacles,
+        length: f64,
+        pose: impl Fn(f64) -> ToolPose,
+    ) -> Option<PoseHit> {
+        let step = if self.radius > 0.0 { self.radius } else { 1.0 };
+        let chords = (length / step).ceil().clamp(1.0, MAX_MACHINE_CHORDS);
+        let count = chords as u32;
+        (0..count).find_map(|i| {
+            stats::record(|work| work.machine_chord_checks += 1);
+            obstacles.motion_hit(
+                pose(f64::from(i) / chords),
+                pose(f64::from(i + 1) / chords),
+            )
+        })
+    }
+
+    /// The machine's refusal, naming both bodies, when a machine finding
+    /// was met and `retry` passes with the machine ignored: the machine
+    /// alone kept every way from working.
+    pub(super) fn machine_refusal(
+        &self,
+        retry: impl FnOnce() -> Result<bool, PlanError>,
+    ) -> Result<Option<PlanError>, PlanError> {
+        let Some(hit) = self
+            .machine
+            .hit
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        else {
+            return Ok(None);
+        };
+        self.machine.ignored.store(true, Ordering::Relaxed);
+        let passes = retry();
+        self.machine.ignored.store(false, Ordering::Relaxed);
+        Ok(passes?.then(|| PlanError::machine(&self.job.op, Stage::Linking, hit)))
+    }
+
+    /// Keep a scene certificate only while the machine is being asked too.
+    fn certify(&self, key: LineKey) {
+        if !self.machine.ignored.load(Ordering::Relaxed) {
+            self.line_certificates.insert(key);
         }
     }
 
@@ -719,11 +876,17 @@ impl<'a> Checks<'a, '_, '_> {
 
     fn certified_line(&self, motion: Motion, exterior: bool) -> Result<bool, PlanError> {
         let Some(key) = LineCertificates::key(motion) else {
+            if self.machine_blocked(motion).is_some() {
+                return Ok(false);
+            }
             return self.scene_clear(&motion.path());
         };
         self.env.cancellation.check(&self.job.op, Stage::Linking)?;
         if self.line_certificates.contains(key) {
             return Ok(true);
+        }
+        if self.machine_blocked(motion).is_some() {
+            return Ok(false);
         }
         let path = motion.path();
         let clear = if self
@@ -745,7 +908,7 @@ impl<'a> Checks<'a, '_, '_> {
             self.scene_clear(&path)?
         };
         if clear {
-            self.line_certificates.insert(key);
+            self.certify(key);
         }
         Ok(clear)
     }
@@ -799,6 +962,9 @@ impl<'a> Checks<'a, '_, '_> {
 
     /// Keep the original stock-bound policy even after proving stock clearance.
     pub(super) fn air_rapid(&self, motion: Motion) -> Result<bool, PlanError> {
+        if self.machine_blocked(motion).is_some() {
+            return Ok(false);
+        }
         if !self.options.allow_rapids_inside_stock_bound
             && self
                 .stock_bounds
@@ -1318,7 +1484,7 @@ impl<'a> Checks<'a, '_, '_> {
         if self.options.prefer_local_link && self.avoid.is_none() {
             self.certified_line(motion, false)
         } else {
-            self.scene_clear(&motion.path())
+            Ok(self.machine_blocked(motion).is_none() && self.scene_clear(&motion.path())?)
         }
     }
 
@@ -1424,6 +1590,9 @@ impl<'a> Checks<'a, '_, '_> {
         {
             return Ok(false);
         }
+        if self.machine_spline(&path).is_some() {
+            return Ok(false);
+        }
         let options = SweepOptions {
             required_margin: reserve,
             ..self.sweep()
@@ -1476,7 +1645,9 @@ impl<'a> Checks<'a, '_, '_> {
         }
         let check = |motion: &Motion| {
             if stock_clear {
-                Ok(motion.curve.validate(CURVE_EPS).is_ok() && self.scene_clear(&motion.path())?)
+                Ok(motion.curve.validate(CURVE_EPS).is_ok()
+                    && self.machine_blocked(*motion).is_none()
+                    && self.scene_clear(&motion.path())?)
             } else {
                 self.checked(*motion, cutting, margin)
             }
@@ -1541,6 +1712,15 @@ impl<'a> Checks<'a, '_, '_> {
         for (&motion, (ready, work)) in motions.iter().zip(stock) {
             stats::record(|total| total.merge(work));
             let key = LineCertificates::key(motion);
+            let ready = match ready {
+                Ok(true)
+                    if !key.is_some_and(|key| self.line_certificates.contains(key))
+                        && self.machine_blocked(motion).is_some() =>
+                {
+                    Ok(false)
+                }
+                ready => ready,
+            };
             if matches!(ready, Ok(true))
                 && !key.is_some_and(|key| self.line_certificates.contains(key))
             {
@@ -1556,7 +1736,7 @@ impl<'a> Checks<'a, '_, '_> {
             if matches!(results[index], Ok(true))
                 && let Some(key) = key
             {
-                self.line_certificates.insert(key);
+                self.certify(key);
             }
         }
         for result in results {
@@ -2533,6 +2713,9 @@ impl<'a> Checks<'a, '_, '_> {
         if from.axis.angle_to(&to.axis) >= std::f64::consts::PI - ANGULAR_EPS {
             return Ok(false);
         }
+        if self.machine_pose_change(from, to).is_some() {
+            return Ok(false);
+        }
         // Both ends are cut poses that were checked. No point of the tool
         // moves farther than the tip's travel plus the axis turn times its
         // distance from the tip (here bounded by length plus radius), so a join that moves the tool less
@@ -2555,7 +2738,9 @@ impl<'a> Checks<'a, '_, '_> {
         }
         let motion =
             LinearMove::new(from, to, self.env.assembly).map_err(|e| self.contact(from.tip, e))?;
-        Ok(self.varying_stock_clear(&motion, [from.tip, to.tip])? && self.scene_clear(&motion)?)
+        Ok(self.varying_stock_clear(&motion, [from.tip, to.tip])?
+            && self.machine_pose_change(from, to).is_none()
+            && self.scene_clear(&motion)?)
     }
 
     fn varying_stock_clear(
