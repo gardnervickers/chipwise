@@ -42,7 +42,10 @@ struct Tally {
     /// edges only: stock in a corner of the blank is further from the part
     /// than any face keeps.
     deepest: [(f64, Point); 2],
-    area: [f64; 3],
+    // Each ray contributes at most its live intervals plus its target
+    // crossing pairs. The grid caps the ray count per axis at 2048²,
+    // and each ray's intervals and crossings must fit addressable slices.
+    stretches: [u128; 3],
 }
 
 impl Tally {
@@ -80,7 +83,6 @@ impl Simulation {
         for axis in 0..3 {
             check_canceled(canceled)?;
             let (u, v) = axes(axis);
-            let area = grid.pitch[u] * grid.pitch[v];
             let step = grid.pitch[axis];
             let found = (0..grid.dims[u] * grid.dims[v])
                 .into_par_iter()
@@ -128,7 +130,7 @@ impl Simulation {
                                     .filter(|(_, hit)| hit.distance > beyond(hit.face));
                                 if let Some((at, hit)) = deepest {
                                     let tally = faces.entry(hit.face).or_default();
-                                    tally.area[axis] += area;
+                                    tally.stretches[axis] += 1;
                                     tally.see(over_face(at, &hit), hit.distance, at);
                                 }
                             }
@@ -151,7 +153,18 @@ impl Simulation {
                     face,
                     max_mm,
                     at,
-                    area_mm2: tally.area.into_iter().fold(0.0, f64::max),
+                    // Counting before scaling gives every parallel fold
+                    // the same area, including a face on the reporting threshold.
+                    area_mm2: tally
+                        .stretches
+                        .into_iter()
+                        .enumerate()
+                        .filter(|(_, count)| *count != 0)
+                        .map(|(axis, count)| {
+                            let (u, v) = axes(axis);
+                            count as f64 * (grid.pitch[u] * grid.pitch[v])
+                        })
+                        .fold(0.0, f64::max),
                 }
             })
             .collect())
@@ -170,7 +183,7 @@ fn merge(mut into: BTreeMap<usize, Tally>, from: BTreeMap<usize, Tally>) -> BTre
     for (face, tally) in from {
         let entry = into.entry(face).or_default();
         for axis in 0..3 {
-            entry.area[axis] += tally.area[axis];
+            entry.stretches[axis] += tally.stretches[axis];
         }
         for (over, (distance, at)) in [true, false].into_iter().zip(tally.deepest) {
             if distance > 0.0 {

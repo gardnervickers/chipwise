@@ -108,6 +108,21 @@ impl PartMesh {
         })
     }
 
+    /// Geometry, winding, face IDs and triangle tie order for nearest-surface
+    /// queries. The BVH splits each triangle range in half until eight or
+    /// fewer remain, so its leaf ranges are determined by this ordering.
+    pub fn surface_fingerprint(&self) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        let mut hash = Sha256::new();
+        for triangle in &self.triangles {
+            for coordinate in triangle.vertices.into_iter().flatten() {
+                hash.update(coordinate.to_le_bytes());
+            }
+            hash.update((triangle.face as u64).to_le_bytes());
+        }
+        hash.finalize().into()
+    }
+
     /// Signed distance to the mesh, negative inside. A point whose sign
     /// cannot be resolved from the mesh's crossings returns NaN.
     pub fn signed_distance(&self, point: Point) -> f64 {

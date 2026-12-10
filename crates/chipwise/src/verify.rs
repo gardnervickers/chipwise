@@ -108,7 +108,7 @@ impl Engine {
         if plan.rev() != document.rev() {
             return Err(Error::Stale);
         }
-        replay(document, plan, setup, None, control)
+        replay(document, plan, setup, None, control, &self.replay)
     }
 
     /// Replay every setup that has toolpaths, in machining order. A setup
@@ -143,7 +143,14 @@ impl Engine {
                     let other = setup_frame(planned, Some(previous.setup())).ok()?;
                     StockTransfer::new(previous.stock(), this.transform_into(other))
                 });
-            let simulation = replay(document, plan, &program.setup, transfer, control)?;
+            let simulation = replay(
+                document,
+                plan,
+                &program.setup,
+                transfer,
+                control,
+                &self.replay,
+            )?;
             setups.push(simulation);
         }
         Ok(Verification {
@@ -160,6 +167,7 @@ fn replay(
     setup: &str,
     transfer: Option<StockTransfer<'_>>,
     control: &SimControl,
+    memo: &crate::replay::ReplayMemo,
 ) -> Result<Simulation, Error> {
     let planned = plan.planned();
     // A host names its operations in the job.
@@ -182,7 +190,7 @@ fn replay(
         planned,
         operation_names: &operation_names,
         transfer,
-        memo: None,
+        memo: Some(memo),
         canceled: control.cancel.flag(),
         timing: &|_, _| {},
     })

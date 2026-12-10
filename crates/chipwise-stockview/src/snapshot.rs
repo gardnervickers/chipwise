@@ -36,6 +36,16 @@ pub trait StockSnapshot: StockView {
         None
     }
 
+    /// Whether an exact replay identifies every observable planner answer.
+    /// Returning true promises both fingerprints are available and that the
+    /// same builder, blank, tolerance and ordered commits (paths, tools and
+    /// options) reproduce the same material, cutting history and commit
+    /// records. A caller with that complete key can skip computing the
+    /// fingerprints. The default requires the relevant fingerprints.
+    fn identified_by_exact_replay(&self) -> bool {
+        false
+    }
+
     /// Approximate heap bytes this snapshot would hold if it shared nothing.
     fn estimated_bytes(&self) -> usize;
 
@@ -121,6 +131,10 @@ impl StockSnapshot for DexelStock {
 
     fn cutting_fingerprint(&self) -> Option<[u8; 32]> {
         Some(DexelStock::cutting_fingerprint(self))
+    }
+
+    fn identified_by_exact_replay(&self) -> bool {
+        true
     }
 
     fn estimated_bytes(&self) -> usize {

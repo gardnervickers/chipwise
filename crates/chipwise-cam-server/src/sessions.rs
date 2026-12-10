@@ -30,7 +30,7 @@ use crate::{
     draft::Draft,
     event_log::EventLog,
     output, part_cache,
-    plan_cache::{OperationPaths, PlanCache, PlanKeys},
+    plan_cache::{OperationPaths, OrderedInputs, PlanCache, PlanKeys, PreparedInput},
     plan_queue::{PlanQueue, Turn},
     presentation,
     simulation::Simulations,
@@ -58,6 +58,7 @@ pub(crate) fn log_timing(rev: u64, stage: &str, started: Instant) {
 
 pub(crate) struct App {
     registry: Option<NextRegistry>,
+    reuse_plans: bool,
     workspace: Option<PathBuf>,
     plan_cache: Option<PlanCache>,
     operation_paths: Option<Arc<OperationPaths>>,
@@ -220,10 +221,11 @@ impl App {
             .unwrap_or_else(|| {
                 let mut simulations =
                     Simulations::new(run.canceled.clone(), self.replay_memo.clone());
-                if let Some((_, _, previous)) = cache
-                    .retained
-                    .iter()
-                    .find(|((job, _), prior, _)| job == id && prior.ptr_eq(&plan_key))
+                if self.reuse_plans
+                    && let Some((_, _, previous)) = cache
+                        .retained
+                        .iter()
+                        .find(|((job, _), prior, _)| job == id && prior.ptr_eq(&plan_key))
                 {
                     simulations.reuse_completed(previous, plan);
                 }
@@ -273,13 +275,17 @@ impl App {
             })
             .transpose()?;
         let event_log = EventLog::open(workspace.as_deref(), event_log_dir)?.map(Arc::new);
+        // A custom registry can observe inputs outside the serialized job.
+        // Its providers opt into their own stage reuse individually.
+        let reuse_plans = registry.is_none() && chipwise_cam::traces::reuse_enabled();
         Ok(Arc::new(Self {
-            plan_cache: if registry.is_none() {
+            reuse_plans,
+            plan_cache: if reuse_plans {
                 workspace.as_deref().map(PlanCache::new)
             } else {
                 None
             },
-            operation_paths: if registry.is_none() {
+            operation_paths: if reuse_plans {
                 workspace
                     .as_deref()
                     .map(|dir| Arc::new(OperationPaths::new(dir)))
@@ -900,7 +906,7 @@ impl App {
         let machined =
             chipwise_cam::bodies::machined(&analyzed.part, draft.engine.bodies)?.map(Arc::new);
         let prior = state.plan.clone();
-        let prior_input = state.input.clone();
+        let prior_input = state.input.as_ref().and_then(|input| input.ordered);
         let cancellation = state.cancellation.clone();
         job.phase(&mut state, "planning", 0);
         drop(state);
@@ -908,14 +914,15 @@ impl App {
 
         let started = Instant::now();
         let input = draft.prepare(part)?;
-        let key = serde_json::to_value(&input).map_err(|error| error.to_string())?;
+        let prepared = PreparedInput::new(&input, self.reuse_plans).map_err(|error| error.to_string())?;
+        let ordered = prepared.ordered;
         log_timing(rev, "prepare", started);
         let started = Instant::now();
-        let prior = prior.filter(|_| prior_input.as_ref() == Some(&key));
+        let prior = prior.filter(|_| ordered.is_some() && prior_input == ordered);
         let reused = prior.is_some();
         // Every new job owns its own draft and reports. An identical import can
         // share its immutable native plan without recomputing plan metadata.
-        let import_plan = if editing {
+        let import_plan = if editing || !self.reuse_plans {
             None
         } else {
             analyzed
@@ -923,21 +930,21 @@ impl App {
                 .lock()
                 .map_err(|error| error.to_string())?
                 .as_ref()
-                .filter(|(input, _)| *input == key)
+                .filter(|(input, _)| Some(*input) == ordered)
                 .map(|(_, plan)| Arc::clone(plan))
         };
         let reused_import = import_plan.is_some();
         let cache_key = self
             .plan_cache
             .as_ref()
-            .map(|_| PlanCache::key(&part.sha256, &key));
+            .map(|_| PlanCache::key(&part.sha256, &prepared.value));
         let disk_hit = if reused || reused_import {
             None
         } else {
             self.plan_cache
                 .as_ref()
                 .zip(cache_key.as_deref())
-                .and_then(|(cache, key)| cache.load(key))
+                .and_then(|(cache, key)| cache.load(key, ordered?))
                 .filter(|plan| plan.job.step.sha256 == part.sha256)
                 .map(Arc::new)
         };
@@ -985,11 +992,14 @@ impl App {
             },
             started,
         );
-        if !editing && !reused_import {
+        if let Some(ordered) = ordered
+            && !editing
+            && !reused_import
+        {
             *analyzed
                 .import_plan
                 .lock()
-                .map_err(|error| error.to_string())? = Some((key.clone(), plan.clone()));
+                .map_err(|error| error.to_string())? = Some((ordered, plan.clone()));
         }
 
         let started = Instant::now();
@@ -1019,22 +1029,26 @@ impl App {
                 .draft
                 .prepare(part)
                 .ok()
-                .and_then(|input| serde_json::to_value(input).ok())
-                .or(Some(key));
+                .and_then(|input| PreparedInput::new(&input, self.reuse_plans).ok())
+                .or(Some(prepared));
             state.plan_revision = Some(rev);
         }
         if !reused {
             state.operation_previews.clear();
-            state.plan_cache_keys = cache_key.filter(|_| !reused_disk).map(|input| {
-                let reconciled = state
-                    .input
-                    .as_ref()
-                    .map_or_else(|| input.clone(), |job| PlanCache::key(&part.sha256, job));
-                PlanKeys {
-                    input,
-                    reconciled,
-                    overwrite: !reused_import,
-                }
+            state.plan_cache_keys = cache_key.filter(|_| !reused_disk).and_then(|input| {
+                let job = state.input.as_ref()?;
+                let reconciled = PlanCache::key(&part.sha256, &job.value);
+                Some((
+                    PlanKeys {
+                        input,
+                        reconciled,
+                        overwrite: !reused_import,
+                    },
+                    OrderedInputs {
+                        input: ordered?,
+                        reconciled: job.ordered?,
+                    },
+                ))
             });
         }
         state.reused_plan = reused || reused_import || reused_disk;
@@ -1126,11 +1140,11 @@ impl App {
                         return None;
                     }
                     log_timing(rev, "verification", started);
-                    if let Some((cache, keys)) = cache_write
+                    if let Some((cache, (keys, ordered))) = cache_write
                         && worker_run.is_current()
                     {
                         let started = Instant::now();
-                        match cache.store(keys, &plan) {
+                        match cache.store_plan(keys, ordered, &plan) {
                             Ok(true) => log_timing(rev, "plan disk store", started),
                             Ok(false) => {}
                             Err(error) => {
@@ -1237,7 +1251,7 @@ impl App {
 struct Analyzed {
     part: Arc<Part>,
     engine: Arc<Mutex<Planner>>,
-    import_plan: Arc<Mutex<Option<(Value, Arc<Planned>)>>>,
+    import_plan: Arc<Mutex<Option<([u8; 32], Arc<Planned>)>>>,
     /// Stops an option's timing plan so a job's own plan takes the planner.
     timing: Arc<Mutex<CancellationToken>>,
 }
@@ -1339,9 +1353,10 @@ pub(crate) struct JobState {
     operation_previews: HashMap<String, Arc<OperationPreviewGates>>,
     plan_revision: Option<u64>,
     reused_plan: bool,
+    row_store: presentation::RowStore,
     motion_summary: presentation::MotionSummary,
-    input: Option<Value>,
-    plan_cache_keys: Option<PlanKeys>,
+    input: Option<PreparedInput>,
+    plan_cache_keys: Option<(PlanKeys, OrderedInputs)>,
     pub working: bool,
     /// This revision replaced one that was still planning.
     settling: bool,
@@ -1487,6 +1502,7 @@ impl JobState {
             self.verification.as_ref(),
             self.working,
             self.error.as_deref().or(self.verification_error.as_deref()),
+            Some(&self.row_store),
         );
         snapshot["verification"] =
             json!({"pct":self.verification_pct, "current":self.verification.is_some()});
@@ -1545,7 +1561,7 @@ impl JobState {
             return self.current_plan();
         }
         let plan = self.plan.as_deref()?;
-        let published = self.input.as_ref()?;
+        let published = &self.input.as_ref()?.value;
         let now = serde_json::to_value(self.editable_draft().prepare(part).ok()?).ok()?;
         let without_operations = |job: &Value| {
             let mut job = job.clone();
@@ -1772,6 +1788,7 @@ impl Session {
                 operation_previews: HashMap::new(),
                 plan_revision: None,
                 reused_plan: false,
+                row_store: Default::default(),
                 motion_summary: presentation::MotionSummary::default(),
                 input: None,
                 plan_cache_keys: None,

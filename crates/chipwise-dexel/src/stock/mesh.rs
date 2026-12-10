@@ -66,7 +66,7 @@ fn contour_in_slabs(
 
 /// One slab of the single pass: the cells whose lowest corner is in
 /// `layers`. Vertices are numbered in the order the slab first meets them.
-fn contour_layers(
+pub(super) fn contour_layers(
     grid: Grid,
     class_at: &impl Fn(usize) -> u8,
     canceled: &AtomicBool,
@@ -170,7 +170,7 @@ fn contour_layers(
 }
 
 /// A slab's mesh, with the lattice edge each of its vertices lies on.
-struct Slab {
+pub(super) struct Slab {
     /// The layer of lattice points the slab shares with the next one.
     top: usize,
     edges: Vec<(usize, usize)>,
@@ -179,22 +179,41 @@ struct Slab {
     colors: Vec<u8>,
 }
 
+impl Slab {
+    pub(super) fn triangle_count(&self) -> usize {
+        self.triangles.len()
+    }
+
+    pub(super) fn private_bytes(&self) -> usize {
+        self.edges.capacity() * size_of::<(usize, usize)>()
+            + self.positions.capacity() * size_of::<[f32; 3]>()
+            + self.triangles.capacity() * size_of::<[u32; 3]>()
+            + self.colors.capacity()
+    }
+}
+
 /// Join slabs in layer order. A vertex on an edge that lies in the layer
 /// two slabs share was met first by the lower slab and keeps its number;
 /// every other vertex is new where its slab meets it.
-fn join(grid: Grid, slabs: Vec<Slab>, max_triangles: usize) -> Option<StockMesh> {
+pub(super) fn join(
+    grid: Grid,
+    slabs: Vec<impl std::borrow::Borrow<Slab>>,
+    max_triangles: usize,
+) -> Option<StockMesh> {
     let plane = (grid.dims[0] + 2) * (grid.dims[1] + 2);
-    let total: usize = slabs.iter().map(|slab| slab.triangles.len()).sum();
+    let total: usize = slabs.iter().map(|slab| slab.borrow().triangles.len()).sum();
     if total > max_triangles {
         return None;
     }
-    let mut positions = Vec::with_capacity(slabs.iter().map(|slab| slab.positions.len()).sum());
+    let mut positions =
+        Vec::with_capacity(slabs.iter().map(|slab| slab.borrow().positions.len()).sum());
     let mut colors = Vec::with_capacity(positions.capacity());
     let mut triangles = Vec::with_capacity(total);
     // Vertices of the previous slab on edges in its top layer.
     let mut shared: HashMap<(usize, usize), u32, ahash::RandomState> =
         HashMap::with_hasher(ahash::RandomState::with_seeds(0, 1, 2, 3));
     for slab in slabs {
+        let slab = slab.borrow();
         let numbers: Vec<u32> = slab
             .edges
             .iter()

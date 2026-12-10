@@ -57,6 +57,7 @@ pub(crate) fn snapshot(
         Some(verification),
         false,
         None,
+        None,
     )
 }
 

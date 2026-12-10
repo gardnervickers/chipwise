@@ -1,0 +1,256 @@
+//! Patches on the native lattice. Fixed consecutive Z layers preserve the
+//! contourer's first-encounter order. Each slab includes the sample plane
+//! shared with its neighbour. The compressed and coarse lattices have
+//! different coordinates and budgets and are rebuilt on their own grids.
+use super::super::tiles::TileStore;
+use super::{
+    Grid, MAX_TRIANGLES, NEVER_CANCELED, Ray, StockMesh, SweptStock, UNCUT, contour,
+    sampled_classes,
+};
+use rayon::prelude::*;
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+
+const LAYERS_PER_PATCH: usize = 4;
+
+/// The classifier at a native sample reads the three rays through it. An X
+/// or Y ray has one fixed Z. A Z ray can affect several Z planes; compare
+/// the three states (absent, removed, uncut) at their exact native centres.
+pub(in crate::stock::planning) fn mark_mesh_layers(
+    dirty: &mut [bool],
+    grid: Grid,
+    axis: usize,
+    ray: usize,
+    before: &Ray,
+    after: &Ray,
+) {
+    if axis != 2 {
+        let z = if axis == 0 {
+            ray / grid.dims[1]
+        } else {
+            ray % grid.dims[2]
+        };
+        dirty[z..=z + 1].fill(true);
+        return;
+    }
+    for z in 0..grid.dims[2] {
+        if dirty[z] && dirty[z + 1] {
+            continue;
+        }
+        let centre = grid.coordinate(2, z);
+        let vote = |ray: &Ray| ray.at(centre).map(|source| source == UNCUT);
+        if vote(before) != vote(after) {
+            dirty[z..=z + 1].fill(true);
+        }
+    }
+}
+
+/// Limit the retained geometry across every descendant of one blank, including
+/// branches created before anyone requested the first mesh. Passing the limit
+/// only declines storage; the native contour was already built and joined.
+pub(in crate::stock::planning) struct PatchBudget {
+    limit: usize,
+    used: AtomicUsize,
+}
+
+impl Default for PatchBudget {
+    fn default() -> Self {
+        Self {
+            limit: 64 * 1024 * 1024,
+            used: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl PatchBudget {
+    fn retain(self: &Arc<Self>, slab: contour::Slab) -> Option<RetainedSlab> {
+        let bytes = slab.private_bytes() + size_of::<RetainedSlab>();
+        self.used
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |used| {
+                used.checked_add(bytes).filter(|&total| total <= self.limit)
+            })
+            .ok()?;
+        Some(RetainedSlab {
+            slab,
+            bytes,
+            budget: self.clone(),
+        })
+    }
+}
+
+struct RetainedSlab {
+    slab: contour::Slab,
+    bytes: usize,
+    budget: Arc<PatchBudget>,
+}
+
+impl Drop for RetainedSlab {
+    fn drop(&mut self) {
+        self.budget.used.fetch_sub(self.bytes, Ordering::Relaxed);
+    }
+}
+
+pub(in crate::stock::planning) struct NativePatches {
+    slabs: TileStore<RetainedSlab>,
+}
+
+impl NativePatches {
+    pub(super) fn new(grid: Grid) -> Self {
+        Self {
+            slabs: TileStore::new((grid.dims[2] + 1).div_ceil(LAYERS_PER_PATCH)),
+        }
+    }
+
+    pub(in crate::stock::planning) fn successor(&self, dirty_layers: &[bool]) -> Self {
+        Self {
+            slabs: self.slabs.successor(|index| {
+                let start = index * LAYERS_PER_PATCH;
+                dirty_layers[start..(start + LAYERS_PER_PATCH).min(dirty_layers.len())]
+                    .contains(&true)
+            }),
+        }
+    }
+
+    pub(in crate::stock::planning) fn has_retained(&self, grid: Grid) -> bool {
+        (0..(grid.dims[2] + 1).div_ceil(LAYERS_PER_PATCH)).any(|i| self.slabs.get(i).is_some())
+    }
+
+    #[cfg(test)]
+    pub(super) fn shared_patches(&self, other: &Self, grid: Grid) -> usize {
+        let count = (grid.dims[2] + 1).div_ceil(LAYERS_PER_PATCH);
+        (0..count)
+            .filter(|&i| {
+                self.slabs
+                    .get(i)
+                    .zip(other.slabs.get(i))
+                    .is_some_and(|(a, b)| std::ptr::eq(a, b))
+            })
+            .count()
+    }
+
+    pub(super) fn mesh(&self, sim: &SweptStock, budget: &Arc<PatchBudget>) -> Option<StockMesh> {
+        let grid = sim.grid;
+        let [nx, ny, nz] = grid.dims;
+        let layers = nz + 1;
+        let count = layers.div_ceil(LAYERS_PER_PATCH);
+        let mut fresh: Vec<Option<contour::Slab>> = (0..count).map(|_| None).collect();
+        // Sample each contiguous run of missing patches once, in parallel.
+        // An empty plane closes each end of the native grid. The contourer
+        // supplies that exterior itself; sample only interior neighbours.
+        // The native grid can contain hundreds of slabs. Stop retaining
+        // temporary geometry as soon as its sum exceeds the same limit used
+        // by join, even if each individual slab fits.
+        let remaining = AtomicUsize::new(MAX_TRIANGLES);
+        let charge = |slab: &contour::Slab| {
+            remaining
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                    left.checked_sub(slab.triangle_count())
+                })
+                .ok()
+        };
+        let mut cursor = 0;
+        while cursor < count {
+            if let Some(retained) = self.slabs.get(cursor) {
+                charge(&retained.slab)?;
+                cursor += 1;
+                continue;
+            }
+            let begin = cursor;
+            cursor += 1;
+            while cursor < count && self.slabs.get(cursor).is_none() {
+                cursor += 1;
+            }
+            let z0 = (begin * LAYERS_PER_PATCH).saturating_sub(1);
+            let end = (cursor * LAYERS_PER_PATCH).min(nz);
+            let sample = if z0 == 0 && end == nz {
+                sampled_classes(sim, grid.dims, None)
+            } else {
+                let native = [(0..nx).collect(), (0..ny).collect(), (z0..end).collect()];
+                sampled_classes(sim, [nx, ny, end - z0], Some(&native))
+            };
+            let offset = z0 * nx * ny;
+            fresh[begin..cursor]
+                .par_iter_mut()
+                .enumerate()
+                .try_for_each(|(i, slot)| {
+                    let start = (begin + i) * LAYERS_PER_PATCH;
+                    let range = start..(start + LAYERS_PER_PATCH).min(layers);
+                    let slab = contour::contour_layers(
+                        grid,
+                        &|index| sample[index - offset],
+                        &NEVER_CANCELED,
+                        remaining.load(Ordering::Relaxed),
+                        range,
+                    )?;
+                    charge(&slab)?;
+                    *slot = Some(slab);
+                    Some(())
+                })?;
+        }
+        let slabs = fresh.iter().enumerate().map(|(index, slab)| {
+            slab.as_ref()
+                .or_else(|| self.slabs.get(index).map(|cached| &cached.slab))
+                .expect("each missing slab was built")
+        });
+        let mesh = contour::join(grid, slabs.collect(), MAX_TRIANGLES)?;
+        // Publish only after the complete native contour fits its budget.
+        for (index, slab) in fresh.into_iter().enumerate() {
+            if let Some(slab) = slab.and_then(|slab| budget.retain(slab)) {
+                self.slabs.get_or_init(index, || slab);
+            }
+        }
+        Some(mesh)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn patch_budget_releases_on_last_owner_and_keeps_mesh_exact_when_full() {
+        let stock = super::super::tests::sparse_box(16.0);
+        let sim = &stock.stock;
+        let grid = sim.grid;
+        let reference =
+            super::super::sampled_contour(sim, grid, None, super::super::MAX_VOXELS).unwrap();
+        let first_size = {
+            let store = NativePatches::new(grid);
+            store.mesh(sim, &Arc::default()).unwrap();
+            store.slabs.get(0).unwrap().bytes
+        };
+        let budget = Arc::new(PatchBudget {
+            limit: first_size,
+            used: AtomicUsize::new(0),
+        });
+        let parent = NativePatches::new(grid);
+        let verify = |patches: &NativePatches| {
+            let mesh = patches.mesh(sim, &budget).unwrap();
+            assert!(
+                mesh.0
+                    .iter()
+                    .map(|p| p.map(f32::to_bits))
+                    .eq(reference.0.iter().map(|p| p.map(f32::to_bits)))
+            );
+            assert_eq!(mesh.1, reference.1);
+            assert_eq!(mesh.2, reference.2);
+        };
+        verify(&parent);
+        assert!(parent.has_retained(grid));
+        assert_eq!(budget.used.load(Ordering::Relaxed), first_size);
+        let retained = parent.successor(&vec![false; grid.dims[2] + 1]);
+        let waiting = parent.successor(&vec![true; grid.dims[2] + 1]);
+        verify(&waiting);
+        assert!(!waiting.has_retained(grid));
+        drop(parent);
+        assert_eq!(budget.used.load(Ordering::Relaxed), first_size);
+        drop(retained);
+        assert_eq!(budget.used.load(Ordering::Relaxed), 0);
+        verify(&waiting);
+        assert!(waiting.has_retained(grid));
+        drop(waiting);
+        assert_eq!(budget.used.load(Ordering::Relaxed), 0);
+    }
+}

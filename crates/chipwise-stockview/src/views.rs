@@ -139,6 +139,11 @@ impl Grid2 {
         self.origin + self.pitch * Vec2::new(col as f64 + 0.5, row as f64 + 0.5)
     }
 
+    /// Exact sampling identity including the parent origin of a clipped window.
+    pub fn sampling_bits(self) -> impl Iterator<Item = u64> {
+        self.key()
+    }
+
     pub(crate) fn key(self) -> impl Iterator<Item = u64> {
         [
             self.dimensions[0] as u64,

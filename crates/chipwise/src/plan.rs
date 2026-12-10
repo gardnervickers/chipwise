@@ -29,6 +29,7 @@ pub struct Engine {
     // The planner's caches are warm across edits of one document. Plans
     // through one engine run one at a time.
     planner: Mutex<Planner>,
+    pub(crate) replay: crate::replay::ReplayMemo,
 }
 
 /// One operation is about to be planned.
@@ -75,6 +76,7 @@ impl Engine {
         }
         Self {
             planner: Mutex::new(planner),
+            replay: Default::default(),
         }
     }
 
@@ -210,9 +212,10 @@ pub fn registry() -> &'static NextRegistry {
     static REGISTRY: std::sync::OnceLock<NextRegistry> = std::sync::OnceLock::new();
     REGISTRY.get_or_init(|| {
         let mut registry = NextRegistry::with_builtin_strategies();
-        registry.register(
+        registry.register_operation_strategy(
             chipwise_cam::spec::targets::ROUGHING,
             NativeAdapter::new(PolygonFlow, Settings::default()),
+            "Wavefront PolygonFlow default settings",
         );
         registry
     })

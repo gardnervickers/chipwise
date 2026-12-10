@@ -14,6 +14,7 @@ use crate::Part;
 pub struct ChamferSurface {
     source: Arc<Vec<u8>>,
     mesh: OnceLock<Result<TriMesh, String>>,
+    source_key: Arc<OnceLock<[u8; 32]>>,
 }
 
 impl ChamferSurface {
@@ -21,12 +22,24 @@ impl ChamferSurface {
         Self {
             source,
             mesh: OnceLock::new(),
+            source_key: Arc::default(),
         }
     }
 
     /// The same source, with its mesh built again when first asked.
     pub(crate) fn reopened(&self) -> Self {
-        Self::new(self.source.clone())
+        Self {
+            source: self.source.clone(),
+            mesh: OnceLock::new(),
+            source_key: self.source_key.clone(),
+        }
+    }
+
+    pub(crate) fn source_key(&self) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        *self
+            .source_key
+            .get_or_init(|| Sha256::digest(self.source.as_slice()).into())
     }
 
     pub(crate) fn mesh(&self, part: &Part) -> Result<&TriMesh, String> {

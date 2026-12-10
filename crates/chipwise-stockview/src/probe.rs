@@ -27,7 +27,7 @@ pub enum Region {
 }
 
 /// What a stock model can say about a [Region].
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
 pub enum Presence {
     /// Proved: no point of the stock lies deeper inside the region than the
     /// tolerance plus the model's sampling error.
@@ -54,4 +54,16 @@ impl Presence {
     pub fn is_clear(self) -> bool {
         self == Self::Clear
     }
+}
+
+/// The native ray predicate certifies open intervals. Expand the closed
+/// probe box so faces and degenerate boxes are covered too.
+pub(crate) fn closed_box_bounds(bounds: Aabb3) -> Aabb3 {
+    let scale = bounds
+        .min
+        .abs()
+        .max(bounds.max.abs())
+        .max_element()
+        .max(1.0);
+    bounds.expanded(scale * (16.0 * f64::EPSILON))
 }

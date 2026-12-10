@@ -28,6 +28,9 @@ mod calculator_notes;
 mod collision_clock;
 mod diagnostics;
 mod refusal;
+mod row_trace;
+pub(crate) use row_trace::RowStore;
+use row_trace::{RowContext, RowInputs};
 pub(crate) use diagnostics::{DiagnosticLabels, tool_description, tool_entry};
 
 pub fn libraries() -> &'static Value {
@@ -413,6 +416,7 @@ pub(crate) fn snapshot(
     verification: Option<&Value>,
     working: bool,
     error: Option<&str>,
+    row_store: Option<&RowStore>,
 ) -> Value {
     let empty = Value::Null;
     let profile = rows(&libraries()["machines"])
@@ -433,6 +437,9 @@ pub(crate) fn snapshot(
         .map(|motion| motion.seconds())
         .sum();
     let labels = DiagnosticLabels::new(Some(draft), planned);
+    let context = RowContext { settings: &draft.settings, profile, labels: &labels };
+    let row_store = row_store.filter(|store| store.is_enabled());
+    let context_key = row_store.map(|_| context.key());
     let mut blockers = Vec::new();
     let mut notes = Vec::new();
     let mut n = 0;
@@ -472,22 +479,21 @@ pub(crate) fn snapshot(
                     let geometry = rows(&native["operations"])
                         .find(|value| value["id"] == op.id)
                         .unwrap_or(&empty);
-                    let mut view = operation_view(
+                    let input = RowInputs::new(
                         draft,
-                        profile,
                         op,
                         native,
                         geometry,
-                        outcome
-                            .map(|outcome| &**outcome)
-                            .or(unloaded.as_ref())
-                            .unwrap_or(&empty),
-                        n,
-                        seconds,
+                        outcome.map(|outcome| &**outcome).or(unloaded.as_ref()).unwrap_or(&empty),
                         working,
-                        &labels,
-                        &mut notes,
                     );
+                    let (mut view, row_notes) = match row_store.zip(context_key.as_ref()) {
+                        Some((store, key)) => store.row(&input, &context, key),
+                        None => render_row(&input, &context),
+                    };
+                    notes.extend(row_notes);
+                    view["n"] = json!(n);
+                    view["time"] = json!(seconds);
                     let planning = outcome.and_then(|outcome| {
                         if reused_plan {
                             (outcome.planning.is_some() || outcome["status"] == "planned")
@@ -1231,6 +1237,7 @@ fn chuck_clear(draft: &Draft, op: &Operation, setup: &Value, diagnostic: &Value)
     }))
 }
 
+#[cfg(test)]
 fn operation_view(
     draft: &Draft,
     profile: &Value,
@@ -1242,9 +1249,24 @@ fn operation_view(
     time: f64,
     working: bool,
     labels: &DiagnosticLabels,
-    left_out_notes: &mut Vec<Value>,
+    notes: &mut Vec<Value>,
 ) -> Value {
-    let edit = draft.ops.get(&op.id);
+    let input = RowInputs::new(draft, op, setup, geometry, outcome, working);
+    let context = RowContext { settings: &draft.settings, profile, labels };
+    let (mut row, row_notes) = render_row(&input, &context);
+    notes.extend(row_notes);
+    row["n"] = json!(n);
+    row["time"] = json!(time);
+    row
+}
+
+// All runtime inputs to the reusable base row. Read current progress, toolpath
+// sequence, timing and verification in snapshot() after the row is returned.
+fn render_row(input: &RowInputs<'_>, context: &RowContext<'_>) -> (Value, Vec<Value>) {
+    let (op, edit, geometry, outcome) = (input.op, input.edit, input.geometry, input.outcome);
+    let (settings, profile, labels) = (context.settings, context.profile, context.labels);
+    let working = input.working;
+    let mut left_out_notes = Vec::new();
     let empty = Value::Null;
     let calculated = op.calculated.as_ref().unwrap_or(&empty);
     let calculated_kind = calculated["operation_kind"].as_str();
@@ -1255,7 +1277,7 @@ fn operation_view(
     let strategy = spec::native_spec(op.kind.as_str());
     let flat_finish_stock_limits =
         strategy.is_some_and(|strategy| strategy.display.flat_finish_stock_limits);
-    let name = operation_display_name(Some(draft), op, geometry);
+    let name = &input.name;
     let requested = edit
         .and_then(|edit| edit.targets.clone())
         .or_else(|| saved_targets(op));
@@ -1280,7 +1302,7 @@ fn operation_view(
         .or_else(|| op.overrides.get("tool").and_then(Value::as_str))
         .or_else(|| calculated["tool"].as_str());
     let tool = tool_id
-        .and_then(|id| tool_entry(&draft.engine, id))
+        .and_then(|id| input.tool(id))
         .unwrap_or(&empty);
     let description = tool_id.map(|_| {
         if tool.is_null() {
@@ -1297,11 +1319,11 @@ fn operation_view(
         "auto"
     };
 
-    let mut params = calculated_params(op, setup, geometry, calculated, tool);
+    let mut params = calculated_params(op, input.stock, geometry, calculated, tool);
     // Tool selection already has dedicated ID, source and description fields.
     // Keeping the native tool parameter here leaks the ID into report overrides.
     params.remove("tool");
-    if let Some(coolant) = draft.settings["coolant"]
+    if let Some(coolant) = settings["coolant"]
         .as_str()
         .filter(|mode| *mode != "auto")
     {
@@ -1324,7 +1346,7 @@ fn operation_view(
                 param.get(field)
             })
             .or_else(|| engine_key.and_then(|key| calculated.get(key)));
-        let message = param_error(key, value, &draft.settings)
+        let message = param_error(key, value, settings)
             .or_else(|| {
                 flat_finish_stock_limits
                     .then(|| flat_finish_range_error(key, value, Some(tool)))
@@ -1335,8 +1357,8 @@ fn operation_view(
                     return None;
                 }
                 let floor = value.as_f64()?;
-                let low = setup["stock"]["min"][2].as_f64()?;
-                let high = setup["stock"]["max"][2].as_f64()?;
+                let low = input.stock["min"][2].as_f64()?;
+                let high = input.stock["max"][2].as_f64()?;
                 (!(low..high).contains(&floor)).then(|| {
                     "Enter a finish depth below the stock top and at or above the stock bottom."
                         .into()
@@ -1538,7 +1560,7 @@ fn operation_view(
     let mut readouts = if invalid || op.readouts.is_null() || only_heights {
         readouts(
             profile,
-            &draft.settings,
+            settings,
             calculated,
             tool,
             &params,
@@ -1656,7 +1678,7 @@ fn operation_view(
             let tool = region
                 .tool
                 .as_deref()
-                .and_then(|id| tool_entry(&draft.engine, id));
+                .and_then(|id| input.tool(id));
             let region_declined = region.feed_mm_min.is_none() && region.spindle_rpm.is_none();
             json!({"id":region.id,"name":region.name,"status":region.status,
             "reason":region.reason.as_deref().map(|reason| labels.text(reason)),
@@ -1674,15 +1696,15 @@ fn operation_view(
         .tool_ids
         .iter()
         .map(|id| {
-            let tool = tool_entry(&draft.engine, id);
+            let tool = input.tool(id);
             json!({"toolId":id,"toolDescription":tool.map(tool_description),
                 "toolNumber":tool.and_then(|tool| tool["number"].as_u64())})
         })
         .collect::<Vec<_>>();
     let report = spec::operation_report(kind);
-    let mut view = json!({"id":op.id, "n":n, "kind":kind, "name":name, "enabled":op.enabled, "edited":edited,
+    let mut view = json!({"id":op.id, "n":Value::Null, "kind":kind, "name":name, "enabled":op.enabled, "edited":edited,
         "status":status, "reason":reason.map(|reason| labels.text(reason)), "toolId":tool_id,
-        "toolDescription":description, "toolNumber":tool["number"], "toolSource":tool_source, "time":time,
+        "toolDescription":description, "toolNumber":tool["number"], "toolSource":tool_source, "time":Value::Null,
         "targets":targets, "targetsAuthored":targets_authored, "resolvedTargets":resolved_targets, "params":params, "readouts":readouts, "calculationNotes":calculation_notes,
         "speedLimit":speed_limit,
         "tools":operation_tools, "regions":regions, "skippedFeatures":skipped_features,
@@ -1708,12 +1730,9 @@ fn operation_view(
         && matches!(outcome["status"].as_str(), Some("refused" | "unavailable"))
     {
         view["refusal"] = refusal::refusal(outcome, kind, labels);
-        let diagnostic = &outcome["diagnostic"];
-        if let Some(action) =
-            chuck_clear(draft, op, setup, diagnostic).or_else(|| vise_raise(draft, op, diagnostic))
-        {
+        if let Some(action) = &input.fixture_action {
             if let Some(actions) = view["refusal"]["actions"].as_array_mut() {
-                actions.insert(0, action);
+                actions.insert(0, action.clone());
             }
         }
     }
@@ -1746,15 +1765,15 @@ fn operation_view(
     if !working
         && !op.enabled
         && !edit.is_some_and(|edit| edit.enabled_edited)
-        && !draft.is_deleted(&op.id)
+        && !input.deleted
         && let Some(reason) = reason
     {
-        view["switchedOff"] = json!(switched_off_reason(&labels.text(reason), &name));
+        view["switchedOff"] = json!(switched_off_reason(&labels.text(reason), name));
     }
     if let Some(orientation) = &op.orientation {
         view["orientation"] = json!(orientation);
     }
-    view
+    (view, left_out_notes)
 }
 
 pub(crate) fn missing_tool(reason: &str) -> bool {
@@ -1777,7 +1796,7 @@ pub(crate) fn missing_tool(reason: &str) -> bool {
 
 fn calculated_params(
     op: &Operation,
-    setup: &Value,
+    stock: &Value,
     geometry: &Value,
     calculated: &Value,
     tool: &Value,
@@ -1839,7 +1858,7 @@ fn calculated_params(
         CalculatedParams::Facing => {
             let effective = &calculated["fixtureParams"]["floor_z_mm"];
             let floor = effective.get("value").unwrap_or(&geometry["floor_z"]);
-            if let Some(total) = subtract(&setup["stock"]["max"][2], floor) {
+            if let Some(total) = subtract(&stock["max"][2], floor) {
                 add(
                     "totalDepth",
                     &json!(total),

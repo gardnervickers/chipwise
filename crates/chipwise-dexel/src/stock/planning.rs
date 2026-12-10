@@ -62,14 +62,19 @@ fn current_vote(ray: &Ray, coordinate: f64) -> Option<bool> {
 
 mod boundary;
 mod clearance;
+mod read_tiles;
+pub use read_tiles::RayTileReads;
 mod cutter_contact;
 pub use cutter_contact::{CutterColumnAudit, CutterColumnVerdict, FlatCutterSweep};
+mod columns;
 mod engagement;
 mod oriented;
 mod reach;
 mod sparse;
+mod tiles;
 pub use engagement::{CuttingReplay, EngagementReplay};
 pub use oriented::OrientedBox;
+pub use tiles::{RayChanges, TileStore};
 
 /// Radial law of one axial slab. All dimensions are in millimetres.
 #[derive(Clone, Copy, Debug)]
@@ -161,6 +166,8 @@ impl ProfileSlab {
 
 /// A continued positional sweep and its incremental material removal.
 pub struct PlanningSweep {
+    /// Populated for consumers that registered sampled views on the predecessor.
+    pub changed_tiles: Option<RayChanges>,
     pub stock: PlanningStock,
     pub collisions: Vec<Collision>,
     pub removed_mm3: f64,
@@ -349,6 +356,7 @@ fn sweep_continuation(
                     offset,
                     None,
                     &NEVER_CANCELED,
+                    None,
                 );
                 if profiling && let Ok(output) = output {
                     eprintln!(
@@ -382,7 +390,57 @@ fn sweep_continuation(
         ..
     } = totals;
     let collisions: Vec<_> = collisions.into_values().collect();
+    // Capture which parent views already exist exactly once. Another reader
+    // can initialize a previously cold view at any time during this commit.
+    // A cold child may rebuild independently without retaining its parent.
+    // Continuation accepts numerically equal grids. Share derived bytes only
+    // for identical grid bits, including the signs of zero at the origin.
+    let view_parent = planning_predecessor.filter(|p| {
+        let old = p.stock.grid;
+        old.min.map(f64::to_bits) == grid.min.map(f64::to_bits)
+            && old.max.map(f64::to_bits) == grid.max.map(f64::to_bits)
+            && old.pitch.map(f64::to_bits) == grid.pitch.map(f64::to_bits)
+    });
+    let prior_hash = view_parent.and_then(|p| p.material_chunks.get());
+    let prior_columns = std::array::from_fn(|axis| view_parent.and_then(|p| p.columns[axis].get()));
+    let prior_mesh = view_parent.and_then(|p| {
+        p.native_patches
+            .get()
+            .filter(|view| view.has_retained(p.stock.grid))
+    });
+    let track_planes =
+        view_parent.is_some_and(|p| p.track_planes.load(std::sync::atomic::Ordering::Relaxed));
+    let mut changed_tiles = None;
+    let mut material_chunks = OnceLock::new();
+    let mut columns = Default::default();
+    let mut native_patches = OnceLock::new();
+    if let Some(previous) = previous
+        && (track_planes
+            || prior_hash.is_some()
+            || prior_columns.iter().any(Option::is_some)
+            || prior_mesh.is_some())
+    {
+        let changes = tiles::RayChanges::between(
+            previous,
+            &rays,
+            prior_hash.is_some(),
+            prior_columns.map(|c| track_planes || c.is_some()),
+            prior_mesh.is_some(),
+        );
+        if let Some(parent) = prior_hash {
+            material_chunks = OnceLock::from(parent.successor(&changes));
+        }
+        columns = prior_columns
+            .map(|p| p.map_or_else(OnceLock::new, |c| OnceLock::from(c.successor(&changes))));
+        if let Some(parent) = prior_mesh {
+            native_patches = OnceLock::from(parent.successor(&changes.mesh_layers));
+        }
+        if track_planes {
+            changed_tiles = Some(changes);
+        }
+    }
     let stock = SweptStock {
+        replay_geometry: None,
         grid,
         rays,
         sweeps: ReplayVec::append(
@@ -407,13 +465,19 @@ fn sweep_continuation(
         }))
     };
     Ok(PlanningSweep {
+        changed_tiles,
         stock: PlanningStock {
             stock,
             geometry,
             box_blank,
             uncut_box,
             sparse_remaining,
-            column_reach: Default::default(),
+            track_planes: Default::default(),
+            material_chunks,
+            columns,
+            native_patches,
+            native_patch_budget: planning_predecessor
+                .map_or_else(Arc::default, |p| p.native_patch_budget.clone()),
             uncompressible: std::sync::atomic::AtomicBool::new(planning_predecessor.is_some_and(
                 |stock| {
                     stock
@@ -540,7 +604,11 @@ pub struct PlanningStock {
     uncut_box: bool,
     sparse_remaining: Option<sparse::Remaining>,
     /// Per axis, where along each column uncut material can be.
-    column_reach: [OnceLock<reach::ColumnReach>; 3],
+    columns: [OnceLock<columns::Columns>; 3],
+    track_planes: std::sync::atomic::AtomicBool,
+    material_chunks: OnceLock<tiles::MaterialChunks>,
+    native_patches: OnceLock<boundary::NativePatches>,
+    native_patch_budget: Arc<boundary::PatchBudget>,
     /// This stock, or one it was cut from, has too many changed slices for
     /// its boundary to be meshed on them. See [boundary::mesh].
     uncompressible: std::sync::atomic::AtomicBool,
@@ -564,6 +632,13 @@ impl Drop for MotionBlock {
 }
 
 impl PlanningStock {
+    /// Ask the next continuation for its changed ray projections. A concurrent
+    /// continuation that already started may return no delta; rebuild then.
+    pub fn track_plane_tiles(&self) {
+        self.track_planes
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// Fingerprint the native material votes, independent of replay time,
     /// the tool that removed material, and first-removal provenance.
     pub fn material_fingerprint(&self) -> [u8; 32] {
@@ -581,27 +656,9 @@ impl PlanningStock {
             u8::from(self.uncut_box),
             u8::from(self.is_empty()),
         ]);
-        // Rays are hashed in fixed chunks in parallel, and the chunks'
-        // digests in order: the same value whatever the thread count.
-        const CHUNK: usize = 4096;
-        let chunks: Vec<(usize, usize)> = (0..3)
-            .flat_map(|axis| (0..sim.rays[axis].len().div_ceil(CHUNK)).map(move |c| (axis, c)))
-            .collect();
-        let digests: Vec<[u8; 32]> = chunks
-            .par_iter()
-            .map(|&(axis, chunk)| {
-                let rays = &sim.rays[axis];
-                let mut hash = Sha256::new();
-                for index in chunk * CHUNK..((chunk + 1) * CHUNK).min(rays.len()) {
-                    hash_ray(&mut hash, &rays[index]);
-                }
-                hash.finalize().into()
-            })
-            .collect();
-        for digest in digests {
-            hash.update(digest);
-        }
-        hash.finalize().into()
+        self.material_chunks
+            .get_or_init(|| tiles::MaterialChunks::new(sim))
+            .finish(sim, hash)
     }
 
     /// Use this snapshot's final material to start an independent replay.
@@ -881,9 +938,7 @@ impl PlanningStock {
             return Err("Invalid stock query origin".into());
         }
         if let Some(axis) = cartesian_axis(direction) {
-            return Ok(self
-                .cartesian_height(origin, axis, direction[axis].signum(), true)
-                .is_some());
+            return Ok(self.cartesian_above(origin, axis, direction[axis].signum()));
         }
         Ok(self
             .height(origin, direction)?
@@ -1032,8 +1087,8 @@ impl PlanningStock {
         };
         let mut searched = first..len;
         if skip_empty {
-            let reach = self.column_reach[axis].get_or_init(|| reach::ColumnReach::new(sim, axis));
-            let [low, high] = reach.cells(sim, [indices[u], indices[v]])?;
+            let bounds = self.column_bounds(axis, [indices[u], indices[v]])?;
+            let (low, high) = (bounds.low, bounds.high);
             let [low, high] = if increasing {
                 [low, high]
             } else {
@@ -1110,7 +1165,7 @@ impl PlanningStock {
         if self.is_empty() {
             return Ok(StockMesh::default());
         }
-        boundary::mesh(&self.stock, self.box_blank, &self.uncompressible)
+        boundary::mesh(self)
     }
 
     /// Build a spatial index over the commanded envelopes retained by this
@@ -1227,8 +1282,10 @@ mod extent_tests {
     /// depend on the thread count.
     #[test]
     fn the_material_fingerprint_does_not_depend_on_the_thread_count() {
-        let stock = reach::tests::cut_box();
         let fingerprint = |threads: usize| {
+            // Each pool starts with cold leaves, so the second run actually
+            // tests construction under its own scheduling.
+            let stock = reach::tests::cut_box();
             rayon::ThreadPoolBuilder::new()
                 .num_threads(threads)
                 .build()

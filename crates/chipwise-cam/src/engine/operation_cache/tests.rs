@@ -10,7 +10,7 @@ use serde_json::json;
 
 use super::*;
 use crate::{
-    OperationPlanningSource, Planned, Planner, analyse_step,
+    OperationPlanningSource, Part, Planned, Planner, analyse_step,
     engine::{
         NextPlanInput, NextRegistry, PlanChain,
         stock::{Dexels, dexel},
@@ -110,7 +110,7 @@ impl Coupon {
         let third = job.duplicate_operation(&second).unwrap();
         let planner = CountingPlanner::default();
         let mut registry = NextRegistry::default();
-        registry.register("facing", planner.clone());
+        registry.register_operation_strategy("facing", planner.clone(), "CountingPlanner");
         Self {
             part,
             job,
@@ -155,6 +155,15 @@ impl Coupon {
             plan.export.blocking_reasons
         );
     }
+}
+
+fn uncached() -> Planner {
+    let mut planner = Planner::default();
+    planner.operations.paths = TraceStore::disabled();
+    planner.operations.reads = TraceStore::disabled();
+    planner.operations.commits.entries = TraceStore::disabled();
+    planner.setups = crate::engine::resolved_setup::SetupTraces::disabled();
+    planner
 }
 
 fn operation<'a>(job: &'a mut Job, id: &str) -> &'a mut Operation {
@@ -240,6 +249,24 @@ fn assert_unchanged_plan(name: &str, part: &Part, inputs: &Job, planner: &mut Pl
     cold
 }
 
+/// The carried mount uses the requested jaw geometry on every edit.
+#[test]
+fn edited_carried_fixture_matches_a_plan_with_traces_disabled() {
+    let part = analyse_step(include_bytes!(
+        "../../../../../cam/fixtures/coupons/flip.step"
+    ))
+    .unwrap();
+    let mut cache = Planner::default();
+    let mut job = cache.with_suggested_setups(&part, Job::default()).unwrap();
+    let first = cache.plan_preview(&part, job.clone()).unwrap();
+    assert_eq!(first.plan["setups"][1]["incoming_stock_source"], "carried");
+    job.setups[1].vise = Some(serde_json::from_value(json!({"jawWidth": 22.25})).unwrap());
+    let warm = cache.plan_preview(&part, job.clone()).unwrap();
+    let fresh = uncached().plan_preview(&part, job).unwrap();
+    assert_eq!(warm.plan["setups"][1]["vise"]["jawWidth"], 22.25);
+    assert_eq!(bytes(&warm), bytes(&fresh));
+}
+
 /// A post writes the planned toolpaths and plans nothing: choosing another
 /// one reuses every operation.
 #[test]
@@ -286,21 +313,181 @@ fn an_indexed_operation_is_reused_once_the_offset_source_is_named() {
     assert_eq!(cold.programs[0].toolpaths, published.programs[0].toolpaths);
 }
 
-/// Stock removal follows where the tool goes, not how fast: after a feed
-/// edit no stock is committed again.
+/// The material after a feed edit is identical but its recorded removal
+/// times change. Reuse the prefix and rebuild every affected successor.
 #[test]
-fn a_feed_edit_commits_no_stock_again() {
+fn a_feed_edit_rebuilds_the_timed_commits() {
     let test = Coupon::new();
     let mut cache = Planner::default();
-    let cold = test.plan(&mut cache, &test.job);
-    assert!(!std::mem::take(&mut cache.operations.commits.misses).is_empty());
+    let cold = test.plan_final(&mut cache, &test.job);
+    cache.operations.commits.misses.clear();
     let mut edited = cold.job.clone();
     operation(&mut edited, &test.ids[1])
         .overrides
         .insert("test_feed".into(), json!(150.0));
-    let changed = test.plan(&mut cache, &edited);
-    assert_ne!(cold.programs[0].toolpaths, changed.programs[0].toolpaths);
-    assert!(cache.operations.commits.misses.is_empty());
+    let warm = test.plan_final(&mut cache, &edited);
+    let fresh = test.plan_final(&mut uncached(), &edited);
+    assert_eq!(bytes(&warm), bytes(&fresh));
+    assert_eq!(cache.operations.commits.misses, test.ids[1..]);
+    let snapshot = |plan: &Planned| {
+        let stock = dexel(plan.committed_stock().unwrap());
+        (
+            stock.time_s().to_bits(),
+            stock.remaining_mm3().to_bits(),
+            serde_json::to_vec(&stock.history()).unwrap(),
+        )
+    };
+    assert_eq!(snapshot(&warm), snapshot(&fresh));
+    assert_ne!(snapshot(&cold).0, snapshot(&fresh).0);
+    assert_eq!(snapshot(&cold).1, snapshot(&fresh).1);
+}
+
+#[test]
+fn a_general_provider_keys_sibling_metadata_even_in_a_builtin_registry() {
+    struct Sibling(CountingPlanner);
+    impl NextPlanner for Sibling {
+        fn plan(
+            &self,
+            input: NextPlanInput<'_>,
+            chain: &PlanChain<'_>,
+        ) -> Result<PlannedOperation, NextPlanError> {
+            let marker = input
+                .job
+                .operations
+                .iter()
+                .any(|op| op.name == "edited sibling");
+            let mut planned = self.0.plan(input, chain)?;
+            planned.allowance = if marker { 2.0 } else { 1.0 };
+            Ok(planned)
+        }
+    }
+    let mut test = Coupon::new();
+    test.registry = NextRegistry::with_builtin_strategies();
+    test.registry
+        .register_cacheable("facing", Sibling(test.planner.clone()), "sibling coupon");
+    let mut job = test.job.clone();
+    job.operations
+        .iter_mut()
+        .for_each(|op| op.enabled = test.ids.contains(&op.id));
+    let mut cache = Planner::default();
+    let old = test.plan(&mut cache, &job);
+    operation(&mut job, &test.ids[2]).name = "edited sibling".into();
+    let warm = test.plan(&mut cache, &job);
+    let fresh = test.plan(&mut uncached(), &job);
+    assert_ne!(
+        old.programs[0].allowances[&test.ids[0]],
+        fresh.programs[0].allowances[&test.ids[0]]
+    );
+    assert_eq!(bytes(&warm), bytes(&fresh));
+}
+
+#[test]
+fn changing_contact_backend_rechecks_the_operation() {
+    use chipwise_contact::ContactBackend;
+    struct UsesBackend(CountingPlanner);
+    impl NextPlanner for UsesBackend {
+        fn plan(
+            &self,
+            input: NextPlanInput<'_>,
+            chain: &PlanChain<'_>,
+        ) -> Result<PlannedOperation, NextPlanError> {
+            let scalar = input.contact_backend == ContactBackend::Scalar;
+            let mut planned = self.0.plan(input, chain)?;
+            planned.allowance = if scalar { 1.0 } else { 2.0 };
+            Ok(planned)
+        }
+    }
+    let mut test = Coupon::new();
+    test.registry.register_cacheable(
+        "facing",
+        UsesBackend(test.planner.clone()),
+        "backend coupon",
+    );
+    let mut cache = Planner::default().with_contact_backend(ContactBackend::Scalar);
+    let scalar = test.plan(&mut cache, &test.job);
+    cache = cache.with_contact_backend(ContactBackend::Simd);
+    let simd = test.plan(&mut cache, &test.job);
+    assert_ne!(scalar.programs[0].allowances, simd.programs[0].allowances);
+    let fresh = test.plan(
+        &mut uncached().with_contact_backend(ContactBackend::Simd),
+        &test.job,
+    );
+    assert_eq!(bytes(&simd), bytes(&fresh));
+}
+
+/// A typed provider can inspect the complete timed snapshot through the
+/// chain. With opaque reads the unconditional key is its only route to reuse.
+#[test]
+fn opaque_stock_reads_cannot_reuse_an_equal_material_with_a_different_clock() {
+    struct Clock(CountingPlanner);
+    impl NextPlanner for Clock {
+        fn plan(
+            &self,
+            input: NextPlanInput<'_>,
+            chain: &PlanChain<'_>,
+        ) -> Result<PlannedOperation, NextPlanError> {
+            input.chain.reads.opaque();
+            let time = input
+                .chain
+                .stock
+                .and_then(|stock| stock.last_commit())
+                .map_or(0.0, |record| record.time_s[1]);
+            let mut planned = self.0.plan(input, chain)?;
+            planned.allowance = time;
+            Ok(planned)
+        }
+    }
+    let mut test = Coupon::new();
+    test.registry = NextRegistry::with_builtin_strategies();
+    test.registry.register_operation_strategy(
+        "facing",
+        Clock(test.planner.clone()),
+        "opaque clock",
+    );
+    let mut job = test.job.clone();
+    job.operations
+        .iter_mut()
+        .for_each(|op| op.enabled = test.ids.contains(&op.id));
+    let mut cache = Planner::default();
+    let old = test.plan(&mut cache, &job);
+    operation(&mut job, &test.ids[0])
+        .overrides
+        .insert("test_feed".into(), json!(75.0));
+    let warm = test.plan(&mut cache, &job);
+    let fresh = test.plan(&mut uncached(), &job);
+    assert_ne!(
+        old.programs[0].allowances[&test.ids[1]],
+        fresh.programs[0].allowances[&test.ids[1]]
+    );
+    assert_eq!(bytes(&warm), bytes(&fresh));
+}
+
+#[test]
+fn an_untracked_provider_observes_external_changes_on_a_warm_plan() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    struct External(Arc<AtomicU64>, CountingPlanner);
+    impl NextPlanner for External {
+        fn plan(
+            &self,
+            input: NextPlanInput<'_>,
+            chain: &PlanChain<'_>,
+        ) -> Result<PlannedOperation, NextPlanError> {
+            let mut planned = self.1.plan(input, chain)?;
+            planned.allowance = self.0.load(Ordering::Relaxed) as f64;
+            Ok(planned)
+        }
+    }
+    let mut test = Coupon::new();
+    let setting = Arc::new(AtomicU64::new(1));
+    test.registry
+        .register("facing", External(setting.clone(), test.planner.clone()));
+    let mut cache = Planner::default();
+    let old = test.plan(&mut cache, &test.job);
+    setting.store(2, Ordering::Relaxed);
+    let warm = test.plan(&mut cache, &test.job);
+    let fresh = test.plan(&mut uncached(), &test.job);
+    assert_ne!(old.programs[0].allowances, fresh.programs[0].allowances);
+    assert_eq!(bytes(&warm), bytes(&fresh));
 }
 
 #[test]
@@ -448,7 +635,7 @@ fn corrupt_and_evicted_entries_are_misses() {
     let warm = test.plan_final(&mut cache, &test.job);
     test.assert_calls(&[]);
     assert_eq!(bytes(&cold), bytes(&warm));
-    let cached = cache.operations.paths.entries[1].1.as_mut().unwrap();
+    let cached = cache.operations.paths.entries[1].value.as_mut().unwrap();
     cached.planned.allowance = 42.0;
     let repaired = test.plan_final(&mut cache, &test.job);
     assert_eq!(bytes(&cold), bytes(&repaired));
@@ -459,6 +646,7 @@ fn corrupt_and_evicted_entries_are_misses() {
         let key = digest(index).unwrap();
         cache.operations.paths.insert(
             key,
+            (),
             Err(NextPlanError::UnsupportedKind {
                 kind: index.to_string(),
             }),
@@ -466,13 +654,13 @@ fn corrupt_and_evicted_entries_are_misses() {
         );
     }
     assert_eq!(cache.operations.paths.entries.len(), MAX_PATH_ENTRIES);
-    let oldest = &cache.operations.paths.entries.front().unwrap().1;
+    let oldest = &cache.operations.paths.entries.front().unwrap().value;
     assert_eq!(
         oldest.as_ref().unwrap().planned.path.as_ref().unwrap().op.0,
         second
     );
     // Leave room to insert the rebuilt prefix without evicting the suffix.
-    cache.operations.paths.bytes -= cache.operations.paths.entries.pop_back().unwrap().2;
+    cache.operations.paths.bytes -= cache.operations.paths.entries.pop_back().unwrap().bytes;
     let reloaded = test.plan_final(&mut cache, &test.job);
     assert_eq!(bytes(&cold), bytes(&reloaded));
     test.assert_calls(&[first]);
@@ -720,7 +908,7 @@ fn unchanged_flip_coupon_reuses_every_operation_and_late_edit_reuses_prefix() {
         prefix.iter().all(|path| !misses.contains(&path.op.0)),
         "commits during the edit: {misses:?}"
     );
-    while let Some((_, entry)) = planner.operations.commits.entries.pop_front() {
+    while let Some(entry) = planner.operations.commits.entries.pop_oldest() {
         planner.operations.commits.release(&entry);
     }
     assert_eq!(planner.operations.commits.bytes, 0);
@@ -733,7 +921,7 @@ fn a_two_setup_preview_does_not_commit_stock_when_the_second_side_cuts_nothing()
     let part = analyse_step(include_bytes!("../../../../../cam/samples/bracket.step")).unwrap();
     let mut registry = NextRegistry::default();
     let facing = CountingPlanner::default();
-    registry.register("facing", facing.clone());
+    registry.register_operation_strategy("facing", facing.clone(), "CountingPlanner");
     let mut cache = Planner::default();
     let sides = Job {
         setups: ["top", "bottom"]

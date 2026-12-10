@@ -19,13 +19,13 @@ pub struct FlatCutterSweep {
     pub tolerance_mm: f64,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize)]
 pub struct CutterColumnAudit {
     pub columns_tested: usize,
     pub verdict: CutterColumnVerdict,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize)]
 pub enum CutterColumnVerdict {
     Clear,
     Contact {

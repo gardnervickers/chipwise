@@ -1,4 +1,6 @@
 //! Planar and periodically connected material charts.
+pub(crate) mod tiles;
+
 use crate::{
     Bitmap, Grid2, MAX_CELLS, PlaneFrame, Result, StockBlank, StockError, StockModel, StockView,
     bits, positive,
@@ -165,8 +167,9 @@ pub(crate) fn plane(
             )?;
             contour(polygon, tolerance)?.into_iter().collect()
         } else {
-            let lattice =
-                Lattice::sample(domain, pitch, false, |p| model.contains(lift(frame, p)))?;
+            let mut lattice =
+                Lattice::layout(domain, pitch, false, |p| model.contains(lift(frame, p)))?;
+            lattice.sample_plane(model, frame, tiles::Query::Plane, || true);
             lattice
                 .loops()
                 .into_iter()
@@ -199,7 +202,28 @@ pub(crate) fn plane_bitmap(
         .chain(grid.key())
         .collect();
     crate::cached(model.cache().map(|cache| &cache.bitmaps), key, || {
-        Ok(bitmap(grid, false, |p| model.contains(lift(frame, p))))
+        let inside = |p| model.contains(lift(frame, p));
+        if let Some(material) = model
+            .cache()
+            .and_then(|cache| cache.plane_tiles.as_ref())
+            .and_then(|charts| {
+                charts.sample(
+                    tiles::Query::Bitmap,
+                    frame,
+                    grid,
+                    |x, y| grid.center(x, y).expect("inside chart"),
+                    inside,
+                    || true,
+                )
+            })
+        {
+            return Ok(Bitmap {
+                grid,
+                periodic_rows: false,
+                material,
+            });
+        }
+        Ok(bitmap(grid, false, inside))
     })
 }
 
@@ -272,7 +296,7 @@ pub(crate) fn above(
             .apply_unit(chipwise_geom::UnitIn::new(Unit3::Z))
             .into_inner();
         let failed = std::sync::OnceLock::new();
-        let lattice = Lattice::sample(domain, pitch, false, |p| {
+        let mut lattice = Lattice::layout(domain, pitch, false, |p| {
             match model.has_material_above(lift(frame, p), up) {
                 Ok(inside) => inside,
                 Err(error) => {
@@ -281,6 +305,12 @@ pub(crate) fn above(
                 }
             }
         })?;
+        if model.empty_section_above(frame, domain, lattice.grid.len()) {
+            return Ok(PlaneSection {
+                region: Region2::default(),
+            });
+        }
+        lattice.sample_plane(model, frame, tiles::Query::Above, || failed.get().is_none());
         let contours = lattice
             .loops()
             .into_iter()
@@ -748,8 +778,7 @@ fn contour(mut points: Vec<Point2>, tolerance: f64) -> Result<Option<Contour2>> 
 // One padded, centre-sampled domain. Index edges canonically across the
 // periodic seam and store the lift *change* of each directed connection.
 struct Lattice<F> {
-    domain: Aabb2,
-    pitch: Vec2,
+    grid: Grid2,
     nx: usize,
     ny: usize,
     periodic: bool,
@@ -766,7 +795,7 @@ struct Next {
 }
 
 impl<F: Fn(Point2) -> bool + Sync> Lattice<F> {
-    fn sample(domain: Aabb2, pitch: f64, periodic: bool, inside: F) -> Result<Self> {
+    fn layout(domain: Aabb2, pitch: f64, periodic: bool, inside: F) -> Result<Self> {
         let grid = Grid2::from_pitch(domain, pitch)?;
         let [cols, rows] = grid.dimensions();
         // Three rows are needed to distinguish positive and negative
@@ -779,25 +808,55 @@ impl<F: Fn(Point2) -> bool + Sync> Lattice<F> {
                 "Padded section exceeds the cell budget",
             ));
         }
-        let mut lattice = Self {
-            domain,
-            pitch: grid.pitch(),
+        Ok(Self {
+            grid,
             nx,
             ny,
             periodic,
             material: Vec::new(),
             inside,
-        };
-        lattice.material = (0..nx * ny)
+        })
+    }
+
+    fn sample_material(&self) -> Vec<bool> {
+        (0..self.nx * self.ny)
             .into_par_iter()
-            .map(|i| lattice.sampled(lattice.point(i % nx, i / nx)))
-            .collect();
+            .map(|i| self.sampled(self.point(i % self.nx, i / self.nx)))
+            .collect()
+    }
+
+    fn sample(domain: Aabb2, pitch: f64, periodic: bool, inside: F) -> Result<Self> {
+        let mut lattice = Self::layout(domain, pitch, periodic, inside)?;
+        lattice.material = lattice.sample_material();
         Ok(lattice)
     }
 
+    fn sample_plane(
+        &mut self,
+        model: &impl StockModel,
+        frame: &PlaneFrame,
+        query: tiles::Query,
+        valid: impl Fn() -> bool,
+    ) {
+        self.material = model
+            .cache()
+            .and_then(|cache| cache.plane_tiles.as_ref())
+            .and_then(|charts| {
+                charts.sample(
+                    query,
+                    frame,
+                    self.grid,
+                    |x, y| self.point(x, y),
+                    |p| self.sampled(p),
+                    valid,
+                )
+            })
+            .unwrap_or_else(|| self.sample_material());
+    }
+
     fn point(&self, x: usize, y: usize) -> Point2 {
-        self.domain.min
-            + self.pitch
+        self.grid.domain().min
+            + self.grid.pitch()
                 * Vec2::new(
                     x as f64 - 0.5,
                     y as f64 + if self.periodic { 0.5 } else { -0.5 },
@@ -806,12 +865,12 @@ impl<F: Fn(Point2) -> bool + Sync> Lattice<F> {
 
     fn sampled(&self, mut p: Point2) -> bool {
         if self.periodic {
-            p.y = p.y.rem_euclid(self.domain.max.y);
+            p.y = p.y.rem_euclid(self.grid.domain().max.y);
         }
-        (p.x >= self.domain.min.x
-            && p.x <= self.domain.max.x
-            && p.y >= self.domain.min.y
-            && p.y <= self.domain.max.y)
+        (p.x >= self.grid.domain().min.x
+            && p.x <= self.grid.domain().max.x
+            && p.y >= self.grid.domain().min.y
+            && p.y <= self.grid.domain().max.y)
             && (self.inside)(p)
     }
 
@@ -831,9 +890,11 @@ impl<F: Fn(Point2) -> bool + Sync> Lattice<F> {
         }
         // Keep adjacent crossings distinct if the boundary hits a sample vertex.
         let mut p = a.lerp(b, lo.midpoint(hi).clamp(1e-5, 1.0 - 1e-5));
-        p.x = p.x.clamp(self.domain.min.x, self.domain.max.x);
+        p.x =
+            p.x.clamp(self.grid.domain().min.x, self.grid.domain().max.x);
         if !self.periodic {
-            p.y = p.y.clamp(self.domain.min.y, self.domain.max.y);
+            p.y =
+                p.y.clamp(self.grid.domain().min.y, self.grid.domain().max.y);
         }
         p
     }
@@ -897,7 +958,7 @@ impl<F: Fn(Point2) -> bool + Sync> Lattice<F> {
             );
         }
         let period = if self.periodic {
-            self.domain.max.y
+            self.grid.domain().max.y
         } else {
             0.0
         };

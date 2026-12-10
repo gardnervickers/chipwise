@@ -77,6 +77,7 @@ pub type StockFingerprint = Fingerprint;
 pub struct FingerprintHasher {
     digest: Sha256,
     cacheable: bool,
+    exact_values: bool,
 }
 
 impl Default for FingerprintHasher {
@@ -84,11 +85,23 @@ impl Default for FingerprintHasher {
         Self {
             digest: Sha256::new(),
             cacheable: true,
+            exact_values: false,
         }
     }
 }
 
 impl FingerprintHasher {
+    /// Hash serialized inputs in iteration order, including the sign of zero, for
+    /// consumers that must reproduce machine instructions or diagnostics.
+    pub fn exact_value<T: Serialize + ?Sized>(value: &T) -> Option<Fingerprint> {
+        let mut hash = Self {
+            exact_values: true,
+            ..Self::default()
+        };
+        hash.write_value(value);
+        hash.finish()
+    }
+
     /// Opt out of caching the complete operation. Subsequent writes do not
     /// restore cacheability.
     pub fn mark_uncacheable(&mut self) {

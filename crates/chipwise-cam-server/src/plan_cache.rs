@@ -8,7 +8,7 @@ use std::{
 };
 
 use chipwise_cam::Planned;
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -34,6 +34,38 @@ pub(crate) struct PlanKeys {
     pub overwrite: bool,
 }
 
+/// The wire input used for geometry picks and the finite, ordered native
+/// input that can identify an immutable plan.
+pub(crate) struct PreparedInput {
+    pub value: Value,
+    pub ordered: Option<[u8; 32]>,
+}
+
+impl PreparedInput {
+    pub fn new(job: &chipwise_cam::Job, reuse: bool) -> serde_json::Result<Self> {
+        Ok(Self {
+            value: serde_json::to_value(job)?,
+            ordered: reuse
+                .then(|| chipwise_cam::traces::input_key(job))
+                .flatten(),
+        })
+    }
+}
+
+/// The canonical lookup accepts both the submitted job and the reconciled
+/// job. Verify the ordered source for the alias that matched before reuse.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub(crate) struct OrderedInputs {
+    pub input: [u8; 32],
+    pub reconciled: [u8; 32],
+}
+
+#[derive(Serialize, Deserialize)]
+struct CheckedPlan<T> {
+    ordered: OrderedInputs,
+    plan: T,
+}
+
 impl PlanCache {
     pub fn new(workspace: &Path) -> Self {
         Self {
@@ -52,11 +84,23 @@ impl PlanCache {
         }
     }
 
-    pub fn load(&self, key: &str) -> Option<Planned> {
-        self.matching(key)
-            .ok()?
-            .iter()
-            .find_map(|(_, path)| Self::read(path))
+    pub fn load(&self, key: &str, ordered: [u8; 32]) -> Option<Planned> {
+        self.matching(key).ok()?.into_iter().find_map(|(_, path)| {
+            let (input, reconciled) = entry_keys(path.file_name()?.to_str()?)?;
+            let record: CheckedPlan<Planned> = Self::read(&path)?;
+            ((input == key && record.ordered.input == ordered)
+                || (reconciled == key && record.ordered.reconciled == ordered))
+                .then_some(record.plan)
+        })
+    }
+
+    pub fn store_plan(
+        &self,
+        keys: PlanKeys,
+        ordered: OrderedInputs,
+        plan: &Planned,
+    ) -> io::Result<bool> {
+        self.store(keys, &CheckedPlan { ordered, plan })
     }
 
     fn matching(&self, key: &str) -> io::Result<Vec<(bool, PathBuf)>> {
@@ -297,27 +341,90 @@ mod tests {
         .unwrap();
         assert_eq!(key, key_for_build(&build(), &part.sha256, &input));
         cache
-            .store(
+            .store_plan(
                 PlanKeys {
                     input: key.clone(),
                     reconciled: key.clone(),
                     overwrite: true,
                 },
+                OrderedInputs {
+                    input: [1; 32],
+                    reconciled: [2; 32],
+                },
                 &plan,
             )
             .unwrap();
-        assert!(PlanCache::new(workspace.path()).load(&key).is_some());
+        assert!(
+            PlanCache::new(workspace.path())
+                .load(&key, [1; 32])
+                .is_some()
+        );
+        assert!(cache.load(&key, [2; 32]).is_some());
+        assert!(cache.load(&key, [3; 32]).is_none());
         fs::write(&material, "name: aluminum\ndescription: changed profile\n").unwrap();
         let foreign = key_for_build(&build(), &part.sha256, &input);
         assert_ne!(key, foreign);
-        assert!(cache.load(&foreign).is_none());
+        assert!(cache.load(&foreign, [1; 32]).is_none());
         // The fingerprint cannot be bypassed by renaming the entry.
         fs::rename(
             cache.directory.join(format!("{key}-{key}.plan")),
             cache.directory.join(format!("{foreign}-{foreign}.plan")),
         )
         .unwrap();
-        assert!(cache.load(&foreign).is_none());
+        assert!(cache.load(&foreign, [1; 32]).is_none());
+    }
+
+    #[test]
+    fn reordered_tool_fields_miss_the_checked_plan_with_other_wire_bytes() {
+        let part = analyse_step(include_bytes!(
+            "../../../cam/fixtures/step-units/cube-mm.step"
+        ))
+        .unwrap();
+        let job = |tool| {
+            let mut job = Job::default();
+            job.tool_library.tools.push(tool);
+            job
+        };
+        let library: Value =
+            serde_json::from_str(include_str!("../../../cam/tools/default-library.json")).unwrap();
+        let tool = library["tools"][0].clone();
+        let mut reordered = tool.clone();
+        let fields = reordered.as_object_mut().unwrap();
+        let id = fields.shift_remove("id").unwrap();
+        fields.insert("id".into(), id);
+        let a = job(tool);
+        let b = job(reordered);
+        let ordered = |job: &Job| chipwise_cam::traces::input_key(job).unwrap();
+        let canonical =
+            |job: &Job| PlanCache::key(&part.sha256, &serde_json::to_value(job).unwrap());
+        assert_eq!(canonical(&a), canonical(&b));
+        assert_ne!(ordered(&a), ordered(&b));
+        let workspace = tempfile::tempdir().unwrap();
+        let cache = PlanCache::new(workspace.path());
+        let a_plan = Planner::default().plan_preview(&part, a.clone()).unwrap();
+        let b_plan = Planner::default().plan_preview(&part, b.clone()).unwrap();
+        let bytes = |plan: &Planned| serde_json::to_vec(plan).unwrap();
+        assert_ne!(bytes(&a_plan), bytes(&b_plan));
+        let keys = PlanKeys {
+            input: canonical(&a),
+            reconciled: canonical(&a),
+            overwrite: true,
+        };
+        cache
+            .store_plan(
+                keys,
+                OrderedInputs {
+                    input: ordered(&a),
+                    reconciled: ordered(&a),
+                },
+                &a_plan,
+            )
+            .unwrap();
+        assert_eq!(
+            bytes(&a_plan),
+            bytes(&cache.load(&canonical(&a), ordered(&a)).unwrap())
+        );
+        assert!(cache.load(&canonical(&b), ordered(&b)).is_none());
     }
 
     #[test]

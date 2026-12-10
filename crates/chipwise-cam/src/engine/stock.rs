@@ -20,7 +20,7 @@ use chipwise_stockview::{
     AnalyticStock, Built, CommitOptions, DexelSettings, DexelStock, StockBlank, StockBuilder,
     StockContact, StockModel, StockSnapshot, ToolTable,
 };
-use chipwise_toolpath::{Feed, Span, Toolpath, ValidateOptions};
+use chipwise_toolpath::{Toolpath, ValidateOptions};
 use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -111,7 +111,7 @@ pub(crate) struct JobStock {
     recorded_blank: OnceCell<Result<Reported, String>>,
     clearance: OnceCell<Arc<dyn StockSnapshot>>,
     bounds: Bounds,
-    pending: Option<(Toolpath, Arc<Sweep>, Option<PathDigests>)>,
+    pending: Option<(Toolpath, Arc<Sweep>, Option<Key>)>,
     blank_key: Option<StockKey>,
     committed: Option<Committed>,
 }
@@ -130,18 +130,7 @@ pub(super) struct Committed {
 #[derive(Clone, Copy, PartialEq, Eq, Serialize)]
 pub(super) struct StockKey {
     pub(super) paths: Key,
-    /// The paths without their feeds: what the material depends on.
-    geometry: Key,
     assemblies: Key,
-}
-
-impl StockKey {
-    /// Whether stock committed under `other` is this stock's material. The
-    /// commit sweeps where the tool goes, not how fast, so the same motion
-    /// at another feed leaves the same material.
-    pub(super) fn same_material(&self, other: &Self) -> bool {
-        self.geometry == other.geometry && self.assemblies == other.assemblies
-    }
 }
 
 #[derive(Clone)]
@@ -162,7 +151,7 @@ impl SweepFailure {
 pub(super) struct Sweep {
     blank: StockBlank,
     assembly: Assembly,
-    assembly_key: Option<Key>,
+    sweep_key: Option<Key>,
     budget: ToleranceBudget,
 }
 
@@ -170,7 +159,7 @@ impl Sweep {
     pub(super) fn new(blank: StockBlank, assembly: Assembly, budget: ToleranceBudget) -> Self {
         Self {
             blank,
-            assembly_key: digest(assembly.components()),
+            sweep_key: digest((blank, &assembly, budget)),
             assembly,
             budget,
         }
@@ -189,7 +178,7 @@ impl Sweep {
 impl JobStock {
     #[cfg(test)]
     pub(crate) fn new(bounds: Bounds, tolerance: f64) -> Self {
-        Self::shaped(bounds, tolerance, (), Arc::new(Dexels))
+        Self::shaped(bounds, tolerance, None, Arc::new(Dexels))
     }
 
     /// A blank keyed by its shape as well as its bounds: a box and a bar
@@ -199,7 +188,7 @@ impl JobStock {
     pub(crate) fn shaped(
         bounds: Bounds,
         tolerance: f64,
-        shape: impl serde::Serialize,
+        bar: Option<([f64; 3], [f64; 3], f64)>,
         builder: Arc<dyn StockBuilder>,
     ) -> Self {
         Self {
@@ -208,12 +197,9 @@ impl JobStock {
             clearance: OnceCell::new(),
             bounds,
             pending: None,
-            blank_key: digest((bounds, tolerance, shape, builder.identity())).map(|paths| {
-                StockKey {
-                    paths,
-                    geometry: paths,
-                    assemblies: [0; 32],
-                }
+            blank_key: digest((bounds, tolerance, bar, builder.identity())).map(|paths| StockKey {
+                paths,
+                assemblies: [0; 32],
             }),
             committed: None,
             builder,
@@ -227,41 +213,42 @@ impl JobStock {
         }
     }
 
-    /// Native planners query the present material and whether stock has been
-    /// committed. Replays still use the full path and assembly history key.
-    pub(super) fn material_key(&self) -> Option<Key> {
-        match &self.committed {
-            // Nothing planned on a snapshot without a fingerprint is reused.
-            Some(stock) => digest((true, stock.stock.material_fingerprint()?)),
-            None => digest((false, self.blank_key?.paths)),
+    /// A commit can be reused by its exact history even when its model
+    /// declines to identify the stock for reuse by subsequent planners.
+    pub(super) fn planning_key(&self, checks_cutting: bool) -> Option<Key> {
+        let history = self.key()?;
+        if let Some(state) = &self.committed
+            && !state.stock.identified_by_exact_replay()
+        {
+            let material = state.stock.material_fingerprint()?;
+            let cutting = if checks_cutting {
+                Some(state.stock.cutting_fingerprint()?)
+            } else {
+                None
+            };
+            return digest((history, material, cutting));
         }
-    }
-
-    pub(super) fn finishing_key(&self) -> Option<Key> {
-        let cutting = match &self.committed {
-            Some(stock) => Some(stock.stock.cutting_fingerprint()?),
-            None => None,
-        };
-        digest((self.material_key()?, cutting))
+        // The initial key names the builder, shape and tolerance. Every
+        // subsequent key also includes the exact ordered commit history.
+        digest(history)
     }
 
     /// Stage a path to commit before the next operation reads the stock,
-    /// with its digests when the caller already has them.
-    pub(super) fn stage(&mut self, path: Toolpath, sweep: Arc<Sweep>, digests: Option<PathDigests>) {
+    /// with the canonical path digest when already available.
+    pub(super) fn stage(&mut self, path: Toolpath, sweep: Arc<Sweep>, path_digest: Option<Key>) {
         debug_assert!(self.pending.is_none());
-        self.pending = Some((path, sweep, digests));
+        self.pending = Some((path, sweep, path_digest));
     }
 
     pub(crate) fn settle(&mut self, cache: &mut CommitCache) -> Result<(), (String, SweepFailure)> {
-        let Some((path, sweep, digests)) = self.pending.take() else {
+        let Some((path, sweep, path_digest)) = self.pending.take() else {
             return Ok(());
         };
         let key = self.key().and_then(|before| {
-            let digests = digests.or_else(|| PathDigests::of(&path))?;
+            let path_digest = path_digest.or_else(|| digest(&path))?;
             Some(StockKey {
-                paths: combine(before.paths, digests.path),
-                geometry: combine(before.geometry, digests.geometry),
-                assemblies: combine(before.assemblies, sweep.assembly_key?),
+                paths: combine(before.paths, path_digest),
+                assemblies: combine(before.assemblies, sweep.sweep_key?),
             })
         });
         let run = || {
@@ -495,47 +482,6 @@ impl JobStock {
     }
 }
 
-/// `path` with each fed move at a feed of one, for [StockKey::geometry].
-/// Cycles and machine events keep theirs.
-/// A path's digest and the digest of its geometry without its feeds: what
-/// the stock it leaves is keyed by.
-#[derive(Clone, Copy)]
-pub(super) struct PathDigests {
-    path: Key,
-    geometry: Key,
-}
-
-impl PathDigests {
-    pub(super) fn of(path: &Toolpath) -> Option<Self> {
-        Some(Self {
-            path: digest(path)?,
-            geometry: digest(&without_feeds(path))?,
-        })
-    }
-}
-
-fn without_feeds(path: &Toolpath) -> Toolpath {
-    let unit = |feed: &mut Feed| {
-        *feed = match feed {
-            Feed::Rapid => Feed::Rapid,
-            Feed::PerMinute(_) => Feed::PerMinute(1.0),
-            Feed::PerRevolution(_) => Feed::PerRevolution(1.0),
-        }
-    };
-    let mut path = path.clone();
-    for span in &mut path.spans {
-        match span {
-            Span::ConstantAxis { moves, .. } => moves.iter_mut().for_each(|m| unit(&mut m.feed)),
-            Span::Spline { feed, .. } => unit(feed),
-            Span::Simultaneous { samples, .. } => {
-                samples.iter_mut().for_each(|sample| unit(&mut sample.feed))
-            }
-            _ => {}
-        }
-    }
-    path
-}
-
 /// The pitch the job tolerance asks for. The farthest transverse projection
 /// onto a native ray is pitch / sqrt(2): keep that sampling distance within
 /// tolerance, and use at least 128 cells along the longest side when the
@@ -634,7 +580,6 @@ mod blank_key_tests {
         );
         let paths = |stock: &JobStock| stock.key().map(|key| key.paths);
         assert_ne!(paths(&boxed), paths(&bar));
-        assert_ne!(boxed.material_key(), bar.material_key());
         assert_eq!(paths(&boxed), paths(&JobStock::new(bounds, 0.01)));
     }
 
@@ -656,11 +601,10 @@ mod blank_key_tests {
             max: [20.0, 20.0, 10.0],
         };
         let built_in = JobStock::new(bounds, 0.01);
-        let other = JobStock::shaped(bounds, 0.01, (), Arc::new(Other));
+        let other = JobStock::shaped(bounds, 0.01, None, Arc::new(Other));
         let paths = |stock: &JobStock| stock.key().map(|key| key.paths);
         assert!(paths(&built_in).is_some() && paths(&other).is_some());
         assert_ne!(paths(&built_in), paths(&other));
-        assert_ne!(built_in.material_key(), other.material_key());
     }
 }
 
@@ -735,7 +679,7 @@ mod size_tests {
         }
         let (bounds, blank) = long_blank(400.0);
         let builder = Arc::new(Counted(Default::default()));
-        let stock = JobStock::shaped(bounds, 0.1, (), builder.clone());
+        let stock = JobStock::shaped(bounds, 0.1, None, builder.clone());
         assert!(stock.record(|| None).is_none(), "no blank to build from");
         let record = stock.record(|| Some((blank, 0.1))).unwrap();
         assert_eq!(stock.coarse(), None);

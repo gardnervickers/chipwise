@@ -27,8 +27,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) mod read_tiles;
+pub use read_tiles::StockReadTiles;
+
 /// Toolpath IDs are strings and have no controller-number semantics.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
 pub struct ToolTable(BTreeMap<String, Assembly>);
 
 impl ToolTable {
@@ -198,6 +202,15 @@ fn timed<T>(stage: &'static str, work: impl FnOnce() -> T) -> T {
     result
 }
 
+impl StockCache {
+    fn dexel() -> Self {
+        Self {
+            plane_tiles: Some(Default::default()),
+            ..Self::default()
+        }
+    }
+}
+
 impl DexelStock {
     pub fn new(blank: StockBlank, settings: Settings) -> Result<Self> {
         let analytic = AnalyticStock::new(blank, 0.01)?;
@@ -235,7 +248,7 @@ impl DexelStock {
                 sim,
                 material_fingerprint: OnceLock::new(),
             }),
-            cache: Arc::default(),
+            cache: Arc::new(StockCache::dexel()),
             history: None,
             time: 0.0,
             spindle: None,
@@ -343,7 +356,7 @@ impl DexelStock {
     /// Share the stock and history with a fresh cache for derived queries.
     pub fn fresh_query_view(&self) -> Self {
         Self {
-            cache: Arc::default(),
+            cache: Arc::new(StockCache::dexel()),
             ..self.clone()
         }
     }
@@ -354,7 +367,7 @@ impl DexelStock {
         Arc::ptr_eq(&self.state, &other.state).then(|| Self {
             cache: Arc::new(StockCache {
                 clearance: other.cache.clearance.clone(),
-                ..StockCache::default()
+                ..StockCache::dexel()
             }),
             ..self.clone()
         })
@@ -578,6 +591,7 @@ impl DexelStock {
         let mut removed_mm3 = 0.0;
         let mut collisions = Vec::new();
         let mut profile_bound_mm = 0.0;
+        let mut child_tiles = None;
         let state = if replay.moves.is_empty() {
             self.state.clone()
         } else {
@@ -600,6 +614,14 @@ impl DexelStock {
             profile_bound_mm = bound;
             let cutting_inset = (!path.uses_wear_compensation())
                 .then(|| replay.chord_bound + bound + options.budget.share(ToleranceStage::Post));
+            if self
+                .cache
+                .plane_tiles
+                .as_ref()
+                .is_some_and(|charts| charts.has_entries())
+            {
+                self.state.sim.track_plane_tiles();
+            }
             let result = timed("sweep", || {
                 let poses = replay.moves.iter().map(|m| m.pose).collect::<Vec<_>>();
                 let shape = shape(self.state.blank);
@@ -625,6 +647,14 @@ impl DexelStock {
                 }
             })
             .map_err(StockError::Simulation)?;
+            if let Some((charts, changes)) = self
+                .cache
+                .plane_tiles
+                .as_ref()
+                .zip(result.changed_tiles.as_ref())
+            {
+                child_tiles = Some(charts.successor(changes));
+            }
             removed_mm3 = result.removed_mm3;
             collisions = result.collisions;
             Arc::new(State {
@@ -652,7 +682,10 @@ impl DexelStock {
             cache: if Arc::ptr_eq(&state, &self.state) {
                 self.cache.clone()
             } else {
-                Arc::default()
+                Arc::new(StockCache {
+                    plane_tiles: Some(child_tiles.unwrap_or_default()),
+                    ..StockCache::default()
+                })
             },
             state,
             history,
@@ -748,6 +781,23 @@ impl StockModel for DexelStock {
             .map_err(StockError::Simulation)
     }
 
+    fn empty_section_above(
+        &self,
+        frame: &crate::PlaneFrame,
+        domain: chipwise_geom::Aabb2,
+        samples: usize,
+    ) -> bool {
+        read_tiles::plane_bounds(frame, domain).is_some_and(|(bounds, axis, sign)| {
+            self.state.sim.empty_columns_above(
+                axis,
+                sign,
+                bounds.min.to_array(),
+                bounds.max.to_array(),
+                samples,
+            )
+        })
+    }
+
     fn is_empty(&self) -> bool {
         self.state.sim.is_empty()
     }
@@ -780,7 +830,7 @@ impl StockModel for DexelStock {
         // back-reference to the cache that owns a prepared scene.
         Some(SharedStock::new(Self {
             state: self.state.clone(),
-            cache: Arc::default(),
+            cache: Arc::new(StockCache::dexel()),
             history: None,
             time: self.time,
             spindle: self.spindle,
@@ -1415,6 +1465,60 @@ mod tests {
     use chipwise_geom::{Point3, Unit3};
     use rayon::ThreadPoolBuilder;
     use std::{hint::black_box, process::Command, time::Instant};
+
+    #[test]
+    fn inherited_plane_samples_match_fresh_queries_across_local_cuts() {
+        use crate::{StockCache, StockView, measure};
+        use std::sync::Arc;
+
+        let blank = DexelStock::new(
+            StockBlank::Box(bounds(Point3::ZERO, p(18., 18., 5.))),
+            settings(0.2),
+        )
+        .unwrap();
+        let tools = table(&[("flat", flat(0.65, 4.))]);
+        let domain = rect(q(-0.125, 0.125), q(18.125, 17.875));
+        let frame = xy(3.25);
+        let read = |stock: &DexelStock| {
+            let bitmap = measure::section_raster(stock, &frame, domain, 0.14).unwrap();
+            let plane = stock.section(&frame, Some(domain), 0.14).unwrap();
+            let above = stock.section_above(&frame, Some(domain), 0.14).unwrap();
+            serde_json::to_vec(&(bitmap.as_ref(), plane.as_ref(), above.as_ref())).unwrap()
+        };
+        let initial = read(&blank);
+        let mut states = vec![blank.clone()];
+        let mut rolled = 0u32;
+        let mut inherited = 0;
+        for i in 0usize..8 {
+            let parent = &states[if i % 3 == 1 { 0 } else { states.len() - 1 }];
+            rolled = rolled.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let x = 1.0 + f64::from((rolled >> 8) % 12);
+            let y = 1.0 + f64::from((rolled >> 16) % 16);
+            let path = path(
+                "slot",
+                "flat",
+                vec![lines(Unit3::Z, &[p(x, y, 2.625), p(x + 3.125, y, 2.625)])],
+            );
+            let next = commit(parent, &path, &tools);
+            inherited += usize::from(next.cache.plane_tiles.as_ref().unwrap().has_entries());
+            let reference = DexelStock {
+                cache: Arc::new(StockCache::default()),
+                ..next.clone()
+            };
+            let answer = read(&next);
+            assert_eq!(answer, read(&reference), "commit {i}");
+            assert_ne!(
+                answer, initial,
+                "each branch contains at least one visible slot"
+            );
+            states.push(next);
+        }
+        assert!(
+            inherited >= 4,
+            "{inherited} successors shared plane samples"
+        );
+        assert_eq!(read(&states[0]), initial);
+    }
 
     #[test]
     #[ignore = "release timing of fine-chord engagement without dexel replay"]

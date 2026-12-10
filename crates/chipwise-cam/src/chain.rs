@@ -29,7 +29,7 @@ use chipwise_geom::{
 use chipwise_kinematics::{
     Joints, LowerOptions, Lowered, LoweredItem, LoweringError, MachineGeometry, MachineModel,
     PoseClearance, Setup,
-    lower::{LowerControl, lower_with_control},
+    lower::{LowerControl, LowerPrefix, lower_from_prefix, lower_with_control},
 };
 use chipwise_post::{WorkOffset, tcp};
 use chipwise_stockview::{AnalyticStock, StockBlank, StockSnapshot, StockView};
@@ -422,6 +422,7 @@ pub struct LowerInput<'a> {
     pub remember: Option<(&'a ClearanceMemo, &'a BlendScene<'a>)>,
 }
 
+#[derive(Clone)]
 pub struct LowerOutput {
     pub lowered: Lowered,
     pub machine: MachineModel,
@@ -450,7 +451,7 @@ impl LowerOutput {
 
 /// Carry state across operations. Each reposition must clear all used tools.
 pub fn lower(input: LowerInput<'_>, control: &LowerControl<'_>) -> Result<LowerOutput, ChainError> {
-    lower_program(input, control, None, false)
+    lower_program(input, control, None, false, None)
 }
 
 /// Lower a rotary setup using the operation's physical index, active
@@ -461,7 +462,7 @@ pub fn lower_indexed(
     indexes: &BTreeMap<String, Joints>,
     stock: &BTreeMap<String, Arc<dyn StockSnapshot>>,
 ) -> Result<LowerOutput, ChainError> {
-    lower_program(input, control, Some((indexes, stock)), false)
+    lower_program(input, control, Some((indexes, stock)), false, None)
 }
 
 /// Lower a path with diagnosed contacts for playback on its canonical clock.
@@ -472,7 +473,25 @@ pub fn lower_collision_preview(
     stock: &BTreeMap<String, Arc<dyn StockSnapshot>>,
 ) -> Result<LowerOutput, ChainError> {
     let indexed = (!indexes.is_empty()).then_some((indexes, stock));
-    lower_program(input, control, indexed, true)
+    lower_program(input, control, indexed, true, None)
+}
+
+/// Continue after a verified prefix of lowered operations. Collision preview
+/// can retry the entire program without machine bodies and uses [lower_collision_preview].
+pub fn lower_operations(
+    input: LowerInput<'_>,
+    control: &LowerControl<'_>,
+    indexes: &BTreeMap<String, Joints>,
+    stock: &BTreeMap<String, Arc<dyn StockSnapshot>>,
+    prefix: LowerPrefix<'_>,
+) -> Result<LowerOutput, ChainError> {
+    lower_program(
+        input,
+        control,
+        (!indexes.is_empty()).then_some((indexes, stock)),
+        false,
+        Some(prefix),
+    )
 }
 
 fn lower_program(
@@ -483,6 +502,7 @@ fn lower_program(
         &BTreeMap<String, Arc<dyn StockSnapshot>>,
     )>,
     collision_preview: bool,
+    prefix: Option<LowerPrefix<'_>>,
 ) -> Result<LowerOutput, ChainError> {
     let mut clearances = Vec::new();
     let mut by_op = BTreeMap::new();
@@ -579,13 +599,14 @@ fn lower_program(
         (None, [(_, only)]) => only,
         _ => &all,
     };
-    let lowered = lower_with_control(
+    let lowered = lower_from_prefix(
         input.paths,
         input.machine,
         input.setup,
         &options,
         Some(clearance),
         control,
+        prefix,
     );
     // A retained path can also hit a machine body or block a transfer during
     // lowering. In that case replay its nominal motion with physical kinematics.
@@ -647,6 +668,15 @@ pub struct PostInput<'a> {
 
 /// Emit and independently read back TCP G-code using the lowering configuration.
 pub fn post(lowering: &LowerOutput, input: PostInput<'_>) -> Result<tcp::Posted, ChainError> {
+    post_with_blocks(lowering, input, None)
+}
+
+/// Post with optional verified formatter candidates, using the same readback checks.
+pub fn post_with_blocks(
+    lowering: &LowerOutput,
+    input: PostInput<'_>,
+    store: Option<&dyn tcp::BlockStore>,
+) -> Result<tcp::Posted, ChainError> {
     if lowering.collision_preview {
         return Err("Resolve the toolpath collision before posting.".into());
     }
@@ -665,10 +695,11 @@ pub fn post(lowering: &LowerOutput, input: PostInput<'_>) -> Result<tcp::Posted,
     let pivot = tcp::pivot_for(input.dialect, &lowering.machine);
     let dialect = pivot.as_deref().unwrap_or(input.dialect);
     let options = pivot.as_ref().map(|_| tcp::pivot_options(input.options));
-    Ok(tcp::post(
+    Ok(tcp::post_with_blocks(
         &request,
         dialect,
         options.as_ref().unwrap_or(input.options),
+        store,
     )?)
 }
 

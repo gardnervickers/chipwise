@@ -12,6 +12,7 @@
 
 use std::{
     hash::{BuildHasher, Hasher},
+    mem::{size_of, size_of_val},
     sync::{Arc, Mutex},
 };
 
@@ -57,6 +58,7 @@ impl Hash128 {
 /// One question asked of remaining stock and its answer, in bits.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SourceRead {
+    RoundEnclosure(Option<([u64; 3], [u64; 3], u64)>),
     Bounds(Option<[u64; 6]>),
     NearestBoundary {
         point: [u64; 3],
@@ -92,12 +94,53 @@ pub enum SourceRead {
 
 /// The questions a logged [StockDistance] and its clones were asked, with
 /// the arguments needed to ask them again.
-#[derive(Clone, Default)]
-pub struct SourceLog(Arc<Mutex<Vec<(SourceRead, Question)>>>);
+#[derive(Clone)]
+pub struct SourceLog(Arc<Mutex<Recording>>);
+
+type Entry = (SourceRead, Question);
+const ARC_HEADER: usize = 2 * size_of::<usize>();
+
+struct Recording {
+    entries: Vec<Entry>,
+    batch_bytes: usize,
+    limit: Option<usize>,
+}
+
+/// An immutable prefix of the questions recorded by a distance source.
+#[derive(Clone)]
+pub struct FrozenSourceLog {
+    entries: Arc<[Entry]>,
+    batch_bytes: usize,
+}
+
+impl FrozenSourceLog {
+    const BASE_BYTES: usize = size_of::<Self>() + ARC_HEADER;
+
+    /// Includes the handle, entry allocation and the retained batch arguments.
+    pub fn retained_bytes(&self) -> usize {
+        Self::BASE_BYTES + size_of_val(self.entries.as_ref()) + self.batch_bytes
+    }
+
+    /// Replay the captured prefix without appending to a candidate's log.
+    pub fn holds(&self, source: &StockDistance<'_>) -> bool {
+        source.unlogged(|source| {
+            self.entries
+                .iter()
+                .all(|(read, question)| source.answer(question) == *read)
+        })
+    }
+}
+
+impl Default for SourceLog {
+    fn default() -> Self {
+        Self::bounded(usize::MAX)
+    }
+}
 
 /// The arguments of one recorded question.
 #[derive(Clone, Debug)]
 pub(crate) enum Question {
+    RoundEnclosure,
     Bounds,
     NearestBoundary(Point3),
     NearestBoundaryBatch(Arc<[Point3]>),
@@ -109,28 +152,73 @@ pub(crate) enum Question {
 }
 
 impl SourceLog {
-    pub(crate) fn push(&self, read: SourceRead, question: Question) {
+    /// Limit the storage for frozen evidence. Once a question exceeds the
+    /// limit the recorder discards its prefix and cannot certify any reads.
+    pub fn bounded(max_bytes: usize) -> Self {
+        Self(Arc::new(Mutex::new(Recording {
+            entries: Vec::new(),
+            batch_bytes: 0,
+            limit: (max_bytes >= FrozenSourceLog::BASE_BYTES).then_some(max_bytes),
+        })))
+    }
+
+    fn record(&self, batch_bytes: usize, read: impl FnOnce() -> Entry) {
+        let mut log = self.0.lock().expect("stock source log");
+        let Some(limit) = log.limit else { return };
+        let batch_total = log.batch_bytes.saturating_add(batch_bytes);
+        let max_entries = limit
+            .saturating_sub(FrozenSourceLog::BASE_BYTES)
+            .saturating_sub(batch_total)
+            / size_of::<Entry>();
+        if log.entries.len() >= max_entries {
+            log.entries = Vec::new();
+            log.batch_bytes = 0;
+            log.limit = None;
+            return;
+        }
+        // Bound the recording vector's spare capacity too. A new batch can
+        // consume some of the budget previously available for that capacity.
+        if log.entries.capacity() > max_entries {
+            log.entries.shrink_to(max_entries);
+        }
+        if log.entries.len() == log.entries.capacity() {
+            let len = log.entries.len();
+            let capacity = len.saturating_mul(2).max(4).min(max_entries);
+            log.entries.reserve_exact(capacity - len);
+        }
+        log.entries.push(read());
+        log.batch_bytes = batch_total;
+    }
+
+    /// Snapshot all completed reads, or return None if their budget was exceeded.
+    pub fn freeze(&self) -> Option<FrozenSourceLog> {
+        let log = self.0.lock().expect("stock source log");
+        log.limit?;
+        Some(FrozenSourceLog {
+            entries: log.entries.as_slice().into(),
+            batch_bytes: log.batch_bytes,
+        })
+    }
+
+    /// The completed questions and answers, in order. An over-budget log is empty.
+    pub fn reads(&self) -> Vec<SourceRead> {
         self.0
             .lock()
             .expect("stock source log")
-            .push((read, question));
-    }
-
-    /// The questions asked so far, in order, with their answers.
-    pub fn reads(&self) -> Vec<SourceRead> {
-        self.questions().into_iter().map(|(read, _)| read).collect()
+            .entries
+            .iter()
+            .map(|(read, _)| read.clone())
+            .collect()
     }
 
     /// Whether `source` answers every question recorded so far as before.
     pub fn holds(&self, source: &StockDistance<'_>) -> bool {
-        self.questions()
-            .into_iter()
-            .all(|(read, question)| source.unlogged(|source| source.answer(&question)) == read)
+        self.freeze().is_some_and(|log| log.holds(source))
     }
+}
 
-    fn questions(&self) -> Vec<(SourceRead, Question)> {
-        self.0.lock().expect("stock source log").clone()
-    }
+pub(crate) fn round_bits((a, b, radius): (Point3, Point3, f64)) -> ([u64; 3], [u64; 3], u64) {
+    (point_bits(a), point_bits(b), radius.to_bits())
 }
 
 pub(crate) fn point_bits(point: Point3) -> [u64; 3] {
@@ -187,8 +275,17 @@ impl StockDistance<'_> {
 
     pub(crate) fn record(&self, read: impl FnOnce() -> (SourceRead, Question)) {
         if let Some(log) = &self.log {
-            let (read, question) = read();
-            log.push(read, question);
+            log.record(0, read);
+        }
+    }
+
+    pub(crate) fn record_batch(
+        &self,
+        points: &[Point3],
+        read: impl FnOnce() -> (SourceRead, Question),
+    ) {
+        if let Some(log) = &self.log {
+            log.record(ARC_HEADER + size_of_val(points), read);
         }
     }
 
@@ -202,6 +299,9 @@ impl StockDistance<'_> {
 
     fn answer(&self, question: &Question) -> SourceRead {
         match question {
+            Question::RoundEnclosure => {
+                SourceRead::RoundEnclosure(self.round_enclosure().map(round_bits))
+            }
             Question::Bounds => SourceRead::Bounds(self.bounds().map(box_bits)),
             Question::NearestBoundary(point) => SourceRead::NearestBoundary {
                 point: point_bits(*point),

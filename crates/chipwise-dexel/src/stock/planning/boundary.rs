@@ -12,18 +12,23 @@ use super::{
     mesh as contour,
 };
 
+mod patches;
+pub(super) use patches::{NativePatches, PatchBudget, mark_mesh_layers};
+
 const MAX_TRIANGLES: usize = 2_000_000;
 
 /// `uncompressible` is set once this stock, or a snapshot it was cut from,
 /// had too many changed slices to compress within the lattice budget.
 /// Removed stock never becomes uncut again, so a later snapshot's changed
 /// slices include an earlier one's, and it has too many as well.
-pub(super) fn mesh(
-    sim: &SweptStock,
-    box_blank: bool,
-    uncompressible: &AtomicBool,
-) -> Result<StockMesh, String> {
-    mesh_within(sim, box_blank, uncompressible, MAX_VOXELS)
+pub(super) fn mesh(stock: &super::PlanningStock) -> Result<StockMesh, String> {
+    mesh_within(
+        &stock.stock,
+        stock.box_blank,
+        &stock.uncompressible,
+        MAX_VOXELS,
+        Some((&stock.native_patches, &stock.native_patch_budget)),
+    )
 }
 
 fn mesh_within(
@@ -31,12 +36,25 @@ fn mesh_within(
     box_blank: bool,
     uncompressible: &AtomicBool,
     budget: usize,
+    native: Option<(
+        &std::sync::OnceLock<NativePatches>,
+        &std::sync::Arc<PatchBudget>,
+    )>,
 ) -> Result<StockMesh, String> {
     if let Some(rectangle) = retained_box(sim) {
         return Ok(contour_box(sim.grid, rectangle));
     }
 
-    sampled_contour(sim, sim.grid, None, budget)
+    let native_mesh = if let Some((native, retention)) =
+        native.filter(|_| fits_lattice_budget(sim.grid.dims, budget))
+    {
+        native.get_or_init(|| NativePatches::new(sim.grid)).mesh(sim, retention).ok_or_else(|| {
+            format!("Incoming stock at the job tolerance exceeds the planning boundary budget of {MAX_TRIANGLES} triangles")
+        })
+    } else {
+        sampled_contour(sim, sim.grid, None, budget)
+    };
+    native_mesh
         .or_else(|error| {
             if !box_blank || uncompressible.load(Ordering::Relaxed) {
                 return Err(error);
@@ -827,12 +845,12 @@ mod tests {
         let budget = before - 1;
         let fresh = || AtomicBool::new(false);
         let flag = fresh();
-        let first_mesh = mesh_within(&first.stock, true, &flag, budget).unwrap();
+        let first_mesh = mesh_within(&first.stock, true, &flag, budget, None).unwrap();
         assert!(flag.load(Ordering::Relaxed), "too many slices to compress");
         assert_eq!(first_mesh, coarse_bound(&first.stock).unwrap());
         // The flag skips the attempt and gives the mesh trying would give.
-        let tried = mesh_within(&second.stock, true, &fresh(), budget).unwrap();
-        let skipped = mesh_within(&second.stock, true, &flag, budget).unwrap();
+        let tried = mesh_within(&second.stock, true, &fresh(), budget, None).unwrap();
+        let skipped = mesh_within(&second.stock, true, &flag, budget, None).unwrap();
         assert_eq!(skipped, tried);
         // A snapshot cut from a flagged one starts flagged.
         assert!(!first.uncompressible.load(Ordering::Relaxed));
@@ -840,7 +858,7 @@ mod tests {
         assert!(slotted(&first, size).uncompressible.load(Ordering::Relaxed));
         // Within budget the compressed mesh is still made.
         let roomy = fresh();
-        let compressed = mesh_within(&second.stock, true, &roomy, after).unwrap();
+        let compressed = mesh_within(&second.stock, true, &roomy, after, None).unwrap();
         assert!(!roomy.load(Ordering::Relaxed));
         assert_ne!(compressed, tried);
     }
@@ -907,7 +925,7 @@ mod tests {
         assert!(contour.signed_distance([200.5, 200.5, 401.5]) > 0.0);
     }
 
-    fn sparse_box(size: f64) -> PlanningStock {
+    pub(super) fn sparse_box(size: f64) -> PlanningStock {
         let moves = [[2.5, 3.5], [size - 2.5, size - 3.5]]
             .into_iter()
             .enumerate()
@@ -953,6 +971,114 @@ mod tests {
         )
         .unwrap()
         .stock
+    }
+
+    #[test]
+    fn native_patches_match_rebuilt_mesh_after_dense_and_sparse_cuts() {
+        let size = 16.0;
+        let shape = StockShape::Box {
+            min: [0.; 3],
+            max: [size; 3],
+        };
+        let settings = Settings {
+            spacing: Some(1.0),
+            ..Default::default()
+        };
+        let slabs = BTreeMap::from([(
+            1,
+            vec![ProfileSlab {
+                z: [0.0, 1.0],
+                radius: SlabRadius::Linear {
+                    low: 0.7,
+                    high: 0.7,
+                },
+                component: Component::Cutter,
+            }],
+        )]);
+        let check = |stock: &PlanningStock| {
+            let fresh = mesh_within(
+                &stock.stock,
+                true,
+                &AtomicBool::new(false),
+                MAX_VOXELS,
+                None,
+            )
+            .unwrap();
+            let cached = stock.mesh().unwrap();
+            assert!(
+                cached
+                    .0
+                    .iter()
+                    .map(|p| p.map(f32::to_bits))
+                    .eq(fresh.0.iter().map(|p| p.map(f32::to_bits)))
+            );
+            assert_eq!(cached.1, fresh.1);
+            assert_eq!(cached.2, fresh.2);
+        };
+        let root = sparse_box(size);
+        check(&root);
+        let mut state = 0x8ecb_1e37_u32;
+        let mut successors = Vec::new();
+        let mut shared_some = false;
+        let mut replaced_some = false;
+        for i in 0usize..12 {
+            // Fork twice from the initial snapshot, then continue each branch.
+            let parent = i.checked_sub(2).map_or(&root, |p| &successors[p]);
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let y = f64::from((state >> 8) % 14) + 0.5;
+            let z = f64::from((state >> 16) % 12) + 0.5;
+            let axis = if i % 3 == 0 {
+                [0., 0.6, 0.8]
+            } else {
+                [0., 0., 1.]
+            };
+            let pose = |x| Pose {
+                tip: [x, y, z],
+                axis,
+            };
+            let motion = [PoseMove {
+                from: pose(-1.0),
+                to: pose(17.0),
+                rapid: false,
+                tool: Some(1),
+                op: Some(i),
+                line: i,
+                t0: (2 + i) as f64,
+                t1: (3 + i) as f64,
+            }];
+            let cut = if i % 3 == 0 {
+                sweep(&motion, shape, &slabs, settings, Some(parent))
+            } else {
+                super::super::sweep_prepared_with_cutting_inset(
+                    &motion,
+                    shape,
+                    &slabs,
+                    settings,
+                    parent,
+                    Some(0.0),
+                )
+            }
+            .unwrap()
+            .stock;
+            check(&cut);
+            let shared = cut
+                .native_patches
+                .get()
+                .unwrap()
+                .shared_patches(parent.native_patches.get().unwrap(), cut.stock.grid);
+            shared_some |= shared > 0;
+            replaced_some |= cut
+                .native_patches
+                .get()
+                .unwrap()
+                .shared_patches(cut.native_patches.get().unwrap(), cut.stock.grid)
+                > shared;
+            successors.push(cut);
+        }
+        // The original and earlier branches are still queryable after descendants ran.
+        check(&root);
+        check(&successors[0]);
+        assert!(shared_some && replaced_some);
     }
 
     fn part((positions, triangles, _): StockMesh) -> PartMesh {

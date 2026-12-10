@@ -46,7 +46,7 @@ pub use stock_on_faces::{
 pub use chipwise_finding as finding;
 
 /// What a replay's findings are attributed to and judged against.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize)]
 pub struct Context<'a> {
     /// Setup the replayed program belongs to.
     pub setup: Option<&'a str>,

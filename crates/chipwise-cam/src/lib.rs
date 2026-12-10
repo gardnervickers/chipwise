@@ -37,6 +37,7 @@ mod stickout;
 mod ties;
 pub mod timing;
 pub mod tool_axis;
+pub mod traces;
 pub mod verification;
 mod visits;
 mod workholding;
@@ -515,8 +516,8 @@ pub struct Planner {
     progress: Option<PlanProgressFn>,
     built: Option<PlanBuiltFn>,
     cancellation: CancellationToken,
-    geometry: Option<(String, Value, Arc<Value>)>,
     operations: engine::operation_cache::OperationCache,
+    setups: engine::resolved_setup::SetupTraces,
     stock_builder: Option<Arc<dyn chipwise_stockview::StockBuilder>>,
     record_stock: bool,
     /// Operations whose stock after them planning keeps, in
@@ -686,16 +687,23 @@ impl Planner {
         }
     }
 
-    fn geometry(&mut self, part: &Part, options: &plan::Options) -> Result<Arc<Value>, String> {
-        let key = json!(options);
-        if let Some((sha256, prior_key, geometry)) = &self.geometry
-            && *sha256 == part.sha256
-            && *prior_key == key
+    fn geometry(
+        &mut self,
+        part: &Part,
+        part_key: Option<[u8; 32]>,
+        options: &plan::Options,
+    ) -> Result<Arc<Value>, String> {
+        let key = part_key.and_then(|part_key| traces::input_key(&(part_key, options)));
+        if let Some(key) = key
+            && let Some(geometry) = self.setups.geometry.get(&key, |_, _| true)
         {
             return Ok(geometry.clone());
         }
         let geometry = Arc::new(plan::plan(&part.analysis, Some(&part.mesh), options)?);
-        self.geometry = Some((part.sha256.clone(), key, geometry.clone()));
+        if let Some(key) = key {
+            // The geometry partition retains exactly one active part.
+            self.setups.geometry.insert(key, (), geometry.clone(), 0);
+        }
         Ok(geometry)
     }
 }
@@ -1013,9 +1021,26 @@ fn plan_job(
         tap_threads: rigid_tap && saved_tapping.unwrap_or(true),
         ..plan::Options::default()
     };
+    // Part is a public host-supplied value. Several machined bodies can
+    // share the same source STEP checksum, with distinct meshes and faces.
+    let part_key = cache
+        .operations
+        .is_enabled()
+        .then(|| {
+            traces::input_key(&(
+                &part.sha256,
+                part.bbox,
+                &part.analysis,
+                &part.mesh,
+                part.chamfer_surface
+                    .as_ref()
+                    .map(ChamferSurface::source_key),
+            ))
+        })
+        .flatten();
     let setup_geometry = {
         let _timing = timing::stage("setup geometry");
-        cache.geometry(part, &options)?
+        cache.geometry(part, part_key, &options)?
     };
     let mut geometry = (*setup_geometry).clone();
     let stock_result = settings::stock_result(part.bbox, stock, rough_up);
@@ -1095,21 +1120,23 @@ fn plan_job(
         .stock_builder
         .clone()
         .unwrap_or_else(|| Arc::new(engine::stock::Dexels));
-    let cache_scope = engine::operation_cache::scope(
-        part,
-        &job,
-        &library,
-        &machine_profile,
-        registry.revision,
-        stock_builder.identity(),
-        // What the cut calculations read of the coolant setting; which
-        // modes the post cannot command names the post and is left out.
-        (
-            &coolant_details["value"],
-            &coolant_details["source"],
-            &coolant_details["reason"],
-        ),
-    );
+    let cache_scope = part_key.and_then(|part_key| {
+        engine::operation_cache::scope(
+            part_key,
+            &job,
+            &library,
+            &machine_profile,
+            registry.revision,
+            stock_builder.identity(),
+            // What the cut calculations read of the coolant setting; which
+            // modes the post cannot command names the post and is left out.
+            (
+                &coolant_details["value"],
+                &coolant_details["source"],
+                &coolant_details["reason"],
+            ),
+        )
+    });
     let mut job_stock =
         engine::stock::JobStock::shaped(stock, job.finish_tolerance_mm, bar, stock_builder);
     let operation_indices: HashMap<_, _> = job
@@ -1161,29 +1188,12 @@ fn plan_job(
         if plans_paths {
             record_after(cache, &job_stock, &mut pending_after);
         }
-        if plans_paths && let Some(entry) = job_stock.entry(setup) {
-            setup["incoming_stock"] = json!(entry.faces);
-            setup["incoming_stock_source"] = json!(entry.source);
-            if entry.source == engine::stock::EntrySource::Carried {
-                entry_stock = job_stock.query_view();
-            }
-            if entry.source == engine::stock::EntrySource::Carried {
-                let workholding: Workholding =
-                    serde_json::from_value(setup["workholding"]["value"].clone())
-                        .map_err(|error| format!("setup workholding: {error}"))?;
-                let fixture: Option<SetupFixture> = Some(workholding.into());
-                let held = job.fixtures.for_setup(own_vise);
-                // The jaws close on what stands within their grip of the
-                // seat, which may be narrower than the stock above it.
-                let height = entry.faces.max[2] - entry.faces.min[2];
-                let gripped = held
-                    .effective_grip(fixture, height)
-                    .and_then(|depth| job_stock.gripped(setup, entry.faces, depth))
-                    .unwrap_or(entry.faces);
-                setup["gripped_stock"] = json!(gripped);
-                fixtures::resolve(setup, &held, fixture, part)?;
-                clear_from_entry(setup, entry.enclosure);
-            }
+        if plans_paths
+            && cache
+                .setups
+                .resolve(setup, &job.fixtures.for_setup(own_vise), &job_stock)?
+        {
+            entry_stock = job_stock.query_view();
         }
         let setup_inputs = cutting_setup(setup);
         let cut_context = job::CutContext {

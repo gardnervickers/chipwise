@@ -64,6 +64,7 @@ pub fn unresolved_faces(
 /// The finishing toolpath that owns a face when the job ends.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Finish<'a> {
+    /// ID of the finishing operation.
     pub op: &'a str,
     /// Stock it leaves on the face on purpose, in mm.
     pub allowance: f64,
@@ -71,9 +72,11 @@ pub struct Finish<'a> {
 
 /// A straight sharp inside corner of the part that runs along a tool axis,
 /// in the stock's frame. A rotating cutter leaves its own radius there.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
 pub struct InsideCorner {
+    /// First endpoint in the final setup frame.
     pub from: Point,
+    /// Second endpoint in the final setup frame.
     pub to: Point,
     /// Radius of the cutter that finished the corner's faces, in mm.
     pub radius: f64,
@@ -96,7 +99,7 @@ impl InsideCorner {
 
 /// The cone a drill's point leaves at the flat bottom of a blind hole, in
 /// the stock's frame.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
 pub struct DrillPoint {
     /// The centre of the hole's bottom.
     pub bottom: Point,
@@ -131,7 +134,9 @@ impl DrillPoint {
 /// Stock the shape of the cutter leaves, which no finding is made for.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Excused<'a> {
+    /// Sharp corners rounded by the finishing tool.
     pub corners: &'a [InsideCorner],
+    /// Cones left at the bottoms of blind drilled holes.
     pub drill_points: &'a [DrillPoint],
 }
 
