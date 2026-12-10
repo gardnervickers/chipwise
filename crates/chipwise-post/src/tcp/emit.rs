@@ -15,7 +15,7 @@ use chipwise_geom::{
     tolerance::{ToleranceBudget, ToleranceStage},
 };
 use chipwise_kinematics::{
-    IDENTITY, Joints, Kinematics, LoweredItem, LoweredSpline, Point, Setup, TcpMotion, TcpMove,
+    IDENTITY, JointName, Joints, Kinematics, LoweredItem, LoweredSpline, Point, Setup, TcpMotion, TcpMove,
     add, norm, scale, sub,
 };
 use chipwise_toolpath::{
@@ -256,11 +256,21 @@ pub(super) fn emit<'a>(
             "Rotary addresses or axis count exceed this dialect's capabilities",
         ));
     }
+    let multi = !rotaries.is_empty();
+    let switch = multi
+        .then(|| dialect.switch(machine, options))
+        .transpose()
+        .map_err(invalid)?;
+    // A wrapped address is written modulo 360 with the sign of its turn,
+    // which the pivot post controls move by move. Under controller TCP the
+    // controller chooses the joint motion, so that stays unwrapped.
     if machine
         .machine()
         .rotary_axes()
         .iter()
         .any(|axis| axis.wrapped)
+        && (matches!(switch, Some(ref mode) if *mode != Switch::Pivot)
+            || (multi && options.orientation == Orientation::Vector))
     {
         return Err(error(
             request,
@@ -270,11 +280,6 @@ pub(super) fn emit<'a>(
             "TCP requires unwrapped rotary addressing (LinuxCNC WRAPPED_ROTARY = 0)",
         ));
     }
-    let multi = !rotaries.is_empty();
-    let switch = multi
-        .then(|| dialect.switch(machine, options))
-        .transpose()
-        .map_err(invalid)?;
     let budget = request
         .lowering_options
         .map_or_else(ToleranceBudget::finishing, |o| o.tolerance);
@@ -518,9 +523,15 @@ fn machine_config(
     let mut axes = [None, None, None];
     for axis in machine.rotaries() {
         let i = axis.name.index();
+        let wrapped = machine
+            .machine()
+            .rotary_axes()
+            .iter()
+            .any(|joint| joint.wrapped && joint.name.eq_ignore_ascii_case(axis.name.as_str()));
         axes[i - 3] = Some(RotaryAxis {
             initial_deg: start[i],
             rapid_rate_deg_min: axis.max_rate.map_or(360.0, |r| r * 60.0),
+            wrapped,
             ..RotaryAxis::default()
         });
     }
@@ -1015,17 +1026,50 @@ impl<'a> Writer<'a> {
         let mut words = vec!["G0".to_string()];
         for axis in rotaries {
             let i = axis.name.index() - 3;
-            let letter = axis.name.as_str().as_bytes()[0].to_ascii_uppercase();
-            words.push(
-                self.rotary
-                    .word(letter.into(), target[i])
-                    .map_err(|e| self.bad(e))?,
-            );
+            words.push(self.rotary_word(axis.name, i, target[i])?);
         }
         let line = self.block(words.join(" "))?;
         self.plan.posted.rotary_position_lines.push(line);
         self.angles = target;
         Ok(())
+    }
+
+    /// The word that turns rotary `name` (slot `i`) to the unwrapped
+    /// `angle`. A wrapped address is the angle modulo 360, negative when the
+    /// turn is negative, so the controller turns the same way whether it
+    /// follows the word's sign or the shorter way round. A turn of half a
+    /// revolution or more would be read differently by the two.
+    fn rotary_word(&self, name: JointName, i: usize, angle: f64) -> Result<String, Error> {
+        let letter = name.as_str().as_bytes()[0].to_ascii_uppercase();
+        let wrapped = self
+            .request
+            .machine
+            .machine()
+            .rotary_axes()
+            .iter()
+            .any(|axis| axis.wrapped && axis.name.eq_ignore_ascii_case(name.as_str()));
+        if !wrapped {
+            return self
+                .rotary
+                .word(letter.into(), angle)
+                .map_err(|e| self.bad(e));
+        }
+        let turn = angle - self.angles[i];
+        if turn.abs() >= 180.0 - self.plan.rotary_epsilon {
+            return Err(self.bad(format!(
+                "A wrapped {} turn of {turn:.3}° is half a revolution or more; its direction would depend on the controller",
+                letter as char
+            )));
+        }
+        let address = self
+            .rotary
+            .rounded(angle.rem_euclid(360.0))
+            .map_err(|e| self.bad(e))?
+            % 360.0;
+        let address = if turn < 0.0 { address - 360.0 } else { address };
+        self.rotary
+            .word(letter.into(), address)
+            .map_err(|e| self.bad(e))
     }
 
     fn prepare(&mut self, motion: &TcpMove) -> Result<(), Error> {
@@ -1612,12 +1656,7 @@ impl<'a> Writer<'a> {
             for axis in self.request.machine.rotaries() {
                 let i = axis.name.index() - 3;
                 if delta[i] != 0.0 {
-                    let letter = axis.name.as_str().as_bytes()[0].to_ascii_uppercase();
-                    words.push(
-                        self.rotary
-                            .word(letter.into(), b[i])
-                            .map_err(|e| self.bad(e))?,
-                    );
+                    words.push(self.rotary_word(axis.name, i, b[i])?);
                 }
             }
         }
@@ -1726,12 +1765,7 @@ impl<'a> Writer<'a> {
             for axis in self.request.machine.rotaries() {
                 let i = axis.name.index() - 3;
                 if rotary[i] != self.angles[i] {
-                    let letter = axis.name.as_str().as_bytes()[0].to_ascii_uppercase();
-                    words.push(
-                        self.rotary
-                            .word(letter.into(), rotary[i])
-                            .map_err(|e| self.bad(e))?,
-                    );
+                    words.push(self.rotary_word(axis.name, i, rotary[i])?);
                 }
             }
             let rate = if rapid || !turning {
