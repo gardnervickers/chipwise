@@ -66,6 +66,8 @@ pub struct StockContour<'a> {
     feeds: Option<(f64, f64)>,
     ramped_entries: bool,
     lateral_leads: bool,
+    /// Angle of entry ramps along the ring, in radians.
+    ramp_angle: f64,
     /// Start every ramp above the top the profile was given, and none just
     /// above the stock.
     open_entries: bool,
@@ -94,6 +96,7 @@ impl StockContour<'_> {
             feeds: self.feeds,
             ramped_entries: self.ramped_entries,
             lateral_leads: self.lateral_leads,
+            ramp_angle: self.ramp_angle,
             open_entries: true,
             low_entry: Arc::default(),
             report: OnceLock::new(),
@@ -119,10 +122,18 @@ impl StockContour<'_> {
             feeds: self.feeds,
             ramped_entries: true,
             lateral_leads: self.lateral_leads,
+            ramp_angle: self.ramp_angle,
             open_entries: self.open_entries,
             low_entry: Arc::clone(&self.low_entry),
             report: OnceLock::new(),
         }
+    }
+
+    /// Ramp onto closed rings at `angle` radians, between 0 and 90 degrees
+    /// exclusive. The default is 8 degrees.
+    pub fn with_ramp_angle(mut self, angle: f64) -> Self {
+        self.ramp_angle = angle;
+        self
     }
 
     /// Leave finishing entries to the linker's lateral leads, so a finish
@@ -141,6 +152,7 @@ impl Pattern for StockContour<'_> {
             self.cutting,
             self.ramped_entries,
             self.lateral_leads && !self.ramped_entries,
+            self.ramp_angle,
             (!self.open_entries).then_some(&*self.low_entry),
         )?;
         if let Some((finish, ramp)) = self.feeds.filter(|_| report.rough_rings > 0) {
@@ -194,6 +206,7 @@ impl Contour {
             feeds: None,
             ramped_entries: false,
             lateral_leads: false,
+            ramp_angle: DEFAULT_RAMP_ANGLE_DEG.to_radians(),
             open_entries: false,
             low_entry: Arc::default(),
             report: OnceLock::new(),
@@ -206,8 +219,16 @@ impl Contour {
         cutting: StockCutting,
         ramped_entries: bool,
         lateral_leads: bool,
+        ramp_angle: f64,
         low_entry: Option<&AtomicBool>,
     ) -> Result<(PreparedContour, StockReport), PlanError> {
+        if !(ramp_angle > 0.0 && ramp_angle < std::f64::consts::FRAC_PI_2) {
+            return Err(self.error(
+                ctx,
+                PlanErrorKind::InvalidInput,
+                "The ramp angle must be above 0 and below 90 degrees.",
+            ));
+        }
         // Wear compensation changes on a lead the linker places from the
         // pass's own top, so those profiles keep the top they were given.
         let levels_top = if self.compensation == Compensation::Wear {
@@ -219,6 +240,7 @@ impl Contour {
             open: self.top + ctx.tolerance.total().max(0.5),
             stock_top: (levels_top < self.top).then_some(levels_top),
             low_entry,
+            slope: chipwise_trig::tan(ramp_angle),
         };
         self.prepare_from_top(
             ctx,
@@ -659,7 +681,8 @@ impl Contour {
                             .map_err(geometry_error)?;
                         if (ramped_entries || path.depths.is_some()) && info.wear.is_none() {
                             let top = starts.height(ctx, path, info.depth, tol, None, None);
-                            add_ramp(path, info.depth, top, tol).map_err(geometry_error)?;
+                            add_ramp(path, info.depth, top, starts.slope, tol)
+                                .map_err(geometry_error)?;
                         } else if path.depths.is_none()
                             && let Some(access) =
                                 clip_ring(&ring, &incoming.region, entry_clearance, tol)
@@ -667,7 +690,8 @@ impl Contour {
                         {
                             if access.is_closed() && info.wear.is_none() {
                                 let top = starts.height(ctx, path, info.depth, tol, None, None);
-                                add_ramp(path, info.depth, top, tol).map_err(geometry_error)?;
+                                add_ramp(path, info.depth, top, starts.slope, tol)
+                                    .map_err(geometry_error)?;
                             } else {
                                 path.segments = access.segments().to_vec();
                             }
@@ -963,7 +987,7 @@ fn rough_pass(
     }
     if closed {
         let top = starts.height(ctx, &path, depth, tol, above, clear_above);
-        add_ramp(&mut path, depth, top, tol).map_err(|e| error(e.to_string()))?;
+        add_ramp(&mut path, depth, top, starts.slope, tol).map_err(|e| error(e.to_string()))?;
     }
     Ok(Pass::Chart {
         info: PassInfo {
@@ -1046,6 +1070,8 @@ struct RampStarts<'a> {
     stock_top: Option<f64>,
     /// Set when a ramp is started low. `None` keeps every start open.
     low_entry: Option<&'a AtomicBool>,
+    /// Ramp descent per mm along the ring.
+    slope: f64,
 }
 
 impl RampStarts<'_> {
@@ -1084,7 +1110,7 @@ impl RampStarts<'_> {
         let mut height = lowest + RAMP_START_LIFT_MM;
         // A start within a step of the open one gains nothing.
         while height < self.open - RAMP_START_STEP_MM {
-            let clear = ramp_start(path, depth, height, tol).is_some_and(|at| {
+            let clear = ramp_start(path, depth, height, self.slope, tol).is_some_and(|at| {
                 let (Ok(low), Ok(high)) = (
                     ctx.chart.lift(at, height - RAMP_START_ROOM_MM),
                     ctx.chart.lift(at, self.open),
@@ -1108,16 +1134,20 @@ impl RampStarts<'_> {
     }
 }
 
-/// How far along its ring a ramp travels to come down `rise`, at 8 degrees.
-fn ramp_travel(rise: f64) -> f64 {
-    rise / 8_f64.to_radians().tan()
+/// The ramp angle of a profile that sets none.
+pub const DEFAULT_RAMP_ANGLE_DEG: f64 = 8.0;
+
+/// How far along its ring a ramp travels to come down `rise` at `slope`
+/// mm of descent per mm along.
+fn ramp_travel(rise: f64, slope: f64) -> f64 {
+    rise / slope
 }
 
 /// The chart point at which [add_ramp] starts a ramp from `top`.
-fn ramp_start(path: &ChartPath, depth: f64, top: f64, tol: f64) -> Option<Point2> {
+fn ramp_start(path: &ChartPath, depth: f64, top: f64, slope: f64, tol: f64) -> Option<Point2> {
     let start_depth = path.depths.as_ref().map_or(depth, |depths| depths[0]);
     let length = path.segments.iter().map(|seg| seg.length()).sum::<f64>();
-    let travel = ramp_travel(top - start_depth);
+    let travel = ramp_travel(top - start_depth, slope);
     let ramp = window_ranges(&path.segments, length - travel % length, length, tol).ok()?;
     // A ramp of whole turns starts where the ring does.
     Some(match ramp.first() {
@@ -1128,11 +1158,17 @@ fn ramp_start(path: &ChartPath, depth: f64, top: f64, tol: f64) -> Option<Point2
 
 /// Lower the tool along the same ring before the level cut. On roughing
 /// levels all earlier axial layers of this exact cutter track have been swept.
-fn add_ramp(path: &mut ChartPath, depth: f64, top: f64, tol: f64) -> Result<(), Plane2dError> {
+fn add_ramp(
+    path: &mut ChartPath,
+    depth: f64,
+    top: f64,
+    slope: f64,
+    tol: f64,
+) -> Result<(), Plane2dError> {
     let start_depth = path.depths.as_ref().map_or(depth, |depths| depths[0]);
     let rise = top - start_depth;
     let length = path.segments.iter().map(|seg| seg.length()).sum::<f64>();
-    let travel = ramp_travel(rise);
+    let travel = ramp_travel(rise, slope);
     let turns = (travel / length).floor() as usize;
     if turns > 256 {
         return Err(Plane2dError::Resolution("Contour ramp exceeds 256 turns"));

@@ -141,7 +141,7 @@
   "crates/chipwise-ops-multiaxis/src/swarf/positioning.rs": 12,
   "crates/chipwise-ops-prismatic/src/chamfer/removal.rs": 3,
   "crates/chipwise-ops-prismatic/src/contour/metric.rs": 4,
-  "crates/chipwise-ops-prismatic/src/contour/stock.rs": 3,
+  "crates/chipwise-ops-prismatic/src/contour/stock.rs": 2,
   "crates/chipwise-ops-prismatic/src/facing.rs": 1,
   "crates/chipwise-ops-prismatic/src/holes.rs": 1,
   "crates/chipwise-ops-prismatic/src/holes/helix.rs": 1,

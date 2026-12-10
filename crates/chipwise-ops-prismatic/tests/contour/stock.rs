@@ -2,7 +2,9 @@ use chipwise_camcheck::{Case, Tier};
 use chipwise_camcore::{axis::Fixed, link::EntryStyle};
 use chipwise_dexel::stock::StockShape;
 use chipwise_geom::{Curve3, Point3, Unit3};
-use chipwise_ops_prismatic::contour::{StockCutting, TabPlacement, TabShape, Tabs};
+use chipwise_ops_prismatic::contour::{
+    DEFAULT_RAMP_ANGLE_DEG, StockContour, StockCutting, TabPlacement, TabShape, Tabs,
+};
 use chipwise_stockview::{
     CommitOptions, DexelSettings, DexelStock, EngagementDensity, StockBlank, ToolTable,
 };
@@ -305,6 +307,51 @@ fn a_level_ramps_down_from_the_level_before_it() {
             from - to <= STOCK_CUTTING.rough_stepdown + 0.5 + 1e-9,
             "a roughing ramp comes down from Z{from} to Z{to}"
         );
+    }
+}
+
+/// Ramps onto closed rings come down at the profile's ramp angle: 8 degrees
+/// unless the operation sets another (#250).
+#[test]
+fn ramps_follow_the_ramp_angle() {
+    let (case, contour) = coupons::roughing_boss(5.0);
+    let stock = incoming_cylinder(&case, 0.1);
+    let mut run = Run::xyz();
+    run.entry[0] = EntryStyle::FromOutsideStock { max_distance: 30.0 };
+    // Descent per mm along, over every ramp move.
+    let slopes = |pattern: &StockContour<'_>| {
+        let path = oracle::plan_in_process(&case, &contour, pattern, &run, &stock).unwrap();
+        path.spans
+            .iter()
+            .flat_map(|span| match span {
+                Span::ConstantAxis { moves, .. } => moves.as_slice(),
+                _ => &[],
+            })
+            .filter(|movement| movement.kind == MoveKind::Ramp)
+            .map(|movement| {
+                let (a, b) = (movement.curve.start(), movement.curve.end());
+                (a.z - b.z)
+                    / (movement.curve.length() * movement.curve.length()
+                        - (a.z - b.z) * (a.z - b.z))
+                        .sqrt()
+            })
+            .collect::<Vec<_>>()
+    };
+    for (pattern, degrees) in [
+        (contour.from_stock(STOCK_CUTTING), DEFAULT_RAMP_ANGLE_DEG),
+        (
+            contour
+                .from_stock(STOCK_CUTTING)
+                .with_ramp_angle(16_f64.to_radians()),
+            16.0,
+        ),
+    ] {
+        let slopes = slopes(&pattern);
+        let expected = chipwise_trig::tan(degrees.to_radians());
+        assert!(!slopes.is_empty());
+        for slope in slopes {
+            assert!((slope - expected).abs() < 1e-6, "{degrees}: {slope}");
+        }
     }
 }
 
