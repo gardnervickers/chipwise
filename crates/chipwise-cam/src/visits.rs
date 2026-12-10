@@ -13,7 +13,13 @@
 
 mod auto;
 
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    sync::Arc,
+};
+
+use chipwise_geom::Point3;
+use chipwise_stockview::StockSnapshot;
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -41,6 +47,15 @@ impl Visits {
     }
 
     /// Each visit's operation id and the operation it is a visit of.
+    /// The last visit of each multi-orientation operation, after which
+    /// planning keeps the stock.
+    pub(crate) fn last_visits(&self) -> HashSet<String> {
+        self.groups
+            .iter()
+            .filter_map(|(_, children)| children.last().cloned())
+            .collect()
+    }
+
     pub(crate) fn parents(&self) -> BTreeMap<String, String> {
         self.groups
             .iter()
@@ -196,13 +211,21 @@ pub(crate) fn expand(job: &mut Job, part: &Part, outline: Option<&Planned>) -> V
 /// the job, its outcome from its visits', and its resolved geometry. The
 /// visits' toolpaths stay in the programs under their own ids, each at
 /// its own rotary index.
-pub(crate) fn fold(planned: &mut Planned, original: &Job, visits: &Visits) {
+/// `after` holds the stock after each operation's last visit, when
+/// planning kept it.
+pub(crate) fn fold(
+    planned: &mut Planned,
+    original: &Job,
+    visits: &Visits,
+    after: &HashMap<String, Arc<dyn StockSnapshot>>,
+) {
     for (parent, children) in &visits.groups {
         let Some(authored) = original.operations.iter().find(|op| &op.id == parent) else {
             continue;
         };
         fold_operation(planned, authored, children);
-        fold_outcome(planned, parent, &authored.name, children);
+        let remaining = children.last().and_then(|last| after.get(last));
+        fold_outcome(planned, parent, &authored.name, children, remaining);
         fold_geometry(planned, parent, children);
     }
     for (id, reason) in &visits.unreadable {
@@ -248,7 +271,13 @@ fn fold_operation(planned: &mut Planned, authored: &Operation, children: &[Strin
     operations.insert(first.min(operations.len()), folded);
 }
 
-fn fold_outcome(planned: &mut Planned, parent: &str, name: &str, children: &[String]) {
+fn fold_outcome(
+    planned: &mut Planned,
+    parent: &str,
+    name: &str,
+    children: &[String],
+    remaining: Option<&Arc<dyn StockSnapshot>>,
+) {
     let outcomes = &mut planned.operation_outcomes;
     let visits: Vec<&OperationOutcome> = children
         .iter()
@@ -301,15 +330,27 @@ fn fold_outcome(planned: &mut Planned, parent: &str, name: &str, children: &[Str
     if time > 0.0 {
         folded.value["time"] = json!(time);
     }
+    // What one visit could not reach a later one may have cut: a gap is
+    // left only where the stock after the last visit still stands.
     folded.adaptive_gaps = visits
         .iter()
         .flat_map(|visit| visit.adaptive_gaps.iter().cloned())
+        .filter(|gap| remaining.is_none_or(|stock| still_stands(stock.as_ref(), gap)))
         .collect();
-    if let Some(warning) = visits
+    let diameter = planned
+        .job
+        .operations
         .iter()
-        .find_map(|visit| visit.value.get("stockLeft").filter(|w| !w.is_null()))
-    {
-        folded.value["stockLeft"] = warning.clone();
+        .find(|op| op.id == parent)
+        .and_then(|op| op.calculated.as_ref())
+        .and_then(|cut| cut["readouts"]["cuttingLoad"]["effectiveDiameterMm"].as_f64());
+    match engine::stock_left_warning(&folded.adaptive_gaps, diameter) {
+        Some(warning) => folded.value["stockLeft"] = warning,
+        None => {
+            if let Some(fields) = folded.value.as_object_mut() {
+                fields.remove("stockLeft");
+            }
+        }
     }
     folded.value["visits"] = json!(children);
     for outcome in outcomes.iter_mut() {
@@ -342,6 +383,24 @@ fn refuse(planned: &mut Planned, id: &str, reason: &str) {
             blocker["text"] = json!(format!("{id}: {reason}"));
         }
     }
+}
+
+/// Whether stock still stands in a gap: at its middle, or at the middle of
+/// any of its outlines.
+fn still_stands(stock: &dyn StockSnapshot, gap: &engine::AdaptiveGap) -> bool {
+    let middle = |ring: &Vec<[f64; 3]>| -> Option<[f64; 3]> {
+        let count = ring.len() as f64;
+        (count > 0.0)
+            .then(|| std::array::from_fn(|i| ring.iter().map(|p| p[i]).sum::<f64>() / count))
+    };
+    gap.location()
+        .into_iter()
+        .chain(gap.rings.iter().filter_map(middle))
+        .any(|point| {
+            stock
+                .occupied(Point3::from_array(point))
+                .is_ok_and(|occupancy| occupancy.inside)
+        })
 }
 
 fn fold_geometry(planned: &mut Planned, parent: &str, children: &[String]) {
