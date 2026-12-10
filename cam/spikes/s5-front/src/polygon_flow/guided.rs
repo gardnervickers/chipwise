@@ -187,18 +187,41 @@ fn min_clearing_width(radius: f64) -> f64 {
     chipwise_cam::spec::adaptive::min_clearing_width(radius)
 }
 
-/// The kernel's plan for `input`, reused when a recent level asked for
-/// exactly the same one. Levels through a pocket with upright walls differ
-/// only in depth, and the kernel is deterministic, so the plan is the same.
+/// Area, in mm², by which a level's domain or material may differ from a
+/// recent level's and still take its plan: what resampling the stock at the
+/// region's edge changes between levels through upright walls.
+const REUSE_SLACK_MM2: f64 = 0.05;
+
+/// The kernel's plan for `input`, reused when a recent level asked for the
+/// same one. Levels through a pocket with upright walls differ only in
+/// depth and in the stock's sampling at their edges, and the kernel is
+/// deterministic, so the plan is the same. The judge still decides every
+/// move of it.
 fn planned(input: chipwise_adaptive::Input) -> std::sync::Arc<chipwise_adaptive::Output> {
     use std::sync::{Arc, Mutex};
     type Entry = (chipwise_adaptive::Input, Arc<chipwise_adaptive::Output>);
     static RECENT: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
     const KEPT: usize = 4;
+    let apart = |a: &[Vec<Point>], b: &[Vec<Point>]| {
+        let (a, b) = (rings(a), rings(b));
+        let one_way =
+            |p: &Paths64, q: &Paths64| area_paths(&difference_64(p, q, FillRule::NonZero)).abs();
+        (one_way(&a, &b) + one_way(&b, &a)) / (GRID * GRID)
+    };
+    let same = |known: &chipwise_adaptive::Input| {
+        let settings = chipwise_adaptive::Input {
+            domain: input.domain.clone(),
+            material: input.material.clone(),
+            ..known.clone()
+        };
+        settings == input
+            && apart(&known.domain, &input.domain) + apart(&known.material, &input.material)
+                < REUSE_SLACK_MM2
+    };
     let cached = RECENT.lock().ok().and_then(|recent| {
         recent
             .iter()
-            .find(|(known, _)| *known == input)
+            .find(|(known, _)| *known == input || same(known))
             .map(|(_, out)| out.clone())
     });
     if let Some(out) = cached {
