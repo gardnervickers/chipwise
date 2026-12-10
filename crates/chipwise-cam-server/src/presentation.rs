@@ -1235,7 +1235,7 @@ fn operation_view(
         .and_then(|edit| edit.kind.as_deref())
         .unwrap_or_else(|| display_kind(op, calculated));
     let client_display = spec::client_display(kind);
-    let strategy = spec::native_spec(&op.kind);
+    let strategy = spec::native_spec(op.kind.as_str());
     let flat_finish_stock_limits =
         strategy.is_some_and(|strategy| strategy.display.flat_finish_stock_limits);
     let name = operation_display_name(Some(draft), op, geometry);
@@ -1295,7 +1295,7 @@ fn operation_view(
     let reason = outcome["reason"].as_str();
     for (key, value) in edit.into_iter().flat_map(|edit| &edit.params) {
         let key = client_param(key);
-        let engine_key = native_param(&op.kind, key);
+        let engine_key = native_param(op.kind.as_str(), key);
         let prior = params.get(key);
         let default = prior
             .and_then(|param| {
@@ -1673,7 +1673,7 @@ fn operation_view(
         "holeCycle":report.hole_cycle, "depthIsLength":report.depth_is_length,
         "profilesContour":report.profiles_contour});
     let rest = strategy.is_some_and(spec::StrategySpec::displays_rest_contact_faces);
-    if (rest || chipwise_cam::finish_selection::supports_kind(&op.kind))
+    if (rest || chipwise_cam::finish_selection::supports_kind(op.kind.as_str()))
         && geometry.is_object()
         && geometry.get("refusal").is_none()
     {
@@ -1799,7 +1799,7 @@ fn calculated_params(
     // The Ramp row shows the feed the planned entry ramps run at. Before a
     // plan reports one, and for toolpaths that ramp at their plunge feed
     // until a ramp feed is set, it shows the plunge feed.
-    if spec::native_spec(&op.kind).is_some_and(|strategy| {
+    if spec::native_spec(op.kind.as_str()).is_some_and(|strategy| {
         strategy
             .settings
             .iter()
@@ -1815,7 +1815,7 @@ fn calculated_params(
     if calculated["stickout_mm"].is_null() {
         add("stickout", &tool["stickout"], "auto");
     }
-    match spec::native_spec(&op.kind).map_or(CalculatedParams::None, |strategy| {
+    match spec::native_spec(op.kind.as_str()).map_or(CalculatedParams::None, |strategy| {
         strategy.display.calculated_params
     }) {
         CalculatedParams::None => {}
@@ -1858,7 +1858,7 @@ fn calculated_params(
     if let Some(engine_params) = op.params.as_object() {
         params.extend(client_params(engine_params));
     }
-    if chipwise_cam::finish_selection::supports_kind(&op.kind) && geometry.is_object() {
+    if chipwise_cam::finish_selection::supports_kind(op.kind.as_str()) && geometry.is_object() {
         use chipwise_cam::spec::settings::{CROSSOVER_SLOPE, SLOPE_OVERLAP};
         // Steep and shallow also splits its bands at a slope it chooses.
         let bands = if op.kind == chipwise_cam::spec::targets::STEEP_SHALLOW_FINISH {
@@ -1912,7 +1912,7 @@ fn calculated_params(
             continue;
         }
         if param["source"] != "override"
-            && let Some(raw) = native_param(&op.kind, key).and_then(|key| op.overrides.get(key))
+            && let Some(raw) = native_param(op.kind.as_str(), key).and_then(|key| op.overrides.get(key))
         {
             param["calc"] = param["value"].clone();
             param["value"] = client_param_value(key, raw);
@@ -2295,9 +2295,9 @@ fn geometry_targets(geometry: &Value) -> Value {
 }
 
 fn display_kind<'a>(op: &'a Operation, calculated: &Value) -> &'a str {
-    let cycles = spec::native_spec(&op.kind).and_then(|strategy| strategy.display.hole_cycles);
+    let cycles = spec::native_spec(op.kind.as_str()).and_then(|strategy| strategy.display.hole_cycles);
     cycles.map_or_else(
-        || display_kind_id(&op.kind),
+        || display_kind_id(op.kind.as_str()),
         |cycles| {
             cycles.kind(
                 calculated["operation_kind"].as_str(),
@@ -2572,6 +2572,7 @@ pub fn changed(before: &Value, after: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chipwise_cam::spec::OpKind;
 
     #[test]
     fn switched_off_reasons_drop_the_operation_and_stages() {
@@ -2656,7 +2657,7 @@ mod tests {
                 calculated: Some(calculated),
                 readouts,
                 regions: vec![region(Some(900.)), region(None)],
-                ..Operation::default()
+                ..Operation::new(OpKind::Roughing)
             };
             operation_view(
                 &draft,
@@ -2747,12 +2748,11 @@ mod tests {
     fn saved_face_selection_survives_a_target_resolution_failure() {
         let draft = Draft::new("part.step", "");
         let op = Operation {
-            kind: "parallel_finish".into(),
             targets: Some(chipwise_cam::OperationTargets {
                 faces: vec![99],
                 ..Default::default()
             }),
-            ..Default::default()
+            ..Operation::new(OpKind::ParallelFinish)
         };
         let view = operation_view(
             &draft,
@@ -2820,7 +2820,7 @@ mod tests {
         let draft = Draft::new("part.step", "");
         let refused = built_result(
             &draft,
-            spec::targets::FLAT_FINISH,
+            spec::targets::FLAT_FINISH.as_str(),
             &json!({"status":"refused","reason":"Rough: No pass reaches material.",
                 "diagnostic":{"code":"no_material_remaining","stage":"Stock"}}),
         );
@@ -2829,7 +2829,7 @@ mod tests {
         assert_eq!(refused["errors"][0]["text"], refused["refusal"]["title"]);
         let made = built_result(
             &draft,
-            spec::targets::FLAT_FINISH,
+            spec::targets::FLAT_FINISH.as_str(),
             &json!({"status":"planned","errors":[{"text":"Holder hits stock at 1.23456 mm"}]}),
         );
         assert!(made.get("refused").is_none());
@@ -2840,7 +2840,7 @@ mod tests {
         assert_eq!(
             built_result(
                 &draft,
-                spec::targets::FLAT_FINISH,
+                spec::targets::FLAT_FINISH.as_str(),
                 &json!({"status":"planned"})
             ),
             json!({})
@@ -2859,7 +2859,7 @@ mod tests {
         let op = Operation {
             id: "drill-1".into(),
             setup: "a".into(),
-            ..Default::default()
+            ..Operation::new(OpKind::Holes)
         };
         let diagnostic = json!({"code":"breakthrough_fixture","raiseMm":2.7038});
         let action = vise_raise(&draft, &op, &diagnostic).unwrap();
@@ -2881,7 +2881,7 @@ mod tests {
         let op = Operation {
             id: "cut-1".into(),
             setup: "a".into(),
-            ..Default::default()
+            ..Operation::new(OpKind::Roughing)
         };
         let diagnostic = |fixture: &str| json!({"code":"fixture_clearance","fixture":fixture,"penetrationMm":2.4});
         let setup = json!({"fixture_clearance_mm": 1.0});
@@ -2905,10 +2905,9 @@ mod tests {
         let mut draft = Draft::new("part.step", "");
         draft.engine.operations.push(Operation {
             id: "floor".into(),
-            kind: spec::targets::FLAT_FINISH.into(),
             setup: "top".into(),
             enabled: false,
-            ..Default::default()
+            ..Operation::new(OpKind::FlatFinish)
         });
         let view = |draft: &Draft| {
             operation_view(
@@ -2965,9 +2964,8 @@ mod tests {
         let draft = Draft::new("part.step", "");
         let op = Operation {
             id: "steep".into(),
-            kind: spec::targets::PARALLEL_FINISH.into(),
             enabled: true,
-            ..Default::default()
+            ..Operation::new(OpKind::ParallelFinish)
         };
         let at = json!({"frame":"setup","xyz":[12.5,-3.25,-8.0]});
         let reason = "Finish steep walls: The cutter cannot reach a finishing pass with a clear approach or withdrawal. Check near setup X12.50, Y-3.25, Z-8.00 mm.";
@@ -3049,9 +3047,8 @@ mod tests {
         let draft = Draft::new("part.step", "");
         let op = Operation {
             id: "op-4".into(),
-            kind: spec::targets::EDGE_CHAMFER.into(),
             enabled: true,
-            ..Default::default()
+            ..Operation::new(OpKind::EdgeChamfer)
         };
         let reason = "Cut clearance: Cutter could not be certified clear of Part on pass 1 (21 affected samples).";
         let uncut = json!({"status":"skipped", "reason":reason, "chamfer_notes":[
@@ -3100,10 +3097,9 @@ mod tests {
         let mut draft = Draft::new("part.step", "");
         draft.engine.operations.push(Operation {
             id: "picked".into(),
-            kind: spec::targets::PARALLEL_FINISH.into(),
             setup: "top".into(),
             enabled: false,
-            ..Default::default()
+            ..Operation::new(OpKind::ParallelFinish)
         });
         let part = Part {
             chamfer_surface: None,
@@ -3157,10 +3153,7 @@ mod tests {
             let view = operation_view(
                 &draft,
                 &Value::Null,
-                &Operation {
-                    kind: kind.into(),
-                    ..Default::default()
-                },
+                &Operation::new(kind.parse().unwrap()),
                 &Value::Null,
                 &json!({"target_faces":[7]}),
                 &Value::Null,
@@ -3180,9 +3173,8 @@ mod tests {
         let frame = json!({"originModel":[1,2,3],"rotation":[[1,0,0],[0,0,1],[0,-1,0]]});
         let op = Operation {
             id: "finish".into(),
-            kind: "scallop_finish".into(),
             readouts: json!({"selectionFrame":frame}),
-            ..Default::default()
+            ..Operation::new(OpKind::ScallopFinish)
         };
         draft
             .ops
@@ -3212,12 +3204,11 @@ mod tests {
     fn operation_view_rounds_display_fields_without_changing_native_values() {
         let draft = Draft::new("part.step", "");
         let op = Operation {
-            kind: "roughing".into(),
             calculated: Some(json!({
                 "spindle_rpm":8091.81, "feed_mm_min":2548.90, "stepdown_mm":4.12459,
                 "radial_engagement_pct":27.34, "chipload_mm":0.00345,
             })),
-            ..Operation::default()
+            ..Operation::new(OpKind::Roughing)
         };
         let view = operation_view(
             &draft,
@@ -3293,9 +3284,8 @@ mod tests {
         {
             let op = Operation {
                 id: "operation".into(),
-                kind: native_kind.into(),
                 calculated: Some(calculated),
-                ..Operation::default()
+                ..Operation::new(native_kind.parse().unwrap())
             };
             let mut draft = Draft::new("part.step", "");
             if let Some(kind) = edit {
@@ -3329,8 +3319,7 @@ mod tests {
         let id = "099b0bb0-3a35-4d6d-be71-70440d9cd175";
         let operation = Operation {
             id: id.into(),
-            kind: "holes".into(),
-            ..Operation::default()
+            ..Operation::new(OpKind::Holes)
         };
         draft.engine.operations.push(operation.clone());
         let mut edit = OpEdit::default();

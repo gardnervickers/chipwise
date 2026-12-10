@@ -57,7 +57,7 @@ fn plan_on(machine: &str, orientations: Value) -> (Planned, String, chipwise_cam
     .collect();
     let id = job
         .add_operation(
-            ROUGHING,
+            ROUGHING.as_str(),
             "top",
             OperationTargets::default(),
             None,
@@ -306,7 +306,7 @@ fn automatic_angles_rough_the_whole_bar_to_a_skin() {
     .collect();
     let id = job
         .add_operation(
-            ROUGHING,
+            ROUGHING.as_str(),
             "top",
             OperationTargets::default(),
             None,
@@ -390,7 +390,7 @@ fn a_bore_that_opens_into_a_slot_is_roughed_through_to_the_slot_floor() {
     .collect();
     let id = job
         .add_operation(
-            ROUGHING,
+            ROUGHING.as_str(),
             "top",
             OperationTargets::default(),
             None,
@@ -463,7 +463,7 @@ fn a_short_flat_roughs_and_a_narrow_keyway_is_reported() {
     .collect();
     let id = job
         .add_operation(
-            ROUGHING,
+            ROUGHING.as_str(),
             "top",
             OperationTargets::default(),
             None,

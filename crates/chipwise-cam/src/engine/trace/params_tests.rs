@@ -59,7 +59,10 @@ pub(in crate::engine) fn assert_param_errors(
         }
         let operation = Operation {
             id: "test-op".into(),
-            ..serde_json::from_value(authored).unwrap()
+            ..serde_json::from_value(crate::engine::next_floor::tests::with_planner_kind(
+                planner, &authored,
+            ))
+            .unwrap()
         };
         let operation_chain = OperationChain {
             reads: &crate::engine::stock_reads::Reads::new(),

@@ -1,6 +1,7 @@
 //! specify-core analysis (+ mesh) -> cam plan: what to cut, per setup, independent of tools and
 //! machine. Each setup is the part turned so its tool comes down -Z. By default X0 Y0 is on the
 //! minimum corner of the rotated original blank and Z0 is on its top.
+use crate::spec::OpKind;
 use crate::model::{Bounds, Origin, OriginXY, OriginZ, Reference, Setup, Stock};
 use crate::spec::targets::{self as strategy_targets, HOLE_FEATURE_FAMILY};
 use serde_json::{Map, Value, json};
@@ -582,7 +583,7 @@ pub(crate) fn holes_along_axis(part: &crate::Part, setup: &Value) -> Result<Vec<
             .filter_map(Value::as_u64)
             .filter(|id| faces.get(id).is_some_and(|face| face["kind"] == "cylinder"))
             .collect();
-        let template = |kind: &str, key: &str| {
+        let template = |kind: OpKind, key: &str| {
             json!({"kind": kind, "hole": record, "features": [id],
                 "target_key": format!("axis-{key}-{id}")})
         };
@@ -2715,9 +2716,7 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
         }
         let adjacent_bores = operation_geometry::bores_next_to_finishes(&ops, holes);
         if let Some(first_finish) = ops.iter().position(|op| {
-            op["kind"]
-                .as_str()
-                .is_some_and(strategy_targets::is_wall_finish)
+            OpKind::of(&op["kind"]).is_some_and(strategy_targets::is_wall_finish)
                 || operation_geometry::is_recessed_floor(op)
         }) && !adjacent_bores.is_empty()
         {
@@ -2796,9 +2795,7 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
         // Chamfers follow the outside profile, which prepares the outer
         // wall below the edges they break.
         if let Some(wall) = outside_profile.as_ref().filter(|op| {
-            op["kind"]
-                .as_str()
-                .is_some_and(strategy_targets::is_wall_finish)
+            OpKind::of(&op["kind"]).is_some_and(strategy_targets::is_wall_finish)
                 && op["needs_roughing"] == true
         }) {
             let mut preparation = wall.clone();

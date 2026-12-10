@@ -1,3 +1,4 @@
+use crate::spec::OpKind;
 use std::{collections::BTreeMap, fs, path::Path};
 
 use chipwise_camcheck::{
@@ -96,10 +97,10 @@ fn chamfer_workbench_samples() {
         let chosen = job
             .operations
             .iter()
-            .find(|op| op.kind == "edge_chamfer" && !bottom)
+            .find(|op| op.kind == OpKind::EdgeChamfer && !bottom)
             .map(|op| op.id.clone());
         for op in &mut job.operations {
-            op.enabled = op.kind == "facing" || chosen.as_ref() == Some(&op.id);
+            op.enabled = op.kind == OpKind::Facing || chosen.as_ref() == Some(&op.id);
         }
         let setup_id = job.setups[0].id.clone();
         let id = chosen.unwrap_or_else(|| {
@@ -630,8 +631,8 @@ fn chamfers_after_the_outside_profile(name: &str, step: &[u8]) {
         .unwrap()
         .job;
     let position = |kind| job.operations.iter().position(|op| op.kind == kind);
-    let chamfer = position("edge_chamfer").expect("default chamfer");
-    let profile = position("outside_profile").expect("default outside profile");
+    let chamfer = position(OpKind::EdgeChamfer).expect("default chamfer");
+    let profile = position(OpKind::OutsideProfile).expect("default outside profile");
     assert!(profile < chamfer, "{name}: chamfer before outside profile");
     let profile_id = job.operations[profile].id.clone();
     let id = job.operations[chamfer].id.clone();
@@ -677,7 +678,7 @@ fn default_bracket_switches_no_chamfer_off() {
         .job
         .operations
         .iter()
-        .filter(|op| op.kind == "edge_chamfer")
+        .filter(|op| op.kind == OpKind::EdgeChamfer)
         .map(|op| op.id.as_str())
         .collect();
     assert!(!chamfers.is_empty());

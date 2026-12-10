@@ -30,7 +30,7 @@ fn a_12_mm_adaptive_on_the_tormach_slows_the_spindle_instead_of_refusing() {
         .job
         .operations
         .iter()
-        .find(|op| op.kind == "roughing")
+        .find(|op| op.kind == OpKind::Roughing)
         .expect("the block's roughing");
     let target = normalized["setups"][0]["operations"]
         .as_array()

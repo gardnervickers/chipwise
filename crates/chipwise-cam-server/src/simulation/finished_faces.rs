@@ -37,7 +37,7 @@ fn finished_faces<'a>(planned: &'a Planned, setup_id: &str) -> BTreeMap<usize, F
     // already says the program leaves those cuts undone.
     let mut undone = Vec::new();
     for op in setup["operations"].as_array().into_iter().flatten() {
-        let (Some(kind), Some(id)) = (op["kind"].as_str(), op["id"].as_str()) else {
+        let (Some(kind), Some(id)) = (chipwise_cam::spec::OpKind::of(&op["kind"]), op["id"].as_str()) else {
             continue;
         };
         let Some(reach) = finished_slope_reach_deg(kind) else {

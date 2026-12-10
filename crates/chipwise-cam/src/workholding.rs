@@ -892,7 +892,7 @@ pub(crate) fn assess(
             path,
             &op.readouts,
             radius,
-            crate::spec::targets::face_mills(&op.kind),
+            crate::spec::targets::face_mills(op.kind),
             holding,
         );
         if demand.has_cut {
@@ -1151,7 +1151,7 @@ mod tests {
         // 100 N × 10 mm lateral height plus 100 N × 5 mm overhang.
         // Slide uses 1/4 of friction. The yaw and tip cases each use 3/8.
         let load = demand
-            .rate(&Operation::default(), &seat, Some(&holding), 0.2)
+            .rate(&Operation::new(crate::spec::OpKind::Roughing), &seat, Some(&holding), 0.2)
             .unwrap();
         close(load.seat_moment_nm.unwrap(), 1.5);
         close(load.seat_moment_capacity_nm.unwrap(), 4.);
@@ -1173,7 +1173,7 @@ mod tests {
             Some(&holding),
         );
         let load = centered
-            .rate(&Operation::default(), &seat, Some(&holding), 0.2)
+            .rate(&Operation::new(crate::spec::OpKind::Roughing), &seat, Some(&holding), 0.2)
             .unwrap();
         // 100 N downward at X0 Y0 stabilizes each edge by 1000 N mm.
         // The separate lateral slip check still sees 100 N.

@@ -606,7 +606,7 @@ mod tests {
                 rotation: crate::SetupAxes::default().rows().unwrap(),
                 origin_model: [4., 5., 6.],
             }),
-            ..Default::default()
+            ..Operation::new(crate::spec::OpKind::Holes)
         };
         let current = GeometryFrame {
             rotation: crate::SetupAxes::default().rows().unwrap(),

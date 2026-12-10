@@ -202,17 +202,8 @@ impl Plan {
     }
 }
 
-/// Every built-in strategy. Without Adaptive Wavefront, roughing reports
-/// that it is not available in this build.
-#[cfg(not(feature = "prepared-native"))]
-#[doc(hidden)]
-pub fn registry() -> &'static NextRegistry {
-    NextRegistry::production()
-}
-
 /// The built-in strategies, with Adaptive Wavefront planning every roughing
 /// operation.
-#[cfg(feature = "prepared-native")]
 #[doc(hidden)]
 pub fn registry() -> &'static NextRegistry {
     use chipwise_s5_adapter::{NativeAdapter, PolygonFlow, Settings};

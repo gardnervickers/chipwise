@@ -38,7 +38,7 @@ pub fn derive_method_with(
     op: &Operation,
     chosen: Option<&str>,
 ) -> Option<(CommandId, &'static Method)> {
-    let candidates = methods_for_kind(&op.kind);
+    let candidates = methods_for_kind(op.kind.as_str());
     let belongs = |found: (CommandId, &'static Method)| {
         candidates
             .iter()
@@ -65,7 +65,7 @@ pub fn stamp(op: &mut Operation, chosen: Option<&str>) {
         && op
             .command
             .zip(op.method.as_deref())
-            .is_some_and(|(command, method)| fits(&op.kind, command, method));
+            .is_some_and(|(command, method)| fits(op.kind.as_str(), command, method));
     if kept {
         return;
     }
@@ -161,10 +161,37 @@ pub fn read_job_value(value: Value) -> Result<Job, JobFileError> {
         ));
     }
     check_version(&value)?;
+    let mut value = value;
+    derive_kinds(&mut value)?;
     let mut job: Job = serde_json::from_value(value)
         .map_err(|error| JobFileError::Malformed(error.to_string()))?;
     upgrade(&mut job)?;
     Ok(job)
+}
+
+/// Fill in each operation kind a job file leaves to its command and method.
+fn derive_kinds(value: &mut Value) -> Result<(), JobFileError> {
+    let operations = value.get_mut("operations").and_then(Value::as_array_mut);
+    for op in operations.into_iter().flatten() {
+        if op.get("kind").is_some() {
+            continue;
+        }
+        let (Some(command), Some(method)) = (op.get("command"), op["method"].as_str()) else {
+            continue;
+        };
+        let Ok(command) = CommandId::deserialize(command) else {
+            continue;
+        };
+        let id = op["id"].as_str().unwrap_or("");
+        let invalid = |reason: String| JobFileError::Malformed(format!("operation {id}: {reason}"));
+        if find_method(command, method).is_none() {
+            return Err(invalid(format!("{} has no method {method}", command.as_str())));
+        }
+        let kind = kind_for(command, method)
+            .ok_or_else(|| invalid(format!("method {method} cannot be planned yet")))?;
+        op["kind"] = serde_json::json!(kind);
+    }
+    Ok(())
 }
 
 /// Bring a job read from any supported version to the current one: derive
@@ -183,7 +210,7 @@ pub fn upgrade(job: &mut Job) -> Result<(), JobFileError> {
 /// refuses, or `None` when its options are valid.
 pub fn option_problem(op: &Operation) -> Option<String> {
     let (command, method) = match (op.command, op.method.as_deref()) {
-        (Some(command), Some(method)) if fits(&op.kind, command, method) => (command, method),
+        (Some(command), Some(method)) if fits(op.kind.as_str(), command, method) => (command, method),
         _ => derive_method(op).map(|(command, method)| (command, method.id))?,
     };
     let error = value_problems(command, method, &op.overrides)
@@ -214,13 +241,7 @@ fn resolve_kind(op: &mut Operation) -> Result<(), JobFileError> {
                     command.as_str()
                 )));
             }
-            if op.kind.is_empty() {
-                let kind = kind_for(command, method)
-                    .ok_or_else(|| invalid(format!("method {method} cannot be planned yet")))?;
-                op.kind = kind.into();
-                return Ok(());
-            }
-            if fits(&op.kind, command, method) {
+            if fits(op.kind.as_str(), command, method) {
                 Ok(())
             } else {
                 Err(invalid(format!(
@@ -251,7 +272,7 @@ pub fn owned_settings(command: CommandId, method: &str) -> Vec<&'static Setting>
     };
     let strategy = found
         .strategy()
-        .or_else(|| kind_for(command, method).and_then(spec::spec));
+        .or_else(|| kind_for(command, method).and_then(|kind| spec::native_spec(kind.as_str())));
     let Some(strategy) = strategy else {
         return Vec::new();
     };
@@ -514,7 +535,7 @@ pub fn change_method(op: &mut Operation, command: CommandId, new_method: &str) -
         keep
     });
     if let Some(kind) = kind_for(command, new_method) {
-        op.kind = kind.into();
+        op.kind = kind;
     }
     // A name that only said the old method follows the new one.
     let named_for_method = op
@@ -528,10 +549,10 @@ pub fn change_method(op: &mut Operation, command: CommandId, new_method: &str) -
     op.method = Some(method.id.into());
     let accepts = method
         .strategy()
-        .or_else(|| spec::spec(&op.kind))
+        .or_else(|| spec::spec(op.kind.as_str()))
         .map(|strategy| &strategy.targets);
     if let Some(targets) = op.targets.take() {
-        let (kept, unresolved) = split_targets(targets, accepts, &op.kind);
+        let (kept, unresolved) = split_targets(targets, accepts, op.kind.as_str());
         op.targets = Some(kept);
         if let Some(unresolved) = unresolved {
             let entry = op
@@ -579,8 +600,10 @@ fn split_targets(
     (if edges { &mut kept } else { &mut moved }).edges = targets.edges;
     (if features { &mut kept } else { &mut moved }).features = targets.features;
     (if filters { &mut kept } else { &mut moved }).filter = targets.filter;
-    let shapes = spec::targets::chain_kinds(kind);
-    let closure_supported = !spec::targets::chain_closures(kind).is_empty();
+    let kind = kind.parse::<spec::OpKind>().ok();
+    let shapes = kind.map_or(&[][..], spec::targets::chain_kinds);
+    let closure_supported =
+        kind.is_some_and(|kind| !spec::targets::chain_closures(kind).is_empty());
     for chain in targets.chains {
         let shape = if chain.closed { "closed" } else { "open" };
         if shapes.contains(&shape)

@@ -1,5 +1,6 @@
 //! Editable section 8 job state and its adapter to the native CAM planner.
 
+use chipwise_cam::spec::OpKind;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::OnceLock,
@@ -713,9 +714,12 @@ impl Draft {
                         id: id.clone(),
                         name,
                         setup,
-                        kind: native_kind.into(),
                         targets: Some(targets),
-                        ..Operation::default()
+                        ..Operation::new(
+                            native_kind
+                                .parse()
+                                .map_err(|error: spec::UnknownOpKind| error.to_string())?,
+                        )
                     },
                     edit,
                     after,
@@ -780,7 +784,7 @@ impl Draft {
                 }
                 op.id = Uuid::new_v4().to_string();
                 op.calculated = None;
-                if let Some(targets) = edit.targets.as_ref().filter(|_| supports_kind(&op.kind)) {
+                if let Some(targets) = edit.targets.as_ref().filter(|_| supports_kind(op.kind.as_str())) {
                     op.targets = Some(decode_targets(targets)?);
                     op.geometry = None;
                     op.geometry_frame = None;
@@ -1195,7 +1199,7 @@ impl Draft {
                 }
             } else {
                 edit.targets = Some(validate_targets(targets)?);
-                if is_authored(op) && supports_kind(&op.kind) {
+                if is_authored(op) && supports_kind(op.kind.as_str()) {
                     op.set_targets(decode_targets(targets)?);
                 }
             }
@@ -1221,7 +1225,7 @@ impl Draft {
 
     fn validate_flat_finish_edit(&self, index: usize, body: &Value) -> Result<(), String> {
         let op = &self.engine.operations[index];
-        if op.kind != "flat_finish" {
+        if op.kind != OpKind::FlatFinish {
             return Ok(());
         }
         let edit = self.ops.get(&op.id);
@@ -1387,7 +1391,7 @@ impl Draft {
             }
             if let Some(edit) = self.ops.get(&op.id) {
                 for (key, value) in &edit.params {
-                    if awaiting_param(&op.kind, key, value, &edit.params) {
+                    if awaiting_param(op.kind.as_str(), key, value, &edit.params) {
                         limitations.push(Limitation {
                             text: format!("{key} is saved and awaits native engine support."),
                             field: key.clone(),
@@ -1959,7 +1963,7 @@ fn is_authored(op: &Operation) -> bool {
 }
 
 pub(crate) fn native_kind(kind: &str) -> &str {
-    spec::spec_for_client(kind).map_or(kind, |strategy| strategy.native_kind)
+    spec::spec_for_client(kind).map_or(kind, |strategy| strategy.native_kind.as_str())
 }
 
 pub(crate) fn is_finish_setting(key: &str) -> bool {
@@ -1997,7 +2001,7 @@ pub(crate) fn selection_issues(
     edit: Option<&OpEdit>,
     part: Option<&Part>,
 ) -> Vec<(&'static str, String)> {
-    chipwise_cam::finish_selection::issues(&op.kind, part, |key| {
+    chipwise_cam::finish_selection::issues(op.kind.as_str(), part, |key| {
         selection_layer(op, edit, key).get(key)
     })
 }
@@ -2027,7 +2031,7 @@ fn reset_op_param(op: &mut Operation, edit: &mut OpEdit, key: &str) {
     }
     if is_finish_setting(key) {
         op.overrides.retain(|native, _| client_param(native) != key);
-    } else if let Some(native) = native_param(&op.kind, key) {
+    } else if let Some(native) = native_param(op.kind.as_str(), key) {
         op.overrides.remove(native);
     }
 }
@@ -2053,11 +2057,11 @@ fn apply_op_edit(op: &mut Operation, edit: &OpEdit, settings: &Value) -> Result<
             op.overrides.insert(key.clone(), value.clone());
             continue;
         }
-        let Some(property) = native_param(&op.kind, key) else {
+        let Some(property) = native_param(op.kind.as_str(), key) else {
             continue;
         };
         if param_error(key, value, settings).is_none()
-            && !awaiting_param(&op.kind, key, value, &edit.params)
+            && !awaiting_param(op.kind.as_str(), key, value, &edit.params)
         {
             let value = match (property, value.as_str()) {
                 ("strategy", Some("zigzag")) => json!("raster"),
@@ -2068,7 +2072,7 @@ fn apply_op_edit(op: &mut Operation, edit: &OpEdit, settings: &Value) -> Result<
             op.overrides.insert(property.into(), value);
         }
     }
-    if supports_parameter(&op.kind, fields::TABS.native) {
+    if supports_parameter(op.kind.as_str(), fields::TABS.native) {
         match edit
             .params
             .get(fields::TABS.client)
@@ -2132,7 +2136,7 @@ fn apply_op_edit(op: &mut Operation, edit: &OpEdit, settings: &Value) -> Result<
             .insert("tool".into(), json!(native_id.as_ref().unwrap_or(tool_id)));
     }
     if let Some(targets) = &edit.targets {
-        if supports_kind(&op.kind) || !is_authored(op) {
+        if supports_kind(op.kind.as_str()) || !is_authored(op) {
             op.set_targets(decode_targets(targets)?);
         }
     }
@@ -2149,7 +2153,7 @@ fn carry_refused_options(op: &mut Operation, edit: &OpEdit) {
         return;
     };
     for error in errors {
-        let key = native_param(&op.kind, &error.field).unwrap_or(&error.field);
+        let key = native_param(op.kind.as_str(), &error.field).unwrap_or(&error.field);
         op.overrides
             .insert(key.to_owned(), edit.params[&error.field].clone());
     }

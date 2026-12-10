@@ -872,7 +872,7 @@ impl NextPlanner for TestPlanner {
         input: NextPlanInput<'_>,
         chain: &PlanChain<'_>,
     ) -> Result<PlannedOperation, NextPlanError> {
-        assert_eq!(input.operation.kind, "facing");
+        assert_eq!(input.operation.kind, OpKind::Facing);
         assert_eq!(input.operation.setup, input.setup.id);
         assert_eq!(input.geometry["id"], input.operation.id);
         assert!(input.stock_bounds.max[2] > input.part.bbox.max[2]);
@@ -940,7 +940,7 @@ fn registered_operations_contribute_canonical_toolpaths_in_job_order() {
         .job
         .operations
         .iter()
-        .find(|op| op.kind == "facing")
+        .find(|op| op.kind == OpKind::Facing)
         .unwrap();
     let first = facing.id.clone();
     let setup = facing.setup.clone();
@@ -1069,7 +1069,7 @@ fn pocket_alias_preserves_programmed_cutting_parameters() {
         .iter()
         .find(|op| op.id == pocket)
         .unwrap();
-    assert_eq!(operation.kind, "roughing");
+    assert_eq!(operation.kind, OpKind::Roughing);
     assert!(
         SPINDLE_RPM
             .decode(parameter(operation, &SPINDLE_RPM))

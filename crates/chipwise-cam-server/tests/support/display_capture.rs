@@ -1,5 +1,6 @@
 //! Capture the names, calculated parameters, and readouts presented by the workbench.
 
+use chipwise_cam::spec::OpKind;
 use std::path::Path;
 
 use super::*;
@@ -39,9 +40,9 @@ impl Capture {
         );
         self.0.push(json!({
             "case": case,
-            "displayKindId": display_kind_id(&op.kind),
+            "displayKindId": display_kind_id(op.kind.as_str()),
             "displayKind": display_kind(op, calculated),
-            "operationName": operation_name(&op.kind, geometry),
+            "operationName": operation_name(op.kind.as_str(), geometry),
             "resolvedKindName": operation_name(display_kind(op, calculated), geometry),
             "operationDisplayName": operation_display_name(Some(draft), op, geometry),
             "calculatedParams": stable_json::record(&json!(calculated_params(op, setup, geometry, calculated, tool))),
@@ -101,24 +102,16 @@ fn samples(capture: &mut Capture) {
 
 fn registry(capture: &mut Capture) {
     let draft = Draft::new("synthetic.step", "");
-    let mut kinds = BTreeSet::from(["unknown_kind", ""]);
     let mut keys = BTreeSet::from(["unknownSetting", ""]);
     for strategy in spec::specs() {
-        kinds.insert(strategy.native_kind);
-        kinds.extend(strategy.native_display_aliases);
-        kinds.extend(strategy.ui_kinds.iter().map(|ui| ui.kind));
-        kinds.extend(strategy.client_kinds.iter().map(|client| client.id));
         keys.extend(strategy.overrides.iter().map(|(key, _)| *key));
         keys.extend(strategy.parameter_condition.iter().map(|(key, _)| *key));
         for client in strategy.client_kinds {
             keys.extend(client.overrides.iter().map(|(key, _)| *key));
         }
     }
-    for kind in kinds {
-        let op = Operation {
-            kind: kind.into(),
-            ..Default::default()
-        };
+    for &kind in OpKind::ALL {
+        let op = Operation::new(kind);
         for (case, geometry) in [
             ("empty", Value::Null),
             (
@@ -259,7 +252,6 @@ fn calculated_cases(capture: &mut Capture) {
             "target_faces":[7,12],"slope_from_deg":12.5,"slope_to_deg":75.5});
         let mut op = Operation {
             id: case.into(),
-            kind: kind.into(),
             calculated: Some(calculated),
             params: json!({"tool":{"value":"ignored"},"tap_mode":{"value":extra["tap_mode"]},
                 "cut_direction":{"value":"climb","calc":"conventional","suggested":"climb","source":"override"},
@@ -270,7 +262,7 @@ fn calculated_cases(capture: &mut Capture) {
                 ("stepdown_mm".into(), json!(1.15)),
                 ("stepover_mm".into(), json!(0.725)),
             ]),
-            ..Default::default()
+            ..Operation::new(kind.parse().unwrap())
         };
         // Keep the tag absent except when it carries an explicit tap mode.
         if extra["tap_mode"].is_null() {
@@ -288,8 +280,7 @@ fn calculated_cases(capture: &mut Capture) {
     let mut draft = draft;
     let mut op = Operation {
         id: "rename".into(),
-        kind: "facing".into(),
-        ..Default::default()
+        ..Operation::new(OpKind::Facing)
     };
     draft.ops.entry(op.id.clone()).or_default().kind = Some("contour".into());
     capture.operation("draft/kind", &draft, &op, &setup, &Value::Null);

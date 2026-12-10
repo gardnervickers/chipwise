@@ -61,7 +61,7 @@ fn straight(
     ends: [String; 2],
     z: f64,
 ) -> Result<Value, String> {
-    let heights = heights::resolve_for(&op.kind, &op.overrides, setup)?;
+    let heights = heights::resolve_for(op.kind, &op.overrides, setup)?;
     let floor = heights
         .as_ref()
         .and_then(|h| h.at(heights::Slot::Bottom))
@@ -265,14 +265,12 @@ pub(super) fn opposing_runs(rim: &DirectedCurve) -> Option<[DirectedCurve; 2]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::spec::OpKind;
 
     #[test]
     fn authored_centerline_requires_both_ends_and_preserves_directed_end_shapes() {
         let setup = json!({"stock":{"max":[60,60,0]}});
-        let mut op = Operation {
-            kind: crate::spec::targets::SLOT.into(),
-            ..Default::default()
-        };
+        let mut op = Operation::new(OpKind::Slot);
         let points = [[40., 20., -4.], [30., 10., -4.], [25., 5., -4.]];
         let guide = DirectedCurve {
             points: points.to_vec(),
@@ -308,6 +306,7 @@ mod tests {
 #[cfg(test)]
 mod open_floor_tests {
     use super::*;
+    use crate::spec::OpKind;
     use crate::{OperationTargets, operation_targets::SurfaceTargets};
 
     /// The split-slot coupon's floor outline, picked whole, is a slot open
@@ -337,12 +336,11 @@ mod open_floor_tests {
             "part_bounds": {"min": [-20, -12, 0], "max": [20, 12, 20]},
         });
         let operation = Operation {
-            kind: crate::spec::targets::SLOT.into(),
             targets: Some(OperationTargets {
                 chains: part.face_chains(floor).unwrap()[..1].to_vec(),
                 ..Default::default()
             }),
-            ..Default::default()
+            ..Operation::new(OpKind::Slot)
         };
         let slot = crate::operation_targets::geometry(
             &operation,
@@ -409,10 +407,7 @@ mod open_floor_tests {
             closed: true,
         };
         let setup = json!({"stock":{"max":[20,20,10]},"part_bounds":{"min":[-20,-20,0],"max":[20,20,10]}});
-        let op = Operation {
-            kind: crate::spec::targets::SLOT.into(),
-            ..Default::default()
-        };
+        let op = Operation::new(OpKind::Slot);
         assert!(open_floor(&op, &guide, &setup).unwrap().is_none());
         // Run out to one side, it is open there and square at its other end.
         let guide = DirectedCurve {
@@ -428,16 +423,14 @@ mod open_floor_tests {
 #[cfg(test)]
 mod rim_tests {
     use super::*;
+    use crate::spec::OpKind;
 
     /// The top edges of the split slot's two walls make a slot 10 wide and
     /// 40 long, open at both ends, down to the floor the walls reach.
     #[test]
     fn two_rim_edges_make_a_slot_between_them() {
         let setup = json!({"stock":{"max":[20,12,20]},"part_bounds":{"min":[-20,-12,0],"max":[20,12,20]}});
-        let op = Operation {
-            kind: crate::spec::targets::SLOT.into(),
-            ..Default::default()
-        };
+        let op = Operation::new(OpKind::Slot);
         let rim = |y: f64, reversed: bool| {
             let mut points = vec![[-20., y, 20.], [0., y, 20.], [20., y, 20.]];
             if reversed {
@@ -468,10 +461,7 @@ mod rim_tests {
     #[test]
     fn one_rim_chain_round_an_open_slot_makes_the_slot() {
         let setup = json!({"stock":{"max":[21,21,16]},"part_bounds":{"min":[-20,-20,0],"max":[20,20,16]}});
-        let op = Operation {
-            kind: crate::spec::targets::SLOT.into(),
-            ..Default::default()
-        };
+        let op = Operation::new(OpKind::Slot);
         let rim = DirectedCurve {
             points: vec![
                 [-20., -14., 16.],

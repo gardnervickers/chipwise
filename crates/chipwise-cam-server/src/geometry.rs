@@ -20,7 +20,6 @@ use crate::presentation::rounded;
 
 use chipwise::frame::dot;
 pub(crate) use chipwise::frame::{Frame, Vec3, setup_frame as display_frame};
-pub(crate) use chipwise::mesh::simulation_face_ids;
 pub use chipwise::mesh::{WorkFrameMesh, work_frame_mesh};
 use chipwise::mesh::{face_triangles, part_indices, part_positions, position};
 

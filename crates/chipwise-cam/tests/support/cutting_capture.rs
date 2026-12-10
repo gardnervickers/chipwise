@@ -83,9 +83,8 @@ impl Capture {
 fn operation(kind: &str, overrides: Value) -> Operation {
     Operation {
         id: "capture".into(),
-        kind: kind.into(),
         overrides: overrides.as_object().unwrap().clone(),
-        ..Operation::default()
+        ..Operation::new(kind.parse().unwrap())
     }
 }
 
@@ -140,7 +139,8 @@ fn registry_cases(
             })
             .find(|target| !target["refusal"].is_string())
             .unwrap_or(&fallback);
-        for spelling in strategy.ui_kinds {
+        // Only native kinds are stored on an operation.
+        for spelling in strategy.ui_kinds.iter().filter(|ui| ui.kind == strategy.native_kind.as_str()) {
             let kind = spelling.kind;
             let name = format!("{prefix}/registry/{kind}");
             capture.job_case(
@@ -234,19 +234,12 @@ fn authored_cases(capture: &mut Capture, prefix: &str, context: CutContext<'_>) 
             json!({"tool":"em6", "spring_passes":1}),
         ),
         ("wall", "wall_finish", json!({"tool":"em6"})),
-        ("client-only", "rest_pocket", json!({"tool":"bm6"})),
-        ("unknown-auto", "unknown-operation", json!({})),
-        (
-            "unknown-explicit",
-            "unknown-operation",
-            json!({"tool":"em6"}),
-        ),
         (
             "unknown-tool",
-            "unknown-operation",
+            "roughing",
             json!({"tool":"missing"}),
         ),
-        ("malformed-tool", "unknown-operation", json!({"tool":6})),
+        ("malformed-tool", "roughing", json!({"tool":6})),
     ] {
         let mut target = target.clone();
         if label == "parallel-flat" {

@@ -285,7 +285,7 @@ fn wall_finish_default_sample_operations_on_precleared_stock() {
                 );
                 let plan = |operation: &Operation, stock: &engine::stock::JobStock| {
                     engine::run(
-                        registry.planner(&operation.kind).unwrap(),
+                        registry.planner(operation.kind.as_str()).unwrap(),
                         operation,
                         target,
                         engine::JobInputs {

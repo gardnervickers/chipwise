@@ -1,5 +1,6 @@
 //! Resolve an operation's planning coordinates independently of the physical mount.
 
+use crate::spec::OpKind;
 use chipwise_geom::{Point3, PointIn, Unit3};
 use chipwise_kinematics::{Joints, MachineModel, Setup};
 use chipwise_ops_rotary::indexed::{self, Index};
@@ -163,16 +164,14 @@ pub(crate) fn prepare(
                 .as_ref()
                 .is_some_and(|geometry| geometry.get("template").is_none());
     if matches!(
-        operation.kind.as_str(),
-        "spot_drill"
-            | "drilling"
-            | "reaming"
-            | "tapping"
-            | "counterbore"
-            | "bore"
-            | "spot"
-            | "holes"
-            | "tap"
+        operation.kind,
+        OpKind::Drilling
+            | OpKind::Reaming
+            | OpKind::Counterbore
+            | OpKind::Bore
+            | OpKind::Spot
+            | OpKind::Holes
+            | OpKind::Tap
     ) && !direct
     {
         return Err(invalid(
@@ -180,12 +179,12 @@ pub(crate) fn prepare(
         ));
     }
     if !direct {
-        match operation.kind.as_str() {
-            "facing" => {
+        match operation.kind {
+            OpKind::Facing => {
                 target["floor_z"] = json!(top);
                 target["target_faces"] = json!([]);
             }
-            "outside_profile" => {
+            OpKind::OutsideProfile => {
                 if operation.targets.is_some()
                     || operation.geometry.is_some()
                     || operation
@@ -225,7 +224,7 @@ pub(crate) fn prepare(
                     fields.shift_remove("web_mm");
                 }
             }
-            "parallel_finish" | "waterline_finish" | "scallop_finish" => {
+            OpKind::ParallelFinish | OpKind::WaterlineFinish | OpKind::ScallopFinish => {
                 target["top_z"] = setup["stock"]["max"][2].clone();
                 target["floor_z"] = json!(bottom);
             }
@@ -273,7 +272,7 @@ mod tests {
             machine: "pm728vt".into(),
             ..crate::Job::default()
         };
-        job.operations.push(crate::Operation::default());
+        job.operations.push(crate::Operation::new(crate::spec::OpKind::Roughing));
         let plain = crate::catalogs::job_machine_model(&job).unwrap();
         assert!(plain.rotaries().is_empty());
         job.operations[0].orientation = Some(crate::Orientation::Rotary {

@@ -5,7 +5,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{SurfaceTargets, geometry_without_chains, roughing, select, target_strategy};
-use crate::{GeometryChain, Operation, OperationTargets, plan, spec::targets as kinds};
+use crate::{
+    GeometryChain, Operation, OperationTargets, plan,
+    spec::{OpKind, targets as kinds},
+};
 
 /// Return the actual trimming wires of the selected machining levels, including islands.
 /// An open-sided pocket still has a trimmed floor at its mouth. No closing edge is invented.
@@ -815,7 +818,7 @@ impl<'a> BoreSegment<'a> {
         templates: &[Value],
         surface: &SurfaceTargets<'_>,
     ) -> Result<Value, String> {
-        let strategy = target_strategy(&operation.kind).ok_or("Unknown axial strategy.")?;
+        let strategy = target_strategy(operation.kind.as_str()).ok_or("Unknown axial strategy.")?;
         let mut scoped = operation.clone();
         scoped.targets = Some(OperationTargets {
             features: vec![self.id.into()],
@@ -823,7 +826,7 @@ impl<'a> BoreSegment<'a> {
         });
         Ok(if self.enlargement {
             let mut group = one_hole(self.template, self.id)?;
-            if strategy.native_kind != kinds::COUNTERBORE_KIND {
+            if strategy.native_kind != OpKind::Counterbore {
                 let nominal = strategy
                     .targets
                     .nominal_holes
@@ -831,7 +834,7 @@ impl<'a> BoreSegment<'a> {
                 if !nominal
                     && !matches!(
                         strategy.native_kind,
-                        kinds::HOLES | kinds::REAMING_KIND | kinds::DRILLING_KIND | kinds::SPOT
+                        OpKind::Holes | OpKind::Reaming | OpKind::Drilling | OpKind::Spot
                     )
                 {
                     return Err("This enlargement has no recognized thread. Pick a threaded segment or supply its pilot diameter.".into());
@@ -929,7 +932,7 @@ pub(super) fn axial_geometry(
     let Some(targets) = operation.targets.as_ref() else {
         return Ok(None);
     };
-    let Some(strategy) = target_strategy(&operation.kind) else {
+    let Some(strategy) = target_strategy(operation.kind.as_str()) else {
         return Ok(None);
     };
     if !strategy.targets.empty_centers {
@@ -1105,9 +1108,8 @@ mod tests {
         let resolve = |targets| {
             super::super::geometry(
                 &Operation {
-                    kind: kinds::FLAT_FINISH.into(),
                     targets: Some(targets),
-                    ..Default::default()
+                    ..Operation::new(OpKind::FlatFinish)
                 },
                 templates,
                 &surface,
@@ -1156,9 +1158,8 @@ mod tests {
         let resolve = |targets| {
             super::super::geometry(
                 &Operation {
-                    kind: kinds::SLOT.into(),
                     targets: Some(targets),
-                    ..Default::default()
+                    ..Operation::new(OpKind::Slot)
                 },
                 templates,
                 &surface,
@@ -1206,9 +1207,8 @@ mod tests {
         let resolve = |kind: &str, targets: OperationTargets| {
             axial_geometry(
                 &Operation {
-                    kind: kind.to_owned(),
                     targets: Some(targets),
-                    ..Default::default()
+                    ..Operation::new(kind.parse().unwrap())
                 },
                 templates,
                 &surface,
@@ -1237,13 +1237,13 @@ mod tests {
                 },
             )
         };
-        let upper = from_feature(kinds::COUNTERBORE_KIND);
+        let upper = from_feature(kinds::COUNTERBORE_KIND.as_str());
         assert_eq!(upper["centers"].as_array().unwrap().len(), 1);
-        assert_eq!(upper, from_rim(kinds::COUNTERBORE_KIND, &upper));
-        let inner = from_feature(kinds::DRILLING_KIND);
-        assert_eq!(inner, from_rim(kinds::DRILLING_KIND, &inner));
+        assert_eq!(upper, from_rim(kinds::COUNTERBORE_KIND.as_str(), &upper));
+        let inner = from_feature(kinds::DRILLING_KIND.as_str());
+        assert_eq!(inner, from_rim(kinds::DRILLING_KIND.as_str(), &inner));
         assert_ne!(upper["resolved_chains"], inner["resolved_chains"]);
-        let stepped = from_rim(kinds::HOLES, &upper);
+        let stepped = from_rim(kinds::HOLES.as_str(), &upper);
         assert_eq!(stepped["diameter"], 15.0);
         assert_eq!(stepped["bottom_z"], stage["floor_z"]);
         assert_eq!(stepped["top_z"], stage["top_z"]);
@@ -1252,7 +1252,7 @@ mod tests {
         assert_eq!(inner["top_z"], stage["top_z"]);
         assert!(inner["bottom_z"].as_f64().unwrap() < stepped["bottom_z"].as_f64().unwrap());
         let different_stages = resolve(
-            kinds::HOLES,
+            kinds::HOLES.as_str(),
             OperationTargets {
                 chains: chain_of(&upper)
                     .into_iter()
@@ -1267,13 +1267,13 @@ mod tests {
             features: vec!["holes:20".into()],
             ..Default::default()
         };
-        let arc_spot = resolve(kinds::SPOT, interrupted);
+        let arc_spot = resolve(kinds::SPOT.as_str(), interrupted);
         let arcs = chain_of(&arc_spot);
         assert!(arcs.len() > 1 && arcs.iter().all(|c| !c.closed));
         assert_eq!(arc_spot["top_z"], -1.0);
         assert_eq!(arc_spot["depth_z"], -1.8);
         let spotted = resolve(
-            kinds::SPOT,
+            kinds::SPOT.as_str(),
             OperationTargets {
                 chains: vec![arcs[0].clone()],
                 ..Default::default()
@@ -1281,17 +1281,16 @@ mod tests {
         );
         assert_eq!(spotted["centers"], arc_spot["centers"]);
         assert_eq!(spotted["depth_z"], arc_spot["depth_z"]);
-        let pilot_spot = from_feature(kinds::SPOT);
+        let pilot_spot = from_feature(kinds::SPOT.as_str());
         assert_eq!(pilot_spot["top_z"], upper["top_z"]);
         assert_eq!(pilot_spot["depth_z"], -1.8);
 
         let arc_operation = Operation {
-            kind: kinds::SPOT.into(),
             targets: Some(OperationTargets {
                 chains: arcs.clone(),
                 ..Default::default()
             }),
-            ..Default::default()
+            ..Operation::new(OpKind::Spot)
         };
         let mut duplicated = templates.to_vec();
         duplicated.push(
@@ -1338,13 +1337,13 @@ mod tests {
             .find(|t| t["kind"] == kinds::THREAD)
             .unwrap();
         let threaded = resolve(
-            kinds::THREAD,
+            kinds::THREAD.as_str(),
             OperationTargets {
                 features: vec![thread["features"][0].as_str().unwrap().into()],
                 ..Default::default()
             },
         );
-        assert_eq!(threaded, from_rim(kinds::THREAD, &threaded));
+        assert_eq!(threaded, from_rim(kinds::THREAD.as_str(), &threaded));
         assert_eq!(threaded["major"], thread["major"]);
         assert_eq!(threaded["bottom_z"], thread["bottom_z"]);
     }
@@ -1439,12 +1438,11 @@ mod tests {
                     "arc":[[0,0],-std::f64::consts::TAU]}]}),
         ];
         let mut operation = Operation {
-            kind: kinds::EDGE_CHAMFER.into(),
             targets: Some(OperationTargets {
                 features: vec!["rim".into()],
                 ..Default::default()
             }),
-            ..Default::default()
+            ..Operation::new(OpKind::EdgeChamfer)
         };
         let result = super::super::geometry(&operation, &templates, &surface).unwrap();
         let chains: Vec<GeometryChain> =

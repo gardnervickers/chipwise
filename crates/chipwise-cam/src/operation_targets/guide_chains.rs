@@ -7,10 +7,13 @@ use chipwise_geom::{Point2, plane2d::Contour2};
 use serde_json::{Value, json};
 
 use super::{DirectedCurve, SurfaceTargets, select_chamfer};
-use crate::{Operation, OperationTargets, engine::spec::targets};
+use crate::{
+    Operation, OperationTargets,
+    engine::spec::{OpKind, targets},
+};
 
 pub(super) fn geometry(
-    kind: &str,
+    kind: OpKind,
     operation: &Operation,
     templates: &[Value],
     surface: &SurfaceTargets<'_>,
@@ -75,7 +78,7 @@ pub(super) fn geometry(
             .map(|id| id.trim_start_matches("edge-").to_owned())
             .collect::<Vec<_>>();
         match kind {
-            targets::OUTSIDE_PROFILE => {
+            OpKind::OutsideProfile => {
                 // A profile along a rim needs a depth from the wall or the
                 // authored floor. A lone open edge has no inherent inside.
                 let band = wall_band(&profile, guide.closed, z, &ids, templates, surface)?;
@@ -87,7 +90,7 @@ pub(super) fn geometry(
                 regions.push(json!({"guide_profile":profile, "closed":guide.closed,
                     "guide_side":band.as_ref().map(|b| &b["side"]), "floor_z":floor}));
             }
-            targets::WALL_FINISH => {
+            OpKind::WallFinish => {
                 let mut band = wall_band(&profile, guide.closed, z, &ids, templates, surface)?
                     .ok_or("This guide does not follow one qualified wall band. Pick a wall with a resolved side and depth.")?;
                 // Reuse qualified section arcs and their material-side ordering
@@ -103,7 +106,7 @@ pub(super) fn geometry(
                 band.as_object_mut().unwrap().remove("complete_profile");
                 regions.push(json!({"wall_bands":[band],"target_faces":band["faces"],"floor_z":band["floor_z"],"top_z":band["top_z"],"wall_mesh_reserve_mm":band["wall_mesh_reserve_mm"],"max_tool_diameter":band["max_tool_diameter"]}));
             }
-            targets::EDGE_CHAMFER => {
+            OpKind::EdgeChamfer => {
                 chamfer_guides.push(
                     guide
                         .points
@@ -135,7 +138,7 @@ pub(super) fn geometry(
                     regions.push(region);
                 }
             }
-            targets::SLOT => {
+            OpKind::Slot => {
                 if let Some(slot) = slot::authored(operation, &guide, surface.setup)? {
                     if regions.contains(&slot) {
                         return Err("Two guides select the same authored slot.".into());

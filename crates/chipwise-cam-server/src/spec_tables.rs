@@ -21,7 +21,7 @@ fn default_value(default: DefaultValue) -> Value {
 fn every_strategy_setting_maps_to_its_native_key_and_accepts_its_default() {
     let machine = json!({"machine": {"maxFeed": 1000.0, "rpmMin": 100.0, "rpmMax": 20000.0}});
     for strategy in spec::specs().iter().filter(|strategy| strategy.listed) {
-        let kind = strategy.native_kind;
+        let kind = strategy.native_kind.as_str();
         for setting in strategy.settings.iter().filter(|setting| setting.maps) {
             assert_eq!(
                 draft::native_param(kind, setting.client),
@@ -47,7 +47,7 @@ fn every_strategy_setting_maps_to_its_native_key_and_accepts_its_default() {
 #[test]
 fn every_client_kind_resolves_to_its_strategy_and_display_id() {
     for strategy in spec::specs().iter().filter(|strategy| strategy.listed) {
-        let native = strategy.native_kind;
+        let native = strategy.native_kind.as_str();
         assert!(draft::supports_kind(native), "{native}");
         let display = strategy
             .client_kinds

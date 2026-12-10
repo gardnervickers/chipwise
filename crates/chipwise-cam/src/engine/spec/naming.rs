@@ -2,7 +2,7 @@
 
 use serde_json::{Map, Value};
 
-use super::{settings, specs};
+use super::{OpKind, settings};
 
 #[derive(Clone, Copy)]
 pub(crate) enum NamingSpec {
@@ -117,10 +117,8 @@ pub(super) const CHAMFER: NamingSpec = NamingSpec::Geometry(chamfer);
 
 /// Registry and client aliases keep the generic label derived from their spelling.
 pub(crate) fn native_naming(kind: &str) -> NamingSpec {
-    specs()
-        .iter()
-        .find(|strategy| strategy.native_kind == kind)
-        .map_or(NamingSpec::Generic, |strategy| strategy.naming)
+    kind.parse::<OpKind>()
+        .map_or(NamingSpec::Generic, |kind| kind.spec().naming)
 }
 
 fn generic_name(kind: &str) -> String {

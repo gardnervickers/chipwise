@@ -1,3 +1,4 @@
+use chipwise_cam::spec::OpKind;
 use super::{Draft, Operation, Value, native_param, param_error};
 use crate::presentation::tool_entry;
 use serde::Deserialize;
@@ -119,7 +120,7 @@ impl Draft {
 
 impl Field {
     fn params(self, op: &Operation, value: f64) -> Result<Map<String, Value>, &'static str> {
-        let editable = |key| native_param(&op.kind, key).is_some();
+        let editable = |key| native_param(op.kind.as_str(), key).is_some();
         let single = |key: &'static str, value| {
             editable(key)
                 .then(|| Map::from_iter([(key.into(), json!(value))]))
@@ -135,7 +136,7 @@ impl Field {
             }
             Self::ChipLoad => {
                 if matches!(op.kind.as_str(), "tap" | "spot")
-                    || op.kind == "holes"
+                    || op.kind == OpKind::Holes
                         && !op
                             .calculated
                             .as_ref()
@@ -206,7 +207,7 @@ fn effective(op: &Operation, key: &str) -> Result<f64, &'static str> {
         }
         return Ok(first);
     }
-    let native = native_param(&op.kind, key).unwrap_or(key);
+    let native = native_param(op.kind.as_str(), key).unwrap_or(key);
     positive(op.params[key]["value"].as_f64())
         .or_else(|| positive(op.calculated.as_ref()?.get(native)?.as_f64()))
         .ok_or("This operation has no applicable planned cutting value.")

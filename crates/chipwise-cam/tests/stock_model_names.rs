@@ -8,7 +8,7 @@
 //! the tests written beside it.
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Component, Path},
 };
@@ -88,4 +88,22 @@ fn count_whole_names_outside_line_comments() {
         "crates/a/src/engine/params_tests.rs"
     )));
     assert!(!is_test_file(Path::new("crates/a/src/engine/stock.rs")));
+}
+
+#[test]
+fn count_whole_rust_string_literals() {
+    let source = r###"
+        /* "tap" /* "tap" */ */ // "tap"
+        const QUOTE: char = '"';
+        const ALSO_QUOTE: char = '\"';
+        let strings: &[&'static str] = &[
+            "tap", r##"tap"##, "\x74\u{61}p",
+            "tap water", "\"tap\"", r#"{"kind": "tap"}"#,
+        ];
+    "###;
+    let watched = BTreeSet::from(["tap"]);
+    assert_eq!(
+        literal_counts::literal_counts(source, &watched),
+        BTreeMap::from([("tap".to_owned(), 3)])
+    );
 }

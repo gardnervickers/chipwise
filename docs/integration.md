@@ -24,20 +24,25 @@ to memory.
    `chipwise-build`, with `--cargo-profile quick` (incremental; seconds per
    rebuild where `ci` takes minutes). Do not run preflight or the full suite: the lane runs
    preflight with your targeted tests when it lands the branch. If a golden
-   moved on purpose, `scripts/preflight.sh --bless` regenerates every golden in
-   one go (Rust first, then the Node fixtures that read them) and lists what
-   changed; review that diff before committing. Ratchet allowlists are never
-   blessed.
+   moves on purpose, name it in the handoff; the lane re-blesses goldens on
+   every landing. Ratchet allowlists are never blessed.
 2. Run `scripts/ratchets.sh` through `chipwise-build` (it builds with `quick`;
    the lane sets `CHIPWISE_CARGO_PROFILE=ci`). It builds only the
    allowance ratchets (kind and setting literals, trig calls, stock names,
    private stock types) and the Node ones, and takes seconds once your
    focused tests have built the crates. Most red landings were these.
 3. Push to a side branch: `robo-git push origin HEAD:<branch>`. Never push `main`.
-4. Report the branch name as ready, say `scripts/ratchets.sh` passed, and give
-   the exact nextest command that covers the change: `cargo nextest run
-   --cargo-profile ci -p <crate> -E 'test(<name>) | test(<name>)'`. It must match no test in `scripts/slow-tests.txt`; a module
-   filter given to plain `cargo test` pulls slow tests in and stalls the lane.
+4. Queue it with the exact focused command that covers the change, for
+   example `cargo nextest run --cargo-profile ci -p <crate> -E
+   'test(<name>) | test(<name>)'`. On the lane host run
+   `~/src/github.com/gardnervickers/chipwise-wt/bin/lane-enqueue <branch> <sha>
+   "<command>"`; from anywhere else comment `lane-handoff: <branch> <sha> --
+   <command>` on the issue and add the label `lane:ready`
+   (`bin/lane-github` polls every two minutes and answers on the issue).
+   Both check that the SHA is the branch head and that the command is one of
+   the allowed focused forms (ci nextest with `-p`, `cargo test --no-run`,
+   `node --test`, `tsc -p`, `python -m pytest -q`, `scripts/ratchets.sh`), and
+   the lane subtracts the slow list from every nextest filter.
    Keep the branch mergeable onto current `main`; a branch that conflicts is
    returned unless the conflict is a trivial union (see Integrator).
 
@@ -53,14 +58,16 @@ tests). Branches land through `integration-logs/land-batch.sh`, run as the
 `chipwise-land` systemd user unit:
 
 - the queue is `integration-logs/land-queue.txt`, one branch per line:
-  `name|sha|targeted command`, where the command is the handoff's nextest
-  command. Test-speed branches go at the top;
+  `name|sha|targeted command`. Every edit holds `land-queue.lock`; entries
+  arrive through `bin/lane-enqueue`, which pins each as `lane/<name>` on
+  origin and records any issue in `lane-issues.tsv` so `bin/lane-github` can
+  report the result there. Test-speed branches go at the top;
 - each round takes the queued branches in order, skipping any that shares a
   file with one already picked, and merges them onto the latest `main` with
   `--no-ff`. A branch that does not merge cleanly moves to
   `land-conflict.txt` and goes back to its owner. A trivial union, such as two
   tests appended at the same place or two imports, may be merged on a
-  `claude/` lane branch instead;
+  lane branch instead;
 - it runs one scoped `scripts/preflight.sh` (measured against the
   pre-merge `origin/main`) and then every picked branch's command, and pushes
   `main` if all pass. The push is not forced;

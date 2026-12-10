@@ -162,7 +162,7 @@ impl Leads {
 /// and a wall finish. `tool` is the toolpath's cutter from the tool library.
 pub fn default_lead_radius(operation: &Operation, tool: &Value) -> Option<f64> {
     use super::spec::{params::COMPENSATION, targets};
-    let leads_by_default = match operation.kind.as_str() {
+    let leads_by_default = match operation.kind {
         targets::WALL_FINISH => true,
         // Wear compensation takes a straight lead instead.
         targets::OUTSIDE_PROFILE => {

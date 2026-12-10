@@ -1,5 +1,6 @@
 //! Validation and selection from the effective tool library.
 
+use crate::spec::OpKind;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
 
@@ -324,7 +325,7 @@ impl<'a> Library<'a> {
                 .find(|candidate| candidate["id"] == *tool)
                 .map(|tool| diameter(tool));
         }
-        let shapes = CuttingSpec::for_operation(&operation.kind).tool_preferences;
+        let shapes = CuttingSpec::for_operation(operation.kind).tool_preferences;
         self.floor_finisher(target, shapes).map(diameter)
     }
 
@@ -340,7 +341,7 @@ impl<'a> Library<'a> {
         roughing_allowance: f64,
         roughing_engagement: f64,
     ) -> Result<(&'a Value, CutKind, CutModel), String> {
-        let kind = operation.kind.as_str();
+        let kind = operation.kind;
         let CuttingSpec {
             model,
             tool_preferences: shapes,
@@ -941,11 +942,11 @@ pub(crate) fn facing_handoffs<'a>(
     let mut handoffs = vec![FacingHandoff::default(); targets.len()];
     let eligible = |at: usize| {
         operations[at].enabled
-            && supported(&operations[at].kind)
+            && supported(operations[at].kind.as_str())
             && !targets[at]["refusal"].is_string()
     };
     for (at, facing) in operations.iter().enumerate() {
-        if facing.kind != "facing" || !eligible(at) {
+        if facing.kind != OpKind::Facing || !eligible(at) {
             continue;
         }
         let Some(face_z) = targets[at]["floor_z"].as_f64() else {
@@ -960,8 +961,8 @@ pub(crate) fn facing_handoffs<'a>(
             if !eligible(next) || facing.orientation != finish.orientation {
                 continue;
             }
-            let flat = finish.kind == "flat_finish";
-            let ra_facing = finish.kind == "facing"
+            let flat = finish.kind == OpKind::FlatFinish;
+            let ra_facing = finish.kind == OpKind::Facing
                 && finish
                     .overrides
                     .get("surface_finish_ra")
@@ -1112,7 +1113,7 @@ impl CutContext<'_> {
         };
         let values = if let Some(regions) = target["regions"].as_array() {
             // These strategies post one tool and feed set across every target.
-            let combined = match CuttingSpec::for_operation(&operation.kind).model {
+            let combined = match CuttingSpec::for_operation(operation.kind).model {
                 CutModel::Chamfer => {
                     chamfer_calculation_target(regions, &wanted, self.tools.chamfer_reach())
                 }
@@ -1154,7 +1155,7 @@ impl CutContext<'_> {
                 .map(|(index, (region, values))| {
                     operation_metadata::region(
                         format!("{}-{index}", operation.id),
-                        &operation.kind,
+                        operation.kind.as_str(),
                         region,
                         values,
                         "",
@@ -1190,7 +1191,7 @@ impl CutContext<'_> {
     /// A Tap always taps rigidly: on a machine that can't, it is refused,
     /// never turned into a thread mill, which is its own toolpath.
     fn tap_mode(&self, operation: &Operation) -> Result<Option<Value>, String> {
-        if CuttingSpec::for_operation(&operation.kind).model != CutModel::Tapping {
+        if CuttingSpec::for_operation(operation.kind).model != CutModel::Tapping {
             return Ok(None);
         }
         if !self.rigid_tap {
@@ -1482,8 +1483,8 @@ impl CutContext<'_> {
                 settings.set("floor_z_mm", effective, "calc");
             }
         }
-        if crate::operation_targets::rest_kind(&operation.kind) {
-            operation_settings::resolve_rest(&mut settings, wanted, &operation.kind);
+        if crate::operation_targets::rest_kind(operation.kind.as_str()) {
+            operation_settings::resolve_rest(&mut settings, wanted, operation.kind.as_str());
         }
         if matches!(kind, Facing | Flat) {
             // Recessed floors can need an in-floor ramp through the skin
@@ -1883,10 +1884,7 @@ mod bore_tools {
         let library = Library::new(&library).unwrap();
         let machine = cutting::machine_profile(cutting::DEFAULT_MACHINE).unwrap();
         let tool = |operation_kind: &str, diameter: f64, depth: f64, wanted: Value| {
-            let operation = Operation {
-                kind: operation_kind.into(),
-                ..Default::default()
-            };
+            let operation = Operation::new(operation_kind.parse().unwrap());
             let geometry = json!({
                 "diameter": diameter,
                 "top_z": 0.0,
@@ -1923,15 +1921,13 @@ mod bore_tools {
 #[cfg(test)]
 mod trace_tools {
     use super::*;
+    use crate::spec::OpKind;
 
     fn trace_tool(geometry: Value) -> String {
         let library = cutting::default_library();
         let library = Library::new(&library).unwrap();
         let machine = cutting::machine_profile(cutting::DEFAULT_MACHINE).unwrap();
-        let operation = Operation {
-            kind: crate::engine::spec::targets::TRACE.into(),
-            ..Default::default()
-        };
+        let operation = Operation::new(OpKind::Trace);
         let (selected, _, _) = library
             .select(
                 &operation,

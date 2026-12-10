@@ -40,7 +40,7 @@ fn coolant(operation: &Operation) -> Option<CoolantMode> {
         .calculated
         .as_ref()
         .and_then(|calculated| calculated.get("coolant"));
-    let authored = match spec::spec(&operation.kind)?.coolant {
+    let authored = match spec::spec(operation.kind.as_str())?.coolant {
         // Overrides win; an explicit null reads as no coolant.
         CoolantLookup::OverridesFirst => [overrides, params],
         CoolantLookup::ParamsFirst => [params, overrides],
@@ -68,11 +68,10 @@ mod tests {
 
     fn operation(kind: &str, params: Value, overrides: Value, job: Option<&str>) -> Operation {
         Operation {
-            kind: kind.into(),
             params,
             overrides: overrides.as_object().cloned().unwrap_or_else(Map::new),
             calculated: job.map(|coolant| json!({"coolant": coolant})),
-            ..Operation::default()
+            ..Operation::new(kind.parse().unwrap())
         }
     }
 
@@ -84,7 +83,7 @@ mod tests {
             spec::specs()
                 .iter()
                 .filter(move |strategy| lookup(&strategy.coolant))
-                .map(|strategy| strategy.native_kind)
+                .map(|strategy| strategy.native_kind.as_str())
         };
         let params_first = kinds(|lookup| matches!(lookup, CoolantLookup::ParamsFirst));
         assert!(params_first.clone().count() > 10);

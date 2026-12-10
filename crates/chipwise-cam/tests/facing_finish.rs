@@ -1,3 +1,4 @@
+use chipwise_cam::spec::OpKind;
 use chipwise_cam::{Job, OperationTargets, Planner, analyse_step, engine::NextRegistry};
 use chipwise_geom::Vec3;
 use chipwise_stockview::DexelStock;
@@ -27,8 +28,8 @@ fn default_coupon_facing_leaves_a_cutting_skin_for_the_flat_finish() {
             .unwrap()
             .job;
         for operation in &mut job.operations {
-            operation.enabled = operation.kind == "facing"
-                || operation.kind == "flat_finish" && operation.name.starts_with("Finish top face");
+            operation.enabled = operation.kind == OpKind::Facing
+                || operation.kind == OpKind::FlatFinish && operation.name.starts_with("Finish top face");
         }
         let planned = Planner::default()
             .plan_with_final_stock_with_registry(&part, job, wavefront::registry())
@@ -112,7 +113,7 @@ fn facing_allowance_follows_the_enabled_matching_finish_and_preserves_overrides(
     let facing = job
         .operations
         .iter()
-        .position(|op| op.setup == "top" && op.kind == "facing")
+        .position(|op| op.setup == "top" && op.kind == OpKind::Facing)
         .unwrap();
     let finish = job
         .operations

@@ -90,11 +90,14 @@ impl<'a> SetupCases<'a> {
         picks: Value,
         overrides: Map<String, Value>,
     ) {
+        // A workbench or registry spelling resolves to the kind stored.
+        let Some(stored) = canonical_kind(kind) else {
+            return;
+        };
         let operation = Operation {
-            kind: kind.into(),
             targets: Some(serde_json::from_value(picks.clone()).unwrap()),
             overrides,
-            ..Operation::default()
+            ..Operation::new(stored)
         };
         capture.record(
             format!("{}/{kind}/{case}", self.name),
@@ -105,10 +108,7 @@ impl<'a> SetupCases<'a> {
 
     fn retarget(&self, capture: &mut Capture, template: &Value, case: &str, picks: Value) {
         let kind = template["kind"].as_str().unwrap();
-        let operation = Operation {
-            kind: kind.into(),
-            ..Operation::default()
-        };
+        let operation = Operation::new(kind.parse().unwrap());
         capture.record(
             format!("{}/{kind}/{case}", self.name),
             picks.clone(),
@@ -134,7 +134,7 @@ impl<'a> SetupCases<'a> {
             );
             if let Some(template) = self.templates.iter().find(|candidate| {
                 candidate["kind"] == operation.kind
-                    && crate::operation_id(setup, &operation.kind, candidate) == operation.id
+                    && crate::operation_id(setup, operation.kind.as_str(), candidate) == operation.id
             }) {
                 self.retarget(
                     capture,

@@ -1,3 +1,4 @@
+use chipwise_cam::spec::OpKind;
 use chipwise_cam::{
     Job, Operation, OperationTargets, Planner, analyse_step, engine::NextRegistry, spec::targets,
 };
@@ -16,8 +17,7 @@ fn generated_rest_keeps_its_order_and_accepts_picked_targets() {
     job.operations.push(Operation {
         id: "top-flat_finish-016296e3242698e0".into(),
         setup: "top".into(),
-        kind: targets::FLAT_FINISH.into(),
-        ..Operation::default()
+        ..Operation::new(OpKind::FlatFinish)
     });
     let baseline = planner
         .outline(
@@ -278,13 +278,12 @@ fn parked_picks_refuse_rather_than_widen_to_every_candidate() {
     job.operations.push(Operation {
         id: facing.clone(),
         setup: "top".into(),
-        kind: targets::FACING.into(),
         targets: Some(OperationTargets::default()),
         unresolved_targets: Some(OperationTargets {
             features: vec!["holes:16.35".into()],
             ..OperationTargets::default()
         }),
-        ..Operation::default()
+        ..Operation::new(OpKind::Facing)
     });
     let outlined = planner
         .outline(

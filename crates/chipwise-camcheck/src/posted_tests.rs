@@ -29,6 +29,73 @@ fn selected_machine<'a>(machine: &'a str, setup: Option<&'a str>) -> L4Options<'
 }
 
 #[test]
+fn posted_axis_gate_detects_a_missing_initial_rotary_command() {
+    let mut case = cases()
+        .into_iter()
+        .find(|case| case.id.contains("pocket"))
+        .unwrap();
+    case.operations.truncate(1);
+    case.operations[0].path.spans = vec![Span::ConstantAxis {
+        axis: Unit3::new(Vec3::new(0.0, 0.5, 0.75_f64.sqrt())).unwrap(),
+        moves: vec![Move {
+            curve: Curve3::Line {
+                from: Point3::new(0.0, 0.0, 30.0),
+                to: Point3::new(1.0, 0.0, 30.0),
+            },
+            kind: MoveKind::Cut,
+            feed: Feed::PerMinute(600.0),
+            tag: Default::default(),
+        }],
+    }];
+    let mut profile = profiles::named("xyzac-table-table")
+        .unwrap()
+        .machine()
+        .clone();
+    profile.additional_fields.remove("bodies");
+    profile
+        .additional_fields
+        .remove("body_collision_exclusions");
+    let mut posted = post_with_machine(
+        &case,
+        MachineModel::from_machine(&profile).unwrap(),
+        "iso-tcp",
+        &tcp::Options::default(),
+        Rigid::identity(),
+    )
+    .unwrap();
+
+    // The cut starts at a 30-degree tilt with no declared starting joints.
+    // The NC must move the rotary from home to that tilt.
+    assert!(posted.setup.start_joints.is_none());
+    let [position_line] = posted.program.rotary_position_lines.as_slice() else {
+        panic!("expected one initial rotary positioning block");
+    };
+    let decoded = posted.decode(0.25).unwrap();
+    assert!(decoded.fidelity_gates.iter().all(|gate| gate.pass));
+
+    let mut lines: Vec<_> = posted.program.text.lines().collect();
+    lines[*position_line - 1] = "(initial rotary positioning omitted)";
+    posted.program.text = lines.join("\n") + "\n";
+
+    let decoded = posted.decode(0.25).unwrap();
+    let axis = decoded
+        .fidelity_gates
+        .iter()
+        .find(|gate| gate.name == "l5/axis_angle")
+        .unwrap();
+    assert!(!axis.pass, "{axis:?}");
+    assert!(
+        (axis.value.unwrap().to_degrees() - 30.0).abs() < 1e-4,
+        "{axis:?}"
+    );
+
+    // The same NC is valid if the setup explicitly starts at the cut's index.
+    posted.setup.start_joints = Some(posted.lowered.moves().next().unwrap().from);
+    let decoded = posted.decode(0.25).unwrap();
+    assert!(decoded.fidelity_gates.iter().all(|gate| gate.pass));
+}
+
+#[test]
 fn posted_blend_replay_carries_the_deviation_into_clearance_and_fidelity() {
     let mut case = cases()
         .into_iter()
@@ -344,10 +411,35 @@ fn l4_coupons_pass_existing_gates_mutations_and_l5_on_each_machine_family() {
 
 fn assert_timing_agrees(posted: &PostedCase, achievable: f64, label: &str) {
     let lowered = posted.lowered.total_time_s;
-    let error = (achievable - lowered).abs() / achievable;
+    let post = &posted.program;
+    let work = posted
+        .machine
+        .kinematics(&Setup {
+            work_from_part: chipwise_kinematics::IDENTITY,
+            ..posted.setup.clone()
+        })
+        .unwrap();
+    let config = tcp::commanded_config(&post.machine_config, posted.setup.start_joints);
+    let program = chipwise_sim::motion::decode_with_tools(
+        &post.text,
+        &config,
+        work.as_ref(),
+        &[],
+        None,
+        &post.gauge_lengths,
+    );
+    // The post can add rotary positioning at a tool change. These turns
+    // contribute to the decoded cycle but have no corresponding lowered move.
+    let positioning = program
+        .moves
+        .iter()
+        .filter(|motion| post.rotary_position_lines.contains(&motion.line))
+        .map(|motion| motion.t1 - motion.t0)
+        .sum::<f64>();
+    let error = (achievable - lowered - positioning).abs() / achievable;
     assert!(
         error <= 0.01,
-        "{label}: lowered {lowered:.6} s, decoded {achievable:.6} s ({:.3}% difference)",
+        "{label}: lowered {lowered:.6} s + positioning {positioning:.6} s, decoded {achievable:.6} s ({:.3}% difference)",
         100.0 * error
     );
 }

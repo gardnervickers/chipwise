@@ -2,7 +2,7 @@
 
 use std::collections::HashSet;
 
-use chipwise_cam::spec::{AxisMode as Axis, ChartKind, Machine, specs};
+use chipwise_cam::spec::{AxisMode as Axis, ChartKind, Machine, OpKind, specs};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Strategy {
@@ -49,28 +49,38 @@ fn specs_match_their_library_rows() {
 
     for spec in specs() {
         let row = match spec.native_kind {
-            "facing" => Facing,
-            "parallel_finish" => Parallel,
-            "waterline_finish" => Waterline,
-            "swarf_finish" => Swarf,
-            "scallop_finish" => Scallop,
-            "flat_finish" => Floor,
-            "outside_profile" => Contour,
-            "spot" | "tap" | "drilling" | "reaming" | "holes" | "counterbore" | "thread"
-            | "bore" => Holes,
-            "wall_finish" => Wall,
-            "edge_chamfer" => Chamfer,
-            "rest" => Rest,
-            "rest_rough" => RestRough,
-            "pencil" => Pencil,
-            "trace" => Trace,
-            "roughing" | "slot" | "wrapped_pocket" | "rotary_finish" | "rotary_rough"
-            | "wrapped_trace" | "steep_shallow_finish" => {
+            OpKind::Facing => Facing,
+            OpKind::ParallelFinish => Parallel,
+            OpKind::WaterlineFinish => Waterline,
+            OpKind::SwarfFinish => Swarf,
+            OpKind::ScallopFinish => Scallop,
+            OpKind::FlatFinish => Floor,
+            OpKind::OutsideProfile => Contour,
+            OpKind::Spot
+            | OpKind::Tap
+            | OpKind::Drilling
+            | OpKind::Reaming
+            | OpKind::Holes
+            | OpKind::Counterbore
+            | OpKind::Thread
+            | OpKind::Bore => Holes,
+            OpKind::WallFinish => Wall,
+            OpKind::EdgeChamfer => Chamfer,
+            OpKind::Rest => Rest,
+            OpKind::RestRough => RestRough,
+            OpKind::Pencil => Pencil,
+            OpKind::Trace => Trace,
+            OpKind::Roughing
+            | OpKind::Slot
+            | OpKind::WrappedPocket
+            | OpKind::RotaryFinish
+            | OpKind::RotaryRough
+            | OpKind::WrappedTrace
+            | OpKind::SteepShallowFinish => {
                 assert_eq!(spec.capabilities.library, None);
                 assert!(spec.capabilities.supported.is_empty());
                 continue;
             }
-            kind => panic!("Choose a library row for {kind}"),
         };
         let library = format!("{row:?}");
         assert_eq!(

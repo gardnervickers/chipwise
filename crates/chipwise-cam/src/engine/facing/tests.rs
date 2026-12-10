@@ -1,3 +1,4 @@
+use crate::spec::OpKind;
 use std::{collections::BTreeMap, fs, path::Path, time::Instant};
 
 use chipwise_camcheck::{Case, Fixture, ToolDefinition, gate::standard_gates, posted::PostedCase};
@@ -58,7 +59,7 @@ fn production_facing_uses_the_bottom_mount() {
         .job
         .operations
         .iter()
-        .find(|op| op.setup == "bottom" && op.kind == "facing")
+        .find(|op| op.setup == "bottom" && op.kind == OpKind::Facing)
         .unwrap();
     assert_eq!(facing.params["bottom_allowance_mm"]["value"], 0.2);
 }
@@ -80,7 +81,7 @@ fn fractional_stepover_uses_the_same_cutting_calculation_as_millimetres() {
     let index = job
         .operations
         .iter()
-        .position(|op| op.kind == "facing")
+        .position(|op| op.kind == OpKind::Facing)
         .unwrap();
     let id = job.operations[index].id.clone();
     job.operations[index]
@@ -155,7 +156,7 @@ fn production_facing_samples() {
             .unwrap();
         let mut job = initial.job;
         for op in &mut job.operations {
-            op.enabled = op.kind == "facing";
+            op.enabled = op.kind == OpKind::Facing;
         }
         let start = Instant::now();
         let planned = planner.plan_preview(&part, job.clone()).unwrap();

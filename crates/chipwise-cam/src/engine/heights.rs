@@ -260,7 +260,7 @@ impl Used {
 /// before the part turns to another orientation is reported apart from the
 /// planes of a fixed-axis operation. `None` when the setup has no chart
 /// for heights.
-pub(crate) fn report(kind: &str, setup: &Value, path: &Toolpath) -> Option<Value> {
+pub(crate) fn report(kind: crate::spec::OpKind, setup: &Value, path: &Toolpath) -> Option<Value> {
     let frame = HeightFrame::for_operation(kind, setup).ok()?;
     let level = |p: Point3| frame.level_of([p.x, p.y, p.z]);
     let round = |z: f64| (z * 1000.0).round() / 1000.0;

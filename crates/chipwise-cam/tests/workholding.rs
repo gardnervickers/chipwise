@@ -1,3 +1,4 @@
+use chipwise_cam::spec::OpKind;
 use chipwise_cam::{Job, Part, Planned, Planner, Stock, Workholding, analyse_step};
 use serde_json::json;
 
@@ -114,7 +115,7 @@ fn default_cube_workholding_across_material_catalog() {
                 .job
                 .operations
                 .iter()
-                .find(|op| op.kind == "roughing")
+                .find(|op| op.kind == OpKind::Roughing)
                 .unwrap();
             assert_eq!(rough.status.as_deref(), Some("planned"));
             assert!(
@@ -155,7 +156,7 @@ fn tiny_vise_workholding_refuses_facing() {
         .unwrap()
         .job;
     for op in &mut job.operations {
-        op.enabled = op.kind == "facing";
+        op.enabled = op.kind == OpKind::Facing;
     }
     let planned = plan(&part, job).unwrap();
     let assessment = &planned.plan["setups"][0]["workholding_adequacy"];
@@ -170,7 +171,7 @@ fn tiny_vise_workholding_refuses_facing() {
             .find(|op| heaviest["id"] == op.id)
             .unwrap()
             .kind,
-        "facing"
+        OpKind::Facing
     );
     assert_eq!(planned.readiness["state"], "blocked");
     assert!(!planned.export.eligible);
@@ -252,9 +253,8 @@ fn a_second_side_is_held_on_the_stock_the_first_side_left() {
         let mut rough = chipwise_cam::Operation {
             id: pocket.into(),
             setup: "bottom".into(),
-            kind: "roughing".into(),
             targets: Some(serde_json::from_value(json!({"faces":[23]})).unwrap()),
-            ..chipwise_cam::Operation::default()
+            ..chipwise_cam::Operation::new(OpKind::Roughing)
         };
         rough.overrides.insert("tool".into(), json!("em4"));
         vec![coupon::suggested(&facing), rough]

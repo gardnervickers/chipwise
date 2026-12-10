@@ -42,7 +42,7 @@ pub(crate) fn floor_tool_limit(part: &Part, face: u64) -> Option<f64> {
 
 /// Give a wrapped pocket's target the largest cutter that fits its floor,
 /// so the tool chosen for a picked floor can cut it.
-pub(crate) fn fit_wrapped_tool(kind: &str, geometry: &mut Value, part: &Part) {
+pub(crate) fn fit_wrapped_tool(kind: crate::spec::OpKind, geometry: &mut Value, part: &Part) {
     if kind != targets::WRAPPED_POCKET || !geometry["max_tool_diameter"].is_null() {
         return;
     }
@@ -915,7 +915,7 @@ pub(crate) fn indexed_holes(job: &Job, part: &Part, up: [f64; 3]) -> Result<Vec<
             if dot(axis, bar.direction).abs() > AXIS_TOLERANCE {
                 return None;
             }
-            let template = |kind: &str, key: &str, record: &Value, axis: [f64; 3]| {
+            let template = |kind: crate::spec::OpKind, key: &str, record: &Value, axis: [f64; 3]| {
                 json!({
                     "kind": kind,
                     "orientation": {"kind":"tool_axis", "axis": axis.map(|v| -v)},

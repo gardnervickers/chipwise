@@ -31,7 +31,7 @@ use super::{coupon_case, cut_spans, operation, stock_entry, tool};
 
 const BASELINE: &str =
     include_str!("../../../../cam/acceptance/metrics/access/strategy.fast.baseline.json");
-const MOLD: &str = include_str!("../../../../cam/spikes/s2-adaptive/fixtures/mold-mesh.json");
+const MOLD: &str = include_str!("../fixtures/mold-mesh/mold-mesh.json");
 
 fn scene_for(case: &Case) -> ClearanceScene<'_> {
     let mut scene = ClearanceScene::new();

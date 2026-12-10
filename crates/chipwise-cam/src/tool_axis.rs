@@ -162,7 +162,7 @@ mod tests {
                 axis,
                 from: Some(pick),
             }),
-            ..Operation::default()
+            ..Operation::new(crate::spec::OpKind::Roughing)
         });
         job
     }

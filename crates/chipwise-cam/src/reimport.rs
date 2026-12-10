@@ -475,7 +475,7 @@ mod tests {
                     faces: vec![wall as u64],
                     ..Default::default()
                 }),
-                ..Default::default()
+                ..crate::Operation::new(crate::spec::OpKind::Holes)
             }],
             ..Job::default()
         };

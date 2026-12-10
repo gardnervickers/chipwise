@@ -40,7 +40,7 @@ fn outside_profile(material: &str, prefs: &JobPreferences, wanted: Value) -> Out
         .job
         .operations
         .iter()
-        .find(|op| op.setup == setup["id"] && op.kind == "outside_profile")
+        .find(|op| op.setup == setup["id"] && op.kind == OpKind::OutsideProfile)
         .expect("the block's outside profile")
         .clone();
     let target = normalized["setups"][0]["operations"]
