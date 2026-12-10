@@ -10,7 +10,7 @@ use crate::draft::{Draft, OpEdit};
 
 const POCKET: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/pocket.step");
 const SLOTS: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/slots.step");
-const DOME: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/dome.step");
+const DISH: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/dish.step");
 const PROFILE: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/profile.step");
 const FLIP: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/flip.step");
 const POCKET_HOLE: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/pocket-hole.step");
@@ -245,9 +245,11 @@ fn default_finishing_after_roughing_on_the_slots() {
     finishes_after_roughing("slots.step", SLOTS, 1, 1, 2, None);
 }
 
+// The dish: a land around a curved cavity, finished by its own flat
+// finish after the cavity's roughing and surface finish.
 #[test]
-fn default_finishing_after_roughing_on_the_dome() {
-    finishes_after_roughing("dome.step", DOME, 1, 0, 0, None);
+fn default_finishing_after_roughing_on_the_dish() {
+    finishes_after_roughing("dish.step", DISH, 1, 0, 0, None);
 }
 
 #[test]

@@ -30,11 +30,12 @@ async fn adaptive_wavefront_is_the_one_roughing_toolpath() {
     }
 }
 
+const POCKET: &[u8] = include_bytes!("../../../../cam/fixtures/coupons/pocket.step");
+
 #[tokio::test]
 async fn default_roughing_is_adaptive_wavefront_and_posts() {
-    // The bracket: its default job plans in a fraction of the mold's time,
-    // most of which is finishing this test does not look at.
-    let job = Job::sample("bracket").await;
+    // The pocket coupon: a closed pocket its default job roughs.
+    let job = Job::upload_step("pocket.step", POCKET).await;
     let plan = job.plan(1).await;
     let rough = roughing(&plan);
     assert_eq!(rough["kind"], adaptive::KIND, "{rough}");
