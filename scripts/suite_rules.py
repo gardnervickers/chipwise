@@ -20,9 +20,12 @@ being emptied. Three checks keep it that way:
    fails on one once TEST_LIMIT_ENFORCED is set below, or with
    CHIPWISE_ENFORCE_TEST_LIMIT=1. scripts/rust_tests.py does this from the
    nextest report.
-3. Every full check prints its wall time against the suite cap (300 s) and
-   the number of tests still outside the suite on the slow list. Over the cap
-   it fails once SUITE_CAP_ENFORCED is set below, or with
+3. Every full check prints its time against the suite cap (300 s) and the
+   number of tests still outside the suite on the slow list. The cap counts
+   running the tests only: the check builds the Rust test binaries first and
+   reports that build beside the cap (Gardner, 2026-12-10: "it should apply
+   to running the tests only. compilation can be cached"). Over the cap it
+   fails once SUITE_CAP_ENFORCED is set below, or with
    CHIPWISE_ENFORCE_SUITE_CAP=1. scripts/check.py does this.
 
 The two timed failures start switched off, because a check the suite does not
@@ -152,12 +155,13 @@ def per_test_verdict(over_budget, load, max_load, enforced, budget=TEST_BUDGET, 
     return lines, False
 
 
-def suite_time_verdict(seconds, slow_count, load, max_load, enforced, cap=SUITE_CAP):
-    """(report line, passed) for one full check's wall time against the suite cap."""
+def suite_time_verdict(seconds, slow_count, load, max_load, enforced, cap=SUITE_CAP, build=None):
+    """(report line, passed) for one full check's test time, its Rust build left out, against the cap."""
     margin = cap - seconds
+    built = "" if build is None else f" Rust build {build:.0f} s, outside the cap."
     line = (f"SUITE TIME {seconds:.0f} s of the {cap:.0f} s cap: "
             + (f"under by {margin:.0f} s" if margin >= 0 else f"OVER by {-margin:.0f} s")
-            + f". Slow tier still outside the suite: {slow_count} test(s). Host load {load:.1f}.")
+            + f".{built} Slow tier still outside the suite: {slow_count} test(s). Host load {load:.1f}.")
     if margin >= 0:
         return line, True
     if not enforced:

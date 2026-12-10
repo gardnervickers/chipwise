@@ -78,3 +78,21 @@ def test_suite_time_is_reported_against_the_cap_and_fails_over_it_once_enforced(
 def test_the_cap_is_five_minutes_and_the_budget_a_few_seconds():
     assert suite_rules.SUITE_CAP == 300
     assert suite_rules.TEST_BUDGET <= 5
+
+
+def test_the_cap_counts_running_the_tests_and_reports_the_build_beside_it():
+    line, passed = suite_time_verdict(194, 2, load=14, max_load=32, enforced=True, build=247)
+    assert passed
+    assert line.startswith("SUITE TIME 194 s of the 300 s cap: under by 106 s.")
+    assert "Rust build 247 s, outside the cap." in line
+
+
+def test_the_full_check_builds_the_rust_tests_before_its_lanes():
+    from scripts.check import BUILD_RUST_STEP, full_plan
+
+    plan = full_plan()
+    names = [step.name for step in plan]
+    build = names.index(BUILD_RUST_STEP)
+    assert not plan[build].lane
+    assert build < names.index("Rust tests")
+    assert "--no-run" in plan[build].action
