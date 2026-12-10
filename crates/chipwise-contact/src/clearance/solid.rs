@@ -138,6 +138,9 @@ struct Arc {
     radius: f64,
     start_angle: f64,
     sweep: f64,
+    /// Unit directions from the centre to the arc's ends.
+    start_dir: DVec2,
+    end_dir: DVec2,
 }
 
 impl Edge {
@@ -158,11 +161,17 @@ impl Edge {
                     let offset = start - center;
                     let start_angle = offset.y.atan2(offset.x);
                     let direction = if ccw { 1.0 } else { -1.0 };
+                    let unit = |v: DVec2| {
+                        let length = norm2(v);
+                        if length == 0.0 { DVec2::ZERO } else { v / length }
+                    };
                     Arc {
                         center,
                         radius: norm2(offset).max(norm2(end - center)),
                         start_angle,
                         sweep: direction * delta(start_angle, end - center, direction),
+                        start_dir: unit(offset),
+                        end_dir: unit(end - center),
                     }
                 }),
             },
@@ -231,8 +240,47 @@ impl Arc {
             return None;
         }
         let direction = direction / length;
+        self.spans(direction)
+            .then_some(self.center + direction * self.radius)
+    }
+
+    /// Whether the unit `direction` lies on the arc. Directions clearly
+    /// inside or outside are told by their side of each end, without an
+    /// angle; one within [SIDE_MARGIN] of an end, or an arc whose ends are
+    /// degenerate, takes the angle comparison, so the answer is always
+    /// that of [Self::spans_by_angle].
+    fn spans(self, direction: DVec2) -> bool {
+        const SIDE_MARGIN: f64 = 1e-9;
+        let turn = self.sweep.signum();
+        let size = self.sweep.abs();
+        if self.start_dir == DVec2::ZERO || self.end_dir == DVec2::ZERO || size == 0.0 {
+            return self.spans_by_angle(direction);
+        }
+        // Sides relative to the ends, measured in the arc's turning sense.
+        let after_start = turn * self.start_dir.perp_dot(direction);
+        let before_end = turn * direction.perp_dot(self.end_dir);
+        let clear = |side: f64| side.abs() > SIDE_MARGIN;
+        if !clear(after_start) || !clear(before_end) {
+            return self.spans_by_angle(direction);
+        }
+        let (after_start, before_end) = (after_start > 0.0, before_end > 0.0);
+        let half_turn = std::f64::consts::PI;
+        if (size - half_turn).abs() <= SIDE_MARGIN {
+            return self.spans_by_angle(direction);
+        }
+        if size < half_turn {
+            // Within a short arc: past its start and short of its end.
+            after_start && before_end
+        } else {
+            // A long arc misses only the short gap past its end and
+            // before its start.
+            after_start || before_end
+        }
+    }
+
+    fn spans_by_angle(self, direction: DVec2) -> bool {
         let from_start = delta(self.start_angle, direction, self.sweep.signum());
-        (from_start <= self.sweep.abs()).then_some(self.center + direction * self.radius)
+        from_start <= self.sweep.abs()
     }
 }
 
@@ -825,5 +873,69 @@ impl Solid {
             })
             .collect();
         Self::from_chain(&tagged)
+    }
+}
+
+#[cfg(test)]
+mod arc_tests {
+    use super::*;
+
+    /// The side test agrees with the angle comparison on every direction,
+    /// for short, long and half-turn arcs either way round, including
+    /// directions a hair either side of each end.
+    #[test]
+    fn arc_side_test_matches_the_angle_comparison() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut compared = 0;
+        for _ in 0..4000 {
+            let start = (next() - 0.5) * 2.0 * TAU;
+            let sweep = match (next() * 4.0) as u32 {
+                0 => std::f64::consts::PI,
+                1 => -std::f64::consts::PI,
+                _ => (next() - 0.5) * 2.0 * (TAU - 1e-3),
+            };
+            let center = DVec2::new(next() * 20.0 - 10.0, next() * 20.0 - 10.0);
+            let radius = 0.1 + next() * 5.0;
+            let segment = ProfileSegment::Arc {
+                start: ProfilePoint::new(
+                    center.x + radius * chipwise_trig::cos(start),
+                    center.y + radius * chipwise_trig::sin(start),
+                ),
+                end: ProfilePoint::new(
+                    center.x + radius * chipwise_trig::cos(start + sweep),
+                    center.y + radius * chipwise_trig::sin(start + sweep),
+                ),
+                center: ProfilePoint::new(center.x, center.y),
+                ccw: sweep > 0.0,
+                role: SegmentRole::Cutting,
+            };
+            let feature = (ComponentKind::Cutter, SegmentRole::Cutting);
+            let Some(arc) = Edge::axial(segment, feature).arc() else {
+                continue;
+            };
+            let end = arc.start_angle + arc.sweep;
+            let near = [arc.start_angle, end, end + std::f64::consts::PI];
+            for k in 0..64 {
+                let angle = if k < 48 {
+                    next() * TAU
+                } else {
+                    near[k % 3] + (next() - 0.5) * 1e-8 * f64::from(k as u32 - 47)
+                };
+                let direction = DVec2::new(chipwise_trig::cos(angle), chipwise_trig::sin(angle));
+                assert_eq!(
+                    arc.spans(direction),
+                    arc.spans_by_angle(direction),
+                    "start {start} sweep {sweep} angle {angle}"
+                );
+                compared += 1;
+            }
+        }
+        assert!(compared > 200_000);
     }
 }

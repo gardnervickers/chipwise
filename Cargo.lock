@@ -408,6 +408,7 @@ version = "0.1.0"
 dependencies = [
  "chipwise-cutter",
  "chipwise-geom",
+ "chipwise-trig",
  "flate2",
  "pulp",
  "rayon",
