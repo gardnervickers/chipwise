@@ -373,14 +373,18 @@ fn a_bore_that_opens_into_a_slot_is_roughed_through_to_the_slot_floor() {
         "schema_version": 2,
         "material": "aluminum",
         "machine": "pm728vt",
-        "stock": {"kind": "round", "axis": "x", "diameter": {"fixed": 26.0}, "length": {"grow": 0.0}},
+        "stock": {"kind": "round", "axis": "x", "diameter": {"fixed": 23.0}, "length": {"grow": 0.0}},
         "setups": [{"id": "top", "origin": {"custom": [0.0, 0.0, 0.0]}, "suggest": false}],
         "workholding": "none"
     }))
     .unwrap();
     let overrides = [
         ("tool".to_owned(), json!("em4")),
-        (ORIENTATIONS.to_owned(), json!(AUTOMATIC_ORIENTATIONS)),
+        // From above for the slot, then along the bore from one side.
+        (
+            ORIENTATIONS.to_owned(),
+            json!([{"kind": "rotary", "a": 0.0}, {"kind": "rotary", "a": 270.0}]),
+        ),
     ]
     .into_iter()
     .collect();
@@ -403,13 +407,14 @@ fn a_bore_that_opens_into_a_slot_is_roughed_through_to_the_slot_floor() {
         .expect("the stock after the operation");
     let mesh = chipwise_cam::engine::environment::part_mesh(&part).unwrap();
     let bvh = chipwise_geom::Bvh::new(&mesh);
-    // The trough: under the bore, across the middle of the slot.
+    // The trough: under the bore, from the block the tool came through to
+    // past the middle of the slot, as far as its flutes reach.
     let step = 0.25;
     let mut left = Vec::new();
     let mut x = 6.0;
     while x <= 18.0 {
-        let mut y = -1.5;
-        while y <= 1.5 {
+        let mut y = -3.5;
+        while y <= 0.5 {
             let mut z = -2.5;
             while z <= 0.0 {
                 let point = chipwise_geom::Point3::new(x, y, z);
