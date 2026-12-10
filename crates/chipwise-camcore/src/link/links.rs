@@ -158,6 +158,9 @@ impl State {
                 && lead.selection == super::LeadSelection::None
         });
         let rounds = 1 + usize::from(wear.is_some());
+        // Every way into the piece leaves from the end of the previous one,
+        // so the machine judges it on the branch continued from there.
+        checks.machine.seed(self.end.map(Endpoint::pose));
         // Why the first lead candidate passed over was, and what was in its
         // way, for the report. Only that first candidate is explained.
         let (selected, lead_in_blocked) =
@@ -200,6 +203,7 @@ impl State {
         };
 
         checks.reset_avoid();
+        checks.machine.seed(None);
         if !checks.explicit_links_clear(pass)? {
             if let Some(error) = checks.avoid_error(pass.info.id) {
                 return Err(error);
@@ -571,14 +575,11 @@ impl State {
         {
             stats::link_candidate();
             if checks.station_air(access.start, checks.options.stock_margin)?
-                && let Some(out_of_part) =
-                    checks.entry_fit(at(&pass.samples[0]), &access.moves)?
+                && let Some(out_of_part) = checks.entry_fit(at(&pass.samples[0]), &access.moves)?
             {
                 if !out_of_part {
                     within_tolerance.get_or_insert(access);
-                } else if let Some(connection) =
-                    self.access(checks, surface, &access, tag, None)?
-                {
+                } else if let Some(connection) = self.access(checks, surface, &access, tag, None)? {
                     return Ok(Some(connection));
                 }
             }
@@ -617,16 +618,17 @@ impl State {
                         continue;
                     }
                     if checks.station_air(access.start, margin)?
-                        && let Some(out_of_part) = checks.entry_fit(at(&pass.samples[0]), &access.moves)?
-                {
-                    if !out_of_part {
-                        within_tolerance.get_or_insert(access);
-                    } else if let Some(connection) =
-                        self.access(checks, surface, &access, tag, None)?
+                        && let Some(out_of_part) =
+                            checks.entry_fit(at(&pass.samples[0]), &access.moves)?
                     {
-                        return Ok(Some(connection));
+                        if !out_of_part {
+                            within_tolerance.get_or_insert(access);
+                        } else if let Some(connection) =
+                            self.access(checks, surface, &access, tag, None)?
+                        {
+                            return Ok(Some(connection));
+                        }
                     }
-                }
                 }
             }
         }
@@ -634,7 +636,8 @@ impl State {
             for access in entry::fixture_ramps(checks, pass) {
                 stats::link_candidate();
                 if checks.station_air(access.start, checks.options.stock_margin)?
-                    && let Some(out_of_part) = checks.entry_fit(at(&pass.samples[0]), &access.moves)?
+                    && let Some(out_of_part) =
+                        checks.entry_fit(at(&pass.samples[0]), &access.moves)?
                 {
                     if !out_of_part {
                         within_tolerance.get_or_insert(access);
@@ -957,9 +960,23 @@ impl State {
         // previous piece, and whether any failed later than that.
         let mut withdrawal_failed = false;
         let mut failed_after_withdrawal = false;
-        for step in [0.0, 1.0, 2.0, 4.0] {
+        let highest = distance + 4.0 * clearance_step;
+        let ladder = [0.0, 1.0, 2.0, 4.0].map(|step| (distance + step * clearance_step, true));
+        // When the machine met the routes tried so far, one more goes over
+        // whatever of it is in the way: up to the machine's own safe height,
+        // where it knows one, if that is above the highest rung. It is asked
+        // for only once every rung below has failed. Its failure is not one
+        // the refusal explains, so it leaves the withdrawal record alone.
+        let machine_rung = std::iter::once_with(|| {
+            checks
+                .machine_safe_raise(surface, pre.into_iter().chain([target]))
+                .filter(|&height| height > highest)
+                .map(|height| (height, false))
+        })
+        .flatten();
+        for (height, on_ladder) in ladder.into_iter().chain(machine_rung) {
             stats::link_candidate();
-            let via = raise(surface, distance + step * clearance_step);
+            let via = raise(surface, height);
             let Some(top) = exit(via, target) else {
                 continue;
             };
@@ -993,15 +1010,15 @@ impl State {
                 let Some((from_top, withdrawal)) =
                     self.withdraw(checks, via, from, previous.cut_here)?
                 else {
-                    withdrawal_failed = true;
+                    withdrawal_failed |= on_ladder;
                     continue;
                 };
                 if changes_axis && !checks.park(from_top)? {
-                    failed_after_withdrawal = true;
+                    failed_after_withdrawal |= on_ladder;
                     continue;
                 }
                 let Some(route) = transfer(via, from_top.tip, top.tip) else {
-                    failed_after_withdrawal = true;
+                    failed_after_withdrawal |= on_ladder;
                     continue;
                 };
                 let motions = std::iter::once(from_top.tip)
@@ -1009,7 +1026,7 @@ impl State {
                     .collect::<Vec<_>>();
                 let cross = entry::lines(&motions, target.axis, MoveKind::Rapid);
                 if !checks.exterior_transfer(&cross)? {
-                    failed_after_withdrawal = true;
+                    failed_after_withdrawal |= on_ladder;
                     continue;
                 }
                 connection.add(withdrawal, checks, tag);

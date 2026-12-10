@@ -373,6 +373,20 @@ pub(super) fn raise(surface: Clearance, distance: f64) -> Clearance {
     }
 }
 
+/// How far `point` stands outside `surface`: the distance `raise` would
+/// move the surface to pass through it. Negative inside.
+pub(super) fn height_above(surface: Clearance, point: Point3) -> f64 {
+    match surface {
+        Clearance::Plane { point: on, normal } => (point - on).dot(normal.get()),
+        Clearance::Cylinder {
+            point: on,
+            axis,
+            radius,
+        } => radial(point - on, axis).length() - radius,
+        Clearance::Sphere { center, radius } => point.distance(center) - radius,
+    }
+}
+
 pub(super) fn exit(surface: Clearance, pose: ToolPose) -> Option<ToolPose> {
     let pad = roundoff(surface, pose.tip, pose.tip);
     let direction = pose.axis.get();

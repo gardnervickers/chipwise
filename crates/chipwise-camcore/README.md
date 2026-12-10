@@ -655,7 +655,10 @@ for joint travel. `MachineObstacles` builds one from a machine profile.
 Resolution answers a finding on a cutting pose or chord with the
 operation's collision response. The standard linker asks the provider
 about every link motion it tries and takes the next way round when one
-meets the machine. A piece or final retract that only the machine keeps
+meets the machine. Each link into a piece is judged on the rotary branch
+the machine continues on from the end of the previous piece
+(`PoseObstacles::path_hit_from`), the branch lowering keeps. A piece or
+final retract that only the machine keeps
 from linking fails at the linking stage, naming both bodies. Hole cycles
 need `None`. Lowering remains the authority for emitted motion.
 

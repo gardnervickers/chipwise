@@ -238,6 +238,88 @@ fn runs_around(mesh: &chipwise_geom::TriMesh, face: u32, axis: Unit3) -> bool {
         })
 }
 
+/// Which ends of a sector are open, so its arcs may run past them: beyond
+/// the edge, within the cutter's radius and along the band, the part stands
+/// no higher than the picked faces do at the edge. A wall rising past the
+/// edge closes it. Also the faces met in the run-off beyond each open edge.
+fn open_edges(
+    mesh: &chipwise_geom::TriMesh,
+    frame: &WrapFrame,
+    picked: &[u32],
+    axial: [f64; 2],
+    edges: [f64; 2],
+    reach: f64,
+    envelope: f64,
+) -> Result<([bool; 2], Vec<u32>), String> {
+    const RISE_MM: f64 = 0.05;
+    let period = std::f64::consts::TAU * envelope;
+    let vertices = mesh.vertices();
+    // Per side: the picked faces' height at the edge, the part's height
+    // just past it, and the faces there.
+    let mut edge_height = [0.0_f64; 2];
+    let mut past_height = [0.0_f64; 2];
+    let mut beyond = [Vec::new(), Vec::new()];
+    for (index, triangle) in mesh.triangles().iter().enumerate() {
+        let face = mesh.face_of()[index].0;
+        let mut corners = Vec::with_capacity(3);
+        for &vertex in triangle {
+            let point = vertices[vertex as usize];
+            let (along, distance) = frame.cylindrical(point);
+            let arc = frame
+                .chart()
+                .to_chart(point)
+                .map_err(|error| error.to_string())?
+                .y;
+            corners.push((along, distance, arc));
+        }
+        // Long triangles of a round can span the whole band.
+        if corners.iter().all(|&(along, ..)| along < axial[0])
+            || corners.iter().all(|&(along, ..)| along > axial[1])
+        {
+            continue;
+        }
+        let own = picked.contains(&face);
+        for side in 0..2 {
+            // Arc measured outward from the edge, signed: before the start,
+            // past the end.
+            let outward = |arc: f64| {
+                let delta = (arc - edges[side] + period / 2.0).rem_euclid(period) - period / 2.0;
+                if side == 0 { -delta } else { delta }
+            };
+            let pasts: Vec<f64> = corners.iter().map(|&(_, _, arc)| outward(arc)).collect();
+            let (low, high) = pasts
+                .iter()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), &past| {
+                    (low.min(past), high.max(past))
+                });
+            if high - low >= period / 2.0 {
+                continue;
+            }
+            for (&(_, distance, _), &past) in corners.iter().zip(&pasts) {
+                if own && past.abs() <= reach {
+                    edge_height[side] = edge_height[side].max(distance);
+                }
+                if !own && past > -1e-6 && past <= reach {
+                    past_height[side] = past_height[side].max(distance);
+                }
+            }
+            if !own && high > 1e-6 && low < reach {
+                beyond[side].push(face);
+            }
+        }
+    }
+    let open = [0, 1].map(|side| past_height[side] <= edge_height[side] + RISE_MM);
+    // Only faces round the axis are cut in the run-off, not an end face.
+    let mut faces: Vec<u32> = (0..2)
+        .filter(|&side| open[side])
+        .flat_map(|side| beyond[side].iter().copied())
+        .filter(|&face| runs_around(mesh, face, frame.axis()))
+        .collect();
+    faces.sort_unstable();
+    faces.dedup();
+    Ok((open, faces))
+}
+
 fn face_list(faces: &[u32]) -> String {
     let names: Vec<String> = faces.iter().map(|face| format!("face {face}")).collect();
     match names.as_slice() {
@@ -322,7 +404,8 @@ impl NextPlanner for Planner {
         let envelope = radial[1];
         let frame = WrapFrame::about_part_rotary(&machine, &mount, envelope, seam)
             .map_err(|error| invalid(error.to_string()))?;
-        let (selection, arc) = selection(&frame, input.geometry, &picked.faces).map_err(invalid)?;
+        let (mut selection, arc) =
+            selection(&frame, input.geometry, &picked.faces).map_err(invalid)?;
         let boundary_sweep = arc.end() - arc.start();
         let period = std::f64::consts::TAU * envelope;
         // Start within the shorter angular range. The contact target and the
@@ -343,6 +426,44 @@ impl NextPlanner for Planner {
                 REACH_TOLERANCE_RAD,
             )
             .map_err(|error| invalid(error.to_string()))?;
+        // A sector's arcs run on past an open edge by the cutter's radius
+        // before turning back, as Fusion's passes run off, and turn back at
+        // a wall. The faces they run onto are cut there too.
+        let cutter_radius = input
+            .tool
+            .and_then(|tool| tool["diameter"].as_f64())
+            .unwrap_or(0.0)
+            / 2.0;
+        let mut run_off = [0.0; 2];
+        if sector.is_some() && cutter_radius > 0.0 {
+            let mesh = input.part_mesh().map_err(invalid)?;
+            let edges = [start_arc, start_arc + sweep];
+            let (open, beyond) = open_edges(
+                mesh,
+                &frame,
+                &picked.faces,
+                axial,
+                edges,
+                cutter_radius,
+                envelope,
+            )
+            .map_err(invalid)?;
+            for side in 0..2 {
+                if open[side] {
+                    run_off[side] = cutter_radius;
+                }
+            }
+            if open.iter().any(|open| *open) {
+                for boundary in &mut selection.containment {
+                    boundary.offset = cutter_radius;
+                }
+                if let chipwise_camcore::select::Target::Faces(faces) = &mut selection.target {
+                    faces.extend(beyond.into_iter().map(FaceId));
+                    faces.sort_unstable_by_key(|face| face.0);
+                    faces.dedup();
+                }
+            }
+        }
         let level = radial[0] - envelope - GUIDE_CLEARANCE_MM;
         if envelope + level <= 0.0 {
             return Err(invalid(
@@ -359,6 +480,7 @@ impl NextPlanner for Planner {
             stepover: Stepover::Distance(stepover),
             // Alternating rings keep the rotary from winding up.
             direction: LineDirection::Zigzag,
+            run_off,
         };
         // A full turn starts just above the bar's surface, or the envelope
         // without bar stock: a turn of ramp that takes off what a rough
