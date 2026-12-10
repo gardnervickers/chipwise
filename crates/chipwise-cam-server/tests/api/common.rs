@@ -188,6 +188,23 @@ impl Job {
         self.plan_within(revision, test_wait()).await
     }
 
+    /// The planned revision, without waiting for its verification: for a
+    /// revision the test only edits further.
+    pub(crate) async fn planned(&self, revision: u64) -> Value {
+        timeout(test_wait(), async {
+            loop {
+                let job = get(&self.route).await;
+                // Readiness stays "checking" while the plan verifies.
+                if rev(&job) >= revision && job["planning"] == false {
+                    return job;
+                }
+                sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("job plan completed")
+    }
+
     /// [Job::plan] with its own limit, for a job known to plan for minutes.
     pub(crate) async fn plan_within(&self, revision: u64, wait: Duration) -> Value {
         timeout(wait, async {

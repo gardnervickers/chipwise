@@ -7,33 +7,36 @@ use chipwise_toolpath::{MachineEvent, MoveKind, Span};
 use super::*;
 use crate::{Bounds, Job, analyse_step, effective_tool_library, engine, engine::environment};
 
-const SAMPLES: [(&str, &[u8], usize); 3] = [
+// Coupons with flat floors: a pocket, a pocket floor broken by a boss, and
+// a pocket on each of two sides. Each pocket's floor and each setup's top
+// face is one flat finish.
+const COUPONS: [(&str, &[u8], usize); 3] = [
     (
-        "bracket",
-        include_bytes!("../../../../../cam/samples/bracket.step"),
-        3,
+        "pocket",
+        include_bytes!("../../../../../cam/fixtures/coupons/pocket.step"),
+        2,
     ),
     (
-        "manifold",
-        include_bytes!("../../../../../cam/samples/manifold.step"),
-        6,
+        "boss-pocket",
+        include_bytes!("../../../../../cam/fixtures/coupons/boss-pocket.step"),
+        2,
     ),
     (
-        "mold",
-        include_bytes!("../../../../../cam/samples/mold.step"),
+        "flip",
+        include_bytes!("../../../../../cam/fixtures/coupons/flip.step"),
         4,
     ),
 ];
 
 #[test]
-fn flat_finish_default_sample_operations_on_precleared_stock() {
+fn flat_finish_default_coupon_operations_on_precleared_stock() {
     const FLOOR_PLAN_BUDGET_MS: f64 = 5_000.0;
     let enforce_budget =
         std::env::var_os("CHIPWISE_ENFORCE_PLAN_BUDGET").is_some_and(|value| value == "1");
     let registry = engine::NextRegistry::production();
     let cancellation = chipwise_camcore::pipeline::CancellationToken::default();
     let mut checked_untouched_top = false;
-    for (sample, step, expected_floors) in SAMPLES {
+    for (sample, step, expected_floors) in COUPONS {
         let part = analyse_step(step).unwrap();
         // Resolve the default job's exact operations and feeds without
         // cutting its rectangular blank or changing its fixtures.
@@ -88,7 +91,7 @@ fn flat_finish_default_sample_operations_on_precleared_stock() {
                         &engine::stock_reads::Reads::new(),
                     )
                 };
-                if sample == "bracket" && operation.name == "Finish top face Z-1" {
+                if sample == "pocket" && operation.name == "Finish top face Z-1" {
                     // The untouched 1 mm top skin is more than a floor finish
                     // takes but within what the cutter can: it plans, and
                     // says where the stock stood.

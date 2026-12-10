@@ -668,18 +668,25 @@ fn sweeps_are_only_built_on_demand_and_a_last_path_edit_reuses_the_prefix() {
     );
 }
 
+/// On the flip coupon's two setups, an edit to the last but one toolpath
+/// replans it and reuses every one before it.
 #[test]
-fn unchanged_bracket_reuses_every_operation_and_late_edit_reuses_prefix() {
-    let part = analyse_step(include_bytes!("../../../../../cam/samples/bracket.step")).unwrap();
+fn unchanged_flip_coupon_reuses_every_operation_and_late_edit_reuses_prefix() {
+    let part = analyse_step(include_bytes!(
+        "../../../../../cam/fixtures/coupons/flip.step"
+    ))
+    .unwrap();
     let mut planner = Planner::default();
     planner.operations.commits.max_bytes = stock_cache_limit::FLOOR_BYTES;
     let job = Planner::default()
         .with_suggested_setups(&part, Job::default())
         .unwrap();
-    let cold = assert_unchanged_plan("bracket", &part, &job, &mut planner);
+    let cold = assert_unchanged_plan("flip", &part, &job, &mut planner);
 
     let mut paths = cold.programs.iter().flat_map(|setup| &setup.toolpaths);
-    let prefix: Vec<_> = paths.clone().take(11).collect();
+    let count = paths.clone().count();
+    assert!(count >= 4, "{count} toolpaths");
+    let prefix: Vec<_> = paths.clone().take(count - 2).collect();
     let original = paths.nth(prefix.len()).unwrap();
     let mut edited_job = job;
     edited_job.operations.clone_from(&cold.job.operations);
