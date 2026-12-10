@@ -13,7 +13,7 @@ import { closeDrawer, hideShop } from './shop.ts';
 import { update } from './view.ts';
 
 export function deletesToolpath(target: Element | null) {
-  return Boolean(S.doc?.ops.has(S.selected) && !pickBox(openOp()) && !S.sel && !S.panel && !target?.closest?.('.right'));
+  return Boolean(S.doc?.ops.has(S.selected) && !pickBox(openOp()) && !S.sel && !S.panel && target?.closest?.('.left'));
 }
 
 export function onKey(e: KeyboardEvent) {
@@ -46,8 +46,9 @@ export function onKey(e: KeyboardEvent) {
   }
   // While picking, Backspace takes the last pick off rather than deleting the toolpath.
   if ((e.key === 'Delete' || e.key === 'Backspace') && removeLastPick()) { e.preventDefault(); return; }
-  // Delete takes the open toolpath away only from the job browser or the
-  // view, never while working in its pane, and never while picking.
+  // Delete takes the open toolpath away only with focus in the job browser,
+  // where its row is: never from its pane, the view or the page, and never
+  // while picking.
   if ((e.key === 'Delete' || e.key === 'Backspace') && deletesToolpath(target)) { e.preventDefault(); opAct('delete'); return; }
   if (e.key === 'a' && !e.ctrlKey && !e.metaKey && S.job) { e.preventDefault(); openAdder(S.focus ?? viewport.active ?? S.job.setups[0]?.id); return; }
   if (target.closest?.('button')) return;
