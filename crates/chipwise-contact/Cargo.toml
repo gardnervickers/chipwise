@@ -15,5 +15,6 @@ pulp.workspace = true
 serde.workspace = true
 
 [dev-dependencies]
+chipwise-trig = { path = "../chipwise-trig" }
 serde_json.workspace = true
 flate2 = "1"

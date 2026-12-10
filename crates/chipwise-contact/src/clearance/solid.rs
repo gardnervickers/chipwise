@@ -904,12 +904,12 @@ mod arc_tests {
             let radius = 0.1 + next() * 5.0;
             let segment = ProfileSegment::Arc {
                 start: ProfilePoint::new(
-                    center.x + radius * start.cos(),
-                    center.y + radius * start.sin(),
+                    center.x + radius * chipwise_trig::cos(start),
+                    center.y + radius * chipwise_trig::sin(start),
                 ),
                 end: ProfilePoint::new(
-                    center.x + radius * (start + sweep).cos(),
-                    center.y + radius * (start + sweep).sin(),
+                    center.x + radius * chipwise_trig::cos(start + sweep),
+                    center.y + radius * chipwise_trig::sin(start + sweep),
                 ),
                 center: ProfilePoint::new(center.x, center.y),
                 ccw: sweep > 0.0,
@@ -927,7 +927,7 @@ mod arc_tests {
                 } else {
                     near[k % 3] + (next() - 0.5) * 1e-8 * f64::from(k as u32 - 47)
                 };
-                let direction = DVec2::new(angle.cos(), angle.sin());
+                let direction = DVec2::new(chipwise_trig::cos(angle), chipwise_trig::sin(angle));
                 assert_eq!(
                     arc.spans(direction),
                     arc.spans_by_angle(direction),
