@@ -529,8 +529,5 @@ mod tests {
         let info = picker_info(adaptive::KIND).unwrap();
         assert_eq!(info.name, Some(adaptive::LABEL));
         assert_eq!(info.maturity, Maturity::Stable);
-        for kind in adaptive::FORMER_KINDS {
-            assert!(picker_info(kind).is_none(), "{kind}");
-        }
     }
 }

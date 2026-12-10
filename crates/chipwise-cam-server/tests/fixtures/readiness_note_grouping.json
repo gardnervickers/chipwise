@@ -149,36 +149,6 @@
       ]
     ]
   ],
-  "face": [
-    [
-      [
-        "face: no operation cuts it, so the edge stays sharp",
-        null,
-        1
-      ]
-    ],
-    [
-      [
-        "2 face notes",
-        "face: no operation cuts it, so the edge stays sharp",
-        2
-      ]
-    ],
-    [
-      [
-        "2 face notes",
-        null,
-        2
-      ]
-    ],
-    [
-      [
-        "2 face notes",
-        "Same reason",
-        2
-      ]
-    ]
-  ],
   "adaptive": [
     [
       [
@@ -209,156 +179,6 @@
       ]
     ]
   ],
-  "rough3d": [
-    [
-      [
-        "rough3d: no operation cuts it, so the edge stays sharp",
-        null,
-        1
-      ]
-    ],
-    [
-      [
-        "2 rough3d notes",
-        "rough3d: no operation cuts it, so the edge stays sharp",
-        2
-      ]
-    ],
-    [
-      [
-        "2 rough3d notes",
-        null,
-        2
-      ]
-    ],
-    [
-      [
-        "2 rough3d notes",
-        "Same reason",
-        2
-      ]
-    ]
-  ],
-  "adaptive_experimental": [
-    [
-      [
-        "adaptive_experimental: no operation cuts it, so the edge stays sharp",
-        null,
-        1
-      ]
-    ],
-    [
-      [
-        "2 adaptive experimental notes",
-        "adaptive_experimental: no operation cuts it, so the edge stays sharp",
-        2
-      ]
-    ],
-    [
-      [
-        "2 adaptive experimental notes",
-        null,
-        2
-      ]
-    ],
-    [
-      [
-        "2 adaptive experimental notes",
-        "Same reason",
-        2
-      ]
-    ]
-  ],
-  "adaptive_classic": [
-    [
-      [
-        "adaptive_classic: no operation cuts it, so the edge stays sharp",
-        null,
-        1
-      ]
-    ],
-    [
-      [
-        "2 adaptive classic notes",
-        "adaptive_classic: no operation cuts it, so the edge stays sharp",
-        2
-      ]
-    ],
-    [
-      [
-        "2 adaptive classic notes",
-        null,
-        2
-      ]
-    ],
-    [
-      [
-        "2 adaptive classic notes",
-        "Same reason",
-        2
-      ]
-    ]
-  ],
-  "pocket": [
-    [
-      [
-        "pocket: no operation cuts it, so the edge stays sharp",
-        null,
-        1
-      ]
-    ],
-    [
-      [
-        "2 pocket notes",
-        "pocket: no operation cuts it, so the edge stays sharp",
-        2
-      ]
-    ],
-    [
-      [
-        "2 pocket notes",
-        null,
-        2
-      ]
-    ],
-    [
-      [
-        "2 pocket notes",
-        "Same reason",
-        2
-      ]
-    ]
-  ],
-  "pocket_roughing": [
-    [
-      [
-        "pocket_roughing: no operation cuts it, so the edge stays sharp",
-        null,
-        1
-      ]
-    ],
-    [
-      [
-        "2 pocket roughing notes",
-        "pocket_roughing: no operation cuts it, so the edge stays sharp",
-        2
-      ]
-    ],
-    [
-      [
-        "2 pocket roughing notes",
-        null,
-        2
-      ]
-    ],
-    [
-      [
-        "2 pocket roughing notes",
-        "Same reason",
-        2
-      ]
-    ]
-  ],
   "parallel": [
     [
       [
@@ -384,36 +204,6 @@
     [
       [
         "2 parallel notes",
-        "Same reason",
-        2
-      ]
-    ]
-  ],
-  "finish_3d": [
-    [
-      [
-        "finish_3d: no operation cuts it, so the edge stays sharp",
-        null,
-        1
-      ]
-    ],
-    [
-      [
-        "2 finish 3d notes",
-        "finish_3d: no operation cuts it, so the edge stays sharp",
-        2
-      ]
-    ],
-    [
-      [
-        "2 finish 3d notes",
-        null,
-        2
-      ]
-    ],
-    [
-      [
-        "2 finish 3d notes",
         "Same reason",
         2
       ]
@@ -564,66 +354,6 @@
     [
       [
         "2 flatFinish notes",
-        "Same reason",
-        2
-      ]
-    ]
-  ],
-  "floor_finish": [
-    [
-      [
-        "floor_finish: no operation cuts it, so the edge stays sharp",
-        null,
-        1
-      ]
-    ],
-    [
-      [
-        "2 floor finish notes",
-        "floor_finish: no operation cuts it, so the edge stays sharp",
-        2
-      ]
-    ],
-    [
-      [
-        "2 floor finish notes",
-        null,
-        2
-      ]
-    ],
-    [
-      [
-        "2 floor finish notes",
-        "Same reason",
-        2
-      ]
-    ]
-  ],
-  "finish": [
-    [
-      [
-        "finish: no operation cuts it, so the edge stays sharp",
-        null,
-        1
-      ]
-    ],
-    [
-      [
-        "2 finish notes",
-        "finish: no operation cuts it, so the edge stays sharp",
-        2
-      ]
-    ],
-    [
-      [
-        "2 finish notes",
-        null,
-        2
-      ]
-    ],
-    [
-      [
-        "2 finish notes",
         "Same reason",
         2
       ]
@@ -1169,36 +899,6 @@
       ]
     ]
   ],
-  "deburr": [
-    [
-      [
-        "deburr: no operation cuts it, so the edge stays sharp",
-        null,
-        1
-      ]
-    ],
-    [
-      [
-        "2 deburr notes",
-        "deburr: no operation cuts it, so the edge stays sharp",
-        2
-      ]
-    ],
-    [
-      [
-        "2 deburr notes",
-        null,
-        2
-      ]
-    ],
-    [
-      [
-        "2 deburr notes",
-        "Same reason",
-        2
-      ]
-    ]
-  ],
   "rest": [
     [
       [
@@ -1229,36 +929,6 @@
       ]
     ]
   ],
-  "rest_pocket": [
-    [
-      [
-        "rest_pocket: no operation cuts it, so the edge stays sharp",
-        null,
-        1
-      ]
-    ],
-    [
-      [
-        "2 rest pocket notes",
-        "rest_pocket: no operation cuts it, so the edge stays sharp",
-        2
-      ]
-    ],
-    [
-      [
-        "2 rest pocket notes",
-        null,
-        2
-      ]
-    ],
-    [
-      [
-        "2 rest pocket notes",
-        "Same reason",
-        2
-      ]
-    ]
-  ],
   "restRough": [
     [
       [
@@ -1284,36 +954,6 @@
     [
       [
         "2 restRough notes",
-        "Same reason",
-        2
-      ]
-    ]
-  ],
-  "rest-rough": [
-    [
-      [
-        "rest-rough: no operation cuts it, so the edge stays sharp",
-        null,
-        1
-      ]
-    ],
-    [
-      [
-        "2 rest-rough notes",
-        "rest-rough: no operation cuts it, so the edge stays sharp",
-        2
-      ]
-    ],
-    [
-      [
-        "2 rest-rough notes",
-        null,
-        2
-      ]
-    ],
-    [
-      [
-        "2 rest-rough notes",
         "Same reason",
         2
       ]

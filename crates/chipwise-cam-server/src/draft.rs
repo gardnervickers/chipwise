@@ -74,7 +74,6 @@ pub(crate) const UNLOADED_REASON: &str = "This saved operation did not load: the
 #[serde(default, rename_all = "camelCase")]
 pub struct OpEdit {
     pub name: Option<String>,
-    #[serde(deserialize_with = "saved_kind")]
     pub kind: Option<String>,
     pub targets: Option<Value>,
     #[serde(deserialize_with = "saved_params")]
@@ -86,14 +85,6 @@ pub struct OpEdit {
     pub(crate) enabled_edited: bool,
 }
 
-/// A saved toolpath kind as this build shows it: the roughing toolpaths of
-/// earlier builds load, and save again, as Adaptive Wavefront.
-fn saved_kind<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<String>, D::Error> {
-    let kind = Option::<String>::deserialize(deserializer)?;
-    Ok(kind.map(|kind| chipwise_cam::spec::adaptive::client_kind(&kind).to_owned()))
-}
 
 /// Saved settings without the roughing strategy of earlier builds, which no
 /// longer chooses anything.
@@ -671,9 +662,7 @@ impl Draft {
             }
             "tool" => self.save_tool(op_id.ok_or("missing tool ID")?, body)?,
             "add" => {
-                // The roughing toolpaths of earlier builds add Adaptive Wavefront.
-                let kind =
-                    chipwise_cam::spec::adaptive::client_kind(string(&body["kind"], "kind")?);
+                let kind = string(&body["kind"], "kind")?;
                 let native_kind = native_kind(kind);
                 if !supports_kind(native_kind) {
                     return Err(chipwise_cam::unavailable_operation_reason(native_kind)

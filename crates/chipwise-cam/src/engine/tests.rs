@@ -1008,7 +1008,7 @@ fn registered_operations_contribute_canonical_toolpaths_in_job_order() {
 }
 
 #[test]
-fn pocket_alias_preserves_programmed_cutting_parameters() {
+fn added_roughing_preserves_programmed_cutting_parameters() {
     use spec::params::{
         CUT_DIRECTION, ENGAGEMENT, FLOOR_Z, LEAVE_FLOORS, LEAVE_WALLS, Param, SPINDLE_RPM,
         STEPDOWN, STEPOVER,
@@ -1049,7 +1049,7 @@ fn pocket_alias_preserves_programmed_cutting_parameters() {
     let cut_direction = json!("conventional");
     let pocket = job
         .add_operation(
-            "pocket",
+            spec::adaptive::KIND,
             &setup,
             OperationTargets::default(),
             None,

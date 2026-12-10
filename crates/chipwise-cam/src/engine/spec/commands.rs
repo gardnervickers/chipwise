@@ -571,11 +571,6 @@ mod tests {
     #[test]
     fn aliases_resolve_through_their_canonical_kind() {
         let resolved = |kind| method_for_client(kind).map(|(command, method)| (command, method.id));
-        assert_eq!(resolved("face"), Some((CommandId::FaceStock, "face")));
-        assert_eq!(
-            resolved("pocket_roughing"),
-            Some((CommandId::ClearMaterial, "adaptive"))
-        );
         assert_eq!(resolved("holes"), Some((CommandId::MachineHoles, "drill")));
         assert_eq!(
             resolved("spot_drill"),
@@ -585,15 +580,6 @@ mod tests {
         assert_eq!(
             resolved("thread_mill"),
             Some((CommandId::Thread, "thread_mill"))
-        );
-        assert_eq!(resolved("deburr"), Some((CommandId::Chamfer, "chamfer")));
-        assert_eq!(
-            resolved("rest-rough"),
-            Some((CommandId::ClearMaterial, "rest"))
-        );
-        assert_eq!(
-            resolved("rest_pocket"),
-            Some((CommandId::FinishFaces, "rest"))
         );
     }
 

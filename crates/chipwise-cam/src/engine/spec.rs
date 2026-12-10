@@ -506,8 +506,6 @@ pub struct StrategySpec {
     /// Ordered strategy slots followed by dedicated controls.
     pub inspector_fields: &'static [&'static Setting],
     pub overrides: &'static [(&'static str, SettingOverride)],
-    /// Older stored engine kinds that share this spec's client display id.
-    pub native_display_aliases: &'static [&'static str],
     pub settings: &'static [&'static Setting],
     pub chain: Chain,
     /// Seed rolling linking from the blank when there is no incoming stock view.
@@ -544,7 +542,6 @@ impl StrategySpec {
             inspector_common: client::COMMON,
             inspector_fields: &[],
             overrides: &[],
-            native_display_aliases: &[],
             settings,
             chain: Chain::Standard,
             seeds_rolling_stock: false,
@@ -681,7 +678,7 @@ pub(crate) const SWARF_CLIENT: &str = "swarf";
 
 static SPECS: &[StrategySpec] = &[
     StrategySpec {
-        client_kinds: client_aliases!("facing" => ClientDisplay::named("Face stock"), "face"),
+        client_kinds: client_aliases!("facing" => ClientDisplay::named("Face stock")),
         inspector_fields: client::FACING_FIELDS,
         overrides: client::FACING,
         coolant: CoolantLookup::OverridesFirst,
@@ -718,8 +715,7 @@ static SPECS: &[StrategySpec] = &[
         )
     },
     StrategySpec {
-        // Adaptive Wavefront is the one roughing toolpath. The roughing
-        // toolpaths of earlier builds load as it.
+        // Adaptive Wavefront is the one roughing toolpath.
         client_kinds: &[
             ClientKind::choice(
                 adaptive::KIND,
@@ -728,11 +724,6 @@ static SPECS: &[StrategySpec] = &[
                 &[],
             )
             .with_display(ClientDisplay::named(adaptive::LABEL)),
-            ClientKind::alias("rough3d"),
-            ClientKind::alias("adaptive_experimental"),
-            ClientKind::alias("adaptive_classic"),
-            ClientKind::alias("pocket"),
-            ClientKind::alias("pocket_roughing"),
         ],
         inspector_fields: client::ROUGHING_FIELDS,
         overrides: client::ROUGHING,
@@ -773,7 +764,7 @@ static SPECS: &[StrategySpec] = &[
         )
     },
     StrategySpec {
-        client_kinds: client_aliases!("parallel" => ClientDisplay::named("Parallel finish"), "finish_3d"),
+        client_kinds: client_aliases!("parallel" => ClientDisplay::named("Parallel finish")),
         inspector_fields: client::PARALLEL_FIELDS,
         overrides: client::PARALLEL,
         chain: Chain::Finishing,
@@ -924,7 +915,7 @@ static SPECS: &[StrategySpec] = &[
         )
     },
     StrategySpec {
-        client_kinds: client_aliases!("flatFinish" => ClientDisplay::named("Flat finish"), "floor_finish", "finish"),
+        client_kinds: client_aliases!("flatFinish" => ClientDisplay::named("Flat finish")),
         inspector_fields: client::FLAT_FINISH_FIELDS,
         overrides: client::FLAT_FINISH,
         targets: targets::FLAT,
@@ -1261,7 +1252,7 @@ static SPECS: &[StrategySpec] = &[
         )
     },
     StrategySpec {
-        client_kinds: client_aliases!("chamfer" => ClientDisplay::named("Chamfer / deburr"), "deburr"),
+        client_kinds: client_aliases!("chamfer" => ClientDisplay::named("Chamfer / deburr")),
         inspector_fields: client::CHAMFER_FIELDS,
         overrides: client::CHAMFER,
         chain: Chain::Custom(chamfer::checked_path),
@@ -1282,10 +1273,9 @@ static SPECS: &[StrategySpec] = &[
         )
     },
     StrategySpec {
-        client_kinds: client_aliases!("rest" => ClientDisplay::named("Rest finishing"), "rest_pocket"),
+        client_kinds: client_aliases!("rest" => ClientDisplay::named("Rest finishing")),
         inspector_fields: client::REST_FIELDS,
         overrides: client::REST,
-        native_display_aliases: &["rest_pocket"],
         chain: Chain::Finishing,
         app_supported: capabilities::SETUP_FIXED,
         targets: targets::REST,
@@ -1306,7 +1296,7 @@ static SPECS: &[StrategySpec] = &[
         )
     },
     StrategySpec {
-        client_kinds: client_aliases!("restRough" => ClientDisplay::named("Rest roughing"), "rest-rough"),
+        client_kinds: client_aliases!("restRough" => ClientDisplay::named("Rest roughing")),
         inspector_fields: client::REST_ROUGH_FIELDS,
         overrides: client::REST_LIMITS,
         chain: Chain::Finishing,
@@ -1601,7 +1591,7 @@ pub fn leaves_edges_for_hand_work(kind: &str) -> bool {
 
 pub fn spec_for_display(kind: &str) -> Option<&'static StrategySpec> {
     specs().iter().find(|strategy| {
-        strategy.native_kind.as_str() == kind || strategy.native_display_aliases.contains(&kind)
+        strategy.native_kind.as_str() == kind
     })
 }
 

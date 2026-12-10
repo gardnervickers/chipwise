@@ -65,7 +65,6 @@ impl Capture {
 fn spellings(registry: &NextRegistry) -> BTreeSet<&str> {
     let mut kinds = registry.kinds().collect::<BTreeSet<_>>();
     for spec in specs() {
-        kinds.extend(spec.native_display_aliases);
         kinds.extend(spec.client_kinds.iter().map(|client| client.id));
     }
     kinds.extend(["", "unknown_kind", "ßpecial_case"]);
