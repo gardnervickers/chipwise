@@ -1,7 +1,8 @@
 use chipwise_geom::{Point3, Unit3, Vec3};
 use chipwise_kinematics::{
     JointName, Joints, Kinematics, LowerOptions, LoweredItem, LoweredReposition, LoweringError,
-    MachineModel, ProfileError, RotaryTravel, Setup, TcpMotion, TcpMove, lower, profiles,
+    MachineModel, PoseClearance, ProfileError, RotaryTravel, Setup, TcpMotion, TcpMove, lower,
+    profiles,
 };
 use chipwise_toolpath::{
     Clearance, Feed, InterpRule, MoveKind, OpId, Pose, PoseSample, RepositionReason, Span, ToolId,
@@ -417,4 +418,149 @@ fn winding_limits_are_validated_with_the_rotary_address() {
             matches!(limit(fields), Err(ProfileError::InvalidWindingLimit(axis)) if axis == "A")
         );
     }
+}
+
+const TURNS: u32 = 20;
+
+/// Wind C `turns` turns, then reposition into an operation indexed at
+/// `c` degrees. Returns the reposition into the indexed operation.
+fn index_after_winding(
+    machine: &MachineModel,
+    clearance: Option<&dyn PoseClearance>,
+    turns: u32,
+    c: f64,
+) -> LoweredReposition {
+    let setup = setup();
+    let kin = machine.kinematics(&setup).unwrap();
+    let samples = precession(kin.as_ref(), turns * 360, false);
+    let end = samples.last().unwrap();
+    let end = Pose {
+        tip: end.tip,
+        axis: end.axis,
+    };
+    let wound = path(samples);
+    let index = [0., 0., 0., 20., 0., c];
+    let axis = tool_axis(kin.as_ref(), index);
+    let flat = Toolpath {
+        op: OpId("flat".into()),
+        tool: ToolId("ball".into()),
+        spans: vec![
+            Span::Reposition {
+                from: end,
+                to: Pose {
+                    tip: Point3::ZERO,
+                    axis,
+                },
+                via: Clearance::Sphere {
+                    center: Point3::ZERO,
+                    radius: 30.,
+                },
+                reason: RepositionReason::OrientationChange,
+            },
+            Span::ConstantAxis {
+                axis,
+                moves: vec![chipwise_toolpath::Move {
+                    curve: chipwise_geom::Curve3::line(Point3::ZERO, Point3::new(1., 0., 0.))
+                        .unwrap(),
+                    kind: MoveKind::Cut,
+                    feed: Feed::PerMinute(400.),
+                    tag: Default::default(),
+                }],
+            },
+        ],
+        tolerance: Default::default(),
+    };
+    let options = LowerOptions {
+        indexed_rotaries: [("flat".to_owned(), index)].into(),
+        clearance_radius_mm: 1.0,
+        ..LowerOptions::default()
+    };
+    let lowered = lower(&[wound, flat], machine, &setup, &options, clearance).unwrap();
+    lowered
+        .items
+        .into_iter()
+        .filter_map(|item| match item {
+            LoweredItem::Reposition(reposition) => Some(reposition),
+            _ => None,
+        })
+        .last()
+        .expect("a reposition into the indexed operation")
+}
+
+/// After a cut winds a continuous rotary many turns, the reposition into an
+/// indexed operation turns to the nearest angle that gives the index, not
+/// back through every turn.
+#[test]
+fn an_index_after_many_turns_takes_the_nearest_equivalent_angle() {
+    let machine = profiles::named("xyzac-table-table").unwrap();
+    let turned = index_after_winding(&machine, None, TURNS, 30.0);
+    let first = turned.expanded.first().unwrap().from[C];
+    let last = turned.expanded.last().unwrap().to[C];
+    assert!((first - f64::from(TURNS * 360)).abs() < 1.0, "{first}");
+    assert!((last - first).abs() <= 180.0 + EPS, "C{first} to C{last}");
+    assert!((last.rem_euclid(360.0) - 30.0).abs() < EPS, "{last}");
+    assert!(turned.expanded.len() < 100, "{}", turned.expanded.len());
+}
+
+/// A ball of stock below the origin, for a point tool. Counts the per-step
+/// sweeps and clears a turn about a line when the tool stays outside the
+/// ball's enclosing cylinder about it.
+#[derive(Default)]
+struct Ball {
+    sweeps: std::sync::atomic::AtomicUsize,
+    turns: std::sync::atomic::AtomicUsize,
+}
+
+const BALL: f64 = 5.0;
+const BALL_AT: Point3 = Point3::new(0.0, 0.0, -20.0);
+
+impl PoseClearance for Ball {
+    fn pose_margin(&self, tip: Point3, _: Unit3) -> f64 {
+        tip.distance(BALL_AT) - BALL
+    }
+
+    fn path_clear(&self, poses: &[(Point3, Unit3)], bounds: &[f64]) -> Result<(), usize> {
+        self.sweeps
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        for (i, (pair, bound)) in poses.windows(2).zip(bounds).enumerate() {
+            if pair[0].0.distance(BALL_AT) - bound <= BALL {
+                return Err(i);
+            }
+        }
+        Ok(())
+    }
+
+    fn rotation_is_clear(
+        &self,
+        center: Point3,
+        direction: Unit3,
+        tip: Point3,
+        _: Unit3,
+        travel: f64,
+    ) -> bool {
+        self.turns
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let off = |point: Point3| {
+            let v = point - center;
+            (v - direction.get() * v.dot(direction.get())).length()
+        };
+        off(tip) - travel >= off(BALL_AT) + BALL
+    }
+}
+
+/// An index turn of 160 degrees is cleared with one certificate above the
+/// stock instead of one sweep per 2.5 degree step.
+#[test]
+fn an_index_turn_is_cleared_once_above_the_stock() {
+    let machine = profiles::named("xyzac-table-table").unwrap();
+    let ball = Ball::default();
+    let turned = index_after_winding(&machine, Some(&ball), 1, 200.0);
+    let first = turned.expanded.first().unwrap().from[C];
+    let last = turned.expanded.last().unwrap().to[C];
+    assert!((first - 360.0).abs() < 1.0, "{first}");
+    assert!((last - 200.0).abs() < EPS, "{last}");
+    assert!(turned.expanded.len() > 60, "{}", turned.expanded.len());
+    let sweeps = ball.sweeps.load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(ball.turns.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert!(sweeps < 20, "{sweeps} sweeps");
 }

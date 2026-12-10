@@ -381,6 +381,7 @@ pub(super) fn pinned(
     let Some(first) = nodes.first() else {
         return Ok(Vec::new());
     };
+    let index = nearest_turn(ctx, initial, index);
     if !ctx
         .machine
         .rotaries()
@@ -439,6 +440,33 @@ pub(super) fn pinned(
             })
         })
         .collect()
+}
+
+/// The index angles the machine reaches by the shortest turn from where
+/// the previous operation left it. A continuous rotary that does not prefer
+/// to unwind carries on from its current winding, so an index after many
+/// turns is taken at the equivalent angle nearest the current one, within
+/// travel and the winding limit. Other rotaries keep the given angle.
+fn nearest_turn(ctx: &Context<'_>, initial: Option<&State>, mut index: Joints) -> Joints {
+    let Some(initial) = initial else {
+        return index;
+    };
+    for rotary in ctx.machine.rotaries() {
+        if !rotary.continuous || rotary.prefer_unwound {
+            continue;
+        }
+        let slot = rotary.name.index();
+        let turns = ((initial.joints[slot] - index[slot]) / 360.0).round();
+        let nearest = index[slot] + 360.0 * turns;
+        if rotary.travel.contains(nearest)
+            && rotary
+                .winding_limit_deg
+                .is_none_or(|limit| nearest.abs() <= limit)
+        {
+            index[slot] = nearest;
+        }
+    }
+    index
 }
 
 pub(super) fn select(

@@ -311,8 +311,19 @@ impl Context<'_> {
         }
 
         let radius = self.options.clearance_radius_mm;
+        let turned = self.certified_turn(chain, provider, radius);
         let mut remaining = MAX_SWEEP_QUERIES;
-        for &(from, to, _) in chain {
+        for (leg, &(from, to, _)) in chain.iter().enumerate() {
+            if turned.contains(&leg) {
+                // The last pose of the turn starts the next leg.
+                if !turned.contains(&(leg + 1)) {
+                    let Some(last) = sample(to, 1.0) else {
+                        return Ok(Err(tip(to)));
+                    };
+                    first = Sample { f: 0.0, ..last };
+                }
+                continue;
+            }
             let Some(last) = sample(to, 1.0) else {
                 return Ok(Err(tip(to)));
             };
@@ -373,6 +384,106 @@ impl Context<'_> {
         Ok(Ok(()))
     }
 
+    /// The legs of `chain` that one certificate clears as a whole: the
+    /// longest run that turns a single rotary and nothing else. In the part
+    /// frame such a run is a rigid rotation of the tool about one line, so
+    /// the provider can clear it once for its whole travel instead of once
+    /// per step. The line is found from three of the run's poses and every
+    /// pose of the run is checked to lie on that rotation.
+    fn certified_turn(
+        &self,
+        chain: &[(Joints, Joints, MoveKind)],
+        provider: &dyn PoseClearance,
+        radius: f64,
+    ) -> std::ops::Range<usize> {
+        let turning = |(from, to, _): &(Joints, Joints, MoveKind)| {
+            let mut moved = self
+                .machine
+                .rotaries()
+                .iter()
+                .map(|axis| axis.name.index())
+                .filter(|&i| from[i] != to[i]);
+            moved.next().filter(|_| moved.next().is_none())
+        };
+        let mut best = 0..0;
+        let mut start = 0;
+        while start < chain.len() {
+            let Some(slot) = turning(&chain[start]) else {
+                start += 1;
+                continue;
+            };
+            let end = start
+                + chain[start..]
+                    .iter()
+                    .take_while(|leg| turning(leg) == Some(slot))
+                    .count();
+            if end - start > best.len() {
+                best = start..end;
+            }
+            start = end;
+        }
+        // A short turn is cheaper to check step by step.
+        if best.len() < 4 {
+            return 0..0;
+        }
+        let poses: Option<Vec<_>> = std::iter::once(chain[best.start].0)
+            .chain(chain[best.clone()].iter().map(|&(_, to, _)| to))
+            .map(|joints| Some((tip(joints), self.orientation(joints)?)))
+            .collect();
+        let Some(poses) = poses else {
+            return 0..0;
+        };
+        // A point carried a fixed distance up the tool, for a tip that lies
+        // on the line itself.
+        let reach = radius.max(1.0);
+        let carried = |(tip, axis): (Point3, Unit3)| tip + axis.get() * reach;
+        let n = poses.len() - 1;
+        let picks = [poses[0], poses[n / 3], poses[2 * n / 3]];
+        let line = [picks.map(|pose| pose.0), picks.map(carried)]
+            .into_iter()
+            .filter_map(|[a, b, c]| rotation_line(a, b, c))
+            .max_by(|a, b| a.2.total_cmp(&b.2))
+            .map(|(center, direction, _)| (center, direction));
+        let Some((center, direction)) = line else {
+            return 0..0;
+        };
+        let d = direction.get();
+        let place = |point: Point3| {
+            let v = point - center;
+            (v.dot(d), (v - d * v.dot(d)).length())
+        };
+        let scale = poses
+            .iter()
+            .map(|pose| pose.0.abs().max_element())
+            .fold(reach, f64::max);
+        let eps = 1e-9 * scale;
+        let (tip0, carried0) = (place(poses[0].0), place(carried(poses[0])));
+        let rigid = poses.iter().all(|&pose| {
+            let (a, b) = (place(pose.0), place(carried(pose)));
+            (a.0 - tip0.0).abs() <= eps
+                && (a.1 - tip0.1).abs() <= eps
+                && (b.0 - carried0.0).abs() <= eps
+                && (b.1 - carried0.1).abs() <= eps
+        });
+        if !rigid {
+            return 0..0;
+        }
+        // Each leg is a chord between its poses, so the material may leave
+        // the circle by up to that leg's travel bound.
+        let travel = chain[best.clone()]
+            .iter()
+            .zip(poses.windows(2))
+            .map(|(&(from, to, _), pair)| {
+                pair[0].0.distance(pair[1].0) + radius * self.angular_span(from, to)
+            })
+            .fold(0.0, f64::max);
+        if provider.rotation_is_clear(center, direction, poses[0].0, poses[0].1, travel) {
+            best
+        } else {
+            0..0
+        }
+    }
+
     pub(super) fn cycle(
         &mut self,
         start: &State,
@@ -410,6 +521,22 @@ impl Context<'_> {
         }));
         Ok(())
     }
+}
+
+/// The line a point turning about it passes `a`, `b` and `c` on: the axis
+/// through the circle's centre, with the circle's size squared as a
+/// measure of how well three points fix it.
+fn rotation_line(a: Point3, b: Point3, c: Point3) -> Option<(Point3, Unit3, f64)> {
+    let (u, v) = (b - a, c - a);
+    let normal = u.cross(v);
+    let area = normal.length_squared();
+    if area <= 1e-18 * u.length_squared().max(v.length_squared()).powi(2) {
+        return None;
+    }
+    let center = a
+        + (v.cross(normal) * u.length_squared() + normal.cross(u) * v.length_squared())
+            / (2.0 * area);
+    Some((center, Unit3::new(normal)?, area))
 }
 
 fn raise(surface: Clearance, height: f64) -> Clearance {
