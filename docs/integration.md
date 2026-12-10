@@ -98,11 +98,13 @@ The numbers and checks are in `scripts/suite_rules.py`.
   A test over the limit goes back to its owner; it cannot be moved to the
   slow list. The gate fails on one once `TEST_LIMIT_ENFORCED` is set in
   `scripts/suite_rules.py` (or with `CHIPWISE_ENFORCE_TEST_LIMIT=1`).
-- **The suite has a cap.** Each full `scripts/check.sh` ends with a line that
-  starts `SUITE TIME`: its wall time against the 300 s cap and the number of
-  tests still on the slow list. Report that line with every batch. Over the
-  cap the check fails once `SUITE_CAP_ENFORCED` is set in
-  `scripts/suite_rules.py` (or with `CHIPWISE_ENFORCE_SUITE_CAP=1`).
+- **The suite has a cap.** Each full `scripts/check.sh` builds the Rust test
+  binaries first and ends with a line that starts `SUITE TIME`: its wall
+  time less that build against the 300 s cap, the build's own time, and the
+  number of tests still on the slow list. The cap counts running the tests
+  only; compilation can be cached (Gardner, 2026-12-10). Report that line
+  with every batch. Over the cap the check fails once `SUITE_CAP_ENFORCED`
+  is set in `scripts/suite_rules.py` (or with `CHIPWISE_ENFORCE_SUITE_CAP=1`).
 
 The two timed checks start as reports, because a check the suite does not yet
 meet would stop every landing. Set each switch in the change that first shows

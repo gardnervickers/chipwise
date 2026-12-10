@@ -124,9 +124,17 @@ CHECK_CAM_FAST = acceptance_command()
 CAM_FAST_STEP = "CAM acceptance fast run and baseline diff"
 
 
+# The full check builds the Rust test binaries before the lanes start, so
+# the suite cap counts running the tests only and the build is reported
+# beside it (Gardner, 2026-12-10: "compilation can be cached").
+BUILD_RUST_STEP = "Build Rust tests"
+BUILD_RUST = ("cargo", "nextest", "run", "--locked", "--cargo-profile", "ci", "--workspace", "--no-run")
+
+
 def full_plan():
     return [
         Step("Verify pinned CAM dependencies", FETCH),
+        Step(BUILD_RUST_STEP, BUILD_RUST),
         Step("Rust tests", (*RUST_TEST, "--workspace"), lane="rust"),
         Step("Build native feeds executable", FEEDS_BIN, lane="python"),
         Step("Python tests", PYTEST, lane="python"),
@@ -401,14 +409,16 @@ def execute_plan(plan):
         for name, error in failures:
             print(f"Failed: {name}: {error}", file=sys.stderr)
         raise subprocess.CalledProcessError(1, [name for name, _ in failures])
-    return wall
+    return wall, dict(timings)
 
 
-def check_suite_time(seconds):
-    """Report a full check's wall time against the suite cap. Raises when the cap is enforced and broken."""
+def check_suite_time(wall, timings):
+    """Report a full check's wall time less its Rust build against the suite cap, with the build
+    beside it. Raises when the cap is enforced and broken."""
+    build = timings.get(BUILD_RUST_STEP, 0.0)
     slow = len(suite_rules.parse_slow_list(suite_rules.SLOW_LIST.read_text()))
-    line, passed = suite_rules.suite_time_verdict(seconds, slow, *suite_rules.host_load(),
-                                                 suite_rules.suite_cap_enforced())
+    line, passed = suite_rules.suite_time_verdict(wall - build, slow, *suite_rules.host_load(),
+                                                 suite_rules.suite_cap_enforced(), build=build)
     print("\n" + line, flush=True)
     if not passed:
         raise subprocess.CalledProcessError(1, ["suite time"])
@@ -463,9 +473,9 @@ def main():
             if not callable(step.action):
                 print(f"    {shlex.join(step.action)}")
         if not args.dry_run:
-            wall = execute_plan(plan)
+            wall, timings = execute_plan(plan)
             if not args.fast and not args.slow:
-                check_suite_time(wall)
+                check_suite_time(wall, timings)
     except (OSError, subprocess.CalledProcessError) as error:
         print(f"Check failed: {error}", file=sys.stderr)
         return 1
