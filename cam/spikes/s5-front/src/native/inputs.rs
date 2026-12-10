@@ -77,6 +77,11 @@ pub(super) struct Scheduled {
 /// proud of the plane it cut.
 const SLAB_TOP_SLACK_MM: f64 = 0.1;
 
+/// The coarsest pitch, mm, at which a level looks for stock in its slab
+/// before reading it finely: a layer narrower than about one and a half
+/// of these is not found.
+const SLAB_SEARCH_PITCH_MM: f64 = 0.4;
+
 impl<'a> Recipe<'a> {
     pub(super) fn resolve(input: &'a NextPlanInput<'a>) -> Result<Self, String> {
         // A picked machining boundary is moved for the tool before anything
@@ -612,12 +617,14 @@ impl<'a> Recipe<'a> {
             )
         });
         let pitch = standing_pitch(ctx, stock.sampling_error());
-        let clip = chipwise_geom::Aabb2 {
-            min: Point2::new(low[0], low[1]),
-            max: Point2::new(high[0], high[1]),
-        }
-        .expanded(pitch);
-        let above = |height: f64| -> Result<Region2, String> {
+        let bounds = |low: [f64; 2], high: [f64; 2], margin: f64| {
+            chipwise_geom::Aabb2 {
+                min: Point2::new(low[0], low[1]),
+                max: Point2::new(high[0], high[1]),
+            }
+            .expanded(margin)
+        };
+        let above = |height: f64, clip, pitch| -> Result<Polylines, String> {
             let lift = |at| ctx.chart.lift(at, height).map_err(|err| err.to_string());
             let centre = lift(Point2::ZERO)?;
             let x =
@@ -626,16 +633,37 @@ impl<'a> Recipe<'a> {
                 Unit3::new(lift(Point2::Y)?.point - centre.point).ok_or("Invalid chart Y axis")?;
             let frame =
                 Rigid::from_axes(centre.point, x, y, 1e-8).map_err(|err| err.to_string())?;
-            Ok(stock
-                .section_above(&frame, Some(clip), pitch)
-                .map_err(|err| err.to_string())?
-                .region
-                .clone())
+            polylines(
+                &stock
+                    .section_above(&frame, Some(clip), pitch)
+                    .map_err(|err| err.to_string())?
+                    .region,
+            )
         };
         // Only stock beside the part that the floor does not already hold
-        // can be new; most levels have none, and need no second read.
-        let over = beside(&beside(&polylines(&above(level.depth)?)?, protected), floor);
-        let over = standing_removable(&over, &over, 1.5 * pitch);
+        // can be new. Most levels have none: a coarse read finds where to
+        // look, and only there are the two fine reads taken.
+        let coarse = (4.0 * pitch).max(SLAB_SEARCH_PITCH_MM);
+        let over = |above: &Polylines, rim: f64| {
+            let over = beside(&beside(above, protected), floor);
+            standing_removable(&over, &over, rim)
+        };
+        let near = over(
+            &above(level.depth, bounds(low, high, coarse), coarse)?,
+            0.75 * coarse,
+        );
+        let mut near = near.iter().flatten();
+        let Some(&first) = near.next() else {
+            return Ok(Vec::new());
+        };
+        let (low, high) = near.fold((first, first), |(low, high), p| {
+            (
+                [low[0].min(p[0]), low[1].min(p[1])],
+                [high[0].max(p[0]), high[1].max(p[1])],
+            )
+        });
+        let clip = bounds(low, high, 2.0 * coarse);
+        let over = over(&above(level.depth, clip, pitch)?, 1.5 * pitch);
         if over.is_empty() {
             return Ok(over);
         }
@@ -643,22 +671,30 @@ impl<'a> Recipe<'a> {
         // plane it cut; that is still this level's top.
         Ok(beside(
             &over,
-            &polylines(&above(level.top + SLAB_TOP_SLACK_MM)?)?,
+            &above(level.top + SLAB_TOP_SLACK_MM, clip, pitch)?,
         ))
     }
 
     /// Limits `level`, sectioned when the operation was scheduled, to the
     /// stock as it stands now: what the levels and passes before it have
     /// cut is neither stock nor material to remove. `cut_here` says a level
-    /// at the same depth has already been cut.
+    /// at the same depth has already been cut; `cut_below` that one deeper
+    /// has. Without either, every cut so far was made above this level's
+    /// floor, where a flat end mill leaves the stock in its plane as it was
+    /// scheduled, so that section is not read again.
     pub(super) fn roll(
         &self,
         ctx: &PatternCtx<'_>,
         judge: &dyn PreparedJudge,
         level: &mut Level,
         cut_here: bool,
+        cut_below: bool,
     ) -> Result<(), String> {
-        let now = self.standing(ctx, judge, level, cut_here)?;
+        let now = if cut_here || cut_below {
+            self.standing(ctx, judge, level, cut_here)?
+        } else {
+            level.section.stock_polylines.clone()
+        };
         // Read before the section is limited, over the scheduled stock. A
         // limit on the tool centres is the slab's limit too; it is left out.
         let slab = if cut_here || self.centre_limit.is_some() {

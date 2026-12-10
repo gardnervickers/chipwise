@@ -310,7 +310,13 @@ impl LivePattern<'_> {
             // The judge carries the one stock model: the incoming stock
             // after every accepted move.
             let cut_here = cut_depths.contains(&level.depth.to_bits());
-            clock.time(1, || self.recipe.roll(ctx, judge, &mut level, cut_here))?;
+            let cut_below = cut_depths
+                .iter()
+                .any(|&depth| f64::from_bits(depth) < level.depth);
+            clock.time(1, || {
+                self.recipe
+                    .roll(ctx, judge, &mut level, cut_here, cut_below)
+            })?;
             // Diagnostic: write each level's section for inspection.
             if let Some(dir) = std::env::var_os("CHIPWISE_CAM_LEVEL_DUMP") {
                 let name = format!("{}.{index}.json", ctx.op.0);
