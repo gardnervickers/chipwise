@@ -1269,7 +1269,16 @@ fn a_start_beside_a_wall_is_entered_by_a_fed_drop() {
             },
         )
     };
-    assert_entry_failure(&plan(0.0).unwrap_err());
+    let refusal = plan(0.0).unwrap_err();
+    assert_entry_failure(&refusal);
+    // Nothing more particular blocks it, so the refusal gives the
+    // general reason.
+    assert!(
+        refusal.message.starts_with(
+            "No admissible entry, lead-in or link reaches this piece. The cutter cannot come down to where the piece starts clear of the stock and the part"
+        ),
+        "{refusal}"
+    );
 
     let (path, report) = plan(0.2).unwrap();
     assert_eq!(
@@ -1291,6 +1300,86 @@ fn a_start_beside_a_wall_is_entered_by_a_fed_drop() {
     assert_eq!(slow.curve.end(), START);
     assert!(slow.curve.length() < 0.5, "{}", slow.curve.length());
     replay(&path, &tool, &stock);
+}
+
+/// An end mill of `diameter` whose flutes are `flutes` long, on a shank
+/// `shank` across standing 4 mm out of the holder.
+fn fluted(diameter: f64, flutes: f64, shank: f64) -> Assembly {
+    Assembly::new(
+        Cutter::new(CutterShape::Flat { diameter }, flutes).unwrap(),
+        AssemblyGeometry {
+            stickout: 4.0,
+            shank_diameter: shank,
+            neck: None,
+            gauge_length: None,
+            spindle_nose: None,
+        },
+        None,
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_piece_the_tool_cannot_lift_out_of_the_last_one_to_reach_says_so() {
+    // The first row ends 0.05 mm short of a block that stands 1 mm above
+    // it, closer than the stock margin, and the flutes are 0.1 mm long:
+    // lifting the tool straight out would rub its shank on the block. The
+    // second row is far off in the open, so the tool has to come out.
+    let stock = AnalyticStock::new(
+        StockBlank::Box(bounds([END.x + 0.3, -0.3, -0.2], [7.0, 0.3, 1.0])),
+        BUDGET.total(),
+    )
+    .unwrap();
+    let tool = fluted(0.5, 0.1, 0.5);
+    let far = Point3::new(-3.0, 0.0, 0.0);
+    let error = linked_pattern(
+        &tool,
+        Some(&stock),
+        &[],
+        DQuat::IDENTITY,
+        LinkOptions {
+            local_stock_clearance: true,
+            ..entry_options(Vec::new())
+        },
+        None,
+        &Rows(vec![
+            Row::new([START, END], Unit3::Z),
+            Row::new([far, far + Vec3::Y * 4.0], Unit3::Z),
+        ]),
+    )
+    .unwrap_err();
+    assert_eq!(error.stage, Stage::Linking);
+    assert_eq!(error.kind, PlanErrorKind::NoAdmissibleEntry, "{error}");
+    // The refusal stands where the tool is stuck.
+    assert_eq!(error.location, Some(END), "{error}");
+    assert_eq!(
+        error.message,
+        "No admissible entry, lead-in or link reaches this piece. What blocks it is lifting the tool out of the end of the previous piece, where stock stands above the cutter's flutes. Use a tool with longer flutes or reach, or rough that area first."
+    );
+}
+
+#[test]
+fn a_piece_whose_holder_meets_stock_at_its_start_says_so() {
+    // The cutter starts in the open, 0.5 mm from the blank's side, but its
+    // shank is 3 mm across above flutes 0.25 mm long: it stands in the
+    // blank, which rises 0.6 mm above the start.
+    let stock = blank(0.9);
+    let tool = fluted(0.8, 0.25, 3.0);
+    let error = linked(
+        &tool,
+        Some(&stock),
+        &[],
+        DQuat::IDENTITY,
+        entry_options(Vec::new()),
+    )
+    .unwrap_err();
+    assert_entry_failure(&error);
+    assert!(
+        error.message.starts_with(
+            "No admissible entry, lead-in or link reaches this piece. What blocks it is the tool's shank or holder, which would meet stock standing above the part here. Use a longer stickout, or face or rough the top first."
+        ),
+        "{error}"
+    );
 }
 
 #[test]
