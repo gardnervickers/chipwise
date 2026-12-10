@@ -1,6 +1,10 @@
 //! Setup-local machining regions for selected pockets and bores.
 
-use std::collections::{BTreeMap, BTreeSet};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    sync::{Mutex, OnceLock},
+};
 
 use chipwise_geom::{BooleanOp, OffsetOptions, Point2, Region2, Seg2};
 use serde::{Deserialize, Serialize};
@@ -73,6 +77,44 @@ pub(crate) fn floor_patch_spans(floor: &Value) -> Vec<f64> {
 /// standing at full height in the finisher's way. `None` when `largest`
 /// already clears it, or when `smallest` cannot.
 pub(crate) fn neck_tool_limit(
+    rest: &Value,
+    allowance: f64,
+    finisher: f64,
+    smallest: f64,
+    largest: f64,
+) -> Option<f64> {
+    // A pure function of its inputs that offsets the region a dozen times,
+    // asked again on every replan: earlier answers are kept.
+    const REMEMBERED: usize = 1024;
+    static LIMITS: OnceLock<Mutex<HashMap<[u8; 32], Option<f64>>>> = OnceLock::new();
+    let key = serde_json::to_vec(&(
+        &rest["roughing_region"],
+        allowance,
+        finisher,
+        smallest,
+        largest,
+    ))
+    .map(|bytes| <[u8; 32]>::from(Sha256::digest(&bytes)))
+    .ok();
+    let limits = LIMITS.get_or_init(Mutex::default);
+    if let Some(key) = key
+        && let Some(limit) = limits.lock().ok().and_then(|l| l.get(&key).copied())
+    {
+        return limit;
+    }
+    let limit = neck_tool_limit_uncached(rest, allowance, finisher, smallest, largest);
+    if let Some(key) = key
+        && let Ok(mut limits) = limits.lock()
+    {
+        if limits.len() >= REMEMBERED {
+            limits.clear();
+        }
+        limits.insert(key, limit);
+    }
+    limit
+}
+
+fn neck_tool_limit_uncached(
     rest: &Value,
     allowance: f64,
     finisher: f64,
