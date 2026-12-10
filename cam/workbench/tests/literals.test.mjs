@@ -4,7 +4,7 @@
 // keys only where an allowance below says why.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -12,8 +12,7 @@ import { fileURLToPath } from 'node:url';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const repo = join(root, '../..');
 // The server's operation catalog, captured as a test fixture.
-const catalogPath = ['crates/chipwise-cam-server/tests/fixtures/operation-kinds.json', 'cam/web-next/tests/fixtures/operation-kinds.json']
-  .map((p) => join(repo, p)).find(existsSync);
+const catalogPath = join(repo, 'crates/chipwise-cam-server/tests/fixtures/operation-kinds.json');
 const catalog = JSON.parse(readFileSync(catalogPath, 'utf8'));
 
 const modules = [];

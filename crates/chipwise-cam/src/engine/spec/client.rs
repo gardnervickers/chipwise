@@ -1,4 +1,4 @@
-//! Static operation inspector metadata from `cam/web-next/operations.js`.
+//! Static operation inspector metadata: field order, labels and tiers per kind.
 
 use super::{
     DefaultValue, Setting, SettingOverride, Tier, VisibleWhen, join_settings, settings::*,

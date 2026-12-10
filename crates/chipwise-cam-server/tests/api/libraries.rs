@@ -4,13 +4,13 @@ use tower::ServiceExt;
 use crate::common::*;
 
 // The one golden for /api/operation-kinds: names, editable params and every
-// setting schema. The web-next and workbench JS tests read the same file, and
-// spec_parity no longer repeats it.
+// setting schema. The workbench JS tests read the same file, and spec_parity
+// no longer repeats it.
 #[tokio::test]
 async fn operation_kinds_match_the_workbench_fixture() {
     let response = get("/api/operation-kinds").await;
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../cam/web-next/tests/fixtures/operation-kinds.json");
+        .join("tests/fixtures/operation-kinds.json");
     let actual = serde_json::to_string_pretty(&response).unwrap() + "\n";
     if std::env::var("UPDATE_GOLDEN").as_deref() == Ok("1") {
         std::fs::write(&path, &actual).unwrap();
@@ -192,25 +192,23 @@ async fn libraries_assets_and_local_host_are_available() {
         .unwrap();
     assert_eq!(linuxcnc["ext"], ".ngc");
     assert!(linuxcnc["optionsSchema"].is_object());
-    // The root opens the workbench; the old UI stays reachable until removed.
+    // The root opens the workbench, and the Lab serves its own modules.
     let root = request("GET", "/", "text/html", Body::empty(), None).await;
     assert_eq!(root.status(), StatusCode::TEMPORARY_REDIRECT);
     assert_eq!(root.headers()["location"], "/wb/");
     for path in [
-        "/index.html",
-        "/app.js",
-        "/api.js",
-        "/views.js",
-        "/ready-claim.js",
-        "/simulation.js",
-        "/vendor/three.module.min.js",
-        "/vendor/GLTFLoader.js",
+        "/lab/",
+        "/lab/main.js",
+        "/lab/lib/api.js",
+        "/lab/lib/viewport.js",
+        "/lab/vendor/three.module.min.js",
     ] {
         let response = request("GET", path, "text/html", Body::empty(), None).await;
-        let bytes = response_bytes(response, StatusCode::OK).await;
-        if path == "/views.js" {
-            assert!(String::from_utf8(bytes).unwrap().contains("Try a sample:"));
-        }
+        response_bytes(response, StatusCode::OK).await;
+    }
+    for path in ["/index.html", "/app.js", "/views.js"] {
+        let response = request("GET", path, "text/html", Body::empty(), None).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
     }
     let response = app()
         .clone()

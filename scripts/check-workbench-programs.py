@@ -99,7 +99,7 @@ def capture_sample(sample, destination, cache, posts, fetch):
     output.mkdir()
     (output / CANONICAL).write_bytes(programs)
 
-    # Match the initial Post panel settings in cam/web-next/workbench.js.
+    # Match the workbench's initial Post panel settings.
     post_id = snapshot["settings"]["post"]
     schema = posts[post_id]["optionsSchema"]["properties"]
     request = {

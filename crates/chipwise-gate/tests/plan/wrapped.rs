@@ -361,7 +361,7 @@ fn wrapped_pocket_posts_for_a_controller_without_tcp() {
 }
 
 /// Write the planned pocket as a static Lab case for viewing:
-/// `CHIPWISE_LAB_OUT=cam/web-next/.cache/lab-data cargo test -p chipwise-gate --test plan export_wrapped -- --ignored`
+/// `CHIPWISE_LAB_OUT=cam/lab/.cache/lab-data cargo test -p chipwise-gate --test plan export_wrapped -- --ignored`
 #[test]
 #[ignore = "writes a Lab export for manual viewing"]
 fn export_wrapped_pocket_lab_case() {

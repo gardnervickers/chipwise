@@ -117,7 +117,7 @@ def test_scope_follows_the_kind_of_file_that_changed():
     assert workspace({"crates/chipwise-report/tests/fixtures/real-mold/mold.ngc"})
     assert workspace({"cam/fixtures/coupons/pocket.step"})
     assert workspace({"Cargo.lock"})
-    assert workspace({"cam/web-next/views.js"})
+    assert workspace({"cam/lab/lib/viewport.js"})
     assert workspace({"crates/chipwise-gcode/CONTRACT.md"})
     assert workspace({"tests/fixtures/native-face-apply-normalization.json"})
     # Unknown changes take the whole workspace.

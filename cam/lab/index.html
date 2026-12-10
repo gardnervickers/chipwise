@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Chipwise Lab</title>
+  <link rel="stylesheet" href="./lib/chipwise.css">
+  <link rel="stylesheet" href="./lib/workbench.css">
+  <link rel="stylesheet" href="./lab.css">
+  <script type="importmap">{"imports":{"three":"./vendor/three.module.min.js"}}</script>
+  <script type="module" src="./main.js"></script>
+</head>
+<body>
+  <header class="topbar lab-topbar">
+    <div class="identity">
+      <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+      <strong class="brand">Chipwise</strong><h1 class="product">Lab</h1>
+    </div>
+    <a class="btn small link" href="/wb/">Workbench</a>
+  </header>
+  <div class="lab-layout">
+    <aside class="lab-cases" aria-label="Oracle cases">
+      <h2>Cases</h2>
+      <label class="lab-filter" for="lab-tag">Filter by tag</label>
+      <select id="lab-tag" disabled><option value="">All tags</option></select>
+      <nav id="lab-cases" aria-label="Cases"><p role="status">Loading cases…</p></nav>
+    </aside>
+    <main class="lab-workspace" tabindex="-1">
+      <div class="lab-case-heading">
+        <div>
+          <h2 id="lab-title">Oracle cases</h2>
+          <p class="mono muted" id="lab-id"></p>
+        </div>
+        <label>Report tier <select id="lab-tier" disabled><option value="fast">Fast</option><option value="full">Full</option></select></label>
+      </div>
+      <p id="lab-case-status" class="note" role="status" hidden></p>
+      <div id="lab-case" hidden>
+        <section class="lab-section" aria-labelledby="lab-scene-title">
+          <div class="lab-scene-controls">
+            <h3 id="lab-scene-title">Scene</h3>
+            <div class="lab-layers" aria-label="Scene layers">
+              <label class="check"><input type="checkbox" data-layer="Part" checked>Part</label>
+              <label class="check"><input type="checkbox" data-layer="Stock" checked>Stock</label>
+              <label class="check"><input type="checkbox" data-layer="Fixtures" checked>Fixtures</label>
+              <span aria-hidden="true" class="lab-divider"></span>
+              <label class="check"><input type="checkbox" data-layer="cut" checked>Cutting</label>
+              <label class="check"><input type="checkbox" data-layer="link" checked>Linking / lead</label>
+              <label class="check"><input type="checkbox" data-layer="rapid" checked>Rapid</label>
+              <label class="check"><input type="checkbox" data-layer="Axis" checked>Tool axes</label>
+            </div>
+            <button id="lab-fit" class="btn small" type="button">Fit to part</button>
+          </div>
+          <div id="lab-scene" role="region" aria-label="Toolpath and stock viewport"></div>
+          <div class="lab-scene-footer">
+            <ul id="lab-legend" aria-label="Toolpath legend"></ul>
+            <span class="muted">Drag to orbit · Shift-drag to pan · Scroll to zoom</span>
+          </div>
+          <div class="lab-playback">
+            <div class="seg" aria-label="Playback view">
+              <button id="lab-part-view" type="button" aria-pressed="true">Part view</button>
+              <span id="lab-machine-view-help" title="Machine replay is unavailable for this case.">
+                <button id="lab-machine-view" type="button" aria-pressed="false" disabled>Machine view</button>
+              </span>
+            </div>
+            <button id="lab-play" class="btn small" type="button">Play</button>
+            <input id="lab-time" aria-label="Playback time" type="range" min="0" max="0" value="0" step="any">
+            <output class="mono" id="lab-clock" for="lab-time">0.000 / 0.000 s</output>
+            <label>Speed <select id="lab-speed">
+              <option value="0.25">0.25×</option><option value="0.5">0.5×</option>
+              <option value="1" selected>1×</option><option value="2">2×</option><option value="4">4×</option>
+            </select></label>
+          </div>
+          <div id="lab-machine-controls" hidden>
+            <div id="lab-joints" class="mono" aria-label="Machine joints"></div>
+            <div class="lab-machine-events">
+              <span id="lab-machine-profile" class="muted"></span>
+              <span id="lab-motion-event"></span>
+              <select id="lab-jump-event" aria-label="Jump to machine event"></select>
+            </div>
+          </div>
+          <div class="lab-scene-footer">
+            <output id="lab-active-line" class="muted" for="lab-time"></output>
+            <span class="muted" id="lab-stock-status" role="status">Initial stock</span>
+          </div>
+          <p id="lab-source" class="mono" role="status">Select a toolpath move to inspect its source.</p>
+        </section>
+        <div id="lab-report" aria-live="polite"></div>
+        <section id="lab-comparison" class="lab-section" aria-labelledby="lab-comparison-title">
+          <div class="lab-section-heading"><h3 id="lab-comparison-title">Reference comparison</h3></div>
+          <div id="lab-comparison-data"></div>
+        </section>
+      </div>
+    </main>
+  </div>
+</body>
+</html>

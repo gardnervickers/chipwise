@@ -6,8 +6,8 @@ usage: scripts/preflight.sh [--bless] [--list] [--full] [--base REF]
 The full gate (scripts/check.sh) takes 10+ minutes and most of its reds have
 been stale goldens and ratchets that fail in seconds. Preflight runs exactly
 those, against the whole workspace, so a change in one crate that moves a
-golden owned by another (a new setting reaches operation-kinds.json, the
-inspector golden, cutting_capture, ...) shows up here:
+golden owned by another (a new setting reaches operation-kinds.json,
+cutting_capture, ...) shows up here:
 
 1. crate layering (scripts/check_crate_layers.py), and that the change adds
    no test to the slow list (scripts/suite_rules.py);
@@ -20,10 +20,10 @@ inspector golden, cutting_capture, ...) shows up here:
    also plans a job stays in the gate). They are found by scanning the
    sources, so a new one joins preflight without a list to keep. Tests listed
    in scripts/slow-tests.txt stay out;
-4. every Node test (web-next, workbench, Fusion dashboards), about 3 s.
+4. every Node test (Lab, workbench, Fusion dashboards), about 3 s.
 
 --bless regenerates every golden in one go: the Rust contract tests run with
-UPDATE_GOLDEN=1, then the Node tests (the inspector golden reads the
+UPDATE_GOLDEN=1, then the Node tests (the workbench tests read the
 operation-kinds fixture the Rust step just wrote), then a normal preflight
 confirms the result and lists the changed files. Review that diff before
 committing: a golden that moved for a reason you did not intend is a bug, not
