@@ -2,6 +2,8 @@
 
 use serde::Serialize;
 
+use super::OpKind;
+
 /// Feature kinds use the same names as the workbench geometry list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -190,7 +192,7 @@ pub(super) const SURFACE: TargetSpec = TargetSpec {
         TargetPreset::AllHoleEdges,
     ],
     resolution: Resolution::Surface,
-    template_kind: Some("parallel_finish"),
+    template_kind: Some(PARALLEL_FINISH),
     ..NONE
 };
 
@@ -253,7 +255,7 @@ pub(super) const HOLE_TARGETS: TargetSpec = TargetSpec {
 };
 
 pub(super) const DRILLING: TargetSpec = TargetSpec {
-    template_kind: Some("holes"),
+    template_kind: Some(HOLES),
     ..HOLE_TARGETS
 };
 
@@ -268,13 +270,13 @@ pub(super) const TAP: TargetSpec = TargetSpec {
         pilot_setting: "tap_drill_mm",
         template_kind: "holes",
     }),
-    alternate_template_kind: Some("thread"),
+    alternate_template_kind: Some(THREAD),
     ..HOLE_TARGETS
 };
 
 pub(super) const THREAD_TARGETS: TargetSpec = TargetSpec {
     hole_kinds: &[HoleKind::Threaded],
-    alternate_template_kind: Some("tap"),
+    alternate_template_kind: Some(TAP_KIND),
     ..HOLE_TARGETS
 };
 
@@ -301,18 +303,16 @@ pub(super) const CHAMFER: TargetSpec = TargetSpec {
 };
 
 // Native kind names that planner code compares against.
-pub const FACING: &str = "facing";
-pub const ROUGHING: &str = "roughing";
-pub const FLAT_FINISH: &str = "flat_finish";
-pub const WALL_FINISH: &str = "wall_finish";
-pub const SLOT: &str = "slot";
-pub(crate) const DRILLING_KIND: &str = "drilling";
-pub(crate) const REAMING_KIND: &str = "reaming";
-pub(crate) const HOLES: &str = "holes";
-pub(crate) const THREAD: &str = "thread";
-pub const OUTSIDE_PROFILE: &str = "outside_profile";
-pub(crate) const REST_FINISH: &str = "rest";
-pub(crate) const REST_ROUGH: &str = "rest_rough";
+pub const FACING: &str = OpKind::Facing.as_str();
+pub const ROUGHING: &str = OpKind::Roughing.as_str();
+pub const FLAT_FINISH: &str = OpKind::FlatFinish.as_str();
+pub const WALL_FINISH: &str = OpKind::WallFinish.as_str();
+pub const SLOT: &str = OpKind::Slot.as_str();
+pub(crate) const DRILLING_KIND: &str = OpKind::Drilling.as_str();
+pub(crate) const REAMING_KIND: &str = OpKind::Reaming.as_str();
+pub(crate) const HOLES: &str = OpKind::Holes.as_str();
+pub(crate) const THREAD: &str = OpKind::Thread.as_str();
+pub const OUTSIDE_PROFILE: &str = OpKind::OutsideProfile.as_str();
 
 pub(crate) fn is_roughing(kind: &str) -> bool {
     kind == ROUGHING
@@ -344,22 +344,16 @@ pub fn is_thread(kind: &str) -> bool {
 }
 
 /// Chain shapes accepted by geometry selection for this native toolpath kind.
-pub fn chain_kinds(kind: &str) -> &'static [&'static str] {
+pub fn chain_kinds(kind: OpKind) -> &'static [&'static str] {
     match kind {
-        FACING | ROUGHING | FLAT_FINISH | WALL_FINISH | SLOT | OUTSIDE_PROFILE | TRACE
-        | EDGE_CHAMFER | WRAPPED_TRACE | SWARF_FINISH | PARALLEL_FINISH | WATERLINE_FINISH
-        | STEEP_SHALLOW_FINISH | "scallop_finish" | "pencil" | REST_FINISH | REST_ROUGH | HOLES
-        | THREAD | COUNTERBORE_KIND | SPOT | TAP_KIND | "drilling" | "bore" | "reaming" => {
-            &["open", "closed"]
-        }
-        WRAPPED_POCKET | ROTARY_ROUGH | ROTARY_FINISH => &["closed"],
-        _ => &[],
+        OpKind::WrappedPocket | OpKind::RotaryRough | OpKind::RotaryFinish => &["closed"],
+        _ => &["open", "closed"],
     }
 }
 
 /// Methods that consume independent tangent extensions on open guide chains.
-pub fn chain_extensions(kind: &str) -> bool {
-    matches!(kind, TRACE | OUTSIDE_PROFILE)
+pub fn chain_extensions(kind: OpKind) -> bool {
+    matches!(kind, OpKind::Trace | OpKind::OutsideProfile)
 }
 
 /// Tool types the automatic choice looks among, best first, in the flat
@@ -374,12 +368,18 @@ pub fn taps(kind: &str) -> bool {
 }
 
 /// Ways the area resolver can close an open wall selection against stock.
-pub fn chain_closures(kind: &str) -> &'static [&'static str] {
+pub fn chain_closures(kind: OpKind) -> &'static [&'static str] {
     match kind {
-        FACING | ROUGHING | FLAT_FINISH | PARALLEL_FINISH | WATERLINE_FINISH
-        | STEEP_SHALLOW_FINISH | "scallop_finish" | "pencil" | REST_FINISH | REST_ROUGH => {
-            &["tangent", "closest", "parallel", "join"]
-        }
+        OpKind::Facing
+        | OpKind::Roughing
+        | OpKind::FlatFinish
+        | OpKind::ParallelFinish
+        | OpKind::WaterlineFinish
+        | OpKind::SteepShallowFinish
+        | OpKind::ScallopFinish
+        | OpKind::Pencil
+        | OpKind::Rest
+        | OpKind::RestRough => &["tangent", "closest", "parallel", "join"],
         _ => &[],
     }
 }
@@ -394,25 +394,25 @@ pub(crate) fn checks_finish_stock(kind: &str) -> bool {
 }
 
 /// Kinds whose cutting load follows the face-milling model in workholding checks.
-const FACE_MILLING: &[&str] = &["facing"];
+const FACE_MILLING: &[&str] = &[FACING];
 
 pub(crate) fn face_mills(kind: &str) -> bool {
     FACE_MILLING.contains(&kind)
 }
 
-pub(crate) const COUNTERBORE_KIND: &str = "counterbore";
-pub const EDGE_CHAMFER: &str = "edge_chamfer";
-pub const PARALLEL_FINISH: &str = "parallel_finish";
-pub(crate) const SPOT: &str = "spot";
-pub(crate) const SWARF_FINISH: &str = "swarf_finish";
-pub(crate) const TAP_KIND: &str = "tap";
-pub(crate) const TRACE: &str = "trace";
-pub const WRAPPED_POCKET: &str = "wrapped_pocket";
-pub const ROTARY_FINISH: &str = "rotary_finish";
-pub const ROTARY_ROUGH: &str = "rotary_rough";
-pub const WRAPPED_TRACE: &str = "wrapped_trace";
-pub(crate) const WATERLINE_FINISH: &str = "waterline_finish";
-pub const STEEP_SHALLOW_FINISH: &str = "steep_shallow_finish";
+pub(crate) const COUNTERBORE_KIND: &str = OpKind::Counterbore.as_str();
+pub const EDGE_CHAMFER: &str = OpKind::EdgeChamfer.as_str();
+pub const PARALLEL_FINISH: &str = OpKind::ParallelFinish.as_str();
+pub(crate) const SPOT: &str = OpKind::Spot.as_str();
+pub(crate) const SWARF_FINISH: &str = OpKind::SwarfFinish.as_str();
+pub(crate) const TAP_KIND: &str = OpKind::Tap.as_str();
+pub(crate) const TRACE: &str = OpKind::Trace.as_str();
+pub const WRAPPED_POCKET: &str = OpKind::WrappedPocket.as_str();
+pub const ROTARY_FINISH: &str = OpKind::RotaryFinish.as_str();
+pub const ROTARY_ROUGH: &str = OpKind::RotaryRough.as_str();
+pub const WRAPPED_TRACE: &str = OpKind::WrappedTrace.as_str();
+pub(crate) const WATERLINE_FINISH: &str = OpKind::WaterlineFinish.as_str();
+pub const STEEP_SHALLOW_FINISH: &str = OpKind::SteepShallowFinish.as_str();
 
 /// Keys on geometry records used during target resolution.
 pub(crate) const ADJACENT_FACE_FIELD: &str = "face";

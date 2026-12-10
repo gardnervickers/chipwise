@@ -5,7 +5,10 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{SurfaceTargets, geometry_without_chains, roughing, select, target_strategy};
-use crate::{GeometryChain, Operation, OperationTargets, plan, spec::targets as kinds};
+use crate::{
+    GeometryChain, Operation, OperationTargets, plan,
+    spec::{OpKind, targets as kinds},
+};
 
 /// Return the actual trimming wires of the selected machining levels, including islands.
 /// An open-sided pocket still has a trimmed floor at its mouth. No closing edge is invented.
@@ -823,7 +826,7 @@ impl<'a> BoreSegment<'a> {
         });
         Ok(if self.enlargement {
             let mut group = one_hole(self.template, self.id)?;
-            if strategy.native_kind != kinds::COUNTERBORE_KIND {
+            if strategy.native_kind != OpKind::Counterbore {
                 let nominal = strategy
                     .targets
                     .nominal_holes
@@ -831,7 +834,7 @@ impl<'a> BoreSegment<'a> {
                 if !nominal
                     && !matches!(
                         strategy.native_kind,
-                        kinds::HOLES | kinds::REAMING_KIND | kinds::DRILLING_KIND | kinds::SPOT
+                        OpKind::Holes | OpKind::Reaming | OpKind::Drilling | OpKind::Spot
                     )
                 {
                     return Err("This enlargement has no recognized thread. Pick a threaded segment or supply its pilot diameter.".into());

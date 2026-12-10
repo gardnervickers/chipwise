@@ -35,7 +35,7 @@ fn scan(root: &Path, dir: &Path, kinds: &BTreeSet<&str>, found: &mut BTreeMap<St
 fn kind_literals_outside_strategy_specs_stay_within_their_file_allowance() {
     let mut kinds = BTreeSet::new();
     for spec in specs() {
-        kinds.insert(spec.native_kind);
+        kinds.insert(spec.native_kind.as_str());
         kinds.extend(spec.native_display_aliases);
         kinds.extend(spec.ui_kinds.iter().map(|ui| ui.kind));
         kinds.extend(spec.client_kinds.iter().map(|client| client.id));

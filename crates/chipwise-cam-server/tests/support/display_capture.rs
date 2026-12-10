@@ -104,7 +104,7 @@ fn registry(capture: &mut Capture) {
     let mut kinds = BTreeSet::from(["unknown_kind", ""]);
     let mut keys = BTreeSet::from(["unknownSetting", ""]);
     for strategy in spec::specs() {
-        kinds.insert(strategy.native_kind);
+        kinds.insert(strategy.native_kind.as_str());
         kinds.extend(strategy.native_display_aliases);
         kinds.extend(strategy.ui_kinds.iter().map(|ui| ui.kind));
         kinds.extend(strategy.client_kinds.iter().map(|client| client.id));

@@ -474,7 +474,7 @@ pub fn methods_for_kind(kind: &str) -> Vec<(CommandId, &'static Method)> {
 pub fn kind_for(command: CommandId, method: &str) -> Option<&'static str> {
     let method = find_method(command, method)?;
     match method.kind {
-        Some(_) => Some(method.strategy()?.native_kind),
+        Some(_) => Some(method.strategy()?.native_kind.as_str()),
         None => UNLISTED
             .iter()
             .find(|(_, owner, id)| *owner == command && *id == method.id)
