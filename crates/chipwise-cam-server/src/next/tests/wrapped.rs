@@ -372,7 +372,7 @@ async fn shaft_wrapped(
     );
     assert!(metrics.gouge_max_mm <= case.tolerance_mm);
     assert!(metrics.removed_volume_mm3 > 0.);
-    // CHIPWISE_LAB_OUT=cam/web-next/.cache/lab-data writes the case for the Lab.
+    // CHIPWISE_LAB_OUT=cam/lab/.cache/lab-data writes the case for the Lab.
     if let Some(out) = std::env::var_os("CHIPWISE_LAB_OUT") {
         case.id = format!("{case_id}/em3");
         case.tags = vec!["rotary".into(), "wrapped".into()];

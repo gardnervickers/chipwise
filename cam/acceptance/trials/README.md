@@ -10,7 +10,7 @@ A3 measures whether a fresh machinist can finish a real job and meet a random sh
 
 ### NixOS browser setup
 
-Put `node` on the persona's `PATH` and set `NODE_PATH` to the serving checkout's `cam/web-next/node_modules`. Use `require('playwright')` in the Node REPL so Node searches `NODE_PATH`. Dynamic `import()` ignores it. Give the persona the Chromium `executablePath` (for example `google-chrome-stable`) and pass `--no-sandbox` if required by the launch environment. Set `CHROMIUM_PATH` for the refresh script's startup screenshots.
+Put `node` on the persona's `PATH` and set `NODE_PATH` to the serving checkout's `cam/lab/node_modules`. Use `require('playwright')` in the Node REPL so Node searches `NODE_PATH`. Dynamic `import()` ignores it. Give the persona the Chromium `executablePath` (for example `google-chrome-stable`) and pass `--no-sandbox` if required by the launch environment. Set `CHROMIUM_PATH` for the refresh script's startup screenshots.
 
 The Bracket dry run on 1 December 2026 piped the filled brief on stdin to `codex exec --skip-git-repo-check -s workspace-write -c sandbox_workspace_write.network_access=true -C <trial dir>`.
 

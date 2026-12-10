@@ -269,7 +269,7 @@ fn tcp_and_pivot_posts_replay_to_the_same_tip() {
 }
 
 /// Write the helical finish as a static Lab case for viewing:
-/// `CHIPWISE_LAB_OUT=cam/web-next/.cache/lab-data cargo test -p chipwise-gate --test plan export_lobe -- --ignored`
+/// `CHIPWISE_LAB_OUT=cam/lab/.cache/lab-data cargo test -p chipwise-gate --test plan export_lobe -- --ignored`
 #[test]
 #[ignore = "writes a Lab export for manual viewing"]
 fn export_lobe_helix_lab_case() {

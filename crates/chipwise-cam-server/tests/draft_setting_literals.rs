@@ -16,7 +16,7 @@ struct Allowance<'a> {
 #[test]
 fn draft_setting_literals_stay_within_their_documented_allowances() {
     let catalog: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../cam/web-next/tests/fixtures/operation-kinds.json"
+        "fixtures/operation-kinds.json"
     ))
     .unwrap();
     let mut settings = BTreeSet::new();

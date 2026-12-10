@@ -20,7 +20,7 @@ inspector golden, cutting_capture, ...) shows up here:
    also plans a job stays in the gate). They are found by scanning the
    sources, so a new one joins preflight without a list to keep. Tests listed
    in scripts/slow-tests.txt stay out;
-4. every Node test (web-next, workbench, Fusion dashboards), about 3 s.
+4. every Node test (Lab, workbench, Fusion dashboards), about 3 s.
 
 --bless regenerates every golden in one go: the Rust contract tests run with
 UPDATE_GOLDEN=1, then the Node tests (the inspector golden reads the

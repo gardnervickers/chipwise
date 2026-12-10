@@ -149,7 +149,7 @@ def workspace_path(port, state, override):
 def refresh(args, checkout, state):
     commit = update_checkout(checkout, args.ref)
     binary = build_server(checkout)
-    web = checkout / "cam/web-next"
+    web = checkout / "cam/lab"
     ensure_playwright(web)
 
     output = args.screenshot_dir or Path("/tmp") / datetime.now(timezone.utc).strftime(
