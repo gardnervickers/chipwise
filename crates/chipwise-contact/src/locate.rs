@@ -825,7 +825,7 @@ impl<'m> Locator<'m> {
                     let normal = if center.r == 0.0 {
                         tool_point.with_z(tool_point.z - center.z)
                     } else {
-                        let radius = tool_point.x.hypot(tool_point.y);
+                        let radius = chipwise_trig::hypot(tool_point.x, tool_point.y);
                         meridian_normal(tool_point, radius - center.r, tool_point.z - center.z)?
                     };
                     if ccw { normal } else { -normal }
@@ -843,7 +843,7 @@ fn meridian_normal(point: Point3, radial: f64, axial: f64) -> Option<Vec3> {
     if radial == 0.0 {
         return Some(Vec3::Z * axial);
     }
-    let radius = point.x.hypot(point.y);
+    let radius = chipwise_trig::hypot(point.x, point.y);
     (radius > 0.0).then(|| {
         Vec3::new(
             (point.x / radius) * radial,

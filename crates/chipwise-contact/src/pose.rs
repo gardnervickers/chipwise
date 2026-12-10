@@ -26,7 +26,7 @@ impl ToolPose {
     /// Returns an error for a non-finite or unrepresentable tip.
     pub fn to_tool_frame(self) -> Result<Rigid<Part, Tool>, ContactError> {
         let axis = self.axis.get().normalize();
-        let radial = axis.x.hypot(axis.y);
+        let radial = chipwise_trig::hypot(axis.x, axis.y);
         let from_tool = if radial == 0.0 {
             if axis.z < 0.0 {
                 DQuat::from_xyzw(1.0, 0.0, 0.0, 0.0)

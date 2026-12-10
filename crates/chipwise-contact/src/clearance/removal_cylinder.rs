@@ -236,7 +236,7 @@ impl ClearColumn {
         } else {
             // A band extending outside the column can use only the portion
             // of the certified clearance that exceeds its extension.
-            self.clearance - (-lower).max(0.0).hypot((-side).max(0.0))
+            self.clearance - chipwise_trig::hypot((-lower).max(0.0), (-side).max(0.0))
         };
         height_clearance.max(approach_clearance)
     }
@@ -593,7 +593,7 @@ fn cell_bound(
                     .max(to.dot(axis))
                     .max(-cylinder.depth_mm() - from.dot(axis).min(to.dot(axis)))
                     + tilt;
-                radial.max(0.0).hypot(axial.max(0.0)) + radial.max(axial).min(0.0)
+                chipwise_trig::hypot(radial.max(0.0), axial.max(0.0)) + radial.max(axial).min(0.0)
             };
             // The cylinder's signed distance is 1-Lipschitz. The box ball
             // can tighten the concentric disc bound after transverse splitting.
@@ -614,7 +614,7 @@ fn cell_bound(
         return Ok(Bound::Proven(permitted));
     }
     let local_center = Point3::ZERO.clamp(cell.min, cell.max);
-    if local_center.x.hypot(local_center.y) > cell.radius + pad {
+    if chipwise_trig::hypot(local_center.x, local_center.y) > cell.radius + pad {
         return Ok(Bound::Outside);
     }
     let (cutter_distance, _) = solid.distance(center, true);
@@ -693,7 +693,7 @@ fn cell_bound(
 }
 
 fn full_radius(half: Vec3) -> f64 {
-    half.x.hypot(half.y).hypot(half.z)
+    chipwise_trig::hypot(chipwise_trig::hypot(half.x, half.y), half.z)
 }
 
 // Each coordinate slab contains the entire part. Minimise signed distance

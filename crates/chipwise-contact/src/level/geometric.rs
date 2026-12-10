@@ -146,10 +146,10 @@ impl<'c, 'm> ChartLevel<'c, 'm> {
                 what: "Chart fibre requires a finite nonnegative lift speed bound",
             });
         }
-        let tool_extent = self
-            .contact
-            .radius
-            .hypot(self.contact.z[0].abs().max(self.contact.z[1].abs()));
+        let tool_extent = chipwise_trig::hypot(
+            self.contact.radius,
+            self.contact.z[0].abs().max(self.contact.z[1].abs()),
+        );
         let width = end - start;
         let min_width = self.contact.numerical_tolerance() / 1024.0;
         let mut work = 0;

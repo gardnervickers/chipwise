@@ -97,8 +97,8 @@ impl ArcPath {
         let start_v = start[v] - center[v];
         let end_u = end[u] - center[u];
         let end_v = end[v] - center[v];
-        let start_radius = start_u.hypot(start_v);
-        let end_radius = end_u.hypot(end_v);
+        let start_radius = chipwise_trig::hypot(start_u, start_v);
+        let end_radius = chipwise_trig::hypot(end_u, end_v);
         let max_radius = start_radius.max(end_radius);
         if start_radius <= 0.0
             || end_radius <= 0.0
@@ -110,8 +110,8 @@ impl ArcPath {
             return None;
         }
 
-        let start_angle = start_v.atan2(start_u);
-        let end_angle = end_v.atan2(end_u);
+        let start_angle = chipwise_trig::atan2(start_v, start_u);
+        let end_angle = chipwise_trig::atan2(end_v, end_u);
         let direction = if clockwise { -1.0 } else { 1.0 };
         let mut partial = (direction * (end_angle - start_angle)).rem_euclid(TAU);
         if partial == 0.0 {
@@ -145,7 +145,7 @@ impl ArcPath {
         let [u, v, _] = plane_axes(plane);
         let du = end[u] - start[u];
         let dv = end[v] - start[v];
-        let chord = du.hypot(dv);
+        let chord = chipwise_trig::hypot(du, dv);
         let radius = signed_radius.abs();
         if chord == 0.0 {
             return Err(ArcError::CoincidentRadiusEndpoints);
@@ -211,7 +211,7 @@ impl ArcPath {
         }
         let [u, v, w] = self.axes;
         let radius = self.radius_at(t);
-        let (sin, cos) = (self.start_angle + t * self.sweep).sin_cos();
+        let (sin, cos) = chipwise_trig::sin_cos(self.start_angle + t * self.sweep);
         let mut point = self.center;
         point[u] += radius * cos;
         point[v] += radius * sin;
@@ -223,12 +223,15 @@ impl ArcPath {
         let w = self.axes[2];
         let radial = self.end_radius - self.start_radius;
         let axial = self.end[w] - self.start[w];
-        (self.radius_at(t) * self.sweep).hypot(radial.hypot(axial))
+        chipwise_trig::hypot(
+            self.radius_at(t) * self.sweep,
+            chipwise_trig::hypot(radial, axial),
+        )
     }
 
     pub(crate) fn inverse_time_length(&self) -> f64 {
         let w = self.axes[2];
-        (self.start_radius * self.sweep).hypot(self.end[w] - self.start[w])
+        chipwise_trig::hypot(self.start_radius * self.sweep, self.end[w] - self.start[w])
     }
 
     pub(crate) fn length(&self) -> f64 {
@@ -251,8 +254,10 @@ impl ArcPath {
         }
         // Each planar coordinate has stationary points at cardinal values of
         // this phase. It is monotone with angle, including when radius drifts.
-        let phase =
-            |t| self.start_angle + t * self.sweep - radius_per_radian.atan2(self.radius_at(t));
+        let phase = |t| {
+            self.start_angle + t * self.sweep
+                - chipwise_trig::atan2(radius_per_radian, self.radius_at(t))
+        };
         let phase_start = phase(0.0);
         let phase_end = phase(1.0);
         let ascending = phase_start < phase_end;
@@ -286,8 +291,8 @@ impl ArcPath {
                 let mut point = self.point(t);
                 let radius = self.radius_at(t);
                 let sign = if cardinal < PI { 1.0 } else { -1.0 };
-                point[axis] =
-                    self.center[axis] + sign * radius * (radius / radius.hypot(radius_per_radian));
+                point[axis] = self.center[axis]
+                    + sign * radius * (radius / chipwise_trig::hypot(radius, radius_per_radian));
                 bounds.include(point);
             }
         }
@@ -300,7 +305,7 @@ fn difference(a: Xyz, b: Xyz) -> Xyz {
 }
 
 fn norm(p: Xyz) -> f64 {
-    p[0].hypot(p[1]).hypot(p[2])
+    chipwise_trig::hypot(chipwise_trig::hypot(p[0], p[1]), p[2])
 }
 
 fn lerp(a: Xyz, b: Xyz, t: f64) -> Xyz {
@@ -463,7 +468,7 @@ mod tests {
         let end = [5.0, 0.0, -10.0];
         let path = ArcPath::new(start, end, [0.0; 3], Plane::Xy, true, 2).unwrap();
         near(path.sweep, -2.0 * TAU);
-        near(path.length(), (10.0 * TAU).hypot(10.0));
+        near(path.length(), chipwise_trig::hypot(10.0 * TAU, 10.0));
         let bounds = path.bounds();
         near(bounds.min[0][0], -5.0);
         near(bounds.min[1][1], -5.0);

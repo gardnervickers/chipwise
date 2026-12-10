@@ -5,5 +5,6 @@ edition = "2024"
 description = "Independent verifier for posted Chipwise G-code"
 
 [dependencies]
+chipwise-trig = { path = "../chipwise-trig" }
 serde.workspace = true
 serde_json.workspace = true

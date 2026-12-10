@@ -29,7 +29,7 @@ pub(super) fn plane_word(plane: Plane) -> &'static str {
 pub(super) fn principal(normal: Point, planes: &[Plane]) -> Option<(Plane, f64)> {
     planes.iter().find_map(|&plane| {
         let [u, v, w] = plane_axes(plane);
-        (normal[u].hypot(normal[v]) <= 1e-7 && (normal[w].abs() - 1.0).abs() < 1e-9)
+        (chipwise_trig::hypot(normal[u], normal[v]) <= 1e-7 && (normal[w].abs() - 1.0).abs() < 1e-9)
             .then_some((plane, normal[w].signum()))
     })
 }
@@ -155,7 +155,7 @@ impl ArcBlock {
         // A nearly principal normal also needs a linear bound for large arcs.
         let tilt = norm(cross(normal, curve.normal));
         let extent = curve.radius() * 4.0 + norm(sub(curve.to, curve.from));
-        let radial_end = (end[u] - center[u]).hypot(end[v] - center[v]);
+        let radial_end = chipwise_trig::hypot(end[u] - center[u], end[v] - center[v]);
         let error = arc_error_bound(curve, decoded, radial_end) + tilt * extent;
         (error <= budget).then_some(Self {
             plane,

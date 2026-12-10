@@ -563,7 +563,7 @@ fn tube_bound<C: LevelChart + ?Sized>(
             return Ok(None);
         }
     }
-    Ok(Some(padding.hypot(padding) + guard))
+    Ok(Some(chipwise_trig::hypot(padding, padding) + guard))
 }
 
 fn strip_bound<C: LevelChart + ?Sized>(

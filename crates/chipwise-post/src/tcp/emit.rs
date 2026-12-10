@@ -15,8 +15,8 @@ use chipwise_geom::{
     tolerance::{ToleranceBudget, ToleranceStage},
 };
 use chipwise_kinematics::{
-    IDENTITY, JointName, Joints, Kinematics, LoweredItem, LoweredSpline, Point, Setup, TcpMotion, TcpMove,
-    add, norm, scale, sub,
+    IDENTITY, JointName, Joints, Kinematics, LoweredItem, LoweredSpline, Point, Setup, TcpMotion,
+    TcpMove, add, norm, scale, sub,
 };
 use chipwise_toolpath::{
     CompensationChange, CompensationSide, CubicSpline, Feed, MAX_WEAR_RADIUS_MM, MachineEvent,
@@ -1330,7 +1330,7 @@ impl<'a> Writer<'a> {
     ) -> Result<(), Error> {
         let from = grid(self.linear, from).map_err(|e| self.bad_wear(e))?;
         let to = grid(self.linear, to).map_err(|e| self.bad_wear(e))?;
-        let length = (to[0] - from[0]).hypot(to[1] - from[1]);
+        let length = chipwise_trig::hypot(to[0] - from[0], to[1] - from[1]);
         let (lead, minimum) = match change {
             Some(CompensationChange::Left | CompensationChange::Right) => {
                 ("entry", MAX_WEAR_RADIUS_MM)
@@ -1353,7 +1353,7 @@ impl<'a> Writer<'a> {
         let from = grid(self.linear, from).map_err(|e| self.bad_wear(e))?;
         let to = grid(self.linear, to).map_err(|e| self.bad_wear(e))?;
         let center = add(from, arc.offsets);
-        let radius = |p: Point| (p[0] - center[0]).hypot(p[1] - center[1]);
+        let radius = |p: Point| chipwise_trig::hypot(p[0] - center[0], p[1] - center[1]);
         // Either sign of wear is allowed, so the arc becomes concave relative
         // to the applied offset at one of the two limits.
         if radius(from).min(radius(to)) <= MAX_WEAR_RADIUS_MM + WEAR_NUMERICAL_MM {

@@ -335,13 +335,14 @@ fn cylinder_mesh(center: Point3, axis: Unit3, diameter: f64, length: f64) -> Opt
     const SIDES: u32 = 32;
     // Circumscribe the requested cylinder so the facet approximation cannot
     // miss contact near the curved surface.
-    let radius = diameter * 0.5 / (PI / f64::from(SIDES)).cos();
+    let radius = diameter * 0.5 / chipwise_trig::cos(PI / f64::from(SIDES));
     let (u, v) = axis.any_orthonormal_pair();
     let vertices = [-0.5, 0.5]
         .into_iter()
         .flat_map(|z| {
             (0..SIDES).map(move |i| {
-                let (sin, cos) = ((f64::from(i) + 0.5) * TAU / f64::from(SIDES)).sin_cos();
+                let (sin, cos) =
+                    chipwise_trig::sin_cos((f64::from(i) + 0.5) * TAU / f64::from(SIDES));
                 center + (u.get() * cos + v.get() * sin) * radius + axis.get() * (z * length)
             })
         })

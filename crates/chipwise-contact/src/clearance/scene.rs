@@ -480,7 +480,7 @@ fn edge_norm(value: Vec3) -> f64 {
 }
 
 fn norm(value: Vec3) -> f64 {
-    value.x.hypot(value.y).hypot(value.z)
+    chipwise_trig::hypot(chipwise_trig::hypot(value.x, value.y), value.z)
 }
 
 pub(super) struct Obstacle<'scene> {

@@ -211,11 +211,11 @@ fn cone_projection(
         }
         let x = Unit3::new(pole_vec.cross(reference.get()).cross(pole_vec))?.get();
         let y = pole_vec.cross(x);
-        let direction = |angle: f64| x * angle.cos() + y * angle.sin();
+        let direction = |angle: f64| x * chipwise_trig::cos(angle) + y * chipwise_trig::sin(angle);
         let start = min.rem_euclid(TAU);
         let end = start + width;
         if let Some(nearest) = normalized(equator) {
-            let preferred = equator.dot(y).atan2(equator.dot(x));
+            let preferred = chipwise_trig::atan2(equator.dot(y), equator.dot(x));
             if (preferred - start).rem_euclid(TAU) <= width {
                 nearest.get()
             } else if direction(end).dot(equator) > direction(start).dot(equator) {
@@ -236,8 +236,8 @@ fn cone_projection(
     // desired-axis dot product at every possible tilt.
     let axial = desired.get().dot(pole_vec);
     let transverse = desired.get().dot(radial);
-    let dot = |t: f64| axial * t.cos() + transverse * t.sin();
-    let stationary = transverse.atan2(axial);
+    let dot = |t: f64| axial * chipwise_trig::cos(t) + transverse * chipwise_trig::sin(t);
+    let stationary = chipwise_trig::atan2(transverse, axial);
     let tilt = if (min_tilt..=max_tilt).contains(&stationary) {
         stationary
     } else if dot(max_tilt) > dot(min_tilt) {
@@ -250,7 +250,7 @@ fn cone_projection(
     } else if tilt == PI {
         Some(-pole)
     } else {
-        Unit3::new(pole_vec * tilt.cos() + radial * tilt.sin())
+        Unit3::new(pole_vec * chipwise_trig::cos(tilt) + radial * chipwise_trig::sin(tilt))
     }
 }
 
@@ -444,7 +444,7 @@ fn critical_phases(spindle: Unit3, inner: Stage, pole: Unit3) -> impl Iterator<I
     let a = inner.direction.get();
     let b = pole.get();
     let s = spindle.get();
-    let phase = b.dot(a.cross(s)).atan2(b.dot(s - a * a.dot(s)));
+    let phase = chipwise_trig::atan2(b.dot(a.cross(s)), b.dot(s - a * a.dot(s)));
     let travel = inner.travel;
     let mut critical =
         [phase, phase + PI].map(|angle| (angle - travel.start).rem_euclid(TAU) + travel.start);
@@ -499,7 +499,7 @@ fn meridian(spindle: Unit3, inner: Stage, outer: Stage) -> Admissible {
     let a = inner.direction.get();
     let b = outer.direction.get();
     let s = spindle.get();
-    let phase = a.dot(b.cross(s)).atan2(b.dot(s));
+    let phase = chipwise_trig::atan2(a.dot(b.cross(s)), b.dot(s));
     let start = (inner.travel.start + phase).rem_euclid(TAU);
     let end = start + inner.travel.width;
     let radial = Unit3::new(a.cross(b)).unwrap_or_else(|| outer.direction.any_orthonormal_pair().0);

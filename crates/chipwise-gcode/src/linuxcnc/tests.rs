@@ -196,11 +196,11 @@ fn inverse_time_uses_helical_length_and_requires_f_on_each_feed() {
     near(arc.sweep_radians, 2.0 * TAU);
     near(
         segment.feed_mm_min.unwrap(),
-        2.0 * (2.0 * TAU * 5.0).hypot(5.0),
+        2.0 * chipwise_trig::hypot(2.0 * TAU * 5.0, 5.0),
     );
     near(
         report.totals.estimated_seconds,
-        30.0 + 60.0 * 5.0_f64.hypot(2.0) / 3000.0,
+        30.0 + 60.0 * chipwise_trig::hypot(5.0_f64, 2.0) / 3000.0,
     );
     assert_eq!(report.diagnostics[0].line, Some(3));
     assert!(!report.program_ended);

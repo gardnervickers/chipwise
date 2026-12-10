@@ -344,8 +344,10 @@ fn phase(source: Point, axis: Point, target: Point) -> Result<Phase, Error> {
         };
     }
     let target_perpendicular = sub(target, scale(axis, dot(axis, target)));
-    let angle = dot(axis, cross(perpendicular, target_perpendicular))
-        .atan2(dot(perpendicular, target_perpendicular));
+    let angle = chipwise_trig::atan2(
+        dot(axis, cross(perpendicular, target_perpendicular)),
+        dot(perpendicular, target_perpendicular),
+    );
     if norm(sub(rotate(source, axis, angle), target)) > AXIS_EPS {
         return Err(Error::UnreachableOrientation);
     }
@@ -418,7 +420,7 @@ fn orient_pair(a: IkAxis, b: IkAxis, target: Point, near: Joints) -> Result<Vec<
     let along = scale(a.direction, dot(a.direction, SPINDLE_AXIS));
     let cosine = dot(b.direction, sub(SPINDLE_AXIS, along));
     let sine = dot(b.direction, cross(a.direction, SPINDLE_AXIS));
-    let radius = cosine.hypot(sine);
+    let radius = chipwise_trig::hypot(cosine, sine);
     if radius <= AXIS_EPS {
         let b_phase = phase(SPINDLE_AXIS, b.direction, target)?;
         return Ok(wind(&[(a, Phase::Free), (b, b_phase)], near)
@@ -429,18 +431,18 @@ fn orient_pair(a: IkAxis, b: IkAxis, target: Point, near: Joints) -> Result<Vec<
     if ratio.abs() > 1.0 + AXIS_EPS {
         return Err(Error::UnreachableOrientation);
     }
-    let shift = sine.atan2(cosine);
+    let shift = chipwise_trig::atan2(sine, cosine);
     let displacement = if radius == 1.0 && dot(b.direction, along) == 0.0 {
         // An AC/BC chain whose spin axis coincides with the zero spindle has
         // the full unit projection range. Use its transverse component near a
         // pole, where the axial cosine can round to 1 before the tilt is zero.
-        norm(cross(b.direction, target)).atan2(dot(b.direction, target))
+        chipwise_trig::atan2(norm(cross(b.direction, target)), dot(b.direction, target))
     } else {
-        ratio.clamp(-1.0, 1.0).acos()
+        chipwise_trig::acos(ratio.clamp(-1.0, 1.0))
     };
     let first = shift - displacement;
     let second = shift + displacement;
-    let unique = if displacement.sin().abs() <= AXIS_EPS {
+    let unique = if chipwise_trig::sin(displacement).abs() <= AXIS_EPS {
         &[first][..]
     } else {
         &[first, second][..]

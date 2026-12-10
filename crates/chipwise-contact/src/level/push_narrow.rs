@@ -354,7 +354,7 @@ fn projection_gap(points: [Point3; 3], m: Meridian, [low, high]: [f64; 2]) -> f6
             cz, r, outer: true, ..
         } = m
         {
-            let offset = r * (dy / dy.hypot(dz));
+            let offset = r * (dy / chipwise_trig::hypot(dy, dz));
             for z in [cz - offset, cz + offset] {
                 if lo < z && z < hi {
                     record(at(z), z);

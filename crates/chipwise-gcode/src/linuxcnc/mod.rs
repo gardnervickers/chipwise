@@ -1772,7 +1772,7 @@ impl MotionFeed {
 }
 
 fn distance(a: Xyz, b: Xyz) -> f64 {
-    (a[0] - b[0]).hypot(a[1] - b[1]).hypot(a[2] - b[2])
+    chipwise_trig::hypot(chipwise_trig::hypot(a[0] - b[0], a[1] - b[1]), a[2] - b[2])
 }
 
 fn normalized_axis(axis: Xyz) -> Result<Xyz, Problem> {

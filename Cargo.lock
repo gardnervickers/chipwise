@@ -503,6 +503,7 @@ dependencies = [
 name = "chipwise-gcode"
 version = "0.1.0"
 dependencies = [
+ "chipwise-trig",
  "serde",
  "serde_json",
 ]
@@ -651,6 +652,7 @@ dependencies = [
  "chipwise-sim",
  "chipwise-toolpath",
  "chipwise-tools",
+ "chipwise-trig",
  "serde",
  "serde_json",
 ]
