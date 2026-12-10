@@ -10,7 +10,10 @@
 //! The certificate holds, on a grid across the axis, a lower bound on that
 //! spare distance. It is built once per height. A move is certified when the
 //! bound covers every sample along it and the half step between samples. The
-//! bound errs low, so a certified move is clear; a move it cannot certify is
+//! bound errs low, so a certified move is clear. Near the obstacles, where
+//! the grid's rounding is coarser than the spare distance, the shadows
+//! themselves answer: a move is certified when its centre's path keeps each
+//! band's reach from every shadow polygon. A move neither can certify is
 //! left to the swept reports, which alone produce a verdict and a witness.
 
 use chipwise_geom::{Point3, Unit3, Vec3};
@@ -42,6 +45,16 @@ pub struct LevelCertificate<'scene> {
     /// Spare distance at each cell centre, less the cell's half diagonal:
     /// a lower bound for every point of the cell.
     spare: Vec<f32>,
+    /// The shadow polygons, across the axis, of each reach a band of the
+    /// tool must keep from them.
+    shadows: Vec<(f64, Vec<Shadow>)>,
+}
+
+/// One clipped obstacle triangle seen along the axis, and its box.
+struct Shadow {
+    points: Vec<[f64; 2]>,
+    low: [f64; 2],
+    high: [f64; 2],
 }
 
 /// One band of the tool against one obstacle.
@@ -129,6 +142,7 @@ impl<'scene> LevelCertificate<'scene> {
                 width: 0,
                 rows: 0,
                 spare: Vec::new(),
+                shadows: Vec::new(),
             });
         }
         // Past the grid every obstacle is farther than any rule reaches.
@@ -156,10 +170,11 @@ impl<'scene> LevelCertificate<'scene> {
         let mut reaches: Vec<f64> = extents.iter().map(|extent| extent.3).collect();
         reaches.sort_by(f64::total_cmp);
         reaches.dedup();
-        let fields: Vec<Vec<f32>> = reaches
+        let fields: Vec<(Vec<f32>, (f64, Vec<Shadow>))> = reaches
             .par_iter()
             .map(|&reach| {
                 let mut shadow = vec![false; width * rows];
+                let mut polygons = Vec::new();
                 for &(obstacle, low, high, _) in extents.iter().filter(|extent| extent.3 == reach) {
                     let mesh = meshes[obstacle];
                     let vertices = mesh.vertices();
@@ -174,17 +189,22 @@ impl<'scene> LevelCertificate<'scene> {
                             .map(|p| [p.dot(u), p.dot(v)])
                             .collect();
                         stamp(&polygon, min, width, rows, half_diagonal, &mut shadow);
+                        if !polygon.is_empty() {
+                            polygons.push(Shadow::new(polygon));
+                        }
                     }
                 }
                 // Distance from each cell centre to the shadow, less the
                 // half diagonal the stamp may have missed by, the reach
                 // and the half diagonal of the cell itself.
-                distance(&shadow, width, rows)
+                let field = distance(&shadow, width, rows)
                     .into_iter()
                     .map(|cells| (f64::from(cells) * PITCH - reach - 2.0 * half_diagonal) as f32)
-                    .collect()
+                    .collect();
+                (field, (reach, polygons))
             })
             .collect();
+        let (fields, shadows): (Vec<_>, Vec<_>) = fields.into_iter().unzip();
         let mut spare = vec![f32::INFINITY; width * rows];
         for field in &fields {
             for (cell, value) in spare.iter_mut().zip(field) {
@@ -202,6 +222,7 @@ impl<'scene> LevelCertificate<'scene> {
             width,
             rows,
             spare,
+            shadows,
         })
     }
 
@@ -231,7 +252,7 @@ impl<'scene> LevelCertificate<'scene> {
         let steps = (length / PITCH).ceil().max(1.0) as usize;
         // A sample's bound holds within half a step of it along the move.
         let cover = (0.5 * length / steps as f64 + SLACK) as f32;
-        (0..=steps).all(|k| {
+        let gridded = (0..=steps).all(|k| {
             let t = k as f64 / steps as f64;
             let p = [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
             let column = ((p[0] - self.min[0]) / PITCH).floor();
@@ -240,8 +261,74 @@ impl<'scene> LevelCertificate<'scene> {
                 return true;
             }
             self.spare[row as usize * self.width + column as usize] >= cover
-        })
+        });
+        gridded
+            || self.shadows.iter().all(|(reach, polygons)| {
+                let keep = reach + SLACK;
+                let low = [a[0].min(b[0]) - keep, a[1].min(b[1]) - keep];
+                let high = [a[0].max(b[0]) + keep, a[1].max(b[1]) + keep];
+                polygons.iter().all(|shadow| {
+                    (0..2).any(|k| shadow.high[k] < low[k] || shadow.low[k] > high[k])
+                        || segment_polygon_distance(a, b, &shadow.points) > keep
+                })
+            })
     }
+}
+
+impl Shadow {
+    fn new(points: Vec<[f64; 2]>) -> Self {
+        let mut low = [f64::INFINITY; 2];
+        let mut high = [f64::NEG_INFINITY; 2];
+        for p in &points {
+            for k in 0..2 {
+                low[k] = low[k].min(p[k]);
+                high[k] = high[k].max(p[k]);
+            }
+        }
+        Self { points, low, high }
+    }
+}
+
+/// The distance between a segment and a convex polygon, which may project
+/// to a segment or a point.
+fn segment_polygon_distance(a: [f64; 2], b: [f64; 2], polygon: &[[f64; 2]]) -> f64 {
+    let n = polygon.len();
+    if n >= 3 && within(polygon, a, 0.0) {
+        return 0.0;
+    }
+    (0..n)
+        .map(|i| segment_distance(a, b, polygon[i], polygon[(i + 1) % n]))
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// The distance between two segments.
+fn segment_distance(a: [f64; 2], b: [f64; 2], p: [f64; 2], q: [f64; 2]) -> f64 {
+    let cross = |o: [f64; 2], x: [f64; 2], y: [f64; 2]| {
+        (x[0] - o[0]) * (y[1] - o[1]) - (x[1] - o[1]) * (y[0] - o[0])
+    };
+    if cross(a, b, p) * cross(a, b, q) < 0.0 && cross(p, q, a) * cross(p, q, b) < 0.0 {
+        return 0.0;
+    }
+    [
+        point_segment_distance(a, p, q),
+        point_segment_distance(b, p, q),
+        point_segment_distance(p, a, b),
+        point_segment_distance(q, a, b),
+    ]
+    .into_iter()
+    .fold(f64::INFINITY, f64::min)
+}
+
+fn point_segment_distance(x: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+    let e = [b[0] - a[0], b[1] - a[1]];
+    let d = [x[0] - a[0], x[1] - a[1]];
+    let len2 = e[0] * e[0] + e[1] * e[1];
+    let t = if len2 > 0.0 {
+        ((d[0] * e[0] + d[1] * e[1]) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    norm(d[0] - t * e[0], d[1] - t * e[1])
 }
 
 /// Length of a planar vector. Correctly rounded operations only, so the
@@ -510,6 +597,45 @@ mod tests {
                 .map(|field| field[cell])
                 .fold(f32::INFINITY, f32::min);
             assert_eq!(value.to_bits(), least.to_bits(), "cell {cell}");
+        }
+    }
+
+    /// A segment's distance to a shadow polygon is never more than any
+    /// distance between their points, and within a hair of the least.
+    #[test]
+    fn a_segment_keeps_its_distance_from_a_shadow() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut random = |low: f64, high: f64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            low + (high - low) * ((seed >> 11) as f64 / (1u64 << 53) as f64)
+        };
+        let lerp =
+            |a: [f64; 2], b: [f64; 2], t: f64| [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])];
+        for case in 0..400 {
+            let mut point = || [random(-5.0, 5.0), random(-5.0, 5.0)];
+            let (a, b) = (point(), point());
+            // A triangle, a segment or a point, as clipped triangles project.
+            let polygon: Vec<[f64; 2]> = (0..[3, 2, 1][case % 3]).map(|_| point()).collect();
+            let got = segment_polygon_distance(a, b, &polygon);
+            let n = polygon.len();
+            let mut least = f64::INFINITY;
+            for i in 0..=200 {
+                let p = lerp(a, b, i as f64 / 200.0);
+                for k in 0..n {
+                    let (q0, q1) = (polygon[k], polygon[(k + 1) % n]);
+                    for j in 0..=200 {
+                        let q = lerp(q0, q1, j as f64 / 200.0);
+                        least = least.min(norm(p[0] - q[0], p[1] - q[1]));
+                    }
+                }
+                if n >= 3 && within(&polygon, p, 0.0) {
+                    least = 0.0;
+                }
+            }
+            assert!(got <= least + 1e-12, "case {case}: {got} over {least}");
+            assert!(got >= least - 0.1, "case {case}: {got} under {least}");
         }
     }
 
