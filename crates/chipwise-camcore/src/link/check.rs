@@ -398,6 +398,15 @@ impl<'a> LinkAvoids<'a> {
     }
 }
 
+/// What keeps every entry from a piece, when the linker can tell.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum EntryBlock {
+    /// The tool cannot be lifted out of the end of the previous piece.
+    Withdrawal,
+    /// The shank or holder meets stock where the piece starts.
+    Holder,
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct EntryScreen<'a> {
     pub(super) stock: &'a dyn StockView,
@@ -446,11 +455,33 @@ impl<'a> Checks<'a, '_, '_> {
     }
 
     pub(super) fn no_entry(&self, pose: ToolPose) -> PlanError {
+        self.blocked_entry(pose, None)
+    }
+
+    /// The refusal for a piece no entry reaches, saying what blocks it when
+    /// that is known. A blocked withdrawal is placed at `pose`, the end of
+    /// the previous piece; any other refusal at the piece's start.
+    pub(super) fn blocked_entry(&self, pose: ToolPose, block: Option<EntryBlock>) -> PlanError {
+        const NO_ENTRY: &str = "No admissible entry, lead-in or link reaches this piece.";
+        let why = match block {
+            None => {
+                "The cutter cannot come down to where the piece starts clear of the stock and the part, as where a piece starts in a corner or beside a wall that still carries stock. Rough this area first, use a smaller tool, or select fewer faces."
+            }
+            Some(EntryBlock::Withdrawal) => {
+                "What blocks it is lifting the tool out of the end of the previous piece, where stock stands above the cutter's flutes. Use a tool with longer flutes or reach, or rough that area first."
+            }
+            Some(EntryBlock::Holder) => {
+                "What blocks it is the tool's shank or holder, which would meet stock standing above the part here. Use a longer stickout, or face or rough the top first."
+            }
+        };
         let mut error = self.error(
             pose.tip,
             PlanErrorKind::NoAdmissibleEntry,
-            "No admissible entry, lead-in or link reaches this piece. The cutter cannot come down to where the piece starts clear of the stock and the part, as where a piece starts in a corner or beside a wall that still carries stock. Rough this area first, use a smaller tool, or select fewer faces.",
+            &format!("{NO_ENTRY} {why}"),
         );
+        if block == Some(EntryBlock::Withdrawal) {
+            return error;
+        }
         if let Some(height) = self
             .incoming_stock
             .and_then(|stock| stock_height(stock, pose.tip, pose.axis))
@@ -461,6 +492,36 @@ impl<'a> Checks<'a, '_, '_> {
             ));
         }
         error
+    }
+
+    /// Whether the shank or holder, not the flutes, meets stock with the
+    /// tool standing at `pose`. Then no entry can reach a cut that starts
+    /// there. A stock that cannot be read is not taken to meet it.
+    pub(super) fn holder_meets_stock(&self, pose: ToolPose) -> Result<bool, PlanError> {
+        if self.stock_bounds.is_none()
+            || self.bands_disjoint(Aabb3::from_points([pose.tip]), pose.axis, 0.0, true)
+            || self.entry_screen.is_none()
+                && self.scoped_stock().is_none()
+                && self.local_sweep_stock().is_none()
+                && self.stock.is_none()
+                && self.fallback_stock(pose.tip)?.is_none()
+        {
+            return Ok(false);
+        }
+        let path = LinearMove::new(pose, pose, self.env.assembly)
+            .map_err(|e| self.contact(pose.tip, e))?;
+        Ok(!self.stock_sweep(&path, true, 0.0)?)
+    }
+
+    /// Whether stock stands above the flutes, within the stock margin of
+    /// the cutter, over a tool that ends a cut at `pose`: lifting it out
+    /// straight would rub the shank on that stock.
+    pub(super) fn stock_above_flutes(&self, pose: ToolPose) -> bool {
+        let margin = self.options.stock_margin;
+        let top = self.stock_top(pose);
+        self.local_stock.is_some()
+            && top + margin >= self.env.assembly.cutter().flute_length()
+            && !self.withdrawal_above_flutes_is_clear(pose, top, margin)
     }
 
     pub(super) fn contact(&self, at: Point3, error: chipwise_contact::ContactError) -> PlanError {
