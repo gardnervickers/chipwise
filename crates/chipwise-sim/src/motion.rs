@@ -500,10 +500,15 @@ pub fn from_interpreted_with_tools_until(
         // together with TCP (G43.4), the readback carries the point it
         // finds into TCP as the tip, and the post models the tool change's
         // arrival that way, so the moves before it are read the same way.
+        // A program that turns no length offset on later names the tip
+        // with Z throughout, as a hand-written one with no tool table
+        // lengths does.
         let next_length = length_changes.partition_point(|(before, _)| *before <= index);
-        let tcp_follows = length_changes.get(next_length).is_some_and(|(_, tcp)| *tcp);
+        let plain_offset_follows = length_changes
+            .get(next_length)
+            .is_some_and(|(_, tcp)| !*tcp);
         if motion.interp == Interpolation::Joint
-            && !tcp_follows
+            && plain_offset_follows
             && segment.tool.is_some()
             && segment.tool_length_offset.is_none()
             && motion.gauge_length > 0.0

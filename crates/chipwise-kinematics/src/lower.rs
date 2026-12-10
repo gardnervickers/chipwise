@@ -62,6 +62,10 @@ pub struct LowerOptions {
     /// Optional physical rotary assignments for fixed-index operation paths.
     /// A leading reposition may start at the preceding operation's index.
     pub indexed_rotaries: BTreeMap<String, Joints>,
+    /// Send pinned rotaries to their windings exactly as given. Otherwise
+    /// a continuous rotary that does not prefer to unwind takes the angle
+    /// equivalent to its index that is nearest where it stands.
+    pub exact_index_windings: bool,
     /// Initial withdrawal in mm for generated reposition clearance.
     pub rewind_distance_mm: f64,
     /// Minimum work-coordinate Z for XYZ entry after program start and M6.
@@ -86,6 +90,7 @@ impl Default for LowerOptions {
             allow_rewind: true,
             rewind_by_op: BTreeMap::new(),
             indexed_rotaries: BTreeMap::new(),
+            exact_index_windings: false,
             rewind_distance_mm: 10.0,
             xyz_entry_clearance_z: None,
             xyz_rapid_clearance_by_op: BTreeMap::new(),
