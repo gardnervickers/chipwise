@@ -1233,7 +1233,8 @@ async fn bodies_are_picked_as_stock_and_fixture() {
 async fn a_hole_on_a_body_picked_part_takes_its_chamfer() {
     const BODIES: &[u8] = include_bytes!("../../../../cam/fixtures/coupons/bodies.step");
     let job = Job::upload_step("bodies.step", BODIES).await;
-    let opened = job.plan(1).await;
+    // Only the last revision is verified: the earlier ones are edited on.
+    let opened = job.planned(1).await;
     let listed = get(&job.path("/bodies")).await;
     let bodies = listed["bodies"].as_array().unwrap();
     let find = |z_min: f64, x: f64| {
@@ -1256,7 +1257,7 @@ async fn a_hole_on_a_body_picked_part_takes_its_chamfer() {
             rev(&opened),
         )
         .await;
-    let planned = job.plan(rev(&picked)).await;
+    let planned = job.planned(rev(&picked)).await;
     // The drill stops above the fixture, as the refusal's own fix offers.
     let drill = planned["setups"][0]["ops"]
         .as_array()
@@ -1276,23 +1277,18 @@ async fn a_hole_on_a_body_picked_part_takes_its_chamfer() {
         .edit("PATCH", &format!("/ops/{id}"), limit, rev(&planned))
         .await;
     let setup = planned["setups"][0]["id"].as_str().unwrap().to_owned();
+    // Added with its hole and tool at once: a chamfer with no targets
+    // would plan every edge first.
     let at = job
         .edit(
             "POST",
             "/ops",
-            json!({"kind":"chamfer", "setup":setup}),
+            json!({"kind":"chamfer", "setup":setup,
+                   "targets":{"features":["holes:6"]}, "toolId":"cm10"}),
             rev(&at),
         )
         .await;
     let chamfer = at["op"]["id"].as_str().unwrap().to_owned();
-    let at = job
-        .edit(
-            "PATCH",
-            &format!("/ops/{chamfer}"),
-            json!({"targets":{"features":["holes:6"]}, "toolId":"cm10"}),
-            rev(&at),
-        )
-        .await;
     let planned = job.plan(rev(&at)).await;
     let op = op_by_id(&planned, &chamfer);
     assert_eq!(op["status"], "generated", "{op}");
