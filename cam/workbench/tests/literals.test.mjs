@@ -20,27 +20,33 @@ const modules = [];
 (function walk(dir) {
   for (const name of readdirSync(dir).sort()) {
     const path = join(dir, name);
-    if (['vendor', 'tests', 'node_modules'].includes(name)) continue;
+    if (['vendor', 'npm', 'tests', 'node_modules'].includes(name)) continue;
     if (statSync(path).isDirectory()) walk(path);
-    else if (name.endsWith('.js')) modules.push(path);
+    else if (/\.(js|ts|tsx)$/.test(name)) modules.push(path);
   }
 })(root);
+
+// TypeScript is read as the JavaScript esbuild (from the dev shell) makes of
+// it: types gone, JSX as calls, every string literal where it was.
+const sources = Object.fromEntries(modules.map((file) => [file, file.endsWith('.js') ? readFileSync(file, 'utf8')
+  : execFileSync('esbuild', [file, '--format=esm', '--jsx=automatic', '--jsx-import-source=preact', '--log-level=error'], {encoding:'utf8'})]));
 
 // Node's bundled Acorn reads string and plain template tokens, so comments,
 // regular expressions and words inside longer strings do not count.
 const literals = JSON.parse(execFileSync(process.execPath, ['--expose-internals', '-e', `
   const { readFileSync } = require('node:fs');
   const { parse, tokTypes } = require('internal/deps/acorn/acorn/dist/acorn');
+  const sources = JSON.parse(readFileSync(0, 'utf8'));
   const result = {};
-  for (const file of process.argv.slice(1)) {
+  for (const [file, source] of Object.entries(sources)) {
     const tokens = [];
-    parse(readFileSync(file, 'utf8'), { sourceType: 'module', ecmaVersion: 'latest', onToken: tokens });
+    parse(source, { sourceType: 'module', ecmaVersion: 'latest', onToken: tokens });
     result[file] = tokens.filter(({type}, i) => type === tokTypes.string ||
       type === tokTypes.template && tokens[i - 1].type === tokTypes.backQuote && tokens[i + 1].type === tokTypes.backQuote
     ).map(({value}) => value);
   }
   process.stdout.write(JSON.stringify(result));
-`, ...modules], { encoding: 'utf8' }));
+`], { encoding: 'utf8', input: JSON.stringify(sources), maxBuffer: 1 << 26 }));
 
 const count = (wanted) => {
   const out = new Map();

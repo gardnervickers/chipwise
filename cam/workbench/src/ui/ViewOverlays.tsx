@@ -1,0 +1,158 @@
+// What sits over the 3D view: the view cube and camera controls, the
+// display switches, the one-setup chip, the picking chip, the tag at the
+// cursor, the height-plane labels and the toast.
+import { useLayoutEffect, useRef, useState } from 'preact/hooks';
+import { STOCK_SCALE, scalePosition } from '../../view/volume.js';
+import { S, lensSig, redraw, tagsSig, toastSig, viewport, version } from '../app/state.ts';
+import { setFocus } from '../app/select.ts';
+import { chainAction } from '../app/chains.ts';
+import { openOp, pickChip, pickDone, syncSnaps } from '../app/picking.ts';
+import { store } from '../lib/format.ts';
+import { Icon, IconButton, cx } from './kit.tsx';
+
+function Cube() {
+  version.value;
+  // Made once: the viewport turns these faces as the camera moves.
+  return <div id="cube" aria-label="View cube">
+    {['top', 'front', 'right', 'back', 'left', 'bottom'].map((v) => <button key={v} data-v={v}>{v.toUpperCase()}</button>)}
+  </div>;
+}
+
+function Nav() {
+  version.value;
+  const [, set] = useState(0);
+  const v = viewport;
+  const view = v?.view ?? 'part', lock = v?.lock ?? 'work';
+  const act = (fn: () => void) => () => { fn(); set((n) => n + 1); };
+  return <div class="navstack">
+    <Cube />
+    <div class="vtool" role="toolbar" aria-label="View">
+      <IconButton icon="home" label="Home view" onClick={() => v.home()} />
+      <IconButton icon="fit" label="Fit to view (F)" onClick={() => v.fit()} />
+      <hr />
+      <IconButton icon="cube" label={view === 'machine' ? 'Show the part' : 'Show the machine'} pressed={view === 'machine'}
+        onClick={act(() => { v.undive(); v.setView(view === 'machine' ? 'part' : 'machine'); })} />
+      <IconButton icon="lock" label={lock === 'tool' ? 'Camera follows the tool' : 'Camera stays on the workpiece'} pressed={lock === 'tool'}
+        onClick={act(() => v.setLock(lock === 'tool' ? 'work' : 'tool'))} />
+    </div>
+  </div>;
+}
+
+// The stock-left colours: how thick the stock stands over the part, in mm.
+function Scale() {
+  version.value;
+  const stops = STOCK_SCALE.map(({mm, color}: any) => `${color} ${(scalePosition(mm) * 100).toFixed(1)}%`).join(',');
+  return <div class="scale" title="Stock left over the part, measured along the surface normal. Values below about one voxel of the simulation read as on the part.">
+    <div class="ramp" style={{background:`linear-gradient(90deg,${stops})`}} />
+    <div class="ticks num">{STOCK_SCALE.map(({mm, unlabelled}: any, k: number) => unlabelled ? null :
+      <span key={k} style={{left:`${(scalePosition(mm) * 100).toFixed(1)}%`}}>{k === STOCK_SCALE.length - 1 ? `${mm}+` : mm}</span>)}</div>
+    <small>mm of stock left</small>
+  </div>;
+}
+
+// What the view shows: stock, toolpaths, workholding, the depth lens.
+function Layers() {
+  version.value;
+  const [open, setOpen] = useState(false);
+  const [, set] = useState(0);
+  if (!S.manifest || !viewport) return null;
+  const toggle = (id: string) => {
+    const on = viewport.layers[id] === false;
+    viewport.setLayer(id, on);
+    if (!on && id === 'lens') lensSig.value = null;
+    if (id === 'stock') syncSnaps();
+    set((n) => n + 1);
+  };
+  const heat = () => {
+    viewport.setHeat(!viewport.heat);
+    store('chipwise.workbench.heat', viewport.heat ? '1' : '0');
+    set((n) => n + 1);
+  };
+  const stock = viewport.layers.stock !== false;
+  return <div class="layers">
+    <button class="vchip" aria-expanded={open} onClick={() => setOpen(!open)}><Icon name="eye" />Display</button>
+    {open && <div class="pop" role="group" aria-label="Show or hide">
+      {S.manifest.layers.filter((l: any) => l.id !== 'part').map((l: any) => <>
+        <button key={l.id} class={cx('row', l.accent === 'amber' && 'amber')} aria-pressed={viewport.layers[l.id] !== false} onClick={() => toggle(l.id)}><i />{l.label}</button>
+        {l.id === 'stock' && stock && <>
+          <button class="row sub" aria-pressed={viewport.heat} onClick={heat} title="Colour the stock by how thick it stands over the part"><i />By thickness</button>
+          {viewport.heat && <Scale />}
+        </>}
+      </>)}
+    </div>}
+  </div>;
+}
+
+function PickChip() {
+  version.value;
+  const chip = pickChip();
+  if (!chip) return null;
+  const op = openOp();
+  return <div class="pickchip" role="status">
+    <b>{chip.what}</b><small>{chip.state}</small>
+    {chip.chain ? <>
+      <button class="btn small quiet" disabled={!chip.chain.canJoin} aria-pressed={chip.chain.joined} onClick={() => chainAction(op, 'chain-join')}>Close</button>
+      <button class="btn small primary" disabled={!chip.chain.valid} onClick={() => chainAction(op, 'chain-apply')}>{chip.chain.label}</button>
+      <button class="btn small quiet" onClick={() => chainAction(op, 'chain-cancel')}>Cancel</button>
+    </> : <button class="btn small primary" onClick={pickDone}>Done</button>}
+  </div>;
+}
+
+function Lens() {
+  version.value;
+  const lens = lensSig.value;
+  if (!lens) return null;
+  return <div class="lens" style={{left:`${lens.x}px`, top:`${lens.y}px`}}>
+    {lens.kind === 'tag' ? <>
+      {lens.title && <div class={cx('what', lens.on && 'on')}><b>{lens.title}</b>{lens.word && <span class="rung">{lens.word}{lens.step ? ` ${lens.step}` : ''}</span>}</div>}
+      {lens.no && <span class="no">{lens.no}</span>}
+      {lens.left != null && (lens.left > .05 ? <div class="left"><b>{lens.left.toFixed(1)} mm</b> of stock left</div> : <div>Finished surface</div>)}
+    </> : lens.kind === 'why' ? <span class="no">{lens.title}</span> : <>
+      <div class="what"><b>{lens.title}</b></div>
+      {lens.sub && <div class="sub">{lens.sub}</div>}
+    </>}
+  </div>;
+}
+
+// Plane labels sit in a column beside the planes, stacked so none covers
+// another, each with a leader to its plane.
+function PlaneTags() {
+  version.value;
+  const tags = tagsSig.value;
+  const box = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    // The widest label, so the column stays clear of the view's right edge.
+    const width = Math.max(150, ...[...box.current?.querySelectorAll<HTMLElement>('.ptag') ?? []].map((t) => t.offsetWidth));
+    if (Math.abs((S.tagWidth ?? 150) - width) > 1) S.tagWidth = width;
+  });
+  if (!tags) return null;
+  return <div class="planetags" ref={box} aria-hidden="true">
+    <svg width={tags.w} height={tags.h}>{tags.rows.map((t: any, i: number) =>
+      <line key={i} x1={t.ax.toFixed(1)} y1={t.ay.toFixed(1)} x2={tags.x.toFixed(1)} y2={t.y.toFixed(1)} stroke={t.color} stroke-width="1.5" />)}</svg>
+    {tags.rows.map((t: any, i: number) => <div key={i} class={cx('ptag', t.strong && 'on', t.ghost && 'ghost')}
+      style={{left:`${tags.x.toFixed(1)}px`, top:`${(t.y - 11).toFixed(1)}px`, '--hc':t.color} as any}><b>{t.label}</b><span>{t.text}</span></div>)}
+  </div>;
+}
+
+function Toast() {
+  version.value;
+  const t = toastSig.value;
+  if (!t) return null;
+  return <div class={cx('toast', t.bad && 'bad')} role="status" key={t.id}>{t.text}</div>;
+}
+
+export function ViewOverlays() {
+  version.value;
+  const setup = S.job?.setups.find((s) => s.id === S.focus);
+  return <>
+    <Nav />
+    <Layers />
+    {setup && <div class="scope">Setup {S.job!.setups.indexOf(setup) + 1} only
+      <button onClick={() => setFocus(null)} aria-label="Play the whole job" title="Play the whole job (Esc)"><svg viewBox="0 0 12 12"><path d="M3 3l6 6M9 3 3 9" /></svg></button></div>}
+    {S.leftOpen === false && <button class="vchip" style={{position:'absolute', left:'12px', top:setup ? '50px' : '12px', zIndex:2}} onClick={() => { S.leftOpen = true; redraw(); }}><Icon name="panel" />Job</button>}
+    <PickChip />
+    <PlaneTags />
+    <Lens />
+    <Toast />
+  </>;
+}

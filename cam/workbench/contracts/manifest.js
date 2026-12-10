@@ -1,7 +1,7 @@
 // Manifest: what exists and how to draw its controls. Everything the
 // workbench knows about a kind arrives here; the UI never names a kind id.
-import { api } from '../api.js';
-import { sentence } from '../format.js';
+import { api } from '../src/api.ts';
+import { sentence } from '../src/lib/format.ts';
 
 export class Manifest {
   constructor(data) {

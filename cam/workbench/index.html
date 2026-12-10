@@ -4,104 +4,19 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Chipwise</title>
-  <link rel="stylesheet" href="./workbench.css">
+  <link rel="icon" href="data:,">
+  <style>
+    @font-face{font-family:"Barlow";font-style:normal;font-weight:400;font-display:swap;src:url(./vendor/fonts/barlow-latin-400-normal.woff2) format("woff2")}
+    @font-face{font-family:"Barlow";font-style:normal;font-weight:500;font-display:swap;src:url(./vendor/fonts/barlow-latin-500-normal.woff2) format("woff2")}
+    @font-face{font-family:"Barlow";font-style:normal;font-weight:600;font-display:swap;src:url(./vendor/fonts/barlow-latin-600-normal.woff2) format("woff2")}
+    @font-face{font-family:"Barlow Condensed";font-style:normal;font-weight:500;font-display:swap;src:url(./vendor/fonts/barlow-condensed-latin-500-normal.woff2) format("woff2")}
+    @font-face{font-family:"Barlow Condensed";font-style:normal;font-weight:600;font-display:swap;src:url(./vendor/fonts/barlow-condensed-latin-600-normal.woff2) format("woff2")}
+    @font-face{font-family:"JetBrains Mono";font-style:normal;font-weight:400;font-display:swap;src:url(./vendor/fonts/jetbrains-mono-latin-400-normal.woff2) format("woff2")}
+    @font-face{font-family:"JetBrains Mono";font-style:normal;font-weight:500;font-display:swap;src:url(./vendor/fonts/jetbrains-mono-latin-500-normal.woff2) format("woff2")}
+  </style>
+  <link rel="stylesheet" href="./app.css">
   <script type="importmap">{"imports":{"three":"./vendor/three.module.min.js"}}</script>
-  <script type="module" src="./main.js"></script>
+  <script type="module" src="./app.js"></script>
 </head>
-<body>
-<div id="app">
-  <canvas id="gl" tabindex="0" aria-label="3D view of the part, stock and workholding. Drag to rotate, right-drag to pan, scroll to zoom, click a feature to machine it."></canvas>
-
-  <header id="top" class="pane">
-    <svg id="mark" viewBox="0 0 26 26" aria-hidden="true"><rect x="1" y="1" width="24" height="24" rx="6" fill="#dff0ff"/><path d="M7 18.5 12 7.5h3l-2.2 5h4.4l-1.3 3h-4.4l-1.3 3z" fill="#0f2647"/></svg>
-    <span id="file">Chipwise</span>
-    <button id="status" aria-live="polite"><i></i><span>Open a part</span></button>
-    <span id="recheck" hidden><i></i>Re-checking</span>
-    <button id="shopbtn" title="Machines, tools, materials and posts">Shop</button>
-    <span id="topacts">
-      <button class="ico" id="undo" aria-label="Undo" title="Undo"><svg viewBox="0 0 16 16"><path d="M5.5 4 2.5 7l3 3M2.5 7h7a4 4 0 0 1 0 8H8"/></svg></button>
-      <button class="ico" id="redo" aria-label="Redo" title="Redo"><svg viewBox="0 0 16 16"><path d="M10.5 4l3 3-3 3M13.5 7h-7a4 4 0 0 0 0 8H8"/></svg></button>
-      <button class="ico" id="savebtn" aria-label="Save the job" title="Save the job (Ctrl+S)"><svg viewBox="0 0 16 16"><path d="M3 2.5h8l2.5 2.5v8.5h-10.5zM5.5 2.5v3.5h4.5v-3.5M5 13.5v-4.5h6v4.5"/></svg></button>
-      <button class="ico" id="postbtn" aria-label="Post G-code" title="Post G-code"><svg viewBox="0 0 16 16"><path d="M8 2.5v8M4.5 7 8 10.5 11.5 7M3 13.5h10"/></svg></button>
-      <button class="ico" id="openbtn" aria-label="Open another part" title="Open another part"><svg viewBox="0 0 16 16"><path d="M2.5 5V3.5h4l1.5 1.5h5.5v8h-11zM2.5 7h11"/></svg></button>
-    </span>
-  </header>
-  <div id="menu" class="pane menu" hidden></div>
-
-  <aside id="left" class="pane" aria-label="Job: machine, setups and toolpaths">
-    <div class="inner">
-      <div class="phead">
-        <button class="ico" id="lfold" aria-label="Collapse setups and toolpaths" aria-expanded="true"><svg viewBox="0 0 16 16"><path d="M2.5 4h11M2.5 8h11M2.5 12h11"/></svg></button>
-        <h2 class="fade"><button id="jobname">Job</button></h2>
-        <span class="num fade" id="total"></span>
-        <button class="btn quiet fade" id="addbtn" title="Add a toolpath to the setup in view (A)"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M6 2v8M2 6h8"/></svg>Add</button>
-      </div>
-      <div id="jobhead" class="fade"></div>
-      <div id="jobsum" class="fade"></div>
-      <div id="tree"></div>
-    </div>
-  </aside>
-
-  <section id="drawer" class="pane" hidden role="dialog" aria-label="Tool library"></section>
-
-  <div id="kindcard" class="pane" hidden></div>
-  <aside id="right" class="pane shut" aria-label="Settings">
-    <div class="inner">
-      <div class="phead">
-        <button class="ico" id="rfold" aria-label="Collapse settings" aria-expanded="true"><svg viewBox="0 0 16 16"><path d="M6 3.5 10.5 8 6 12.5"/></svg></button>
-        <h2 class="fade" id="rtitle"></h2>
-        <button class="ico fade" id="rkind" hidden aria-label="Change toolpath kind" title="Change toolpath kind"><svg viewBox="0 0 16 16"><path d="M10.5 2.8 13.2 5.5 6 12.7 2.8 13.2 3.3 10z"/></svg></button>
-        <button class="ico fade" id="roff" hidden aria-label="Switch off" title="Switch off"><svg viewBox="0 0 16 16"><path d="M8 2.5v5"/><path d="M4.6 4.6a5 5 0 1 0 6.8 0"/></svg></button>
-        <button class="ico fade" id="rdel" hidden aria-label="Delete toolpath" title="Delete toolpath"><svg viewBox="0 0 16 16"><path d="M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.7 8.5h5.6l.7-8.5"/></svg></button>
-        <span class="num fade" id="rtime"></span>
-      </div>
-      <div class="sp-busy" id="rbusy" role="progressbar" aria-label="Updating this toolpath" hidden><i></i></div>
-      <div id="rbody" class="fade"></div>
-    </div>
-    <div id="rside"></div>
-  </aside>
-
-  <div id="nav">
-    <div id="cube" aria-label="View cube">
-      <button data-v="top">TOP</button><button data-v="front">FRONT</button><button data-v="right">RIGHT</button>
-      <button data-v="back">BACK</button><button data-v="left">LEFT</button><button data-v="bottom">BOTTOM</button>
-    </div>
-    <div id="viewsw" class="seg" role="group" aria-label="View"><button data-view="part" aria-pressed="true">Part</button><button data-view="machine" aria-pressed="false">Machine</button></div>
-    <div id="locksw" class="seg" role="group" aria-label="Camera locked on" title="Camera locked on"><button data-lock="work" aria-pressed="true">Workpiece</button><button data-lock="tool" aria-pressed="false">Tool</button></div>
-    <div id="navbtn">
-      <button class="ico" id="home" aria-label="Home view" title="Home view"><svg viewBox="0 0 16 16"><path d="M2.5 8 8 3l5.5 5M4 7v6h8V7"/></svg></button>
-      <button class="ico" id="fit" aria-label="Fit part to view" title="Fit to view"><svg viewBox="0 0 16 16"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/></svg></button>
-    </div>
-  </div>
-
-  <div id="planetags" hidden></div>
-  <div id="lens" hidden></div>
-  <div id="layers" class="pane" aria-label="Show or hide"></div>
-
-  <footer id="bar" class="pane">
-    <button id="play" aria-label="Play the job"><svg viewBox="0 0 16 16"><path id="playp" d="M4 2.5v11l9-5.5z"/></svg></button>
-    <div id="barhead"><span id="scope" hidden><span></span><button id="unscope" aria-label="Play the whole job" title="Play the whole job (Esc)"><svg viewBox="0 0 12 12" aria-hidden="true" width="10" height="10"><path d="M3 3l6 6M9 3 3 9" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg></button></span><span id="now"></span><span id="motion" hidden><i></i><b></b><span class="num" id="feed"></span><span class="num" id="fprog" title="Programmed feed"></span><span class="num" id="rpm"></span></span><span class="num" id="clock"></span><span id="speedctl" role="group" aria-label="Playback speed"><button id="slower" title="Slower ( [ key )" aria-label="Slower">−</button><select class="num" id="speed" title="Playback speed. 1× is real machine time." aria-label="Playback speed"></select><button id="faster" title="Faster ( ] key )" aria-label="Faster">+</button></span></div>
-    <div id="track" role="slider" tabindex="0" aria-label="Position in the job" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-      <svg viewBox="0 0 1000 50" preserveAspectRatio="none" aria-hidden="true"><defs><pattern id="hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="8" height="8" fill="rgba(190,220,255,.04)"/><rect width="3" height="8" fill="rgba(190,220,255,.11)"/></pattern></defs><g id="segs"></g><path id="burn" fill="rgba(245,165,36,.30)" stroke="#f5a524" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg>
-      <div id="ticks"></div><div id="marks"></div><div id="head"></div>
-    </div>
-  </footer>
-
-  <section id="shop" hidden tabindex="-1" role="dialog" aria-label="Shop: machines, tools, materials and posts"></section>
-  <div id="toast" class="pane" role="status" hidden></div>
-
-  <div id="start" hidden>
-    <div class="pane">
-      <h1>Drop a STEP file</h1>
-      <label id="drop">Drop a .step or a saved job here, or <button class="link" id="pick" type="button">choose a file</button>
-        <input type="file" id="file-input" accept=".step,.stp,.json" hidden></label>
-      <div class="samples" id="samples"></div>
-      <div class="recent" id="recent" hidden></div>
-      <div id="progress" hidden><i></i></div>
-      <button class="btn" id="start-version" type="button" hidden></button>
-      <p class="note" id="start-note"></p>
-    </div>
-  </div>
-</div>
-</body>
+<body><div id="root"></div></body>
 </html>

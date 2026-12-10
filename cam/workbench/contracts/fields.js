@@ -1,0 +1,32 @@
+// One control per field, drawn from its schema. A field with a widget uses
+// that widget; every other field renders from its type.
+
+// Until the spec ships `widget`, panel and compound fields name their control
+// by their native value type (tool, boundary, height, avoid, containment).
+export function widgetOf(field) {
+  if (field.widget) return field.widget;
+  if ((field.type === 'panel' || field.type === 'compound') && field.native) return field.native;
+  return null;
+}
+
+export function stateOf(raw) {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw) && ('value' in raw || 'source' in raw)) return raw;
+  return {value:raw};
+}
+
+// A spec visibility predicate over sibling values: {key, equals}, {key, in},
+// {key, truthy} or {all:[...]}.
+export function matchesVisibility(predicate, valueFor) {
+  if (!predicate) return true;
+  if (predicate.all) return predicate.all.every((term) => matchesVisibility(term, valueFor));
+  const value = valueFor(predicate.key);
+  if ('equals' in predicate) return value === predicate.equals;
+  if ('in' in predicate) return [predicate.in].flat().includes(value);
+  return predicate.truthy === true && Boolean(value);
+}
+
+// The fields whose visibility predicates hold for these values.
+export function shownFields(fields, values, ctx) {
+  const valueFor = (key) => key in values ? stateOf(values[key]).value : ctx.context?.[key];
+  return fields.filter((f) => matchesVisibility(f.visibleWhen, valueFor));
+}

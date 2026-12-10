@@ -40,5 +40,43 @@ fn main() -> io::Result<()> {
         "cargo:rustc-env=CHIPWISE_CAM_BUILD_FINGERPRINT={:x}",
         hash.finalize()
     );
+    bundle_workbench(root)
+}
+
+/// The workbench is TypeScript: esbuild (in the dev shell) bundles it into
+/// app.js and app.css under OUT_DIR, which the server embeds.
+fn bundle_workbench(root: &std::path::Path) -> io::Result<()> {
+    let workbench = root.join("cam/workbench");
+    for input in ["src", "contracts", "view", "sim.js", "node_modules", "npm", "tsconfig.json"] {
+        println!("cargo:rerun-if-changed={}", workbench.join(input).display());
+    }
+    println!("cargo:rerun-if-env-changed=CHIPWISE_ESBUILD");
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("workbench");
+    let esbuild = env::var_os("CHIPWISE_ESBUILD").unwrap_or_else(|| "esbuild".into());
+    let status = Command::new(&esbuild)
+        .current_dir(&workbench)
+        .args([
+            "src/main.tsx",
+            "--bundle",
+            "--format=esm",
+            "--target=es2022",
+            "--tsconfig=tsconfig.json",
+            "--external:three",
+            "--external:./vendor/three.module.min.js",
+            "--entry-names=app",
+            "--legal-comments=none",
+            "--log-level=warning",
+        ])
+        .arg(format!("--outdir={}", out.display()))
+        .status()
+        .map_err(|error| {
+            io::Error::other(format!(
+                "cannot run {}: {error}. Build inside the project dev shell (nix develop), which provides esbuild",
+                esbuild.to_string_lossy()
+            ))
+        })?;
+    if !status.success() {
+        return Err(io::Error::other("esbuild could not bundle cam/workbench"));
+    }
     Ok(())
 }

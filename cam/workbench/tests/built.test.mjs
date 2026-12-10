@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { decodeToolpaths } from '../api.js';
+import { decodeToolpaths } from '../src/api.ts';
 
 const segments = Buffer.from(new Float32Array([0, 0, 5, 10, 0, 5]).buffer).toString('base64');
 

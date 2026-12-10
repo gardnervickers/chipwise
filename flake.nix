@@ -26,7 +26,7 @@
         pkgs = import nixpkgs { inherit system; overlays = [ rust-overlay.overlays.default ]; };
         rust = pkgs.rust-bin.stable."1.98.1".default;
         shell = extra: pkgs.mkShell {
-          packages = [ (environment pkgs extra) pkgs.nodejs pkgs.lsof pkgs.cargo-nextest rust ];
+          packages = [ (environment pkgs extra) pkgs.nodejs pkgs.esbuild pkgs.typescript pkgs.lsof pkgs.cargo-nextest rust ];
           # Several lanes share each host, so every shell caps Cargo build and
           # Rust test parallelism. Set either variable to override it.
           shellHook = ''

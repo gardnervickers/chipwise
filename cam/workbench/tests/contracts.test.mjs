@@ -11,7 +11,7 @@ import { buildDocument, findEntity } from '../contracts/document.js';
 import { Timeline } from '../contracts/timeline.js';
 import { collisions, issues, pill, rechecking, stopBetween } from '../contracts/status.js';
 import { featurePlans, featureTargets, machineFeature, machinedBy } from '../contracts/proposals.js';
-import { clock, template } from '../format.js';
+import { clock, template } from '../src/lib/format.ts';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
@@ -291,7 +291,7 @@ test('targets gain and lose features by their address', async () => {
 });
 
 test('spec visibility predicates read sibling values', async () => {
-  const { matchesVisibility } = await import('../ui/fields.js');
+  const { matchesVisibility } = await import('../contracts/fields.js');
   const values = {mode:'peck', depth:3, off:0, kind:'k9'};
   const at = (key) => values[key];
   assert.equal(matchesVisibility(undefined, at), true);
