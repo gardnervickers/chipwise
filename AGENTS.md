@@ -10,7 +10,7 @@ The loop for any agent, inside the project or not. Each step links to its sectio
 
 1. **Pick.** Take the highest-priority unclaimed issue in your area from the Roadmap ([#19](https://github.com/gardnervickers/chipwise/issues/19)). See [Issues and claiming work](#issues-and-claiming-work).
 2. **Claim.** Add `status:claimed` and comment `Claimed by <you>`. Check [Ownership and overlaps](#ownership-and-overlaps) before touching shared core files.
-3. **Branch.** Work on your own `claude/<topic>` branch off current `main`.
+3. **Branch.** Work on your own feature branch off current `main`.
 4. **Build and test** only through the shared build tree, with focused coupon tests. See [Building](#building) and [Tests](#tests).
 5. **Hand off.** Ratchets, push, then the handoff line. See [Handing off a branch](#handing-off-a-branch).
 6. **Land.** The lane merges it; you fix only real failures it sends back. See [Landing](#landing).
@@ -48,9 +48,9 @@ The full suite runs in under 5 minutes ([#140](https://github.com/gardnervickers
 
 1. Run your focused tests through `chipwise-build` with `quick`.
 2. Run `scripts/ratchets.sh` through `chipwise-build`. A count over its allowance is yours to fix; one under it the lane lowers.
-3. Push your own `claude/` branch with `robo-git push origin HEAD:<branch>`. Never push `main`.
+3. Push your feature branch with `robo-git push origin HEAD:<branch>`. Never push `main`.
 4. Report the handoff as one line in the lane's intake format, `<branch>|<sha>|<command>`, and say ratchets passed. The SHA comes from `git rev-parse` of the pushed head. The command is the exact one covering the change, `cargo nextest run --cargo-profile ci -p <crate> -E 'test(<name>) | test(<name>)'`, and must match no test in `scripts/slow-tests.txt` (a module filter given to plain `cargo test` pulls slow tests in). Name any golden that must move.
-5. Set the issue to `status:review` and post the handoff line there. Project threads also send it to the coordinator, who queues it. Agents cannot yet queue their own branch ([#256](https://github.com/gardnervickers/chipwise/issues/256)); do not append to the lane's queue file by hand.
+5. Set the issue to `status:review` and post the handoff line there; the lane's operator queues it from the issue. Agents cannot yet queue their own branch ([#256](https://github.com/gardnervickers/chipwise/issues/256)); do not append to the lane's queue file by hand.
 
 ## Landing
 
@@ -62,7 +62,7 @@ Work reaches `main` only through the integration lane ([docs/integration.md](doc
 
 ## Ownership and overlaps
 
-- Respect file and area owners named on the issue or in the project notes. Coordinate before editing a file another thread owns.
+- Respect file and area owners named on their issues. Before editing a file another agent owns, ask on that agent's issue and wait for an answer.
 - Branches that touch the same core files (camcore `link/*`, sim stock, the gate chain, `pipeline/resolve`) are serialized: land one, then rebase the next.
 - Keep your branch mergeable onto current `main`. A conflicting branch is returned unless the conflict is a trivial union.
 
@@ -72,7 +72,7 @@ GitHub issues are the source of truth for planned and in-progress work. The pinn
 
 - **Labels.** Each issue has one or more `area:*` labels and exactly one priority (`P0` gets compute first, then `P1`, `P2`, `P3`). `needs-decision` means it waits on the owner; `speculative` means an idea to confirm with the owner before big work.
 - **Status.** At most one status label. None means open and unclaimed. `status:claimed` (owned, not started), `status:in-progress`, `status:blocked` (say on what in a comment), `status:review` (worker done; waiting for review or the owner's look).
-- **Claim before working.** Only claim an issue with no status label: add `status:claimed` and comment `Claimed by <thread or agent>`. Never take over someone else's claim; ask in a comment. Switch to `status:in-progress` when work starts.
+- **Claim before working.** Only claim an issue with no status label: add `status:claimed` and comment `Claimed by <agent>`. Never take over someone else's claim; ask in a comment. Switch to `status:in-progress` when work starts.
 - **Split freely.** Issues start large. The owner of an issue may split it: open each piece with the same area and priority labels, attach it as a sub-issue of the parent (or list it as `- [ ] #N` in the parent body), and keep the parent open until all pieces close.
 - **File what you defer.** Anything left for later gets its own issue, linked from the Roadmap.
 - **Keep it current.** Change the status label when the state changes and comment with what a newcomer needs (branch, commit, result). Close with a comment naming the landing commit on `main`, and tick it in the Roadmap.

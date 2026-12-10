@@ -58,7 +58,7 @@ tests). Branches land through `integration-logs/land-batch.sh`, run as the
   `--no-ff`. A branch that does not merge cleanly moves to
   `land-conflict.txt` and goes back to its owner. A trivial union, such as two
   tests appended at the same place or two imports, may be merged on a
-  `claude/` lane branch instead;
+  lane branch instead;
 - it runs one scoped `scripts/preflight.sh` (measured against the
   pre-merge `origin/main`) and then every picked branch's command, and pushes
   `main` if all pass. The push is not forced;
