@@ -39,6 +39,7 @@ pub(super) struct Rates {
     pub(super) travel: f64,
     pub(super) cut: f64,
     pub(super) entry: f64,
+    pub(super) ramp: f64,
 }
 
 /// One run of `distance` mm from rest to rest at up to `rate` mm/s: a
@@ -68,7 +69,8 @@ impl Rates {
             MoveKind::Rapid => self.rapid,
             MoveKind::Link if level => self.travel,
             MoveKind::Link if b.z_chart_depth < a.z_chart_depth => self.entry,
-            MoveKind::Plunge | MoveKind::Ramp => self.entry,
+            MoveKind::Plunge => self.entry,
+            MoveKind::Ramp => self.ramp,
             _ => self.cut,
         } / 60.0;
         run_seconds(distance, rate)

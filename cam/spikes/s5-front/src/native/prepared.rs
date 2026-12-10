@@ -149,6 +149,7 @@ impl Schedule {
         }
         let cut_feed = Feed::PerMinute(model.cut_feed_mm_min);
         let entry_feed = Feed::PerMinute(model.entry_feed_mm_min);
+        let ramp_feed = Feed::PerMinute(model.ramp_feed_mm_min);
         let (kind, feed, intent) = match to.kind {
             MoveKind::Rapid => (Kind::Rapid, Feed::Rapid, PreparedIntent::Travel),
             MoveKind::Retract => (Kind::Retract, cut_feed, PreparedIntent::Travel),
@@ -165,7 +166,7 @@ impl Schedule {
             MoveKind::Cut | MoveKind::WallContour => (Kind::Cut, cut_feed, PreparedIntent::Remove),
             MoveKind::Lead => (Kind::Lead, cut_feed, PreparedIntent::Remove),
             MoveKind::Plunge => (Kind::Plunge, entry_feed, PreparedIntent::Remove),
-            MoveKind::Ramp => (Kind::Ramp, entry_feed, PreparedIntent::Remove),
+            MoveKind::Ramp => (Kind::Ramp, ramp_feed, PreparedIntent::Remove),
         };
         self.stream.legs.push(PreparedLeg {
             from: a,
