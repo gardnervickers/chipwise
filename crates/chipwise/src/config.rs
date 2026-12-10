@@ -395,8 +395,11 @@ impl Draft {
         }
         // A name or a saved, unsupported display parameter does not change the CAM inputs.
         // Keep authored operations, disabled suggestions, and actual native edits.
+        // A suggestion the last plan switched off is offered again, so it
+        // comes back once the work it waited on is switched back on (#291).
+        // If it still cannot plan, this plan switches it off again.
         job.operations.retain(|op| {
-            !op.enabled
+            !op.enabled && !self.switched_off(op)
                 || is_authored(op)
                 || op.orientation.is_some()
                 || !op.overrides.is_empty()
