@@ -19,6 +19,14 @@ fn dot(a: P, b: P) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
 
+fn cross(a: P, b: P) -> P {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
 fn distance(a: P, b: P) -> f64 {
     dot(sub(a, b), sub(a, b)).sqrt()
 }
@@ -130,27 +138,29 @@ pub(crate) fn stitch(
         }
     }
 
-    // Split each border side at the neighbours' border vertices on it.
-    let mut splits: HashMap<usize, (usize, Vec<P>)> = HashMap::new();
-    for &(t, side) in &sides {
+    // Split each border side at the neighbours' border vertices on it. Each
+    // vertex joins only its nearest side.
+    let mut nearest: HashMap<usize, (f64, usize, f64)> = HashMap::new();
+    for (k, &(t, side)) in sides.iter().enumerate() {
         let face = face_of[t];
-        let (pa, pb) = (positions[triangles[t][side]], positions[triangles[t][(side + 1) % 3]]);
+        let (a, b) = (triangles[t][side], triangles[t][(side + 1) % 3]);
+        let (pa, pb) = (positions[a], positions[b]);
         let length = distance(pa, pb);
         if length <= 2.0 * tolerance_mm {
             continue;
         }
+        let reach = tolerance_mm;
         let direction = sub(pb, pa).map(|x| x / length);
+        let cells = (reach / cell).ceil() as i64 + 1;
         let [lo, hi] = [0, 1].map(|end| {
             key(std::array::from_fn(|axis| {
                 if end == 0 { pa[axis].min(pb[axis]) } else { pa[axis].max(pb[axis]) }
             }))
         });
-        let mut found: Vec<(f64, P)> = Vec::new();
-        for x in lo[0] - 1..=hi[0] + 1 {
-            for y in lo[1] - 1..=hi[1] + 1 {
-                for z in lo[2] - 1..=hi[2] + 1 {
+        for x in lo[0] - cells..=hi[0] + cells {
+            for y in lo[1] - cells..=hi[1] + cells {
+                for z in lo[2] - cells..=hi[2] + cells {
                     for &v in grid.get(&[x, y, z]).into_iter().flatten() {
-                        let (a, b) = (triangles[t][side], triangles[t][(side + 1) % 3]);
                         if v == a
                             || v == b
                             || !border[v].is_some_and(|other| {
@@ -162,26 +172,46 @@ pub(crate) fn stitch(
                         let p = positions[v];
                         let along = dot(sub(p, pa), direction);
                         let foot = std::array::from_fn(|axis| pa[axis] + direction[axis] * along);
+                        let off = distance(foot, p);
                         if along > tolerance_mm
                             && along < length - tolerance_mm
-                            && distance(foot, p) <= tolerance_mm
-                            && !found.iter().any(|(_, q)| *q == p)
+                            && off <= reach
+                            && p != pa
+                            && p != pb
+                            && nearest.get(&v).is_none_or(|&(best, _, _)| off < best)
                         {
-                            found.push((along, p));
+                            nearest.insert(v, (off, k, along));
                         }
                     }
                 }
             }
         }
-        if found.is_empty() {
-            continue;
-        }
+    }
+    let mut by_side: HashMap<usize, Vec<(f64, P)>> = HashMap::new();
+    for (v, (_, k, along)) in nearest {
+        by_side.entry(k).or_default().push((along, positions[v]));
+    }
+    let mut splits: HashMap<usize, (usize, Vec<P>)> = HashMap::new();
+    for (k, mut found) in by_side {
+        let (t, side) = sides[k];
         found.sort_by(|a, b| a.0.total_cmp(&b.0));
+        found.dedup_by(|a, b| a.1 == b.1);
+        let points: Vec<P> = found.into_iter().map(|(_, p)| p).collect();
+        let [a, b, c] = [0, 1, 2].map(|i| positions[triangles[t][(side + i) % 3]]);
+        // Keep the split only if every piece keeps the triangle's facing.
+        let parent = cross(sub(b, a), sub(c, a));
+        let chain: Vec<P> = std::iter::once(a)
+            .chain(points.iter().copied())
+            .chain(std::iter::once(b))
+            .collect();
+        let keeps = chain
+            .windows(2)
+            .all(|pair| dot(parent, cross(sub(pair[1], pair[0]), sub(c, pair[0]))) > 0.0);
         // A triangle with two split sides is a sliver at a corner; the
         // first side is enough to join the seam there.
-        splits
-            .entry(t)
-            .or_insert((side, found.into_iter().map(|(_, p)| p).collect()));
+        if keeps && splits.get(&t).is_none_or(|(first, _)| *first > side) {
+            splits.insert(t, (side, points));
+        }
     }
 
     let mut stitched = Vec::with_capacity(triangles.len() + 2 * splits.len());
@@ -277,8 +307,12 @@ mod tests {
         let mut mesh = pair();
         stitch(&mut mesh, |_| vec![], 0.005).unwrap();
         assert_eq!(open_sides(&mesh), 9);
+        // The right face 0.1 mm off, beyond the tolerance.
         let mut mesh = pair();
-        stitch(&mut mesh, |face| vec![1 - face], 0.0001).unwrap();
+        for x in mesh["positions"].as_array_mut().unwrap()[12..].iter_mut().step_by(3) {
+            *x = json!(x.as_f64().unwrap() + 0.1);
+        }
+        stitch(&mut mesh, |face| vec![1 - face], 0.005).unwrap();
         assert_eq!(open_sides(&mesh), 9);
     }
 }

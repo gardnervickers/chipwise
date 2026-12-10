@@ -61,6 +61,9 @@ pub struct Offset2 {
     pub approximation: Approximation,
 }
 
+/// Probe grid divisions per axis over a hole or component's bounds.
+const PROBES: usize = 4;
+
 impl Region2 {
     /// Offsets filled space. A positive delta dilates, a negative delta erodes.
     ///
@@ -220,6 +223,37 @@ impl Region2 {
                 }
             }
         }
+        // A dropped boundary leaves nothing for the distance guard to
+        // measure: a dilation that loses a hole, or an erosion that loses a
+        // component. Probe well inside each source hole (or component) and
+        // require the result to keep it on the same side.
+        let margin = 2.0 * limit;
+        let contours: Vec<&Contour2> = if delta > 0.0 {
+            self.components().iter().flat_map(|c| &c.holes).collect()
+        } else {
+            self.components().iter().map(|c| &c.outer).collect()
+        };
+        for contour in contours {
+            let b = contour.bounds();
+            let probes = (1..PROBES).flat_map(|i| {
+                (1..PROBES).map(move |j| {
+                    b.min + (b.max - b.min) * Point2::new(i as f64, j as f64) / PROBES as f64
+                })
+            });
+            for p in probes {
+                let source = self.signed_clearance(p);
+                let kept = if delta > 0.0 {
+                    source < -(delta + margin) && result.signed_clearance(p) >= 0.0
+                } else {
+                    source > -delta + margin && result.signed_clearance(p) <= 0.0
+                };
+                if kept {
+                    return Err(Plane2dError::Kernel(
+                        "offset dropped a hole or component the distance allows",
+                    ));
+                }
+            }
+        }
         let bounds = self.bounds().union(&result.bounds());
         let roundoff = 128.0
             * f64::EPSILON
@@ -352,5 +386,36 @@ fn check_delta(delta: f64) -> Result<()> {
             max: 1e6,
         }
         .into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn square(min: f64, max: f64, ccw: bool) -> Contour2 {
+        let mut corners = vec![[min, min, 0.0], [max, min, 0.0], [max, max, 0.0], [min, max, 0.0]];
+        if !ccw {
+            corners.reverse();
+        }
+        Contour2::from_bulges(&corners, true, 1e-9).unwrap()
+    }
+
+    /// A dilation that loses a hole wider than twice the distance leaves no
+    /// boundary for the distance guard to measure; the hole probe refuses it.
+    #[test]
+    fn a_dilation_that_drops_a_hole_is_refused() {
+        let tol = 1e-5;
+        let ring =
+            Region2::from_contours(vec![square(0.0, 10.0, true), square(3.0, 7.0, false)], tol)
+                .unwrap();
+        let mut whole = Region2::from_contours(vec![square(-0.5, 10.5, true)], tol).unwrap();
+        assert!(ring.check_offset(&mut whole, 0.5, tol).is_err());
+        let mut kept = ring.offset(0.5, OffsetOptions { tolerance_mm: tol }).unwrap().region;
+        assert_eq!(kept.components()[0].holes.len(), 1);
+        assert!(ring.check_offset(&mut kept, 0.5, tol).is_ok());
+        // An erosion that loses a component the distance allows is refused.
+        let mut empty = Region2::default();
+        assert!(ring.check_offset(&mut empty, -0.5, tol).is_err());
     }
 }
