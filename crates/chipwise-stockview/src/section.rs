@@ -839,48 +839,62 @@ impl<F: Fn(Point2) -> bool + Sync> Lattice<F> {
     }
 
     fn loops(&self) -> Vec<(usize, PeriodicLoop)> {
-        let mut edges = BTreeMap::new();
+        // Find the crossings row by row, then place them, all in parallel:
+        // each crossing's point is a search along its own edge.
         let rows = self.ny - usize::from(!self.periodic);
-        for y in 0..rows {
-            let y1 = (y + 1) % self.ny;
-            let lifts = [0, 0, i32::from(y1 == 0), 0];
-            for x in 0..self.nx - 1 {
-                let corners = [
-                    x + self.nx * y,
-                    x + 1 + self.nx * y,
-                    x + 1 + self.nx * y1,
-                    x + self.nx * y1,
-                ];
-                let signs = corners.map(|index| self.material[index]);
-                if signs.iter().all(|s| *s == signs[0]) {
-                    continue;
-                }
-                let sides = [
-                    (x, y, false),
-                    (x + 1, y, true),
-                    (x, y1, false),
-                    (x, y, true),
-                ];
-                for out in 0..4 {
-                    if !signs[out] || signs[(out + 1) % 4] {
-                        continue;
-                    }
-                    let mut start = out;
-                    while signs[(start + 3) % 4] {
-                        start = (start + 3) % 4;
-                    }
-                    let enter = (start + 3) % 4;
-                    edges.insert(
-                        sides[out],
-                        Next {
-                            edge: sides[enter],
-                            point: self.edge_point(sides[out]),
-                            lift: lifts[enter] - lifts[out],
-                            seed: corners[out],
-                        },
-                    );
-                }
-            }
+        let crossings: Vec<_> = (0..rows)
+            .into_par_iter()
+            .flat_map_iter(|y| {
+                let y1 = (y + 1) % self.ny;
+                let lifts = [0, 0, i32::from(y1 == 0), 0];
+                (0..self.nx - 1).flat_map(move |x| {
+                    let corners = [
+                        x + self.nx * y,
+                        x + 1 + self.nx * y,
+                        x + 1 + self.nx * y1,
+                        x + self.nx * y1,
+                    ];
+                    let signs = corners.map(|index| self.material[index]);
+                    let sides = [
+                        (x, y, false),
+                        (x + 1, y, true),
+                        (x, y1, false),
+                        (x, y, true),
+                    ];
+                    let mixed = signs.iter().any(|s| *s != signs[0]);
+                    (0..4)
+                        .filter(move |&out| mixed && signs[out] && !signs[(out + 1) % 4])
+                        .map(move |out| {
+                            let mut start = out;
+                            while signs[(start + 3) % 4] {
+                                start = (start + 3) % 4;
+                            }
+                            let enter = (start + 3) % 4;
+                            (
+                                sides[out],
+                                sides[enter],
+                                lifts[enter] - lifts[out],
+                                corners[out],
+                            )
+                        })
+                })
+            })
+            .collect();
+        let points: Vec<_> = crossings
+            .par_iter()
+            .map(|&(side, ..)| self.edge_point(side))
+            .collect();
+        let mut edges = BTreeMap::new();
+        for ((side, edge, lift, seed), point) in crossings.into_iter().zip(points) {
+            edges.insert(
+                side,
+                Next {
+                    edge,
+                    point,
+                    lift,
+                    seed,
+                },
+            );
         }
         let period = if self.periodic {
             self.domain.max.y
