@@ -683,7 +683,7 @@
   "findings": [],
   "comparison": {
     "matches": true,
-    "max_deviation_mm": 0.004282775095905542,
+    "max_deviation_mm": 0.00428277509590555,
     "unmatched_planned": 0,
     "unmatched_interpreted": 0,
     "operations": {
