@@ -12,7 +12,6 @@ def test_ratchets_cover_every_allowance_file():
         ("chipwise-trig", "std_trig_calls"),
     }
     assert set(node_ratchets()) >= {
-        "cam/web-next/tests/operation-literals.test.mjs",
         "cam/workbench/tests/literals.test.mjs",
     }
 

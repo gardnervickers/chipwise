@@ -2,7 +2,7 @@
 // on the model's sides.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { barSize, setupValueProblem, chuckHtml, defaultBarAxis, lineAxis, signHtml, reimportLines, relativeRows, rotaryWords, relativeStock, roundDiameter, roundStock, stockKind, toModel, toSetup } from '../ui/setuppanel.js';
+import { barSize, setupValueProblem, defaultBarAxis, lineAxis, reimportLines, relativeRows, rotaryWords, relativeStock, roundDiameter, roundStock, stockKind, toModel, toSetup } from '../contracts/setuppanel.js';
 
 const I = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
 // Flipped over X: setup Y is model -Y, setup Z is model -Z.
@@ -63,20 +63,6 @@ test('the A axis says where it comes from and which way it runs', () => {
   assert.equal(rotaryWords({direction: [1, 0, 0], source: 'suggested', suggestedFrom: 'bar'}), 'The bar · along Model X');
   assert.equal(rotaryWords({direction: [0, -1, 0], source: 'set', edge: 'edge-4'}), 'Edge · along Model Y');
   assert.equal(rotaryWords({direction: [0.6, 0.8, 0], source: 'set', face: 'face-2'}), 'Face · at an angle');
-});
-
-test('a turning setup is held in a chuck, with or without the tailstock', () => {
-  const chuck = {diameter: 125, length: 60, grip: 10, tailstock: true, tailstockDiameter: 40, tailstockLength: 80};
-  const html = chuckHtml(chuck);
-  assert.match(html, /data-v="tail" aria-pressed="true"/);
-  assert.match(html, /data-sp-num="chuck.tailstockLength" value="80"/);
-  assert.doesNotMatch(chuckHtml({...chuck, tailstock: false}), /tailstockLength/);
-});
-
-test('which way A+ turns says when nobody has checked it', () => {
-  assert.match(signHtml({value: 1, source: 'machine', verified: false}), /sp-hint warn">Seen from the tailstock. From the machine profile, not yet checked/);
-  assert.match(signHtml({value: -1, source: 'job', verified: true}), /data-v="-1" aria-pressed="true"[\s\S]*Set for this job\./);
-  assert.equal(signHtml(null), '');
 });
 
 test('a part goes on the 4th axis as a bar along the axis that reaches most holes, or along its round stock', () => {

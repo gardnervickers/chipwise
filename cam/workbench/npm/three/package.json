@@ -1,0 +1,7 @@
+{
+  "name": "three",
+  "private": true,
+  "description": "Points node (tests) at the vendored three.js the page loads through its import map.",
+  "type": "module",
+  "exports": "./three.module.min.js"
+}

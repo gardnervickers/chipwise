@@ -1,0 +1,35 @@
+{
+  "name": "@preact/signals-core",
+  "version": "1.14.5",
+  "license": "MIT",
+  "description": "Manage state with style in every framework",
+  "keywords": [],
+  "authors": [
+    "The Preact Authors (https://github.com/preactjs/signals/contributors)"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/preactjs/signals"
+  },
+  "bugs": "https://github.com/preactjs/signals/issues",
+  "homepage": "https://preactjs.com",
+  "funding": {
+    "type": "opencollective",
+    "url": "https://opencollective.com/preact"
+  },
+  "amdName": "preactSignalsCore",
+  "main": "lib/signals-core.js",
+  "module": "lib/signals-core.module.js",
+  "types": "lib/signals-core.d.ts",
+  "sideEffects": false,
+  "exports": {
+    ".": {
+      "types": "./lib/signals-core.d.ts",
+      "import": "./lib/signals-core.mjs"
+    }
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  }
+}

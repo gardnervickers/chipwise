@@ -1,0 +1,118 @@
+/* The top bar's menus (file, post, issues), the toolpath right-click menu
+   and the start screen. */
+
+/* ---------- popovers ---------- */
+.menu.pop { position: fixed; display: flex; flex-direction: column; max-height: calc(100vh - var(--top) - 24px); overflow: auto; padding: 0; }
+.menu.pop-file { width: 300px; padding: 5px; }
+.menu.pop-post { width: 400px; }
+.menu.pop-issues { width: 460px; }
+.menu .mhead { display: flex; align-items: center; gap: 10px; min-height: 46px; padding: 8px 10px 8px 14px; border-bottom: 1px solid var(--line); flex: none; }
+.menu .mhead h3 { flex: 1; min-width: 0; }
+.menu .mhead h3.bad { color: var(--bad); }
+.menu .mfoot { padding: 12px 14px; border-top: 1px solid var(--line); flex: none; position: sticky; bottom: 0; background: var(--bg-1); }
+.menu .mfoot .btn { height: 32px; }
+.menu .sec { padding: 12px 14px; }
+.menu .sec.tight { padding-top: 9px; padding-bottom: 9px; }
+.menu .note .link, .menu .note button.link { font-size: inherit; }
+.spinner.ink { border-color: var(--accent-ink); border-top-color: transparent; }
+
+/* The file menu: a plain list. */
+.mlist { display: grid; gap: 1px; }
+.mlist hr { border: 0; border-top: 1px solid var(--line); margin: 4px 2px; }
+.mlist .mlabel { padding: 6px 9px 3px; }
+.mi { display: flex; align-items: center; gap: 9px; min-height: 32px; padding: 0 9px; border-radius: 5px; color: var(--text); width: 100%; }
+.mi:hover:not(:disabled), .mi:focus-visible { background: var(--hover); outline: none; }
+.mi svg { width: 15px; height: 15px; fill: none; stroke: var(--text-2); stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.mi > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mi kbd { font: 11px var(--f-num); color: var(--text-3); }
+.mi small { font-size: 11.5px; white-space: nowrap; }
+.mi.rec { padding: 5px 9px; }
+.mi.rec .rt { display: grid; }
+.mi.rec b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; }
+.mi.rec small { color: var(--text-3); }
+.mi.rec.on { background: var(--accent-bg); }
+
+/* The post menu: what it writes, then what it wrote. */
+.files { display: grid; gap: 2px; }
+.frow { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; gap: 8px; min-height: 28px; padding: 0 2px; }
+.frow svg { width: 14px; height: 14px; fill: none; stroke: var(--text-3); stroke-width: 1.4; stroke-linejoin: round; }
+.frow .fname { font: 12px var(--f-num); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.frow .fmeta { color: var(--text-3); font-size: 12px; white-space: nowrap; display: inline-flex; gap: 6px; }
+.frow .fmeta i { font-style: normal; }
+.frow.held svg { stroke: var(--amber); }
+.frow.held .fname { color: var(--text-2); }
+.frow .link { color: var(--accent); text-decoration: none; }
+.frow .link:hover { text-decoration: underline; }
+.frow.held .link.fmeta { color: var(--amber-ink); }
+
+/* The issues list, read like Fusion's warnings: a severity mark, what it
+   is, what it is about, and what to do. */
+.sev { width: 16px; height: 16px; fill: none; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; stroke: var(--accent); }
+.sev.bad { stroke: var(--bad); }
+.sev.warn { stroke: var(--amber); }
+.isec { border-bottom: 1px solid var(--line); }
+.isec:last-child { border-bottom: 0; }
+.ishead { display: flex; align-items: center; gap: 8px; padding: 10px 14px 6px; font: 600 11px/1.2 var(--f-label); letter-spacing: .09em; text-transform: uppercase; color: var(--text-2); }
+.ishead .count { color: var(--text-3); font-family: var(--f-num); font-weight: 500; letter-spacing: 0; }
+.isec.bad > .ishead { color: var(--bad); }
+.isec.warn > .ishead { color: var(--amber-ink); }
+details.isec > summary.ishead { padding-bottom: 10px; color: var(--text-2); }
+details.isec > summary.ishead::before { order: 9; margin-left: auto; }
+details.isec[open] > summary.ishead { padding-bottom: 6px; }
+.igroup { padding: 0 6px 6px; }
+.isub { padding: 6px 8px 3px; color: var(--text-3); font-size: 11.5px; }
+.issue { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 9px; padding: 7px 8px; border-radius: var(--r); }
+.issue:hover { background: var(--hover); }
+.issue > .sev { margin-top: 2px; }
+.issue.caused { margin-left: 16px; }
+.issue.accepted { opacity: .55; }
+.isec.bad .issue { background: var(--bad-bg); margin-bottom: 3px; }
+.ibody { display: grid; gap: 3px; min-width: 0; }
+.iline { display: flex; align-items: flex-start; gap: 6px; }
+.ititle { flex: 1; min-width: 0; font-weight: 500; line-height: 1.35; padding-top: 2px; }
+.ititle:hover { color: var(--accent); }
+.ititle .count { color: var(--text-3); font: 11.5px var(--f-num); }
+.iline .tag { margin-top: 2px; }
+/* Show and Accept come up under the pointer, as on Fusion's rows. */
+.issue { position: relative; }
+.ihov { position: absolute; top: 4px; right: 6px; display: flex; gap: 2px; padding: 2px; border-radius: var(--r); background: var(--bg-3); box-shadow: 0 2px 10px rgba(0, 0, 0, .35); opacity: 0; pointer-events: none; }
+.issue:hover .ihov, .ihov:focus-within { pointer-events: auto; }
+.issue:hover .ihov, .ihov:focus-within { opacity: 1; }
+.ihov .btn.small { height: 22px; padding: 0 6px; }
+.ihov svg { width: 13px; height: 13px; }
+.issue .where { color: var(--text-3); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.issue .why { margin: 0; color: var(--text-2); font-size: 12.5px; }
+.issue .acts { margin-top: 4px; align-items: center; }
+.issue .acts .btn.small svg { width: 13px; height: 13px; }
+.btn.fix { border-color: rgba(116, 198, 255, .45); color: var(--accent); }
+.issue .items { font-size: 12.5px; }
+.issue .items > summary { font-size: 12px; }
+.issue .items ul { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 2px; border-left: 1px solid var(--line); }
+.issue .items li { display: flex; align-items: center; gap: 8px; padding: 2px 0 2px 10px; }
+.issue .items .itext { flex: 1; min-width: 0; color: var(--text-2); }
+.issue .items .iacts { display: flex; align-items: center; gap: 8px; flex: none; }
+
+/* ---------- the toolpath right-click menu ---------- */
+.ctx svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; color: var(--text-2); }
+.ctx button.danger svg { color: var(--bad); }
+
+/* ---------- start ---------- */
+.start > div.card { width: min(620px, calc(100% - 32px)); gap: 18px; }
+.start .samples { grid-template-columns: repeat(auto-fill, minmax(176px, 1fr)); }
+.start .shead { display: flex; align-items: center; gap: 12px; }
+.start .shead svg { width: 30px; height: 30px; }
+.start .shead h1 { flex: 1; }
+.start .shead .ico svg { width: 16px; height: 16px; }
+.start .drop { padding: 30px 16px; font-size: 13.5px; }
+.start .drop .link { font-weight: 500; }
+.start .drop.busy { opacity: .5; cursor: default; pointer-events: none; }
+.start .sstatus { display: grid; gap: 8px; margin-top: -6px; }
+.start .sver .btn { width: 100%; justify-content: flex-start; height: 34px; }
+.start .ssec { display: grid; gap: 8px; }
+.start .samples .btn svg { stroke: var(--text-3); }
+.start .recent { max-height: 210px; margin: 0 -10px; }
+.start .recent .row { width: 100%; }
+.start .recent .row b { display: flex; align-items: center; gap: 8px; }
+/* The mark carries the tone; the words stay readable. */
+.issue.warn, .issue.bad, .isec.warn, .isec.bad { color: var(--text); }
+.frow .fname.plain { font: inherit; font-size: 12.5px; }

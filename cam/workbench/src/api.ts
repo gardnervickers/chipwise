@@ -1,0 +1,171 @@
+// Transport. Every route the workbench calls is named here and nowhere else.
+import type { Job } from './types.ts';
+
+const base = new URL(globalThis.document?.querySelector<HTMLMetaElement>('meta[name="chipwise-api"]')?.content ||
+  globalThis.location?.origin || 'http://127.0.0.1/');
+export const url = (path: string) => new URL(path, base).href;
+const job = (id: string, tail = '') => `/api/jobs/${encodeURIComponent(id)}${tail}`;
+const op = (id: string, opId: string, tail = '') => job(id, `/ops/${encodeURIComponent(opId)}${tail}`);
+const query = (path: string, params: Record<string, unknown>) => {
+  const q = new URLSearchParams();
+  for (const [k, v] of Object.entries(params)) if (v != null) q.set(k, String(v));
+  return q.size ? `${path}${path.includes('?') ? '&' : '?'}${q}` : path;
+};
+
+export class ApiError extends Error {
+  status: number;
+  details: unknown;
+  constructor(message: string, status = 0, details?: unknown) {
+    super(message);
+    this.status = status;
+    this.details = details;
+  }
+}
+
+const revisions = new Map<string, number>();
+
+interface RequestOptions {
+  method?: string;
+  body?: any;
+  format?: 'json' | 'text' | 'arrayBuffer';
+  signal?: AbortSignal;
+  rev?: number;
+}
+
+export async function request(path: string, {method = 'GET', body, format = 'json', signal, rev}: RequestOptions = {}): Promise<any> {
+  const multipart = body instanceof FormData;
+  const headers: Record<string, string> = {};
+  if (body !== undefined && !multipart) headers['Content-Type'] = 'application/json';
+  const jobId = path.match(/^\/api\/jobs\/([^/?]+)/)?.[1] || body?.jobId;
+  if (method !== 'GET' && jobId) {
+    const expected = rev ?? revisions.get(decodeURIComponent(jobId));
+    if (expected != null) headers['If-Match'] = String(expected);
+    // Edits are answered before their plan, so the next edit can replace that plan.
+    headers.Prefer = 'respond-async';
+  }
+  let response: Response;
+  try {
+    response = await fetch(url(path), {
+      method, signal, cache: 'no-store', headers,
+      body: body === undefined || multipart ? body : JSON.stringify(body),
+    });
+  } catch (error: any) {
+    if (error.name === 'AbortError') throw error;
+    throw new ApiError(`The Chipwise server is not reachable at ${base.host}`);
+  }
+  if (!response.ok) {
+    const text = await response.text();
+    let message = text, details;
+    try {
+      const payload = JSON.parse(text);
+      message = payload.message || payload.error?.message || payload.error || text;
+      details = payload.details;
+    } catch { /* plain-text error */ }
+    throw new ApiError(message || response.statusText, response.status, details);
+  }
+  if (response.status === 204) return undefined;
+  if (format === 'json') {
+    const text = await response.text();
+    return text ? JSON.parse(text) : undefined;
+  }
+  return response[format]();
+}
+
+// A toolpath made while its plan is still being made also carries what the
+// published toolpath will say of it: its collision notes, and for a refused
+// edit, `refused` and its `refusal` with no path.
+const BUILT = ['playbackTime', 'time', 'errors', 'refused', 'refusal'];
+
+export interface DecodedPath {
+  id: string;
+  positions: Float32Array;
+  kinds: unknown;
+  motions: unknown;
+  toolAxis: unknown;
+  result: Record<string, any>;
+}
+
+export function decodeToolpaths({ops}: {ops: any[]}): DecodedPath[] {
+  return ops.map(({id, segments, kinds, motions, toolAxis, ...rest}) => {
+    const bytes = Uint8Array.from(atob(segments ?? ''), (c) => c.charCodeAt(0));
+    const result = Object.fromEntries(BUILT.filter((key) => rest[key] !== undefined).map((key) => [key, rest[key]]));
+    return {id, positions: new Float32Array(bytes.buffer, 0, Math.floor(bytes.length / 4)), kinds, motions, toolAxis, result};
+  });
+}
+
+type Id = string;
+
+export const api = {
+  setRevision(id: Id, rev: number) { if (id && rev != null) revisions.set(id, rev); },
+  create(input: string | File | null, saved?: unknown) {
+    if (typeof input === 'string') return request('/api/jobs', {method: 'POST', body: {sample: input}});
+    if (!input) return request('/api/jobs', {method: 'POST', body: {saved}});
+    const form = new FormData();
+    form.append('file', input);
+    if (saved) form.append('saved', JSON.stringify(saved));
+    return request('/api/jobs', {method: 'POST', body: form});
+  },
+  recent: () => request('/api/jobs'),
+  events: (id: Id) => new EventSource(url(job(id, '/events'))),
+  // A page that has the job on screen says so, so the server plans it
+  // ahead of saved jobs that other tabs only resumed.
+  job: (id: Id): Promise<Job> => request(query(job(id), {view: globalThis.document?.visibilityState === 'visible' ? 1 : null})),
+  mesh: (id: Id, what: string, setup?: string, rev?: number, signal?: AbortSignal, model?: string): Promise<ArrayBuffer> =>
+    request(query(job(id, '/mesh'), {what, setup, rev, model}), {format: 'arrayBuffer', signal}),
+  features: (id: Id, setup: string, rev?: number, signal?: AbortSignal) => request(query(job(id, '/features'), {setup, rev}), {signal}),
+  async toolpaths(id: Id, setup: string, rev: number, signal?: AbortSignal) {
+    return decodeToolpaths(await request(query(job(id, '/toolpaths'), {setup, rev}), {signal}));
+  },
+  // Toolpaths finished so far while a revision is being planned (or one of them).
+  async built(id: Id, rev: number, opId?: string, signal?: AbortSignal) {
+    return decodeToolpaths(await request(query(job(id, '/built'), {rev, op: opId}), {signal}));
+  },
+  simUrl: (id: Id, rev: number, setup: string, resolution?: number) => url(query(job(id, '/sim'), {rev, setup, resolution})),
+  settings: (id: Id, body: any) => request(job(id, '/settings'), {method: 'PATCH', body}),
+  fixtures: (id: Id, body: any) => request(job(id, '/fixtures'), {method: 'PUT', body}),
+  addOp: (id: Id, body: any) => request(job(id, '/ops'), {method: 'POST', body}),
+  editOp: (id: Id, opId: string, body: any) => request(op(id, opId), {method: 'PATCH', body}),
+  deleteOp: (id: Id, opId: string) => request(op(id, opId), {method: 'DELETE'}),
+  // Another method of the same command, in place: the id, order and shared settings stay.
+  changeMethod: (id: Id, opId: string, body: any) => request(op(id, opId, '/method'), {method: 'POST', body}),
+  duplicateOp: (id: Id, opId: string) => request(op(id, opId, '/duplicate'), {method: 'POST', body: {}}),
+  suggestIndexes: (id: Id, body: any) => request(job(id, '/setups/suggest-indexes'), {method: 'POST', body}),
+  axisPreview: (id: Id, opId: string, body: any) => request(op(id, opId, '/axis-preview'), {method: 'POST', body}),
+  splitIndexes: (id: Id, opId: string, body: any) => request(op(id, opId, '/split-indexes'), {method: 'POST', body}),
+  reorder: (id: Id, body: any) => request(job(id, '/ops/reorder'), {method: 'POST', body}),
+  suggest: (id: Id, body: any) => request(job(id, '/suggest'), {method: 'POST', body}),
+  proposals: (id: Id, body: any, signal?: AbortSignal) => request(job(id, '/proposals'), {method: 'POST', body, signal}),
+  optionTime: (id: Id, body: any, signal?: AbortSignal) => request(job(id, '/proposals/time'), {method: 'POST', body, signal}),
+  issues: (id: Id) => request(job(id, '/issues')),
+  accept: (id: Id, key: string) => request(job(id, `/verify/problems/${encodeURIComponent(key)}/accept`), {method: 'POST', body: {}}),
+  commands: (id: Id, commands: any[]) => request(job(id, '/commands'), {method: 'POST', body: {commands}}),
+  addSetup: (id: Id, body: any) => request(job(id, '/setups'), {method: 'POST', body}),
+  editSetup: (id: Id, setup: string, body: any) => request(job(id, `/setups/${encodeURIComponent(setup)}`), {method: 'PATCH', body}),
+  autoToolpaths: (id: Id, setup: string, skip: string[] = []) =>
+    request(job(id, `/setups/${encodeURIComponent(setup)}/auto-toolpaths`), {method: 'POST', body: {keepEdited: true, skip}}),
+  suggestedToolpaths: (id: Id, setup: string) => request(job(id, `/setups/${encodeURIComponent(setup)}/auto-toolpaths/preview`)),
+  deleteSetup: (id: Id, setup: string, body: any) => request(job(id, `/setups/${encodeURIComponent(setup)}`), {method: 'DELETE', body}),
+  bodies: (id: Id) => request(job(id, '/bodies')),
+  pickBodies: (id: Id, body: any) => request(job(id, '/bodies'), {method: 'PUT', body}),
+  // A newer version of the model: what it keeps and loses, and with
+  // `apply` the job moved onto it as a new job.
+  reimport(id: Id, file: File, apply: boolean) {
+    const form = new FormData();
+    form.append('file', file);
+    if (apply) form.append('apply', 'true');
+    return request(job(id, '/model'), {method: 'POST', body: form});
+  },
+  verify: (id: Id) => request(job(id, '/verify'), {method: 'POST', body: {}}),
+  verification: (id: Id) => request(job(id, '/verify')),
+  post: (id: Id, body: any) => request(job(id, '/post'), {method: 'POST', body}),
+  sheetUrl: (id: Id, ext: string, params: Record<string, unknown> = {}) => url(query(job(id, `/setup-sheet.${ext}`), params)),
+  saveFile: (id: Id): Promise<string> => request(job(id, '/file'), {format: 'text'}),
+  restoreFile: (id: Id, body: any) => request(job(id, '/file'), {method: 'PUT', body}),
+  history: (id: Id, action: 'undo' | 'redo') => request(`/api/${action}`, {method: 'POST', body: {jobId: id}}),
+  shop: () => request('/api/shop'),
+  shopSave: (route: string, body: any) => request(route, {method: 'PUT', body}),
+  shopRemove: (route: string) => request(route, {method: 'DELETE'}),
+  saveTool: (id: Id, toolId: string, body: any) => request(job(id, `/tools/${encodeURIComponent(toolId)}`), {method: 'PUT', body}),
+  library: (name: string) => request(`/api/${name}`),
+  manifest: () => request('/api/manifest'),
+};

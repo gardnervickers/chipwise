@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { cutData } from '../ui/inspector.js';
+import { cutData } from '../src/lib/values.ts';
 
 test('chip load, surface speed and spindle load, with units', () => {
   const readouts = {chipLoad:0.111, chipLoadUnit:'mm/tooth', surfaceSpeed:404.21, mrr:37.8, powerKw:0.68, powerPct:31,

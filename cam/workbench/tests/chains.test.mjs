@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {chainPath, rimAt, rimRanges} from '../contracts/chains.js';
-import {withoutCarriedTargets} from '../contracts/proposals.js';
-import {chainEditor} from '../ui/inspector.js';
+import { chainPath, rimAt, rimRanges } from '../contracts/chains.js';
+import { withoutCarriedTargets } from '../contracts/proposals.js';
+
 
 const edge = (id, a, b, faces = ['face-1']) => ({id, vertices:[a,b], faces});
 const edges = [
@@ -28,16 +28,6 @@ test('picking a face rim keeps the seed on its actual ring and previews both rou
   assert.throws(() => rimRanges(rim.edges,'edge-1','edge-4'), /same rim/);
 });
 
-test('manifest controls chain authoring and the closure of open areas', () => {
-  const targets = {chains:[chainPath(edges,['edge-0'])],openClosure:'parallel'};
-  assert.equal(chainEditor([],[],{},null),'');
-  assert.match(chainEditor(['open'], [], targets, null), /Open chain/);
-  assert.doesNotMatch(chainEditor(['open'], [], targets, null), /data-chain-closure/);
-  assert.match(chainEditor(['open'], ['tangent','parallel'], targets, null), /value="parallel" selected/);
-  assert.match(chainEditor(['closed'],[],{}, {mode:'manual',path:targets.chains[0]}), /data-action="chain-apply" disabled/);
-  assert.equal(withoutCarriedTargets([{action:'add',body:{targets}}]),null);
-});
-
 test('a shuffled and oppositely picked set has the same canonical start and direction', () => {
   const edges = [edge('edge-12',40,2),edge('edge-3',9,40),edge('edge-22',2,9)];
   const forward = {edges:['edge-12','edge-3','edge-22'],closed:true,reversed:false};
@@ -51,17 +41,6 @@ test('imported face wires can distinguish different rims meeting at a vertex', (
   const wires = [['edge-0','edge-1'],['edge-2','edge-3']];
   assert.deepEqual(rimAt(faceEdges,'face-1',faceEdges[2],wires).edges,wires[1]);
   assert.throws(() => rimAt(faceEdges,'face-1',faceEdges[2]), /branches/);
-});
-
-test('a feature-derived loop is editable and removable', () => {
-  const source = {features:['pocket-1']};
-  const resolved = {chains:[{edges:['edge-0'],closed:true,reversed:false}]};
-  const html = chainEditor(['closed'],[],source,null,resolved);
-  assert.match(html,/Edge chains · 1 loop/);
-  assert.match(html,/chain-edit/);
-  assert.match(html,/data-action="chain-remove"/);
-  const override = chainEditor(['closed'],[],{...source,...resolved},null,resolved);
-  assert.match(override,/Use feature geometry/);
 });
 
 test('linked sources are compatible and acyclic, and detaching preserves receiver constraints', async () => {
@@ -96,50 +75,3 @@ test('stock side in setup XY changes with travel direction', async () => {
   assert.ok(labels(true).find(l => l.text === 'Stock side').at[1] < 0);
 });
 
-test('the last chain is removed on its own, leaving the other picks', () => {
-  const html = chainEditor(['open'],[],{chains:[chainPath(edges,['edge-0'])]},null);
-  assert.match(html,/data-action="chain-remove"/);
-});
-
-test('area loops have no direction while followed and open chains do', async () => {
-  const {chainPreview} = await import('../contracts/chains.js');
-  const loop = {...edge('edge-4',4,4),points:[[0,0,0],[10,0,0],[10,10,0],[0,0,0]]};
-  const chain = {edges:[loop.id],closed:true,reversed:true};
-  assert.deepEqual(chainPreview([loop],chain,false,false).labels,[]);
-  assert.equal(chainPreview([loop],chain,false,false).lines.length,1);
-  assert.deepEqual(chainPreview([loop],chain).labels.map(l => l.text),['Seam']);
-  const area = chainEditor(['open','closed'],['tangent'],{chains:[chain]},null);
-  assert.doesNotMatch(area,/chain-reverse|reversed/);
-  assert.match(chainEditor(['open','closed'],[],{chains:[chain]},null),/chain-reverse/);
-  const draft = chainEditor(['closed'],[],{},{mode:'manual',path:chain});
-  assert.doesNotMatch(draft,/edge-4/);
-});
-
-test('a saved chain whose edges left the model is marked for repair', () => {
-  const chains = [chainPath(edges,['edge-0']), {edges:['edge-0','edge-404'],closed:false,reversed:false}];
-  const known = new Set(edges.map(e => e.id));
-  const html = chainEditor(['open'],[],{chains},null,null,[],false,'op',known);
-  assert.match(html,/1 edge no longer in the model/);
-  assert.match(html,/Re-pick/);
-  assert.doesNotMatch(html,/edge-404/);
-  // Without the model's edge list nothing is reported missing.
-  assert.doesNotMatch(chainEditor(['open'],[],{chains},null),/no longer in the model/);
-});
-
-test('linking to another toolpath sits below the chains and names no raw ID', () => {
-  const chains = [chainPath(edges,['edge-0'])];
-  const html = chainEditor(['open'],[],{chains, chainSource:'gone'},null,null,[{id:'a',label:'Setup 1 · Trace'}]);
-  assert.ok(html.indexOf('Use chains from') > html.indexOf('Open chain'));
-  assert.match(html,/Missing toolpath/);
-  assert.doesNotMatch(html,/Unresolved source|gone</);
-});
-
-test('an open chain names its two ends, where a line closes it', async () => {
-  const {chainEnds} = await import('../contracts/chains.js');
-  const a = {...edge('edge-1',1,2),points:[[0,0,0],[10,0,0]]};
-  const b = {...edge('edge-2',2,3),points:[[10,0,0],[10,5,0]]};
-  assert.deepEqual(chainEnds([a,b],{edges:['edge-1','edge-2'],closed:false}),[[0,0,0],[10,5,0]]);
-  const html = chainEditor(['open','closed'],['tangent','join'],{},{mode:'manual',path:chainPath([a,b],['edge-1','edge-2'])});
-  assert.match(html,/data-action="chain-join"/);
-  assert.match(chainEditor(['open','closed'],['tangent','join'],{},{mode:'manual',join:true,path:chainPath([a,b],['edge-1','edge-2'])}),/Closed by a line/);
-});

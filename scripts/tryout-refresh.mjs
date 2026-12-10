@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { resolve } from 'node:path';
-import { pathToFileURL } from 'node:url';
 
 const [web, url, output, mode] = process.argv.slice(2);
 process.env.CHIPWISE_WEB_URL = url;
@@ -9,8 +9,10 @@ const macChrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 if (!process.env.CHROMIUM_PATH && process.platform === 'darwin' && existsSync(macChrome)) {
   process.env.CHROMIUM_PATH = macChrome;
 }
-const { openWorkbench } = await import(pathToFileURL(resolve(web, 'tests/browser.mjs')));
-const { browser, close } = await openWorkbench();
+// Playwright comes from the Lab's pinned dependencies (cam/lab/package.json).
+const { chromium } = createRequire(resolve(web, 'package.json'))('playwright');
+const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH,
+  args: ['--enable-unsafe-swiftshader'] });
 try {
   if (mode !== '--check') {
     const context = await browser.newContext({ viewport: { width: 1600, height: 1000 }, deviceScaleFactor: 2 });
@@ -29,13 +31,9 @@ try {
       console.log(`Screenshot ${file}`);
     }
 
-    await capture('/', 'start', page.getByRole('heading', { name: 'Open a STEP file to start' }));
-    if (existsSync(resolve(web, 'lab'))) {
-      await capture('/lab/', 'lab');
-    } else {
-      console.log('Lab screenshot skipped (cam/web-next/lab/ is absent).');
-    }
+    await capture('/wb/', 'start');
+    await capture('/lab/', 'lab');
   }
 } finally {
-  await close();
+  await browser.close();
 }

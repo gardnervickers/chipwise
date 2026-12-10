@@ -5,7 +5,7 @@
 // by the spec's declared targets when the manifest carries them, otherwise by
 // what this job already uses on features of the same kind. No kind id is named.
 
-import { get } from '../format.js';
+import { get } from '../src/lib/format.ts';
 
 // How a toolpath addresses a feature comes from the manifest: by its id, by
 // its faces, or by the edge id.

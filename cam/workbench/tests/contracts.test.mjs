@@ -11,7 +11,7 @@ import { buildDocument, findEntity } from '../contracts/document.js';
 import { Timeline } from '../contracts/timeline.js';
 import { collisions, issues, pill, rechecking, stopBetween } from '../contracts/status.js';
 import { featurePlans, featureTargets, machineFeature, machinedBy } from '../contracts/proposals.js';
-import { clock, template } from '../format.js';
+import { clock, template } from '../src/lib/format.ts';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
@@ -253,12 +253,9 @@ test('a feature is offered the runs of toolpaths that machine its kind, same siz
 // The hard rule: the workbench draws whatever the manifest describes and
 // never branches on a toolpath, feature or fixture kind id.
 test('workbench code names no kind ids', () => {
-  const kindsFile = join(root, '../web-next/tests/fixtures/operation-kinds.json');
+  const kindsFile = join(root, '../../crates/chipwise-cam-server/tests/fixtures/operation-kind-names.txt');
   const ids = new Set(['face', 'edge', 'hole', 'pocket', 'slot', 'boss', 'chamfer', 'fillet', 'vise', 'clamps', 'plate']);
-  try {
-    const kinds = JSON.parse(readFileSync(kindsFile, 'utf8'));
-    for (const k of kinds.kinds ?? kinds) if (k?.id) ids.add(k.id);
-  } catch { /* the fixture moves with the old UI */ }
+  for (const line of readFileSync(kindsFile, 'utf8').split('\n')) if (line.startsWith('kind ')) ids.add(line.slice(5));
   const files = [];
   const walk = (dir) => {
     for (const name of readdirSync(dir)) {
@@ -291,7 +288,7 @@ test('targets gain and lose features by their address', async () => {
 });
 
 test('spec visibility predicates read sibling values', async () => {
-  const { matchesVisibility } = await import('../ui/fields.js');
+  const { matchesVisibility } = await import('../contracts/fields.js');
   const values = {mode:'peck', depth:3, off:0, kind:'k9'};
   const at = (key) => values[key];
   assert.equal(matchesVisibility(undefined, at), true);

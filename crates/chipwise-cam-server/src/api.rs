@@ -242,59 +242,32 @@ async fn asset(uri: Uri) -> Response {
     macro_rules! assets {
         ($($file:literal),+ $(,)?) => {
             match uri.path() {
-                "/" => ("index.html", &include_bytes!("../../../cam/web-next/index.html")[..]),
-                "/lab/" => ("lab/index.html", &include_bytes!("../../../cam/web-next/lab/index.html")[..]), // WP-07 Lab
-                $(concat!("/", $file) =>
-                    ($file, &include_bytes!(concat!("../../../cam/web-next/", $file))[..]),)+
+                "/lab/" => ("index.html", &include_bytes!("../../../cam/lab/index.html")[..]),
+                $(concat!("/lab/", $file) =>
+                    ($file, &include_bytes!(concat!("../../../cam/lab/", $file))[..]),)+
                 _ => return StatusCode::NOT_FOUND.into_response(),
             }
         };
     }
     let (path, contents) = assets!(
         "index.html",
-        "app.js",
-        "api.js",
-        "event-log.js",
-        "workbench.js",
-        "setup.js",
-        "ui.js",
-        "views.js",
-        "ready-claim.js",
-        "operations.js",
-        "placement.js",
-        "geometry-panels.js",
-        "axis-panel.js",
-        "surface-panels.js",
-        "selection-preview.js",
-        "target-panel.js",
-        "wear.js",
-        "strategies/contour.js",
-        "strategies/facing.js",
-        "strategies/finish3d.js",
-        "strategies/flatFinish.js",
-        "strategies/index.js",
-        "strategies/nativeReadouts.js",
-        "strategies/roughing.js",
-        "strategies/tap.js",
-        "strategies/wallFinish.js",
-        "viewport.js",
-        "simulation.js",
-        "chipwise.css",
-        "workbench.css",
-        "inspector.css",
-        "setup.css",
-        "simulate.css",
-        "post.css",
+        "main.js",
+        "logic.js",
+        "scene.js",
+        "machine.js",
+        "lab.css",
+        "lib/api.js",
+        "lib/event-log.js",
+        "lib/selection-preview.js",
+        "lib/simulation.js",
+        "lib/ui.js",
+        "lib/viewport.js",
+        "lib/chipwise.css",
+        "lib/workbench.css",
         "vendor/three.module.min.js",
         "vendor/GLTFLoader.js",
         "vendor/BufferGeometryUtils.js",
         "vendor/LICENSE",
-        "lab/index.html", // WP-07 Lab
-        "lab/main.js",    // WP-07 Lab
-        "lab/logic.js",   // WP-07 Lab
-        "lab/scene.js",   // WP-07 Lab
-        "lab/machine.js",
-        "lab/lab.css", // WP-07 Lab
     );
     (
         [(
@@ -505,7 +478,7 @@ async fn job(
     Path(id): Path<String>,
     Query(query): Query<JobQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let job = app.find(&id)?;
+    let job = app.find_job(&id).await?;
     if query.view == Some(1) {
         job.view();
     }
@@ -568,7 +541,7 @@ async fn lab_events(
 }
 
 async fn events(State(app): State<Arc<App>>, Path(id): Path<String>) -> Result<Response, ApiError> {
-    let job = app.find(&id)?;
+    let job = app.find_job(&id).await?;
     let (history, receiver) = job.subscribe()?;
     let events = stream::unfold(
         (history, receiver),
@@ -615,7 +588,7 @@ async fn mesh(
     Path(id): Path<String>,
     Query(query): Query<MeshQuery>,
 ) -> Result<Response, ApiError> {
-    let job = app.find(&id)?;
+    let job = app.find_job(&id).await?;
     let (part, planned) = {
         let state = job.lock()?;
         check_rev(&state, query.rev)?;
@@ -652,7 +625,7 @@ async fn features(
     Path(id): Path<String>,
     Query(query): Query<FeaturesQuery>,
 ) -> Result<Json<Value>, ApiError> {
-    let job = app.find(&id)?;
+    let job = app.find_job(&id).await?;
     let (part, planned) = {
         let state = job.lock()?;
         check_rev(&state, query.rev)?;
@@ -683,7 +656,7 @@ async fn toolpaths(
     Path(id): Path<String>,
     Query(query): Query<PathsQuery>,
 ) -> Result<Response, ApiError> {
-    let job = app.find(&id)?;
+    let job = app.find_job(&id).await?;
     let (planned, setups, display) = {
         let state = job.lock()?;
         check_rev(&state, query.rev)?;
@@ -737,7 +710,7 @@ async fn built_toolpaths(
     Path(id): Path<String>,
     Query(query): Query<BuiltQuery>,
 ) -> Result<Response, ApiError> {
-    let job = app.find(&id)?;
+    let job = app.find_job(&id).await?;
     let (rev, base, part, mut paths) = {
         let state = job.lock()?;
         check_rev(&state, query.rev)?;
@@ -918,154 +891,162 @@ async fn mutate(
 ) -> Result<Json<Value>, ApiError> {
     let started = Instant::now();
     let expected_rev = expected(&headers, &mut edit.body)?;
-    let job = app.find(&id)?;
+    let job = app.find_job(&id).await?;
     // The client follows the plan through events and can edit again meanwhile.
     let respond_async = headers
         .get("prefer")
         .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(b"respond-async"));
+    let action = edit.action;
+    // The edit, its checks and the saved file run on a blocking thread, so
+    // the async workers keep serving other requests meanwhile.
     let (rev, previous, extra, replanning) = {
-        let mut state = job.lock()?;
-        check_rev(&state, expected_rev)?;
-        if state.working && state.part.is_none() {
-            return Err(ApiError::new(
-                StatusCode::TOO_EARLY,
-                "Wait for the current plan before editing",
-            ));
-        }
-        let part = state
-            .part
-            .clone()
-            .ok_or_else(|| ApiError::invalid("No analyzed STEP"))?;
-        // A geometry pick is checked against the features of the last plan
-        // with the same setups, so picking goes on while a plan is made.
-        // Accepting a finding needs that finding's own plan. Any other edit
-        // replaces the plan in progress.
-        let picks = match edit.action {
-            "add" | "edit" => crate::draft::has_explicit_targets(&edit.body["targets"]),
-            "batch" => workbench::batch_needs_plan(&edit.body),
-            _ => false,
-        };
-        let prior = if picks {
-            state.pick_plan(&part)
-        } else {
-            state.current_plan()
-        };
-        if state.working && (edit.action == "accept" || picks && prior.is_none()) {
-            return Err(ApiError::new(
-                StatusCode::TOO_EARLY,
-                "Wait for the current plan before editing",
-            ));
-        }
-        let rev = state.rev + 1;
-        let before = state.snapshot(&id);
-        let mut draft = state.editable_draft().clone();
-        // The shop as it is now, for a job limited to its tools.
-        draft.shop_tools = workbench::shop::tools(&app);
-        let extra = match edit.action {
-            "restore" => {
-                draft = crate::draft::read_draft(edit.body).map_err(ApiError::job_file)?;
-                if draft.engine.step.sha256 != part.sha256 {
-                    return Err(ApiError::invalid(
-                        "Job file SHA-256 does not match the uploaded STEP",
-                    ));
-                }
-                check_filename(&draft.engine.step.filename).map_err(ApiError::invalid)?;
-                json!({})
+        let (app, job, id) = (app.clone(), job.clone(), id.clone());
+        tokio::task::spawn_blocking(move || -> Result<_, ApiError> {
+            let mut state = job.lock()?;
+            check_rev(&state, expected_rev)?;
+            if state.working && state.part.is_none() {
+                return Err(ApiError::new(
+                    StatusCode::TOO_EARLY,
+                    "Wait for the current plan before editing",
+                ));
             }
-            "accept" => {
-                let pid = edit.target.as_deref().unwrap_or("");
-                let problem = state
-                    .verification
-                    .as_ref()
-                    .and_then(|verification| verification["problems"].as_array())
-                    .and_then(|problems| {
-                        problems.iter().find(|problem| {
-                            problem["id"].as_str() == Some(pid)
-                                || problem["regionFingerprint"].as_str() == Some(pid)
-                                || problem["id"]
-                                    .as_u64()
-                                    .is_some_and(|id| id.to_string() == pid)
+            let part = state
+                .part
+                .clone()
+                .ok_or_else(|| ApiError::invalid("No analyzed STEP"))?;
+            // A geometry pick is checked against the features of the last plan
+            // with the same setups, so picking goes on while a plan is made.
+            // Accepting a finding needs that finding's own plan. Any other edit
+            // replaces the plan in progress.
+            let picks = match edit.action {
+                "add" | "edit" => crate::draft::has_explicit_targets(&edit.body["targets"]),
+                "batch" => workbench::batch_needs_plan(&edit.body),
+                _ => false,
+            };
+            let prior = if picks {
+                state.pick_plan(&part)
+            } else {
+                state.current_plan()
+            };
+            if state.working && (edit.action == "accept" || picks && prior.is_none()) {
+                return Err(ApiError::new(
+                    StatusCode::TOO_EARLY,
+                    "Wait for the current plan before editing",
+                ));
+            }
+            let rev = state.rev + 1;
+            let before = state.snapshot(&id);
+            let mut draft = state.editable_draft().clone();
+            // The shop as it is now, for a job limited to its tools.
+            draft.shop_tools = workbench::shop::tools(&app);
+            let extra = match edit.action {
+                "restore" => {
+                    draft = crate::draft::read_draft(edit.body).map_err(ApiError::job_file)?;
+                    if draft.engine.step.sha256 != part.sha256 {
+                        return Err(ApiError::invalid(
+                            "Job file SHA-256 does not match the uploaded STEP",
+                        ));
+                    }
+                    check_filename(&draft.engine.step.filename).map_err(ApiError::invalid)?;
+                    json!({})
+                }
+                "accept" => {
+                    let pid = edit.target.as_deref().unwrap_or("");
+                    let problem = state
+                        .verification
+                        .as_ref()
+                        .and_then(|verification| verification["problems"].as_array())
+                        .and_then(|problems| {
+                            problems.iter().find(|problem| {
+                                problem["id"].as_str() == Some(pid)
+                                    || problem["regionFingerprint"].as_str() == Some(pid)
+                                    || problem["id"]
+                                        .as_u64()
+                                        .is_some_and(|id| id.to_string() == pid)
+                            })
                         })
-                    })
-                    .ok_or_else(|| {
-                        ApiError::new(
-                            StatusCode::NOT_FOUND,
-                            "No current verification problem matches",
-                        )
+                        .ok_or_else(|| {
+                            ApiError::new(
+                                StatusCode::NOT_FOUND,
+                                "No current verification problem matches",
+                            )
+                        })?;
+                    if !output::can_accept(problem) {
+                        return Err(ApiError::invalid(
+                            "Resolve blocking verification problems in the plan",
+                        ));
+                    }
+                    if let Some(review) = output::region_review_key(problem) {
+                        let setup = problem["setup"].as_str().expect("verified stock setup");
+                        draft
+                            .stock_reviews
+                            .entry(setup.into())
+                            .or_default()
+                            .insert(review);
+                    } else {
+                        draft.accepted.insert(problem_key(problem));
+                    }
+                    json!({})
+                }
+                "undo" | "redo" => {
+                    let history = if edit.action == "undo" {
+                        &state.undo
+                    } else {
+                        &state.redo
+                    };
+                    let (label, target) = history.back().ok_or_else(|| {
+                        ApiError::new(StatusCode::CONFLICT, "No matching history entry")
                     })?;
-                if !output::can_accept(problem) {
-                    return Err(ApiError::invalid(
-                        "Resolve blocking verification problems in the plan",
-                    ));
+                    draft = target.clone();
+                    json!({"label":label})
                 }
-                if let Some(review) = output::region_review_key(problem) {
-                    let setup = problem["setup"].as_str().expect("verified stock setup");
-                    draft
-                        .stock_reviews
-                        .entry(setup.into())
-                        .or_default()
-                        .insert(review);
-                } else {
-                    draft.accepted.insert(problem_key(problem));
-                }
-                json!({})
-            }
-            "undo" | "redo" => {
-                let history = if edit.action == "undo" {
-                    &state.undo
-                } else {
-                    &state.redo
-                };
-                let (label, target) = history.back().ok_or_else(|| {
-                    ApiError::new(StatusCode::CONFLICT, "No matching history entry")
-                })?;
-                draft = target.clone();
-                json!({"label":label})
-            }
-            "method" => draft
-                .change_method(edit.target.as_deref().unwrap_or(""), &edit.body)
-                .map_err(ApiError::invalid)?,
-            "batch" => {
-                workbench::apply_batch(&mut draft, &edit.body, prior, &part).map_err(|error| {
-                    let labels = presentation::DiagnosticLabels::new(Some(&draft), prior);
-                    ApiError::invalid(labels.text(&error))
-                })?
-            }
-            action => {
-                draft
-                    .check_options(action, edit.target.as_deref(), &edit.body)
-                    .map_err(ApiError::options)?;
-                draft
-                    .edit(action, edit.target.as_deref(), &edit.body, prior, &part)
-                    .map_err(|error| {
+                "method" => draft
+                    .change_method(edit.target.as_deref().unwrap_or(""), &edit.body)
+                    .map_err(ApiError::invalid)?,
+                "batch" => workbench::apply_batch(&mut draft, &edit.body, prior, &part).map_err(
+                    |error| {
                         let labels = presentation::DiagnosticLabels::new(Some(&draft), prior);
                         ApiError::invalid(labels.text(&error))
-                    })?
+                    },
+                )?,
+                action => {
+                    draft
+                        .check_options(action, edit.target.as_deref(), &edit.body)
+                        .map_err(ApiError::options)?;
+                    draft
+                        .edit(action, edit.target.as_deref(), &edit.body, prior, &part)
+                        .map_err(|error| {
+                            let labels = presentation::DiagnosticLabels::new(Some(&draft), prior);
+                            ApiError::invalid(labels.text(&error))
+                        })?
+                }
+            };
+            draft.stamp_authoring();
+            app.persist(&id, rev, &draft)?;
+            let prior_draft = state.draft.clone();
+            match edit.action {
+                "undo" => {
+                    let (label, _) = state.undo.pop_back().expect("undo entry");
+                    JobState::push_history(&mut state.redo, (label, prior_draft));
+                }
+                "redo" => {
+                    let (label, _) = state.redo.pop_back().expect("redo entry");
+                    JobState::push_history(&mut state.undo, (label, prior_draft));
+                }
+                _ => {
+                    JobState::push_history(&mut state.undo, (edit.label.into(), prior_draft));
+                    state.redo.clear();
+                }
             }
-        };
-        draft.stamp_authoring();
-        app.persist(&id, rev, &draft)?;
-        let prior_draft = state.draft.clone();
-        match edit.action {
-            "undo" => {
-                let (label, _) = state.undo.pop_back().expect("undo entry");
-                JobState::push_history(&mut state.redo, (label, prior_draft));
-            }
-            "redo" => {
-                let (label, _) = state.redo.pop_back().expect("redo entry");
-                JobState::push_history(&mut state.undo, (label, prior_draft));
-            }
-            _ => {
-                JobState::push_history(&mut state.undo, (edit.label.into(), prior_draft));
-                state.redo.clear();
-            }
-        }
-        job.begin_revision(&mut state, draft, rev);
-        let replanning = respond_async.then(|| job.client_snapshot(&mut state, "edit"));
-        (rev, before, extra, replanning)
+            job.begin_revision(&mut state, draft, rev);
+            let replanning = respond_async.then(|| job.client_snapshot(&mut state, "edit"));
+            Ok((rev, before, extra, replanning))
+        })
+        .await
+        .map_err(ApiError::internal)??
     };
     log_timing(rev, "authoring mutation", started);
-    let plan = app.start_plan(&job, rev, None, edit.action);
+    let plan = app.start_plan(&job, rev, None, action);
     let snapshot = match replanning {
         Some(snapshot) => snapshot,
         // The snapshot describes this committed edit even if another client has
@@ -1265,7 +1246,7 @@ async fn bodies(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    let job = app.find(&id)?;
+    let job = app.find_job(&id).await?;
     let state = job.lock()?;
     let part = state
         .part
@@ -1299,7 +1280,7 @@ async fn setup_preview(
     Path((id, setup)): Path<(String, String)>,
     JsonInput(body): JsonInput<Value>,
 ) -> Result<Json<Value>, ApiError> {
-    let job = app.find(&id)?;
+    let job = app.find_job(&id).await?;
     let state = job.lock()?;
     let part = state
         .part
@@ -1355,7 +1336,7 @@ async fn read_file(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
 ) -> Result<Json<Draft>, ApiError> {
-    let job = app.find(&id)?;
+    let job = app.find_job(&id).await?;
     let state = job.lock()?;
     job.record(
         state.rev,
@@ -1369,7 +1350,7 @@ async fn verification(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    let job = app.find(&id)?;
+    let job = app.find_job(&id).await?;
     let state = job.lock()?;
     Ok(Json(state.verification.as_ref().map_or_else(
         || {
@@ -1393,7 +1374,7 @@ async fn verify(
     body: Option<Json<Value>>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let mut body = body.map_or_else(|| json!({}), |Json(value)| value);
-    let job = app.find(&id)?;
+    let job = app.find_job(&id).await?;
     let (rev, program_empty) = {
         let state = job.lock()?;
         check_rev(&state, expected(&headers, &mut body)?)?;
@@ -1710,7 +1691,7 @@ async fn simulation(
     Path(id): Path<String>,
     Query(query): Query<SimulationQuery>,
 ) -> Result<Response, ApiError> {
-    let job = app.find(&id)?;
+    let job = app.find_job(&id).await?;
     if wants_partial(&job, &query)? {
         return partial_simulation(&app, &id, job, query).await;
     }
@@ -1758,7 +1739,7 @@ async fn simulation_volume(
     Path(id): Path<String>,
     Query(query): Query<SimulationQuery>,
 ) -> Result<Response, ApiError> {
-    let job = app.find(&id)?;
+    let job = app.find_job(&id).await?;
     let resolution = query.resolution();
     let bytes = if wants_partial(&job, &query)? {
         with_partial_simulation(
@@ -1787,7 +1768,7 @@ async fn deviation(
     Path(id): Path<String>,
     Query(query): Query<SimulationQuery>,
 ) -> Result<Response, ApiError> {
-    let job = app.find(&id)?;
+    let job = app.find_job(&id).await?;
     let bytes = with_simulation(&app, job, query, |rev, _, simulation, canceled| {
         let started = Instant::now();
         let bytes = geometry::deviation(&simulation.stock, canceled);
@@ -1805,7 +1786,7 @@ async fn post_program(
     JsonInput(mut body): JsonInput<Value>,
 ) -> Result<Json<Value>, ApiError> {
     let requested_rev = expected(&headers, &mut body)?;
-    let job = app.find(&id)?;
+    let job = app.find_job(&id).await?;
     let (rev, part, planned, verification, verification_error, snapshot, key) = {
         let mut state = job.lock()?;
         job.record(
@@ -1897,7 +1878,7 @@ async fn program(
     State(app): State<Arc<App>>,
     Path((id, key, name)): Path<(String, String, String)>,
 ) -> Result<Response, ApiError> {
-    let job = app.find(&id)?;
+    let job = app.find_job(&id).await?;
     let state = job.lock()?;
     let (revision, text) = state
         .saved_post(&key)
@@ -1929,7 +1910,7 @@ async fn setup_sheet(
     Query(query): Query<SetupSheetQuery>,
     uri: Uri,
 ) -> Result<Response, ApiError> {
-    let job = app.find(&id)?;
+    let job = app.find_job(&id).await?;
     let (snapshot, verification, post) = {
         let state = job.lock()?;
         let posted = match &query.post {

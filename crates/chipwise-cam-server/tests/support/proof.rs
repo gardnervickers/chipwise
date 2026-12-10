@@ -1,9 +1,6 @@
 //! Record disagreements between the real router's snapshot, sheet and NC output
 //! for one planned job. Each run writes its readiness facts to
-//! target/proof-consistency/. The committed workbench samples are inputs for
-//! the readyClaim test, not expectations; refresh them with
-//! CHIPWISE_WRITE_PROOF_FIXTURES=1 and
-//! cargo test -p chipwise-cam-server --test proof_consistency.
+//! target/proof-consistency/.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -781,20 +778,10 @@ pub(crate) fn write_fixture(
         "sheet": {"statusLabel": label, "unfinished": unfinished.unwrap_or_default()},
     });
     let text = format!("{}\n", serde_json::to_string_pretty(&fixture).unwrap());
-    let mut dirs = vec![
-        Path::new(env!("CARGO_TARGET_TMPDIR"))
-            .parent()
-            .unwrap()
-            .join("proof-consistency"),
-    ];
-    if std::env::var("CHIPWISE_WRITE_PROOF_FIXTURES").as_deref() == Ok("1") {
-        dirs.push(
-            Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../cam/web-next/tests/fixtures/proof-consistency"),
-        );
-    }
-    for dir in dirs {
-        fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join(format!("{name}.json")), &text).unwrap();
-    }
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .parent()
+        .unwrap()
+        .join("proof-consistency");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(format!("{name}.json")), &text).unwrap();
 }

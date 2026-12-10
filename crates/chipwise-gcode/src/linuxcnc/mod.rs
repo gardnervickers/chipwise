@@ -93,6 +93,9 @@ pub fn interpret_with_tcp_frames(
 /// The orientation callback receives the part-frame tip, normalized part-frame
 /// axis, nearby work ABC, work-to-machine rotary offsets, XYZ carriage
 /// offsets (including active tool length), and active tool.
+/// Slack in degrees for a wrapped turn of nearly half a revolution.
+const WRAPPED_TURN_EPS_DEG: f64 = 1e-6;
+
 /// Return the chosen continuous unwrapped work ABC endpoint.
 pub fn interpret_with_tcp_kinematics(
     source: &str,
@@ -1081,13 +1084,31 @@ impl<'a> Interpreter<'a> {
                 && !g53
                 && self.machine.rotary_axes()[axis].is_some_and(|a| a.wrapped)
             {
+                // A wrapped address names an angle modulo 360. LinuxCNC has
+                // turned to it by the word's sign, and later the shorter way
+                // round; a turn both rules read alike is under half a
+                // revolution, positive for a positive word and negative for
+                // a negative one. Any other is refused, not guessed.
                 let name = ['A', 'B', 'C'][axis];
-                return Err(Problem::new(
-                    "unsupported_wrapped_rotary",
-                    format!(
-                        "Absolute wrapped {name} addresses require a controller-specific direction model."
-                    ),
-                ));
+                let address = finite(word + self.rotary_work_offset(axis))?;
+                let current = self.rotary[axis];
+                let mut turn = (address - current).rem_euclid(360.0);
+                if turn > 180.0 {
+                    turn -= 360.0;
+                }
+                let agrees = turn == 0.0
+                    || (turn > 0.0 && word.is_sign_positive())
+                    || (turn < 0.0 && word.is_sign_negative());
+                if turn.abs() >= 180.0 - WRAPPED_TURN_EPS_DEG || !agrees {
+                    return Err(Problem::new(
+                        "ambiguous_wrapped_rotary",
+                        format!(
+                            "Wrapped {name}{word} from {current:.4}° turns {turn:.4}°: the word's sign and the shorter way disagree, so the turn depends on the controller."
+                        ),
+                    ));
+                }
+                target[axis] = finite(current + turn)?;
+                continue;
             }
             let base = if g53 {
                 0.0

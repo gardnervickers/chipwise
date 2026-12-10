@@ -50,8 +50,8 @@ def check_distributions():
                 "fusion_addins/MymillCuttingData/dashboard.js",
                 "scripts/install_fusion_addins.py",
                 "cam/scripts/fetch_camlib.py", "cam/upstream-sources.json",
-                "cam/web-next/index.html", "cam/web-next/vendor/three.module.min.js",
-                "cam/web-next/vendor/LICENSE",
+                "cam/lab/index.html", "cam/lab/vendor/three.module.min.js",
+                "cam/lab/vendor/LICENSE",
                 "cam/workbench/index.html", "cam/workbench/vendor/three.module.min.js",
                 "cam/workbench/vendor/LICENSE",
                 "cam/tools/default-library.json",
@@ -79,7 +79,7 @@ def dashboard_command():
     return ("node", "--test", *dashboards)
 
 
-WORKBENCH_DIRS = ("cam/web-next/", "cam/workbench/")
+WORKBENCH_DIRS = ("cam/lab/", "cam/workbench/")
 WORKBENCH_TESTS = tuple(f"{d}tests/*.test.mjs" for d in WORKBENCH_DIRS)
 
 
@@ -88,6 +88,10 @@ def workbench_command():
     if not tests:
         raise SystemExit("No Workbench unit tests were found")
     return ("node", "--test", *tests)
+
+
+# The workbench is TypeScript; the bundle the server builds does not typecheck it.
+WORKBENCH_TYPECHECK = ("tsc", "-p", "cam/workbench")
 
 
 FETCH = ("python", "cam/scripts/fetch_camlib.py")
@@ -131,6 +135,7 @@ def full_plan():
         Step("Check Python distributions", check_distributions, lane="python"),
         Step("Fusion dashboard tests", dashboard_command(), lane="node"),
         Step("Workbench unit tests", workbench_command(), lane="node"),
+        Step("Workbench typecheck", WORKBENCH_TYPECHECK, lane="node"),
         Step(CAM_FAST_STEP, CHECK_CAM_FAST, lane="cam"),
     ]
 
@@ -193,7 +198,7 @@ RUST_ASSETS = (
     ("cam/acceptance/challenges.json", ("chipwise-cam", CAM_SERVER)),
     ("cam/gcode-fixtures/", ("chipwise-gcode", "chipwise-gcode-cli")),
     ("cam/report/", ("chipwise-report",)),
-    ("cam/web-next/", (CAM_SERVER,)),
+    ("cam/lab/", (CAM_SERVER,)),
     ("cam/workbench/", (CAM_SERVER,)),
 )
 
@@ -314,6 +319,7 @@ def fast_plan(changes, metadata, all_checks=False):
         plan.append(Step("Fusion dashboard tests", dashboard_command(), "Fusion or dashboard test inputs changed", "node"))
     if all_checks or any(path.startswith(WORKBENCH_DIRS) for path in changes):
         plan.append(Step("Workbench unit tests", workbench_command(), "workbench inputs", "node"))
+        plan.append(Step("Workbench typecheck", WORKBENCH_TYPECHECK, "workbench inputs", "node"))
     if fixtures:
         plan.append(Step("Check frozen feeds fixtures", FEEDS_FIXTURES, "feeds or fixture inputs changed", "python"))
     if dist:

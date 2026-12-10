@@ -13,7 +13,11 @@ use chipwise_feeds::{EngagementRequest, deflection_limited_engagement};
 use chipwise_ops_prismatic::holes::BoreOrbits;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{collections::BTreeMap, sync::OnceLock};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::{Arc, Mutex, OnceLock},
+};
 
 pub const DEFAULT_MATERIAL: &str = "aluminum";
 pub const DEFAULT_MACHINE: &str = "generic-mill";
@@ -581,6 +585,10 @@ pub fn calculate(
     Ok(cut.values)
 }
 
+/// Cutting data for one of a job's operations. The calculation depends on
+/// nothing but its inputs, so a replan that asks again, which is every
+/// replan for the operations an edit did not touch, gets the earlier answer
+/// instead of running the solver again.
 pub(crate) fn calculate_for_job(
     material: &str,
     machine: MachineProfile,
@@ -588,8 +596,41 @@ pub(crate) fn calculate_for_job(
     kind: CutKind,
     operation: &Value,
     coolant: CoolantMode,
-) -> Result<CutData, String> {
-    calculate_with_kind(material, machine, tool, Some(kind), operation, coolant)
+) -> Result<Arc<CutData>, String> {
+    /// Answers kept; past this the memo starts again.
+    const REMEMBERED: usize = 4096;
+    static CUTS: OnceLock<Mutex<HashMap<[u8; 32], Arc<CutData>>>> = OnceLock::new();
+    let key = serde_json::to_vec(&(material, &machine, tool, kind.as_str(), operation))
+        .map(|bytes| {
+            let mut digest = Sha256::new();
+            digest.update(&bytes);
+            digest.update(format!("{coolant:?}"));
+            <[u8; 32]>::from(digest.finalize())
+        })
+        .ok();
+    let cuts = CUTS.get_or_init(Mutex::default);
+    if let Some(key) = key
+        && let Some(data) = cuts.lock().ok().and_then(|cuts| cuts.get(&key).cloned())
+    {
+        return Ok(data);
+    }
+    let data = Arc::new(calculate_with_kind(
+        material,
+        machine,
+        tool,
+        Some(kind),
+        operation,
+        coolant,
+    )?);
+    if let Some(key) = key
+        && let Ok(mut cuts) = cuts.lock()
+    {
+        if cuts.len() >= REMEMBERED {
+            cuts.clear();
+        }
+        cuts.insert(key, data.clone());
+    }
+    Ok(data)
 }
 
 fn calculate_with_kind(
@@ -1430,6 +1471,48 @@ fn thread_milling(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A job's cut asked again with the same inputs is the earlier answer,
+    /// and one input changed is a new calculation.
+    #[test]
+    fn a_repeated_job_cut_is_answered_from_memory() {
+        let library = default_library();
+        let tool = library["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|tool| tool["id"] == "em3")
+            .unwrap();
+        let machine = || machine_profile(DEFAULT_MACHINE).unwrap();
+        let cut = |floor: f64| {
+            json!({"kind": CutKind::Adaptive.as_str(), "top_z_mm": 0.0, "floor_z_mm": floor})
+        };
+        let ask = |floor: f64| {
+            calculate_for_job(
+                DEFAULT_MATERIAL,
+                machine(),
+                tool,
+                CutKind::Adaptive,
+                &cut(floor),
+                CoolantMode::Flood,
+            )
+            .unwrap()
+        };
+        let first = ask(-3.0);
+        assert!(Arc::ptr_eq(&first, &ask(-3.0)));
+        let deeper = ask(-4.0);
+        assert!(!Arc::ptr_eq(&first, &deeper));
+        let fresh = calculate_with_kind(
+            DEFAULT_MATERIAL,
+            machine(),
+            tool,
+            Some(CutKind::Adaptive),
+            &cut(-3.0),
+            CoolantMode::Flood,
+        )
+        .unwrap();
+        assert_eq!(first.values, fresh.values);
+    }
 
     #[test]
     fn full_depth_wall_finish_explains_insufficient_flute_length_or_reach() {

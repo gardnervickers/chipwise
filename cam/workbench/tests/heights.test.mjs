@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { compound } from '../ui/compound.js';
+import { compound } from '../contracts/compound.js';
 
 const block = {heights:[
   {key:'clearance', label:'Clearance', supported:true, references:[{value:'retract', label:'Retract height'}, {value:'stockTop', label:'Stock top'}]},
@@ -12,38 +12,6 @@ const block = {heights:[
 const ctx = {kind:{schema:{heights:block}}, readouts:{heights:{clearance:{z:17}}}};
 const field = {key:'heights'};
 const control = compound.heights;
-
-test('only supported heights get a row, each with a real level and where it came from', () => {
-  const html = control.render(field, {value:{clearance:{from:'stockTop', offset:15}}}, {editable:true, ctx});
-  assert.match(html, /Clearance/);
-  assert.match(html, />17</);
-  assert.match(html, /Set by you · 15 above stock top/);
-  assert.doesNotMatch(html, /<b>Feed<\/b>/);
-  assert.match(html, /Drill tip through bottom/);
-  const auto = control.render(field, {value:null}, {editable:true, ctx:{...ctx, readouts:{heights:{used:{bottom:{z:-18, how:'deepest cut'}}}}}});
-  assert.match(auto, /Auto · deepest cut/);
-  assert.match(auto, />-18</);
-  assert.match(auto, /Auto · shown once planned/);
-  const none = control.render(field, {value:null}, {editable:true, ctx:{kind:{schema:{}}}});
-  assert.match(none, /automatic/);
-});
-
-test('a row picks its own height on the part, keeping its offset', () => {
-  const parts = {...control.parts({value:null}, ctx), 'bottom.offset':'-0.5'};
-  assert.deepEqual(control.pick(parts, {value:null}, ctx, [1, 2, -12], 'bottom').value, {bottom:{from:'selection', offset:-0.5, point:[1, 2, -12]}});
-  const html = control.render(field, {value:null}, {editable:true, ctx:{...ctx, live:'heights', liveSlot:'bottom'}});
-  assert.match(html, /class="hrow live"[^>]*data-height="bottom"/);
-  assert.match(html, /class="btn pick on"/);
-  assert.doesNotMatch(html, /Picking/);
-});
-
-test('a saved absolute height still reads, but is not offered', () => {
-  const saved = {value:{bottom:{from:'origin', offset:-12}}};
-  const html = control.render(field, saved, {editable:true, ctx});
-  assert.match(html, /<option value="origin" selected>Fixed Z<\/option>/);
-  const fresh = control.render(field, {value:null}, {editable:true, ctx});
-  assert.doesNotMatch(fresh, /origin/);
-});
 
 test('a box snap sets a row from the named level there, keeping its offset', () => {
   const parts = {...control.parts({value:null}, ctx), 'clearance.offset':'5'};

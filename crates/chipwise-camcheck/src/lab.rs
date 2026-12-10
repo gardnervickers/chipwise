@@ -19,6 +19,7 @@ use crate::{
     sweep::{Level, Motion, motion, sweep},
 };
 
+mod check;
 mod machine;
 
 /// Lab wire version, independent of the nested camcheck report version.
@@ -212,7 +213,10 @@ struct ComparisonMetric {
 
 /// Build the Lab display and playback projection of a canonical case.
 pub fn bundle(case: &Case) -> Result<CaseBundle, Error> {
-    let motion = motion(case, Level::L3)?;
+    bundle_from(case, motion(case, Level::L3)?)
+}
+
+fn bundle_from(case: &Case, motion: Motion) -> Result<CaseBundle, Error> {
     let (machine, machine_error) = match machine::replay(case, &motion) {
         Ok(replay) => (Some(replay), None),
         Err(error) => (None, Some(error.to_string())),
@@ -367,6 +371,17 @@ pub fn report(
             ..RunOptions::default()
         },
     )?;
+    Ok(lab_report(case, report, tier, metrics_root))
+}
+
+/// The Lab evidence for a report already run: its baseline and, when the
+/// replay ran, a rendering volume.
+fn lab_report(
+    case: &Case,
+    report: CaseReport,
+    tier: Tier,
+    metrics_root: &Path,
+) -> (LabReport, Option<Vec<u8>>) {
     let (baseline, baseline_error) = match read_baseline(metrics_root, &case.id, tier) {
         Ok(baseline) => (baseline, None),
         Err(error) => (None, Some(error.to_string())),
@@ -384,7 +399,7 @@ pub fn report(
     } else {
         (None, None, None)
     };
-    Ok((
+    (
         LabReport {
             schema_version: VERSION,
             report,
@@ -394,7 +409,7 @@ pub fn report(
             volume_error,
         },
         bytes,
-    ))
+    )
 }
 
 /// Export a set of cases in registry order. Gate failures are exported as evidence.
@@ -415,26 +430,58 @@ pub fn export(
     fs::create_dir_all(out)?;
     let mut entries = Vec::with_capacity(cases.len());
     for case in cases {
-        let display = bundle(case)?;
-        let (report, volume) = report(case, tier, metrics_root)?;
-        let dir = out.join("cases").join(&case.id);
-        fs::create_dir_all(&dir)?;
-        write_json(&dir.join("case.json"), &display)?;
-        if let Some(volume) = volume {
-            fs::write(dir.join("volume.bin"), volume)?;
-        }
-        write_json(&dir.join("report.json"), &report)?;
-        let mut entry = CaseEntry::new(case);
-        entry.passed = Some(report.report.passed);
-        entry.tier = Some(tier);
-        entries.push(entry);
+        let report = run_case(
+            case,
+            &RunOptions {
+                tier,
+                ..RunOptions::default()
+            },
+        )?;
+        entries.push(export_case(out, case, report, tier, metrics_root)?);
     }
+    write_index(out, tier, entries)
+}
+
+/// Write one case's Lab files under `out/cases/<id>` from a report already
+/// run, then read them back as the Lab will and check them. Returns the
+/// case's index entry.
+pub fn export_case(
+    out: &Path,
+    case: &Case,
+    report: CaseReport,
+    tier: Tier,
+    metrics_root: &Path,
+) -> Result<CaseEntry, Box<dyn std::error::Error>> {
+    check_id(&case.id)?;
+    let motion = motion(case, Level::L3)?;
+    let display = bundle_from(case, motion.clone())?;
+    let (report, volume) = lab_report(case, report, tier, metrics_root);
+    let dir = out.join("cases").join(&case.id);
+    fs::create_dir_all(&dir)?;
+    write_json(&dir.join("case.json"), &display)?;
+    if let Some(volume) = volume {
+        fs::write(dir.join("volume.bin"), volume)?;
+    }
+    write_json(&dir.join("report.json"), &report)?;
+    check::exported(case, &motion, &dir)?;
+    let mut entry = CaseEntry::new(case);
+    entry.passed = Some(report.report.passed);
+    entry.tier = Some(tier);
+    Ok(entry)
+}
+
+/// Write the export's index of the cases written by [export_case].
+pub fn write_index(
+    out: &Path,
+    tier: Tier,
+    cases: Vec<CaseEntry>,
+) -> Result<(), Box<dyn std::error::Error>> {
     write_json(
         &out.join("index.json"),
         &CaseIndex {
             schema_version: VERSION,
             tier: Some(tier),
-            cases: entries,
+            cases,
         },
     )
 }
@@ -448,7 +495,6 @@ fn write_json(path: &Path, data: &impl Serialize) -> Result<(), Box<dyn std::err
 
 #[cfg(test)]
 mod tests {
-    use chipwise_toolpath::{Span, ToolpathDocument};
     use serde_json::Value;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -621,6 +667,24 @@ mod tests {
         exports_on("xyzbc-head-table", "coupon/pocket-box/flat6");
     }
 
+    /// A case's export is read back and checked: a volume cut short is
+    /// caught, not shipped to the Lab.
+    #[test]
+    fn a_damaged_case_export_fails_its_check() {
+        let scratch = Scratch::new();
+        let out = scratch.0.join("export");
+        let cases = registered(&["coupon/stepped-block/flat0.5"]);
+        let case = &cases[0];
+        export(&out, &cases, Tier::Fast, &scratch.0.join("metrics")).unwrap();
+        let dir = out.join("cases").join(&case.id);
+        let volume = dir.join("volume.bin");
+        let bytes = fs::read(&volume).unwrap();
+        fs::write(&volume, &bytes[..bytes.len() - 4]).unwrap();
+        let motion = motion(case, Level::L3).unwrap();
+        let error = check::exported(case, &motion, &dir).unwrap_err();
+        assert!(error.to_string().contains("volume"), "{error}");
+    }
+
     #[test]
     fn lab_export_repeats_byte_for_byte() {
         let scratch = Scratch::new();
@@ -635,9 +699,9 @@ mod tests {
     }
 
     /// Check two exports of `registry` (or one, given twice): they agree byte
-    /// for byte, each case's bundle, report and volume are well formed, and
-    /// its timeline names the canonical sources. Returns each case's machine
-    /// profile.
+    /// for byte and list every case as passed, and each case's report reads
+    /// back as a baseline. [export] has checked each case's files itself.
+    /// Returns each case's machine profile.
     fn check_export(registry: &[Case], a: &Path, b: &Path, baselines: &Path) -> Vec<String> {
         let mut profiles = Vec::new();
         let index: Value = serde_json::from_slice(&identical_file(a, b, "index.json")).unwrap();
@@ -653,41 +717,10 @@ mod tests {
                 serde_json::from_slice(&identical_file(a, b, prefix.join("case.json"))).unwrap();
             let report: Value =
                 serde_json::from_slice(&identical_file(a, b, prefix.join("report.json"))).unwrap();
-            let volume = identical_file(a, b, prefix.join("volume.bin"));
-            assert_eq!(bundle["schema_version"], VERSION);
-            assert_eq!(report["schema_version"], VERSION);
-            assert_eq!(bundle["case_id"], case.id);
-            assert_eq!(bundle["machine_error"], Value::Null, "{}", case.id);
-            assert!(
-                bundle["machine"]["moves"]
-                    .as_array()
-                    .is_some_and(|moves| !moves.is_empty())
-            );
-            let machine = &bundle["machine"];
-            profiles.push(machine["profile"].as_str().unwrap().to_owned());
-            let profile =
-                chipwise_kinematics::profiles::named(machine["profile"].as_str().unwrap()).unwrap();
-            let bodies = machine["bodies"].as_array().unwrap();
-            assert_eq!(bodies.len(), profile.bodies().len());
-            for (display, body) in bodies.iter().zip(profile.bodies()) {
-                assert_eq!(display["name"], body.name);
-                let expected = serde_json::to_vec(&Mesh::from(&body.mesh)).unwrap();
-                assert_eq!(
-                    display["mesh"],
-                    serde_json::from_slice::<Value>(&expected).unwrap()
-                );
-            }
+            identical_file(a, b, prefix.join("volume.bin"));
+            profiles.push(bundle["machine"]["profile"].as_str().unwrap().to_owned());
             assert!(report.get("baseline").is_none());
-            let voxels: u64 = report["volume"]["dims"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|n| n.as_u64().unwrap())
-                .product();
-            assert_eq!(volume.len() as u64, 4 * voxels);
             let report: CaseReport = serde_json::from_value(report["report"].clone()).unwrap();
-            assert_eq!(report.case_id, case.id);
-            check_sources(case, &bundle["timeline"], &report);
 
             let relative = format!("reference/{}.fast.json", case.id);
             let path = baselines.join(relative);
@@ -706,55 +739,5 @@ mod tests {
             );
         }
         profiles
-    }
-
-    fn check_sources(case: &Case, timeline: &Value, report: &CaseReport) {
-        let display = case.display_bundle().unwrap();
-        let document =
-            ToolpathDocument::from_json_str(&display.toolpath.to_json_string().unwrap()).unwrap();
-        let motion = motion(case, Level::L3).unwrap();
-        let rows = timeline["source"].as_array().unwrap();
-        let metrics = report.metrics.as_ref().unwrap();
-        assert_eq!(rows.len(), metrics.sweep_move_count);
-        assert_eq!(rows.len(), motion.moves.len());
-        assert_eq!(timeline["poses"].as_array().unwrap().len(), rows.len() * 12);
-        assert_eq!(timeline["times"].as_array().unwrap().len(), rows.len() * 2);
-        assert!((timeline["total_s"].as_f64().unwrap() - metrics.cycle_time_s).abs() < 1e-6);
-        for (i, (row, movement)) in rows.iter().zip(&motion.moves).enumerate() {
-            assert_eq!(movement.line, i + 1);
-            let origin = motion.origin(movement.line).unwrap();
-            let source = &timeline["sources"][row.as_u64().unwrap() as usize];
-            assert_eq!(source["op_id"], origin.op_id);
-            assert_eq!(source["span"], origin.span);
-            assert_eq!(source["item"], origin.item);
-            assert_eq!(source["kind"], serde_json::to_value(origin.kind).unwrap());
-            assert_eq!(source["tag"], serde_json::to_value(&origin.tag).unwrap());
-            assert_eq!(timeline["tool"][i], movement.tool.unwrap());
-            let op = &document.toolpaths[movement.op.unwrap()];
-            assert_eq!(op.op.0, origin.op_id);
-            match &op.spans[origin.span] {
-                Span::ConstantAxis { moves, .. } => assert_eq!(moves[origin.item].tag, origin.tag),
-                Span::Simultaneous { samples, .. } => {
-                    assert_eq!(samples[origin.item].tag, origin.tag)
-                }
-                Span::Spline { tag, .. } => {
-                    assert_eq!(origin.item, 0);
-                    assert_eq!(*tag, origin.tag);
-                }
-                Span::Cycle { holes, .. } => assert!(origin.item < holes.len()),
-                Span::Reposition { .. } => {}
-                Span::Event(_) => panic!("Event emitted a replay segment"),
-            }
-        }
-        for gate in &report.gates {
-            if let Some(location) = &gate.location
-                && let (Some(op_id), Some(span), Some(item)) =
-                    (&location.op_id, location.span, location.item)
-            {
-                assert!(motion.origins.iter().any(|origin| &origin.op_id == op_id
-                    && origin.span == span
-                    && origin.item == item));
-            }
-        }
     }
 }

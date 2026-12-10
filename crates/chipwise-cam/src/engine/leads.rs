@@ -2,7 +2,8 @@
 //! cut: a horizontal arc, a straight segment on its outer end and a vertical
 //! arc, for the lead in and for the lead out.
 
-use chipwise_camcore::link::{LeadBlock, LeadSelection, LeadShape, PieceLinkReport};
+use chipwise_camcore::link::{LeadBlock, LeadObstacle, LeadSelection, LeadShape, PieceLinkReport};
+use chipwise_geom::Point3;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -193,6 +194,12 @@ pub struct LeadOutcome {
     /// The lead the pass took: a later or shorter candidate, or none.
     pub used: LeadSelection,
     pub blocked: LeadBlock,
+    /// What was in the way of that first lead, when the linker could tell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub obstacle: Option<LeadObstacle>,
+    /// Where this end of the pass is, in the part frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<Point3>,
 }
 
 /// The leads that did not go in as set, from the linker's record of the plan.
@@ -202,15 +209,29 @@ pub(crate) fn outcomes(pieces: &[PieceLinkReport]) -> Vec<LeadOutcome> {
         .iter()
         .flat_map(|piece| {
             [
-                (LeadEnd::In, piece.lead_in, piece.lead_in_blocked),
-                (LeadEnd::Out, piece.lead_out, piece.lead_out_blocked),
+                (
+                    LeadEnd::In,
+                    piece.lead_in,
+                    piece.lead_in_blocked,
+                    piece.lead_in_obstacle,
+                    piece.lead_in_at,
+                ),
+                (
+                    LeadEnd::Out,
+                    piece.lead_out,
+                    piece.lead_out_blocked,
+                    piece.lead_out_obstacle,
+                    piece.lead_out_at,
+                ),
             ]
-            .map(|(end, used, blocked)| {
+            .map(|(end, used, blocked, obstacle, at)| {
                 Some(LeadOutcome {
                     pass: piece.pass_id,
                     end,
                     used,
                     blocked: blocked?,
+                    obstacle,
+                    at,
                 })
             })
         })
@@ -219,9 +240,13 @@ pub(crate) fn outcomes(pieces: &[PieceLinkReport]) -> Vec<LeadOutcome> {
 }
 
 /// One plain line for each end of the cut whose lead did not go in as set:
-/// how many passes took a shorter lead, a different one or none, and what
-/// was in the way of the first.
-pub(crate) fn outcome_notes(outcomes: &[LeadOutcome]) -> Vec<String> {
+/// how many passes took a shorter lead, a different one or none, where the
+/// first of them is in the setup frame `to_setup` gives, and what was in
+/// the way of its lead.
+pub(crate) fn outcome_notes(
+    outcomes: &[LeadOutcome],
+    to_setup: Option<&dyn Fn([f64; 3]) -> [f64; 3]>,
+) -> Vec<String> {
     [(LeadEnd::In, "Lead-in"), (LeadEnd::Out, "Lead-out")]
         .into_iter()
         .filter_map(|(end, name)| {
@@ -242,15 +267,45 @@ pub(crate) fn outcome_notes(outcomes: &[LeadOutcome]) -> Vec<String> {
             .filter(|(count, _)| *count > 0)
             .map(|(count, what)| format!("{count} with {what}"))
             .collect();
-            let why = match first.blocked {
-                LeadBlock::Start => "The outer end of the lead is not in clear air.",
-                LeadBlock::Path => "Stock, the part or the workholding is in the way of the lead.",
-                LeadBlock::Approach => "The tool has no clear way to or from the lead.",
+            let why = match (first.blocked, first.obstacle) {
+                (LeadBlock::Start, Some(LeadObstacle::Stock)) => {
+                    "The outer end of the lead would start in stock."
+                }
+                (LeadBlock::Start, _) => "The outer end of the lead is not in clear air.",
+                (LeadBlock::Path, Some(LeadObstacle::Stock)) => "Stock is in the way of the lead.",
+                (LeadBlock::Path, Some(LeadObstacle::Part)) => "The lead would cut into the part.",
+                (LeadBlock::Path, Some(LeadObstacle::Workholding)) => {
+                    "The workholding is in the way of the lead."
+                }
+                (LeadBlock::Path, Some(LeadObstacle::Holder)) => {
+                    "The tool's shank or holder would meet stock or the part on the lead."
+                }
+                (LeadBlock::Path, Some(LeadObstacle::Machine)) => {
+                    "A machine body is in the way of the lead."
+                }
+                (LeadBlock::Path, Some(LeadObstacle::AvoidZone)) => {
+                    "An avoid zone is in the way of the lead."
+                }
+                (LeadBlock::Path, Some(LeadObstacle::Unknown) | None) => {
+                    "Stock, the part or the workholding is in the way of the lead."
+                }
+                (LeadBlock::Approach, _) => "The tool has no clear way to or from the lead.",
             };
+            let count = changed.len();
+            let place = first
+                .at
+                .zip(to_setup)
+                .map(|(at, to_setup)| {
+                    // Two decimals, without a negative zero.
+                    let [x, y, z] =
+                        to_setup(at.to_array()).map(|v| (v * 100.0).round() / 100.0 + 0.0);
+                    let which = if count == 1 { "" } else { "the first " };
+                    format!(", {which}near setup X{x:.2}, Y{y:.2}, Z{z:.2} mm")
+                })
+                .unwrap_or_default();
             Some(format!(
-                "{name} did not fit as set on {} {}: {}. {why}",
-                changed.len(),
-                if changed.len() == 1 { "pass" } else { "passes" },
+                "{name} did not fit as set on {count} {}{place}: {}. {why}",
+                if count == 1 { "pass" } else { "passes" },
                 parts.join(", "),
             ))
         })
@@ -365,6 +420,12 @@ mod tests {
             entry: None,
             lead_in_blocked,
             lead_out_blocked,
+            lead_in_obstacle: lead_in_blocked
+                .filter(|block| *block == LeadBlock::Path)
+                .map(|_| LeadObstacle::Workholding),
+            lead_out_obstacle: None,
+            lead_in_at: lead_in_blocked.map(|_| Point3::new(1.0, 2.0, -4.0)),
+            lead_out_at: lead_out_blocked.map(|_| Point3::new(5.0, 2.0, -4.0)),
         };
         let style = |index, scale| LeadSelection::Style { index, scale };
         let full = style(0, 1.0);
@@ -395,12 +456,25 @@ mod tests {
                 end: LeadEnd::In,
                 used: style(0, 0.5),
                 blocked: LeadBlock::Path,
+                obstacle: Some(LeadObstacle::Workholding),
+                at: Some(Point3::new(1.0, 2.0, -4.0)),
             }
         );
+        // Places are in the setup frame: here the setup's origin is 10 mm
+        // up in the part frame.
+        let to_setup = |[x, y, z]: [f64; 3]| [x, y, z - 10.0];
         assert_eq!(
-            outcome_notes(&changed),
+            outcome_notes(&changed, Some(&to_setup)),
             [
-                "Lead-in did not fit as set on 3 passes: 1 with a shorter lead, 1 with a different lead, 1 with no lead. Stock, the part or the workholding is in the way of the lead.",
+                "Lead-in did not fit as set on 3 passes, the first near setup X1.00, Y2.00, Z-14.00 mm: 1 with a shorter lead, 1 with a different lead, 1 with no lead. The workholding is in the way of the lead.",
+                "Lead-out did not fit as set on 1 pass, near setup X5.00, Y2.00, Z-14.00 mm: 1 with no lead. The tool has no clear way to or from the lead.",
+            ]
+        );
+        // Without a setup there is no place to give.
+        assert_eq!(
+            outcome_notes(&changed[2..], None),
+            [
+                "Lead-in did not fit as set on 1 pass: 1 with no lead. The workholding is in the way of the lead.",
                 "Lead-out did not fit as set on 1 pass: 1 with no lead. The tool has no clear way to or from the lead.",
             ]
         );

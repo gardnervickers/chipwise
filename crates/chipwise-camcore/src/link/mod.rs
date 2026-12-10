@@ -61,7 +61,10 @@ use self::{
     stock::{LocalStock, corners},
 };
 
-/// Prefix of the path note emitted when an operation retains partial coverage.
+/// Start of the one path note of an operation that keeps partial coverage,
+/// followed by ` M of N at X Y Z: ` and a reason: M of the N scheduled
+/// pieces were passed over or left out, and the reason is the commonest
+/// refusal among them, placed at its first piece in part-frame mm.
 pub const PARTIAL_COVERAGE_NOTE: &str = "Partial surface coverage";
 /// Start of the comment for each piece `skip_unlinkable` leaves out,
 /// followed by ` at X Y Z: ` with its part-frame start in mm and the reason.
@@ -165,6 +168,30 @@ pub enum LeadBlock {
     Approach,
 }
 
+/// What was in the way of a lead candidate passed over: the first check its
+/// motion fails, in the order the linker checks them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LeadObstacle {
+    /// The cutter would meet stock: in-process material it may not cut
+    /// on that motion, or the outer end of the lead stands in stock.
+    Stock,
+    /// The cutter would cut into the part, or into a zone of it kept clear.
+    Part,
+    /// A fixture, clamp or vise.
+    Workholding,
+    /// The tool's neck, shank or holder, or the spindle nose, would meet
+    /// stock or the part.
+    Holder,
+    /// A fixed machine body.
+    Machine,
+    /// A zone set to be kept clear.
+    AvoidZone,
+    /// The motion could not be built, or the check that stopped it could
+    /// not be told apart again.
+    Unknown,
+}
+
 /// Accepted approach into a lead or piece.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -180,6 +207,9 @@ pub enum EntrySelection {
     FixtureRamp,
     /// A fed drop beside stock that only the cutter's rim touches.
     DropBesideStock,
+    /// A fed drop down a column the operation has already cut, then a
+    /// plunge through the rest.
+    DropDownOwnColumn,
 }
 
 /// Accepted choices in execution order, attributed to the original piece.
@@ -205,6 +235,22 @@ pub struct PieceLinkReport {
     /// Why the first lead-out candidate passed over was, when one was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lead_out_blocked: Option<LeadBlock>,
+    /// What was in the way of the first lead-in candidate passed over,
+    /// for a candidate whose start or motion was blocked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_in_obstacle: Option<LeadObstacle>,
+    /// What was in the way of the first lead-out candidate passed over,
+    /// for a candidate whose start or motion was blocked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_out_obstacle: Option<LeadObstacle>,
+    /// Where the lead-in joins the cut, in the part frame, when a lead-in
+    /// candidate was passed over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_in_at: Option<Point3>,
+    /// Where the lead-out leaves the cut, in the part frame, when a
+    /// lead-out candidate was passed over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_out_at: Option<Point3>,
 }
 
 /// Diagnostic report for the accepted plan.
@@ -539,7 +585,9 @@ impl<'a> StandardLinker<'a> {
         };
         let mut stock_certificates = StockCertificates::default();
         let mut cursor = 0;
-        let mut last_piece = None;
+        // Where each linked piece began, latest last, for taking back
+        // trailing pieces whose final retract is refused.
+        let mut linked_pieces = Vec::new();
         while cursor < schedule.len() {
             let chunk = &schedule[cursor..cursor + batch_size.min(schedule.len() - cursor)];
             let from = state.spans.len();
@@ -694,8 +742,9 @@ impl<'a> StandardLinker<'a> {
                     let mark = self.options.skip_unlinkable.then(|| state.checkpoint(&cut_track));
                     let result =
                         state.piece(&checks, surface, pass.as_ref(), *item, simulate && linked > 0);
-                    if result.is_ok() && mark.is_some() {
-                        last_piece = mark;
+                    // A piece partial coverage skipped emitted nothing.
+                    if let (Ok(true), Some(mark)) = (&result, mark) {
+                        linked_pieces.push(mark);
                     }
                     let profile = link_profile
                         .as_mut()
@@ -753,14 +802,15 @@ impl<'a> StandardLinker<'a> {
                     return Err(inconclusive());
                 }
                 if cursor == schedule.len() {
-                    // A last piece with no clear final retract is taken back
-                    // and left out, so the one before it finishes the path.
+                    // Each last piece with no clear final retract is taken
+                    // back and left out, so the one before it finishes the
+                    // path.
                     loop {
                         match state.finish(&checks, surface) {
                             Ok(()) => break,
                             Err(error)
                                 if error.stage == Stage::Linking
-                                    && let Some(mark) = last_piece.take() =>
+                                    && let Some(mark) = linked_pieces.pop() =>
                             {
                                 state.restore(mark, &cut_track);
                                 state.left_out.push(error);
@@ -828,6 +878,9 @@ impl<'a> StandardLinker<'a> {
                             }
                             snapshot = Some(next);
                             stock_commits += 1;
+                            // A later retract is checked against stock these
+                            // pieces cut, so they can no longer be taken back.
+                            linked_pieces.clear();
                             if let Some(profile) = &mut link_profile {
                                 profile.stock_certificate_hits += stock_certificates.hits();
                             }
@@ -864,17 +917,39 @@ impl<'a> StandardLinker<'a> {
                 .collect();
             state.spans.splice(0..0, notes);
         }
-        if state.skipped_entries > 0 {
-            if state.reports.is_empty() {
-                return Err(state.first_entry_refusal.expect("entry refusal"));
+        if !state.entry_refusals.is_empty() && state.reports.is_empty() {
+            return Err(state.entry_refusals.swap_remove(0));
+        }
+        let refusals: Vec<_> = state.entry_refusals.iter().chain(&state.left_out).collect();
+        if self.options.allow_partial_coverage && !refusals.is_empty() {
+            // Stock heights differ from piece to piece without changing
+            // the reason.
+            fn reason(error: &PlanError) -> (Option<&str>, bool) {
+                let mut parts = error.message.splitn(2, check::INCOMING_STOCK);
+                (parts.next(), parts.next().is_some())
             }
-            state.spans.insert(
-                0,
-                Span::Event(MachineEvent::Comment(format!(
-                    "{PARTIAL_COVERAGE_NOTE}. No clear entry for {} cutting pieces.",
-                    state.skipped_entries,
-                ))),
+            let common = refusals
+                .iter()
+                .enumerate()
+                .max_by_key(|&(index, error)| {
+                    let count = refusals
+                        .iter()
+                        .filter(|other| reason(other) == reason(error))
+                        .count();
+                    (count, std::cmp::Reverse(index))
+                })
+                .map(|(_, error)| *error)
+                .expect("a refusal");
+            let [x, y, z] = common.location.unwrap_or_default().to_array();
+            let note = format!(
+                "{PARTIAL_COVERAGE_NOTE} {} of {} at {x} {y} {z}: {}",
+                refusals.len(),
+                schedule.len(),
+                common.message
             );
+            state
+                .spans
+                .insert(0, Span::Event(MachineEvent::Comment(note)));
         }
         if let Some(mut work) = local_profile {
             if let Some(stock) = &local_incoming {

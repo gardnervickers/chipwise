@@ -21,7 +21,7 @@ use super::{
         params::{LEAD_IN_LINE, LEAD_IN_PERPENDICULAR, LEAD_IN_RADIUS},
         targets,
     },
-    stock::{Committed, JobStock, StockKey, Sweep, SweepFailure},
+    stock::{Committed, JobStock, PathDigests, StockKey, Sweep, SweepFailure},
     stock_reads::{ReadLog, Reads},
 };
 use crate::{Job, Operation, OperationPlanning, Part};
@@ -332,6 +332,8 @@ struct CachedOperation {
     planned: PlannedOperation,
     fingerprint: Option<Key>,
     sweep: Option<Arc<Sweep>>,
+    /// The path's digests, made once, for the stock it leaves.
+    digests: Option<PathDigests>,
 }
 
 impl OperationCache {
@@ -510,13 +512,18 @@ fn publish(
     result: Result<CachedOperation, NextPlanError>,
     stock: &mut JobStock,
 ) -> Result<PlannedOperation, NextPlanError> {
-    let CachedOperation { planned, sweep, .. } = result?;
+    let CachedOperation {
+        planned,
+        sweep,
+        digests,
+        ..
+    } = result?;
     // Only a path without known contacts can supply stock for a later operation.
     if planned.collisions.is_empty()
         && !planned.collisions_kept
         && let (Some(path), Some(sweep)) = (&planned.path, sweep)
     {
-        stock.stage(path.clone(), sweep);
+        stock.stage(path.clone(), sweep, digests);
     }
     Ok(planned)
 }
@@ -534,10 +541,12 @@ impl CachedOperation {
             .map(|path| prepare_sweep(inputs, operation, path).map(Arc::new))
             .transpose()?;
         let fingerprint = digest(&planned);
+        let digests = planned.path.as_ref().and_then(PathDigests::of);
         Ok(Self {
             planned,
             fingerprint,
             sweep,
+            digests,
         })
     }
 

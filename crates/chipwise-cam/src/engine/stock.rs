@@ -33,8 +33,9 @@ use crate::Bounds;
 
 /// The planning stock's ray pitch is coarser than the job tolerance asks
 /// for, because the blank does not fit the stock model at that pitch. A
-/// warning for the plan. It does not block posting: the stock is sound at
-/// its own resolution, which is what this states.
+/// note for diagnosis, not shown to the operator: the stock is sound at its
+/// own resolution, which is what this states, and there is nothing in the
+/// job to change about it.
 fn coarse_resolution(pitch_mm: f64, requested_mm: f64) -> Finding {
     Finding {
         resolution: Some(pitch_mm),
@@ -48,7 +49,7 @@ fn coarse_resolution(pitch_mm: f64, requested_mm: f64) -> Finding {
         ..Finding::new(
             Code::scoped("stock", "coarse_resolution"),
             Class::Inconclusive,
-            Severity::Warning,
+            Severity::Note,
         )
     }
 }
@@ -110,7 +111,7 @@ pub(crate) struct JobStock {
     recorded_blank: OnceCell<Result<Reported, String>>,
     clearance: OnceCell<Arc<dyn StockSnapshot>>,
     bounds: Bounds,
-    pending: Option<(Toolpath, Arc<Sweep>)>,
+    pending: Option<(Toolpath, Arc<Sweep>, Option<PathDigests>)>,
     blank_key: Option<StockKey>,
     committed: Option<Committed>,
 }
@@ -244,19 +245,22 @@ impl JobStock {
         digest((self.material_key()?, cutting))
     }
 
-    pub(super) fn stage(&mut self, path: Toolpath, sweep: Arc<Sweep>) {
+    /// Stage a path to commit before the next operation reads the stock,
+    /// with its digests when the caller already has them.
+    pub(super) fn stage(&mut self, path: Toolpath, sweep: Arc<Sweep>, digests: Option<PathDigests>) {
         debug_assert!(self.pending.is_none());
-        self.pending = Some((path, sweep));
+        self.pending = Some((path, sweep, digests));
     }
 
     pub(crate) fn settle(&mut self, cache: &mut CommitCache) -> Result<(), (String, SweepFailure)> {
-        let Some((path, sweep)) = self.pending.take() else {
+        let Some((path, sweep, digests)) = self.pending.take() else {
             return Ok(());
         };
         let key = self.key().and_then(|before| {
+            let digests = digests.or_else(|| PathDigests::of(&path))?;
             Some(StockKey {
-                paths: combine(before.paths, digest(&path)?),
-                geometry: combine(before.geometry, digest(&without_feeds(&path))?),
+                paths: combine(before.paths, digests.path),
+                geometry: combine(before.geometry, digests.geometry),
                 assemblies: combine(before.assemblies, sweep.assembly_key?),
             })
         });
@@ -493,6 +497,23 @@ impl JobStock {
 
 /// `path` with each fed move at a feed of one, for [StockKey::geometry].
 /// Cycles and machine events keep theirs.
+/// A path's digest and the digest of its geometry without its feeds: what
+/// the stock it leaves is keyed by.
+#[derive(Clone, Copy)]
+pub(super) struct PathDigests {
+    path: Key,
+    geometry: Key,
+}
+
+impl PathDigests {
+    pub(super) fn of(path: &Toolpath) -> Option<Self> {
+        Some(Self {
+            path: digest(path)?,
+            geometry: digest(&without_feeds(path))?,
+        })
+    }
+}
+
 fn without_feeds(path: &Toolpath) -> Toolpath {
     let unit = |feed: &mut Feed| {
         *feed = match feed {
@@ -687,6 +708,7 @@ mod size_tests {
         let requested = finding.limit.expect("the pitch the tolerance asks for");
         assert!((requested - 0.1 * 2.0_f64.sqrt()).abs() < 1e-12);
         assert_eq!(finding.code.as_str(), "stock.coarse_resolution");
+        assert_eq!(finding.severity, Severity::Note);
         assert!(!finding.blocks_post());
         assert_eq!(
             finding.text(),

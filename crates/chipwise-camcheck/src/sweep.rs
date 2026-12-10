@@ -81,7 +81,7 @@ fn is_zero(value: &f64) -> bool {
 }
 
 /// Simulator input with an index-aligned provenance table.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Motion {
     /// Timed moves in execution order.
     pub moves: Vec<PoseMove>,

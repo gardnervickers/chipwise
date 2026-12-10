@@ -3,7 +3,7 @@
 use chipwise_camcore::{
     link::{
         EntryProbe, EntryStyle, LeadLog, LeadShape, LeadStyle, LinkOptions, OrderingMode,
-        PARTIAL_COVERAGE_NOTE, StockLinking,
+        StockLinking,
     },
     pattern::{Pass, Pattern, PatternCtx},
     pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanError, Projection},
@@ -227,6 +227,9 @@ impl NextPlanner for FinishingPlanner {
         let run = |pattern: &dyn Pattern, mut options: LinkOptions, selection: &Selection| {
             options.spline_stay_down = spline_stay_down;
             options.allow_partial_coverage = partial_coverage;
+            // A piece it cannot connect is left out and reported, not the
+            // whole finish refused.
+            options.skip_unlinkable = partial_coverage;
             set_entry_ramp_angle(&mut options.entry, ramp_angle.to_radians());
             let job = OpInput {
                 op: OpId(operation.id.clone()),
@@ -591,12 +594,9 @@ impl NextPlanner for FinishingPlanner {
             }
         };
         if let Some(path) = &planned.path
-            && let Some(chipwise_toolpath::Span::Event(chipwise_toolpath::MachineEvent::Comment(
-                note,
-            ))) = path.spans.first()
-            && note.starts_with(PARTIAL_COVERAGE_NOTE)
+            && let Ok(to_setup) = crate::plan::setup_transform(input.resolved_setup)
+            && let Some(note) = crate::coverage_warning(&path.spans, &to_setup)
         {
-            let note = note.clone();
             planned
                 .execution
                 .get_or_insert_with(|| OperationExecution {
@@ -765,6 +765,14 @@ fn finishing_error(
             .map_or(String::new(), |(_, height)| {
                 format!(" Incoming stock stands {height}")
             });
+        // The linker names what blocks the piece when it knows: the holder,
+        // or lifting out of the previous piece.
+        let blocker = detail
+            .split_once(" What blocks it is ")
+            .map_or(String::new(), |(_, rest)| {
+                let sentence = rest.split(" Incoming stock stands ").next().unwrap_or(rest);
+                format!(" What blocks it is {sentence}")
+            });
         let alternative = match kind {
             FinishKind::Parallel => {
                 "Change the pass angle to approach from an open edge, or raise Floor Z."
@@ -776,7 +784,7 @@ fn finishing_error(
             }
         };
         format!(
-            "The cutter cannot reach a finishing pass with a clear approach or withdrawal.{stock_height} Rough an entry opening before finishing and check clearance around the cutter and holder. {alternative}"
+            "The cutter cannot reach a finishing pass with a clear approach or withdrawal.{blocker}{stock_height} Rough an entry opening before finishing and check clearance around the cutter and holder. {alternative}"
         )
     } else {
         return error;
@@ -1047,6 +1055,52 @@ mod tests {
 
     thread_local! {
         pub(super) static ENTRY_PROBE_REFUSALS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    #[test]
+    fn a_finish_refusal_keeps_what_the_linker_says_blocks_it() {
+        use chipwise_camcore::pipeline::{PlanError, PlanErrorKind, Stage};
+        use chipwise_toolpath::OpId;
+        use serde_json::json;
+
+        let refused = |detail: &str| {
+            let source = PlanError::new(
+                &OpId("op".into()),
+                Stage::Linking,
+                None,
+                PlanErrorKind::NoAdmissibleEntry,
+                detail,
+            );
+            let error = super::finishing_error(
+                super::NextPlanError::Pipeline {
+                    linear_lead_proven: false,
+                    message: source.to_string(),
+                    source: Box::new(source),
+                    stage: "Link".into(),
+                },
+                crate::Bounds {
+                    min: [0.0; 3],
+                    max: [10.0; 3],
+                },
+                super::FinishKind::Parallel,
+                &json!({}),
+            );
+            let super::NextPlanError::Pipeline { message, .. } = error else {
+                unreachable!()
+            };
+            message
+        };
+        let holder = refused(
+            "No admissible entry, lead-in or link reaches this piece. What blocks it is the tool's shank or holder, which would meet stock standing above the part here. Use a longer stickout, or face or rough the top first. Incoming stock stands 1.0 mm above the tool tip at this entry point.",
+        );
+        assert!(
+            holder.starts_with(
+                "The cutter cannot reach a finishing pass with a clear approach or withdrawal. What blocks it is the tool's shank or holder, which would meet stock standing above the part here. Use a longer stickout, or face or rough the top first. Incoming stock stands 1.0 mm"
+            ),
+            "{holder}"
+        );
+        let plain = refused("No admissible entry, lead-in or link reaches this piece. Rough this area first.");
+        assert!(!plain.contains("What blocks it"), "{plain}");
     }
 
     #[test]

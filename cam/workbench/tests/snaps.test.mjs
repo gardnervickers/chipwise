@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { boxSnaps, nearestSnap, originWords, sameOrigin, setupSnaps, shiftWords, snapOrigin } from '../ui/snaps.js';
+import { boxSnaps, nearestSnap, originWords, sameOrigin, setupSnaps, shiftWords, snapOrigin } from '../contracts/snaps.js';
 
 const stock = {min:[-2, -2, -25], max:[102, 62, 1]};
 const part = {min:[0, 0, -24], max:[100, 60, 0]};
@@ -47,7 +47,7 @@ test('a zero reads as the snap that set it', () => {
 });
 
 test('part edges snap at their ends, middles and round centres', async () => {
-  const { circumcentre, edgeSnaps, partSnapsNear } = await import('../ui/snaps.js');
+  const { circumcentre, edgeSnaps, partSnapsNear } = await import('../contracts/snaps.js');
   assert.deepEqual(circumcentre([1, 0, 5], [0, 1, 5], [-1, 0, 5]).map((v) => +v.toFixed(9)), [0, 0, 5]);
   assert.equal(circumcentre([0, 0, 0], [1, 1, 1], [2, 2, 2]), null);
   const half = (sign) => Array.from({length:9}, (_, i) => {

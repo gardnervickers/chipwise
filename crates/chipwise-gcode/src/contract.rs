@@ -222,7 +222,8 @@ fn valid_work_offset(name: &str) -> bool {
 pub struct RotaryAxis {
     pub initial_deg: f64,
     pub rapid_rate_deg_min: f64,
-    /// Wrapped controllers need a directional address model before replay.
+    /// Addresses wrap modulo 360; each turn is read as its sign and the
+    /// shorter way agree.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub wrapped: bool,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]

@@ -67,6 +67,10 @@ step-holes.step - 40 x 30 x 20 block whose +X half steps down to Z4, 16 below
                   the top: a 6 mm through hole on the step, and on the top a
                   9 mm through hole and a 4.2 x 8 blind hole with a 118
                   degree drill point below its 8 mm.
+split-bore.step - bearing-block.step at half size, for rotary work on 23 mm
+                  bar along X: an 18 mm square body 24 long with R4 corners
+                  split from the top by a slot 8 wide and 9 deep along X, and
+                  an 11 mm bore along Y at x 12, z 3 through both blocks.
 
 Add a coupon at the end of COUPONS when a test needs a feature these and the
 cube in ../step-units lack, and commit the STEP file it writes. The STEP
@@ -95,7 +99,7 @@ from OCC.Core.ShapeUpgrade import ShapeUpgrade_UnifySameDomain
 from OCC.Core.BRep import BRep_Builder
 from OCC.Core.STEPControl import STEPControl_AsIs, STEPControl_Writer
 from OCC.Core.TopoDS import TopoDS_Compound, topods
-from OCC.Core.BRepFilletAPI import BRepFilletAPI_MakeChamfer
+from OCC.Core.BRepFilletAPI import BRepFilletAPI_MakeChamfer, BRepFilletAPI_MakeFillet
 from OCC.Core.TopExp import TopExp_Explorer
 from OCC.Core.TopAbs import TopAbs_EDGE
 from OCC.Core.GProp import GProp_GProps
@@ -301,6 +305,25 @@ def step_holes():
     return cut(part, unified(fuse(cylinder(-10, 7, 12, 2.1, 9), tip)))
 
 
+def split_bore():
+    side, length, corner = 18.0, 24.0, 4.0
+    body = BRepPrimAPI_MakeBox(gp_Pnt(0, -side / 2, -side / 2), length, side, side).Shape()
+    fillet = BRepFilletAPI_MakeFillet(body)
+    edges = TopExp_Explorer(body, TopAbs_EDGE)
+    while edges.More():
+        edge = topods.Edge(edges.Current())
+        props = GProp_GProps()
+        brepgprop.LinearProperties(edge, props)
+        # The four edges along X.
+        if abs(props.Mass() - length) < 1e-9:
+            fillet.Add(corner, edge)
+        edges.Next()
+    body = fillet.Shape()
+    body = cut(body, box(length / 2, 0, 0, length + 2, 8, side))
+    bore = BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(length / 2, -side / 2 - 1, 3), gp_Dir(0, 1, 0)), 5.5, side + 2).Shape()
+    return cut(body, bore)
+
+
 COUPONS = {"pocket": pocket, "holes": holes, "dome": dome, "flip": flip, "profile": profile,
            "tall-block": tall_block, "drilled-plate": drilled_plate, "bores": bores,
            "blind-hole": blind_hole, "underside-pocket": underside_pocket,
@@ -311,7 +334,7 @@ COUPONS = {"pocket": pocket, "holes": holes, "dome": dome, "flip": flip, "profil
            "bar-flat": bar_flat, "bar-flat-walled": bar_flat_walled, "pocket-hole": pocket_hole,
            "filleted-slot": filleted_slot, "chamfered-plate": chamfered_plate,
            "bar-cross-bore": bar_cross_bore, "dish": dish,
-           "step-holes": step_holes}
+           "step-holes": step_holes, "split-bore": split_bore}
 
 
 def write(shape, path, name):

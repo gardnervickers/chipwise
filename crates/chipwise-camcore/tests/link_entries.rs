@@ -2,8 +2,9 @@ use chipwise_camcore::{
     axis::{Admissible, ChartNormal},
     chart::PlaneChart,
     link::{
-        ClearanceChoice, EntrySelection, EntryStyle, LeadBlock, LeadLog, LeadSelection, LeadShape,
-        LeadSide, LeadStyle, LinkOptions, LinkReport, StandardLinker,
+        ClearanceChoice, EntrySelection, EntryStyle, LeadBlock, LeadLog, LeadObstacle,
+        LeadSelection, LeadShape, LeadSide, LeadStyle, LinkOptions, LinkReport, StandardLinker,
+        StockLinking,
     },
     pattern::{Pass, PassInfo, Pattern, PatternCtx},
     pipeline::{
@@ -1179,6 +1180,77 @@ fn a_level_starts_low_in_the_slot_the_level_above_cut() {
 }
 
 #[test]
+fn a_start_under_the_operations_own_slot_is_entered_down_that_column() {
+    // A slot 1.5 mm up through solid stock, then a piece too short to ramp
+    // on, straight under the slot's path, linked against the stock from
+    // before the operation. That opens nothing at the start and is solid
+    // beside it, so a drop beside stock finds nothing. The column down to
+    // the slot's floor is the tool's own, so it comes down that and plunges
+    // the rest.
+    let stock = DexelStock::new(
+        StockBlank::Box(bounds([-3.0, -3.0, -1.5], [8.0, 3.0, 2.0])),
+        DexelSettings {
+            spacing: Some(0.15),
+            ..DexelSettings::default()
+        },
+    )
+    .unwrap();
+    let tool = tool(CutterShape::Flat { diameter: 2.0 });
+    let at = |x: f64, z: f64| Point3::new(x, 0.0, z);
+    let floor = 1.5;
+    let mut slot = Row::new([at(0.0, 2.3), at(3.0, floor), at(6.0, floor)], Unit3::Z);
+    slot.0[1].kind = MoveKind::Ramp;
+    let start = at(4.0, 0.0);
+    let piece = Row::new([start, at(4.2, 0.0)], Unit3::Z);
+    let levels = Levels(vec![slot, piece]);
+    let plan = |drop_beside_stock_rim: f64| {
+        linked_pattern(
+            &tool,
+            Some(&stock),
+            &[],
+            DQuat::IDENTITY,
+            LinkOptions {
+                drop_beside_stock_rim,
+                stock_linking: StockLinking::Incoming,
+                ..entry_options(Vec::new())
+            },
+            None,
+            &levels,
+        )
+    };
+    let error = plan(0.0).unwrap_err();
+    assert_eq!(error.stage, Stage::Linking);
+    assert_eq!(error.kind, PlanErrorKind::NoAdmissibleEntry, "{error}");
+
+    let (path, report) = plan(1.0).unwrap();
+    assert_eq!(
+        report.pieces[1].entry,
+        Some(EntrySelection::DropDownOwnColumn)
+    );
+    let moves: Vec<_> = fixed_moves(&path).collect();
+    let plunge = moves
+        .iter()
+        .position(|m| m.curve.end() == start)
+        .expect("a move ends on the piece's start");
+    let (down, plunge) = (moves[plunge - 1], moves[plunge]);
+    assert_eq!(plunge.kind, MoveKind::Plunge);
+    assert!(
+        (plunge.curve.length() - floor).abs() < 0.01,
+        "{}",
+        plunge.curve.length()
+    );
+    // Fed straight down the slot onto the top of the plunge.
+    assert!(
+        !matches!(down.kind, MoveKind::Rapid | MoveKind::Cut),
+        "{down:?}"
+    );
+    assert_eq!(down.curve.end(), plunge.curve.start());
+    assert_eq!(down.curve.start().truncate(), start.truncate());
+    assert!(down.curve.start().z > down.curve.end().z);
+    replay(&path, &tool, &stock);
+}
+
+#[test]
 fn a_start_beside_a_wall_is_entered_by_a_fed_drop() {
     // The blank's side stands 0.1 mm inside the cutter's rim at the start
     // of the row and 0.6 mm above it, so no station at the start is open
@@ -1198,7 +1270,16 @@ fn a_start_beside_a_wall_is_entered_by_a_fed_drop() {
             },
         )
     };
-    assert_entry_failure(&plan(0.0).unwrap_err());
+    let refusal = plan(0.0).unwrap_err();
+    assert_entry_failure(&refusal);
+    // Nothing more particular blocks it, so the refusal gives the
+    // general reason.
+    assert!(
+        refusal.message.starts_with(
+            "No admissible entry, lead-in or link reaches this piece. The cutter cannot come down to where the piece starts clear of the stock and the part"
+        ),
+        "{refusal}"
+    );
 
     let (path, report) = plan(0.2).unwrap();
     assert_eq!(
@@ -1220,6 +1301,175 @@ fn a_start_beside_a_wall_is_entered_by_a_fed_drop() {
     assert_eq!(slow.curve.end(), START);
     assert!(slow.curve.length() < 0.5, "{}", slow.curve.length());
     replay(&path, &tool, &stock);
+}
+
+/// An end mill of `diameter` whose flutes are `flutes` long, on a shank
+/// `shank` across standing 4 mm out of the holder.
+fn fluted(diameter: f64, flutes: f64, shank: f64) -> Assembly {
+    Assembly::new(
+        Cutter::new(CutterShape::Flat { diameter }, flutes).unwrap(),
+        AssemblyGeometry {
+            stickout: 4.0,
+            shank_diameter: shank,
+            neck: None,
+            gauge_length: None,
+            spindle_nose: None,
+        },
+        None,
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_piece_the_tool_cannot_lift_out_of_the_last_one_to_reach_says_so() {
+    // The first row ends 0.05 mm short of a block that stands 1 mm above
+    // it, closer than the stock margin, and the flutes are 0.1 mm long:
+    // lifting the tool straight out would rub its shank on the block. The
+    // second row is far off in the open, so the tool has to come out.
+    let stock = AnalyticStock::new(
+        StockBlank::Box(bounds([END.x + 0.3, -0.3, -0.2], [7.0, 0.3, 1.0])),
+        BUDGET.total(),
+    )
+    .unwrap();
+    let tool = fluted(0.5, 0.1, 0.5);
+    let far = Point3::new(-3.0, 0.0, 0.0);
+    let error = linked_pattern(
+        &tool,
+        Some(&stock),
+        &[],
+        DQuat::IDENTITY,
+        LinkOptions {
+            local_stock_clearance: true,
+            ..entry_options(Vec::new())
+        },
+        None,
+        &Rows(vec![
+            Row::new([START, END], Unit3::Z),
+            Row::new([far, far + Vec3::Y * 4.0], Unit3::Z),
+        ]),
+    )
+    .unwrap_err();
+    assert_eq!(error.stage, Stage::Linking);
+    assert_eq!(error.kind, PlanErrorKind::NoAdmissibleEntry, "{error}");
+    // The refusal stands where the tool is stuck.
+    assert_eq!(error.location, Some(END), "{error}");
+    assert_eq!(
+        error.message,
+        "No admissible entry, lead-in or link reaches this piece. What blocks it is lifting the tool out of the end of the previous piece, where stock stands above the cutter's flutes. Use a tool with longer flutes or reach, or rough that area first."
+    );
+}
+
+/// Rows linked with `skip_unlinkable` beside the block of the coupon above,
+/// whose flutes are too short to lift out where a row ends at `END`.
+fn linked_beside_block(rows: Vec<Row>, options: LinkOptions) -> (Toolpath, LinkReport) {
+    let stock = AnalyticStock::new(
+        StockBlank::Box(bounds([END.x + 0.3, -0.3, -0.2], [7.0, 0.3, 1.0])),
+        BUDGET.total(),
+    )
+    .unwrap();
+    linked_pattern(
+        &fluted(0.5, 0.1, 0.5),
+        Some(&stock),
+        &[],
+        DQuat::IDENTITY,
+        LinkOptions {
+            local_stock_clearance: true,
+            skip_unlinkable: true,
+            ..options
+        },
+        None,
+        &Rows(rows),
+    )
+    .unwrap()
+}
+
+fn left_out_notes(path: &Toolpath) -> Vec<&str> {
+    path.spans
+        .iter()
+        .filter_map(|span| match span {
+            Span::Event(chipwise_toolpath::MachineEvent::Comment(note))
+                if note.starts_with(chipwise_camcore::link::LEFT_OUT_NOTE) =>
+            {
+                Some(note.as_str())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_last_piece_with_no_way_in_is_not_what_is_taken_back() {
+    // The open row retracts. The next ends beside the block and cannot
+    // lift out. The last starts inside the block, where no entry is
+    // offered, so partial coverage passes over it and it adds nothing.
+    // The row before it is the one taken back.
+    let open = Point3::new(0.0, -4.0, 0.0);
+    let inside = Point3::new(6.5, 0.0, 0.5);
+    let (path, report) = linked_beside_block(
+        vec![
+            Row::new([START, open], Unit3::Z),
+            Row::new([START + Vec3::X, END], Unit3::Z),
+            Row::new([inside, inside + Vec3::X * 0.3], Unit3::Z),
+        ],
+        LinkOptions {
+            allow_partial_coverage: true,
+            stock_linking: StockLinking::Incoming,
+            ..entry_options(Vec::new())
+        },
+    );
+    let ids: Vec<_> = report.pieces.iter().map(|piece| piece.pass_id).collect();
+    let notes = left_out_notes(&path);
+    assert_eq!(ids, [1], "{notes:?}");
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("final retract"), "{notes:?}");
+}
+
+#[test]
+fn every_trailing_piece_that_cannot_lift_out_is_taken_back() {
+    // The open row retracts. The next two both end beside the block, the
+    // second carrying on along it from where the first ends, so neither
+    // can lift out. Both are taken back and the open row finishes the path.
+    let open = Point3::new(0.0, -4.0, 0.0);
+    let (path, report) = linked_beside_block(
+        vec![
+            Row::new([START, open], Unit3::Z),
+            Row::new([START + Vec3::X, END], Unit3::Z),
+            Row::new([END, END + Vec3::Y * 0.2], Unit3::Z),
+        ],
+        entry_options(Vec::new()),
+    );
+    let ids: Vec<_> = report.pieces.iter().map(|piece| piece.pass_id).collect();
+    let notes = left_out_notes(&path);
+    assert_eq!(ids, [1], "{notes:?}");
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert!(
+        notes.iter().all(|note| note.contains("final retract")),
+        "{notes:?}"
+    );
+}
+
+#[test]
+fn a_piece_whose_holder_meets_stock_at_its_start_says_so() {
+    // The cutter starts in the open, 0.5 mm from the blank's side, but its
+    // shank is 3 mm across above flutes 0.25 mm long: it stands in the
+    // blank, which rises 0.6 mm above the start.
+    let stock = blank(0.9);
+    let tool = fluted(0.8, 0.25, 3.0);
+    let error = linked(
+        &tool,
+        Some(&stock),
+        &[],
+        DQuat::IDENTITY,
+        entry_options(Vec::new()),
+    )
+    .unwrap_err();
+    assert_entry_failure(&error);
+    assert!(
+        error.message.starts_with(
+            "No admissible entry, lead-in or link reaches this piece. What blocks it is the tool's shank or holder, which would meet stock standing above the part here. Use a longer stickout, or face or rough the top first."
+        ),
+        "{error}"
+    );
 }
 
 #[test]
@@ -1454,6 +1704,20 @@ fn composed_lead_shortens_every_part_together_beside_a_wall() {
     // that only sees the linked spans.
     assert_eq!(report.pieces[0].lead_in_blocked, Some(LeadBlock::Path));
     assert_eq!(report.pieces[0].lead_out_blocked, None);
+    // What stopped it is the wall, which is workholding, and the record
+    // says where the lead-in joins the cut (#178).
+    assert_eq!(
+        report.pieces[0].lead_in_obstacle,
+        Some(LeadObstacle::Workholding)
+    );
+    assert_eq!(report.pieces[0].lead_in_at, Some(START));
+    assert_eq!(
+        (
+            report.pieces[0].lead_out_obstacle,
+            report.pieces[0].lead_out_at
+        ),
+        (None, None)
+    );
     assert_eq!(log.pieces(), report.pieces);
     let (lead_in, _) = leads_of(&path);
     let [line, arc] = lead_in.as_slice() else {
@@ -1462,6 +1726,59 @@ fn composed_lead_shortens_every_part_together_beside_a_wall() {
     assert!((arc.radius().unwrap() - 1.0).abs() < 1e-9);
     assert!((line.length() - 0.5).abs() < 1e-9);
     assert!(line.start().distance(Point3::new(-1.0, 1.5, 0.0)) < 1e-9);
+}
+
+/// The same full-size lead, stopped by a block of the part and by a block
+/// of stock where the wall stood: the record names each (#178).
+#[test]
+fn a_shortened_lead_names_the_part_or_the_stock_in_its_way() {
+    let milling = tool(CutterShape::Flat { diameter: 0.5 });
+    let shape = LeadShape {
+        radius: 2.0,
+        sweep: std::f64::consts::FRAC_PI_2,
+        line_length: 1.0,
+        perpendicular: false,
+        vertical_radius: 0.0,
+    };
+    let block = bounds([-5.0, 2.6, -0.5], [1.0, 4.0, 1.0]);
+    let floor = bounds([-6.0, -6.0, -2.0], [8.0, 6.0, -0.65]);
+    let row = Row::new([START, END], Unit3::Z);
+    let stock_at = |bounds| {
+        DexelStock::new(
+            StockBlank::Box(bounds),
+            DexelSettings {
+                spacing: Some(0.15),
+                ..DexelSettings::default()
+            },
+        )
+        .unwrap()
+    };
+    // Stock well away from the cut, so the part alone is in the lead's way;
+    // without a stock model, all of the part's box would count as stock.
+    let away = stock_at(bounds([20.0, 20.0, -1.0], [21.0, 21.0, 0.0]));
+    let (_, report) = linked_on_part(
+        &milling,
+        Some(&away),
+        &[],
+        DQuat::IDENTITY,
+        shaped(shape),
+        None,
+        &row,
+        boxes_mesh(&[floor, bounds([-5.0, 2.6, -2.0], [1.0, 4.0, 1.0])], DQuat::IDENTITY),
+        BUDGET,
+    )
+    .unwrap();
+    let piece = report.pieces[0];
+    assert_eq!(piece.lead_in_blocked, Some(LeadBlock::Path), "{piece:?}");
+    assert_eq!(piece.lead_in_obstacle, Some(LeadObstacle::Part), "{piece:?}");
+    assert_eq!(piece.lead_in_at, Some(START));
+
+    let stock = stock_at(block);
+    let (_, report) = linked(&milling, Some(&stock), &[], DQuat::IDENTITY, shaped(shape)).unwrap();
+    let piece = report.pieces[0];
+    assert_eq!(piece.lead_in_blocked, Some(LeadBlock::Path), "{piece:?}");
+    assert_eq!(piece.lead_in_obstacle, Some(LeadObstacle::Stock), "{piece:?}");
+    assert_eq!(piece.lead_in_at, Some(START));
 }
 
 #[test]

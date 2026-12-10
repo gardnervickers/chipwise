@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { Manifest } from '../contracts/manifest.js';
-import { adderHtml, adderModel, fitWords, kindCardHtml, machineNeed, opIsExperimental, suggestionHtml, suggestionSkipped } from '../ui/adder.js';
+import { adderModel, fitWords, machineNeed, opIsExperimental, suggestionSkipped } from '../contracts/adder.js';
 
 const targets = (featureKinds) => ({featureKinds, faces:[], edges:[]});
 const manifest = new Manifest({
@@ -43,19 +43,6 @@ const features = [
 const model = (args = {}) => adderModel({manifest, job, setup, features, ...args});
 const listed = (args) => model(args).commands.map((c) => [c.command.id, c.shown.map((r) => r.kind.id)]);
 
-test('the picker lists the commands, each adding the method that fits the most', () => {
-  const {commands} = model();
-  // A command with no method that has a planner is left out; one this
-  // machine can't run stays, off, saying why.
-  assert.deepEqual(commands.map((c) => c.command.id), ['c1', 'c2', 'c4']);
-  assert.deepEqual(commands.map((c) => c.best.kind.id), ['k1', 'k3', 'k6']);
-  assert.deepEqual(commands.map((c) => c.shown.length), [0, 0, 0]);
-  assert.equal(commands[2].best.available, false);
-  assert.match(adderHtml({manifest, job, setup, features}), /data-add-kind="k6" disabled title="Needs a 4-axis machine."/);
-  // A method with no planner is never a row.
-  assert.deepEqual(commands[0].rows.map((r) => r.kind.id), ['k1', 'k2']);
-});
-
 test('fit counts come from the features nothing cuts yet', () => {
   const {fits} = model();
   assert.equal(fitWords(manifest, fits.get('k1')), '2 pockets');
@@ -79,25 +66,6 @@ test('a search names a command, or opens the methods it names under their comman
   assert.deepEqual(listed({view:'fits'}).map(([id]) => id), ['c1', 'c2']);
   assert.deepEqual(model({lab:false}).commands[0].rows.map((r) => r.kind.id), ['k1']);
   assert.equal(model({lab:false}).hiddenLab, 1);
-});
-
-test('an opened command, or the one a toolpath being changed belongs to, shows its methods', () => {
-  assert.deepEqual(listed({open:new Set(['c2'])}), [['c1', []], ['c2', ['k3', 'k4']], ['c4', []]]);
-  assert.deepEqual(listed({current:'k2'}), [['c1', ['k1', 'k2']], ['c2', []], ['c4', []]]);
-  const html = adderHtml({manifest, job, setup, features, current:'k2'});
-  assert.match(html, /kindrow method exp current" data-kind-card="k2"/);
-  assert.doesNotMatch(html, /data-add-fits/);
-});
-
-test('experimental methods carry the mark in the list and on their card', () => {
-  const html = adderHtml({manifest, job, setup, features, open:new Set(['c1'])});
-  assert.match(html, /kindrow method exp" data-kind-card="k2"/);
-  assert.equal((html.match(/class="labmark"/g) ?? []).length, 1);
-  assert.match(html, /Clear \(new planner\)/);
-  assert.match(html, /<b>Clear material<\/b><small>Clear · Clear \(new planner\)<\/small>/);
-  assert.match(html, /data-add-kind="k1" data-add-fits="p1 p2"/);
-  assert.match(kindCardHtml(manifest, manifest.kind('k2')), /may change between builds/);
-  assert.doesNotMatch(kindCardHtml(manifest, manifest.kind('k3'), [features[2]]), /may change between builds/);
 });
 
 test('a fit chip leads with the feature kind fewest toolpaths cut', () => {
@@ -128,7 +96,7 @@ test('the experimental setting chosen inside another kind counts too', () => {
 });
 
 test('axis tags come from the cells the app plans, and the machine gates them', async () => {
-  const { axisModes } = await import('../ui/adder.js');
+  const { axisModes } = await import('../contracts/adder.js');
   const flat = {schema:{app_supported:[{chart:'plane', axis:'fixed', machine:'xyz'}, {chart:'tilted', axis:'fixed', machine:'xyza-table'}]}};
   const wrap = {schema:{app_supported:[{chart:'cylinder', axis:'fixed', machine:'xyza-table'}, {chart:'cylinder', axis:'fixed', machine:'xyzac-table-table'}]}};
   assert.deepEqual(axisModes(flat).map((m) => m.tag), ['3', '3+2']);
@@ -137,32 +105,6 @@ test('axis tags come from the cells the app plans, and the machine gates them', 
   assert.equal(machineNeed(wrap, []), 'Needs a 4-axis machine.');
   assert.equal(machineNeed(wrap, ['A']), null);
   assert.equal(machineNeed(wrap, ['A', 'C']), null);
-});
-
-test('adding offers the setup a suggested set, switching a kind does not', () => {
-  assert.match(adderHtml({manifest, job, setup, features, suggest:true}), /data-add-suggest/);
-  assert.doesNotMatch(adderHtml({manifest, job, setup, features, current:'k2'}), /data-add-suggest/);
-});
-
-test('the suggested set lists each toolpath ticked and adds the ticked ones', () => {
-  const rows = [{id: 'a', label: 'Face stock', why: '1 face'}, {id: 'b', label: 'Rough stock', why: ''}];
-  const html = suggestionHtml({rows, off: new Set(['b'])});
-  assert.match(html, /data-sug-id="a" checked/);
-  assert.doesNotMatch(html, /data-sug-id="b" checked/);
-  assert.match(html, /Add 1 toolpath</);
-  assert.match(suggestionHtml({rows, off: new Set(['a', 'b'])}), /data-sug-add disabled/);
-  assert.match(suggestionHtml({rows: null}), /Finding/);
-});
-
-test('the search narrows the suggested set, and only what it shows is added', () => {
-  const rows = [{id: 'a', label: 'Face stock', why: ''}, {id: 'b', label: 'Spot drill 1 hole', why: ''}, {id: 'c', label: 'Mill modeled chamfers Z-1', why: ''}];
-  const html = suggestionHtml({rows, off: new Set()}, 'hole');
-  assert.match(html, /data-sug-id="b"/);
-  assert.doesNotMatch(html, /data-sug-id="a"|data-sug-id="c"/);
-  assert.match(html, /Add 1 toolpath</);
-  assert.deepEqual(suggestionSkipped(rows, new Set(['c']), 'stock'), ['b', 'c']);
-  assert.deepEqual(suggestionSkipped(rows, new Set(), ''), []);
-  assert.match(suggestionHtml({rows, off: new Set()}, 'thread'), /No suggested toolpath matches/);
 });
 
 test("a tapping kind is off on a machine that doesn't tap rigidly, with one reason", () => {

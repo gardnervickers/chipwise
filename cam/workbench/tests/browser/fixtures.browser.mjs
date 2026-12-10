@@ -5,13 +5,13 @@
 //   chipwise-cam serve --port 8737 &
 //   CHIPWISE_WB_URL=http://127.0.0.1:8737/wb/ node cam/workbench/tests/browser/fixtures.browser.mjs
 //
-// Playwright comes from cam/web-next's dependencies; CHROMIUM_PATH picks the
+// Playwright comes from cam/lab's dependencies; CHROMIUM_PATH picks the
 // browser binary when Playwright's own is not installed.
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import test from 'node:test';
 
-const require = createRequire(new URL('../../../web-next/package.json', import.meta.url));
+const require = createRequire(new URL('../../../lab/package.json', import.meta.url));
 const url = process.env.CHIPWISE_WB_URL;
 
 test('each of two setups adds, edits and removes its own fixtures', {skip:!url && 'set CHIPWISE_WB_URL', timeout:1800000}, async () => {

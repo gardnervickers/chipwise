@@ -326,3 +326,39 @@ fn rapids_turn_in_few_blocks_and_arcs_keep_their_plane_only_at_zero() {
         "{last}"
     );
 }
+
+/// On a wrapped table the A words are angles modulo 360, negative while the
+/// table turns negative, so a controller that turns by the word's sign and
+/// one that turns the shorter way both follow the plan. The program reads
+/// back to the same unwrapped turns.
+#[test]
+fn a_wrapped_table_posts_angles_modulo_a_turn_signed_by_their_direction() {
+    let mut job = Job::new(
+        "xyza-table",
+        vec![
+            line([10., 5., 30., 0., 0., 0.], [10., 5., 30., -400., 0., 0.]),
+            line([10., 5., 30., -400., 0., 0.], [10., 5., 30., -380., 0., 0.]),
+        ],
+    );
+    let mut wrapped = job.machine.machine().clone();
+    wrapped.rotaries[0].wrapped = true;
+    job.machine = MachineModel::from_machine(&wrapped).unwrap();
+    let post = job.post(PIVOT, &Options::default());
+    let turns = |index: usize| {
+        let lines = post.move_lines[index].lines.unwrap();
+        post.text
+            .lines()
+            .skip(lines.first - 1)
+            .take(lines.last - lines.first + 1)
+            .filter_map(|block| words(block, 'A'))
+            .collect::<Vec<_>>()
+    };
+    let back = turns(0);
+    assert!(back.len() > 4);
+    assert!(back.iter().all(|a| (-360.0..0.0).contains(a)), "{back:?}");
+    // 400 degrees back ends at 320 modulo a turn, written negative.
+    assert_eq!(back.last(), Some(&-40.0));
+    let forward = turns(1);
+    assert!(forward.iter().all(|a| (0.0..360.0).contains(a)), "{forward:?}");
+    assert_eq!(forward.last(), Some(&340.0));
+}
