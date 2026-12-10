@@ -1050,6 +1050,18 @@ impl PoseClearance for Remembered<'_> {
         self.clearance.translation_is_clear(from, to, axis)
     }
 
+    fn rotation_is_clear(
+        &self,
+        center: Point3,
+        direction: Unit3,
+        tip: Point3,
+        axis: Unit3,
+        travel: f64,
+    ) -> bool {
+        self.clearance
+            .rotation_is_clear(center, direction, tip, axis, travel)
+    }
+
     fn path_clear(&self, poses: &[(Point3, Unit3)], bounds: &[f64]) -> Result<(), usize> {
         let Some((memo, key)) = self.memo else {
             return self.clearance.path_clear(poses, bounds);
@@ -1089,6 +1101,19 @@ impl PoseClearance for AssemblyClearance<'_> {
         self.tools
             .iter()
             .all(|(_, tool)| tool.translation_is_clear(from, to, axis))
+    }
+
+    fn rotation_is_clear(
+        &self,
+        center: Point3,
+        direction: Unit3,
+        tip: Point3,
+        axis: Unit3,
+        travel: f64,
+    ) -> bool {
+        self.tools
+            .iter()
+            .all(|(_, tool)| tool.rotation_is_clear(center, direction, tip, axis, travel))
     }
 
     fn path_clear(&self, poses: &[(Point3, Unit3)], bounds: &[f64]) -> Result<(), usize> {

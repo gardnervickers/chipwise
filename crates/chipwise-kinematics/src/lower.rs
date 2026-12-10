@@ -141,6 +141,21 @@ pub trait PoseClearance: Send + Sync {
     fn translation_is_clear(&self, _from: Point3, _to: Point3, _axis: Unit3) -> bool {
         false
     }
+    /// Optionally certify a turn of the tool about the line through
+    /// `center` along `direction`, starting at the pose `tip`, `axis`: a
+    /// rigid rotation about that line, during which no material point of
+    /// the assembly leaves the rotated pose by more than `travel` mm. A
+    /// false result leaves the turn to the usual checks.
+    fn rotation_is_clear(
+        &self,
+        _center: Point3,
+        _direction: Unit3,
+        _tip: Point3,
+        _axis: Unit3,
+        _travel: f64,
+    ) -> bool {
+        false
+    }
     /// Certify each adjacent pair using its supplied material travel bound
     /// in mm. Return the index of the first unproved interval.
     fn path_clear(&self, poses: &[(Point3, Unit3)], bounds: &[f64]) -> Result<(), usize>;
