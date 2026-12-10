@@ -1260,3 +1260,66 @@ async fn coupon_rotary_finish_on_a_flat_stays_down_between_its_arcs() {
         "the finish lifts between its arcs"
     );
 }
+
+/// A full-turn rotary finish round the bar after its flat is roughed, as on
+/// the bearing block: the turn rides from the round over the flat and back,
+/// so it is resolved in pieces. Its links and each piece's holder check are
+/// judged against the stock it starts from through the local box cache; on
+/// the roughed bar this took 16 s, and minutes on the bearing block.
+#[tokio::test]
+async fn coupon_full_turn_rotary_finish_after_roughing_plans_in_seconds() {
+    use chipwise_cam::spec::targets::{ROTARY_FINISH, ROUGHING};
+    let part = chipwise_cam::analyse_step(BAR_FLAT).unwrap();
+    let faces = part.analysis["faces"].as_array().unwrap();
+    let down = |face: &&Value| {
+        face["kind"] == "plane" && face["direction"].as_array().unwrap()[2].as_f64() == Some(-1.0)
+    };
+    let [flat] = faces.iter().filter(down).collect::<Vec<_>>()[..] else {
+        panic!("one downward flat: {faces:?}");
+    };
+    let flat = format!("face-{}", flat["id"]);
+    let (server, app, job) = bar_server("bar-flat.step", BAR_FLAT);
+    let snapshot = wait_for_plan(&app, &job).await;
+    let setup = snapshot["setups"][0]["id"].clone();
+    let rough = call(
+        &app,
+        "POST",
+        &format!("{job}/ops"),
+        json!({"kind":ROUGHING,"setup":setup}),
+        StatusCode::OK,
+    )
+    .await;
+    let rough = rough["op"]["id"].as_str().unwrap().to_owned();
+    call(
+        &app,
+        "PATCH",
+        &format!("{job}/ops/{rough}"),
+        json!({"orientation":{"kind":"tool_axis","axis":[0.,0.,-1.]},
+            "targets":{"faces":[flat]}}),
+        StatusCode::OK,
+    )
+    .await;
+    // The round, all the way round, over a short band.
+    let finish = call(
+        &app,
+        "POST",
+        &format!("{job}/ops"),
+        json!({"kind":ROTARY_FINISH,"setup":setup,"targets":{"faces":["face-0"]},"toolId":"bm6",
+            "params":{"stepover":1.0,"bandStart":-8.0,"bandEnd":-8.0}}),
+        StatusCode::OK,
+    )
+    .await;
+    let finish = finish["op"]["id"].as_str().unwrap().to_owned();
+    wait_for_plan(&app, &job).await;
+    let session = server.find(job.rsplit('/').next().unwrap()).unwrap();
+    let plan = session.lock().unwrap().require_plan().unwrap();
+    let outcome = plan
+        .operation_outcomes
+        .iter()
+        .find(|outcome| outcome["id"] == finish.as_str())
+        .unwrap();
+    assert_eq!(outcome["status"], "planned", "{outcome:?}");
+    let ms = outcome.planning.expect("planning time").time_ms;
+    assert!(ms < 5_000.0, "rotary finish took {ms:.0} ms");
+}
+
