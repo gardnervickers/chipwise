@@ -587,6 +587,21 @@ mod tests {
     }
 }
 
+/// The faces next to face `id` in the part's STEP topology.
+fn neighbours(adjacency: &Value, id: u64) -> impl Iterator<Item = u64> + '_ {
+    adjacency[id as usize]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|neighbor| {
+            neighbor["face"]
+                .as_str()?
+                .strip_prefix("face-")?
+                .parse()
+                .ok()
+        })
+}
+
 /// The floor a feature is roughed down to: its own faces that face up in
 /// this setup, or else the up-facing faces next to it at its foot, the
 /// lowest of them. `None` when it has neither.
@@ -615,19 +630,7 @@ fn foot_floors(
     };
     let neighbours: Vec<u64> = members
         .iter()
-        .flat_map(|&id| {
-            adjacency[id as usize]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|neighbor| {
-                    neighbor["face"]
-                        .as_str()?
-                        .strip_prefix("face-")?
-                        .parse()
-                        .ok()
-                })
-        })
+        .flat_map(|&id| neighbours(adjacency, id))
         .filter(|id| horizontal.contains_key(id))
         .collect();
     let lowest = neighbours.iter().map(height).reduce(f64::min)?;
@@ -666,19 +669,7 @@ pub(super) fn pocket_floors(
     Some(
         members
             .clone()
-            .chain(members.flat_map(|id| {
-                adjacency[id as usize]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|neighbor| {
-                        neighbor["face"]
-                            .as_str()?
-                            .strip_prefix("face-")?
-                            .parse()
-                            .ok()
-                    })
-            }))
+            .chain(members.flat_map(|id| neighbours(adjacency, id)))
             .filter(|id| {
                 horizontal
                     .get(id)
