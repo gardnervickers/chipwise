@@ -202,7 +202,11 @@ impl<'a> Recipe<'a> {
                 .map_err(|error| format!("Resolving roughing floors: {error}"))?
                 .unwrap_or_default()
         };
-        let bores = if region.is_some() {
+        // An operation along its own orientation, as each angle of a 3+2
+        // roughing is, roughs every bore its tool fits, as other CAM
+        // systems' adaptive clearing does; a boundary leaves one out, and
+        // the hole operation finishes it.
+        let bores = if region.is_some() || input.operation.orientation.is_some() {
             Vec::new()
         } else {
             reserved_bores(input.part, frame)
