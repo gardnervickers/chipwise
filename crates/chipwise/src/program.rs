@@ -89,13 +89,15 @@ impl LoweredSetup {
 
     /// Lower for viewing only: a move that hits a machine body or cannot
     /// reposition keeps its nominal motion. The result cannot be posted.
+    /// With `memo`, as [Self::build_remembering].
     pub fn build_preview(
         part: &Part,
         planned: &Planned,
         program: &SetupProgram,
         canceled: Option<&AtomicBool>,
+        memo: Option<&ReplayMemo>,
     ) -> Result<Self, ChainError> {
-        Self::build_inner(part, planned, program, canceled, None, None, true)
+        Self::build_inner(part, planned, program, canceled, None, memo, true)
     }
 
     pub fn build_for_post(
