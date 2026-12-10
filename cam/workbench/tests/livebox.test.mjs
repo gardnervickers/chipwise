@@ -37,12 +37,14 @@ test('another box takes the clicks; its own stop button ends it', () => {
   assert.equal(S.live, null);
 });
 
-test('Delete takes the toolpath only outside its pane and when not picking', () => {
+test('Delete takes the toolpath only from the job browser, and not while picking', () => {
   open();
-  const inPane = {closest:(sel) => sel === '.right' ? {} : null};
-  const inView = {closest:() => null};
-  assert.equal(deletesToolpath(inView), false, 'picking');
+  const at = (pane) => ({closest:(sel) => sel === pane ? {} : null});
+  const body = {closest:() => null};
+  assert.equal(deletesToolpath(at('.left')), false, 'picking');
   S.cutLive = null; S.geometryTab = null;
-  assert.equal(deletesToolpath(inPane), false, 'in its pane');
-  assert.equal(deletesToolpath(inView), true);
+  assert.equal(deletesToolpath(at('.right')), false, 'in its pane');
+  // A click on a blank spot of the pane leaves focus on the page itself.
+  assert.equal(deletesToolpath(body), false, 'page');
+  assert.equal(deletesToolpath(at('.left')), true);
 });
