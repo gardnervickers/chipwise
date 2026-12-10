@@ -845,10 +845,12 @@ fn machining_boundary_follows_the_tool_containment_and_offset() {
         .filter(|chain| chain.edges.len() == 4)
         .collect();
     assert_eq!(outline.len(), 1, "the plate outline");
-    // Farthest cutter centre from the middle of the plate along X.
+    // Farthest cutter centre from the middle of the plate along X. The
+    // reach shows at any depth, so the roughing stops 2 mm into the stock.
     let reach = |settings: Value| {
         let mut op = picked("top", json!({}), Some("em8"));
         op.targets = Some(serde_json::from_value(json!({ "chains": outline })).unwrap());
+        op.overrides.insert("floor_z_mm".into(), json!(-2.0));
         for (key, value) in settings.as_object().unwrap() {
             op.overrides.insert(key.clone(), value.clone());
         }
