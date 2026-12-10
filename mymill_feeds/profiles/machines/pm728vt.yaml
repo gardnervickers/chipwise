@@ -21,6 +21,14 @@ rotary:
   moves: table
   center: [0, 0, 0]
   sign: 1
+  # Match the controller's A axis. LinuxCNC's default (WRAPPED_ROTARY = 0)
+  # counts whole turns, so A is posted unwrapped and a toolpath that turns
+  # it carries on from where the last left it: A-2160 after six turns back
+  # is already A0. With WRAPPED_ROTARY = 1 set wrapped: true, and A is
+  # posted modulo 360, signed by the way it turns. With soft limits on A,
+  # set min and max to them and the table unwinds before it reaches one.
+  # Posting one way to a controller set the other turns the table the long
+  # way round.
   wrapped: false
   # Servo table through a harmonic drive: it can turn and cut continuously.
   continuous: true

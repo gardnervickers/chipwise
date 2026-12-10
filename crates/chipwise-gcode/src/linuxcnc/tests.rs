@@ -655,8 +655,16 @@ fn configurable_tcp_codes_and_bc_offsets_are_independent() {
 
     let mut wrapped = machine.clone();
     wrapped.rotary_c.as_mut().unwrap().wrapped = true;
+    // A wrapped address turns the way its sign and the shorter way agree,
+    // and the interpreter keeps the unwrapped angle.
+    let result = interpret("G90 G0 C-10\nG0 C20\nG0 C-350\nM30", &wrapped);
+    assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
+    let ends: Vec<f64> = result.segments.iter().map(|s| s.end_rotary()[2]).collect();
+    assert_eq!(ends, [-10., 20., 10.]);
+    // C350 from zero is ten degrees back the shorter way but forward by its
+    // sign: the controllers disagree, so it is refused.
     let result = interpret("G90 G0 C350\nM30", &wrapped);
-    assert_eq!(result.diagnostics[0].code, "unsupported_wrapped_rotary");
+    assert_eq!(result.diagnostics[0].code, "ambiguous_wrapped_rotary");
     assert!(result.segments.is_empty());
 
     let mut bad = machine;
