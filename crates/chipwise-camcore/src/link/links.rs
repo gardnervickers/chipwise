@@ -960,17 +960,22 @@ impl State {
         // previous piece, and whether any failed later than that.
         let mut withdrawal_failed = false;
         let mut failed_after_withdrawal = false;
-        let highest = distance + 4.0 * clearance_step;
         let ladder = [0.0, 1.0, 2.0, 4.0].map(|step| (distance + step * clearance_step, true));
         // When the machine met the routes tried so far, one more goes over
         // whatever of it is in the way: up to the machine's own safe height,
-        // where it knows one, if that is above the highest rung. It is asked
-        // for only once every rung below has failed. Its failure is not one
-        // the refusal explains, so it leaves the withdrawal record alone.
+        // where it knows one. That may be above the highest rung, or between
+        // two rungs when the upper ones leave travel. It is asked for only
+        // once every rung has failed. Its failure is not one the refusal
+        // explains, so it leaves the withdrawal record alone.
         let machine_rung = std::iter::once_with(|| {
             checks
                 .machine_safe_raise(surface, pre.into_iter().chain([target]))
-                .filter(|&height| height > highest)
+                .filter(|&height| {
+                    height > distance
+                        && ladder
+                            .iter()
+                            .all(|&(rung, _)| (rung - height).abs() > CURVE_EPS)
+                })
                 .map(|height| (height, false))
         })
         .flatten();
@@ -1100,7 +1105,11 @@ impl State {
         let lifted = raised(from, rise);
         let shift = Motion::line(lifted.tip, to.tip, from.axis, MoveKind::Link);
         if let Some(shift) = shift
-            && !checks.checked(shift, false, checks.travel_margin(checks.options.stock_margin))?
+            && !checks.checked(
+                shift,
+                false,
+                checks.travel_margin(checks.options.stock_margin),
+            )?
         {
             return Ok(None);
         }
