@@ -543,7 +543,9 @@ pub(super) fn candidates(
     let samples = &pass.samples;
     let target = lead.map_or_else(|| at(&samples[0]), |lead| lead.outer);
     let stock_top = checks.entry_stock_top(target) + 4.0 * CURVE_EPS;
-    let rise = (stock_top + checks.options.stock_margin).max(4.0 * CURVE_EPS);
+    // The top of an entry is where travel arrives over the stock.
+    let rise =
+        (stock_top + checks.travel_margin(checks.options.stock_margin)).max(4.0 * CURVE_EPS);
     let cutter_radius = checks.env.assembly.cutter().profile().max_radius();
     let slope = |angle: f64| angle.tan();
     let ramp_rises = |footprint: &dyn Fn(f64) -> Option<f64>| {
@@ -855,7 +857,7 @@ pub(super) fn candidates(
                 let above = raised(
                     opening,
                     (checks.entry_stock_top(opening)
-                        + checks.options.stock_margin
+                        + checks.travel_margin(checks.options.stock_margin)
                         + 4.0 * CURVE_EPS)
                         .max(checks.options.min_lift_height),
                 );
@@ -892,7 +894,9 @@ pub(super) fn fixture_ramps(checks: &Checks<'_, '_, '_>, pass: &ResolvedPass) ->
     {
         return Vec::new();
     }
-    let rise = (checks.entry_stock_top(target) + checks.options.stock_margin + 4.0 * CURVE_EPS)
+    let rise = (checks.entry_stock_top(target)
+        + checks.travel_margin(checks.options.stock_margin)
+        + 4.0 * CURVE_EPS)
         .max(4.0 * CURVE_EPS);
     let run = rise / 8.0_f64.to_radians().tan();
     let axis = target.axis.get();

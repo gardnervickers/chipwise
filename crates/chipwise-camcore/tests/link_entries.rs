@@ -1129,6 +1129,69 @@ fn a_link_that_would_sit_in_the_part_goes_over_it() {
 }
 
 #[test]
+fn travel_over_uncut_stock_clears_the_stock_models_sampling_error() {
+    // Two rows cut 0.1 mm into a blank, both from x = 0 to 6, with uncut
+    // stock between them. The tool leaves the first row's end in air and
+    // crosses over the blank to the second row's start. With a 0.05 mm
+    // stock margin a 0.2 mm local lift crosses 0.1 mm above the blank top.
+    // A coarse sampled model cannot see stock thinner than about its own
+    // cell, so over it the crossing keeps that and the tolerance clear.
+    let tool = tool(CutterShape::Flat { diameter: 0.8 });
+    let blank = bounds([1.0, -3.0, -1.5], [5.0, 4.5, 0.0]);
+    let coarse = DexelStock::new(
+        StockBlank::Box(blank),
+        DexelSettings {
+            spacing: Some(0.5),
+            ..DexelSettings::default()
+        },
+    )
+    .unwrap();
+    let exact = AnalyticStock::new(StockBlank::Box(blank), BUDGET.total()).unwrap();
+    let at = |y: f64| [Point3::new(0.0, y, -0.1), Point3::new(6.0, y, -0.1)];
+    let rows = Rows(vec![Row::new(at(0.0), Unit3::Z), Row::new(at(1.5), Unit3::Z)]);
+    // The lowest the tool is above the blank top while a move that is not
+    // a cut carries it across the middle of the uncut strip.
+    let crossing = |stock: &dyn StockView, stock_margin: f64| {
+        let (path, _) = linked_pattern(
+            &tool,
+            Some(stock),
+            &[],
+            DQuat::IDENTITY,
+            LinkOptions {
+                stock_margin,
+                min_lift_height: 0.2,
+                ..LinkOptions::default()
+            },
+            None,
+            &rows,
+        )
+        .unwrap();
+        fixed_moves(&path)
+            .filter(|movement| movement.kind != MoveKind::Cut)
+            .filter_map(|movement| {
+                let (from, to) = (movement.curve.start(), movement.curve.end());
+                ((from.y - 0.75) * (to.y - 0.75) < 0.0).then(|| from.z.min(to.z))
+            })
+            .fold(f64::INFINITY, f64::min)
+            - blank.max.z
+    };
+    let pitch = coarse.spacing().into_iter().fold(0.0, f64::max);
+    let required = 0.5 * 3.0_f64.sqrt() * pitch + BUDGET.total();
+    assert!(required > 0.4, "the coupon needs a pitch coarser than 0.4 mm");
+    // Exact stock has no sampling error: the lift is as low as the margin
+    // lets it be.
+    assert!((crossing(&exact, 0.05) - 0.1).abs() < 1e-9);
+    let low = crossing(&coarse, 0.05);
+    assert!(
+        low >= required - 1e-9,
+        "the crossing is {low} mm above uncut stock, under the {required} mm the model can miss"
+    );
+    // A margin already wider than that is kept as it was.
+    let wide = required + 0.1;
+    assert_eq!(crossing(&coarse, wide), crossing(&exact, wide));
+}
+
+#[test]
 fn a_level_starts_low_in_the_slot_the_level_above_cut() {
     // Two levels of one slot through solid stock, each with its own ramp.
     // The first starts above the stock. The second starts 0.3 mm above the

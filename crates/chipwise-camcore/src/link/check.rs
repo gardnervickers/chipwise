@@ -450,6 +450,8 @@ pub(super) struct Checks<'a, 'job, 'env> {
     pub(super) finish_stock: Option<&'a super::finish_stock::Check<'a, 'job, 'env>>,
     pub(super) count: &'a AtomicUsize,
     pub(super) radius: f64,
+    /// See [super::stock::travel_clearance].
+    pub(super) travel_clearance: f64,
     /// Depth in mm an entry may sit in the part while one is being checked,
     /// as the bits of an `f64`. Not a number outside an entry check.
     pub(super) entry_gouge: AtomicU64,
@@ -775,11 +777,22 @@ impl<'a> Checks<'a, '_, '_> {
         self.fixed.path_clear(&samples, &bounds).is_ok()
     }
 
+    /// The margin travel keeps from stock this operation has not cut: at
+    /// least `base`, and at least the stock model's own sampling error
+    /// plus the tolerance, so stock thinner than the model's pitch, which
+    /// it cannot see, is not met (#241). Unchanged with exact stock.
+    ///
+    /// Only for moves that do not cut and are not over the operation's own
+    /// cuts. Cutting moves, leads, entries and the descent onto a cut keep
+    /// their margins, as do moves the cut track or a retrace certifies.
+    pub(super) fn travel_margin(&self, base: f64) -> f64 {
+        base.max(self.travel_clearance)
+    }
+
     pub(super) fn exterior_transfer(&self, motions: &[Motion]) -> Result<bool, PlanError> {
+        let margin = self.travel_margin(self.options.stock_margin);
         for &motion in motions {
-            if !self.stock_clear(motion, false, self.options.stock_margin)?
-                || !self.line_clear(motion)?
-            {
+            if !self.stock_clear(motion, false, margin)? || !self.line_clear(motion)? {
                 return Ok(false);
             }
         }
@@ -787,7 +800,7 @@ impl<'a> Checks<'a, '_, '_> {
     }
 
     pub(super) fn rapid_margin(&self) -> f64 {
-        self.options.stock_margin + self.motion_execution_margin()
+        self.travel_margin(self.options.stock_margin + self.motion_execution_margin())
     }
 
     /// Local air transfers must clear the stock support with the rapid
@@ -841,10 +854,9 @@ impl<'a> Checks<'a, '_, '_> {
     }
 
     pub(super) fn try_exterior_transfer(&self, motions: &[Motion]) -> Result<bool, PlanError> {
+        let margin = self.travel_margin(self.options.stock_margin);
         for &motion in motions {
-            if !self.stock_enclosure_clear(motion, false, self.options.stock_margin)
-                || !self.line_clear(motion)?
-            {
+            if !self.stock_enclosure_clear(motion, false, margin) || !self.line_clear(motion)? {
                 return Ok(false);
             }
         }
@@ -1418,7 +1430,7 @@ impl<'a> Checks<'a, '_, '_> {
             + scale
                 * (tolerance.share(ToleranceStage::Orientation)
                     + tolerance.share(ToleranceStage::Post));
-        let stock_margin = self.options.stock_margin + reserve;
+        let stock_margin = self.travel_margin(self.options.stock_margin) + reserve;
         if !self.bands_disjoint(path.bounds(), axis, stock_margin, false)
             && (self.virtual_stock || !self.stock_sweep(&path, false, stock_margin)?)
         {
@@ -1843,10 +1855,7 @@ impl<'a> Checks<'a, '_, '_> {
         far: ToolPose,
     ) -> Result<ToolPose, PlanError> {
         let length = near.tip.distance(far.tip);
-        let margin = self
-            .options
-            .stock_margin
-            .max(self.motion_execution_margin());
+        let margin = self.axial_rapid_margin();
         let pose = |distance| ToolPose {
             tip: near.tip.lerp(far.tip, distance / length),
             ..near
@@ -1957,10 +1966,16 @@ impl<'a> Checks<'a, '_, '_> {
     /// The height above a live stock top where a proposed move changes
     /// from rapid to feed.
     pub(super) fn live_reserve(&self) -> f64 {
-        self.options
-            .stock_margin
-            .max(self.motion_execution_margin())
-            + AXIAL_PROBE_GAP_MM
+        self.axial_rapid_margin() + AXIAL_PROBE_GAP_MM
+    }
+
+    /// The margin an axial rapid keeps from the stock beside and under it.
+    fn axial_rapid_margin(&self) -> f64 {
+        self.travel_margin(
+            self.options
+                .stock_margin
+                .max(self.motion_execution_margin()),
+        )
     }
 
     /// Breakpoint for two-stage axial moves. With rapids allowed inside the
@@ -2046,10 +2061,7 @@ impl<'a> Checks<'a, '_, '_> {
             },
             |top| top.max(0.0),
         );
-        let margin = self
-            .options
-            .stock_margin
-            .max(self.motion_execution_margin());
+        let margin = self.axial_rapid_margin();
         let distance = stock + margin + AXIAL_PROBE_GAP_MM;
         if distance >= length - AXIAL_CLEARANCE_RESOLUTION_MM {
             return Ok(far);
@@ -2339,7 +2351,12 @@ impl<'a> Checks<'a, '_, '_> {
                 // the prior cutting move here to certify stock in this piece.
                 let fixed_certified = covered && self.scene_checked && self.avoid.is_none();
                 if curve.length() == 0.0
-                    || (!covered && !self.stock_clear(motion, false, self.options.stock_margin)?)
+                    || (!covered
+                        && !self.stock_clear(
+                            motion,
+                            false,
+                            self.travel_margin(self.options.stock_margin),
+                        )?)
                     || (!fixed_certified && !self.line_clear(motion)?)
                 {
                     return Ok(false);
@@ -2602,14 +2619,14 @@ impl<'a> Checks<'a, '_, '_> {
         if self.fixed.path_clear(&samples, &travel).is_err() {
             return Ok(false);
         }
-        if self.stock_bounds.is_none_or(|b| {
-            !b.expanded(self.radius + self.options.stock_margin)
-                .contains_point(pose.tip)
-        }) {
+        let margin = self.travel_margin(self.options.stock_margin);
+        if self
+            .stock_bounds
+            .is_none_or(|b| !b.expanded(self.radius + margin).contains_point(pose.tip))
+        {
             return Ok(true);
         }
-        let parked = Aabb3::from_points([pose.tip])
-            .expanded(self.radius + self.options.stock_margin + CURVE_EPS);
+        let parked = Aabb3::from_points([pose.tip]).expanded(self.radius + margin + CURVE_EPS);
         if let Some(stock) = self.scoped_stock() {
             return Ok(stock.excludes_box(parked));
         }
@@ -2625,7 +2642,7 @@ impl<'a> Checks<'a, '_, '_> {
             &stock.solid,
             self.env.assembly,
             SweepOptions {
-                required_margin: self.options.stock_margin,
+                required_margin: margin,
                 ..self.sweep()
             },
         )
