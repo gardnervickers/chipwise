@@ -1259,4 +1259,27 @@ async fn coupon_rotary_finish_on_a_flat_stays_down_between_its_arcs() {
             .all(|(kind, _)| *kind != MoveKind::Rapid),
         "the finish lifts between its arcs"
     );
+    // The flat's edges are open, running out onto the round, so each arc
+    // runs on past them by the ball's radius before it turns back (#235).
+    // The flat is 1.5 mm deep on a 6 mm bar: it spans 2 acos(4.5 / 6), about
+    // 83 degrees, and 1.5 mm of run-off at each edge adds about 14 more.
+    let angles: Vec<f64> = path
+        .spans
+        .iter()
+        .flat_map(|span| match span {
+            Span::Simultaneous { samples, .. } => samples
+                .iter()
+                .filter(|sample| sample.kind == MoveKind::Cut)
+                .map(|sample| sample.axis.get().z.atan2(sample.axis.get().y))
+                .collect(),
+            _ => Vec::new(),
+        })
+        .collect();
+    let (low, high) = angles
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), &a| {
+            (low.min(a), high.max(a))
+        });
+    let span = (high - low).to_degrees();
+    assert!(span > 100.0, "the arcs span {span:.1} degrees");
 }
