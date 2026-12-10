@@ -320,17 +320,39 @@ impl PlanningStock {
                         .as_ref()
                         .and_then(|inner| inner.at(point, limits))
                         .and_then(|range| self.voted(axis, col, row, range));
-                    if let Some(overlap) = deep {
+                    if let Some(mut overlap) = deep {
+                        // Tighten the lower bound at this first witnessed
+                        // column, as the grid-axis audit does. Keep the
+                        // sweep and interval that certified that bound.
+                        let mut deepest = None;
+                        let mut low = tolerance_mm;
+                        let mut high = radius_mm.min(flute_mm / 2.0);
+                        while high - low > tolerance_mm {
+                            let depth = low.midpoint(high);
+                            if depth <= low || depth >= high {
+                                break;
+                            }
+                            let tighter = swept(depth + pad).and_then(|sweep| {
+                                let range = sweep.along(axis).at(point, limits)?;
+                                Some((sweep, self.voted(axis, col, row, range)?))
+                            });
+                            if let Some((sweep, range)) = tighter {
+                                (low, deepest, overlap) = (depth, Some(sweep), range);
+                            } else {
+                                high = depth;
+                            }
+                        }
                         point[axis] = overlap.low.midpoint(overlap.high);
-                        let fraction = inner
+                        let fraction = deepest
                             .as_ref()
-                            .and_then(|inner| inner.first_contact(point))
+                            .or(inner.as_ref())
+                            .and_then(|sweep| sweep.first_contact(point))
                             .unwrap_or(0.0)
                             .clamp(0.0, 1.0);
                         result.verdict = CutterColumnVerdict::Contact {
                             point,
                             fraction,
-                            depth_mm: tolerance_mm,
+                            depth_mm: low,
                         };
                         return result;
                     }
@@ -742,5 +764,18 @@ mod tests {
         // Lower than the cut, the end of the cutter is in stock.
         let deeper = std::array::from_fn(|i| bottom[i] - 0.3 * axis[i]);
         assert!(contact(audit(above, deeper, 1.5)));
+        // The depth is tightened past the tolerance, and stays a lower bound.
+        for (verdict, most) in [
+            (audit(bottom, above, 1.6), 0.1),
+            (audit(above, deeper, 1.5), 0.3),
+        ] {
+            let CutterColumnVerdict::Contact { depth_mm, .. } = verdict else {
+                panic!("{verdict:?}");
+            };
+            assert!(
+                depth_mm > 1e-3 && depth_mm <= most + 1e-6,
+                "{depth_mm} of {most}"
+            );
+        }
     }
 }

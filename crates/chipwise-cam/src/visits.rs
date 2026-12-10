@@ -191,12 +191,24 @@ pub(crate) fn expand(job: &mut Job, part: &Part, outline: Option<&Planned>) -> V
                 continue;
             }
         };
+        // The operation stays in the job, switched off, so that a suggested
+        // one keeps its place and is not suggested again; the fold puts the
+        // planned operation back in its place.
+        let mut held = operation.clone();
+        held.enabled = false;
+        held.overrides.remove(spec::adaptive::ORIENTATIONS);
+        operations.push(held);
         let mut children = Vec::new();
         for (index, orientation) in listed.iter().enumerate() {
             let mut visit = operation.clone();
             visit.id = visit_id(&operation.id, index);
             visit.overrides.remove(spec::adaptive::ORIENTATIONS);
             visit.orientation = Some(*orientation);
+            // A suggestion is matched to its template by its id; a visit,
+            // with an id of its own, roughs the stock it sees instead.
+            if visit.targets.is_none() && visit.geometry.is_none() {
+                visit.targets = Some(Default::default());
+            }
             visit.name = format!("{} {}", operation.name, label(orientation));
             children.push(visit.id.clone());
             operations.push(visit);
@@ -245,6 +257,7 @@ pub(crate) fn fold(
 
 fn fold_operation(planned: &mut Planned, authored: &Operation, children: &[String]) {
     let operations = &mut planned.job.operations;
+    operations.retain(|op| op.id != authored.id);
     let Some(first) = operations.iter().position(|op| children.contains(&op.id)) else {
         return;
     };
@@ -279,6 +292,7 @@ fn fold_outcome(
     remaining: Option<&Arc<dyn StockSnapshot>>,
 ) {
     let outcomes = &mut planned.operation_outcomes;
+    outcomes.retain(|outcome| outcome.value["id"] != parent);
     let visits: Vec<&OperationOutcome> = children
         .iter()
         .filter_map(|child| {
@@ -408,6 +422,7 @@ fn fold_geometry(planned: &mut Planned, parent: &str, children: &[String]) {
         let Some(operations) = setup["operations"].as_array_mut() else {
             continue;
         };
+        operations.retain(|op| op["id"] != parent);
         let Some(at) = operations.iter().position(|op| op["id"] == children[0]) else {
             continue;
         };

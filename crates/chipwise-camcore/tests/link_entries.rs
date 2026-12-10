@@ -1358,6 +1358,95 @@ fn a_piece_the_tool_cannot_lift_out_of_the_last_one_to_reach_says_so() {
     );
 }
 
+/// Rows linked with `skip_unlinkable` beside the block of the coupon above,
+/// whose flutes are too short to lift out where a row ends at `END`.
+fn linked_beside_block(rows: Vec<Row>, options: LinkOptions) -> (Toolpath, LinkReport) {
+    let stock = AnalyticStock::new(
+        StockBlank::Box(bounds([END.x + 0.3, -0.3, -0.2], [7.0, 0.3, 1.0])),
+        BUDGET.total(),
+    )
+    .unwrap();
+    linked_pattern(
+        &fluted(0.5, 0.1, 0.5),
+        Some(&stock),
+        &[],
+        DQuat::IDENTITY,
+        LinkOptions {
+            local_stock_clearance: true,
+            skip_unlinkable: true,
+            ..options
+        },
+        None,
+        &Rows(rows),
+    )
+    .unwrap()
+}
+
+fn left_out_notes(path: &Toolpath) -> Vec<&str> {
+    path.spans
+        .iter()
+        .filter_map(|span| match span {
+            Span::Event(chipwise_toolpath::MachineEvent::Comment(note))
+                if note.starts_with(chipwise_camcore::link::LEFT_OUT_NOTE) =>
+            {
+                Some(note.as_str())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_last_piece_with_no_way_in_is_not_what_is_taken_back() {
+    // The open row retracts. The next ends beside the block and cannot
+    // lift out. The last starts inside the block, where no entry is
+    // offered, so partial coverage passes over it and it adds nothing.
+    // The row before it is the one taken back.
+    let open = Point3::new(0.0, -4.0, 0.0);
+    let inside = Point3::new(6.5, 0.0, 0.5);
+    let (path, report) = linked_beside_block(
+        vec![
+            Row::new([START, open], Unit3::Z),
+            Row::new([START + Vec3::X, END], Unit3::Z),
+            Row::new([inside, inside + Vec3::X * 0.3], Unit3::Z),
+        ],
+        LinkOptions {
+            allow_partial_coverage: true,
+            stock_linking: StockLinking::Incoming,
+            ..entry_options(Vec::new())
+        },
+    );
+    let ids: Vec<_> = report.pieces.iter().map(|piece| piece.pass_id).collect();
+    let notes = left_out_notes(&path);
+    assert_eq!(ids, [1], "{notes:?}");
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("final retract"), "{notes:?}");
+}
+
+#[test]
+fn every_trailing_piece_that_cannot_lift_out_is_taken_back() {
+    // The open row retracts. The next two both end beside the block, the
+    // second carrying on along it from where the first ends, so neither
+    // can lift out. Both are taken back and the open row finishes the path.
+    let open = Point3::new(0.0, -4.0, 0.0);
+    let (path, report) = linked_beside_block(
+        vec![
+            Row::new([START, open], Unit3::Z),
+            Row::new([START + Vec3::X, END], Unit3::Z),
+            Row::new([END, END + Vec3::Y * 0.2], Unit3::Z),
+        ],
+        entry_options(Vec::new()),
+    );
+    let ids: Vec<_> = report.pieces.iter().map(|piece| piece.pass_id).collect();
+    let notes = left_out_notes(&path);
+    assert_eq!(ids, [1], "{notes:?}");
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert!(
+        notes.iter().all(|note| note.contains("final retract")),
+        "{notes:?}"
+    );
+}
+
 #[test]
 fn a_piece_whose_holder_meets_stock_at_its_start_says_so() {
     // The cutter starts in the open, 0.5 mm from the blank's side, but its

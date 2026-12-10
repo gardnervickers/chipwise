@@ -198,3 +198,65 @@ fn automatic_angles_need_a_rotary_axis() {
         "{refused:?}"
     );
 }
+
+/// Angles given to a suggested roughing operation keep it the one
+/// operation: planning does not suggest it again beside its visits.
+#[test]
+fn a_suggested_roughing_operation_takes_angles_without_a_second_copy() {
+    let job: Job = serde_json::from_value(json!({
+        "schema_version": 2,
+        "material": "aluminum",
+        "machine": "pm728vt",
+        "stock": {"kind": "round", "axis": "x", "diameter": {"fixed": 16.0}, "length": {"grow": 0.0}},
+        "setups": [{"id": "top", "origin": {"custom": [0.0, 0.0, 0.0]}}],
+        "workholding": "none"
+    }))
+    .unwrap();
+    let part = analyse_step(BAR_FLAT).unwrap();
+    let mut planner = Planner::default();
+    let outline = planner
+        .outline(&part, job, wavefront::registry())
+        .unwrap()
+        .job;
+    let mut job = outline.clone();
+    let id = job
+        .operations
+        .iter()
+        .find(|op| op.kind == ROUGHING && op.orientation.is_none())
+        .expect("a suggested roughing operation")
+        .id
+        .clone();
+    for op in &mut job.operations {
+        op.enabled = op.id == id;
+        if op.id == id {
+            op.overrides
+                .insert(ORIENTATIONS.into(), json!(AUTOMATIC_ORIENTATIONS));
+        }
+    }
+    let planned = planner
+        .plan_preview_with_registry(&part, job, wavefront::registry())
+        .unwrap();
+    let enabled: Vec<&str> = planned
+        .job
+        .operations
+        .iter()
+        .filter(|op| op.enabled)
+        .map(|op| op.id.as_str())
+        .collect();
+    assert_eq!(
+        enabled,
+        [id.as_str()],
+        "one operation, not a second suggestion"
+    );
+    assert_eq!(
+        planned
+            .job
+            .operations
+            .iter()
+            .filter(|op| op.id == id)
+            .count(),
+        1
+    );
+    let folded = outcome(&planned, &id);
+    assert_eq!(folded["status"], "planned", "{folded:?}");
+}

@@ -3,7 +3,7 @@
 use chipwise_camcore::{
     link::{
         EntryProbe, EntryStyle, LeadLog, LeadShape, LeadStyle, LinkOptions, OrderingMode,
-        PARTIAL_COVERAGE_NOTE, StockLinking,
+        StockLinking,
     },
     pattern::{Pass, Pattern, PatternCtx},
     pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanError, Projection},
@@ -227,6 +227,9 @@ impl NextPlanner for FinishingPlanner {
         let run = |pattern: &dyn Pattern, mut options: LinkOptions, selection: &Selection| {
             options.spline_stay_down = spline_stay_down;
             options.allow_partial_coverage = partial_coverage;
+            // A piece it cannot connect is left out and reported, not the
+            // whole finish refused.
+            options.skip_unlinkable = partial_coverage;
             set_entry_ramp_angle(&mut options.entry, ramp_angle.to_radians());
             let job = OpInput {
                 op: OpId(operation.id.clone()),
@@ -591,12 +594,9 @@ impl NextPlanner for FinishingPlanner {
             }
         };
         if let Some(path) = &planned.path
-            && let Some(chipwise_toolpath::Span::Event(chipwise_toolpath::MachineEvent::Comment(
-                note,
-            ))) = path.spans.first()
-            && note.starts_with(PARTIAL_COVERAGE_NOTE)
+            && let Ok(to_setup) = crate::plan::setup_transform(input.resolved_setup)
+            && let Some(note) = crate::coverage_warning(&path.spans, &to_setup)
         {
-            let note = note.clone();
             planned
                 .execution
                 .get_or_insert_with(|| OperationExecution {

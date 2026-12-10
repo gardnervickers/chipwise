@@ -450,3 +450,72 @@ fn finishes_after_roughing(
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// The split-bore coupon, the bearing block at half size on 23 mm bar: an
+/// 11 mm bore along Y through both blocks across the slot is cut halfway
+/// from each end, each operation 0.5 mm past the middle. Each one is
+/// authorized to cut the modelled wall from its own end face, 9 mm from the
+/// middle, down to its floor: 9.5 mm. With the wall running on past that
+/// floor neither was authorized anything, and the replay counted the wall's
+/// faceting as a gouge.
+#[test]
+fn a_bore_cut_halfway_from_each_end_authorizes_its_half_of_the_wall() {
+    let step = include_bytes!("../../../../../cam/fixtures/coupons/split-bore.step");
+    let part = analyse_step(step).unwrap();
+    let mut draft = Draft::new("split-bore.step", &part.sha256);
+    draft.settings["stock"] = json!({"mode":"cylinder","axis":"x","diameter":23.,"ends":0.});
+    draft.settings["machine"]["profileId"] = json!("pm728vt");
+    draft.settings["workholding"] = json!("none");
+    let top = draft.add_setup("top", None).unwrap();
+    draft
+        .setup_settings
+        .insert(top, json!({"origin":{"custom":[0., 0., 0.]}}));
+    let job = draft.prepare(&part).unwrap();
+    let mut planner = Planner::default();
+    let mut job = planner
+        .outline(&part, job, NextRegistry::production())
+        .unwrap()
+        .job;
+    for operation in &mut job.operations {
+        operation.enabled &= operation.name == "Machine 1 × Ø11 mm";
+    }
+    let bores: Vec<_> = job
+        .operations
+        .iter()
+        .filter(|op| op.enabled)
+        .map(|op| op.id.clone())
+        .collect();
+    assert_eq!(bores.len(), 2, "{bores:?}");
+    let planned = planner
+        .plan_with_final_stock_with_registry(&part, job, crate::sessions::application_registry())
+        .unwrap();
+    let removal = serde_json::to_value(&planned.programs[0].authorized_removal).unwrap();
+    let mut ends = Vec::new();
+    for id in &bores {
+        let cylinders = removal[id.as_str()]
+            .as_array()
+            .unwrap_or_else(|| panic!("{removal}"));
+        let [cylinder] = cylinders.as_slice() else {
+            panic!("{removal}");
+        };
+        let mouth: [f64; 3] = serde_json::from_value(cylinder["mouth"].clone()).unwrap();
+        let axis: [f64; 3] = serde_json::from_value(cylinder["axis_out"].clone()).unwrap();
+        assert!(
+            (mouth[0] - 12.0).abs() < 1e-6 && (mouth[2] - 3.0).abs() < 1e-6,
+            "{removal}"
+        );
+        assert!((mouth[1].abs() - 9.0).abs() < 1e-6, "{removal}");
+        assert!((axis[1] - mouth[1].signum()).abs() < 1e-9, "{removal}");
+        assert!(
+            (cylinder["radius_mm"].as_f64().unwrap() - 5.5).abs() < 1e-6,
+            "{removal}"
+        );
+        assert!(
+            (cylinder["depth_mm"].as_f64().unwrap() - 9.5).abs() < 1e-6,
+            "{removal}"
+        );
+        ends.push(mouth[1].signum());
+    }
+    ends.sort_by(f64::total_cmp);
+    assert_eq!(ends, [-1.0, 1.0]);
+}

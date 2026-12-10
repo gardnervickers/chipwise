@@ -3734,11 +3734,10 @@ fn collision_errors(
         else {
             continue;
         };
-        if let Some(rest) = note.strip_prefix(chipwise_camcore::link::PARTIAL_COVERAGE_NOTE) {
-            errors.push(json!({
-                "code":"no_entry",
-                "text":format!("Cuts left out:{}", rest.trim_start_matches('.')),
-            }));
+        if note.starts_with(chipwise_camcore::link::PARTIAL_COVERAGE_NOTE) {
+            if let Some(warning) = coverage_warning(std::slice::from_ref(span), to_setup) {
+                errors.push(json!({"code":"no_entry", "text":warning}));
+            }
         } else if let Some((at, reason)) = left_out_note(note) {
             let mut error = json!({
                 "code":"left_out",
@@ -3830,7 +3829,11 @@ fn named_left_out<'a>(
 /// The part-frame start and reason of one
 /// [`LEFT_OUT_NOTE`](chipwise_camcore::link::LEFT_OUT_NOTE) comment.
 fn left_out_note(note: &str) -> Option<(Option<chipwise_geom::Point3>, &str)> {
-    let rest = note.strip_prefix(chipwise_camcore::link::LEFT_OUT_NOTE)?;
+    located(note.strip_prefix(chipwise_camcore::link::LEFT_OUT_NOTE)?)
+}
+
+/// The part-frame place and reason of a linker note's ` at X Y Z: reason`.
+fn located(rest: &str) -> Option<(Option<chipwise_geom::Point3>, &str)> {
     let (place, reason) = rest.trim_start_matches(" at ").split_once(": ")?;
     let xyz: Vec<f64> = place.split(' ').filter_map(|v| v.parse().ok()).collect();
     let at = match xyz[..] {
@@ -3838,6 +3841,82 @@ fn left_out_note(note: &str) -> Option<(Option<chipwise_geom::Point3>, &str)> {
         _ => None,
     };
     Some((at, reason))
+}
+
+/// One warning for a finish that left cuts without a way in: how much it
+/// finishes and what blocks the rest, from the
+/// [`PARTIAL_COVERAGE_NOTE`](chipwise_camcore::link::PARTIAL_COVERAGE_NOTE)
+/// comments among `spans`. A toolpath linked in bands has one note for
+/// each, counted together; the reason is the one most cuts share.
+pub(crate) fn coverage_warning(
+    spans: &[chipwise_toolpath::Span],
+    to_setup: &dyn Fn([f64; 3]) -> [f64; 3],
+) -> Option<String> {
+    let (mut missed, mut total, mut reason) = (0, 0, None);
+    for span in spans {
+        let chipwise_toolpath::Span::Event(chipwise_toolpath::MachineEvent::Comment(note)) = span
+        else {
+            continue;
+        };
+        let Some(rest) = note.strip_prefix(chipwise_camcore::link::PARTIAL_COVERAGE_NOTE) else {
+            continue;
+        };
+        let Some((counts, place)) = rest.trim_start().split_once(" at ") else {
+            continue;
+        };
+        let Some((Ok(left), Ok(of))) = counts
+            .split_once(" of ")
+            .map(|(left, of)| (left.parse::<usize>(), of.parse::<usize>()))
+        else {
+            continue;
+        };
+        if reason.as_ref().is_none_or(|&(most, _)| left > most) {
+            reason = Some((left, located(place)?));
+        }
+        missed += left;
+        total += of;
+    }
+    let (_, (at, why)) = reason?;
+    let finished = (100 * total.saturating_sub(missed) + total / 2) / total.max(1);
+    let blocked = if why.contains("Incoming stock stands")
+        || why.contains("stock stands above the cutter's flutes")
+    {
+        Some(("meet unroughed stock", "Rough this area first."))
+    } else if why.contains("shank or holder") {
+        Some((
+            "would bring the tool's shank or holder onto stock above the part",
+            "Use a longer stickout, or face the top first.",
+        ))
+    } else if why.contains("avoid zone") {
+        Some((
+            "would cross a protected floor",
+            "Change the pass angle or finish that floor separately.",
+        ))
+    } else if why.contains("final retract") {
+        Some((
+            "end where the tool cannot lift out",
+            "Use a tool with longer flutes or reach.",
+        ))
+    } else {
+        None
+    };
+    Some(match blocked {
+        Some((blocked, advice)) if 2 * missed > total => {
+            format!("Finishes only {finished}% of the faces: most cuts {blocked}. {advice}")
+        }
+        Some((blocked, advice)) => {
+            format!("Leaves {missed} of {total} cuts uncut: they {blocked}. {advice}")
+        }
+        None => {
+            let place = at.map_or_else(String::new, |at| {
+                let [x, y, z] = to_setup(at.to_array()).map(plan::r);
+                format!(" At setup X{x:.3}, Y{y:.3}, Z{z:.3} mm:")
+            });
+            format!(
+                "{finished}% of the faces finished; the rest have no clear entry.{place} {why}"
+            )
+        }
+    })
 }
 
 /// The share of a path's feed time spent before the point nearest `at`.
@@ -3946,7 +4025,7 @@ mod avoidance_tests {
             tool: ToolId("t".into()),
             spans: vec![
                 Span::Event(MachineEvent::Comment(format!(
-                    "{}. No clear entry for 2 cutting pieces.",
+                    "{} 2 of 10 at 20 0 0: No admissible entry reaches this piece.",
                     chipwise_camcore::link::PARTIAL_COVERAGE_NOTE
                 ))),
                 Span::Event(MachineEvent::Comment(format!(
@@ -3986,7 +4065,8 @@ mod avoidance_tests {
         assert_eq!(errors[1]["code"], "no_entry");
         assert_eq!(
             errors[1]["text"],
-            "Cuts left out: No clear entry for 2 cutting pieces."
+            "80% of the faces finished; the rest have no clear entry. \
+             At setup X20.000, Y0.000, Z0.000 mm: No admissible entry reaches this piece."
         );
         let outcome: OperationOutcome = serde_json::from_value(json!({
             "id":"op", "setup":"top", "status":"planned", "errors": errors,
@@ -4003,6 +4083,37 @@ mod avoidance_tests {
         );
         assert!((errors[2]["fraction"].as_f64().unwrap() - 1.0).abs() < 1e-9);
         assert_eq!(outcome.collision_errors().count(), 3);
+    }
+
+    /// A finish linked in bands warns once, counting every band, and says
+    /// to rough first only when stock is what blocks the cuts.
+    #[test]
+    fn partial_coverage_warns_once_with_what_blocks_the_cuts() {
+        use chipwise_toolpath::{MachineEvent, Span};
+        let note = |counts: &str, reason: &str| {
+            Span::Event(MachineEvent::Comment(format!(
+                "{} {counts} at 1 2 3: No admissible entry, lead-in or link reaches this piece. {reason}",
+                chipwise_camcore::link::PARTIAL_COVERAGE_NOTE
+            )))
+        };
+        let stock = "The cutter cannot come down. Incoming stock stands 2.0 mm above the tool tip at this entry point.";
+        let holder = "What blocks it is the tool's shank or holder, which would meet stock standing above the part here.";
+        let warning = |spans: &[Span]| super::coverage_warning(spans, &|xyz| xyz).unwrap();
+        assert_eq!(
+            warning(&[note("6 of 8", stock), note("1 of 2", holder)]),
+            "Finishes only 30% of the faces: most cuts meet unroughed stock. Rough this area first."
+        );
+        assert_eq!(
+            warning(&[note("2 of 10", holder)]),
+            "Leaves 2 of 10 cuts uncut: they would bring the tool's shank or holder onto stock \
+             above the part. Use a longer stickout, or face the top first."
+        );
+        assert_eq!(
+            warning(&[note("1 of 4", "The cutter cannot come down.")]),
+            "75% of the faces finished; the rest have no clear entry. At setup X1.000, Y2.000, \
+             Z3.000 mm: No admissible entry, lead-in or link reaches this piece. The cutter cannot come down."
+        );
+        assert!(super::coverage_warning(&[], &|xyz| xyz).is_none());
     }
 
     /// A pencil or rest finish that keeps no collision names the pieces it

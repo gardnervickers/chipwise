@@ -16,6 +16,11 @@ use crate::{
 /// Cutting air beats retracting: a floor route may take this much longer
 /// than a retract and still be tried first.
 const STAY_DOWN_BIAS: f64 = 2.0;
+/// Height of a hop just above the level's top, mm. The levels above leave
+/// thin crescents where the blank curves through a level, and the stock
+/// audit cannot see stock thinner than its ray pitch (a few tenths of a
+/// millimetre at most): a hop lower than that can graze one at link feed.
+const HOP_MARGIN: f64 = 0.5;
 /// A floor route no longer than this many tool radii is a hop: it is
 /// tried first whatever a retract would take.
 const HOP_RADII: f64 = 4.0;
@@ -191,7 +196,7 @@ fn arrivals(
         // Already there: the pass carries straight on.
         return vec![Vec::new()];
     }
-    let just_above = level.top + LINK_MARGIN;
+    let just_above = level.top + HOP_MARGIN;
     let seconds = |path: &[PathPoint]| heights.rates.path_seconds(from, path);
     let mut lifts: Vec<Vec<PathPoint>> = Vec::new();
     let mut travels = vec![heights.above_blank];
