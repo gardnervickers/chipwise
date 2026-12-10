@@ -270,7 +270,8 @@ impl Replay {
                 )
             }
             Err(failure) => {
-                let viewable = lower_for_view(part, planned, program, Some(failure), canceled)?;
+                let viewable =
+                    lower_for_view(part, planned, program, Some(failure), canceled, memo)?;
                 failures = viewable.findings;
                 left_out = viewable.left_out;
                 let lowered = Arc::new(viewable.lowered);
@@ -451,6 +452,9 @@ pub struct PlaybackInput<'a> {
     pub planned: &'a Planned,
     /// The stock the setup before this one left, in this setup's frame.
     pub transfer: Option<StockTransfer<'a>>,
+    /// What earlier lowerings worked out, which the host keeps between
+    /// them. The result is the same with or without it.
+    pub memo: Option<&'a ReplayMemo>,
     pub canceled: &'a AtomicBool,
     /// Called as each stage finishes, with its name and when it started.
     pub timing: &'a dyn Fn(&str, Instant),
@@ -463,6 +467,7 @@ impl Playback {
             part,
             planned,
             transfer,
+            memo,
             canceled,
             timing,
         } = input;
@@ -479,7 +484,7 @@ impl Playback {
             .ok_or(NO_TOOLPATHS)?;
         let started = Instant::now();
         // The replay reports what cannot be lowered; the view leaves it out.
-        let lowered = lower_for_view(part, planned, program, None, canceled)?.lowered;
+        let lowered = lower_for_view(part, planned, program, None, canceled, memo)?.lowered;
         timing("playback lowering", started);
         let simulation_mesh = simulation_mesh(part, planned, setup_id)?;
         let frame = setup_frame(planned, Some(setup_id))?;
@@ -736,6 +741,7 @@ fn lower_for_view(
     program: &SetupProgram,
     failure: Option<ChainError>,
     canceled: &AtomicBool,
+    memo: Option<&ReplayMemo>,
 ) -> Result<Viewable, ReplayError> {
     let mut findings = Vec::<Finding>::new();
     let mut left_out = Vec::new();
@@ -790,7 +796,9 @@ fn lower_for_view(
         }
         posting = false;
         let lowered = if preview {
-            LoweredSetup::build_preview(part, planned, &program, Some(canceled))
+            LoweredSetup::build_preview(part, planned, &program, Some(canceled), memo)
+        } else if let Some(memo) = memo {
+            LoweredSetup::build_remembering(part, planned, &program, Some(canceled), memo)
         } else {
             LoweredSetup::build(part, planned, &program, Some(canceled))
         };

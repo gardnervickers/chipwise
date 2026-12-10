@@ -202,8 +202,15 @@ impl Simulations {
                         "Simulation revision was superseded".into(),
                     ));
                 }
-                let result =
-                    SetupPlayback::build(setup_id, part, planned, transfer, rev, self.canceled());
+                let result = SetupPlayback::build(
+                    setup_id,
+                    part,
+                    planned,
+                    transfer,
+                    rev,
+                    self.canceled(),
+                    &self.memo,
+                );
                 log_timing(rev, &format!("{setup_id} playback"), started);
                 Ok(Arc::new(result?))
             })
@@ -462,6 +469,7 @@ impl SetupPlayback {
         transfer: Option<StockTransfer<'_>>,
         rev: u64,
         canceled: &AtomicBool,
+        memo: &ReplayMemo,
     ) -> Result<Self, SimulationError> {
         let program = planned
             .programs
@@ -480,6 +488,7 @@ impl SetupPlayback {
             part,
             planned,
             transfer,
+            memo: Some(memo),
             canceled,
             timing: &|stage, started| log_timing(rev, stage, started),
         })?;
