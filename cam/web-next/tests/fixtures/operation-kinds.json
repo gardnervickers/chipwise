@@ -7,6 +7,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "plunge",
       "stepdown",
@@ -408,6 +409,19 @@
           "widget": "tool"
         },
         {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
+        },
+        {
           "key": "ra",
           "native": "surface_finish_ra",
           "label": "Surface finish Ra",
@@ -739,6 +753,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "plunge",
       "ramp",
@@ -1033,6 +1048,19 @@
           "editable": true,
           "family": "tool",
           "widget": "tool"
+        },
+        {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
         },
         {
           "key": "floorZ",
@@ -1405,6 +1433,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "plunge",
       "stepover",
@@ -1820,6 +1849,19 @@
           "editable": true,
           "family": "finish-limits",
           "widget": "height"
+        },
+        {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
         }
       ],
       "capabilities": {
@@ -2208,6 +2250,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "plunge",
       "stepdown",
@@ -2769,6 +2812,19 @@
           "widget": "height"
         },
         {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
+        },
+        {
           "key": "leadOverlap",
           "native": "lead_overlap_mm",
           "label": "Finishing overlap",
@@ -3167,6 +3223,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "plunge",
       "stepdown",
@@ -3393,6 +3450,19 @@
           "editable": true,
           "family": "tool",
           "widget": "tool"
+        },
+        {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
         },
         {
           "key": "containment",
@@ -3785,6 +3855,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "plunge",
       "crossoverSlope",
@@ -4224,6 +4295,19 @@
           "widget": "height"
         },
         {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
+        },
+        {
           "key": "rampAngle",
           "native": "ramp_angle_deg",
           "label": "Ramp angle",
@@ -4527,6 +4611,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "plunge",
       "stepover",
@@ -4888,6 +4973,19 @@
           "editable": true,
           "family": "finish-limits",
           "widget": "height"
+        },
+        {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
         }
       ],
       "capabilities": {
@@ -5261,6 +5359,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "plunge",
       "stepdown",
@@ -5646,6 +5745,19 @@
           "widget": "containment"
         },
         {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
+        },
+        {
           "key": "boundaryCleanup",
           "native": "boundary_cleanup",
           "label": "Boundary cleanup pass",
@@ -6026,6 +6138,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "plunge",
       "ramp",
@@ -6886,6 +6999,19 @@
           "widget": "tabPositions"
         },
         {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
+        },
+        {
           "key": "stepover",
           "native": "stepover_mm",
           "label": "Stepover",
@@ -7302,6 +7428,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "spot_diameter_mm",
       "dwell",
@@ -7649,6 +7776,19 @@
           "editable": true,
           "family": "tool",
           "widget": "tool"
+        },
+        {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
         },
         {
           "key": "spot_diameter_mm",
@@ -8655,6 +8795,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "cycle",
       "peck",
@@ -8883,6 +9024,19 @@
           "editable": true,
           "family": "tool",
           "widget": "tool"
+        },
+        {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
         },
         {
           "key": "chip_break_mm",
@@ -9287,6 +9441,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "cycle",
       "dwell",
@@ -9504,6 +9659,19 @@
           "editable": true,
           "family": "tool",
           "widget": "tool"
+        },
+        {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
         }
       ],
       "capabilities": {
@@ -9869,6 +10037,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "cycle",
       "peck",
@@ -10244,6 +10413,19 @@
           "editable": true,
           "family": "tool",
           "widget": "tool"
+        },
+        {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
         },
         {
           "key": "chip_break_mm",
@@ -10708,6 +10890,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "cycle",
       "peck",
@@ -11083,6 +11266,19 @@
           "editable": true,
           "family": "tool",
           "widget": "tool"
+        },
+        {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
         },
         {
           "key": "chip_break_mm",
@@ -11547,6 +11743,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "cycle",
       "peck",
@@ -11815,6 +12012,19 @@
           "editable": true,
           "family": "tool",
           "widget": "tool"
+        },
+        {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
         },
         {
           "key": "cycle",
@@ -12252,6 +12462,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "plunge",
       "stepdown",
@@ -12505,6 +12716,19 @@
           "editable": true,
           "family": "tool",
           "widget": "tool"
+        },
+        {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
         },
         {
           "key": "dwell",
@@ -12897,6 +13121,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "plunge",
       "ramp",
@@ -13272,6 +13497,19 @@
           "widget": "tool"
         },
         {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
+        },
+        {
           "key": "chipClearance",
           "native": "chip_clearance",
           "label": "Clear chips in deep closed cavities",
@@ -13576,6 +13814,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "plunge",
       "radialPasses",
@@ -13821,6 +14060,19 @@
           "editable": true,
           "family": "tool",
           "widget": "tool"
+        },
+        {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
         },
         {
           "key": "threadHand",
@@ -14200,6 +14452,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "plunge",
       "stepdown",
@@ -14690,6 +14943,19 @@
           "editable": true,
           "family": "tool",
           "widget": "tool"
+        },
+        {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
         }
       ],
       "capabilities": {
@@ -15003,6 +15269,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "plunge",
       "chamferWidth",
@@ -15236,6 +15503,19 @@
           "editable": true,
           "family": "tool",
           "widget": "tool"
+        },
+        {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
         }
       ],
       "capabilities": {
@@ -15566,6 +15846,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "plunge",
       "stepover",
@@ -16012,6 +16293,19 @@
           "editable": true,
           "family": "finish-limits",
           "widget": "height"
+        },
+        {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
         }
       ],
       "capabilities": {
@@ -16360,6 +16654,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "plunge",
       "stepover",
@@ -16778,6 +17073,19 @@
           "editable": true,
           "family": "finish-limits",
           "widget": "height"
+        },
+        {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
         }
       ],
       "capabilities": {
@@ -17101,6 +17409,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "plunge",
       "stepover",
@@ -17517,6 +17826,19 @@
           "editable": true,
           "family": "finish-limits",
           "widget": "height"
+        },
+        {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
         }
       ],
       "capabilities": {
@@ -17834,12 +18156,14 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "plunge",
       "floorZ",
       "stepdown",
       "depthFrom",
       "traceDepth",
+      "traceDepthTo",
       "rampAngle",
       "tangentialExtension",
       "leadInRadius",
@@ -18039,6 +18363,19 @@
           "choices": null,
           "default": null,
           "tier": "essential",
+          "editable": true,
+          "family": "heights"
+        },
+        {
+          "key": "traceDepthTo",
+          "native": "trace_depth_to",
+          "label": "Depth down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
           "editable": true,
           "family": "heights"
         },
@@ -18257,6 +18594,19 @@
           "editable": true,
           "family": "tool",
           "widget": "tool"
+        },
+        {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
         },
         {
           "key": "floorZ",
@@ -18597,6 +18947,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "plunge",
       "stepdown",
@@ -18792,6 +19143,19 @@
           "editable": true,
           "family": "tool",
           "widget": "tool"
+        },
+        {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
         }
       ],
       "capabilities": {
@@ -19063,6 +19427,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "plunge",
       "stepdown",
@@ -19260,6 +19625,19 @@
           "editable": true,
           "family": "tool",
           "widget": "tool"
+        },
+        {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
         }
       ],
       "capabilities": {
@@ -19533,6 +19911,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "plunge",
       "stepdown",
@@ -19824,6 +20203,19 @@
           "editable": true,
           "family": "tool",
           "widget": "tool"
+        },
+        {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
         }
       ],
       "capabilities": {
@@ -20095,6 +20487,7 @@
       "rpm",
       "feed",
       "stickout",
+      "stickoutReach",
       "toolId",
       "plunge",
       "rotaryExtent",
@@ -20359,6 +20752,19 @@
           "editable": true,
           "family": "tool",
           "widget": "tool"
+        },
+        {
+          "key": "stickoutReach",
+          "native": "reach_point",
+          "label": "Reach down to",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "PartPoint",
+          "choices": null,
+          "default": null,
+          "tier": "hidden",
+          "editable": true,
+          "family": "tool"
         },
         {
           "key": "rotaryExtent",

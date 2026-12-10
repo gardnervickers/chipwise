@@ -362,6 +362,7 @@ fn schema_value_kind(kind: spec::ValueKind) -> (&'static str, &'static str) {
         ValueKind::ProfileStart => ("ProfileStart", "compound"),
         ValueKind::TabPositions => ("TabPositions", "compound"),
         ValueKind::Heights => ("Heights", "compound"),
+        ValueKind::PartPoint => ("PartPoint", "compound"),
     }
 }
 
