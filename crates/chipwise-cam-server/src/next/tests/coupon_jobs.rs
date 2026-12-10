@@ -10,6 +10,7 @@ use crate::{api::router_for, sessions::App};
 use axum::{Router, http::StatusCode};
 
 const HOLES: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/holes.step");
+const SLOTS: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/slots.step");
 const POCKET: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/pocket.step");
 const BLIND_HOLE: &[u8] = include_bytes!("../../../../../cam/fixtures/coupons/blind-hole.step");
 const BAR_CROSS_BORE: &[u8] =
@@ -245,6 +246,41 @@ async fn coupon_pocket_without_its_floor_finish_keeps_stock_on_the_floor() {
             assert!(!row["target"]["faces"].as_array().unwrap().is_empty(), "{row}");
             let snapshot = call(&app, "GET", &job, Value::Null, StatusCode::OK).await;
             assert_eq!(snapshot["readiness"]["state"], "incomplete");
+        }
+    }
+}
+
+// A 12 mm slot that ends square is milled with a 10 mm cutter, which leaves
+// its 5 mm radius in the two end corners. The slot toolpath says so in a
+// note; the stock in those rounds is the cutter's own shape and is not
+// reported again as stock left on the slot's walls.
+#[tokio::test]
+async fn coupon_slot_corner_rounds_are_not_stock_left() {
+    let draft = draft_running("slots.step", SLOTS, |_| true).await;
+    let app = router_for(App::open_with_registry(None, None).unwrap());
+    let (job, snapshot) = upload(&app, "slots.step", SLOTS, Some(&draft)).await;
+    let report = verified(&app, &job, snapshot["rev"].as_u64().unwrap()).await;
+    let problems = report["problems"].as_array().unwrap();
+    let xy = |problem: &Value| {
+        let [x, y, _]: [f64; 3] = serde_json::from_value(problem["xyz"].clone()).unwrap();
+        (x, y)
+    };
+    let rounds: Vec<_> = problems
+        .iter()
+        .filter(|problem| problem["radiusMm"].is_number())
+        .collect();
+    assert!(!rounds.is_empty(), "{problems:#?}");
+    for left in problems
+        .iter()
+        .filter(|problem| problem["source"] == "stockLeft")
+    {
+        for round in &rounds {
+            let (a, b) = (xy(left), xy(round));
+            let reach = round["radiusMm"].as_f64().unwrap() + 1.0;
+            assert!(
+                f64::hypot(a.0 - b.0, a.1 - b.1) > reach,
+                "{left} within {round}"
+            );
         }
     }
 }

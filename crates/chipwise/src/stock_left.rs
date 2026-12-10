@@ -4,8 +4,9 @@
 //! The judgement itself is [chipwise_verify::stock_on_faces]. This module
 //! reads from the plan what it is judged against: the finishing toolpath
 //! that owns each face and the allowance it leaves there, the sharp inside
-//! corners those toolpaths' cutters leave round, and the cones drills leave
-//! at the bottom of blind holes.
+//! corners those toolpaths' cutters leave round (found on the part, or
+//! named by the toolpath that left them), and the cones drills leave at the
+//! bottom of blind holes.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -24,7 +25,8 @@ use chipwise_finding::Finding;
 use chipwise_sim::verdict::Simulation;
 use chipwise_tools::ToolKind;
 use chipwise_verify::{
-    Context, DrillPoint, Excused, Finish, inside_corners, stock_on_faces, unresolved_faces,
+    Context, DrillPoint, Excused, Finish, InsideCorner, inside_corners, stock_on_faces,
+    unresolved_faces,
 };
 use serde_json::Value;
 
@@ -188,6 +190,39 @@ fn drill_points(
     points
 }
 
+/// The inside corners a toolpath says its cutter leaves round (a slot's
+/// square ends, a wall's sharp corners), in the frame `into`: each from the
+/// corner's foot up along the tool, with the radius it names.
+fn declared_corners(planned: &Planned, into: Frame) -> Vec<InsideCorner> {
+    /// Further than any part is tall.
+    const UP_MM: f64 = 1.0e4;
+    let mut corners = Vec::new();
+    for (setup, op) in operations(planned) {
+        let (Ok(frame), Some(id)) = (Frame::from_setup(setup), op["id"].as_str()) else {
+            continue;
+        };
+        let outcomes = planned
+            .operation_outcomes
+            .iter()
+            .filter(|outcome| outcome["id"] == id);
+        for leftover in outcomes.flat_map(|outcome| outcome.wall_leftovers()) {
+            let (Some(radius), Ok(foot)) = (
+                leftover["radiusMm"].as_f64(),
+                serde_json::from_value::<Vec3>(leftover["xyz"].clone()),
+            ) else {
+                continue;
+            };
+            let top = [foot[0], foot[1], foot[2] + UP_MM];
+            corners.push(InsideCorner {
+                from: into.work(frame.model(foot)),
+                to: into.work(frame.model(top)),
+                radius,
+            });
+        }
+    }
+    corners
+}
+
 /// The part's edges between owned faces with their owner's cutter radius,
 /// in the frame `into`.
 fn finished_edges(
@@ -245,7 +280,8 @@ pub(crate) fn findings(
     let Some(mesh) = stock.part() else {
         return Ok(Vec::new());
     };
-    let corners = inside_corners(mesh, finished_edges(part, &owners, into), &axes);
+    let mut corners = inside_corners(mesh, finished_edges(part, &owners, into), &axes);
+    corners.extend(declared_corners(planned, into));
     let drill_points = drill_points(planned, &tools, into);
     let finish = |face: usize| {
         if declared.contains(&face) {
