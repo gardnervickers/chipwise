@@ -216,6 +216,17 @@ pub(crate) struct CircularRadius {
 }
 
 impl CircularRadius {
+    pub(crate) fn parameters(self) -> [f64; 5] {
+        let Self {
+            center_z,
+            radius,
+            z_low,
+            radius_at_low,
+            low_chord,
+        } = self;
+        [center_z, radius, z_low, radius_at_low, low_chord]
+    }
+
     pub fn new(center_z: f64, radius: f64, z_low: f64, radius_at_low: f64) -> Self {
         Self {
             center_z,

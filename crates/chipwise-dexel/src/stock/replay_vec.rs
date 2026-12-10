@@ -2,7 +2,7 @@
 
 use std::{ops::Index, sync::Arc};
 
-const PAGE_LEN: usize = 64;
+pub(super) const PAGE_LEN: usize = 64;
 // A directory entry covers this many existing ray pages.
 const GROUP_PAGES: usize = PAGE_LEN;
 type PageGroup<T> = Arc<[Arc<[T]>]>;
@@ -30,6 +30,51 @@ impl<T> ReplayVec<T> {
         match self {
             Self::Flat(items) => items.len(),
             Self::Shared { len, .. } | Self::Indexed { len, .. } => *len,
+        }
+    }
+
+    /// Shared identity of a page, addressed by page number.
+    pub(super) fn page(&self, index: usize) -> Option<&Arc<[T]>> {
+        match self {
+            Self::Flat(_) => None,
+            Self::Shared { pages, .. } => pages.get(index),
+            Self::Indexed { groups, .. } => {
+                groups.get(index / GROUP_PAGES)?.get(index % GROUP_PAGES)
+            }
+        }
+    }
+
+    /// Compare immutable grids on the same lattice. Unmodified directory
+    /// groups and pages need no element comparisons. Mixed representations
+    /// still identify every changed element, including after a dense replay.
+    pub(super) fn visit_changed(
+        &self,
+        previous: &Self,
+        identical: impl Fn(&T, &T) -> bool,
+        mut visit: impl FnMut(usize, &T, &T),
+    ) {
+        assert_eq!(self.len(), previous.len());
+        let pages = self.len().div_ceil(PAGE_LEN);
+        for group in 0..pages.div_ceil(GROUP_PAGES) {
+            if let (Self::Indexed { groups: a, .. }, Self::Indexed { groups: b, .. }) =
+                (self, previous)
+                && Arc::ptr_eq(&a[group], &b[group])
+            {
+                continue;
+            }
+            for page in group * GROUP_PAGES..((group + 1) * GROUP_PAGES).min(pages) {
+                if let Some((a, b)) = self.page(page).zip(previous.page(page))
+                    && Arc::ptr_eq(a, b)
+                {
+                    continue;
+                }
+                for index in page * PAGE_LEN..((page + 1) * PAGE_LEN).min(self.len()) {
+                    let (before, after) = (&previous[index], &self[index]);
+                    if !identical(before, after) {
+                        visit(index, before, after);
+                    }
+                }
+            }
         }
     }
 

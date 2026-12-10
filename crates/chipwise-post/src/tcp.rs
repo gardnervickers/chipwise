@@ -2,6 +2,8 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
+mod blocks;
+pub use blocks::{BlockStore, OperationBlocks};
 mod curve;
 mod dialect;
 mod emit;
@@ -32,7 +34,7 @@ use crate::PathMode;
 use crate::WorkOffset;
 
 /// A canonical tool's controller assignment.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct ToolAssignment {
     /// T number.
     pub number: u32,
@@ -253,7 +255,7 @@ pub struct JointVelocityWarning {
 }
 
 /// Checked program and physical-to-canonical mapping.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Posted {
     /// Deterministic NC text.
     pub text: String,
@@ -366,7 +368,17 @@ pub fn post(
     dialect: &dyn Dialect,
     options: &Options,
 ) -> Result<Posted, Error> {
-    let mut plan = emit::emit(request, dialect, options)?;
+    post_with_blocks(request, dialect, options, None)
+}
+
+/// Post with optional formatter traces and independently verify the complete NC program.
+pub fn post_with_blocks(
+    request: &Request<'_>,
+    dialect: &dyn Dialect,
+    options: &Options,
+    store: Option<&dyn BlockStore>,
+) -> Result<Posted, Error> {
+    let mut plan = emit::emit(request, dialect, options, store)?;
     feed_limit::apply(request, &mut plan, options.feed_limit)?;
     let readback = readback::verify(request, &plan, &plan.posted.text)?;
     plan.posted.checks = readback.checks;
@@ -489,7 +501,7 @@ pub fn verify_text(
     options: &Options,
     text: &str,
 ) -> Result<Checks, Error> {
-    let mut plan = emit::emit(request, dialect, options)?;
+    let mut plan = emit::emit(request, dialect, options, None)?;
     feed_limit::apply(request, &mut plan, options.feed_limit)?;
     readback::verify(request, &plan, text).map(|readback| readback.checks)
 }

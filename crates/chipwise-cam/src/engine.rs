@@ -47,6 +47,7 @@ mod next_surface;
 mod next_swarf;
 pub(crate) mod next_wall;
 pub(crate) mod operation_cache;
+pub(crate) mod resolved_setup;
 
 /// Replan every operation whose cached result is reused for changed stock
 /// and panic unless the fresh plan has the same bytes.
@@ -69,8 +70,8 @@ mod wrapped_pocket;
 mod wrapped_trace;
 
 use spec::Chain;
-
 pub use adaptive_gap::{AdaptiveGap, AdaptiveGapReason, GapPlace, places};
+
 pub(crate) use adaptive_gap::stock_left_warning;
 
 use environment::{
@@ -437,9 +438,22 @@ pub trait NextPlanner: Send + Sync {
 
 #[derive(Default)]
 pub struct NextRegistry {
-    planners: BTreeMap<String, Box<dyn NextPlanner>>,
+    planners: BTreeMap<String, RegisteredPlanner>,
     production: bool,
     pub(crate) revision: u64,
+}
+
+pub(crate) struct RegisteredPlanner {
+    planner: Box<dyn NextPlanner>,
+    reuse: ProviderReuse,
+}
+
+#[derive(Clone, Copy)]
+enum ProviderReuse {
+    Untracked,
+    Builtin,
+    FullJob([u8; 32]),
+    Operation([u8; 32]),
 }
 
 /// Optional backing store for canonical operation paths and execution details.
@@ -460,7 +474,15 @@ impl NextRegistry {
         Self {
             planners: spec::specs()
                 .iter()
-                .map(|strategy| (strategy.native_kind.into(), (strategy.planner)()))
+                .map(|strategy| {
+                    (
+                        strategy.native_kind.into(),
+                        RegisteredPlanner {
+                            planner: (strategy.planner)(),
+                            reuse: ProviderReuse::Builtin,
+                        },
+                    )
+                })
                 .collect(),
             production: true,
             // The built-in registry is versioned by the server build.
@@ -472,9 +494,57 @@ impl NextRegistry {
         self.production
     }
 
-    /// Register a planner for the native operation kind.
+    /// Register a planner for the native operation kind. Its path is recomputed
+    /// each time, so it may read external state or any authored job field.
     pub fn register(&mut self, kind: impl Into<String>, planner: impl NextPlanner + 'static) {
-        self.planners.insert(kind.into(), Box::new(planner));
+        self.install(kind.into(), Box::new(planner), ProviderReuse::Untracked);
+    }
+
+    /// Opt a deterministic provider into reuse. Its complete authored job
+    /// and operation are inputs. The identity must distinguish its code and
+    /// configuration across processes sharing a persistent path store.
+    /// Providers reading mutable external state should use [Self::register].
+    pub fn register_cacheable(
+        &mut self,
+        kind: impl Into<String>,
+        planner: impl NextPlanner + 'static,
+        identity: &str,
+    ) {
+        self.install(
+            kind.into(),
+            Box::new(planner),
+            ProviderReuse::FullJob(
+                operation_cache::digest(("registered job planner", identity))
+                    .expect("string identity"),
+            ),
+        );
+    }
+
+    /// Install an operation-local adapter under the native planning contract.
+    /// Such an adapter may read resolved geometry, orientation, machining
+    /// parameters, tooling, machine settings and stock queries. It must
+    /// ignore sibling operations, authored names, ordering, UI fields, post
+    /// options and mutable external state. Its stable identity includes its
+    /// private settings. General plugins can use [Self::register_cacheable].
+    pub fn register_operation_strategy(
+        &mut self,
+        kind: impl Into<String>,
+        planner: impl NextPlanner + 'static,
+        identity: &str,
+    ) {
+        self.install(
+            kind.into(),
+            Box::new(planner),
+            ProviderReuse::Operation(
+                operation_cache::digest(("registered operation planner", identity))
+                    .expect("string identity"),
+            ),
+        );
+    }
+
+    fn install(&mut self, kind: String, planner: Box<dyn NextPlanner>, reuse: ProviderReuse) {
+        self.planners
+            .insert(kind, RegisteredPlanner { planner, reuse });
         self.bump_revision();
     }
 
@@ -483,8 +553,11 @@ impl NextRegistry {
         self.revision = REVISION.fetch_add(1, Ordering::Relaxed);
     }
 
-    pub(crate) fn planner_for(&self, op: &Operation) -> Result<&dyn NextPlanner, NextPlanError> {
-        self.planner(op.kind.as_str())
+    pub(crate) fn planner_for(&self, op: &Operation) -> Result<&RegisteredPlanner, NextPlanError> {
+        self.registration(op.kind.as_str())
+            .ok_or_else(|| NextPlanError::UnsupportedKind {
+                kind: op.kind.to_string(),
+            })
     }
 
     pub fn kinds(&self) -> impl Iterator<Item = &str> {
@@ -543,12 +616,16 @@ impl NextRegistry {
     }
 
     fn find_planner(&self, kind: &str) -> Option<&dyn NextPlanner> {
+        self.registration(kind).map(|r| r.planner.as_ref())
+    }
+
+    fn registration(&self, kind: &str) -> Option<&RegisteredPlanner> {
         let key = if self.production {
             spec::spec(kind)?.native_kind.as_str()
         } else {
             kind
         };
-        self.planners.get(key).map(Box::as_ref)
+        self.planners.get(key)
     }
 }
 
@@ -698,7 +775,7 @@ pub(crate) fn run(
     // The planner reads incoming stock through this recorder only.
     let recorder = stock_view
         .as_ref()
-        .map(|stock| stock_reads::Recorder::new(stock.as_ref() as &dyn StockView, reads));
+        .map(|stock| stock_reads::Recorder::new(stock.as_ref(), reads));
     if recorder.is_none() {
         reads.opaque();
     }

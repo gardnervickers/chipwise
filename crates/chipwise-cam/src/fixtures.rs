@@ -922,6 +922,30 @@ fn resolve_in(
     part: Bounds,
     vertices: &Value,
 ) -> Result<(), String> {
+    resolve_projected(setup, fixtures, fixture, |setup, transform| {
+        Ok(part_in_setup(part, vertices, setup, transform))
+    })
+}
+
+/// The mount is fixed for this setup. Its part bounds were projected when
+/// the setup was first resolved on the blank. Only the held stock changed.
+pub(crate) fn resolve_carried(
+    setup: &mut Value,
+    fixtures: &Fixtures,
+    fixture: Option<SetupFixture>,
+) -> Result<(), String> {
+    resolve_projected(setup, fixtures, fixture, |setup, _| {
+        serde_json::from_value(setup["part_bounds"].clone())
+            .map_err(|error| format!("setup part bounds: {error}"))
+    })
+}
+
+fn resolve_projected(
+    setup: &mut Value,
+    fixtures: &Fixtures,
+    fixture: Option<SetupFixture>,
+    part_bounds: impl FnOnce(&Value, &dyn Fn([f64; 3]) -> [f64; 3]) -> Result<Bounds, String>,
+) -> Result<(), String> {
     let (legacy, vise, items) = fixtures.parts();
     let has_authored_vise = vise.is_some();
     let default_vise = Vise {
@@ -950,7 +974,7 @@ fn resolve_in(
         );
     }
     let transform = plan::setup_transform(setup)?;
-    let part = part_in_setup(part, vertices, setup, &transform);
+    let part = part_bounds(setup, &transform)?;
     setup["part_bounds"] = json!(part);
     let chuck: Option<Chuck> = serde_json::from_value(setup["chuck"].clone())
         .map_err(|error| format!("setup chuck: {error}"))?;

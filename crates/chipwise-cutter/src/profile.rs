@@ -488,6 +488,13 @@ impl Profile {
         &self.segments
     }
 
+    /// Heap storage charged when retaining this profile for a stock query.
+    /// The bound includes the derived arc for every segment.
+    pub fn retained_bytes(&self) -> usize {
+        self.segments.capacity() * size_of::<ProfileSegment>()
+            + self.arcs.capacity() * size_of::<Option<Arc>>()
+    }
+
     fn first(&self) -> ProfilePoint {
         self.segments[0].start()
     }

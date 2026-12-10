@@ -15,5 +15,6 @@ chipwise-geom = { path = "../chipwise-geom" }
 chipwise-kinematics = { path = "../chipwise-kinematics" }
 chipwise-sim = { path = "../chipwise-sim" }
 chipwise-trig = { path = "../chipwise-trig" }
+serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

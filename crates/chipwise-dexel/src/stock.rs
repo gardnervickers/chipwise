@@ -189,6 +189,9 @@ pub struct Collision {
 /// part. `chipwise-sim`'s `Simulation` judges one against a part; the planning stock holds
 /// one and nothing else of a replay.
 pub struct SweptStock {
+    // Identity of the complete ray-solver input, when a replay traced it.
+    // A remount reads only these final rays and the immutable grid.
+    replay_geometry: Option<[u8; 32]>,
     grid: Grid,
     rays: [ReplayVec<Ray>; 3],
     sweeps: ReplayVec<RecordedSweep>,
@@ -1016,6 +1019,19 @@ pub fn sweep_input(
     settings: Settings,
     canceled: &AtomicBool,
 ) -> Result<(SweptStock, Vec<Collision>), String> {
+    sweep_input_remembering(input, stock, settings, canceled, None)
+}
+
+/// Sweep the program with optional operation checkpoints. Only the intermediate
+/// ray geometry is reused. Motion attribution, times and volume reductions come
+/// from this invocation in exactly the same traversal order as a fresh sweep.
+pub fn sweep_input_remembering(
+    input: ReplayInput<'_>,
+    stock: StockSource<'_>,
+    settings: Settings,
+    canceled: &AtomicBool,
+    store: Option<&dyn ReplayCheckpointStore>,
+) -> Result<(SweptStock, Vec<Collision>), String> {
     check_canceled(canceled)?;
     let (min, max) = match &stock {
         StockSource::Shape(shape) => shape.bounds()?,
@@ -1085,6 +1101,9 @@ pub fn sweep_input(
             (sweeps, moves)
         }
     };
+    let checkpoints = store
+        .and_then(|store| checkpoint::Run::new(&stock, grid, &sweeps, &moves, canceled, store));
+    check_canceled(canceled)?;
     let initial = match &stock {
         StockSource::Transferred(transfer) => InitialStock::Transferred(transfer),
         StockSource::Mesh(mesh) => InitialStock::Mesh(mesh),
@@ -1111,6 +1130,7 @@ pub fn sweep_input(
             0,
             Some(&intervals),
             canceled,
+            checkpoints.as_ref(),
         )?;
         let ray_area = grid.pitch[u] * grid.pitch[v] / 3.0;
         for (index, ray) in grid_rays.iter().enumerate() {
@@ -1155,10 +1175,12 @@ pub fn sweep_input(
         rays[axis] = grid_rays;
     }
     profile_phase("replay sweep grids", sweep_started);
+    let replay_geometry = checkpoints.map(checkpoint::Run::publish);
     collisions.retain(|key, _| reach[key] >= CONTACT_NOISE_MM);
     let collisions: Vec<_> = collisions.into_values().collect();
     Ok((
         SweptStock {
+            replay_geometry,
             grid,
             rays: rays.map(ReplayVec::from),
             sweeps: sweeps.into(),
@@ -1238,6 +1260,7 @@ fn sweep_grid(
     source_offset: u32,
     interval_budget: Option<&AtomicUsize>,
     canceled: &AtomicBool,
+    checkpoints: Option<&checkpoint::Run<'_>>,
 ) -> Result<Vec<Ray>, String> {
     let tiles = sweep_tiles(
         grid,
@@ -1249,6 +1272,7 @@ fn sweep_grid(
         interval_budget,
         canceled,
         false,
+        checkpoints,
     )?;
     let (u, v) = axes(axis);
     let ntu = grid.dims[u].div_ceil(TILE);
@@ -1297,6 +1321,7 @@ fn sweep_tiles(
     interval_budget: Option<&AtomicUsize>,
     canceled: &AtomicBool,
     sparse_bins: bool,
+    checkpoints: Option<&checkpoint::Run<'_>>,
 ) -> Result<Vec<Tile>, String> {
     let sparse_predecessor = match initial {
         InitialStock::Continued(previous) if sparse_bins => Some(previous),
@@ -1510,7 +1535,17 @@ fn sweep_tiles(
         changed.resize_with(count, || None::<RaySweep>);
         let mut axial_rows = BTreeMap::<[u64; 2], [u32; TILE]>::new();
         let mut tile_intervals = 0;
-        for (i, &source) in sources.iter().enumerate() {
+        let tile_key = [axis, a0, b0, a1, b1];
+        let start = checkpoints.map_or(0, |run| {
+            run.restore(
+                tile_key,
+                sources,
+                &mut changed,
+                &mut axial_rows,
+                &mut tile_intervals,
+            )
+        });
+        for (i, &source) in sources.iter().enumerate().skip(start) {
             if i % 32 == 0 {
                 check_canceled(canceled)?;
             }
@@ -1628,6 +1663,9 @@ fn sweep_tiles(
                 if let Some(rows) = &mut axial {
                     rows[b - b0] = completed;
                 }
+            }
+            if let Some(run) = checkpoints {
+                run.save_boundary(tile_key, sources, i, &changed, &axial_rows, tile_intervals);
             }
         }
         check_canceled(canceled)?;
@@ -1976,6 +2014,8 @@ impl Removal<'_> {
 pub type StockMesh = (Vec<[f32; 3]>, Vec<[u32; 3]>, Vec<u8>);
 
 mod archive;
+mod checkpoint;
+pub use checkpoint::{ReplayCheckpoint, ReplayCheckpointStore};
 mod machine;
 pub mod mesh;
 pub mod planning;

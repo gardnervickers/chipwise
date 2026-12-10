@@ -39,8 +39,8 @@ mod surface_gouge;
 
 pub use crate::joint::{
     simulate, simulate_from, simulate_from_until, simulate_from_with_removal_until,
-    simulate_with_transfer, simulate_with_transfer_and_removal_until, simulate_with_transfer_until,
-    sweep_with_transfer_and_removal_until,
+    simulate_with_checkpoints, simulate_with_transfer, simulate_with_transfer_and_removal_until,
+    simulate_with_transfer_until, sweep_with_checkpoints, sweep_with_transfer_and_removal_until,
 };
 pub use face_stock::FaceStock;
 pub use metrics::{DeviationMeasurement, DeviationMetrics, DeviationQuery, DeviationScope};
@@ -193,6 +193,15 @@ impl AsRef<SweptStock> for Unjudged {
 }
 
 impl Unjudged {
+    pub(crate) fn new(
+        swept: (SweptStock, Vec<Collision>),
+        part: Option<&PartMesh>,
+        tolerance: f64,
+        removal: Option<RemovalAuthorization>,
+    ) -> Self {
+        Self(Simulation::unjudged(swept, part, tolerance, removal))
+    }
+
     /// As [Simulation::volume_spec].
     pub fn volume_spec(&self, resolution: usize, total: f64) -> VolumeSpec {
         self.0.volume_spec(resolution, total)
@@ -222,7 +231,7 @@ pub fn sweep_machine(
     removal: Option<RemovalAuthorization>,
     canceled: &AtomicBool,
 ) -> Result<Unjudged, String> {
-    Ok(Unjudged(Simulation::unjudged(
+    Ok(Unjudged::new(
         sweep_input(
             ReplayInput::Machine(moves, tools),
             stock,
@@ -232,7 +241,7 @@ pub fn sweep_machine(
         part,
         settings.finish_tolerance,
         removal,
-    )))
+    ))
 }
 
 /// Sweep moves whose paths and times come from a machine model. Each move's
@@ -343,7 +352,7 @@ pub fn simulate_poses_from_with_removal(
 impl Simulation {
     /// Judge a swept stock against `part`. Without a part there is nothing
     /// to classify and the result holds the stock and its contacts alone.
-    fn judge(
+    pub(crate) fn judge(
         swept: (SweptStock, Vec<Collision>),
         part: Option<&PartMesh>,
         finish_tolerance: f64,

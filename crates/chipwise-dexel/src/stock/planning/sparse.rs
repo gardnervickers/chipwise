@@ -125,6 +125,7 @@ fn changed_rays(
         None,
         &NEVER_CANCELED,
         true,
+        None,
     )?;
     let mut changes = tiles
         .into_iter()

@@ -45,7 +45,7 @@ impl Capture {
             "operationName": operation_name(op.kind.as_str(), geometry),
             "resolvedKindName": operation_name(display_kind(op, calculated), geometry),
             "operationDisplayName": operation_display_name(Some(draft), op, geometry),
-            "calculatedParams": stable_json::record(&json!(calculated_params(op, setup, geometry, calculated, tool))),
+            "calculatedParams": stable_json::record(&json!(calculated_params(op, &setup["stock"], geometry, calculated, tool))),
             "clientParams": stable_json::record(&json!(client_params(op.params.as_object().unwrap_or(&Map::new())))),
             "viewKind": view["kind"],
             "viewParams": stable_json::record(&view["params"]),

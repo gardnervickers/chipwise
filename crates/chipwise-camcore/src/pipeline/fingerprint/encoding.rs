@@ -133,7 +133,11 @@ impl<'a> ser::Serializer for Encoder<'a> {
         if value.is_nan() {
             return Err(Error);
         }
-        let bits = if value == 0.0 { 0 } else { value.to_bits() };
+        let bits = if !self.hash.exact_values && value == 0.0 {
+            0
+        } else {
+            value.to_bits()
+        };
         self.scalar(Tag::Float32, bits.to_le_bytes())
     }
 
@@ -141,7 +145,12 @@ impl<'a> ser::Serializer for Encoder<'a> {
         if value.is_nan() {
             return Err(Error);
         }
-        self.scalar(Tag::Float64, float_bits(value))
+        let bits = if self.hash.exact_values {
+            value.to_le_bytes()
+        } else {
+            float_bits(value)
+        };
+        self.scalar(Tag::Float64, bits)
     }
 
     fn serialize_char(self, value: char) -> Result<(), Error> {
@@ -329,7 +338,10 @@ impl ser::SerializeMap for Map<'_> {
         if self.pending.is_some() {
             return Err(Error);
         }
-        let mut entry = FingerprintHasher::default();
+        let mut entry = FingerprintHasher {
+            exact_values: self.encoder.hash.exact_values,
+            ..Default::default()
+        };
         key.serialize(Encoder { hash: &mut entry })?;
         self.pending = Some(entry);
         Ok(())
@@ -348,7 +360,9 @@ impl ser::SerializeMap for Map<'_> {
         }
         // Canonicalize unordered iteration while keeping each key paired
         // with its value. Only maps allocate temporary storage.
-        self.entries.sort_unstable();
+        if !self.encoder.hash.exact_values {
+            self.entries.sort_unstable();
+        }
         self.encoder.hash.write_u64(self.entries.len() as u64);
         for entry in self.entries {
             self.encoder.hash.raw(entry.as_bytes());

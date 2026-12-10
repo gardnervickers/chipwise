@@ -51,7 +51,7 @@ pub fn interpret(source: &str, machine: &MachineConfig) -> InterpretedProgram {
 }
 
 /// Executed source details that are not represented by motion segments.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct BlockTrace {
     /// T words executed by the interpreter, including tool preselection.
     pub tool_words: BTreeSet<u32>,
@@ -63,7 +63,7 @@ pub struct BlockTrace {
 }
 
 /// Interpreter output and source block details from the same readback.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct TracedProgram {
     pub program: InterpretedProgram,
     pub trace: BlockTrace,

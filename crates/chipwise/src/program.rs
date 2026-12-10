@@ -26,6 +26,10 @@ use serde_json::Value;
 
 use crate::replay::ReplayMemo;
 
+mod lowering_traces;
+pub(crate) use lowering_traces::LoweringTraces;
+use lowering_traces::MotionInputs;
+
 pub struct LoweredSetup {
     pub lowering: chain::LowerOutput,
     pub definitions: BTreeMap<String, chipwise_tools::Tool>,
@@ -37,6 +41,24 @@ pub struct LoweredSetup {
     pub fixtures: Vec<ResolvedFixture>,
     /// How far every tool must stay from those fixtures, in mm.
     pub fixture_clearance_mm: f64,
+}
+
+pub(crate) struct LoweringEvidence {
+    /// Identity of the verified motion and clearance options in a replay.
+    pub(crate) motion_trace: Option<std::sync::Arc<()>>,
+    // Export can supply this prior lowering even from a different job. Its
+    // motion, checked stocks and blend-certification request must all match.
+    proof: Option<PostProof>,
+    /// Geometry and blank that the independent fixture/part clearance stage
+    /// replays against, covered by the motion trace.
+    pub(crate) replay_part: chipwise_geom::TriMesh,
+    pub(crate) replay_blank: chipwise_stockview::AnalyticStock,
+}
+
+struct PostProof {
+    motion: [u8; 32],
+    options: [u8; 32],
+    stocks: lowering_traces::StockReads,
 }
 
 /// The plan's record of a setup, or of the first setup when none is named.
@@ -71,7 +93,8 @@ impl LoweredSetup {
         canceled: Option<&AtomicBool>,
     ) -> Result<Self, ChainError> {
         let preview = has_collision(planned, &program.setup);
-        Self::build_inner(part, planned, program, canceled, None, None, preview)
+        Self::build_inner(part, planned, program, canceled, None, None, preview, None)
+            .map(|(setup, _)| setup)
     }
 
     /// [Self::build] that takes the answers of earlier lowerings from
@@ -84,7 +107,17 @@ impl LoweredSetup {
         memo: &ReplayMemo,
     ) -> Result<Self, ChainError> {
         let preview = has_collision(planned, &program.setup);
-        Self::build_inner(part, planned, program, canceled, None, Some(memo), preview)
+        Self::build_inner(
+            part,
+            planned,
+            program,
+            canceled,
+            None,
+            Some(memo),
+            preview,
+            None,
+        )
+        .map(|(setup, _)| setup)
     }
 
     /// Lower for viewing only: a move that hits a machine body or cannot
@@ -97,7 +130,8 @@ impl LoweredSetup {
         canceled: Option<&AtomicBool>,
         memo: Option<&ReplayMemo>,
     ) -> Result<Self, ChainError> {
-        Self::build_inner(part, planned, program, canceled, None, memo, true)
+        Self::build_inner(part, planned, program, canceled, None, memo, true, None)
+            .map(|(setup, _)| setup)
     }
 
     pub fn build_for_post(
@@ -106,7 +140,8 @@ impl LoweredSetup {
         program: &SetupProgram,
         post: &mut tcp::Options,
     ) -> Result<Self, ChainError> {
-        Self::build_inner(part, planned, program, None, Some(post), None, false)
+        Self::build_inner(part, planned, program, None, Some(post), None, false, None)
+            .map(|(setup, _)| setup)
     }
 
     /// [Self::build_for_post] that stops once `canceled` is set. With
@@ -129,9 +164,33 @@ impl LoweredSetup {
             Some(post),
             memo,
             false,
+            None,
+        )
+        .map(|(setup, _)| setup)
+    }
+
+    pub(super) fn for_output(
+        part: &Part,
+        planned: &Planned,
+        program: &SetupProgram,
+        post: &mut tcp::Options,
+        canceled: Option<&AtomicBool>,
+        memo: Option<&ReplayMemo>,
+        previous: Option<&crate::post::Lowering>,
+    ) -> Result<(Self, LoweringEvidence), ChainError> {
+        Self::build_inner(
+            part,
+            planned,
+            program,
+            canceled,
+            Some(post),
+            memo,
+            false,
+            previous,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build_inner(
         part: &Part,
         planned: &Planned,
@@ -140,7 +199,9 @@ impl LoweredSetup {
         mut post: Option<&mut tcp::Options>,
         memo: Option<&ReplayMemo>,
         preview: bool,
-    ) -> Result<Self, ChainError> {
+        previous: Option<&crate::post::Lowering>,
+    ) -> Result<(Self, LoweringEvidence), ChainError> {
+        let memo = memo.filter(|memo| memo.is_enabled());
         if program.toolpaths.is_empty() {
             return Err(NO_TOOLPATHS.into());
         }
@@ -251,96 +312,81 @@ impl LoweredSetup {
             .map(|path| path.op.0.as_str())
             .collect();
         let fixtures = fixture_meshes(resolved_setup, &operations)?;
-        // The scene and the tool table borrow what the result keeps, so
-        // they live only as long as lowering needs them.
-        let lowering = {
-            let meshes: Vec<_> = fixtures.iter().map(|fixture| fixture.as_mesh()).collect();
-            // Lowering queries one shared scene across operation boundaries.
-            // Use the largest allowance and the union of applicable fixtures.
-            let allowance = program.allowances.values().copied().fold(0.0, f64::max);
-            let scene = chain::clearance_scene(&env.part, &meshes, allowance)
-                .map_err(|error| error.to_string())?;
-            // What the scene and the blank were built from, for the memo.
-            let built_from = chain::BlendScene {
-                part: &env.part,
-                fixtures: &meshes,
-                allowance,
-                blank: env.blank,
-                blank_tolerance: env.tolerance.total(),
-            };
-            let tools = assemblies
-                .iter()
-                .map(|(id, assembly)| {
-                    (
-                        id.clone(),
-                        chain::LowerTool {
-                            assembly,
-                            axis_lever_mm: None,
-                        },
-                    )
-                })
-                .collect();
-            let input = chain::LowerInput {
-                paths: &program.toolpaths,
-                machine,
-                setup: &setup,
-                tolerance: env.tolerance,
-                scene: &scene,
-                stock: &env.stock,
-                tools: &tools,
-                remember: memo.map(|memo| (&memo.clearances, &built_from)),
-            };
-            let control = LowerControl {
-                cancel: canceled,
-                progress: None,
-            };
-            let mut lowering = if preview {
-                chain::lower_collision_preview(
-                    input,
-                    &control,
-                    &program.rotary_indexes,
-                    &program.incoming_stock,
-                )
-            } else if program.rotary_indexes.is_empty() {
-                chain::lower(input, &control)
-            } else {
-                chain::lower_indexed(
-                    input,
-                    &control,
-                    &program.rotary_indexes,
-                    &program.incoming_stock,
-                )
-            }?;
-            for (operation, requested) in roughing_clearances {
-                lowering.require_xyz_rapid_clearance(operation, requested);
-            }
-            if let Some(post) = post
-                && post.path_mode == Some(PathMode::Blend)
-                && env.machine.rotaries().is_empty()
-            {
-                // Certified against what was lowered against: the same
-                // part, fixtures and allowance, and the authored blank.
-                chain::certify_blending_in(
-                    &lowering,
-                    &program.toolpaths,
-                    &built_from,
-                    &tools,
-                    post,
-                    memo.map(|memo| &memo.blends),
-                );
-            }
-            lowering
+        let meshes: Vec<_> = fixtures.iter().map(|fixture| fixture.as_mesh()).collect();
+        let inputs = MotionInputs {
+            env: &env,
+            machine,
+            mount: &setup,
+            paths: &program.toolpaths,
+            fixtures: &meshes,
+            assemblies: &assemblies,
+            allowance: program.allowances.values().copied().fold(0.0, f64::max),
+            preview,
+            indexes: &program.rotary_indexes,
+            incoming: &program.incoming_stock,
+            roughing_clearances: &roughing_clearances,
         };
-        Ok(Self {
-            lowering,
-            definitions,
-            assignments,
-            library,
-            assemblies,
-            fixtures,
-            fixture_clearance_mm: resolved_setup["fixture_clearance_mm"]
-                .as_f64()
-                .unwrap_or(0.0),
-        })
+        let keys = (memo.is_some() || (post.is_some() && chipwise_cam::traces::reuse_enabled()))
+            .then(|| inputs.keys())
+            .flatten();
+        let key = keys.as_ref().map(|keys| keys.full);
+        let certificate = post.as_deref().and_then(crate::post::options_key);
+        let prior = previous.filter(|lowering| {
+            lowering.evidence.proof.as_ref().is_some_and(|known| {
+                Some(known.motion) == key
+                    && Some(known.options) == certificate
+                    && inputs.still_reads(&known.stocks)
+            })
+        });
+        let (lowering, motion_trace) = if let Some(prior) = prior {
+            if let Some(options) = post.as_deref_mut() {
+                options.clone_from(prior.certified());
+            }
+            (
+                prior.setup.lowering.clone(),
+                prior.evidence.motion_trace.clone(),
+            )
+        } else {
+            inputs.lower(canceled, memo, keys.as_ref())?
+        };
+        let proof = key.zip(certificate).map(|(motion, options)| PostProof {
+            motion,
+            options,
+            stocks: inputs.stock_reads(),
+        });
+        if prior.is_none()
+            && let Some(post) = post
+            && post.path_mode == Some(PathMode::Blend)
+            && env.machine.rotaries().is_empty()
+        {
+            chain::certify_blending_in(
+                &lowering,
+                &program.toolpaths,
+                &inputs.blend_scene(),
+                &inputs.tools(),
+                post,
+                memo.map(|memo| &memo.blends),
+            );
+        }
+        let evidence = LoweringEvidence {
+            motion_trace,
+            proof,
+            replay_part: env.part,
+            replay_blank: env.stock,
+        };
+        Ok((
+            Self {
+                lowering,
+                definitions,
+                assignments,
+                library,
+                assemblies,
+                fixtures,
+                fixture_clearance_mm: resolved_setup["fixture_clearance_mm"]
+                    .as_f64()
+                    .unwrap_or(0.0),
+            },
+            evidence,
+        ))
     }
 }

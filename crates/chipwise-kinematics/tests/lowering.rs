@@ -1073,6 +1073,82 @@ fn repeated_lowering_is_byte_identical() {
 }
 
 #[test]
+fn verified_operation_prefix_preserves_rotary_winding_clock_and_spindle() {
+    use chipwise_kinematics::lower::{LowerPrefix, lower_from_prefix};
+    use chipwise_toolpath::{MachineEvent, SpindleDirection};
+    let machine = profiles::named("xyzac-table-table").unwrap();
+    let setup = Setup {
+        start_joints: Some(ac_joints(Point3::ZERO, 20.0, 0.0)),
+        ..Setup::default()
+    };
+    let kin = machine.kinematics(&setup).unwrap();
+    let mut first = precession(kin.as_ref(), 365);
+    first.spans.insert(
+        0,
+        Span::Event(MachineEvent::Spindle {
+            rpm: 4_000.,
+            direction: SpindleDirection::Cw,
+        }),
+    );
+    let last = match &first.spans[1] {
+        Span::Simultaneous { samples, .. } => samples.last().unwrap().clone(),
+        _ => unreachable!(),
+    };
+    let mut end = last.clone();
+    end.tip += Point3::X;
+    let mut second = path(vec![simultaneous(vec![last, end])]);
+    second.op = OpId("second".into());
+    let mut paths = [first, second];
+    let options = LowerOptions::default();
+    let mut boundaries = Vec::new();
+    let earlier = lower_from_prefix(
+        &paths,
+        &machine,
+        &setup,
+        &options,
+        None,
+        &LowerControl::default(),
+        Some(LowerPrefix {
+            previous: None,
+            record: &mut boundaries,
+        }),
+    )
+    .unwrap();
+    paths[1]
+        .spans
+        .insert(0, Span::Event(MachineEvent::Dwell { seconds: 1.125 }));
+    let fresh = lower(&paths, &machine, &setup, &options, None).unwrap();
+    let progress = RefCell::new(Vec::new());
+    let report = |op, _, _| progress.borrow_mut().push(op);
+    let mut updated = Vec::new();
+    let resumed = lower_from_prefix(
+        &paths,
+        &machine,
+        &setup,
+        &options,
+        None,
+        &LowerControl {
+            cancel: None,
+            progress: Some(&report),
+        },
+        Some(LowerPrefix {
+            previous: Some((&earlier, &boundaries[..1])),
+            record: &mut updated,
+        }),
+    )
+    .unwrap();
+    assert_eq!(updated.len(), 2);
+    assert!(!progress.borrow().is_empty());
+    assert!(progress.borrow().iter().all(|&op| op == 1));
+    assert!(resumed.moves().last().unwrap().from[5] > 360.);
+    assert_eq!(resumed.moves().last().unwrap().spindle_rpm, Some(4_000.));
+    assert_eq!(
+        serde_json::to_vec(&resumed).unwrap(),
+        serde_json::to_vec(&fresh).unwrap()
+    );
+}
+
+#[test]
 fn progress_callback_can_cancel_before_emitting_the_plan() {
     let machine = profiles::named("xyz").unwrap();
     let input = constant_axis(Unit3::Z, Curve3::line(Point3::ZERO, Point3::X).unwrap());

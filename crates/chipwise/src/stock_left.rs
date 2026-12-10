@@ -30,6 +30,9 @@ use chipwise_verify::{
 };
 use serde_json::Value;
 
+mod traces;
+pub(crate) use traces::Reviews;
+
 use crate::{
     frame::{Frame, Vec3, setup_frame},
     mesh::{face_triangles, part_indices, part_positions, position},
@@ -39,6 +42,7 @@ use crate::{
 const DRILL_POINT_DEG: f64 = 118.0;
 
 /// The toolpath that owns a face when the job ends.
+#[derive(serde::Serialize)]
 struct Owner {
     op: String,
     allowance: f64,
@@ -263,6 +267,7 @@ pub(crate) fn findings(
     setup: &str,
     stock: &Simulation,
     context: &Context<'_>,
+    memo: Option<&Reviews>,
     canceled: &AtomicBool,
 ) -> Result<Vec<Finding>, String> {
     let into = setup_frame(planned, Some(setup))?;
@@ -283,32 +288,60 @@ pub(crate) fn findings(
     let mut corners = inside_corners(mesh, finished_edges(part, &owners, into), &axes);
     corners.extend(declared_corners(planned, into));
     let drill_points = drill_points(planned, &tools, into);
-    let finish = |face: usize| {
-        if declared.contains(&face) {
-            return Some(Finish {
-                op: "",
-                allowance: f64::INFINITY,
-            });
-        }
-        owners.get(&face).map(|owner| Finish {
-            op: &owner.op,
-            allowance: owner.allowance,
-        })
+    let input = FaceInputs {
+        owners,
+        declared,
+        corners,
+        drill_points,
+        areas: face_areas(part),
+        context: *context,
     };
-    let mut findings = stock_on_faces(
-        stock,
-        context,
-        &finish,
-        Excused {
-            corners: &corners,
-            drill_points: &drill_points,
-        },
-        canceled,
-    )?;
-    // A face too small to judge is said to be, not passed as finished.
-    let unresolved = unresolved_faces(stock, context, face_areas(part), &findings);
-    findings.extend(unresolved);
-    Ok(findings)
+    match memo {
+        Some(memo) => memo.findings(stock, &input, canceled),
+        None => input.evaluate(stock, canceled),
+    }
+}
+
+#[derive(serde::Serialize)]
+struct FaceInputs<'a> {
+    owners: BTreeMap<usize, Owner>,
+    declared: BTreeSet<usize>,
+    corners: Vec<chipwise_verify::InsideCorner>,
+    drill_points: Vec<DrillPoint>,
+    areas: Vec<(usize, f64)>,
+    context: Context<'a>,
+}
+
+impl FaceInputs<'_> {
+    fn evaluate(&self, stock: &Simulation, canceled: &AtomicBool) -> Result<Vec<Finding>, String> {
+        let finish = |face: usize| {
+            if self.declared.contains(&face) {
+                return Some(Finish {
+                    op: "",
+                    allowance: f64::INFINITY,
+                });
+            }
+            self.owners.get(&face).map(|owner| Finish {
+                op: &owner.op,
+                allowance: owner.allowance,
+            })
+        };
+        let mut findings = stock_on_faces(
+            stock,
+            &self.context,
+            &finish,
+            Excused {
+                corners: &self.corners,
+                drill_points: &self.drill_points,
+            },
+            canceled,
+        )?;
+        // A face too small to judge is said to be, not passed as finished.
+        let unresolved =
+            unresolved_faces(stock, &self.context, self.areas.iter().copied(), &findings);
+        findings.extend(unresolved);
+        Ok(findings)
+    }
 }
 
 /// The area of each face of the part, in mm², from its mesh.

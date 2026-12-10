@@ -79,6 +79,7 @@ impl Bench {
             None,
             false,
             None,
+            None,
         )
     }
 

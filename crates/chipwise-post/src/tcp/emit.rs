@@ -149,6 +149,7 @@ pub(super) struct Plan<'a> {
 }
 
 struct Writer<'a> {
+    blocks: Option<super::blocks::Run>,
     request: &'a Request<'a>,
     dialect: &'a dyn Dialect,
     plan: Plan<'a>,
@@ -205,6 +206,7 @@ pub(super) fn emit<'a>(
     request: &'a Request<'a>,
     dialect: &'a dyn Dialect,
     options: &'a Options,
+    store: Option<&dyn super::BlockStore>,
 ) -> Result<Plan<'a>, Error> {
     let moves: Vec<_> = request
         .lowered
@@ -369,6 +371,7 @@ pub(super) fn emit<'a>(
         BTreeMap::new()
     };
     let mut writer = Writer {
+        blocks: store.map(|s| super::blocks::Run::new(&request.lowered.ops, s)),
         request,
         dialect,
         desc,
@@ -443,6 +446,9 @@ pub(super) fn emit<'a>(
         },
     };
     writer.program()?;
+    if let Some((blocks, store)) = writer.blocks.take().zip(store) {
+        blocks.publish(&request.lowered.ops, store);
+    }
     Ok(writer.plan)
 }
 
@@ -1599,6 +1605,65 @@ impl<'a> Writer<'a> {
     }
 
     fn line_motion(
+        &mut self,
+        motion: &TcpMove,
+        from: Point,
+        to: Point,
+        fraction: [f64; 2],
+        wear: Option<CompensationChange>,
+    ) -> Result<(), Error> {
+        let Some(blocks) = &mut self.blocks else {
+            return self.emit_line_motion(motion, from, to, fraction, wear);
+        };
+        // Fixed ABC leaves the writer's rotary state untouched. Rapid and
+        // explicit G94 moves read no incoming feed mode, tool or spindle
+        // state here. Preparation has already handled all modal transitions.
+        let angles = abc(motion.from);
+        let feed = match (motion.motion, motion.feed) {
+            (TcpMotion::Rapid, Feed::Rapid) => None,
+            (TcpMotion::Linear, Feed::PerMinute(f)) => Some(f),
+            _ => return self.emit_line_motion(motion, from, to, fraction, wear),
+        };
+        if self.plan.pivot || wear.is_some() || angles != abc(motion.to) {
+            return self.emit_line_motion(motion, from, to, fraction, wear);
+        }
+        let read = super::blocks::Line {
+            from: from.map(f64::to_bits),
+            to: to.map(f64::to_bits),
+            abc: angles.map(f64::to_bits),
+            feed: feed.map(f64::to_bits),
+            linear_decimals: self.linear.decimals,
+            rotary_decimals: self.rotary.decimals,
+            feed_decimals: self.feed.decimals,
+        };
+        if let Some(block) = blocks.lookup(motion.op, &read) {
+            blocks.record(motion.op, read, block.clone(), true);
+            if let Some(block) = block {
+                let line = self.block(block.as_ref())?;
+                self.plan.pieces.push(Piece {
+                    line,
+                    move_index: self.move_index,
+                    fraction,
+                    rate: feed.map_or(Rate::Rapid, Rate::Linear),
+                    arc_plane: None,
+                    cycle_code: None,
+                    spline: None,
+                });
+            }
+            return Ok(());
+        }
+        let start = self.plan.posted.text.len();
+        self.emit_line_motion(motion, from, to, fraction, wear)?;
+        let block = self.plan.posted.text[start..]
+            .strip_suffix('\n')
+            .map(std::sync::Arc::<str>::from);
+        if let Some(blocks) = &mut self.blocks {
+            blocks.record(motion.op, read, block, false);
+        }
+        Ok(())
+    }
+
+    fn emit_line_motion(
         &mut self,
         motion: &TcpMove,
         from: Point,

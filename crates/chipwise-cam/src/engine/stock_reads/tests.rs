@@ -224,3 +224,202 @@ fn a_read_that_cannot_be_asked_again_keeps_no_log() {
     });
     assert!(opaque.is_none());
 }
+
+/// The Y projection is wider than a ray page so the two local footprints
+/// stay disjoint even when a section above reads every Z cell in its column.
+fn wide_block() -> DexelStock {
+    DexelStock::new(
+        StockBlank::Box(Aabb3 {
+            min: Point3::ZERO,
+            max: Point3::new(36.0, 96.0, 10.0),
+        }),
+        DexelSettings {
+            spacing: Some(0.5),
+            finish_tolerance: 0.01,
+        },
+    )
+    .unwrap()
+}
+
+fn local_cut(stock: &DexelStock, x: f64, y: f64) -> DexelStock {
+    let mut path = slot(x);
+    let Span::ConstantAxis { moves, .. } = &mut path.spans[0] else {
+        unreachable!()
+    };
+    moves[0].curve = Curve3::line(Point3::new(x, y, 6.0), Point3::new(x, y + 3.0, 6.0)).unwrap();
+    stock
+        .commit(&path, &tools(), CommitOptions::default())
+        .unwrap()
+}
+
+#[test]
+fn local_pages_verify_a_trace_across_branches_without_replaying() {
+    let blank = wide_block();
+    let recorded = local_cut(&blank, 26.0, 48.0);
+    let sibling = local_cut(&blank, 22.0, 50.0);
+    let hit = local_cut(&sibling, 5.0, 4.0);
+    let p = Point3::new(5.0, 5.0, 8.0);
+    let domain = Aabb2 {
+        min: Point2::new(4.0, 3.0),
+        max: Point2::new(6.0, 6.0),
+    };
+    let frame = level(7.0);
+    let recorded_log = log(&recorded, |stock| {
+        assert!(stock.occupied(p).unwrap().inside);
+        let bounds = Aabb3 {
+            min: p,
+            max: p + Point3::splat(0.1),
+        };
+        assert_eq!(stock.probe(&Region::Box(bounds), 0.0), Presence::Unknown);
+        stock.occupied_batch(&[p, Point3::splat(-1.0)]);
+        stock.section(&frame, Some(domain), 0.5).unwrap();
+        stock.section_above(&frame, Some(domain), 0.5).unwrap();
+        stock
+            .heightfield(&frame, Grid2::new(domain, [3, 2]).unwrap())
+            .unwrap();
+        stock.sampling_error();
+        stock.sampling_pitch();
+    })
+    .unwrap();
+    let pages = recorded_log.tiles.as_ref().unwrap();
+    assert!(
+        pages.holds(&sibling),
+        "separate children share the pages read"
+    );
+    assert!(recorded_log.holds(&sibling), "from-scratch answers");
+    assert!(recorded_log.holds_snapshot(&sibling));
+    assert!(!pages.holds(&hit));
+    assert!(!recorded_log.holds_snapshot(&hit));
+    assert!(!pages.holds(&wide_block()), "independently allocated pages");
+    assert!(!pages.holds(&block()), "different grids");
+
+    let whole = log(&recorded, |stock| {
+        stock.occupied(p).unwrap();
+        stock.material_bounds();
+    })
+    .unwrap();
+    assert!(
+        whole.tiles.is_none(),
+        "a global question requires verification"
+    );
+    let trial = log(&recorded, |stock| {
+        stock.occupied(p).unwrap();
+        stock
+            .commit(&slot(3.0), &tools(), CommitOptions::default())
+            .unwrap();
+    })
+    .unwrap();
+    assert!(
+        trial.tiles.is_none(),
+        "a trial commit requires verification"
+    );
+    drop(recorded);
+    assert!(
+        !pages.holds(&sibling),
+        "the trace does not pin its baseline"
+    );
+    assert!(
+        recorded_log.holds_snapshot(&sibling),
+        "ordinary answer replay after eviction"
+    );
+}
+
+#[test]
+fn external_planners_verify_complete_successor_records() {
+    let blank = block();
+    let reads = Reads::exact();
+    let recorder = Recorder::new(&blank, &reads);
+    let after = recorder
+        .commit(&slot(7.0), &tools(), CommitOptions::default())
+        .unwrap();
+    assert!(after.last_commit().unwrap().removed_mm3 > 0.0);
+    drop(after);
+    let log = reads.finish().unwrap();
+    assert!(log.holds_snapshot(&blank));
+    // Both trials cut material. Registered code can consume its exact volume.
+    assert!(!log.holds_snapshot(&cut(&blank, 10.0)));
+}
+
+#[test]
+fn recorded_answers_preserve_the_sign_of_zero() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let blank = block();
+    let negative = Arc::new(AtomicBool::new(false));
+    let reads = Reads::new();
+    let recorder = Recorder::new(&blank, &reads);
+    let flag = negative.clone();
+    let first = recorder.ask(move |_| {
+        if flag.load(Ordering::Relaxed) {
+            -0.0_f64
+        } else {
+            0.0
+        }
+    });
+    assert_eq!(first.to_bits(), 0);
+    let log = reads.finish().unwrap();
+    assert!(log.holds_snapshot(&blank));
+    negative.store(true, Ordering::Relaxed);
+    assert!(!log.holds_snapshot(&blank));
+}
+
+#[test]
+fn clearance_logs_cover_the_round_blank_and_defer_caller_owned_sources() {
+    let blank = block();
+    let cylinder = DexelStock::new(
+        StockBlank::Cylinder {
+            start: Point3::ZERO,
+            end: Point3::Z * 4.,
+            radius: 2.0,
+        },
+        blank.settings(),
+    )
+    .unwrap();
+    let recorded = log(&blank, |s| {
+        assert!(s.distance_source().unwrap().round_enclosure().is_none());
+    })
+    .unwrap();
+    assert!(recorded.holds(&blank));
+    assert!(!recorded.holds(&cylinder));
+    let reads = Reads::exact();
+    let recorder = Recorder::new(&blank, &reads);
+    recorder.clearance_scenes(ContactBackend::Scalar).unwrap();
+    assert!(reads.finish().is_none());
+}
+
+#[test]
+fn bulky_questions_charge_their_arguments_and_keep_only_the_answer_digest() {
+    let blank = block();
+    let points = vec![Point3::new(7., 10., 8.); 4096];
+    let batch = log(&blank, |stock| {
+        assert!(
+            stock
+                .occupied_batch(&points)
+                .into_iter()
+                .all(|p| p.unwrap().inside)
+        );
+    })
+    .unwrap();
+    assert!(batch.retained_bytes() >= size_of_val(points.as_slice()));
+    assert!(batch.holds(&blank));
+    assert!(!batch.holds(&cut(&blank, 7.)));
+    let field = log(&blank, |stock| {
+        stock
+            .heightfield(&level(0.), Grid2::new(near(), [64, 64]).unwrap())
+            .unwrap();
+    })
+    .unwrap();
+    assert!(field.retained_bytes() < 64 * 64 * size_of::<Option<f64>>());
+    assert!(field.holds(&blank));
+    assert!(!field.holds(&cut(&blank, 7.)));
+}
+
+#[test]
+fn cumulative_evidence_overflow_discards_the_whole_log() {
+    let reads = Reads::new();
+    for _ in 0..2 {
+        let argument = vec![0_u8; MAX_EVIDENCE_BYTES / 2].into_boxed_slice();
+        let heap = argument.len();
+        reads.push_local(Box::new(move |_| argument[0] == 0), heap, |_| false);
+    }
+    assert!(reads.finish().is_none());
+}

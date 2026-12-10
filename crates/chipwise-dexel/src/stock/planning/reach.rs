@@ -5,58 +5,9 @@
 //! a column with none of those holds no material wherever in the cell a
 //! point is asked about, so a column search can skip it.
 
-use std::sync::atomic::{AtomicU64, Ordering};
-
 use super::*;
 
-/// Not yet worked out for this column.
-const UNKNOWN: u64 = u64::MAX;
-/// No uncut interval reaches this column.
-const NONE: u64 = u64::MAX - 1;
-
-/// For one axis, the lowest and highest cell of each column that an uncut
-/// interval reaches, on the column's own ray or on a cross ray through it.
-/// Each column is worked out the first time it is asked about.
-pub(super) struct ColumnReach {
-    axis: usize,
-    /// Indexed like the axial rays: `u + dims[u] * v`.
-    cells: Vec<AtomicU64>,
-}
-
-impl ColumnReach {
-    pub(super) fn new(sim: &SweptStock, axis: usize) -> Self {
-        let (u, v) = axes(axis);
-        let columns = sim.grid.dims[u] * sim.grid.dims[v];
-        Self {
-            axis,
-            cells: (0..columns).map(|_| AtomicU64::new(UNKNOWN)).collect(),
-        }
-    }
-
-    /// The cells of a column where material can be, lowest and highest, or
-    /// `None` when the column holds none.
-    pub(super) fn cells(&self, sim: &SweptStock, [iu, iv]: [usize; 2]) -> Option<[usize; 2]> {
-        let (u, _) = axes(self.axis);
-        let slot = &self.cells[iu + sim.grid.dims[u] * iv];
-        let mut known = slot.load(Ordering::Relaxed);
-        if known == UNKNOWN {
-            // Two readers of a new column work out the same answer.
-            known = match reach(sim, self.axis, [iu, iv]) {
-                Some([low, high]) => (low as u64) << 32 | high as u64,
-                None => NONE,
-            };
-            slot.store(known, Ordering::Relaxed);
-        }
-        (known != NONE).then(|| {
-            [
-                (known >> 32) as usize,
-                (known & u64::from(u32::MAX)) as usize,
-            ]
-        })
-    }
-}
-
-fn reach(sim: &SweptStock, axis: usize, [iu, iv]: [usize; 2]) -> Option<[u32; 2]> {
+pub(super) fn reach(sim: &SweptStock, axis: usize, [iu, iv]: [usize; 2]) -> Option<[u32; 2]> {
     let grid = sim.grid;
     let (u, v) = axes(axis);
     let len = grid.dims[axis];
@@ -193,12 +144,12 @@ pub(super) mod tests {
             "{found} heights, {empty} without"
         );
         // Some columns reach only part of the way along their axis.
-        let reach = ColumnReach::new(&stock.stock, 2);
+        let reach = columns::Columns::new(stock.stock.grid, 2);
         let dims = stock.stock.grid.dims;
         assert!((0..dims[1]).any(|iv| (0..dims[0]).any(|iu| {
             reach
-                .cells(&stock.stock, [iu, iv])
-                .is_some_and(|[_, high]| high + 2 < dims[2])
+                .bounds(&stock.stock, [iu, iv])
+                .is_some_and(|bounds| bounds.high + 2 < dims[2])
         })));
     }
 }

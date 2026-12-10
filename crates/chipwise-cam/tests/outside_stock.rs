@@ -76,6 +76,7 @@ fn a_job_plans_on_a_stock_model_written_outside_the_core() {
     for id in [&facing, &profile] {
         let result = coupon::outcome(&planned, id);
         assert_eq!(result["status"], "planned", "{result}");
+        assert_eq!(source(&planned, id), OperationPlanningSource::Planned);
     }
     assert_eq!(
         coupon::program(&planned, "top"),

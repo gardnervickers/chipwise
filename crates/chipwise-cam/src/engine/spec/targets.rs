@@ -389,10 +389,6 @@ pub(crate) fn owns_flat_faces(kind: OpKind) -> bool {
     kind.spec().targets.owns_flat_faces
 }
 
-pub(crate) fn checks_finish_stock(kind: OpKind) -> bool {
-    owns_flat_faces(kind) || is_wall_finish(kind)
-}
-
 /// Whether the kind's cutting load follows the face-milling model in
 /// workholding checks.
 pub(crate) fn face_mills(kind: OpKind) -> bool {

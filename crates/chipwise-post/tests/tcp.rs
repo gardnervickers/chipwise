@@ -20,6 +20,8 @@ use chipwise_toolpath::{
     SpindleDirection, ToolId, Toolpath,
 };
 
+#[path = "tcp/block_traces.rs"]
+mod block_traces;
 #[path = "tcp/cycles.rs"]
 mod cycles;
 #[path = "tcp/events.rs"]

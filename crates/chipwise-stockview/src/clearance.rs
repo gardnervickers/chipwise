@@ -6,8 +6,8 @@ mod sweep;
 use std::sync::Arc;
 
 pub use probe_sweep::swept_stock_probe;
+pub use reads::{FrozenSourceLog, SourceLog, SourceRead};
 use reads::{Question, TriangleDigest, inside_digest, nearest_digest, point_bits, points_digest};
-pub use reads::{SourceLog, SourceRead};
 pub use sweep::{
     LocalClearanceStats, LocalStockClearance, StockAbove, SweptSource, SweptStatus,
     swept_stock_above, swept_stock_clear, swept_stock_status,
@@ -101,6 +101,12 @@ impl StockDistance<'_> {
     /// radius of the segment between the ends. Often far tighter than the
     /// corners of [DistanceSource::bounds].
     pub fn round_enclosure(&self) -> Option<(Point3, Point3, f64)> {
+        self.record(|| {
+            (
+                SourceRead::RoundEnclosure(self.round.map(reads::round_bits)),
+                Question::RoundEnclosure,
+            )
+        });
         self.round
     }
 
@@ -332,7 +338,7 @@ impl DistanceSource for StockDistance<'_> {
                     .collect()
             }
         };
-        self.record(|| {
+        self.record_batch(points, || {
             (
                 SourceRead::NearestBoundaryBatch {
                     points: points_digest(points),
@@ -387,7 +393,7 @@ impl DistanceSource for StockDistance<'_> {
     fn contains_batch(&self, points: &[Point3]) -> Vec<bool> {
         let mut inside = vec![false; points.len()];
         self.model.get().material_batch(points, &mut inside);
-        self.record(|| {
+        self.record_batch(points, || {
             (
                 SourceRead::ContainsBatch {
                     points: points_digest(points),
@@ -568,6 +574,51 @@ pub(crate) fn mesh(vertices: Vec<Point3>, triangles: Vec<[u32; 3]>) -> Result<Tr
 mod lazy_tests {
     use super::*;
     use crate::{DexelSettings, DexelStock, StockModel};
+
+    #[test]
+    fn frozen_source_budget_covers_batches_and_preserves_the_replay_prefix() {
+        let stock = |width| {
+            DexelStock::new(
+                StockBlank::Box(Aabb3 {
+                    min: Point3::ZERO,
+                    max: Point3::new(width, 4.0, 4.0),
+                }),
+                DexelSettings {
+                    spacing: Some(0.5),
+                    finish_tolerance: 0.01,
+                },
+            )
+            .unwrap()
+        };
+        let (original, smaller) = (stock(8.0), stock(4.0));
+        let log = SourceLog::default();
+        let source = super::source(&original).unwrap().logged(log.clone());
+        let candidate = super::source(&smaller).unwrap();
+        let common = Point3::new(2.0, 2.0, 2.0);
+        assert!(source.contains(common));
+        let prefix = log.freeze().unwrap();
+        let points = [Point3::new(6.0, 2.0, 2.0); 64];
+        assert!(source.contains_batch(&points).into_iter().all(|v| v));
+        let full = log.freeze().unwrap();
+        assert!(prefix.holds(&candidate));
+        assert!(!full.holds(&candidate));
+        assert!(full.holds(&source));
+        assert_eq!(log.reads().len(), 2, "replay must not extend the recorder");
+        assert!(full.retained_bytes() - prefix.retained_bytes() >= std::mem::size_of_val(&points));
+
+        for budget in [full.retained_bytes() - 1, full.retained_bytes()] {
+            let bounded = SourceLog::bounded(budget);
+            let source = source.clone().logged(bounded.clone());
+            assert!(source.contains(common));
+            assert!(bounded.freeze().is_some());
+            source.contains_batch(&points);
+            assert_eq!(bounded.freeze().is_some(), budget == full.retained_bytes());
+            source.contains(common);
+            assert!(bounded.freeze().is_none());
+            assert!(bounded.reads().is_empty());
+            assert!(!bounded.holds(&source));
+        }
+    }
 
     #[test]
     fn a_stock_source_builds_its_boundary_only_when_a_question_needs_it() {

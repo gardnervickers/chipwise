@@ -38,6 +38,9 @@ mod finding;
 mod links;
 #[path = "lower_motion.rs"]
 mod motion;
+#[path = "lower_prefix.rs"]
+mod prefix;
+pub use prefix::{LowerPrefix, OperationBoundary};
 #[path = "lower_select.rs"]
 mod select;
 #[path = "lower_timing.rs"]
@@ -557,6 +560,20 @@ pub fn lower_with_control(
     clearance: Option<&dyn PoseClearance>,
     control: &LowerControl<'_>,
 ) -> Result<Lowered, LoweringError> {
+    lower_from_prefix(toolpaths, machine, setup, options, clearance, control, None)
+}
+
+/// Resume a verified operation prefix or lower fresh, with the same machine
+/// checks and final winding reduction as [lower_with_control].
+pub fn lower_from_prefix(
+    toolpaths: &[Toolpath],
+    machine: &MachineModel,
+    setup: &Setup,
+    options: &LowerOptions,
+    clearance: Option<&dyn PoseClearance>,
+    control: &LowerControl<'_>,
+    mut prefix: Option<LowerPrefix<'_>>,
+) -> Result<Lowered, LoweringError> {
     control.check()?;
     let nonnegative = |v: f64| v.is_finite() && v >= 0.0;
     if options.xyz_entry_clearance_z.is_some_and(|z| {
@@ -622,7 +639,14 @@ pub fn lower_with_control(
     });
     let mut spindle = None;
     let mut positioned_tool = None;
-    for (op, path) in toolpaths.iter().enumerate() {
+    if let Some(trace) = &mut prefix {
+        if let Some(end) = trace.restore(&mut result, toolpaths.len())? {
+            current.clone_from(&end.current);
+            spindle = end.spindle;
+            positioned_tool = end.positioned_tool;
+        }
+    }
+    for (op, path) in toolpaths.iter().enumerate().skip(result.ops.len()) {
         control.report(op, LowerStage::Validate, 0.0)?;
         let validation = ValidateOptions {
             budget: options.tolerance,
@@ -824,6 +848,9 @@ pub fn lower_with_control(
         control.report(op, LowerStage::Emit, 1.0)?;
         current = prior.or(current);
         spindle = context.spindle;
+        if let Some(trace) = &mut prefix {
+            trace.complete(&result, current.clone(), spindle, positioned_tool);
+        }
     }
     result.max_winding_deg = machine
         .rotaries()

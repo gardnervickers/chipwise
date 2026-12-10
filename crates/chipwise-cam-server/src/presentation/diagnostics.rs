@@ -1,15 +1,16 @@
 //! Project native references in diagnostic prose without changing wire IDs.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use chipwise_cam::{Job, Planned};
 use serde_json::Value;
 
 use super::{Draft, libraries, operation_display_name, rows};
 
+#[derive(serde::Serialize)]
 pub(crate) struct DiagnosticLabels {
-    operations: HashMap<String, String>,
-    tools: HashMap<String, String>,
+    operations: BTreeMap<String, String>,
+    tools: BTreeMap<String, String>,
 }
 
 impl DiagnosticLabels {
@@ -18,7 +19,7 @@ impl DiagnosticLabels {
             .map(|plan| &plan.job)
             .or_else(|| draft.map(|draft| &draft.engine));
         let mut labels = Self {
-            operations: HashMap::new(),
+            operations: BTreeMap::new(),
             tools: rows(&libraries()["tools"])
                 .filter_map(|tool| {
                     Some((

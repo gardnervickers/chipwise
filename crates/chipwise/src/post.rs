@@ -1,18 +1,25 @@
 //! Lowering and posting one setup's program.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Weak, atomic::Ordering},
+};
 
 use chipwise_cam::{
     Part, Planned, SetupProgram,
     chain::{self, ChainError},
+    traces::input_key,
 };
 use chipwise_post::{WorkOffset, tcp};
 use serde_json::{Value, json};
 
 use crate::{
-    program::{LoweredSetup, has_collision},
+    program::{LoweredSetup, LoweringEvidence, has_collision},
     setup_context::SetupContext,
 };
+
+mod traces;
+pub(crate) use traces::PostingTraces;
 
 pub fn lookup(id: &str) -> Result<Box<dyn tcp::Dialect>, String> {
     tcp::lookup(id).ok_or_else(|| format!("Unknown postprocessor {id}"))
@@ -57,7 +64,8 @@ pub fn post_work_offset(planned: &Planned, program: &SetupProgram) -> Result<Wor
         .ok_or_else(|| format!("Unknown work offset {}", program.work_offset))
 }
 
-/// Post a setup, reusing the replay's lowering when its options match.
+/// Post a setup, reusing a verified replay lowering when its current motion,
+/// stock reads and requested post options still match.
 pub fn post_setup_reusing(
     part: &Part,
     planned: &Planned,
@@ -68,7 +76,7 @@ pub fn post_setup_reusing(
     replayed: Option<&Lowering>,
 ) -> Result<tcp::Posted, ChainError> {
     post_lowered_setup(
-        part, planned, program, dialect, options, header, None, replayed, None,
+        part, planned, program, dialect, options, header, None, replayed, None, post_fresh,
     )
     .map(|(posted, _)| posted)
 }
@@ -79,8 +87,11 @@ pub fn post_setup_reusing(
 #[derive(Clone)]
 pub struct Lowering {
     pub setup: Arc<LoweredSetup>,
+    pub(crate) evidence: Arc<LoweringEvidence>,
     dialect: &'static str,
-    requested: Value,
+    // Pins the original allocation identity and makes Arc::get_mut refuse
+    // mutation while the certified program can be supplied for reuse.
+    original: Weak<LoweredSetup>,
     certified: tcp::Options,
 }
 
@@ -114,7 +125,7 @@ pub fn post_setup_with_lowering(
     header: PostHeader<'_>,
 ) -> Result<(tcp::Posted, Arc<LoweredSetup>), ChainError> {
     post_lowered_setup(
-        part, planned, program, dialect, options, header, None, None, None,
+        part, planned, program, dialect, options, header, None, None, None, post_fresh,
     )
     .map(|(posted, lowering)| (posted, lowering.setup))
 }
@@ -131,6 +142,19 @@ pub fn post_setup_for_replay(
     canceled: &std::sync::atomic::AtomicBool,
     memo: Option<&crate::replay::ReplayMemo>,
 ) -> Result<(tcp::Posted, Lowering), ChainError> {
+    post_setup_for_replay_shared(part, planned, program, operation_names, canceled, memo)
+        .map(|(posted, lowering)| (Arc::unwrap_or_clone(posted), lowering))
+}
+
+pub(crate) fn post_setup_for_replay_shared(
+    part: &Part,
+    planned: &Planned,
+    program: &SetupProgram,
+    operation_names: &BTreeMap<String, String>,
+    canceled: &std::sync::atomic::AtomicBool,
+    memo: Option<&crate::replay::ReplayMemo>,
+) -> Result<(Arc<tcp::Posted>, Lowering), ChainError> {
+    let memo = memo.filter(|memo| memo.is_enabled());
     let dialect = lookup(&planned.job.postprocessor)?;
     let options = tcp_options(planned, None)?;
     let number = program_number(
@@ -151,6 +175,17 @@ pub fn post_setup_for_replay(
         Some(canceled),
         None,
         memo,
+        |lowering, input| {
+            if canceled.load(Ordering::Relaxed) {
+                return Err(ChainError::Lowering(
+                    chipwise_kinematics::LoweringError::Canceled,
+                ));
+            }
+            match memo {
+                Some(memo) => memo.postings.post(lowering, input),
+                None => post_fresh(lowering, input).map(Arc::new),
+            }
+        },
     )
 }
 
@@ -190,7 +225,7 @@ fn header_comment(text: &str) -> Option<String> {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn post_lowered_setup(
+fn post_lowered_setup<P>(
     part: &Part,
     planned: &Planned,
     program: &SetupProgram,
@@ -204,43 +239,31 @@ fn post_lowered_setup(
     canceled: Option<&std::sync::atomic::AtomicBool>,
     replayed: Option<&Lowering>,
     memo: Option<&crate::replay::ReplayMemo>,
-) -> Result<(tcp::Posted, Lowering), ChainError> {
+    post: impl FnOnce(&Lowering, chain::PostInput<'_>) -> Result<P, ChainError>,
+) -> Result<(P, Lowering), ChainError> {
     if has_collision(planned, &program.setup) {
         return Err("Resolve the toolpath collision before posting.".into());
     }
     let mut options = for_dialect(dialect, options);
-    let requested = serde_json::to_value(&options).map_err(|error| error.to_string())?;
-    let lowering = match replayed
-        .filter(|lowering| lowering.dialect == dialect.id() && lowering.requested == requested)
-    {
-        Some(lowering) => {
-            if std::env::var_os("CHIPWISE_CAM_TIMINGS").is_some() {
-                eprintln!(
-                    "chipwise-cam server timing: {} reuses its replay lowering",
-                    program.setup
-                );
-            }
-            lowering.clone()
-        }
-        None => {
-            let setup = match canceled {
-                Some(canceled) => LoweredSetup::build_for_post_until(
-                    part,
-                    planned,
-                    program,
-                    &mut options,
-                    canceled,
-                    memo,
-                )?,
-                None => LoweredSetup::build_for_post(part, planned, program, &mut options)?,
-            };
-            Lowering {
-                setup: Arc::new(setup),
-                dialect: dialect.id(),
-                requested,
-                certified: options,
-            }
-        }
+    let previous = replayed.filter(|prior| {
+        prior.dialect == dialect.id() && prior.original.ptr_eq(&Arc::downgrade(&prior.setup))
+    });
+    let (setup, evidence) = LoweredSetup::for_output(
+        part,
+        planned,
+        program,
+        &mut options,
+        canceled,
+        memo,
+        previous,
+    )?;
+    let setup = Arc::new(setup);
+    let lowering = Lowering {
+        evidence: Arc::new(evidence),
+        original: Arc::downgrade(&setup),
+        setup,
+        dialect: dialect.id(),
+        certified: options,
     };
     let options = lowering.certified.clone();
     let lowered = &*lowering.setup;
@@ -267,8 +290,8 @@ fn post_lowered_setup(
             comments.push(format!("Z0 is {:.1} mm {direction} the jaw tops", z.abs()));
         }
     }
-    let posted = chain::post(
-        &lowered.lowering,
+    let posted = post(
+        &lowering,
         chain::PostInput {
             dialect,
             options: &options,
@@ -279,6 +302,20 @@ fn post_lowered_setup(
         },
     )?;
     Ok((posted, lowering))
+}
+
+// The wire representation omits three options supplied by the CAM host.
+pub(super) fn options_key(options: &tcp::Options) -> Option<[u8; 32]> {
+    input_key(&(
+        options,
+        &options.exact_operations,
+        &options.operation_blend_caps_mm,
+        options.air_via_m7,
+    ))
+}
+
+fn post_fresh(lowering: &Lowering, input: chain::PostInput<'_>) -> Result<tcp::Posted, ChainError> {
+    chain::post(&lowering.setup.lowering, input)
 }
 
 pub fn setup_index(planned: &Planned, setup: &SetupProgram) -> usize {
@@ -320,7 +357,30 @@ pub fn clean_stem(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::header_comment;
+    use super::{header_comment, options_key};
+    use chipwise_post::tcp;
+
+    #[test]
+    fn posting_key_includes_runtime_options_and_exact_float_bits() {
+        let mut options = tcp::Options::default();
+        let base = options_key(&options).unwrap();
+        options.air_via_m7 = true;
+        assert_ne!(options_key(&options).unwrap(), base);
+        options.air_via_m7 = false;
+        options.exact_operations.insert("drill".into());
+        assert_ne!(options_key(&options).unwrap(), base);
+        options.exact_operations.clear();
+        options
+            .operation_blend_caps_mm
+            .insert("finish".into(), -0.0);
+        let negative = options_key(&options).unwrap();
+        options.operation_blend_caps_mm.insert("finish".into(), 0.0);
+        assert_ne!(options_key(&options).unwrap(), negative);
+        options
+            .operation_blend_caps_mm
+            .insert("finish".into(), f64::NAN);
+        assert!(options_key(&options).is_none());
+    }
 
     /// A header comment is one line that cannot end the header's comment.
     #[test]
@@ -330,6 +390,9 @@ mod tests {
             Some("Bracket rev B qty 4")
         );
         assert_eq!(header_comment("   "), None);
-        assert_eq!(header_comment(&"x".repeat(100)).map(|line| line.len()), Some(80));
+        assert_eq!(
+            header_comment(&"x".repeat(100)).map(|line| line.len()),
+            Some(80)
+        );
     }
 }

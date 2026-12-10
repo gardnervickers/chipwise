@@ -23,13 +23,13 @@ mod views;
 
 pub use analytic::{AnalyticStock, StockBlank};
 pub use clearance::{
-    LocalClearanceStats, LocalStockClearance, SharedStock, SourceLog, SourceRead, StockAbove,
+    FrozenSourceLog, LocalClearanceStats, LocalStockClearance, SharedStock, SourceLog, SourceRead, StockAbove,
     StockDistance, StockScenes, SweptSource, SweptStatus, swept_stock_above, swept_stock_clear,
     swept_stock_probe, swept_stock_status,
 };
 pub use commit::{
     CommitOptions, CommitRecord, DexelStock, Lowered, LoweredMove, StockContact,
-    StockTimingSummary, ToolTable, lowered,
+    StockReadTiles, StockTimingSummary, ToolTable, lowered,
 };
 pub use engagement::{
     AngleInterval, BandResolution, Engagement, EngagementBand, EngagementDensity,
@@ -70,7 +70,7 @@ pub struct Occupancy {
     pub distance_lower_bound_mm: Option<f64>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[non_exhaustive]
 pub enum StockError {
     InvalidInput(&'static str),
@@ -454,6 +454,12 @@ pub trait StockModel: Send + Sync + Sized {
         Ok(self.height(point, direction)?.is_some_and(|z| z >= 0.0))
     }
 
+    /// Certify an entire sampled rectangle has no material beyond its chart
+    /// plane. Models without a proof use the ordinary point queries.
+    fn empty_section_above(&self, _frame: &PlaneFrame, _domain: Aabb2, _samples: usize) -> bool {
+        false
+    }
+
     /// A radius up to `distance` around `point` certified free of material.
     /// Zero claims nothing. The default uses the gap to [Self::bounds] and,
     /// inside them, the largest cube [Self::excludes_box] proves empty. The
@@ -585,6 +591,7 @@ pub trait StockModel: Send + Sync + Sized {
 /// Derived views kept with one snapshot. See [StockModel::cache].
 #[derive(Default)]
 pub struct StockCache {
+    plane_tiles: Option<section::tiles::Charts>,
     heights: Cached<HeightField>,
     drops: Cached<DropField>,
     planes: Cached<PlaneSection>,
@@ -869,16 +876,7 @@ impl<M: StockModel> StockView for M {
                 if bounds.is_empty() {
                     return Presence::Unknown;
                 }
-                // The native ray predicate certifies open intervals. Expand
-                // the query so faces and degenerate boxes are covered too.
-                let pad = bounds
-                    .min
-                    .abs()
-                    .max(bounds.max.abs())
-                    .max_element()
-                    .max(1.0)
-                    * (16.0 * f64::EPSILON);
-                proved(clearance_box_is_empty(self, bounds.expanded(pad)))
+                proved(clearance_box_is_empty(self, probe::closed_box_bounds(bounds)))
             }
             Region::Cylinder { start, end, radius } => proved(StockModel::excludes_axial_cylinder(
                 self, start, end, radius,

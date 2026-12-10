@@ -89,6 +89,56 @@ pub(crate) struct Sweep {
 }
 
 impl Sweep {
+    /// Exact ray-solver inputs for a translated slab. The turn kernel uses
+    /// different geometry and currently takes the ordinary full replay.
+    pub(crate) fn hash_replay_geometry(&self, hash: &mut sha2::Sha256) -> Option<()> {
+        use sha2::Digest;
+        let Self {
+            start,
+            delta,
+            axis,
+            slab,
+            radius,
+            turn,
+            min,
+            max,
+        } = self;
+        if turn.is_some() {
+            return None;
+        }
+        for number in start
+            .iter()
+            .chain(delta)
+            .chain(axis)
+            .chain(min)
+            .chain(max)
+            .chain([&slab.low, &slab.high])
+        {
+            hash.update(number.to_bits().to_le_bytes());
+        }
+        match *radius {
+            Radius::Linear { at_low, slope } => {
+                hash.update([0]);
+                for value in [at_low, slope] {
+                    hash.update(value.to_bits().to_le_bytes());
+                }
+            }
+            Radius::Sphere { radius, center } => {
+                hash.update([1]);
+                for value in [radius, center] {
+                    hash.update(value.to_bits().to_le_bytes());
+                }
+            }
+            Radius::Circular(arc) => {
+                hash.update([2]);
+                for value in arc.parameters() {
+                    hash.update(value.to_bits().to_le_bytes());
+                }
+            }
+        }
+        Some(())
+    }
+
     pub fn new(from: Pose, to: Pose, axis: Point, layer: Layer) -> Self {
         let bottom = add(from.tip, scale(axis, layer.low));
         let top = add(from.tip, scale(axis, layer.high));
