@@ -496,6 +496,8 @@ impl NextPlanner for FinishingPlanner {
                     LinkOptions {
                         ordering: OrderingMode::AsGiven,
                         stock_linking: StockLinking::Incoming,
+                        local_stock_clearance: true,
+                        drop_beside_stock_rim: 1.0,
                         ..LinkOptions::default()
                     },
                     &selection,
@@ -767,12 +769,13 @@ fn finishing_error(
             });
         // The linker names what blocks the piece when it knows: the holder,
         // or lifting out of the previous piece.
-        let blocker = detail
-            .split_once(" What blocks it is ")
-            .map_or(String::new(), |(_, rest)| {
-                let sentence = rest.split(" Incoming stock stands ").next().unwrap_or(rest);
-                format!(" What blocks it is {sentence}")
-            });
+        let blocker =
+            detail
+                .split_once(" What blocks it is ")
+                .map_or(String::new(), |(_, rest)| {
+                    let sentence = rest.split(" Incoming stock stands ").next().unwrap_or(rest);
+                    format!(" What blocks it is {sentence}")
+                });
         let alternative = match kind {
             FinishKind::Parallel => {
                 "Change the pass angle to approach from an open edge, or raise Floor Z."
@@ -1099,7 +1102,9 @@ mod tests {
             ),
             "{holder}"
         );
-        let plain = refused("No admissible entry, lead-in or link reaches this piece. Rough this area first.");
+        let plain = refused(
+            "No admissible entry, lead-in or link reaches this piece. Rough this area first.",
+        );
         assert!(!plain.contains("What blocks it"), "{plain}");
     }
 
@@ -1192,7 +1197,8 @@ mod tests {
             .job;
         let surface = super::super::spec::targets::STEEP_SHALLOW_FINISH;
         for operation in &mut job.operations {
-            operation.enabled &= [super::super::spec::OpKind::Facing, surface].contains(&operation.kind);
+            operation.enabled &=
+                [super::super::spec::OpKind::Facing, surface].contains(&operation.kind);
         }
         let mut planner = Planner::default();
         let cold = planner.plan_preview(&part, job.clone()).unwrap();

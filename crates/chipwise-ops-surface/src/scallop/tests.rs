@@ -256,3 +256,45 @@ fn smoothed_straight_contact_guide_compensates_a_tilted_ball_nose() {
     assert_eq!(guide.points()[0].y, 0.0);
     assert_eq!(guide.points().last().unwrap().y, 1.0);
 }
+
+/// A closed level around a 20 by 8 pocket starts midway along a long wall,
+/// not at the corner where the march happened to meet it.
+#[test]
+fn closed_guide_starts_midway_along_its_longest_straight() {
+    let mut points: Vec<Point3> = [
+        [0.0, 0.0],
+        [5.0, 0.0],
+        [10.0, 0.0],
+        [15.0, 0.0],
+        [20.0, 0.0],
+        [20.0, 4.0],
+        [20.0, 8.0],
+        [10.0, 8.0],
+        [0.0, 8.0],
+        [0.0, 4.0],
+        [0.0, 0.0],
+    ]
+    .map(|[x, y]| Point3::new(x, y, 1.0))
+    .to_vec();
+    let mut guide = levels::Guide {
+        level: 0,
+        component: 0,
+        points: points.clone(),
+        closed: true,
+    };
+    start_on_a_straight(&mut guide);
+    // Either long wall; both are 20 mm.
+    assert_eq!(guide.points[0].x, 10.0);
+    assert_eq!(guide.points.first(), guide.points.last());
+    assert_eq!(guide.points.len(), points.len());
+    // An open guide keeps its ends.
+    points.pop();
+    let mut open = levels::Guide {
+        level: 0,
+        component: 0,
+        points: points.clone(),
+        closed: false,
+    };
+    start_on_a_straight(&mut open);
+    assert_eq!(open.points, points);
+}
