@@ -45,6 +45,13 @@ const AXIAL_PROBE_GAP_MM: f64 = 0.5;
 /// Depth an entry may sit in the part beyond what the first pose of its
 /// cut does, in mm. It is also the finest the entry's gouge sweep resolves.
 const ENTRY_GOUGE_MM: f64 = 0.02;
+
+/// The farthest a point of the tool moves between two poses, when no point
+/// of it is farther than `farthest` from the tip: the tip's travel plus the
+/// turn of the axis times that distance.
+pub(super) fn joint_shift(from: ToolPose, to: ToolPose, farthest: f64) -> f64 {
+    from.tip.distance(to.tip) + from.axis.angle_to(&to.axis) * farthest
+}
 /// Times the split of an axial move is halved towards the lowest height its
 /// rapid part is proved from, after the height read under the tool failed.
 const AXIAL_PROOF_HALVINGS: usize = 4;
@@ -2456,6 +2463,17 @@ impl<'a> Checks<'a, '_, '_> {
         if from.axis.angle_to(&to.axis) >= std::f64::consts::PI - ANGULAR_EPS {
             return Ok(false);
         }
+        // Both ends are cut poses that were checked. No point of the tool
+        // moves farther than the tip's travel plus the axis turn times its
+        // distance from the tip (here bounded by length plus radius), so a join that moves the tool less
+        // than an entry may sit beyond its cut pose stays where the two
+        // cuts already are.
+        let profile = self.env.assembly.profile();
+        let farthest = profile.z_range().1 + profile.max_radius();
+        let shift = joint_shift(from, to, farthest);
+        if shift <= ENTRY_GOUGE_MM.min(self.env.tolerance.total()) {
+            return Ok(true);
+        }
         let motion =
             LinearMove::new(from, to, self.env.assembly).map_err(|e| self.contact(from.tip, e))?;
         self.scene_clear(&motion)
@@ -2559,6 +2577,32 @@ fn blocked_at<R>(path: &dyn PoseCurve, status: SweepStatus<R>) -> Option<Point3>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_joint_shift_counts_the_turn_at_the_far_end_of_the_tool() {
+        let from = ToolPose {
+            tip: Point3::ZERO,
+            axis: Unit3::Z,
+        };
+        // 1.9 micrometres of travel and a 5e-5 radian turn, as between the
+        // pieces of a bearing block's rotary finish, on a tool whose far
+        // point is 100 mm from its tip.
+        let turned = Unit3::new(Vec3::new(5e-5, 0.0, 1.0)).unwrap();
+        let to = ToolPose {
+            tip: Point3::new(0.0019, 0.0, 0.0),
+            axis: turned,
+        };
+        let shift = joint_shift(from, to, 100.0);
+        assert!((shift - (0.0019 + 0.005)).abs() < 1e-8, "{shift}");
+        assert!(shift <= ENTRY_GOUGE_MM);
+        // A turn of a milliradian moves the same tool's far end 0.1 mm,
+        // which is no longer a join that can skip its sweep.
+        let far = ToolPose {
+            axis: Unit3::new(Vec3::new(1e-3, 0.0, 1.0)).unwrap(),
+            ..to
+        };
+        assert!(joint_shift(from, far, 100.0) > ENTRY_GOUGE_MM);
+    }
 
     #[test]
     fn stock_certificate_keeps_direction_roles_and_margin() {
