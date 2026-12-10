@@ -21,6 +21,7 @@ The loop for any agent, inside the project or not. Each step links to its sectio
 - The native calculator lives in `crates/chipwise-feeds/`. Python profile/catalog interfaces and calculation APIs live in `mymill_feeds/`; Fusion adapters live in `fusion_addins/`. Keep calculation code free of Fusion APIs. Configured Fusion calculations fail visibly if the selected native backend is missing or incompatible.
 - Strategies and adapters read stock only through `chipwise_stockview::StockView` and keep no stock or cleared-material record of their own (ratchet: `chipwise-camcore/tests/private_stock_models.rs`).
 - The application keeps a job's stock as `chipwise_stockview::StockSnapshot`, made through a `StockBuilder`, so a host can supply another stock model. It names the built-in `DexelStock` only in `chipwise-cam/src/engine/stock.rs` and in tests (ratchet: `chipwise-cam/tests/stock_model_names.rs`).
+- Whether the part is finished has one source: the stock the job's last program leaves on each face of the part (`replay.stock_on_face` findings from `chipwise_verify::stock_on_faces`, measured by `Simulation::face_stock`). Readiness, the Issues list, the setup sheet and the workbench's "not machined" count and outlines all read those findings. Do not add another count of unmachined features, and do not decide it from which toolpath names a feature.
 - No backwards compatibility: saved jobs, formats and APIs may change without migrations or shims. The one exception is Fusion add-in IDs, which Fusion's registration depends on.
 
 ## Building

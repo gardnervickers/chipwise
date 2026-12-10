@@ -19,6 +19,12 @@ pub(crate) fn line(finding: &Finding) -> String {
             Some(ToolPart::Cutter) | None => "Tool contacts remaining stock",
         },
         known if *known == code::EXCESS => "Excess stock remains",
+        known if *known == code::STOCK_ON_FACE => {
+            return match finding.observed {
+                Some(thickness) => format!("A face keeps {thickness:.2} mm of stock"),
+                None => "A face keeps stock".into(),
+            };
+        }
         known if *known == code::AXIS_MISMATCH => {
             return match finding.observed {
                 Some(degrees) => {
@@ -79,6 +85,12 @@ mod tests {
             axis.text(),
             "The program holds the tool 30.0° from the planned axis"
         );
+
+        let skin = Finding {
+            observed: Some(0.4),
+            ..Finding::new(code::STOCK_ON_FACE, Class::Excess, Severity::Warning)
+        };
+        assert_eq!(skin.text(), "A face keeps 0.40 mm of stock");
 
         let limit = Finding::new(
             Code::scoped(code::CONTROLLER, "joint_limit"),

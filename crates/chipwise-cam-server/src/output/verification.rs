@@ -485,6 +485,9 @@ pub(crate) fn format_verification(
                 "gapReason",
                 "areaMm2",
                 "levelDepthMm",
+                "faces",
+                "features",
+                "count",
             ] {
                 if let Some(value) = issue.get(field) {
                     problem[field] = value.clone();

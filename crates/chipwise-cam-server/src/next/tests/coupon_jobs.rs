@@ -135,23 +135,30 @@ async fn coupon_outside_profile_held_up_by_the_vise_says_what_is_left() {
     verified(&app, &job, revision).await;
     let snapshot = call(&app, "GET", &job, Value::Null, StatusCode::OK).await;
     let readiness = &snapshot["readiness"];
-    // The vise hold-up and the hole without its own cut are notes: only the
-    // switched-off suggestions leave the job unfinished and count as a
-    // warning.
+    // The vise hold-up is a note. The switched-off suggestions leave the job
+    // unfinished, and so does the stock the one profile leaves: the walls
+    // below the vise limit, the bottom, the top no toolpath faced and the
+    // hole no toolpath drilled.
     assert_eq!(readiness["state"], "incomplete", "{readiness}");
     assert_eq!(
         readiness["unfinished"],
-        json!(["5 operations switched off"]),
+        json!(["5 operations switched off", "4 places with material left"]),
         "{readiness}"
     );
     assert_eq!(
         readiness["coverageNotes"],
-        json!([
-            "1 operation stopped above the vise",
-            "1 feature without its own cut"
-        ]),
+        json!(["1 operation stopped above the vise"]),
         "{readiness}"
     );
+    let left: Vec<_> = readiness["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|note| note["kind"] == "left")
+        .filter_map(|note| note["text"].as_str())
+        .collect();
+    assert!(left.contains(&"Ø5 hole is not machined"), "{left:?}");
+    assert_eq!(readiness["stockLeft"]["count"], 8, "{readiness}");
     let issues = call(
         &app,
         "GET",
@@ -166,11 +173,24 @@ async fn coupon_outside_profile_held_up_by_the_vise_says_what_is_left() {
         .iter()
         .filter(|issue| issue["severity"] == "warn")
         .collect();
-    let [switched_off] = warnings.as_slice() else {
-        panic!("{issues:#}");
-    };
-    assert_eq!(switched_off["kind"], "switchedOff", "{switched_off}");
-    assert_eq!(readiness["warnings"], 1, "{readiness}");
+    // One warning for the switched-off toolpaths and one for each kind of
+    // face left with stock; the status counts the same ones.
+    let kinds: Vec<_> = warnings
+        .iter()
+        .filter_map(|issue| issue["kind"].as_str())
+        .collect();
+    assert_eq!(
+        kinds,
+        ["switchedOff", "left", "left", "left", "left"],
+        "{issues:#}"
+    );
+    assert!(
+        warnings[1..]
+            .iter()
+            .all(|issue| !issue["target"]["faces"].as_array().unwrap().is_empty()),
+        "{issues:#}"
+    );
+    assert_eq!(readiness["warnings"], 5, "{readiness}");
     let vise = issues["issues"]
         .as_array()
         .unwrap()
@@ -179,6 +199,56 @@ async fn coupon_outside_profile_held_up_by_the_vise_says_what_is_left() {
         .expect("the vise row");
     assert_eq!(vise["severity"], "info", "{vise}");
     assert_eq!(vise["op"]["id"], profile["id"], "{vise}");
+}
+
+// From #260: a counterbore cuts only its own recess. With the drill for the
+// hole under it switched off, that hole is still full of stock: the job says
+// so by name, shows its faces and does not read ready, whatever toolpath
+// names the hole.
+#[tokio::test]
+async fn coupon_counterbore_alone_leaves_its_through_hole_not_machined() {
+    let draft = draft_running("holes.step", HOLES, |op| op["name"] != "Machine 1 × Ø5 mm").await;
+    let app = router_for(App::open_with_registry(None, None).unwrap());
+    let (job, snapshot) = upload(&app, "holes.step", HOLES, Some(&draft)).await;
+    let counterbore = ops(&snapshot)
+        .find(|op| op["kind"] == "counterbore")
+        .expect("the counterbore");
+    assert_eq!(counterbore["status"], "generated", "{counterbore}");
+    let revision = snapshot["rev"].as_u64().unwrap();
+    verified(&app, &job, revision).await;
+    let snapshot = call(&app, "GET", &job, Value::Null, StatusCode::OK).await;
+    let readiness = &snapshot["readiness"];
+    assert_eq!(readiness["state"], "incomplete", "{readiness}");
+    let issues = call(
+        &app,
+        "GET",
+        &format!("{job}/issues"),
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    let holes: Vec<_> = issues["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|issue| {
+            issue["title"]
+                .as_str()
+                .is_some_and(|title| title.contains("hole"))
+        })
+        .collect();
+    // The two drilled through holes and the bored blind hole are clean.
+    let [hole] = holes.as_slice() else {
+        panic!("{issues:#}");
+    };
+    assert_eq!(hole["title"], "Ø5 hole is not machined", "{hole}");
+    assert_eq!(hole["severity"], "warn", "{hole}");
+    assert!(hole["at"]["xyz"].is_array(), "{hole}");
+    let faces = hole["target"]["faces"].as_array().unwrap();
+    assert!(!faces.is_empty(), "{hole}");
+    // The same faces are the ones the workbench outlines as not machined.
+    let outlined = readiness["stockLeft"]["faces"].as_array().unwrap();
+    assert!(faces.iter().all(|face| outlined.contains(face)), "{readiness}");
 }
 
 // A through drill breaks out under the stock, into the gap the parallels

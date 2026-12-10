@@ -36,7 +36,7 @@ use serde_json::{Value, json};
 
 use crate::{geometry, output, presentation::DiagnosticLabels, sessions::log_timing};
 
-mod finished_faces;
+mod stock_left;
 
 pub(crate) const DEFAULT_RESOLUTION: usize = 192;
 
@@ -404,11 +404,18 @@ impl SetupSimulation {
             timing: &|stage, started| log_timing(rev, stage, started),
         })?;
         // Rows keep the order the replay finds them in: the program's own
-        // findings, the finished-face review, then the stock's.
+        // findings, the faces left with stock, then the stock's other findings.
         let mut issues: Vec<_> = program_findings.iter().map(issue).collect();
         let ops = operations(planned, program, &op_ids, &motion);
-        finished_faces::review(&stock, setup_id, planned, canceled, &mut issues)?;
-        issues.extend(stock_findings.iter().map(issue));
+        // The faces the job leaves with stock are named, one row for each
+        // kind of feature.
+        let (left, others): (Vec<_>, Vec<_>) = stock_findings
+            .iter()
+            .partition(|finding| finding.code == code::STOCK_ON_FACE);
+        let up = geometry::display_frame(planned, None)
+            .map_or([0.0, 0.0, 1.0], |frame| frame.model_direction([0.0, 0.0, 1.0]));
+        issues.extend(stock_left::rows(part, up, &left));
+        issues.extend(others.into_iter().map(issue));
         issues.extend(blank_note.as_ref().map(issue));
         Ok(Self {
             stock,

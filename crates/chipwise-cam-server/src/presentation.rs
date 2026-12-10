@@ -963,12 +963,7 @@ pub(crate) fn snapshot(
             "left" => {}
             "vise" => vise_stopped += count,
             _ => {
-                if !spec::leaves_edges_for_hand_work(kind)
-                    && rows(&note["targets"]).any(|target| {
-                        let feature = &target["feature"];
-                        feature.is_number() || feature.as_str().is_some_and(|id| !id.is_empty())
-                    })
-                {
+                if names_features_without_cut(note) {
                     features_without_cut += count;
                 }
             }
@@ -991,11 +986,6 @@ pub(crate) fn snapshot(
         "operation stopped above the vise",
         "operations stopped above the vise",
     );
-    let feature_summary = phrase(
-        features_without_cut,
-        "feature without its own cut",
-        "features without their own cut",
-    );
     let left_out_summary = phrase(
         left_out_count,
         "toolpath not in the program",
@@ -1010,19 +1000,32 @@ pub(crate) fn snapshot(
     .filter_map(|(count, text)| (count > 0).then_some(text))
     .collect();
     // Coverage that is worth knowing but does not leave the job unfinished:
-    // notes, which neither make the job incomplete nor count as warnings.
-    // A vise holding a cut above the part's bottom is the ordinary one-setup
-    // job. A feature without its own cut is only one that no finishing
-    // toolpath names; roughing may well have cleared it. It may return to
-    // `unfinished` (a warning) only once it is proven per feature that stock
-    // really stays there.
-    let coverage_notes: Vec<_> = [
-        (vise_stopped, &vise_summary),
-        (features_without_cut, &feature_summary),
-    ]
-    .into_iter()
-    .filter_map(|(count, text)| (count > 0).then_some(text))
-    .collect();
+    // a note, which neither makes the job incomplete nor counts as a
+    // warning. A vise holding a cut above the part's bottom is the ordinary
+    // one-setup job. A feature no toolpath names is not said at all: whether
+    // it is cut is read from the stock the program leaves on its faces
+    // (`stockLeft`), which roughing may well have cleared.
+    let coverage_notes: Vec<_> = [(vise_stopped, &vise_summary)]
+        .into_iter()
+        .filter_map(|(count, text)| (count > 0).then_some(text))
+        .collect();
+    // The faces the last program leaves with stock, once the replay has
+    // judged them: what the workbench outlines on the part and counts as
+    // not machined. Null until then.
+    let stock_left = verification.map(|report| {
+        let left: Vec<_> = rows(&report["problems"])
+            .filter(|problem| problem["source"] == "stockLeft" && problem["accepted"] != true)
+            .collect();
+        let faces: Vec<_> = left
+            .iter()
+            .flat_map(|problem| rows(&problem["faces"]))
+            .collect();
+        let count: u64 = left
+            .iter()
+            .map(|problem| problem["count"].as_u64().unwrap_or(1))
+            .sum();
+        json!({"count":count, "faces":faces})
+    });
     let blocked_coverage: Vec<_> = [
         (left_out_count > 0).then(|| format!("{left_out_summary}.")),
         (switched_off > 0).then(|| format!("{off_summary}.")),
@@ -1049,6 +1052,7 @@ pub(crate) fn snapshot(
         "toolLibrary":draft.tool_catalog().ok().map(|library| tool_views(&library["tools"])),
         "readiness":{"state":state, "blockers":blockers, "notes":notes,
             "leftoverCount":leftover_count, "unfinished":unfinished, "coverageNotes":coverage_notes, "blockedCoverage":blocked_coverage,
+            "stockLeft":stock_left,
             "coverage":{"leftOut":left_out_count, "switchedOff":switched_off, "materialLeft":material_left,
                 "viseStopped":vise_stopped, "featuresWithoutCut":features_without_cut}}});
     // A Tap is offered only on a machine that taps rigidly.
@@ -1067,6 +1071,19 @@ pub(crate) fn snapshot(
             .count()
     );
     view
+}
+
+/// Whether a plan note only says that no toolpath names a feature. The
+/// Issues list leaves these out: the stock the program leaves on a
+/// feature's faces says whether it is cut.
+pub(crate) fn names_features_without_cut(note: &Value) -> bool {
+    let kind = note["kind"].as_str().unwrap_or_default();
+    !matches!(kind, "switchedOff" | "leftOut" | "left" | "vise")
+        && !spec::leaves_edges_for_hand_work(kind)
+        && rows(&note["targets"]).any(|target| {
+            let feature = &target["feature"];
+            feature.is_number() || feature.as_str().is_some_and(|id| !id.is_empty())
+        })
 }
 
 /// The plan's own readiness notes the Issues list shows. A rubbing note is a
