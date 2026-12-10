@@ -10,6 +10,16 @@ pub enum FeatureKind {
     Hole,
     Pocket,
     Chamfer,
+    Slot,
+    /// A flat level the part steps down to.
+    #[serde(rename = "step_level")]
+    StepLevel,
+    /// A shoulder running right through the part: a floor and its wall,
+    /// open at both ends.
+    #[serde(rename = "through_step")]
+    ThroughStep,
+    /// The wall between two levels.
+    Riser,
 }
 
 /// Hole subtypes can overlap (for example, a through hole with a counterbore).
@@ -153,7 +163,14 @@ pub(super) const FACING_TARGETS: TargetSpec = TargetSpec {
 };
 
 pub(super) const ROUGHING_TARGETS: TargetSpec = TargetSpec {
-    feature_kinds: &[FeatureKind::Pocket, FeatureKind::Hole],
+    feature_kinds: &[
+        FeatureKind::Pocket,
+        FeatureKind::Hole,
+        FeatureKind::Slot,
+        FeatureKind::StepLevel,
+        FeatureKind::ThroughStep,
+        FeatureKind::Riser,
+    ],
     hole_kinds: &[HoleKind::Any],
     faces: &[FaceTarget::PlanarUp, FaceTarget::BoreWall],
     resolution: Resolution::Roughing,
