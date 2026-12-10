@@ -18,11 +18,11 @@ use chipwise_camcore::{
     pattern::{LineDirection, ParallelLines},
     pipeline::{CollisionResponse, MoveFeeds, OpInput, Projection},
 };
+use chipwise_chain::{FixtureMesh, PlanInput, plan_and_link};
 use chipwise_contact::{
     ClearanceScene, LinearMove, ObstacleKind, SweepOptions, SweepStatus, ToolPose, swept_clearance,
 };
 use chipwise_dexel::stock::StockShape;
-use chipwise_gate::chain::{FixtureMesh, PlanInput, plan_and_link};
 use chipwise_geom::{Aabb3, Point2, Point3, Region2, Rigid, Unit3, tolerance::ToleranceBudget};
 use chipwise_kinematics::{Setup, profiles};
 use chipwise_stockview::{AnalyticStock, StockBlank};

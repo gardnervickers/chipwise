@@ -18,12 +18,10 @@ use chipwise_camcore::{
     },
     select::{Avoid, AvoidGeometry, Boundary, BoundaryGeometry, Selection, ToolContainment},
 };
+use chipwise_chain::{PlanInput, plan_and_link};
 use chipwise_contact::ClearanceScene;
 use chipwise_dexel::stock::StockShape;
-use chipwise_gate::{
-    GateRun, Slice, Stage,
-    chain::{PlanInput, plan_and_link},
-};
+use chipwise_gate::{GateRun, Slice, Stage};
 use chipwise_geom::{
     Aabb2, Aabb3, Bvh, Curve3, FaceId, FaceInfo, MeshBuildOptions, Part, Point2, Point3, PointIn,
     Polyline2, Polyline3, Rigid, SurfaceHint, TriMesh, Unit3, Vec3,

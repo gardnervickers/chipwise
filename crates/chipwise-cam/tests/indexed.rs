@@ -15,11 +15,11 @@ use chipwise_camcore::{
     pattern::{LineDirection, Pattern},
     pipeline::{CollisionResponse, MoveFeeds, OpInput, Projection},
 };
+use chipwise_chain::{
+    self as chain, FixtureMesh, LowerInput, LowerTool, PlanInput, PostInput, PostOutput,
+};
 use chipwise_contact::DistanceSource as _;
 use chipwise_dexel::stock::StockShape;
-use chipwise_gate::chain::{
-    self, FixtureMesh, LowerInput, LowerTool, PlanInput, PostInput, PostOutput,
-};
 use chipwise_geom::{
     Aabb2, Aabb3, Bvh, FaceId, FaceInfo, MeshBuildOptions, Part, Point2, Point3, PointIn,
     Polyline2, Rigid, SurfaceHint, TriMesh, Unit3, Vec3, plane2d::Contour2,
@@ -430,7 +430,7 @@ fn lower_and_post(
     case: &Case,
     machine: &MachineModel,
     setup: &Setup,
-) -> Result<(chain::LowerOutput, PostOutput), chipwise_gate::Failure> {
+) -> Result<(chain::LowerOutput, PostOutput), chipwise_chain::Failure> {
     let paths = clone_paths(case);
     let assemblies = case
         .tools
@@ -501,7 +501,7 @@ fn lower_and_post(
 }
 
 fn replay(case: &Case, artifacts: (chain::LowerOutput, PostOutput)) -> (PostedReplay, Metrics) {
-    let replay = chain::decode_posted(artifacts.0, artifacts.1, SPACING)
+    let replay = chipwise_gate::decode_posted(artifacts.0, artifacts.1, SPACING)
         .unwrap()
         .simulate(case)
         .unwrap();
@@ -1255,7 +1255,7 @@ fn dropping_the_lowered_reposition_fails_post_continuity() {
         },
     )
     .unwrap_err();
-    assert_eq!(error.stage, chipwise_gate::Stage::Post);
+    assert_eq!(error.stage, chipwise_chain::Stage::Post);
     assert!(error.detail.contains("a90"), "{error:?}");
     eprintln!("dropped reposition: {error}");
 }

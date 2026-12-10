@@ -291,6 +291,7 @@ dependencies = [
  "chipwise-adaptive",
  "chipwise-camcheck",
  "chipwise-camcore",
+ "chipwise-chain",
  "chipwise-contact",
  "chipwise-cutter",
  "chipwise-dexel",
@@ -400,6 +401,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "chipwise-chain"
+version = "0.1.0"
+dependencies = [
+ "chipwise-camcore",
+ "chipwise-contact",
+ "chipwise-cutter",
+ "chipwise-geom",
+ "chipwise-kinematics",
+ "chipwise-post",
+ "chipwise-stockview",
+ "chipwise-toolpath",
+]
+
+[[package]]
 name = "chipwise-contact"
 version = "0.1.0"
 dependencies = [
@@ -462,6 +477,7 @@ version = "0.1.0"
 dependencies = [
  "chipwise-camcheck",
  "chipwise-camcore",
+ "chipwise-chain",
  "chipwise-contact",
  "chipwise-cutter",
  "chipwise-dexel",

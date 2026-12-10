@@ -367,7 +367,7 @@ impl NextPlanner for Planner {
             ..Default::default()
         };
         drop(prepare);
-        let scene_error = |failure: chipwise_gate::Failure| match failure.plan_error {
+        let scene_error = |failure: chipwise_chain::Failure| match failure.plan_error {
             Some(error) => to_next_error(*error),
             None => NextPlanError::Strategy {
                 operation: operation.id.clone(),
@@ -389,7 +389,7 @@ impl NextPlanner for Planner {
             input
                 .chain
                 .with_input(&op, link_options.clone(), |env_input| {
-                    chipwise_gate::chain::with_planning_environment_with_backend(
+                    chipwise_chain::with_planning_environment_with_backend(
                         &op,
                         env_input,
                         input.contact_backend,
@@ -494,7 +494,7 @@ impl NextPlanner for Planner {
             } else {
                 env_input
             };
-            chipwise_gate::chain::with_permitted_removal_with_backend(
+            chipwise_chain::with_permitted_removal_with_backend(
                 &op,
                 env_input,
                 &authorized_removal,

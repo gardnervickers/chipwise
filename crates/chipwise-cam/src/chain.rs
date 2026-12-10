@@ -1,9 +1,9 @@
 //! The app's plan, lower and post chain.
 //!
-//! Planning and linking call `chipwise_gate::chain` so the app and the gate share one
+//! Planning and linking call `chipwise_chain` so the app and the gate share one
 //! pipeline. Lowering and posting mirror that chain with the cancellation control,
-//! dialect options and operation labels the workbench needs; move them onto the gate's
-//! `lower` and `post` once those accept the same inputs.
+//! dialect options and operation labels the workbench needs; move them onto
+//! `chipwise_chain::lower` and `post` once those accept the same inputs.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -38,7 +38,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::engine::{NextPlanError, OperationExecution, PlannedOperation};
 
-pub use chipwise_gate::chain::{FixtureMesh, PlanInput, Planned};
+pub use chipwise_chain::{FixtureMesh, PlanInput, Planned};
 
 pub fn clearance_scene<'scene>(
     part: &'scene TriMesh,
@@ -115,7 +115,7 @@ pub(crate) fn plan_and_link_with_backend<'scene>(
     input: PlanInput<'_, 'scene>,
     backend: ContactBackend,
 ) -> Result<Planned<'scene>, NextPlanError> {
-    chipwise_gate::chain::plan_and_link_with_backend(operation, input, backend)
+    chipwise_chain::plan_and_link_with_backend(operation, input, backend)
         .map_err(|failure| plan_error(operation, failure))
 }
 
@@ -125,7 +125,7 @@ pub(crate) fn preview_prepared(
     input: PlanInput<'_, '_>,
     backend: ContactBackend,
 ) -> Result<PlannedOperation, NextPlanError> {
-    let (preview, _) = chipwise_gate::chain::with_planning_environment_with_backend(
+    let (preview, _) = chipwise_chain::with_planning_environment_with_backend(
         operation,
         input,
         backend,
@@ -147,9 +147,9 @@ pub(crate) fn preview_linked_cuts(
 ) -> Result<PlannedOperation, NextPlanError> {
     let options = pipeline::PlanOptions {
         trim_setup_fixtures: true,
-        ..chipwise_gate::chain::planning_options(&input.link_options)
+        ..chipwise_chain::planning_options(&input.link_options)
     };
-    let ((path, collisions), _) = chipwise_gate::chain::with_planning_environment_with_backend(
+    let ((path, collisions), _) = chipwise_chain::with_planning_environment_with_backend(
         operation,
         input,
         backend,
@@ -169,9 +169,9 @@ pub(crate) fn plan_roughing(
 ) -> Result<PlannedOperation, NextPlanError> {
     let enabled = input.link_options.chip_clearance;
     let work_from_part = DMat4::from_cols_array(&input.setup.work_from_part).transpose();
-    let mut options = chipwise_gate::chain::planning_options(&input.link_options);
+    let mut options = chipwise_chain::planning_options(&input.link_options);
     options.trim_setup_fixtures = true;
-    let (planned, _) = chipwise_gate::chain::with_planning_environment_with_backend(
+    let (planned, _) = chipwise_chain::with_planning_environment_with_backend(
         operation,
         input,
         backend,
@@ -236,10 +236,10 @@ pub(crate) fn plan_finishing(
         && input.stock.boundary_within_bounds();
     let mut options = pipeline::PlanOptions {
         trim_setup_fixtures: true,
-        ..chipwise_gate::chain::planning_options(&input.link_options)
+        ..chipwise_chain::planning_options(&input.link_options)
     };
     options.local_stock_bounds |= prefix;
-    chipwise_gate::chain::with_planning_environment_with_backend(
+    chipwise_chain::with_planning_environment_with_backend(
         operation,
         input,
         backend,
@@ -270,9 +270,9 @@ pub(crate) fn plan_with_authorized_removal(
 > {
     let options = pipeline::PlanOptions {
         trim_setup_fixtures: true,
-        ..chipwise_gate::chain::planning_options(&input.link_options)
+        ..chipwise_chain::planning_options(&input.link_options)
     };
-    chipwise_gate::chain::with_authorized_removal_with_backend(
+    chipwise_chain::with_authorized_removal_with_backend(
         operation,
         input,
         backend,
@@ -291,9 +291,9 @@ pub(crate) fn plan_resolved(
 ) -> Result<(Toolpath, pipeline::ResolvedOperation), NextPlanError> {
     let options = pipeline::PlanOptions {
         trim_setup_fixtures: true,
-        ..chipwise_gate::chain::planning_options(&input.link_options)
+        ..chipwise_chain::planning_options(&input.link_options)
     };
-    chipwise_gate::chain::with_planning_environment_with_backend(
+    chipwise_chain::with_planning_environment_with_backend(
         operation,
         input,
         backend,
@@ -307,7 +307,7 @@ pub(crate) fn plan_resolved(
     .map_err(|failure| plan_error(operation, failure))
 }
 
-fn plan_error(operation: &OpInput<'_>, failure: chipwise_gate::Failure) -> NextPlanError {
+fn plan_error(operation: &OpInput<'_>, failure: chipwise_chain::Failure) -> NextPlanError {
     if let Some(source) = failure.plan_error {
         NextPlanError::Pipeline {
             linear_lead_proven: false,
@@ -1142,8 +1142,8 @@ pub(crate) fn plan_rotary_rough(
     input: PlanInput<'_, '_>,
     backend: ContactBackend,
 ) -> Result<PlannedOperation, NextPlanError> {
-    let options = chipwise_gate::chain::planning_options(&input.link_options);
-    let (planned, _) = chipwise_gate::chain::with_planning_environment_with_backend(
+    let options = chipwise_chain::planning_options(&input.link_options);
+    let (planned, _) = chipwise_chain::with_planning_environment_with_backend(
         operation,
         input,
         backend,

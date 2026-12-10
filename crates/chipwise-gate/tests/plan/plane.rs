@@ -7,8 +7,8 @@ use chipwise_camcore::{
     pattern::{DirectionHint, LineDirection, ParallelLines, Pass, PassInfo, Pattern, PatternCtx},
     pipeline::PlanError,
 };
+use chipwise_chain::{self as chain, LowerInput, LowerTool, PlanInput, PostInput};
 use chipwise_dexel::stock::StockShape;
-use chipwise_gate::chain::{self, LowerInput, LowerTool, PlanInput, PostInput};
 use chipwise_gate::{GateRun, Slice};
 use chipwise_geom::{
     Aabb3, FaceId, Part, Point2, Point3, Region2, Rigid, Unit3, Vec3, glam::DQuat,
@@ -246,7 +246,7 @@ fn public_chain_matches_gate_z_up_linuxcnc() {
         report.posted_text.as_deref(),
         Some(posted.program.text.as_str())
     );
-    chain::decode_posted(lowering, posted, 0.12).unwrap();
+    chipwise_gate::decode_posted(lowering, posted, 0.12).unwrap();
 
     // Run the same path with a second physical tool of matching geometry.
     let mut second = planned.path.clone();
@@ -275,7 +275,7 @@ fn public_chain_matches_gate_z_up_linuxcnc() {
         .map(|t| t.number)
         .collect();
     assert_eq!(changes, [tool.number(), second_number]);
-    chain::decode_posted(lowering, posted, 0.12).unwrap();
+    chipwise_gate::decode_posted(lowering, posted, 0.12).unwrap();
 }
 
 struct IndexedRows;

@@ -1,0 +1,16 @@
+[package]
+name = "chipwise-chain"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "The standard plan, link, lower and post chain shared by the app and the gate"
+
+[dependencies]
+chipwise-camcore = { path = "../chipwise-camcore" }
+chipwise-contact = { path = "../chipwise-contact" }
+chipwise-cutter = { path = "../chipwise-cutter" }
+chipwise-geom = { path = "../chipwise-geom" }
+chipwise-kinematics = { path = "../chipwise-kinematics" }
+chipwise-post = { path = "../chipwise-post" }
+chipwise-stockview = { path = "../chipwise-stockview" }
+chipwise-toolpath = { path = "../chipwise-toolpath", default-features = false }

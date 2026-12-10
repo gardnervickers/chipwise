@@ -24,6 +24,8 @@ chipwise-verify = { rank = 65, tier = "library" }
 chipwise-stockview = { rank = 80, tier = "library" }
 chipwise-camcore = { rank = 90, tier = "library" }
 chipwise-post = { rank = 95, tier = "library" }
+# The plan, link, lower and post chain shared by the app and the gate.
+chipwise-chain = { rank = 97, tier = "library" }
 
 chipwise-ops-prismatic = { rank = 100, tier = "strategy" }
 chipwise-ops-surface = { rank = 100, tier = "strategy" }

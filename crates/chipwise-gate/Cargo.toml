@@ -8,6 +8,7 @@ description = "End-to-end CAM framework generality gate"
 [dependencies]
 chipwise-camcheck = { path = "../chipwise-camcheck" }
 chipwise-camcore = { path = "../chipwise-camcore" }
+chipwise-chain = { path = "../chipwise-chain" }
 chipwise-contact = { path = "../chipwise-contact" }
 chipwise-cutter = { path = "../chipwise-cutter" }
 chipwise-dexel = { path = "../chipwise-dexel" }

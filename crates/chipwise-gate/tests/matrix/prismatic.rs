@@ -6,8 +6,8 @@ use chipwise_camcore::{
     pipeline::{CollisionResponse, OpInput, Projection},
     select::Selection,
 };
+use chipwise_chain as chain;
 use chipwise_cutter::CutterShape;
-use chipwise_gate::chain;
 use chipwise_geom::{
     Contour2, FaceId, FaceInfo, MeshBuildOptions, Point2, Point3, Polyline2, Seg2, SurfaceHint,
     TriMesh,

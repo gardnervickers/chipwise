@@ -354,7 +354,7 @@ pub(super) fn checked_path(
         .tolerance
         .share(chipwise_geom::tolerance::ToleranceStage::Tessellation)
         / 4.0;
-    let result = chipwise_gate::chain::with_authorized_removal_with_backend(
+    let result = chipwise_chain::with_authorized_removal_with_backend(
         op,
         input,
         backend,
