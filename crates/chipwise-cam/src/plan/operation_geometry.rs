@@ -708,13 +708,25 @@ pub(super) fn outer_wall_target(
         outer = reversed(&outer);
     }
     // Establish that the lower outline encloses the entire projected target.
-    // Half-plane checks include the mesh error and also refuse concave loops
-    // where passing a vertices-only test could miss a triangle crossing a wall.
+    // The outline must be convex, within the mesh error, so that no triangle
+    // crossing a wall can pass a vertices-only test; then every vertex must
+    // lie inside it or within the mesh error of it. The convexity test
+    // allows the mesh error: a section through faces joined at a seam can
+    // wobble by a chord's sagitta.
+    let margin = surface_error + 0.002;
+    let points: Vec<(f64, f64)> = outer.iter().map(|cut| cut.0).collect();
+    let perimeter: f64 = outer
+        .iter()
+        .map(|&(a, b, _)| (b.0 - a.0).hypot(b.1 - a.1))
+        .sum();
+    if convex_hull_area(&points) - area(&outer).abs() / 2. > perimeter * margin {
+        return Ok(None);
+    }
     let outside = |point: (f64, f64)| {
-        outer.iter().any(|&(a, b, _)| {
-            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
-            dx * (point.1 - a.1) - dy * (point.0 - a.0) < -(surface_error + 0.002) * dx.hypot(dy)
-        })
+        !contains(&outer, point)
+            && outer
+                .iter()
+                .all(|&(a, b, _)| segment_distance(point, a, b) > margin)
     };
     if triangles.iter().flatten().any(|p| outside((p[0], p[1]))) {
         return Ok(None);
@@ -746,6 +758,46 @@ pub(super) fn outer_wall_target(
         );
         geometry
     }))
+}
+
+/// Area of the convex hull of `points` (Andrew's monotone chain).
+fn convex_hull_area(points: &[(f64, f64)]) -> f64 {
+    let mut sorted = points.to_vec();
+    sorted.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
+    sorted.dedup();
+    if sorted.len() < 3 {
+        return 0.;
+    }
+    let turn = |o: (f64, f64), a: (f64, f64), b: (f64, f64)| {
+        (a.0 - o.0) * (b.1 - o.1) - (a.1 - o.1) * (b.0 - o.0)
+    };
+    let mut hull: Vec<(f64, f64)> = Vec::new();
+    for pass in [false, true] {
+        let start = hull.len();
+        let points: Box<dyn Iterator<Item = &(f64, f64)>> = if pass {
+            Box::new(sorted.iter().rev())
+        } else {
+            Box::new(sorted.iter())
+        };
+        for &p in points {
+            while hull.len() >= start + 2
+                && turn(hull[hull.len() - 2], hull[hull.len() - 1], p) <= 0.
+            {
+                hull.pop();
+            }
+            hull.push(p);
+        }
+        hull.pop();
+    }
+    let n = hull.len();
+    (0..n)
+        .map(|i| {
+            let (a, b) = (hull[i], hull[(i + 1) % n]);
+            a.0 * b.1 - b.0 * a.1
+        })
+        .sum::<f64>()
+        .abs()
+        / 2.
 }
 
 pub(super) fn attach_exterior_wall_band(
@@ -852,5 +904,20 @@ mod blind_slot_tests {
             blind_slot_as_pocket(&json!({"axis": "x", "width_axis": "y"})),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod convex_tests {
+    use super::convex_hull_area;
+
+    /// A square with a sagitta's wobble on one side has the square's hull;
+    /// a notch takes area from the outline but not from the hull.
+    #[test]
+    fn hull_area_ignores_inner_points() {
+        let square = [(0., 0.), (10., 0.), (10., 10.), (0., 10.)];
+        assert!((convex_hull_area(&square) - 100.).abs() < 1e-9);
+        let wobble = [(0., 0.), (5., 0.005), (10., 0.), (10., 10.), (0., 10.)];
+        assert!((convex_hull_area(&wobble) - 100.).abs() < 1e-9);
     }
 }

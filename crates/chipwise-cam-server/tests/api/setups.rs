@@ -1687,28 +1687,29 @@ async fn an_edge_chamfer_is_confirmed_clear_inside_its_removal() {
     .await;
     let planned = job.planned(1).await;
     let setup = planned["setups"][0]["id"].as_str().unwrap().to_owned();
-    let added = job
-        .edit(
-            "POST",
-            "/ops",
-            json!({"kind":"chamfer", "setup":setup}),
-            rev(&planned),
-        )
-        .await;
-    let id = added["op"]["id"].as_str().unwrap().to_owned();
     // ux40 r2 S8: the 0.5 mm chamfer on the 5 mm hole's rim, picked as the
-    // hole, with the 10 mm chamfer mill.
+    // hole, with the 10 mm chamfer mill. It comes first: the chamfer of
+    // every edge after it also finds the rim, and leaves what is done.
     let hole = job
         .edit(
             "POST",
             "/ops",
             json!({"kind":"chamfer", "setup":setup,
                    "targets":{"features":["holes:6"]}, "toolId":"cm10"}),
-            rev(&added),
+            rev(&planned),
         )
         .await;
     let rim = hole["op"]["id"].as_str().unwrap().to_owned();
-    let planned = job.plan(rev(&hole)).await;
+    let added = job
+        .edit(
+            "POST",
+            "/ops",
+            json!({"kind":"chamfer", "setup":setup}),
+            rev(&hole),
+        )
+        .await;
+    let id = added["op"]["id"].as_str().unwrap().to_owned();
+    let planned = job.plan(rev(&added)).await;
     for id in [&id, &rim] {
         assert_eq!(op_by_id(&planned, id)["status"], "generated", "{id}");
     }

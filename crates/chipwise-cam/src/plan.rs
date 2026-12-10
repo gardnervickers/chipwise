@@ -2709,6 +2709,31 @@ fn plan_impl(analysis: &Value, mesh: Option<&Value>, options: &Options) -> Resul
                             }
                         }
                     }
+                    // The surface finish takes the risers at its shoulders
+                    // (finish_surface). A stepped-shoulder wall finish of
+                    // only those faces would cut them again, with a flat end
+                    // mill sized for the riser alone.
+                    let surfaced: std::collections::BTreeSet<u64> = surface_finishes
+                        .iter()
+                        .flat_map(|finish| finish["target_faces"].as_array().into_iter().flatten())
+                        .filter_map(Value::as_u64)
+                        .collect();
+                    solid_ops.retain(|op| {
+                        let shoulder = op["kind"] == strategy_targets::WALL_FINISH
+                            && op["target_key"]
+                                .as_str()
+                                .is_some_and(|key| key.starts_with("shoulder-"));
+                        let mut faces = op["target_faces"]
+                            .as_array()
+                            .or_else(|| op["faces"].as_array())
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_u64)
+                            .peekable();
+                        !(shoulder
+                            && faces.peek().is_some()
+                            && faces.all(|face| surfaced.contains(&face)))
+                    });
                     // Surface finishes follow the floors' rest roughing, so
                     // they enter over roughed pockets rather than full stock.
                     ops.extend(solid_ops);
