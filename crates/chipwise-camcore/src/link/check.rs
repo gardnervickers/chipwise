@@ -32,6 +32,8 @@ use super::{
 
 pub(super) const ANGULAR_EPS: f64 = 1.0e-12;
 pub(super) const CURVE_EPS: f64 = 1.0e-8;
+/// Start of the clause an entry refusal gives the incoming stock height in.
+pub(super) const INCOMING_STOCK: &str = " Incoming stock stands ";
 const MAX_AXIAL_BAND_SPLITS: u8 = 4;
 const AXIAL_CLEARANCE_RESOLUTION_MM: f64 = 0.05;
 /// Finest spacing of the occupancy probe for two-stage axial moves.
@@ -488,7 +490,7 @@ impl<'a> Checks<'a, '_, '_> {
             .filter(|&height| height >= 0.05)
         {
             error.message.push_str(&format!(
-                " Incoming stock stands {height:.1} mm above the tool tip at this entry point."
+                "{INCOMING_STOCK}{height:.1} mm above the tool tip at this entry point."
             ));
         }
         error

@@ -77,10 +77,24 @@ fn a_parallel_finish_over_every_upward_bracket_face_builds_its_silhouette() {
     let reason = outcome["reason"].as_str().unwrap_or_default();
     assert!(!reason.contains("planar topology"), "{reason}");
     assert!(!reason.contains("silhouette"), "{reason}");
-    // It gets as far as linking its rows, which needs the silhouette built.
+    // It links the rows it can reach and says how much of the faces that
+    // finishes, rather than refusing over the rows it cannot (#181).
+    assert_eq!(outcome["status"], "planned", "{outcome}");
+    let operation = planned
+        .job
+        .operations
+        .iter()
+        .find(|operation| operation.id == id.as_str())
+        .unwrap();
+    let notes = &operation.readouts["operationNotes"];
     assert!(
-        outcome["status"] == "planned" || outcome["diagnostic"]["stage"] == "Linking",
-        "{outcome}"
+        notes
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|note| note.as_str())
+            .any(|note| note.contains("of the faces") || note.starts_with("Leaves ")),
+        "{notes}"
     );
 }
 
