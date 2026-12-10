@@ -34,9 +34,11 @@ pub fn client_kind(kind: &str) -> &str {
 /// Free width for the tool centre below which Adaptive Wavefront leaves a
 /// pocket and reports it: cross passes in a narrower strip would all be
 /// short moves. Shared by the planner and by the automatic job, which
-/// sizes a follow-up tool to it.
+/// sizes a follow-up tool to it. Never under 3 mm for a tool of 8 mm and
+/// up; a smaller tool takes strips down to three quarters of its radius,
+/// such as the crescent a round bar leaves beside a small part.
 pub fn min_clearing_width(radius: f64) -> f64 {
-    (0.5 * radius).max(3.0)
+    (0.5 * radius).max((0.75 * radius).min(3.0))
 }
 
 /// Free width for the tool centre below which a straight strip is cut with
@@ -78,7 +80,22 @@ pub const BOUNDARY_OFFSET: &str = "boundary_offset_mm";
 /// and [`min_clearing_width`] must fit across it.
 pub fn largest_tool_for(span: f64, allowance: f64) -> f64 {
     let room = span - 2.0 * allowance;
-    (room - 3.0).min(room / 1.25)
+    // The free width left beside the tool shrinks as the tool grows, and
+    // the width it needs does not: the largest tool is where they meet.
+    let fits = |tool: f64| room - tool >= min_clearing_width(0.5 * tool);
+    let (mut low, mut high) = (0.0, room.max(0.0));
+    if !fits(low) {
+        return 0.0;
+    }
+    for _ in 0..60 {
+        let mid = 0.5 * (low + high);
+        if fits(mid) {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    low
 }
 
 /// Room (mm) the kernel keeps between a proposed link and the stock, and
@@ -153,7 +170,8 @@ mod tests {
         let room = 8.0 - 0.3 - radius;
         let needed = chipwise_adaptive::min_helix_room(radius, link_clearance(radius));
         assert!((room - needed).abs() < 1e-6, "{room} {needed}");
-        assert_eq!(largest_tool_for_bore(2.0, 0.3), 0.0);
+        // A 2 mm bore with 0.3 mm on its wall fits no cutter of 1 mm.
+        assert!(largest_tool_for_bore(2.0, 0.3) < 1.0);
     }
 
     #[test]

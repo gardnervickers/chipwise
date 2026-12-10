@@ -55,6 +55,8 @@ pub(super) struct Recipe<'a> {
     /// The picked footprint joined to air through its open ends.
     approach: Option<Region2>,
     centre_limit: Option<Region2>,
+    /// A generated rest roughing: it cuts only within its region.
+    rest: bool,
     /// Cut narrow straight strips with trochoidal loops.
     trochoid: bool,
     /// The part's outline along the tool axis, holes filled, and the vise
@@ -305,7 +307,13 @@ impl<'a> Recipe<'a> {
             region,
             approach,
             centre_limit,
+            rest: input.geometry["generated_rest"] == true,
         })
+    }
+
+    /// Whether this is a generated rest roughing.
+    pub(super) fn rest(&self) -> bool {
+        self.rest
     }
 
     /// The region every level's section is clipped to, if any.
@@ -347,6 +355,7 @@ impl<'a> Recipe<'a> {
             inner: unbounded,
             region,
             centre_limit: self.centre_limit.as_ref(),
+            rest: self.rest,
         });
         let family: &dyn LevelFamily = match &bounded {
             Some(bounded) => bounded,

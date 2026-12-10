@@ -649,10 +649,15 @@ associated with the smallest failing assembly margin lower bound at the
 blocked pose. Equal bounds keep scene order. Cutting-only gouge reports
 `Part`. The field is omitted for an ordinary clear pose.
 
-Leave `PlanEnv::pose_obstacles` as `None`. It reserves a provider for bodies
-that move relative to the part, including spindle housings, trunnion cradles
-and heads. Planning rejects a supplied provider with a clearance-stage
-`PlanError` until pose-dependent clearance is supported.
+`PlanEnv::pose_obstacles` takes a provider for bodies that move relative
+to the part, including spindle housings, trunnion cradles and heads, and
+for joint travel. `MachineObstacles` builds one from a machine profile.
+Resolution answers a finding on a cutting pose or chord with the
+operation's collision response. The standard linker asks the provider
+about every link motion it tries and takes the next way round when one
+meets the machine. A piece or final retract that only the machine keeps
+from linking fails at the linking stage, naming both bodies. Hole cycles
+need `None`. Lowering remains the authority for emitted motion.
 
 ## Collision recovery
 

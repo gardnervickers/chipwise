@@ -147,6 +147,7 @@ impl StandardLinker<'_> {
             test_fault: self.test_fault,
             fixed: &fixed,
             avoid: avoid_scenes.as_ref().map(LinkAvoids::new),
+            machine: Default::default(),
             stock_bounds,
             stock: None,
             local_stock: Some(LocalStock::new(stock, true, env.scene.backend())),
@@ -157,6 +158,7 @@ impl StandardLinker<'_> {
             entry_gouge: std::sync::atomic::AtomicU64::new(f64::NAN.to_bits()),
             entry_held: std::sync::atomic::AtomicBool::new(false),
             radius: assembly_radius(env.assembly),
+            travel_clearance: super::stock::travel_clearance(Some(stock), env.tolerance.total()),
         };
 
         // A transfer floor keeps moves between holes at or above it: only
@@ -206,7 +208,8 @@ impl StandardLinker<'_> {
                 axis,
             };
             let approach = rapid_route(&checks, home, hole.top, home, axis)?;
-            if !checks.station_air(station, self.options.stock_margin)? {
+            // The R plane ends a rapid.
+            if !checks.station_air(station, checks.travel_margin(self.options.stock_margin))? {
                 return Err(checks.error(
                     hole.top,
                     PlanErrorKind::CollisionUnresolved,

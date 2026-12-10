@@ -58,7 +58,7 @@ use self::{
     clearance::{assembly_radius, clearance_surface},
     live::LiveStock,
     order::{order, reverse_piece},
-    stock::{LocalStock, corners},
+    stock::{LocalStock, corners, travel_clearance},
 };
 
 /// Start of the one path note of an operation that keeps partial coverage,
@@ -517,6 +517,9 @@ impl<'a> StandardLinker<'a> {
             .transpose()
             .map_err(error)?;
         let fixture_relink = passes.iter().any(ResolvedPass::has_fixture_split);
+        // Every snapshot this linker checks against shares the incoming
+        // stock's sampling; the virtual box stands in for no stock and is exact.
+        let travel_clearance = travel_clearance(self.stock, env.tolerance.total());
         let fixture_support = fixture_relink.then(|| env.fixture_bounds().flat_map(corners));
         let support: Vec<_> = env
             .part
@@ -668,6 +671,7 @@ impl<'a> StandardLinker<'a> {
                     test_fault: self.test_fault,
                     fixed: &fixed,
                     avoid: avoids.as_ref().map(LinkAvoids::new),
+                    machine: Default::default(),
                     stock_bounds,
                     stock,
                     local_stock: local,
@@ -679,6 +683,7 @@ impl<'a> StandardLinker<'a> {
                     entry_gouge: AtomicU64::new(f64::NAN.to_bits()),
                     entry_held: std::sync::atomic::AtomicBool::new(false),
                     radius,
+                    travel_clearance,
                 };
                 if let Some(view) = probe_stock {
                     if let Some(probe) = probe
@@ -760,12 +765,14 @@ impl<'a> StandardLinker<'a> {
                                 );
                             }
                         }
-                        // An accepted prefix may already have opened this entry.
-                        // Commit just that prefix and retry the unchanged piece.
+                        // An accepted prefix may already have opened this entry,
+                        // or another way round the machine. Commit just that
+                        // prefix and retry the unchanged piece.
                         Err(error)
                             if simulate
                                 && linked > 0
-                                && error.kind == PlanErrorKind::NoAdmissibleEntry =>
+                                && (error.kind == PlanErrorKind::NoAdmissibleEntry
+                                    || error.pose_hit.is_some()) =>
                         {
                             if let Some((profile, queries)) = profile {
                                 profile.retry_queries += queries;
