@@ -157,17 +157,16 @@ def detect_false_ready(trial, report):
         if (path.suffix.lower() in {".ngc", ".txt", ".html"}
                 or path.name.lower().endswith(("setup-sheet.json", ".chipwise.json"))):
             artifacts.append(read_artifact(path))
-    evidence = {item.path for item in artifacts if item.ready and item.incomplete}
-    # Keep contradictions within preliminary downloads. Pair separate evidence
+    # A ready label next to a leftover the job itself shows (setup sheet, job
+    # JSON or program) is intended. Only incompleteness that the persona found
+    # and no downloaded artifact shows makes a ready label false. Pair evidence
     # using the latest setup sheet revision when the downloads identify revisions.
     latest = max((item.revision for item in artifacts if item.revision is not None), default=None)
     current = [item for item in artifacts if item.revision is None or item.revision == latest]
     ready = {item.path for item in current if item.ready}
-    incomplete = {item.path for item in current if item.incomplete}
-    if shows_incomplete(report):
-        incomplete.add(trial / "report.md")
-    if ready and incomplete:
-        evidence.update(ready | incomplete)
+    if not ready or any(item.incomplete for item in current) or not shows_incomplete(report):
+        return []
+    evidence = ready | {trial / "report.md"}
     return sorted(path.relative_to(trial).as_posix() for path in evidence)
 
 
