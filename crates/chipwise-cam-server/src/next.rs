@@ -151,7 +151,7 @@ async fn plan_operation(
             .iter()
             .find(|operation| operation.id == op && !state.draft.is_deleted(&op))
             .ok_or_else(|| missing_operation(&op))?;
-        if !app.registry().supports(&operation.kind) {
+        if !app.registry().supports(operation.kind.as_str()) {
             let mut error =
                 ApiError::invalid(format!("no strategy available yet for {}", operation.kind));
             error.details = Some(json!({"kind":operation.kind}));

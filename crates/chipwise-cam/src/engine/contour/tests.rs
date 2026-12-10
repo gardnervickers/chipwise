@@ -1,3 +1,4 @@
+use crate::spec::OpKind;
 use std::{collections::BTreeMap, fs, path::Path, sync::Arc, time::Instant};
 
 use chipwise_camcheck::{
@@ -242,7 +243,7 @@ fn bottom_setup_profiles_along_its_mounted_axis() {
         .job
         .operations
         .iter()
-        .find(|operation| operation.kind == "outside_profile")
+        .find(|operation| operation.kind == OpKind::OutsideProfile)
         .expect("bottom profile operation");
     let Some(path) = program
         .toolpaths
@@ -322,7 +323,7 @@ fn samples_profile_through_the_app() {
         baseline.job.step.filename = format!("{name}.step");
         let mut total = 0;
         for operation in &mut baseline.job.operations {
-            operation.enabled = operation.kind == "outside_profile";
+            operation.enabled = operation.kind == OpKind::OutsideProfile;
             total += usize::from(operation.enabled);
         }
         assert!(total > 0, "{name} has no resolved exterior profile");
@@ -427,7 +428,7 @@ fn bracket_wear_profiles_through_the_app() {
         .job;
     let mut profiles = Vec::new();
     for operation in &mut job.operations {
-        operation.enabled = operation.kind == "outside_profile";
+        operation.enabled = operation.kind == OpKind::OutsideProfile;
         if operation.enabled {
             operation
                 .overrides

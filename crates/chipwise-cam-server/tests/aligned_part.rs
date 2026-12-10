@@ -1,3 +1,4 @@
+use chipwise_cam::spec::OpKind;
 use std::{fs, path::Path, process::Command};
 
 use chipwise_cam::Job;
@@ -187,8 +188,8 @@ fn flip_coupon_aligned_and_shifted_replay() {
     // pockets cut, which takes most of this part's planning time.
     let mut job = outlined(&part, Job::default());
     for operation in &mut job.operations {
-        operation.enabled = operation.kind == "outside_profile"
-            || operation.kind == "facing" && operation.setup == "top";
+        operation.enabled = operation.kind == OpKind::OutsideProfile
+            || operation.kind == OpKind::Facing && operation.setup == "top";
     }
     // The default stock stands 1 mm above the 40 x 30 mm top face.
     aligned_and_shifted_replay(FLIP, "flip", &job, 40.0 * 30.0 * 1.0);
@@ -214,7 +215,7 @@ fn alignment_records_setup_without_toolpaths() {
         },
     );
     for operation in &mut job.operations {
-        operation.enabled = operation.kind == "facing";
+        operation.enabled = operation.kind == OpKind::Facing;
     }
     let planned = chipwise_cam_server::plan_for_part(&part, "cube.step", job).unwrap();
     let toolpaths = |setup: &str| {
@@ -246,7 +247,7 @@ fn replay_manifest_keeps_workbench_operation_labels() {
     // cut is left enabled.
     let mut job = outlined(&part, Job::default());
     for operation in &mut job.operations {
-        operation.enabled = operation.kind == "facing";
+        operation.enabled = operation.kind == OpKind::Facing;
     }
     let op_id = &job
         .operations
@@ -308,7 +309,7 @@ fn a_standalone_replay_checks_the_setup_fixtures_and_clearance() {
         },
     );
     for operation in &mut job.operations {
-        operation.enabled = operation.kind == "facing";
+        operation.enabled = operation.kind == OpKind::Facing;
     }
     let job_file = root.join("cube.chipwise.json");
     fs::write(&job_file, serde_json::to_vec(&job).unwrap()).unwrap();

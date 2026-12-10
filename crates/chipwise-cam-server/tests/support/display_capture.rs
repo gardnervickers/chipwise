@@ -40,9 +40,9 @@ impl Capture {
         );
         self.0.push(json!({
             "case": case,
-            "displayKindId": display_kind_id(&op.kind),
+            "displayKindId": display_kind_id(op.kind.as_str()),
             "displayKind": display_kind(op, calculated),
-            "operationName": operation_name(&op.kind, geometry),
+            "operationName": operation_name(op.kind.as_str(), geometry),
             "resolvedKindName": operation_name(display_kind(op, calculated), geometry),
             "operationDisplayName": operation_display_name(Some(draft), op, geometry),
             "calculatedParams": stable_json::record(&json!(calculated_params(op, setup, geometry, calculated, tool))),

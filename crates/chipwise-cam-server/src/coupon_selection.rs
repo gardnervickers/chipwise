@@ -265,7 +265,7 @@ fn flipped_contour_picker_resolves_outer_edges_and_walls() {
         assert_eq!(beside, 1, "{edge}");
     }
 
-    let contour = spec::native_spec(spec::targets::OUTSIDE_PROFILE)
+    let contour = spec::native_spec(spec::targets::OUTSIDE_PROFILE.as_str())
         .unwrap()
         .client_kinds[0]
         .id;
@@ -400,8 +400,8 @@ fn linked_chains_follow_their_source_and_survive_save_and_restore() {
 fn parallel_finish_keeps_picked_faces_and_authored_options() {
     let client = |native: &str| spec::native_spec(native).unwrap().client_kinds[0].id;
     let (flat_kind, parallel_kind) = (
-        client(spec::targets::FLAT_FINISH),
-        client(spec::targets::PARALLEL_FINISH),
+        client(spec::targets::FLAT_FINISH.as_str()),
+        client(spec::targets::PARALLEL_FINISH.as_str()),
     );
     let catalog = presentation::operation_kinds();
     let parallel = catalog

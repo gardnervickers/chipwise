@@ -24,7 +24,7 @@ const SPACING_MM: f64 = 0.3;
 #[ignore = "STEP sample and whole-stock posted replay"]
 async fn shaft_wrapped_pocket_posts_with_pivot_math() {
     // The pocket floor is the 10 mm radius cylinder of the 24 mm bar.
-    shaft_wrapped(None, WRAPPED_POCKET, 10.0, None, "wrapped/shaft").await;
+    shaft_wrapped(None, WRAPPED_POCKET.as_str(), 10.0, None, "wrapped/shaft").await;
 }
 
 /// The groove around the shaft: rows and walls turn full circles.
@@ -34,7 +34,7 @@ async fn shaft_groove_runs_all_the_way_around() {
     // The groove floor is the 10.5 mm radius cylinder.
     shaft_wrapped(
         Some(SHAFT_GROOVE),
-        WRAPPED_POCKET,
+        WRAPPED_POCKET.as_str(),
         10.5,
         None,
         "wrapped/shaft-groove",
@@ -52,7 +52,7 @@ async fn shaft_rotary_finish_rings_the_bar() {
     // ahead of them.
     shaft_wrapped(
         Some(SHAFT_GROOVE),
-        ROTARY_FINISH,
+        ROTARY_FINISH.as_str(),
         12.0,
         Some("bm3"),
         "rotary/shaft-finish",
@@ -70,7 +70,7 @@ const LOBE: &[u8] = include_bytes!("../../../../../cam/samples/lobe.step");
 async fn lobe_is_roughed_from_the_bar_in_levels() {
     shaft_wrapped(
         Some(LOBE),
-        ROTARY_ROUGH,
+        ROTARY_ROUGH.as_str(),
         9.0,
         Some("em6"),
         "rotary/lobe-rough",
@@ -211,7 +211,7 @@ async fn shaft_wrapped(
     // Retarget the same operation by selecting its STEP edges manually. The
     // resolved cylindrical floor, cutter choice and every cutting movement
     // must agree with the single face pick, on a sector and on a full band.
-    if kind == WRAPPED_POCKET {
+    if kind == WRAPPED_POCKET.as_str() {
         let chains = part.face_chains(floor_face as usize).unwrap();
         call(
             &app,
@@ -756,8 +756,8 @@ async fn lobe_default_plan_roughs_and_finishes_turning() {
         assert_eq!(op["status"], "generated", "{} {}", op["name"], op["reason"]);
     }
     let kinds: Vec<_> = ops.iter().map(|op| op["kind"].as_str().unwrap()).collect();
-    let rough = kinds.iter().position(|kind| *kind == ROTARY_ROUGH);
-    let finish = kinds.iter().position(|kind| *kind == ROTARY_FINISH);
+    let rough = kinds.iter().position(|kind| *kind == ROTARY_ROUGH.as_str());
+    let finish = kinds.iter().position(|kind| *kind == ROTARY_FINISH.as_str());
     assert!(
         rough.is_some() && finish.is_some() && rough < finish,
         "{kinds:?}"

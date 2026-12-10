@@ -1,3 +1,4 @@
+use crate::spec::OpKind;
 use serde_json::{Map, Value, json};
 
 use super::*;
@@ -31,7 +32,7 @@ fn overrides(heights: Value) -> Map<String, Value> {
     map
 }
 
-fn resolve(kind: &str, setup: &Value, heights: Value) -> Result<Resolved, String> {
+fn resolve(kind: OpKind, setup: &Value, heights: Value) -> Result<Resolved, String> {
     resolve_for(kind, &overrides(heights), setup).map(|resolved| resolved.expect("heights"))
 }
 
@@ -283,13 +284,13 @@ fn holes_take_hole_relative_and_drill_heights() {
 
 #[test]
 fn support_is_published_per_strategy() {
-    let roughing = HeightSupport::for_spec(super::super::spec(ROUGHING).unwrap());
+    let roughing = HeightSupport::for_spec(ROUGHING.spec());
     assert!(roughing.clearance && roughing.retract && roughing.feed && roughing.bottom);
     assert!(!roughing.top && !roughing.holes);
-    let holes = HeightSupport::for_spec(super::super::spec(HOLES).unwrap());
+    let holes = HeightSupport::for_spec(HOLES.spec());
     // Holes feed from the feed height, their cycle R plane (#90).
     assert!(holes.holes && holes.drill_tip && holes.bottom && holes.feed);
-    let finish = HeightSupport::for_spec(super::super::spec(PARALLEL_FINISH).unwrap());
+    let finish = HeightSupport::for_spec(PARALLEL_FINISH.spec());
     assert!(finish.top && finish.bottom);
     let described = holes.describe();
     let bottom = &described["heights"][4];

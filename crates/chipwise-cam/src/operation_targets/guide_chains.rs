@@ -203,7 +203,7 @@ pub(super) fn geometry(
         && !operation
             .overrides
             .contains_key(crate::spec::params::FLOOR_Z.key())
-        && crate::spec::heights::resolve_for(kind.as_str(), &operation.overrides, surface.setup)?
+        && crate::spec::heights::resolve_for(kind, &operation.overrides, surface.setup)?
             .and_then(|h| h.at(crate::spec::heights::Slot::Bottom))
             .is_none()
     {

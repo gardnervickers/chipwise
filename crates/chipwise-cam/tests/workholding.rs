@@ -115,7 +115,7 @@ fn default_cube_workholding_across_material_catalog() {
                 .job
                 .operations
                 .iter()
-                .find(|op| op.kind == "roughing")
+                .find(|op| op.kind == OpKind::Roughing)
                 .unwrap();
             assert_eq!(rough.status.as_deref(), Some("planned"));
             assert!(
@@ -156,7 +156,7 @@ fn tiny_vise_workholding_refuses_facing() {
         .unwrap()
         .job;
     for op in &mut job.operations {
-        op.enabled = op.kind == "facing";
+        op.enabled = op.kind == OpKind::Facing;
     }
     let planned = plan(&part, job).unwrap();
     let assessment = &planned.plan["setups"][0]["workholding_adequacy"];
@@ -171,7 +171,7 @@ fn tiny_vise_workholding_refuses_facing() {
             .find(|op| heaviest["id"] == op.id)
             .unwrap()
             .kind,
-        "facing"
+        OpKind::Facing
     );
     assert_eq!(planned.readiness["state"], "blocked");
     assert!(!planned.export.eligible);

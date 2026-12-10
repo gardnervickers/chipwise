@@ -659,7 +659,7 @@ fn generated_floor_rest_is_roughed_inside_the_pocket() {
         .suggested
         .operations
         .iter()
-        .find(|op| op.kind == "roughing" && op.id != rest)
+        .find(|op| op.kind == OpKind::Roughing && op.id != rest)
         .expect("whole-part roughing")
         .id
         .clone();
@@ -667,7 +667,7 @@ fn generated_floor_rest_is_roughed_inside_the_pocket() {
         .suggested
         .operations
         .iter()
-        .find(|op| op.kind == "flat_finish" && op.name.starts_with("Finish floor"))
+        .find(|op| op.kind == OpKind::FlatFinish && op.name.starts_with("Finish floor"))
         .expect("pocket floor finish")
         .id
         .clone();
@@ -717,7 +717,7 @@ fn deep_pocket_is_roughed_below_the_vise_jaws() {
             .suggested
             .operations
             .iter()
-            .find(|op| op.kind == kind && op.name.starts_with(name))
+            .find(|op| op.kind.as_str() == kind && op.name.starts_with(name))
             .unwrap_or_else(|| panic!("no suggested {name}"))
             .id
             .clone()
@@ -775,7 +775,7 @@ fn deep_pocket_lobes_beside_a_boss_get_a_rest_tool_with_helix_room() {
         .clone();
     let floor = ops
         .iter()
-        .find(|op| op.kind == "flat_finish" && op.name.starts_with("Finish floor"))
+        .find(|op| op.kind == OpKind::FlatFinish && op.name.starts_with("Finish floor"))
         .expect("pocket floor finish")
         .id
         .clone();

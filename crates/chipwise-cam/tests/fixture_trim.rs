@@ -1,3 +1,4 @@
+use chipwise_cam::spec::OpKind;
 use chipwise_cam::{
     Job, OperationTargets, Part, Planned, Planner, Stock, Workholding, analyse_step,
     effective_tool_library,
@@ -50,7 +51,7 @@ fn bracket_operation(kind: &str) -> (Part, Planner, Job, String) {
         .job;
     let mut id = None;
     for operation in &mut job.operations {
-        operation.enabled = operation.kind == kind;
+        operation.enabled = operation.kind.as_str() == kind;
         if operation.enabled {
             id = Some(operation.id.clone());
             if kind == "outside_profile" {
@@ -373,7 +374,7 @@ fn slot_strategy_trims_a_keepout_and_replays_the_named_leftover() {
     let (part, mut planner, mut job, _) = bracket_operation("slot");
     let mut id = None;
     for op in &mut job.operations {
-        op.enabled = op.kind == "slot" && op.name == "Mill 6 mm slot";
+        op.enabled = op.kind == OpKind::Slot && op.name == "Mill 6 mm slot";
         if op.enabled {
             id = Some(op.id.clone());
         }

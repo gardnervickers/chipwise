@@ -134,7 +134,7 @@ impl<'a> SetupCases<'a> {
             );
             if let Some(template) = self.templates.iter().find(|candidate| {
                 candidate["kind"] == operation.kind
-                    && crate::operation_id(setup, &operation.kind, candidate) == operation.id
+                    && crate::operation_id(setup, operation.kind.as_str(), candidate) == operation.id
             }) {
                 self.retarget(
                     capture,

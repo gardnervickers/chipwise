@@ -139,7 +139,7 @@ fn a_restored_job_mills_the_slot_before_the_wall_finish_it_prepares() {
         "slots.step",
         SLOTS,
         "Mill 12 mm slot",
-        &[targets::WALL_FINISH],
+        &[targets::WALL_FINISH.as_str()],
     );
 }
 
@@ -151,7 +151,7 @@ fn a_restored_job_machines_the_floor_hole_before_the_pocket_finishes() {
         "pocket-hole.step",
         POCKET_HOLE,
         "Machine 1 × Ø6 mm",
-        &[targets::FLAT_FINISH, targets::WALL_FINISH],
+        &[targets::FLAT_FINISH.as_str(), targets::WALL_FINISH.as_str()],
     );
 }
 
@@ -172,12 +172,12 @@ fn restores_preparation_before_finishes(
         .outline(&part, job, NextRegistry::production())
         .unwrap()
         .job;
-    let finish = |kind: &str| matches!(kind, targets::FLAT_FINISH | targets::WALL_FINISH);
-    let late = |kind: &str| !finish(kind) && !matches!(kind, targets::ROUGHING | targets::FACING);
+    let finish = |kind: OpKind| matches!(kind, targets::FLAT_FINISH | targets::WALL_FINISH);
+    let late = |kind: OpKind| !finish(kind) && !matches!(kind, targets::ROUGHING | targets::FACING);
     let mut order: Vec<_> = job
         .operations
         .iter()
-        .map(|op| (late(&op.kind), op.order, op.id.clone()))
+        .map(|op| (late(op.kind), op.order, op.id.clone()))
         .collect();
     order.sort();
     for (index, (_, _, id)) in order.into_iter().enumerate() {
@@ -306,7 +306,7 @@ fn finishes_after_roughing(
         let finishes = outline.job.operations.iter().filter(|op| {
             op.enabled
                 && matches!(
-                    op.kind.as_str(),
+                    op.kind,
                     targets::FLAT_FINISH | targets::WALL_FINISH | targets::SLOT
                 )
         });

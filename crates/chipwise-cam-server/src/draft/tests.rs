@@ -726,7 +726,7 @@ fn invalid_saved_selections_reach_the_planner_and_reset_from_either_layer() {
             let mut op = Operation {
                 id: ID.into(),
                 setup: "top".into(),
-                ..Operation::new(kind.parse().unwrap())
+                ..Operation::new(kind)
             };
             let case = format!("{kind} {fields} native_only={native_only}");
             let fields = fields.as_object().unwrap().clone();
@@ -977,11 +977,11 @@ fn bulk_cutting_edits_apply_by_tool_selection_and_material_or_not_at_all() {
         op
     };
     draft.engine.operations = vec![
-        milled("face-1", chipwise_cam::spec::targets::FACING, "em12"),
+        milled("face-1", chipwise_cam::spec::targets::FACING.as_str(), "em12"),
         hole("bore-1", "em6", "bore"),
         milled(
             "profile-1",
-            chipwise_cam::spec::targets::OUTSIDE_PROFILE,
+            chipwise_cam::spec::targets::OUTSIDE_PROFILE.as_str(),
             "em6",
         ),
         hole("drill-1", "dr6", "drill"),

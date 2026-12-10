@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+use crate::spec::OpKind;
 use std::{
     cell::OnceCell,
     collections::BTreeMap,
@@ -139,7 +140,7 @@ impl NextPlanInput<'_> {
     pub fn authored_heights(&self) -> Result<AuthoredHeights, String> {
         use spec::heights::{HeightSurface, Retraction, Slot};
         let resolved = spec::heights::resolve_for(
-            &self.operation.kind,
+            self.operation.kind,
             &self.operation.overrides,
             self.operation_setup,
         )?
@@ -483,7 +484,7 @@ impl NextRegistry {
     }
 
     pub(crate) fn planner_for(&self, op: &Operation) -> Result<&dyn NextPlanner, NextPlanError> {
-        self.planner(&op.kind)
+        self.planner(op.kind.as_str())
     }
 
     pub fn kinds(&self) -> impl Iterator<Item = &str> {
@@ -518,7 +519,7 @@ impl NextRegistry {
             .ok_or_else(|| NextPlanError::OperationNotFound {
                 operation: id.into(),
             })?;
-        self.planner(&operation.kind)?;
+        self.planner(operation.kind.as_str())?;
         planned
             .programs
             .iter()
@@ -561,7 +562,7 @@ fn input_error(operation: &Operation, message: impl Into<String>) -> NextPlanErr
 fn uses_swarf(job: &Job) -> bool {
     job.operations
         .iter()
-        .any(|operation| operation.enabled && operation.kind == "swarf_finish")
+        .any(|operation| operation.enabled && operation.kind == OpKind::SwarfFinish)
 }
 
 #[derive(Default)]
@@ -702,7 +703,7 @@ pub(crate) fn run(
         reads.opaque();
     }
     // A replacement planner for a built-in kind uses that kind's chain.
-    let strategy = spec::spec(&operation.kind);
+    let strategy = spec::spec(operation.kind.as_str());
     let dispatch = strategy.map_or(Chain::Standard, |strategy| strategy.chain);
     let operation_chain = OperationChain {
         inputs,
@@ -714,7 +715,7 @@ pub(crate) fn run(
     };
     let operation_setup = inputs.operation_setup.unwrap_or(resolved_setup);
     let frame = frame::resolve(&frame::FrameSources {
-        kind: &operation.kind,
+        kind: operation.kind.as_str(),
         operation_setup,
         resolved_setup,
         setup,
@@ -723,7 +724,7 @@ pub(crate) fn run(
     });
     // Hole cycles read their heights in the hole adapter.
     let milling_heights =
-        spec::heights::resolve_for(&operation.kind, &operation.overrides, operation_setup)
+        spec::heights::resolve_for(operation.kind, &operation.overrides, operation_setup)
             .map_err(|message| input_error(operation, message))?
             .filter(|_| {
                 strategy

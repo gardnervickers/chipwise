@@ -245,7 +245,7 @@ fn resolve_geometry(
     let Some(targets) = operation.targets.as_ref() else {
         return geometry_without_chains(operation, templates, surface);
     };
-    let strategy = target_strategy(&operation.kind).ok_or("unknown operation kind")?;
+    let strategy = target_strategy(operation.kind.as_str()).ok_or("unknown operation kind")?;
     let kind = strategy.native_kind;
     let rules = &strategy.targets;
     if targets.chain_source.is_some() {
@@ -421,12 +421,12 @@ fn geometry_without_chains(
             .iter()
             .find(|candidate| {
                 candidate["kind"] == operation.kind
-                    && crate::operation_id(&operation.setup, &operation.kind, candidate) == id
+                    && crate::operation_id(&operation.setup, operation.kind.as_str(), candidate) == id
             })
             .cloned()
             .ok_or_else(|| "the duplicated operation's geometry is no longer available".into());
     }
-    let strategy = target_strategy(&operation.kind).ok_or("unknown operation kind")?;
+    let strategy = target_strategy(operation.kind.as_str()).ok_or("unknown operation kind")?;
     let kind = strategy.native_kind;
     let rules = &strategy.targets;
     let targets = operation
@@ -520,10 +520,10 @@ fn geometry_without_chains(
         .nominal_holes
         .filter(|rule| operation.overrides.contains_key(rule.pilot_setting));
     let source_kind = nominal_holes.map_or_else(
-        || rules.template_kind.unwrap_or(kind.as_str()),
+        || rules.template_kind.unwrap_or(kind),
         |rule| rule.template_kind,
     );
-    let source_rules = spec::native_targets(source_kind).expect("source target strategy");
+    let source_rules = spec::native_targets(source_kind);
     let surface_finish = rules.resolution == Resolution::Surface;
     let surface_faces = if surface_finish {
         surface.faces(targets, rules)?
@@ -559,14 +559,14 @@ fn geometry_without_chains(
         && missing_features.is_empty();
     let mut matches = Vec::new();
     for candidate in templates {
-        let candidate_kind = candidate["kind"].as_str().unwrap_or("");
+        let candidate_kind = OpKind::of(&candidate["kind"]);
         let contour_edges = candidate["contour_edge_ids"]
             .as_array()
             .filter(|_| !source_rules.contour_edge_targets.is_empty());
-        let matches_kind = candidate_kind == source_kind
-            || source_rules.alternate_template_kind == Some(candidate_kind)
+        let matches_kind = candidate_kind == Some(source_kind)
+            || candidate_kind.is_some() && source_rules.alternate_template_kind == candidate_kind
             || contour_edges.is_some()
-                && source_rules.contour_edge_targets.contains(&candidate_kind);
+                && candidate_kind.is_some_and(|kind| source_rules.contour_edge_targets.contains(&kind));
         if !matches_kind || candidate.get("refusal").is_some() {
             continue;
         }
@@ -721,7 +721,7 @@ fn geometry_without_chains(
 }
 
 fn apply_nominal_threads(operation: &Operation, matches: &mut [Value]) -> Result<(), String> {
-    if let Some(rule) = target_strategy(&operation.kind)
+    if let Some(rule) = target_strategy(operation.kind.as_str())
         .and_then(|s| s.targets.nominal_holes)
         .filter(|r| operation.overrides.contains_key(r.pilot_setting))
     {
@@ -774,7 +774,8 @@ fn apply_nominal_threads(operation: &Operation, matches: &mut [Value]) -> Result
 }
 
 pub(crate) fn rest_kind(kind: &str) -> bool {
-    spec::FinishClass::for_native_kind(kind) == spec::FinishClass::Rest
+    kind.parse()
+        .is_ok_and(|kind| spec::FinishClass::for_native_kind(kind) == spec::FinishClass::Rest)
 }
 
 pub(crate) struct SurfaceTargets<'a> {
@@ -1044,11 +1045,11 @@ pub(crate) fn retarget(
         .as_array()
         .cloned()
         .unwrap_or_else(|| vec![template.clone()]);
-    let surface_template = spec::native_targets(&scoped.kind)
+    let surface_template = Some(spec::native_targets(scoped.kind))
         .filter(|rules| rules.resolution == Resolution::Surface)
         .and_then(|rules| rules.template_kind);
     if let Some(kind) = surface_template {
-        scoped.kind = OpKind::named(kind);
+        scoped.kind = kind;
         for candidate in &mut templates {
             candidate["kind"] = json!(kind);
         }
@@ -1069,7 +1070,7 @@ pub(crate) fn retarget(
 }
 
 fn select(candidate: &Value, targets: &OperationTargets) -> Result<Value, String> {
-    let rules = candidate["kind"].as_str().and_then(spec::native_targets);
+    let rules = OpKind::of(&candidate["kind"]).map(spec::native_targets);
     if rules.is_some_and(|rules| rules.resolution == Resolution::Chamfer) {
         return Ok(select_chamfer(candidate, targets));
     }

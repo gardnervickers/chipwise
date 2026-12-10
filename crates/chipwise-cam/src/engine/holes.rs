@@ -11,6 +11,7 @@
 //! milling uses the recognized pitch. With a clockwise cutter, an internal
 //! right-hand thread climbs bottom-up and cuts conventionally top-down.
 
+use crate::spec::OpKind;
 use std::collections::BTreeMap;
 
 use chipwise_camcore::{
@@ -112,7 +113,7 @@ impl NextPlanner for Planner {
         let mut tap_pilot = None;
         let breakthrough = number(&params::BREAKTHROUGH)?.unwrap_or(1.0);
         let heights =
-            heights::resolve_for(&operation.kind, &operation.overrides, input.operation_setup)
+            heights::resolve_for(operation.kind, &operation.overrides, input.operation_setup)
                 .map_err(invalid)?;
         let CycleLevels {
             initial: clearance,
@@ -712,7 +713,7 @@ pub(crate) fn breakthroughs(
         .ok()?
         .unwrap_or(1.0);
     let axial_stock = axial_stock(operation).ok()?;
-    let heights = heights::resolve_for(&operation.kind, &operation.overrides, setup).ok()?;
+    let heights = heights::resolve_for(operation.kind, &operation.overrides, setup).ok()?;
     let drills = regions(geometry)
         .filter(|group| !group["refusal"].is_string())
         .filter_map(|group| {
@@ -754,11 +755,11 @@ pub(crate) fn breakthroughs(
 
 fn kind(operation: &Operation, tool: &Value, rigid_tap: bool) -> Result<HoleKind, String> {
     let tap_mode = || params::TAP_MODE.decode(operation.overrides.get(params::TAP_MODE.key()));
-    Ok(match operation.kind.as_str() {
-        "spot" | "spot_drill" => HoleKind::SpotDrill,
-        "thread" | "thread_mill" => HoleKind::ThreadMill,
+    Ok(match operation.kind {
+        OpKind::Spot => HoleKind::SpotDrill,
+        OpKind::Thread => HoleKind::ThreadMill,
         // Only rigid tapping is implemented. Other holders never fall back to it.
-        "tap" | "tapping" => match tap_mode() {
+        OpKind::Tap => match tap_mode() {
             Some("threadMill") => HoleKind::ThreadMill,
             Some(mode @ ("floating" | "floating_holder" | "manual")) => {
                 return Err(format!(
@@ -775,14 +776,14 @@ fn kind(operation: &Operation, tool: &Value, rigid_tap: bool) -> Result<HoleKind
             None if !rigid_tap && tool.get("tooth_height").is_some() => HoleKind::ThreadMill,
             _ => HoleKind::Tapping,
         },
-        "counterbore" => HoleKind::Counterbore,
-        "reaming" => HoleKind::Reaming,
-        "bore" => HoleKind::Bore,
-        "drilling" => HoleKind::Drilling,
-        "holes" if matches!(tool["type"].as_str(), Some("end_mill" | "boring_bar")) => {
+        OpKind::Counterbore => HoleKind::Counterbore,
+        OpKind::Reaming => HoleKind::Reaming,
+        OpKind::Bore => HoleKind::Bore,
+        OpKind::Drilling => HoleKind::Drilling,
+        OpKind::Holes if matches!(tool["type"].as_str(), Some("end_mill" | "boring_bar")) => {
             HoleKind::Bore
         }
-        "holes" => HoleKind::Drilling,
+        OpKind::Holes => HoleKind::Drilling,
         _ => return Err(format!("Unsupported hole operation {}", operation.kind)),
     })
 }

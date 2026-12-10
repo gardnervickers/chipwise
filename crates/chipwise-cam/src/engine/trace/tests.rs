@@ -102,7 +102,7 @@ fn trace_edges(
         ..Default::default()
     };
     let id = job
-        .add_operation(TRACE, &setup, targets, None, Default::default())
+        .add_operation(TRACE.as_str(), &setup, targets, None, Default::default())
         .unwrap();
     let op = job.operations.iter_mut().find(|op| op.id == id).unwrap();
     for (key, value) in overrides {
@@ -196,7 +196,7 @@ fn a_negative_trace_depth_is_refused() {
         ..Default::default()
     };
     let id = job
-        .add_operation(TRACE, &setup, targets, None, Default::default())
+        .add_operation(TRACE.as_str(), &setup, targets, None, Default::default())
         .unwrap();
     let op = job.operations.iter_mut().find(|op| op.id == id).unwrap();
     op.overrides.insert("trace_depth_mm".into(), json!(-1.0));
@@ -243,7 +243,7 @@ fn guide_chains_trace_opposite_cube_edges_without_cutting_across() {
     let setup = job.setups[0].id.clone();
     let id = job
         .add_operation(
-            TRACE,
+            TRACE.as_str(),
             &setup,
             OperationTargets {
                 chains: picks.to_vec(),
@@ -323,7 +323,7 @@ fn picked_edges_ramp_into_each_level_along_the_stroke() {
             ..Default::default()
         };
         let id = job
-            .add_operation(TRACE, &setup, targets, None, Default::default())
+            .add_operation(TRACE.as_str(), &setup, targets, None, Default::default())
             .unwrap();
         let op = job.operations.iter_mut().find(|op| op.id == id).unwrap();
         for (key, value) in [
@@ -394,7 +394,7 @@ fn a_trace_lead_that_cannot_start_in_air_refuses_the_toolpath() {
             ..Default::default()
         };
         let id = job
-            .add_operation(TRACE, &setup, targets, None, Default::default())
+            .add_operation(TRACE.as_str(), &setup, targets, None, Default::default())
             .unwrap();
         let op = job.operations.iter_mut().find(|op| op.id == id).unwrap();
         for (key, value) in overrides {

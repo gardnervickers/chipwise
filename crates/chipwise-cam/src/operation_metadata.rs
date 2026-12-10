@@ -18,7 +18,7 @@ pub(crate) fn name_operation(operation: &mut Operation, geometry: &Value) {
     {
         return;
     }
-    let kind = &operation.kind;
+    let kind = operation.kind.as_str();
     operation.name = native_naming(kind).operation_name(kind, geometry, &operation.overrides);
 }
 

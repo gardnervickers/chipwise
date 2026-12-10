@@ -596,7 +596,7 @@ mod tests {
         let params = serde_json::from_value(json!({"tool":"em10","stepover_mm":2.0})).unwrap();
         let id = job
             .add_operation(
-                crate::spec::targets::FACING,
+                crate::spec::targets::FACING.as_str(),
                 &setup,
                 OperationTargets {
                     chains,
