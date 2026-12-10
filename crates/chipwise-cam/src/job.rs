@@ -1484,7 +1484,7 @@ impl CutContext<'_> {
             }
         }
         if crate::operation_targets::rest_kind(operation.kind.as_str()) {
-            operation_settings::resolve_rest(&mut settings, wanted, operation.kind.as_str());
+            operation_settings::resolve_rest(&mut settings, wanted, operation.kind);
         }
         if matches!(kind, Facing | Flat) {
             // Recessed floors can need an in-floor ramp through the skin

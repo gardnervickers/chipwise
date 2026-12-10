@@ -5,6 +5,16 @@ use chipwise_feeds::surface_finish::{
 use serde::{Deserialize, Deserializer, Serialize, de};
 use serde_json::{Map, Value, json};
 
+use crate::spec::{
+    OpKind, Setting,
+    settings::{
+        FEED, FINISH_STRATEGY, MIN_REST_VOLUME, OFFSET_PASSES, PECK, PITCH, PLUNGE,
+        REFERENCE_ALLOWANCE, REFERENCE_CORNER_RADIUS, REFERENCE_DIAMETER, REST_OVERLAP,
+        REST_SLOPE, REST_SOURCE, REST_TOLERANCE, ROUGHING_FEED, ROUGHING_STEPDOWN,
+        ROUGHING_STEPOVER, SPINDLE_RPM, STEPDOWN, STEPOVER, STOCK_TO_LEAVE, TOOL,
+    },
+};
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(untagged)]
 pub enum FinishAllowance {
@@ -211,20 +221,7 @@ impl Settings {
         for (key, value) in calculated.as_object().into_iter().flatten() {
             if !self.tags.contains_key(key)
                 && !value.is_null()
-                && matches!(
-                    key.as_str(),
-                    "spindle_rpm"
-                        | "feed_mm_min"
-                        | "plunge_mm_min"
-                        | "stepdown_mm"
-                        | "stepover_mm"
-                        | "roughing_stepdown_mm"
-                        | "roughing_stepover_mm"
-                        | "roughing_feed_mm_min"
-                        | "peck_mm"
-                        | "tool"
-                        | "pitch_mm"
-                )
+                && CALCULATED.iter().any(|setting| setting.native == key)
             {
                 if let Some(requested) = wanted.get(key) {
                     self.set(key, requested.clone(), "override");
@@ -239,6 +236,21 @@ impl Settings {
         Value::Object(self.tags)
     }
 }
+
+/// Settings the cutting calculation suggests a value for.
+const CALCULATED: &[&Setting] = &[
+    &SPINDLE_RPM,
+    &FEED,
+    &PLUNGE,
+    &STEPDOWN,
+    &STEPOVER,
+    &ROUGHING_STEPDOWN,
+    &ROUGHING_STEPOVER,
+    &ROUGHING_FEED,
+    &PECK,
+    &TOOL,
+    &PITCH,
+];
 
 fn unit(key: &str) -> Option<&'static str> {
     if key.ends_with("_mm_min") {
@@ -260,39 +272,25 @@ fn unit(key: &str) -> Option<&'static str> {
     }
 }
 
-pub(crate) const REST_FIELDS: &[&str] = &[
-    "rest_source",
-    "reference_diameter_mm",
-    "reference_corner_radius_mm",
-    "reference_allowance_mm",
-    "rest_tolerance_mm",
-    "minimum_rest_volume_mm3",
-    "rest_overlap_mm",
-    "stock_to_leave_mm",
-    "containment",
-    "avoid",
-    "height",
-];
-
-pub(crate) fn resolve_rest(settings: &mut Settings, wanted: &Value, kind: &str) {
-    for (key, default) in [
-        ("rest_source", json!("in_process")),
-        ("reference_diameter_mm", Value::Null),
-        ("reference_corner_radius_mm", json!(0.0)),
-        ("reference_allowance_mm", json!(0.0)),
-        ("rest_tolerance_mm", Value::Null),
-        ("minimum_rest_volume_mm3", json!(0.0)),
-        ("rest_overlap_mm", json!(0.0)),
-        ("stock_to_leave_mm", json!(0.0)),
+pub(crate) fn resolve_rest(settings: &mut Settings, wanted: &Value, kind: OpKind) {
+    for (setting, default) in [
+        (&REST_SOURCE, json!("in_process")),
+        (&REFERENCE_DIAMETER, Value::Null),
+        (&REFERENCE_CORNER_RADIUS, json!(0.0)),
+        (&REFERENCE_ALLOWANCE, json!(0.0)),
+        (&REST_TOLERANCE, Value::Null),
+        (&MIN_REST_VOLUME, json!(0.0)),
+        (&REST_OVERLAP, json!(0.0)),
+        (&STOCK_TO_LEAVE, json!(0.0)),
     ] {
-        settings.resolve(key, wanted, &Value::Null, default);
+        settings.resolve(setting.native, wanted, &Value::Null, default);
     }
-    if kind == "rest" {
-        settings.resolve("finish_strategy", wanted, &Value::Null, json!("automatic"));
-        settings.resolve("rest_slope_deg", wanted, &Value::Null, json!(45.0));
+    if kind == OpKind::Rest {
+        settings.resolve(FINISH_STRATEGY.native, wanted, &Value::Null, json!("automatic"));
+        settings.resolve(REST_SLOPE.native, wanted, &Value::Null, json!(45.0));
     }
-    if kind == "pencil" {
-        settings.resolve("offset_passes", wanted, &Value::Null, json!(0));
+    if kind == OpKind::Pencil {
+        settings.resolve(OFFSET_PASSES.native, wanted, &Value::Null, json!(0));
     }
 }
 

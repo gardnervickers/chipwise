@@ -347,17 +347,20 @@ pub const COMMON_CUT: &[&Setting] = &[&SPINDLE_RPM, &FEED, &STICKOUT, &REACH_POI
 pub const REST_COMMON: &[&Setting] = &[
     &TOOL, &PLUNGE, &STEPOVER, &FLOOR_Z, &CLEARANCE, &HEIGHTS, &SLOPE_MIN, &SLOPE_MAX,
 ];
-// Derive the typed family from the native list until its ownership can move.
-pub const REST_FIELDS: &[&Setting] = &{
-    const KEYS: &[&str] = crate::operation_settings::REST_FIELDS;
-    let mut fields = [&REST_SOURCE; KEYS.len()];
-    let mut index = 0;
-    while index < KEYS.len() {
-        fields[index] = setting_for(KEYS[index]);
-        index += 1;
-    }
-    fields
-};
+/// Rest settings every rest kind resolves, with the selection limits.
+pub const REST_FIELDS: &[&Setting] = &[
+    &REST_SOURCE,
+    &REFERENCE_DIAMETER,
+    &REFERENCE_CORNER_RADIUS,
+    &REFERENCE_ALLOWANCE,
+    &REST_TOLERANCE,
+    &MIN_REST_VOLUME,
+    &REST_OVERLAP,
+    &STOCK_TO_LEAVE,
+    &CONTAINMENT,
+    &AVOID,
+    &HEIGHT,
+];
 
 pub(super) const TOOL_PLUNGE: &[&Setting] = &[&TOOL, &PLUNGE];
 pub const FINISH_LIMITS: &[&Setting] = &[
@@ -383,32 +386,6 @@ pub(super) const THREAD_PASSES: &[&Setting] = &[
     &THREAD_DIRECTION,
     &THREAD_HAND,
 ];
-
-const fn setting_for(native: &str) -> &'static Setting {
-    let mut index = 0;
-    while index < CATALOG_FIELDS.len() {
-        let setting = CATALOG_FIELDS[index];
-        if same_key(native.as_bytes(), setting.native.as_bytes()) {
-            return setting;
-        }
-        index += 1;
-    }
-    panic!("Rest field is missing a setting definition");
-}
-
-const fn same_key(left: &[u8], right: &[u8]) -> bool {
-    if left.len() != right.len() {
-        return false;
-    }
-    let mut index = 0;
-    while index < left.len() {
-        if left[index] != right[index] {
-            return false;
-        }
-        index += 1;
-    }
-    true
-}
 
 // Adapter fields and legacy spellings outside the catalog and client mappings.
 settings! {
