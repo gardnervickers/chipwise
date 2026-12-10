@@ -437,6 +437,11 @@ pub(super) fn geometry(
     Ok(geometry)
 }
 
+/// How far a neighbouring face may rise above a picked floor and still fall
+/// away from it, and twice the smallest plan area (mm²) of its triangles
+/// that the footprint keeps.
+const FALLING_EPS_MM: f64 = 1e-6;
+
 fn floor_region(
     surface: &SurfaceTargets<'_>,
     floors: &[u64],
@@ -455,11 +460,47 @@ fn floor_region(
         .map(|p| p[2])
         .reduce(f64::min)
         .ok_or("The selected roughing floors have no surface.")?;
+    // A face that falls away from the floor's edge (a chamfer, fillet or
+    // turned surface below it) bounds nothing at the floor's height: the
+    // cutter overhangs it to finish the edge, and through it the floor
+    // reaches the part's outline and opens to the stock beyond.
+    let adjacency = &mesh["face_adjacency"];
+    let falling: Vec<u64> = floors
+        .iter()
+        .flat_map(|&face| neighbours(adjacency, face))
+        .filter(|face| !floors.contains(face))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let mut overhang = Vec::new();
+    for face in falling {
+        let face_triangles = selected_triangles(
+            &mesh["positions"],
+            &mesh["indices"],
+            &mesh["faces"],
+            &[face],
+        )?
+        .into_iter()
+        .map(|t| t.map(|p| transform(p).map(crate::plan::r)))
+        .collect::<Vec<_>>();
+        if face_triangles
+            .iter()
+            .flatten()
+            .all(|p| p[2] <= floor + FALLING_EPS_MM)
+        {
+            // A wall's triangles stand on edge and cover no area.
+            overhang.extend(face_triangles.into_iter().filter(|[a, b, c]| {
+                let (u, v) = ([b[0] - a[0], b[1] - a[1]], [c[0] - a[0], c[1] - a[1]]);
+                (u[0] * v[1] - u[1] * v[0]).abs() > FALLING_EPS_MM
+            }));
+        }
+    }
     // The incoming-stock sections and collision checks are built from the
     // machined surface triangles. A separately tessellated CAD edge can have
     // different corner stations, changing the remaining stock at a finish wall.
     let footprint = triangles
         .iter()
+        .chain(&overhang)
         .map(|t| t.map(|[x, y, _]| Point2::new(x, y)))
         .collect::<Vec<_>>();
     let region = Region2::union_triangles(&footprint, options)
