@@ -766,8 +766,8 @@ mod tests {
     }
 
     /// From #116: the product replay checks the posted program against the
-    /// setup's fixtures. The Bracket's own program stays clear of its vise,
-    /// and a move driven into the vise is found, located and attributed.
+    /// setup's fixtures. The drilled plate's own program stays clear of its
+    /// vise, and a move driven into the vise is found, located and attributed.
     #[test]
     fn the_replay_checks_the_decoded_program_against_the_fixtures() {
         use chipwise_cam::{Planner, analyse_step};
@@ -775,9 +775,9 @@ mod tests {
 
         use crate::draft::Draft;
 
-        let bracket = include_bytes!("../../../cam/samples/bracket.step");
-        let part = analyse_step(bracket).unwrap();
-        let draft = Draft::new("bracket.step", "");
+        let plate = include_bytes!("../../../cam/fixtures/coupons/drilled-plate.step");
+        let part = analyse_step(plate).unwrap();
+        let draft = Draft::new("drilled-plate.step", "");
         let planned = Planner::default()
             .plan_preview(&part, draft.prepare(&part).unwrap())
             .unwrap();
@@ -801,7 +801,7 @@ mod tests {
         let fixture = lowered
             .fixtures
             .first()
-            .expect("the Bracket sits in a vise");
+            .expect("the plate sits in a vise");
         let frame = geometry::display_frame(&planned, Some(setup)).unwrap();
         let bounds = fixture.mesh.bounds();
         let inside = frame.work(((bounds.min + bounds.max) * 0.5).to_array());
@@ -877,9 +877,9 @@ mod tests {
 
         use crate::{draft::Draft, program::LoweredSetup};
 
-        let bracket = include_bytes!("../../../cam/samples/bracket.step");
-        let part = analyse_step(bracket).unwrap();
-        let draft = Draft::new("bracket.step", "");
+        let plate = include_bytes!("../../../cam/fixtures/coupons/drilled-plate.step");
+        let part = analyse_step(plate).unwrap();
+        let draft = Draft::new("drilled-plate.step", "");
         let planned = Planner::default()
             .plan_preview(&part, draft.prepare(&part).unwrap())
             .unwrap();
