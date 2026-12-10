@@ -573,6 +573,29 @@ fn an_index_turn_is_cleared_once_above_the_stock() {
     assert!(travel > 0.0 && travel < 0.1, "{travel} mm");
 }
 
+/// After many turns a rotary's angle is good to a few ulps of thousands of
+/// degrees, and a reposition can come out with a leg that moves nothing
+/// but those. It is dropped, not timed: the bearing block's flat finishes
+/// after 73 turns of rotary finishing were refused for a move with no
+/// duration (#261).
+#[test]
+fn an_index_after_many_turns_has_no_leg_that_takes_no_time() {
+    let machine = profiles::named("xyzac-table-table").unwrap();
+    for turns in [5, 10, 15, 20] {
+        for c in [0.0, 30.0, 90.0, 135.0, 200.0, 270.0] {
+            let turned = index_after_winding(&machine, None, turns, c);
+            for motion in &turned.expanded {
+                assert!(
+                    motion.start_s + motion.duration_s > motion.start_s,
+                    "{turns} turns to C{c}: {:?} to {:?}",
+                    motion.from,
+                    motion.to
+                );
+            }
+        }
+    }
+}
+
 /// Half a turn either way is as far, so the index keeps its given angle:
 /// C180 after one turn from C0 is C180, not C540 or C-180.
 #[test]

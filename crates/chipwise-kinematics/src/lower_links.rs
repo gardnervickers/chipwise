@@ -15,6 +15,9 @@ use super::{
 const MAX_CLEARANCE_ATTEMPTS: u32 = 7;
 const MAX_SWEEP_DEPTH: u8 = 20;
 const MAX_SWEEP_QUERIES: usize = 131_072;
+/// A leg that moves the tip and turns each rotary by no more than this, in
+/// mm and degrees, is not a move.
+const PHANTOM: f64 = 1e-9;
 const MAX_CYCLE_MOVES: usize = 65_536;
 
 type RepositionTrace = Vec<(Joints, Joints, MoveKind)>;
@@ -237,8 +240,13 @@ impl Context<'_> {
                 }
                 *a = last;
                 // Radial tangent calculations can reproduce a surface point
-                // a few ulps away. Avoid a phantom rapid between them.
-                if a[3..] == b[3..] && tip(*a).distance(tip(*b)) <= 1e-12 {
+                // a few ulps away, and a rotary wound many turns its angle.
+                // Avoid a phantom rapid between them: it would take no time.
+                let turned = a[3..]
+                    .iter()
+                    .zip(&b[3..])
+                    .fold(0.0_f64, |turned, (a, b)| turned.max((a - b).abs()));
+                if turned <= PHANTOM && tip(*a).distance(tip(*b)) <= PHANTOM {
                     return false;
                 }
                 last = *b;
