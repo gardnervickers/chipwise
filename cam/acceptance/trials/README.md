@@ -178,7 +178,7 @@ The goal is met when there is at least one non-blocked trial, at least `ceil(0.7
 
 ## Check the harness
 
-The standard shell runs the checker and preparation tests. The trials shell adds generator tests. Point `CHIPWISE_TRIALS_CAM` to a built `chipwise-cam` to enable the native STEP import cases.
+The default pytest run collects the checker, trial harness and generator suites. The generator suite runs in the `trials` shell, which supplies OpenCascade. Point `CHIPWISE_TRIALS_CAM` to a built `chipwise-cam` to enable the native STEP import cases. To run only the acceptance suites, use the following commands.
 
 ```sh
 nix develop -c python -m pytest -q cam/acceptance
