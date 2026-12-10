@@ -2,8 +2,9 @@ use chipwise_camcore::{
     axis::{Admissible, ChartNormal},
     chart::PlaneChart,
     link::{
-        ClearanceChoice, EntrySelection, EntryStyle, LeadBlock, LeadLog, LeadSelection, LeadShape,
-        LeadSide, LeadStyle, LinkOptions, LinkReport, StandardLinker, StockLinking,
+        ClearanceChoice, EntrySelection, EntryStyle, LeadBlock, LeadLog, LeadObstacle,
+        LeadSelection, LeadShape, LeadSide, LeadStyle, LinkOptions, LinkReport, StandardLinker,
+        StockLinking,
     },
     pattern::{Pass, PassInfo, Pattern, PatternCtx},
     pipeline::{
@@ -1703,6 +1704,20 @@ fn composed_lead_shortens_every_part_together_beside_a_wall() {
     // that only sees the linked spans.
     assert_eq!(report.pieces[0].lead_in_blocked, Some(LeadBlock::Path));
     assert_eq!(report.pieces[0].lead_out_blocked, None);
+    // What stopped it is the wall, which is workholding, and the record
+    // says where the lead-in joins the cut (#178).
+    assert_eq!(
+        report.pieces[0].lead_in_obstacle,
+        Some(LeadObstacle::Workholding)
+    );
+    assert_eq!(report.pieces[0].lead_in_at, Some(START));
+    assert_eq!(
+        (
+            report.pieces[0].lead_out_obstacle,
+            report.pieces[0].lead_out_at
+        ),
+        (None, None)
+    );
     assert_eq!(log.pieces(), report.pieces);
     let (lead_in, _) = leads_of(&path);
     let [line, arc] = lead_in.as_slice() else {
@@ -1711,6 +1726,59 @@ fn composed_lead_shortens_every_part_together_beside_a_wall() {
     assert!((arc.radius().unwrap() - 1.0).abs() < 1e-9);
     assert!((line.length() - 0.5).abs() < 1e-9);
     assert!(line.start().distance(Point3::new(-1.0, 1.5, 0.0)) < 1e-9);
+}
+
+/// The same full-size lead, stopped by a block of the part and by a block
+/// of stock where the wall stood: the record names each (#178).
+#[test]
+fn a_shortened_lead_names_the_part_or_the_stock_in_its_way() {
+    let milling = tool(CutterShape::Flat { diameter: 0.5 });
+    let shape = LeadShape {
+        radius: 2.0,
+        sweep: std::f64::consts::FRAC_PI_2,
+        line_length: 1.0,
+        perpendicular: false,
+        vertical_radius: 0.0,
+    };
+    let block = bounds([-5.0, 2.6, -0.5], [1.0, 4.0, 1.0]);
+    let floor = bounds([-6.0, -6.0, -2.0], [8.0, 6.0, -0.65]);
+    let row = Row::new([START, END], Unit3::Z);
+    let stock_at = |bounds| {
+        DexelStock::new(
+            StockBlank::Box(bounds),
+            DexelSettings {
+                spacing: Some(0.15),
+                ..DexelSettings::default()
+            },
+        )
+        .unwrap()
+    };
+    // Stock well away from the cut, so the part alone is in the lead's way;
+    // without a stock model, all of the part's box would count as stock.
+    let away = stock_at(bounds([20.0, 20.0, -1.0], [21.0, 21.0, 0.0]));
+    let (_, report) = linked_on_part(
+        &milling,
+        Some(&away),
+        &[],
+        DQuat::IDENTITY,
+        shaped(shape),
+        None,
+        &row,
+        boxes_mesh(&[floor, bounds([-5.0, 2.6, -2.0], [1.0, 4.0, 1.0])], DQuat::IDENTITY),
+        BUDGET,
+    )
+    .unwrap();
+    let piece = report.pieces[0];
+    assert_eq!(piece.lead_in_blocked, Some(LeadBlock::Path), "{piece:?}");
+    assert_eq!(piece.lead_in_obstacle, Some(LeadObstacle::Part), "{piece:?}");
+    assert_eq!(piece.lead_in_at, Some(START));
+
+    let stock = stock_at(block);
+    let (_, report) = linked(&milling, Some(&stock), &[], DQuat::IDENTITY, shaped(shape)).unwrap();
+    let piece = report.pieces[0];
+    assert_eq!(piece.lead_in_blocked, Some(LeadBlock::Path), "{piece:?}");
+    assert_eq!(piece.lead_in_obstacle, Some(LeadObstacle::Stock), "{piece:?}");
+    assert_eq!(piece.lead_in_at, Some(START));
 }
 
 #[test]
