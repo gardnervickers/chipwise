@@ -190,9 +190,8 @@ impl<'a> Scallop<'a> {
         }
         let selected = selection::select(self.surface, ctx, selection)?;
         let selected = selection::height(selected, ctx, selection.height)?;
-        let tessellation = ctx.tolerance.share(ToleranceStage::Tessellation);
-        let selected = mesh::stitch_seams(&selected, tessellation)?;
-        let seams = mesh::unresolved_seams(&selected, tessellation);
+        let seams =
+            mesh::unresolved_seams(&selected, ctx.tolerance.share(ToleranceStage::Tessellation));
         let working = if refine {
             subdivide(&selected, nominal, MAX_WORKING_TRIANGLES).map_err(|error| {
                 format!(
