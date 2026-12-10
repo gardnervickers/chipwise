@@ -182,7 +182,7 @@ pub(super) fn plan(level: &Level) -> Result<LevelPlan, String> {
 }
 
 /// Free width of the centre domain below which the kernel does not enter,
-/// in mm: half the tool radius, and never under 3 mm.
+/// in mm (see the shared rule).
 fn min_clearing_width(radius: f64) -> f64 {
     chipwise_cam::spec::adaptive::min_clearing_width(radius)
 }
