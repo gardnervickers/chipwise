@@ -272,6 +272,7 @@ dependencies = [
  "chipwise-toolpath",
  "chipwise-tools",
  "chipwise-verify",
+ "haecceity",
  "rayon",
  "serde",
  "serde_json",

@@ -20,6 +20,7 @@
 //! # }
 //! ```
 
+pub mod brep;
 pub mod config;
 pub mod error;
 pub mod job;

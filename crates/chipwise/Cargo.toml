@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 chipwise-cam = { path = "../chipwise-cam" }
+haecceity = { path = "../../cam/vendor/quiddity-dcba9d38c2b769d416b9d3cc086401b008dfe8fd/crates/haecceity", default-features = false }
 chipwise-dexel = { path = "../chipwise-dexel" }
 chipwise-s5-adapter = { path = "../../cam/spikes/s5-front" }
 chipwise-contact = { path = "../chipwise-contact" }

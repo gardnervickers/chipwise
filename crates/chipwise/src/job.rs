@@ -12,31 +12,58 @@ use crate::Error;
 
 /// Analysed part geometry. Cheap to clone and share between documents.
 #[derive(Clone)]
-pub struct Part(Arc<chipwise_cam::Part>);
+pub struct Part {
+    inner: Arc<chipwise_cam::Part>,
+    /// The host's id for each face, by face index, when the host built the
+    /// part ([crate::brep::PartBuilder]).
+    host_faces: Option<Arc<[String]>>,
+}
 
 impl Part {
     /// Read and analyse a STEP file.
     pub fn from_step(bytes: &[u8]) -> Result<Self, Error> {
         chipwise_cam::analyse_step(bytes)
-            .map(|part| Self(Arc::new(part)))
+            .map(|part| Self {
+                inner: Arc::new(part),
+                host_faces: None,
+            })
             .map_err(Error::InvalidPart)
+    }
+
+    pub(crate) fn with_host_faces(mut self, ids: Vec<String>) -> Self {
+        self.host_faces = Some(ids.into());
+        self
     }
 
     /// SHA-256 of the source bytes, in lowercase hex. A job names its part
     /// by this.
     pub fn sha256(&self) -> &str {
-        &self.0.sha256
+        &self.inner.sha256
     }
 
     /// The part's bounding box in the model frame, in millimetres.
     pub fn bounds(&self) -> Bounds {
-        self.0.bbox
+        self.inner.bbox
+    }
+
+    /// The host's id of the face with this index, for a part the host built.
+    /// Face indices are what picks, targets and findings name.
+    pub fn host_face_id(&self, index: usize) -> Option<&str> {
+        self.host_faces.as_ref()?.get(index).map(String::as_str)
+    }
+
+    /// The index of the face the host gave this id.
+    pub fn face_index(&self, host_id: &str) -> Option<usize> {
+        self.host_faces
+            .as_ref()?
+            .iter()
+            .position(|id| id == host_id)
     }
 
     /// The core part record, for crates of this workspace.
     #[doc(hidden)]
     pub fn inner(&self) -> &chipwise_cam::Part {
-        &self.0
+        &self.inner
     }
 }
 
