@@ -2252,6 +2252,7 @@ pub fn param_error(key: &str, value: &Value, settings: &Value) -> Option<String>
                 chipwise_cam::engine::spec::heights::Heights::parse(value).err()
             };
         }
+        ValueKind::Orientations => return chipwise_cam::orientations_problem(value),
         ValueKind::TabPositions => {
             return value
                 .as_array()

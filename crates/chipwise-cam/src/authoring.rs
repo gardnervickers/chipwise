@@ -415,6 +415,7 @@ fn value_error(setting: &Setting, key: &str, value: &Value) -> Option<String> {
             )
         }),
         ValueKind::Heights => spec::heights::Heights::parse(value).err(),
+        ValueKind::Orientations => crate::orientations_problem(value),
         ValueKind::TabPositions => (!value.as_array().is_some_and(|items| {
             items.iter().all(|item| {
                 item.as_array().is_some_and(|xy| {

@@ -10,6 +10,7 @@ pub use chamfer_surface::ChamferSurface;
 pub mod cutting;
 pub mod engine;
 pub use engine::spec;
+pub use visits::orientations_problem;
 mod feature_coverage;
 mod linked_chains;
 use linked_chains::normalize_operations;

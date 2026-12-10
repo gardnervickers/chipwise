@@ -88,6 +88,9 @@ pub enum ValueKind {
     TabPositions,
     /// Fusion-style clearance, retract, feed, top and bottom heights.
     Heights,
+    /// A list of locked tool orientations, as `Operation::orientation`
+    /// takes each.
+    Orientations,
 }
 
 /// Spellings for which the server supplies the setting's unit as a fallback.
@@ -172,6 +175,7 @@ pub enum Widget {
     ProfileStart,
     TabPositions,
     Heights,
+    Orientations,
 }
 
 impl Widget {
@@ -190,6 +194,7 @@ impl Widget {
             Self::ProfileStart => "profileStart",
             Self::TabPositions => "tabPositions",
             Self::Heights => "heights",
+            Self::Orientations => "orientations",
         }
     }
 }
@@ -681,6 +686,7 @@ static SPECS: &[StrategySpec] = &[
                     &CONTAINMENT,
                     &BOUNDARY_CONTAINMENT,
                     &BOUNDARY_OFFSET,
+                    &ORIENTATIONS,
                 ],
                 CLEARANCE_LAST,
             ),

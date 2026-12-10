@@ -51,15 +51,27 @@ fn orientations(operation: &Operation) -> Option<Result<Vec<Orientation>, String
     if operation.kind != spec::targets::ROUGHING {
         return None;
     }
-    let value = operation.overrides.get(spec::adaptive::ORIENTATIONS)?;
+    let listed = read(operation.overrides.get(spec::adaptive::ORIENTATIONS)?);
+    match listed {
+        Ok(listed) => (!listed.is_empty()).then_some(Ok(listed)),
+        Err(reason) => Some(Err(reason)),
+    }
+}
+
+fn read(value: &Value) -> Result<Vec<Orientation>, String> {
     match serde_json::from_value::<Vec<Orientation>>(value.clone()) {
-        Ok(listed) if listed.len() > MAX_ORIENTATIONS => Some(Err(format!(
+        Ok(listed) if listed.len() > MAX_ORIENTATIONS => Err(format!(
             "At most {MAX_ORIENTATIONS} orientations; {} are listed",
             listed.len()
-        ))),
-        Ok(listed) => (!listed.is_empty()).then_some(Ok(listed)),
-        Err(error) => Some(Err(format!("Orientations cannot be read: {error}"))),
+        )),
+        Ok(listed) => Ok(listed),
+        Err(error) => Err(format!("Orientations cannot be read: {error}")),
     }
+}
+
+/// Why a saved orientation list cannot be planned, if it cannot.
+pub fn orientations_problem(value: &Value) -> Option<String> {
+    read(value).err()
 }
 
 /// A stable id for one visit of an operation, in the UUID form operation
