@@ -402,6 +402,7 @@ fn attempt(
             options
                 .indexed_rotaries
                 .insert(context.op.0.clone(), joints);
+            options.exact_index_windings = true;
             pinned_options = options;
             &pinned_options
         }

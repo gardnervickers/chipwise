@@ -381,7 +381,11 @@ pub(super) fn pinned(
     let Some(first) = nodes.first() else {
         return Ok(Vec::new());
     };
-    let index = nearest_turn(ctx, initial, index);
+    let index = if ctx.options.exact_index_windings {
+        index
+    } else {
+        nearest_turn(ctx, initial, index)
+    };
     if !ctx
         .machine
         .rotaries()
