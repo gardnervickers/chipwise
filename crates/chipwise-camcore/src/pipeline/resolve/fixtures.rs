@@ -206,9 +206,7 @@ impl<'a> TrimFixtures<'a> {
             // slivers and ends with no room to enter or withdraw. Once a
             // fixture blocks a pass, keep only motion with relief from it.
             let relief = SweepOptions {
-                required_margin: options.required_margin
-                    + TRIM_RELIEF_MM
-                        .min(context.env.assembly.cutter().profile().max_radius() / 4.0),
+                required_margin: options.required_margin + relief_mm(context),
                 ..options
             };
             for (&(_, curve, axis), intervals) in chords.iter().zip(&mut kept) {
@@ -236,6 +234,11 @@ impl<'a> TrimFixtures<'a> {
             .map(|((index, curve, _), intervals)| (index, curve, intervals))
             .collect())
     }
+}
+
+/// Clearance in mm that a clipped pass keeps from the fixture that clipped it.
+pub(super) fn relief_mm(context: ResolveCtx<'_, '_, '_>) -> f64 {
+    TRIM_RELIEF_MM.min(context.env.assembly.cutter().profile().max_radius() / 4.0)
 }
 
 fn empty_fragment(pass: &ResolvedPass, before: Option<SplitReason>) -> ResolvedPass {

@@ -4,8 +4,14 @@
 //! against the stock from before the operation. The linker refused it, and
 //! the plan fell back to replaying stock inside the operation, which took
 //! about a minute. The piece is now entered down the slot's own column.
+//!
+//! Issue #237: the same trim left a 0.1 mm piece at a slot corner, split
+//! by the clamps on both sides. It cut nothing worth an entry, and is now
+//! dropped with the rest of the trimmed cut.
 
-use chipwise_cam::Job;
+use chipwise_cam::{Job, Planned};
+use chipwise_geom::Point3;
+use chipwise_toolpath::{MoveKind, Span};
 use serde_json::json;
 
 #[path = "support/coupon.rs"]
@@ -21,8 +27,7 @@ const PROFILE: &[u8] = include_bytes!("../../../cam/fixtures/coupons/profile.ste
 /// 2 mm on top, on a fixture plate under three clamps, facing then the
 /// outside contour with em6-2fl at 22 mm stickout and holding tabs, on
 /// the ER11 router.
-#[test]
-fn a_tabbed_profile_under_clamps_links_against_incoming_stock() {
+fn s7_profile() -> (Planned, String) {
     let items = [
         json!({"id": "clamp-b", "name": "Toe clamp 2", "kind": "clamp", "appliesTo": "all", "setup": "top", "frame": "model", "center": [43.0, 0.0], "size": [30.0, 15.0], "zMin": 10.0, "zMax": 22.0}),
         json!({"id": "fixture-plate", "name": "Fixture plate", "kind": "box", "appliesTo": "all", "setup": "top", "frame": "model", "center": [0.0, 0.0], "size": [110.0, 100.0], "zMin": -15.0, "zMax": 0.0}),
@@ -55,4 +60,65 @@ fn a_tabbed_profile_under_clamps_links_against_incoming_stock() {
     let planned = coupon.plan_with(&mut chipwise_cam::Planner::default(), job);
     let result = outcome(&planned, &profile);
     assert_eq!(result["status"], "planned", "{result}");
+    (planned, profile)
+}
+
+#[test]
+fn a_tabbed_profile_under_clamps_links_against_incoming_stock() {
+    s7_profile();
+}
+
+/// Each run of cutting moves between entries, links and retracts, as its
+/// start and length in mm.
+fn cut_runs(planned: &Planned, op: &str) -> Vec<(Point3, f64)> {
+    let path = planned
+        .programs
+        .iter()
+        .flat_map(|program| &program.toolpaths)
+        .find(|path| path.op.0 == op)
+        .unwrap();
+    let mut runs = Vec::new();
+    let mut run: Option<(Point3, f64)> = None;
+    for span in &path.spans {
+        let moves = match span {
+            Span::ConstantAxis { moves, .. } => moves.as_slice(),
+            _ => &[],
+        };
+        if moves.is_empty() {
+            runs.extend(run.take());
+        }
+        for motion in moves {
+            if motion.kind == MoveKind::Cut {
+                run.get_or_insert((motion.curve.start(), 0.0)).1 += motion.curve.length();
+            } else {
+                runs.extend(run.take());
+            }
+        }
+    }
+    runs.extend(run);
+    runs
+}
+
+/// The clamps trim the profile's floor pass at two slot corners. What the
+/// trim keeps there is too short to cut anything; the plan leaves it out
+/// and names the clamps that trimmed it.
+#[test]
+fn trimming_under_clamps_keeps_no_sliver_of_the_profile() {
+    let (planned, profile) = s7_profile();
+    let result = outcome(&planned, &profile);
+    let short: Vec<_> = cut_runs(&planned, &profile)
+        .into_iter()
+        .filter(|(_, length)| *length < 0.5)
+        .collect();
+    assert!(short.is_empty(), "short cuts {short:?}");
+    let trimmed_by: Vec<_> = result["fixture_leftovers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|name| name.as_str())
+        .collect();
+    assert!(
+        trimmed_by.iter().any(|name| name.starts_with("clamp")),
+        "{result}"
+    );
 }
