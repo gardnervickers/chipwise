@@ -415,6 +415,7 @@ fn value_error(setting: &Setting, key: &str, value: &Value) -> Option<String> {
             )
         }),
         ValueKind::Heights => spec::heights::Heights::parse(value).err(),
+        ValueKind::Orientations => crate::orientations_problem(value),
         ValueKind::PartPoint => spec::part_point(value)
             .is_none()
             .then(|| "A picked point needs finite X, Y and Z.".into()),
