@@ -33,18 +33,22 @@ impl Field {
 /// where `feature` is set (Felzenszwalb and Huttenlocher's two passes).
 pub fn distance(width: usize, height: usize, feature: impl Fn(usize, usize) -> bool) -> Field {
     const FAR: f32 = 1.0e9;
+    // Each column's runs down and up, swept a row at a time so the grid is
+    // read in memory order.
     let mut columns = vec![FAR; width * height];
-    for i in 0..width {
-        let mut run = FAR;
-        for j in 0..height {
-            run = if feature(i, j) { 0.0 } else { run + 1.0 };
-            columns[j * width + i] = run;
+    let mut run = vec![FAR; width];
+    for j in 0..height {
+        for i in 0..width {
+            run[i] = if feature(i, j) { 0.0 } else { run[i] + 1.0 };
+            columns[j * width + i] = run[i];
         }
-        run = FAR;
-        for j in (0..height).rev() {
-            run = if feature(i, j) { 0.0 } else { run + 1.0 };
+    }
+    run.fill(FAR);
+    for j in (0..height).rev() {
+        for i in 0..width {
+            run[i] = if feature(i, j) { 0.0 } else { run[i] + 1.0 };
             let cell = &mut columns[j * width + i];
-            *cell = cell.min(run);
+            *cell = cell.min(run[i]);
         }
     }
     let mut values = vec![0.0f32; width * height];
@@ -180,15 +184,21 @@ impl Domain {
                 0.5 - to_inside.values[n]
             };
             let p = [(n % width) as f64 + 0.5, (n / width) as f64 + 0.5];
-            values[n] = match domain.exact_unsigned(p) {
-                Some(exact) if rough.abs() < 3.0 => {
+            // Only cells near the boundary take the exact distance.
+            let exact = if rough.abs() < 3.0 {
+                domain.exact_unsigned(p)
+            } else {
+                None
+            };
+            values[n] = match exact {
+                Some(exact) => {
                     if inside[n] {
                         exact as f32
                     } else {
                         -exact as f32
                     }
                 }
-                _ => rough,
+                None => rough,
             };
         }
         domain.field.values = values;
