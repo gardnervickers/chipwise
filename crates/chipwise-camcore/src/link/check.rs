@@ -25,7 +25,7 @@ use crate::pipeline::{
 use crate::select::obstacles::{AvoidHit, AvoidScenes};
 
 use super::{
-    ClearedPlane, LinkOptions,
+    ClearedPlane, LeadObstacle, LinkOptions,
     live::LiveStock,
     stock::{LocalStock, corners, stock_height},
 };
@@ -1313,6 +1313,76 @@ impl<'a> Checks<'a, '_, '_> {
         } else {
             self.scene_clear(&motion.path())
         }
+    }
+
+    /// What stops a `motion` that [Self::checked] rejected: the first of its
+    /// checks that fails, run again in the same order, with the scene swept
+    /// in full so its witness names the obstacle and the tool component.
+    /// Only for a motion already rejected; it repeats sweeps that motion
+    /// has already spent, so a plan that accepts its moves never runs it.
+    pub(super) fn obstacle(
+        &self,
+        motion: Motion,
+        cutting: bool,
+        margin: f64,
+    ) -> Result<LeadObstacle, PlanError> {
+        use chipwise_contact::ObstacleKind;
+        use chipwise_cutter::ComponentKind;
+
+        if motion.curve.validate(CURVE_EPS).is_err() {
+            return Ok(LeadObstacle::Unknown);
+        }
+        if !self.stock_clear(motion, cutting, margin)? {
+            // Only the non-cutting surfaces have to clear stock on a
+            // cutting motion. On another, the flutes are what meet it
+            // unless the motion still fails with them allowed in.
+            return Ok(if cutting || !self.stock_clear(motion, true, margin)? {
+                LeadObstacle::Holder
+            } else {
+                LeadObstacle::Stock
+            });
+        }
+        let path = motion.path();
+        let map = |err| self.contact(motion.start().tip, err);
+        if let Some(avoid) = &self.avoid
+            && let Some(hit) = avoid
+                .scenes
+                .sweep_hit(self.env.assembly, &path, self.sweep())
+                .map_err(map)?
+        {
+            return Ok(if hit.trim_pass {
+                LeadObstacle::Part
+            } else {
+                LeadObstacle::AvoidZone
+            });
+        }
+        let report = self
+            .fixed
+            .swept_clearance(&path, self.sweep())
+            .map_err(map)?;
+        if let SweepStatus::Violation { report, .. } = report.status {
+            let Some(contact) = report.worst else {
+                return Ok(LeadObstacle::Unknown);
+            };
+            let tool = contact.tool_component == ComponentKind::Cutter;
+            return Ok(match contact.obstacle_kind {
+                ObstacleKind::Fixture => LeadObstacle::Workholding,
+                ObstacleKind::Machine => LeadObstacle::Machine,
+                ObstacleKind::Part if tool => LeadObstacle::Part,
+                ObstacleKind::Stock if tool => LeadObstacle::Stock,
+                ObstacleKind::Part | ObstacleKind::Stock => LeadObstacle::Holder,
+            });
+        }
+        let gouge = SweepOptions {
+            tolerance: self.gouge_credit(),
+            ..self.sweep()
+        };
+        let report = self.fixed.swept_gouge(&path, gouge).map_err(map)?;
+        Ok(if matches!(report.status, SweepStatus::Violation { .. }) {
+            LeadObstacle::Part
+        } else {
+            LeadObstacle::Unknown
+        })
     }
 
     fn sampled_scene_clear(&self, path: &dyn PoseCurve, turns: u32) -> bool {

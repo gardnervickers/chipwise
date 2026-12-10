@@ -377,9 +377,10 @@ impl PlanningRecord {
         self.leads.is_empty()
     }
 
-    /// The record as plain lines, one for each thing it has to say.
-    pub(crate) fn notes(&self) -> Vec<String> {
-        leads::outcome_notes(&self.leads)
+    /// The record as plain lines, one for each thing it has to say, with
+    /// places given in the setup frame `to_setup` gives.
+    pub(crate) fn notes(&self, to_setup: Option<&dyn Fn([f64; 3]) -> [f64; 3]>) -> Vec<String> {
+        leads::outcome_notes(&self.leads, to_setup)
     }
 }
 
