@@ -137,11 +137,19 @@ export async function built(event: any) {
     const [op] = await api.built(S.jobId!, event.rev, event.op);
     if (!op || !addBuilt(event.rev, op)) return;
     rebuildTimeline();
+    // The open toolpath shows its new path as soon as it is made, before
+    // the rest of the plan, its simulation or its check.
+    showMade(op.id);
     if (op.id === S.selected) redraw();
     // A toolpath that came out different plays as soon as it is simulated;
     // ones made again the same only extend what already plays.
     simulateBuiltSoon(S.gen.prints.get(op.id) === S.cut?.prints.get(op.id) ? 600 : 0);
   } catch { /* the plan moved on or was published */ }
+}
+
+export function showMade(id: string) {
+  const setup = S.doc?.opSetup.get(id);
+  if (id === S.selected && !S.playing && setup === viewport.active) viewport.showPath(setup, id);
 }
 
 // While the plan is being made, the toolpaths made so far are simulated as
@@ -463,6 +471,15 @@ export function setSpeed(value: number) {
 export function stepSpeed(dir: number) {
   const k = SPEEDS.indexOf(S.speed);
   setSpeed(SPEEDS[Math.max(0, Math.min(SPEEDS.length - 1, k + dir))]);
+}
+
+// An edit stops playback where it is: the new plan does not start it
+// again, and the playhead stays put.
+export function pauseForEdit() {
+  if (S.gen) S.gen.playing = false;
+  if (!S.playing) return;
+  S.playing = false;
+  clockSig.value = {...clockSig.value, playing:false};
 }
 
 export function togglePlay() {
