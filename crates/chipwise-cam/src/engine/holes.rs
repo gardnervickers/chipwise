@@ -1243,22 +1243,25 @@ fn modeled_bore(
             });
         let mouth = origin + axis.get() * hi;
         let floor = origin + axis.get() * lo;
-        // The wall must lie on the programmed axis and within the programmed
-        // span. A stepped hole's narrower wall starts below its mouth, at a
-        // counterbore floor, and a through hole's ends at the part while the
-        // drill runs on past it. Hole recognition rounds the axial step
-        // depth to two decimals.
+        // The wall must lie on the programmed axis and start at or below the
+        // programmed mouth. A stepped hole's narrower wall starts below its
+        // mouth, at a counterbore floor, and a through hole's ends at the
+        // part while the drill runs on past it. A wall that runs on past the
+        // programmed floor, as a through bore cut halfway from each end
+        // does, is authorized down to that floor only. Hole recognition
+        // rounds the axial step depth to two decimals.
         let along = |point: Point3| (point - nominal_mouth).dot(axis.get());
         let offset = mouth - nominal_mouth;
         let off_axis = (offset - axis.get() * offset.dot(axis.get())).length();
-        if off_axis > 0.01
-            || along(mouth) > 0.01
-            || along(floor) < along(nominal_floor) - 0.01
-            || hi - lo <= 0.0
-        {
+        if off_axis > 0.01 || along(mouth) > 0.01 || hi - lo <= 0.0 {
             return None;
         }
-        let bore = RemovalCylinder::new(mouth, axis, hi - lo, radius)?;
+        let runs_on = along(floor) < along(nominal_floor) - 0.01;
+        let depth = along(mouth) - along(floor).max(along(nominal_floor));
+        let bore = RemovalCylinder::new(mouth, axis, depth, radius)?;
+        if runs_on {
+            return Some(bore);
+        }
         // A drill whose point the model keeps cuts that cone too: authorize
         // the whole modelled opening, which is air in the model just as the
         // bore is, so the drill's point is proven against it and not cell by
