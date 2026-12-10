@@ -264,7 +264,7 @@ details > summary:hover { color: var(--text); }
 .tabs > button:hover { color: var(--text); }
 .tabs > button[aria-selected="true"] { color: var(--text); }
 .tabs > button[aria-selected="true"]::after { content: ""; position: absolute; left: 8px; right: 8px; bottom: -1px; height: 2px; border-radius: 1px; background: var(--accent); }
-.tabs > button.dot::before { content: ""; position: absolute; top: 9px; right: 6px; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
+.tabs > button.changed::before { content: ""; position: absolute; top: 9px; right: 6px; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
 .tabs > button.warn { color: var(--amber-ink); }
 .tabs > button.warn::before { content: ""; position: absolute; top: 9px; right: 6px; width: 5px; height: 5px; border-radius: 50%; background: var(--amber); }
 .fields { display: grid; gap: 7px; min-width: 0; }
@@ -470,3 +470,5 @@ details > summary:hover { color: var(--text); }
 .angles .chip[draggable="true"] { cursor: grab; }
 .angles-add { display: flex; align-items: center; gap: 4px; }
 .angles-add .box { width: 110px; flex: none; }
+.tabs > button:focus-visible { outline-offset: -5px; border-radius: 7px; }
+.tabs, .seg, .btn, .ico, .orow, .srow, .jh, .chip, .phead, .tl .head { user-select: none; -webkit-user-select: none; }

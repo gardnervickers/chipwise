@@ -170,8 +170,8 @@ function Targets({op}: {op: any}) {
           <div class="seg full" role="group" aria-label="Select">{modes.map(([key, label]) =>
             <button type="button" key={key} aria-pressed={key === current} onClick={() => opAction(op, 'pick-type', {value:key})}>{label}</button>)}</div>
           {current === 'pockets' && !holeOnly && <Check checked={Boolean(S.samePlane)} onChange={(on) => opAction(op, 'same-plane', {value:on})}>Same plane faces</Check>}
-          {holeOnly && <Check checked={Boolean(S.sameDia)} onChange={(on) => opAction(op, 'same-dia', {value:on})}>Same diameter</Check>}
         </div>}
+        {holeOnly && <Check checked={Boolean(S.sameDia)} onChange={(on) => opAction(op, 'same-dia', {value:on})}>Same diameter</Check>}
       </div>
       {t?.chainClosures?.length > 0 && <div class={cx('pick', stockLive && 'live')} onClick={box('__stock')}>
         <div class="phd"><span class="label">Stock contours</span>{stockLive && <span class="live-hint">Picking loops</span>}</div>
@@ -365,12 +365,12 @@ export function OpPane({op: raw}: {op: any}) {
       const {step, core, more} = g;
       const dot = [...core, ...more].some(changed) || core.some(isTool) && op.toolSource === 'override';
       const line = stepLine(g, values, {tool, cuts:cutLine, isTool, extra:core.some(isHeights) ? depthLine(op) : ''});
-      return <button key={step.id} role="tab" aria-selected={step.id === open} class={cx(problem === step.id ? 'warn' : dot && 'dot')} title={line}
+      return <button key={step.id} role="tab" aria-selected={step.id === open} class={cx(problem === step.id ? 'warn' : dot && 'changed')} title={line}
         onClick={() => openTab(step.id)}>{step.label}</button>;
     })}</nav>
     <div class="pbody">
-      <Status op={op} kind={kind} />
       {body}
+      <Status op={op} kind={kind} />
       {(readouts.length > 0 || notes.length > 0) && <div class="sec"><details><summary>Cutting data</summary><div class="stack" style={{marginTop:'8px'}}>
         {readouts.map(([label, value]) => <div key={label} class="kv"><span>{label}</span><span class="num">{value}</span></div>)}
         {notes.map((n: string, i: number) => <p key={i} class="note">{n}</p>)}
