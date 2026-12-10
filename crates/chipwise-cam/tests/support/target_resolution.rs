@@ -491,10 +491,7 @@ fn target_resolution_matches_the_golden() {
     let native_kinds: BTreeSet<_> = registry.kinds().collect();
     let mut spellings = native_kinds.clone();
     spellings.extend(specs().iter().flat_map(|spec| {
-        spec.client_kinds
-            .iter()
-            .map(|kind| kind.id)
-            .chain(spec.native_display_aliases.iter().copied())
+        spec.client_kinds.iter().map(|kind| kind.id)
     }));
     spellings.extend(["face", "ream", "test_unknown_operation"]);
     aliases(&mut capture, &spellings);

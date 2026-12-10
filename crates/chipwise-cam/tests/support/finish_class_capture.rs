@@ -10,7 +10,6 @@ fn finish_classification_matches_the_golden() {
         kinds.insert(strategy.native_kind.as_str());
         kinds.extend(strategy.ui_kinds.iter().map(|ui| ui.kind));
         kinds.extend(strategy.client_kinds.iter().map(|client| client.id));
-        kinds.extend(strategy.native_display_aliases);
     }
     let roughing = json!({"floor_z": -10, "target_faces": [1]});
     let source = json!({"floor_z": -5});

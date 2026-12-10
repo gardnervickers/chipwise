@@ -11,26 +11,6 @@ pub const KIND: &str = "adaptive";
 pub const LABEL: &str = "Adaptive Wavefront";
 pub const UNAVAILABLE: &str = "Adaptive Wavefront is not available in this build.";
 
-/// Roughing toolpaths of earlier builds. Jobs and requests that name one
-/// load as Adaptive Wavefront.
-pub const FORMER_KINDS: &[&str] = &[
-    "rough3d",
-    "adaptive_experimental",
-    "adaptive_classic",
-    "pocket",
-    "pocket_roughing",
-];
-
-/// The client kind to show and save for `kind`: Adaptive Wavefront for any
-/// former roughing toolpath, otherwise `kind` itself.
-pub fn client_kind(kind: &str) -> &str {
-    if FORMER_KINDS.contains(&kind) {
-        KIND
-    } else {
-        kind
-    }
-}
-
 /// Free width for the tool centre below which Adaptive Wavefront leaves a
 /// pocket and reports it: cross passes in a narrower strip would all be
 /// short moves. Shared by the planner and by the automatic job, which
@@ -174,16 +154,4 @@ mod tests {
         assert!(largest_tool_for_bore(2.0, 0.3) < 1.0);
     }
 
-    #[test]
-    fn former_roughing_kinds_load_as_adaptive_wavefront() {
-        for kind in FORMER_KINDS {
-            assert_eq!(client_kind(kind), KIND);
-            assert_eq!(
-                super::super::spec_for_client(kind).map(|spec| spec.native_kind),
-                Some(super::super::OpKind::Roughing),
-                "{kind}"
-            );
-        }
-        assert_eq!(client_kind("restRough"), "restRough");
-    }
 }
