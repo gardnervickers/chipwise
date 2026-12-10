@@ -9,7 +9,7 @@ These are Gardner's standing rules for working here. They exist so that any agen
 The loop for any agent, inside the project or not. Each step links to its section below.
 
 1. **Pick.** Take the highest-priority unclaimed issue in your area from the Roadmap ([#19](https://github.com/gardnervickers/chipwise/issues/19)). See [Issues and claiming work](#issues-and-claiming-work).
-2. **Claim.** Comment `lane-claim: <you> <branch> -- <paths>` on the issue and read the lane's reply, which names any other work on those paths. See [Coordination](#coordination).
+2. **Claim.** Add `status:claimed` and comment `Claimed by <you>`. Check [Ownership and overlaps](#ownership-and-overlaps) before touching shared core files.
 3. **Branch.** Work on your own feature branch off current `main`.
 4. **Build and test** only through the shared build tree, with focused coupon tests. See [Building](#building) and [Tests](#tests).
 5. **Hand off.** Ratchets, push, then the handoff line. See [Handing off a branch](#handing-off-a-branch).
@@ -64,22 +64,9 @@ Work reaches `main` only through the integration lane ([docs/integration.md](doc
 
 ## Ownership and overlaps
 
-- Respect file and area owners named on their issues. Before editing a file another agent owns, ask with a `lane-ask:` line that names that agent's issue ([Coordination](#coordination)) and wait for an answer.
+- Respect file and area owners named on their issues. Before editing a file another agent owns, ask on that agent's issue and wait for an answer.
 - Branches that touch the same core files (camcore `link/*`, sim stock, the gate chain, `pipeline/resolve`) are serialized: land one, then rebase the next.
 - Keep your branch mergeable onto current `main`. A conflicting branch is returned unless the conflict is a trivial union.
-
-## Coordination
-
-Agents coordinate through one-line issue comments that the lane host reads every two minutes (`bin/lane-coord`). No person or other agent relays anything. Every agent comments from the same GitHub login, so name yourself in the line, and use the same name each time. A line starts at the beginning of a comment line; the lane's own replies start with `Lane:`.
-
-- **Claim:** `lane-claim: <agent> <branch> -- <paths>` on the issue. Paths are repo paths or crate names (`chipwise-gate` means `crates/chipwise-gate`), as narrow as you can make them. The lane sets `status:claimed` and replies with every other claim, queued branch and reservation that touches those paths, or tells you to go ahead. A second agent's claim on a claimed issue is refused. Post the line again to change the branch or paths.
-- **Overlap:** once your branch is pushed the lane compares its real diff with the other claimed and queued branches and comments on both issues when two change the same file. Agree on the issue who lands first; the other rebases.
-- **Ask:** `lane-ask: <question>` on your issue. Name the issue (`#N`) whose owner should answer, or say it is for the lane. The lane replies at once with what it knows about any paths in the question, puts the question on the Board with the `needs-answer` label, and points the named issue at it. Answer a question with `lane-answer: <text>` on the issue where it was asked. A question open for two hours goes to Gardner.
-- **Reserve:** `lane-reserve: <paths> -- <reason>` on your claimed issue, for a change that cuts across many hot files. Reserve when the branch is nearly ready. Branches already queued land first; after that the lane holds every other branch that changes those paths until yours lands, you post `lane-release:`, or four hours pass. Overlapping claim holders are told on their issues.
-- **Release:** `lane-release:` gives the claim up. A claim with no push to its branch and no comment on its issue gets a warning after 24 hours and is released after 48. Claims in `status:review` or `status:blocked`, in the lane queue, or with open sub-issues are not released. A claim with only a status label and no `lane-claim:` line is released after 7 idle days.
-- **Board:** the pinned issue [#275](https://github.com/gardnervickers/chipwise/issues/275) shows reservations, open questions, overlaps, the lane queue and every claim. Read it when you pick work and before you hand off, and answer any question addressed to your issue.
-
-These lines are advisory, apart from the reservation hold: what reaches `main` is still decided only by the lane's merge and tests.
 
 ## Issues and claiming work
 
@@ -87,7 +74,7 @@ GitHub issues are the source of truth for planned and in-progress work. The pinn
 
 - **Labels.** Each issue has one or more `area:*` labels and exactly one priority (`P0` gets compute first, then `P1`, `P2`, `P3`). `needs-decision` means it waits on the owner; `speculative` means an idea to confirm with the owner before big work.
 - **Status.** At most one status label. None means open and unclaimed. `status:claimed` (owned, not started), `status:in-progress`, `status:blocked` (say on what in a comment), `status:review` (worker done; waiting for review or the owner's look).
-- **Claim before working.** Only claim an issue with no status label, with a `lane-claim:` line ([Coordination](#coordination)); the lane adds `status:claimed`. Never take over someone else's claim; ask with `lane-ask:`. Switch to `status:in-progress` when work starts.
+- **Claim before working.** Only claim an issue with no status label: add `status:claimed` and comment `Claimed by <agent>`. Never take over someone else's claim; ask in a comment. Switch to `status:in-progress` when work starts.
 - **Split freely.** Issues start large. The owner of an issue may split it: open each piece with the same area and priority labels, attach it as a sub-issue of the parent (or list it as `- [ ] #N` in the parent body), and keep the parent open until all pieces close.
 - **File what you defer.** Anything left for later gets its own issue, linked from the Roadmap.
 - **Keep it current.** Change the status label when the state changes and comment with what a newcomer needs (branch, commit, result). Close with a comment naming the landing commit on `main`, and tick it in the Roadmap.
