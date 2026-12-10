@@ -315,12 +315,11 @@ fn compare_readiness<'a>(
             left,
         ),
     ];
-    // Toolpaths stopped above the vise and features without their own cut
-    // are notes: the sheet does not list them as unfinished, and they do not
-    // keep a job from reading ready.
+    // Toolpaths stopped above the vise are a note: the sheet does not list
+    // them as unfinished, and they do not keep a job from reading ready.
+    // Features no toolpath names are not said; stock left on them is.
     assert!(
-        rows(&readiness["coverageNotes"]).count()
-            == usize::from(vise > 0) + usize::from(features > 0),
+        rows(&readiness["coverageNotes"]).count() == usize::from(vise > 0),
         "{case:?}: {readiness}"
     );
     for (check, sheet, other) in counts {

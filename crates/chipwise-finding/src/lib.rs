@@ -226,6 +226,12 @@ pub struct Finding {
     /// Volume involved, in cubic millimetres.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volume_mm3: Option<f64>,
+    /// The face of the part involved, by its number in the part's mesh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub face: Option<usize>,
+    /// Area involved, in square millimetres.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub area_mm2: Option<f64>,
     /// The part of the tool assembly involved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_part: Option<ToolPart>,
@@ -268,6 +274,8 @@ impl Finding {
             limit: None,
             resolution: None,
             volume_mm3: None,
+            face: None,
+            area_mm2: None,
             tool_part: None,
             machine_part: None,
             body: None,

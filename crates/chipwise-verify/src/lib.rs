@@ -35,8 +35,12 @@ use chipwise_sim::{
 
 mod axis;
 pub mod clearance;
+pub mod stock_on_faces;
 
 pub use axis::{PlannedAxis, axis_findings};
+pub use stock_on_faces::{
+    DrillPoint, Excused, Finish, InsideCorner, inside_corners, stock_on_faces,
+};
 
 pub use chipwise_finding as finding;
 

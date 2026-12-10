@@ -32,6 +32,16 @@ With no blockers, it is `checking` while planning or verification is pending,
 `incomplete` when both have settled and machining coverage remains unfinished,
 and `ready` when both have settled and the nonempty program has full coverage.
 
+Whether the part is finished is read from the stock the job's last program
+leaves on each face of the part. `readiness.stockLeft` is `null` until
+verification of the revision has settled, then `{count, faces}`: the number of
+features that keep stock and their face ids. Each is also a warning in
+`/issues` (`kind: "left"`, `target.faces`) and counts in
+`readiness.unfinished`, so a job with `stockLeft.count > 0` is never `ready`.
+The round a finishing cutter leaves in a sharp inside corner along the tool,
+and the cone a drill's point leaves at the bottom of a blind hole, are not
+counted.
+
 ## Revisions and failures
 
 Send the last observed revision in `If-Match: "3"` on a write. JSON writes also accept a top-level `rev` field. A supplied stale revision returns **409** with `details.rev` set to the current revision. Omitting both is an unconditional write. A job publishes derived results for its current revision. An authoring response returns the committed revision's snapshot even if a second write has already advanced the job. The workbench serializes edits and refreshes the plan before retrying a queued write after **425** or a revision conflict.

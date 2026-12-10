@@ -515,7 +515,10 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|problem| matches!(problem["kind"].as_str(), Some("gouge" | "left"))),
+                // The cube's one setup leaves its sides and bottom in the
+                // stock; that is no fault of the top-face finish.
+                .any(|problem| problem["kind"] == "gouge"
+                    || (problem["kind"] == "left" && problem["op"] == id.as_str())),
             "the unchanged finish is clean"
         );
 
@@ -608,12 +611,18 @@ mod tests {
         .unwrap();
         let (clean, export) = post(&planned, &report, &simulations);
         assert_eq!(export["eligible"], true, "{export}");
+        // Only the top is faced: the sides and the bottom are still in the
+        // stock, which the job says and never reads ready over.
         assert_eq!(
-            clean["readiness"]["state"], "ready",
+            clean["readiness"]["state"], "incomplete",
             "{}",
             clean["readiness"]
         );
-        assert_eq!(clean["readiness"]["warnings"], 0);
+        assert_eq!(
+            clean["readiness"]["unfinished"],
+            json!(["2 places with material left"])
+        );
+        assert_eq!(clean["readiness"]["warnings"], 2);
 
         // One finding added to the replay's report, as the replay words it.
         let with = |finding: Finding| {

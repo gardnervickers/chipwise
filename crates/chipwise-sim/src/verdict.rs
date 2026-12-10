@@ -33,6 +33,7 @@ use classes::Classes;
 use metrics::Samples;
 
 mod classes;
+mod face_stock;
 mod metrics;
 mod surface_gouge;
 
@@ -41,6 +42,7 @@ pub use crate::joint::{
     simulate_with_transfer, simulate_with_transfer_and_removal_until, simulate_with_transfer_until,
     sweep_with_transfer_and_removal_until,
 };
+pub use face_stock::FaceStock;
 pub use metrics::{DeviationMeasurement, DeviationMetrics, DeviationQuery, DeviationScope};
 
 const MAX_PART_CROSSINGS: usize = 32_000_000;
@@ -1262,6 +1264,11 @@ fn fingerprint(
 }
 
 impl Simulation {
+    /// The part the stock was judged against.
+    pub fn part(&self) -> Option<&PartMesh> {
+        self.part.as_ref()
+    }
+
     /// Closest point on the target mesh and its caller-supplied face ID.
     pub fn nearest_part_surface(&self, point: Point) -> Option<SurfaceHit> {
         self.part.as_ref()?.nearest_surface(point)

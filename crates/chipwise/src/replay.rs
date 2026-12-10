@@ -55,6 +55,7 @@ use crate::{
     mesh::simulation_mesh,
     post::{self, Lowering},
     program::{LoweredSetup, has_collision, plan_setup},
+    stock_left,
 };
 
 /// Why a setup has no replay.
@@ -367,6 +368,26 @@ impl Replay {
         .judge(&mut motion)?;
         timing("simulation stock replay", started);
         let mut stock_findings = stock_findings(&stock, &context);
+        let first = planned.plan["setups"]
+            .get(0)
+            .and_then(|first| first["id"].as_str())
+            == Some(setup_id);
+        // Whether the part is finished is judged once: on the stock the
+        // job's last program leaves, when every setup before it handed its
+        // stock on.
+        let last = planned
+            .programs
+            .iter()
+            .rev()
+            .find(|entry| !entry.toolpaths.is_empty())
+            .is_some_and(|entry| entry.setup == setup_id);
+        if last && (transferred || first) {
+            let started = Instant::now();
+            stock_findings.extend(stock_left::findings(
+                part, planned, setup_id, &stock, &context, canceled,
+            )?);
+            timing("simulation stock left on faces", started);
+        }
         // The stock a left-out toolpath would have removed is still standing
         // in this replay. What a later toolpath meets of it is true of the
         // motion shown and follows from the toolpath that is missing.
@@ -377,12 +398,7 @@ impl Replay {
             .collect();
         mark_consequences(&order, &left_out, &mut program_findings);
         mark_consequences(&order, &left_out, &mut stock_findings);
-        let blank_note = (!transferred
-            && planned.plan["setups"]
-                .get(0)
-                .and_then(|first| first["id"].as_str())
-                != Some(setup_id))
-        .then(|| Finding {
+        let blank_note = (!transferred && !first).then(|| Finding {
             setup: Some(setup_id.to_owned()),
             t: Some(0.),
             ..Finding::new(code::STOCK_FROM_BLANK, Class::Inconclusive, Severity::Note)

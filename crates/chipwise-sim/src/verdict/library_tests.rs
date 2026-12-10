@@ -1125,6 +1125,56 @@ fn a_shallow_gouge_between_coarse_cell_centres_is_found() {
     }
 }
 
+/// A slab whose blank stands 0.3 mm over its top face and is flush with
+/// the others, on a grid coarser than a millimetre.
+#[test]
+fn a_skin_thinner_than_a_cell_is_measured_on_its_face() {
+    let (_, part, top, y, pitch) = coarse_slab();
+    assert!(pitch > 1.0, "{pitch}");
+    let shape = StockShape::Box {
+        min: [0.0; 3],
+        max: [300.0, 20.0, top + 0.3],
+    };
+    let settings = Settings {
+        spacing: None,
+        finish_tolerance: 0.05,
+    };
+    // One pass along the slab takes its own strip down to 0.1 mm.
+    let pass = cut(
+        [0.0, 0.0, 1.0],
+        [-1.0, y, top + 0.1],
+        [301.0, y, top + 0.1],
+        0,
+        0.0,
+    );
+    let sim = simulate_poses(&[pass], shape, &tools(), Some(&part), settings).unwrap();
+    let faces = |beyond: f64| {
+        sim.face_stock(|_| beyond, |_, _| false, &NEVER_CANCELED)
+            .unwrap()
+    };
+    let left = faces(0.05);
+    // Only the top face keeps stock: its two triangles, nothing else.
+    let numbers: Vec<_> = left.iter().map(|face| face.face).collect();
+    assert_eq!(numbers, [2, 3], "{left:?}");
+    let max = left.iter().map(|face| face.max_mm).fold(0.0, f64::max);
+    assert!((max - 0.3).abs() < 1e-9, "{left:?}");
+    // The whole face but the strip the pass took, never more than the face.
+    let area: f64 = left.iter().map(|face| face.area_mm2).sum();
+    assert!(area > 0.8 * 6000.0 && area <= 6000.0 + 1e-6, "{area}");
+    // Stock the face is meant to keep is not counted.
+    assert!(faces(0.31).is_empty());
+    // Between the two, only the strip the pass did not reach.
+    let thick = faces(0.2);
+    let thick_area: f64 = thick.iter().map(|face| face.area_mm2).sum();
+    assert!(thick_area < area && thick_area > 0.0, "{thick_area} {area}");
+    // A point may be excused, as a corner no cutter reaches is.
+    assert!(
+        sim.face_stock(|_| 0.05, |_, _| true, &NEVER_CANCELED)
+            .unwrap()
+            .is_empty()
+    );
+}
+
 /// Not a pass or fail check. Prints how long classification takes, for
 /// comparing two builds: run with `--run-ignored only --no-capture`.
 #[test]

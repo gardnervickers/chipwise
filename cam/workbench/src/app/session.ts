@@ -6,6 +6,7 @@ import { buildDocument } from '../../contracts/document.js';
 import { subscribe } from '../../contracts/status.js';
 import { firstUnzeroed, gateStep } from '../../contracts/route.js';
 import { openWork } from '../../contracts/adder.js';
+import { stockLeft } from '../../contracts/jobsum.js';
 import { S, STORE, redraw, startSig, toast, viewport } from './state.ts';
 import { beginGen, built, finished, loadPlan, pauseForEdit, placeBuilt, rebuildTimeline, showWorking, syncChecks, track } from './plan.ts';
 import { checkChainReview } from './chains.ts';
@@ -185,9 +186,12 @@ export function apply(job: Job) {
   redraw();
 }
 
-// Faces of a setup that no toolpath cuts yet are outlined in the view.
+// Faces that are not machined are outlined in the view: the faces the
+// checked program leaves stock on, and until it is checked the faces of
+// features no toolpath names yet.
 export function syncOpenWork() {
-  for (const {id} of S.job?.setups ?? []) viewport.setOpen(id, openWork(S.manifest, S.job, S.features.get(id), id).flatMap(({feature}: any) => feature.faces ?? []));
+  const left = stockLeft(S.job);
+  for (const {id} of S.job?.setups ?? []) viewport.setOpen(id, left ? left.faces : openWork(S.manifest, S.job, S.features.get(id), id).flatMap(({feature}: any) => feature.faces ?? []));
 }
 
 // Part, fixtures and features only change when setups do.
