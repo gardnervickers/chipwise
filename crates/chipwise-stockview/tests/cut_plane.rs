@@ -227,3 +227,23 @@ fn extents_inside_a_box_stop_at_the_faces_a_cut_left() {
         Some(([7.0, 7.0, 0.0], [13.0, 13.0, 6.0]))
     );
 }
+
+/// The section's boundary is found in parallel; its points, and the order
+/// its loops are traced in, do not depend on the thread count.
+#[test]
+fn a_section_above_does_not_depend_on_the_thread_count() {
+    let section = |threads: usize| {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        // A fresh snapshot each time, so no answer comes from its cache.
+        pool.install(|| {
+            let above = pocketed().section_above(&xy(7.5), None, 0.1).unwrap();
+            format!("{:?}", above.region)
+        })
+    };
+    let one = section(1);
+    assert!(one.len() > 1000, "{one}");
+    assert_eq!(section(5), one);
+}

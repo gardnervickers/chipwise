@@ -248,6 +248,10 @@ impl StockView for Recorder<'_> {
         self.ask(|stock| stock.sampling_error())
     }
 
+    fn sampling_pitch(&self) -> Option<f64> {
+        self.ask(|stock| stock.sampling_pitch())
+    }
+
     fn section_on(
         &self,
         chart: &dyn ChartGeometry,

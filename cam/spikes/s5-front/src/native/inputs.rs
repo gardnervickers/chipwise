@@ -4,7 +4,7 @@ use chipwise_cam::{
         NextPlanInput, OperationFrame,
         roughing_picks::{
             contained_geometry, extend_open_mouth, keep_out_triangles, min_bore_diameter,
-            picked_levels, picked_scope, vise_triangles,
+            PickedLevels, picked_levels, picked_scope, vise_triangles,
         },
     },
     fixtures::lowest_side_depth,
@@ -55,6 +55,8 @@ pub(super) struct Recipe<'a> {
     /// The picked footprint joined to air through its open ends.
     approach: Option<Region2>,
     centre_limit: Option<Region2>,
+    /// A generated rest roughing: it cuts only within its region.
+    rest: bool,
     /// Cut narrow straight strips with trochoidal loops.
     trochoid: bool,
     /// The part's outline along the tool axis, holes filled, and the vise
@@ -70,6 +72,18 @@ pub(super) struct Scheduled {
     pub level: RoughingLevel,
     pub section: AdaptiveSection,
     pub source: &'static str,
+    /// For a rest level whose removable region is the one of the base
+    /// level above it, that level's depth. Its section is then only the
+    /// region's, until [Recipe::section] completes it.
+    pub repeats: Option<f64>,
+}
+
+/// The level families a recipe's levels come from, outermost first.
+struct Chain<'a> {
+    family: &'a dyn LevelFamily,
+    bounded: Option<&'a RegionBound<'a>>,
+    kept_off: Option<&'a KeepOuts<'a>>,
+    picked: Option<&'a PickedLevels<'a>>,
 }
 
 /// How far above a level's top the stock may stand and still be the
@@ -315,7 +329,13 @@ impl<'a> Recipe<'a> {
             region,
             approach,
             centre_limit,
+            rest: input.geometry["generated_rest"] == true,
         })
+    }
+
+    /// Whether this is a generated rest roughing.
+    pub(super) fn rest(&self) -> bool {
+        self.rest
     }
 
     /// The region every level's section is clipped to, if any.
@@ -323,13 +343,11 @@ impl<'a> Recipe<'a> {
         self.approach.as_ref().or(self.region.as_ref())
     }
 
-    pub(super) fn schedule(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Scheduled>, String> {
-        if !matches!(ctx.cutter.shape(), CutterShape::Flat { .. })
-            || !ctx.chart.uniform_metric()
-            || ctx.chart.period().is_some()
-        {
-            return Err("Native adapter requires a planar chart and a flat end mill".into());
-        }
+    /// Run `f` on the level families this recipe plans with.
+    fn with_chain<R>(
+        &self,
+        f: impl FnOnce(Chain<'_>) -> Result<R, String>,
+    ) -> Result<R, String> {
         let planar = PlanarLevels { part: self.part };
         let picked = picked_levels(&planar, &self.geometry, &self.params)?;
         let picked_floor = self.approach.as_ref().and(self.region.as_ref());
@@ -357,6 +375,7 @@ impl<'a> Recipe<'a> {
             inner: unbounded,
             region,
             centre_limit: self.centre_limit.as_ref(),
+            rest: self.rest,
         });
         let family: &dyn LevelFamily = match &bounded {
             Some(bounded) => bounded,
@@ -370,6 +389,49 @@ impl<'a> Recipe<'a> {
             Some(kept_off) => kept_off,
             None => family,
         };
+        f(Chain {
+            family,
+            bounded: bounded.as_ref(),
+            kept_off: kept_off.as_ref(),
+            picked: picked.as_ref(),
+        })
+    }
+
+    /// The whole section of a level scheduled as a repeat.
+    pub(super) fn section(
+        &self,
+        ctx: &PatternCtx<'_>,
+        level: RoughingLevel,
+    ) -> Result<AdaptiveSection, String> {
+        self.with_chain(|chain| {
+            chain
+                .family
+                .section(ctx, level, &self.params)
+                .map_err(|e| e.to_string())
+        })
+    }
+
+    pub(super) fn schedule(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Scheduled>, String> {
+        if !matches!(ctx.cutter.shape(), CutterShape::Flat { .. })
+            || !ctx.chart.uniform_metric()
+            || ctx.chart.period().is_some()
+        {
+            return Err("Native adapter requires a planar chart and a flat end mill".into());
+        }
+        self.with_chain(|chain| self.schedule_with(ctx, chain))
+    }
+
+    fn schedule_with(
+        &self,
+        ctx: &PatternCtx<'_>,
+        chain: Chain<'_>,
+    ) -> Result<Vec<Scheduled>, String> {
+        let Chain {
+            family,
+            bounded,
+            kept_off,
+            picked,
+        } = chain;
         let stepped = family.levels(ctx, &self.params).map_err(|error| {
             // Nothing above the floor is nothing left to rough, not a fault.
             if error.kind == chipwise_camcore::pipeline::PlanErrorKind::NoMaterialRemaining {
@@ -379,7 +441,7 @@ impl<'a> Recipe<'a> {
             }
         })?;
         // Every floor the part or a pick ends on is a level of its own.
-        let mut stops: Vec<f64> = match &picked {
+        let mut stops: Vec<f64> = match picked {
             Some(picked) => picked.floors().collect(),
             None => self
                 .floors
@@ -394,22 +456,36 @@ impl<'a> Recipe<'a> {
         );
         let base = self.levels_through_floors(ctx, &stepped, &stops);
         // Each level's section is independent of the others.
-        let mut schedule = base
-            .par_iter()
-            .map(|&level| {
-                family
-                    .section(ctx, level, &self.params)
-                    .map(|section| Scheduled {
-                        level,
-                        section,
-                        source: "base",
-                    })
-                    .map_err(|e| e.to_string())
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let mut schedule = match (bounded, kept_off) {
+            (Some(bounded), None) if self.rest => bounded
+                .rest_sections(ctx, &base, &self.params)
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .map(|(level, section, repeats)| Scheduled {
+                    level,
+                    section,
+                    source: "base",
+                    repeats,
+                })
+                .collect(),
+            _ => base
+                .par_iter()
+                .map(|&level| {
+                    family
+                        .section(ctx, level, &self.params)
+                        .map(|section| Scheduled {
+                            level,
+                            section,
+                            source: "base",
+                            repeats: None,
+                        })
+                        .map_err(|e| e.to_string())
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+        };
         // Keep-outs that cover everything the toolpath would cut are the
         // reason it cuts nothing, and are named as that.
-        if let Some(kept_off) = &kept_off
+        if let Some(kept_off) = kept_off
             && schedule
                 .iter()
                 .all(|scheduled| scheduled.section.removable.components().is_empty())
@@ -434,6 +510,7 @@ impl<'a> Recipe<'a> {
             level,
             section,
             source: "additional",
+            repeats: None,
         }));
         schedule.sort_by(|a, b| {
             b.level

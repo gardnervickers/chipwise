@@ -8,7 +8,7 @@
 
 use chipwise_camcore::{
     chart::OffsetModel,
-    link::{LinkOptions, OrderingMode},
+    link::{LinkOptions, OrderingMode, StockLinking},
     pattern::{
         ChartPath, DirectionHint, LineDirection, Pass, PassInfo, Pattern, PatternCtx, SegmentIntent,
     },
@@ -67,6 +67,10 @@ pub struct RotaryFinish {
     /// Whether rings and axial lines alternate direction. Alternating keeps
     /// the rotary from winding up over many rings.
     pub direction: LineDirection,
+    /// Chart arc a sector's rings run on past its start and its end edge
+    /// before turning back, in millimetres: the cutter's radius past an open
+    /// edge, as Fusion's passes run off, and zero at a wall.
+    pub run_off: [f64; 2],
 }
 
 /// Uncovered arcs narrower than this, in radians, count as covered.
@@ -116,9 +120,15 @@ pub fn covered_sector(triangles: impl IntoIterator<Item = [f64; 3]>) -> Option<[
 }
 
 /// Cut in the generated order, which is already the shortest way through.
+/// A finish takes off only its allowance, so its links are judged against
+/// the stock it starts from, through the local box cache: rolling the stock
+/// batch by batch and sweeping each turning piece against the whole stock
+/// mesh took minutes on the bearing block.
 pub fn link_options() -> LinkOptions {
     LinkOptions {
         ordering: OrderingMode::AsGiven,
+        stock_linking: StockLinking::Incoming,
+        local_stock_clearance: true,
         ..LinkOptions::default()
     }
 }
@@ -227,9 +237,6 @@ impl Pattern for RotaryFinish {
         let mut push = |points: Vec<Point2>, reversed: bool| -> Result<(), PlanError> {
             ctx.cancellation.check(ctx.op, Stage::Pattern)?;
             let mut info = PassInfo::cut(passes.len() as u32, self.level);
-            // The pass rides a finished surface: where its contact changes
-            // phase the tool stays down rather than lifting between pieces.
-            info.prepared_entry = true;
             if reversed {
                 info.direction = DirectionHint::Reverse;
             }
@@ -247,7 +254,8 @@ impl Pattern for RotaryFinish {
             // Zigzag arcs across a sector join end to end, stepping along
             // the axis at its edges, so the tool stays down throughout.
             FinishStyle::Rings if self.direction == LineDirection::Zigzag && sweep.is_some() => {
-                let end = start + sweep.unwrap_or(period);
+                let [before, after] = self.run_off;
+                let (start, end) = (start - before, start + sweep.unwrap_or(period) + after);
                 let mut points = Vec::new();
                 for row in 0..=rows {
                     let u = first + length * f64::from(row) / f64::from(rows);
@@ -640,10 +648,22 @@ mod tests {
             envelope_radius: 10.0,
             stepover: Stepover::Cusp(0.01),
             direction: LineDirection::OneWay,
+            run_off: [0.0, 0.0],
         }
     }
 
     const BALL: CutterShape = CutterShape::Ball { diameter: 4.0 };
+
+    /// Links are judged against the stock the finish starts from, through
+    /// the local box cache. Rolling the stock batch by batch and sweeping
+    /// each turning piece against the whole stock mesh took minutes on the
+    /// bearing block.
+    #[test]
+    fn links_are_judged_against_the_incoming_stock_through_the_box_cache() {
+        let options = link_options();
+        assert_eq!(options.stock_linking, StockLinking::Incoming);
+        assert!(options.local_stock_clearance);
+    }
 
     #[test]
     fn cusp_sets_the_spacing_along_and_around_the_axis() {

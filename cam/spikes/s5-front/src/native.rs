@@ -302,10 +302,27 @@ impl LivePattern<'_> {
         let rapid_floor = self
             .rapid_floor
             .unwrap_or(model.blank_max[2] + self.clearance_margin);
-        for (index, scheduled) in schedule.into_iter().enumerate() {
+        // The depth and gaps of the last level, when it made no pass and
+        // left nothing uncut: a rest level repeating its removable region
+        // does the same.
+        let mut idle: Option<(f64, Vec<crate::section::LevelGap>)> = None;
+        for (index, mut scheduled) in schedule.into_iter().enumerate() {
             ctx.cancellation
                 .check(ctx.op, Stage::Pattern)
                 .map_err(|err| err.to_string())?;
+            if let Some(above) = scheduled.repeats {
+                if let Some((_, gaps)) = idle.take().filter(|(depth, _)| *depth == above) {
+                    let depth = scheduled.level.depth;
+                    let gaps: Vec<_> = gaps
+                        .into_iter()
+                        .map(|gap| crate::section::LevelGap { depth, ..gap })
+                        .collect();
+                    prepared.add_gaps(&self.recipe.frame, gaps.iter().cloned());
+                    idle = Some((depth, gaps));
+                    continue;
+                }
+                scheduled.section = clock.time(0, || self.recipe.section(ctx, scheduled.level))?;
+            }
             let mut level = clock.time(1, || self.recipe.level(ctx, index, &scheduled))?;
             // The judge carries the one stock model: the incoming stock
             // after every accepted move.
@@ -313,10 +330,14 @@ impl LivePattern<'_> {
             let cut_below = cut_depths
                 .iter()
                 .any(|&depth| f64::from_bits(depth) < level.depth);
-            clock.time(1, || {
-                self.recipe
-                    .roll(ctx, judge, &mut level, cut_here, cut_below)
-            })?;
+            // A rest level with nothing to remove plans no pass whatever
+            // stock stands, so it is not rolled against the live stock.
+            if !(self.recipe.rest() && level.section.removable_polylines.is_empty()) {
+                clock.time(1, || {
+                    self.recipe
+                        .roll(ctx, judge, &mut level, cut_here, cut_below)
+                })?;
+            }
             // Diagnostic: write each level's section for inspection.
             if let Some(dir) = std::env::var_os("CHIPWISE_CAM_LEVEL_DUMP") {
                 let name = format!("{}.{index}.json", ctx.op.0);
@@ -411,7 +432,10 @@ impl LivePattern<'_> {
                         .iter()
                         .flat_map(|gap| gap.rings.iter().map(|ring| (level.depth, ring.clone()))),
                 );
-                prepared.add_gaps(&self.recipe.frame, gaps.chain(uncut));
+                let gaps: Vec<_> = gaps.collect();
+                idle =
+                    (driven.passes == 0 && uncut.is_empty()).then(|| (level.depth, gaps.clone()));
+                prepared.add_gaps(&self.recipe.frame, gaps.into_iter().chain(uncut));
                 if driven.passes > 0 {
                     cut_depths.push(level.depth.to_bits());
                 }

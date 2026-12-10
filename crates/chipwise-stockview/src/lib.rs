@@ -183,6 +183,12 @@ pub trait StockView: Send + Sync {
     /// off the model's ray directions. There, to ask what a cut at a depth
     /// left, read this far above the depth.
     fn sampling_error(&self) -> f64;
+    /// The cell pitch of a sampled model in millimetres, the largest over
+    /// its axes, or `None` for an exact model. Stock thinner or narrower
+    /// than this can stand between the model's samples unseen.
+    fn sampling_pitch(&self) -> Option<f64> {
+        None
+    }
     /// Sample stock at the cell centres of a chart level in its own coordinates.
     /// Rows wrap when the domain spans exactly one Y period.
     fn section_on(
@@ -763,6 +769,10 @@ impl<M: StockModel> StockView for M {
 
     fn sampling_error(&self) -> f64 {
         StockModel::sampling_error(self)
+    }
+
+    fn sampling_pitch(&self) -> Option<f64> {
+        (StockModel::sampling_error(self) > 0.0).then(|| StockModel::pitch(self))
     }
 
     fn section_on(

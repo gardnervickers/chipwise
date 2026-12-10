@@ -73,6 +73,7 @@ fn compile_with(
         let tool_layers = layers
             .get(&tool)
             .ok_or_else(|| format!("Pose move {index} has no geometry for T{tool}"))?;
+        let all_layers = tool_layers;
         let joins_turn = last.as_ref().is_some_and(|last| {
             last.tool == tool && last.to.tip == from.tip && last.to.axis == from.axis
         });
@@ -113,22 +114,21 @@ fn compile_with(
         // ring cut: its cylindrical layers sweep wedges of rings, which
         // need no subdivision. Other layers are cut into straight pieces.
         let turned;
-        let tool_layers = match pure_turn(from, to, rotation_axis, angle, turn_slack) {
-            Some(Ring {
-                reach,
-                sag,
-                advance,
-            }) => {
+        let tool_layers = match pure_turn(from, to, angle, turn_slack) {
+            Some(Ring { reach, sag, offset }) => {
                 // A turn that carries on the last one, the same way about
-                // the same line, makes one arc with it. An arc covers the
+                // the same centre, makes one arc with it. An arc covers the
                 // tool at every pose along it but its two ends, so the pose
-                // between the two moves is not recorded.
+                // between the two moves is not recorded. Turns about centres
+                // shifted by their offsets meet at a pose neither covers.
                 tally[1] += 1;
+                let centre = ring_centre(from, reach, offset);
                 match last {
                     Some(last)
                         if joins_turn
                             && dot(last.line, rotation_axis) > 1.0 - 1e-12
-                            && (last.reach - reach).abs() <= 1e-9 * (1.0 + reach) =>
+                            && (last.reach - reach).abs() <= 1e-9 * (1.0 + reach)
+                            && norm(sub(last.centre, centre)) <= 1e-9 * (1.0 + reach) =>
                     {
                         tally[4] += 1;
                     }
@@ -143,7 +143,7 @@ fn compile_with(
                                 layer,
                                 tool_layers,
                                 reach,
-                                turn_slack - sag - 0.5 * advance.abs(),
+                                turn_slack - sag - 0.5 * norm(offset),
                             ),
                         )
                     })
@@ -168,13 +168,14 @@ fn compile_with(
                         rotation_axis,
                         angle,
                         reach,
-                        advance,
+                        offset,
                     )?;
                 }
                 last_turn = Some(LastTurn {
                     tool,
                     to,
                     line: rotation_axis,
+                    centre,
                     reach,
                     at_last,
                 });
@@ -192,39 +193,70 @@ fn compile_with(
                 tool_layers
             }
         };
-        let extent = tool_layers
-            .iter()
-            .map(|layer| layer.high + layer.max_radius)
-            .fold(0.0, f64::max);
-        let pieces = ((norm(delta) + extent * angle) / (0.5 * spacing))
-            .max(angle / 0.5f64.to_radians())
-            .ceil() as usize;
-        if pieces > MAX_SWEEPS {
-            return Err(format!("Pose move {index} exceeds the subdivision budget"));
+        // Each layer is cut into as many pieces as its own far end needs,
+        // so a short ball or flute is not cut as finely as a long holder.
+        // A ball tip that a cutter at least as wide stands on turns inside
+        // the whole ball, whose upper half lies in that cutter. A sphere
+        // needs no turning: it follows its centre in as few pieces as keep
+        // that path within the slack.
+        let pieces_for = |layer: &Layer| match whole_ball(layer, all_layers) {
+            Some(center) if turn_slack > 0.0 => (1..=64)
+                .find(|&k| {
+                    center * (1.0 - chipwise_trig::cos(0.5 * angle / k as f64)) <= turn_slack
+                })
+                .unwrap_or(64),
+            _ => ((norm(delta) + (layer.high + layer.max_radius) * angle) / (0.5 * spacing))
+                .max(angle / 0.5f64.to_radians())
+                .ceil() as usize,
+        };
+        // Layers above meet stock first on a move up the tool, so at one
+        // time they are swept first; on a move down, the tip is.
+        let upward = dot(delta, add(from.axis, to.axis)) > 0.0;
+        let mut spans = Vec::new();
+        for (order, layer) in tool_layers.iter().enumerate() {
+            let count = pieces_for(layer);
+            if count > MAX_SWEEPS {
+                return Err(format!("Pose move {index} exceeds the subdivision budget"));
+            }
+            spans.extend((0..count).map(|part| (part as f64 / count as f64, order, part, count)));
         }
-        let mut previous = from;
-        for part in 0..pieces {
-            check_canceled(canceled)?;
-            let f0 = part as f64 / pieces as f64;
-            let f1 = (part + 1) as f64 / pieces as f64;
-            let pose = if part + 1 == pieces {
+        spans.sort_by(|a, b| {
+            a.0.total_cmp(&b.0)
+                .then(if upward { b.1.cmp(&a.1) } else { a.1.cmp(&b.1) })
+        });
+        let pose_at = |part: usize, count: usize| {
+            if part == 0 {
+                from
+            } else if part == count {
                 to
             } else {
+                let f = part as f64 / count as f64;
                 Pose {
-                    tip: add(from.tip, scale(delta, f1)),
-                    axis: rotate(from.axis, rotation_axis, angle * f1),
+                    tip: add(from.tip, scale(delta, f)),
+                    axis: rotate(from.axis, rotation_axis, angle * f),
                 }
-            };
-            append_span(
-                &mut sweeps,
-                tool_layers,
-                grid,
-                meta,
-                [f0, f1],
-                previous,
-                pose,
-            )?;
-            previous = pose;
+            }
+        };
+        for (i, &(f0, order, part, count)) in spans.iter().enumerate() {
+            if i % 64 == 0 {
+                check_canceled(canceled)?;
+            }
+            let layer = &tool_layers[order];
+            let ends = [pose_at(part, count), pose_at(part + 1, count)];
+            let f1 = (part + 1) as f64 / count as f64;
+            if turn_slack > 0.0 && whole_ball(layer, all_layers).is_some() {
+                append_ball(&mut sweeps, layer, all_layers, grid, meta, [f0, f1], ends)?;
+            } else {
+                append_span(
+                    &mut sweeps,
+                    std::slice::from_ref(layer),
+                    grid,
+                    meta,
+                    [f0, f1],
+                    ends[0],
+                    ends[1],
+                )?;
+            }
         }
     }
     finish_turn(&mut sweeps, last_turn)?;
@@ -247,6 +279,7 @@ struct LastTurn {
     tool: u32,
     to: Pose,
     line: [f64; 3],
+    centre: [f64; 3],
     reach: f64,
     at_last: Vec<RecordedSweep>,
 }
@@ -299,6 +332,70 @@ fn cylindrical(layer: &Layer) -> Option<f64> {
     }
 }
 
+/// The centre's height above the tip of a ball tip layer that a cutter at
+/// least as wide and at least as tall as the ball's radius stands on, or
+/// `None` for any other layer. The whole ball then lies inside the tool.
+fn whole_ball(layer: &Layer, layers: &[Layer]) -> Option<f64> {
+    let Radius::Sphere { radius, center } = layer.radius else {
+        return None;
+    };
+    (layer.component == Component::Cutter
+        && layer.low == center - radius
+        && layer.high == center
+        && layers.iter().any(|above| {
+            above.low == layer.high
+                && above.component == Component::Cutter
+                && above.high - above.low >= radius
+                && cylindrical(above).is_some_and(|wide| wide >= radius)
+        }))
+    .then_some(center)
+}
+
+/// Record a ball tip swept whole from its centre at one pose to its centre
+/// at another, along the straight line between them.
+fn append_ball(
+    sweeps: &mut Vec<RecordedSweep>,
+    layer: &Layer,
+    layers: &[Layer],
+    grid: Grid,
+    meta: SweepMeta,
+    [f0, f1]: [f64; 2],
+    [from, to]: [Pose; 2],
+) -> Result<(), String> {
+    let center = whole_ball(layer, layers).expect("a whole ball");
+    let Radius::Sphere { radius, .. } = layer.radius else {
+        unreachable!("a ball layer");
+    };
+    let whole = Layer {
+        low: center - radius,
+        high: center + radius,
+        ..*layer
+    };
+    // Any axis carries a sphere; place each tip so the centre is exact.
+    let axis = from.axis;
+    let at = |pose: Pose| Pose {
+        tip: sub(add(pose.tip, scale(pose.axis, center)), scale(axis, center)),
+        axis,
+    };
+    let sweep = Sweep::new(at(from), at(to), axis, whole);
+    if (0..3).any(|i| sweep.min[i] > grid.max[i] || sweep.max[i] < grid.min[i]) {
+        return Ok(());
+    }
+    if sweeps.len() == MAX_SWEEPS {
+        return Err("Program exceeds the simulator sweep budget".into());
+    }
+    sweeps.push(RecordedSweep {
+        sweep,
+        motion: meta.motion,
+        f0,
+        f1,
+        component: layer.component,
+        rotary: meta.rotary,
+        collision: meta.rapid,
+    });
+    Ok(())
+}
+
 /// How far out the wedge of a layer of a turning tool reaches, or `None`
 /// for a layer that is cut into straight pieces instead.
 ///
@@ -332,37 +429,34 @@ struct Ring {
     reach: f64,
     /// How far the arc stands off the chord between the tips.
     sag: f64,
-    /// How far the tip advances along the line, as on a helix.
-    advance: f64,
+    /// What the tip's move adds to a turn at that reach: an advance along
+    /// the line, as on a helix, or a change of reach, as where the tool
+    /// drops onto a surface that is not round.
+    offset: [f64; 3],
 }
 
-/// The ring of a move that turns the tool about a `line` the tool points
-/// through, while the tip advances along that line by no more than twice
-/// what the slack leaves after the arc's stand-off.
+/// The ring of a move that turns the tool about a `line` it points
+/// through, when the move differs from a turn at one reach by little.
 ///
-/// The ring is swept at the move's middle along the line, so at any pose of
-/// the move it stands off the tool by at most half the advance along the
-/// line and by the arc's stand-off across it. Within `slack`, that is the
-/// difference a move swept as a turn may make. Each end pose is still
-/// swept where it is.
-fn pure_turn(from: Pose, to: Pose, line: [f64; 3], angle: f64, slack: f64) -> Option<Ring> {
+/// The ring is swept about the line shifted by half the move's `offset`, so
+/// it meets each end pose half the offset away, and in between stands off
+/// the move by at most that and the arc's stand-off from its chord. Within
+/// `slack`, that is the difference a move swept as a turn may make. Each
+/// end pose is still swept where it is.
+fn pure_turn(from: Pose, to: Pose, angle: f64, slack: f64) -> Option<Ring> {
     let delta = sub(to.tip, from.tip);
     let spin = sub(to.axis, from.axis);
     let reach = dot(delta, spin) / dot(spin, spin);
-    let off = sub(delta, scale(spin, reach));
-    let advance = dot(off, line);
-    let across = norm(sub(off, scale(line, advance)));
+    let offset = sub(delta, scale(spin, reach));
     let sag = reach * (1.0 - chipwise_trig::cos(0.5 * angle));
-    (reach.is_finite()
-        && reach > 0.0
-        && across <= 1e-9 * (1.0 + reach)
-        && slack > 0.0
-        && sag + 0.5 * advance.abs() <= slack)
-        .then_some(Ring {
-            reach,
-            sag,
-            advance,
-        })
+    (reach.is_finite() && reach > 0.0 && slack > 0.0 && sag + 0.5 * norm(offset) <= slack)
+        .then_some(Ring { reach, sag, offset })
+}
+
+/// The point on the line a ring turns about, shifted halfway along what the
+/// move adds to a turn at its reach.
+fn ring_centre(from: Pose, reach: f64, offset: [f64; 3]) -> [f64; 3] {
+    add(sub(from.tip, scale(from.axis, reach)), scale(offset, 0.5))
 }
 
 /// Record a cylindrical layer of a tool turning about a line: the layer at
@@ -382,13 +476,9 @@ fn append_turn(
     line: [f64; 3],
     angle: f64,
     reach: f64,
-    advance: f64,
+    offset: [f64; 3],
 ) -> Result<(), String> {
-    // On the line, halfway along the tip's advance.
-    let centre = add(
-        sub(from.tip, scale(from.axis, reach)),
-        scale(line, 0.5 * advance),
-    );
+    let centre = ring_centre(from, reach, offset);
     let radius = cylindrical(&layer).expect("a cylindrical layer");
     let halves = Turn::halves(
         centre,
@@ -563,9 +653,11 @@ mod tests {
 
     /// A helix, the tool turning about a line while its tip advances a little
     /// along it, is swept as rings about the line through each move's middle.
-    /// It removes what straight pieces remove to within half an advance, and
-    /// carries on from move to move. An advance past the slack, or a step
-    /// across the line, is cut into pieces.
+    /// It removes what straight pieces remove to within half an advance. Its
+    /// moves turn about centres an advance apart, so none carries on the
+    /// last, whose end pose is swept. So is a tool dropped onto a flat as it
+    /// turns, whose reach changes from move to move. A move that adds more
+    /// than the slack allows is cut into pieces.
     #[test]
     fn a_helix_swept_as_rings_matches_its_straight_pieces() {
         let grid = Grid::new([-34.0; 3], [34.0; 3], 0.5).unwrap();
@@ -609,8 +701,8 @@ mod tests {
         let moves = helix(0.05, 0.0);
         let ring = compile_with(&moves, &layers, grid, &canceled, 1.0).unwrap();
         let pieces = compile_with(&moves, &layers, grid, &canceled, 0.0).unwrap();
-        // Two halves per move, carried on, and the helix's two ends.
-        assert_eq!(ring.len(), 2 * 60 + 2);
+        // Two halves and the last pose per move, and the helix's first pose.
+        assert_eq!(ring.len(), 3 * 60 + 1);
         assert!(pieces.len() > 4 * ring.len(), "{} pieces", pieces.len());
         let (ring, pieces) = (removed(&ring, grid), removed(&pieces, grid));
         let length = |runs: &[[f64; 2]]| runs.iter().map(|run| run[1] - run[0]).sum::<f64>();
@@ -623,14 +715,146 @@ mod tests {
         assert!(apart < 0.03 * total, "{apart} of {total} mm apart");
         // The arc of a 6° move 12 mm out stands 0.016 mm off its chord.
         let turn = |moves: &[PoseMove], slack| {
-            let [from, to] = [moves[0].from, moves[0].to];
-            let rotation = normalize(cross(from.axis, to.axis)).unwrap();
-            pure_turn(from, to, rotation, 6f64.to_radians(), slack)
+            pure_turn(moves[0].from, moves[0].to, 6f64.to_radians(), slack)
         };
         let ring = turn(&helix(0.05, 0.0), 0.05).expect("a helix within the slack");
-        assert!((ring.advance.abs() - 0.05).abs() < 1e-12 && (ring.reach - 12.0).abs() < 1e-9);
+        assert!((norm(ring.offset) - 0.05).abs() < 1e-12 && (ring.reach - 12.0).abs() < 1e-9);
         assert_eq!(turn(&helix(0.08, 0.0), 0.05), None);
-        assert_eq!(turn(&helix(0.0, 0.01), 1.0), None);
+        assert!(turn(&helix(0.0, 0.01), 0.05).is_some());
+        assert_eq!(turn(&helix(0.0, 0.08), 0.05), None);
+
+        // A ball dropped radially onto a flat 10 mm from the line, as a
+        // rotary finish rings a face that is not round: the reach changes
+        // with the angle, a few hundredths of a millimetre per 2° move.
+        let flat = |index: usize| {
+            let degrees = -16.0 + 2.0 * index as f64;
+            let axis = rotate([0.0, 0.0, 1.0], line, degrees.to_radians());
+            Pose {
+                tip: scale(axis, 10.0 / chipwise_trig::cos(degrees.to_radians())),
+                axis,
+            }
+        };
+        let moves: Vec<PoseMove> = (0..16)
+            .map(|index| PoseMove {
+                from: flat(index),
+                to: flat(index + 1),
+                rapid: false,
+                tool: Some(1),
+                op: None,
+                line: index,
+                t0: index as f64,
+                t1: index as f64 + 1.0,
+            })
+            .collect();
+        // A shank as wide as the cutter covers the sliver above its rim.
+        let shank = Layer {
+            low: 20.0,
+            high: 40.0,
+            component: Component::Holder,
+            ..cutter
+        };
+        let layers = BTreeMap::from([(1, vec![cutter, shank])]);
+        let slack = 0.25 * 0.5;
+        let ring = compile_with(&moves, &layers, grid, &canceled, slack).unwrap();
+        let pieces = compile_with(&moves, &layers, grid, &canceled, 0.0).unwrap();
+        // For each layer, two halves and the last pose per move, and the
+        // first pose: each move turns about its own centre.
+        assert_eq!(ring.len(), 2 * (3 * 16 + 1), "{} sweeps", ring.len());
+        assert!(pieces.len() > 2 * ring.len(), "{} pieces", pieces.len());
+        let (ring, pieces) = (removed(&ring, grid), removed(&pieces, grid));
+        let (mut total, mut apart) = (0.0, 0.0);
+        for (ring, pieces) in ring.iter().zip(&pieces) {
+            total += length(pieces);
+            apart += length(ring) + length(pieces) - 2.0 * shared(ring, pieces);
+        }
+        assert!(total > 100.0, "{total}");
+        assert!(apart < 0.03 * total, "{apart} of {total} mm apart");
+    }
+
+    /// A ball mill turning about a line while it drops onto a flat, as a
+    /// rotary finish does: its ball is swept whole along its centre in one
+    /// piece per move, and removes what straight pieces of the whole tool
+    /// remove.
+    #[test]
+    fn a_turning_ball_is_swept_whole_along_its_centre() {
+        let grid = Grid::new([-34.0; 3], [34.0; 3], 0.5).unwrap();
+        let ball = Layer {
+            low: 0.0,
+            high: 3.0,
+            radius: Radius::Sphere {
+                radius: 3.0,
+                center: 3.0,
+            },
+            max_radius: 3.0,
+            component: Component::Cutter,
+        };
+        let flute = Layer {
+            low: 3.0,
+            high: 20.0,
+            radius: Radius::Linear {
+                at_low: 3.0,
+                slope: 0.0,
+            },
+            max_radius: 3.0,
+            component: Component::Cutter,
+        };
+        let shank = Layer {
+            low: 20.0,
+            high: 40.0,
+            component: Component::Holder,
+            ..flute
+        };
+        let layers = BTreeMap::from([(1, vec![ball, flute, shank])]);
+        let line = [1.0, 0.0, 0.0];
+        // Dropped onto a flat 10 mm from the line, 3° per move: the reach
+        // changes too much per move for a ring, so every layer is pieced.
+        let flat = |index: usize| {
+            let degrees = -24.0 + 3.0 * index as f64;
+            let axis = rotate([0.0, 0.0, 1.0], line, degrees.to_radians());
+            Pose {
+                tip: add(
+                    [0.3 * index as f64, 0.0, 0.0],
+                    scale(axis, 10.0 / chipwise_trig::cos(degrees.to_radians())),
+                ),
+                axis,
+            }
+        };
+        let moves: Vec<PoseMove> = (0..16)
+            .map(|index| PoseMove {
+                from: flat(index),
+                to: flat(index + 1),
+                rapid: false,
+                tool: Some(1),
+                op: None,
+                line: index,
+                t0: index as f64,
+                t1: index as f64 + 1.0,
+            })
+            .collect();
+        let canceled = AtomicBool::new(false);
+        let whole = compile_with(&moves, &layers, grid, &canceled, 0.125).unwrap();
+        let pieces = compile_with(&moves, &layers, grid, &canceled, 0.0).unwrap();
+        let balls = |sweeps: &[RecordedSweep]| {
+            sweeps
+                .iter()
+                .filter(|record| record.sweep.max[2] - record.sweep.min[2] < 12.0)
+                .count()
+        };
+        assert!(
+            balls(&whole) * 4 < balls(&pieces),
+            "{} {}",
+            balls(&whole),
+            balls(&pieces)
+        );
+        let (whole, pieces) = (removed(&whole, grid), removed(&pieces, grid));
+        let length = |runs: &[[f64; 2]]| runs.iter().map(|run| run[1] - run[0]).sum::<f64>();
+        let (mut total, mut apart) = (0.0, 0.0);
+        for (whole, pieces) in whole.iter().zip(&pieces) {
+            total += length(pieces);
+            apart += length(whole) + length(pieces) - 2.0 * shared(whole, pieces);
+        }
+        assert!(total > 100.0, "{total}");
+        assert!(apart < 0.03 * total, "{apart} of {total} mm apart");
     }
 
     /// A bare cutter is swept as a wedge only while the sliver above its
