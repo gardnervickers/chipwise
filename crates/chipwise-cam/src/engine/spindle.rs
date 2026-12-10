@@ -84,7 +84,7 @@ mod tests {
             spec::specs()
                 .iter()
                 .filter(move |strategy| lookup(&strategy.coolant))
-                .map(|strategy| strategy.native_kind)
+                .map(|strategy| strategy.native_kind.as_str())
         };
         let params_first = kinds(|lookup| matches!(lookup, CoolantLookup::ParamsFirst));
         assert!(params_first.clone().count() > 10);

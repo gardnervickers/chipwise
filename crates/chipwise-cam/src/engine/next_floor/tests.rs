@@ -193,6 +193,7 @@ pub(in crate::engine) fn native_kind(library: &str) -> &'static str {
         .find(|spec| spec.capabilities.library == Some(library))
         .unwrap()
         .native_kind
+        .as_str()
 }
 
 pub(in crate::engine) fn assert_parameter_errors(

@@ -1959,7 +1959,7 @@ fn is_authored(op: &Operation) -> bool {
 }
 
 pub(crate) fn native_kind(kind: &str) -> &str {
-    spec::spec_for_client(kind).map_or(kind, |strategy| strategy.native_kind)
+    spec::spec_for_client(kind).map_or(kind, |strategy| strategy.native_kind.as_str())
 }
 
 pub(crate) fn is_finish_setting(key: &str) -> bool {

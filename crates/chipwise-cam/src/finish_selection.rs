@@ -489,7 +489,7 @@ mod tests {
         // Every surface finishing kind receives the floor protection.
         let finishing: Vec<_> = crate::spec::specs()
             .iter()
-            .map(|strategy| strategy.native_kind)
+            .map(|strategy| strategy.native_kind.as_str())
             .filter(|kind| supports_kind(kind))
             .collect();
         assert_eq!(finishing.len(), 4);

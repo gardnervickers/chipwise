@@ -7,7 +7,7 @@ use crate::operation_targets::{canonical_kind, rest_kind};
 fn finish_classification_matches_the_golden() {
     let mut kinds = BTreeSet::from(["", "unknown_kind", "Parallel_finish", "rest "]);
     for strategy in spec::specs() {
-        kinds.insert(strategy.native_kind);
+        kinds.insert(strategy.native_kind.as_str());
         kinds.extend(strategy.ui_kinds.iter().map(|ui| ui.kind));
         kinds.extend(strategy.client_kinds.iter().map(|client| client.id));
         kinds.extend(strategy.native_display_aliases);
@@ -21,7 +21,8 @@ fn finish_classification_matches_the_golden() {
                 "kind": kind,
                 "supportsKind": supports_kind(kind),
                 "restKind": rest_kind(kind),
-                "canonicalRestKind": canonical_kind(kind).is_some_and(rest_kind),
+                "canonicalRestKind":
+                    canonical_kind(kind).is_some_and(|kind| rest_kind(kind.as_str())),
                 "supportedSettings": SETTINGS.iter().copied()
                     .filter(|key| supports_setting(kind, key)).collect::<Vec<_>>(),
                 "userGeometry": crate::user_geometry(kind, &source, Some(&roughing)),

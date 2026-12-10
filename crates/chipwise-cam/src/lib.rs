@@ -2475,7 +2475,7 @@ fn normalize_geometry(
         if operation.targets.is_some()
             || operation.geometry.is_some()
                 && operation_targets::canonical_kind(&operation.kind)
-                    .is_some_and(operation_targets::rest_kind)
+                    .is_some_and(|kind| operation_targets::rest_kind(kind.as_str()))
         {
             if let Some(kind) = operation_targets::canonical_kind(&operation.kind) {
                 operation.kind = kind.into();

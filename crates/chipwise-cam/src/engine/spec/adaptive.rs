@@ -180,7 +180,7 @@ mod tests {
             assert_eq!(client_kind(kind), KIND);
             assert_eq!(
                 super::super::spec_for_client(kind).map(|spec| spec.native_kind),
-                Some(super::super::targets::ROUGHING),
+                Some(super::super::OpKind::Roughing),
                 "{kind}"
             );
         }

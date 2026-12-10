@@ -579,8 +579,10 @@ fn split_targets(
     (if edges { &mut kept } else { &mut moved }).edges = targets.edges;
     (if features { &mut kept } else { &mut moved }).features = targets.features;
     (if filters { &mut kept } else { &mut moved }).filter = targets.filter;
-    let shapes = spec::targets::chain_kinds(kind);
-    let closure_supported = !spec::targets::chain_closures(kind).is_empty();
+    let kind = kind.parse::<spec::OpKind>().ok();
+    let shapes = kind.map_or(&[][..], spec::targets::chain_kinds);
+    let closure_supported =
+        kind.is_some_and(|kind| !spec::targets::chain_closures(kind).is_empty());
     for chain in targets.chains {
         let shape = if chain.closed { "closed" } else { "open" };
         if shapes.contains(&shape)

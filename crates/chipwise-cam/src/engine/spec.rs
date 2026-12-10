@@ -16,6 +16,7 @@ pub mod commands;
 mod cutting;
 mod display;
 pub mod heights;
+mod kind;
 pub(crate) mod naming;
 pub mod params;
 pub mod picker;
@@ -27,6 +28,7 @@ pub use display::{
     CalculatedParams, ChipLoadUnit, ClientDisplay, DisplayName, DisplaySpec, HoleCycle,
     HoleDisplay, calculated_chip_load_unit,
 };
+pub use kind::{OpKind, UnknownOpKind};
 pub(crate) use targets::Resolution;
 pub use targets::{
     EdgeTarget, FaceTarget, FeatureKind, HoleKind, NominalHoleTargets, TargetPreset, TargetSpec,
@@ -497,7 +499,7 @@ impl FinishClass {
 }
 
 pub struct StrategySpec {
-    pub native_kind: &'static str,
+    pub native_kind: OpKind,
     pub ui_kinds: &'static [UiKind],
     /// The first entry supplies the display id. Entries marked as choices
     /// supply the picker items.
@@ -539,7 +541,7 @@ impl StrategySpec {
         planner: fn() -> Box<dyn NextPlanner>,
     ) -> Self {
         Self {
-            native_kind: ui_kinds[0].kind,
+            native_kind: OpKind::named(ui_kinds[0].kind),
             ui_kinds,
             client_kinds: &[],
             inspector_common: client::COMMON,
@@ -907,7 +909,11 @@ static SPECS: &[StrategySpec] = &[
         naming: naming::SCALLOP,
         finishing: FinishClass::Surface,
         ..StrategySpec::new(
-            ui_kinds!("3D scallop finishing", Finishing, "scallop_finish"),
+            ui_kinds!(
+                "3D scallop finishing",
+                Finishing,
+                OpKind::ScallopFinish.as_str()
+            ),
             fields!(
                 &[&STAY_DOWN],
                 COMMON_CUT,
@@ -1290,7 +1296,7 @@ static SPECS: &[StrategySpec] = &[
         finishing: FinishClass::Rest,
         template: Some(TemplateSpec::FLOOR),
         ..StrategySpec::new(
-            ui_kinds!("Rest finishing", Rest, "rest"),
+            ui_kinds!("Rest finishing", Rest, OpKind::Rest.as_str()),
             fields!(
                 &[&STAY_DOWN],
                 COMMON_CUT,
@@ -1314,7 +1320,7 @@ static SPECS: &[StrategySpec] = &[
         finishing: FinishClass::Rest,
         template: Some(TemplateSpec::FLOOR),
         ..StrategySpec::new(
-            ui_kinds!("Rest roughing", Rest, "rest_rough"),
+            ui_kinds!("Rest roughing", Rest, OpKind::RestRough.as_str()),
             fields!(
                 &[&STAY_DOWN],
                 COMMON_CUT,
@@ -1337,7 +1343,7 @@ static SPECS: &[StrategySpec] = &[
         finishing: FinishClass::Rest,
         template: Some(TemplateSpec::FLOOR),
         ..StrategySpec::new(
-            ui_kinds!("Pencil finishing", Rest, "pencil"),
+            ui_kinds!("Pencil finishing", Rest, OpKind::Pencil.as_str()),
             fields!(
                 &[&STAY_DOWN],
                 COMMON_CUT,
@@ -1494,7 +1500,7 @@ static SPECS: &[StrategySpec] = &[
         targets: targets::HOLE_TARGETS,
         cutting: cutting::BORE,
         ..StrategySpec::hole(
-            ui_kinds!("Helical bore", Holes, "bore"),
+            ui_kinds!("Helical bore", Holes, OpKind::Bore.as_str()),
             fields!(COMMON_CUT, &[&TOOL], BORE_CUT, &[&DEPTH_Z], CLEARANCE_LAST),
         )
     },

@@ -543,7 +543,7 @@ impl NextRegistry {
 
     fn find_planner(&self, kind: &str) -> Option<&dyn NextPlanner> {
         let key = if self.production {
-            spec::spec(kind)?.native_kind
+            spec::spec(kind)?.native_kind.as_str()
         } else {
             kind
         };
