@@ -681,6 +681,9 @@ fn calculate_with_kind(
             | CutKind::Facing
             | CutKind::Chamfer
             | CutKind::Swarf
+            | CutKind::Roughing
+            | CutKind::Adaptive
+            | CutKind::AdaptivePocket
     ) {
         let mut cut = calculate_cut(
             profile.clone(),
@@ -1484,9 +1487,7 @@ mod tests {
             .find(|tool| tool["id"] == "em3")
             .unwrap();
         let machine = || machine_profile(DEFAULT_MACHINE).unwrap();
-        let cut = |floor: f64| {
-            json!({"kind": CutKind::Adaptive.as_str(), "top_z_mm": 0.0, "floor_z_mm": floor})
-        };
+        let cut = |floor: f64| json!({"kind": CutKind::Adaptive.as_str(), "top_z_mm": 0.0, "floor_z_mm": floor});
         let ask = |floor: f64| {
             calculate_for_job(
                 DEFAULT_MATERIAL,

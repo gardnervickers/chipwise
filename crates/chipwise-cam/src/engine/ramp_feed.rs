@@ -18,7 +18,7 @@ pub const RAMP_FEED_READOUT: &str = "rampFeedMmMin";
 /// Entry ramp feed for ramps at `angle_deg` on a toolpath running at
 /// `rpm` (or the cutting data's spindle speed), `plunge` and `feed`, from
 /// the calculated cutting data `cut`.
-pub(crate) fn entry_ramp_feed(
+pub fn entry_ramp_feed(
     cut: &Value,
     rpm: Option<f64>,
     plunge: f64,
