@@ -284,25 +284,24 @@ mod tests {
         assert!(issues.iter().all(|issue| issue.get("causedBy").is_none()));
     }
 
-    /// Stock the replay finds on a feature's faces is a warning that
-    /// carries those faces, for the workbench to outline.
+    /// Stock the replay finds on a feature's faces is a note that carries
+    /// those faces, for the workbench to outline. It is not a warning.
     #[test]
-    fn stock_left_on_a_feature_is_a_warning_with_its_faces() {
+    fn stock_left_on_a_feature_is_a_note_with_its_faces() {
         let snapshot = json!({
-            "readiness": {"state":"incomplete","blockers":[],"unfinished":["1 place with material left"]},
+            "readiness": {"state":"ready","blockers":[],"unfinished":[]},
             "setups": [{"id":"top","name":"Top","ops":[]}],
         });
         let verification = json!({"problems":[
-            {"id":1,"severity":"warning","kind":"left","code":"replay.stock_on_face","source":"stockLeft",
+            {"id":1,"severity":"note","kind":"left","code":"replay.stock_on_face","source":"stockLeft",
              "text":"Ø5 hole is not machined","setup":"top","op":null,"xyz":[10.0, 10.0, -3.0],
              "faces":["face-7"],"count":1},
         ]});
         let issues = collect(&snapshot, Some(&verification));
-        // The count beside it is not repeated.
         let [issue] = issues.as_slice() else {
             panic!("{issues:#?}");
         };
-        assert_eq!(issue["severity"], "warn");
+        assert_eq!(issue["severity"], "info");
         assert_eq!(issue["title"], "Ø5 hole is not machined");
         assert_eq!(issue["target"]["faces"], json!(["face-7"]));
         assert_eq!(issue["at"]["xyz"], json!([10.0, 10.0, -3.0]));

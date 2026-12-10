@@ -59,16 +59,15 @@ function stated(job, state, planning, blocking) {
   // one warning among others.
   const leftOut = r.coverage?.leftOut ?? 0;
   if (leftOut > 0) return {tone:'warn', text:`Can post, but ${leftOut === 1 ? '1 toolpath is' : `${leftOut} toolpaths are`} not in the program`, post:true};
-  // What the program leaves undone is said in the same words, with the
-  // same count, as the job panel and the Post dialog say it.
-  const undone = state === 'incomplete' ? (r.unfinished ?? []).filter((u) => typeof u === 'string') : [];
-  if (undone.length && warned > 0) return {tone:'warn', text:`Can post: ${undone.join(', ')}`, post:true};
   if (warned > 0) return {tone:'warn', text:`Can post with ${warned} ${warned === 1 ? 'warning' : 'warnings'}`, post:true};
   if (state === 'incomplete') {
     const first = r.unfinished?.[0];
     return {tone:'warn', text:typeof first === 'string' ? first : first?.text ?? 'Some of the part is not cut yet'};
   }
-  return {tone:'', text:'Ready to post', post:true};
+  // Material left never keeps a job from reading ready: it may be meant.
+  // It is said beside it, in the words the job panel and the Post dialog use.
+  const left = r.stockLeft?.count > 0 ? r.stockLeft.text : null;
+  return {tone:'', text:left ? `Ready to post · ${left}` : 'Ready to post', post:true};
 }
 
 // Background verification is a quiet state, never a gate on looking at the plan.

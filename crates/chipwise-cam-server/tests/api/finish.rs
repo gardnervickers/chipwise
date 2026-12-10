@@ -156,7 +156,7 @@ async fn surface_finishes_take_a_ramp_angle_that_defaults_to_ten_degrees() {
     assert_eq!(op["params"]["rampAngle"]["source"], "override", "{op}");
 }
 
-/// The replay's warnings that a face a finishing toolpath owns keeps stock.
+/// The replay's notes that a face a finishing toolpath owns keeps stock.
 /// A coupon cut in one setup also keeps its sides and bottom in the stock;
 /// those faces have no toolpath.
 fn skipped(verification: &Value) -> Vec<&Value> {
@@ -169,7 +169,7 @@ fn skipped(verification: &Value) -> Vec<&Value> {
 }
 
 #[tokio::test]
-async fn a_floor_finish_warns_of_the_pocket_corners_its_cutter_cannot_reach() {
+async fn a_floor_finish_notes_the_pocket_corners_its_cutter_cannot_reach() {
     let job = Job::upload_step(
         "pocket.step",
         include_bytes!("../../../../cam/fixtures/coupons/pocket.step"),
@@ -180,7 +180,7 @@ async fn a_floor_finish_warns_of_the_pocket_corners_its_cutter_cannot_reach() {
     let verification = job.verify(1).await;
     assert_eq!(skipped(&verification), Vec::<&Value>::new());
     // Without the wall finish, a 10 mm floor cutter cannot reach into the
-    // pocket's 3 mm corners: one warning, on the floor finish, at a corner.
+    // pocket's 3 mm corners: one note, on the floor finish, at a corner.
     let mut revision = 1;
     let mut floor = String::new();
     for op in ops(&snapshot) {
@@ -212,7 +212,7 @@ async fn a_floor_finish_warns_of_the_pocket_corners_its_cutter_cannot_reach() {
 }
 
 #[tokio::test]
-async fn a_finish_held_off_part_of_its_face_is_a_located_warning() {
+async fn a_finish_held_off_part_of_its_face_is_a_located_note() {
     let job = Job::cube().await;
     let initial = job.plan(1).await;
     let flat = ops(&initial).find(|op| op["kind"] == "flatFinish").unwrap();
@@ -266,11 +266,11 @@ async fn a_finish_held_off_part_of_its_face_is_a_located_warning() {
     let notes = skipped(&verification);
     assert_eq!(notes.len(), 1, "{}", verification["problems"]);
     assert_eq!(notes[0]["op"], id);
-    assert_eq!(notes[0]["severity"], "warning");
+    assert_eq!(notes[0]["severity"], "note");
     assert!(notes[0]["xyz"].is_array(), "{}", notes[0]);
     // The face it is on is named for the workbench to outline.
     assert!(notes[0]["faces"].as_array().is_some_and(|faces| !faces.is_empty()));
-    // A warning, not a danger: nothing on the timeline or blocking the post.
+    // A note, not a danger: nothing on the timeline or blocking the post.
     let snapshot = job.plan(rev(&edited)).await;
     assert!(
         snapshot["readiness"]["blockers"]

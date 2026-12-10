@@ -1,5 +1,9 @@
 //! Stock the job leaves on the part's faces, as findings.
 //!
+//! Stock left is a note, never a warning or a hold: the stock may be meant
+//! (Gardner, 2026-12-10: "it might be that the user wanted it like that").
+//! It is shown, on the part and in the job, and the job still reads ready.
+//!
 //! This is the one measure of whether the part is finished: the stock the
 //! last program leaves, read along the replay's rays and counted for the
 //! face it lies on ([Simulation::face_stock]). A face a finishing toolpath
@@ -78,7 +82,7 @@ pub struct ThreadedHole {
     pub depth: f64,
 }
 
-/// One warning for each hole whose thread was not cut
+/// One note for each hole whose thread was not cut
 /// ([code::THREAD_NOT_CUT]). A tap or a thread mill takes the material
 /// between the hole's wall and the thread's major diameter; where the final
 /// stock still has it at three quarters of the points looked at, halfway
@@ -135,7 +139,7 @@ pub fn threads_not_cut(
             body: Some(Body::Stock),
             detail: Some(hole.designation.clone()),
             fingerprint: Some(format!("thread:{}", hole.face)),
-            ..context.finding(code::THREAD_NOT_CUT, Class::Skipped, Severity::Warning)
+            ..context.finding(code::THREAD_NOT_CUT, Class::Skipped, Severity::Note)
         })
         .collect()
 }
@@ -329,7 +333,7 @@ pub fn stock_on_faces<'a>(
             area_mm2: Some(face.area_mm2),
             body: Some(Body::Stock),
             fingerprint: Some(format!("face:{}", face.face)),
-            ..context.finding(code::STOCK_ON_FACE, Class::Excess, Severity::Warning)
+            ..context.finding(code::STOCK_ON_FACE, Class::Excess, Severity::Note)
         })
         .collect();
     findings.sort_by(|a, b| {
@@ -622,7 +626,7 @@ mod tests {
         };
         assert_eq!(thread.code, code::THREAD_NOT_CUT);
         assert_eq!(thread.face, Some(1));
-        assert_eq!(thread.severity, Severity::Warning);
+        assert_eq!(thread.severity, Severity::Note);
         assert_eq!(thread.text(), "M2×0.4 hole is not threaded");
         assert_eq!(crate::kind(thread), "left");
     }
@@ -637,7 +641,8 @@ mod tests {
             panic!("{left:?}");
         };
         assert_eq!(skin.code, code::STOCK_ON_FACE);
-        assert_eq!(skin.severity, Severity::Warning);
+        // Shown, never held against the job: the stock may be meant.
+        assert_eq!(skin.severity, Severity::Note);
         assert_eq!(skin.face, Some(WALL_AT_Y10));
         assert_eq!(skin.op.as_deref(), Some("walls"));
         assert!((skin.observed.unwrap() - 0.4).abs() < 1e-6, "{skin:?}");

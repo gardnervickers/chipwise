@@ -613,17 +613,15 @@ mod tests {
         let (clean, export) = post(&planned, &report, &simulations);
         assert_eq!(export["eligible"], true, "{export}");
         // Only the top is faced: the sides and the bottom are still in the
-        // stock, which the job says and never reads ready over.
+        // stock. The job shows that and counts it, and still reads ready:
+        // material left may be meant.
         assert_eq!(
-            clean["readiness"]["state"], "incomplete",
+            clean["readiness"]["state"], "ready",
             "{}",
             clean["readiness"]
         );
-        assert_eq!(
-            clean["readiness"]["unfinished"],
-            json!(["2 places with material left"])
-        );
-        assert_eq!(clean["readiness"]["warnings"], 2);
+        assert_eq!(clean["readiness"]["stockLeft"]["count"], 2);
+        assert_eq!(clean["readiness"]["warnings"], 0);
 
         // One finding added to the replay's report, as the replay words it.
         let with = |finding: Finding| {
