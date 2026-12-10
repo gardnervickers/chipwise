@@ -39,7 +39,8 @@ pub mod stock_on_faces;
 
 pub use axis::{PlannedAxis, axis_findings};
 pub use stock_on_faces::{
-    DrillPoint, Excused, Finish, InsideCorner, inside_corners, stock_on_faces,
+    DrillPoint, Excused, Finish, InsideCorner, inside_corners, least_area_mm2, stock_on_faces,
+    unresolved_faces,
 };
 
 pub use chipwise_finding as finding;

@@ -36,6 +36,11 @@ pub const EXCESS: Code = Code::new("replay.excess");
 /// when none finishes it. `face` is the face, `observed` the thickest stock
 /// on it, `limit` what it may keep and `area_mm2` how much of it is covered.
 pub const STOCK_ON_FACE: Code = Code::new("replay.stock_on_face");
+/// A face of the part is smaller than the replay's rays resolve, so stock
+/// left on it would not be found: it is neither known finished nor known
+/// unfinished. `face` is the face, `area_mm2` its area and `resolution` the
+/// ray spacing.
+pub const FACE_UNRESOLVED: Code = Code::new("replay.face_unresolved");
 /// A cutting move holds the tool off its planned axis: the program's rotary
 /// words, read from the machine as the program finds it, give another tool
 /// axis than lowering planned. `observed` is the largest angle in the

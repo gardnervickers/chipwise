@@ -25,6 +25,9 @@ pub(crate) fn line(finding: &Finding) -> String {
                 None => "A face keeps stock".into(),
             };
         }
+        known if *known == code::FACE_UNRESOLVED => {
+            "A face is too small for the check to see stock left on it"
+        }
         known if *known == code::AXIS_MISMATCH => {
             return match finding.observed {
                 Some(degrees) => {

@@ -415,6 +415,10 @@ impl SetupSimulation {
         let up = geometry::display_frame(planned, None)
             .map_or([0.0, 0.0, 1.0], |frame| frame.model_direction([0.0, 0.0, 1.0]));
         issues.extend(stock_left::rows(part, up, &left));
+        let (unresolved, others): (Vec<_>, Vec<_>) = others
+            .into_iter()
+            .partition(|finding| finding.code == code::FACE_UNRESOLVED);
+        issues.extend(stock_left::unresolved(&unresolved));
         issues.extend(others.into_iter().map(issue));
         issues.extend(blank_note.as_ref().map(issue));
         Ok(Self {

@@ -26,6 +26,41 @@ const REPLAY_CHORD_MM: f64 = 0.01;
 const MIN_AREA_MM2: f64 = 1.0;
 const MIN_AREA_CELLS: f64 = 4.0;
 
+/// The least area of stock on a face that is reported, in mm², at a replay
+/// of this ray spacing. A face smaller than this cannot be judged.
+pub fn least_area_mm2(resolution: f64) -> f64 {
+    MIN_AREA_MM2.max(MIN_AREA_CELLS * resolution * resolution)
+}
+
+/// One note for each face too small for [stock_on_faces] to judge
+/// ([code::FACE_UNRESOLVED]): stock on it would not be found, so it is not
+/// known to be finished. `areas` are the part's faces with their areas in
+/// mm², and `found` what [stock_on_faces] reported; a face with a finding
+/// is judged.
+pub fn unresolved_faces(
+    stock: &Simulation,
+    context: &Context<'_>,
+    areas: impl IntoIterator<Item = (usize, f64)>,
+    found: &[Finding],
+) -> Vec<Finding> {
+    let resolution = stock.resolution_mm();
+    let least = least_area_mm2(resolution);
+    areas
+        .into_iter()
+        .filter(|(face, area)| {
+            *area < least && !found.iter().any(|finding| finding.face == Some(*face))
+        })
+        .map(|(face, area)| Finding {
+            limit: Some(least),
+            resolution: Some(resolution),
+            face: Some(face),
+            area_mm2: Some(area),
+            fingerprint: Some(format!("face:{face}")),
+            ..context.finding(code::FACE_UNRESOLVED, Class::Inconclusive, Severity::Note)
+        })
+        .collect()
+}
+
 /// The finishing toolpath that owns a face when the job ends.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Finish<'a> {
@@ -196,7 +231,7 @@ pub fn stock_on_faces<'a>(
         },
         canceled,
     )?;
-    let least = MIN_AREA_MM2.max(MIN_AREA_CELLS * resolution * resolution);
+    let least = least_area_mm2(resolution);
     let mut findings: Vec<_> = faces
         .into_iter()
         .filter(|face| face.area_mm2 >= least)
@@ -437,6 +472,34 @@ mod tests {
         );
         let thickest = unowned[0].observed.unwrap();
         assert!((thickest - 0.586).abs() < 0.1, "{unowned:?}");
+    }
+
+    /// A face smaller than the least stock the replay reports is not
+    /// called finished: it is noted as not judged, unless stock was found
+    /// on it anyway.
+    #[test]
+    fn a_face_too_small_to_judge_is_noted_as_unresolved() {
+        let stock = milled(0.4);
+        let context = Context {
+            setup: Some("top"),
+            ops: &[],
+            tolerance: 0.05,
+            mesh_deflection: 0.0,
+            excess: false,
+        };
+        let left = findings(&stock, &wall_finish(0.0), &corners());
+        // At a 0.25 mm spacing the least reported area is 1 mm².
+        assert_eq!(least_area_mm2(stock.resolution_mm()), 1.0);
+        let areas = [(WALL_AT_Y10, 0.5), (WALL_AT_X10, 60.0), (9, 0.5), (10, 1.0)];
+        let unresolved = unresolved_faces(&stock, &context, areas, &left);
+        let [note] = unresolved.as_slice() else {
+            panic!("{unresolved:?}");
+        };
+        assert_eq!(note.code, code::FACE_UNRESOLVED);
+        assert_eq!(note.class, Class::Inconclusive);
+        assert_eq!(note.severity, Severity::Note);
+        assert_eq!(note.face, Some(9));
+        assert_eq!(note.area_mm2, Some(0.5));
     }
 
     /// A finish that stops 0.4 mm short of one wall leaves that wall, and
