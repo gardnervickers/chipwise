@@ -1,5 +1,5 @@
 {
-  "caseCount": 496,
+  "caseCount": 497,
   "cases": [
     {"case":"sample/bracket/top-facing-94b94e787248beee","displayKindId":"facing","displayKind":"facing","operationName":"Face stock","resolvedKindName":"Face stock","operationDisplayName":"Face stock","calculatedParams":{"summary":{"structureSha256":"9974dff8c17a04f33a3d70ff87af5a7542fabe0c761620f85f0565cdf6e86ef8","floats":10,"sum":6913.993541569879,"absSum":6915.59354156988,"min":-0.8,"max":5092.958178940651,"first":[5092.958178940651,1527.8874536821957,254.64790894703256,12.5]}},"clientParams":{"summary":{"structureSha256":"9974dff8c17a04f33a3d70ff87af5a7542fabe0c761620f85f0565cdf6e86ef8","floats":10,"sum":6913.993541569879,"absSum":6915.59354156988,"min":-0.8,"max":5092.958178940651,"first":[5092.958178940651,1527.8874536821957,254.64790894703256,0.8]}},"viewKind":"facing","viewParams":{"summary":{"structureSha256":"7965f21069d86739467f3be6c6fa3ed6cdc0973b0ad0d0e8d9ce21d577ab3a06","floats":7,"sum":38.5,"absSum":40.099999999999994,"min":-0.8,"max":25.0,"first":[12.5,0.8,25.0,0.8]}},"readouts":{"value":{"chipLoad":0.1,"surfaceSpeed":400.0,"toolFits":["fm25","em12","em10","em8","em6","em6-2fl","em4","em3","em2"],"powerPct":12.3,"chipLoadUnit":"mm/tooth"}},"planFaces":null},
     {"case":"sample/bracket/top-roughing-94b94e787248beee","displayKindId":"adaptive","displayKind":"adaptive","operationName":"Roughing","resolvedKindName":"Adaptive Wavefront","operationDisplayName":"Rough stock","calculatedParams":{"summary":{"structureSha256":"85db756f80cdf5fee884f2fef5a5b269b20230ffa9f1a7d38a14e0b122e6c00c","floats":11,"sum":17193.39390250859,"absSum":17244.39390250859,"min":-25.5,"max":10722.115578608778,"first":[10722.115578608778,4999.995202677086,714.1415624331206,1.799996356485262]}},"clientParams":{"summary":{"structureSha256":"e969d654ecc0868e9260d21e3805ace3e00254c98a044566f578f65267ae9e7d","floats":10,"sum":16479.25234007547,"absSum":16530.25234007547,"min":-25.5,"max":10722.115578608778,"first":[10722.115578608778,4999.995202677086,714.1415624331206,4.199999999999999]}},"viewKind":"adaptive","viewParams":{"summary":{"structureSha256":"ca5401ed535e3c2d600dbccc803fb6264be1b671fc5285f0d9cf9ca0962f014d","floats":7,"sum":43.0,"absSum":94.0,"min":-25.5,"max":47.0,"first":[1.8,4.2,47.0,-25.5]}},"readouts":{"value":{"chipLoad":0.111,"surfaceSpeed":404.21,"toolFits":["em12","em10","em8","em6","em6-2fl","em4","em3","em2"],"powerPct":31.0,"fixtureNote":"depth limited by vise; finish the rest from a second setup","chipLoadUnit":"mm/tooth"}},"planFaces":null},
@@ -334,6 +334,7 @@
     {"case":"unit/offset_passes","unit":""},
     {"case":"unit/on_finishing","unit":""},
     {"case":"unit/operation_kind","unit":""},
+    {"case":"unit/orientations","unit":""},
     {"case":"unit/passAngle","unit":"°"},
     {"case":"unit/pass_angle_deg","unit":""},
     {"case":"unit/passes","unit":"passes"},

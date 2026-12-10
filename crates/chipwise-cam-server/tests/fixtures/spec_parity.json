@@ -42,6 +42,25 @@
     "Choose one of nearest, pattern.",
     "Choose one of one-way, oneWay, zigzag.",
     "Enter a percentage up to 100.",
+    "Orientations cannot be read: invalid type: null, expected a sequence",
+    "Orientations cannot be read: invalid type: boolean `true`, expected a sequence",
+    "Orientations cannot be read: invalid type: string \"x\", expected a sequence",
+    "Orientations cannot be read: invalid type: string \"climb\", expected a sequence",
+    "Orientations cannot be read: invalid type: string \"adaptive\", expected a sequence",
+    "Orientations cannot be read: invalid type: string \"rest\", expected a sequence",
+    "Orientations cannot be read: invalid type: floating point `-1.0`, expected a sequence",
+    "Orientations cannot be read: invalid type: floating point `0.0`, expected a sequence",
+    "Orientations cannot be read: invalid type: floating point `0.5`, expected a sequence",
+    "Orientations cannot be read: invalid type: floating point `1.0`, expected a sequence",
+    "Orientations cannot be read: invalid type: floating point `2.5`, expected a sequence",
+    "Orientations cannot be read: invalid type: floating point `90.0`, expected a sequence",
+    "Orientations cannot be read: invalid type: floating point `101.0`, expected a sequence",
+    "Orientations cannot be read: invalid type: floating point `300.0`, expected a sequence",
+    "Orientations cannot be read: invalid type: floating point `5000.0`, expected a sequence",
+    "Orientations cannot be read: invalid type: floating point `1000000000.0`, expected a sequence",
+    "Orientations cannot be read: invalid type: floating point `1.0`, expected internally tagged enum Orientation",
+    "Orientations cannot be read: invalid type: string \"1,2\", expected a sequence",
+    "Orientations cannot be read: invalid type: map, expected a sequence",
     "Choose one of parallel, zigzag, offset, offset-outside-in.",
     "Enter auto or an X,Y start point in setup coordinates.",
     "Pick a face, an edge or a point on the part.",
@@ -1010,6 +1029,12 @@
       "finish": false,
       "errors": "0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0"
     },
+    "orientations": {
+      "client": "orientations",
+      "unit": "",
+      "finish": false,
+      "errors": "42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60"
+    },
     "parallel": {
       "client": "parallel",
       "unit": "",
@@ -1038,7 +1063,7 @@
       "client": "pattern",
       "unit": "",
       "finish": false,
-      "errors": "42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42 42"
+      "errors": "61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61 61"
     },
     "peck": {
       "client": "peck",
@@ -1110,7 +1135,7 @@
       "client": "profileStart",
       "unit": "mm",
       "finish": false,
-      "errors": "43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 0 0 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 0 0 43"
+      "errors": "62 62 62 62 62 62 62 62 62 62 62 62 62 62 62 62 0 0 62 62 62 62 62 62 62 62 62 62 62 62 62 62 62 62 62 0 0 62"
     },
     "ra": {
       "client": "ra",
@@ -1164,7 +1189,7 @@
       "client": "stickoutReach",
       "unit": "",
       "finish": false,
-      "errors": "0 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 0 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44"
+      "errors": "0 63 63 63 63 63 63 63 63 63 63 63 63 63 63 63 63 63 63 0 63 63 63 63 63 63 63 63 63 63 63 63 63 63 63 63 63 63"
     },
     "reason": {
       "client": "reason",
@@ -1236,7 +1261,7 @@
       "client": "restSource",
       "unit": "",
       "finish": false,
-      "errors": "45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45"
+      "errors": "64 64 64 64 64 64 64 64 64 64 64 64 64 64 64 64 64 64 64 64 64 64 64 64 64 64 64 64 64 64 64 64 64 64 64 64 64 64"
     },
     "restTolerance": {
       "client": "restTolerance",
@@ -1260,7 +1285,7 @@
       "client": "restSource",
       "unit": "",
       "finish": false,
-      "errors": "45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45 45"
+      "errors": "64 64 64 64 64 64 64 64 64 64 64 64 64 64 64 64 64 64 64 64 64 64 64 64 64 64 64 64 64 64 64 64 64 64 64 64 64 64"
     },
     "rest_tolerance_mm": {
       "client": "restTolerance",
@@ -1296,7 +1321,7 @@
       "client": "rotaryExtent",
       "unit": "",
       "finish": false,
-      "errors": "46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46 46"
+      "errors": "65 65 65 65 65 65 65 65 65 65 65 65 65 65 65 65 65 65 65 65 65 65 65 65 65 65 65 65 65 65 65 65 65 65 65 65 65 65"
     },
     "rough3d": {
       "client": "rough3d",
@@ -1350,7 +1375,7 @@
       "client": "rpm",
       "unit": "rpm",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 47 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 48 48 48 48 0 0 0 1 1 1 1"
+      "errors": "1 1 1 1 1 1 2 2 66 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 67 67 67 67 0 0 0 1 1 1 1"
     },
     "rpmMax": {
       "client": "rpmMax",
@@ -1392,7 +1417,7 @@
       "client": "side",
       "unit": "",
       "finish": false,
-      "errors": "49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49 49"
+      "errors": "68 68 68 68 68 68 68 68 68 68 68 68 68 68 68 68 68 68 68 68 68 68 68 68 68 68 68 68 68 68 68 68 68 68 68 68 68 68"
     },
     "slopeMax": {
       "client": "slopeMax",
@@ -1428,13 +1453,13 @@
       "client": "slotFinishEnd",
       "unit": "",
       "finish": false,
-      "errors": "50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50"
+      "errors": "69 69 69 69 69 69 69 69 69 69 69 69 69 69 69 69 69 69 69 69 69 69 69 69 69 69 69 69 69 69 69 69 69 69 69 69 69 69"
     },
     "slot_start_end": {
       "client": "slotStartEnd",
       "unit": "",
       "finish": false,
-      "errors": "50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50 50"
+      "errors": "69 69 69 69 69 69 69 69 69 69 69 69 69 69 69 69 69 69 69 69 69 69 69 69 69 69 69 69 69 69 69 69 69 69 69 69 69 69"
     },
     "slot_width_mm": {
       "client": "slotWidth",
@@ -1446,7 +1471,7 @@
       "client": "rpm",
       "unit": "",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 47 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 48 48 48 48 0 0 0 1 1 1 1"
+      "errors": "1 1 1 1 1 1 2 2 66 0 0 0 0 0 0 1 1 1 1 1 1 1 1 1 1 2 2 67 67 67 67 0 0 0 1 1 1 1"
     },
     "spot_diameter_mm": {
       "client": "spot_diameter_mm",
@@ -1470,7 +1495,7 @@
       "client": "profileStart",
       "unit": "",
       "finish": false,
-      "errors": "43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 0 0 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 43 0 0 43"
+      "errors": "62 62 62 62 62 62 62 62 62 62 62 62 62 62 62 62 0 0 62 62 62 62 62 62 62 62 62 62 62 62 62 62 62 62 62 0 0 62"
     },
     "stepdown": {
       "client": "stepdown",
@@ -1536,7 +1561,7 @@
       "client": "strategy",
       "unit": "",
       "finish": false,
-      "errors": "51 51 51 51 0 0 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 51 0 0 51 51 51 51 51 51 51 51 51 51 51 51 51"
+      "errors": "70 70 70 70 0 0 70 70 70 70 70 70 70 70 70 70 70 70 70 70 70 70 70 0 0 70 70 70 70 70 70 70 70 70 70 70 70 70"
     },
     "surface_finish_ra": {
       "client": "ra",
@@ -1548,7 +1573,7 @@
       "client": "tabCount",
       "unit": "tabs",
       "finish": false,
-      "errors": "1 1 1 1 1 1 2 2 14 0 14 0 0 52 52 1 1 1 1 1 1 1 1 1 1 2 2 14 0 14 0 0 52 52 1 1 1 1"
+      "errors": "1 1 1 1 1 1 2 2 14 0 14 0 0 71 71 1 1 1 1 1 1 1 1 1 1 2 2 14 0 14 0 0 71 71 1 1 1 1"
     },
     "tabHeight": {
       "client": "tabHeight",
@@ -1560,19 +1585,19 @@
       "client": "tabPlacement",
       "unit": "",
       "finish": false,
-      "errors": "53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53 53"
+      "errors": "72 72 72 72 72 72 72 72 72 72 72 72 72 72 72 72 72 72 72 72 72 72 72 72 72 72 72 72 72 72 72 72 72 72 72 72 72 72"
     },
     "tabPositions": {
       "client": "tabPositions",
       "unit": "",
       "finish": false,
-      "errors": "54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54 54"
+      "errors": "73 73 73 73 73 73 73 73 73 73 73 73 73 73 73 73 73 73 73 73 73 73 73 73 73 73 73 73 73 73 73 73 73 73 73 73 73 73"
     },
     "tabShape": {
       "client": "tabShape",
       "unit": "",
       "finish": false,
-      "errors": "55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55 55"
+      "errors": "74 74 74 74 74 74 74 74 74 74 74 74 74 74 74 74 74 74 74 74 74 74 74 74 74 74 74 74 74 74 74 74 74 74 74 74 74 74"
     },
     "tabSpacing": {
       "client": "tabSpacing",
@@ -1596,7 +1621,7 @@
       "client": "tangentialEndDifferent",
       "unit": "",
       "finish": false,
-      "errors": "56 0 56 56 56 56 56 56 56 56 56 56 56 56 56 56 56 56 56 56 0 56 56 56 56 56 56 56 56 56 56 56 56 56 56 56 56 56"
+      "errors": "75 0 75 75 75 75 75 75 75 75 75 75 75 75 75 75 75 75 75 75 0 75 75 75 75 75 75 75 75 75 75 75 75 75 75 75 75 75"
     },
     "tangential_end_extension_mm": {
       "client": "tangentialEndExtension",
@@ -1614,7 +1639,7 @@
       "client": "tapMode",
       "unit": "",
       "finish": false,
-      "errors": "57 57 57 57 57 57 57 57 57 57 57 57 57 57 57 57 57 57 57 57 57 57 57 57 57 57 57 57 57 57 57 57 57 57 57 57 57 57"
+      "errors": "76 76 76 76 76 76 76 76 76 76 76 76 76 76 76 76 76 76 76 76 76 76 76 76 76 76 76 76 76 76 76 76 76 76 76 76 76 76"
     },
     "tap_drill_mm": {
       "client": "tap_drill_mm",
@@ -1632,19 +1657,19 @@
       "client": "tapMode",
       "unit": "",
       "finish": false,
-      "errors": "57 57 57 57 57 57 57 57 57 57 57 57 57 57 57 57 57 57 57 57 57 57 57 57 57 57 57 57 57 57 57 57 57 57 57 57 57 57"
+      "errors": "76 76 76 76 76 76 76 76 76 76 76 76 76 76 76 76 76 76 76 76 76 76 76 76 76 76 76 76 76 76 76 76 76 76 76 76 76 76"
     },
     "threadDirection": {
       "client": "threadDirection",
       "unit": "",
       "finish": false,
-      "errors": "58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 58"
+      "errors": "77 77 77 77 77 77 77 77 77 77 77 77 77 77 77 77 77 77 77 77 77 77 77 77 77 77 77 77 77 77 77 77 77 77 77 77 77 77"
     },
     "threadHand": {
       "client": "threadHand",
       "unit": "",
       "finish": false,
-      "errors": "59 59 59 59 59 59 59 59 59 59 59 59 59 59 59 59 59 59 59 59 59 59 59 59 59 59 59 59 59 59 59 59 59 59 59 59 59 59"
+      "errors": "78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78"
     },
     "threadMill": {
       "client": "threadMill",
@@ -1656,13 +1681,13 @@
       "client": "threadDirection",
       "unit": "",
       "finish": false,
-      "errors": "58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 58 58"
+      "errors": "77 77 77 77 77 77 77 77 77 77 77 77 77 77 77 77 77 77 77 77 77 77 77 77 77 77 77 77 77 77 77 77 77 77 77 77 77 77"
     },
     "thread_hand": {
       "client": "threadHand",
       "unit": "",
       "finish": false,
-      "errors": "59 59 59 59 59 59 59 59 59 59 59 59 59 59 59 59 59 59 59 59 59 59 59 59 59 59 59 59 59 59 59 59 59 59 59 59 59 59"
+      "errors": "78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78 78"
     },
     "tipOffset": {
       "client": "tipOffset",
@@ -1710,7 +1735,7 @@
       "client": "traceDepthTo",
       "unit": "",
       "finish": false,
-      "errors": "0 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 0 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44 44"
+      "errors": "0 63 63 63 63 63 63 63 63 63 63 63 63 63 63 63 63 63 63 0 63 63 63 63 63 63 63 63 63 63 63 63 63 63 63 63 63 63"
     },
     "typed": {
       "client": "typed",
@@ -2378,6 +2403,10 @@
           "TTTTTT"
         ],
         "oneWay": [
+          null,
+          "TTTTTT"
+        ],
+        "orientations": [
           null,
           "TTTTTT"
         ],
@@ -4948,6 +4977,10 @@
         ],
         "max_engagement_pct": [
           "max_engagement_pct",
+          "FFFFFF"
+        ],
+        "orientations": [
+          "orientations",
           "FFFFFF"
         ],
         "plunge": [

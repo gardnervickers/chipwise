@@ -50,6 +50,7 @@
       "containment",
       "boundary_containment",
       "boundary_offset_mm",
+      "orientations",
       "clearance_z_mm",
       "heights"
     ]

@@ -769,6 +769,7 @@
       "containment",
       "boundaryContainment",
       "boundaryOffset",
+      "orientations",
       "clearance",
       "heights"
     ],
@@ -1034,6 +1035,20 @@
           "editable": true,
           "family": "finish-limits",
           "widget": "containment"
+        },
+        {
+          "key": "orientations",
+          "native": "orientations",
+          "label": "Angles",
+          "unit": "",
+          "type": "compound",
+          "valueKind": "Orientations",
+          "choices": null,
+          "default": null,
+          "tier": "panel",
+          "editable": true,
+          "family": "orientation",
+          "widget": "orientations"
         },
         {
           "key": "toolId",
