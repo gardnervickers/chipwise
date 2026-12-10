@@ -15,9 +15,11 @@ const ROUGH: &str = "3c1275d1-1008-407e-ba03-abb216640731";
 
 #[test]
 fn wavefront_roughs_along_a_tilted_tool_axis() {
-    // A tilted operation needs a machine that holds the tool there.
+    // A tilted operation needs a machine that holds the tool there. With no
+    // vise, arrivals from outside the stock are not held off by its jaws.
     let job = Job {
         machine: "xyzac-table-table".into(),
+        workholding: Some(serde_json::from_value(json!("none")).unwrap()),
         ..Default::default()
     };
     let coupon = Coupon::open_with(ANGLED_HOLE, job);
@@ -33,6 +35,8 @@ fn wavefront_roughs_along_a_tilted_tool_axis() {
         ..Default::default()
     };
     op.overrides.insert("tool".into(), json!("em8"));
+    // Few levels keep the test quick; the tilt is what it checks.
+    op.overrides.insert("stepdown_mm".into(), json!(6.0));
     let planned = coupon.plan(vec![op]);
     let rough = outcome(&planned, ROUGH);
     assert_eq!(rough["status"], "planned", "{rough}");
