@@ -165,6 +165,30 @@ pub enum LeadBlock {
     Approach,
 }
 
+/// What was in the way of a lead candidate passed over: the first check its
+/// motion fails, in the order the linker checks them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LeadObstacle {
+    /// The cutter would meet stock: in-process material it may not cut
+    /// on that motion, or the outer end of the lead stands in stock.
+    Stock,
+    /// The cutter would cut into the part, or into a zone of it kept clear.
+    Part,
+    /// A fixture, clamp or vise.
+    Workholding,
+    /// The tool's neck, shank or holder, or the spindle nose, would meet
+    /// stock or the part.
+    Holder,
+    /// A fixed machine body.
+    Machine,
+    /// A zone set to be kept clear.
+    AvoidZone,
+    /// The motion could not be built, or the check that stopped it could
+    /// not be told apart again.
+    Unknown,
+}
+
 /// Accepted approach into a lead or piece.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -208,6 +232,22 @@ pub struct PieceLinkReport {
     /// Why the first lead-out candidate passed over was, when one was.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lead_out_blocked: Option<LeadBlock>,
+    /// What was in the way of the first lead-in candidate passed over,
+    /// for a candidate whose start or motion was blocked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_in_obstacle: Option<LeadObstacle>,
+    /// What was in the way of the first lead-out candidate passed over,
+    /// for a candidate whose start or motion was blocked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_out_obstacle: Option<LeadObstacle>,
+    /// Where the lead-in joins the cut, in the part frame, when a lead-in
+    /// candidate was passed over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_in_at: Option<Point3>,
+    /// Where the lead-out leaves the cut, in the part frame, when a
+    /// lead-out candidate was passed over.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lead_out_at: Option<Point3>,
 }
 
 /// Diagnostic report for the accepted plan.

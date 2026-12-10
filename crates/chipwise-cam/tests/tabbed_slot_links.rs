@@ -122,3 +122,34 @@ fn trimming_under_clamps_keeps_no_sliver_of_the_profile() {
         "{result}"
     );
 }
+
+/// The profile's leads cannot start where the slot still holds stock. The
+/// toolpath says so for each end, where the first such pass is, and that
+/// stock was in the way (#178).
+#[test]
+fn leads_left_out_say_where_and_that_stock_was_in_the_way() {
+    let (planned, profile) = s7_profile();
+    let op = planned
+        .job
+        .operations
+        .iter()
+        .find(|op| op.id == profile)
+        .unwrap();
+    let notes: Vec<_> = op.readouts["limitNotes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|note| note.as_str())
+        .filter(|note| note.starts_with("Lead-"))
+        .collect();
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    for note in notes {
+        assert!(
+            note.contains(" passes, the first near setup X")
+                && note.ends_with("The outer end of the lead would start in stock."),
+            "{note}"
+        );
+    }
+    let record = &op.readouts["planningRecord"]["leads"];
+    assert_eq!(record[0]["obstacle"], "stock", "{record}");
+}
