@@ -822,12 +822,11 @@ fn authored_dwell_maps_to_native_dwell_seconds() {
     }
 }
 
-/// A suggestion the planner switched off keeps its status into the next
-/// plan, so it shapes the same rest cuts and order as the plan that switched
-/// it off without being planned. Operations the operator disabled, deleted or
-/// disabled by hand in the file do not.
+/// A suggestion the planner switched off is left for the next plan to
+/// suggest again (#291). Operations the operator disabled, deleted or
+/// disabled by hand in the file stay switched off.
 #[test]
-fn switched_off_suggestions_keep_their_status_for_the_planner() {
+fn switched_off_suggestions_are_suggested_again() {
     let part = example_part();
     let mut draft = Draft::new("bracket.step", &part.sha256);
     for id in ["switched-off", "operator-off", "deleted", "off-by-hand"] {
@@ -864,7 +863,6 @@ fn switched_off_suggestions_keep_their_status_for_the_planner() {
     assert_eq!(
         statuses,
         [
-            ("switched-off".into(), false, Some("disabled".into())),
             ("operator-off".into(), false, None),
             ("deleted".into(), false, None),
             ("off-by-hand".into(), false, None),
@@ -1332,4 +1330,35 @@ fn a_picked_stickout_stays_linked_until_a_number_is_typed() {
     let overrides = pick(&mut draft, json!(30.0));
     assert_eq!(overrides["stickout_mm"], json!(30.0), "{overrides:?}");
     assert!(!overrides.contains_key("reach_point"), "{overrides:?}");
+}
+
+/// Switching off the work a suggestion waited on switches the suggestion off
+/// with it. Once that work is back, the next plan offers the suggestion again
+/// and plans it (#291).
+#[test]
+fn a_switched_off_suggestion_comes_back_when_it_can_plan() {
+    let part = chipwise_cam::analyse_step(include_bytes!(
+        "../../../../cam/fixtures/coupons/pocket.step"
+    ))
+    .unwrap();
+    let mut draft = Draft::new("pocket.step", &part.sha256);
+    let plan = |draft: &Draft| plan_for_part(&part, draft.prepare(&part).unwrap()).unwrap();
+    let planned = plan(&draft);
+    draft.reconcile(&planned);
+    let wall = draft
+        .engine
+        .operations
+        .iter_mut()
+        .find(|op| op.kind == OpKind::WallFinish)
+        .expect("pocket wall finish");
+    let id = wall.id.clone();
+    // As the plan saves a suggestion it could not make.
+    wall.enabled = false;
+    wall.status = Some("disabled".into());
+    wall.reason = Some("Incoming stock stands 16 mm above the floor.".into());
+    let planned = plan(&draft);
+    draft.reconcile(&planned);
+    let wall = draft.engine.operations.iter().find(|op| op.id == id).unwrap();
+    assert!(wall.enabled, "{:?}", wall.reason);
+    assert_eq!(wall.status.as_deref(), Some("planned"), "{:?}", wall.reason);
 }
