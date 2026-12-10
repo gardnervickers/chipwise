@@ -17,7 +17,8 @@ use chipwise_geom::{
     plane2d::{Contour2, TabPlacement, TabShape},
 };
 use chipwise_ops_prismatic::contour::{
-    Boundary, Compensation, Contour, Direction, Finishing, Lead, Ordering, Side, StockCutting, Tabs,
+    Boundary, Compensation, Contour, DEFAULT_RAMP_ANGLE_DEG, Direction, Finishing, Lead, Ordering,
+    Side, StockCutting, Tabs,
 };
 use chipwise_toolpath::{OpId, ToolId};
 use serde_json::{Value, json};
@@ -317,7 +318,7 @@ impl NextPlanner for Planner {
         let span = Vec3::from_array(stock.max) - Vec3::from_array(stock.min);
         let ramp_angle = params::ramp_angle_deg(params::RAMP_ANGLE.get(&settings))
             .map_err(invalid)?
-            .unwrap_or(8.0);
+            .unwrap_or(DEFAULT_RAMP_ANGLE_DEG);
         let ramp_angle_deg = ramp_angle;
         let ramp_angle = ramp_angle.to_radians();
         links.entry = vec![
@@ -412,6 +413,7 @@ impl NextPlanner for Planner {
                 .from_stock(cutting)
                 .with_feeds(finish_feed, stock_ramp)
                 .with_lateral_leads(lateral_leads)
+                .with_ramp_angle(ramp_angle)
         });
         let strategy = from_stock
             .as_ref()

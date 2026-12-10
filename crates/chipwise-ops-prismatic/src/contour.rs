@@ -10,7 +10,7 @@ mod stock;
 #[cfg(test)]
 mod tests;
 
-pub use stock::{StockContour, StockCutting, StockReport};
+pub use stock::{DEFAULT_RAMP_ANGLE_DEG, StockContour, StockCutting, StockReport};
 
 use chipwise_camcore::{
     link::{LeadShape, LeadSide, LeadStyle, LinkOptions},
