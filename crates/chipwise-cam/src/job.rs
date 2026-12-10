@@ -1,5 +1,6 @@
 //! Validation and selection from the effective tool library.
 
+use crate::engine::spec::settings as setting;
 use crate::spec::OpKind;
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
@@ -185,15 +186,15 @@ impl<'a> Library<'a> {
         breakthrough: f64,
         wanted: &Value,
     ) -> Result<(f64, &'static str), String> {
-        let axial_stock = wanted["bottom_allowance_mm"]
+        let axial_stock = wanted[setting::LEAVE_FLOORS.native]
             .as_f64()
-            .or_else(|| wanted["stock_to_leave_mm"].as_f64())
+            .or_else(|| wanted[setting::STOCK_TO_LEAVE.native].as_f64())
             .unwrap_or_default();
-        if let Some(tip) = wanted["depth_z_mm"].as_f64() {
+        if let Some(tip) = wanted[setting::DEPTH_Z.native].as_f64() {
             return Ok((tip + axial_stock, "tip"));
         }
         let feature_bottom = num(target, "bottom_z")?;
-        let requested_floor = wanted["floor_z_mm"].as_f64();
+        let requested_floor = wanted[setting::FLOOR_Z.native].as_f64();
         let bottom = requested_floor.unwrap_or(feature_bottom);
         let tip = cutting::drill_tip_length(tool)?;
         let through = (target["bottom"] == "through" || target["through"] == true)
@@ -282,7 +283,7 @@ impl<'a> Library<'a> {
     }
 
     pub(crate) fn bulk_rougher_diameter(&self, operation: &Operation) -> Option<f64> {
-        if let Some(tool) = operation.overrides.get("tool") {
+        if let Some(tool) = operation.overrides.get(setting::TOOL.native) {
             return self
                 .tools
                 .iter()
@@ -318,7 +319,7 @@ impl<'a> Library<'a> {
         operation: &Operation,
         target: &Value,
     ) -> Option<f64> {
-        if let Some(tool) = operation.overrides.get("tool") {
+        if let Some(tool) = operation.overrides.get(setting::TOOL.native) {
             return self
                 .tools
                 .iter()
@@ -356,7 +357,7 @@ impl<'a> Library<'a> {
                 || thread_pilot && gap.abs() <= self.drill_tolerance.min(0.035)
                 || model == CutModel::Drilling
                     && gap > 0.0
-                    && wanted["pilot_diameter_mm"]
+                    && wanted[setting::PILOT_DIAMETER.native]
                         .as_f64()
                         .is_some_and(|pilot| (pilot - diameter(tool)).abs() <= 1e-6)
         };
@@ -367,7 +368,7 @@ impl<'a> Library<'a> {
             .as_f64()
             .or_else(|| target["top_z"].as_f64())
             .zip(
-                wanted["floor_z_mm"]
+                wanted[setting::FLOOR_Z.native]
                     .as_f64()
                     .or_else(|| target["bottom_z"].as_f64())
                     .or_else(|| target["floor_z"].as_f64()),
@@ -395,7 +396,7 @@ impl<'a> Library<'a> {
             .or_else(|| self.preferred(shapes, |tool| tool["type"] == "end_mill" && fallback(tool)))
         };
         let slot = |tool: &Value| {
-            let leave = wanted["radial_allowance_mm"].as_f64().unwrap_or(0.0);
+            let leave = wanted[setting::LEAVE_WALLS.native].as_f64().unwrap_or(0.0);
             target["width"]
                 .as_f64()
                 .is_none_or(|width| diameter(tool) <= width - 2.0 * leave + 1e-7)
@@ -455,7 +456,7 @@ impl<'a> Library<'a> {
                             <= max * effect.speed_scale
                     })
         };
-        let finish_kind = |default| match wanted["finish_strategy"]
+        let finish_kind = |default| match wanted[setting::FINISH_STRATEGY.native]
             .as_str()
             .and_then(CutKind::from_wire)
         {
@@ -507,13 +508,13 @@ impl<'a> Library<'a> {
                 CutModel::Tapping
                     if shape == "tap"
                         && tap_diameter(tool)
-                        && wanted["tap_mode"] != TAP_THREAD_MILL =>
+                        && wanted[setting::TAP_MODE.native] != TAP_THREAD_MILL =>
                 {
                     Some(CutKind::Tapping)
                 }
                 CutModel::Tapping
                     if shape == "thread_mill"
-                        && wanted["tap_mode"] == TAP_THREAD_MILL
+                        && wanted[setting::TAP_MODE.native] == TAP_THREAD_MILL
                         && thread_diameter(tool) =>
                 {
                     Some(CutKind::ThreadMill)
@@ -606,7 +607,7 @@ impl<'a> Library<'a> {
                         .or_else(|| self.preferred(shapes, |_| true))
                 }
                 CutModel::Smallest(_) | CutModel::RestFinish => {
-                    let reference = wanted["reference_diameter_mm"].as_f64();
+                    let reference = wanted[setting::REFERENCE_DIAMETER.native].as_f64();
                     self.tools
                         .iter()
                         .copied()
@@ -642,7 +643,7 @@ impl<'a> Library<'a> {
                         .as_f64()
                         .or_else(|| target["top_z"].as_f64())
                         .zip(
-                            wanted["floor_z_mm"]
+                            wanted[setting::FLOOR_Z.native]
                                 .as_f64()
                                 .or_else(|| target["floor_z"].as_f64()),
                         )
@@ -657,7 +658,7 @@ impl<'a> Library<'a> {
                         .as_array()
                         .is_some_and(|ends| ends.iter().any(|end| end == "square"));
                     let width = target["width"].as_f64().unwrap_or(f64::INFINITY);
-                    let leave = wanted["radial_allowance_mm"].as_f64().unwrap_or(0.0);
+                    let leave = wanted[setting::LEAVE_WALLS.native].as_f64().unwrap_or(0.0);
                     let corner = target["ends"]
                         .as_array()
                         .into_iter()
@@ -674,7 +675,7 @@ impl<'a> Library<'a> {
                 }
                 CutModel::FlatFinish => self.floor_finisher(target, shapes),
                 CutModel::WallFinish => {
-                    let floor = wanted["floor_z_mm"]
+                    let floor = wanted[setting::FLOOR_Z.native]
                         .as_f64()
                         .or_else(|| target["floor_z"].as_f64());
                     let height = target["top_z"]
@@ -740,7 +741,7 @@ impl<'a> Library<'a> {
                 CutModel::Chamfer => {
                     self.preferred(shapes, |tool| cutting::chamfer_slope(tool).is_ok())
                 }
-                CutModel::Tapping if wanted["tap_mode"] != TAP_THREAD_MILL => {
+                CutModel::Tapping if wanted[setting::TAP_MODE.native] != TAP_THREAD_MILL => {
                     let tap = |tool: &Value| is_tap(tool) && tap(tool);
                     self.preferred(shapes, |tool| {
                         let floor = target["bottom_z"].as_f64().unwrap_or(stock_top);
@@ -764,7 +765,7 @@ impl<'a> Library<'a> {
         })();
         self.choosing.set(false);
         let auto = auto?;
-        let selected = if let Some(wanted) = wanted.get("tool") {
+        let selected = if let Some(wanted) = wanted.get(setting::TOOL.native) {
             let id = wanted.as_str().ok_or("tool must be a library ID")?;
             Some(
                 self.tools
@@ -804,9 +805,9 @@ fn diameter(tool: &Value) -> f64 {
 }
 
 fn bore_wall_stock(wanted: &Value) -> f64 {
-    wanted["radial_allowance_mm"]
+    wanted[setting::LEAVE_WALLS.native]
         .as_f64()
-        .or_else(|| wanted["stock_to_leave_mm"].as_f64())
+        .or_else(|| wanted[setting::STOCK_TO_LEAVE.native].as_f64())
         .unwrap_or(0.0)
 }
 
@@ -814,7 +815,7 @@ fn chamfer_width(target: &Value, wanted: &Value) -> f64 {
     if target["modeled"] == true {
         target["width"].as_f64().unwrap_or(0.25)
     } else {
-        wanted["width_mm"].as_f64().unwrap_or(0.25)
+        wanted[setting::CHAMFER_WIDTH.native].as_f64().unwrap_or(0.25)
     }
 }
 
@@ -1220,7 +1221,7 @@ impl CutContext<'_> {
         let machine_tap_mode = self.tap_mode(operation)?;
         let tap_wanted = machine_tap_mode.as_ref().map(|mode| {
             let mut wanted = wanted.clone();
-            wanted["tap_mode"] = mode.clone();
+            wanted[setting::TAP_MODE.native] = mode.clone();
             wanted
         });
         let (tool, kind, model) = self.tools.select(
@@ -1231,18 +1232,18 @@ impl CutContext<'_> {
             self.job_material,
             self.machine,
             coolant,
-            wanted["radial_allowance_mm"]
+            wanted[setting::LEAVE_WALLS.native]
                 .as_f64()
                 .unwrap_or_else(|| self.preferences.finish_allowance.values().0)
                 .max(0.0),
-            wanted["max_engagement_pct"]
+            wanted[setting::ENGAGEMENT.native]
                 .as_f64()
                 .or(self.preferences.max_engagement_pct)
                 .unwrap_or(15.0)
                 / 100.0,
         )?;
         let fractional_stepover = if kind == Facing
-            && wanted.get("stepover_mm").is_none()
+            && wanted.get(setting::STEPOVER.native).is_none()
             && let Some(fraction) = wanted.get("stepover_fraction")
         {
             let fraction = fraction
@@ -1259,7 +1260,7 @@ impl CutContext<'_> {
         let stock_bottom = self.setup["stock"]["min"][2]
             .as_f64()
             .ok_or("missing setup stock bottom")?;
-        let breakthrough = wanted["breakthrough_mm"]
+        let breakthrough = wanted[setting::BREAKTHROUGH.native]
             .as_f64()
             .unwrap_or(self.tools.breakthrough);
         let top = target["top_z"].as_f64().unwrap_or(stock_top);
@@ -1287,7 +1288,7 @@ impl CutContext<'_> {
         let width = if kind == Chamfer {
             chamfer_width(target, wanted)
         } else {
-            wanted["width_mm"]
+            wanted[setting::CHAMFER_WIDTH.native]
                 .as_f64()
                 .or_else(|| target["width"].as_f64())
                 .unwrap_or(0.25)
@@ -1324,14 +1325,14 @@ impl CutContext<'_> {
         let plastic_finish = self.preferences.full_depth_finish(self.job_material);
         let wall_stock_preparation = target["wall_stock_preparation"] == true;
         let full_depth_finish =
-            plastic_finish && wanted.get("stepdown_mm").is_none() && !wall_stock_preparation;
+            plastic_finish && wanted.get(setting::STEPDOWN.native).is_none() && !wall_stock_preparation;
         let outside_profile = model == CutModel::OutsideProfile;
         // A generated exterior profile normally stops at its part target.
         // Tabs replace that continuous web with local bridges at stock bottom.
         let tabbed_stock_profile = outside_profile
             && target["target_key"] == "outside"
-            && matches!(wanted["side"].as_str(), None | Some("outside"))
-            && wanted["tabs"].is_object();
+            && matches!(wanted[setting::SIDE.native].as_str(), None | Some("outside"))
+            && wanted[setting::TABS.native].is_object();
         let floor = if tabbed_stock_profile {
             Some(stock_bottom)
         } else {
@@ -1350,10 +1351,10 @@ impl CutContext<'_> {
             "pitch_mm":target["pitch"].as_f64().or_else(|| tool["pitch_mm"].as_f64()),
             "tap_drill_mm":target["start_diameter"],
             "selected_finish_flat":target["selected_finish_flat"],
-            "authored_stepdown_mm":wanted["stepdown_mm"],
+            "authored_stepdown_mm":wanted[setting::STEPDOWN.native],
             // Slotting feeds model the full-width rest entry. The rest ring
             // stepover is applied by its strategy and displayed separately.
-            "authored_stepover_mm":if model == CutModel::Smallest(Roughing) { &Value::Null } else { &wanted["stepover_mm"] },
+            "authored_stepover_mm":if model == CutModel::Smallest(Roughing) { &Value::Null } else { &wanted[setting::STEPOVER.native] },
             "full_depth_finish":full_depth_finish,
         });
         let floor_key = if kind == Waterline {
@@ -1370,10 +1371,10 @@ impl CutContext<'_> {
             // A full-depth preference can fall back to stepped finishing when
             // the total depth exceeds the exposed cutting length.
             let reach = num(tool, "flute_length")?.min(num(tool, "stickout")?);
-            let floor = wanted["floor_z_mm"].as_f64().or(floor);
+            let floor = wanted[setting::FLOOR_Z.native].as_f64().or(floor);
             cut["full_depth_finish"] = json!(
                 cut["full_depth_finish"] == true
-                    && wanted["stepdown_mm"].is_null()
+                    && wanted[setting::STEPDOWN.native].is_null()
                     && floor.is_some_and(|floor| top - floor <= reach)
             );
             settings.resolve("radial_allowance_mm", wanted, &json!(walls), Value::Null);
@@ -1393,7 +1394,7 @@ impl CutContext<'_> {
                 json!(self.tools.breakthrough),
             );
         }
-        if let Some(requested) = wanted["floor_z_mm"].as_f64() {
+        if let Some(requested) = wanted[setting::FLOOR_Z.native].as_f64() {
             cut["floor_z_mm"] = json!(requested);
             cut["bottom_z_mm"] = json!(requested);
             vise_limited = fixtures::limit_side_depth(self.setup, target, &mut cut).is_some();
@@ -1401,7 +1402,7 @@ impl CutContext<'_> {
         if cut[floor_key].is_number() {
             if vise_limited {
                 settings.set("floor_z_mm", cut[floor_key].clone(), "auto");
-            } else if wanted["floor_z_mm"].is_number() {
+            } else if wanted[setting::FLOOR_Z.native].is_number() {
                 settings.resolve("floor_z_mm", wanted, &Value::Null, default_floor);
             } else {
                 settings.set("floor_z_mm", default_floor, "calc");
@@ -1430,8 +1431,8 @@ impl CutContext<'_> {
             let finish_floor = job_policy::contour_floor(
                 floor,
                 stock_bottom,
-                wanted["breakthrough_mm"].as_f64().unwrap_or(0.0),
-                wanted["bottom_allowance_mm"].as_f64().unwrap_or(0.0),
+                wanted[setting::BREAKTHROUGH.native].as_f64().unwrap_or(0.0),
+                wanted[setting::LEAVE_FLOORS.native].as_f64().unwrap_or(0.0),
             );
             // Feeds model the wall material below the part top. The contour's
             // geometric level spans the stock top through the finish floor.
@@ -1442,7 +1443,7 @@ impl CutContext<'_> {
             let face_z = floor.ok_or("Facing requires a target face level.")?;
             let requested_floor = cut["floor_z_mm"].as_f64().unwrap_or(face_z);
             let default_allowance = self.facing_handoff.facing_allowance_mm;
-            let allowance = match wanted.get("bottom_allowance_mm") {
+            let allowance = match wanted.get(setting::LEAVE_FLOORS.native) {
                 Some(value) => value
                     .as_f64()
                     .filter(|value| value.is_finite() && *value >= 0.0)
@@ -1462,7 +1463,7 @@ impl CutContext<'_> {
                 requested_floor
             };
             let automatic_depth = json!((stock_top - allowable_floor).max(0.0));
-            let effective_floor = match wanted.get("total_depth_mm") {
+            let effective_floor = match wanted.get(setting::TOTAL_DEPTH.native) {
                 Some(value) => {
                     let depth = value
                         .as_f64()
@@ -1491,8 +1492,8 @@ impl CutContext<'_> {
             // left by roughing. Top lands default to one-way cutting.
             let automatic_zigzag = kind == Flat
                 && target["top_face"] == false
-                && wanted["pattern"].is_null()
-                && wanted["linking"].is_null();
+                && wanted[setting::PATTERN.native].is_null()
+                && wanted[setting::LINKING.native].is_null();
             let pattern = if kind == Facing || automatic_zigzag {
                 "zigzag"
             } else {
@@ -1501,7 +1502,7 @@ impl CutContext<'_> {
             settings.resolve("pattern", wanted, &Value::Null, json!(pattern));
             // Floors without a requested angle run along their length; the
             // floor engine picks the direction per floor.
-            if kind == Facing || !wanted["pass_angle_deg"].is_null() {
+            if kind == Facing || !wanted[setting::PASS_ANGLE.native].is_null() {
                 settings.resolve("pass_angle_deg", wanted, &Value::Null, json!(0.));
             }
             let link = if settings.values["pattern"] == "zigzag" {
@@ -1522,7 +1523,7 @@ impl CutContext<'_> {
         if kind == Flat {
             if let Some(skin) = self.facing_handoff.finish_skin_mm {
                 // Use the programmed skin for feeds, up to the finish's own DOC limit.
-                let max_depth = wanted["stepdown_mm"]
+                let max_depth = wanted[setting::STEPDOWN.native]
                     .as_f64()
                     .unwrap_or(cutting::DEFAULT_FLOOR_SKIN_MM);
                 cut["engagement_doc_mm"] = json!(skin.min(max_depth));
@@ -1660,7 +1661,7 @@ impl CutContext<'_> {
             target["reach_floor_z"].as_f64().map_or(0.0, |floor| {
                 // A trace cuts its depth below the edge it follows.
                 let below = match model {
-                    CutModel::Trace => wanted["trace_depth_mm"].as_f64().unwrap_or(0.0),
+                    CutModel::Trace => wanted[setting::TRACE_DEPTH.native].as_f64().unwrap_or(0.0),
                     _ => 0.0,
                 };
                 stock_top - floor + below
