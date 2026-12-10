@@ -4,9 +4,6 @@
   "type": "module",
   "scripts": {
     "test": "node --test tests/*.test.mjs",
-    "mock": "node tests/mock-server.mjs",
-    "smoke": "node tests/smoke.mjs",
-    "perf": "node tests/playback-perf.mjs",
     "lab": "node tests/lab-capture.mjs"
   },
   "devDependencies": {
