@@ -64,6 +64,15 @@ impl PoseObstacles for MachineObstacles<'_> {
             .map(hit)
     }
 
+    fn path_hit_from(&self, near: ToolPose, poses: &[ToolPose]) -> Option<PoseHit> {
+        self.clearance
+            .path_hit_from(
+                (near.tip, near.axis),
+                poses.iter().map(|pose| (pose.tip, pose.axis)),
+            )
+            .map(hit)
+    }
+
     fn fingerprint(&self, h: &mut FingerprintHasher) {
         // The scene, stock and assembly are part of the operation's own key.
         h.write_str("chipwise/machine-obstacles/1");

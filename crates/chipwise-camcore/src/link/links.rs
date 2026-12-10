@@ -158,6 +158,9 @@ impl State {
                 && lead.selection == super::LeadSelection::None
         });
         let rounds = 1 + usize::from(wear.is_some());
+        // Every way into the piece leaves from the end of the previous one,
+        // so the machine judges it on the branch continued from there.
+        checks.machine.seed(self.end.map(Endpoint::pose));
         // Why the first lead candidate passed over was, and what was in its
         // way, for the report. Only that first candidate is explained.
         let (selected, lead_in_blocked) =
@@ -200,6 +203,7 @@ impl State {
         };
 
         checks.reset_avoid();
+        checks.machine.seed(None);
         if !checks.explicit_links_clear(pass)? {
             if let Some(error) = checks.avoid_error(pass.info.id) {
                 return Err(error);
@@ -571,14 +575,11 @@ impl State {
         {
             stats::link_candidate();
             if checks.station_air(access.start, checks.options.stock_margin)?
-                && let Some(out_of_part) =
-                    checks.entry_fit(at(&pass.samples[0]), &access.moves)?
+                && let Some(out_of_part) = checks.entry_fit(at(&pass.samples[0]), &access.moves)?
             {
                 if !out_of_part {
                     within_tolerance.get_or_insert(access);
-                } else if let Some(connection) =
-                    self.access(checks, surface, &access, tag, None)?
-                {
+                } else if let Some(connection) = self.access(checks, surface, &access, tag, None)? {
                     return Ok(Some(connection));
                 }
             }
@@ -617,16 +618,17 @@ impl State {
                         continue;
                     }
                     if checks.station_air(access.start, margin)?
-                        && let Some(out_of_part) = checks.entry_fit(at(&pass.samples[0]), &access.moves)?
-                {
-                    if !out_of_part {
-                        within_tolerance.get_or_insert(access);
-                    } else if let Some(connection) =
-                        self.access(checks, surface, &access, tag, None)?
+                        && let Some(out_of_part) =
+                            checks.entry_fit(at(&pass.samples[0]), &access.moves)?
                     {
-                        return Ok(Some(connection));
+                        if !out_of_part {
+                            within_tolerance.get_or_insert(access);
+                        } else if let Some(connection) =
+                            self.access(checks, surface, &access, tag, None)?
+                        {
+                            return Ok(Some(connection));
+                        }
                     }
-                }
                 }
             }
         }
@@ -634,7 +636,8 @@ impl State {
             for access in entry::fixture_ramps(checks, pass) {
                 stats::link_candidate();
                 if checks.station_air(access.start, checks.options.stock_margin)?
-                    && let Some(out_of_part) = checks.entry_fit(at(&pass.samples[0]), &access.moves)?
+                    && let Some(out_of_part) =
+                        checks.entry_fit(at(&pass.samples[0]), &access.moves)?
                 {
                     if !out_of_part {
                         within_tolerance.get_or_insert(access);

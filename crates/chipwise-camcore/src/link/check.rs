@@ -19,9 +19,8 @@ use chipwise_toolpath::{CompensationSide, CubicSpline, Feed, MoveKind, PoseSampl
 use rayon::prelude::*;
 
 use crate::pipeline::{
-    FixedAxisCurve, OpInput, PlanEnv, PlanError, PlanErrorKind, PlanWork, PoseHit,
-    PoseObstacles, ResolvedPass, Stage, resolved_curve, stats, sweeps::scene_sweeps,
-    validation_options,
+    FixedAxisCurve, OpInput, PlanEnv, PlanError, PlanErrorKind, PlanWork, PoseHit, PoseObstacles,
+    ResolvedPass, Stage, resolved_curve, stats, sweeps::scene_sweeps, validation_options,
 };
 use crate::select::obstacles::{AvoidHit, AvoidScenes};
 
@@ -201,13 +200,25 @@ fn line_key(from: Point3, to: Point3, axis: Unit3) -> LineKey {
 
 // Geometry on env.scene is fixed for this operation. This cache contains
 // only exact, certified chords. It survives stock commits because stock is
-// checked independently. With a machine provider a certified chord is also
-// clear of the machine, and the machine's own verdicts, clear or not, are
-// kept apart under the same keys.
+// checked independently. The machine's own verdicts, clear or not, are kept
+// apart: a machine can reach a line on more than one rotary branch, so its
+// verdict is kept for the line in one direction from one seed pose.
 #[derive(Default)]
 pub(super) struct LineCertificates {
     clear: Mutex<BTreeSet<LineKey>>,
-    machine: Mutex<HashMap<LineKey, Option<PoseHit>>>,
+    machine: Mutex<HashMap<MachineKey, Option<PoseHit>>>,
+}
+
+/// A directed line at one axis and the pose its branch is seeded from.
+type MachineKey = (LineKey, [u64; 3], [u64; 3]);
+
+fn machine_key(seed: ToolPose, from: Point3, to: Point3, axis: Unit3) -> MachineKey {
+    let bits = |v: Vec3| v.to_array().map(f64::to_bits);
+    (
+        directed_line_key(from, to, axis),
+        bits(seed.tip),
+        bits(seed.axis.get()),
+    )
 }
 
 impl LineCertificates {
@@ -232,9 +243,9 @@ impl LineCertificates {
             .insert(key);
     }
 
-    /// The machine's verdict on a straight chord at one axis, asked once.
-    /// A translation at a fixed axis sweeps the same machine either way.
-    fn machine(&self, key: LineKey, ask: impl FnOnce() -> Option<PoseHit>) -> Option<PoseHit> {
+    /// The machine's verdict on a straight chord at one axis from one seed,
+    /// asked once.
+    fn machine(&self, key: MachineKey, ask: impl FnOnce() -> Option<PoseHit>) -> Option<PoseHit> {
         let cache = || self.machine.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(verdict) = cache().get(&key) {
             return verdict.clone();
@@ -252,12 +263,28 @@ const MAX_MACHINE_CHORDS: f64 = 1024.0;
 #[derive(Default)]
 pub(super) struct LinkMachine {
     hit: Mutex<Option<PoseHit>>,
+    /// Where the links now being tried leave from: the end of the previous
+    /// piece, reached on the branch lowering continues on. `None` judges
+    /// each motion from its own start.
+    seed: Mutex<Option<ToolPose>>,
     /// Set while a refusal asks whether the same links pass without the
     /// machine. No verdict is asked for or recorded then.
     ignored: AtomicBool,
 }
 
 impl LinkMachine {
+    /// Judge the link motions tried from now on from `seed`.
+    pub(super) fn seed(&self, seed: Option<ToolPose>) {
+        *self.seed.lock().unwrap_or_else(|e| e.into_inner()) = seed;
+    }
+
+    fn seed_or(&self, start: ToolPose) -> ToolPose {
+        self.seed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .unwrap_or(start)
+    }
+
     fn record(&self, hit: &PoseHit) {
         let key = |hit: &PoseHit| {
             (
@@ -268,7 +295,10 @@ impl LinkMachine {
         };
         let mut kept = self.hit.lock().unwrap_or_else(|e| e.into_inner());
         // Candidates can be checked in parallel. Keep a stable witness.
-        if kept.as_ref().is_none_or(|previous| key(hit) < key(previous)) {
+        if kept
+            .as_ref()
+            .is_none_or(|previous| key(hit) < key(previous))
+        {
             *kept = Some(hit.clone());
         }
     }
@@ -755,22 +785,25 @@ impl<'a> Checks<'a, '_, '_> {
         hit
     }
 
-    /// The machine's finding on a link motion at one tool axis. A straight
-    /// line is asked once and the verdict kept with the line certificates.
-    /// An arc or helix is asked chord by chord, each no longer than the
-    /// tool radius, from its start pose to its end pose.
+    /// The machine's finding on a link motion at one tool axis, on the
+    /// branch continued from the link's seed. A straight line is asked once
+    /// per direction and seed and the verdict kept with the line
+    /// certificates. An arc or helix is asked chord by chord, each no longer
+    /// than the tool radius, from its start pose to its end pose.
     pub(super) fn machine_blocked(&self, motion: Motion) -> Option<PoseHit> {
         let obstacles = self.machine_provider()?;
+        let seed = self.machine.seed_or(motion.start());
         let hit = match motion.curve {
-            Curve3::Line { from, to } => self
-                .line_certificates
-                .machine(line_key(from, to, motion.axis), || {
-                    stats::record(|work| work.machine_chord_checks += 1);
-                    obstacles.motion_hit(motion.start(), motion.end())
-                }),
+            Curve3::Line { from, to } => {
+                self.line_certificates
+                    .machine(machine_key(seed, from, to, motion.axis), || {
+                        stats::record(|work| work.machine_chord_checks += 1);
+                        obstacles.path_hit_from(seed, &[motion.start(), motion.end()])
+                    })
+            }
             curve => {
                 let length = curve.length();
-                self.machine_chords(obstacles, length, |s| ToolPose {
+                self.machine_chords(obstacles, seed, length, |s| ToolPose {
                     tip: curve.point_at(length * s),
                     axis: motion.axis,
                 })
@@ -784,32 +817,32 @@ impl<'a> Checks<'a, '_, '_> {
     fn machine_pose_change(&self, from: ToolPose, to: ToolPose) -> Option<PoseHit> {
         let obstacles = self.machine_provider()?;
         stats::record(|work| work.machine_chord_checks += 1);
-        self.machine_found(obstacles.motion_hit(from, to))
+        let seed = self.machine.seed_or(from);
+        self.machine_found(obstacles.path_hit_from(seed, &[from, to]))
     }
 
     fn machine_spline(&self, path: &SplinePoseCurve) -> Option<PoseHit> {
         let obstacles = self.machine_provider()?;
+        let seed = self.machine.seed_or(path.pose(0.0));
         // The control polygon bounds the spline's length.
-        let hit = self.machine_chords(obstacles, path.max_speed, |s| path.pose(s));
+        let hit = self.machine_chords(obstacles, seed, path.max_speed, |s| path.pose(s));
         self.machine_found(hit)
     }
 
+    /// Chords along a curve, each seeded from the end of the one before.
     fn machine_chords(
         &self,
         obstacles: &dyn PoseObstacles,
+        seed: ToolPose,
         length: f64,
         pose: impl Fn(f64) -> ToolPose,
     ) -> Option<PoseHit> {
         let step = if self.radius > 0.0 { self.radius } else { 1.0 };
         let chords = (length / step).ceil().clamp(1.0, MAX_MACHINE_CHORDS);
         let count = chords as u32;
-        (0..count).find_map(|i| {
-            stats::record(|work| work.machine_chord_checks += 1);
-            obstacles.motion_hit(
-                pose(f64::from(i) / chords),
-                pose(f64::from(i + 1) / chords),
-            )
-        })
+        let poses: Vec<_> = (0..=count).map(|i| pose(f64::from(i) / chords)).collect();
+        stats::record(|work| work.machine_chord_checks += count as usize);
+        obstacles.path_hit_from(seed, &poses)
     }
 
     /// The machine's refusal, naming both bodies, when a machine finding
@@ -882,11 +915,13 @@ impl<'a> Checks<'a, '_, '_> {
             return self.scene_clear(&motion.path());
         };
         self.env.cancellation.check(&self.job.op, Stage::Linking)?;
-        if self.line_certificates.contains(key) {
-            return Ok(true);
-        }
+        // The machine's verdict depends on the seed, so a scene
+        // certificate does not answer for it.
         if self.machine_blocked(motion).is_some() {
             return Ok(false);
+        }
+        if self.line_certificates.contains(key) {
+            return Ok(true);
         }
         let path = motion.path();
         let clear = if self
@@ -1713,12 +1748,7 @@ impl<'a> Checks<'a, '_, '_> {
             stats::record(|total| total.merge(work));
             let key = LineCertificates::key(motion);
             let ready = match ready {
-                Ok(true)
-                    if !key.is_some_and(|key| self.line_certificates.contains(key))
-                        && self.machine_blocked(motion).is_some() =>
-                {
-                    Ok(false)
-                }
+                Ok(true) if self.machine_blocked(motion).is_some() => Ok(false),
                 ready => ready,
             };
             if matches!(ready, Ok(true))
@@ -2265,7 +2295,10 @@ impl<'a> Checks<'a, '_, '_> {
             });
             let swept = separated.min(rest);
             Ok(swept <= 0.0
-                || self.prove_rapid(trial, trial.tip + axis * swept, margin)?.tip == trial.tip)
+                || self
+                    .prove_rapid(trial, trial.tip + axis * swept, margin)?
+                    .tip
+                    == trial.tip)
         };
         if proved(distance)? {
             return Ok(pose(distance));

@@ -122,6 +122,20 @@ pub trait PoseObstacles: Send + Sync {
     /// follows the line between them.
     fn motion_hit(&self, from: ToolPose, to: ToolPose) -> Option<PoseHit>;
 
+    /// A finding on the chords through `poses`, in order, else `None`,
+    /// judged on the rotary branch the machine continues on from `near`:
+    /// the pose the motion leaves from in the program. A machine with more
+    /// than one way to reach an axis can meet different bodies on each, and
+    /// lowering keeps the one continuous with the move before. The default
+    /// asks [`Self::motion_hit`] chord by chord, for a provider whose
+    /// verdict does not depend on the branch.
+    fn path_hit_from(&self, near: ToolPose, poses: &[ToolPose]) -> Option<PoseHit> {
+        let _ = near;
+        poses
+            .windows(2)
+            .find_map(|pair| self.motion_hit(pair[0], pair[1]))
+    }
+
     /// Append stable content for every input that affects a verdict. The
     /// default opts the operation out of caching.
     fn fingerprint(&self, h: &mut FingerprintHasher) {
