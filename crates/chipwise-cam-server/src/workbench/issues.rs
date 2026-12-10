@@ -25,7 +25,7 @@ pub(super) async fn issues(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    let job = app.find(&id)?;
+    let job = app.find_job(&id).await?;
     let state = job.lock()?;
     let snapshot = state.snapshot(&id);
     let verification = state

@@ -62,7 +62,7 @@ pub(super) async fn suggest(
             "Pick a tool for this toolpath first: the rotary positions are the ones its tool can reach",
         )
     })?;
-    let job = app.find(&id)?;
+    let job = app.find_job(&id).await?;
     let (rev, part, planned, run) = {
         let state = job.lock()?;
         check_rev(&state, requested_rev)?;

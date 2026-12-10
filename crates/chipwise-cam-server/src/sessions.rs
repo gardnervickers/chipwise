@@ -38,6 +38,8 @@ use crate::{
 };
 
 const RETAINED_PARTS: usize = 8;
+/// Idle jobs kept in memory when they can be reopened from the workspace.
+const RETAINED_JOBS: usize = 8;
 const RETAINED_HISTORY: usize = 48;
 const RETAINED_EVENTS: usize = 32;
 /// How long a plan that replaced a running one waits for another edit.
@@ -442,10 +444,11 @@ impl App {
         draft.shop_tools = crate::api::workbench::shop::tools(self);
         self.persist(&id, 1, &draft)?;
         let job = Arc::new(Session::new(id.clone(), 1, draft, self.event_log.clone()));
-        self.jobs
-            .lock()
-            .map_err(ApiError::internal)?
-            .insert(id, job.clone());
+        {
+            let mut jobs = self.jobs.lock().map_err(ApiError::internal)?;
+            jobs.insert(id, job.clone());
+            self.evict_idle(&mut jobs);
+        }
         self.start_plan(&job, 1, Some((sha, bytes)), cause);
         Ok(job)
     }
@@ -493,10 +496,11 @@ impl App {
         if Uuid::parse_str(id).is_err() {
             return Err(missing());
         }
-        let mut jobs = self.jobs.lock().map_err(ApiError::internal)?;
-        if let Some(job) = jobs.get(id) {
-            return Ok(job.clone());
+        if let Some(job) = self.known_job(id) {
+            return Ok(job);
         }
+        // The saved job and its STEP are read without holding every job's
+        // lock; a request that reopened it meanwhile wins.
         let workspace = self.workspace.as_ref().ok_or_else(missing)?;
         let persisted = fs::read(workspace.join(format!("{id}.job.json"))).map_err(|error| {
             if error.kind() == io::ErrorKind::NotFound {
@@ -520,13 +524,54 @@ impl App {
             draft,
             self.event_log.clone(),
         ));
-        jobs.insert(id.into(), job.clone());
+        {
+            let mut jobs = self.jobs.lock().map_err(ApiError::internal)?;
+            if let Some(open) = jobs.get(id) {
+                open.touch();
+                return Ok(open.clone());
+            }
+            jobs.insert(id.into(), job.clone());
+            self.evict_idle(&mut jobs);
+        }
         self.start_plan(&job, persisted.rev, Some((sha, bytes)), "resume");
         Ok(job)
     }
 
+    /// [App::find] off the async workers when the job has to be read from
+    /// the workspace.
+    pub(crate) async fn find_job(self: &Arc<Self>, id: &str) -> Result<Arc<Session>, ApiError> {
+        if let Some(job) = self.known_job(id) {
+            return Ok(job);
+        }
+        let (app, id) = (self.clone(), id.to_owned());
+        tokio::task::spawn_blocking(move || app.find(&id))
+            .await
+            .map_err(ApiError::internal)?
+    }
+
     pub(crate) fn known_job(&self, id: &str) -> Option<Arc<Session>> {
-        self.jobs.lock().ok()?.get(id).cloned()
+        let job = self.jobs.lock().ok()?.get(id).cloned()?;
+        job.touch();
+        Some(job)
+    }
+
+    /// Drop the least recently used jobs past [RETAINED_JOBS] that nothing
+    /// is using: no request, plan or verification holds them. Only a job
+    /// the workspace saved goes, since [App::find] reopens it from there.
+    fn evict_idle(&self, jobs: &mut HashMap<String, Arc<Session>>) {
+        if self.workspace.is_none() || jobs.len() <= RETAINED_JOBS {
+            return;
+        }
+        let mut idle: Vec<_> = jobs
+            .iter()
+            .filter(|(_, job)| Arc::strong_count(job) == 1)
+            .map(|(id, job)| (job.last_used(), id.clone()))
+            .collect();
+        idle.sort();
+        let excess = jobs.len() - RETAINED_JOBS;
+        for (_, id) in idle.into_iter().take(excess) {
+            jobs.remove(&id);
+        }
     }
 
     /// The job for this STEP that was edited last. A new import starts from
@@ -1270,6 +1315,8 @@ pub(crate) struct Session {
     /// Someone has the job on screen, so its plan goes ahead of jobs only
     /// resumed in the background.
     viewed: watch::Sender<bool>,
+    /// When a request last found this job, to evict the idlest first.
+    used: Mutex<Instant>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -1676,6 +1723,18 @@ fn legacy_note_key(problem: &Value) -> String {
 }
 
 impl Session {
+    fn touch(&self) {
+        if let Ok(mut used) = self.used.lock() {
+            *used = Instant::now();
+        }
+    }
+
+    fn last_used(&self) -> Instant {
+        self.used
+            .lock()
+            .map_or_else(|_| Instant::now(), |used| *used)
+    }
+
     /// A visible page shows this job: a background plan for it moves ahead.
     pub(crate) fn view(&self) {
         self.viewed
@@ -1693,6 +1752,7 @@ impl Session {
             channel,
             event_log,
             viewed: watch::Sender::new(false),
+            used: Mutex::new(Instant::now()),
             inner: Mutex::new(JobState {
                 rev,
                 draft,
@@ -2028,6 +2088,39 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Past the limit, the jobs used longest ago go first, and only those
+    /// nothing holds; without a workspace to reopen them from, none go.
+    #[test]
+    fn idle_jobs_past_the_limit_are_evicted_least_recently_used_first() {
+        let session = |n: usize| {
+            let id = format!("job-{n}");
+            let job = Arc::new(Session::new(id.clone(), 1, Draft::new("part.step", &"0".repeat(64)), None));
+            std::thread::sleep(Duration::from_millis(2));
+            (id, job)
+        };
+        let jobs = || -> HashMap<String, Arc<Session>> {
+            (0..RETAINED_JOBS + 3).map(session).collect()
+        };
+        let workspace = tempfile::tempdir().unwrap();
+        let app = App::open(Some(workspace.path().into()), None, Some("off".into())).unwrap();
+        let mut open = jobs();
+        // The oldest is in use and the second oldest was just found again.
+        let held = open["job-0"].clone();
+        open["job-1"].touch();
+        app.evict_idle(&mut open);
+        assert_eq!(open.len(), RETAINED_JOBS);
+        for gone in ["job-2", "job-3", "job-4"] {
+            assert!(!open.contains_key(gone), "{gone}");
+        }
+        assert!(open.contains_key("job-0") && open.contains_key("job-1"));
+        drop(held);
+
+        let memory = App::open(None, None, Some("off".into())).unwrap();
+        let mut open = jobs();
+        memory.evict_idle(&mut open);
+        assert_eq!(open.len(), RETAINED_JOBS + 3);
+    }
 
     #[test]
     fn recent_jobs_lists_edited_jobs_latest_first() {
