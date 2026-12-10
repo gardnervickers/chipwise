@@ -65,13 +65,13 @@ impl Bitmap {
     /// Row spans of the cells whose centres lie in a disc. Coordinates are in
     /// cells; cell `(i, j)` is centred at `(i + 0.5, j + 0.5)`.
     fn disc_rows(cx: f64, cy: f64, r: f64, mut each: impl FnMut(i64, i64, i64)) {
-        let j0 = (cy - r - 0.5).ceil() as i64;
-        let j1 = (cy + r - 0.5).floor() as i64;
+        let j0 = ceil(cy - r - 0.5);
+        let j1 = floor(cy + r - 0.5);
         for j in j0..=j1 {
             let dy = j as f64 + 0.5 - cy;
             let half = (r * r - dy * dy).max(0.0).sqrt();
-            let i0 = (cx - half - 0.5).ceil() as i64;
-            let i1 = (cx + half - 0.5).floor() as i64;
+            let i0 = ceil(cx - half - 0.5);
+            let i1 = floor(cx + half - 0.5);
             if i1 >= i0 {
                 each(j, i0, i1);
             }
@@ -85,8 +85,8 @@ impl Bitmap {
             return None;
         }
         let half = (r * r - dy * dy).sqrt();
-        let i0 = (cx - half - 0.5).ceil() as i64;
-        let i1 = (cx + half - 0.5).floor() as i64;
+        let i0 = ceil(cx - half - 0.5);
+        let i1 = floor(cx + half - 0.5);
         (i1 >= i0).then_some((i0, i1))
     }
 
@@ -195,14 +195,60 @@ impl Bitmap {
             }
             crossings.sort_by(f64::total_cmp);
             for pair in crossings.chunks_exact(2) {
-                let i0 = (pair[0] - 0.5).ceil() as i64;
-                let i1 = (pair[1] - 0.5).floor() as i64;
+                let i0 = ceil(pair[0] - 0.5);
+                let i1 = floor(pair[1] - 0.5);
                 let mut masks: Vec<(usize, u64)> = Vec::new();
                 self.span(j as i64, i0, i1, |w, mask| masks.push((w, mask)));
                 for (w, mask) in masks {
                     self.words[w] |= mask;
                 }
             }
+        }
+    }
+}
+
+/// `x.floor() as i64`, without the library call the baseline x86-64
+/// target makes for `floor`: the cast truncates toward zero, and one step
+/// down corrects a negative fraction. Exact for every input, including
+/// NaN and values past the integer range, where the casts saturate alike.
+#[inline]
+fn floor(x: f64) -> i64 {
+    let t = x as i64;
+    if t as f64 > x { t.saturating_sub(1) } else { t }
+}
+
+/// `x.ceil() as i64`; see [floor].
+#[inline]
+fn ceil(x: f64) -> i64 {
+    let t = x as i64;
+    if (t as f64) < x { t.saturating_add(1) } else { t }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn integer_floor_and_ceil_match_the_library() {
+        let mut values = vec![
+            0.0,
+            -0.0,
+            0.5,
+            -0.5,
+            1.0,
+            -1.0,
+            1.0 - f64::EPSILON,
+            -1.0 + f64::EPSILON,
+            2.5e15 + 0.5,
+            -2.5e15 - 0.5,
+            1e19,
+            -1e19,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            f64::NAN,
+        ];
+        values.extend((-2000..2000).map(|k| k as f64 * 0.0137 - 0.5));
+        for x in values {
+            assert_eq!(super::floor(x), x.floor() as i64, "floor {x}");
+            assert_eq!(super::ceil(x), x.ceil() as i64, "ceil {x}");
         }
     }
 }
