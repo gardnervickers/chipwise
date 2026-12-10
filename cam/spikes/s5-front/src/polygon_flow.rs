@@ -61,6 +61,34 @@ pub(crate) fn standing_removable(
         .collect()
 }
 
+/// `section` under stock that an earlier level left because no pass could
+/// arrive at it: the tool would have to come down through that stock, so
+/// nothing under it is to be removed, and the tool centre keeps its radius
+/// away from it.
+pub(crate) fn shadowed(section: &Section, shadow: &[Vec<Point>], radius: f64) -> Section {
+    let shadow = union_64(&rings(shadow), &Paths64::new(), FillRule::NonZero);
+    let reach = offset(&shadow, radius, EndType::Polygon);
+    let polylines = |paths: Paths64| -> Vec<Vec<Point>> {
+        paths
+            .iter()
+            .map(|path| path.iter().copied().map(mm).collect())
+            .collect()
+    };
+    let less = |region: &[Vec<Point>], cut: &Paths64| {
+        polylines(difference_64(&rings(region), cut, FillRule::NonZero))
+    };
+    let more = |region: &[Vec<Point>], add: &Paths64| {
+        polylines(union_64(&rings(region), add, FillRule::NonZero))
+    };
+    Section {
+        stock_polylines: section.stock_polylines.clone(),
+        removable_polylines: less(&section.removable_polylines, &shadow),
+        centre_domain_polylines: less(&section.centre_domain_polylines, &reach),
+        wall_offset_polylines: more(&section.wall_offset_polylines, &reach),
+        protected_polylines: more(&section.protected_polylines, &shadow),
+    }
+}
+
 fn scaled(point: Point) -> Point64 {
     Point64::new(
         (point[0] * GRID).round() as i64,
