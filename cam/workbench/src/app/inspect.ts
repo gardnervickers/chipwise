@@ -38,7 +38,13 @@ export function targetSpec(op: any) {
 // The tabs of a toolpath: each with the fields it shows.
 export function opGroups(op: any) {
   const {fields, yields, lists} = targetSpec(op);
-  const values = {...op.params, toolId:{value:op.toolId, source:op.toolSource === 'override' ? 'override' : op.toolSource}};
+  const values: Record<string, any> = {...op.params, toolId:{value:op.toolId, source:op.toolSource === 'override' ? 'override' : op.toolSource}};
+  // A depth kept linked to a pick on the part reads as the pick: the server
+  // keeps the pick under the field's pickKey, and a typed number replaces it.
+  for (const f of fields) {
+    const linked = f.pickKey && stateOf(op.params?.[f.pickKey]).value;
+    if (linked != null) values[f.key] = {...stateOf(values[f.key]), value:linked, source:'override'};
+  }
   const visible = fields.filter((f: any) => (f.editable || stateOf(values[f.key]).value != null) &&
     !(yields(f) && stateOf(values[f.key]).value == null) && !lists.includes(f));
   return {groups:groupSteps(S.manifest!.operationRoute, visible), values};
