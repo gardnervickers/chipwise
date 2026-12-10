@@ -150,23 +150,31 @@ impl<'scene> LevelCertificate<'scene> {
             }
         }
         let half_diagonal = PITCH * std::f64::consts::FRAC_1_SQRT_2;
-        let fields: Vec<Vec<f32>> = extents
+        // Extents a tool reaches equally far into share one distance field:
+        // the distance to the union of their shadows is the least of their
+        // distances, so one transform of the union gives the same bound.
+        let mut reaches: Vec<f64> = extents.iter().map(|extent| extent.3).collect();
+        reaches.sort_by(f64::total_cmp);
+        reaches.dedup();
+        let fields: Vec<Vec<f32>> = reaches
             .par_iter()
-            .map(|&(obstacle, low, high, reach)| {
+            .map(|&reach| {
                 let mut shadow = vec![false; width * rows];
-                let mesh = meshes[obstacle];
-                let vertices = mesh.vertices();
-                for triangle in mesh.triangles() {
-                    let corners = triangle.map(|i| vertices[i as usize]);
-                    let heights = corners.map(|p| p.dot(axis));
-                    if heights.iter().all(|h| *h < low) || heights.iter().all(|h| *h > high) {
-                        continue;
+                for &(obstacle, low, high, _) in extents.iter().filter(|extent| extent.3 == reach) {
+                    let mesh = meshes[obstacle];
+                    let vertices = mesh.vertices();
+                    for triangle in mesh.triangles() {
+                        let corners = triangle.map(|i| vertices[i as usize]);
+                        let heights = corners.map(|p| p.dot(axis));
+                        if heights.iter().all(|h| *h < low) || heights.iter().all(|h| *h > high) {
+                            continue;
+                        }
+                        let polygon: Vec<[f64; 2]> = clip(&corners, &heights, low, high)
+                            .into_iter()
+                            .map(|p| [p.dot(u), p.dot(v)])
+                            .collect();
+                        stamp(&polygon, min, width, rows, half_diagonal, &mut shadow);
                     }
-                    let polygon: Vec<[f64; 2]> = clip(&corners, &heights, low, high)
-                        .into_iter()
-                        .map(|p| [p.dot(u), p.dot(v)])
-                        .collect();
-                    stamp(&polygon, min, width, rows, half_diagonal, &mut shadow);
                 }
                 // Distance from each cell centre to the shadow, less the
                 // half diagonal the stamp may have missed by, the reach
@@ -473,6 +481,36 @@ mod tests {
             &mut line,
         );
         assert!(line[(4.0 / PITCH) as usize * width + (4.0 / PITCH) as usize]);
+    }
+
+    /// The field of a union of marked sets is the least of their fields,
+    /// bit for bit, which lets shadows with one reach share a transform.
+    #[test]
+    fn the_distance_to_a_union_is_the_least_distance() {
+        let (width, rows) = (47, 31);
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut marks = |count: usize| {
+            let mut marked = vec![false; width * rows];
+            for _ in 0..count {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                marked[(seed % (width * rows) as u64) as usize] = true;
+            }
+            marked
+        };
+        let sets = [marks(3), marks(9), marks(1), vec![false; width * rows]];
+        let union: Vec<bool> = (0..width * rows)
+            .map(|cell| sets.iter().any(|set| set[cell]))
+            .collect();
+        let fields: Vec<_> = sets.iter().map(|set| distance(set, width, rows)).collect();
+        for (cell, value) in distance(&union, width, rows).into_iter().enumerate() {
+            let least = fields
+                .iter()
+                .map(|field| field[cell])
+                .fold(f32::INFINITY, f32::min);
+            assert_eq!(value.to_bits(), least.to_bits(), "cell {cell}");
+        }
     }
 
     #[test]
