@@ -20,7 +20,6 @@ use crate::{
 
 use chipwise::release;
 
-const ADAPTIVE_STOCK_LEFT: &str = "adaptiveStockLeft";
 
 /// A problem row as the library's release rule reads it.
 pub(crate) fn release_problem(problem: &Value) -> release::Problem<'_> {
@@ -77,31 +76,26 @@ pub(crate) fn simulation_evidence(
                     let mut row = fixture_trim(planned, &setup.setup, outcome, fixture);
                     row["op"] = outcome["id"].clone();
                     row
-                }).chain(outcome.wall_leftovers().map(|leftover| {
-                    json!({
-                        "kind":"left", "severity":leftover["severity"].as_str().unwrap_or("note"),
-                        "source":"wallFinish",
-                        "message":leftover["text"], "wallLeftover":leftover["name"],
-                        "xyz":leftover["xyz"], "depth":leftover["remainingMm"], "radiusMm":leftover["radiusMm"],
-                        "op":outcome["id"], "contact_body":"stock", "what":"",
-                    })
-                })).chain(chipwise_cam::engine::places(outcome.adaptive_gaps()).into_iter().map(|place| {
-                    // One note for each place, however many levels leave
-                    // stock there.
-                    let gap = place.gap;
-                    let mut message = gap.note();
-                    if place.depths.len() > 1 {
-                        message.push_str(&format!(" (at {} levels)", place.depths.len()));
-                    }
-                    json!({
-                        "kind":"left", "severity":"note", "source":ADAPTIVE_STOCK_LEFT,
-                        "message":message, "gapReason":gap.reason, "areaMm2":gap.area_mm2,
-                        "levelDepthMm":gap.level_depth_mm, "levelDepthsMm":place.depths,
-                        "xyzPart":gap.location(),
-                        "regionRingsPart":gap.rings,
-                        "op":outcome["id"], "contact_body":"stock", "what":"",
-                    })
-                }))
+                }).chain(
+                    // Stock a toolpath leaves is not reported (Gardner,
+                    // 2026-12-10): the stock view shows it. That covers a
+                    // roughing level's gaps, the round a cutter leaves in a
+                    // corner and a corner it could not reach. A leftover the
+                    // planner raises as a warning is a defect it names, such
+                    // as a hole not drilled through, and stays.
+                    outcome
+                        .wall_leftovers()
+                        .filter(|leftover| leftover["severity"] == "warning")
+                        .map(|leftover| {
+                            json!({
+                                "kind":"left", "severity":"warning",
+                                "source":"wallFinish",
+                                "message":leftover["text"], "wallLeftover":leftover["name"],
+                                "xyz":leftover["xyz"], "depth":leftover["remainingMm"], "radiusMm":leftover["radiusMm"],
+                                "op":outcome["id"], "contact_body":"stock", "what":"",
+                            })
+                        }),
+                )
             })
             .collect();
         let evidence = match result {

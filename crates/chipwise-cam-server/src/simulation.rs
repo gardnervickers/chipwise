@@ -36,7 +36,7 @@ use serde_json::{Value, json};
 
 use crate::{geometry, output, presentation::DiagnosticLabels, sessions::log_timing};
 
-mod stock_left;
+mod threads;
 
 pub(crate) const DEFAULT_RESOLUTION: usize = 192;
 
@@ -412,13 +412,8 @@ impl SetupSimulation {
         // thread that was not cut cannot be seen there, so it is one note.
         let (threads, others): (Vec<_>, Vec<_>) = stock_findings
             .iter()
-            .filter(|finding| {
-                ![code::STOCK_ON_FACE, code::FACE_UNRESOLVED].contains(&finding.code)
-            })
             .partition(|finding| finding.code == code::THREAD_NOT_CUT);
-        let up = geometry::display_frame(planned, None)
-            .map_or([0.0, 0.0, 1.0], |frame| frame.model_direction([0.0, 0.0, 1.0]));
-        issues.extend(stock_left::rows(part, up, &threads));
+        issues.extend(threads::rows(part, &threads));
         issues.extend(others.into_iter().map(issue));
         issues.extend(blank_note.as_ref().map(issue));
         Ok(Self {
