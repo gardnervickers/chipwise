@@ -321,17 +321,22 @@ impl LivePattern<'_> {
                     idle = Some((depth, gaps));
                     continue;
                 }
-                scheduled.section =
-                    clock.time(0, || self.recipe.section(ctx, scheduled.level))?;
+                scheduled.section = clock.time(0, || self.recipe.section(ctx, scheduled.level))?;
             }
             let mut level = clock.time(1, || self.recipe.level(ctx, index, &scheduled))?;
             // The judge carries the one stock model: the incoming stock
             // after every accepted move.
             let cut_here = cut_depths.contains(&level.depth.to_bits());
+            let cut_below = cut_depths
+                .iter()
+                .any(|&depth| f64::from_bits(depth) < level.depth);
             // A rest level with nothing to remove plans no pass whatever
             // stock stands, so it is not rolled against the live stock.
             if !(self.recipe.rest() && level.section.removable_polylines.is_empty()) {
-                clock.time(1, || self.recipe.roll(ctx, judge, &mut level, cut_here))?;
+                clock.time(1, || {
+                    self.recipe
+                        .roll(ctx, judge, &mut level, cut_here, cut_below)
+                })?;
             }
             // Diagnostic: write each level's section for inspection.
             if let Some(dir) = std::env::var_os("CHIPWISE_CAM_LEVEL_DUMP") {
@@ -428,8 +433,8 @@ impl LivePattern<'_> {
                         .flat_map(|gap| gap.rings.iter().map(|ring| (level.depth, ring.clone()))),
                 );
                 let gaps: Vec<_> = gaps.collect();
-                idle = (driven.passes == 0 && uncut.is_empty())
-                    .then(|| (level.depth, gaps.clone()));
+                idle =
+                    (driven.passes == 0 && uncut.is_empty()).then(|| (level.depth, gaps.clone()));
                 prepared.add_gaps(&self.recipe.frame, gaps.into_iter().chain(uncut));
                 if driven.passes > 0 {
                     cut_depths.push(level.depth.to_bits());
