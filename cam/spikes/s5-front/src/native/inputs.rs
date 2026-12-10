@@ -55,6 +55,9 @@ pub(super) struct Recipe<'a> {
     /// The picked footprint joined to air through its open ends.
     approach: Option<Region2>,
     centre_limit: Option<Region2>,
+    /// The parts of the tool that do not cut: the height above the tip
+    /// each starts at, and its radius.
+    collars: Vec<(f64, f64)>,
     /// A generated rest roughing: it cuts only within its region.
     rest: bool,
     /// Cut narrow straight strips with trochoidal loops.
@@ -330,6 +333,7 @@ impl<'a> Recipe<'a> {
             region,
             approach,
             centre_limit,
+            collars: input.tool.map(collars).unwrap_or_default(),
             rest: input.geometry["generated_rest"] == true,
         })
     }
@@ -609,10 +613,12 @@ impl<'a> Recipe<'a> {
     /// Stock whose top lies within `level`'s slab, from its floor up to its
     /// top: what this level is to remove even where the stock at its floor
     /// was already cut away, such as a layer one direction left beside a
-    /// round bar that another direction's floor passes under. Only stock
+    /// round bar that another direction's floor passes under, or a skin the
+    /// level above left across a bore that opens into a cavity. Only stock
     /// beside `protected` and beyond `floor`, the stock standing at the
     /// floor, is returned. Stock that also stands above the slab is an
-    /// earlier level's.
+    /// earlier level's. `cut_above` is the stock outline of the last level
+    /// this operation cut.
     fn slab_stock(
         &self,
         ctx: &PatternCtx<'_>,
@@ -620,15 +626,20 @@ impl<'a> Recipe<'a> {
         level: &Level,
         floor: &Polylines,
         protected: &Polylines,
+        cut_above: &Polylines,
     ) -> Result<Polylines, String> {
         let stock = judge.stock();
         // Read wherever the tool centre may go, not only within the stock
-        // outline at the floor: the slab's stock can stand beyond it.
+        // outline at the floor: the slab's stock can stand beyond it. Read
+        // too under what the level above cut: its floor is this slab's top,
+        // and where no stock stands at this floor below it, what it left
+        // lies wholly inside the slab.
         let mut outline = level
             .section
             .stock_polylines
             .iter()
             .chain(&level.section.centre_domain_polylines)
+            .chain(cut_above)
             .flatten();
         let Some(&first) = outline.next() else {
             return Ok(Vec::new());
@@ -647,22 +658,7 @@ impl<'a> Recipe<'a> {
             }
             .expanded(margin)
         };
-        let above = |height: f64, clip, pitch| -> Result<Polylines, String> {
-            let lift = |at| ctx.chart.lift(at, height).map_err(|err| err.to_string());
-            let centre = lift(Point2::ZERO)?;
-            let x =
-                Unit3::new(lift(Point2::X)?.point - centre.point).ok_or("Invalid chart X axis")?;
-            let y =
-                Unit3::new(lift(Point2::Y)?.point - centre.point).ok_or("Invalid chart Y axis")?;
-            let frame =
-                Rigid::from_axes(centre.point, x, y, 1e-8).map_err(|err| err.to_string())?;
-            polylines(
-                &stock
-                    .section_above(&frame, Some(clip), pitch)
-                    .map_err(|err| err.to_string())?
-                    .region,
-            )
-        };
+        let above = |height, clip, pitch| stock_above(ctx, judge, height, clip, pitch);
         // Only stock beside the part that the floor does not already hold
         // can be new. Most levels have none: a coarse read finds where to
         // look, and only there are the two fine reads taken.
@@ -704,7 +700,8 @@ impl<'a> Recipe<'a> {
     /// at the same depth has already been cut; `cut_below` that one deeper
     /// has. Without either, every cut so far was made above this level's
     /// floor, where a flat end mill leaves the stock in its plane as it was
-    /// scheduled, so that section is not read again.
+    /// scheduled, so that section is not read again. `cut_above` is the
+    /// stock outline of the last level this operation cut.
     pub(super) fn roll(
         &self,
         ctx: &PatternCtx<'_>,
@@ -712,6 +709,7 @@ impl<'a> Recipe<'a> {
         level: &mut Level,
         cut_here: bool,
         cut_below: bool,
+        cut_above: &Polylines,
     ) -> Result<(), String> {
         let now = if cut_here || cut_below {
             self.standing(ctx, judge, level, cut_here)?
@@ -723,7 +721,14 @@ impl<'a> Recipe<'a> {
         let slab = if cut_here || self.centre_limit.is_some() {
             Vec::new()
         } else {
-            self.slab_stock(ctx, judge, level, &now, &level.section.protected_polylines)?
+            self.slab_stock(
+                ctx,
+                judge,
+                level,
+                &now,
+                &level.section.protected_polylines,
+                cut_above,
+            )?
         };
         let section = &mut level.section;
         section.stock_polylines = standing(&section.stock_polylines, &now);
@@ -750,6 +755,73 @@ impl<'a> Recipe<'a> {
             )
         };
         section.removable_polylines = standing_removable(&removable, &now, 1.5 * pitch);
+        self.keep_collars_clear(ctx, judge, level)
+    }
+
+    /// Keeps the tool centres of `level` away from stock that a part of
+    /// the tool that does not cut, its shank or holder, would run into at
+    /// this depth: stock standing above where that part starts, within
+    /// its radius and a cell of the sampled footprint. That takes in a
+    /// shank flush against a wall its own flutes cut higher up, which the
+    /// judge cannot tell from contact in sampled stock either. The judge
+    /// refuses such passes one by one, each against a boundary built for
+    /// the stock as it then stands; a level deep below standing stock
+    /// would offer it many.
+    fn keep_collars_clear(
+        &self,
+        ctx: &PatternCtx<'_>,
+        judge: &dyn PreparedJudge,
+        level: &mut Level,
+    ) -> Result<(), String> {
+        if level.section.removable_polylines.is_empty() {
+            return Ok(());
+        }
+        let top = self.stock_model(ctx)?.blank_max[2];
+        let pitch = standing_pitch(ctx, judge.stock().sampling_error());
+        let coarse = (4.0 * pitch).max(SLAB_SEARCH_PITCH_MM);
+        let bounds = |outline: &Polylines, margin: f64| {
+            let mut points = outline.iter().flatten();
+            let &first = points.next()?;
+            let (low, high) = points.fold((first, first), |(low, high), p| {
+                (
+                    [low[0].min(p[0]), low[1].min(p[1])],
+                    [high[0].max(p[0]), high[1].max(p[1])],
+                )
+            });
+            Some(
+                chipwise_geom::Aabb2 {
+                    min: Point2::new(low[0], low[1]),
+                    max: Point2::new(high[0], high[1]),
+                }
+                .expanded(margin),
+            )
+        };
+        for &(height, radius) in &self.collars {
+            let under = level.depth + height;
+            if under >= top {
+                continue;
+            }
+            // Most levels have nothing standing that high: a coarse read
+            // finds where to look, and only there is the fine one taken.
+            let Some(clip) = bounds(
+                &level.section.centre_domain_polylines,
+                radius + 2.0 * coarse,
+            ) else {
+                return Ok(());
+            };
+            let near = stock_above(ctx, judge, under, clip, coarse)?;
+            let Some(clip) = bounds(&near, 2.0 * coarse) else {
+                continue;
+            };
+            let standing = stock_above(ctx, judge, under, clip, pitch)?;
+            if standing.is_empty() {
+                continue;
+            }
+            let reach = approached(&standing, radius + pitch, &Vec::new());
+            let section = &mut level.section;
+            section.centre_domain_polylines = beside(&section.centre_domain_polylines, &reach);
+            section.wall_offset_polylines = joined(&section.wall_offset_polylines, &reach);
+        }
         Ok(())
     }
 
@@ -831,6 +903,44 @@ fn silhouette(
 /// cell). Sideways the model resolves nothing finer than its pitch, so
 /// a finer read samples the same cells over and over: at a finishing
 /// tolerance that is millions of reads a level for no added detail.
+/// The parts of a tool that do not cut, as the height above the tip each
+/// starts at and its radius: the shank above the flutes and the holder at
+/// the stickout.
+fn collars(tool: &Value) -> Vec<(f64, f64)> {
+    let value = |key: &str| tool[key].as_f64().filter(|value| value.is_finite());
+    [
+        ("flute_length", "shank_diameter"),
+        ("stickout", "holder_diameter"),
+    ]
+    .into_iter()
+    .filter_map(|(height, diameter)| Some((value(height)?, 0.5 * value(diameter)?)))
+    .filter(|&(height, radius)| height > 0.0 && radius > 0.0)
+    .collect()
+}
+
+/// The footprint of the stock standing above `height` on the tool axis,
+/// within `clip`, sampled at `pitch`.
+fn stock_above(
+    ctx: &PatternCtx<'_>,
+    judge: &dyn PreparedJudge,
+    height: f64,
+    clip: chipwise_geom::Aabb2,
+    pitch: f64,
+) -> Result<Polylines, String> {
+    let lift = |at| ctx.chart.lift(at, height).map_err(|err| err.to_string());
+    let centre = lift(Point2::ZERO)?;
+    let x = Unit3::new(lift(Point2::X)?.point - centre.point).ok_or("Invalid chart X axis")?;
+    let y = Unit3::new(lift(Point2::Y)?.point - centre.point).ok_or("Invalid chart Y axis")?;
+    let frame = Rigid::from_axes(centre.point, x, y, 1e-8).map_err(|err| err.to_string())?;
+    polylines(
+        &judge
+            .stock()
+            .section_above(&frame, Some(clip), pitch)
+            .map_err(|err| err.to_string())?
+            .region,
+    )
+}
+
 fn standing_pitch(ctx: &PatternCtx<'_>, sampling_error: f64) -> f64 {
     ctx.tolerance
         .total()

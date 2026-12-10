@@ -15,6 +15,9 @@ use super::{
 const MAX_CLEARANCE_ATTEMPTS: u32 = 7;
 const MAX_SWEEP_DEPTH: u8 = 20;
 const MAX_SWEEP_QUERIES: usize = 131_072;
+/// A leg that moves the tip and turns each rotary by no more than this, in
+/// mm and degrees, is not a move.
+const PHANTOM: f64 = 1e-9;
 const MAX_CYCLE_MOVES: usize = 65_536;
 
 type RepositionTrace = Vec<(Joints, Joints, MoveKind)>;
@@ -237,8 +240,13 @@ impl Context<'_> {
                 }
                 *a = last;
                 // Radial tangent calculations can reproduce a surface point
-                // a few ulps away. Avoid a phantom rapid between them.
-                if a[3..] == b[3..] && tip(*a).distance(tip(*b)) <= 1e-12 {
+                // a few ulps away, and a rotary wound many turns its angle.
+                // Avoid a phantom rapid between them: it would take no time.
+                let turned = a[3..]
+                    .iter()
+                    .zip(&b[3..])
+                    .fold(0.0_f64, |turned, (a, b)| turned.max((a - b).abs()));
+                if turned <= PHANTOM && tip(*a).distance(tip(*b)) <= PHANTOM {
                     return false;
                 }
                 last = *b;
@@ -457,26 +465,41 @@ impl Context<'_> {
             .map(|pose| pose.0.abs().max_element())
             .fold(reach, f64::max);
         let eps = 1e-9 * scale;
-        let (tip0, carried0) = (place(poses[0].0), place(carried(poses[0])));
+        // Which way the carried point lies round the line from the tip:
+        // with the distances, this tells a turned pose from its mirror
+        // image.
+        let side = |pose: (Point3, Unit3)| {
+            let off = |point: Point3| {
+                let v = point - center;
+                v - d * v.dot(d)
+            };
+            d.dot(off(pose.0).cross(off(carried(pose))))
+        };
+        let (tip0, carried0, side0) = (place(poses[0].0), place(carried(poses[0])), side(poses[0]));
         let rigid = poses.iter().all(|&pose| {
             let (a, b) = (place(pose.0), place(carried(pose)));
             (a.0 - tip0.0).abs() <= eps
                 && (a.1 - tip0.1).abs() <= eps
                 && (b.0 - carried0.0).abs() <= eps
                 && (b.1 - carried0.1).abs() <= eps
+                && (side(pose) - side0).abs() <= eps * scale
         });
         if !rigid {
             return 0..0;
         }
-        // Each leg is a chord between its poses, so the material may leave
-        // the circle by up to that leg's travel bound.
+        // Within a leg the rotary turns evenly while the tip follows the
+        // chord between its poses, so the tool is the turned tool moved by
+        // the gap between chord and arc. A chord of a circle of radius r
+        // over an angle t, travelled evenly, stays within r t^2 / 8 of the
+        // point travelling the arc. The poses fit the turn to `eps`.
         let travel = chain[best.clone()]
             .iter()
-            .zip(poses.windows(2))
-            .map(|(&(from, to, _), pair)| {
-                pair[0].0.distance(pair[1].0) + radius * self.angular_span(from, to)
+            .map(|&(from, to, _)| {
+                let turned = self.angular_span(from, to);
+                tip0.1 * turned * turned / 8.0
             })
-            .fold(0.0, f64::max);
+            .fold(0.0, f64::max)
+            + 4.0 * eps;
         if provider.rotation_is_clear(center, direction, poses[0].0, poses[0].1, travel) {
             best
         } else {

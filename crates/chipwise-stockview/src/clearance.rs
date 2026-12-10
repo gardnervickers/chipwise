@@ -32,6 +32,8 @@ pub struct StockDistance<'a> {
     model: OccupancySource<'a>,
     boundary: Boundary,
     analytic_blank: Option<StockBlank>,
+    /// See [Self::round_enclosure].
+    round: Option<(Point3, Point3, f64)>,
     log: Option<SourceLog>,
 }
 
@@ -92,6 +94,14 @@ impl StockDistance<'_> {
             )
         });
         support
+    }
+
+    /// For stock cut from a round blank, the ends of the blank's axis and a
+    /// radius: all the stock's material, and its boundary, lie within that
+    /// radius of the segment between the ends. Often far tighter than the
+    /// corners of [DistanceSource::bounds].
+    pub fn round_enclosure(&self) -> Option<(Point3, Point3, f64)> {
+        self.round
     }
 
     fn analytic_cylinder_support(&self, origin: Point3, direction: Unit3) -> Option<f64> {
@@ -203,8 +213,24 @@ fn source_with<'a>(
                 ),
         },
         analytic_blank: model.analytic().map(crate::AnalyticStock::blank),
+        round: round_enclosure(model),
         log: None,
     })
+}
+
+/// The exact blank's cylinder, or a sampled model's with room for what its
+/// rays represent beyond the blank: up to the sampling error along the axis
+/// and across it.
+fn round_enclosure(model: &impl StockModel) -> Option<(Point3, Point3, f64)> {
+    let (blank, slack) = match model.analytic() {
+        Some(analytic) => (analytic.blank(), 0.0),
+        None => (model.dexel_blank()?, 2.0 * model.sampling_error()),
+    };
+    let StockBlank::Cylinder { start, end, radius } = blank else {
+        return None;
+    };
+    let radius = radius + slack;
+    radius.is_finite().then_some((start, end, radius))
 }
 
 impl StockDistance<'_> {

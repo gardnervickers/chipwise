@@ -21,6 +21,10 @@ const BAR_FLAT_SHORT: &[u8] = include_bytes!("../../../cam/fixtures/coupons/bar-
 /// A 12 mm bar 24 long with a flat 1 mm deep on top from X2 to X10 and a
 /// keyway 3 wide and 1 deep underneath from X14 to X22 (#232).
 const BAR_FLAT_KEYWAY: &[u8] = include_bytes!("../../../cam/fixtures/coupons/bar-flat-keyway.step");
+/// The bearing block at half size: two blocks either side of a slot 8 mm
+/// wide, with an 11 mm bore through both along Y that dips 2.5 mm below
+/// the slot's floor.
+const SPLIT_BORE: &[u8] = include_bytes!("../../../cam/fixtures/coupons/split-bore.step");
 /// The bar's radius.
 const BAR_R: f64 = 6.0;
 
@@ -352,6 +356,84 @@ fn automatic_angles_rough_the_whole_bar_to_a_skin() {
         left.is_empty(),
         "at angles {angles:?} ({}), {} samples left more than 1.5 mm off the part, first {:?}",
         outcome(&planned, &id)["automaticAngles"],
+        left.len(),
+        &left[..left.len().min(8)]
+    );
+}
+
+/// A bore through a block that opens into a slot is roughed on through
+/// (#254). The level that ends inside the block leaves its floor across the
+/// bore, a skin above the slot with no stock under it at the next level's
+/// floor; that level takes the skin, and the levels below it reach the
+/// trough the bore leaves in the slot's floor.
+#[test]
+fn a_bore_that_opens_into_a_slot_is_roughed_through_to_the_slot_floor() {
+    let part = analyse_step(SPLIT_BORE).unwrap();
+    let mut job: Job = serde_json::from_value(json!({
+        "schema_version": 2,
+        "material": "aluminum",
+        "machine": "pm728vt",
+        "stock": {"kind": "round", "axis": "x", "diameter": {"fixed": 23.0}, "length": {"grow": 0.0}},
+        "setups": [{"id": "top", "origin": {"custom": [0.0, 0.0, 0.0]}, "suggest": false}],
+        "workholding": "none"
+    }))
+    .unwrap();
+    let overrides = [
+        ("tool".to_owned(), json!("em4")),
+        // From above for the slot, then along the bore from one side.
+        (
+            ORIENTATIONS.to_owned(),
+            json!([{"kind": "rotary", "a": 0.0}, {"kind": "rotary", "a": 270.0}]),
+        ),
+    ]
+    .into_iter()
+    .collect();
+    let id = job
+        .add_operation(
+            ROUGHING.as_str(),
+            "top",
+            OperationTargets::default(),
+            None,
+            overrides,
+        )
+        .unwrap();
+    let planned = Planner::default()
+        .plan_with_final_stock_with_registry(&part, job, wavefront::registry())
+        .unwrap();
+    let folded = outcome(&planned, &id);
+    assert_eq!(folded["status"], "planned", "{folded:?}");
+    let stock = planned
+        .committed_stock()
+        .expect("the stock after the operation");
+    let mesh = chipwise_cam::engine::environment::part_mesh(&part).unwrap();
+    let bvh = chipwise_geom::Bvh::new(&mesh);
+    // The trough: under the bore, from the block the tool came through to
+    // past the middle of the slot, as far as its flutes reach.
+    let step = 0.25;
+    let mut left = Vec::new();
+    let mut x = 6.0;
+    while x <= 18.0 {
+        let mut y = -3.5;
+        while y <= 0.5 {
+            let mut z = -2.5;
+            while z <= 0.0 {
+                let point = chipwise_geom::Point3::new(x, y, z);
+                if stock
+                    .occupied(point)
+                    .is_ok_and(|occupancy| occupancy.inside)
+                    && bvh.signed_distance(point, 10.0).unwrap_or(10.0) > 1.0
+                {
+                    left.push([x, y, z]);
+                }
+                z += step;
+            }
+            y += step;
+        }
+        x += step;
+    }
+    assert!(
+        left.is_empty(),
+        "{} samples in the trough stand more than 1 mm off the part, first {:?}",
         left.len(),
         &left[..left.len().min(8)]
     );

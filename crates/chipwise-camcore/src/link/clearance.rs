@@ -46,6 +46,8 @@ pub struct ContactPoseClearance<'a> {
     scene: &'a ClearanceScene<'a>,
     fixed: ClearanceChecker<'a>,
     stock: Option<ClearanceScene<'a>>,
+    /// The stock's [chipwise_stockview::StockDistance::round_enclosure].
+    stock_cylinder: Option<(Point3, Point3, f64)>,
     assembly: &'a Assembly,
     options: SweepOptions,
     radius: f64,
@@ -63,6 +65,7 @@ impl<'a> ContactPoseClearance<'a> {
         stock: Option<&'a dyn StockView>,
         options: SweepOptions,
     ) -> Result<Self, ContactError> {
+        let mut stock_cylinder = None;
         let stock = stock
             .map(|view| {
                 let source = view
@@ -71,10 +74,13 @@ impl<'a> ContactPoseClearance<'a> {
                         location: Point3::ZERO,
                         message: format!("Cannot query reposition stock: {error}"),
                     })?;
+                stock_cylinder = source.round_enclosure();
                 stock_scene(source, scene.backend())
             })
             .transpose()?;
-        Self::prepare(scene, assembly, stock, options)
+        let mut clearance = Self::prepare(scene, assembly, stock, options)?;
+        clearance.stock_cylinder = stock_cylinder;
+        Ok(clearance)
     }
 
     /// Prepare using an already available distance source for the current stock.
@@ -109,6 +115,7 @@ impl<'a> ContactPoseClearance<'a> {
             scene,
             fixed,
             stock,
+            stock_cylinder: None,
             assembly,
             options,
             radius,
@@ -171,10 +178,13 @@ impl PoseClearance for ContactPoseClearance<'_> {
             })
     }
 
-    /// Every obstacle's box lies within some radius of the line, and the
+    /// Every obstacle lies within some radius of the line, and the
     /// assembly's bounding cylinders stay farther from it than that, by the
     /// required margin and the turn's travel. A rotation about the line keeps
     /// each point's distance to it, so the one pose decides the whole turn.
+    /// An obstacle's radius is that of its box's corners. Stock cut from a
+    /// round blank also lies within a radius of the blank's axis, which
+    /// bounds it more closely when the blank lies along the line.
     fn rotation_is_clear(
         &self,
         center: Point3,
@@ -188,8 +198,15 @@ impl PoseClearance for ContactPoseClearance<'_> {
             let v = point - center;
             v - d * v.dot(d)
         };
+        // Distance to the line is largest at an end of the axis.
+        let blank = self.stock_cylinder.map(|(start, end, radius)| {
+            let reach = off_line(start).length().max(off_line(end).length()) + radius;
+            reach * (1.0 + 64.0 * f64::EPSILON)
+        });
         let mut enclosing = 0.0_f64;
-        for scene in std::iter::once(self.scene).chain(self.stock.as_ref()) {
+        for (scene, blank) in std::iter::once((self.scene, None))
+            .chain(self.stock.as_ref().map(|scene| (scene, blank)))
+        {
             for obstacle in scene.obstacles() {
                 let Some(bounds) = obstacle.source.bounds() else {
                     continue;
@@ -207,6 +224,7 @@ impl PoseClearance for ContactPoseClearance<'_> {
                         off_line(corner).length()
                     })
                     .fold(0.0, f64::max);
+                let reach = blank.map_or(reach, |blank| reach.min(blank));
                 enclosing = enclosing
                     .max(reach + obstacle.required_clearance + obstacle.allowance.max(0.0));
             }
