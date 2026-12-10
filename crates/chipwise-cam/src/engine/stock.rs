@@ -33,8 +33,9 @@ use crate::Bounds;
 
 /// The planning stock's ray pitch is coarser than the job tolerance asks
 /// for, because the blank does not fit the stock model at that pitch. A
-/// warning for the plan. It does not block posting: the stock is sound at
-/// its own resolution, which is what this states.
+/// note for diagnosis, not shown to the operator: the stock is sound at its
+/// own resolution, which is what this states, and there is nothing in the
+/// job to change about it.
 fn coarse_resolution(pitch_mm: f64, requested_mm: f64) -> Finding {
     Finding {
         resolution: Some(pitch_mm),
@@ -48,7 +49,7 @@ fn coarse_resolution(pitch_mm: f64, requested_mm: f64) -> Finding {
         ..Finding::new(
             Code::scoped("stock", "coarse_resolution"),
             Class::Inconclusive,
-            Severity::Warning,
+            Severity::Note,
         )
     }
 }
@@ -687,6 +688,7 @@ mod size_tests {
         let requested = finding.limit.expect("the pitch the tolerance asks for");
         assert!((requested - 0.1 * 2.0_f64.sqrt()).abs() < 1e-12);
         assert_eq!(finding.code.as_str(), "stock.coarse_resolution");
+        assert_eq!(finding.severity, Severity::Note);
         assert!(!finding.blocks_post());
         assert_eq!(
             finding.text(),
