@@ -1270,7 +1270,7 @@ async fn coupon_rotary_finish_on_a_flat_stays_down_between_its_arcs() {
             Span::Simultaneous { samples, .. } => samples
                 .iter()
                 .filter(|sample| sample.kind == MoveKind::Cut)
-                .map(|sample| sample.axis.get().z.atan2(sample.axis.get().y))
+                .map(|sample| chipwise_trig::atan2(sample.axis.get().z, sample.axis.get().y))
                 .collect(),
             _ => Vec::new(),
         })

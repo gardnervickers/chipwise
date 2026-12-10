@@ -438,9 +438,16 @@ impl NextPlanner for Planner {
         if sector.is_some() && cutter_radius > 0.0 {
             let mesh = input.part_mesh().map_err(invalid)?;
             let edges = [start_arc, start_arc + sweep];
-            let (open, beyond) =
-                open_edges(mesh, &frame, &picked.faces, axial, edges, cutter_radius, envelope)
-                    .map_err(invalid)?;
+            let (open, beyond) = open_edges(
+                mesh,
+                &frame,
+                &picked.faces,
+                axial,
+                edges,
+                cutter_radius,
+                envelope,
+            )
+            .map_err(invalid)?;
             for side in 0..2 {
                 if open[side] {
                     run_off[side] = cutter_radius;
