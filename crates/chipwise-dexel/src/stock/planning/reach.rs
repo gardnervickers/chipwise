@@ -107,12 +107,12 @@ fn reach(sim: &SweptStock, axis: usize, [iu, iv]: [usize; 2]) -> Option<[u32; 2]
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     /// A box cut by flat and tilted passes that leave steps, a through slot
     /// and a pocket, so columns hold material, air and both.
-    fn cut_box() -> PlanningStock {
+    pub(in crate::stock::planning) fn cut_box() -> PlanningStock {
         let shape = StockShape::Box {
             min: [-4.0, -3.0, -2.0],
             max: [4.0, 3.0, 2.0],

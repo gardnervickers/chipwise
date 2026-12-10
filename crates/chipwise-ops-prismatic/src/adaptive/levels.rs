@@ -4,7 +4,6 @@ use chipwise_camcore::{
     pattern::PatternCtx,
     pipeline::{PlanError, PlanErrorKind, Stage},
 };
-use chipwise_contact::DistanceSource;
 use chipwise_geom::{
     BooleanOp, ChartPoint, FaceId, OffsetOptions, Point2, Point3, PointIn, Region2, TriMesh, Unit3,
     plane2d::{ClassifiedEdge2, Plane2dError, classify_open_edges},
@@ -447,16 +446,12 @@ impl LevelFamily for PlanarLevels<'_> {
             }
         } else {
             // The enclosure can include empty space after facing. Use the
-            // current boundary for the whole-blank schedule.
-            let source = stock.distance_source().map_err(stock_error)?;
-            let bounds = source.bounds().ok_or_else(|| empty_stock(ctx, floor))?;
-            source
-                .boundary_candidates(&bounds, &mut |triangle| {
-                    for point in triangle.vertices {
-                        include(point);
-                    }
-                })
-                .map_err(|err| geometry_error(ctx, floor, err.to_string()))?;
+            // current material for the whole-blank schedule.
+            let [low, high] = stock
+                .material_extent_in(&frame.inverse(), Unit3::Z)
+                .map_err(stock_error)?
+                .ok_or_else(|| empty_stock(ctx, floor))?;
+            (bottom, top) = (low, high);
         }
         if !top.is_finite() || !bottom.is_finite() {
             return Err(geometry_error(

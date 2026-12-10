@@ -704,6 +704,48 @@ impl PlanningStock {
             .map_or_else(|| self.remaining_mm3() == 0.0, |summary| summary.is_empty())
     }
 
+    /// The least and greatest `direction · p` over the material, or `None`
+    /// when none is left, read from the rays without contouring them.
+    ///
+    /// A point's vote needs an uncut interval on at least one of its rays,
+    /// and each ray speaks for its cell's cross-section. So every point of
+    /// material lies in a box spanned by a cell's cross-section and the
+    /// envelope of its ray's uncut intervals. The answer covers all those
+    /// boxes: it is never narrower than the material. It is wider than the
+    /// contoured boundary by up to a cell's cross-section, and wherever one
+    /// ray keeps material that the votes of its cell remove.
+    pub fn material_extent(&self, direction: Point) -> Option<[f64; 2]> {
+        if self.is_empty() {
+            return None;
+        }
+        let grid = self.stock.grid;
+        // Along one axis, the least and greatest of `direction · p` over
+        // the span from `low` to `high`.
+        let span = |axis: usize, low: f64, high: f64| {
+            let (a, b) = (direction[axis] * low, direction[axis] * high);
+            [a.min(b), a.max(b)]
+        };
+        let mut extent = [f64::INFINITY, f64::NEG_INFINITY];
+        for (axis, rays) in self.stock.rays.iter().enumerate() {
+            let (u, v) = axes(axis);
+            let cell = |along: usize, index: usize| {
+                let low = grid.min[along] + grid.pitch[along] * index as f64;
+                span(along, low, low + grid.pitch[along])
+            };
+            for (index, ray) in rays.iter().enumerate() {
+                let Some(material) = ray.material else {
+                    continue;
+                };
+                let along = span(axis, material.low, material.high);
+                let (across_u, across_v) =
+                    (cell(u, index % grid.dims[u]), cell(v, index / grid.dims[u]));
+                extent[0] = extent[0].min(along[0] + across_u[0] + across_v[0]);
+                extent[1] = extent[1].max(along[1] + across_u[1] + across_v[1]);
+            }
+        }
+        (extent[0] <= extent[1]).then_some(extent)
+    }
+
     /// Center of volume using the same three ray grids as the volume estimate.
     pub fn center_of_volume(&self) -> Option<Point> {
         let sim = &self.stock;
@@ -1145,6 +1187,100 @@ mod fitted_spacing_tests {
             spacing: Some(spacing),
             ..Settings::default()
         }
+    }
+}
+
+#[cfg(test)]
+mod extent_tests {
+    use super::*;
+
+    #[test]
+    fn the_material_extent_covers_the_material_and_stays_near_its_boundary() {
+        let stock = reach::tests::cut_box();
+        let pitch = stock.stock.grid.pitch;
+        let diagonal = pitch.iter().map(|p| p * p).sum::<f64>().sqrt();
+        let (vertices, _, _) = stock.mesh().unwrap();
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut random = |low: f64, high: f64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            low + (high - low) * ((seed >> 11) as f64 / (1u64 << 53) as f64)
+        };
+        let points: Vec<Point> = (0..20_000)
+            .map(|_| [random(-4.5, 4.5), random(-3.5, 3.5), random(-2.5, 2.5)])
+            .filter(|&point| stock.contains(point, f64::INFINITY))
+            .collect();
+        assert!(points.len() > 5000, "{} points of material", points.len());
+        let mut directions = vec![[1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0]];
+        directions.extend((0..20).map(|_| {
+            let d = [random(-1.0, 1.0), random(-1.0, 1.0), random(-1.0, 1.0)];
+            let length = d.iter().map(|c| c * c).sum::<f64>().sqrt();
+            d.map(|c| c / length)
+        }));
+        for direction in directions {
+            let [low, high] = stock.material_extent(direction).unwrap();
+            let dot = |p: [f64; 3]| (0..3).map(|i| direction[i] * p[i]).sum::<f64>();
+            for &point in &points {
+                assert!(
+                    (low..=high).contains(&dot(point)),
+                    "{point:?} along {direction:?}"
+                );
+            }
+            let along = vertices.iter().map(|v| dot(v.map(f64::from)));
+            let mesh = along.fold([f64::INFINITY, f64::NEG_INFINITY], |[a, b], at| {
+                [a.min(at), b.max(at)]
+            });
+            assert!(
+                low <= mesh[0] + 1e-4 && high >= mesh[1] - 1e-4,
+                "{direction:?}: {low} {high} round the boundary's {mesh:?}"
+            );
+            assert!(
+                low >= mesh[0] - diagonal && high <= mesh[1] + diagonal,
+                "{direction:?}: {low} {high} beyond the boundary's {mesh:?}"
+            );
+        }
+        let empty = cut_box_emptied();
+        assert_eq!(empty.material_extent([0.0, 0.0, 1.0]), None);
+    }
+
+    fn cut_box_emptied() -> PlanningStock {
+        let shape = StockShape::Box {
+            min: [-1.0; 3],
+            max: [1.0; 3],
+        };
+        let settings = Settings {
+            spacing: Some(0.5),
+            ..Settings::default()
+        };
+        let slabs = BTreeMap::from([(
+            1,
+            vec![ProfileSlab {
+                z: [0.0, 5.0],
+                radius: SlabRadius::Linear {
+                    low: 4.0,
+                    high: 4.0,
+                },
+                component: Component::Cutter,
+            }],
+        )]);
+        let pose = |x| Pose {
+            tip: [x, 0.0, -2.0],
+            axis: [0.0, 0.0, 1.0],
+        };
+        let motion = PoseMove {
+            from: pose(-1.0),
+            to: pose(1.0),
+            rapid: false,
+            tool: Some(1),
+            op: Some(0),
+            line: 1,
+            t0: 0.0,
+            t1: 1.0,
+        };
+        sweep(&[motion], shape, &slabs, settings, None)
+            .unwrap()
+            .stock
     }
 }
 
