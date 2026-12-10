@@ -8,6 +8,7 @@ use chipwise_dexel::stock::PoseMove;
 use chipwise_gcode::contract::Severity;
 use chipwise_geom::{Point3, PointIn, Unit3, VecIn};
 use chipwise_kinematics::{IDENTITY, Joint, LoweredItem, Pose, Setup, cross, dot, norm, sub};
+use chipwise_post::tcp::commanded_config;
 use chipwise_sim::{
     lowered::joint_moves,
     motion::{JointMove, MoveKind as SimMove, OperationLines, decode_with_tools},
@@ -54,9 +55,10 @@ pub(crate) fn decode(posted: &PostedCase, spacing: f64) -> Result<DecodedProgram
             })
         })
         .collect();
+    let config = commanded_config(&post.machine_config, posted.setup.start_joints);
     let decoded = decode_with_tools(
         &post.text,
-        &post.machine_config,
+        &config,
         work.as_ref(),
         &op_lines,
         None,
