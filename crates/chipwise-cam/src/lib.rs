@@ -32,6 +32,7 @@ pub mod plan;
 mod problems;
 pub mod reimport;
 pub mod rotary_plan;
+mod seams;
 mod settings;
 mod stickout;
 mod ties;
@@ -151,6 +152,30 @@ pub fn analyse_step(bytes: &[u8]) -> Result<Part, String> {
         api::mesh(&loaded)
     };
     mesh["deflection_mm"] = json!(deflection);
+    // Each face is meshed on its own. The planner's mesh joins them where
+    // the B-rep says they share an edge (seams::stitch).
+    mesh["face_neighbours"] = json!(
+        (0..mesh["faces"].as_array().map_or(0, Vec::len))
+            .map(|face| {
+                let Some(brep) = loaded.part.faces.get(face) else {
+                    return Vec::new();
+                };
+                let mut faces = loaded.part.neighbours(face);
+                // A closed surface, such as a revolved one, meets itself
+                // along its seam edge, which its loops use twice.
+                let mut edges = std::collections::HashSet::new();
+                if brep
+                    .loops
+                    .iter()
+                    .flat_map(|lp| &lp.edges)
+                    .any(|&(edge, _)| !edges.insert(edge))
+                {
+                    faces.push(face);
+                }
+                faces
+            })
+            .collect::<Vec<_>>()
+    );
     plan::chamfer_edge_data(&loaded, &mut mesh);
     let [min, max] = serde_json::from_value(mesh["bbox"].clone())
         .map_err(|error| format!("part bounds: {error}"))?;

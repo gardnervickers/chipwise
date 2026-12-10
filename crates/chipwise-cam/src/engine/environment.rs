@@ -419,9 +419,28 @@ pub fn part_mesh(part: &Part) -> Result<TriMesh, String> {
 }
 
 pub(super) fn mesh_from_step(part: &Part, swarf: bool) -> Result<TriMesh, String> {
-    let positions: Vec<f64> = read(&part.mesh["positions"], "STEP mesh positions")?;
-    let indices: Vec<u32> = read(&part.mesh["indices"], "STEP mesh indices")?;
-    let faces: Vec<[usize; 2]> = read(&part.mesh["faces"], "STEP mesh face ranges")?;
+    let stitched;
+    let mesh = match part.mesh["face_neighbours"].as_array() {
+        Some(neighbours) => {
+            let neighbours: Vec<Vec<usize>> = neighbours
+                .iter()
+                .map(|faces| read(faces, "STEP mesh face neighbours"))
+                .collect::<Result<_, _>>()?;
+            let deflection = part.mesh["deflection_mm"].as_f64().unwrap_or(0.04);
+            let mut mesh = part.mesh.clone();
+            crate::seams::stitch(
+                &mut mesh,
+                |face| neighbours.get(face).cloned().unwrap_or_default(),
+                deflection,
+            )?;
+            stitched = mesh;
+            &stitched
+        }
+        _ => &part.mesh,
+    };
+    let positions: Vec<f64> = read(&mesh["positions"], "STEP mesh positions")?;
+    let indices: Vec<u32> = read(&mesh["indices"], "STEP mesh indices")?;
+    let faces: Vec<[usize; 2]> = read(&mesh["faces"], "STEP mesh face ranges")?;
     let (positions, trailing_positions) = positions.as_chunks::<3>();
     let (triangles, trailing_indices) = indices.as_chunks::<3>();
     if !trailing_positions.is_empty() || !trailing_indices.is_empty() {
@@ -532,3 +551,4 @@ fn cone_hint(
         half_angle,
     })
 }
+
