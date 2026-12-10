@@ -542,7 +542,9 @@ impl<'a> StandardLinker<'a> {
         };
         let mut stock_certificates = StockCertificates::default();
         let mut cursor = 0;
-        let mut last_piece = None;
+        // Where each linked piece began, latest last, for taking back
+        // trailing pieces whose final retract is refused.
+        let mut linked_pieces = Vec::new();
         while cursor < schedule.len() {
             let chunk = &schedule[cursor..cursor + batch_size.min(schedule.len() - cursor)];
             let from = state.spans.len();
@@ -697,8 +699,9 @@ impl<'a> StandardLinker<'a> {
                     let mark = self.options.skip_unlinkable.then(|| state.checkpoint(&cut_track));
                     let result =
                         state.piece(&checks, surface, pass.as_ref(), *item, simulate && linked > 0);
-                    if result.is_ok() && mark.is_some() {
-                        last_piece = mark;
+                    // A piece partial coverage skipped emitted nothing.
+                    if let (Ok(true), Some(mark)) = (&result, mark) {
+                        linked_pieces.push(mark);
                     }
                     let profile = link_profile
                         .as_mut()
@@ -756,14 +759,15 @@ impl<'a> StandardLinker<'a> {
                     return Err(inconclusive());
                 }
                 if cursor == schedule.len() {
-                    // A last piece with no clear final retract is taken back
-                    // and left out, so the one before it finishes the path.
+                    // Each last piece with no clear final retract is taken
+                    // back and left out, so the one before it finishes the
+                    // path.
                     loop {
                         match state.finish(&checks, surface) {
                             Ok(()) => break,
                             Err(error)
                                 if error.stage == Stage::Linking
-                                    && let Some(mark) = last_piece.take() =>
+                                    && let Some(mark) = linked_pieces.pop() =>
                             {
                                 state.restore(mark, &cut_track);
                                 state.left_out.push(error);
@@ -831,6 +835,9 @@ impl<'a> StandardLinker<'a> {
                             }
                             snapshot = Some(next);
                             stock_commits += 1;
+                            // A later retract is checked against stock these
+                            // pieces cut, so they can no longer be taken back.
+                            linked_pieces.clear();
                             if let Some(profile) = &mut link_profile {
                                 profile.stock_certificate_hits += stock_certificates.hits();
                             }
