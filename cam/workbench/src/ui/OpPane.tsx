@@ -6,6 +6,7 @@
 import { chainSources, chainsFor, hasChainSource, missingEdges } from '../../contracts/chains.js';
 import { kindChoice } from '../../contracts/proposals.js';
 import { cutChips } from '../lib/cuts.ts';
+import { visitLine } from '../lib/visits.ts';
 import { compound } from '../../contracts/compound.js';
 import { stateOf, widgetOf } from '../../contracts/fields.js';
 import { changedFrom, problemStep, stepLine } from '../../contracts/opsteps.js';
@@ -185,6 +186,9 @@ const boundsOf = (op: any) => S.job!.setups?.find((s) => s.ops?.some((o) => o.id
 // or edge picked on the part (kept linked to it, and flippable), or typed
 // rotary angles. Under it, the rotary position the plan used.
 function Direction({op}: {op: any}) {
+  // Several angles, one per visit: no single direction to set here.
+  const visits = visitLine(op);
+  if (visits) return <div class="sec"><span class="label">Tool direction</span><p class="note num">{visits}</p></div>;
   const o = op.orientation;
   const picking = S.orientPick === op.id;
   const pending = S.anglesPending === op.id;
