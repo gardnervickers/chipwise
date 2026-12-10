@@ -10,15 +10,15 @@
     "gouge_location": null,
     "leftover_max_mm": 0.146324,
     "leftover_p95_mm": 0.144631,
-    "leftover_volume_mm3": 294.931442,
+    "leftover_volume_mm3": 294.435002,
     "faces": {
       "airfoil-pressure": {
         "gouge_max_mm": 0.0,
         "gouge_volume_mm3": 0.0,
         "leftover_max_mm": 0.143706,
         "leftover_p95_mm": 0.159571,
-        "leftover_mean_mm": 0.070407,
-        "leftover_volume_mm3": 134.84114,
+        "leftover_mean_mm": 0.070324,
+        "leftover_volume_mm3": 134.587148,
         "leftover_location": {
           "op_id": null,
           "span": null,
@@ -34,9 +34,9 @@
         "gouge_max_mm": 0.0,
         "gouge_volume_mm3": 0.0,
         "leftover_max_mm": 0.146324,
-        "leftover_p95_mm": 0.163601,
-        "leftover_mean_mm": 0.073283,
-        "leftover_volume_mm3": 140.988913,
+        "leftover_p95_mm": 0.163431,
+        "leftover_mean_mm": 0.073197,
+        "leftover_volume_mm3": 140.792646,
         "leftover_location": {
           "op_id": null,
           "span": null,
@@ -53,8 +53,8 @@
         "gouge_volume_mm3": 0.0,
         "leftover_max_mm": 0.144549,
         "leftover_p95_mm": 0.165021,
-        "leftover_mean_mm": 0.078286,
-        "leftover_volume_mm3": 10.944767,
+        "leftover_mean_mm": 0.07821,
+        "leftover_volume_mm3": 10.927449,
         "leftover_location": {
           "op_id": null,
           "span": null,
@@ -106,9 +106,9 @@
         "gouge_max_mm": 0.0,
         "gouge_volume_mm3": 0.0,
         "leftover_max_mm": 0.141785,
-        "leftover_p95_mm": 0.16565,
-        "leftover_mean_mm": 0.07519,
-        "leftover_volume_mm3": 8.156622,
+        "leftover_p95_mm": 0.165455,
+        "leftover_mean_mm": 0.07505,
+        "leftover_volume_mm3": 8.127759,
         "leftover_location": {
           "op_id": null,
           "span": null,
@@ -129,7 +129,7 @@
           "gouge_volume_mm3": 0.0,
           "leftover_max_mm": 0.146324,
           "leftover_p95_mm": 0.144631,
-          "leftover_volume_mm3": 294.931442,
+          "leftover_volume_mm3": 294.435002,
           "leftover_location": {
             "op_id": "blade-finish",
             "span": null,
@@ -147,8 +147,8 @@
             "gouge_volume_mm3": 0.0,
             "leftover_max_mm": 0.143706,
             "leftover_p95_mm": 0.159571,
-            "leftover_mean_mm": 0.070407,
-            "leftover_volume_mm3": 134.84114,
+            "leftover_mean_mm": 0.070324,
+            "leftover_volume_mm3": 134.587148,
             "leftover_location": {
               "op_id": "blade-finish",
               "span": null,
@@ -164,9 +164,9 @@
             "gouge_max_mm": 0.0,
             "gouge_volume_mm3": 0.0,
             "leftover_max_mm": 0.146324,
-            "leftover_p95_mm": 0.163601,
-            "leftover_mean_mm": 0.073283,
-            "leftover_volume_mm3": 140.988913,
+            "leftover_p95_mm": 0.163431,
+            "leftover_mean_mm": 0.073197,
+            "leftover_volume_mm3": 140.792646,
             "leftover_location": {
               "op_id": "blade-finish",
               "span": null,
@@ -183,8 +183,8 @@
             "gouge_volume_mm3": 0.0,
             "leftover_max_mm": 0.144549,
             "leftover_p95_mm": 0.165021,
-            "leftover_mean_mm": 0.078286,
-            "leftover_volume_mm3": 10.944767,
+            "leftover_mean_mm": 0.07821,
+            "leftover_volume_mm3": 10.927449,
             "leftover_location": {
               "op_id": "blade-finish",
               "span": null,
@@ -200,9 +200,9 @@
             "gouge_max_mm": 0.0,
             "gouge_volume_mm3": 0.0,
             "leftover_max_mm": 0.141785,
-            "leftover_p95_mm": 0.16565,
-            "leftover_mean_mm": 0.07519,
-            "leftover_volume_mm3": 8.156622,
+            "leftover_p95_mm": 0.165455,
+            "leftover_mean_mm": 0.07505,
+            "leftover_volume_mm3": 8.127759,
             "leftover_location": {
               "op_id": "blade-finish",
               "span": null,
@@ -308,7 +308,7 @@
               9.035577,
               10.332692
             ],
-            "height_mm": 0.127196,
+            "height_mm": 0.127117,
             "target_mm": null,
             "point_mm": [
               -7.0,
@@ -388,7 +388,7 @@
               15.521154,
               16.818269
             ],
-            "height_mm": 0.108162,
+            "height_mm": 0.108136,
             "target_mm": null,
             "point_mm": [
               -7.0,
@@ -452,12 +452,12 @@
               20.709615,
               22.006731
             ],
-            "height_mm": 0.13344,
+            "height_mm": 0.132563,
             "target_mm": null,
             "point_mm": [
               -7.0,
-              -3.728651,
-              21.045076
+              -3.731342,
+              21.089804
             ],
             "span": 153,
             "item": 179
@@ -548,7 +548,7 @@
               28.492308,
               29.789423
             ],
-            "height_mm": 0.197578,
+            "height_mm": 0.098018,
             "target_mm": null,
             "point_mm": [
               -7.0,
@@ -692,7 +692,7 @@
               40.166346,
               41.463462
             ],
-            "height_mm": 0.132696,
+            "height_mm": 0.131081,
             "target_mm": null,
             "point_mm": [
               -7.0,
@@ -916,12 +916,12 @@
               58.325962,
               59.623077
             ],
-            "height_mm": 0.098087,
+            "height_mm": 0.094479,
             "target_mm": null,
             "point_mm": [
               -7.0,
-              -6.098945,
-              58.48251
+              -6.102238,
+              58.527238
             ],
             "span": 37,
             "item": 64
@@ -980,7 +980,7 @@
               63.514423,
               64.811538
             ],
-            "height_mm": 0.127847,
+            "height_mm": 0.127672,
             "target_mm": null,
             "point_mm": [
               -7.0,
@@ -1076,12 +1076,12 @@
               3.847115,
               5.144231
             ],
-            "height_mm": 0.194805,
+            "height_mm": 0.194469,
             "target_mm": null,
             "point_mm": [
               0.0,
-              -2.414889,
-              4.585129
+              -2.415225,
+              4.540401
             ],
             "span": 201,
             "item": 182
@@ -1124,7 +1124,7 @@
               7.738462,
               9.035577
             ],
-            "height_mm": 0.117811,
+            "height_mm": 0.117738,
             "target_mm": null,
             "point_mm": [
               0.0,
@@ -2372,7 +2372,7 @@
               41.463462,
               42.760577
             ],
-            "height_mm": 0.087737,
+            "height_mm": 0.087541,
             "target_mm": null,
             "point_mm": [
               7.0,
@@ -2404,7 +2404,7 @@
               44.057692,
               45.354808
             ],
-            "height_mm": 0.124368,
+            "height_mm": 0.124173,
             "target_mm": null,
             "point_mm": [
               7.0,
@@ -2484,7 +2484,7 @@
               50.543269,
               51.840385
             ],
-            "height_mm": 0.206123,
+            "height_mm": 0.205657,
             "target_mm": null,
             "point_mm": [
               7.0,
@@ -2564,7 +2564,7 @@
               57.028846,
               58.325962
             ],
-            "height_mm": 0.189394,
+            "height_mm": 0.189114,
             "target_mm": null,
             "point_mm": [
               7.0,
@@ -2612,7 +2612,7 @@
               60.920192,
               62.217308
             ],
-            "height_mm": 0.184241,
+            "height_mm": 0.184097,
             "target_mm": null,
             "point_mm": [
               7.0,
@@ -2644,7 +2644,7 @@
               63.514423,
               64.811538
             ],
-            "height_mm": 0.102469,
+            "height_mm": 0.102361,
             "target_mm": null,
             "point_mm": [
               7.0,
@@ -2708,7 +2708,7 @@
               68.702885,
               70.0
             ],
-            "height_mm": 0.19258,
+            "height_mm": 0.192389,
             "target_mm": null,
             "point_mm": [
               7.0,
@@ -2720,10 +2720,10 @@
           }
         ],
         "max_mm": 0.212285,
-        "mean_mm": 0.135096,
+        "mean_mm": 0.134405,
         "coverage": 1.0,
         "coverage_point_mm": null,
-        "penetration_mm": -0.058538,
+        "penetration_mm": -0.060233,
         "penetration_point_mm": [
           7.0,
           -1.774113,
@@ -2760,7 +2760,7 @@
               -68.702885,
               -67.405769
             ],
-            "height_mm": 0.188105,
+            "height_mm": 0.187728,
             "target_mm": null,
             "point_mm": [
               -7.0,
@@ -2776,7 +2776,7 @@
               -67.405769,
               -66.108654
             ],
-            "height_mm": 0.100101,
+            "height_mm": 0.099877,
             "target_mm": null,
             "point_mm": [
               -7.0,
@@ -2856,7 +2856,7 @@
               -60.920192,
               -59.623077
             ],
-            "height_mm": 0.142277,
+            "height_mm": 0.142028,
             "target_mm": null,
             "point_mm": [
               -7.0,
@@ -2936,7 +2936,7 @@
               -54.434615,
               -53.1375
             ],
-            "height_mm": 0.136736,
+            "height_mm": 0.136167,
             "target_mm": null,
             "point_mm": [
               -7.0,
@@ -3048,7 +3048,7 @@
               -45.354808,
               -44.057692
             ],
-            "height_mm": 0.20636,
+            "height_mm": 0.205659,
             "target_mm": null,
             "point_mm": [
               -7.0,
@@ -3080,7 +3080,7 @@
               -42.760577,
               -41.463462
             ],
-            "height_mm": 0.160013,
+            "height_mm": 0.15943,
             "target_mm": null,
             "point_mm": [
               -7.0,
@@ -3288,7 +3288,7 @@
               -25.898077,
               -24.600962
             ],
-            "height_mm": 0.133477,
+            "height_mm": 0.132318,
             "target_mm": null,
             "point_mm": [
               -7.0,
@@ -3384,7 +3384,7 @@
               -18.115385,
               -16.818269
             ],
-            "height_mm": 0.10948,
+            "height_mm": 0.109379,
             "target_mm": null,
             "point_mm": [
               -7.0,
@@ -3576,7 +3576,7 @@
               -70.0,
               -68.702885
             ],
-            "height_mm": 0.121199,
+            "height_mm": 0.121035,
             "target_mm": null,
             "point_mm": [
               0.0,
@@ -3592,7 +3592,7 @@
               -68.702885,
               -67.405769
             ],
-            "height_mm": 0.077392,
+            "height_mm": 0.076868,
             "target_mm": null,
             "point_mm": [
               0.0,
@@ -3624,7 +3624,7 @@
               -66.108654,
               -64.811538
             ],
-            "height_mm": 0.076771,
+            "height_mm": 0.076351,
             "target_mm": null,
             "point_mm": [
               0.0,
@@ -3640,7 +3640,7 @@
               -64.811538,
               -63.514423
             ],
-            "height_mm": 0.1243,
+            "height_mm": 0.124226,
             "target_mm": null,
             "point_mm": [
               0.0,
@@ -3656,7 +3656,7 @@
               -63.514423,
               -62.217308
             ],
-            "height_mm": 0.112748,
+            "height_mm": 0.1123,
             "target_mm": null,
             "point_mm": [
               0.0,
@@ -3672,7 +3672,7 @@
               -62.217308,
               -60.920192
             ],
-            "height_mm": 0.050332,
+            "height_mm": 0.04999,
             "target_mm": null,
             "point_mm": [
               0.0,
@@ -3704,7 +3704,7 @@
               -59.623077,
               -58.325962
             ],
-            "height_mm": 0.090483,
+            "height_mm": 0.090407,
             "target_mm": null,
             "point_mm": [
               0.0,
@@ -3720,7 +3720,7 @@
               -58.325962,
               -57.028846
             ],
-            "height_mm": 0.126161,
+            "height_mm": 0.126116,
             "target_mm": null,
             "point_mm": [
               0.0,
@@ -3736,7 +3736,7 @@
               -57.028846,
               -55.731731
             ],
-            "height_mm": 0.11583,
+            "height_mm": 0.11579,
             "target_mm": null,
             "point_mm": [
               0.0,
@@ -3752,7 +3752,7 @@
               -55.731731,
               -54.434615
             ],
-            "height_mm": 0.069551,
+            "height_mm": 0.069352,
             "target_mm": null,
             "point_mm": [
               0.0,
@@ -3768,7 +3768,7 @@
               -54.434615,
               -53.1375
             ],
-            "height_mm": 0.053285,
+            "height_mm": 0.052802,
             "target_mm": null,
             "point_mm": [
               0.0,
@@ -3784,7 +3784,7 @@
               -53.1375,
               -51.840385
             ],
-            "height_mm": 0.110053,
+            "height_mm": 0.109936,
             "target_mm": null,
             "point_mm": [
               0.0,
@@ -3816,7 +3816,7 @@
               -50.543269,
               -49.246154
             ],
-            "height_mm": 0.196267,
+            "height_mm": 0.195504,
             "target_mm": null,
             "point_mm": [
               0.0,
@@ -3832,7 +3832,7 @@
               -49.246154,
               -47.949038
             ],
-            "height_mm": 0.128444,
+            "height_mm": 0.127632,
             "target_mm": null,
             "point_mm": [
               0.0,
@@ -3848,7 +3848,7 @@
               -47.949038,
               -46.651923
             ],
-            "height_mm": 0.168068,
+            "height_mm": 0.16689,
             "target_mm": null,
             "point_mm": [
               0.0,
@@ -3992,12 +3992,12 @@
               -36.275,
               -34.977885
             ],
-            "height_mm": 0.152504,
+            "height_mm": 0.152495,
             "target_mm": null,
             "point_mm": [
               0.0,
-              3.327581,
-              35.850083
+              3.327589,
+              35.805355
             ],
             "span": 105,
             "item": 58
@@ -4376,7 +4376,7 @@
               -5.144231,
               -3.847115
             ],
-            "height_mm": 0.119313,
+            "height_mm": 0.119269,
             "target_mm": null,
             "point_mm": [
               0.0,
@@ -4472,7 +4472,7 @@
               -64.811538,
               -63.514423
             ],
-            "height_mm": 0.154557,
+            "height_mm": 0.147983,
             "target_mm": null,
             "point_mm": [
               7.0,
@@ -4696,7 +4696,7 @@
               -46.651923,
               -45.354808
             ],
-            "height_mm": 0.120101,
+            "height_mm": 0.119978,
             "target_mm": null,
             "point_mm": [
               7.0,
@@ -4904,7 +4904,7 @@
               -29.789423,
               -28.492308
             ],
-            "height_mm": 0.121964,
+            "height_mm": 0.121799,
             "target_mm": null,
             "point_mm": [
               7.0,
@@ -4952,7 +4952,7 @@
               -25.898077,
               -24.600962
             ],
-            "height_mm": 0.136326,
+            "height_mm": 0.136152,
             "target_mm": null,
             "point_mm": [
               7.0,
@@ -5236,7 +5236,7 @@
           }
         ],
         "max_mm": 0.222497,
-        "mean_mm": 0.140626,
+        "mean_mm": 0.140519,
         "coverage": 1.0,
         "coverage_point_mm": null,
         "penetration_mm": -0.049,
@@ -5256,16 +5256,16 @@
     "collisions": [],
     "regions": [],
     "region_summary": {
-      "count": 5572,
+      "count": 5583,
       "gouge_count": 0,
       "max_mm": 0.146324,
-      "volume_mm3": 294.931396
+      "volume_mm3": 294.434953
     },
     "engagement_max_deg": null,
     "engagement_p95_deg": null,
     "axial_engagement_max_mm": null,
     "air_cut_fraction": null,
-    "removed_volume_mm3": 28566.599305,
+    "removed_volume_mm3": 28567.072689,
     "cycle_time_s": 460.925384,
     "rotary_rate_max": 2339.550483,
     "joint_limit_margin": null,
@@ -5379,7 +5379,7 @@
     {
       "name": "cusp/blade-finish/airfoil-pressure/penetration",
       "metric": "signed_penetration_mm",
-      "value": -0.058538,
+      "value": -0.060233,
       "limit": -0.1,
       "pass": true,
       "location": null
@@ -5427,7 +5427,7 @@
     {
       "name": "leftover-mean/blade-finish/airfoil-pressure",
       "metric": "leftover_mean_mm",
-      "value": 0.070407,
+      "value": 0.070324,
       "limit": 0.38,
       "pass": true,
       "location": null
@@ -5435,7 +5435,7 @@
     {
       "name": "leftover-mean/blade-finish/airfoil-suction",
       "metric": "leftover_mean_mm",
-      "value": 0.073283,
+      "value": 0.073197,
       "limit": 0.38,
       "pass": true,
       "location": null
@@ -5443,7 +5443,7 @@
     {
       "name": "leftover-mean/blade-finish/leading-edge",
       "metric": "leftover_mean_mm",
-      "value": 0.078286,
+      "value": 0.07821,
       "limit": 0.38,
       "pass": true,
       "location": null
@@ -5451,7 +5451,7 @@
     {
       "name": "leftover-mean/blade-finish/trailing-edge",
       "metric": "leftover_mean_mm",
-      "value": 0.07519,
+      "value": 0.07505,
       "limit": 0.38,
       "pass": true,
       "location": null
@@ -5584,7 +5584,7 @@
         {
           "name": "leftover-mean/blade-finish/airfoil-suction",
           "metric": "leftover_mean_mm",
-          "value": 0.755807,
+          "value": 0.755715,
           "limit": 0.38,
           "pass": false,
           "location": {
