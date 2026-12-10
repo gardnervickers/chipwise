@@ -564,3 +564,15 @@ fn an_index_turn_is_cleared_once_above_the_stock() {
     assert_eq!(ball.turns.load(std::sync::atomic::Ordering::Relaxed), 1);
     assert!(sweeps < 20, "{sweeps} sweeps");
 }
+
+/// Half a turn either way is as far, so the index keeps its given angle:
+/// C180 after one turn from C0 is C180, not C540 or C-180.
+#[test]
+fn an_index_half_a_turn_away_keeps_its_given_angle() {
+    let machine = profiles::named("xyzac-table-table").unwrap();
+    let turned = index_after_winding(&machine, None, 1, 180.0);
+    let first = turned.expanded.first().unwrap().from[C];
+    let last = turned.expanded.last().unwrap().to[C];
+    assert!((first - 360.0).abs() < 1.0, "{first}");
+    assert!((last - 180.0).abs() < EPS, "C{first} to C{last}");
+}

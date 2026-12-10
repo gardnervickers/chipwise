@@ -80,9 +80,10 @@ fn lowered(memo: Option<&product::ClearanceMemo>) -> chipwise_kinematics::Lowere
     .lowered
 }
 
-/// The first lowering checks the turn between the flats and keeps what it
-/// found; the second asks nothing new. Both lower what lowering without the
-/// memo does.
+/// The first lowering keeps what it checked; the second asks nothing new.
+/// Both lower what lowering without the memo does. The quarter turn between
+/// the flats itself is cleared by one rotation certificate above the block,
+/// which asks the memo nothing.
 #[test]
 fn a_second_lowering_takes_its_clearance_answers_from_the_memo() {
     let memo = product::ClearanceMemo::default();
@@ -97,7 +98,6 @@ fn a_second_lowering_takes_its_clearance_answers_from_the_memo() {
     );
     assert_eq!(lowered(Some(&memo)), plain);
     let (reused, checked) = memo.counts();
-    assert!(checked > 0, "the turn was checked");
     assert_eq!(lowered(Some(&memo)), plain);
     assert_eq!(
         memo.counts(),

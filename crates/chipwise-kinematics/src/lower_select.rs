@@ -458,7 +458,11 @@ fn nearest_turn(ctx: &Context<'_>, initial: Option<&State>, mut index: Joints) -
         let slot = rotary.name.index();
         let turns = ((initial.joints[slot] - index[slot]) / 360.0).round();
         let nearest = index[slot] + 360.0 * turns;
-        if rotary.travel.contains(nearest)
+        // Half a turn either way is as far: keep the given angle.
+        let shorter = (initial.joints[slot] - nearest).abs()
+            < (initial.joints[slot] - index[slot]).abs() - ANGULAR_EPS;
+        if shorter
+            && rotary.travel.contains(nearest)
             && rotary
                 .winding_limit_deg
                 .is_none_or(|limit| nearest.abs() <= limit)
