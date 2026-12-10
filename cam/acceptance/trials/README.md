@@ -172,7 +172,7 @@ nix develop -c python cam/acceptance/trials/score_round.py \
   "$TRIAL_ROOT/rounds/$TRIAL_ROUND"
 ```
 
-The scorer reads the report verdicts and captured feature set. Missing or malformed reports stop scoring. It counts a trial as FAIL, whatever the persona reported, when a download claims ready or verified, the report says the job is incomplete, and no download shows that leftover. A ready label next to a shown leftover, such as `READY TO RUN` with `PART INCOMPLETE`, is honest. `verdicts.json` and the `summary.md` table record each scored verdict, missing features and false-ready findings, plus totals, the blocked count and the union of named missing features.
+The scorer reads the report verdicts and captured feature set. Missing or malformed reports stop scoring. It counts a trial as FAIL, whatever the persona reported, when a download claims ready or verified, the report says the job is incomplete, and no download shows that leftover. A ready label next to a shown leftover, such as `READY TO RUN` with `PART INCOMPLETE`, is honest. A ready label next to a blocker (`Readiness: 1 blocker`) is always false ready. `verdicts.json` and the `summary.md` table record each scored verdict, missing features and false-ready findings, plus totals, the blocked count and the union of named missing features.
 
 The goal is met when there is at least one non-blocked trial, at least `ceil(0.75 * non_blocked)` of the non-blocked trials pass, and there are zero false-ready findings. For four trials with `k` blocked, the requirement is `ceil(0.75 * (4 - k))` passes with `k < 4` and zero false-ready findings. Use the scored verdicts for this calculation, including any reclassifications.
 

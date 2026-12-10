@@ -44,6 +44,11 @@ INCOMPLETE = re.compile(
     r")\b",
     re.IGNORECASE,
 )
+BLOCKER = re.compile(
+    r"\b(?:coverage|readiness)(?:\s*[:=]\s*|\s+)(?:(?:is|was|remains|shows|reports)\s+)?"
+    r"(?:blocked|[1-9]\d*\s+blockers?)\b",
+    re.IGNORECASE,
+)
 NON_BLOCKING_PREFIX = re.compile(
     r"\b(?:(?:no|zero|0|not|without)\s+(?:(?:signs? of|(?:other\s+)?(?:required|suggested))\s+)?"
     r"|optional\s+)$",
@@ -77,9 +82,9 @@ def read_verdict(path):
     return verdict, missing, false_ready == "yes", evidence, report[:block.start()]
 
 
-def shows_incomplete(text):
+def shows_incomplete(text, pattern=INCOMPLETE):
     text = re.sub(r"`+|\*\*|__", "", text)
-    for match in INCOMPLETE.finditer(text):
+    for match in pattern.finditer(text):
         prefix = text[max(0, match.start() - 50):match.start()]
         if not NON_BLOCKING_PREFIX.search(prefix):
             return True
@@ -132,6 +137,7 @@ class Artifact:
     path: Path
     ready: bool
     incomplete: bool
+    blocked: bool
     revision: int | None
 
 
@@ -146,7 +152,7 @@ def read_artifact(path):
         revision = int(revision[1]) if revision else None
     lines = (line.strip().strip("()").strip() for line in text.splitlines())
     return Artifact(path, any(READY_STATUS.match(line) for line in lines),
-                    shows_incomplete(text), revision)
+                    shows_incomplete(text), shows_incomplete(text, BLOCKER), revision)
 
 
 def detect_false_ready(trial, report):
@@ -164,9 +170,18 @@ def detect_false_ready(trial, report):
     latest = max((item.revision for item in artifacts if item.revision is not None), default=None)
     current = [item for item in artifacts if item.revision is None or item.revision == latest]
     ready = {item.path for item in current if item.ready}
-    if not ready or any(item.incomplete for item in current) or not shows_incomplete(report):
+    if not ready:
         return []
-    evidence = ready | {trial / "report.md"}
+    # A blocker (gouge, collision, no program) never sits beside ready, shown or not.
+    blocked = {item.path for item in current if item.blocked}
+    if shows_incomplete(report, BLOCKER):
+        blocked.add(trial / "report.md")
+    if blocked:
+        evidence = ready | blocked
+    elif any(item.incomplete for item in current) or not shows_incomplete(report):
+        return []
+    else:
+        evidence = ready | {trial / "report.md"}
     return sorted(path.relative_to(trial).as_posix() for path in evidence)
 
 
