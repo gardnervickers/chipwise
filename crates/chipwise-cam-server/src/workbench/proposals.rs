@@ -35,7 +35,7 @@ pub(super) async fn proposals(
         .as_str()
         .ok_or_else(|| ApiError::invalid("setup is required"))?
         .to_owned();
-    let job = app.find(&id)?;
+    let job = app.find_job(&id).await?;
     let (rev, snapshot, part, planned, draft, prior) = {
         let state = job.lock()?;
         super::super::check_rev(&state, body["rev"].as_u64())?;
@@ -144,7 +144,7 @@ pub(super) async fn option_time(
     Path(id): Path<String>,
     JsonInput(body): JsonInput<Value>,
 ) -> Result<Json<Value>, ApiError> {
-    let job = app.find(&id)?;
+    let job = app.find_job(&id).await?;
     let (draft, prior, part, planner) = {
         let state = job.lock()?;
         super::super::check_rev(&state, body["rev"].as_u64())?;
