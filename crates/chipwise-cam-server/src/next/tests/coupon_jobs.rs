@@ -160,7 +160,8 @@ async fn coupon_outside_profile_held_up_by_the_vise_says_what_is_left() {
         .filter_map(|note| note["text"].as_str())
         .collect();
     assert!(left.contains(&"Ø5 hole is not machined"), "{left:?}");
-    assert_eq!(readiness["stockLeft"]["count"], 8, "{readiness}");
+    // The workbench's count is the same four places.
+    assert_eq!(readiness["stockLeft"]["count"], 4, "{readiness}");
     let issues = call(
         &app,
         "GET",
@@ -285,6 +286,56 @@ async fn coupon_slot_corner_rounds_are_not_stock_left() {
     }
 }
 
+// From #286: the plate's Ø4.2 blind hole is a tap drill's size, so the part
+// means it to be threaded M5. Bored to size and never threaded, it is not
+// finished: the job names the thread and does not read ready. Nothing about
+// which toolpaths the job has decides this, only the stock around the hole.
+#[tokio::test]
+async fn coupon_tap_drill_hole_bored_but_not_threaded_is_not_finished() {
+    let draft = draft_running("holes.step", HOLES, |_| true).await;
+    let app = router_for(App::open_with_registry(None, None).unwrap());
+    let (job, snapshot) = upload(&app, "holes.step", HOLES, Some(&draft)).await;
+    assert!(
+        ops(&snapshot).all(|op| !matches!(op["kind"].as_str(), Some("tap" | "threadMill"))),
+        "the suggested job has no thread toolpath"
+    );
+    verified(&app, &job, snapshot["rev"].as_u64().unwrap()).await;
+    let snapshot = call(&app, "GET", &job, Value::Null, StatusCode::OK).await;
+    let readiness = &snapshot["readiness"];
+    assert_eq!(readiness["state"], "incomplete", "{readiness}");
+    let issues = call(
+        &app,
+        "GET",
+        &format!("{job}/issues"),
+        Value::Null,
+        StatusCode::OK,
+    )
+    .await;
+    let thread = issues["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|issue| issue["title"] == "M5×0.8 hole is not threaded")
+        .unwrap_or_else(|| panic!("{issues:#}"));
+    assert_eq!(thread["severity"], "warn", "{thread}");
+    assert!(thread["at"]["xyz"].is_array(), "{thread}");
+    assert!(!thread["target"]["faces"].as_array().unwrap().is_empty());
+    // One count: the places the Issues list warns of are the count the
+    // workbench shows and the unfinished line gives (#289).
+    let places = issues["issues"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|issue| issue["severity"] == "warn" && issue["kind"] == "left")
+        .count();
+    assert_eq!(readiness["stockLeft"]["count"], places, "{readiness}");
+    assert_eq!(
+        readiness["unfinished"],
+        json!([format!("{places} places with material left")]),
+        "{readiness}"
+    );
+}
+
 // From #260: a counterbore cuts only its own recess. With the drill for the
 // hole under it switched off, that hole is still full of stock: the job says
 // so by name, shows its faces and does not read ready, whatever toolpath
@@ -318,7 +369,7 @@ async fn coupon_counterbore_alone_leaves_its_through_hole_not_machined() {
         .filter(|issue| {
             issue["title"]
                 .as_str()
-                .is_some_and(|title| title.contains("hole"))
+                .is_some_and(|title| title.contains("not machined"))
         })
         .collect();
     // The two drilled through holes and the bored blind hole are clean.

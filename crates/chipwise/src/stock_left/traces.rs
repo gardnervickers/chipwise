@@ -172,6 +172,7 @@ mod tests {
             corners: Vec::new(),
             drill_points: Vec::new(),
             areas: vec![(7, 16.), (99, 0.25)],
+            threads: Vec::new(),
             context: Context {
                 setup: Some("top"),
                 ops: &[],

@@ -650,9 +650,9 @@ pub(crate) fn snapshot(
         .into_iter()
         .filter_map(|(count, text)| (count > 0).then_some(text))
         .collect();
-    // The faces the last program leaves with stock, once the replay has
-    // judged them: what the workbench outlines on the part and counts as
-    // not machined. Null until then.
+    // What the last program leaves not machined, once the replay has judged
+    // its stock: the faces the workbench outlines on the part, and the count
+    // it shows. Null until then.
     let stock_left = verification.map(|report| {
         let left: Vec<_> = rows(&report["problems"])
             .filter(|problem| problem["source"] == "stockLeft" && problem["accepted"] != true)
@@ -661,11 +661,9 @@ pub(crate) fn snapshot(
             .iter()
             .flat_map(|problem| rows(&problem["faces"]))
             .collect();
-        let count: u64 = left
-            .iter()
-            .map(|problem| problem["count"].as_u64().unwrap_or(1))
-            .sum();
-        json!({"count":count, "faces":faces})
+        // One count everywhere: the places with material left that the
+        // unfinished line, the Post dialog and the Issues list also go by.
+        json!({"count":material_left, "faces":faces})
     });
     let blocked_coverage: Vec<_> = [
         (left_out_count > 0).then(|| format!("{left_out_summary}.")),

@@ -411,7 +411,9 @@ impl SetupSimulation {
         // kind of feature.
         let (left, others): (Vec<_>, Vec<_>) = stock_findings
             .iter()
-            .partition(|finding| finding.code == code::STOCK_ON_FACE);
+            .partition(|finding| {
+                [code::STOCK_ON_FACE, code::THREAD_NOT_CUT].contains(&finding.code)
+            });
         let up = geometry::display_frame(planned, None)
             .map_or([0.0, 0.0, 1.0], |frame| frame.model_direction([0.0, 0.0, 1.0]));
         issues.extend(stock_left::rows(part, up, &left));

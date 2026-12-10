@@ -25,6 +25,12 @@ pub(crate) fn line(finding: &Finding) -> String {
                 None => "A face keeps stock".into(),
             };
         }
+        known if *known == code::THREAD_NOT_CUT => {
+            return match detail {
+                Some(thread) => format!("{thread} hole is not threaded"),
+                None => "A threaded hole is not threaded".into(),
+            };
+        }
         known if *known == code::FACE_UNRESOLVED => {
             "A face is too small for the check to see stock left on it"
         }

@@ -20,13 +20,14 @@ use chipwise_cam::{
         OpKind,
         settings::{LEAVE_FLOORS, LEAVE_WALLS, STOCK_TO_LEAVE},
     },
+    verification::threaded_holes,
 };
 use chipwise_finding::Finding;
 use chipwise_sim::verdict::Simulation;
 use chipwise_tools::ToolKind;
 use chipwise_verify::{
-    Context, DrillPoint, Excused, Finish, InsideCorner, inside_corners, stock_on_faces,
-    unresolved_faces,
+    Context, DrillPoint, Excused, Finish, InsideCorner, ThreadedHole, inside_corners,
+    stock_on_faces, threads_not_cut, unresolved_faces,
 };
 use serde_json::Value;
 
@@ -294,6 +295,20 @@ pub(crate) fn findings(
         corners,
         drill_points,
         areas: face_areas(part),
+        threads: threaded_holes(part)
+            .into_iter()
+            .filter_map(|hole| {
+                Some(ThreadedHole {
+                    face: *hole.faces.first()?,
+                    designation: hole.designation,
+                    mouth: into.work(hole.mouth),
+                    axis: into.direction(hole.axis),
+                    radius: hole.diameter / 2.0,
+                    major_radius: hole.major / 2.0,
+                    depth: hole.depth,
+                })
+            })
+            .collect(),
         context: *context,
     };
     match memo {
@@ -309,6 +324,8 @@ struct FaceInputs<'a> {
     corners: Vec<chipwise_verify::InsideCorner>,
     drill_points: Vec<DrillPoint>,
     areas: Vec<(usize, f64)>,
+    /// The holes the part means to be threaded, whatever the job cuts.
+    threads: Vec<ThreadedHole>,
     context: Context<'a>,
 }
 
@@ -340,6 +357,10 @@ impl FaceInputs<'_> {
         let unresolved =
             unresolved_faces(stock, &self.context, self.areas.iter().copied(), &findings);
         findings.extend(unresolved);
+        // A thread is not in the part's faces: it is read from the stock
+        // around each hole the part means to be threaded.
+        let unthreaded = threads_not_cut(stock, &self.context, &self.threads, &findings);
+        findings.extend(unthreaded);
         Ok(findings)
     }
 }

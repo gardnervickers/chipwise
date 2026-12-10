@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 
 use chipwise_cam::Part;
-use chipwise_finding::Finding;
+use chipwise_finding::{Finding, code};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -116,7 +116,13 @@ pub(super) fn rows(part: &Part, up: [f64; 3], findings: &[&Finding]) -> Vec<Valu
         let Some(face) = finding.face else {
             continue;
         };
-        let named = named(part, up, face);
+        let mut named = named(part, up, face);
+        // A thread that was not cut is named by the thread.
+        let unthreaded = finding.code == code::THREAD_NOT_CUT;
+        if unthreaded {
+            named.name = format!("{} hole", finding.detail.as_deref().unwrap_or("Threaded"));
+            named.radius = None;
+        }
         let id = named.id.clone();
         let group = groups.entry(named.name.clone()).or_insert(Group {
             named,
@@ -150,7 +156,10 @@ pub(super) fn rows(part: &Part, up: [f64; 3], findings: &[&Finding]) -> Vec<Valu
                 .named
                 .radius
                 .is_some_and(|radius| depth >= 0.8 * radius);
+            let unthreaded = group.deepest.code == code::THREAD_NOT_CUT;
             let message = match (count, filled) {
+                (1, _) if unthreaded => format!("{name} is not threaded"),
+                (_, _) if unthreaded => format!("{count} {} are not threaded", plural(name)),
                 (1, true) => format!("{name} is not machined"),
                 (_, true) => format!("{count} {} are not machined", plural(name)),
                 (1, false) => format!("{name} keeps {} mm of stock", millimetres(depth)),
@@ -308,6 +317,20 @@ mod tests {
         assert_eq!(note["faces"], json!(["face-8", "face-9"]));
         assert!(!chipwise_cam::verification::leaves_part_unfinished(&note));
         assert_eq!(unresolved(&[]), None);
+        // Threads that were not cut are one row named by the thread.
+        let thread = |face| Finding {
+            face: Some(face),
+            detail: Some("M5×0.8".into()),
+            ..Finding::new(code::THREAD_NOT_CUT, Class::Skipped, Severity::Warning)
+        };
+        let (a, b) = (thread(1), thread(2));
+        let threads = super::rows(&part(), [0.0, 0.0, 1.0], &[&a, &b]);
+        assert_eq!(threads[0]["message"], "2 M5×0.8 holes are not threaded");
+        assert_eq!(threads[0]["kind"], "left");
+        assert_eq!(threads[0]["faces"], json!(["face-1", "face-2"]));
+        assert!(chipwise_cam::verification::leaves_part_unfinished(
+            &threads[0]
+        ));
         assert_eq!(plural("Flat face"), "flat faces");
         assert_eq!(plural("Boss"), "bosses");
     }
