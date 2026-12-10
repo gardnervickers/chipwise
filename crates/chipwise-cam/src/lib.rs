@@ -843,8 +843,15 @@ fn plan_with_assemblies(
 ) -> Result<Planned, String> {
     // An operation that cuts from several orientations plans as one visit
     // per orientation, and is folded back into one afterwards.
+    let outline = if visits::wants_automatic(&job) {
+        let _timing = timing::stage("3+2 outline");
+        let job = visits::without_automatic(&job);
+        Some(plan_job(part, job, cache, registry, PlanScope::Outline, assemblies)?)
+    } else {
+        None
+    };
     let mut expanded = job.clone();
-    let visits = visits::expand(&mut expanded);
+    let visits = visits::expand(&mut expanded, part, outline.as_ref());
     let mut planned = plan_job(part, expanded, cache, registry, scope, assemblies)?;
     if !visits.is_empty() {
         visits::fold(&mut planned, &job, &visits);

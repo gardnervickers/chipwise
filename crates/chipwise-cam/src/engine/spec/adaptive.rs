@@ -56,6 +56,9 @@ pub const TROCHOIDAL_SLOTS: &str = "trochoidal_slots";
 /// roughing, or 3+1 on a machine with one rotary axis). A list of
 /// orientations as `Operation::orientation` takes them.
 pub const ORIENTATIONS: &str = "orientations";
+/// The [`ORIENTATIONS`] value that asks planning to choose them from the
+/// stock each one reaches.
+pub const AUTOMATIC_ORIENTATIONS: &str = "auto";
 
 /// Where the tool keeps to a picked machining boundary: `"inside"` (the
 /// default) keeps the whole tool inside it, `"center"` lets the tool centre
