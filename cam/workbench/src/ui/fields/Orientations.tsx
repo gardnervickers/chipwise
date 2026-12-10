@@ -33,7 +33,11 @@ function useReach(op: any, list: any[]) {
 export function Orientations({op, field, state, editable, onEdit}: {op: any, field: any, state: any, editable: boolean, onEdit: (field: any, value: any, reset?: boolean) => void}) {
   version.value;
   const axis = (S.job?.rotaryAxes ?? [])[0] ?? 'A';
-  const list: any[] = Array.isArray(state.value) ? state.value : [];
+  // Automatic: the server picks the angles; after planning they are the
+  // visits it made, shown as chips. Editing or pinning them saves the list.
+  const auto = state.value === 'auto';
+  const chosen = (op.readouts?.visits ?? []).map((v: any) => v.orientation ?? (v.rotaryIndex ? {kind:'rotary', ...Object.fromEntries(Object.entries(v.rotaryIndex).map(([k, a]) => [k.toLowerCase(), a]))} : null)).filter(Boolean);
+  const list: any[] = Array.isArray(state.value) ? state.value : auto ? chosen : [];
   const reached = useReach(op, list);
   const [drag, setDrag] = useState<number | null>(null);
   const save = (next: any[]) => next.length ? onEdit(field, next) : onEdit(field, {source:'calc'}, true);
@@ -56,7 +60,7 @@ export function Orientations({op, field, state, editable, onEdit}: {op: any, fie
         <button type="button" tabIndex={-1}><span class="faint">{i + 1}</span> {label(o, axis)}</button>
         {editable && <button type="button" class="x" onClick={() => save(list.filter((_, j) => j !== i))} aria-label={`Remove ${label(o, axis)}`} title="Remove">×</button>}
       </span>)}
-      {!list.length && <span class="faint">From the setup only</span>}
+      {!list.length && <span class="faint">{auto ? 'Chosen when planned' : 'From the setup only'}</span>}
     </div>
     {editable && <div class="angles-add">
       <div class="box unit" style={{'--unit-w':'26px'} as any}>
@@ -64,6 +68,8 @@ export function Orientations({op, field, state, editable, onEdit}: {op: any, fie
           onCommit={(text) => { const a = Number(text.replace(',', '.')); if (text.trim() && Number.isFinite(a)) save([...list, angle(a)]); }} />
         <span class="u">°</span>
       </div>
+      <button type="button" class="btn small quiet" aria-pressed={auto} title="The planner picks the angles by the stock they can reach"
+        onClick={() => auto ? save(chosen) : onEdit(field, 'auto')}>Automatic</button>
       {PRESETS.map(([name, angles]) => <button key={name} type="button" class="btn small quiet" onClick={() => save(angles.map(angle))}>{name}</button>)}
     </div>}
   </div>;
