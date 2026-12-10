@@ -13,7 +13,7 @@ use chipwise_camcore::{
     pattern::{Pass, PassInfo, Pattern, PatternCtx},
     pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanError, Projection},
 };
-use chipwise_gate::chain::{LowerInput, LowerTool, PlanInput, lower, plan_and_link};
+use chipwise_chain::{LowerInput, LowerTool, PlanInput, lower, plan_and_link};
 use chipwise_geom::{Point3, Rigid, Unit3, Vec3, glam::DQuat, tolerance::ToleranceBudget};
 use chipwise_kinematics::{Setup, profiles};
 use chipwise_stockview::{AnalyticStock, StockBlank};

@@ -3,14 +3,14 @@
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
 
-pub mod chain;
-
 use std::{collections::BTreeMap, fmt};
 
 use chipwise_camcheck::{
     Case, Operation,
     gate::{Gate, standard_gates},
-    metrics, sweep,
+    metrics,
+    posted::{DecodedProgram, PostedCase},
+    sweep,
 };
 use chipwise_camcore::{
     link::LinkOptions,
@@ -28,7 +28,11 @@ use chipwise_stockview::{
 };
 use chipwise_toolpath::{MoveKind, Toolpath};
 
-use chain::{FixtureMesh, LowerInput, LowerTool, PlanInput, PostInput};
+use chipwise_chain::{
+    self as chain, FixtureMesh, LowerInput, LowerOutput, LowerTool, PlanInput, PostInput,
+    PostOutput, failure,
+};
+pub use chipwise_chain::{ArcCounts, Failure, Stage};
 
 /// One framework operation on an independently described part and stock blank.
 pub struct Slice<'a> {
@@ -56,62 +60,6 @@ pub struct Slice<'a> {
     pub link_options: LinkOptions,
     /// Override the planning assembly for an equivalent replay tool geometry.
     pub assembly: Option<&'a Assembly>,
-}
-
-/// Ordered stages of a gate run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Stage {
-    /// Resolve inputs and prepare the planning scene.
-    Configure,
-    /// Generate and resolve cutting passes.
-    Plan,
-    /// Link resolved passes using the standard linker.
-    Link,
-    /// Validate the canonical toolpath.
-    Validate,
-    /// Lower through the selected machine, with reposition clearance.
-    Lower,
-    /// Emit checked TCP G-code.
-    Post,
-    /// Independently decode the posted text for simulation.
-    Parse,
-    /// Replay decoded motion against the stock and fixtures.
-    Simulate,
-    /// Measure the stock and motion and evaluate the acceptance gates.
-    Verify,
-    /// Repeat the complete run and compare posted bytes. Only
-    /// [GateRun::run_twice] and [GateRun::repeat] reach this stage.
-    Determinism,
-}
-
-/// A failed stage and its diagnostic.
-#[derive(Debug)]
-pub struct Failure {
-    /// Stage that could not complete or did not meet its gates.
-    pub stage: Stage,
-    /// Underlying machine, framework or oracle diagnostic.
-    pub detail: String,
-    /// Original pipeline diagnostic, including its part-frame witness.
-    pub plan_error: Option<Box<PlanError>>,
-}
-
-impl fmt::Display for Failure {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{:?}: {}", self.stage, self.detail)
-    }
-}
-
-impl std::error::Error for Failure {}
-
-/// Arc counts at the boundaries where intent can be lost.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct ArcCounts {
-    /// Constant-axis canonical arcs and helices.
-    pub canonical: usize,
-    /// Lowered TCP arc primitives.
-    pub lowered: usize,
-    /// Explicit G2/G3 words in the emitted program.
-    pub posted: usize,
 }
 
 /// Evidence from every completed stage, including a prefix when a stage fails.
@@ -459,7 +407,7 @@ impl GateRun {
             .moves()
             .filter(|m| m.semantic == MoveKind::Cut)
             .count();
-        let decoded = chain::decode_posted(lowering, posted, slice.spacing_mm)?;
+        let decoded = decode_posted(lowering, posted, slice.spacing_mm)?;
         self.stages.push(Stage::Parse);
         let (replay, incoming_volume) = if slice.preparation.is_empty() {
             (decoded.simulate(&case), None)
@@ -638,12 +586,25 @@ fn replay_preparation(slice: &Slice<'_>) -> Result<Simulation, Failure> {
     Ok(replay.simulation)
 }
 
-fn failure(stage: Stage, detail: impl fmt::Display) -> Failure {
-    Failure {
-        stage,
-        detail: detail.to_string(),
-        plan_error: None,
-    }
+/// Independently decode a job's posted text and sample the part-frame motion.
+///
+/// Pass the matching lowering and post artifacts and a positive finite pitch
+/// in millimetres. The returned camcheck evidence can be used for case replay.
+pub fn decode_posted(
+    lowering: LowerOutput,
+    posted: PostOutput,
+    spacing_mm: f64,
+) -> Result<DecodedProgram, Failure> {
+    let (lowered, machine, setup, options) = lowering.into_parts();
+    PostedCase::from_program(
+        machine,
+        setup,
+        lowered,
+        posted.program,
+        options.tool_axis_levers,
+    )
+    .and_then(|program| program.decode(spacing_mm))
+    .map_err(|e| failure(Stage::Parse, e))
 }
 
 fn blank(stock: StockShape) -> StockBlank {

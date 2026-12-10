@@ -328,7 +328,7 @@ pub(in crate::engine) fn plan_measured(
             .with_simd_candidates(backend == chipwise_contact::ContactBackend::Simd);
         &local
     };
-    let options = chipwise_gate::chain::planning_options(&input.link_options);
+    let options = chipwise_chain::planning_options(&input.link_options);
     let linker = StandardLinker::new(input.link_options, Some(input.stock));
     let stages = super::timing::StageTiming::default();
     let mut env = PlanEnv {

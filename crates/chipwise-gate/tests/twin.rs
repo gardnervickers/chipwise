@@ -8,7 +8,7 @@ use chipwise_camcore::{
     pattern::{ContourPath, LineDirection, ParallelLines, Pass, Pattern, PatternCtx, Tab},
     pipeline::{CollisionResponse, MoveFeeds, OpInput, PlanError, Projection},
 };
-use chipwise_gate::chain::{FixtureMesh, LowerInput, LowerTool, PlanInput, lower, plan_and_link};
+use chipwise_chain::{FixtureMesh, LowerInput, LowerTool, PlanInput, lower, plan_and_link};
 use chipwise_geom::{
     Chart, Curve3, Part, Point2, Point3, PointIn, Region2, Rigid, Unit3, UnitIn, Vec3,
     glam::DQuat,

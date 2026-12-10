@@ -1,8 +1,16 @@
-//! The standard planning, machine lowering and TCP posting chain for app callers.
+//! The standard planning, machine lowering and TCP posting chain.
+//!
+//! The app plans, links, lowers and posts through this crate, and the gate runs the
+//! same chain before its independent replay checks.
 
-use std::collections::{BTreeMap, BTreeSet};
+#![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
-use chipwise_camcheck::posted::{DecodedProgram, PostedCase};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
+
 use chipwise_camcore::{
     axis::MachineAdmissible,
     link::{ContactPoseClearance, LinkOptions, StandardLinker, lowering_clearance},
@@ -23,7 +31,69 @@ use chipwise_post::{WorkOffset, tcp};
 use chipwise_stockview::StockView;
 use chipwise_toolpath::{Span, Toolpath};
 
-use crate::{ArcCounts, Failure, Stage, failure};
+/// Ordered stages of the chain and of the checks that follow it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Stage {
+    /// Resolve inputs and prepare the planning scene.
+    Configure,
+    /// Generate and resolve cutting passes.
+    Plan,
+    /// Link resolved passes using the standard linker.
+    Link,
+    /// Validate the canonical toolpath.
+    Validate,
+    /// Lower through the selected machine, with reposition clearance.
+    Lower,
+    /// Emit checked TCP G-code.
+    Post,
+    /// Independently decode the posted text for simulation. Checks only.
+    Parse,
+    /// Replay decoded motion against the stock and fixtures.
+    Simulate,
+    /// Measure the stock and motion and evaluate the acceptance gates.
+    Verify,
+    /// Repeat the complete run and compare posted bytes. Checks only.
+    Determinism,
+}
+
+/// A failed stage and its diagnostic.
+#[derive(Debug)]
+pub struct Failure {
+    /// Stage that could not complete or did not meet its gates.
+    pub stage: Stage,
+    /// Underlying machine, framework or oracle diagnostic.
+    pub detail: String,
+    /// Original pipeline diagnostic, including its part-frame witness.
+    pub plan_error: Option<Box<PlanError>>,
+}
+
+impl fmt::Display for Failure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}: {}", self.stage, self.detail)
+    }
+}
+
+impl std::error::Error for Failure {}
+
+/// Arc counts at the boundaries where intent can be lost.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ArcCounts {
+    /// Constant-axis canonical arcs and helices.
+    pub canonical: usize,
+    /// Lowered TCP arc primitives.
+    pub lowered: usize,
+    /// Explicit G2/G3 words in the emitted program.
+    pub posted: usize,
+}
+
+/// A failure at a stage, with no pipeline diagnostic.
+pub fn failure(stage: Stage, detail: impl fmt::Display) -> Failure {
+    Failure {
+        stage,
+        detail: detail.to_string(),
+        plan_error: None,
+    }
+}
 
 /// A fixture mesh in the part frame.
 #[derive(Clone, Copy)]
@@ -378,6 +448,14 @@ pub fn lower(input: LowerInput<'_>) -> Result<LowerOutput, Failure> {
     })
 }
 
+impl LowerOutput {
+    /// Split into the lowered motion and the machine, setup and options it was lowered with,
+    /// for an independent decode of the posted program.
+    pub fn into_parts(self) -> (Lowered, MachineModel, Setup, LowerOptions) {
+        (self.lowered, self.machine, self.setup, self.options)
+    }
+}
+
 /// TCP dialect and controller-facing metadata for a lowered job.
 pub struct PostInput<'a> {
     /// Registered TCP dialect ID.
@@ -444,31 +522,13 @@ pub fn lower_and_post(
     Ok((lowering, posted))
 }
 
-/// Independently decode this job's posted text and sample the part-frame motion.
-///
-/// Pass the matching lowering and post artifacts and a positive finite pitch
-/// in millimetres. The returned camcheck evidence can be used for case replay.
-pub fn decode_posted(
-    lowering: LowerOutput,
-    posted: PostOutput,
-    spacing_mm: f64,
-) -> Result<DecodedProgram, Failure> {
-    PostedCase::from_program(
-        lowering.machine,
-        lowering.setup,
-        lowering.lowered,
-        posted.program,
-        lowering.options.tool_axis_levers,
-    )
-    .and_then(|program| program.decode(spacing_mm))
-    .map_err(|e| failure(Stage::Parse, e))
-}
-
-pub(crate) fn lookup_dialect(id: &str) -> Result<Box<dyn tcp::Dialect>, Failure> {
+/// Look up a registered TCP dialect, failing at configuration when it is unknown.
+pub fn lookup_dialect(id: &str) -> Result<Box<dyn tcp::Dialect>, Failure> {
     tcp::lookup(id).ok_or_else(|| failure(Stage::Configure, format!("Unknown TCP dialect {id}")))
 }
 
-pub(crate) fn canonical_arcs(path: &Toolpath) -> usize {
+/// Count the constant-axis arcs and helices in a canonical path.
+pub fn canonical_arcs(path: &Toolpath) -> usize {
     path.spans
         .iter()
         .map(|span| match span {

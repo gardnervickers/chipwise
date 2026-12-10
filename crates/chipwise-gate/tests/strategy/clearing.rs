@@ -7,9 +7,9 @@ use chipwise_camcore::{
     pattern::{LineDirection, ParallelLines, Pass, Pattern, PatternCtx},
     pipeline::{PlanError, PlanErrorKind, Stage},
 };
+use chipwise_chain::{PlanInput, plan_and_link, with_permitted_removal_with_backend};
 use chipwise_contact::{ContactBackend, DistanceSource};
 use chipwise_dexel::stock::StockShape;
-use chipwise_gate::chain::{PlanInput, plan_and_link, with_permitted_removal_with_backend};
 use chipwise_geom::{
     Aabb3, Point2, Point3, Region2, RemovalCylinder, Unit3, removal::RemovalVolumes,
     tolerance::ToleranceBudget,
