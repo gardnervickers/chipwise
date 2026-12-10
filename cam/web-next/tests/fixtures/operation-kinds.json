@@ -1185,7 +1185,11 @@
       "targets": {
         "featureKinds": [
           "pocket",
-          "hole"
+          "hole",
+          "slot",
+          "step_level",
+          "through_step",
+          "riser"
         ],
         "holeKinds": [
           "any"
