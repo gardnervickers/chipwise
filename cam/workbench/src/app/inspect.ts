@@ -112,18 +112,34 @@ export function toolField(op: any) { return S.manifest!.fields(op.kind).find(isT
 // Tells the viewport which toolpath has its Tool tab open, and which has
 // the tab that takes picks on the part open, if any.
 export function syncToolStep() {
-  const op = S.doc?.ops.get(S.selected);
-  const shown = op && !S.panel && !S.adding && !S.sel ? op : null;
-  let tool = false, picks = false;
+  const shown = shownOp();
+  let picks = false;
   if (shown) {
     const {groups} = opGroups(shown);
-    const open = openStep(shown, groups);
-    tool = groups.find(({core}: any) => core.some(isTool))?.step.id === open;
-    picks = groups.find(({step}: any) => step.targets)?.step.id === open;
+    picks = groups.find(({step}: any) => step.targets)?.step.id === openStep(shown, groups);
+  }
+  syncToolPreview();
+  onPickStep(picks ? shown : null);
+}
+
+// The viewport holds the tool at the first cut of the toolpath whose Tool
+// tab is open. Playback moves the open toolpath along with the playhead, and
+// the held tool must move with it: one held at a later toolpath would stand
+// still while the stock before it is cut.
+export function syncToolPreview() {
+  const shown = shownOp();
+  let tool = false;
+  if (shown) {
+    const {groups} = opGroups(shown);
+    tool = groups.find(({core}: any) => core.some(isTool))?.step.id === openStep(shown, groups);
   }
   const setup = tool && S.job?.setups.find((s) => s.ops.some((o) => o.id === shown!.id));
   viewport.previewTool(setup ? {setup:setup.id, op:shown!.id} : null);
-  onPickStep(picks ? shown : null);
+}
+
+function shownOp() {
+  const op = S.doc?.ops.get(S.selected);
+  return op && !S.panel && !S.adding && !S.sel ? op : null;
 }
 
 export { cutData } from '../lib/values.ts';
