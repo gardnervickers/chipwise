@@ -1,0 +1,3 @@
+# One sorted fact per line: both sides of a merge are kept, and the golden
+# test (or the lane's re-bless) puts the lines back in order.
+crates/chipwise-cam-server/tests/fixtures/operation-kind-names.txt merge=union
