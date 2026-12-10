@@ -46,32 +46,6 @@ to memory.
    Keep the branch mergeable onto current `main`; a branch that conflicts is
    returned unless the conflict is a trivial union (see Integrator).
 
-## Coordination watcher
-
-`bin/lane-coord` runs beside the poller as the `chipwise-lane-coord` user unit
-(AGENTS.md "Coordination" has the comment lines). Every two minutes it reads
-new `lane-claim:`, `lane-ask:`, `lane-answer:`, `lane-reserve:` and
-`lane-release:` lines from lane authors, fetches the claimed branches into
-`refs/coord/*` of the integration repository, comments on new overlaps,
-releases idle claims and rewrites the Board issue. Its state is
-`integration-logs/lane-coord.json` and its log `lane-coord.out`;
-`lane-coord status` prints the Board from the saved state.
-
-On the lane host the same actions are local commands (`lane-coord claim`,
-`reserve`, `release`, `ask`, `answer`) that answer at once and mirror to the
-issue. They and the poller change the state file only under
-`integration-logs/lane-coord.lock`. `chipwise-build` runs `lane-coord notices`
-for the caller's branch before it queues, which is how an overlap, a
-reservation or a waiting question reaches an agent with nobody watching;
-`lane-enqueue` says when a handoff is held by a reservation.
-
-The runner asks it one thing: in the pick loop, `lane-coord held NAME SHA`
-with the entry's files on stdin exits 0 and prints the reserving issue's
-number when an open reservation covers one of those files. The reserving
-issue's own branch and entries queued before the reservation opened are never
-held. It reads only the state file and exits 1 on any error, so a broken
-watcher never holds the lane.
-
 ## Integrator
 
 The integrator owns a dedicated worktree on the NixOS box,
