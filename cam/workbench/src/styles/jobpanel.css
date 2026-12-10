@@ -1,0 +1,108 @@
+/* The job panels in the right pane: machine, material, model, bodies and
+   a setup's tabs. Dense two-column rows, segmented choices, steppers. */
+
+.jp-head { display: flex; align-items: center; gap: 8px; min-height: 20px; min-width: 0; }
+.jp-head > .label { flex: 1; min-width: 0; }
+.jp-now { color: var(--text-2); font-size: 12px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jp-now.live { color: var(--accent); }
+.jp-tools { display: flex; gap: 2px; margin: -3px -6px -3px 0; }
+.jp-small { font-size: 12px; }
+
+/* label | control rows */
+.jp-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px; min-width: 0; min-height: var(--h); }
+.jp-lab { display: flex; align-items: center; gap: 6px; color: var(--text-2); font-size: 12.5px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jp-ctl { display: flex; justify-content: flex-end; min-width: 0; }
+.jp-an { width: 16px; flex: none; font: 600 12px var(--f-num); text-align: center; }
+.a-x { color: #ff7a7a; } .a-y { color: #62d892; } .a-z { color: #6cb4ff; } .a-a { color: var(--amber); }
+
+/* − [ 2.5 mm ] + */
+.jp-step { display: grid; grid-template-columns: 24px 92px 24px; align-items: center; gap: 2px; }
+.jp-step > .ico { font-size: 15px; color: var(--text-2); }
+.jp-step.live .input { border-color: var(--accent); color: var(--accent); }
+
+/* choices in a list: machines, materials, bodies */
+.jp-list { display: grid; gap: 4px; min-width: 0; }
+.jp-card { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; padding: 8px 10px; border-radius: var(--r); border: 1px solid var(--line); background: var(--bg-0); text-align: left; transition: border-color .12s, background .12s; }
+.jp-card > span:first-child { flex: 1; min-width: 0; display: grid; gap: 1px; }
+.jp-card b { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jp-card small { color: var(--text-3); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jp-card:hover, .jp-card.hot { border-color: var(--line-2); background: var(--bg-2); }
+.jp-card.on { border-color: rgba(116, 198, 255, .5); background: var(--accent-bg); }
+.jp-card.sm { padding: 6px 10px; }
+.jp-card > svg { width: 16px; height: 16px; fill: none; stroke: var(--accent); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.jp-cardwrap.ask { border-radius: var(--r); box-shadow: 0 0 0 1px var(--accent); background: var(--bg-2); }
+.jp-cardwrap.ask .jp-card { border-color: transparent; }
+.jp-ask { display: flex; justify-content: flex-end; gap: 6px; padding: 0 8px 8px; }
+
+/* the bodies' roles */
+.jp-roles { display: grid; gap: 4px; }
+.jp-role { position: relative; min-width: 0; }
+.jp-role > button:first-child { display: grid; grid-template-columns: 64px minmax(0, 1fr); align-items: center; gap: 8px; width: 100%; height: 34px; padding: 0 34px 0 10px; border-radius: var(--r); border: 1px solid var(--line); background: var(--bg-0); text-align: left; }
+.jp-role > button:first-child:hover { border-color: var(--line-2); }
+.jp-role.on > button:first-child { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.jp-role small { color: var(--text-3); font: 600 10.5px/1.2 var(--f-label); letter-spacing: .08em; text-transform: uppercase; }
+.jp-role b { font-weight: 500; font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jp-role b.faint { font-weight: 400; }
+.jp-role > .ico { position: absolute; top: 5px; right: 5px; }
+
+/* model: a newer version */
+.jp-drop { display: flex; align-items: center; gap: 10px; padding: 14px 12px; border: 1px dashed var(--line-2); border-radius: var(--r); color: var(--text-2); font-size: 12.5px; cursor: pointer; }
+.jp-drop:hover { border-color: var(--accent); background: var(--accent-bg); }
+.jp-drop svg { width: 20px; height: 20px; fill: none; stroke: var(--text-3); stroke-width: 1.4; }
+.jp-lines { margin: 0; padding: 0 0 0 16px; display: grid; gap: 3px; font-size: 12.5px; }
+.jp-lines li::marker { color: var(--text-3); }
+.jp-busy { display: flex; align-items: center; gap: 8px; color: var(--text-2); }
+
+/* the pane's foot: the clear primary action */
+.jp-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--line); background: var(--bg-1); flex: none; }
+.jp-foot .btn.primary { min-width: 92px; }
+.jp-foot .btn svg { width: 14px; height: 14px; }
+
+/* setup: axes picked from the part */
+.jp-axes { display: grid; gap: 4px; }
+.jp-axis { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.jp-src { flex: 1; min-width: 0; height: var(--h); padding: 0 9px; border-radius: var(--r); background: var(--bg-0); border: 1px solid var(--line); color: var(--text); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jp-src:hover { border-color: var(--line-2); }
+.jp-src.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent), 0 0 0 4px rgba(116, 198, 255, .12); color: var(--accent); }
+.jp-axis > .ico[aria-pressed="true"] { color: var(--accent); background: var(--accent-bg); }
+.jp-bars { display: grid; grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); gap: 4px; }
+.jp-bars > button { display: grid; gap: 1px; padding: 6px 8px; border-radius: var(--r); border: 1px solid var(--line); background: var(--bg-0); text-align: left; min-width: 0; }
+.jp-bars > button:hover { border-color: var(--line-2); }
+.jp-bars > button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-bg); }
+.jp-bars b { font-weight: 500; font-size: 12.5px; }
+.jp-bars small { color: var(--text-3); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jp-bars small.warn { color: var(--amber-ink); }
+
+/* setup: the zero */
+.jp-where { margin: 0; font-size: 12.5px; color: var(--text); }
+.jp-zero.live { box-shadow: inset 2px 0 0 var(--accent); }
+.jp-live { color: var(--accent); }
+
+/* setup: relative stock, per axis: side and allowance */
+.jp-rel { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto; align-items: center; gap: 6px 8px; }
+.jp-rel > .label { font-size: 10.5px; }
+.jp-rel > .label:last-of-type { text-align: center; }
+.jp-relrow { display: contents; }
+.jp-relrow .seg { width: 100%; }
+.jp-relrow .seg > button { padding: 0 4px; }
+
+/* setup: keep-out items */
+.jp-items { display: grid; gap: 8px; width: 100%; min-width: 0; }
+.jp-item { display: grid; gap: 8px; padding: 9px; border-radius: var(--r); border: 1px solid var(--line); background: var(--bg-0); min-width: 0; }
+.jp-item.fixed { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 9px; background: none; border-style: dashed; }
+.jp-item.fixed b { font-weight: 500; font-size: 12.5px; }
+.jp-item.fixed .num { font-size: 11.5px; }
+.jp-itemhead { display: flex; align-items: center; gap: 4px; }
+.jp-itemhead .input { font-weight: 500; }
+.jp-place { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 8px; }
+.jp-place .seg > button { padding: 0 4px; }
+.jp-grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.jp-cell { display: grid; gap: 3px; min-width: 0; }
+.jp-cell > span { color: var(--text-3); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.jp-cell .box.unit .input { padding-left: 4px; }
+.jp-presets { display: flex; flex-wrap: wrap; gap: 4px; }
+.jp-presets .btn svg { width: 12px; height: 12px; }
+
+/* manifest fields in the setup: narrow number boxes, room for labels */
+.jp-setup .fld:not(.wide) { grid-template-columns: minmax(0, 1fr) 144px; }
+.jp-solo .fld.wide > label { display: none; }

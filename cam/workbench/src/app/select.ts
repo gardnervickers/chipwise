@@ -316,6 +316,14 @@ export function closePanel() {
   update();
 }
 
+// A newer version of the model, from outside the panel (the start
+// screen): the Model panel opens and asks for the file.
+export function openNewVersion() {
+  openPanel({kind:'model'});
+  S.chooseModel = true;
+  redraw();
+}
+
 // A job-head button: the same press opens and closes its panel.
 export function togglePanel(kind: Panel['kind']) {
   if (!S.job) return;

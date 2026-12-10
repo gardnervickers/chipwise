@@ -117,6 +117,8 @@ export function setupNow(setup: Setup | undefined) {
   if (!body) return setup;
   const out = {...setup};
   for (const k of ['wcs', 'chuck', 'rotaryReversed']) if (k in body) out[k] = body[k];
+  // The workholding picked shows while the edit waits behind a plan.
+  if (body.fixture) out.workholding = {...setup.workholding, value:body.fixture, source:'override'};
   if (body.origin) {
     const {offset, x} = body.origin;
     out.origin = {...setup.origin, ...(offset ? {offset} : {}), ...(x ? {x} : {})};
@@ -412,6 +414,13 @@ export function changeItems(setup: Setup | undefined, change: any) {
   const label = ({add:({'toe-clamps':'Add toe clamps', 'fixture-plate':'Add a fixture plate'} as Record<string, string>)[change.preset] ?? 'Add a keep-out block',
     remove:'Remove a fixture block', place:'Place a fixture block'} as Record<string, string>)[change.op] ?? 'Change a fixture block';
   void enqueue(label, (id) => api.fixtures(id, body)).then(() => { if (S.items === items) S.items = null; });
+}
+
+// The body under the pointer in the Bodies panel is outlined in the view.
+export function hoverBody(id: number | null) {
+  if (S.panel?.kind !== 'bodies' || id === (S.bodyHot ?? null)) return;
+  S.bodyHot = id;
+  syncSnaps();
 }
 
 // The setup a pane's keep-out items belong to.
