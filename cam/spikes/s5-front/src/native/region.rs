@@ -18,6 +18,8 @@ pub(super) struct RegionBound<'a> {
     pub inner: &'a dyn LevelFamily,
     pub region: &'a Region2,
     pub centre_limit: Option<&'a Region2>,
+    /// A rest roughing, which cuts nothing outside its region.
+    pub rest: bool,
 }
 
 impl RegionBound<'_> {
@@ -331,6 +333,15 @@ impl LevelFamily for RegionBound<'_> {
         params: &RoughingParams,
     ) -> Result<AdaptiveSection, PlanError> {
         let bounded = self.inner.section(&self.bounded(ctx), level, params)?;
+        // A rest level with nothing to remove in its region cuts nothing,
+        // so it does not need the whole part's section, the costly half:
+        // most of a rest roughing's levels are such levels.
+        if self.rest && bounded.removable.components().is_empty() {
+            return Ok(AdaptiveSection {
+                centre_domain: Region2::default(),
+                ..bounded
+            });
+        }
         let open = self.inner.section(&scoped(ctx, None), level, params)?;
         let options = OffsetOptions {
             tolerance_mm: (ctx.tolerance.total() / 20.0).min(0.005),
@@ -424,7 +435,106 @@ fn limit_centres(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use chipwise_camcore::{chart::PlaneChart, pipeline::CancellationToken};
+    use chipwise_cutter::{Cutter, CutterShape};
+    use chipwise_geom::{Point3, Rigid, Unit3, tolerance::ToleranceBudget};
+    use chipwise_ops_prismatic::facing::CutDirection;
+    use chipwise_toolpath::OpId;
+
     use super::*;
+
+    /// A level family whose bounded sections hold stock only below 5 mm
+    /// deep, counting the whole-part sections it is asked for.
+    struct Pocket {
+        open: AtomicUsize,
+    }
+
+    impl LevelFamily for Pocket {
+        fn levels(
+            &self,
+            _: &PatternCtx<'_>,
+            _: &RoughingParams,
+        ) -> Result<Vec<RoughingLevel>, PlanError> {
+            Ok(Vec::new())
+        }
+
+        fn section(
+            &self,
+            ctx: &PatternCtx<'_>,
+            level: RoughingLevel,
+            _: &RoughingParams,
+        ) -> Result<AdaptiveSection, PlanError> {
+            if ctx.region.is_none() {
+                self.open.fetch_add(1, Ordering::Relaxed);
+            }
+            let square = Region2::rectangle(Point2::ZERO, Point2::new(10., 10.)).unwrap();
+            let removable = if level.depth < -5. {
+                square.clone()
+            } else {
+                Region2::default()
+            };
+            Ok(AdaptiveSection {
+                stock: square.clone(),
+                approach_stock: None,
+                removable,
+                centre_domain: square,
+                edges: Vec::new(),
+                protected: Region2::default(),
+                wall_offset: Region2::default(),
+            })
+        }
+    }
+
+    /// A rest roughing's level with nothing to remove in its region skips
+    /// the whole part's section; one with stock to remove, or any level of
+    /// another bounded roughing, still takes it.
+    #[test]
+    fn a_rest_level_with_nothing_to_remove_skips_the_whole_part_section() {
+        let chart =
+            PlaneChart::new(Rigid::from_axes(Point3::ZERO, Unit3::X, Unit3::Y, 0.0).unwrap());
+        let cutter = Cutter::new(CutterShape::Flat { diameter: 2. }, 6.).unwrap();
+        let tolerance = ToleranceBudget::roughing();
+        let (op, cancellation) = (OpId("rest".into()), CancellationToken::default());
+        let ctx = PatternCtx {
+            op: &op,
+            chart: &chart,
+            region: None,
+            cutter: &cutter,
+            tolerance: &tolerance,
+            stock: None,
+            depth: 0.,
+            cancellation: &cancellation,
+        };
+        let params = RoughingParams {
+            floor: 0.,
+            stepdown: 1.,
+            stepover: 0.5,
+            radial_allowance: 0.,
+            bottom_allowance: 0.,
+            max_engagement: std::f64::consts::FRAC_PI_4,
+            cut_direction: CutDirection::Climb,
+        };
+        let region = Region2::rectangle(Point2::new(2., 2.), Point2::new(8., 8.)).unwrap();
+        let level = |depth: f64| RoughingLevel { top: 0., depth };
+        for (rest, depth, whole_part) in
+            [(true, -2., 0), (true, -6., 1), (false, -2., 1)]
+        {
+            let pocket = Pocket {
+                open: AtomicUsize::new(0),
+            };
+            let bound = RegionBound {
+                inner: &pocket,
+                region: &region,
+                centre_limit: None,
+                rest,
+            };
+            let section = bound.section(&ctx, level(depth), &params).unwrap();
+            assert_eq!(pocket.open.load(Ordering::Relaxed), whole_part, "{rest} {depth}");
+            assert_eq!(section.removable.components().is_empty(), depth > -5.);
+        }
+    }
 
     #[test]
     fn rectangle_limits_centres_but_allows_one_radius_of_material_reach() {
