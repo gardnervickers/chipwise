@@ -135,7 +135,12 @@ pub(super) fn plan(level: &Level) -> Result<LevelPlan, String> {
     let walled_in = difference_64(
         &intersect_64(
             &uncut,
-            &offset(&open_domain, radius, EndType::Polygon),
+            // Without held stock the open domain is the domain.
+            &if held.is_empty() {
+                reach.clone()
+            } else {
+                offset(&open_domain, radius, EndType::Polygon)
+            },
             FillRule::NonZero,
         ),
         &reach,
