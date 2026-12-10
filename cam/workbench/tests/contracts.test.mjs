@@ -208,7 +208,9 @@ test('status pill words the server readiness state and adds no rules of its own'
 test('with warnings standing the pill says it can post, never plain ready', () => {
   const at = (readiness) => pill(job({readiness, planRevision:1}));
   assert.deepEqual(at({state:'ready', blockers:[], warnings:1}), {tone:'warn', text:'Can post with 1 warning', post:true});
-  assert.equal(at({state:'incomplete', blockers:[], warnings:3, unfinished:['2 places with material left']}).text, 'Can post with 3 warnings');
+  // What is left undone is named with its own count, the one the job panel
+  // and the Post dialog show (#289).
+  assert.equal(at({state:'incomplete', blockers:[], warnings:3, unfinished:['2 places with material left']}).text, 'Can post: 2 places with material left');
   // A toolpath left out of the program is named, not counted among them (ux40 r2 S10).
   assert.equal(at({state:'incomplete', blockers:[], warnings:3, unfinished:['1 toolpath not in the program'],
     coverage:{leftOut:1}}).text, 'Can post, but 1 toolpath is not in the program');

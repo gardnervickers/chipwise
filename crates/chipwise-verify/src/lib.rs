@@ -39,7 +39,7 @@ pub mod stock_on_faces;
 
 pub use axis::{PlannedAxis, axis_findings};
 pub use stock_on_faces::{
-    DrillPoint, Excused, Finish, InsideCorner, inside_corners, least_area_mm2, stock_on_faces,
+    DrillPoint, Excused, Finish, InsideCorner, inside_corners, least_area_mm2, stock_on_faces, threads_not_cut, ThreadedHole,
     unresolved_faces,
 };
 
@@ -296,6 +296,8 @@ pub fn kind(finding: &Finding) -> &'static str {
         Class::Collision if rapid => "rapid_into_stock",
         Class::Collision => "collision",
         Class::Excess => "left",
+        // A thread that was not cut is material left in the hole.
+        _ if finding.code == code::THREAD_NOT_CUT => "left",
         _ => "limit",
     }
 }
