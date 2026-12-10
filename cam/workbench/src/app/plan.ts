@@ -12,6 +12,7 @@ import { publishedPlan } from '../../contracts/progress.js';
 import { S, clockSig, redraw, viewport } from './state.ts';
 import { syncSnaps, targetFaces } from './picking.ts';
 import { syncBusy } from './view.ts';
+import { syncToolPreview } from './inspect.ts';
 import { stored, store } from '../lib/format.ts';
 import type { Job } from '../types.ts';
 
@@ -453,7 +454,7 @@ export function seek(t: number, keep = false, follow = true) {
   if (S.current !== previous) {
     const selectedIsOp = !S.selected || S.doc?.ops.has(S.selected);
     const moves = follow && selectedIsOp && S.selected && S.selected !== S.current;
-    if (moves) S.selected = S.current;
+    if (moves) { S.selected = S.current; syncToolPreview(); }
     redraw();
   }
 }
