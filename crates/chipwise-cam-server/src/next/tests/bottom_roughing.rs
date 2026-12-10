@@ -18,8 +18,6 @@ use serde_json::{Value, json};
 
 use crate::{geometry, output, presentation::DiagnosticLabels, program::LoweredSetup};
 
-// Roughing plans only with Adaptive Wavefront.
-#[cfg(feature = "prepared-native")]
 #[test]
 #[ignore = "saved smoke job settings and whole-stock posted replay"]
 fn smoke_roughing_clearance_posted_replay() {
@@ -158,8 +156,6 @@ fn smoke_roughing_clearance_posted_replay() {
     }
 }
 
-// Roughing plans only with Adaptive Wavefront.
-#[cfg(feature = "prepared-native")]
 #[test]
 #[ignore = "whole-stock posted replay of both manifold setups"]
 fn manifold_bottom_roughing_posted_replay() {
@@ -287,18 +283,6 @@ pub(super) fn posted_replay(
         replay.fidelity_gates
     );
     (case, replay)
-}
-
-/// Replay a setup's planned toolpaths in the part frame, without posting
-/// them. Preview-only toolpaths cannot be posted.
-pub(super) fn canonical_replay(
-    part: &Part,
-    planned: &Planned,
-    program: &SetupProgram,
-    spacing_mm: f64,
-) -> chipwise_camcheck::sweep::Sweep {
-    let (case, _, _) = replay_case(part, planned, program);
-    chipwise_camcheck::sweep::sweep(&case, chipwise_camcheck::sweep::Level::L3, spacing_mm).unwrap()
 }
 
 pub(super) fn posted_evidence(

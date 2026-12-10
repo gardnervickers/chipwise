@@ -38,7 +38,7 @@ chipwise-dexel = { path = "../chipwise-dexel" }
 rayon.workspace = true
 # Adaptive Wavefront, which the application registers for roughing, so
 # whole-job tests plan roughing as the app does.
-chipwise-s5-adapter = { path = "../../cam/spikes/s5-front", features = ["prepared-native"] }
+chipwise-s5-adapter = { path = "../../cam/spikes/s5-front" }
 chipwise-camcheck = { path = "../chipwise-camcheck" }
 chipwise-report = { path = "../chipwise-report" }
 chipwise-sim = { path = "../chipwise-sim" }
