@@ -644,7 +644,6 @@ impl State {
             )
         };
         if checks.options.join_contact_transitions
-            && pass.info.prepared_entry
             && previous.pass == pass.info.id
             && !previous.reversed
             && previous.cut_here
