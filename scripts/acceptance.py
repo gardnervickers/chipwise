@@ -157,7 +157,10 @@ def run(tier, selected, out, registry):
 
     with tempfile.TemporaryDirectory(prefix=".camcheck-", dir=out) as staging:
         stage = Path(staging)
-        command = [cli, "run", "--baseline", "--tier", tier, "--out", stage]
+        # Each case's Lab files are written from this run's report and
+        # checked as part of it; they are not kept.
+        command = [cli, "run", "--baseline", "--tier", tier, "--out", stage,
+                   "--lab", stage / "lab"]
         for case_id in selected:
             command.extend(("--case", case_id))
         started = time.monotonic()
