@@ -407,7 +407,60 @@ pub(super) fn inner_walls(
             ops.push(target);
         }
     }
-    ops
+    merge_shoulders(ops)
+}
+
+/// One stepped-shoulder finish per riser and floor. A section can meet the
+/// same riser in two separate loops, such as on both sides of a slot; their
+/// bands are one finish, and the operation is known by its faces.
+fn merge_shoulders(ops: Vec<Value>) -> Vec<Value> {
+    let mut merged: Vec<Value> = Vec::with_capacity(ops.len());
+    for op in ops {
+        let shoulder = |op: &Value| {
+            op["target_key"]
+                .as_str()
+                .is_some_and(|key| key.starts_with("shoulder-"))
+        };
+        let same = merged.iter_mut().find(|other| {
+            shoulder(other)
+                && shoulder(&op)
+                && other["faces"] == op["faces"]
+                && other["floor_z"] == op["floor_z"]
+        });
+        let Some(first) = same else {
+            merged.push(op);
+            continue;
+        };
+        if first.get("refusal").is_some() {
+            *first = op;
+            continue;
+        }
+        if op.get("refusal").is_some() {
+            continue;
+        }
+        let mut bands = first["wall_bands"].as_array().cloned().unwrap_or_default();
+        bands.extend(op["wall_bands"].as_array().into_iter().flatten().cloned());
+        first["wall_bands"] = json!(bands);
+        first["top_z"] = json!(
+            [&first["top_z"], &op["top_z"]]
+                .into_iter()
+                .filter_map(Value::as_f64)
+                .reduce(f64::max)
+        );
+        for key in ["concave_corner_radius", "max_tool_diameter"] {
+            if let Some(value) = [&first[key], &op[key]]
+                .into_iter()
+                .filter_map(Value::as_f64)
+                .reduce(f64::min)
+            {
+                first[key] = json!(value);
+            }
+        }
+        if op.get("wall_mesh_reserve_mm").is_some() {
+            first["wall_mesh_reserve_mm"] = op["wall_mesh_reserve_mm"].clone();
+        }
+    }
+    merged
 }
 
 fn oriented(chain: &[Cut], ccw: bool) -> std::borrow::Cow<'_, [Cut]> {
@@ -471,6 +524,26 @@ pub(super) fn exterior(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A riser met by two section loops, as on both sides of a slot, is one
+    /// finish with both bands; another riser keeps its own.
+    #[test]
+    fn a_riser_met_by_two_loops_is_one_shoulder_finish() {
+        let shoulder = |key: &str, faces: &[u64], band: f64, tool: f64| {
+            json!({"kind":"wall_finish", "target_key":key, "faces":faces, "floor_z":0.0,
+                   "top_z":band, "max_tool_diameter":tool, "wall_bands":[{"top_z":band}]})
+        };
+        let merged = merge_shoulders(vec![
+            shoulder("shoulder-1-0", &[4], 9.0, 12.0),
+            shoulder("shoulder-2-0", &[4], 7.0, 8.0),
+            shoulder("shoulder-3-0", &[5], 9.0, 12.0),
+        ]);
+        assert_eq!(merged.len(), 2);
+        assert_eq!(merged[0]["wall_bands"].as_array().unwrap().len(), 2);
+        assert_eq!(merged[0]["top_z"], 9.0);
+        assert_eq!(merged[0]["max_tool_diameter"], 8.0);
+        assert_eq!(merged[1]["faces"], json!([5]));
+    }
 
     #[test]
     fn open_shoulder_excludes_outer_edges_and_uses_the_clear_side_of_draft() {
