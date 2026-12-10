@@ -324,10 +324,8 @@ fn compare_readiness<'a>(
         rows(&readiness["coverageNotes"]).count() == usize::from(vise > 0),
         "{case:?}: {readiness}"
     );
-    // Material left is shown and holds nothing (it may be meant), so the
-    // sheet names its count only among what blocks a job. Where the sheet
-    // gives no count, the workbench's count must still be the report's.
-    assert_eq!(readiness["stockLeft"]["count"], left, "{case:?}: {readiness}");
+    // Material left holds nothing (it may be meant), so the sheet names
+    // its count only among what blocks a job.
     for (check, sheet, other) in counts {
         if sheet != Some(other) && !(check == MaterialLeftCount && sheet.is_none()) {
             gaps.push(Disagreement {

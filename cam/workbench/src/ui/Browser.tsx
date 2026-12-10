@@ -11,7 +11,7 @@ import { opIsExperimental } from '../../contracts/adder.js';
 import { S, redraw, viewport, version } from '../app/state.ts';
 import { enqueue } from '../app/session.ts';
 import { keptRow, planning } from '../app/plan.ts';
-import { openAdder, openMenu, openPanel, select, setAddView, setFocus, showSetup, togglePanel } from '../app/select.ts';
+import { openAdder, openPanel, select, setAddView, setFocus, showSetup, togglePanel } from '../app/select.ts';
 import { addSetup, rotaryOf } from '../app/setup.ts';
 import { edit } from '../app/edits.ts';
 import { materialChosen, materialRecords } from '../app/shop.ts';
@@ -60,7 +60,7 @@ function JobLine() {
   if (!sum.tools && !sum.unmachined && !fields.length) return null;
   return <div class="jobline">
     {sum.tools > 0 && <span>{plural(sum.tools, 'tool')} · {plural(sum.changes, 'change')}</span>}
-    {sum.unmachined > 0 && <button class="open" onClick={() => { if (sum.checked) openMenu('issues'); else { setAddView('fits'); openAdder(sum.open[0].setup); } }}>{sum.checked ? `${plural(sum.unmachined, 'place')} with material left` : `${sum.unmachined} not machined yet`}</button>}
+    {sum.unmachined > 0 && <button class="open" onClick={() => { setAddView('fits'); openAdder(sum.open[0].setup); }}>{sum.unmachined} not machined yet</button>}
     {fields.map((field: any) => {
       const value = S.typed.get(field.key)?.value ?? valueOf(get(job.settings ?? {}, field.read)) ?? field.default;
       return <Seg key={field.key} label={field.label} value={value}

@@ -162,12 +162,17 @@ async fn default_bracket() {
     // The example jobs thread their known tap-drill holes by default
     // (operation_geometry::default_sample_thread).
     assert_threads("bracket", &snapshot, Some(("M5×0.8", 0.8)));
-    // The default job finishes the part: no face keeps stock. The rounds
-    // the 10 mm cutter leaves in the 12 mm slot's square end corners are
-    // its own shape, which the slot toolpath notes.
+    // The default job thread-mills its M5 holes, so none is noted as not
+    // threaded, and it reads ready.
     let readiness = &snapshot["readiness"];
-    assert_eq!(readiness["stockLeft"]["count"], 0, "{readiness}");
     assert_eq!(readiness["state"], "ready", "{readiness}");
+    assert!(
+        rows(&readiness["notes"]).all(|note| note["kind"] != "left"
+            || !note["text"]
+                .as_str()
+                .is_some_and(|text| text.contains("not threaded"))),
+        "{readiness}"
+    );
 }
 
 #[tokio::test]

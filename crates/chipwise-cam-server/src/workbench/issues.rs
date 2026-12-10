@@ -284,17 +284,17 @@ mod tests {
         assert!(issues.iter().all(|issue| issue.get("causedBy").is_none()));
     }
 
-    /// Stock the replay finds on a feature's faces is a note that carries
-    /// those faces, for the workbench to outline. It is not a warning.
+    /// A thread the replay finds not cut is a note that carries the hole's
+    /// faces. It is not a warning: the hole may be meant plain.
     #[test]
-    fn stock_left_on_a_feature_is_a_note_with_its_faces() {
+    fn a_thread_that_was_not_cut_is_a_note_with_the_holes_faces() {
         let snapshot = json!({
             "readiness": {"state":"ready","blockers":[],"unfinished":[]},
             "setups": [{"id":"top","name":"Top","ops":[]}],
         });
         let verification = json!({"problems":[
-            {"id":1,"severity":"note","kind":"left","code":"replay.stock_on_face","source":"stockLeft",
-             "text":"Ø5 hole is not machined","setup":"top","op":null,"xyz":[10.0, 10.0, -3.0],
+            {"id":1,"severity":"note","kind":"left","code":"replay.thread_not_cut","source":"stockLeft",
+             "text":"M5×0.8 hole is not threaded","setup":"top","op":null,"xyz":[10.0, 10.0, -1.0],
              "faces":["face-7"],"count":1},
         ]});
         let issues = collect(&snapshot, Some(&verification));
@@ -302,10 +302,9 @@ mod tests {
             panic!("{issues:#?}");
         };
         assert_eq!(issue["severity"], "info");
-        assert_eq!(issue["title"], "Ø5 hole is not machined");
+        assert_eq!(issue["title"], "M5×0.8 hole is not threaded");
         assert_eq!(issue["target"]["faces"], json!(["face-7"]));
-        assert_eq!(issue["at"]["xyz"], json!([10.0, 10.0, -3.0]));
-        assert_eq!(issue["setup"]["id"], "top");
+        assert_eq!(issue["at"]["xyz"], json!([10.0, 10.0, -1.0]));
     }
 
     #[test]

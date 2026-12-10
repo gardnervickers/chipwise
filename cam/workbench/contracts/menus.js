@@ -11,8 +11,6 @@ export function programNumberProblem(text) {
 export function postStatus(job, posted) {
   const r = job.readiness ?? {};
   const lacks = (r.unfinished ?? []).join(', ');
-  // Material left is said, and holds nothing: it may be meant.
-  const left = r.stockLeft?.count > 0 ? r.stockLeft.text : null;
   if (posted) {
     // Posted while the check of this plan is still running: not held, only
     // not checked yet.
@@ -35,14 +33,14 @@ export function postStatus(job, posted) {
     // The warnings it was posted past are in Issues under "Worth a look".
     const warned = posted.export?.warnings?.length ?? 0;
     if (warned) return {tone:'warn', text:`Posted with ${plural(warned, 'warning')}.`, warned};
-    return {tone:'', text:left ? `Posted. ${left}.` : 'Posted.'};
+    return {tone:'', text:'Posted.'};
   }
   if (job.planning) return {tone:'warn', text:'Still planning.'};
   if (r.state === 'blocked') return {tone:'bad', text:`Fix before posting: ${r.blockers?.[0]?.text ?? 'see the findings.'}`};
   if (r.state === 'checking') return {tone:'', text:'Still checking the toolpaths. You can post now; the setup sheet says what was checked.'};
   if (r.state === 'incomplete') return {tone:'warn', text:`Ready to post, but the part won't be finished${lacks ? `: ${lacks}` : ''}.`};
   if (r.warnings > 0) return {tone:'warn', text:`Can post with ${plural(r.warnings, 'warning')}.`, warned:r.warnings};
-  return left ? {tone:'', text:`Ready to post. ${left}.`} : null;
+  return null;
 }
 
 const plural = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;

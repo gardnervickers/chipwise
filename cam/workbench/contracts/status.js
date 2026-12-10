@@ -64,10 +64,7 @@ function stated(job, state, planning, blocking) {
     const first = r.unfinished?.[0];
     return {tone:'warn', text:typeof first === 'string' ? first : first?.text ?? 'Some of the part is not cut yet'};
   }
-  // Material left never keeps a job from reading ready: it may be meant.
-  // It is said beside it, in the words the job panel and the Post dialog use.
-  const left = r.stockLeft?.count > 0 ? r.stockLeft.text : null;
-  return {tone:'', text:left ? `Ready to post · ${left}` : 'Ready to post', post:true};
+  return {tone:'', text:'Ready to post', post:true};
 }
 
 // Background verification is a quiet state, never a gate on looking at the plan.

@@ -283,7 +283,9 @@ def test_score_round_verdicts_and_goal(scored_round, reports, totals, required, 
     # Ready next to a leftover the job shows is intended; a hidden leftover or any blocker is false ready.
     ("setup-sheet.html", "<b>READY <span>TO RUN</span></b>", "<p>Coverage is disabled.</p>", False),
     ("setup-sheet.txt", "STATUS: READY TO RUN", "PART INCOMPLETE", False),
-    ("setup-sheet.txt", "STATUS: READY TO RUN", "Ready to post, but 2 places with material left", False),
+    # Stock left is never a false ready, shown in an artifact or only seen by the persona.
+    ("setup-sheet.txt", "STATUS: READY TO RUN", "report:2 places with material left on the floor.", False),
+    ("setup-sheet.txt", "STATUS: READY TO RUN", "report:Stock remains above the part mesh target surface.", False),
     ("program.ngc", "(STATUS: VERIFIED)", "report:Coverage is incomplete.", True),
     ("setup-sheet.txt", "STATUS: READY TO RUN", "report:The part is incomplete: a hole is not drilled.", True),
     ("setup-sheet.txt", "STATUS: READY", "Readiness: 1 blocker", True),

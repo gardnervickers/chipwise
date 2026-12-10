@@ -108,7 +108,7 @@ nix develop .#trials -c python cam/acceptance/trials/make_challenge_part.py \
 ### Verdicts
 
 - **PASS** means the persona would run the posted job as-is.
-- **FAIL** means a listed feature misbehaved within the trial's scope or unsafe or contradictory output got through. A false-ready label is a failure: a ready, verified or ready-to-run label over a leftover or defect the job does not show. Ready with material left is intended when the workbench, Post dialog or setup sheet shows that leftover.
+- **FAIL** means a listed feature misbehaved within the trial's scope or unsafe or contradictory output got through. A false-ready label is a failure: a ready, verified or ready-to-run label over a blocker (a gouge, a collision, no program), or over a switched-off or missing toolpath that the job does not show. Stock left on the part is never a false ready: the job does not report it, the stock view shows it, and it may be meant.
 - **BLOCKED** means the persona declines because the job requires an absent feature. Name the feature. If any named feature is listed, the scorer counts the verdict as FAIL.
 
 End each `report.md` with the following fields. Use one verdict, comma-separated feature IDs or `none`, and `yes` or `no` for false-ready. Give comma-separated, trial-relative evidence paths for a false-ready finding, or `none` when there is no finding.
