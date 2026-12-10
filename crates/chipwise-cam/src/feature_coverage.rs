@@ -50,10 +50,26 @@ pub(crate) fn notes<'a>(
             if cuts
                 && matches!(
                     op["kind"].as_str(),
-                    Some("wall_finish" | "flat_finish" | "outside_profile")
+                    Some(
+                        "wall_finish"
+                            | "flat_finish"
+                            | "outside_profile"
+                            | "parallel_finish"
+                            | "scallop_finish"
+                            | "steep_shallow_finish"
+                            | "waterline_finish"
+                    )
                 )
             {
+                // Surface finishes name their faces only as targets.
                 finished_faces.extend(face_ids(target));
+                finished_faces.extend(
+                    target["target_faces"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_u64),
+                );
             }
             for feature in target["features"]
                 .as_array()
@@ -105,7 +121,10 @@ pub(crate) fn notes<'a>(
         }
         let qualifying_faces = match feature["family"].as_str() {
             Some("hole_patterns") => Some(&done_hole_faces),
-            Some("fillets" | "through_steps" | "step_levels" | "risers") => Some(&finished_faces),
+            Some(
+                "fillets" | "blends" | "freeform_surfaces" | "through_steps" | "step_levels"
+                | "risers",
+            ) => Some(&finished_faces),
             _ => None,
         };
         if let Some(qualifying_faces) = qualifying_faces {
@@ -195,6 +214,25 @@ fn label(feature: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_surface_finish_covers_the_fillets_and_surfaces_it_targets() {
+        let analysis = json!({"features":[
+            {"id":"fillet", "family":"fillets", "faces":[6]},
+            {"id":"surface", "family":"freeform_surfaces", "faces":[26]},
+            {"id":"untouched", "family":"fillets", "faces":[7]}
+        ]});
+        let mut geometry = json!({"setups":[{"id":"top", "operations":[
+            {"id":"finish", "kind":"steep_shallow_finish", "target_faces":[6, 26]}
+        ]}]});
+        let outcomes = [json!({"id":"finish", "status":"planned"})];
+        let cutting = ["finish".into()].into();
+        let messages = notes(&analysis, &mut geometry, &outcomes, &cutting, "top");
+        assert_eq!(
+            messages,
+            ["Fillet (untouched): No dedicated machining operation was generated."]
+        );
+    }
 
     #[test]
     fn only_uncut_regions_of_a_partly_refused_operation_get_notes() {

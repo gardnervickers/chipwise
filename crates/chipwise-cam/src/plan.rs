@@ -1,8 +1,8 @@
 //! specify-core analysis (+ mesh) -> cam plan: what to cut, per setup, independent of tools and
 //! machine. Each setup is the part turned so its tool comes down -Z. By default X0 Y0 is on the
 //! minimum corner of the rotated original blank and Z0 is on its top.
-use crate::spec::OpKind;
 use crate::model::{Bounds, Origin, OriginXY, OriginZ, Reference, Setup, Stock};
+use crate::spec::OpKind;
 use crate::spec::targets::{self as strategy_targets, HOLE_FEATURE_FAMILY};
 use serde_json::{Map, Value, json};
 use std::cell::OnceCell;
@@ -2004,6 +2004,24 @@ fn finish_surface(
                 .filter_map(Value::as_u64)
         })
         .collect();
+    // Concave fillets and blends have no other finish. Convex rounds are
+    // the edge chamfer's.
+    let blends: std::collections::HashSet<u64> = analysis["features"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|feature| {
+            matches!(feature["family"].as_str(), Some("fillets" | "blends"))
+                && feature["record"]["side"] != "convex"
+        })
+        .flat_map(|feature| {
+            feature["faces"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_u64)
+        })
+        .collect();
     let face_triangles = |face: &Value| {
         let id = face["id"].as_u64()?;
         if dedicated_faces.contains(&id) {
@@ -2040,9 +2058,18 @@ fn finish_surface(
                 .filter_map(vertical_component)
                 .any(|component| (0.03..0.42).contains(&component))
         };
+        // A cylinder across the tool, such as a fillet between a floor and
+        // a wall, curves in Z. One along the tool is a wall corner.
+        let lying = || {
+            kind == "cylinder"
+                && face["id"].as_u64().is_some_and(|id| blends.contains(&id))
+                && v3(&face["direction"])
+                    .is_ok_and(|axis| rotate(&frame.rows, axis)[2].abs() < 0.99)
+        };
         if matches!(kind, "other" | "sphere" | "torus" | "freeform")
             || kind.contains("spline")
             || matches!(kind, "cone" | "plane") && draft()
+            || lying()
         {
             targets.extend(face["id"].as_u64());
             for triangle in triangles {
@@ -3017,5 +3044,31 @@ mod finish_surface_tests {
             surface("sphere", HOLE_FEATURE_FAMILY, &[level, shallow, steep]),
             None
         );
+    }
+
+    /// A concave fillet lying across the tool, such as one between a slot
+    /// floor and its wall, has no other finish. A wall corner along the tool
+    /// is the wall finish's, and a convex round is the edge chamfer's.
+    #[test]
+    fn only_a_concave_fillet_across_the_tool_is_a_surface_to_finish() {
+        let stock = Bounds {
+            min: [0., 0., 0.],
+            max: [10., 10., 10.],
+        };
+        let frame = Frame::new(face_rows("top"), stock, stock, stock, Origin::default());
+        let part = (stock.min, stock.max);
+        let level = [[2., 2., 8.], [3., 2., 8.], [2., 3., 8.]];
+        let steep = [[2., 2., 8.], [3., 2., 6.], [2., 3., 8.]];
+        let fillet = |axis: [f64; 3], side: &str| {
+            let analysis = json!({
+                "faces": [{"id": 0, "kind": "cylinder", "direction": axis}],
+                "features": [{"family": "fillets", "faces": [0], "record": {"side": side}}],
+            });
+            let mesh = json!({"faces": [[0, 2]]});
+            finish_surface(&analysis, &mesh, &[level, steep], &frame, part)
+        };
+        assert_eq!(fillet([1., 0., 0.], "concave"), Some((-4., true, vec![0])));
+        assert_eq!(fillet([0., 0., 1.], "concave"), None);
+        assert_eq!(fillet([1., 0., 0.], "convex"), None);
     }
 }
