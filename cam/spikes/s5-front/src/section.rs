@@ -129,6 +129,7 @@ pub(crate) struct HelixEntry {
 }
 
 /// Stock a level leaves, with the reason.
+#[derive(Clone)]
 pub(crate) struct LevelGap {
     pub(crate) reason: chipwise_cam::engine::AdaptiveGapReason,
     pub(crate) area_mm2: f64,
