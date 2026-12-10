@@ -344,10 +344,6 @@ impl LevelFamily for RegionBound<'_> {
                 ..bounded
             });
         }
-        let open = self.inner.section(&scoped(ctx, None), level, params)?;
-        let options = OffsetOptions {
-            tolerance_mm: (ctx.tolerance.total() / 20.0).min(0.005),
-        };
         let geometry = |err: Plane2dError| {
             PlanError::new(
                 ctx.op,
@@ -356,6 +352,24 @@ impl LevelFamily for RegionBound<'_> {
                 PlanErrorKind::InvalidInput,
                 format!("Bounding the roughing section to the picked region: {err}"),
             )
+        };
+        // A rest roughing's centres and travel stay beside its region, so
+        // the part's section is read only that far around it: the region's
+        // bounds grown by the air margin, a cutter radius and a pitch.
+        let window = if self.rest {
+            let radius = ctx.cutter.profile().max_radius();
+            let pitch = ctx.tolerance.total().min(0.1);
+            let margin = radius + (radius * 0.5).max(4.0 * pitch);
+            let bounds = self.region.bounds().expanded(margin + radius + pitch);
+            Some(Region2::rectangle(bounds.min, bounds.max).map_err(geometry)?)
+        } else {
+            None
+        };
+        let open = self
+            .inner
+            .section(&scoped(ctx, window.as_ref()), level, params)?;
+        let options = OffsetOptions {
+            tolerance_mm: (ctx.tolerance.total() / 20.0).min(0.005),
         };
         let combine = |left: &Region2, right: &Region2, op| {
             left.boolean(right, op, options)
@@ -468,7 +482,9 @@ mod tests {
             level: RoughingLevel,
             _: &RoughingParams,
         ) -> Result<AdaptiveSection, PlanError> {
-            if ctx.region.is_none() {
+            // A read beyond the 6 mm square region is of the part's section,
+            // windowed around the region for a rest roughing.
+            if ctx.region.is_none_or(|region| region.area() > 36.0 + 1e-6) {
                 self.open.fetch_add(1, Ordering::Relaxed);
             }
             let square = Region2::rectangle(Point2::ZERO, Point2::new(10., 10.)).unwrap();
@@ -540,7 +556,11 @@ mod tests {
                 rest,
             };
             let section = bound.section(&ctx, level(depth), &params).unwrap();
-            assert_eq!(pocket.open.load(Ordering::Relaxed), whole_part, "{rest} {depth}");
+            assert_eq!(
+                pocket.open.load(Ordering::Relaxed),
+                whole_part,
+                "{rest} {depth}"
+            );
             let removes = depth < -5. || !rest && depth < -3.;
             assert_eq!(!section.removable.components().is_empty(), removes);
         }
