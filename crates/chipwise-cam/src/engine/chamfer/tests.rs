@@ -661,9 +661,11 @@ fn chamfers_after_the_outside_profile(name: &str, step: &[u8]) {
 }
 
 #[test]
-fn default_bracket_switches_no_chamfer_off() {
-    // Top-face corner cones open away from the flipped setup's spindle.
-    let part = analyse_step(BRACKET).unwrap();
+fn the_chamfered_plates_default_job_switches_no_chamfer_off() {
+    let part = analyse_step(include_bytes!(
+        "../../../../../cam/fixtures/coupons/chamfered-plate.step"
+    ))
+    .unwrap();
     let planned = AppPlanner::default()
         .plan_with_final_stock(
             &part,
