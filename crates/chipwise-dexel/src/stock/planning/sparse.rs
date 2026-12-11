@@ -31,18 +31,29 @@ impl Remaining {
 }
 
 fn has_live_volume(ray: &Ray, area: f64) -> bool {
+    let positive = |range: Range| (range.high - range.low) * area > 0.0;
     ray.material.is_some_and(|material| {
-        (material.high - material.low) * area > 0.0
-            && ray
-                .intervals
-                .filtered(|source| source == UNCUT)
-                .any(|interval| (interval.range.high - interval.range.low) * area > 0.0)
+        positive(material)
+            && match ray.live_check {
+                // The one live interval is the envelope.
+                LiveCheck::Envelope => true,
+                LiveCheck::Slots(slots) => slots.into_iter().any(|slot| {
+                    ray.intervals
+                        .get(usize::from(slot))
+                        .is_some_and(|interval| positive(interval.range))
+                }),
+                LiveCheck::Search => ray
+                    .intervals
+                    .filtered(|source| source == UNCUT)
+                    .any(|interval| positive(interval.range)),
+            }
     })
 }
 
 pub(super) fn continue_rays(
     predecessor: &PlanningStock,
     totals: &mut ReplayTotals<'_>,
+    tiles: Option<&CutTiles>,
 ) -> Result<([ReplayVec<Ray>; 3], Remaining), String> {
     let stock = &predecessor.stock;
     let grid = stock.grid;
@@ -67,7 +78,19 @@ pub(super) fn continue_rays(
 
     // Each worker reads the same predecessor and owns one projected grid.
     // Merge in original axis and ray order, independent of worker count.
-    let gather = |axis| changed_rays(grid, axis, &stock.rays[axis], totals.sweeps, totals.offset);
+    let reuse = tiles.and_then(|tiles| Some((tiles, cut_tiles::sweeps_key(grid, totals.sweeps)?)));
+    let gather = |axis| match &reuse {
+        Some((tiles, commit)) => cut_tiles::changed_rays(
+            tiles,
+            commit,
+            grid,
+            axis,
+            &stock.rays[axis],
+            totals.sweeps,
+            totals.offset,
+        ),
+        None => changed_rays(grid, axis, &stock.rays[axis], totals.sweeps, totals.offset),
+    };
     let (x, (y, z)) = if rayon::current_num_threads() == 1 {
         (gather(0), (gather(1), gather(2)))
     } else {
@@ -108,7 +131,7 @@ pub(super) fn continue_rays(
     ))
 }
 
-fn changed_rays(
+pub(super) fn changed_rays(
     grid: Grid,
     axis: usize,
     previous: &ReplayVec<Ray>,

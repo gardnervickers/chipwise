@@ -290,7 +290,12 @@ fn local_pages_verify_a_trace_across_branches_without_replaying() {
     assert!(recorded_log.holds_snapshot(&sibling));
     assert!(!pages.holds(&hit));
     assert!(!recorded_log.holds_snapshot(&hit));
-    assert!(!pages.holds(&wide_block()), "independently allocated pages");
+    // Another branch that left the same material in the pages read holds
+    // by their content, without asking the questions again.
+    let rebuilt = local_cut(&local_cut(&wide_block(), 30.0, 70.0), 22.0, 50.0);
+    assert!(pages.holds(&rebuilt), "independently allocated pages");
+    assert_eq!(recorded_log.held_by(&rebuilt), Some(HeldBy::Tiles));
+    assert!(!pages.holds(&local_cut(&rebuilt, 5.5, 5.0)));
     assert!(!pages.holds(&block()), "different grids");
 
     let whole = log(&recorded, |stock| {

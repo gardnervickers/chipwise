@@ -18,7 +18,9 @@ use chipwise_finding::Finding;
 use chipwise_geom::{Aabb3, Point3};
 use chipwise_toolpath::Toolpath;
 
-use crate::{CommitOptions, DexelStock, Result, StockBlank, StockContact, StockView, ToolTable};
+use crate::{
+    CommitOptions, CutTiles, DexelStock, Result, StockBlank, StockContact, StockView, ToolTable,
+};
 
 /// One immutable snapshot of a job's stock, as the application keeps it.
 pub trait StockSnapshot: StockView {
@@ -86,6 +88,19 @@ pub trait StockSnapshot: StockView {
         tools: &ToolTable,
         options: CommitOptions,
     ) -> Result<(Arc<dyn StockSnapshot>, Vec<StockContact>)>;
+
+    /// [Self::commit_with_contacts], reusing what `tiles` records of
+    /// earlier commits where the model can. An accelerator: the result is
+    /// the same, and the default ignores `tiles`.
+    fn commit_reusing(
+        &self,
+        path: &Toolpath,
+        tools: &ToolTable,
+        options: CommitOptions,
+        _tiles: &CutTiles,
+    ) -> Result<(Arc<dyn StockSnapshot>, Vec<StockContact>)> {
+        self.commit_with_contacts(path, tools, options)
+    }
 
     /// The same material with empty query caches, for a reader that should
     /// not keep another reader's caches alive. An accelerator; a model
@@ -180,6 +195,17 @@ impl StockSnapshot for DexelStock {
         options: CommitOptions,
     ) -> Result<(Arc<dyn StockSnapshot>, Vec<StockContact>)> {
         let (next, contacts) = DexelStock::commit_with_contacts(self, path, tools, options)?;
+        Ok((Arc::new(next), contacts))
+    }
+
+    fn commit_reusing(
+        &self,
+        path: &Toolpath,
+        tools: &ToolTable,
+        options: CommitOptions,
+        tiles: &CutTiles,
+    ) -> Result<(Arc<dyn StockSnapshot>, Vec<StockContact>)> {
+        let (next, contacts) = self.commit_with_contacts_reusing(path, tools, options, tiles)?;
         Ok((Arc::new(next), contacts))
     }
 

@@ -237,12 +237,41 @@ impl ReadLog {
         self.checks.iter().all(|check| check(stock))
     }
 
-    /// Every read must have a complete footprint before page identity alone
-    /// can certify the operation. A missing proof replays the original log.
+    /// Every read must have a complete footprint before the material of the
+    /// tiles read alone can certify the operation. A missing proof replays
+    /// the original log.
+    #[cfg(test)]
     pub(crate) fn holds_snapshot(&self, stock: &dyn StockSnapshot) -> bool {
-        self.tiles.as_ref().is_some_and(|tiles| tiles.holds(stock)) || self.holds(stock)
+        self.held_by(stock).is_some()
+    }
+
+    /// Which check certified the stock, for the timing log.
+    pub(crate) fn held_by(&self, stock: &dyn StockSnapshot) -> Option<HeldBy> {
+        if self.tiles.as_ref().is_some_and(|tiles| tiles.holds(stock)) {
+            Some(HeldBy::Tiles)
+        } else if self.holds(stock) {
+            Some(HeldBy::Answers)
+        } else {
+            None
+        }
+    }
+
+    /// Whether every read had a footprint, so tiles can certify the log.
+    pub(crate) fn has_tiles(&self) -> bool {
+        self.tiles.is_some()
     }
 }
+
+/// The level of [ReadLog::held_by].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum HeldBy {
+    /// Every tile read holds the same material.
+    Tiles,
+    /// Every recorded question has the same answer.
+    Answers,
+}
+
+impl ReadLog {}
 
 /// A commit record as its readers see it. Planners read its collisions,
 /// with their times, and whether it removed any material, never how much.

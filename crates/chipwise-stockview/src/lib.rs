@@ -23,13 +23,13 @@ mod views;
 
 pub use analytic::{AnalyticStock, StockBlank};
 pub use clearance::{
-    FrozenSourceLog, LocalClearanceStats, LocalStockClearance, SharedStock, SourceLog, SourceRead, StockAbove,
-    StockDistance, StockScenes, SweptSource, SweptStatus, swept_stock_above, swept_stock_clear,
-    swept_stock_probe, swept_stock_status,
+    FrozenSourceLog, LocalClearanceStats, LocalStockClearance, SharedStock, SourceLog, SourceRead,
+    StockAbove, StockDistance, StockScenes, SweptSource, SweptStatus, swept_stock_above,
+    swept_stock_clear, swept_stock_probe, swept_stock_status,
 };
 pub use commit::{
-    CommitOptions, CommitRecord, DexelStock, Lowered, LoweredMove, StockContact,
-    StockReadTiles, StockTimingSummary, ToolTable, lowered,
+    CommitOptions, CommitRecord, DexelStock, Lowered, LoweredMove, StockContact, StockReadTiles,
+    StockTimingSummary, ToolTable, lowered,
 };
 pub use engagement::{
     AngleInterval, BandResolution, Engagement, EngagementBand, EngagementDensity,
@@ -110,7 +110,7 @@ impl std::error::Error for StockError {}
 type Result<T> = std::result::Result<T, StockError>;
 
 pub use chipwise_dexel::stock::planning::{
-    CutterColumnAudit, CutterColumnVerdict, FlatCutterSweep,
+    CutTileStats, CutTiles, CutterColumnAudit, CutterColumnVerdict, FlatCutterSweep,
 };
 
 /// Part-frame planning queries. Returned views share immutable cached data.
@@ -876,7 +876,10 @@ impl<M: StockModel> StockView for M {
                 if bounds.is_empty() {
                     return Presence::Unknown;
                 }
-                proved(clearance_box_is_empty(self, probe::closed_box_bounds(bounds)))
+                proved(clearance_box_is_empty(
+                    self,
+                    probe::closed_box_bounds(bounds),
+                ))
             }
             Region::Cylinder { start, end, radius } => proved(StockModel::excludes_axial_cylinder(
                 self, start, end, radius,

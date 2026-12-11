@@ -1134,3 +1134,41 @@ fn flip_coupon_edit_scenarios() {
         cache.plan_preview(&part, cold.job.clone()).unwrap();
     }
 }
+
+/// A stepover edit on the first toolpath of the flip coupon changes its
+/// material only in places. The later commits run again on the changed
+/// stock and take the ray tiles the edit left alone from the record of the
+/// cold plan; the result is the bytes of a plan with every store off, and
+/// each reused tile is swept again and compared.
+#[test]
+fn a_local_stock_edit_reuses_the_untouched_tiles_of_later_commits() {
+    let part = analyse_step(include_bytes!(
+        "../../../../../cam/fixtures/coupons/flip.step"
+    ))
+    .unwrap();
+    let mut cache = Planner::default();
+    let job = cache.with_suggested_setups(&part, Job::default()).unwrap();
+    let cold = cache.plan_preview(&part, job).unwrap();
+    let first = cold.programs[0].toolpaths[0].op.0.clone();
+    let tiles = cache.operations.commits.tiles.clone().unwrap();
+    let before = tiles.stats();
+    cache.operations.commits.misses.clear();
+    let mut job = cold.job.clone();
+    operation(&mut job, &first).overrides.insert(
+        crate::engine::spec::params::STEPOVER.key().into(),
+        json!(20.0),
+    );
+    crate::engine::verify_read_reuse_for_test(true);
+    let warm = cache.plan_preview(&part, job.clone());
+    crate::engine::verify_read_reuse_for_test(false);
+    let warm = warm.unwrap();
+    let fresh = uncached().plan_preview(&part, job).unwrap();
+    assert!(bytes(&warm) == bytes(&fresh), "differs from a fresh plan");
+    assert!(
+        cache.operations.commits.misses.len() > 1,
+        "the edit changes the material: {:?}",
+        cache.operations.commits.misses
+    );
+    let after = tiles.stats();
+    assert!(after.hits > before.hits, "{before:?} {after:?}");
+}
