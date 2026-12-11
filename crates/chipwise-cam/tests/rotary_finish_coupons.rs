@@ -379,3 +379,55 @@ fn coupon_rotary_finish_lines_along_the_axis_cut_one_way_with_a_locked() {
         .collect();
     assert!(ways.iter().any(|dx| *dx > 0.0) && ways.iter().any(|dx| *dx < 0.0));
 }
+
+/// A ball held 0.75 mm beside the rotary axis finishes the eccentric round
+/// with its axis line passing the rotary axis at that distance throughout,
+/// so it never cuts with its dead centre (A4, #323).
+#[test]
+fn coupon_rotary_finish_contact_offset_keeps_the_ball_off_its_centre() {
+    use chipwise_toolpath::{MoveKind, Span};
+    let part = coupon(ECCENTRIC);
+    let (mut job, id) = finish_job(&part, "bm3", None);
+    let op = job.operations.iter_mut().find(|op| op.id == id).unwrap();
+    op.overrides.insert("contact_offset_mm".into(), json!(0.75));
+    let planned = Planner::default()
+        .plan_preview_with_registry(&part, job, &NextRegistry::with_builtin_strategies())
+        .unwrap();
+    let path = planned.programs[0]
+        .toolpaths
+        .iter()
+        .find(|path| path.op.0 == id)
+        .unwrap_or_else(|| panic!("{:?}", planned.operation_outcomes));
+    let mut checked = 0;
+    for span in &path.spans {
+        let poses: Vec<(chipwise_geom::Point3, chipwise_geom::Vec3)> = match span {
+            Span::Simultaneous { samples, .. } => samples
+                .iter()
+                .filter(|sample| sample.kind == MoveKind::Cut)
+                .map(|sample| (sample.tip, sample.axis.get()))
+                .collect(),
+            Span::ConstantAxis { moves, axis, .. } => moves
+                .iter()
+                .filter(|motion| motion.kind == MoveKind::Cut)
+                .map(|motion| (motion.curve.start(), axis.get()))
+                .collect(),
+            _ => Vec::new(),
+        };
+        for (tip, axis) in poses {
+            // The tool's axis line's distance from the X axis.
+            let normal = axis.cross(chipwise_geom::Vec3::X);
+            if normal.length() < 1e-9 {
+                continue;
+            }
+            let distance = (tip - chipwise_geom::Point3::ZERO)
+                .dot(normal.normalize())
+                .abs();
+            assert!(
+                (distance - 0.75).abs() < 0.05,
+                "axis line {distance} mm from the axis"
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 100, "{checked}");
+}

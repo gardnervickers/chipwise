@@ -10,6 +10,7 @@ use chipwise_camcore::{
 use chipwise_geom::{FaceId, Unit3, Vec3};
 use chipwise_ops_rotary::{
     finish::{self, FinishStyle, HelicalFinish, OneWayLines, PlacedRows, RotaryFinish, Stepover},
+    offset::{AlongTool, OffsetNormal},
     reach::{self, ReachMap, ReachOptions},
     rows,
     wrapped::WrapFrame,
@@ -19,8 +20,8 @@ use serde_json::Value;
 
 use super::PlanOperation;
 use super::spec::params::{
-    BAND_END, BAND_END_FROM, BAND_START, BAND_START_FROM, FEED, LINKING, MAX_CUSP_HEIGHT, PLUNGE,
-    Param, ROTARY_EXTENT, ROTARY_LAYOUT, SPINDLE_RPM, STEPOVER,
+    BAND_END, BAND_END_FROM, BAND_START, BAND_START_FROM, CONTACT_OFFSET, FEED, LINKING,
+    MAX_CUSP_HEIGHT, PLUNGE, Param, ROTARY_EXTENT, ROTARY_LAYOUT, SPINDLE_RPM, STEPOVER,
 };
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, environment};
 
@@ -427,6 +428,7 @@ fn reach_map(
     mount: &chipwise_kinematics::Setup,
     seam: Unit3,
     [first, last]: [f64; 2],
+    offset: f64,
 ) -> Result<ReachMap, NextPlanError> {
     let invalid = |message: String| super::input_error(input.operation, message);
     let mesh = input.part_mesh().map_err(invalid)?;
@@ -461,6 +463,7 @@ fn reach_map(
             axial: [first - radius, last + radius],
             spacing: (share * radius).clamp(finest, coarsest),
             outside,
+            offset,
         },
     )
     .map_err(invalid)
@@ -527,7 +530,22 @@ impl NextPlanner for Planner {
         let picked = PickedBand::measure(&input, &machine, &mount, seam, "the finish")?;
         // Finish only the faces the tool reaches held radial to the axis;
         // the rest are named once for an indexed finish.
-        let map = reach_map(&input, tool, &machine, &mount, seam, picked.axial)?;
+        // The tool's axis held beside the rotary axis, so a ball touches a
+        // round off its centre; within the cutter's radius.
+        let offset = number(&CONTACT_OFFSET).unwrap_or(0.0);
+        let cutter = input
+            .assembly(tool)
+            .map_err(invalid)?
+            .cutter()
+            .profile()
+            .max_radius();
+        if !(offset.is_finite() && offset.abs() <= cutter) {
+            return Err(invalid(format!(
+                "The contact offset must be within the cutter's radius of {} mm",
+                crate::plan::r(cutter)
+            )));
+        }
+        let map = reach_map(&input, tool, &machine, &mount, seam, picked.axial, offset)?;
         let picked = picked.keep_reached(
             &map.reached_faces(),
             &input,
@@ -728,8 +746,8 @@ impl NextPlanner for Planner {
                 // Each line ramps in at the plunge feed, rises out and
                 // travels back at the cutting feed.
                 let length = axial[1] - axial[0];
-                minutes += lines as f64
-                    * (LINE_RAMP_MM / plunge + (length + 3.0 * LINE_RAMP_MM) / feed);
+                minutes +=
+                    lines as f64 * (LINE_RAMP_MM / plunge + (length + 3.0 * LINE_RAMP_MM) / feed);
             }
         }
         let estimate_readout = serde_json::json!({
@@ -796,13 +814,26 @@ impl NextPlanner for Planner {
                 &turning
             }
         };
+        let offset_normal = OffsetNormal {
+            origin: frame.origin(),
+            direction: frame.axis(),
+            offset,
+        };
+        let policy: &dyn chipwise_camcore::axis::AxisPolicy = if offset == 0.0 {
+            &ChartNormal
+        } else {
+            &offset_normal
+        };
+        // An offset tool is located along its own axis, not the chart normal.
+        let along_tool = AlongTool(pattern);
+        let pattern: &dyn Pattern = if offset == 0.0 { pattern } else { &along_tool };
         let job = OpInput {
             op: OpId(operation.id().to_owned()),
             tool: ToolId(tool.into()),
             chart: frame.chart(),
             region: None,
             pattern,
-            policy: &ChartNormal,
+            policy,
             projection: Default::default(),
             fit_located_arcs: false,
             collision_response: CollisionResponse::Fail,

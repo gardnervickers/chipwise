@@ -177,6 +177,8 @@
 {"case":"unit/clearance","unit":"mm"}
 {"case":"unit/clearance_z_mm","unit":""}
 {"case":"unit/compensation","unit":""}
+{"case":"unit/contactOffset","unit":"mm"}
+{"case":"unit/contact_offset_mm","unit":""}
 {"case":"unit/containment","unit":""}
 {"case":"unit/coolant","unit":""}
 {"case":"unit/corner_clearance_mm","unit":""}

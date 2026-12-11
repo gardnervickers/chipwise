@@ -100,6 +100,7 @@ pub(super) const ROTARY_FINISH_FIELDS: &[&Setting] = &[
     &ROTARY_LAYOUT,
     &LINKING,
     &STEPOVER,
+    &CONTACT_OFFSET,
     &BAND_START_FROM,
     &BAND_START,
     &BAND_END_FROM,

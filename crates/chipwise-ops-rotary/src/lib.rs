@@ -8,6 +8,7 @@
 pub mod finish;
 pub mod index_move;
 pub mod indexed;
+pub mod offset;
 pub mod reach;
 pub mod rough;
 pub mod rows;
