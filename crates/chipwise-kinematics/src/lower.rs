@@ -76,6 +76,9 @@ pub struct LowerOptions {
     /// The caller bounds the entire setup below this plane. The controller
     /// must allow a vertical move from its M6 arrival position to the plane.
     pub xyz_entry_clearance_z: Option<f64>,
+    /// Machine-aligned work Z above the stock and fixtures at every table
+    /// angle. For table-only rotary machines with an unknown M6 position.
+    pub table_clearance_z: Option<f64>,
     /// Work Z below which posted lateral rapids require a linker certificate,
     /// keyed by canonical operation ID. Used by XYZ post readback.
     pub xyz_rapid_clearance_by_op: BTreeMap<String, f64>,
@@ -97,6 +100,7 @@ impl Default for LowerOptions {
             exact_index_windings: false,
             rewind_distance_mm: 10.0,
             xyz_entry_clearance_z: None,
+            table_clearance_z: None,
             xyz_rapid_clearance_by_op: BTreeMap::new(),
             clearance_radius_mm: 0.0,
         }
@@ -582,6 +586,20 @@ pub fn lower_reusing(
 ) -> Result<Lowered, LoweringError> {
     control.check()?;
     let nonnegative = |v: f64| v.is_finite() && v >= 0.0;
+    if options.table_clearance_z.is_some_and(|z| {
+        !z.is_finite()
+            || machine.rotaries().is_empty()
+            || machine
+                .rotaries()
+                .iter()
+                .any(|axis| axis.side != chipwise_tools::RotarySide::Table)
+            || setup.start_joints.is_some()
+            || clearance.is_none()
+    }) {
+        return Err(LoweringError::InvalidOptions(
+            "Table clearance requires a rotary table with clearance checking and an unspecified initial position",
+        ));
+    }
     if options.xyz_entry_clearance_z.is_some_and(|z| {
         !z.is_finite()
             || !machine.rotaries().is_empty()
@@ -658,9 +676,19 @@ pub fn lower_reusing(
         spindle: None,
         positioned_tool: None,
         started: false,
+        park_after: false,
     };
     for (op, path) in toolpaths.iter().enumerate() {
         control.check()?;
+        carried.park_after = options.table_clearance_z.is_some()
+            && toolpaths.get(op + 1).is_none_or(|next| {
+                next.tool != path.tool
+                    || next
+                        .spans
+                        .iter()
+                        .take_while(|span| matches!(span, Span::Event(_)))
+                        .any(|span| matches!(span, Span::Event(MachineEvent::ToolChange { .. })))
+            });
         let lowered = match store.and_then(|store| store.load(op, &carried)) {
             Some(known) => known,
             None => {
@@ -866,7 +894,10 @@ impl<'a> Env<'a> {
                 }
                 continue;
             }
-            let entry_clearance = options.xyz_entry_clearance_z.filter(|_| !positioned);
+            let entry_clearance = options
+                .xyz_entry_clearance_z
+                .or(options.table_clearance_z)
+                .filter(|_| !positioned);
             if prior.is_none() {
                 if let Some(entry) = first {
                     context.record_axis(&entry.state);
@@ -897,7 +928,21 @@ impl<'a> Env<'a> {
             };
             let at = &nodes[end.node].at;
             if let Some(z) = entry_clearance {
-                context.xyz_entry(start, z, at)?;
+                // The connecting span starts at the previous tool's last tip.
+                // M6 has already withdrawn that tool. Index the new one at
+                // the tool-change position, then approach the destination.
+                if options.table_clearance_z.is_some()
+                    && matches!(
+                        action,
+                        Action::Reposition(_, RepositionReason::OrientationChange)
+                    )
+                    && current.as_ref().is_some_and(|state| state.matches(start))
+                {
+                    context.record_axis(&end.state);
+                    prior = Some(end.state.clone());
+                    continue;
+                }
+                context.vertical_clearance(start, z, at, true)?;
             }
             positioned = true;
             context.record_axis(&end.state);
@@ -938,6 +983,12 @@ impl<'a> Env<'a> {
             }
             prior = Some(end.state.clone());
         }
+        if carried.park_after
+            && let (Some(state), Some(node), Some(z)) =
+                (&prior, nodes.last(), options.table_clearance_z)
+        {
+            context.vertical_clearance(state, z, &node.at, false)?;
+        }
         control.report(op, LowerStage::Emit, 1.0)?;
         let spindle = context.spindle;
         Ok(OperationLowering {
@@ -953,6 +1004,7 @@ impl<'a> Env<'a> {
                     carried.positioned_tool.clone()
                 },
                 started: true,
+                park_after: false,
             },
         })
     }

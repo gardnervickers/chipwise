@@ -65,6 +65,20 @@ optional `g28: true` Z retracts as controller-managed motion, with the
 arrival pose assumed at the start of the next lowered move. Verify the
 controller's M6 arrival and any stored G28 route independently.
 
+The STEP app uses the job's stored G28 policy, enabled by default. It
+requires the stored Z and the M6 arrival to clear the setup with the
+longest tool. The tool change itself has no modeled travel time.
+On a table-only machine the app bounds the stock and fixture sweep in
+machine-aligned work coordinates. The outgoing tool retracts above that
+sweep. The new tool indexes directly at the tool-change position, takes
+length compensation and moves to clearance Z, then XY, before engaging
+TCP and descending. Both Z and XY commands are checked even if nominal
+readback would omit them as zero-length moves. The last tool retracts
+above the same sweep before TCP cancellation and return to rotary zero.
+Same-tool turns use checked rapid segments with the carriage endpoints at
+constant height. Under TCP their part-frame Z words can vary as the table
+turns.
+
 XYZ and arc centre words default to four decimals, overridable with
 `linear_decimals` or the machine profile's `decimals` field. Physical
 angles use at least four decimals and increase up to nine to fit the post
@@ -219,12 +233,10 @@ differs in `linuxcnc-tcp`.
   readback matches their legs. The old input could declare a drill or peck
   cycle alongside already expanded moves and compact that recorded run.
   TCP needs canonical cycle intent and the supported peck reentry.
-- **Tool changes and clearance.** G28 before M6 remains available with
-  `g28: true`. The TCP dialect defaults to no G28 and has no preloaded-tool
-  mode, legacy M6 and T/H profile restrictions, or post-level minimum
-  safe-Z check at entry, tool change and exit. Safe Z and clearance above
-  stock belong in planning and lowering. TCP uses the lowered next move's
-  start as the assumed M6 arrival pose.
+- **Tool changes and clearance.** The standalone TCP dialect defaults to
+  no G28. The STEP app supplies the job's G28 policy and the setup
+  clearance from lowering. TCP assumes the lowered next move's start as
+  the nominal M6 arrival and requires controller-managed tool changes.
 - **Modal handoffs and coolant.** The TCP post emits flood M8, mist M7 and
   off M9. A LinuxCNC job with an explicit `air_via_m7` mapping uses M7 for air.
   The legacy post also applied a job coolant override, enforced the

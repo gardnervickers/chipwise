@@ -149,7 +149,7 @@ pub(super) struct Plan<'a> {
     pub item_context: Vec<Option<&'a TcpMove>>,
     /// The work offset block, `usize::MAX` in a stretch without the header.
     pub work_offset_line: usize,
-    pub xyz_entry_blocks: BTreeMap<usize, String>,
+    pub positioning_blocks: BTreeMap<usize, String>,
     /// Warnings about one block, by its line, which the joined program
     /// numbers in the whole program.
     pub line_warnings: Vec<(usize, String)>,
@@ -464,7 +464,7 @@ pub(super) fn emit<'a>(
             events: Vec::new(),
             item_context: Vec::new(),
             work_offset_line: usize::MAX,
-            xyz_entry_blocks: BTreeMap::new(),
+            positioning_blocks: BTreeMap::new(),
             line_warnings: Vec::new(),
             converted_feeds: BTreeMap::new(),
             operation_comment_lines: Vec::new(),
@@ -978,6 +978,7 @@ impl<'a> Writer<'a> {
             return Err(self.bad_wear("Cancel wear compensation with G40 before program end"));
         }
         self.set_blend(0.0)?;
+        self.require_table_park()?;
         self.plan.posted.wear_registers.sort_unstable();
         self.plan.posted.wear_registers.dedup();
         let shutdown = self.block("M5 M9")?;
@@ -985,6 +986,20 @@ impl<'a> Writer<'a> {
         self.expect_coolant(shutdown, "M9");
         if self.switch.is_some() {
             self.cancel()?;
+        }
+        if self.table_clearance().is_some() {
+            // Lowering retracts the last tool above the whole swept table.
+            // Return with TCP off so the carriage stays put during the turn.
+            if self
+                .request
+                .machine
+                .rotaries()
+                .iter()
+                .any(|axis| !axis.travel.contains(0.))
+            {
+                return Err(self.bad("The table zero is outside rotary travel"));
+            }
+            self.rotary_position([0.; 3])?;
         }
         for block in self.desc.end {
             self.block(block)?;
@@ -1071,6 +1086,7 @@ impl<'a> Writer<'a> {
     }
 
     fn tool_change(&mut self, index: usize) -> Result<(), Error> {
+        self.require_table_park()?;
         let tool = *self
             .plan
             .tool_table
@@ -1092,15 +1108,36 @@ impl<'a> Writer<'a> {
             None
         };
         let line = self.block(format!("T{} M6", tool.number))?;
-        self.position_rotaries(index)?;
+        let next = self.next_for_tool(index);
+        if let Some(next) = next
+            && self.plan.multi
+        {
+            let target = grid(self.rotary, abc(next.from)).map_err(|e| self.bad(e))?;
+            self.rotary_position(target)?;
+        }
+        // Establish Z, then XY in the machine-aligned, length-compensated
+        // work frame. After TCP engages a Z-only command in the part frame
+        // could move the carriage laterally on a tilted table.
+        let entry = next.zip(self.table_clearance());
         let length_line = match self.switch {
-            Some(Switch::LengthG { on, .. }) => {
+            Some(Switch::LengthG { on, .. }) if entry.is_none() => {
                 self.tool_length(&g_word(on), Some(tool.length_register))?
             }
             mode => {
                 let length_line = self.tool_length("G43", Some(tool.length_register))?;
-                if let Some(Switch::SeparateM { on, .. }) = mode {
-                    self.switch_m(on)?;
+                if let Some((motion, floor)) = entry {
+                    let position = self.table_position(motion, floor)?;
+                    self.positioning_blocks(position)?;
+                    let safe_z = &mut self.plan.posted.operation_heights[motion.op]
+                        .safe_z_after_tool_change_mm;
+                    *safe_z = Some(safe_z.map_or(position[2], |z| z.max(position[2])));
+                }
+                match mode {
+                    Some(Switch::SeparateM { on, .. }) => self.switch_m(on)?,
+                    Some(Switch::LengthG { on, .. }) => {
+                        self.tool_length(&g_word(on), Some(tool.length_register))?;
+                    }
+                    _ => {}
                 }
                 length_line
             }
@@ -1129,18 +1166,54 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    /// Turn every rotary to where the next move of this tool starts, at the
-    /// tool change and before length compensation or TCP is switched on, so
-    /// the part turns with the tool retracted and no move at an index is
-    /// posted without its rotary words. The program never assumes where a
-    /// rotary was left.
-    fn position_rotaries(&mut self, tool: usize) -> Result<(), Error> {
-        let rotaries = self.request.machine.rotaries();
-        if rotaries.is_empty() {
+    fn table_clearance(&self) -> Option<f64> {
+        self.request.lowering_options?.table_clearance_z
+    }
+
+    fn require_table_park(&self) -> Result<(), Error> {
+        let Some(floor) = self.table_clearance() else {
             return Ok(());
+        };
+        let Some(index) = self.move_index.checked_sub(1) else {
+            return Ok(());
+        };
+        let (_, previous) = self.plan.moves[index];
+        let position = pivot::carriage(
+            self.plan.kin.as_ref(),
+            self.plan.frame.work_point(xyz(previous.to)),
+            abc(previous.to),
+            self.gauge(previous)?,
+        );
+        if position[2] + 1e-8 < floor {
+            return Err(self
+                .bad("Retract above table clearance before changing tools or returning to zero"));
         }
-        let next = self
-            .at
+        Ok(())
+    }
+
+    fn table_position(&self, motion: &TcpMove, floor: f64) -> Result<Point, Error> {
+        let start = self.plan.frame.work_point(xyz(motion.from));
+        let position = pivot::carriage(
+            self.plan.kin.as_ref(),
+            start,
+            abc(motion.from),
+            self.gauge(motion)?,
+        );
+        if !self.plan.multi || position[2] + 1e-8 < floor {
+            return Err(self.bad("Lowered table entry does not start at clearance"));
+        }
+        let mut rounded = grid(self.linear, position).map_err(|e| self.bad(e))?;
+        if rounded[2] + 1e-8 < floor {
+            rounded[2] = self
+                .linear
+                .rounded(rounded[2] + self.linear.quantum())
+                .map_err(|e| self.bad(e))?;
+        }
+        Ok(rounded)
+    }
+
+    fn next_for_tool(&self, tool: usize) -> Option<&'a TcpMove> {
+        self.at
             .as_ref()
             .map(|at| at.motion)
             .filter(|motion| motion.tool == tool)
@@ -1149,17 +1222,21 @@ impl<'a> Writer<'a> {
                     .iter()
                     .map(|(_, motion)| *motion)
                     .find(|motion| motion.tool == tool)
-            });
-        let Some(next) = next else {
-            return Ok(());
-        };
-        let target = grid(self.rotary, abc(next.from)).map_err(|e| self.bad(e))?;
+            })
+    }
+
+    /// Turn with the spindle withdrawn and compensation off. Never assume
+    /// where the rotaries stood when this program began.
+    fn rotary_position(&mut self, target: Point) -> Result<(), Error> {
+        let rotaries = self.request.machine.rotaries();
         let mut words = vec!["G0".to_string()];
         for axis in rotaries {
             let i = axis.name.index() - 3;
             words.push(self.rotary_word(axis.name, i, target[i])?);
         }
-        let line = self.block(words.join(" "))?;
+        let block = words.join(" ");
+        let line = self.block(&block)?;
+        self.plan.positioning_blocks.insert(line, block);
         self.plan.posted.rotary_position_lines.push(line);
         self.angles = target;
         Ok(())
@@ -1240,21 +1317,26 @@ impl<'a> Writer<'a> {
                             .map_err(|e| self.bad(e))?;
                     }
                 }
-                self.xyz_entry_blocks(tip)?;
+                self.positioning_blocks(tip)?;
                 let safe_z =
                     &mut self.plan.posted.operation_heights[motion.op].safe_z_after_tool_change_mm;
                 *safe_z = Some(safe_z.map_or(tip[2], |previous| previous.max(tip[2])));
             }
             let tool_number = self.plan.tool_table[motion.tool].number;
             let gauge = self.plan.posted.gauge_lengths[&tool_number];
-            let entry =
+            let entry = if let Some(floor) = self.table_clearance() {
+                self.table_position(motion, floor)?
+            } else {
                 xyz(self
                     .plan
                     .kin
-                    .joints_for_tip(tip, joints(tip, abc(motion.from)), gauge));
+                    .joints_for_tip(tip, joints(tip, abc(motion.from)), gauge))
+            };
             let mut offset = self.request.setup.work_offset.unwrap_or_default();
             // G43 applies Z before M-code switches (and stays in effect on XYZ).
-            if !matches!(self.switch, Some(Switch::LengthG { .. })) {
+            if self.table_clearance().is_some()
+                || !matches!(self.switch, Some(Switch::LengthG { .. }))
+            {
                 offset[2] += gauge;
             }
             self.plan
@@ -1266,7 +1348,7 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    fn xyz_entry_blocks(&mut self, [x, y, z]: Point) -> Result<(), Error> {
+    fn positioning_blocks(&mut self, [x, y, z]: Point) -> Result<(), Error> {
         // M6 may leave the controller at any XY. Establish work Z before
         // programming either lateral coordinate. Readback models the M6
         // arrival at the entry target, so these blocks have no known length.
@@ -1275,7 +1357,7 @@ impl<'a> Writer<'a> {
         let traverse = format!("G0 {} {}", word('X', x)?, word('Y', y)?);
         for block in [lift, traverse] {
             let line = self.block(&block)?;
-            self.plan.xyz_entry_blocks.insert(line, block);
+            self.plan.positioning_blocks.insert(line, block);
         }
         Ok(())
     }
