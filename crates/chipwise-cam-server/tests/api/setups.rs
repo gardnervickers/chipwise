@@ -1172,30 +1172,8 @@ async fn bodies_are_picked_as_stock_and_fixture() {
             .clone()
     };
     let (stock, fixture) = (find(-1., 44.), find(-6., 60.));
-    // The part mesh says which body each triangle belongs to.
-    let bytes = response_bytes(
-        request("GET", &job.path("/mesh?what=part"), "", Body::empty(), None).await,
-        StatusCode::OK,
-    )
-    .await;
-    let length = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
-    let gltf: Value = serde_json::from_slice(&bytes[20..20 + length]).unwrap();
-    fn find_key<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
-        match value {
-            Value::Object(fields) => fields
-                .get(key)
-                .or_else(|| fields.values().find_map(|item| find_key(item, key))),
-            Value::Array(items) => items.iter().find_map(|item| find_key(item, key)),
-            _ => None,
-        }
-    }
-    let body_ids: std::collections::BTreeSet<u64> = find_key(&gltf, "bodyIds")
-        .and_then(Value::as_array)
-        .unwrap()
-        .iter()
-        .map(|id| id.as_u64().unwrap())
-        .collect();
-    assert_eq!(body_ids, [0, 1, 2].into());
+    // Every solid is machined while none is picked: no body is drawn apart.
+    assert!(drawn_bodies(&job).await.is_empty());
     let picked = job
         .edit(
             "PUT",
@@ -1214,6 +1192,13 @@ async fn bodies_are_picked_as_stock_and_fixture() {
         listed["selection"],
         json!({"stock":stock,"fixture":fixture})
     );
+    // The stock and fixture bodies are drawn as their meshes.
+    assert_eq!(
+        drawn_bodies(&job).await,
+        [stock.as_str().unwrap(), fixture.as_str().unwrap()]
+            .map(str::to_owned)
+            .into()
+    );
     let twice = json_request(
         "PUT",
         &job.path("/bodies"),
@@ -1225,15 +1210,52 @@ async fn bodies_are_picked_as_stock_and_fixture() {
     assert!(twice.to_string().contains("not two of them"), "{twice}");
 }
 
+/// The bodies the job does not machine, by the IDs their meshes carry.
+async fn drawn_bodies(job: &Job) -> std::collections::BTreeSet<String> {
+    let bytes = response_bytes(
+        request(
+            "GET",
+            &job.path("/mesh?what=bodies"),
+            "",
+            Body::empty(),
+            None,
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    let length = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    let gltf: Value = serde_json::from_slice(&bytes[20..20 + length]).unwrap();
+    gltf["meshes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|mesh| mesh["primitives"].as_array().unwrap())
+        .map(|primitive| primitive["extras"]["bodyId"].as_str().unwrap().to_owned())
+        .collect()
+}
+
 /// An assembly STEP (one product per body, as Inventor or OpenCascade
-/// write it) opens on its product with the most faces, lists the others as
-/// bodies, and picking another as the part reads that product instead.
+/// write it) opens on its product with the most faces and draws the others
+/// as meshes. Another product is made the part as a new version of the
+/// model is: compared first, then opened as a new job, where a pick of the
+/// old part is reported lost and the old part is a body like the others.
 #[tokio::test]
 async fn an_assembly_opens_and_another_product_is_picked_as_the_part() {
-    const ASSEMBLY: &[u8] =
-        include_bytes!("../../../../cam/fixtures/coupons/bodies-assembly.step");
+    use std::time::Duration;
+    use tokio::time::{sleep, timeout};
+    const ASSEMBLY: &[u8] = include_bytes!("../../../../cam/fixtures/coupons/bodies-assembly.step");
     let job = Job::upload_empty("bodies-assembly.step", ASSEMBLY).await;
-    let opened = job.plan(1).await;
+    job.plan(1).await;
+    let picked = job
+        .edit(
+            "PATCH",
+            "/settings",
+            json!({"machine":{"profileId":"generic-mill"}}),
+            1,
+        )
+        .await;
+    let opened = job.plan(rev(&picked)).await;
     assert_eq!(
         opened["file"]["modelBounds"]["max"],
         json!([20.0, 15.0, 10.0])
@@ -1244,16 +1266,103 @@ async fn an_assembly_opens_and_another_product_is_picked_as_the_part() {
     let block = bodies
         .iter()
         .find(|body| body["bounds"]["min"][2] == json!(-1.0))
+        .unwrap();
+    let plate = bodies
+        .iter()
+        .find(|body| body["product"].is_null())
         .unwrap()["id"]
         .clone();
-    let picked = job
-        .edit("PUT", "/bodies", json!({"part":block}), rev(&opened))
+    assert_eq!(drawn_bodies(&job).await.len(), 2);
+    // A body of another product is not the part's to pick in place.
+    let refused = json_request(
+        "PUT",
+        &job.path("/bodies"),
+        json!({"part":block["id"]}),
+        Some(rev(&opened)),
+        StatusCode::UNPROCESSABLE_ENTITY,
+    )
+    .await;
+    assert!(refused.to_string().contains("another product"), "{refused}");
+    // A setup zeroed on the plate's hole.
+    let part = chipwise_cam::analyse_step(ASSEMBLY).unwrap();
+    let wall = part.analysis["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|face| face["kind"] == "cylinder")
+        .unwrap()["id"]
+        .as_u64()
+        .unwrap();
+    let added = job
+        .edit(
+            "POST",
+            "/setups",
+            json!({"origin":{"pick":format!("face-{wall}"),"z":"stockTop"}}),
+            rev(&opened),
+        )
         .await;
-    let planned = job.plan(rev(&picked)).await;
+    job.plan(rev(&added)).await;
+    let product = block["product"].as_u64().unwrap();
+    let pick = |apply: bool| {
+        format!(
+            "--b\r\nContent-Disposition: form-data; name=\"product\"\r\n\r\n{product}\r\n\
+             --b\r\nContent-Disposition: form-data; name=\"apply\"\r\n\r\n{apply}\r\n--b--\r\n"
+        )
+        .into_bytes()
+    };
+    let send = |apply: bool| {
+        let path = job.path("/model");
+        async move {
+            let response = request(
+                "POST",
+                &path,
+                "multipart/form-data; boundary=b",
+                pick(apply),
+                None,
+            )
+            .await;
+            serde_json::from_slice::<Value>(&response_bytes(response, StatusCode::OK).await)
+                .unwrap()
+        }
+    };
+    let checked = send(false).await;
+    assert_eq!(
+        checked["report"]["size"]["after"],
+        json!([44.0, 34.0, 12.0]),
+        "{checked}"
+    );
+    assert_eq!(
+        checked["report"]["detached"][0]["kind"], "setup",
+        "{checked}"
+    );
+    assert!(checked["jobId"].is_null());
+    let applied = send(true).await;
+    let moved = format!("/api/jobs/{}", applied["jobId"].as_str().unwrap());
+    let planned = timeout(test_wait(), async {
+        loop {
+            let job = get(&moved).await;
+            if job["planning"] == false && job["file"]["modelBounds"].is_object() {
+                return job;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
     assert_eq!(
         planned["file"]["modelBounds"]["max"],
         json!([22.0, 17.0, 11.0])
     );
+    let listed = get(&format!("{moved}/bodies")).await;
+    let ids: Vec<&Value> = listed["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|body| &body["id"])
+        .collect();
+    assert_eq!(ids.len(), 3, "{listed}");
+    // The plate is now another product's body.
+    assert!(!ids.contains(&&plate), "{listed}");
 }
 
 /// ux40 r2 S10: on the plate picked out of a STEP with its stock and

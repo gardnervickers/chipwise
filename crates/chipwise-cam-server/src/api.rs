@@ -572,11 +572,18 @@ async fn mesh(
     Query(query): Query<MeshQuery>,
 ) -> Result<Response, ApiError> {
     let job = app.find_job(&id).await?;
-    let (part, planned) = {
+    let (part, planned, selection) = {
         let state = job.lock()?;
         check_rev(&state, query.rev)?;
         let planned = state.display_plan()?;
-        (state.part.clone().expect("planned part"), planned)
+        // The bodies left out of the machined part are drawn from the
+        // part as it was read.
+        let part = if query.what == "bodies" {
+            state.whole_part()?
+        } else {
+            state.part.clone().expect("planned part")
+        };
+        (part, planned, state.draft.engine.bodies.clone())
     };
     let part = match &query.model {
         Some(sha) => app.cached_part(sha).ok_or_else(|| {
@@ -585,7 +592,13 @@ async fn mesh(
         None => part,
     };
     let bytes = tokio::task::spawn_blocking(move || {
-        geometry::mesh(&part, &planned, &query.what, query.setup.as_deref())
+        geometry::mesh(
+            &part,
+            &planned,
+            &selection,
+            &query.what,
+            query.setup.as_deref(),
+        )
     })
     .await
     .map_err(ApiError::internal)?
@@ -1233,9 +1246,10 @@ targeted_edit!(accept, "accept", "Accept verification note");
 targeted_edit!(edit_setup, "setupEdit", "Edit setup");
 job_edit!(pick_bodies, "bodies", "Pick bodies");
 
-/// Match a changed STEP to the job's part. The report says which faces
-/// and edges are kept, moved or lost, and which setups and operations lose
-/// a pick. With `apply=true` the job opens on the new model as a new job.
+/// Match a changed STEP (`file`), or another product of the job's STEP
+/// (`product`), to the job's part. The report says which faces and edges
+/// are kept, moved or lost, and which setups and operations lose a pick.
+/// With `apply=true` the job opens on the new model as a new job.
 async fn reimport(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
@@ -1244,7 +1258,7 @@ async fn reimport(
     let mut multipart = Multipart::from_request(request, &app)
         .await
         .map_err(|error| ApiError::new(error.status(), error.body_text()))?;
-    let (mut step, mut apply) = (None, false);
+    let (mut step, mut product, mut apply) = (None, None, false);
     while let Some(field) = multipart
         .next_field()
         .await
@@ -1258,6 +1272,16 @@ async fn reimport(
                     .map_err(|error| ApiError::new(error.status(), error.body_text()))?
                     == "true";
             }
+            Some("product") => {
+                let text = field
+                    .text()
+                    .await
+                    .map_err(|error| ApiError::new(error.status(), error.body_text()))?;
+                product = Some(
+                    text.parse::<usize>()
+                        .map_err(|_| ApiError::invalid("product must be a product index"))?,
+                );
+            }
             Some("file") => {
                 let filename = field.file_name().unwrap_or("part.step").to_owned();
                 let bytes = field
@@ -1269,9 +1293,7 @@ async fn reimport(
             _ => {}
         }
     }
-    let (filename, bytes) =
-        step.ok_or_else(|| ApiError::invalid("Multipart upload requires a file field"))?;
-    let result = tokio::task::spawn_blocking(move || app.reimport(&id, &filename, bytes, apply))
+    let result = tokio::task::spawn_blocking(move || app.reimport(&id, step, product, apply))
         .await
         .map_err(ApiError::internal)??;
     Ok(Json(result))
@@ -1289,6 +1311,7 @@ async fn bodies(
     Ok(Json(json!({
         "rev": state.rev,
         "bodies": chipwise_cam::bodies::summary(&part),
+        "product": chipwise_cam::bodies::product(&part),
         "selection": state.draft.engine.bodies,
     })))
 }

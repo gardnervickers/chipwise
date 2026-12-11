@@ -145,11 +145,13 @@ export const api = {
   deleteSetup: (id: Id, setup: string, body: any) => request(job(id, `/setups/${encodeURIComponent(setup)}`), {method: 'DELETE', body}),
   bodies: (id: Id) => request(job(id, '/bodies')),
   pickBodies: (id: Id, body: any) => request(job(id, '/bodies'), {method: 'PUT', body}),
-  // A newer version of the model: what it keeps and loses, and with
-  // `apply` the job moved onto it as a new job.
-  reimport(id: Id, file: File, apply: boolean) {
+  // A newer version of the model, or another product of the job's STEP as
+  // the part: what it keeps and loses, and with `apply` the job moved onto
+  // it as a new job.
+  reimport(id: Id, model: {file?: File, product?: number}, apply: boolean) {
     const form = new FormData();
-    form.append('file', file);
+    if (model.file) form.append('file', model.file);
+    if (model.product != null) form.append('product', String(model.product));
     if (apply) form.append('apply', 'true');
     return request(job(id, '/model'), {method: 'POST', body: form});
   },

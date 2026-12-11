@@ -200,7 +200,7 @@ function ModelPanel() {
     </>;
     foot = <div class="jp-foot">
       <button type="button" class="btn quiet" disabled={r.applying} onClick={act('notnow')}>Not now</button>
-      <button type="button" class="btn primary" disabled={r.applying} onClick={() => void useModel()}>{r.applying ? 'Opening…' : 'Use this version'}</button>
+      <button type="button" class="btn primary" disabled={r.applying} onClick={() => void useModel()}>{r.applying ? 'Opening…' : r.product != null ? 'Use this part' : 'Use this version'}</button>
     </div>;
   }
   return <>

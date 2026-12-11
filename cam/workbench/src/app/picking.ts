@@ -751,28 +751,27 @@ function nearPart(setupId: string, hit: any) {
   return S.partNear;
 }
 
-// While the Bodies panel is open, the body under the pointer or just
-// picked is outlined, and so are the stock and fixture bodies in their
-// colours, in the frame of what is in view.
-function bodyBoxes() {
-  if (S.panel?.kind !== 'bodies' || !S.bodies?.bodies) return [];
-  const setup = S.job?.setups.find((x) => x.id === viewport.active);
-  const inView = (b: any) => {
-    if (!setup) return b;
-    const [p, q] = [toWork(setup.frame, b.min), toWork(setup.frame, b.max)];
-    return {min:p.map((v: number, i: number) => Math.min(v, q[i])), max:p.map((v: number, i: number) => Math.max(v, q[i]))};
-  };
-  const sel = S.bodies.selection ?? {};
-  const of = (id: string) => S.bodies.bodies.find((b: any) => b.id === id)?.bounds;
-  const out: any[] = [];
-  for (const [role, ref] of [['stock', 'stock'], ['fixture', 'fixture']]) if (sel[role] != null && of(sel[role])) out.push({box:inView(of(sel[role])), ref});
-  if (S.bodyHot != null && of(S.bodyHot)) out.push({box:inView(of(S.bodyHot)), ref:'body'});
-  return out;
+// While the Bodies panel is open, the bodies of the file the job does not
+// machine are drawn as they are modelled: the stock and fixture bodies in
+// their colours, the one under the pointer or just picked lit.
+export function syncBodies() {
+  const shown = S.panel?.kind === 'bodies' && (S.bodies?.bodies?.length ?? 0) > 1;
+  const sel = S.bodies?.selection ?? {};
+  viewport.setBodyLook({shown, stock:sel.stock, fixture:sel.fixture, hot:S.bodyHot});
+  if (!shown) return;
+  const id = S.jobId!, setup = viewport.active;
+  const key = JSON.stringify([S.sceneKey, sel]);
+  const s = viewport.setup(setup);
+  if (s.bodiesKey === key) return;
+  s.bodiesKey = key;
+  api.mesh(id, 'bodies', setup || undefined)
+    .then((bytes) => { if (S.jobId === id && s.bodiesKey === key) return viewport.setBodies(setup, bytes); })
+    .catch(() => { if (s.bodiesKey === key) s.bodiesKey = null; });
 }
 
 export function syncSnaps() {
-  const boxes = bodyBoxes();
-  if (boxes.length || S.panel?.kind === 'bodies') { viewport.setSnaps([], null, boxes); return; }
+  syncBodies();
+  if (S.panel?.kind === 'bodies') { viewport.setSnaps([], null, []); return; }
   const op = heightPicking();
   if (op) { viewport.setSnaps(heightSnaps(op), S.snapHot); return; }
   if (!zeroPicking()) { viewport.setSnaps(stockHandles(), S.stockHot ?? null, stockBox()); return; }

@@ -29,7 +29,16 @@ impl BodySelection {
         [&self.part, &self.stock, &self.fixture].map(Option::as_deref)
     }
 
-    pub(crate) fn validate(&self, bodies: &[Body]) -> Result<(), String> {
+    /// Whether the job machines this body: the picked part body, or else
+    /// every solid of the part not picked as stock or fixture.
+    pub fn machines(&self, body: &Body) -> bool {
+        match &self.part {
+            Some(part) => body.id == *part,
+            None => body.product.is_none() && !self.picked()[1..].contains(&Some(body.id.as_str())),
+        }
+    }
+
+    pub fn validate(&self, bodies: &[Body]) -> Result<(), String> {
         let used: Vec<&str> = self.picked().into_iter().flatten().collect();
         if let Some(id) = used
             .iter()
@@ -77,10 +86,17 @@ pub struct Body {
     pub name: String,
     pub faces: Vec<usize>,
     pub bounds: Option<Bounds>,
-    /// The other product this body is, when it is not the part's.
+    /// The product this body is an instance of, when it is not a solid of
+    /// the part itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub product: Option<usize>,
+    /// Where that product's own frame sits in the part's: rows of `[R | t]`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<Placement>,
 }
+
+/// Rows of `[R | t]`, in millimetres.
+pub type Placement = [[f64; 4]; 3];
 
 /// The part's bodies, as analysis recorded them.
 pub fn bodies(part: &Part) -> Vec<Body> {
@@ -101,74 +117,66 @@ pub(crate) fn default_product(file: &specify_core::part::File) -> usize {
         .map_or(0, |(index, _)| index)
 }
 
-/// The file's other products, each placed instance as a body with its
-/// bounds in the part's frame.
+/// The file's other products, and other instances of the part's own, each
+/// placed instance as a body with its bounds in the part's frame, and each
+/// product's triangles in its own frame, as `{product: {positions,
+/// indices}}`, for drawing.
 pub(crate) fn other_products(
     file: &specify_core::part::File,
     loaded: &specify_core::part::LoadedPart,
-) -> Result<Vec<Body>, String> {
-    type Placement = [[f64; 4]; 3];
+) -> Result<(Vec<Body>, Value), String> {
     const IDENTITY: Placement = [[1., 0., 0., 0.], [0., 1., 0., 0.], [0., 0., 1., 0.]];
     let own = loaded.placements.first().copied().unwrap_or(IDENTITY);
-    // Assembly point into the part's frame: R^T (p - t).
-    let to_part = |p: [f64; 3]| -> [f64; 3] {
-        std::array::from_fn(|j| (0..3).map(|i| own[i][j] * (p[i] - own[i][3])).sum())
-    };
-    let place = |m: &Placement, p: [f64; 3]| -> [f64; 3] {
-        std::array::from_fn(|i| (0..3).map(|j| m[i][j] * p[j]).sum::<f64>() + m[i][3])
+    // An instance's frame in the part's: R_own^T (R p + t - t_own).
+    let to_part = |m: &Placement| -> Placement {
+        std::array::from_fn(|i| {
+            std::array::from_fn(|j| {
+                (0..3)
+                    .map(|k| own[k][i] * if j < 3 { m[k][j] } else { m[k][3] - own[k][3] })
+                    .sum()
+            })
+        })
     };
     let summaries = file.parts();
     let mut bodies = Vec::new();
+    let mut meshes = serde_json::Map::new();
     for (product, summary) in summaries.iter().enumerate() {
-        if product == loaded.binding.part {
+        // The part's own product is its first instance; any others are
+        // bodies like the other products'.
+        let is_part = product == loaded.binding.part;
+        if is_part && summary.instances < 2 {
             continue;
         }
-        let other = file
-            .load(Some(product))
-            .map_err(|error| error.to_string())?;
-        let mut local: Option<Bounds> = None;
-        for solid in 0..other.part.solids.len() {
-            let b = other.part.solid_bounds(solid);
-            local = Some(match local {
-                None => Bounds {
-                    min: b.min,
-                    max: b.max,
-                },
-                Some(seen) => Bounds {
-                    min: std::array::from_fn(|i| seen.min[i].min(b.min[i])),
-                    max: std::array::from_fn(|i| seen.max[i].max(b.max[i])),
-                },
-            });
-        }
+        let read;
+        let other = if is_part {
+            loaded
+        } else {
+            read = file
+                .load(Some(product))
+                .map_err(|error| error.to_string())?;
+            &read
+        };
+        let mesh = specify_core::api::mesh(other);
+        let positions: Vec<f64> = mesh["positions"]
+            .as_array()
+            .map(|values| values.iter().filter_map(Value::as_f64).collect())
+            .unwrap_or_default();
+        let corners: Vec<[f64; 3]> = positions
+            .chunks_exact(3)
+            .map(|p| [p[0], p[1], p[2]])
+            .collect();
+        meshes.insert(
+            product.to_string(),
+            json!({"positions": mesh["positions"], "indices": mesh["indices"]}),
+        );
         let placements = if other.placements.is_empty() {
             vec![IDENTITY]
         } else {
             other.placements.clone()
         };
         let several = placements.len() > 1;
-        for (instance, placement) in placements.iter().enumerate() {
-            let bounds = local.map(|b| {
-                let corners: Vec<[f64; 3]> = (0..8)
-                    .map(|c| {
-                        let p =
-                            std::array::from_fn(
-                                |i| if c >> i & 1 == 0 { b.min[i] } else { b.max[i] },
-                            );
-                        to_part(place(placement, p))
-                    })
-                    .collect();
-                Bounds {
-                    min: std::array::from_fn(|i| {
-                        corners.iter().map(|p| p[i]).fold(f64::INFINITY, f64::min)
-                    }),
-                    max: std::array::from_fn(|i| {
-                        corners
-                            .iter()
-                            .map(|p| p[i])
-                            .fold(f64::NEG_INFINITY, f64::max)
-                    }),
-                }
-            });
+        for (instance, placement) in placements.iter().enumerate().skip(usize::from(is_part)) {
+            let placement = to_part(placement);
             bodies.push(Body {
                 id: if several {
                     format!("{product}@{instance}")
@@ -177,12 +185,90 @@ pub(crate) fn other_products(
                 },
                 name: summary.name.clone(),
                 faces: Vec::new(),
-                bounds,
+                bounds: placed_bounds(&placement, &corners),
                 product: Some(product),
+                placement: Some(placement),
             });
         }
     }
-    Ok(bodies)
+    Ok((bodies, Value::Object(meshes)))
+}
+
+fn place(placement: &Placement, p: [f64; 3]) -> [f64; 3] {
+    std::array::from_fn(|i| (0..3).map(|j| placement[i][j] * p[j]).sum::<f64>() + placement[i][3])
+}
+
+/// The bounds of these points placed.
+fn placed_bounds(placement: &Placement, points: &[[f64; 3]]) -> Option<Bounds> {
+    let mut min = [f64::INFINITY; 3];
+    let mut max = [f64::NEG_INFINITY; 3];
+    for &p in points {
+        let p = place(placement, p);
+        for i in 0..3 {
+            min[i] = min[i].min(p[i]);
+            max[i] = max[i].max(p[i]);
+        }
+    }
+    min[0].is_finite().then_some(Bounds { min, max })
+}
+
+/// A body's triangles in the part's frame: a solid of the part from the
+/// part's mesh, another product from its own mesh, placed.
+pub fn triangles(part: &Part, body: &Body) -> (Vec<[f64; 3]>, Vec<u32>) {
+    let floats = |value: &Value| -> Vec<f64> {
+        value
+            .as_array()
+            .map(|values| values.iter().filter_map(Value::as_f64).collect())
+            .unwrap_or_default()
+    };
+    let points = |values: Vec<f64>| -> Vec<[f64; 3]> {
+        values.chunks_exact(3).map(|p| [p[0], p[1], p[2]]).collect()
+    };
+    let indices = |value: &Value| -> Vec<u32> {
+        value
+            .as_array()
+            .map(|values| {
+                values
+                    .iter()
+                    .filter_map(|v| Some(v.as_u64()? as u32))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    match (body.product, body.placement) {
+        (Some(product), Some(placement)) => {
+            let mesh = &part.analysis["product_meshes"][product.to_string()];
+            let positions = points(floats(&mesh["positions"]))
+                .into_iter()
+                .map(|p| place(&placement, p))
+                .collect();
+            (positions, indices(&mesh["indices"]))
+        }
+        _ => {
+            let all = indices(&part.mesh["indices"]);
+            let positions = points(floats(&part.mesh["positions"]));
+            // Only this body's vertices, renumbered.
+            let mut renumbered = std::collections::HashMap::new();
+            let (mut kept, mut used) = (Vec::new(), Vec::new());
+            for &face in &body.faces {
+                let Some((start, count)) = part.mesh["faces"].get(face).and_then(|range| {
+                    Some((range[0].as_u64()? as usize, range[1].as_u64()? as usize))
+                }) else {
+                    continue;
+                };
+                for &index in all.iter().skip(start * 3).take(count * 3) {
+                    let Some(&point) = positions.get(index as usize) else {
+                        continue;
+                    };
+                    kept.push(*renumbered.entry(index).or_insert_with(|| {
+                        used.push(point);
+                        used.len() as u32 - 1
+                    }));
+                }
+            }
+            (used, kept)
+        }
+    }
 }
 
 /// Record the part's own solids and the file's other products as bodies
@@ -193,7 +279,7 @@ pub(crate) fn record(
     product: usize,
     name: &str,
     solids: &[Vec<usize>],
-    others: Vec<Body>,
+    (others, meshes): (Vec<Body>, Value),
 ) {
     let named = |solid: usize| match (others.is_empty(), solids.len()) {
         (true, _) => String::new(),
@@ -209,11 +295,13 @@ pub(crate) fn record(
             faces: faces.clone(),
             bounds: face_bounds(part, faces),
             product: None,
+            placement: None,
         })
         .collect();
     bodies.extend(others);
     part.analysis["product"] = json!(product);
     part.analysis["bodies"] = json!(bodies);
+    part.analysis["product_meshes"] = meshes;
 }
 
 /// The bounds of the given faces' triangles.
@@ -370,13 +458,9 @@ pub fn machined(part: &Part, selection: &BodySelection) -> Result<Option<Part>, 
     }
     let bodies = bodies(part);
     selection.validate(&bodies)?;
-    let picked = selection.picked();
     let mut keep: Vec<usize> = bodies
         .iter()
-        .filter(|body| match &selection.part {
-            Some(part) => body.id == *part,
-            None => !picked[1..].contains(&Some(body.id.as_str())),
-        })
+        .filter(|body| selection.machines(body))
         .flat_map(|body| body.faces.iter().copied())
         .collect();
     keep.sort_unstable();
@@ -514,6 +598,30 @@ mod tests {
         assert_eq!(bodies(&part).len(), 1);
     }
 
+    /// A product placed twice: the part is its first instance, and the
+    /// second is a body drawn where it sits, as another product's are.
+    #[test]
+    fn another_instance_of_the_part_is_a_body() {
+        const ASSEMBLY: &[u8] =
+            include_bytes!("../../../cam/fixtures/coupons/instances-assembly.step");
+        let part = analyse_step(ASSEMBLY).unwrap();
+        assert_eq!(part.bbox.min, [-20., -15., 0.]);
+        assert_eq!(part.bbox.max, [20., 15., 10.]);
+        let found = bodies(&part);
+        assert_eq!(found.len(), 3, "{found:?}");
+        let twin = found
+            .iter()
+            .find(|body| body.product == Some(product(&part)))
+            .unwrap();
+        assert!(twin.id.ends_with("@1"), "{twin:?}");
+        let bounds = twin.bounds.unwrap();
+        assert_eq!(bounds.min, [30., -15., 0.]);
+        assert_eq!(bounds.max, [70., 15., 10.]);
+        let (points, _) = triangles(&part, twin);
+        assert!(points.iter().all(|p| (30. ..=70.).contains(&p[0])));
+        assert!(!BodySelection::default().machines(twin));
+    }
+
     /// The bodies coupon written as an assembly, one product per solid and
     /// a unit context for each, as OpenCascade (and CAD exports) write it:
     /// the plate, with the most faces, is the part; the other products are
@@ -536,6 +644,17 @@ mod tests {
         };
         let (stock, fixture) = (other(-1.), other(-6.));
         assert!(stock.product.is_some() && stock.faces.is_empty());
+        // Each is drawn as its own triangles, placed where it sits.
+        for body in [stock, fixture] {
+            let (points, indices) = triangles(&part, body);
+            assert!(indices.len() >= 36, "{body:?}");
+            let bounds = body.bounds.unwrap();
+            for i in 0..3 {
+                let along = points.iter().map(|p| p[i]);
+                assert!((along.clone().fold(f64::INFINITY, f64::min) - bounds.min[i]).abs() < 1e-9);
+                assert!((along.fold(f64::NEG_INFINITY, f64::max) - bounds.max[i]).abs() < 1e-9);
+            }
+        }
         let mut job = Job {
             bodies: BodySelection {
                 part: None,
