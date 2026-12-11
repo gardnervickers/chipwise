@@ -97,6 +97,8 @@ pub(super) const ROTARY_ROUGH_FIELDS: &[&Setting] = &[
 // Extent stays out of the pane until a full turn plans in seconds: it still
 // runs the slow ring path.
 pub(super) const ROTARY_FINISH_FIELDS: &[&Setting] = &[
+    &ROTARY_LAYOUT,
+    &LINKING,
     &STEPOVER,
     &BAND_START_FROM,
     &BAND_START,

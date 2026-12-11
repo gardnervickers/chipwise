@@ -165,6 +165,9 @@ settings! {
     // The trace depth down to a point picked on the part, kept linked (#83).
     TRACE_DEPTH_TO = ("traceDepthTo", "trace_depth_to", "Depth down to", None, ValueKind::PartPoint, None, Hidden, family = SettingFamily::Heights);
     ROTARY_EXTENT = ("rotaryExtent", "rotary_extent", "Extent", None, Choice(&["picked", "full_turn"]), Some(Text("picked")), Essential, choices = options!("picked" => "Picked faces", "full_turn" => "Full turn"));
+    // Rows around the axis with the rotary turning, or lines along it with
+    // the rotary still between them; never chosen for the user.
+    ROTARY_LAYOUT = ("rotaryLayout", "rotary_layout", "Passes", None, Choice(&["around", "along"]), Some(Text("around")), Essential, choices = options!("around" => "Around the axis", "along" => "Along the axis"));
     // Fusion's Front mode and Back mode for rotary toolpaths.
     BAND_START_FROM = ("bandStartFrom", "band_start_from", "Band start", None, Choice(&["picked", "model", "stock"]), Some(Text("picked")), Essential, choices = BAND_ENDS);
     BAND_END_FROM = ("bandEndFrom", "band_end_from", "Band end", None, Choice(&["picked", "model", "stock"]), Some(Text("picked")), Essential, choices = BAND_ENDS);

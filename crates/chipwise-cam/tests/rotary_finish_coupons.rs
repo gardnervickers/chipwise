@@ -271,3 +271,111 @@ fn coupon_rotary_finish_estimates_compare_tools() {
             .all(|op| !op.overrides.contains_key("rotary_estimate_only"))
     );
 }
+
+const BAR_FLAT: &[u8] = include_bytes!("../../../cam/fixtures/coupons/bar-flat.step");
+
+/// The cutting moves of a rotary finish of the 12 mm bar's flat with these
+/// overrides, as (start, end, whether the rotary turns during the move).
+fn flat_cuts(overrides: Value) -> Vec<(chipwise_geom::Point3, chipwise_geom::Point3, bool)> {
+    use chipwise_toolpath::{MoveKind, Span};
+    let part = coupon(BAR_FLAT);
+    let mut job: Job = serde_json::from_value(json!({
+        "schema_version": 2,
+        "material": "aluminum",
+        "machine": "pm728vt",
+        "stock": {"kind": "round", "axis": "x", "diameter": {"fixed": 12.4}, "length": {"grow": 0.5}},
+        "setups": [{
+            "id": "top",
+            "axes": {"z": {"direction": [0.0, 0.0, 1.0]}, "x": {"direction": [1.0, 0.0, 0.0]}},
+            "work_offset": "G54",
+            "origin": {"reference": "stock", "xy": "min_min", "z": "top"},
+            "suggest": false
+        }],
+        "workholding": "none"
+    }))
+    .unwrap();
+    // The flat faces down.
+    let flat = part.analysis["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|face| face["kind"] == "plane" && face["direction"][2].as_f64() == Some(-1.0))
+        .and_then(|face| face["id"].as_u64())
+        .unwrap();
+    let picks = OperationTargets {
+        faces: vec![flat],
+        ..Default::default()
+    };
+    let id = job
+        .add_operation(
+            ROTARY_FINISH.as_str(),
+            "top",
+            picks,
+            None,
+            overrides.as_object().unwrap().clone(),
+        )
+        .unwrap();
+    let planned = Planner::default()
+        .plan_preview_with_registry(&part, job, &NextRegistry::with_builtin_strategies())
+        .unwrap();
+    let path = planned.programs[0]
+        .toolpaths
+        .iter()
+        .find(|path| path.op.0 == id)
+        .unwrap_or_else(|| panic!("{:?}", planned.operation_outcomes));
+    let mut cuts = Vec::new();
+    for span in &path.spans {
+        match span {
+            Span::ConstantAxis { moves, .. } => cuts.extend(
+                moves
+                    .iter()
+                    .filter(|motion| motion.kind == MoveKind::Cut)
+                    .map(|motion| (motion.curve.start(), motion.curve.end(), false)),
+            ),
+            Span::Simultaneous { samples, .. } => cuts.extend(
+                samples
+                    .windows(2)
+                    .filter(|pair| pair[1].kind == MoveKind::Cut)
+                    .map(|pair| (pair[0].tip, pair[1].tip, pair[0].axis != pair[1].axis)),
+            ),
+            _ => {}
+        }
+    }
+    cuts
+}
+
+/// Lines along the axis finish the flat with the rotary still while each
+/// cuts, and one way only unless both ways are asked for (A3, #322).
+#[test]
+fn coupon_rotary_finish_lines_along_the_axis_cut_one_way_with_a_locked() {
+    // Moves on the part; one-way lines travel back above it, 6 mm out.
+    let on_part = |cuts: Vec<(chipwise_geom::Point3, chipwise_geom::Point3, bool)>| {
+        cuts.into_iter()
+            .filter(|(from, to, _)| from.y.hypot(from.z).max(to.y.hypot(to.z)) < 6.05)
+            .collect::<Vec<_>>()
+    };
+    let along = on_part(flat_cuts(json!({"tool": "em6", "rotary_layout": "along"})));
+    assert!(!along.is_empty());
+    assert!(along.iter().all(|(_, _, turning)| !turning), "{along:?}");
+    // Every cut along the bar runs the same way.
+    let ways: Vec<f64> = along
+        .iter()
+        .map(|(from, to, _)| to.x - from.x)
+        .filter(|dx| dx.abs() > 0.5)
+        .collect();
+    assert!(ways.len() > 2, "{along:?}");
+    assert!(
+        ways.iter().all(|dx| dx.signum() == ways[0].signum()),
+        "{ways:?}"
+    );
+    // Both ways when asked.
+    let zigzag = on_part(flat_cuts(
+        json!({"tool": "em6", "rotary_layout": "along", "linking": "zigzag"}),
+    ));
+    let ways: Vec<f64> = zigzag
+        .iter()
+        .map(|(from, to, _)| to.x - from.x)
+        .filter(|dx| dx.abs() > 0.5)
+        .collect();
+    assert!(ways.iter().any(|dx| *dx > 0.0) && ways.iter().any(|dx| *dx < 0.0));
+}

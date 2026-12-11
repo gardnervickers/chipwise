@@ -581,6 +581,115 @@ impl Pattern for RotaryRough {
     }
 }
 
+/// Lines along the axis that all cut the same way. After each line the
+/// tool rises clear of the part past the line's end, travels back above
+/// the part while the rotary turns to the next line, and ramps down along
+/// the next line before its start: a little air instead of a retract to
+/// the clearance height and a fresh entry for every line.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OneWayLines {
+    /// The lines' layout; its style must be axial and its direction one way.
+    pub finish: RotaryFinish,
+    /// Chart level clear of the part and the stock, where the tool travels
+    /// back between lines.
+    pub clear_level: f64,
+    /// Distance along the axis over which the tool ramps down into a line
+    /// and rises out of one, in millimetres.
+    pub ramp_length: f64,
+}
+
+impl Pattern for OneWayLines {
+    fn generate(&self, ctx: &PatternCtx<'_>) -> Result<Vec<Pass>, PlanError> {
+        let invalid =
+            |message: &str| RotaryFinish::error(ctx, PlanErrorKind::InvalidInput, message);
+        let layout = RotaryFinish {
+            style: FinishStyle::Axial,
+            direction: LineDirection::OneWay,
+            ..self.finish
+        };
+        let level = layout.level;
+        if !(self.clear_level.is_finite() && self.clear_level > level) {
+            return Err(invalid(
+                "The travel level must be above the finishing level.",
+            ));
+        }
+        if !(self.ramp_length.is_finite() && self.ramp_length > 0.0) {
+            return Err(invalid("The ramp length must be positive."));
+        }
+        let lines: Vec<f64> = layout
+            .generate(ctx)?
+            .iter()
+            .filter_map(|pass| match pass {
+                Pass::Chart { path, .. } => path.segments.first().map(|segment| segment.from().y),
+                _ => None,
+            })
+            .collect();
+        let [first, last] = layout.axial;
+        let (before, after) = (first - self.ramp_length, last + self.ramp_length);
+        let mut points = Vec::new();
+        let mut depths = Vec::new();
+        let mut kinds = Vec::new();
+        let mut push = |point: Point2, depth: f64, kind: Option<MoveKind>| {
+            points.push(point);
+            depths.push(depth);
+            kinds.extend(kind);
+        };
+        for (index, &arc) in lines.iter().enumerate() {
+            if index == 0 {
+                push(Point2::new(before, arc), self.clear_level, None);
+            } else {
+                // Back above the part, turning to this line. A pattern only
+                // cuts; up here the move cuts air.
+                push(
+                    Point2::new(before, arc),
+                    self.clear_level,
+                    Some(MoveKind::Cut),
+                );
+            }
+            push(Point2::new(first, arc), level, Some(MoveKind::Ramp));
+            push(Point2::new(last, arc), level, Some(MoveKind::Cut));
+            push(
+                Point2::new(after, arc),
+                self.clear_level,
+                Some(MoveKind::Cut),
+            );
+        }
+        let segments = points
+            .windows(2)
+            .map(|pair| Seg2::Line {
+                from: pair[0],
+                to: pair[1],
+            })
+            .collect();
+        let mut info = PassInfo::cut(0, level);
+        info.prepared_entry = true;
+        Ok(vec![Pass::Chart {
+            info,
+            path: ChartPath {
+                segments,
+                depths: Some(depths),
+                intent: Some(
+                    kinds
+                        .into_iter()
+                        .map(|kind| SegmentIntent {
+                            kind: Some(kind),
+                            feed: None,
+                        })
+                        .collect(),
+                ),
+            },
+            projection: Some(Projection::ChartNormal),
+        }])
+    }
+
+    fn fingerprint(&self, h: &mut FingerprintHasher) {
+        h.write_str("chipwise/rotary-one-way-lines");
+        self.finish.write_fingerprint(h);
+        h.write_f64(self.clear_level);
+        h.write_f64(self.ramp_length);
+    }
+}
+
 /// Finish all the way round in one continuous cut that leaves no seam: a
 /// turn of ramp from just above the material down to the level, a ring, a
 /// helix to the far end and a ring. The rotary turns one way throughout,
@@ -1005,6 +1114,53 @@ mod tests {
                 .iter()
                 .all(|turn| (turn.to().y - turn.from().y - period).abs() < 1e-9)
         );
+    }
+
+    /// One-way lines along the axis are one pass: each line ramps in before
+    /// its start, cuts to its end, rises clear past it and travels back
+    /// above the part to the next line, always cutting the same way.
+    #[test]
+    fn one_way_lines_travel_back_above_the_part() {
+        let chart = CylinderChart::with_seam(Point3::ZERO, Unit3::X, REFERENCE, Unit3::Y).unwrap();
+        let cutter = Cutter::new(BALL, 6.0).unwrap();
+        let lines = OneWayLines {
+            finish: RotaryFinish {
+                stepover: Stepover::Distance(10.0),
+                ..finish(FinishStyle::Axial)
+            },
+            clear_level: 1.0,
+            ramp_length: 2.0,
+        };
+        let passes = lines
+            .generate(&PatternCtx {
+                op: &OpId("finish".into()),
+                chart: &chart,
+                region: None,
+                cutter: &cutter,
+                tolerance: &ToleranceBudget::finishing(),
+                stock: None,
+                depth: 0.0,
+                cancellation: &Default::default(),
+            })
+            .unwrap();
+        let [Pass::Chart { info, path, .. }] = passes.as_slice() else {
+            panic!("one pass: {passes:?}");
+        };
+        assert!(info.prepared_entry);
+        assert_eq!(path.intent.as_ref().unwrap().len(), path.segments.len());
+        let depths = path.depths.as_ref().unwrap();
+        // Cuts at the level all run from the start of the band to its end.
+        for (segment, pair) in path.segments.iter().zip(depths.windows(2)) {
+            if pair == [-6.0, -6.0] {
+                assert_eq!((segment.from().x, segment.to().x), (2.0, 12.0));
+            }
+        }
+        let cuts = depths
+            .windows(2)
+            .filter(|pair| *pair == [-6.0, -6.0])
+            .count();
+        assert_eq!(cuts, (std::f64::consts::TAU * 10.0 / 10.0).ceil() as usize);
+        assert!(depths.iter().all(|&depth| depth == -6.0 || depth == 1.0));
     }
 
     #[test]

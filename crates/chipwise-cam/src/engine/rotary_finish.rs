@@ -9,7 +9,7 @@ use chipwise_camcore::{
 };
 use chipwise_geom::{FaceId, Unit3, Vec3};
 use chipwise_ops_rotary::{
-    finish::{self, FinishStyle, HelicalFinish, PlacedRows, RotaryFinish, Stepover},
+    finish::{self, FinishStyle, HelicalFinish, OneWayLines, PlacedRows, RotaryFinish, Stepover},
     reach::{self, ReachMap, ReachOptions},
     rows,
     wrapped::WrapFrame,
@@ -19,8 +19,8 @@ use serde_json::Value;
 
 use super::PlanOperation;
 use super::spec::params::{
-    BAND_END, BAND_END_FROM, BAND_START, BAND_START_FROM, FEED, MAX_CUSP_HEIGHT, PLUNGE, Param,
-    ROTARY_EXTENT, SPINDLE_RPM, STEPOVER,
+    BAND_END, BAND_END_FROM, BAND_START, BAND_START_FROM, FEED, LINKING, MAX_CUSP_HEIGHT, PLUNGE,
+    Param, ROTARY_EXTENT, ROTARY_LAYOUT, SPINDLE_RPM, STEPOVER,
 };
 use super::{NextPlanError, NextPlanInput, NextPlanner, PlanChain, PlannedOperation, environment};
 
@@ -399,6 +399,21 @@ const WIDEST_STEP_SHARE: f64 = 0.9;
 /// Smallest step between rows, as a share of the largest.
 const LEAST_STEP_SHARE: f64 = 0.05;
 
+/// The farthest the part reaches from the rotary axis, in millimetres.
+fn part_radius(input: &NextPlanInput<'_>, frame: &WrapFrame) -> Result<f64, String> {
+    Ok(input
+        .part_mesh()?
+        .vertices()
+        .iter()
+        .map(|&point| frame.cylindrical(point).1)
+        .fold(0.0, f64::max))
+}
+
+/// Height above the part and stock at which one-way lines travel back, mm.
+const LINE_CLEARANCE_MM: f64 = 0.5;
+/// Length along the axis over which one-way lines ramp in and rise out, mm.
+const LINE_RAMP_MM: f64 = 2.0;
+
 /// Distance between the reach map's drop lines, as a share of the cutter's
 /// radius, and its finest and coarsest values in millimetres.
 const REACH_SPACING: (f64, [f64; 2]) = (0.25, [0.1, 0.5]);
@@ -603,6 +618,20 @@ impl NextPlanner for Planner {
                 }
             }
         }
+        // Rows around the axis unless the operation asks for lines along
+        // it; the layout is never switched for the user.
+        let along = match parameter(operation, &ROTARY_LAYOUT) {
+            None => false,
+            value => match ROTARY_LAYOUT.decode(value) {
+                Some("around") => false,
+                Some("along") => true,
+                _ => return Err(invalid("Choose passes around or along the axis".into())),
+            },
+        };
+        let one_way = match parameter(operation, &LINKING) {
+            None => true,
+            value => LINKING.decode(value) != Some("zigzag"),
+        };
         let level = radial[0] - envelope - GUIDE_CLEARANCE_MM;
         if envelope + level <= 0.0 {
             return Err(invalid(
@@ -617,8 +646,13 @@ impl NextPlanner for Planner {
             level,
             envelope_radius: envelope,
             stepover: Stepover::Distance(stepover),
-            // Alternating rings keep the rotary from winding up.
-            direction: LineDirection::Zigzag,
+            // Sector arcs and lines along the axis cut one way, with a
+            // lifted return, unless the operation asks for both ways.
+            direction: if one_way {
+                LineDirection::OneWay
+            } else {
+                LineDirection::Zigzag
+            },
             run_off,
         };
         // A full turn starts just above the bar's surface, or the envelope
@@ -675,10 +709,29 @@ impl NextPlanner for Planner {
         // A full turn adds a ring at the far end at the cutting feed and a
         // turn of ramp in at the plunge feed.
         let turn_mm = std::f64::consts::TAU * envelope;
-        let minutes = match sector {
+        let mut minutes = match sector {
             Some(_) => estimate.cut_mm / feed,
             None => (estimate.cut_mm + turn_mm) / feed + turn_mm / plunge,
         };
+        let mut estimate = estimate;
+        if along {
+            // Lines along the axis, `stepover` apart on the envelope.
+            let span = sector.map_or(std::f64::consts::TAU * envelope, |_| sweep);
+            let lines = (span / stepover).ceil().max(1.0) as usize + usize::from(sector.is_some());
+            estimate = rows::Estimate {
+                rows: lines,
+                cut_mm: lines as f64 * (axial[1] - axial[0]),
+                steps: [stepover, stepover],
+            };
+            minutes = estimate.cut_mm / feed;
+            if one_way {
+                // Each line ramps in at the plunge feed, rises out and
+                // travels back at the cutting feed.
+                let length = axial[1] - axial[0];
+                minutes += lines as f64
+                    * (LINE_RAMP_MM / plunge + (length + 3.0 * LINE_RAMP_MM) / feed);
+            }
+        }
         let estimate_readout = serde_json::json!({
             "rows": estimate.rows,
             "minutes": crate::plan::r(minutes),
@@ -697,7 +750,35 @@ impl NextPlanner for Planner {
         }
         let placed_rows;
         let turning;
+        let lines;
+        let one_way_lines;
         let pattern: &dyn Pattern = match sector {
+            // Lines along the axis both ways, each with the rotary still.
+            _ if along && !one_way => {
+                lines = RotaryFinish {
+                    style: FinishStyle::Axial,
+                    ..layout
+                };
+                &lines
+            }
+            // One way: back above the part between lines, a little air
+            // rather than a retract and a fresh entry each time.
+            _ if along => {
+                let clear = part_radius(&input, &frame)
+                    .map_err(invalid)?
+                    .max(envelope + top_level)
+                    + LINE_CLEARANCE_MM
+                    - envelope;
+                // The lines run their whole band and travel back past its
+                // ends in one pass; a boundary would cut that pass apart.
+                selection.containment.clear();
+                one_way_lines = OneWayLines {
+                    finish: layout,
+                    clear_level: clear,
+                    ramp_length: LINE_RAMP_MM,
+                };
+                &one_way_lines
+            }
             Some(_) => {
                 placed_rows = PlacedRows {
                     finish: layout,

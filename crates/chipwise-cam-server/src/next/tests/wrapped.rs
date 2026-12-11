@@ -1170,7 +1170,7 @@ async fn bearing_blocks_are_cut_from_round_bar() {
 }
 
 /// A rotary finish over the bar's flat, a sector whose edges run out onto
-/// the round: the tool stays down from the first arc to the last, stepping
+/// the round, cutting both ways: the tool stays down from the first arc to the last, stepping
 /// along the axis at the edges, rather than lifting clear wherever its
 /// contact moves round the ball.
 #[tokio::test]
@@ -1216,7 +1216,7 @@ async fn coupon_rotary_finish_on_a_flat_stays_down_between_its_arcs() {
         &format!("{job}/ops"),
         json!({"kind":ROTARY_FINISH,"setup":setup,"targets":{"faces":[flat]},"toolId":"bm3",
             "params":{"feed":600.0,"plunge":200.0,"rpm":3000.0,"stepover":1.0,
-                "bandStart":2.0,"bandEnd":-18.0}}),
+                "bandStart":2.0,"bandEnd":-18.0,"linking":"zigzag"}}),
         StatusCode::OK,
     )
     .await;

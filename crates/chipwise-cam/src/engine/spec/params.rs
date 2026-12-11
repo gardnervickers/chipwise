@@ -229,6 +229,7 @@ pub const TRACE_DEPTH_FROM: Param<str> = Param::new(&settings::TRACE_DEPTH_FROM)
 pub const TRACE_DEPTH: Param<f64> = Param::new(&settings::TRACE_DEPTH);
 pub const TRACE_DEPTH_TO: Param<Value> = Param::new(&settings::TRACE_DEPTH_TO);
 pub const ROTARY_EXTENT: Param<str> = Param::new(&settings::ROTARY_EXTENT);
+pub const ROTARY_LAYOUT: Param<str> = Param::new(&settings::ROTARY_LAYOUT);
 pub const BAND_START_FROM: Param<str> = Param::new(&settings::BAND_START_FROM);
 pub const BAND_END_FROM: Param<str> = Param::new(&settings::BAND_END_FROM);
 pub const BAND_START: Param<f64> = Param::new(&settings::BAND_START);
